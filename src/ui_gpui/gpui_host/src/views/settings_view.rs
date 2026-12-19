@@ -39,7 +39,7 @@ use tools3000_settings_model::{
     action_label_en, build_domain_update_rpc_with_context, count_modified_settings_for_page,
     default_active_plugins, default_sub_tab, default_value, evaluate_dependency,
     evaluate_dependency_hints, find_page_by_id, float_stepper_from_hundredths,
-    float_stepper_to_hundredths, hotkey_supports_app_exclusion, is_modified,
+    float_stepper_to_hundredths, is_modified,
     is_page_visible_in_sidebar, is_setting_locked, normalize_plugin_id, normalize_setting_value,
     plugin_id_for_master_toggle, query_settings, resolve_domain_value,
     resolve_hotkey_display_name_i18n, write_dotted_value, ControlKind, DependencyEval,
@@ -62,10 +62,10 @@ use crate::theme_bridge::{
 use crate::ui_primitives::{
     animated_page_enter, cache_process_icon_uri, clear_app_icon_cache, clear_search_capsule,
     desktop_status_bar, elevated_card, flat_divider, floating_shadows, get_cached_process_icon,
-    hotkey_empty_prompt, hotkey_exclusion_trigger, hotkey_recorder_slot, hotkey_recording_prompt,
+    hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt,
     kbd_combo,
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
-    segmented_track, status_pill, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
+    segmented_track, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
     TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD,
     TITLEBAR_H,
 };
@@ -79,6 +79,7 @@ mod settings_topbar;
 pub(super) mod gesture_studio;
 #[path = "settings_system/mod.rs"]
 mod pages_system;
+use pages_system::{is_bare_single_key_hotkey, sided_space_hotkey_suggestion};
 #[path = "stats_studio.rs"]
 mod stats_studio;
 #[path = "settings_media/mod.rs"]
@@ -4933,39 +4934,6 @@ impl SettingsAppView {
         cx.notify();
     }
 
-    /// 读取指定热键是否由用户显式开启「全屏游戏内强制生效」
-    pub(super) fn is_hotkey_user_fullscreen_exempt(&self, hotkey_name: &str) -> bool {
-        if let Some(flag) = self
-            .hotkeys_list
-            .iter()
-            .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name))
-            .and_then(|it| it.get("userFullscreenExempt"))
-            .and_then(Value::as_bool)
-        {
-            return flag;
-        }
-        self.ui_values
-            .get("_hk_fullscreen_exempt")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .any(|n| n.eq_ignore_ascii_case(hotkey_name))
-            })
-            .unwrap_or(false)
-    }
-
-    /// 读取当前全局全屏游戏自动避让策略（默认 "smart"）
-    pub(super) fn current_fullscreen_mode(&self) -> String {
-        self.domains
-            .get("general")
-            .and_then(|g| g.get("fullscreenMode"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("smart")
-            .to_string()
-    }
-
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         // 1. 快捷键录制态优先级最高（同时支持全局热键与内联录键、Backspace 清空与 Double+Ctrl/Alt/Shift）
@@ -6182,214 +6150,7 @@ impl SettingsAppView {
                     )
                     .into_any_element()
             }
-            ControlKind::HotkeyRow => {
-                let hk_name = if !def.hotkey_or_action.is_empty() {
-                    def.hotkey_or_action
-                } else {
-                    def.field_path
-                };
-                let raw = val.as_str().map(str::trim).unwrap_or("");
-                let is_rec = self.recording_hotkey.as_deref() == Some(hk_name);
-                let conflict = self.hotkey_conflicts.get(hk_name).cloned();
-                let supports_excl = hotkey_supports_app_exclusion(hk_name);
-                let excl_apps: Vec<String> = self
-                    .per_hotkey_exclusions
-                    .get(hk_name)
-                    .cloned()
-                    .unwrap_or_default();
-                let user_fs_exempt = self.is_hotkey_user_fullscreen_exempt(hk_name);
-                let fullscreen_mode = self.current_fullscreen_mode();
-                let show_bare_single_hint = !raw.is_empty()
-                    && !is_rec
-                    && !user_fs_exempt
-                    && is_bare_single_key_hotkey(raw)
-                    && !fullscreen_mode.eq_ignore_ascii_case("off");
-                let sided_suggestion = if !raw.is_empty() && !is_rec {
-                    sided_space_hotkey_suggestion(raw)
-                } else {
-                    None
-                };
-                let setting_row_group = SharedString::from(format!("setting-row-{}", def.id));
-                let hk_start = hk_name.to_string();
-                let hk_clear = hk_name.to_string();
-                let hk_excl_name = hk_name.to_string();
-                let hk_side_name = hk_name.to_string();
-                let hk_slot_tip = i18n::t_or_str(
-                    "",
-                    "点击录制新的全局快捷键 (Esc 取消)",
-                    "Click to record a new global shortcut (Esc to cancel)",
-                );
-
-                v_flex()
-                    .items_end_dir()
-                    .flex_shrink_0()
-                    .gap(px(5.0))
-                    .child(
-                        h_dir()
-                            .gap(px(6.0))
-                            .items_center()
-                            .flex_wrap()
-                            .when(user_fs_exempt, |row| {
-                                row.child(status_pill(
-                                    pal.success,
-                                    i18n::t_or("", "全屏强制生效", "Active in Fullscreen"),
-                                    pal,
-                                ))
-                            })
-                            .when(supports_excl, |row| {
-                                row.child(
-                                    hotkey_exclusion_trigger(
-                                        SharedString::from(format!("hk-excl-{}", def.id)),
-                                        setting_row_group.clone(),
-                                        &excl_apps,
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_hotkey_exclusion_modal(hk_excl_name.clone(), cx);
-                                    })),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .child(
-                                        hotkey_recorder_slot(
-                                            SharedString::from(format!("hk-slot-{}", def.id)),
-                                            is_rec,
-                                            conflict.is_some(),
-                                            pal,
-                                        )
-                                        .tooltip(move |w, cx| Tooltip::new(hk_slot_tip.clone()).build(w, cx))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if is_rec {
-                                                this.cancel_hotkey_recording(cx);
-                                            } else {
-                                                this.begin_hotkey_recording(hk_start.clone(), cx);
-                                            }
-                                        }))
-                                        .child(if is_rec {
-                                            hotkey_recording_prompt(
-                                                i18n::t_or(
-                                                    "",
-                                                    "请按下快捷键... (Esc 取消)",
-                                                    "Press shortcut... (Esc to cancel)",
-                                                ),
-                                                pal,
-                                            )
-                                            .into_any_element()
-                                        } else if raw.is_empty() {
-                                            hotkey_empty_prompt(
-                                                i18n::t_or(
-                                                    "",
-                                                    "未绑定 · 点击录制",
-                                                    "Unbound · Click to record",
-                                                ),
-                                                pal,
-                                            )
-                                            .into_any_element()
-                                        } else {
-                                            kbd_combo(raw, pal).into_any_element()
-                                        }),
-                                    ),
-                            )
-                            .when(!raw.is_empty() && !is_rec, |row| {
-                                row.child(
-                                    icon_button(
-                                        SharedString::from(format!("hk-clr-{}", def.id)),
-                                        "x",
-                                        i18n::t_or("", "清空此快捷键绑定", "Clear this shortcut"),
-                                        BTN_H_COMPACT,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply_hotkey_binding(&hk_clear, "", cx);
-                                    })),
-                                )
-                            }),
-                    )
-                    .when(show_bare_single_hint, |col| {
-                        col.child(
-                            h_dir()
-                                .max_w(px(360.0))
-                                .gap(px(4.5))
-                                .items_center()
-                                .child(
-                                    lucide_svg("info", 12.0)
-                                        .flex_shrink_0()
-                                        .text_color(pal.warning),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .whitespace_normal()
-                                        .text_end_dir()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::t_or(
-                                            "",
-                                            "裸单键在全屏游戏中默认避让；如需游戏内生效可点右侧避让按钮勾选豁免或改用组合键",
-                                            "Bare single keys yield in fullscreen games by default; open the exclusion button to exempt it or use a combo key",
-                                        )),
-                                ),
-                        )
-                    })
-                    .when_some(sided_suggestion, |col, (target_combo, lbl_zh, lbl_en)| {
-                        let hk_target = hk_side_name.clone();
-                        col.child(
-                            h_dir()
-                                .max_w(px(380.0))
-                                .gap(px(6.0))
-                                .items_center()
-                                .flex_wrap()
-                                .justify_end()
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::t_or(
-                                            "",
-                                            "未限定左右侧别，可切换为：",
-                                            "Unsided modifier; switch to:",
-                                        )),
-                                )
-                                .child(
-                                    selectable_chip(
-                                        SharedString::from(format!("hk-side-{}", def.id)),
-                                        i18n::t_or_str("", lbl_zh, lbl_en),
-                                        false,
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply_hotkey_binding(&hk_target, target_combo, cx);
-                                    })),
-                                ),
-                        )
-                    })
-                    .when_some(conflict, |col, msg| {
-                        let conflict_text = fmt_bilingual(
-                            "冲突：{{msg}}",
-                            "Conflict: {{msg}}",
-                            &[("msg", msg.as_str())],
-                        );
-                        col.child(
-                            h_dir()
-                                .gap(px(4.0))
-                                .items_center()
-                                .child(lucide_svg("circle-alert", 12.5).text_color(pal.danger))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.danger)
-                                        .child(conflict_text),
-                                ),
-                        )
-                    })
-                    .into_any_element()
-            }
+            ControlKind::HotkeyRow => self.render_hotkey_row_control(def, &val, pal, cx),
             ControlKind::ActionRow => {
                 let primary_label = if def.id == "gen-act-reset" && self.reset_confirm_pending {
                     i18n::t_or("", "确认重置全部设置", "Confirm Reset All Settings")
@@ -8311,66 +8072,5 @@ mod tests {
             .to_string(),
         );
         assert_eq!(count_feedback_screenshots_from_strings(&map), 2);
-    }
-
-    #[test]
-    fn bare_single_key_and_sided_space_helpers_match_expected_rules() {
-        assert!(is_bare_single_key_hotkey("F1"));
-        assert!(is_bare_single_key_hotkey("f12"));
-        assert!(is_bare_single_key_hotkey("Pause"));
-        assert!(is_bare_single_key_hotkey("Insert"));
-        assert!(is_bare_single_key_hotkey("A"));
-        assert!(!is_bare_single_key_hotkey(""));
-        assert!(!is_bare_single_key_hotkey("Double+Ctrl"));
-        assert!(!is_bare_single_key_hotkey("Ctrl+F1"));
-        assert!(!is_bare_single_key_hotkey("Alt+Space"));
-        assert!(!is_bare_single_key_hotkey("LAlt+Space"));
-        assert!(!is_bare_single_key_hotkey("Shift"));
-
-        assert_eq!(
-            sided_space_hotkey_suggestion("Alt+Space").map(|x| x.0),
-            Some("LAlt+Space")
-        );
-        assert_eq!(
-            sided_space_hotkey_suggestion("ctrl+space").map(|x| x.0),
-            Some("LCtrl+Space")
-        );
-        assert_eq!(sided_space_hotkey_suggestion("LAlt+Space"), None);
-        assert_eq!(sided_space_hotkey_suggestion("RCtrl+Space"), None);
-        assert_eq!(sided_space_hotkey_suggestion("Ctrl+Shift+Space"), None);
-    }
-}
-
-/// 判定热键绑定字符串是否为「裸单键」（无修饰键且非 `Double+` 双击修饰键）
-pub(super) fn is_bare_single_key_hotkey(combo: &str) -> bool {
-    let trimmed = combo.trim();
-    if trimmed.is_empty() || trimmed.contains('+') {
-        return false;
-    }
-    let low = trimmed.to_ascii_lowercase();
-    !matches!(
-        low.as_str(),
-        "ctrl" | "control" | "lctrl" | "rctrl" | "alt" | "lalt" | "ralt"
-            | "shift" | "lshift" | "rshift" | "win" | "lwin" | "rwin"
-            | "meta" | "super" | "double"
-    )
-}
-
-/// 若热键为未限定左右侧别的 `Alt+Space` / `Ctrl+Space`，返回一键切换至左侧修饰键的建议三元组
-pub(super) fn sided_space_hotkey_suggestion(
-    combo: &str,
-) -> Option<(&'static str, &'static str, &'static str)> {
-    match combo.trim().to_ascii_lowercase().as_str() {
-        "alt+space" => Some((
-            "LAlt+Space",
-            "仅限左 Alt (LAlt+Space)",
-            "Left Alt only (LAlt+Space)",
-        )),
-        "ctrl+space" => Some((
-            "LCtrl+Space",
-            "仅限左 Ctrl (LCtrl+Space)",
-            "Left Ctrl only (LCtrl+Space)",
-        )),
-        _ => None,
     }
 }

@@ -1666,5 +1666,11 @@
   "Smart trim extra spaces": "Hapus spasi berlebih secara cerdas",
   "Convert Simplified/Traditional Chinese": "Konversi Mandarin Sederhana/Tradisional",
   "Find & Regex Replace (Ctrl+F)": "Cari & Ganti Regex (Ctrl+F)",
-  "查找替换||Replace": "Ganti"
+  "查找替换||Replace": "Ganti",
+  "NiuTrans": "NiuTrans",
+  "Baidu Translate": "Baidu Translate",
+  "Tencent TMT": "Tencent TMT",
+  "Volcengine Translate": "Volcengine Translate",
+  "Azure Translator": "Azure Translator",
+  "OpenAI-Compatible": "Kompatibel OpenAI"
 }

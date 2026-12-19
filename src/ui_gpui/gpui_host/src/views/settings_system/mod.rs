@@ -30,13 +30,13 @@ pub(in self) use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 pub(in self) use tools3000_settings_model::{
     default_value, find_setting_by_id, group_hotkey_names, hotkey_supports_app_exclusion,
     normalize_plugin_id, resolve_domain_value, resolve_hotkey_display_name, HotkeyDomainId,
-    SettingsViewMode, HOTKEY_DOMAIN_SPECS,
+    SettingDef, SettingsViewMode, HOTKEY_DOMAIN_SPECS,
 };
 pub(in self) use tools3000_win32_shell::probe_backdrop_capabilities;
 
 pub(in self) use super::{
-    fmt_bilingual, format_bytes_human, selectable_chip, std_button, ActiveModal, LazyInputSlot,
-    SettingsAppView,
+    fmt_bilingual, format_bytes_human, icon_button, selectable_chip, std_button, ActiveModal,
+    LazyInputSlot, SettingsAppView,
 };
 pub(in self) use crate::assets_icons::lucide_svg;
 pub(in self) use crate::host_router::is_ipc_connected;
@@ -47,7 +47,8 @@ pub(in self) use crate::theme_bridge::{
 };
 pub(in self) use crate::ui_primitives::{
     app_icon_badge, closing_motto_banner, elevated_card, flat_divider, get_cached_process_icon,
-    gradient_hero_card, hotkey_exclusion_trigger, hotkey_recorder_slot, inset_nav_row, kbd_cap,
+    gradient_hero_card, hotkey_empty_prompt, hotkey_exclusion_trigger, hotkey_recorder_slot,
+    hotkey_recording_prompt, inset_nav_row, kbd_cap,
     kbd_combo, material_preview_swatch, notice_banner, section_heading, segmented_item,
     segmented_track, status_pill, t3k_btn_icon, tools3000_brand_logo_framed,
     truncated_text_with_tooltip, TypographyExt, BTN_H_COMPACT, BTN_H_STANDARD,
@@ -63,6 +64,10 @@ mod hotkeys;
 mod performance;
 mod plugins;
 mod workflows;
+
+pub(in crate::views::settings_view) use hotkeys::{
+    is_bare_single_key_hotkey, sided_space_hotkey_suggestion,
+};
 
 /// 支持动态多语言 Tooltip 的扁平删除按钮
 fn sys_flat_trash_button(
