@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use tools3000_settings_model::region::RegionProfile;
 use super::ocr_translate_catalog::*;
 
 impl SettingsAppView {
@@ -14,7 +15,7 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let locale = i18n::locale_code();
+        let region = RegionProfile::from_general(self.domains.get("general"));
         let tr = self.domains.get("translate").cloned();
         let profiles = parse_translate_profiles(tr.as_ref());
         let active_profile_id = tr
@@ -69,12 +70,6 @@ impl SettingsAppView {
             .get("tr_editing_profile_id")
             .cloned()
             .unwrap_or_default();
-        let locale_badge = if is_zh_cn_locale(&locale) {
-            i18n::t_or_str("", "已按简体中文优化排序", "Sorted for Simplified Chinese")
-        } else {
-            i18n::t_or_str("", "已按当前语言智能排序", "Sorted for current locale")
-        };
-
         let mut card = elevated_card(pal)
             .p(px(16.0))
             .gap(px(12.0))
@@ -106,8 +101,7 @@ impl SettingsAppView {
                                     &[("count", &profiles.len().to_string())],
                                 ),
                                 pal,
-                            ))
-                            .child(micro_tag(locale_badge, false, pal)),
+                            )),
                     )
                     .child(
                         std_button(
@@ -132,7 +126,7 @@ impl SettingsAppView {
 
         // 1. 页内分组添加翻译服务面板
         if picker_open {
-            card = card.child(self.render_translate_add_picker(&locale, &profiles, &active_profile_id, pal, is_narrow, window, cx));
+            card = card.child(self.render_translate_add_picker(region, &profiles, &active_profile_id, pal, is_narrow, window, cx));
         }
 
         // 2. 已配置服务卡片列表
@@ -163,7 +157,7 @@ impl SettingsAppView {
             for prof in &profiles {
                 let is_active = !active_profile_id.is_empty() && active_profile_id == prof.id;
                 let is_editing = editing_id == prof.id;
-                let badge = profile_badge_label(prof, &locale);
+                let badge = profile_badge_label(prof, region);
                 let kind_lbl = profile_kind_label(&prof.kind);
                 let test_flag_key = format!("tr_prof_testing:{}", prof.id);
                 let test_res_key = format!("tr_prof_test_res:{}", prof.id);
@@ -778,11 +772,11 @@ impl SettingsAppView {
         )
     }
 
-    /// 渲染页内「+ 添加翻译服务」分组面板（按 16 语种智能排序 + 实时关键词筛选）
+    /// 渲染页内「+ 添加翻译服务」分组面板（按地区偏好排序 + 实时关键词筛选）
     #[allow(clippy::too_many_arguments)]
     fn render_translate_add_picker(
         &mut self,
-        locale: &str,
+        region: RegionProfile,
         existing_profiles: &[TranslateProfileItem],
         active_profile_id: &str,
         pal: GpuiPalette,
@@ -801,9 +795,9 @@ impl SettingsAppView {
             cx,
         );
         let query = search_inp.read(cx).value().trim().to_string();
-        let groups = grouped_service_catalog_for_locale(locale, &query);
+        let groups = grouped_service_catalog_for_region(region, &query);
         let existing_ids: Vec<String> = existing_profiles.iter().map(|p| p.id.clone()).collect();
-        let zh_cn = is_zh_cn_locale(locale);
+        let zh_cn = region == RegionProfile::MainlandChina;
 
         let mut panel = v_flex()
             .w_full()

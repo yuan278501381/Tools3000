@@ -471,6 +471,12 @@ const FULLSCREEN_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "gesture_only", label_key: "", fallback_zh: "仅避让手势", fallback_en: "Gestures Only" },
     ChoiceOption { value: "off", label_key: "", fallback_zh: "关闭避让", fallback_en: "Off" },
 ];
+const REGION_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "auto", label_key: "general.regionAuto", fallback_zh: "跟随系统地区", fallback_en: "System region" },
+    ChoiceOption { value: "global", label_key: "general.regionGlobal", fallback_zh: "全球通用", fallback_en: "Global" },
+    ChoiceOption { value: "CN", label_key: "general.regionChina", fallback_zh: "中国大陆", fallback_en: "Mainland China" },
+    ChoiceOption { value: "JP", label_key: "general.regionJapan", fallback_zh: "日本", fallback_en: "Japan" },
+];
 /// 对齐 UiI18n.h 的 auto + 16 官方语种
 const UI_LANGUAGE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "auto", label_key: "", fallback_zh: "跟随系统语言", fallback_en: "Follow System" },
@@ -1039,6 +1045,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("gen-fullscreen", "general", "", "启动与运行权限", "Startup & Privilege", SettingLevel::Essential, "general", "fullscreenMode", "general.updateSettings", "\"smart\"", FULLSCREEN_CHOICES, "全屏游戏自动避让策略", "Fullscreen Game Auto-Yield", "智能避让模式下，全屏游戏自动静默鼠标手势与裸单键热键（保留组合键截图与 PPT 演示）；严格全避让静默全部热键；可在每条热键右侧避让弹窗内单独勾选「全屏强制生效」", "Smart mode pauses gestures & bare single-key hotkeys in fullscreen games while keeping modifier shortcuts & PPT working; Strict pauses all hotkeys; per-shortcut exemptions can be toggled in each shortcut's exclusion dialog", "fullscreen game dnd ppt quanping youxi birang"),
 
     def_choice!("gen-language", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Essential, "general", "language", "general.updateSettings", "\"auto\"", UI_LANGUAGE_CHOICES, "界面显示语言", "Interface Language", "默认跟随 Windows 系统语言，支持 16 官方语种即时切换无需重启", "Follow system display language or pick from 16 official locales", "language locale i18n yuyan"),
+    def_choice!("gen-region", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Essential, "general", "regionPreference", "general.updateSettings", "\"auto\"", REGION_CHOICES, "地区偏好", "Region preference", "调整翻译服务推荐顺序和搜索示例，保留已配置的服务", "Adjust translation suggestions and search examples while keeping configured services", "region country localization diqu"),
     def_choice!("gen-ui-scale", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Essential, "general", "uiScale", "general.updateSettings", "\"auto\"", UI_SCALE_CHOICES, "全局界面缩放比例", "Global Interface Scale", "统一调节设置中心、命令面板、待办清单、剪贴板、窗口管理与截图工具栏的整体显示大小（支持高分屏智能放大）", "Uniformly scale Settings, Command Palette, To Do, Clipboard, Window Kit, and capture toolbars (with automatic HiDPI comfort boost)", "scale zoom dpi hidpi size suofang gaofenshu daxiao ziti"),
     def_choice!("gen-font", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Advanced, "general", "fontFamily", "general.updateSettings", "\"auto\"", FONT_CHOICES, "界面显示字体", "Interface Font", "默认使用内置单文件思源黑体 500，防系统残缺字体劫持", "Defaults to bundled Noto Sans SC 500", "font typography noto ziti"),
     def_choice!("gen-tray-theme", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Standard, "general", "trayIconTheme", "general.updateSettings", "\"system\"", TRAY_THEME_CHOICES, "托盘图标风格", "Tray Icon Style", "自定义系统托盘区图标的明暗与配色形态", "Customize tray icon appearance", "tray icon theme tuopan tubiao"),
