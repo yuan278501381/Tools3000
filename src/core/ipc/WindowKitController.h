@@ -195,6 +195,9 @@ public:
     /// 构建出厂默认 WindowManagerSettings JSON（全开关默认 false + 6 大参数化模板）
     static nlohmann::json buildDefaultSettingsJson();
 
+    /// 规范化加载/更新后的 snapZones 布局与绑定引用（供持久化加载、设置更新与单元测试复用）
+    static void normalizeLoadedSnapZonesSettings(nlohmann::json& snapZones);
+
     /// 判断给定配置对象是否需要拉起子进程（enabled && 至少 1 个 features.* 为 true）
     static bool hasAnyActiveFeature(bool masterEnabled, const nlohmann::json& settings) noexcept;
 

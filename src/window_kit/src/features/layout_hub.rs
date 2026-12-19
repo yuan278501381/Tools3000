@@ -757,6 +757,8 @@ pub fn duplicate_layout_in_config(
     Some(new_id)
 }
 
+/// 删除自定义布局（系统预制内置模板受保护不可删除）：
+/// 同步清理指向该布局的显示器/虚拟桌面绑定，并回退 activeLayoutId。
 pub fn delete_custom_layout_in_config(layout_id: &str, cfg: &mut WindowKitConfig) -> bool {
     let is_custom = cfg
         .find_layout(layout_id)
@@ -770,7 +772,12 @@ pub fn delete_custom_layout_in_config(layout_id: &str, cfg: &mut WindowKitConfig
         .monitor_bindings
         .retain(|b| b.layout_id != layout_id);
     if cfg.snap_zones.active_layout_id == layout_id {
-        cfg.snap_zones.active_layout_id = "template_priority_grid".to_string();
+        cfg.snap_zones.active_layout_id = cfg
+            .snap_zones
+            .layouts
+            .first()
+            .map(|l| l.id.clone())
+            .unwrap_or_default();
     }
     true
 }
