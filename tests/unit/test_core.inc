@@ -14656,6 +14656,41 @@ TEST(ActionPipelineWorkflowTest, DryRunTextStepsPdfNewlinesUrlExtractAndBase64) 
     EXPECT_EQ(badB64Res.error, "invalid_base64");
 }
 
+TEST(UpdateCheckerTest, ProbePrefersMeasuredThroughputOverFastHeaders) {
+    using tools3000::core::UpdateChecker;
+    const std::string github = "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.8/Tools3000-v1.7.8-Setup.exe";
+    const auto mirror = UpdateChecker::buildCandidateMirrorDownloadUrl("v1.7.8", "Tools3000-v1.7.8-Setup.exe");
+    const auto ranked = UpdateChecker::rankDownloadCandidates(github, mirror, true, {
+        {mirror, true, true, 206, 49824240, 45, 80000},
+        {github, false, true, 200, 49824240, 280, 5000000}});
+    ASSERT_EQ(2u, ranked.size());
+    EXPECT_EQ(github, ranked.front().url);
+}
+
+TEST(UpdateCheckerTest, SlowTransferNeedsSustainedEvidenceAndUsefulAlternative) {
+    using namespace tools3000::core::download;
+    SpeedMonitor m;
+    EXPECT_FALSE(m.shouldSwitch(4000, 64000, 8000000, 500000));
+    EXPECT_FALSE(m.shouldSwitch(8000, 1064000, 7000000, 500000));
+    EXPECT_FALSE(m.shouldSwitch(12000, 1128000, 6936000, 500000));
+    EXPECT_TRUE(m.shouldSwitch(16000, 1192000, 6872000, 500000));
+    EXPECT_FALSE(m.shouldSwitch(20000, 1256000, 400000, 500000));
+    EXPECT_FALSE(m.shouldSwitch(24000, 1320000, 6000000, 20000));
+}
+
+TEST(UpdateCheckerTest, CrossSourceRequiresHashSizeAndExactRange) {
+    using namespace tools3000::core::download;
+    EXPECT_TRUE(canReusePartial(true, true, 100, 100));
+    EXPECT_FALSE(canReusePartial(false, true, 100, 100));
+    EXPECT_FALSE(canReusePartial(true, false, 100, 100));
+    EXPECT_FALSE(canReusePartial(true, true, 101, 100));
+    EXPECT_FALSE(canReusePartial(true, true, 0, 0));
+    EXPECT_TRUE(matchesResumeRange(10, 100, 10, 99, 100));
+    EXPECT_FALSE(matchesResumeRange(10, 100, 9, 99, 100));
+    EXPECT_FALSE(matchesResumeRange(10, 100, 10, 98, 100));
+    EXPECT_FALSE(matchesResumeRange(10, 100, 10, 100, 101));
+}
+
 TEST(UpdateCheckerTest, R2MirrorWhitelistCandidateRankingAndZeroTrustIntegrityVerification) {
     using tools3000::core::DownloadSourceProbe;
     using tools3000::core::UpdateChecker;
