@@ -101,15 +101,14 @@ Welcome to **Tools3000 v1.7.9** (compared against **v1.7.8**). This release intr
 - **标准安装版手动覆盖**：下载下方 `Tools3000-v1.7.9-Setup.exe` 直接运行覆盖安装；
 - **绿色便携版手动覆盖**：下载 `Tools3000-v1.7.9-win-x64-portable.zip` 解压覆盖程序目录（保留 `data/` 目录配置与数据）；
 - **Scoop 用户**：在终端执行 `scoop update tools3000`。
-
 ---
 
 ### 文件完整性校验与安全查验 (SHA-256 / VirusTotal)
 
 | 发布文件 | SHA-256 | 安全检测 |
 | :--- | :--- | :--- |
-| `Tools3000-v1.7.9-Setup.exe` | `PENDING_SHA256` | 待发版回写 |
-| `Tools3000-v1.7.9-win-x64-portable.zip` | `PENDING_SHA256` | 待发版回写 |
+| `Tools3000-v1.7.9-Setup.exe` | `30e95a4723854e42650f00cff23132943203803af4e2e3d160eca836d7b80da5` | [VirusTotal 查验](https://www.virustotal.com/gui/file/30e95a4723854e42650f00cff23132943203803af4e2e3d160eca836d7b80da5) |
+| `Tools3000-v1.7.9-win-x64-portable.zip` | `15580a9680146abc32b845e9532076b6cb8cb87acc1e3fbf6949f97d85ebb3de` | [VirusTotal 查验](https://www.virustotal.com/gui/file/15580a9680146abc32b845e9532076b6cb8cb87acc1e3fbf6949f97d85ebb3de) |
 
 下载后可在 PowerShell 中快速核对本地文件哈希：
 
