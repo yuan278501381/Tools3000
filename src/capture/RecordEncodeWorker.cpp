@@ -124,7 +124,31 @@ struct RecInitWire {
     int32_t audioSampleRate = 48000;
     int32_t audioChannels = 2;
     uint64_t frameSlotBytes = 0;
+    int32_t encoderMode = 0;
+    int32_t reserved = 0;
 };
+
+struct RecProbeStatusSlot {
+    char activeCodec[48]{};
+};
+
+inline void writeActiveProbeCodec(RecProbeStatusSlot* slot, const char* codecName) noexcept {
+    if (!slot) return;
+    std::memset(slot->activeCodec, 0, sizeof(slot->activeCodec));
+    if (codecName && codecName[0] != '\0') {
+        const size_t n = (std::min)(std::strlen(codecName), sizeof(slot->activeCodec) - 1);
+        std::memcpy(slot->activeCodec, codecName, n);
+    }
+    MemoryBarrier();
+}
+
+inline std::string readActiveProbeCodec(const RecProbeStatusSlot* slot) {
+    if (!slot) return {};
+    MemoryBarrier();
+    char buf[48]{};
+    std::memcpy(buf, slot->activeCodec, sizeof(buf) - 1);
+    return std::string(buf);
+}
 
 struct RecInitReplyWire {
     int32_t ok = 0;
@@ -157,9 +181,7 @@ struct RecAckWire {
 };
 
 bool isHwEncoderName(const char* name) {
-    if (!name) return false;
-    return std::strstr(name, "_nvenc") || std::strstr(name, "_qsv") ||
-           std::strstr(name, "_amf") || std::strstr(name, "_mf");
+    return name && isHardwareEncoderCodecName(name);
 }
 
 void addUniqueCodec(std::vector<const AVCodec*>& list, const AVCodec* c) {
@@ -170,29 +192,20 @@ void addUniqueCodec(std::vector<const AVCodec*>& list, const AVCodec* c) {
     list.push_back(c);
 }
 
-std::vector<const AVCodec*> buildVideoCandidates(RecordFormat fmt, int width, int height) {
+std::vector<const AVCodec*> buildVideoCandidates(
+    RecordFormat fmt,
+    int width,
+    int height,
+    RecordEncoderMode encoderMode,
+    const std::string& blockedCodecsCsv) {
     std::vector<const AVCodec*> codecs;
-    const int64_t totalAreaPx = static_cast<int64_t>(width) * static_cast<int64_t>(height);
-    if (fmt == RecordFormat::MP4_H264) {
-        for (const char* name : {"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf",
-                                 "libx264", "libopenh264", "mpeg4"}) {
-            addUniqueCodec(codecs, avcodec_find_encoder_by_name(name));
-        }
-        if (totalAreaPx > (1920LL * 1200LL)) {
-            if (const AVCodec* hevcMf = avcodec_find_encoder_by_name("hevc_mf")) {
-                auto posIt = std::find_if(codecs.begin(), codecs.end(), [](const AVCodec* c) {
-                    return c && (std::strcmp(c->name, "libx264") == 0 || std::strcmp(c->name, "libopenh264") == 0);
-                });
-                codecs.insert(posIt, hevcMf);
-            }
-        }
-    } else if (fmt == RecordFormat::MP4_H265) {
-        for (const char* name : {"hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf",
-                                 "libx265", "mpeg4"}) {
-            addUniqueCodec(codecs, avcodec_find_encoder_by_name(name));
-        }
-    } else if (fmt == RecordFormat::WebM_VP9) {
-        addUniqueCodec(codecs, avcodec_find_encoder_by_name("libvpx-vp9"));
+    const auto gpu = detectPrimaryGpuIdentity();
+    const auto blocked = splitCsvTokens(blockedCodecsCsv);
+    const auto names = buildOrderedEncoderCandidateNames(fmt, width, height, encoderMode, gpu.vendor, blocked);
+    for (const auto& name : names) {
+        addUniqueCodec(codecs, avcodec_find_encoder_by_name(name.c_str()));
+    }
+    if (fmt == RecordFormat::WebM_VP9 && codecs.empty()) {
         addUniqueCodec(codecs, avcodec_find_encoder(AV_CODEC_ID_VP9));
     }
     return codecs;
@@ -244,14 +257,22 @@ public:
         cleanup(ignored);
     }
 
-    bool init(const RecInitWire& cfg, const std::string& outputPathUtf8, RecInitReplyWire& reply, std::string& encName, std::string& audioEncName) {
+    bool init(
+        const RecInitWire& cfg,
+        const std::string& outputPathUtf8,
+        const std::string& blockedCodecsCsv,
+        RecProbeStatusSlot* probeSlot,
+        RecInitReplyWire& reply,
+        std::string& encName,
+        std::string& audioEncName) {
         const auto fmt = static_cast<RecordFormat>(cfg.format);
         const char* fmtName = (fmt == RecordFormat::WebM_VP9) ? "webm" : "mp4";
         if (avformat_alloc_output_context2(&m_fmtCtx, nullptr, fmtName, outputPathUtf8.c_str()) < 0 || !m_fmtCtx) {
             return false;
         }
 
-        const auto candidates = buildVideoCandidates(fmt, cfg.width, cfg.height);
+        const auto mode = static_cast<RecordEncoderMode>(cfg.encoderMode);
+        const auto candidates = buildVideoCandidates(fmt, cfg.width, cfg.height, mode, blockedCodecsCsv);
         if (candidates.empty()) return false;
 
         const int64_t totalAreaPx = static_cast<int64_t>(cfg.width) * static_cast<int64_t>(cfg.height);
@@ -318,7 +339,15 @@ public:
                     attempt->rc_buffer_size = static_cast<int>((std::min<int64_t>)(targetBitrate * 2, 120'000'000LL));
                 }
 
+                writeActiveProbeCodec(probeSlot, candidate->name);
+                const auto openStart = std::chrono::steady_clock::now();
+                LOG_INFO("RecordEncodeWorker: probing codec={} (pass={}, {}x{}@{})",
+                         candidate->name, mfPass, cfg.width, cfg.height, cfg.fps);
                 int ret = avcodec_open2(attempt, candidate, nullptr);
+                const auto openElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - openStart).count();
+                LOG_INFO("RecordEncodeWorker: codec={} open ret={} elapsedMs={}",
+                         candidate->name, ret, openElapsedMs);
                 if (ret >= 0 && mediaFoundation &&
                     (attempt->flags & AV_CODEC_FLAG_GLOBAL_HEADER) &&
                     attempt->extradata_size <= 0) {
@@ -413,6 +442,7 @@ public:
             }
             if (chosen && ctx) break;
         }
+        writeActiveProbeCodec(probeSlot, "");
         if (!chosen || !ctx) return false;
         m_videoCtx = ctx;
 
@@ -748,6 +778,15 @@ bool RecordEncodeWorkerClient::start(
         return false;
     }
 
+    const std::wstring probeShmName = worker::makeLocalObjectName(L"RecProbe");
+    worker::ScopedHandle probeShm(CreateFileMappingW(
+        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(RecProbeStatusSlot), probeShmName.c_str()));
+    worker::ScopedMapView probeView(probeShm
+        ? MapViewOfFile(probeShm.get(), FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RecProbeStatusSlot))
+        : nullptr);
+    auto* probeSlot = probeView ? reinterpret_cast<RecProbeStatusSlot*>(probeView.bytes()) : nullptr;
+    if (probeSlot) std::memset(probeSlot, 0, sizeof(RecProbeStatusSlot));
+
     RecCmdHeader cmd{};
     cmd.command = static_cast<uint32_t>(RecCommand::Init);
     RecInitWire initWire{};
@@ -760,13 +799,17 @@ bool RecordEncodeWorkerClient::start(
     initWire.audioSampleRate = cfg.audioSampleRate;
     initWire.audioChannels = cfg.audioChannels;
     initWire.frameSlotBytes = static_cast<uint64_t>(slotBytes);
+    initWire.encoderMode = static_cast<int32_t>(cfg.encoderMode);
 
     const std::string shmNameUtf8 = tools3000::core::WinUtils::wstringToUtf8(shmName);
+    const std::string probeShmNameUtf8 = tools3000::core::WinUtils::wstringToUtf8(probeShmName);
     if (!worker::writePod(pipeServer.get(), cmd, /*overlapped=*/true) ||
         !worker::writePod(pipeServer.get(), initWire, /*overlapped=*/true) ||
         !worker::writeString(pipeServer.get(), shmNameUtf8, /*overlapped=*/true) ||
         !worker::writeString(pipeServer.get(), cfg.workingOutputPathUtf8, /*overlapped=*/true) ||
-        !worker::writeString(pipeServer.get(), cfg.traceId, /*overlapped=*/true)) {
+        !worker::writeString(pipeServer.get(), cfg.traceId, /*overlapped=*/true) ||
+        !worker::writeString(pipeServer.get(), probeShmNameUtf8, /*overlapped=*/true) ||
+        !worker::writeString(pipeServer.get(), cfg.blockedCodecsCsv, /*overlapped=*/true)) {
         outResult.error = "init_write_failed(err=" + std::to_string(GetLastError()) + ")";
         TerminateProcess(childProc.get(), 1);
         return false;
@@ -775,20 +818,23 @@ bool RecordEncodeWorkerClient::start(
     RecInitReplyWire reply{};
     std::string encName;
     std::string audioEncName;
+    const auto initDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kRecInitTimeoutMs);
     const bool readOk =
-        worker::readPod(pipeServer.get(), reply, /*overlapped=*/true, kRecInitTimeoutMs) &&
-        worker::readString(pipeServer.get(), encName, /*overlapped=*/true, kRecInitTimeoutMs) &&
-        worker::readString(pipeServer.get(), audioEncName, /*overlapped=*/true, kRecInitTimeoutMs);
+        worker::readPod(pipeServer.get(), reply, /*overlapped=*/true, remainingDeadlineMs(initDeadline)) &&
+        worker::readString(pipeServer.get(), encName, /*overlapped=*/true, remainingDeadlineMs(initDeadline)) &&
+        worker::readString(pipeServer.get(), audioEncName, /*overlapped=*/true, remainingDeadlineMs(initDeadline));
     if (!readOk || reply.ok == 0) {
         const DWORD readErr = GetLastError();
         DWORD childExit = STILL_ACTIVE;
         GetExitCodeProcess(childProc.get(), &childExit);
         if (!readOk) {
             outResult.timedOutOrCrashed = true;
+            outResult.hungCodecName = readActiveProbeCodec(probeSlot);
             const bool timedOut =
                 (readErr == ERROR_TIMEOUT || readErr == WAIT_TIMEOUT || childExit == STILL_ACTIVE);
             outResult.error = (timedOut ? "init_timeout(childExit=" : "init_eof(childExit=")
-                + std::to_string(childExit) + ",err=" + std::to_string(readErr) + ")";
+                + std::to_string(childExit) + ",err=" + std::to_string(readErr)
+                + (outResult.hungCodecName.empty() ? "" : ",codec=" + outResult.hungCodecName) + ")";
         } else {
             outResult.error = "worker_init_rejected(childExit=" + std::to_string(childExit) + ")";
         }
@@ -1008,10 +1054,14 @@ int runRecordEncodeWorkerProcess(int argc, const wchar_t* const* argv) {
             std::string shmNameUtf8;
             std::string outPathUtf8;
             std::string traceId;
+            std::string probeShmNameUtf8;
+            std::string blockedCodecsCsv;
             if (!worker::readPod(pipe.get(), initWire, /*overlapped=*/false) ||
                 !worker::readString(pipe.get(), shmNameUtf8, /*overlapped=*/false) ||
                 !worker::readString(pipe.get(), outPathUtf8, /*overlapped=*/false) ||
-                !worker::readString(pipe.get(), traceId, /*overlapped=*/false)) {
+                !worker::readString(pipe.get(), traceId, /*overlapped=*/false) ||
+                !worker::readString(pipe.get(), probeShmNameUtf8, /*overlapped=*/false) ||
+                !worker::readString(pipe.get(), blockedCodecsCsv, /*overlapped=*/false)) {
                 break;
             }
             if (!traceId.empty()) {
@@ -1023,12 +1073,18 @@ int runRecordEncodeWorkerProcess(int argc, const wchar_t* const* argv) {
             if (shm && slotBytes > 0) {
                 shmView.reset(MapViewOfFile(shm.get(), FILE_MAP_READ, 0, 0, static_cast<SIZE_T>(slotBytes)));
             }
+            const std::wstring probeNameW = tools3000::core::WinUtils::utf8ToWstring(probeShmNameUtf8);
+            worker::ScopedHandle probeShm(probeNameW.empty() ? nullptr : OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, probeNameW.c_str()));
+            worker::ScopedMapView probeView(probeShm
+                ? MapViewOfFile(probeShm.get(), FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RecProbeStatusSlot))
+                : nullptr);
+            auto* probeSlot = probeView ? reinterpret_cast<RecProbeStatusSlot*>(probeView.bytes()) : nullptr;
 
             RecInitReplyWire reply{};
             std::string encName;
             std::string audioEncName;
             if (shmView) {
-                session.init(initWire, outPathUtf8, reply, encName, audioEncName);
+                session.init(initWire, outPathUtf8, blockedCodecsCsv, probeSlot, reply, encName, audioEncName);
             }
             if (!worker::writePod(pipe.get(), reply, /*overlapped=*/false) ||
                 !worker::writeString(pipe.get(), encName, /*overlapped=*/false) ||

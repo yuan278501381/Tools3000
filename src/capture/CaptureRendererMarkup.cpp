@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureRendererInternal.h"
+#include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/MarkupCurveGeometry.h"
 #include "capture/MarkupCurvedText.h"
@@ -934,19 +935,19 @@ void CaptureRenderer::drawGlassPanel(const D2D1_RECT_F& rect, float radius, bool
 }
 
 void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
-    if (!m_renderTarget || state.loupeToastUntil == 0 || state.loupeToastMessage.empty()) {
-        return;
-    }
     const DWORD now = GetTickCount();
-    if (now >= state.loupeToastUntil) {
-        return;
-    }
+    const bool adding = state.collage.ctrlHeld && state.canStartCollage() &&
+        !state.toolbarCustomizer.visible && !state.isAdjustingSelection && !state.isDraggingToolbar;
+    if (!m_renderTarget || (!adding && (state.loupeToastMessage.empty() ||
+        state.loupeToastUntil == 0 || now >= state.loupeToastUntil))) return;
 
     const float scale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
     const bool isDark = FloatingGlassBar::isEffectiveDarkMode();
     IDWriteTextFormat* toastFmt = m_hudPrimaryFormat ? m_hudPrimaryFormat.Get() : m_infoTextFormat.Get();
-    const std::wstring cleanMsg = std::wstring(
-        tools3000::ui::ToastStyle::stripMachineStatusPrefix(state.loupeToastMessage));
+    const std::wstring cleanMsg = adding
+        ? std::wstring(tools3000::core::trWCstr(L"多区拼图", L"Collage")) + L"  ·  " +
+              tools3000::core::trWCstr(L"在选区外拖动", L"Drag outside the selection")
+        : std::wstring(tools3000::ui::ToastStyle::stripMachineStatusPrefix(state.loupeToastMessage));
     if (cleanMsg.empty()) {
         return;
     }
@@ -1037,7 +1038,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
     // 3. 淡出透明度计算 (最后 300ms 线性淡出)
     const DWORD remaining = state.loupeToastUntil - now;
     float alpha = 1.0f;
-    if (remaining < 300) {
+    if (!adding && remaining < 300) {
         alpha = static_cast<float>(remaining) / 300.0f;
     }
 
@@ -1093,7 +1094,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
         m_renderTarget->PopLayer();
     }
 
-    if (m_hwnd && now < state.loupeToastUntil) {
+    if (!adding && m_hwnd && now < state.loupeToastUntil) {
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 }

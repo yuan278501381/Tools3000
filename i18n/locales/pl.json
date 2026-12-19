@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "Wykluczone {{drives}}",
     "search_file_not_found_notice": "Nie znaleziono lub przeniesiono plik: {{name}}",
     "search_reveal_failed_notice": "Nie udało się wskazać pliku: {{name}}",
-    "search_open_failed_notice": "Nie udało się otworzyć pliku: {{name}}"
+    "search_open_failed_notice": "Nie udało się otworzyć pliku: {{name}}",
+    "rec_encoder_policy_title": "Polityka kodera wideo",
+    "rec_encoder_policy_desc": "Automatycznie wybiera akcelerację sprzętową i zapamiętuje zawieszenia; Tylko programowy uruchamia się od razu",
+    "rec_encoder_mode_auto": "Auto (zalecane)",
+    "rec_encoder_mode_hardware": "Tylko sprzętowy",
+    "rec_encoder_mode_software": "Tylko programowy",
+    "rec_encoder_mode_switched": "Zaktualizowano politykę kodera",
+    "rec_encoder_reset_cache_btn": "Ponownie wykryj kodery sprzętowe",
+    "rec_encoder_reset_cache_toast": "Wyczyszczono pamięć podręczną; kolejne nagranie ponownie wykryje kodery",
+    "rec_encoder_h265_note": "Uwaga: MP4 (H.265) wymaga kodowania GPU; wbudowany koder programowy to libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

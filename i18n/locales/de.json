@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "Ausgeschlossen {{drives}}",
     "search_file_not_found_notice": "Datei nicht gefunden oder verschoben: {{name}}",
     "search_reveal_failed_notice": "Datei konnte nicht angezeigt werden: {{name}}",
-    "search_open_failed_notice": "Datei konnte nicht geöffnet werden: {{name}}"
+    "search_open_failed_notice": "Datei konnte nicht geöffnet werden: {{name}}",
+    "rec_encoder_policy_title": "Video-Encoder-Richtlinie",
+    "rec_encoder_policy_desc": "Bevorzugt Hardwarebeschleunigung und merkt sich Zeitüberschreitungen; Nur Software startet sofort",
+    "rec_encoder_mode_auto": "Auto (empfohlen)",
+    "rec_encoder_mode_hardware": "Nur Hardware",
+    "rec_encoder_mode_software": "Nur Software",
+    "rec_encoder_mode_switched": "Encoder-Richtlinie aktualisiert",
+    "rec_encoder_reset_cache_btn": "Hardware-Encoder neu prüfen",
+    "rec_encoder_reset_cache_toast": "Encoder-Cache gelöscht; nächste Aufnahme prüft neu",
+    "rec_encoder_h265_note": "Hinweis: MP4 (H.265) erfordert GPU-Encoding; integrierter Software-Encoder ist libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

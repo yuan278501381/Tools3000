@@ -115,6 +115,10 @@ private:
 
     LRESULT handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     bool handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM pos);
+    bool updateCollageHoverCursor(POINT point);
+    void handleCollageKeyTransition(UINT msg, WPARAM wParam);
+    bool collageCtrlPressed(WPARAM flags) const;
+    bool tryStartCollageFromPointer(POINT point, WPARAM wParam);
     void startCollage(const POINT* dragOrigin);
     LRESULT handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -126,6 +130,8 @@ private:
     WindowElementDetector m_elementDetector;
     HWND m_lastDetectedTopHwnd = nullptr;
     HMONITOR m_lastDpiMonitor = nullptr;
+    HMONITOR m_collageCursorMonitor = nullptr;
+    HCURSOR m_collageCrosshair = nullptr; // borrowed from the F1 cursor cache
     POINT m_lastDetectScreenPt{INT_MIN, INT_MIN};
     bool m_hasAsyncRefinedActive = false;
     bool m_awaitingCrossWindowFirstAsync = false;

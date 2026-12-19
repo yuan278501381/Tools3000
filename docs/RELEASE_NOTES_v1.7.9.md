@@ -28,6 +28,13 @@ Welcome to **Tools3000 v1.7.9** (compared against **v1.7.8**). This release intr
    - **Arke Official v1 Reveal-and-Select Integration**: Fixed **Open Containing Folder (`Ctrl+Enter` / context menu)** when Arke is configured or detected as the system default file manager—Tools3000 now sends Arke's official v1 `open` command with `select` to highlight the exact file (with launch-and-retry fallback) instead of opening only the parent directory. Search also waits for the backend result instead of dismissing the window or falsely reporting success when a file is missing or cannot be revealed.
    - **Single-Source Excluded-Drive Synchronization & Indicator**: Fixed a drift where an unconfigured `indexExcludeDrives` setting in `config.json` skipped syncing and left stale entries in the service-side `index_policy.json` (which could silently exclude `C:` from automatic indexing). The service policy now stays strictly synchronized with user settings, avoids redundant disk writes when unchanged, and displays a compact amber **Excluded** badge next to the Search result count whenever any drive is excluded.
 
+6. **Faster & Transparent Screen Recording Encoder Probing** (`#364`)
+   - **Single-Codec Heartbeat Circuit Breaker & GPU Vendor Pruning**: Isolated encoder workers now publish the active codec into shared memory before each `avcodec_open2` probe and enforce a single monotonic init deadline (eliminating stacked timeouts). If a specific GPU/MFT encoder hangs, only that codec is circuit-broken for 7 days (automatically cleared on driver or OS build change) instead of stalling every recording start by ~6 seconds. Cross-vendor encoders (e.g., `nvenc`/`qsv` on AMD GPUs) are pruned via DXGI `VendorId` before probing.
+   - **Unified Candidates, Fallback Notice & Encoder Policy Setting**: Unified candidate ordering across worker and in-process recording paths, added an explicit toast notice whenever H.265 falls back to compatible H.264 (`libx264`), and added **Video Encoder Policy** (`Auto` / `Hardware Only` / `Software Only`) plus a **Re-probe Hardware Encoders** button under Capture & Recording settings.
+
+7. **Multi-Region Collage `Ctrl` Hint & Drag Reliability**
+   - **Live `Ctrl` Hint, Capture Ordering & Self-Capture Guard**: Added real-time crosshair cursor and overlay cue updates when holding `Ctrl` outside an active selection, ordered `SetCapture` ahead of hint dismissal, switched to triple-signal `Ctrl` detection (`MK_CONTROL` / `GetKeyState` / `GetAsyncKeyState`), ignored self-targeted `WM_CAPTURECHANGED`, and added `[Collage]` diagnostic logging.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.9-Setup.exe` / `Tools3000-v1.7.9-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -55,6 +62,13 @@ Welcome to **Tools3000 v1.7.9** (compared against **v1.7.8**). This release intr
 ### 5. 修复「打开所在文件夹」定位选中与排除盘符双端撕裂
 - **Arke 官方 v1 协议精准高亮选中**：修复本机将 Arke 设为默认文件管理器时，从搜索点 **「打开所在文件夹（`Ctrl+Enter` / 右键菜单）」** 仅打开父目录而未选中目标文件的问题；现自动通过 Arke 官方 v1 集成协议携带 `select` 列表原地定位并高亮文件（未开窗时先拉起目录再轮询补发选中指令）。同时搜索前端不再盲目提前隐藏窗口或谎报成功，文件不存在或定位失败时保留搜索窗口并给出明确提示。
 - **根治 `index_policy.json` 残留误排除系统盘 + 界面可视化提示**：修复用户未显式配置 `/search/indexExcludeDrives` 时启动同步被跳过、导致服务侧 `index_policy.json` 旧残留长期误排除 `C:` 等磁盘的同步漏洞；服务侧策略更新同步变为幂等零冗余写盘，并在搜索结果总数旁对当前已排除的盘符显示轻量琥珀胶囊提示（点击直达索引设置）。
+
+### 6. 录屏编码器单候选熔断缓存、厂商剪枝与策略设置（`#364`）
+- **单候选共享内存心跳与 7 天持久化熔断**：短命编码子进程在每次 `avcodec_open2` 前向共享内存写入当前探测编码器名并打印 `probing codec=...` / `open ret=... elapsedMs=...` 诊断日志，同时父进程统一采用共享单调截止时间（杜绝多段 IPC 超时叠加）。若某显卡/MFT 编码器挂起，仅对该单候选熔断 7 天（显卡驱动或系统版本变化时自动失效重探），避免后续每次录屏启动反复卡顿约 6 秒；并通过 DXGI 主显卡 `VendorId` 提前剪枝无关厂商编码器（如 AMD 自动跳过 `nvenc`/`qsv`）。
+- **统一候选列表、降级透明提示与设置页控制**：统一子进程与进程内编码候选单一事实源；请求 `MP4 (H.265)` 被回退至兼容编码（如 `libx264`）时弹出明确提示；并在「截图与录屏 -> 录屏」页新增 **「视频编码器策略」**（`自动（推荐）` / `仅硬件` / `仅软件`）与 **「重新检测硬件编码器」** 按钮。
+
+### 7. 多区截图拼图 `Ctrl` 实时提示与框外拖拽加固
+- **实时光标/状态提示与捕获时序修复**：在选区外按住 `Ctrl` 时实时切换十字光标并显示拼图提示，修复焦点变化或取消时的 `Ctrl` 黏连；同时采用三重 `Ctrl` 检测（`MK_CONTROL` / `GetKeyState` / `GetAsyncKeyState`）、调整 `SetCapture` 与提示浮层隐藏顺序、忽略自身句柄触发的 `WM_CAPTURECHANGED` 并补充 `[Collage]` 结构化日志。
 
 ---
 

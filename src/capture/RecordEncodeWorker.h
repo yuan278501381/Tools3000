@@ -15,6 +15,7 @@
 
 #include "capture/CaptureBackend.h"
 #include "capture/CaptureWorkerCommon.h"
+#include "capture/RecordEncoderPolicy.h"
 #include "capture/ScreenRecorder.h"
 
 #include <cstdint>
@@ -34,12 +35,15 @@ struct RecordEncodeInitConfig {
     int audioChannels = 2;
     std::string workingOutputPathUtf8;
     std::string traceId;
+    RecordEncoderMode encoderMode = RecordEncoderMode::Auto;
+    std::string blockedCodecsCsv;
 };
 
 struct RecordEncodeInitResult {
     bool ok = false;
     bool timedOutOrCrashed = false;
     std::string encoderName;
+    std::string hungCodecName;
     bool hardwareEncoder = false;
     bool audioEnabled = false;
     std::string audioEncoderName;

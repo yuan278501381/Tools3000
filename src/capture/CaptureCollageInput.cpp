@@ -5,34 +5,122 @@
 #include <windowsx.h>
 #include "capture/CaptureInputInternal.h"
 #include "capture/ShortcutHintOverlay.h"
+#include "core/logger/Logger.h"
+#include "core/utils/DpiUtils.h"
 
 namespace tools3000::capture {
+
+bool CaptureInput::updateCollageHoverCursor(POINT point) {
+    if (!m_state->collage.active()) return false;
+    HCURSOR cursor = nullptr;
+    if (m_state->collage.hit(cv::Point(point.x, point.y)) >= 0) {
+        cursor = LoadCursorW(nullptr, IDC_HAND);
+    } else {
+        POINT screen = point;
+        const auto monitor = m_state->monitorCanvasRects.size() > 1 && ClientToScreen(m_hwnd, &screen)
+            ? MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST) : nullptr;
+        if (!m_collageCrosshair || monitor != m_collageCursorMonitor) {
+            const float scale = monitor
+                ? core::dpi::scaleForDpi(core::dpi::effectiveDpiForMonitor(monitor))
+                : m_state->dpiScale;
+            m_collageCursorMonitor = monitor;
+            m_collageCrosshair = getBeautifulCrosshairCursor(scale);
+        }
+        cursor = m_collageCrosshair;
+    }
+    if (!cursor) cursor = LoadCursorW(nullptr, IDC_ARROW);
+    if (cursor && GetCursor() != cursor) SetCursor(cursor);
+    ensureCursorVisible();
+    return true;
+}
+
+void CaptureInput::handleCollageKeyTransition(UINT msg, WPARAM wParam) {
+    auto& collage = m_state->collage;
+    if (!collage.enabled || collage.active()) return;
+    const bool ctrlKey = wParam == VK_CONTROL || wParam == VK_LCONTROL || wParam == VK_RCONTROL;
+    const bool down = ctrlKey && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+    const bool reset = msg == WM_KILLFOCUS || msg == WM_CANCELMODE ||
+        (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE) ||
+        (ctrlKey && (msg == WM_KEYUP || msg == WM_SYSKEYUP));
+    if ((down || reset) && collage.ctrlHeld != down) {
+        collage.ctrlHeld = down;
+        if (m_state->canStartCollage()) {
+            if (down || msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                updateHoverCursor(m_state->currentCursor);
+            m_renderer->invalidate();
+        }
+    }
+}
+
+bool CaptureInput::collageCtrlPressed(WPARAM flags) const {
+    const bool ctrlMsg = (flags & MK_CONTROL) != 0;
+    const bool ctrlThread = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool ctrlAsync = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    return m_state->collage.isCtrlPressed(ctrlMsg, ctrlThread, ctrlAsync);
+}
+
+bool CaptureInput::tryStartCollageFromPointer(POINT point, WPARAM wParam) {
+    if (!m_state || isPointInSelection(point) || !collageCtrlPressed(wParam)) return false;
+    if (!m_state->canStartCollage()) {
+        LOG_DEBUG("[Collage] Ctrl+drag blocked: enabled={} active={} mode={} hist={} long={} mark={} multi={} state={} elems={} activeElem={}",
+                  m_state->collage.enabled, m_state->collage.active(),
+                  static_cast<int>(m_state->mode), m_state->historyMode,
+                  m_state->isLongImageMode(), m_state->isMarking,
+                  m_state->isDrawingMultiPointLine, static_cast<int>(m_state->state.load()),
+                  m_state->markup.elementCount(), m_state->activeElement != nullptr);
+        return false;
+    }
+    startCollage(&point);
+    return m_state->collage.active();
+}
 
 void CaptureInput::startCollage(const POINT* dragOrigin) {
     auto& c = m_state->collage;
     const auto a = m_state->dragStart;
     const auto b = m_state->dragEnd;
+    const auto frame = m_state->frozenScreen.size();
+    const cv::Rect first = CaptureCollage::clipFirstRegion(
+        cv::Point(a.x, a.y), cv::Point(b.x, b.y), frame);
+    if (first.width < 2 || first.height < 2) {
+        LOG_DEBUG("[Collage] startCollage aborted: invalid first rect {}x{} in frame {}x{}",
+                  first.width, first.height, frame.width, frame.height);
+        return;
+    }
     c = {};
     c.enabled = true;
-    c.regions.emplace_back(cv::Point(a.x, a.y), cv::Point(b.x, b.y));
-    ShortcutHintOverlay::instance().hide();
+    c.regions.push_back(first);
     if (dragOrigin) {
+        m_state->currentCursor = *dragOrigin;
         c.start = c.end = cv::Point(dragOrigin->x, dragOrigin->y);
         c.dragging = true;
-        SetCapture(m_hwnd);
+        if (m_hwnd && GetCapture() != m_hwnd && IsWindow(m_hwnd)) {
+            SetCapture(m_hwnd);
+        }
     }
-    SetCursor(LoadCursor(nullptr, IDC_CROSS));
-    m_renderer->invalidate();
+    ShortcutHintOverlay::instance().hide();
+    m_collageCrosshair = nullptr;
+    updateHoverCursor(m_state->currentCursor);
+    if (m_renderer) {
+        m_renderer->invalidate();
+    }
+    LOG_DEBUG("[Collage] started via {}", dragOrigin ? "Ctrl+pointer" : "menu");
 }
 
 bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM pos) {
     auto& c = m_state->collage;
     const cv::Point pt(GET_X_LPARAM(pos), GET_Y_LPARAM(pos));
     const auto frame = m_state->frozenScreen.size();
+    const auto trackPointer = [&] {
+        m_state->currentCursor = {pt.x, pt.y};
+        c.hover = c.hit(pt);
+        updateHoverCursor(m_state->currentCursor);
+    };
     const auto refresh = [&] {
         if (!c.active()) {
             m_state->toolbarLayoutValid = false;
             syncShortcutHintContext();
+            if (msg != WM_CANCELMODE && msg != WM_CAPTURECHANGED)
+                updateHoverCursor(m_state->currentCursor);
         }
         m_renderer->invalidate();
     };
@@ -53,18 +141,18 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
     };
     switch (msg) {
     case WM_SETCURSOR:
-        SetCursor(LoadCursor(nullptr, c.hover >= 0 && !c.dragging ? IDC_HAND : IDC_CROSS));
-        return true;
-    case WM_MOUSEMOVE:
+        return false; // Normal mouse handling queries the current client position.
+    case WM_MOUSEMOVE: {
+        const int previous = c.hover;
+        trackPointer();
         if (c.dragging) {
             c.end = pt;
             refresh();
-        } else if (const int next = c.hit(pt); next != c.hover) {
-            c.hover = next;
-            SetCursor(LoadCursor(nullptr, next >= 0 ? IDC_HAND : IDC_CROSS));
+        } else if (previous != c.hover) {
             refresh();
         }
         return true;
+    }
     case WM_LBUTTONDBLCLK:
     case WM_LBUTTONDOWN:
         c.pressed = c.hit(pt);
@@ -73,7 +161,8 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
             c.dragging = true;
             c.rejected = false;
         }
-        SetCapture(hwnd);
+        if (GetCapture() != hwnd) SetCapture(hwnd);
+        trackPointer();
         refresh();
         return true;
     case WM_LBUTTONUP: {
@@ -82,21 +171,35 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
         if (c.dragging) {
             c.end = pt;
             c.finishDrag(frame);
+            LOG_DEBUG("[Collage] finishDrag: regions={} rejected={}", c.regions.size(), c.rejected);
         }
-        if (GetCapture() == hwnd) ReleaseCapture();
+        trackPointer();
+        // The overlay owns capture for the whole F1 session, including the
+        // interval between regions. Its close path releases capture.
         if (pressed >= 0 && c.hit(pt) == pressed) perform(pressed);
         else refresh();
         return true;
     }
     case WM_CANCELMODE:
-    case WM_CAPTURECHANGED:
+    case WM_CAPTURECHANGED: {
+        // 自身重新 SetCapture(hwnd) 或重入切换捕获时绝不误取消当前拼图拖拽
+        if (msg == WM_CAPTURECHANGED &&
+            !CaptureCollage::shouldCancelOnCaptureChanged(
+                static_cast<uintptr_t>(pos), reinterpret_cast<uintptr_t>(hwnd))) {
+            return true;
+        }
         c.pressed = -1;
-        if (c.dragging) c.undo();
+        if (c.dragging) {
+            LOG_DEBUG("[Collage] capture lost/cancelled (msg={}), undoing drag", msg);
+            c.undo();
+        }
         if (msg == WM_CANCELMODE && GetCapture() == hwnd) ReleaseCapture();
         refresh();
         return true;
+    }
     case WM_RBUTTONUP:
         if (!c.dragging && c.pressed < 0) {
+            trackPointer();
             if (c.hit(pt) == 2 && c.regions.size() >= 2) triggerQuickSave();
             else perform(1);
         }
@@ -107,7 +210,6 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
         if (key == VK_ESCAPE) {
             c.dragging = false;
             c.pressed = -1;
-            if (GetCapture() == hwnd) ReleaseCapture();
             perform(3);
         } else if (!c.dragging && c.pressed < 0) {
             if (key == VK_TAB) perform(0);

@@ -363,6 +363,7 @@ void CaptureInput::ensureCursorVisible() {
 }
 
 void CaptureInput::updateHoverCursor(POINT point) {
+    if (updateCollageHoverCursor(point)) return;
     if (m_state->toolbarCustomizer.visible) {
         ensureCursorVisible();
         SetCursor(LoadCursorW(nullptr, toolbarPanelCursor(m_state->toolbarCustomizer, point)));
@@ -529,6 +530,9 @@ void CaptureInput::updateHoverCursor(POINT point) {
         // 必须优先显示拉伸光标；若光标正直接命中当前激活矩形标注的内角圆角手柄，则让位给激活图元圆角手柄。
         const float markupHandleScale = m_state->resolveMarkupHandleScale();
         const bool inSelection = isPointInSelection(point);
+        if (!cur && !inSelection && m_state->collage.ctrlHeld && m_state->canStartCollage()) {
+            cur = getBeautifulCrosshairCursor(curDpi);
+        }
         const auto selRectF = currentSelectionRect();
         const auto rawDocPt = m_state->screenToDoc(static_cast<float>(point.x), static_cast<float>(point.y));
         const cv::Point rawLocal(
@@ -3045,6 +3049,7 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     ScopedImeSync imeSyncGuard{trackImeTransition ? this : nullptr, hwnd};
     if (m_state->collage.active() && handleCollageMessage(hwnd, msg, wParam, lParam))
         return msg == WM_SETCURSOR ? TRUE : 0;
+    handleCollageKeyTransition(msg, wParam);
 
     switch (msg) {
         case WM_CAPTURE_ELEMENT_REFINED:

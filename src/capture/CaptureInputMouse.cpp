@@ -728,11 +728,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
                 // Outside the first region Ctrl takes priority over resize hit
                 // slop, QR actions and an armed (but unused) annotation tool.
-                if (((wParam & MK_CONTROL) || (GetKeyState(VK_CONTROL) & 0x8000)) &&
-                    m_state->canStartCollage() && !isPointInSelection(point)) {
-                    startCollage(&point);
-                    return 0;
-                }
+                if (tryStartCollageFromPointer(point, wParam)) return 0;
 
                 // 2.3. 长图精修工作台专属导航舱（顶部首尾速跳/重置/缩放胶囊 + 右侧全景 Minimap + Space 临时抓手）
                 if (m_state->isLongImageMode()) {
@@ -2760,6 +2756,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                          (int)m_state->state.load() == (int)OverlayState::Marking)) {
                 m_renderer->markMarkupDirty();
                 POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                // A second press near the end of the first selection can be
+                // delivered as WM_LBUTTONDBLCLK instead of WM_LBUTTONDOWN.
+                if (m_state->canStartCollage() && !isPointInSelection(pt) && collageCtrlPressed(wParam)) {
+                    return handleMessage(hwnd, WM_LBUTTONDOWN, wParam, lParam);
+                }
                 if (m_state->isLongImageMode()) {
                     const auto inPanel = [&](const D2D1_RECT_F& rc) {
                         return rc.right > rc.left && pt.x >= rc.left && pt.x <= rc.right &&

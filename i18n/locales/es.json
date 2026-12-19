@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "Excluidas {{drives}}",
     "search_file_not_found_notice": "Archivo no encontrado o movido: {{name}}",
     "search_reveal_failed_notice": "No se pudo ubicar el archivo: {{name}}",
-    "search_open_failed_notice": "No se pudo abrir el archivo: {{name}}"
+    "search_open_failed_notice": "No se pudo abrir el archivo: {{name}}",
+    "rec_encoder_policy_title": "Política de codificador de vídeo",
+    "rec_encoder_policy_desc": "Prioriza aceleración por hardware y recuerda bloqueos; Solo software inicia al instante",
+    "rec_encoder_mode_auto": "Auto (recomendado)",
+    "rec_encoder_mode_hardware": "Solo hardware",
+    "rec_encoder_mode_software": "Solo software",
+    "rec_encoder_mode_switched": "Política de codificador actualizada",
+    "rec_encoder_reset_cache_btn": "Volver a detectar codificadores",
+    "rec_encoder_reset_cache_toast": "Caché borrada; la próxima grabación volverá a detectar",
+    "rec_encoder_h265_note": "Nota: MP4 (H.265) requiere codificación GPU; el codificador por software incluido es libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super Panel y acciones rápidas",

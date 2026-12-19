@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "Excluded {{drives}}",
     "search_file_not_found_notice": "File not found or moved: {{name}}",
     "search_reveal_failed_notice": "Failed to reveal file: {{name}}",
-    "search_open_failed_notice": "Failed to open file: {{name}}"
+    "search_open_failed_notice": "Failed to open file: {{name}}",
+    "rec_encoder_policy_title": "Video Encoder Policy",
+    "rec_encoder_policy_desc": "Prefer hardware acceleration automatically and remember timed-out codecs; Software-only starts instantly",
+    "rec_encoder_mode_auto": "Auto (Recommended)",
+    "rec_encoder_mode_hardware": "Hardware Only",
+    "rec_encoder_mode_software": "Software Only",
+    "rec_encoder_mode_switched": "Encoder policy updated",
+    "rec_encoder_reset_cache_btn": "Re-probe Hardware Encoders",
+    "rec_encoder_reset_cache_toast": "Encoder cache cleared; next recording will re-probe",
+    "rec_encoder_h265_note": "Note: MP4 (H.265) requires GPU hardware encoding; bundled software encoder is libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

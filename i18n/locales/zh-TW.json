@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "已排除 {{drives}}",
     "search_file_not_found_notice": "檔案不存在或已被移動：{{name}}",
     "search_reveal_failed_notice": "定位檔案失敗：{{name}}",
-    "search_open_failed_notice": "開啟檔案失敗：{{name}}"
+    "search_open_failed_notice": "開啟檔案失敗：{{name}}",
+    "rec_encoder_policy_title": "視訊編碼器策略",
+    "rec_encoder_policy_desc": "自動優先硬體加速並在異常時記憶略過；僅軟體可實現零等待秒開",
+    "rec_encoder_mode_auto": "自動（建議）",
+    "rec_encoder_mode_hardware": "僅硬體",
+    "rec_encoder_mode_software": "僅軟體",
+    "rec_encoder_mode_switched": "已切換編碼器策略",
+    "rec_encoder_reset_cache_btn": "重新偵測硬體編碼器",
+    "rec_encoder_reset_cache_toast": "已清除編碼器快取，下次錄影將重新偵測",
+    "rec_encoder_h265_note": "提示：MP4 (H.265) 需顯示卡硬體編碼支援；目前內建軟編為 libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",
