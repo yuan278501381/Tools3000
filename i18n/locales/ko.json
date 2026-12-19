@@ -140,6 +140,12 @@
     "aiResponseExample": "라이프사이클 종료 지점(콜드 패스)에서 WinUtils::trimWorkingSet()을 일괄 호출하고 무거운 리소스는 지연 초기화하는 것을 권장합니다."
   },
   "general": {
+    "regionPreference": "지역 설정",
+    "regionDescription": "번역 서비스 추천 순서와 검색 예시를 변경합니다. 설정한 서비스는 유지됩니다.",
+    "regionAuto": "시스템 지역",
+    "regionGlobal": "전 세계",
+    "regionChina": "중국 본토",
+    "regionJapan": "일본",
     "title": "일반 설정",
     "behavior": "시스템 동작",
     "autoStart": "Windows 시작 시 자동 실행",

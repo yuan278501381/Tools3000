@@ -140,6 +140,12 @@
     "aiResponseExample": "Zalecamy wywołanie WinUtils::trimWorkingSet() jednolicie na końcu cyklu życia (zimne ścieżki) z leniwą ponowną inicjalizacją zasobów."
   },
   "general": {
+    "regionPreference": "Preferowany region",
+    "regionDescription": "Zmienia kolejność polecanych usług tłumaczenia i przykłady wyszukiwania. Skonfigurowane usługi pozostają bez zmian.",
+    "regionAuto": "Region systemu",
+    "regionGlobal": "Cały świat",
+    "regionChina": "Chiny kontynentalne",
+    "regionJapan": "Japonia",
     "title": "Ustawienia ogólne",
     "behavior": "Zachowanie systemu",
     "autoStart": "Autostart",

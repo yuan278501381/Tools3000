@@ -75,6 +75,7 @@
 #include "core/text/ChineseScriptConverter.h"
 #include "core/update/UpdateChecker.h"
 #include "core/update/DownloadPolicy.h"
+#include "core/i18n/RegionPreferences.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/OutOfProcessFileDialog.h"

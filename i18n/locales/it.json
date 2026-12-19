@@ -140,6 +140,12 @@
     "aiResponseExample": "Si consiglia di chiamare WinUtils::trimWorkingSet() in modo uniforme nei punti finali del ciclo di vita (percorsi freddi), con reinizializzazione lazy delle risorse."
   },
   "general": {
+    "regionPreference": "Regione preferita",
+    "regionDescription": "Adatta l’ordine dei servizi di traduzione consigliati e gli esempi di ricerca senza modificare i servizi configurati.",
+    "regionAuto": "Regione di sistema",
+    "regionGlobal": "Globale",
+    "regionChina": "Cina continentale",
+    "regionJapan": "Giappone",
     "title": "Impostazioni generali",
     "behavior": "Comportamento di sistema",
     "autoStart": "Avvio automatico",

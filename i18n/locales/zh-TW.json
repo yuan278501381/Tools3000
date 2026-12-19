@@ -140,6 +140,12 @@
     "aiResponseExample": "建議在生命週期終點（冷路徑）統一觸發 WinUtils::trimWorkingSet()，並對重型資源採取延遲載入。"
   },
   "general": {
+    "regionPreference": "地區偏好",
+    "regionDescription": "調整翻譯服務推薦順序與搜尋範例，保留已設定的服務",
+    "regionAuto": "跟隨系統地區",
+    "regionGlobal": "全球通用",
+    "regionChina": "中國大陸",
+    "regionJapan": "日本",
     "title": "一般設定",
     "behavior": "系統行為",
     "autoStart": "開機自動啟動",

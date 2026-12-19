@@ -140,6 +140,12 @@
     "aiResponseExample": "Yaşam döngüsü uç noktalarında (soğuk yollarda) ağır kaynakların tembel yeniden başlatılmasıyla birlikte tekdüze olarak WinUtils::trimWorkingSet() çağrılması önerilir."
   },
   "general": {
+    "regionPreference": "Bölge tercihi",
+    "regionDescription": "Yapılandırılan hizmetleri koruyarak çeviri önerilerinin sırasını ve arama örneklerini değiştirir.",
+    "regionAuto": "Sistem bölgesi",
+    "regionGlobal": "Küresel",
+    "regionChina": "Çin ana karası",
+    "regionJapan": "Japonya",
     "title": "Genel Ayarlar",
     "behavior": "Sistem Davranışı",
     "autoStart": "Otomatik Başlat",

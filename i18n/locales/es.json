@@ -140,6 +140,12 @@
     "aiResponseExample": "Se recomienda llamar a WinUtils::trimWorkingSet() solo al finalizar tareas pesadas (rutas frías) con reinicialización diferida de recursos."
   },
   "general": {
+    "regionPreference": "Preferencia regional",
+    "regionDescription": "Ajusta el orden de los servicios de traducción sugeridos y los ejemplos de búsqueda sin cambiar los servicios configurados.",
+    "regionAuto": "Región del sistema",
+    "regionGlobal": "Global",
+    "regionChina": "China continental",
+    "regionJapan": "Japón",
     "title": "Configuración general",
     "behavior": "Comportamiento del sistema",
     "autoStart": "Iniciar con Windows",
