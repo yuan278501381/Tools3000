@@ -89,15 +89,15 @@ public:
     static constexpr uint8_t kModMaskShift = 0x04;
     static constexpr uint8_t kModMaskWin   = 0x08;
 
-    /// 物理修饰键 8 位位图常量（与 m_physicalModBits 布局单一事实源对齐）
-    static constexpr uint8_t kPhysBitLCtrl  = 0x01;
-    static constexpr uint8_t kPhysBitRCtrl  = 0x02;
-    static constexpr uint8_t kPhysBitLAlt   = 0x04;
-    static constexpr uint8_t kPhysBitRAlt   = 0x08;
-    static constexpr uint8_t kPhysBitLShift = 0x10;
-    static constexpr uint8_t kPhysBitRShift = 0x20;
-    static constexpr uint8_t kPhysBitLWin   = 0x40;
-    static constexpr uint8_t kPhysBitRWin   = 0x80;
+    /// 物理修饰键 8 位位图常量（复用 HotkeyPolicy.h 单一事实源，与 HotkeyDef::modSideMask 及 m_physicalModBits 对齐）
+    static constexpr uint8_t kPhysBitLCtrl  = kModSideBitLCtrl;
+    static constexpr uint8_t kPhysBitRCtrl  = kModSideBitRCtrl;
+    static constexpr uint8_t kPhysBitLAlt   = kModSideBitLAlt;
+    static constexpr uint8_t kPhysBitRAlt   = kModSideBitRAlt;
+    static constexpr uint8_t kPhysBitLShift = kModSideBitLShift;
+    static constexpr uint8_t kPhysBitRShift = kModSideBitRShift;
+    static constexpr uint8_t kPhysBitLWin   = kModSideBitLWin;
+    static constexpr uint8_t kPhysBitRWin   = kModSideBitRWin;
 
     /// 安全自愈时间窗常量（单一事实源）
     static constexpr uint64_t kSoftReleaseWindowMs = 1500;

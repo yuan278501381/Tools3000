@@ -1660,7 +1660,7 @@ pub(super) fn resolve_gesture_table_layout_mode(
     } else {
         (228.0 * scale).round()
     };
-    let canvas_outer_w = (viewport_w - sidebar_w).clamp(0.0, 1160.0);
+    let canvas_outer_w = (viewport_w - sidebar_w).clamp(0.0, crate::views::settings_view::SETTINGS_CANVAS_MAX_W);
     let canvas_inner_w = (canvas_outer_w - 56.0).max(0.0);
     // Master 目标树 216px + gap 14px + 规则表卡片左右内边距 30px = 260px
     let detail_inner_w = (canvas_inner_w - 260.0).max(0.0);
@@ -1811,11 +1811,16 @@ mod gesture_rules_app_profile_tests {
             resolve_gesture_table_layout_mode(1060.0, true, false, 1.0),
             GestureTableLayoutMode::WideFiveCol
         );
-        // 高倍率 130% 缩放下即使 1360px 窗（受 1160 canvas_max_w 限制，detail_inner_w=844 < 720*1.3=936）
+        // 高倍率 130% 缩放下 1360px 窗（1360 - 296 = 1064 <= 1400，detail_inner_w=748 < 720*1.3=936）
         // 也会自动保持双层紧凑行杜绝大号字体与键帽挤爆
         assert_eq!(
             resolve_gesture_table_layout_mode(1360.0, false, false, 1.3),
             GestureTableLayoutMode::MediumStackedContent
+        );
+        // 2K 宽屏（1920px）即使 130% 缩放，统一 1400px 容器下（1400 - 56 - 260 = 1084 >= 936）可升级 5 列对齐表
+        assert_eq!(
+            resolve_gesture_table_layout_mode(1920.0, false, false, 1.3),
+            GestureTableLayoutMode::WideFiveCol
         );
         // 窄窗堆叠态切垂直卡片流
         assert_eq!(

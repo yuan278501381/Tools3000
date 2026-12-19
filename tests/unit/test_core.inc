@@ -9161,6 +9161,293 @@ TEST(WindowKitControllerTest, SchemaV3TemplatesHubSyncBoundsAndActionCodes) {
     }
 }
 
+TEST(WindowKitControllerTest, NormalizeLoadedSnapZonesRestoresBuiltinsAndCleansStaleRefs) {
+    // 1. 空数组：恢复 6 大系统内置模板，清理指向不存在布局的陈旧绑定
+    nlohmann::json emptySz = nlohmann::json::object();
+    emptySz["layouts"] = nlohmann::json::array();
+    emptySz["activeLayoutId"] = "template_columns";
+    emptySz["monitorBindings"] = nlohmann::json::object();
+    emptySz["monitorBindings"]["MON-1"] = "template_columns";
+    emptySz["monitorBindings"]["MON-2"] = "ghost_layout";
+    WindowKitController::normalizeLoadedSnapZonesSettings(emptySz);
+    ASSERT_TRUE(emptySz["layouts"].is_array());
+    EXPECT_EQ(emptySz["layouts"].size(), 6u);
+    EXPECT_EQ(emptySz["layouts"][0].value("id", ""), "template_none");
+    EXPECT_EQ(emptySz["layouts"][5].value("id", ""), "template_priority_grid");
+    EXPECT_EQ(emptySz.value("activeLayoutId", ""), "template_columns");
+    EXPECT_TRUE(emptySz["monitorBindings"].contains("MON-1"));
+    EXPECT_FALSE(emptySz["monitorBindings"].contains("MON-2"));
+
+    // 2. 仅自定义布局：补齐缺失的内置模板，同时保留自定义布局及其滚轮切换勾选状态
+    nlohmann::json customOnly = nlohmann::json::object();
+    customOnly["activeLayoutId"] = "custom_only";
+    customOnly["monitorBindings"] = nlohmann::json::object();
+    customOnly["monitorBindings"]["MON-1"] = "custom_only";
+    customOnly["monitorBindings"]["MON-2"] = "ghost_layout";
+    customOnly["layouts"] = nlohmann::json::array({
+        {
+            {"id", "custom_only"},
+            {"name", "Custom"},
+            {"type", "grid"},
+            {"builtin", false},
+            {"wheelSwitchEnabled", false},
+            {"rows", 1},
+            {"columns", 2}
+        }
+    });
+    WindowKitController::normalizeLoadedSnapZonesSettings(customOnly);
+    ASSERT_EQ(customOnly["layouts"].size(), 7u);
+    EXPECT_EQ(customOnly["layouts"][0].value("id", ""), "custom_only");
+    EXPECT_FALSE(customOnly["layouts"][0].value("wheelSwitchEnabled", true));
+    bool sawColumnsBuiltin = false;
+    for (const auto& l : customOnly["layouts"]) {
+        if (l.value("id", "") == "template_columns") {
+            sawColumnsBuiltin = true;
+            EXPECT_TRUE(l.value("wheelSwitchEnabled", false));
+        }
+    }
+    EXPECT_TRUE(sawColumnsBuiltin);
+    EXPECT_EQ(customOnly["activeLayoutId"].get<std::string>(), "custom_only");
+    EXPECT_TRUE(customOnly["monitorBindings"].contains("MON-1"));
+    EXPECT_FALSE(customOnly["monitorBindings"].contains("MON-2"));
+
+    // 3. 缺失 layouts 字段 → 恢复默认 6 大模板
+    nlohmann::json missing = nlohmann::json::object();
+    WindowKitController::normalizeLoadedSnapZonesSettings(missing);
+    ASSERT_TRUE(missing["layouts"].is_array());
+    EXPECT_EQ(missing["layouts"].size(), 6u);
+
+    // 4. 旧版 builtin-* 布局一次性升级为 6 大模板，并保留用户自定义布局与绑定映射
+    nlohmann::json legacy = nlohmann::json::object();
+    legacy["activeLayoutId"] = "builtin-priority-3";
+    legacy["layouts"] = nlohmann::json::array({
+        {{"id", "builtin-priority-3"}, {"name", "Priority"}, {"type", "grid"}, {"builtin", true}},
+        {{"id", "custom_keep"}, {"name", "Keep"}, {"type", "grid"}, {"builtin", false}, {"rows", 1}, {"columns", 2}}
+    });
+    WindowKitController::normalizeLoadedSnapZonesSettings(legacy);
+    EXPECT_EQ(legacy["layouts"].size(), 7u);
+    EXPECT_EQ(legacy["layouts"][0].value("id", ""), "template_none");
+    EXPECT_EQ(legacy["activeLayoutId"].get<std::string>(), "template_priority_grid");
+    EXPECT_NE(legacy["layouts"].dump().find("custom_keep"), std::string::npos);
+}
+
+TEST(WindowKitControllerTest, UpdateSettingsZoneGapPropagatesToSpacedLayouts) {
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+    const bool hadWm = cfg.has("/windowManager");
+    const nlohmann::json prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+    const nlohmann::json prevCtrlSettings = ctrl.getSettingsJson();
+
+    // 1. 仅提交 zoneGap 时下推到全部 showSpacing=true 的布局，无间距布局保持 0
+    const auto res = ctrl.updateSettings({{"settings", {{"snapZones", {{"zoneGap", 24}}}}}});
+    EXPECT_TRUE(res.value("success", false));
+    const auto after = ctrl.getSettingsJson();
+    const auto& sz = after["settings"]["snapZones"];
+    EXPECT_EQ(sz.value("zoneGap", -1), 24);
+    bool sawSpaced = false;
+    bool sawFlush = false;
+    for (const auto& l : sz["layouts"]) {
+        if (!l.is_object()) continue;
+        if (l.value("showSpacing", true)) {
+            EXPECT_EQ(l.value("gap", -1), 24);
+            sawSpaced = true;
+        } else {
+            sawFlush = true;
+            EXPECT_EQ(l.value("gap", -1), 0);
+        }
+    }
+    EXPECT_TRUE(sawSpaced);
+    EXPECT_TRUE(sawFlush);
+
+    // 2. 整批提交 layouts 时保留各布局专属间距，不被全局 zoneGap 覆盖
+    const nlohmann::json hubPayload = {
+        {"action", "hubSync"},
+        {"saved", true},
+        {"activeLayoutId", "custom_keep_gap"},
+        {"zoneGap", 20},
+        {"layouts", {
+            {
+                {"id", "custom_keep_gap"},
+                {"name", "Keep Gap"},
+                {"type", "grid"},
+                {"builtIn", false},
+                {"showSpacing", true},
+                {"gap", 8},
+                {"rows", 1},
+                {"columns", 2},
+                {"rowWeights", {100.0}},
+                {"colWeights", {50.0, 50.0}},
+                {"cellChildMap", {{0, 1}}}
+            }
+        }}
+    };
+    const auto resultPath = WinUtils::getConfigDirectory() / L"window_kit_layout_editor_result.json";
+    ASSERT_TRUE(WinUtils::atomicWriteFileWithFlush(resultPath.wstring(), hubPayload.dump(2)));
+    EXPECT_TRUE(ctrl.handleLayoutEditorResult(true));
+    const auto afterHub = ctrl.getSettingsJson();
+    bool foundKeptGap = false;
+    for (const auto& l : afterHub["settings"]["snapZones"]["layouts"]) {
+        if (l.value("id", "") == "custom_keep_gap") {
+            foundKeptGap = true;
+            EXPECT_EQ(l.value("gap", -1), 8);
+        }
+    }
+    EXPECT_TRUE(foundKeptGap);
+
+    // 还原测试前设置与配置
+    if (prevCtrlSettings.contains("settings") && prevCtrlSettings["settings"].is_object()) {
+        ctrl.updateSettings({{"settings", prevCtrlSettings["settings"]}});
+    }
+    if (hadWm) {
+        cfg.set<nlohmann::json>("/windowManager", prevWm);
+    }
+    std::error_code ec;
+    std::filesystem::remove(resultPath, ec);
+}
+
+TEST(WindowKitControllerTest, CleanStaleBindingsPersistsDeletionToConfigManager) {
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000Tests_WmStale_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(GetTickCount64()));
+    struct ScopedCfgCleanup {
+        std::filesystem::path dir;
+        ~ScopedCfgCleanup() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } tempCfgGuard{tempCfgDir};
+
+    auto& cfg = ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    auto& ctrl = WindowKitController::instance();
+    const nlohmann::json prevCtrlSettings = ctrl.getSettingsJson();
+
+    std::string liveMonId;
+    const auto mons = ctrl.getMonitorsJson();
+    if (mons.value("success", false) && mons.contains("monitors") &&
+        mons["monitors"].is_array() && !mons["monitors"].empty()) {
+        liveMonId = mons["monitors"][0].value("id", std::string{});
+    }
+
+    nlohmann::json bindings = nlohmann::json::object();
+    if (!liveMonId.empty()) {
+        bindings[liveMonId] = "template_columns";
+    }
+    bindings["OFFLINE-LEGACY-MON-1"] = "template_columns";
+    bindings["OFFLINE-LEGACY-MON-2"] = "template_rows";
+    const auto upd = ctrl.updateSettings({{"settings", {{"snapZones", {{"monitorBindings", bindings}}}}}});
+    EXPECT_TRUE(upd.value("success", false));
+
+    const auto seeded = cfg.get<nlohmann::json>(
+        "/windowManager/settings/snapZones/monitorBindings", nlohmann::json::object());
+    ASSERT_TRUE(seeded.contains("OFFLINE-LEGACY-MON-1"));
+    ASSERT_TRUE(seeded.contains("OFFLINE-LEGACY-MON-2"));
+
+    const auto before = ctrl.auditBindingsJson();
+    EXPECT_GE(before.value("offlineMonitorCount", 0u), 2u);
+
+    const auto cleaned = ctrl.cleanStaleBindingsJson(true, true);
+    EXPECT_TRUE(cleaned.value("success", false));
+    EXPECT_GE(cleaned.value("removedCount", 0u), 2u);
+
+    // 关键回归：ConfigManager 持久化层中的过期键必须真正删除，不能因 mergePatch 残留在
+    // config.json 中导致下次重启后再次复活。
+    const auto persistedBindings = cfg.get<nlohmann::json>(
+        "/windowManager/settings/snapZones/monitorBindings", nlohmann::json::object());
+    EXPECT_FALSE(persistedBindings.contains("OFFLINE-LEGACY-MON-1"));
+    EXPECT_FALSE(persistedBindings.contains("OFFLINE-LEGACY-MON-2"));
+    if (!liveMonId.empty()) {
+        EXPECT_TRUE(persistedBindings.contains(liveMonId));
+    }
+
+    // 校验真正落盘的 config.json 中同样不含过期绑定
+    ASSERT_TRUE(cfg.flush());
+    {
+        std::ifstream file(tempCfgDir / "config.json");
+        ASSERT_TRUE(file.good());
+        const auto onDisk = nlohmann::json::parse(file);
+        const auto& diskBindings = onDisk["windowManager"]["settings"]["snapZones"]["monitorBindings"];
+        EXPECT_FALSE(diskBindings.contains("OFFLINE-LEGACY-MON-1"));
+        EXPECT_FALSE(diskBindings.contains("OFFLINE-LEGACY-MON-2"));
+        if (!liveMonId.empty()) {
+            EXPECT_TRUE(diskBindings.contains(liveMonId));
+        }
+    }
+
+    const auto after = ctrl.auditBindingsJson();
+    EXPECT_EQ(after.value("offlineMonitorCount", 999u), 0u);
+
+    // 还原控制器内存设置
+    if (prevCtrlSettings.contains("settings") && prevCtrlSettings["settings"].is_object()) {
+        ctrl.updateSettings({{"settings", prevCtrlSettings["settings"]}});
+    }
+}
+
+TEST(WindowKitControllerTest, HubSyncPersistsWheelSwitchFlagAndRestoresBuiltins) {
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+    const bool hadWm = cfg.has("/windowManager");
+    const nlohmann::json prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+    const nlohmann::json prevCtrlSettings = ctrl.getSettingsJson();
+
+    const auto resultPath = WinUtils::getConfigDirectory() / L"window_kit_layout_editor_result.json";
+    nlohmann::json payload = nlohmann::json::object();
+    payload["action"] = "hubSync";
+    payload["saved"] = true;
+    payload["activeLayoutId"] = "custom_hub";
+    payload["layouts"] = nlohmann::json::array({
+        {
+            {"id", "custom_hub"},
+            {"name", "Hub Layout"},
+            {"type", "grid"},
+            {"builtIn", false},
+            {"wheelSwitchEnabled", false},
+            {"rows", 1},
+            {"columns", 2},
+            {"rowWeights", {100.0}},
+            {"colWeights", {50.0, 50.0}},
+            {"cellChildMap", {{0, 1}}}
+        }
+    });
+    payload["monitorBindings"] = nlohmann::json::array({
+        {{"monitorId", "MON-1"}, {"desktopId", ""}, {"layoutId", "custom_hub"}}
+    });
+    ASSERT_TRUE(WinUtils::atomicWriteFileWithFlush(resultPath.wstring(), payload.dump(2)));
+    EXPECT_TRUE(ctrl.handleLayoutEditorResult(true));
+
+    const auto after = ctrl.getSettingsJson();
+    const auto& sz = after["settings"]["snapZones"];
+    ASSERT_TRUE(sz.contains("layouts") && sz["layouts"].is_array());
+    EXPECT_EQ(sz["layouts"].size(), 7u);
+    bool foundCustom = false;
+    int builtinCount = 0;
+    for (const auto& l : sz["layouts"]) {
+        const std::string id = l.value("id", "");
+        if (id == "custom_hub") {
+            foundCustom = true;
+            EXPECT_FALSE(l.value("wheelSwitchEnabled", true));
+            EXPECT_FALSE(l.value("builtin", true));
+        } else if (id.rfind("template_", 0) == 0) {
+            ++builtinCount;
+            EXPECT_TRUE(l.value("wheelSwitchEnabled", false));
+        }
+    }
+    EXPECT_TRUE(foundCustom);
+    EXPECT_EQ(builtinCount, 6);
+    EXPECT_EQ(sz.value("activeLayoutId", ""), "custom_hub");
+    EXPECT_EQ(sz["monitorBindings"].value("MON-1", ""), "custom_hub");
+
+    if (prevCtrlSettings.contains("settings") && prevCtrlSettings["settings"].is_object()) {
+        ctrl.updateSettings({{"settings", prevCtrlSettings["settings"]}});
+    }
+    if (hadWm) {
+        cfg.set<nlohmann::json>("/windowManager", prevWm);
+    }
+    std::error_code ec;
+    std::filesystem::remove(resultPath, ec);
+}
+
 TEST(WindowKitControllerTest, ConcurrentMonitorAuditMatchesLiveHardwareIdWithoutFalseStale) {
     auto& cfg = ConfigManager::instance();
     auto& ctrl = WindowKitController::instance();
@@ -15193,3 +15480,907 @@ TEST(GameRuntimePolicyTest, Issue337Heroes3ClassicGamesRuntimeModulesAndClipCurs
     EXPECT_FALSE(gp::isCursorClippedInsideWindow(desktop, desktop, desktop)); // 未锁定时不误判
     EXPECT_FALSE(gp::isCursorClippedInsideWindow(tinyClip, desktop, gameWin)); // 极小工具条夹紧不误判
 }
+
+TEST(HotkeySideConstraintTest, ParseFormatNormalizeAndHookRouting) {
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::HotkeySafetyLevel;
+    using tools3000::core::ModKey;
+    using tools3000::core::kModSideBitLAlt;
+    using tools3000::core::kModSideBitRAlt;
+    using tools3000::core::kModSideBitLCtrl;
+    using tools3000::core::kModSideBitRCtrl;
+    using tools3000::core::kModSideBitLShift;
+    using tools3000::core::kModSideBitRShift;
+    using tools3000::core::kModSideBitLWin;
+    using tools3000::core::kModSideBitRWin;
+
+    // 1. 老格式零破坏兼容：modSideMask == 0
+    const auto legacyAltSpace = HotkeyDef::fromString("Alt+Space");
+    ASSERT_TRUE(legacyAltSpace.has_value());
+    EXPECT_EQ(legacyAltSpace->modifiers, ModKey::Alt);
+    EXPECT_EQ(legacyAltSpace->virtualKey, VK_SPACE);
+    EXPECT_EQ(legacyAltSpace->modSideMask, 0);
+    EXPECT_FALSE(legacyAltSpace->hasSideConstraint());
+    EXPECT_EQ(legacyAltSpace->toString(), "Alt+Space");
+
+    const auto legacyCombo = HotkeyDef::fromString("Ctrl+Shift+A");
+    ASSERT_TRUE(legacyCombo.has_value());
+    EXPECT_EQ(legacyCombo->modSideMask, 0);
+    EXPECT_EQ(legacyCombo->toString(), "Ctrl+Shift+A");
+
+    const auto legacyDouble = HotkeyDef::fromString("Double+Ctrl");
+    ASSERT_TRUE(legacyDouble.has_value());
+    EXPECT_TRUE(legacyDouble->isDoubleTap());
+    EXPECT_EQ(legacyDouble->modSideMask, 0);
+    EXPECT_EQ(legacyDouble->toString(), "Double+Ctrl");
+
+    // 2. 单侧修饰键解析与格式化（含大小写不敏感别名）
+    const auto lAltSpace = HotkeyDef::fromString("lalt+space");
+    ASSERT_TRUE(lAltSpace.has_value());
+    EXPECT_EQ(lAltSpace->modifiers, ModKey::Alt);
+    EXPECT_EQ(lAltSpace->virtualKey, VK_SPACE);
+    EXPECT_EQ(lAltSpace->modSideMask, kModSideBitLAlt);
+    EXPECT_TRUE(lAltSpace->hasSideConstraint());
+    EXPECT_EQ(lAltSpace->toString(), "LAlt+Space");
+
+    const auto rAltAlias = HotkeyDef::fromString("RightAlt + Space");
+    ASSERT_TRUE(rAltAlias.has_value());
+    EXPECT_EQ(rAltAlias->modSideMask, kModSideBitRAlt);
+    EXPECT_EQ(rAltAlias->toString(), "RAlt+Space");
+    EXPECT_EQ(*rAltAlias, *HotkeyDef::fromString("RMENU+Space"));
+
+    const auto lCtrlSpace = HotkeyDef::fromString("LControl+Space");
+    ASSERT_TRUE(lCtrlSpace.has_value());
+    EXPECT_EQ(lCtrlSpace->modSideMask, kModSideBitLCtrl);
+    EXPECT_EQ(lCtrlSpace->toString(), "LCtrl+Space");
+    EXPECT_EQ(*lCtrlSpace, *HotkeyDef::fromString("leftctrl+space"));
+
+    const auto rCtrlShiftA = HotkeyDef::fromString("RCtrl+Shift+A");
+    ASSERT_TRUE(rCtrlShiftA.has_value());
+    EXPECT_EQ(rCtrlShiftA->modSideMask, kModSideBitRCtrl);
+    EXPECT_EQ(rCtrlShiftA->toString(), "RCtrl+Shift+A");
+
+    const auto lWinE = HotkeyDef::fromString("LeftWin+E");
+    ASSERT_TRUE(lWinE.has_value());
+    EXPECT_EQ(lWinE->modSideMask, kModSideBitLWin);
+    EXPECT_EQ(lWinE->toString(), "LWin+E");
+
+    const auto rWinE = HotkeyDef::fromString("rwin+e");
+    ASSERT_TRUE(rWinE.has_value());
+    EXPECT_EQ(rWinE->modSideMask, kModSideBitRWin);
+    EXPECT_EQ(rWinE->toString(), "RWin+E");
+
+    EXPECT_EQ(HotkeyDef::fromString("LeftShift+F1")->toString(), "LShift+F1");
+    EXPECT_EQ(HotkeyDef::fromString("rshift+F1")->toString(), "RShift+F1");
+
+    // 3. 双击修饰键侧别语法
+    const auto dblLAlt = HotkeyDef::fromString("Double+LAlt");
+    ASSERT_TRUE(dblLAlt.has_value());
+    EXPECT_TRUE(dblLAlt->isDoubleTap());
+    EXPECT_EQ(dblLAlt->modSideMask, kModSideBitLAlt);
+    EXPECT_EQ(dblLAlt->toString(), "Double+LAlt");
+    EXPECT_EQ(*dblLAlt, *HotkeyDef::fromString("lmenu+lmenu"));
+
+    const auto dblRCtrl = HotkeyDef::fromString("double+rcontrol");
+    ASSERT_TRUE(dblRCtrl.has_value());
+    EXPECT_EQ(dblRCtrl->modSideMask, kModSideBitRCtrl);
+    EXPECT_EQ(dblRCtrl->toString(), "Double+RCtrl");
+
+    // 4. operator== 与归一化（双位全 1 归一为 Any=0；未启用组位忽略）
+    EXPECT_NE(*lAltSpace, *rAltAlias);
+    EXPECT_NE(*lAltSpace, *legacyAltSpace);
+    const auto bothCtrl = HotkeyDef::fromString("LCtrl+RCtrl+A");
+    ASSERT_TRUE(bothCtrl.has_value());
+    EXPECT_EQ(bothCtrl->modSideMask, 0);
+    EXPECT_EQ(*bothCtrl, *HotkeyDef::fromString("Ctrl+A"));
+    HotkeyDef dirtyAny{ModKey::Alt, VK_SPACE, false, static_cast<uint8_t>(kModSideBitLCtrl | kModSideBitLShift)};
+    EXPECT_EQ(dirtyAny.normalizedModSideMask(), 0);
+    EXPECT_EQ(dirtyAny, *legacyAltSpace);
+
+    // 5. 安全分级与强制走钩子路由
+    EXPECT_TRUE(lAltSpace->isSafe());
+    EXPECT_TRUE(lCtrlSpace->isSafe());
+    EXPECT_TRUE(rCtrlShiftA->isSafe());
+    EXPECT_EQ(HotkeyManager::classifySafety(*HotkeyDef::fromString("LWin+L")), HotkeySafetyLevel::HardBlocked);
+    EXPECT_EQ(HotkeyManager::classifySafety(*HotkeyDef::fromString("LAlt+Tab")), HotkeySafetyLevel::HardBlocked);
+    EXPECT_EQ(HotkeyManager::classifySafety(*HotkeyDef::fromString("LAlt+F4")), HotkeySafetyLevel::HardBlocked);
+    EXPECT_EQ(HotkeyManager::classifySafety(*HotkeyDef::fromString("LCtrl+C")), HotkeySafetyLevel::DangerousCommon);
+    EXPECT_TRUE(HotkeyManager::canFallbackToHook(*lAltSpace));
+    EXPECT_TRUE(HotkeyManager::canFallbackToHook(*rAltAlias));
+    EXPECT_TRUE(HotkeyManager::canFallbackToHook(*rCtrlShiftA));
+    EXPECT_TRUE(HotkeyManager::canFallbackToHook(*lWinE));
+}
+
+TEST(HotkeySideConstraintTest, MatchesPhysicalModBitsMatrixAndAltGrIsolation) {
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::KeyboardHook;
+    using tools3000::core::MainThreadDispatcher;
+    using tools3000::core::ModKey;
+
+    const auto anyAltSpace = *HotkeyDef::fromString("Alt+Space");
+    const auto lAltSpace   = *HotkeyDef::fromString("LAlt+Space");
+    const auto rAltSpace   = *HotkeyDef::fromString("RAlt+Space");
+    const auto lCtrlSpace  = *HotkeyDef::fromString("LCtrl+Space");
+    const auto rCtrlShiftA = *HotkeyDef::fromString("RCtrl+Shift+A");
+
+    // 1. 纯算法物理位图匹配矩阵
+    EXPECT_TRUE(anyAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitLAlt));
+    EXPECT_TRUE(anyAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitRAlt));
+    EXPECT_TRUE(anyAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitLAlt | KeyboardHook::kPhysBitRAlt));
+    EXPECT_FALSE(anyAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitLCtrl));
+    EXPECT_FALSE(anyAltSpace.matchesPhysicalModBits(0));
+
+    EXPECT_TRUE(lAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitLAlt));
+    EXPECT_FALSE(lAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitRAlt));
+    EXPECT_FALSE(lAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitLAlt | KeyboardHook::kPhysBitRAlt));
+    EXPECT_FALSE(lAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitLAlt | KeyboardHook::kPhysBitLCtrl));
+
+    EXPECT_TRUE(rAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitRAlt));
+    EXPECT_FALSE(rAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitLAlt));
+
+    EXPECT_TRUE(rCtrlShiftA.matchesPhysicalModBits(KeyboardHook::kPhysBitRCtrl | KeyboardHook::kPhysBitLShift));
+    EXPECT_TRUE(rCtrlShiftA.matchesPhysicalModBits(KeyboardHook::kPhysBitRCtrl | KeyboardHook::kPhysBitRShift));
+    EXPECT_FALSE(rCtrlShiftA.matchesPhysicalModBits(KeyboardHook::kPhysBitLCtrl | KeyboardHook::kPhysBitLShift));
+    EXPECT_FALSE(rCtrlShiftA.matchesPhysicalModBits(KeyboardHook::kPhysBitRCtrl));
+
+    // AltGr 场景：有效物理位仅有 RAlt（合成假 LCtrl 已剔除）
+    EXPECT_FALSE(lCtrlSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitRAlt));
+    EXPECT_TRUE(rAltSpace.matchesPhysicalModBits(KeyboardHook::kPhysBitRAlt));
+
+    // 2. 钩子回调端到端注入验证（受 TOOLS3000_ALLOW_INJECTED_KEYBOARD 控制）
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+    auto& kh = KeyboardHook::instance();
+    WNDCLASSEXW wcex{sizeof(WNDCLASSEXW)};
+    wcex.lpfnWndProc = DefWindowProcW;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_SideModHookTestWnd";
+    RegisterClassExW(&wcex);
+    HWND msgHwnd = CreateWindowExW(
+        0, L"Tools3000_SideModHookTestWnd", L"SideModHookTest", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+
+    struct HookGuard {
+        KeyboardHook& hook;
+        HWND hwnd;
+        ~HookGuard() {
+            hook.unregisterHookHotkey(9501);
+            hook.unregisterHookHotkey(9502);
+            hook.unregisterHookHotkey(9503);
+            hook.setPaused(false);
+            hook.setFullscreenSuspended(false);
+            hook.setRemoteSuspended(false);
+            hook.resetPhysicalModifierStateForTesting();
+            MainThreadDispatcher::instance().shutdown();
+            if (hwnd) DestroyWindow(hwnd);
+        }
+    } guard{kh, msgHwnd};
+
+    MainThreadDispatcher::instance().initialize(msgHwnd);
+    kh.setPaused(false);
+    kh.setFullscreenSuspended(false);
+    kh.setRemoteSuspended(false);
+    kh.resetPhysicalModifierStateForTesting();
+
+    std::atomic<int> lAltHits{0};
+    std::atomic<int> rAltHits{0};
+    std::atomic<int> lCtrlHits{0};
+    ASSERT_TRUE(kh.registerHookHotkey(9501, lAltSpace, "Test.LAltSpace", [&]() { lAltHits.fetch_add(1); }));
+    ASSERT_TRUE(kh.registerHookHotkey(9502, rAltSpace, "Test.RAltSpace", [&]() { rAltHits.fetch_add(1); }));
+    ASSERT_TRUE(kh.registerHookHotkey(9503, lCtrlSpace, "Test.LCtrlSpace", [&]() { lCtrlHits.fetch_add(1); }));
+
+    auto pumpMsgs = [&]() {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        MainThreadDispatcher::instance().drain();
+    };
+
+    if (kh.injectTestKeyEvent(VK_LMENU, 0x38, false)) {
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_SPACE, 0x39, false));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_SPACE, 0x39, true));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_LMENU, 0x38, true));
+        pumpMsgs();
+        EXPECT_EQ(lAltHits.load(), 1);
+        EXPECT_EQ(rAltHits.load(), 0);
+        EXPECT_EQ(lCtrlHits.load(), 0);
+
+        // 模拟欧洲键盘 AltGr（合成假 LCtrl scanCode=0x21D + RAlt）+ Space：绝不误触发 LCtrl+Space，精准命中 RAlt+Space
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_LCONTROL, 0x21D, false));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_RMENU, 0x38, false, LLKHF_INJECTED | LLKHF_EXTENDED));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_SPACE, 0x39, false));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_SPACE, 0x39, true));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_RMENU, 0x38, true, LLKHF_INJECTED | LLKHF_EXTENDED));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_LCONTROL, 0x21D, true));
+        pumpMsgs();
+        EXPECT_EQ(lAltHits.load(), 1);
+        EXPECT_EQ(rAltHits.load(), 1);
+        EXPECT_EQ(lCtrlHits.load(), 0);
+
+        // 真实 LCtrl + Space 精准命中 LCtrl+Space
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_LCONTROL, 0x1D, false));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_SPACE, 0x39, false));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_SPACE, 0x39, true));
+        ASSERT_TRUE(kh.injectTestKeyEvent(VK_LCONTROL, 0x1D, true));
+        pumpMsgs();
+        EXPECT_EQ(lAltHits.load(), 1);
+        EXPECT_EQ(rAltHits.load(), 1);
+        EXPECT_EQ(lCtrlHits.load(), 1);
+    }
+}
+
+TEST(HotkeyFullscreenExemptionTest, SingleHotkeyExemptAndOffModeLifecycle) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::FullscreenPolicyMode;
+    using tools3000::core::FullscreenSuspendScope;
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::KeyboardHook;
+    using tools3000::core::MessageBridge;
+    using tools3000::core::ModKey;
+    using tools3000::core::WinUtils;
+
+    const HotkeyDef bareF1{ModKey::None, VK_F1};
+
+    // 1. 纯策略矩阵：F1 裸单键在三档全屏策略下默认挂起，在 isExempt=true 或 None(off) 下 100% 放行
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::BareSingleKeysOnly, false));
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::SmartFullscreen, false));
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::StrictAll, false));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::BareSingleKeysOnly, true));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::SmartFullscreen, true));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::StrictAll, true));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::None, false));
+
+    // 2. 用户单条豁免与插件级 setFullscreenExemptHotkeys 解耦，互不覆盖
+    auto& hm = HotkeyManager::instance();
+    auto& kh = KeyboardHook::instance();
+    auto& cfg = ConfigManager::instance();
+    auto& bridge = MessageBridge::instance();
+
+    const std::string prevFsMode = cfg.get<std::string>("/general/fullscreenMode", "smart");
+    const auto prevPolicyMode = WinUtils::getFullscreenPolicyMode();
+    const bool hadPrevExempt = cfg.has("/hotkeys/fullscreenExempt");
+    const auto prevExemptJson = hadPrevExempt ? cfg.get<nlohmann::json>("/hotkeys/fullscreenExempt", nlohmann::json::array()) : nlohmann::json::array();
+
+    WNDCLASSEXW wcex{sizeof(WNDCLASSEXW)};
+    wcex.lpfnWndProc = DefWindowProcW;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_UserFsExemptTestWnd";
+    RegisterClassExW(&wcex);
+    HWND hwnd = CreateWindowExW(
+        0, L"Tools3000_UserFsExemptTestWnd", L"UserFsExemptTest", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(hwnd, nullptr);
+
+    struct Guard {
+        HotkeyManager& mgr;
+        ConfigManager& config;
+        HWND h;
+        std::string oldFsMode;
+        FullscreenPolicyMode oldPolicy;
+        bool hadExempt;
+        nlohmann::json oldExempt;
+        ~Guard() {
+            mgr.setFullscreenExemptHotkeys({});
+            mgr.setUserFullscreenExemptHotkeys({});
+            mgr.setFullscreenSuspendScope(FullscreenSuspendScope::None);
+            mgr.shutdown();
+            WinUtils::setFullscreenPolicyMode(oldPolicy);
+            config.set("/general/fullscreenMode", oldFsMode);
+            if (hadExempt) {
+                config.set("/hotkeys/fullscreenExempt", oldExempt);
+            } else {
+                config.remove("/hotkeys/fullscreenExempt");
+            }
+            if (h) DestroyWindow(h);
+        }
+    } guard{hm, cfg, hwnd, prevFsMode, prevPolicyMode, hadPrevExempt, prevExemptJson};
+
+    hm.shutdown();
+    hm.initialize(hwnd);
+    ASSERT_TRUE(hm.registerHotkey("Screenshot", bareF1, []() {}, /*preferHook=*/true));
+
+    hm.setFullscreenSuspendScope(FullscreenSuspendScope::StrictAll);
+    EXPECT_FALSE(kh.hasHookHotkeys());
+
+    // 开启单条用户豁免 -> 即使插件随后按 autoBypassFullscreen=true 调用 setFullscreenExemptHotkeys({}) 仍保持豁免生效
+    hm.setHotkeyUserFullscreenExempt("Screenshot", true);
+    hm.setFullscreenExemptHotkeys({});
+    EXPECT_TRUE(hm.isHotkeyUserFullscreenExempt("Screenshot"));
+    EXPECT_TRUE(hm.isHotkeyFullscreenExempt("Screenshot"));
+    EXPECT_TRUE(kh.hasHookHotkeys());
+
+    // 校验 getAllHotkeys 导出字段
+    bool foundScreenshot = false;
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "Screenshot") {
+            foundScreenshot = true;
+            EXPECT_TRUE(entry.fullscreenExempt);
+            EXPECT_TRUE(entry.userFullscreenExempt);
+        }
+    }
+    EXPECT_TRUE(foundScreenshot);
+
+    // 3. IPC 契约：hotkey.setFullscreenExempt / hotkey.getFullscreenPolicy / hotkey.getAll / general.updateSettings(fullscreenMode="off")
+    bridge.registerBuiltinHandlers();
+    ASSERT_TRUE(bridge.hasHandler("hotkey.setFullscreenExempt"));
+    ASSERT_TRUE(bridge.hasHandler("hotkey.getFullscreenPolicy"));
+    ASSERT_TRUE(bridge.hasHandler("hotkey.getAll"));
+    {
+        const auto allRes = bridge.invokeHandler("hotkey.getAll", nlohmann::json::object());
+        ASSERT_TRUE(allRes.is_array());
+        bool foundInAll = false;
+        for (const auto& item : allRes) {
+            if (item.value("name", "") == "Screenshot") {
+                foundInAll = true;
+                EXPECT_TRUE(item.value("fullscreenExempt", false));
+                EXPECT_TRUE(item.value("userFullscreenExempt", false));
+            }
+        }
+        EXPECT_TRUE(foundInAll);
+
+        const auto offRes = bridge.invokeHandler("hotkey.setFullscreenExempt", {{"name", "Screenshot"}, {"exempt", false}});
+        EXPECT_TRUE(offRes.value("success", false));
+        EXPECT_FALSE(offRes.value("userFullscreenExempt", true));
+        EXPECT_FALSE(kh.hasHookHotkeys());
+
+        const auto onRes = bridge.invokeHandler("hotkey.setFullscreenExempt", {{"name", "capture"}, {"exempt", true}});
+        EXPECT_TRUE(onRes.value("success", false));
+        EXPECT_EQ(onRes.value("name", ""), "Screenshot");
+        EXPECT_TRUE(onRes.value("fullscreenExempt", false));
+        EXPECT_TRUE(kh.hasHookHotkeys());
+
+        const auto policyRes = bridge.invokeHandler("hotkey.getFullscreenPolicy", nlohmann::json::object());
+        EXPECT_TRUE(policyRes.contains("fullscreenMode"));
+        ASSERT_TRUE(policyRes.contains("exemptHotkeys") && policyRes["exemptHotkeys"].is_array());
+        EXPECT_EQ(policyRes["exemptHotkeys"].size(), 1u);
+        EXPECT_EQ(policyRes["exemptHotkeys"][0].get<std::string>(), "Screenshot");
+    }
+
+    ASSERT_TRUE(bridge.hasHandler("general.updateSettings"));
+    {
+        const auto updRes = bridge.invokeHandler("general.updateSettings", {{"fullscreenMode", "off"}});
+        EXPECT_TRUE(updRes.value("success", false));
+        EXPECT_EQ(WinUtils::getFullscreenPolicyMode(), FullscreenPolicyMode::Off);
+    }
+}
+
+#include "core/translate/TranslateCrypto.h"
+#include "core/translate/RegionalTranslateProviders.h"
+
+TEST(TranslateCryptoTest, RfcStandardVectorsAndUtcFormatting) {
+    using namespace tools3000::core::translate;
+
+    // 1. RFC 1321 MD5 标准测试向量
+    std::string hex;
+    ASSERT_TRUE(TranslateCrypto::md5HexLower("", hex));
+    EXPECT_EQ(hex, "d41d8cd98f00b204e9800998ecf8427e");
+    ASSERT_TRUE(TranslateCrypto::md5HexLower("a", hex));
+    EXPECT_EQ(hex, "0cc175b9c0f1b6a831c399e269772661");
+    ASSERT_TRUE(TranslateCrypto::md5HexLower("abc", hex));
+    EXPECT_EQ(hex, "900150983cd24fb0d6963f7d28e17f72");
+    ASSERT_TRUE(TranslateCrypto::md5HexLower("message digest", hex));
+    EXPECT_EQ(hex, "f96b697d7cb7938d525a2f31aaf161d0");
+    ASSERT_TRUE(TranslateCrypto::md5HexLower("abcdefghijklmnopqrstuvwxyz", hex));
+    EXPECT_EQ(hex, "c3fcd3d76192e4007dfb496cca67e13b");
+
+    // 2. FIPS 180-4 SHA-256 标准测试向量
+    ASSERT_TRUE(TranslateCrypto::sha256HexLower("", hex));
+    EXPECT_EQ(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    ASSERT_TRUE(TranslateCrypto::sha256HexLower("abc", hex));
+    EXPECT_EQ(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    // 3. RFC 4231 HMAC-SHA256 标准测试向量 #1 / #2 及空密钥边界
+    const std::string key1(20u, '\x0b');
+    ASSERT_TRUE(TranslateCrypto::hmacSha256HexLower(key1, "Hi There", hex));
+    EXPECT_EQ(hex, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+
+    ASSERT_TRUE(TranslateCrypto::hmacSha256HexLower("Jefe", "what do ya want for nothing?", hex));
+    EXPECT_EQ(hex, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+
+    ASSERT_TRUE(TranslateCrypto::hmacSha256HexLower(std::string_view{}, "data", hex));
+    EXPECT_EQ(hex.size(), 64u);
+
+    // 4. BCryptGenRandom 盐值与 UTC 时间格式化
+    const std::string s1 = TranslateCrypto::generateRandomSalt();
+    const std::string s2 = TranslateCrypto::generateRandomSalt();
+    ASSERT_FALSE(s1.empty());
+    ASSERT_FALSE(s2.empty());
+    EXPECT_NE(s1, s2);
+    EXPECT_TRUE(std::all_of(s1.begin(), s1.end(), [](unsigned char c) { return c >= '0' && c <= '9'; }));
+
+    EXPECT_EQ(TranslateCrypto::formatUtcDateIso(0), "1970-01-01");
+    EXPECT_EQ(TranslateCrypto::formatUtcBasicDate(0), "19700101");
+    EXPECT_EQ(TranslateCrypto::formatUtcBasicDateTime(0), "19700101T000000Z");
+    EXPECT_EQ(TranslateCrypto::formatUtcDateIso(1700000000), "2023-11-14");
+    EXPECT_EQ(TranslateCrypto::formatUtcBasicDate(1700000000), "20231114");
+    EXPECT_EQ(TranslateCrypto::formatUtcBasicDateTime(1700000000), "20231114T221320Z");
+}
+
+TEST(RegionalTranslateProvidersTest, All16LanguagesMappingAndSecurityGuard) {
+    using namespace tools3000::core::translate;
+
+    static constexpr const char* kAll16Languages[] = {
+        "zh-Hans", "zh-Hant", "en", "ja", "ko", "fr", "de", "es",
+        "ru", "pt", "it", "vi", "id", "ar", "pl", "tr"
+    };
+
+    for (const char* lang : kAll16Languages) {
+        const std::string niu = TranslationService::toNiuTransLangCode(lang);
+        const std::string baidu = TranslationService::toBaiduLangCode(lang);
+        const std::string tmt = TranslationService::toTencentTmtLangCode(lang);
+        const std::string volc = TranslationService::toVolcLangCode(lang);
+        const std::string azure = TranslationService::toAzureLangCode(lang);
+        EXPECT_FALSE(niu.empty()) << "niutrans missing: " << lang;
+        EXPECT_FALSE(baidu.empty()) << "baidu missing: " << lang;
+        EXPECT_FALSE(tmt.empty()) << "tencent_tmt missing: " << lang;
+        EXPECT_FALSE(volc.empty()) << "volc_translate missing: " << lang;
+        EXPECT_FALSE(azure.empty()) << "azure_translator missing: " << lang;
+        EXPECT_NE(niu, "auto") << lang;
+        EXPECT_NE(baidu, "auto") << lang;
+        EXPECT_NE(tmt, "auto") << lang;
+        EXPECT_NE(volc, "auto") << lang;
+        EXPECT_NE(azure, "auto") << lang;
+    }
+
+    // 关键特殊语种码精确回归（百度特殊代码、简繁差异）
+    EXPECT_EQ(TranslationService::toBaiduLangCode("zh-Hans"), "zh");
+    EXPECT_EQ(TranslationService::toBaiduLangCode("zh-Hant"), "cht");
+    EXPECT_EQ(TranslationService::toBaiduLangCode("ja"), "jp");
+    EXPECT_EQ(TranslationService::toBaiduLangCode("ko"), "kor");
+    EXPECT_EQ(TranslationService::toBaiduLangCode("fr"), "fra");
+    EXPECT_EQ(TranslationService::toBaiduLangCode("es"), "spa");
+    EXPECT_EQ(TranslationService::toBaiduLangCode("vi"), "vie");
+    EXPECT_EQ(TranslationService::toBaiduLangCode("ar"), "ara");
+    EXPECT_EQ(TranslationService::toBaiduLangCode("id"), "id");
+
+    EXPECT_EQ(TranslationService::toNiuTransLangCode("zh-Hans"), "zh");
+    EXPECT_EQ(TranslationService::toNiuTransLangCode("zh-Hant"), "cht");
+    EXPECT_EQ(TranslationService::toTencentTmtLangCode("zh-Hans"), "zh");
+    EXPECT_EQ(TranslationService::toTencentTmtLangCode("zh-Hant"), "zh-TW");
+    EXPECT_EQ(TranslationService::toVolcLangCode("zh-Hans"), "zh");
+    EXPECT_EQ(TranslationService::toVolcLangCode("zh-Hant"), "zh-Hant");
+    EXPECT_EQ(TranslationService::toAzureLangCode("zh-Hans"), "zh-Hans");
+    EXPECT_EQ(TranslationService::toAzureLangCode("zh-Hant"), "zh-Hant");
+
+    // 端点安全校验：仅允许 HTTPS 或本机环回 HTTP，阻断远端 HTTP、userinfo、控制字符与云元数据 SSRF
+    std::string norm;
+    EXPECT_TRUE(RegionalTranslateProviders::validateSafeEndpointUrl(
+        "https://fanyi-api.baidu.com/api/trans/vip/translate", true, norm));
+    EXPECT_TRUE(RegionalTranslateProviders::validateSafeEndpointUrl(
+        "http://127.0.0.1:18080/translate", true, norm));
+    EXPECT_FALSE(RegionalTranslateProviders::validateSafeEndpointUrl(
+        "http://fanyi-api.baidu.com/api/trans/vip/translate", true, norm));
+    EXPECT_FALSE(RegionalTranslateProviders::validateSafeEndpointUrl(
+        "http://169.254.169.254/latest/meta-data", true, norm));
+    EXPECT_FALSE(RegionalTranslateProviders::validateSafeEndpointUrl(
+        "https://169.254.169.254/latest/meta-data", true, norm));
+    EXPECT_FALSE(RegionalTranslateProviders::validateSafeEndpointUrl(
+        "https://user:pass@api.example.com/translate", true, norm));
+    EXPECT_FALSE(RegionalTranslateProviders::validateSafeEndpointUrl(
+        "https://api.example.com/translate\r\nX-Inject: 1", true, norm));
+    EXPECT_FALSE(RegionalTranslateProviders::validateSafeEndpointUrl(
+        "javascript:alert(1)", true, norm));
+}
+
+TEST(RegionalTranslateProvidersTest, SignaturesPayloadsAndResponseParsers) {
+    using namespace tools3000::core::translate;
+
+    auto findHeader = [](const RegionalHttpRequest& req, std::string_view name) -> std::string {
+        for (const auto& [k, v] : req.headers) {
+            if (_stricmp(k.c_str(), std::string(name).c_str()) == 0) return v;
+        }
+        return {};
+    };
+
+    // 1. 百度翻译：官方 MD5 示例向量 + 表单编码 + 响应/错误解析
+    {
+        std::string sign;
+        ASSERT_TRUE(RegionalTranslateProviders::computeBaiduSign(
+            "2015063000000001", "apple", "1435660288", "12345678", sign));
+        EXPECT_EQ(sign, "f89f9594663708c1605f3d736d01d2d4");
+
+        TranslationProfile prof{};
+        prof.id = "baidu_test";
+        prof.kind = TranslationConstants::kProviderBaidu;
+        prof.appId = "2015063000000001";
+        prof.apiKey = "12345678";
+
+        RegionalHttpRequest req{};
+        std::string errCode, errDetail;
+        ASSERT_TRUE(RegionalTranslateProviders::buildBaiduRequest(
+            "apple", "en", "zh-Hans", prof, "1435660288", 15000, req, errCode, errDetail));
+        EXPECT_EQ(req.url, TranslationConstants::kDefaultBaiduBaseUrl);
+        EXPECT_NE(req.body.find("sign=f89f9594663708c1605f3d736d01d2d4"), std::string::npos);
+        EXPECT_NE(req.body.find("appid=2015063000000001"), std::string::npos);
+
+        // 含中文/空格时签名基于原始 UTF-8，请求体做百分号编码
+        RegionalHttpRequest reqZh{};
+        ASSERT_TRUE(RegionalTranslateProviders::buildBaiduRequest(
+            "你好 世界", "zh-Hans", "ja", prof, "42", 15000, reqZh, errCode, errDetail));
+        EXPECT_NE(reqZh.body.find("from=zh&to=jp"), std::string::npos);
+        EXPECT_EQ(reqZh.body.find("你好"), std::string::npos);
+
+        std::vector<std::string> dst;
+        std::string det;
+        ASSERT_TRUE(RegionalTranslateProviders::parseBaiduResponse(
+            R"({"from":"en","to":"zh","trans_result":[{"src":"Hello","dst":"你好"},{"src":"World","dst":"世界"}]})",
+            dst, det, errCode, errDetail));
+        ASSERT_EQ(dst.size(), 2u);
+        EXPECT_EQ(dst[0], "你好");
+        EXPECT_EQ(dst[1], "世界");
+        EXPECT_EQ(det, "en");
+
+        EXPECT_FALSE(RegionalTranslateProviders::parseBaiduResponse(
+            R"({"error_code":"54003","error_msg":"Invalid Access Limit"})",
+            dst, det, errCode, errDetail));
+        EXPECT_EQ(errCode, "rate_limited");
+        EXPECT_FALSE(RegionalTranslateProviders::parseBaiduResponse(
+            R"({"error_code":"54001","error_msg":"Invalid Sign"})",
+            dst, det, errCode, errDetail));
+        EXPECT_EQ(errCode, "auth_failed");
+    }
+
+    // 2. 小牛翻译：API Key 放 JSON 请求体（绝不拼进 URL Query）+ 错误码映射
+    {
+        TranslationProfile prof{};
+        prof.id = "niu_test";
+        prof.kind = TranslationConstants::kProviderNiuTrans;
+        prof.apiKey = "niu-secret-abc";
+
+        RegionalHttpRequest req{};
+        std::string errCode, errDetail;
+        ASSERT_TRUE(RegionalTranslateProviders::buildNiuTransRequest(
+            "Hello", "en", "zh-Hant", prof, 15000, req, errCode, errDetail));
+        EXPECT_EQ(req.url.find("niu-secret-abc"), std::string::npos);
+        const auto parsedBody = nlohmann::json::parse(req.body);
+        EXPECT_EQ(parsedBody.value("apikey", ""), "niu-secret-abc");
+        EXPECT_EQ(parsedBody.value("to", ""), "cht");
+
+        std::string dst, det;
+        ASSERT_TRUE(RegionalTranslateProviders::parseNiuTransResponse(
+            R"({"from":"en","to":"cht","tgt_text":"你好"})", dst, det, errCode, errDetail));
+        EXPECT_EQ(dst, "你好");
+        EXPECT_EQ(det, "en");
+
+        EXPECT_FALSE(RegionalTranslateProviders::parseNiuTransResponse(
+            R"({"error_code":"13001","error_msg":"rate limit"})", dst, det, errCode, errDetail));
+        EXPECT_EQ(errCode, "rate_limited");
+    }
+
+    // 3. 腾讯云 TMT：TC3-HMAC-SHA256 签名确定性、单/批量 Action 与响应/错误解析
+    {
+        TranslationProfile prof{};
+        prof.id = "tmt_test";
+        prof.kind = TranslationConstants::kProviderTencentTmt;
+        prof.appId = "AKIDexample123456";
+        prof.apiKey = "SECRETexample123456";
+        prof.region = "ap-guangzhou";
+
+        RegionalHttpRequest req1{}, req2{}, batchReq{};
+        std::string errCode, errDetail;
+        ASSERT_TRUE(RegionalTranslateProviders::buildTencentTmtRequest(
+            {"Hello"}, "en", "zh-Hans", prof, 1700000000, 15000, req1, errCode, errDetail));
+        ASSERT_TRUE(RegionalTranslateProviders::buildTencentTmtRequest(
+            {"Hello"}, "en", "zh-Hans", prof, 1700000000, 15000, req2, errCode, errDetail));
+        const std::string auth1 = findHeader(req1, "Authorization");
+        const std::string auth2 = findHeader(req2, "Authorization");
+        ASSERT_FALSE(auth1.empty());
+        EXPECT_EQ(auth1, auth2);
+        EXPECT_NE(auth1.find("TC3-HMAC-SHA256 Credential=AKIDexample123456/2023-11-14/tmt/tc3_request"), std::string::npos);
+        EXPECT_EQ(findHeader(req1, "X-TC-Action"), "TextTranslate");
+        EXPECT_EQ(findHeader(req1, "X-TC-Region"), "ap-guangzhou");
+
+        ASSERT_TRUE(RegionalTranslateProviders::buildTencentTmtRequest(
+            {"Hello", "World"}, "en", "zh-Hans", prof, 1700000000, 15000, batchReq, errCode, errDetail));
+        EXPECT_EQ(findHeader(batchReq, "X-TC-Action"), "TextTranslateBatch");
+
+        std::vector<std::string> dst;
+        std::string det;
+        ASSERT_TRUE(RegionalTranslateProviders::parseTencentTmtResponse(
+            R"({"Response":{"TargetText":"你好","Source":"en","Target":"zh"}})",
+            1, dst, det, errCode, errDetail));
+        ASSERT_EQ(dst.size(), 1u);
+        EXPECT_EQ(dst[0], "你好");
+        EXPECT_EQ(det, "en");
+
+        ASSERT_TRUE(RegionalTranslateProviders::parseTencentTmtResponse(
+            R"({"Response":{"TargetTextList":["你好","世界"],"Source":"en","Target":"zh"}})",
+            2, dst, det, errCode, errDetail));
+        ASSERT_EQ(dst.size(), 2u);
+        EXPECT_EQ(dst[1], "世界");
+
+        EXPECT_FALSE(RegionalTranslateProviders::parseTencentTmtResponse(
+            R"({"Response":{"Error":{"Code":"AuthFailure.SignatureFailure","Message":"bad sig"}}})",
+            1, dst, det, errCode, errDetail));
+        EXPECT_EQ(errCode, "auth_failed");
+        EXPECT_FALSE(RegionalTranslateProviders::parseTencentTmtResponse(
+            R"({"Response":{"Error":{"Code":"UnsupportedOperation.UnsupportedLanguage","Message":"unsupported"}}})",
+            1, dst, det, errCode, errDetail));
+        EXPECT_EQ(errCode, "unsupported_language");
+    }
+
+    // 4. 火山翻译：HMAC-SHA256 v4 签名确定性、无 AWS4 前缀、响应/错误解析
+    {
+        TranslationProfile prof{};
+        prof.id = "volc_test";
+        prof.kind = TranslationConstants::kProviderVolcTranslate;
+        prof.appId = "AKLTexample";
+        prof.apiKey = "SKexample";
+        prof.region = "cn-north-1";
+
+        RegionalHttpRequest req1{}, req2{};
+        std::string errCode, errDetail;
+        ASSERT_TRUE(RegionalTranslateProviders::buildVolcTranslateRequest(
+            {"Hello", "Tools3000"}, "auto", "zh-Hant", prof, 1700000000, 15000, req1, errCode, errDetail));
+        ASSERT_TRUE(RegionalTranslateProviders::buildVolcTranslateRequest(
+            {"Hello", "Tools3000"}, "auto", "zh-Hant", prof, 1700000000, 15000, req2, errCode, errDetail));
+        const std::string auth1 = findHeader(req1, "Authorization");
+        EXPECT_EQ(auth1, findHeader(req2, "Authorization"));
+        EXPECT_EQ(auth1.rfind("HMAC-SHA256 Credential=AKLTexample/20231114/cn-north-1/translate/request", 0), 0u);
+        EXPECT_EQ(auth1.find("AWS4"), std::string::npos);
+        EXPECT_EQ(findHeader(req1, "X-Date"), "20231114T221320Z");
+        EXPECT_NE(req1.url.find("Action=TranslateText&Version=2020-06-01"), std::string::npos);
+        const auto parsedVolcBody = nlohmann::json::parse(req1.body);
+        EXPECT_FALSE(parsedVolcBody.contains("SourceLanguage"));
+        EXPECT_EQ(parsedVolcBody.value("TargetLanguage", ""), "zh-Hant");
+
+        std::vector<std::string> dst;
+        std::string det;
+        ASSERT_TRUE(RegionalTranslateProviders::parseVolcTranslateResponse(
+            R"({"TranslationList":[{"Translation":"你好","DetectedSourceLanguage":"en"},{"Translation":"工具","DetectedSourceLanguage":"en"}]})",
+            2, dst, det, errCode, errDetail));
+        ASSERT_EQ(dst.size(), 2u);
+        EXPECT_EQ(dst[0], "你好");
+        EXPECT_EQ(dst[1], "工具");
+        EXPECT_EQ(det, "en");
+
+        EXPECT_FALSE(RegionalTranslateProviders::parseVolcTranslateResponse(
+            R"({"ResponseMetadata":{"Error":{"Code":"InvalidAccessKey","Message":"bad ak"}}})",
+            2, dst, det, errCode, errDetail));
+        EXPECT_EQ(errCode, "auth_failed");
+    }
+
+    // 5. Azure Translator：请求头、查询参数、响应与错误解析 + Mock 端到端全链路
+    {
+        TranslationProfile prof{};
+        prof.id = "azure_test";
+        prof.kind = TranslationConstants::kProviderAzureTranslator;
+        prof.apiKey = "azure-sub-key-123";
+        prof.region = "eastasia";
+
+        RegionalHttpRequest req{};
+        std::string errCode, errDetail;
+        ASSERT_TRUE(RegionalTranslateProviders::buildAzureTranslatorRequest(
+            {"Hello", "World"}, "en", "zh-Hans", prof, 15000, req, errCode, errDetail));
+        EXPECT_NE(req.url.find("api-version=3.0"), std::string::npos);
+        EXPECT_NE(req.url.find("to=zh-Hans"), std::string::npos);
+        EXPECT_NE(req.url.find("from=en"), std::string::npos);
+        EXPECT_EQ(findHeader(req, "Ocp-Apim-Subscription-Key"), "azure-sub-key-123");
+        EXPECT_EQ(findHeader(req, "Ocp-Apim-Subscription-Region"), "eastasia");
+
+        std::vector<std::string> dst;
+        std::string det;
+        ASSERT_TRUE(RegionalTranslateProviders::parseAzureTranslatorResponse(
+            R"([{"detectedLanguage":{"language":"en"},"translations":[{"text":"你好"}]},{"translations":[{"text":"世界"}]}])",
+            2, dst, det, errCode, errDetail));
+        ASSERT_EQ(dst.size(), 2u);
+        EXPECT_EQ(dst[0], "你好");
+        EXPECT_EQ(dst[1], "世界");
+        EXPECT_EQ(det, "en");
+
+        EXPECT_FALSE(RegionalTranslateProviders::parseAzureTranslatorResponse(
+            R"({"error":{"code":401000,"message":"Unauthorized"}})",
+            2, dst, det, errCode, errDetail));
+        EXPECT_EQ(errCode, "auth_failed");
+
+        // Mock 执行器验证端到端无真实外网请求
+        int calls = 0;
+        const auto execRes = RegionalTranslateProviders::executeRegionalProvider(
+            TranslationConstants::kProviderAzureTranslator,
+            {"Hello", "World"}, "auto", "zh-Hans", prof, 15000, nullptr,
+            [&](const RegionalHttpRequest& captured, const std::atomic<bool>*) -> RegionalHttpResponse {
+                ++calls;
+                EXPECT_EQ(findHeader(captured, "Ocp-Apim-Subscription-Key"), "azure-sub-key-123");
+                return RegionalHttpResponse{
+                    true, false, 200u, 0u,
+                    R"([{"detectedLanguage":{"language":"en"},"translations":[{"text":"你好"}]},{"translations":[{"text":"世界"}]}])"
+                };
+            });
+        EXPECT_TRUE(execRes.success);
+        EXPECT_EQ(calls, 1);
+        EXPECT_EQ(execRes.providerUsed, "azure_translator");
+        ASSERT_EQ(execRes.translations.size(), 2u);
+        EXPECT_EQ(execRes.translations[0], "你好");
+        EXPECT_EQ(execRes.translations[1], "世界");
+
+        // 缺密钥零网络调用拦截
+        TranslationProfile emptyProf{};
+        emptyProf.kind = TranslationConstants::kProviderBaidu;
+        int zeroCalls = 0;
+        const auto missRes = RegionalTranslateProviders::executeRegionalProvider(
+            TranslationConstants::kProviderBaidu, {"Hello"}, "auto", "zh-Hans", emptyProf, 15000, nullptr,
+            [&](const RegionalHttpRequest&, const std::atomic<bool>*) -> RegionalHttpResponse {
+                ++zeroCalls;
+                return {};
+            });
+        EXPECT_FALSE(missRes.success);
+        EXPECT_EQ(missRes.errorCode, "missing_api_key");
+        EXPECT_EQ(zeroCalls, 0);
+    }
+}
+
+TEST(TranslationProfilesTest, LegacyMigrationCredentialIsolationAndSanitizedExport) {
+    using namespace tools3000::core;
+    using namespace tools3000::core::translate;
+
+    // 1. 旧配置自动无损迁移（免 Key 槽位绝不吸纳私有 Key）
+    TranslationSettings legacy{};
+    legacy.provider = TranslationConstants::kProviderOpenAiCompatible;
+    legacy.openaiBaseUrl = "https://api.deepseek.com/v1";
+    legacy.openaiModel = "deepseek-chat";
+    legacy.openaiApiKey = "sk-deepseek-secret-AAAA1111";
+    legacy.deeplApiKey = "deepl-secret-BBBB2222:fx";
+    legacy.claudeApiKey = "sk-ant-secret-CCCC3333";
+
+    const auto migrated = TranslationService::migrateLegacyToProfiles(legacy);
+    ASSERT_GE(migrated.size(), 6u);
+    EXPECT_EQ(migrated[0].id, TranslationConstants::kProfileIdIndexTranslate);
+    EXPECT_TRUE(migrated[0].apiKey.empty());
+    EXPECT_TRUE(migrated[1].id == TranslationConstants::kProfileIdEdgeFree && migrated[1].apiKey.empty());
+    EXPECT_TRUE(migrated[2].id == TranslationConstants::kProfileIdGoogleFree && migrated[2].apiKey.empty());
+
+    // 2. 切预设绝对不串台：A 槽位 Key 绝不泄漏至 B 槽位或免 Key 槽位
+    TranslationProfile slotA{};
+    slotA.id = "openai_siliconflow";
+    slotA.kind = TranslationConstants::kProviderOpenAiCompatible;
+    slotA.displayName = "SiliconFlow";
+    slotA.baseUrl = "https://api.siliconflow.cn/v1";
+    slotA.model = "Qwen/Qwen2.5-7B-Instruct";
+    slotA.apiKey = "sk-sf-only-secret-AAAA";
+
+    TranslationProfile slotB{};
+    slotB.id = "openai_zhipu";
+    slotB.kind = TranslationConstants::kProviderOpenAiCompatible;
+    slotB.displayName = "Zhipu GLM";
+    slotB.baseUrl = "https://open.bigmodel.cn/api/paas/v4";
+    slotB.model = "glm-4-flash";
+    slotB.apiKey = "sk-zhipu-only-secret-BBBB";
+
+    TranslationProfile slotBaidu{};
+    slotBaidu.id = "baidu_personal";
+    slotBaidu.kind = TranslationConstants::kProviderBaidu;
+    slotBaidu.displayName = "Baidu Work";
+    slotBaidu.appId = "2026121900012345";
+    slotBaidu.apiKey = "baidu-secret-CCCC9999";
+
+    TranslationSettings multi{};
+    multi.profiles = {migrated[0], slotA, slotB, slotBaidu};
+    multi.openaiApiKey = "stale-legacy-key-DO-NOT-LEAK";
+    multi.deeplApiKey = "stale-deepl-key-DO-NOT-LEAK";
+    multi.claudeApiKey = "stale-claude-key-DO-NOT-LEAK";
+
+    const auto isoIndex = TranslationService::buildIsolatedSettingsForProfile(multi, migrated[0]);
+    EXPECT_TRUE(isoIndex.openaiApiKey.empty());
+    EXPECT_TRUE(isoIndex.deeplApiKey.empty());
+    EXPECT_TRUE(isoIndex.claudeApiKey.empty());
+    EXPECT_EQ(isoIndex.openaiBaseUrl, TranslationConstants::kIndexTranslateBaseUrl);
+
+    const auto isoB = TranslationService::buildIsolatedSettingsForProfile(multi, slotB);
+    EXPECT_EQ(isoB.openaiBaseUrl, slotB.baseUrl);
+    EXPECT_EQ(isoB.openaiApiKey, slotB.apiKey);
+    EXPECT_EQ(isoB.openaiApiKey.find("sk-sf-only"), std::string::npos);
+    EXPECT_EQ(isoB.openaiApiKey.find("stale-legacy"), std::string::npos);
+    EXPECT_TRUE(isoB.deeplApiKey.empty());
+    EXPECT_TRUE(isoB.claudeApiKey.empty());
+    ASSERT_EQ(isoB.profiles.size(), 1u);
+    EXPECT_EQ(isoB.profiles[0].id, slotB.id);
+
+    // 3. UI 脱敏序列化绝无明文密钥或 DPAPI 密文
+    const std::string uiJsonStr = TranslationService::serializeProfilesForUiJson(multi.profiles);
+    EXPECT_EQ(uiJsonStr.find(slotA.apiKey), std::string::npos);
+    EXPECT_EQ(uiJsonStr.find(slotB.apiKey), std::string::npos);
+    EXPECT_EQ(uiJsonStr.find(slotBaidu.apiKey), std::string::npos);
+    EXPECT_EQ(uiJsonStr.find(slotBaidu.appId), std::string::npos);
+    EXPECT_EQ(uiJsonStr.find("dpapi:"), std::string::npos);
+    const auto uiArr = nlohmann::json::parse(uiJsonStr);
+    ASSERT_EQ(uiArr.size(), 4u);
+    EXPECT_TRUE(uiArr[3].value("hasApiKey", false));
+    EXPECT_TRUE(uiArr[3].value("hasAppId", false));
+    EXPECT_FALSE(uiArr[3].value("apiKeyMasked", "").empty());
+    EXPECT_FALSE(uiArr[3].value("appIdMasked", "").empty());
+    EXPECT_FALSE(uiArr[3].contains("apiKey"));
+    EXPECT_FALSE(uiArr[3].contains("appId"));
+
+    // 4. 增量合并防护：同 id 同 kind 空串保留旧 Key；改 kind 绝不继承旧 Key；clearApiKey 生效；非法 HTTP 拒收
+    std::vector<TranslationProfile> merged;
+    std::string mergeErr;
+    const std::string updateSameKindJson = R"([
+        {"id":"openai_siliconflow","kind":"openai_compatible","displayName":"SF-2","baseUrl":"https://api.siliconflow.cn/v1","model":"Qwen/Qwen2.5-7B-Instruct","apiKey":""},
+        {"id":"openai_zhipu","kind":"openai_compatible","displayName":"Zhipu","baseUrl":"https://open.bigmodel.cn/api/paas/v4","model":"glm-4-flash","clearApiKey":true}
+    ])";
+    ASSERT_TRUE(TranslationService::mergeProfilesFromUiJson(updateSameKindJson, multi.profiles, merged, mergeErr)) << mergeErr;
+    ASSERT_EQ(merged.size(), 2u);
+    EXPECT_EQ(merged[0].apiKey, slotA.apiKey);
+    EXPECT_EQ(merged[0].displayName, "SF-2");
+    EXPECT_TRUE(merged[1].apiKey.empty());
+
+    const std::string switchKindJson = R"([
+        {"id":"openai_siliconflow","kind":"baidu","displayName":"Switched","appId":"new-app-id"}
+    ])";
+    ASSERT_TRUE(TranslationService::mergeProfilesFromUiJson(switchKindJson, multi.profiles, merged, mergeErr)) << mergeErr;
+    ASSERT_EQ(merged.size(), 1u);
+    EXPECT_TRUE(merged[0].apiKey.empty()); // 跨 kind 绝不继承旧密钥
+
+    const std::string badHttpJson = R"([
+        {"id":"baidu_insecure","kind":"baidu","baseUrl":"http://evil.example.com/translate","appId":"a","apiKey":"b"}
+    ])";
+    EXPECT_FALSE(TranslationService::mergeProfilesFromUiJson(badHttpJson, multi.profiles, merged, mergeErr));
+
+    // 5. ConfigManager DPAPI 持久化往返（磁盘零明文、切免 Key 槽位不丢私有槽位 Key）
+    const auto tempCfgDir = std::filesystem::temp_directory_path() / L"Tools3000_TranslateProfilesTest";
+    std::error_code rmEc;
+    std::filesystem::remove_all(tempCfgDir, rmEc);
+    struct TempGuard {
+        std::filesystem::path dir;
+        ~TempGuard() {
+            ConfigManager::instance().shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    TranslationSettings toSave = multi;
+    toSave.activeProfileId = slotBaidu.id;
+    ASSERT_TRUE(TranslationService::instance().saveSettings(toSave));
+    ASSERT_TRUE(ConfigManager::instance().flush());
+
+    // 直接读取磁盘 config.json 校验零明文泄漏
+    std::ifstream ifs(tempCfgDir / L"config.json", std::ios::binary);
+    ASSERT_TRUE(ifs.is_open());
+    const std::string diskRaw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(diskRaw.find(slotA.apiKey), std::string::npos);
+    EXPECT_EQ(diskRaw.find(slotB.apiKey), std::string::npos);
+    EXPECT_EQ(diskRaw.find(slotBaidu.apiKey), std::string::npos);
+    EXPECT_EQ(diskRaw.find(slotBaidu.appId), std::string::npos);
+    EXPECT_NE(diskRaw.find("dpapi:"), std::string::npos);
+
+    auto reloaded = TranslationService::instance().loadSettings();
+    EXPECT_EQ(reloaded.activeProfileId, slotBaidu.id);
+    ASSERT_EQ(reloaded.profiles.size(), 4u);
+    const auto* rBaidu = TranslationService::findProfileById(reloaded, slotBaidu.id);
+    ASSERT_NE(rBaidu, nullptr);
+    EXPECT_EQ(rBaidu->appId, slotBaidu.appId);
+    EXPECT_EQ(rBaidu->apiKey, slotBaidu.apiKey);
+
+    // 切换回免 Key Index-Translate，顶层 openaiApiKey 清空，但 slotA/slotB/slotBaidu 独立完好保留
+    reloaded.activeProfileId = TranslationConstants::kProfileIdIndexTranslate;
+    ASSERT_TRUE(TranslationService::instance().saveSettings(reloaded));
+    const auto afterSwitch = TranslationService::instance().loadSettings();
+    EXPECT_TRUE(afterSwitch.openaiApiKey.empty());
+    ASSERT_NE(TranslationService::findProfileById(afterSwitch, slotA.id), nullptr);
+    EXPECT_EQ(TranslationService::findProfileById(afterSwitch, slotA.id)->apiKey, slotA.apiKey);
+
+    // 6. 展示名与多引擎对照缺 Key 拦截
+    EXPECT_EQ(TranslationService::formatProviderShortName("niutrans", true), "小牛翻译");
+    EXPECT_EQ(TranslationService::formatProviderShortName("baidu", true), "百度翻译");
+    EXPECT_EQ(TranslationService::formatProviderShortName("tencent_tmt", false), "Tencent TMT");
+    EXPECT_EQ(TranslationService::formatProviderShortName("volc_translate", true), "火山翻译");
+    EXPECT_EQ(TranslationService::formatProviderShortName("azure_translator", false), "Azure Translator");
+    EXPECT_EQ(TranslationService::formatProviderDisplayName(afterSwitch, slotBaidu.id, true), "Baidu Work");
+
+    TranslationSettings emptyRegional{};
+    const auto multiRes = TranslationService::instance().translateMultiEngineWithSettings(
+        "Hello", {"niutrans", "baidu", "tencent_tmt"}, "auto", "zh-Hans", "zh-CN", emptyRegional);
+    EXPECT_FALSE(multiRes.anySuccess);
+    ASSERT_EQ(multiRes.results.size(), 3u);
+    for (const auto& item : multiRes.results) {
+        EXPECT_FALSE(item.success);
+        EXPECT_EQ(item.errorCode, "missing_api_key");
+    }
+}
+

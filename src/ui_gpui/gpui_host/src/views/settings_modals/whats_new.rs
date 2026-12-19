@@ -870,13 +870,17 @@ impl SettingsAppView {
             .min_h_0()
             .p(px(18.0))
             .gap(px(12.0))
-            // ── 头部：标题 + 中文/EN 切换 + 关闭 ──
+            // ── 头部：标题 + 中文/EN 切换 + 关闭（双击空白/标题区放大或还原） ──
             .child(
-                h_dir()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
+                attach_modal_header_double_click(
+                    h_dir()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0)),
+                    "modal_expanded",
+                    cx,
+                )
                     .child(
                         h_dir()
                             .flex_1()
@@ -950,10 +954,12 @@ impl SettingsAppView {
                             ),
                     )
                     .child(
-                        h_dir()
-                            .flex_shrink_0()
-                            .gap(px(6.0))
-                            .items_center()
+                        stop_modal_header_double_click(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(6.0))
+                                .items_center(),
+                        )
                             .child(
                                 segmented_track(pal)
                                     .child(
@@ -971,6 +977,7 @@ impl SettingsAppView {
                                             })),
                                     ),
                             )
+                            .child(self.render_modal_expand_button("wn-expand", "modal_expanded", cx))
                             .child(
                                 icon_button(
                                     "close-whatsnew",

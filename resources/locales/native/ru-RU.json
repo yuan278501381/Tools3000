@@ -1666,5 +1666,11 @@
   "Smart trim extra spaces": "Умное удаление лишних пробелов",
   "Convert Simplified/Traditional Chinese": "Конвертация упрощённого и традиционного китайского",
   "Find & Regex Replace (Ctrl+F)": "Поиск и замена по Regex (Ctrl+F)",
-  "查找替换||Replace": "Замена"
+  "查找替换||Replace": "Замена",
+  "NiuTrans": "NiuTrans",
+  "Baidu Translate": "Baidu Translate",
+  "Tencent TMT": "Tencent TMT",
+  "Volcengine Translate": "Volcengine Translate",
+  "Azure Translator": "Azure Translator",
+  "OpenAI-Compatible": "OpenAI-совм."
 }

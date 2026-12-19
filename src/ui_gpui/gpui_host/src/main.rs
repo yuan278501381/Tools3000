@@ -70,10 +70,11 @@ use crate::views::tray_view::{
     TrayMenuView, TRAY_DEFAULT_HEIGHT_DIP, TRAY_DEFAULT_WIDTH_DIP, TRAY_WINDOW_TITLE,
 };
 use crate::window_shell::{
-    build_app_window_options, build_floating_popup_options, build_material_popup_options_at,
-    build_search_window_options, build_settings_window_options,
-    cleanup_own_window_backdrop_cache_by_title, configure_gpu_fallback_before_app_start,
-    configure_gpu_fallback_fast_before_app_start, current_working_set_mb, find_own_window_hwnd_u64,
+    build_app_window_options, build_floating_popup_options,
+    build_material_popup_options_for_anchor, build_search_window_options,
+    build_settings_window_options, cleanup_own_window_backdrop_cache_by_title,
+    configure_gpu_fallback_before_app_start, configure_gpu_fallback_fast_before_app_start,
+    current_working_set_mb, cursor_or_point_monitor_work_and_scale, find_own_window_hwnd_u64,
     hide_own_window_by_title, is_own_window_visible, is_search_window_foreground_on_current_desktop,
     place_and_focus_popup_window, place_bottom_right_toast_window, predict_popup_origin_dip,
     restore_search_window_placement_and_check_maximized,
@@ -1473,8 +1474,9 @@ fn open_or_focus_todo_quick_add(
         if ok {
             let _ = sync_own_popup_backdrop_by_title(QUICK_ADD_WINDOW_TITLE, live_dark, cur_mat);
             let _ = place_and_focus_quick_add_centered(QUICK_ADD_WIDTH_DIP, QUICK_ADD_HEIGHT_DIP);
+            // PopUp 显窗与前台聚焦已由 place_and_focus_quick_add_centered 完成，禁止调 activate_window()
+            // 避免 GPUI 异步消费 initial_placement 覆写尺寸/位置或注入假 Alt 键
             let _ = handle.update(cx, |_, window, cx| {
-                window.activate_window();
                 view.update(cx, |v, cx| v.focus_input(window, cx));
             });
             return;
@@ -1487,10 +1489,12 @@ fn open_or_focus_todo_quick_add(
     wins.borrow_mut().opening_todo_quick_add = true;
 
     let initial_origin = predict_quick_add_origin_dip(QUICK_ADD_WIDTH_DIP, QUICK_ADD_HEIGHT_DIP);
-    let opts = build_material_popup_options_at(
+    let opts = build_material_popup_options_for_anchor(
         QUICK_ADD_WINDOW_TITLE,
         QUICK_ADD_WIDTH_DIP,
         QUICK_ADD_HEIGHT_DIP,
+        0,
+        0,
         initial_origin,
         cx,
     );
@@ -1518,7 +1522,6 @@ fn open_or_focus_todo_quick_add(
             let _ = place_and_focus_quick_add_centered(QUICK_ADD_WIDTH_DIP, QUICK_ADD_HEIGHT_DIP);
             let _ = cx.update(|cx| {
                 let _ = handle.update(cx, |_, window, cx| {
-                    window.activate_window();
                     view.update(cx, |v, cx| v.focus_input(window, cx));
                 });
             });
@@ -1618,6 +1621,7 @@ fn toggle_tray_window(
                 current_surface_material(),
             );
             // 先在隐藏态精确落位到新锚点坐标，再一次性显窗获焦，杜绝跨屏/任务栏换位复弹时在旧坐标闪现 1 帧
+            // 且不再调用 window.activate_window()，防止 GPUI 异步 SetWindowPlacement 覆写位置/尺寸
             let _ = place_and_focus_popup_window(
                 TRAY_WINDOW_TITLE,
                 anchor.anchor_x,
@@ -1631,9 +1635,6 @@ fn toggle_tray_window(
                 anchor.scale,
                 true,
             );
-            let _ = handle.update(cx, |_, window, _| {
-                window.activate_window();
-            });
             return;
         }
         wins.borrow_mut().tray = None;
@@ -1656,10 +1657,12 @@ fn toggle_tray_window(
         anchor.scale,
         true,
     );
-    let opts = build_material_popup_options_at(
+    let opts = build_material_popup_options_for_anchor(
         TRAY_WINDOW_TITLE,
         TRAY_WIDTH_DIP,
         TRAY_HEIGHT_DIP,
+        anchor.anchor_x,
+        anchor.anchor_y,
         initial_origin,
         cx,
     );
@@ -1723,6 +1726,8 @@ fn show_superpanel_window(
     accent: String,
     cx: &mut App,
 ) {
+    let (mon_wl, mon_wt, mon_wr, mon_wb, mon_scale) =
+        cursor_or_point_monitor_work_and_scale(anchor_x, anchor_y);
     let existing = wins.borrow().superpanel.clone();
     if let Some((handle, view)) = existing {
         let p_clone = payload.clone();
@@ -1737,23 +1742,21 @@ fn show_superpanel_window(
                 dark,
                 current_surface_material(),
             );
-            // 先隐藏态落位再激活，杜绝跨屏复弹在旧坐标闪 1 帧
+            // 先隐藏态落位再激活，杜绝跨屏复弹在旧坐标闪 1 帧；
+            // 不调用 window.activate_window()，防止 GPUI 异步消费 initial_placement 把窗口覆写回巨型默认矩形或模拟假 Alt
             let _ = place_and_focus_popup_window(
                 SUPERPANEL_WINDOW_TITLE,
                 anchor_x,
                 anchor_y,
-                0,
-                0,
-                0,
-                0,
+                mon_wl,
+                mon_wt,
+                mon_wr,
+                mon_wb,
                 SUPERPANEL_WIDTH_DIP,
                 SUPERPANEL_HEIGHT_DIP,
-                1.0,
+                mon_scale,
                 false,
             );
-            let _ = handle.update(cx, |_, window, _| {
-                window.activate_window();
-            });
             return;
         }
         wins.borrow_mut().superpanel = None;
@@ -1766,19 +1769,21 @@ fn show_superpanel_window(
     let initial_origin = predict_popup_origin_dip(
         anchor_x,
         anchor_y,
-        0,
-        0,
-        0,
-        0,
+        mon_wl,
+        mon_wt,
+        mon_wr,
+        mon_wb,
         SUPERPANEL_WIDTH_DIP,
         SUPERPANEL_HEIGHT_DIP,
-        1.0,
+        mon_scale,
         false,
     );
-    let opts = build_material_popup_options_at(
+    let opts = build_material_popup_options_for_anchor(
         SUPERPANEL_WINDOW_TITLE,
         SUPERPANEL_WIDTH_DIP,
         SUPERPANEL_HEIGHT_DIP,
+        anchor_x,
+        anchor_y,
         initial_origin,
         cx,
     );
@@ -1804,17 +1809,19 @@ fn show_superpanel_window(
                 current_effective_dark_mode(live_dark),
                 current_surface_material(),
             );
+            let (live_wl, live_wt, live_wr, live_wb, live_scale) =
+                cursor_or_point_monitor_work_and_scale(anchor_x, anchor_y);
             let _ = place_and_focus_popup_window(
                 SUPERPANEL_WINDOW_TITLE,
                 anchor_x,
                 anchor_y,
-                0,
-                0,
-                0,
-                0,
+                live_wl,
+                live_wt,
+                live_wr,
+                live_wb,
                 SUPERPANEL_WIDTH_DIP,
                 SUPERPANEL_HEIGHT_DIP,
-                1.0,
+                live_scale,
                 false,
             );
         }
@@ -2075,7 +2082,7 @@ fn main() {
                             work_top: 0,
                             work_right: 0,
                             work_bottom: 0,
-                            scale: 1.0,
+                            scale: 0.0,
                             invoker_dock_hwnd: 0,
                         },
                         initial_dark,

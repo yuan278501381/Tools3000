@@ -1370,3 +1370,76 @@ TEST(BackupPackV2Test, AutoBackupOnExitGuardsDedupTodoChangesAndRemoteConflicts)
     const auto evalIncompleteS3 = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(incompleteS3, cfgModified, dataDir);
     EXPECT_EQ(evalIncompleteS3.action, AutoBackupExitAction::SkipDisabledOrIncomplete);
 }
+
+TEST(BackupMergeCompatTest, TranslateProfilesSecretSanitizeAndPortableRestore) {
+    using tools3000::core::backup::BackupMergeCompat;
+    using tools3000::core::backup::ConfigMergeOptions;
+
+    std::string encKey;
+    std::string encAppId;
+    ASSERT_TRUE(BackupMergeCompat::protectAppSecretDpapi("sk-baidu-secret-9988", encKey));
+    ASSERT_TRUE(BackupMergeCompat::protectAppSecretDpapi("202600001234", encAppId));
+
+    nlohmann::json fullCfg = {
+        {"general", {{"language", "zh-CN"}}},
+        {"translate", {
+            {"activeProfileId", "baidu_work"},
+            {"profiles", nlohmann::json::array({
+                {
+                    {"id", "baidu_work"},
+                    {"kind", "baidu"},
+                    {"displayName", "Baidu Work"},
+                    {"baseUrl", ""},
+                    {"model", ""},
+                    {"apiKeyEnc", encKey},
+                    {"appIdEnc", encAppId},
+                    {"region", ""},
+                    {"enabled", true},
+                    {"priority", 10}
+                }
+            })}
+        }}
+    };
+
+    const std::string fpWithSecret = BackupMergeCompat::computeNormalizedConfigFingerprint(fullCfg);
+
+    nlohmann::json sanitized = fullCfg;
+    nlohmann::json portableSecrets;
+    const int extracted = BackupMergeCompat::sanitizeAndExtractApiSecrets(sanitized, true, portableSecrets);
+    ASSERT_EQ(extracted, 2);
+    EXPECT_EQ(portableSecrets.value("translate.profile.baidu_work.apiKey", ""), "sk-baidu-secret-9988");
+    EXPECT_EQ(portableSecrets.value("translate.profile.baidu_work.appId", ""), "202600001234");
+    EXPECT_FALSE(sanitized["translate"]["profiles"][0].contains("apiKeyEnc"));
+    EXPECT_FALSE(sanitized["translate"]["profiles"][0].contains("appIdEnc"));
+
+    // 剥离密文后的配置与原配置必须算出 100% 相同跨机指纹
+    EXPECT_EQ(BackupMergeCompat::computeNormalizedConfigFingerprint(sanitized), fpWithSecret);
+
+    // 模拟恢复到目标机并从加密包重封装多槽位密钥
+    ConfigMergeOptions opts;
+    opts.applyPortableApiSecrets = true;
+    nlohmann::json localCfg = {{"general", {{"language", "zh-CN"}}}};
+    const auto merged = BackupMergeCompat::mergeRestoredConfigJson(
+        localCfg, sanitized, nlohmann::json::object(), portableSecrets, opts);
+    EXPECT_EQ(merged.restoredApiSecrets, 2);
+    ASSERT_TRUE(merged.mergedConfig["translate"]["profiles"][0].contains("apiKeyEnc"));
+    ASSERT_TRUE(merged.mergedConfig["translate"]["profiles"][0].contains("appIdEnc"));
+
+    std::string restoredKey;
+    std::string restoredAppId;
+    ASSERT_TRUE(BackupMergeCompat::unprotectAppSecretDpapi(
+        merged.mergedConfig["translate"]["profiles"][0]["apiKeyEnc"].get<std::string>(), restoredKey));
+    ASSERT_TRUE(BackupMergeCompat::unprotectAppSecretDpapi(
+        merged.mergedConfig["translate"]["profiles"][0]["appIdEnc"].get<std::string>(), restoredAppId));
+    EXPECT_EQ(restoredKey, "sk-baidu-secret-9988");
+    EXPECT_EQ(restoredAppId, "202600001234");
+
+    // 合并未携带密钥的远端配置不得抹掉本机已有槽位密钥
+    ConfigMergeOptions noSecretOpts;
+    noSecretOpts.applyPortableApiSecrets = false;
+    const auto keepLocal = BackupMergeCompat::mergeRestoredConfigJson(
+        merged.mergedConfig, sanitized, nlohmann::json::object(), nlohmann::json::object(), noSecretOpts);
+    const auto& keepProf = keepLocal.mergedConfig["translate"]["profiles"][0];
+    EXPECT_TRUE(keepProf.contains("apiKeyEnc"));
+    EXPECT_TRUE(keepProf.contains("appIdEnc"));
+}

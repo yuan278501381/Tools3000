@@ -507,6 +507,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindowTextReplace.cpp
     src/capture/PinWindowTranslate.cpp
     src/capture/PluginEntry.cpp
+    src/capture/PluginTranslateBridge.cpp
     src/capture/ScreenCapture.cpp
 )
 add_library(Plugin_Capture SHARED ${CAPTURE_OTHER_SOURCES} $<TARGET_OBJECTS:capture_objects> $<TARGET_OBJECTS:ocr_objects>)

@@ -1721,13 +1721,17 @@ impl SettingsAppView {
                 }
                 this.fetch_rpc_into("__fb_clip_img", "feedback.readClipboardImage", json!({}), cx);
             }))
-            // ── 顶部标题栏 + 10 规则本地隐私脱敏徽标 ──
+            // ── 顶部标题栏 + 10 规则本地隐私脱敏徽标（双击空白/标题区放大或还原） ──
             .child(
-                h_dir()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
+                attach_modal_header_double_click(
+                    h_dir()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0)),
+                    "modal_expanded",
+                    cx,
+                )
                     .child(
                         v_flex()
                             .flex_1()
@@ -1782,12 +1786,21 @@ impl SettingsAppView {
                             ),
                     )
                     .child(
-                        icon_button("close-feedback", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clear_feedback_heavy_cache();
-                                this.active_modal = None;
-                                cx.notify();
-                            })),
+                        stop_modal_header_double_click(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(4.0))
+                                .items_center(),
+                        )
+                        .child(self.render_modal_expand_button("fb-expand", "modal_expanded", cx))
+                        .child(
+                            icon_button("close-feedback", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_feedback_heavy_cache();
+                                    this.active_modal = None;
+                                    cx.notify();
+                                })),
+                        ),
                     ),
             )
             // ── 顶部动态进度条（Stepper — 一眼明确总步数与当前所在步骤） ──

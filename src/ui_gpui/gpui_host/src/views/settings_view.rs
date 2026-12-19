@@ -39,7 +39,7 @@ use tools3000_settings_model::{
     action_label_en, build_domain_update_rpc_with_context, count_modified_settings_for_page,
     default_active_plugins, default_sub_tab, default_value, evaluate_dependency,
     evaluate_dependency_hints, find_page_by_id, float_stepper_from_hundredths,
-    float_stepper_to_hundredths, hotkey_supports_app_exclusion, is_modified,
+    float_stepper_to_hundredths, is_modified,
     is_page_visible_in_sidebar, is_setting_locked, normalize_plugin_id, normalize_setting_value,
     plugin_id_for_master_toggle, query_settings, resolve_domain_value,
     resolve_hotkey_display_name_i18n, write_dotted_value, ControlKind, DependencyEval,
@@ -62,7 +62,7 @@ use crate::theme_bridge::{
 use crate::ui_primitives::{
     animated_page_enter, cache_process_icon_uri, clear_app_icon_cache, clear_search_capsule,
     desktop_status_bar, elevated_card, flat_divider, floating_shadows, get_cached_process_icon,
-    hotkey_empty_prompt, hotkey_exclusion_trigger, hotkey_recorder_slot, hotkey_recording_prompt,
+    hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt,
     kbd_combo,
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
     segmented_track, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
@@ -72,13 +72,14 @@ use crate::ui_primitives::{
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
 #[path = "settings_modals/mod.rs"]
-mod settings_modals;
+pub(super) mod settings_modals;
 #[path = "settings_topbar.rs"]
 mod settings_topbar;
 #[path = "gesture_studio.rs"]
 pub(super) mod gesture_studio;
 #[path = "settings_system/mod.rs"]
 mod pages_system;
+use pages_system::{is_bare_single_key_hotkey, sided_space_hotkey_suggestion};
 #[path = "stats_studio.rs"]
 mod stats_studio;
 #[path = "settings_media/mod.rs"]
@@ -238,15 +239,39 @@ pub fn extract_snap_layouts_array(domain_val: &Value) -> Option<&Vec<Value>> {
 pub(super) fn resolve_snap_layout_zones(lay: &Value) -> Vec<SnapZoneRect> {
     if let Some(arr) = lay.get("zones").and_then(Value::as_array) {
         if !arr.is_empty() {
-            return arr
+            // 兼容两套坐标口径：Rust 原始 0..1 归一化坐标与 C++ translateRustLayoutToUi 输出的 0..100 百分比坐标，
+            // 混用会让 Canvas 布局全部分区跑到画布外而呈现空白预览/空白缩略图。
+            let mut raw: Vec<(f32, f32, f32, f32)> = arr
                 .iter()
+                .map(|z| {
+                    let x = z.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let y = z.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let w = z
+                        .get("w")
+                        .or_else(|| z.get("width"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.5) as f32;
+                    let h = z
+                        .get("h")
+                        .or_else(|| z.get("height"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1.0) as f32;
+                    (x, y, w, h)
+                })
+                .collect();
+            let percent_scale = raw.iter().any(|(x, y, w, h)| *x > 1.0 || *y > 1.0 || *w > 1.0 || *h > 1.0);
+            if percent_scale {
+                for r in &mut raw { r.0 /= 100.0; r.1 /= 100.0; r.2 /= 100.0; r.3 /= 100.0; }
+            }
+            return raw
+                .into_iter()
                 .enumerate()
-                .map(|(i, z)| SnapZoneRect {
+                .map(|(i, (x, y, w, h))| SnapZoneRect {
                     index: i + 1,
-                    x_pct: z.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                    y_pct: z.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                    w_pct: z.get("w").and_then(Value::as_f64).unwrap_or(0.5) as f32,
-                    h_pct: z.get("h").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                    x_pct: x.clamp(0.0, 1.0),
+                    y_pct: y.clamp(0.0, 1.0),
+                    w_pct: w.clamp(0.05, 1.0),
+                    h_pct: h.clamp(0.05, 1.0),
                 })
                 .collect();
         }
@@ -725,6 +750,11 @@ pub(super) fn inline_hotkey_allows_system_combos(target: &str) -> bool {
 }
 
 /// 全局触发类内联热键（WindowKit 热键、动作流热键、远控急救热键等）须拦截系统硬保留键
+/// 全站设置页唯一内容区最大宽度（单一事实源 SSOT）：
+/// 1280px 笔记本 / 竖屏 / 1080p@125%-150% 自动 100% 铺满；
+/// 2K / 4K / 21:9 / 32:9 带鱼屏下全站 24 页页头、二级 Tab、工作台与表单卡片 100% 同一垂直边线对称居中，0px 跳动。
+pub(super) const SETTINGS_CANVAS_MAX_W: f32 = 1400.0;
+
 pub(super) fn inline_hotkey_blocks_hard_reserved(target: &str) -> bool {
     target.starts_with("wm-hk:")
         || target.starts_with("workflow:")
@@ -3313,6 +3343,10 @@ impl SettingsAppView {
                             }
                         }
                     }
+                    if let Some(fs_arr) = v.get("fullscreenExempt").and_then(Value::as_array) {
+                        self.ui_values
+                            .insert("_hk_fullscreen_exempt".into(), Value::Array(fs_arr.clone()));
+                    }
                 }
                 "_changelog_state" => {
                     self.changelog_state = v.clone();
@@ -4197,6 +4231,33 @@ impl SettingsAppView {
             .or_insert_with(|| json!({}));
         write_dotted_value(dom, def.field_path, normalized.clone());
 
+        // 全局「相邻分区窗口间距」变更时乐观同步各布局的 gap，
+        // 让同页的显示器实时预览与布局缩略图无需等待后端刷新即可立即呈现新像素间距
+        if def.id == "wm-snap-gap" {
+            if let Some(gap_px) = normalized
+                .as_i64()
+                .or_else(|| normalized.as_f64().map(|v| v.round() as i64))
+            {
+                let gap_px = gap_px.clamp(0, 48);
+                if let Some(layouts) = dom
+                    .pointer_mut("/settings/snapZones/layouts")
+                    .and_then(Value::as_array_mut)
+                {
+                    for layout in layouts {
+                        if let Some(obj) = layout.as_object_mut() {
+                            let show_spacing = obj
+                                .get("showSpacing")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
+                            if show_spacing {
+                                obj.insert("gap".into(), json!(gap_px));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 实时同步语言、RTL 方向与字族栈
         if def.id == "gen-language" {
             if let Some(lg) = normalized.as_str() {
@@ -4948,6 +5009,18 @@ impl SettingsAppView {
             cx.notify();
             return;
         }
+        // 1.52 翻译页内「添加翻译服务」分组面板打开时按 Esc 关闭
+        if key == "escape"
+            && self
+                .ui_flags
+                .get("tr_add_picker_open")
+                .copied()
+                .unwrap_or(false)
+        {
+            self.ui_flags.insert("tr_add_picker_open".into(), false);
+            cx.notify();
+            return;
+        }
         // 1.55 若正在执行原生屏幕准星抓窗，按 Esc 优先取消抓窗
         if key == "escape"
             && self
@@ -5688,7 +5761,7 @@ impl SettingsAppView {
                 if def.choices.len() <= 4 {
                     segmented_track(pal)
                         .flex_wrap()
-                        .when(!choice_use_inline_segmented, |el| el.max_w_full())
+                        .when(!choice_use_inline_segmented || is_narrow, |el| el.max_w_full())
                         .children(def.choices.iter().enumerate().map(|(idx, opt)| {
                             let active = cur_s.eq_ignore_ascii_case(opt.value)
                                 || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
@@ -6077,134 +6150,7 @@ impl SettingsAppView {
                     )
                     .into_any_element()
             }
-            ControlKind::HotkeyRow => {
-                let hk_name = if !def.hotkey_or_action.is_empty() {
-                    def.hotkey_or_action
-                } else {
-                    def.field_path
-                };
-                let raw = val.as_str().map(str::trim).unwrap_or("");
-                let is_rec = self.recording_hotkey.as_deref() == Some(hk_name);
-                let conflict = self.hotkey_conflicts.get(hk_name).cloned();
-                let supports_excl = hotkey_supports_app_exclusion(hk_name);
-                let excl_apps: Vec<String> = self
-                    .per_hotkey_exclusions
-                    .get(hk_name)
-                    .cloned()
-                    .unwrap_or_default();
-                let setting_row_group = SharedString::from(format!("setting-row-{}", def.id));
-                let hk_start = hk_name.to_string();
-                let hk_clear = hk_name.to_string();
-                let hk_excl_name = hk_name.to_string();
-                let hk_slot_tip = i18n::t_or_str(
-                    "",
-                    "点击录制新的全局快捷键 (Esc 取消)",
-                    "Click to record a new global shortcut (Esc to cancel)",
-                );
-
-                v_flex()
-                    .items_end_dir()
-                    .flex_shrink_0()
-                    .gap(px(5.0))
-                    .child(
-                        h_dir()
-                            .gap(px(6.0))
-                            .items_center()
-                            .flex_wrap()
-                            .when(supports_excl, |row| {
-                                row.child(
-                                    hotkey_exclusion_trigger(
-                                        SharedString::from(format!("hk-excl-{}", def.id)),
-                                        setting_row_group.clone(),
-                                        &excl_apps,
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_hotkey_exclusion_modal(hk_excl_name.clone(), cx);
-                                    })),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .child(
-                                        hotkey_recorder_slot(
-                                            SharedString::from(format!("hk-slot-{}", def.id)),
-                                            is_rec,
-                                            conflict.is_some(),
-                                            pal,
-                                        )
-                                        .tooltip(move |w, cx| Tooltip::new(hk_slot_tip.clone()).build(w, cx))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if is_rec {
-                                                this.cancel_hotkey_recording(cx);
-                                            } else {
-                                                this.begin_hotkey_recording(hk_start.clone(), cx);
-                                            }
-                                        }))
-                                        .child(if is_rec {
-                                            hotkey_recording_prompt(
-                                                i18n::t_or(
-                                                    "",
-                                                    "请按下快捷键... (Esc 取消)",
-                                                    "Press shortcut... (Esc to cancel)",
-                                                ),
-                                                pal,
-                                            )
-                                            .into_any_element()
-                                        } else if raw.is_empty() {
-                                            hotkey_empty_prompt(
-                                                i18n::t_or(
-                                                    "",
-                                                    "未绑定 · 点击录制",
-                                                    "Unbound · Click to record",
-                                                ),
-                                                pal,
-                                            )
-                                            .into_any_element()
-                                        } else {
-                                            kbd_combo(raw, pal).into_any_element()
-                                        }),
-                                    ),
-                            )
-                            .when(!raw.is_empty() && !is_rec, |row| {
-                                row.child(
-                                    icon_button(
-                                        SharedString::from(format!("hk-clr-{}", def.id)),
-                                        "x",
-                                        i18n::t_or("", "清空此快捷键绑定", "Clear this shortcut"),
-                                        BTN_H_COMPACT,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply_hotkey_binding(&hk_clear, "", cx);
-                                    })),
-                                )
-                            }),
-                    )
-                    .when_some(conflict, |col, msg| {
-                        let conflict_text = fmt_bilingual(
-                            "冲突：{{msg}}",
-                            "Conflict: {{msg}}",
-                            &[("msg", msg.as_str())],
-                        );
-                        col.child(
-                            h_dir()
-                                .gap(px(4.0))
-                                .items_center()
-                                .child(lucide_svg("circle-alert", 12.5).text_color(pal.danger))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.danger)
-                                        .child(conflict_text),
-                                ),
-                        )
-                    })
-                    .into_any_element()
-            }
+            ControlKind::HotkeyRow => self.render_hotkey_row_control(def, &val, pal, cx),
             ControlKind::ActionRow => {
                 let primary_label = if def.id == "gen-act-reset" && self.reset_confirm_pending {
                     i18n::t_or("", "确认重置全部设置", "Confirm Reset All Settings")
@@ -6368,16 +6314,22 @@ impl SettingsAppView {
                         .whitespace_normal()
                         .text_start_dir()
                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                        .line_height(crate::typography::spx(18.0))
                         .text_color(pal.text_muted)
                         .child(row_desc),
                 )
             });
 
+        // 2~4 项分段选择器在堆叠布局下必须贴合内容宽，严禁被 v_flex 默认 stretch 拉成右侧空心死灰槽
+        let is_compact_segmented_choice =
+            def.kind == ControlKind::Choice && def.choices.len() <= 4;
+
         // 当企业策略锁定或前置父开关关闭时，包裹交互屏蔽盾并柔和降透明，杜绝误点绕过
         let wrapped_control = if is_row_disabled {
-            div()
+            let inner = div()
                 .relative()
-                .when(stacked_control, |d| d.w_full())
+                .when(stacked_control && !is_compact_segmented_choice, |d| d.w_full())
+                .when(stacked_control && is_compact_segmented_choice, |d| d.max_w_full().min_w_0())
                 .when(!stacked_control, |d| d.flex_shrink_0())
                 .opacity(0.42)
                 .child(control_el)
@@ -6391,8 +6343,14 @@ impl SettingsAppView {
                             window.prevent_default();
                             cx.stop_propagation();
                         }),
-                )
-                .into_any_element()
+                );
+            if stacked_control && is_compact_segmented_choice {
+                h_dir().w_full().min_w_0().items_center().child(inner).into_any_element()
+            } else {
+                inner.into_any_element()
+            }
+        } else if stacked_control && is_compact_segmented_choice {
+            h_dir().w_full().min_w_0().items_center().child(control_el).into_any_element()
         } else if stacked_control {
             div().w_full().min_w_0().child(control_el).into_any_element()
         } else {
@@ -6415,7 +6373,7 @@ impl SettingsAppView {
                 .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
                 .when(is_row_disabled, |row| row.bg(pal.wash))
                 .when(hover_highlight, |row| row.hover(move |s| s.bg(pal.wash)))
-                .gap(px(9.0))
+                .gap(px(11.0))
                 .when(is_child_row, |row| {
                     row.child(
                         div()
@@ -7070,6 +7028,9 @@ impl Render for SettingsAppView {
                         self.render_setting_row(def, pal, i == 0, is_narrow, window, cx)
                             .into_any_element(),
                     );
+                    if let Some(extra) = self.render_wheel_selector_after_setting(def.id, pal, cx) {
+                        rows.push(extra);
+                    }
                 }
                 let sec_title = i18n::t_or_str("", sec_zh, sec_en);
                 rendered_section_cards.push(
@@ -7087,20 +7048,14 @@ impl Render for SettingsAppView {
             None
         };
 
-        let is_workspace_page = matches!(
-            self.active_page.as_str(),
-            "stats"
-                | "performance"
-                | "window_manager"
-                | "gesture"
-                | "keyboard_remapper"
-                | "hotkeys"
-                | "capture"
-                | "ocr"
-                | "history"
-                | "search"
-        );
-        let canvas_max_w = if is_workspace_page { 1160.0 } else { 940.0 };
+        // SnapZones 排除应用名单已移至页签最末，位于全部自定义设置与通用 Schema 设置卡之后
+        let wm_snap_excluded_tail = if !searching && !self.modified_only {
+            self.render_wm_snap_excluded_tail(pal, window, cx)
+        } else {
+            None
+        };
+
+        // 全站唯一 1400px 流体对称居中容器（页头、二级 Tab、工作台、表单与排除名单 100% 同一垂线到底）
 
         // 打破「工作台永远压顶」一刀切：核心总开关与行为偏好应首屏直出的页面优先展示 Schema 卡片
         let schema_first = !searching
@@ -7121,7 +7076,7 @@ impl Render for SettingsAppView {
         let inner_canvas = v_flex()
             .w_full()
             .min_w_0()
-            .max_w(px(canvas_max_w))
+            .max_w(px(SETTINGS_CANVAS_MAX_W))
             .mx_auto()
             .px(px(if is_narrow { 20.0 } else { 28.0 }))
             .pt(px(14.0))
@@ -7216,6 +7171,7 @@ impl Render for SettingsAppView {
             .children(top_section_cards)
             .when_some(workbench_el, |c, el| c.child(el))
             .children(bottom_section_cards)
+            .when_some(wm_snap_excluded_tail, |c, el| c.child(el))
             // 仅看已修改态下本页已全部恢复默认时的友好空态引导（避免留下空白画布）
             .when(
                 !searching
@@ -7541,8 +7497,7 @@ impl Render for SettingsAppView {
                             .min_w_0()
                             .h_full()
                             .pb(px(4.0))
-                            .when(!rtl, |d| d.pr(px(4.0)))
-                            .when(rtl, |d| d.pl(px(4.0)))
+                            .px(px(4.0))
                             .overflow_hidden()
                             .child(
                                 paper_surface(pal)
@@ -7554,7 +7509,7 @@ impl Render for SettingsAppView {
                                     .child(
                                         h_dir()
                                             .w_full()
-                                            .max_w(px(canvas_max_w))
+                                            .max_w(px(SETTINGS_CANVAS_MAX_W))
                                             .mx_auto()
                                             .px(px(if is_narrow { 20.0 } else { 28.0 }))
                                             .pt(px(20.0))
@@ -7648,7 +7603,7 @@ impl Render for SettingsAppView {
                                         col.child(
                                             v_flex()
                                                 .w_full()
-                                                .max_w(px(canvas_max_w))
+                                                .max_w(px(SETTINGS_CANVAS_MAX_W))
                                                 .mx_auto()
                                                 .px(px(if is_narrow { 20.0 } else { 28.0 }))
                                                 .pb(px(4.0))

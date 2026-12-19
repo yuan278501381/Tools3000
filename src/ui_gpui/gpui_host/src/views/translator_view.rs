@@ -61,8 +61,15 @@ pub const TRANSLATOR_MIN_HEIGHT_DIP: f32 = 480.0;
 const DEBOUNCE_MS: u64 = 450;
 const CLIPBOARD_POLL_MS: u64 = 650;
 const MAX_CLIPBOARD_AUTO_CHARS: usize = 8000;
-const MIN_COMPARE_ENGINES: usize = 1;
-const MAX_COMPARE_ENGINES: usize = 4;
+#[allow(unused_imports)]
+pub use super::translator_profiles::{
+    normalize_compare_engines, normalize_compare_engines_with_allowed, toggle_compare_engine,
+    toggle_compare_engine_with_allowed, EngineToggleGuard,
+};
+use super::translator_profiles::{
+    default_compare_engines, engine_display_name, engine_needs_key, parse_enabled_profiles,
+    COMPARE_ENGINES, MAX_COMPARE_ENGINES,
+};
 
 // ═════════════════════════════════════════════════════════════════════════════
 // 领域常量与静态元数据（单一事实源）
@@ -91,23 +98,6 @@ const SOURCE_LANG_OPTIONS: &[LangOptionSpec] = &[
 ];
 
 #[derive(Debug, Clone, Copy)]
-struct CompareEngineSpec {
-    id: &'static str,
-    label_zh: &'static str,
-    label_en: &'static str,
-    needs_key: bool,
-}
-
-const COMPARE_ENGINES: &[CompareEngineSpec] = &[
-    CompareEngineSpec { id: "index_translate", label_zh: "Index-Translate", label_en: "Index-Translate", needs_key: false },
-    CompareEngineSpec { id: "edge_free", label_zh: "Edge", label_en: "Edge", needs_key: false },
-    CompareEngineSpec { id: "google_free", label_zh: "Google", label_en: "Google", needs_key: false },
-    CompareEngineSpec { id: "deepl", label_zh: "DeepL", label_en: "DeepL", needs_key: true },
-    CompareEngineSpec { id: "openai_compatible", label_zh: "AI 大模型", label_en: "AI LLM", needs_key: true },
-    CompareEngineSpec { id: "claude", label_zh: "Claude", label_en: "Claude", needs_key: true },
-];
-
-#[derive(Debug, Clone, Copy)]
 struct PromptPresetSpec {
     id: &'static str,
     label_zh: &'static str,
@@ -121,14 +111,6 @@ const TITLEBAR_PROMPT_PRESETS: &[PromptPresetSpec] = &[
     PromptPresetSpec { id: "code", label_zh: "代码", label_en: "Code" },
     PromptPresetSpec { id: "polish", label_zh: "润色", label_en: "Polish" },
 ];
-
-fn default_compare_engines() -> Vec<String> {
-    vec![
-        "index_translate".to_string(),
-        "edge_free".to_string(),
-        "google_free".to_string(),
-    ]
-}
 
 fn lang_display_name(code: &str) -> String {
     let norm = code.trim();
@@ -162,89 +144,9 @@ fn tts_lang_for_code(code: &str) -> &'static str {
     }
 }
 
-fn engine_display_name(provider_id: &str, fallback_name: &str) -> String {
-    for spec in COMPARE_ENGINES {
-        if spec.id.eq_ignore_ascii_case(provider_id) {
-            return i18n::t_or_str("", spec.label_zh, spec.label_en);
-        }
-    }
-    if !fallback_name.trim().is_empty() {
-        fallback_name.trim().to_string()
-    } else {
-        provider_id.to_string()
-    }
-}
-
-fn engine_needs_key(provider_id: &str) -> bool {
-    COMPARE_ENGINES
-        .iter()
-        .find(|s| s.id.eq_ignore_ascii_case(provider_id))
-        .map(|s| s.needs_key)
-        .unwrap_or(false)
-}
-
 // ═════════════════════════════════════════════════════════════════════════════
 // 纯逻辑领域模型与可测试状态机
 // ═════════════════════════════════════════════════════════════════════════════
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EngineToggleGuard {
-    MinOneRequired,
-    MaxFourReached,
-    UnknownEngine,
-}
-
-/// 规范化并保序去重多引擎列表（过滤未知引擎，保底 1..=4 家）
-pub fn normalize_compare_engines(raw: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for id in raw {
-        let low = id.trim().to_ascii_lowercase();
-        let mapped = match low.as_str() {
-            "openai" => "openai_compatible",
-            "edge" | "free_edge" | "microsoft_edge" => "edge_free",
-            "google" | "free_google" => "google_free",
-            "bilibili" => "index_translate",
-            other => other,
-        };
-        if let Some(spec) = COMPARE_ENGINES.iter().find(|s| s.id == mapped) {
-            if !out.iter().any(|x: &String| x == spec.id) && out.len() < MAX_COMPARE_ENGINES {
-                out.push(spec.id.to_string());
-            }
-        }
-    }
-    if out.is_empty() {
-        default_compare_engines()
-    } else {
-        out
-    }
-}
-
-/// 切换单个对比引擎勾选态：严格保证 1..=4 家并去重保序
-pub fn toggle_compare_engine(
-    current: &[String],
-    engine_id: &str,
-) -> Result<Vec<String>, EngineToggleGuard> {
-    let Some(spec) = COMPARE_ENGINES
-        .iter()
-        .find(|s| s.id.eq_ignore_ascii_case(engine_id.trim()))
-    else {
-        return Err(EngineToggleGuard::UnknownEngine);
-    };
-    let mut next = normalize_compare_engines(current);
-    if let Some(pos) = next.iter().position(|id| id == spec.id) {
-        if next.len() <= MIN_COMPARE_ENGINES {
-            return Err(EngineToggleGuard::MinOneRequired);
-        }
-        next.remove(pos);
-        Ok(next)
-    } else {
-        if next.len() >= MAX_COMPARE_ENGINES {
-            return Err(EngineToggleGuard::MaxFourReached);
-        }
-        next.push(spec.id.to_string());
-        Ok(next)
-    }
-}
 
 /// 判定输入文本是否为可触发词典增强查询的「单个英文词」
 pub fn extract_single_english_word(raw: &str) -> Option<String> {
@@ -839,6 +741,8 @@ pub struct TranslatorAppView {
     effective_target_lang: String,
     prompt_preset: String,
     selected_engines: Vec<String>,
+    /// 已配置且启用的多服务槽位 `(profile.id, display_name)`（为空时自动回退 COMPARE_ENGINES）
+    configured_profiles: Vec<(String, String)>,
     lang_dropdown: Option<LangDropdownTarget>,
 
     // 输入与翻译请求状态
@@ -1007,6 +911,7 @@ impl TranslatorAppView {
             effective_target_lang: String::new(),
             prompt_preset: "accurate".to_string(),
             selected_engines: default_compare_engines(),
+            configured_profiles: Vec::new(),
             lang_dropdown: None,
             source_input,
             drawer_filter_input,
@@ -1404,6 +1309,9 @@ impl TranslatorAppView {
                     {
                         self.prompt_preset = p.to_string();
                     }
+                    if val.get("profiles").and_then(Value::as_array).is_some() {
+                        self.configured_profiles = parse_enabled_profiles(&val);
+                    }
                     if let Some(arr) = val.get("compareEngines").and_then(Value::as_array) {
                         let list: Vec<String> = arr
                             .iter()
@@ -1411,7 +1319,13 @@ impl TranslatorAppView {
                             .map(String::from)
                             .collect();
                         if !list.is_empty() {
-                            self.selected_engines = normalize_compare_engines(&list);
+                            let allowed: Vec<String> = self
+                                .configured_profiles
+                                .iter()
+                                .map(|(id, _)| id.clone())
+                                .collect();
+                            self.selected_engines =
+                                normalize_compare_engines_with_allowed(&list, &allowed);
                         }
                     }
                 }
@@ -1540,7 +1454,12 @@ impl TranslatorAppView {
     }
 
     fn toggle_engine_chip(&mut self, engine_id: &str, cx: &mut Context<Self>) {
-        match toggle_compare_engine(&self.selected_engines, engine_id) {
+        let allowed: Vec<String> = self
+            .configured_profiles
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        match toggle_compare_engine_with_allowed(&self.selected_engines, engine_id, &allowed) {
             Ok(next) => {
                 self.selected_engines = next.clone();
                 if is_ipc_connected() {
@@ -2281,51 +2200,66 @@ impl TranslatorAppView {
                             .text_color(pal.text_muted)
                             .child(i18n::t_or("", "并行引擎：", "Engines:")),
                     )
-                    .children(COMPARE_ENGINES.iter().map(|eng| {
-                        let checked = self.selected_engines.iter().any(|s| s == eng.id);
-                        let eid = eng.id;
-                        h_dir()
-                            .id(SharedString::from(format!("tr-eng-chip-{eid}")))
-                            .h(px(24.0))
-                            .px(px(8.0))
-                            .rounded(px(99.0))
-                            .gap(px(4.0))
-                            .items_center()
-                            .cursor_pointer()
-                            .bg(if checked {
-                                pal.accent_soft
-                            } else {
-                                pal.surface_bg
-                            })
-                            .border_1()
-                            .border_color(if checked {
-                                pal.accent
-                            } else {
-                                pal.border_hairline
-                            })
-                            .hover(|s| s.bg(pal.wash_strong))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_engine_chip(eid, cx);
-                            }))
-                            .when(checked, |chip| {
-                                chip.child(lucide_svg("check", 11.5).text_color(pal.accent_text))
-                            })
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
-                                    .font_weight(if checked {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if checked {
-                                        pal.accent_text
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .child(i18n::t_or("", eng.label_zh, eng.label_en)),
-                            )
-                    }))
+                    .children({
+                        let chips: Vec<(String, String)> = if !self.configured_profiles.is_empty() {
+                            self.configured_profiles.clone()
+                        } else {
+                            COMPARE_ENGINES
+                                .iter()
+                                .map(|eng| {
+                                    (
+                                        eng.id.to_string(),
+                                        i18n::t_or_str("", eng.label_zh, eng.label_en),
+                                    )
+                                })
+                                .collect()
+                        };
+                        chips.into_iter().map(|(eid, label)| {
+                            let checked = self.selected_engines.iter().any(|s| s == &eid);
+                            let eid_click = eid.clone();
+                            h_dir()
+                                .id(SharedString::from(format!("tr-eng-chip-{eid}")))
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(99.0))
+                                .gap(px(4.0))
+                                .items_center()
+                                .cursor_pointer()
+                                .bg(if checked {
+                                    pal.accent_soft
+                                } else {
+                                    pal.surface_bg
+                                })
+                                .border_1()
+                                .border_color(if checked {
+                                    pal.accent
+                                } else {
+                                    pal.border_hairline
+                                })
+                                .hover(|s| s.bg(pal.wash_strong))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_engine_chip(&eid_click, cx);
+                                }))
+                                .when(checked, |chip| {
+                                    chip.child(lucide_svg("check", 11.5).text_color(pal.accent_text))
+                                })
+                                .child(
+                                    div()
+                                        .text_size(crate::typography::fpx(TYPE_CAPTION))
+                                        .font_weight(if checked {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if checked {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_secondary
+                                        })
+                                        .child(label),
+                                )
+                        })
+                    })
                     .child(
                         div()
                             .px(px(5.0))
@@ -3880,49 +3814,6 @@ mod tests {
         assert_eq!(extract_single_english_word("v1.8.0"), None);
         assert_eq!(extract_single_english_word("翻译工作台"), None);
         assert_eq!(extract_single_english_word("hello_world"), None);
-    }
-
-    #[test]
-    fn compare_engine_toggle_enforces_min_1_max_4_and_deduplication() {
-        let base = vec![
-            "index_translate".to_string(),
-            "edge_free".to_string(),
-            "google_free".to_string(),
-        ];
-        // 添加第 4 家成功
-        let four = toggle_compare_engine(&base, "claude").expect("4th engine allowed");
-        assert_eq!(four.len(), 4);
-        assert!(four.contains(&"claude".to_string()));
-
-        // 再加第 5 家触发上限拦截
-        assert_eq!(
-            toggle_compare_engine(&four, "deepl"),
-            Err(EngineToggleGuard::MaxFourReached)
-        );
-
-        // 依次取消到仅剩 1 家
-        let three = toggle_compare_engine(&four, "claude").unwrap();
-        let two = toggle_compare_engine(&three, "google_free").unwrap();
-        let one = toggle_compare_engine(&two, "edge_free").unwrap();
-        assert_eq!(one, vec!["index_translate".to_string()]);
-
-        // 仅剩 1 家时禁止取消
-        assert_eq!(
-            toggle_compare_engine(&one, "index_translate"),
-            Err(EngineToggleGuard::MinOneRequired)
-        );
-
-        // 去重与别名规范化
-        let norm = normalize_compare_engines(&[
-            "openai".to_string(),
-            "openai_compatible".to_string(),
-            "edge".to_string(),
-            "unknown_x".to_string(),
-        ]);
-        assert_eq!(
-            norm,
-            vec!["openai_compatible".to_string(), "edge_free".to_string()]
-        );
     }
 
     #[test]
