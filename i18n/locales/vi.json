@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "Đã loại trừ {{count}} ứng dụng: {{apps}} (nhấn để chỉnh sửa)"
   },
   "search": {
+    "batchTitle": "Đổi tên hàng loạt",
+    "batchHint": "Mỗi dòng một tên. Có thể dán từ Excel. Giữ nguyên phần mở rộng.",
+    "batchInvalid": "Kiểm tra dòng trống, tên không hợp lệ hoặc trùng lặp.",
+    "selectionLimit": "Chọn tối đa 512 tệp đã tải.",
+    "confirmRecycle": "Chuyển mục này vào Thùng rác?",
+    "recycleFailed": "Không thể chuyển vào Thùng rác. Hãy kiểm tra trong File Explorer.",
     "title": "Tìm kiếm tệp nhanh",
     "placeholder": "Tìm tên tệp, ký tự đại diện (*.txt), ext:png hoặc từ khóa... [Dùng content: để tìm nội dung]",
     "serviceUnavailable": "Dịch vụ chỉ mục tệp hiện không khả dụng. Hãy sửa chữa hoặc cài lại Tools3000 để khôi phục tìm kiếm tức thì.",

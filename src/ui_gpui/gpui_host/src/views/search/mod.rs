@@ -37,6 +37,8 @@ pub(in self) use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 
 #[path = "../search_table.rs"]
 mod search_table;
+mod recycle;
+mod batch;
 #[path = "../search_properties.rs"]
 mod search_properties;
 #[path = "../search_column_modals.rs"]
@@ -82,7 +84,7 @@ pub(in self) use model::{
     format_size, format_thousands_u64, is_initializing_error_text, is_pinnable_image_name,
     localize_index_phase, parse_u64_field, remove_custom_content_format_entry,
     render_highlighted_text, render_snippet_highlighted_text, toggle_drive_selection,
-    visual_category_for_ext, visual_for_category, CategorySpec, RemoteSearchSyncSnapshot,
+    rename_stem_end, rename_without_overwrite, visual_category_for_ext, visual_for_category, CategorySpec, RemoteSearchSyncSnapshot,
     SyntaxGuideItem, HOME_QUICK_EXAMPLES, SEARCH_CATEGORIES, SYNTAX_GUIDE_ITEMS, SYNTAX_TABS,
 };
 pub(in self) use query_pipeline::{
@@ -160,7 +162,7 @@ const FILETIME_TICKS_PER_SEC: u64 = 10_000_000;
 
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 异步回包通道、上下文菜单与重命名弹窗状态模型
+// 异步回包通道、上下文菜单与行内重命名状态模型
 // ─────────────────────────────────────────────────────────────────────────────
 
 enum AsyncUiUpdate {
@@ -224,6 +226,8 @@ enum AsyncUiUpdate {
         generation: u64,
         total_indexed: u64,
     },
+    BatchFinished(batch::Outcome),
+    RecycleFinished(Result<bool, ()>),
     RenameFinished {
         old_path: String,
         ok: bool,
@@ -251,8 +255,10 @@ struct ContextMenuState {
 }
 
 #[derive(Debug, Clone)]
-struct RenameModalState {
+struct InlineRename {
     hit: SearchHit,
+    row: usize,
+    saving: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -305,7 +311,13 @@ pub struct SearchAppView {
     pinned_editor_modal: Option<PinnedEditorModalState>,
     context_menu: Option<ContextMenuState>,
     context_menu_active_idx: usize,
-    rename_modal: Option<RenameModalState>,
+    inline_rename: Option<InlineRename>,
+    restore_query_focus: bool,
+    results_focus: gpui_kit::FocusHandle,
+    recycling: bool,
+    selection: batch::Selection,
+    batch: Option<batch::Batch>,
+    batch_input: Entity<gpui_kit::component::input::TextareaState>,
     column_manager_modal: Option<ColumnManagerModalState>,
     property_picker_modal: Option<PropertyPickerModalState>,
 
@@ -442,6 +454,8 @@ impl SearchAppView {
             st
         });
 
+        let batch_input = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx)
+            .soft_wrap(false).auto_grow(5, 11));
         let rename_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::tr_zh_str("输入新名称…")));
         let prop_search_input = cx.new(|cx| {
@@ -607,7 +621,9 @@ impl SearchAppView {
                 && this.settings.hide_on_blur
                 && !this.pinned
                 && !had_active_drag
-                && this.rename_modal.is_none()
+                && this.batch.is_none()
+                && !this.recycling
+                && this.inline_rename.is_none()
                 && this.context_menu.is_none()
                 && this.column_menu.is_none()
                 && this.cat_context_menu.is_none()
@@ -726,13 +742,24 @@ impl SearchAppView {
             },
         ));
 
+        subs.push(cx.subscribe_in(&batch_input, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) { cx.notify(); }
+        }));
+
         // 4. 重命名输入框回车确认
         subs.push(cx.subscribe_in(
             &rename_input,
             window,
             |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.confirm_rename(window, cx);
+                match ev {
+                    InputEvent::PressEnter { .. } if !this.rename_input.read(cx).is_composing() => {
+                        this.confirm_rename(window, cx);
+                    }
+                    InputEvent::Blur if this.inline_rename.as_ref().is_some_and(|edit| !edit.saving) => {
+                        this.inline_rename = None;
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         ));
@@ -825,7 +852,13 @@ impl SearchAppView {
             pinned_editor_modal: None,
             context_menu: None,
             context_menu_active_idx: 0,
-            rename_modal: None,
+            inline_rename: None,
+            restore_query_focus: false,
+            results_focus: cx.focus_handle(),
+            recycling: false,
+            selection: batch::Selection::default(),
+            batch: None,
+            batch_input,
             column_manager_modal: None,
             property_picker_modal: None,
             columns_config: SearchColumnsConfig::load_from_default_path(),
@@ -1157,7 +1190,10 @@ impl SearchAppView {
         self.hscroll_drag = None;
         self.history_dropdown_open = false;
         self.pinned_popover_open = false;
-        self.rename_modal = None;
+        self.selection = batch::Selection::default();
+        if !self.batch.as_ref().is_some_and(|b| b.busy) { self.batch = None; }
+        self.inline_rename = None;
+        self.restore_query_focus = false;
         self.column_manager_modal = None;
         self.property_picker_modal = None;
         self.pinned_editor_modal = None;
@@ -1457,6 +1493,19 @@ impl SearchAppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_selects_stem_or_complete_directory_and_dotfile() {
+        for (name, directory, stem) in [
+            ("项目报告.pdf", false, "项目报告"),
+            ("archive.tar.gz", false, "archive.tar"),
+            (".gitignore", false, ".gitignore"),
+            ("文档.2026", true, "文档.2026"),
+            ("README", false, "README"),
+        ] {
+            assert_eq!(&name[..rename_stem_end(name, directory)], stem);
+        }
+    }
 
     #[test]
     fn canonical_backend_search_mode_never_emits_invalid_filename_token() {

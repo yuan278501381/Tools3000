@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "Excluded in {{count}} app(s): {{apps}} (click to edit)"
   },
   "search": {
+    "batchTitle": "Batch rename",
+    "batchHint": "Paste one name per line from Excel or plain text. Original extensions are kept.",
+    "batchInvalid": "Check for blank lines, invalid names or duplicates.",
+    "selectionLimit": "Select up to 512 loaded files.",
+    "confirmRecycle": "Move this item to the Recycle Bin?",
+    "recycleFailed": "Could not move this item to the Recycle Bin. Check it in File Explorer.",
     "title": "Quick file search",
     "placeholder": "Search filename, wildcard (*.txt), ext:png, or keywords... [Use content: for full-text]",
     "serviceUnavailable": "The file index service is unavailable. Repair or reinstall Tools3000 to restore instant search.",

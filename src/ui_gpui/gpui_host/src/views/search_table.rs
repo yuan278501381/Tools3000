@@ -2510,7 +2510,8 @@ impl SearchAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selected = self.selected_idx == Some(idx);
+        let editing = self.inline_rename.as_ref().is_some_and(|edit| edit.row == idx && edit.hit.path == hit.path);
+        let selected = self.selection.contains(idx, hit) || self.selected_idx == Some(idx);
         let is_even = !selected && (idx % 2 == 1);
         let has_snippets = show_snippets_block && !hit.snippets.is_empty();
         let rtl = is_rtl();
@@ -2646,13 +2647,30 @@ impl SearchAppView {
                             .gap(px(9.0))
                             .items_center()
                             .child(self.render_hit_icon(hit, icon_box_px, icon_svg_px, pal))
-                            .child(wrap_truncated_cell_tooltip(
-                                SharedString::from(format!("sc-{idx}-name")),
-                                hit.name.clone(),
-                                name_avail_w,
-                                name_font_px,
-                                name_inner,
-                            ))
+                            .child(if editing {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px((base_row_h - 4.0).max(20.0)))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(pal.accent)
+                                    .bg(pal.surface_bg)
+                                    .cursor_text()
+                                    .overflow_hidden()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                                    .child(super::Input::new(&self.rename_input).appearance(false))
+                                    .into_any_element()
+                            } else {
+                                wrap_truncated_cell_tooltip(
+                                    SharedString::from(format!("sc-{idx}-name")),
+                                    hit.name.clone(),
+                                    name_avail_w,
+                                    name_font_px,
+                                    name_inner,
+                                ).into_any_element()
+                            })
                             .when_some(badge, |r, (tag, bbg, bbd, bfg)| {
                                 r.child(
                                     div()
@@ -3195,11 +3213,12 @@ impl SearchAppView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            this.selected_idx = Some(idx);
+                            window.focus(&this.results_focus, cx);
+                            this.select_file_row(idx, ev.modifiers.control, ev.modifiers.shift);
                             this.context_menu = None;
                             this.column_menu = None;
                             this.cat_context_menu = None;
-                            if ev.click_count >= 2 {
+                            if ev.click_count >= 2 && !ev.modifiers.control && !ev.modifiers.shift {
                                 if let Some(h) = this.hit_cloned(idx) {
                                     this.open_hit(h, false, window, cx);
                                 }
@@ -3210,6 +3229,9 @@ impl SearchAppView {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            if !this.hit_at(idx).is_some_and(|hit| this.selection.contains(idx, hit)) {
+                                this.selection = super::batch::Selection::default();
+                            }
                             this.selected_idx = Some(idx);
                             this.column_menu = None;
                             this.cat_context_menu = None;
@@ -3285,6 +3307,13 @@ impl SearchAppView {
             self.hscroll_px = 0.0;
         } else {
             self.hscroll_px = self.hscroll_px.clamp(0.0, max_hscroll);
+        }
+        if self.inline_rename.is_some() {
+            let name_start: f32 = layout.columns.iter()
+                .take_while(|(col, _)| !col.is_required())
+                .map(|(_, width)| *width)
+                .sum();
+            self.hscroll_px = name_start.min(max_hscroll);
         }
         let cur_hscroll = self.hscroll_px;
         let show_hscroll_bar = max_hscroll > 1.5;
@@ -3638,6 +3667,11 @@ impl SearchAppView {
             )
         };
 
+        if self.inline_rename.as_ref().is_some_and(|edit| !vis_range.contains(&edit.row) && !edit.saving) {
+            self.inline_rename = None;
+            self.restore_query_focus = true;
+            cx.notify();
+        }
         self.ensure_viewport_pages_loaded(vis_range.clone(), cx);
         // 高速拖拽滚动条期间跳过过路行的原生 Shell 图标与扩展属性 IPC 预取，稳住 120fps 0 卡顿，松手即补全！
         if self.vscroll_drag.is_none() {

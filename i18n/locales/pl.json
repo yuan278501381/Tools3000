@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "Wykluczono w {{count}} aplikacjach: {{apps}} (kliknij, aby edytować)"
   },
   "search": {
+    "batchTitle": "Zmiana nazw wielu plików",
+    "batchHint": "Jedna nazwa w wierszu, także z Excela. Rozszerzenia zostaną zachowane.",
+    "batchInvalid": "Sprawdź puste wiersze oraz nieprawidłowe lub powtarzające się nazwy.",
+    "selectionLimit": "Wybierz do 512 wczytanych plików.",
+    "confirmRecycle": "Przenieść ten element do Kosza?",
+    "recycleFailed": "Nie można przenieść do Kosza. Sprawdź w Eksploratorze plików.",
     "title": "Szybkie wyszukiwanie plików",
     "placeholder": "Szukaj nazwy pliku, maski (*.txt), ext:png lub słów kluczowych... [Użyj content: do treści]",
     "serviceUnavailable": "Usługa indeksowania plików jest niedostępna. Napraw lub zainstaluj ponownie Tools3000, aby przywrócić błyskawiczne wyszukiwanie.",

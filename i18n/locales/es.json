@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "Excluido en {{count}} app(s): {{apps}} (clic para editar)"
   },
   "search": {
+    "batchTitle": "Cambiar nombres en lote",
+    "batchHint": "Un nombre por línea. Puedes pegar desde Excel. Se conservan las extensiones.",
+    "batchInvalid": "Revisa las líneas vacías y los nombres no válidos o duplicados.",
+    "selectionLimit": "Selecciona hasta 512 archivos cargados.",
+    "confirmRecycle": "¿Mover este elemento a la Papelera de reciclaje?",
+    "recycleFailed": "No se pudo mover a la Papelera. Compruébalo en el Explorador de archivos.",
     "title": "Búsqueda rápida de archivos",
     "placeholder": "Busca nombre, comodín (*.txt), ext:png o palabras clave... [Usa content: para texto]",
     "serviceUnavailable": "El servicio de indexación no está disponible. Repara o reinstala Tools3000 para restaurar la búsqueda instantánea.",

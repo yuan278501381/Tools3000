@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "{{count}} uygulamada hariç tutuldu: {{apps}} (düzenlemek için tıklayın)"
   },
   "search": {
+    "batchTitle": "Toplu yeniden adlandır",
+    "batchHint": "Her satıra bir ad girin veya Excel’den yapıştırın. Uzantılar korunur.",
+    "batchInvalid": "Boş satırları, geçersiz veya yinelenen adları kontrol edin.",
+    "selectionLimit": "Yüklenmiş en fazla 512 dosya seçin.",
+    "confirmRecycle": "Bu öğe Geri Dönüşüm Kutusu’na taşınsın mı?",
+    "recycleFailed": "Geri Dönüşüm Kutusu’na taşınamadı. Dosya Gezgini’nde kontrol edin.",
     "title": "Hızlı dosya arama",
     "placeholder": "Dosya adı, joker karakter (*.txt), ext:png veya anahtar sözcük arayın... [Tam metin için content: kullanın]",
     "serviceUnavailable": "Dosya dizin hizmeti kullanılamıyor. Anlık aramayı geri yüklemek için Tools3000'i onarın veya yeniden yükleyin.",
