@@ -2,6 +2,7 @@
 // CaptureInputCommands.cpp — 截图工具栏命令执行与下拉菜单提交子模块
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/CaptureBindings.h"
 #include <algorithm>
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureFeedbackSound.h"
@@ -62,6 +63,15 @@ using namespace input_detail;
 
 bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
     auto& panel = m_state->toolbarCustomizer;
+    if (!panel.more && !release && isPointInsideRectF(point,panel.editRect)) {
+        auto a = panel.anchorRect;
+        RECT anchor{LONG(a.left),LONG(a.top),LONG(a.right),LONG(a.bottom)};
+        MapWindowPoints(m_hwnd,nullptr,reinterpret_cast<POINT*>(&anchor),2);
+        closeToolbarCustomizerPopover(*m_state);
+        m_renderer->invalidate();
+        bindings::open(m_hwnd,bindings::Scope::Shot,anchor);
+        return true;
+    }
     if (panel.more && !release && isPointInsideRectF(point, panel.editRect)) {
         const auto anchor = panel.anchorRect;
         openToolbarCustomizerPopover(*m_state, anchor, m_state->toolbarLayoutSurface, &m_state->toolbarLayoutViewport);
@@ -2660,6 +2670,15 @@ void CaptureInput::openDropdownMenu(DropdownType type, const D2D1_RECT_F& anchor
 
 void CaptureInput::commitDropdownSelection(DropdownType type, int id) {
     if (!m_state) return;
+    if (type==DropdownType::RecordMoreSettings && id==9001) {
+        const auto r = m_state->primaryToolbarRect;
+        RECT anchor{LONG(r.left),LONG(r.top),LONG(r.right),LONG(r.bottom)};
+        MapWindowPoints(m_hwnd,nullptr,reinterpret_cast<POINT*>(&anchor),2);
+        closeDropdownMenu(*m_state,false);
+        m_renderer->invalidate();
+        bindings::open(m_hwnd,bindings::Scope::Record,anchor);
+        return;
+    }
     tools3000::capture::commitDropdownSelection(*m_state, type, id);
     if (m_renderer) {
         if ((type == DropdownType::MagnifierCalloutStyle ||

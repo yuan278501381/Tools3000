@@ -2,6 +2,7 @@
 // CaptureInputKeyboard.cpp — 截图键盘快捷键、IME 输入法、滚轮与渲染定时器消息子模块
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/CaptureBindings.h"
 #include <algorithm>
 #include "core/i18n/UiI18n.h"
 #include <windowsx.h>
@@ -1193,10 +1194,15 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                 return 0;
             }
             const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
+            const bool bindable = hasSelection && keyCtx.mode==OverlayMode::Screenshot &&
+                !keyCtx.editingText && !keyCtx.historyMode && !m_state->isMarking &&
+                !m_state->isManipulating && !m_state->isDrawingMultiPointLine &&
+                m_state->dropdownMenu.type==DropdownType::None;
+            const auto* bound = bindable ? bindings::match(bindings::Scope::Shot,wParam,ctrl,shift,alt,win) : nullptr;
             const bool matchesSelectedCoreAction =
                 hasSelection && (keyCtx.mode == OverlayMode::Screenshot) &&
                 !keyCtx.editingText && !m_state->historyMode &&
-                (actionShortcuts.pin.matches(wParam, ctrl, shift, alt, win) ||
+                (bound || actionShortcuts.pin.matches(wParam, ctrl, shift, alt, win) ||
                  actionShortcuts.ocr.matches(wParam, ctrl, shift, alt, win) ||
                  actionShortcuts.translate.matches(wParam, ctrl, shift, alt, win) ||
                  (!m_state->isLongImageMode() && actionShortcuts.scrollCapture.matches(wParam, ctrl, shift, alt, win)));
@@ -1230,8 +1236,31 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
                 }
             }
-            const auto decision = CaptureShortcutPolicy::resolveKeyDown(
+            auto decision = CaptureShortcutPolicy::resolveKeyDown(
                 keyCtx, wParam, ctrl, shift, alt, actionShortcuts, win);
+            if (bound) {
+                const auto id = bound->id;
+                // Legacy configurable actions already use the context-aware policy.
+                if (id=="record" || id=="collage") {
+                    ToolbarButton button{};
+                    if (!isAutoRepeat && !m_state->isLongImageMode() && captureToolForId(*m_state,id,button)
+                        && isToolbarButtonEnabled(button,*m_state)) executeToolbarCommand(button);
+                    return 0;
+                }
+                if (id=="eraser") {
+                    if (!isAutoRepeat) toggleOrSetTool(MarkupTool::Eraser);
+                    return 0;
+                }
+                if (id!="pin" && id!="ocr" && id!="qrcode" && id!="translate" && id!="scroll" &&
+                    bindings::get(id).canonical!=bound->initial) {
+                    // Resolve the command through the original guards without synthesizing keyboard events.
+                    const auto builtin = parseCaptureActionShortcut(bound->initial);
+                    decision = CaptureShortcutPolicy::resolveKeyDown(keyCtx,builtin.vk,builtin.ctrl,
+                        builtin.shift,builtin.alt,CaptureActionShortcuts{},builtin.win);
+                }
+            } else if (bindable && bindings::replacesDefault(wParam,ctrl,shift,alt,win)) {
+                return 0;
+            }
 
             switch (decision.action) {
                 case CaptureShortcutAction::None:

@@ -175,6 +175,8 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/CaptureBackend.cpp
     src/capture/WgcWindowCaptureBackend.cpp
     src/capture/CaptureToolbarLayout.cpp
+    src/capture/CaptureBindings.cpp
+    src/capture/CaptureBindingPopup.cpp
     src/capture/CaptureToolbarCustomizer.cpp
     src/capture/CaptureDisplayPalette.cpp
     src/capture/CaptureDropdownMenu.cpp

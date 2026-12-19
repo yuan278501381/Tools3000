@@ -1,4 +1,5 @@
 #pragma once
+#include "capture/CaptureBindings.h"
 #include "capture/ScrollCapture.h"
 #include "capture/ScrollFilmstripDockPolicy.h"
 #include "capture/CaptureActionShortcutsConfig.h"
@@ -44,11 +45,11 @@ struct ScrollControlBarLayoutSnapshot {
     int barWidth = 0;
     int barHeight = 0;
     float dividerX = 0.0f;
-    std::array<D2D1_RECT_F, 5> buttonRects{};
-    std::array<std::wstring, 5> keycaps{};
-    std::array<std::wstring, 5> labels{};
-    std::array<float, 5> labelMeasuredWidths{};
-    std::array<float, 5> keyPillWidths{};
+    std::array<D2D1_RECT_F, 6> buttonRects{};
+    std::array<std::wstring, 6> keycaps{};
+    std::array<std::wstring, 6> labels{};
+    std::array<float, 6> labelMeasuredWidths{};
+    std::array<float, 6> keyPillWidths{};
     int compactLevel = 0;
 };
 
@@ -82,24 +83,19 @@ public:
     /// 获取长截图瞬态热键规格（SSOT：贴图热键动态跟随 /capture/shortcutPin，解绑时不注册；暂停态释放 Space）
     static inline std::vector<ScrollHotkeySpec> transientHotkeySpecs(bool autoScrollingActive) {
         using tools3000::core::ModKey;
-        const auto pinShortcut = loadCaptureActionShortcutsFromConfig().pin;
         std::vector<ScrollHotkeySpec> specs;
         specs.reserve(6);
-        if (autoScrollingActive) {
-            specs.push_back({ScrollCaptureHotkeyIds::kTogglePause, static_cast<std::uint32_t>(ModKey::None), VK_SPACE,
-                             "ScrollCapture.TogglePause", ScrollFinishAction::Confirm, true});
-        }
-        specs.push_back({ScrollCaptureHotkeyIds::kConfirm, static_cast<std::uint32_t>(ModKey::None), VK_RETURN,
-                         "ScrollCapture.Confirm", ScrollFinishAction::Confirm, false});
-        if (pinShortcut.isBound() && !pinShortcut.isMouseButton()) {
-            specs.push_back({ScrollCaptureHotkeyIds::kPin, pinShortcut.toWin32ModMask(),
-                             static_cast<UINT>(pinShortcut.vk),
-                             "ScrollCapture.Pin", ScrollFinishAction::Pin, false});
-        }
-        specs.push_back({ScrollCaptureHotkeyIds::kSaveAs, static_cast<std::uint32_t>(ModKey::Ctrl), 'S',
-                         "ScrollCapture.SaveAs", ScrollFinishAction::SaveAs, false});
-        specs.push_back({ScrollCaptureHotkeyIds::kCopy, static_cast<std::uint32_t>(ModKey::Ctrl), 'C',
-                         "ScrollCapture.Copy", ScrollFinishAction::Copy, false});
+        auto add = [&](const char* key,int id,const char* name,ScrollFinishAction action,bool pause=false) {
+            const auto& shortcut = bindings::get(key);
+            if (shortcut.isBound() && !shortcut.isMouseButton())
+                specs.push_back({id,shortcut.toWin32ModMask(),static_cast<UINT>(shortcut.vk),name,action,pause});
+        };
+        if (autoScrollingActive)
+            add("long.pause",ScrollCaptureHotkeyIds::kTogglePause,"ScrollCapture.TogglePause",ScrollFinishAction::Confirm,true);
+        add("long.done",ScrollCaptureHotkeyIds::kConfirm,"ScrollCapture.Confirm",ScrollFinishAction::Confirm);
+        add("long.pin",ScrollCaptureHotkeyIds::kPin,"ScrollCapture.Pin",ScrollFinishAction::Pin);
+        add("long.save",ScrollCaptureHotkeyIds::kSaveAs,"ScrollCapture.SaveAs",ScrollFinishAction::SaveAs);
+        add("long.copy",ScrollCaptureHotkeyIds::kCopy,"ScrollCapture.Copy",ScrollFinishAction::Copy);
         specs.push_back({ScrollCaptureHotkeyIds::kCancel, static_cast<std::uint32_t>(ModKey::None), VK_ESCAPE,
                          "ScrollCapture.Cancel", ScrollFinishAction::Cancelled, false});
         return specs;
@@ -215,6 +211,7 @@ public:
         const float gapIconKey = 6.5f * s;
         const float padR = 8.5f * s;
         const float btnGap = 5.5f * s;
+        float iconPadding = padL;
 
         struct BtnSpec {
             std::wstring label;
@@ -225,18 +222,19 @@ public:
             float totalW = 0.0f;
         };
 
-        const auto pinShortcut = loadCaptureActionShortcutsFromConfig().pin;
+        const auto pinShortcut = bindings::get("long.pin");
         const std::wstring pinKeycap = (pinShortcut.isBound() && !pinShortcut.isMouseButton())
             ? pinShortcut.toDisplayWString(isChinese)
             : std::wstring{};
-        std::array<BtnSpec, 5> specs = {{
+        std::array<BtnSpec, 6> specs = {{
             {isPausedOrHold ? (tools3000::core::trWCstrFor(isChinese, L"继续", L"Resume")) : (tools3000::core::trWCstrFor(isChinese, L"暂停", L"Pause")),
              isPausedOrHold ? (tools3000::core::trWCstrFor(isChinese, L"暂停", L"Pause")) : (tools3000::core::trWCstrFor(isChinese, L"继续", L"Resume")),
-             isPausedOrHold ? L"" : L"Space"},
+             isPausedOrHold ? L"" : bindings::label("long.pause",isChinese)},
             {tools3000::core::trWCstrFor(isChinese, L"贴图", L"Pin"), L"", pinKeycap},
-            {tools3000::core::trWCstrFor(isChinese, L"保存", L"Save"), L"", L"Ctrl+S"},
+            {tools3000::core::trWCstrFor(isChinese, L"保存", L"Save"), L"", bindings::label("long.save",isChinese)},
             {L"", L"", L"Esc"},
-            {tools3000::core::trWCstrFor(isChinese, L"完成", L"Done"), L"", L"Enter"}
+            {tools3000::core::trWCstrFor(isChinese, L"完成", L"Done"), L"", bindings::label("long.done",isChinese)},
+            {L"", L"", L""}
         }};
 
         auto evaluateSpecs = [&](float curDividerX) -> int {
@@ -256,7 +254,7 @@ public:
                 } else if (!sp.keycap.empty()) {
                     tw = padL + iconSize + gapIconKey + sp.keyW + padR;
                 } else {
-                    tw = padL + iconSize + padL;
+                    tw = 2.f * iconPadding + iconSize;
                 }
                 sp.totalW = std::ceil(tw);
                 sumBtnsW += sp.totalW;
@@ -284,6 +282,9 @@ public:
             // 第二级紧凑降级：若仍超出可用宽度，将贴图 (Pin) 与保存 (SaveAs) 收敛为纯图标紧凑按钮
             if (totalBarW > maxBarWidth) {
                 compactLevel = 2;
+                // Narrow only the horizontal padding of centered icon-only
+                // controls. Text buttons and their hit areas stay aligned.
+                iconPadding = 7.f * s;
                 specs[1].label.clear();
                 specs[1].altLabel.clear();
                 specs[2].label.clear();
@@ -301,6 +302,10 @@ public:
                     specs[0].altLabel.clear();
                     totalBarW = evaluateSpecs(dividerX);
                 }
+            }
+            if (totalBarW > maxBarWidth) {
+                specs[4].label.clear();
+                totalBarW = evaluateSpecs(dividerX);
             }
         }
 
@@ -359,6 +364,7 @@ private:
         SaveAs = 2,
         Cancel = 3,
         Confirm = 4,
+        Shortcuts = 5,
         Count = 5
     };
 
@@ -471,7 +477,7 @@ private:
     ControlButtonId m_pressedBtn = ControlButtonId::None;
     bool m_trackingMouseLeave = false;
     bool m_finishRequested = false;
-    std::array<ControlButtonRect, 5> m_buttonRects{};
+    std::array<ControlButtonRect, 6> m_buttonRects{};
 
     ScrollControlBarLayoutSnapshot m_cachedLayoutSnap{};
     bool m_layoutCacheValid = false;

@@ -20,7 +20,7 @@ struct CaptureCollage {
     bool dragging = false;
     bool rejected = false;
     cv::Point start{}, end{};
-    std::array<cv::Rect, 5> buttons{};
+    std::array<cv::Rect, 6> buttons{};
     int hover = -1;
     int pressed = -1;
 

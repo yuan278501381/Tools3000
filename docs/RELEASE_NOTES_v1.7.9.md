@@ -42,6 +42,10 @@ Welcome to **Tools3000 v1.7.9** (compared against **v1.7.8**). This release intr
 9. **Monitor-Off (`GUID_CONSOLE_DISPLAY_STATE`) Render Suspension** (`#367`)
    - **Eliminated Hidden-Window `dwm.exe` Spin on Display Off**: Added a zero-overhead `GUID_CONSOLE_DISPLAY_STATE` power-setting listener in both `Tools3000_GpuiHost` (`power_monitor.rs`) and `Tools3000.exe` (`main.cpp`). On display off, hidden GPUI SwapChains are destroyed immediately, visible windows are suspended without losing state (and restored without stealing focus on wake), frame refreshes are gated while off, and idle managed hosts exit cleanly—preventing `dwm.exe` single-core load even outside the aggressive memory-exit policy.
 
+10. **Custom capture shortcuts and smoother mouse gestures**
+   - Open **More → Customize Toolbar → Edit shortcuts** during capture to change shortcuts for 45 actions across annotation, collage, scrolling capture and recording. The editor stays hidden until you open it.
+   - Updated toolbar hints and recording controls. Gesture trails now reuse the graphics device across short idle periods while releasing large drawing surfaces.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.9-Setup.exe` / `Tools3000-v1.7.9-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -83,6 +87,11 @@ Welcome to **Tools3000 v1.7.9** (compared against **v1.7.8**). This release intr
 
 ### 9. 显示器息屏（`GUID_CONSOLE_DISPLAY_STATE`）挂起渲染，根治 `dwm.exe` 单核满载（`#367`）
 - **全内存策略生效的息屏防护**：在 `Tools3000_GpuiHost`（新增 `power_monitor.rs`）与 `Tools3000.exe` 主进程同步订阅系统 `GUID_CONSOLE_DISPLAY_STATE` 息屏广播。进入息屏（`0 = Off`）后：主进程立即收起演示放大/聚光灯/屏幕标注等瞬态浮层；`gpui_host` 立即销毁所有隐藏窗口 D3D11 SwapChain、拦截 `window.refresh()` / `on_next_frame`，对息屏前可见窗口无损隐藏暂停 DWM 合成（亮屏后不抢焦即时恢复），空壳托管进程直接优雅退场——无需手动切换「智能退场清零」即可杜绝息屏 `dwm.exe` 单核满载与风扇全速。
+
+### 10. 截图快捷键自定义与鼠标手势流畅度优化
+
+- 截图时打开「更多 → 自定义工具栏 → 编辑快捷键」，可修改截图标注、拼图、长截图和录屏共 45 个操作的快捷键。编辑面板默认收起。
+- 调整工具栏提示和录屏控件布局。鼠标手势短暂闲置后会复用图形设备，减少再次划动时的卡顿，同时按时释放大块绘制资源。
 
 ---
 

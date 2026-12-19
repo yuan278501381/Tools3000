@@ -1,3 +1,4 @@
+#include "capture/CaptureBindings.h"
 #include "capture/CaptureToolbarLayout.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureDropdownMenu.h"
@@ -1829,33 +1830,26 @@ std::wstring tooltipForButton(
     const ToolbarButton& button,
     bool chinese,
     const CaptureOptions* options) {
+    const auto id = bindings::buttonId(button);
+    auto withKey = [&](std::wstring title) {
+        auto key = bindings::label(id,chinese);
+        if (!key.empty()) title += L" (" + key + L")";
+        return title;
+    };
+    if (const auto* cmd = bindings::command(id); cmd && id!="confirm") {
+        std::wstring title = cmd->title(chinese);
+        if (id=="spotlight") title += chinese ? L" · 右键切换几何图形" : L" · Right-click for shapes";
+        if (id=="rect" && button.hasDropdown) title += chinese ? L" · 右键切换聚光灯" : L" · Right-click for spotlight";
+        if (id=="scroll") title += std::wstring(L" · ") + scrollDirectionHint(chinese);
+        if (id=="save") return bindings::saveDescription(chinese);
+        if (id=="eraser") title = chinese ? L"标注橡皮擦 · 滚轮调大小" : L"Annotation Eraser · Wheel for size";
+        if (button.command==ToolbarCommand::SelectTool && button.tool==MarkupTool::Blur)
+            title = chinese ? L"高斯模糊" : L"Gaussian blur";
+        return withKey(title);
+    }
     if (button.command == ToolbarCommand::SelectTool) {
         switch (button.tool) {
-            case MarkupTool::Rectangle:
-                if (!button.isSecondary && button.hasDropdown) {
-                    return chinese ? L"几何图形 (R) · 右键或点小箭头切换聚光灯 (Shift+0)" : L"Shapes (R) · Right-click for Spotlight (Shift+0)";
-                }
-                return chinese ? L"矩形 (R)" : L"Rectangle (R)";
-            case MarkupTool::Line: return chinese ? L"直线 (L)" : L"Line (L)";
-            case MarkupTool::Ellipse: return chinese ? L"椭圆 (O)" : L"Ellipse (O)";
-            case MarkupTool::Arrow: return chinese ? L"箭头 (Q / Alt+A)" : L"Arrow (Q / Alt+A)";
-            case MarkupTool::Pen: return chinese ? L"涂鸦画笔 (P)" : L"Pen (P)";
-            case MarkupTool::Highlight: return chinese ? L"荧光笔 (H)" : L"Highlighter (H)";
-            case MarkupTool::Mosaic: return chinese ? L"马赛克 (M)" : L"Mosaic (M)";
-            case MarkupTool::Blur: return chinese ? L"高斯模糊 (M)" : L"Gaussian Blur (M)";
-            case MarkupTool::Text: return chinese ? L"添加文本 (T)" : L"Text (T)";
-            case MarkupTool::Number: return chinese ? L"序号标记 (N)" : L"Numbered Step (N)";
-            case MarkupTool::Magnifier: return chinese ? L"放大镜 (Z)" : L"Magnifier (Z)";
-            case MarkupTool::Spotlight:
-                return chinese ? L"聚光灯 (Shift+0) · 右键切换几何图形 (Shift+1)" : L"Spotlight (Shift+0) · Right-click for Shapes (Shift+1)";
             case MarkupTool::Watermark: return chinese ? L"水印图章" : L"Watermark";
-            case MarkupTool::Inpaint:
-                return tools3000::core::trWCstrFor(chinese, L"智能消除 (I)", L"Smart Inpaint (I)");
-            case MarkupTool::Eraser:
-                return tools3000::core::trWCstrFor(
-                    chinese,
-                    L"标注橡皮擦（擦除已画标注与画笔 · 滚轮调大小）",
-                    L"Annotation Eraser (erase strokes & shapes · wheel for size)");
             default: return chinese ? L"标注工具" : L"Tool";
         }
     }
@@ -1875,56 +1869,11 @@ std::wstring tooltipForButton(
         case ToolbarCommand::ChooseCustomColor:
             return chinese ? L"点击设置颜色，滚轮调整不透明度，Ctrl+滚轮调整亮度"
                            : L"Click to pick color, Scroll for opacity, Ctrl+Scroll for brightness";
-        case ToolbarCommand::Undo: return chinese ? L"撤销 (Ctrl+Z)" : L"Undo (Ctrl+Z)";
-        case ToolbarCommand::Redo: return chinese ? L"重做 (Ctrl+Y / Ctrl+Shift+Z)" : L"Redo (Ctrl+Y / Ctrl+Shift+Z)";
         case ToolbarCommand::Clear: return chinese ? L"清空所有标注" : L"Clear all annotations";
         case ToolbarCommand::ToggleCornerRadius: return chinese ? L"调节选区圆角 ([ / ])" : L"Corner radius ([ / ])";
         case ToolbarCommand::SideToggleCornerRadius: return chinese ? L"调节选区圆角半径" : L"Selection Corner Radius";
         case ToolbarCommand::SideInvertSelection: return chinese ? L"全屏选区 / 还原原选区" : L"Full Screen / Restore Selection";
         case ToolbarCommand::SideResetSelection: return chinese ? L"重置选区直角与自由比例" : L"Reset Sharp Corners & Free Ratio";
-        case ToolbarCommand::ExtractText: {
-            const auto key = loadCaptureActionShortcutsFromConfig().ocr.toDisplayWString(chinese);
-            if (key.empty()) {
-                return chinese ? L"提取文字 (OCR)" : L"Extract text (OCR)";
-            }
-            return chinese
-                ? (L"提取文字 (OCR · " + key + L")")
-                : (L"Extract text (OCR · " + key + L")");
-        }
-        case ToolbarCommand::Translate: {
-            const auto key = loadCaptureActionShortcutsFromConfig().translate.toDisplayWString(chinese);
-            if (key.empty()) {
-                return chinese ? L"原位翻译" : L"Translate in-place";
-            }
-            return chinese
-                ? (L"原位翻译 (" + key + L")")
-                : (L"Translate in-place (" + key + L")");
-        }
-        case ToolbarCommand::ScanQrCode: {
-            const auto key = loadCaptureActionShortcutsFromConfig().qrCode.toDisplayWString(chinese);
-            if (key.empty()) {
-                return tools3000::core::trWCstrFor(chinese, L"识别二维码", L"Scan QR code");
-            }
-            return std::wstring(tools3000::core::trWCstrFor(chinese, L"识别二维码", L"Scan QR code")) +
-                   L" (" + key + L")";
-        }
-        case ToolbarCommand::PinWindow: {
-            const auto key = loadCaptureActionShortcutsFromConfig().pin.toDisplayWString(chinese);
-            if (key.empty()) {
-                return chinese ? L"贴图置顶到屏幕" : L"Pin to screen";
-            }
-            return chinese
-                ? (L"贴图置顶到屏幕 (" + key + L")")
-                : (L"Pin to screen (" + key + L")");
-        }
-        case ToolbarCommand::ScrollCapture: {
-            const auto key = loadCaptureActionShortcutsFromConfig().scrollCapture.toDisplayWString(chinese);
-            std::wstring tip = chinese ? L"长截图" : L"Scrolling capture";
-            if (!key.empty()) tip += L" (" + key + L")";
-            return tip + L" · " + scrollDirectionHint(chinese);
-        }
-        case ToolbarCommand::StartRecord: return chinese ? L"区域录屏" : L"Record Video";
-        case ToolbarCommand::ToggleBeautyShell: return chinese ? L"美化外壳导出 (B)" : L"Beauty Shell (B)";
         case ToolbarCommand::SideCycleAspectRatio: return chinese ? L"选区固定比例 (Shift+1..5)" : L"Aspect Ratio (Shift+1..5)";
         case ToolbarCommand::ToggleNumberShape:
             if (button.tool == MarkupTool::Magnifier) {
@@ -1956,38 +1905,32 @@ std::wstring tooltipForButton(
         case ToolbarCommand::CycleBeautyBg: return chinese ? L"外壳质感风格 (Shift+B)" : L"Shell Background Theme (Shift+B)";
         case ToolbarCommand::CycleBeautyPadding: return chinese ? L"外壳留白边距 (Alt+B / 智能按画幅)" : L"Shell Padding (Alt+B / Auto)";
         case ToolbarCommand::CycleBeautyRadius: return chinese ? L"外壳圆角弧度 (滚轮微调)" : L"Shell Corner Radius (Scroll)";
-        case ToolbarCommand::Copy: return chinese ? L"复制到剪贴板 (Ctrl+C)" : L"Copy to clipboard (Ctrl+C)";
-        case ToolbarCommand::QuickSave:
-            return tools3000::core::trWCstrFor(
-                chinese,
-                L"另存为 (Ctrl+S，右键快速保存)",
-                L"Save As (Ctrl+S, Right-click Quick Save)");
         case ToolbarCommand::Confirm: {
             const CaptureOptions effectiveOpts = options ? *options : CaptureOptions{};
             const auto decision = resolveCaptureDeliveryDecision(
                 effectiveOpts, CaptureCompletion{CaptureCompletionAction::Default});
             if (decision.shouldCopyToClipboard && decision.shouldSaveAutomatically) {
-                return tools3000::core::trWCstrFor(
+                return withKey(tools3000::core::trWCstrFor(
                     chinese,
-                    L"完成 · 复制并保存 (Enter)",
-                    L"Done · Copy & Save (Enter)");
+                    L"完成 · 复制并保存",
+                    L"Done · Copy & Save"));
             }
             if (decision.shouldSaveAutomatically && !decision.shouldCopyToClipboard) {
-                return tools3000::core::trWCstrFor(
+                return withKey(tools3000::core::trWCstrFor(
                     chinese,
-                    L"完成并保存 (Enter)",
-                    L"Done & Save (Enter)");
+                    L"完成并保存",
+                    L"Done & Save"));
             }
             if (decision.shouldCopyToClipboard) {
-                return tools3000::core::trWCstrFor(
+                return withKey(tools3000::core::trWCstrFor(
                     chinese,
-                    L"完成并复制 (Enter)",
-                    L"Done & Copy (Enter)");
+                    L"完成并复制",
+                    L"Done & Copy"));
             }
-            return tools3000::core::trWCstrFor(
+            return withKey(tools3000::core::trWCstrFor(
                 chinese,
-                L"完成并关闭 (Enter)",
-                L"Done & Close (Enter)");
+                L"完成并关闭",
+                L"Done & Close"));
         }
         case ToolbarCommand::ToggleToolbarCustomizer:
             return tools3000::core::trWCstrFor(chinese, L"更多工具", L"More tools");

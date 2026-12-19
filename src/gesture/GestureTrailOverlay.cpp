@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <cmath>
 #include <utility>
 #include <climits>
@@ -433,6 +434,8 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
     }
 
     static constexpr auto kIdleSurfaceReleaseDelay = std::chrono::seconds(15);
+    const std::unique_ptr<void, decltype(&CloseHandle)> lowMemoryEvent(
+        tools3000::core::WinUtils::createLowMemoryNotification(), &CloseHandle);
     std::chrono::steady_clock::time_point idleSurfaceSince{};
     std::chrono::steady_clock::time_point idleCompositorSince{};
 
@@ -502,6 +505,9 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
             mmcss.leave();
             setHighResTimerPeriod(false);
             DWORD waitMs = INFINITE;
+            HANDLE idleHandles[2]{};
+            DWORD idleHandleCount = 0;
+            if (m_wakeEvent) idleHandles[idleHandleCount++] = m_wakeEvent;
             const auto now = std::chrono::steady_clock::now();
             const bool bannerHolding = m_screenRecordBannerActive.load(std::memory_order_acquire);
             if (!bannerHolding && m_hasAllocatedSurfaces.load(std::memory_order_acquire)) {
@@ -525,7 +531,6 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                     idleSurfaceSince = {};
                     if (released) {
                         LOG_DEBUG("GestureTrailOverlay: released idle full-screen DComp/GDI surfaces and trimmed DXGI memory");
-                        tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
                     }
                 } else {
                     const DWORD rem = static_cast<DWORD>((std::max<int64_t>)(1000, (limitMs - elapsedMs).count()));
@@ -540,8 +545,11 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                     idleCompositorSince = now;
                 }
                 const auto elapsedCompMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - idleCompositorSince);
-                const auto compLimitMs = std::chrono::milliseconds(
-                    tools3000::core::currentAdaptiveResourceBudgets().overlayCompositorIdleReleaseMs);
+                // 只在空闲且设备存在时等待压力通知，避免持续低内存时反复唤醒。
+                const DWORD pressure = lowMemoryEvent ? WaitForSingleObject(lowMemoryEvent.get(), 0) : WAIT_FAILED;
+                const auto compLimitMs = std::chrono::milliseconds(gestureDeviceIdleBudgetMs(
+                    tools3000::core::currentAdaptiveResourceBudgets().overlayCompositorIdleReleaseMs,
+                    pressure == WAIT_TIMEOUT, pressure == WAIT_OBJECT_0));
                 if (elapsedCompMs >= compLimitMs) {
                     bool compReleased = false;
                     {
@@ -558,10 +566,11 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                     idleCompositorSince = {};
                     idleSurfaceSince = {};
                     if (compReleased) {
-                        LOG_DEBUG("GestureTrailOverlay: released idle D3D11/D2D/DComp compositor");
-                        tools3000::core::WinUtils::scheduleQuietIdleTrim(2000);
+                        LOG_DEBUG("GestureTrailOverlay: released idle D3D11/D2D/DComp compositor, lowMemory={}",
+                                  pressure == WAIT_OBJECT_0);
                     }
                 } else {
+                    if (pressure == WAIT_TIMEOUT) idleHandles[idleHandleCount++] = lowMemoryEvent.get();
                     const DWORD remComp = static_cast<DWORD>((std::max<int64_t>)(1000, (compLimitMs - elapsedCompMs).count()));
                     waitMs = (std::min)(waitMs, remComp);
                 }
@@ -574,8 +583,8 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
             }
 
             MsgWaitForMultipleObjectsEx(
-                m_wakeEvent ? 1 : 0,
-                m_wakeEvent ? &m_wakeEvent : nullptr,
+                idleHandleCount,
+                idleHandles,
                 waitMs,
                 QS_ALLINPUT,
                 MWMO_INPUTAVAILABLE
@@ -3165,7 +3174,11 @@ bool GestureTrailOverlay::render() {
     if (!m_compositorReady && (shouldShowToast || (drawLine && !points.empty()))) {
         const ULONGLONG nowTick = GetTickCount64();
         if (m_lastCompositorFailTick == 0 || (nowTick - m_lastCompositorFailTick) >= 5000ULL) {
-            (void)ensureCompositorLocked();
+            const auto started = std::chrono::steady_clock::now();
+            const bool ready = ensureCompositorLocked();
+            LOG_DEBUG("GestureTrailOverlay: cold compositor ready={}, elapsed={} us", ready,
+                      std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now() - started).count());
         }
     }
 
