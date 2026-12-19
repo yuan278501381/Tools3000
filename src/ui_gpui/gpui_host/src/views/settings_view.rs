@@ -725,6 +725,23 @@ pub(super) fn inline_hotkey_allows_system_combos(target: &str) -> bool {
 }
 
 /// 全局触发类内联热键（WindowKit 热键、动作流热键、远控急救热键等）须拦截系统硬保留键
+pub(super) const SETTINGS_FORM_MAX_W: f32 = 1000.0;
+
+pub(super) fn is_wide_workbench_page(page_id: &str) -> bool {
+    matches!(
+        page_id,
+        "stats" | "performance" | "window_manager" | "gesture" | "keyboard_remapper"
+            | "hotkeys" | "capture" | "ocr" | "history" | "search"
+            | "workflows" | "plugins" | "file_locksmith"
+    )
+}
+
+fn form_measure(el: impl IntoElement) -> Div {
+    h_dir().w_full().min_w_0().child(
+        v_flex().w_full().max_w(px(SETTINGS_FORM_MAX_W)).min_w_0().child(el),
+    )
+}
+
 pub(super) fn inline_hotkey_blocks_hard_reserved(target: &str) -> bool {
     target.starts_with("wm-hk:")
         || target.starts_with("workflow:")
@@ -7072,12 +7089,12 @@ impl Render for SettingsAppView {
                     );
                 }
                 let sec_title = i18n::t_or_str("", sec_zh, sec_en);
-                rendered_section_cards.push(
+                rendered_section_cards.push(form_measure(
                     v_flex()
                         .gap(px(8.0))
                         .child(section_heading(sec_title, pal))
                         .child(elevated_card(pal).overflow_hidden().children(rows)),
-                );
+                ));
             }
         }
 
@@ -7087,8 +7104,9 @@ impl Render for SettingsAppView {
             None
         };
 
-        // 全站统一内容区宽度：全部模块铺满主内容区并使用一致左右内边距，
-        // 彻底消除此前 1160px/940px 两档定宽导致不同页面左右留白不一致的问题。
+        // 方案 1（左锚点双轨）：外框/页头/二级 Tab 轨全站铺满（切页 0px 跳动）；
+        // 多栏工作台与宽表页铺满吃满大屏，纯表单/开关卡片统一限宽 SETTINGS_FORM_MAX_W 且逻辑左对齐（RTL 自动右对齐）。
+        let wide_workbench = is_wide_workbench_page(&self.active_page);
 
         // 打破「工作台永远压顶」一刀切：核心总开关与行为偏好应首屏直出的页面优先展示 Schema 卡片
         let schema_first = !searching
@@ -7115,7 +7133,7 @@ impl Render for SettingsAppView {
             .gap(px(16.0))
             // 搜索命中已停用模块一键启用卡片（扁平无套盒，全面支持 RTL）
             .when(!disabled_hit_pages.is_empty(), |col| {
-                col.child(
+                col.child(form_measure(
                     elevated_card(pal)
                         .overflow_hidden()
                         .child(
@@ -7196,11 +7214,17 @@ impl Render for SettingsAppView {
                                     })),
                                 )
                         })),
-                )
+                ))
             })
             // 按页面主次决定专属工作台与核心设置卡呈现顺序，彻底消除主次倒置
             .children(top_section_cards)
-            .when_some(workbench_el, |c, el| c.child(el))
+            .when_some(workbench_el, |c, el| {
+                if wide_workbench {
+                    c.child(el)
+                } else {
+                    c.child(form_measure(el))
+                }
+            })
             .children(bottom_section_cards)
             // 仅看已修改态下本页已全部恢复默认时的友好空态引导（避免留下空白画布）
             .when(
@@ -7209,7 +7233,7 @@ impl Render for SettingsAppView {
                     && query_res.primary_items.is_empty()
                     && query_res.advanced_items.is_empty(),
                 |c| {
-                    c.child(
+                    c.child(form_measure(
                         elevated_card(pal)
                             .p(px(28.0))
                             .items_center()
@@ -7240,12 +7264,12 @@ impl Render for SettingsAppView {
                                     cx.notify();
                                 })),
                             ),
-                    )
+                    ))
                 },
             )
             // 空搜索结果友好提示
             .when(searching && query_res.primary_items.is_empty() && query_res.advanced_items.is_empty(), |c| {
-                c.child(
+                c.child(form_measure(
                     elevated_card(pal)
                         .p(px(28.0))
                         .items_center()
@@ -7271,7 +7295,7 @@ impl Render for SettingsAppView {
                                     "Try searching by keywords or feature names (e.g. capture, hotkey, tray, ripple)",
                                 )),
                         ),
-                )
+                ))
             })
             // 高信息密度「更多可调选项」折叠揭示卡（附隐藏项多语言名摘要，支持 RTL）
             .when(
@@ -7322,7 +7346,7 @@ impl Render for SettingsAppView {
                     "{{count}} items",
                     &[("count", hidden_cnt_s.as_str())],
                 );
-                c.child(
+                c.child(form_measure(
                     h_dir()
                         .id("expand-advanced")
                         .w_full()
@@ -7405,14 +7429,14 @@ impl Render for SettingsAppView {
                                 )
                                 .child(lucide_svg("chevron-down", 12.5).text_color(pal.text_muted)),
                         ),
-                )
+                ))
             })
             .when(
                 query_res.hidden_advanced_count > 0
                     && self.advanced_expanded
                     && !matches!(self.view_mode, SettingsViewMode::Advanced),
                 |c| {
-                    c.child(
+                    c.child(form_measure(
                         h_flex().w_full().justify_center().pt(px(2.0)).child(
                             std_button(
                                 "collapse-advanced",
@@ -7426,7 +7450,7 @@ impl Render for SettingsAppView {
                                 cx.notify();
                             })),
                         ),
-                    )
+                    ))
                 },
             );
 
@@ -7527,8 +7551,7 @@ impl Render for SettingsAppView {
                             .min_w_0()
                             .h_full()
                             .pb(px(4.0))
-                            .when(!rtl, |d| d.pr(px(4.0)).pl(px(4.0)))
-                            .when(rtl, |d| d.pl(px(4.0)).pr(px(4.0)))
+                            .px(px(4.0))
                             .overflow_hidden()
                             .child(
                                 paper_surface(pal)
