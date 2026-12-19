@@ -1684,5 +1684,12 @@
   "Azure Translator": "Azure Translator",
   "OpenAI-Compatible": "OpenAI 互換",
   "Screen capture failed": "スクリーンショットの取得に失敗しました",
-  "Image size limit reached": "画像サイズの上限に達しました"
+  "Image size limit reached": "画像サイズの上限に達しました",
+  "Recording shortcuts": "録画のショートカット",
+  "Edit shortcuts": "ショートカットを編集",
+  "Click to toggle · Drag to reorder": "クリックで表示切替 · ドラッグで並べ替え",
+  "Done · Copy & Save": "完了してコピーと保存",
+  "Done & Save": "完了して保存",
+  "Done & Copy": "完了してコピー",
+  "Done & Close": "完了して閉じる"
 }

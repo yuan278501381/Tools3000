@@ -1684,5 +1684,12 @@
   "Azure Translator": "Azure Translator",
   "OpenAI-Compatible": "OpenAI uyumlu",
   "Screen capture failed": "Ekran yakalama başarısız oldu",
-  "Image size limit reached": "Görüntü boyutu sınırına ulaşıldı"
+  "Image size limit reached": "Görüntü boyutu sınırına ulaşıldı",
+  "Recording shortcuts": "Kayıt kısayolları",
+  "Edit shortcuts": "Kısayolları düzenle",
+  "Click to toggle · Drag to reorder": "Gösterip gizlemek için tıklayın · Sıralamak için sürükleyin",
+  "Done · Copy & Save": "Bitir, kopyala ve kaydet",
+  "Done & Save": "Bitir ve kaydet",
+  "Done & Copy": "Bitir ve kopyala",
+  "Done & Close": "Bitir ve kapat"
 }
