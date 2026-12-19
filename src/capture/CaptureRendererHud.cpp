@@ -2148,6 +2148,11 @@ void CaptureRenderer::render(CaptureState& state) {
     state.loupeHudRect = D2D1::RectF(0, 0, 0, 0);
     state.hierarchyBadgeRect = D2D1::RectF(0, 0, 0, 0);
 
+    if (state.collage.active()) {
+        drawCollage(state);
+        recoverFromDeviceLoss(m_renderTarget->EndDraw());
+        return;
+    }
     if ((int)state.state.load() == (int)OverlayState::Selecting && state.dragging) {
         // 正在拖拽选区
         float x1 = static_cast<float>(std::min(state.dragStart.x, state.dragEnd.x));

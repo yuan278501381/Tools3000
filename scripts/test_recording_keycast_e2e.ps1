@@ -394,7 +394,21 @@ try {
 
     [NativeKeycastHarness]::DragClientMouse($capOv, 300, 220, 780, 540)
     [void][NativeKeycastHarness]::SendMessageW($capOv, [NativeKeycastHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 450
+    $recReady = $false
+    for ($wi = 0; $wi -lt 120; $wi++) {
+        $readyLog = Get-LogContentSafe $HarnessLogFile
+        if ($readyLog -match "屏幕录制已准备|RecordEncodeWorker: isolated encoder started") {
+            $recReady = $true
+            break
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $recReady) {
+        $tail = (Get-LogContentSafe $HarnessLogFile) -split "`n" | Select-Object -Last 45
+        Write-Host "=== REC READY TIMEOUT LOG TAIL ===`n$($tail -join "`n")" -ForegroundColor Yellow
+        throw "[4/5] 等待录屏管线进入准备/编码状态超时 (12s)！"
+    }
+    Start-Sleep -Milliseconds 250
 
     $recordLogLenBefore = (Get-LogContentSafe $HarnessLogFile).Length
     foreach ($tvk in @(0x59, 0x45, 0x20, 0x08)) { # Y, E, Space, Backspace

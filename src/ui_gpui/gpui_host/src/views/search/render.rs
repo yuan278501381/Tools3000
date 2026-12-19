@@ -21,6 +21,39 @@ impl Render for SearchAppView {
             self.schedule_auto_record_history(cx);
         }
         let _ = self.drain_async_updates(cx);
+        if std::mem::take(&mut self.pending_hide_after_open) {
+            self.maybe_hide_after_open(window, cx);
+        }
+        // The window material may be transparent. Mount only the active page
+        // so the search controls cannot paint or receive input below the editor.
+        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        if let Some(batch) = self.batch.as_ref() {
+            return v_flex()
+                .id("search-batch-root")
+                .track_focus(&self.results_focus)
+                .size_full()
+                .overflow_hidden()
+                .bg(pal.window_bg)
+                .text_color(pal.text_primary)
+                .on_key_down(cx.listener(Self::handle_key_down))
+                .child(TitleBar::new().h(spx(TITLEBAR_H)).child(
+                    h_dir()
+                        .items_center()
+                        .px(spx(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(i18n::t_str("search.batchTitle")),
+                ))
+                .child(self.render_batch(batch, pal, cx));
+        }
+        if self.inline_rename.as_ref().is_some_and(|edit| {
+            self.hit_at(edit.row).is_none_or(|hit| hit.path != edit.hit.path || hit.result_type != "file")
+        }) {
+            self.inline_rename = None;
+            self.restore_query_focus = true;
+        }
+        if std::mem::take(&mut self.restore_query_focus) && self.inline_rename.is_none() {
+            self.query_input.update(cx, |st, cx| st.focus(window, cx));
+        }
 
         // 消费 `search.browseFolder` 异步选中的目录路径并精准回填至固定搜索弹窗输入框
         if let Some(picked) = self
@@ -53,7 +86,6 @@ impl Render for SearchAppView {
             ));
         }
 
-        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         // 全局统一响应 5 档表面材质（云母轻透 / 深层云母 / 磨砂亚克力 / 纯净瓷纸 / 护眼暖纸）且零重复叠涂
         let canvas_bg = pal.paper_bg;
         let ipc_online = is_ipc_connected();
@@ -190,6 +222,8 @@ impl Render for SearchAppView {
             && self.scan_progress.is_none();
         let status_summary_text = if let Some(ref note) = self.action_notice {
             note.clone()
+        } else if self.selection.len() > 1 {
+            format!("{}   ·   F2  {}", self.selection.len(), i18n::t_str("search.batchTitle"))
         } else if self.service_initializing {
             i18n::tr_zh_str("索引服务唤醒中 · 就绪后自动呈现全盘文件")
         } else if let Some((scanned, total)) = self.scan_progress {
@@ -281,6 +315,7 @@ impl Render for SearchAppView {
 
         v_flex()
             .id("search-root")
+            .track_focus(&self.results_focus)
             .relative()
             .size_full()
             .bg(pal.window_bg)
@@ -1591,9 +1626,6 @@ impl Render for SearchAppView {
             })
             .when_some(self.property_picker_modal.clone(), |root, modal| {
                 root.child(self.render_property_picker_modal(&modal, pal, cx))
-            })
-            .when_some(self.rename_modal.clone(), |root, modal| {
-                root.child(self.render_rename_modal_overlay(&modal, pal, cx))
             })
             .when(self.column_resize_drag.is_some(), |root| {
                 root.child(self.render_column_resize_scrim(cx))

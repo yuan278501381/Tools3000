@@ -949,6 +949,32 @@ TEST(PerformanceMonitorTest, RejectsUnboundedDiagnosticCardinality) {
 // -----------------------------------------------------------------------------
 // 13. 版本升级比较测试套件
 // -----------------------------------------------------------------------------
+TEST(RegionPreferencesTest, CountryTakesPriorityOverDisplayLanguage) {
+    using namespace tools3000::core::regions;
+    EXPECT_EQ(automatic(L"CN", "en"), "CN");
+    EXPECT_EQ(automatic(L"JP", "zh-CN"), "JP");
+    EXPECT_EQ(automatic(L"SG", "zh-CN"), "global");
+    EXPECT_EQ(automatic(L"TW", "zh-CN"), "global");
+    EXPECT_EQ(automatic(L"", "zh-CN"), "CN");
+    EXPECT_EQ(automatic(L"", "zh-TW"), "global");
+    EXPECT_EQ(automatic(L"XX", "ja"), "JP");
+    EXPECT_EQ(automatic(L"", "en"), "global");
+}
+
+TEST(RegionPreferencesTest, PreferenceValidationAndResolution) {
+    using namespace tools3000::core::regions;
+    EXPECT_TRUE(isPreference("auto"));
+    EXPECT_FALSE(isPreference("zh-CN"));
+    EXPECT_FALSE(isPreference(""));
+    const auto invalid = snapshot("invalid", "en");
+    EXPECT_EQ(invalid.preference, "auto");
+    EXPECT_EQ(invalid.resolved(), invalid.automaticRegion);
+    for (const auto code : {"CN", "JP", "global"}) {
+        const auto region = snapshot(code, "en");
+        EXPECT_EQ(region.resolved(), code);
+    }
+}
+
 TEST(UpdateCheckerTest, SemVerComparison) {
     using tools3000::core::UpdateChecker;
     EXPECT_TRUE(UpdateChecker::isNewerVersion("v1.2.3", "1.2.2"));
@@ -12975,6 +13001,12 @@ TEST(ArkeIntegrationClientTest, ParsesStateAndExchangesLiveCopyDataLoopback) {
     EXPECT_EQ(mockState.lastOpenPath, "C:\\Windows\\System32");
     EXPECT_EQ(mockState.lastSelectItem, "notepad.exe");
 
+    EXPECT_TRUE(ArkeIntegrationClient::shouldUseIntegrationSelect("arke", true, L"notepad.exe"));
+    EXPECT_FALSE(ArkeIntegrationClient::shouldUseIntegrationSelect("arke", false, L"notepad.exe"));
+    EXPECT_FALSE(ArkeIntegrationClient::shouldUseIntegrationSelect("arke", true, L""));
+    EXPECT_FALSE(ArkeIntegrationClient::shouldUseIntegrationSelect("explorer", true, L"notepad.exe"));
+    EXPECT_FALSE(ArkeIntegrationClient::shouldUseIntegrationSelect("dopus", true, L"notepad.exe"));
+
     DestroyWindow(mockHwnd);
     if (registeredFresh) {
         UnregisterClassW(L"ArkeWindow", mockWc.hInstance);
@@ -14654,6 +14686,41 @@ TEST(ActionPipelineWorkflowTest, DryRunTextStepsPdfNewlinesUrlExtractAndBase64) 
     const auto badB64Res = engine.runTextSteps(b64DecWf, "%%%not_valid_base64%%%");
     EXPECT_FALSE(badB64Res.success);
     EXPECT_EQ(badB64Res.error, "invalid_base64");
+}
+
+TEST(UpdateCheckerTest, ProbePrefersMeasuredThroughputOverFastHeaders) {
+    using tools3000::core::UpdateChecker;
+    const std::string github = "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.8/Tools3000-v1.7.8-Setup.exe";
+    const auto mirror = UpdateChecker::buildCandidateMirrorDownloadUrl("v1.7.8", "Tools3000-v1.7.8-Setup.exe");
+    const auto ranked = UpdateChecker::rankDownloadCandidates(github, mirror, true, {
+        {mirror, true, true, 206, 49824240, 45, 80000},
+        {github, false, true, 200, 49824240, 280, 5000000}});
+    ASSERT_EQ(2u, ranked.size());
+    EXPECT_EQ(github, ranked.front().url);
+}
+
+TEST(UpdateCheckerTest, SlowTransferNeedsSustainedEvidenceAndUsefulAlternative) {
+    using namespace tools3000::core::download;
+    SpeedMonitor m;
+    EXPECT_FALSE(m.shouldSwitch(4000, 64000, 8000000, 500000));
+    EXPECT_FALSE(m.shouldSwitch(8000, 1064000, 7000000, 500000));
+    EXPECT_FALSE(m.shouldSwitch(12000, 1128000, 6936000, 500000));
+    EXPECT_TRUE(m.shouldSwitch(16000, 1192000, 6872000, 500000));
+    EXPECT_FALSE(m.shouldSwitch(20000, 1256000, 400000, 500000));
+    EXPECT_FALSE(m.shouldSwitch(24000, 1320000, 6000000, 20000));
+}
+
+TEST(UpdateCheckerTest, CrossSourceRequiresHashSizeAndExactRange) {
+    using namespace tools3000::core::download;
+    EXPECT_TRUE(canReusePartial(true, true, 100, 100));
+    EXPECT_FALSE(canReusePartial(false, true, 100, 100));
+    EXPECT_FALSE(canReusePartial(true, false, 100, 100));
+    EXPECT_FALSE(canReusePartial(true, true, 101, 100));
+    EXPECT_FALSE(canReusePartial(true, true, 0, 0));
+    EXPECT_TRUE(matchesResumeRange(10, 100, 10, 99, 100));
+    EXPECT_FALSE(matchesResumeRange(10, 100, 9, 99, 100));
+    EXPECT_FALSE(matchesResumeRange(10, 100, 10, 98, 100));
+    EXPECT_FALSE(matchesResumeRange(10, 100, 10, 100, 101));
 }
 
 TEST(UpdateCheckerTest, R2MirrorWhitelistCandidateRankingAndZeroTrustIntegrityVerification) {

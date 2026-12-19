@@ -39,6 +39,7 @@ struct RecordingIndicatorLayout {
     float separatorX = 0.0f;
     RECT sendToBackBtn{};
     RECT snapshotBtn{};
+    RECT shortcutsBtn{};
     RECT pauseBtn{};
     RECT stopBtn{};
     int totalLogicalWidth = 380;
@@ -127,6 +128,7 @@ private:
         OpenFolder,
         CopyFile,
         Close,
+        Shortcuts,
         Pause,
         Stop,
         SendToBack,
@@ -188,6 +190,7 @@ private:
     float m_dpiScale = 1.0f;
 
     // 录制态按键区域
+    RECT m_shortcutsBtn{};
     RECT m_pauseBtn{};
     RECT m_stopBtn{};
     RECT m_snapshotBtn{};
@@ -202,6 +205,7 @@ private:
     RECT m_closeBtn{};
 
     // Hover 交互态
+    bool m_hoverShortcuts = false;
     bool m_hoverPause = false;
     bool m_hoverStop = false;
     bool m_hoverSnapshot = false;

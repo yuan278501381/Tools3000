@@ -281,6 +281,7 @@ void populateRecordMoreSettingsItems(CaptureState& state, bool isZh) {
     sep2.isSeparator = true;
     state.dropdownMenu.items.push_back(sep2);
 
+    state.dropdownMenu.items.push_back({9001, core::trWCstrFor(isZh, L"编辑录屏快捷键", L"Recording shortcuts"), L"", false});
     state.dropdownMenu.items.push_back({ 400, tools3000::core::trWCstrFor(isZh, L"更多设置", L"More Settings"), L"", false });
 }
 

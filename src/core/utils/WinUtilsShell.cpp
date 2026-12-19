@@ -4,6 +4,7 @@
 
 #include "core/utils/WinUtils.h"
 #include "core/utils/WinUtilsInternal.h"
+#include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
@@ -1113,7 +1114,50 @@ bool launchFileManagerTarget(const std::wstring& filePath, FileManagerAction act
         } else {
             // Tier 0: 若命中第三方文件管理器策略（如自定义命令 / 预设 / 系统默认 RustyFiles/Arke/Files），优先无弹窗直启
             if (!state->plan.useNativeShellSelect) {
-                located = FileManagerLauncher::executePlanSilently(state->plan);
+                const std::filesystem::path targetFs(path);
+                const std::wstring leafName = targetFs.filename().wstring();
+                const std::wstring parentDir = targetFs.parent_path().wstring();
+                if (ArkeIntegrationClient::shouldUseIntegrationSelect(
+                        state->plan.resolvedId, state->plan.revealInParent, leafName) &&
+                    !parentDir.empty()) {
+                    const std::string parentUtf8 = WinUtils::wstringToUtf8(parentDir);
+                    const std::vector<std::string> selectNames = {WinUtils::wstringToUtf8(leafName)};
+                    auto tryArkeSelect = [&](HWND hwnd) -> bool {
+                        if (!hwnd) return false;
+                        if (!ArkeIntegrationClient::openFolder(hwnd, parentUtf8, selectNames, /*newTab=*/false)) {
+                            return false;
+                        }
+                        if (IsIconic(hwnd)) {
+                            ShowWindow(hwnd, SW_RESTORE);
+                        }
+                        SetForegroundWindow(hwnd);
+                        return true;
+                    };
+                    HWND arkeHwnd = ArkeIntegrationClient::findMainWindow();
+                    if (tryArkeSelect(arkeHwnd)) {
+                        located = true;
+                    } else {
+                        const bool launchedDir = FileManagerLauncher::executePlanSilently(state->plan);
+                        if (launchedDir) {
+                            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1600);
+                            int sendAttempts = 0;
+                            while (std::chrono::steady_clock::now() < deadline && sendAttempts < 3) {
+                                Sleep(50);
+                                arkeHwnd = ArkeIntegrationClient::findMainWindow();
+                                if (arkeHwnd) {
+                                    ++sendAttempts;
+                                    if (tryArkeSelect(arkeHwnd)) {
+                                        break;
+                                    }
+                                    Sleep(80);
+                                }
+                            }
+                            located = true;
+                        }
+                    }
+                } else {
+                    located = FileManagerLauncher::executePlanSilently(state->plan);
+                }
                 if (!located) {
                     // 第三方管理器拉起失败时静默安全回退到原生 Windows 资源管理器
                     watchProc = L"explorer.exe";

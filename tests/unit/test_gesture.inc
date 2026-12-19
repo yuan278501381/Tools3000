@@ -3349,11 +3349,54 @@ TEST(GestureTrailOverlayTest, ExpandingDirtyRectAndZOrderTopmostRecovery) {
     overlay.shutdown();
 }
 
+TEST(GestureInputPolicyTest, GestureDeviceReuseRespectsMemoryPressure) {
+    using tools3000::gesture::gestureDeviceIdleBudgetMs;
+    EXPECT_EQ(gestureDeviceIdleBudgetMs(15'000, true, false), 180'000u);
+    EXPECT_EQ(gestureDeviceIdleBudgetMs(25'000, true, false), 300'000u);
+    EXPECT_EQ(gestureDeviceIdleBudgetMs(45'000, true, false), 540'000u);
+    EXPECT_EQ(gestureDeviceIdleBudgetMs(45'000, false, false), 45'000u);
+    EXPECT_EQ(gestureDeviceIdleBudgetMs(45'000, true, true), 0u);
+}
+
+// 手工计时回归，仅在有桌面且内存充足时运行。跨过旧版最长的 45 秒回收期限。
+TEST(GestureTrailOverlayTest, DISABLED_ReuseDeviceAfterFiftySecondsIdle) {
+    using namespace tools3000::gesture;
+    using Clock = std::chrono::steady_clock;
+    auto& overlay = GestureTrailOverlay::instance();
+    ASSERT_TRUE(overlay.initialize(GetModuleHandleW(nullptr)));
+    auto draw = [&]() {
+        const auto start = Clock::now();
+        overlay.beginTrail();
+        overlay.addPoint(160.0f, 160.0f);
+        overlay.addPoint(320.0f, 240.0f);
+        while ((!overlay.hasAllocatedSurfaces() || !overlay.isVisible()) &&
+               Clock::now() - start < std::chrono::seconds(3)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
+        EXPECT_TRUE(overlay.hasAllocatedSurfaces());
+        EXPECT_TRUE(overlay.isVisible());
+        overlay.hide();
+        return elapsed.count();
+    };
+    const auto coldUs = draw();
+    if (!overlay.isCompositorReady()) {
+        overlay.shutdown();
+        GTEST_SKIP() << "DirectComposition unavailable";
+    }
+    std::this_thread::sleep_for(std::chrono::seconds(50));
+    EXPECT_FALSE(overlay.hasAllocatedSurfaces());
+    EXPECT_TRUE(overlay.isCompositorReady());
+    const auto reusedUs = draw();
+    overlay.shutdown();
+    std::cout << "Trail ready (us): cold=" << coldUs << " after50s=" << reusedUs << std::endl;
+}
+
 TEST(GestureTrailOverlayTest, IdleSurfaceReleaseFreesAndLazilyRecreatesOnNextGesture) {
     using namespace tools3000::gesture;
     auto& overlay = GestureTrailOverlay::instance();
     ASSERT_TRUE(overlay.initialize(GetModuleHandleW(nullptr)));
-    // 冷启动后合成器热就绪但尚未预占 4K 全屏显存表面（0MB 空载起点）
+    // 冷启动按需创建合成器，不预占全屏表面。
     EXPECT_FALSE(overlay.hasAllocatedSurfaces());
 
     // 1. 首次手势按需懒分配全屏硬件/软件轨迹表面（惰性建 D3D11/DComp 在并发高负载下可能耗时 >600ms，采用条件等待消除竞态）
@@ -3367,9 +3410,11 @@ TEST(GestureTrailOverlayTest, IdleSurfaceReleaseFreesAndLazilyRecreatesOnNextGes
     EXPECT_TRUE(overlay.isVisible());
     overlay.hide();
 
+    const bool hardwareReady = overlay.isCompositorReady();
     // 2. 闲置表面回收释放全部大尺寸表面与 DXGI 显存缓存，但保持合成器热就绪
     overlay.releaseIdleSurfacesNow();
     EXPECT_FALSE(overlay.hasAllocatedSurfaces());
+    EXPECT_EQ(overlay.isCompositorReady(), hardwareReady);
 
     // 3. 下一笔手势无缝按需懒重建表面并正常呈现
     overlay.beginTrail();

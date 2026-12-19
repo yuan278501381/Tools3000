@@ -421,9 +421,10 @@ public:
 
         UpdateDiff diff;
         std::filesystem::path pathCopy;
+        uint32_t prevMask = 0u;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            const uint32_t prevMask = m_excludedMask;
+            prevMask = m_excludedMask;
             m_excludedMask = nextMask;
             pathCopy = m_policyPath;
             diff.current = extractDrivesFromUnitMask(nextMask);
@@ -431,7 +432,12 @@ public:
             diff.removed = extractDrivesFromUnitMask(prevMask & ~nextMask);
         }
         if (!pathCopy.empty()) {
-            diff.persisted = saveToFileAtomic(pathCopy, diff.current);
+            std::error_code ec;
+            if (nextMask != prevMask || !std::filesystem::is_regular_file(pathCopy, ec)) {
+                diff.persisted = saveToFileAtomic(pathCopy, diff.current);
+            } else {
+                diff.persisted = true;
+            }
         }
         return diff;
     }

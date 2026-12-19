@@ -175,6 +175,8 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/CaptureBackend.cpp
     src/capture/WgcWindowCaptureBackend.cpp
     src/capture/CaptureToolbarLayout.cpp
+    src/capture/CaptureBindings.cpp
+    src/capture/CaptureBindingPopup.cpp
     src/capture/CaptureToolbarCustomizer.cpp
     src/capture/CaptureDisplayPalette.cpp
     src/capture/CaptureDropdownMenu.cpp
@@ -213,6 +215,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/RecordingIndicator.cpp
     src/capture/RecordingGpuProbe.cpp
     src/capture/ScrollCapture.cpp
+    src/capture/ScrollCapturePan.cpp
     src/capture/ScrollCaptureEditorOverlay.cpp
     src/capture/ScrollCaptureOverlay.cpp
     src/capture/ShortcutHintOverlay.cpp
@@ -488,14 +491,17 @@ set_target_properties(Plugin_Gesture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAK
 set(CAPTURE_OTHER_SOURCES
     src/capture/CaptureInput.cpp
     src/capture/CaptureInputCommands.cpp
+    src/capture/CaptureToolbarPanelInput.cpp
     src/capture/CaptureInputKeyboard.cpp
     src/capture/CaptureInputMouse.cpp
+    src/capture/CaptureCollageInput.cpp
     src/capture/CaptureDelayLoadHook.cpp
     src/capture/CaptureOverlay.cpp
     src/capture/CaptureWorkerEntry.cpp
     src/capture/MediaProbeWorker.cpp
     src/capture/CaptureRenderer.cpp
     src/capture/CaptureRendererHud.cpp
+    src/capture/CaptureCollageRenderer.cpp
     src/capture/CaptureRendererMarkup.cpp
     src/capture/CaptureRendererToolbar.cpp
     src/capture/PinGroupBarOverlay.cpp

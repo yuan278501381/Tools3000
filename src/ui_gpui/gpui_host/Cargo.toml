@@ -25,9 +25,14 @@ tools3000_todo_engine = { path = "../../ui_shared/todo_engine" }
 tools3000_settings_model = { path = "../../ui_shared/settings_model" }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_System_WindowsProgramming",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",

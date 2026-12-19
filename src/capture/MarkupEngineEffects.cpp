@@ -7,6 +7,7 @@
 #endif
 
 #include "capture/MarkupEngineInternal.h"
+#include "capture/NumberBadgeMetrics.h"
 #include "capture/MarkupTransform2D.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
@@ -1040,6 +1041,9 @@ namespace {
             const float luminance = (0.299f * rVal + 0.587f * gVal + 0.114f * bVal) / 255.0f;
             const bool isBrightColor = luminance > 0.72f;
 
+            const bool drawChrome = tools3000::capture::shouldDrawNumberBadgeChrome(hideLabel);
+            const float hollowStrokeW = tools3000::capture::resolveNumberHollowStrokeWidth(scale, hideLabel);
+
             if (shape == tools3000::capture::NumberBadgeShape::RoundedSquare) {
                 const float r = (std::min)(6.5f * scale, boxH * 0.45f);
                 const float bx = cx - boxW * 0.5f;
@@ -1053,39 +1057,53 @@ namespace {
                 squarePath.CloseFigure();
 
                 if (fill) {
-                    Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(95, 0, 0, 0));
-                    g.TranslateTransform(1.5f * scale, 2.5f * scale);
-                    g.FillPath(&shadowBrush, &squarePath);
-                    g.ResetTransform();
+                    if (drawChrome) {
+                        Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(95, 0, 0, 0));
+                        g.TranslateTransform(1.5f * scale, 2.5f * scale);
+                        g.FillPath(&shadowBrush, &squarePath);
+                        g.ResetTransform();
+                    }
 
                     Gdiplus::SolidBrush fillBrush(Gdiplus::Color(255, rVal, gVal, bVal));
                     g.FillPath(&fillBrush, &squarePath);
 
-                    Gdiplus::Pen ringPen(isBrightColor ? Gdiplus::Color(75, 15, 23, 42) : Gdiplus::Color(220, 255, 255, 255), 1.2f * scale);
-                    g.DrawPath(&ringPen, &squarePath);
+                    if (drawChrome) {
+                        Gdiplus::Pen ringPen(isBrightColor ? Gdiplus::Color(75, 15, 23, 42) : Gdiplus::Color(220, 255, 255, 255), 1.2f * scale);
+                        g.DrawPath(&ringPen, &squarePath);
+                    }
                 } else {
-                    Gdiplus::SolidBrush bgBrush(isBrightColor ? Gdiplus::Color(220, 15, 23, 42) : Gdiplus::Color(235, 255, 255, 255));
-                    g.FillPath(&bgBrush, &squarePath);
+                    if (drawChrome) {
+                        Gdiplus::SolidBrush bgBrush(isBrightColor ? Gdiplus::Color(220, 15, 23, 42) : Gdiplus::Color(235, 255, 255, 255));
+                        g.FillPath(&bgBrush, &squarePath);
+                    }
 
-                    Gdiplus::Pen outlinePen(Gdiplus::Color(255, rVal, gVal, bVal), 2.2f * scale);
+                    Gdiplus::Pen outlinePen(Gdiplus::Color(255, rVal, gVal, bVal), hollowStrokeW);
                     g.DrawPath(&outlinePen, &squarePath);
                 }
             } else {
                 if (fill) {
-                    Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(95, 0, 0, 0));
-                    g.FillEllipse(&shadowBrush, cx - radius + 1.5f * scale, cy - radius + 2.5f * scale, radius * 2.0f, radius * 2.0f);
+                    if (drawChrome) {
+                        Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(95, 0, 0, 0));
+                        g.FillEllipse(&shadowBrush, cx - radius + 1.5f * scale, cy - radius + 2.5f * scale, radius * 2.0f, radius * 2.0f);
+                    }
 
                     Gdiplus::SolidBrush circleBrush(Gdiplus::Color(255, rVal, gVal, bVal));
                     g.FillEllipse(&circleBrush, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
 
-                    Gdiplus::Pen ringPen(isBrightColor ? Gdiplus::Color(75, 15, 23, 42) : Gdiplus::Color(220, 255, 255, 255), 1.5f * scale);
-                    g.DrawEllipse(&ringPen, cx - radius + 1.0f * scale, cy - radius + 1.0f * scale, (radius - 1.0f * scale) * 2.0f, (radius - 1.0f * scale) * 2.0f);
+                    if (drawChrome) {
+                        Gdiplus::Pen ringPen(isBrightColor ? Gdiplus::Color(75, 15, 23, 42) : Gdiplus::Color(220, 255, 255, 255), 1.5f * scale);
+                        g.DrawEllipse(&ringPen, cx - radius + 1.0f * scale, cy - radius + 1.0f * scale, (radius - 1.0f * scale) * 2.0f, (radius - 1.0f * scale) * 2.0f);
+                    }
                 } else {
-                    Gdiplus::SolidBrush bgBrush(isBrightColor ? Gdiplus::Color(220, 15, 23, 42) : Gdiplus::Color(235, 255, 255, 255));
-                    g.FillEllipse(&bgBrush, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
+                    if (drawChrome) {
+                        Gdiplus::SolidBrush bgBrush(isBrightColor ? Gdiplus::Color(220, 15, 23, 42) : Gdiplus::Color(235, 255, 255, 255));
+                        g.FillEllipse(&bgBrush, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
+                    }
 
-                    Gdiplus::Pen outlinePen(Gdiplus::Color(255, rVal, gVal, bVal), 2.2f * scale);
-                    g.DrawEllipse(&outlinePen, cx - radius + 1.0f * scale, cy - radius + 1.0f * scale, (radius - 1.0f * scale) * 2.0f, (radius - 1.0f * scale) * 2.0f);
+                    Gdiplus::Pen outlinePen(Gdiplus::Color(255, rVal, gVal, bVal), hollowStrokeW);
+                    const float inset = drawChrome ? 1.0f * scale : hollowStrokeW * 0.5f;
+                    const float drawD = (std::max)(1.0f, (radius - inset) * 2.0f);
+                    g.DrawEllipse(&outlinePen, cx - radius + inset, cy - radius + inset, drawD, drawD);
                 }
             }
 
@@ -2012,8 +2030,7 @@ class NumberHandler : public DefaultBoxHandler {
 public:
     static float computeEffectiveScale(const MarkupElement& element) {
         const float baseDpi = element.dpiScale > 0.0f ? element.dpiScale : 1.0f;
-        const float thick = element.thickness > 0.0f ? element.thickness : 2.0f;
-        const float sizeFactor = std::clamp(0.76f + thick * 0.08f, 0.80f, 3.00f);
+        const float sizeFactor = resolveNumberSizeScale(element.thickness, element.numberSizeScale);
         return baseDpi * sizeFactor;
     }
 
@@ -2144,8 +2161,9 @@ public:
                     const double targetHalfH = (std::max)(1.0, projDist - static_cast<double>(pad - 1));
                     targetSizeFactor = (targetHalfH / 16.0) / static_cast<double>(baseDpi);
                 }
-                const double targetThick = (targetSizeFactor - 0.76) / 0.08;
-                element.thickness = std::clamp(static_cast<float>(targetThick), 1.0f, 28.0f);
+                const float clampedScale = std::clamp(static_cast<float>(targetSizeFactor), kNumberBadgeMinScale, kNumberBadgeMaxScale);
+                element.numberSizeScale = clampedScale;
+                element.thickness = std::clamp((clampedScale - 0.76f) / 0.08f, 1.0f, 28.0f);
             }
         } else {
             element.moveBy(dx, dy);

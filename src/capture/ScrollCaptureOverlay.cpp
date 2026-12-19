@@ -444,10 +444,12 @@ void ScrollCaptureOverlay::syncPauseHotkeyWithRuntimeState() {
     auto& kh = tools3000::core::KeyboardHook::instance();
     const auto state = ScrollCapture::instance().runtimeState();
     const bool wantSpacePause = !ScrollCapture::instance().isRunning() ||
-                                (state == ScrollRuntimeState::AutoScrolling) ||
-                                (state == ScrollRuntimeState::Idle);
-    if (wantSpacePause && !m_spaceHotkeyRegistered) {
-        kh.registerHookHotkey(kHotkeyIdTogglePause, {tools3000::core::ModKey::None, VK_SPACE},
+                                state == ScrollRuntimeState::Idle ||
+                                (!ScrollCapture::instance().isPanCapture() &&
+                                 state == ScrollRuntimeState::AutoScrolling);
+    const auto& key = bindings::get("long.pause");
+    if (wantSpacePause && !m_spaceHotkeyRegistered && key.isBound()) {
+        kh.registerHookHotkey(kHotkeyIdTogglePause, {static_cast<core::ModKey>(key.toWin32ModMask()),static_cast<UINT>(key.vk)},
                               "ScrollCapture.TogglePause", []() {
                                   if (ScrollCapture::instance().isRunning()) {
                                       ScrollCapture::instance().pause();
@@ -497,10 +499,10 @@ void ScrollCaptureOverlay::registerTransientHotkeys() {
             }, /*highPriority=*/true);
         }
     }
-    // 瞬态 Ctrl+Z 撤回最后一段拼接（不占无修饰单键，仅运行期生效）
-    kh.registerHookHotkey(
+    const auto& undo = bindings::get("long.undo");
+    if (undo.isBound()) kh.registerHookHotkey(
         kHotkeyIdUndoLastSegment,
-        {tools3000::core::ModKey::Ctrl, 'Z'},
+        {static_cast<core::ModKey>(undo.toWin32ModMask()),static_cast<UINT>(undo.vk)},
         "ScrollCapture.UndoLastSegment",
         []() {
             if (ScrollCapture::instance().isRunning() && ScrollCapture::instance().undoLastSegment()) {
@@ -1080,12 +1082,13 @@ ScrollControlBarLayoutSnapshot ScrollCaptureOverlay::rebuildLayout(
         m_btnLabelFormat.Get(), m_keycapFormat.Get(),
         statusText, metricsStr);
 
-    static constexpr std::array<ControlButtonId, 5> kButtonIds = {
+    static constexpr std::array<ControlButtonId, 6> kButtonIds = {
         ControlButtonId::TogglePause,
         ControlButtonId::Pin,
         ControlButtonId::SaveAs,
         ControlButtonId::Cancel,
-        ControlButtonId::Confirm
+        ControlButtonId::Confirm,
+        ControlButtonId::Shortcuts
     };
     for (std::size_t i = 0; i < kButtonIds.size(); ++i) {
         m_buttonRects[i] = {kButtonIds[i], snap.buttonRects[i]};
@@ -2442,6 +2445,20 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
     if (m_finishRequested) {
         dotColor = D2D1::ColorF(0.24f, 0.75f, 0.98f, 1.0f);
         statusText = m_isChinese ? L"正在生成长截图..." : L"Finalizing...";
+    } else if (ScrollCapture::instance().isPanCapture()) {
+        dotColor = D2D1::ColorF(0.24f, 0.75f, 0.98f, 1.0f);
+        if (state == ScrollRuntimeState::HoldAtBottom) {
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"达到上限 · 回车完成", L"Limit reached · Enter to finish");
+        } else if (state == ScrollRuntimeState::PausedManual) {
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"已暂停 · 点击继续", L"Paused · Click to resume");
+        } else if (isScrollTooFast) {
+            dotColor = D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f);
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"重叠不足 · 请移回上一处", L"Move back to the last view");
+        } else if (ScrollCapture::instance().mode() == ScrollMode::Horizontal) {
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"手动左右滚动 · 回车完成", L"Scroll sideways · Enter to finish");
+        } else {
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"手动平移 · 回车完成", L"Pan freely · Enter to finish");
+        }
     } else if (isScrollTooFast) {
         dotColor = D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f);
         statusText = tools3000::core::trWCstrFor(
@@ -2592,12 +2609,13 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
     // 右侧 5 枚交互式控制按钮：同心圆角 8.5px * s，无多余硬框，与截图/录屏条视觉浑然一体
     const float btnRadius = 8.5f * s;
     const float keyPillH = 18.0f * s;
-    static constexpr std::array<ControlButtonId, 5> kBtnIds = {
+    static constexpr std::array<ControlButtonId, 6> kBtnIds = {
         ControlButtonId::TogglePause,
         ControlButtonId::Pin,
         ControlButtonId::SaveAs,
         ControlButtonId::Cancel,
-        ControlButtonId::Confirm
+        ControlButtonId::Confirm,
+        ControlButtonId::Shortcuts
     };
 
     for (std::size_t i = 0; i < kBtnIds.size(); ++i) {
@@ -2629,7 +2647,11 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
             ? m_ctrlTextOnPrimary.Get()
             : ((isDanger && hovered) ? m_ctrlDangerIconBrush.Get() : m_ctrlTextPrimary.Get());
 
-        if (btnContentBrush) {
+        if (btnContentBrush && btnId==ControlButtonId::Shortcuts) {
+            const float cx = (bRect.left+bRect.right)*.5f;
+            for (int k=-1;k<=1;++k)
+                m_controlRenderTarget->FillEllipse(D2D1::Ellipse({cx+k*5.f*s,midY},1.35f*s,1.35f*s),btnContentBrush);
+        } else if (btnContentBrush) {
             drawControlVectorIcon(
                 m_controlRenderTarget.Get(), m_d2dFactory.Get(), m_roundStrokeStyle.Get(),
                 static_cast<int>(i), isPausedOrHold, iconBox, btnContentBrush, s);
@@ -2652,12 +2674,10 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
                 keyLeft, midY - keyPillH * 0.5f, keyLeft + keyPillW, midY + keyPillH * 0.5f);
             const D2D1_ROUNDED_RECT keyPill = D2D1::RoundedRect(keyRect, 5.0f * s, 5.0f * s);
             if (m_ctrlKeycapBg) {
-                m_ctrlKeycapBg->SetColor(
-                    isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, hovered ? 0.12f : 0.075f)
-                           : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, hovered ? 0.085f : 0.055f));
+                m_ctrlKeycapBg->SetColor(isDark ? D2D1::ColorF(0x373B46) : D2D1::ColorF(0xFFFFFF));
             }
-            ID2D1Brush* pillBg = isPrimary ? m_ctrlKeycapPrimaryBg.Get() : m_ctrlKeycapBg.Get();
-            ID2D1Brush* pillFg = isPrimary ? m_ctrlTextOnPrimary.Get() : m_ctrlTextSecondary.Get();
+            ID2D1Brush* pillBg = m_ctrlKeycapBg.Get();
+            ID2D1Brush* pillFg = m_ctrlTextPrimary.Get();
             if (pillBg) m_controlRenderTarget->FillRoundedRectangle(&keyPill, pillBg);
             if (pillFg) {
                 m_controlRenderTarget->DrawTextW(
@@ -2703,6 +2723,22 @@ void ScrollCaptureOverlay::executeControlAction(ControlButtonId id) {
         return;
     }
     switch (id) {
+        case ControlButtonId::Shortcuts: {
+            RECT anchor{};
+            GetWindowRect(m_controlHwnd,&anchor);
+            if (ScrollCapture::instance().isAutoScrolling()) ScrollCapture::instance().pause();
+            unregisterTransientHotkeys();
+            auto restore = [this] {
+                if (!ScrollCapture::instance().isRunning()) return;
+                m_layoutCacheValid=false;
+                registerTransientHotkeys();
+                syncPauseHotkeyWithRuntimeState();
+                renderControlBar();
+            };
+            bindings::open(m_controlHwnd,bindings::Scope::Scroll,anchor,restore);
+            if (!bindings::editing()) restore();
+            break;
+        }
         case ControlButtonId::TogglePause:
             ScrollCapture::instance().togglePause();
             syncPauseHotkeyWithRuntimeState();
