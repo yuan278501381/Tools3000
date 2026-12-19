@@ -1781,6 +1781,7 @@ impl SettingsAppView {
                                     )),
                             ),
                     )
+                    .child(self.render_modal_expand_button("fb-expand", "modal_expanded", cx))
                     .child(
                         icon_button("close-feedback", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
                             .on_click(cx.listener(|this, _, _, cx| {

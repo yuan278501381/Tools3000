@@ -971,6 +971,7 @@ impl SettingsAppView {
                                             })),
                                     ),
                             )
+                            .child(self.render_modal_expand_button("wn-expand", "modal_expanded", cx))
                             .child(
                                 icon_button(
                                     "close-whatsnew",
