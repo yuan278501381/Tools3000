@@ -404,6 +404,8 @@ try {
         Start-Sleep -Milliseconds 100
     }
     if (-not $recReady) {
+        $tail = (Get-LogContentSafe $HarnessLogFile) -split "`n" | Select-Object -Last 45
+        Write-Host "=== REC READY TIMEOUT LOG TAIL ===`n$($tail -join "`n")" -ForegroundColor Yellow
         throw "[4/5] 等待录屏管线进入准备/编码状态超时 (12s)！"
     }
     Start-Sleep -Milliseconds 250
