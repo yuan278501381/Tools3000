@@ -2154,6 +2154,12 @@ impl LayoutEditorManager {
             final_layout.show_spacing = sess.source_show_spacing || sess.state.zone_gap > 0;
             final_layout.highlight_distance = sess.source_highlight_distance;
             final_layout.hotkey_digit = sess.source_hotkey_digit;
+            // 保留用户对「参与滚轮切换」复选框的设置（含从内置模板另存为自定义时继承源布局）
+            final_layout.wheel_switch_enabled = cfg
+                .find_layout(&final_layout.id)
+                .or_else(|| cfg.find_layout(&sess.source_layout_id))
+                .map(|l| l.wheel_switch_enabled)
+                .unwrap_or(true);
 
             // 即刻同步进运行期内存配置，回 Hub 时 0 延迟立即可见并预览！
             if let Some(existing) = cfg
@@ -2173,6 +2179,7 @@ impl LayoutEditorManager {
             };
             cfg.snap_zones
                 .bind_monitor_layout(&sess.monitor.id, bind_desktop, &final_layout.id);
+            cfg.snap_zones.active_layout_id = final_layout.id.clone();
 
             let mut root = JsonValue::object();
             root.insert("saved", JsonValue::Bool(true));
