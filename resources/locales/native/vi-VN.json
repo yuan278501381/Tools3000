@@ -1684,5 +1684,12 @@
   "Azure Translator": "Azure Translator",
   "OpenAI-Compatible": "Tương thích OpenAI",
   "Screen capture failed": "Chụp màn hình thất bại",
-  "Image size limit reached": "Đã đạt giới hạn kích thước ảnh"
+  "Image size limit reached": "Đã đạt giới hạn kích thước ảnh",
+  "Recording shortcuts": "Phím tắt ghi màn hình",
+  "Edit shortcuts": "Sửa phím tắt",
+  "Click to toggle · Drag to reorder": "Nhấp để ẩn/hiện · Kéo để sắp xếp",
+  "Done · Copy & Save": "Hoàn tất, sao chép và lưu",
+  "Done & Save": "Hoàn tất và lưu",
+  "Done & Copy": "Hoàn tất và sao chép",
+  "Done & Close": "Hoàn tất và đóng"
 }

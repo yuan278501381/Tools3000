@@ -1684,5 +1684,12 @@
   "Azure Translator": "Azure 翻譯",
   "OpenAI-Compatible": "OpenAI 相容",
   "Screen capture failed": "螢幕截圖失敗",
-  "Image size limit reached": "已達到圖片尺寸上限"
+  "Image size limit reached": "已達到圖片尺寸上限",
+  "Recording shortcuts": "錄影快捷鍵",
+  "Edit shortcuts": "編輯快捷鍵",
+  "Click to toggle · Drag to reorder": "點擊切換顯示 · 拖曳排序",
+  "Done · Copy & Save": "完成並複製及儲存",
+  "Done & Save": "完成並儲存",
+  "Done & Copy": "完成並複製",
+  "Done & Close": "完成並關閉"
 }

@@ -1684,5 +1684,12 @@
   "Azure Translator": "Azure Translator",
   "OpenAI-Compatible": "Kompatibel OpenAI",
   "Screen capture failed": "Gagal mengambil tangkapan layar",
-  "Image size limit reached": "Batas ukuran gambar tercapai"
+  "Image size limit reached": "Batas ukuran gambar tercapai",
+  "Recording shortcuts": "Pintasan perekaman",
+  "Edit shortcuts": "Edit pintasan",
+  "Click to toggle · Drag to reorder": "Klik untuk menampilkan atau menyembunyikan · Seret untuk mengurutkan",
+  "Done · Copy & Save": "Selesai, salin dan simpan",
+  "Done & Save": "Selesai dan simpan",
+  "Done & Copy": "Selesai dan salin",
+  "Done & Close": "Selesai dan tutup"
 }

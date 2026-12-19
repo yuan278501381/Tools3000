@@ -9,6 +9,7 @@
 
 #include "capture/CaptureBindings.h"
 #include "capture/RecordingIndicator.h"
+#include "capture/RecordingIndicatorMetrics.h"
 #include "capture/PinGifDecoder.h"
 #include "capture/RecordingEnvironmentGuard.h"
 #include "core/i18n/UiI18n.h"
@@ -47,40 +48,6 @@ static constexpr int INDICATOR_HEIGHT = 40;
 static constexpr int BTN_SIZE = 28;
 static constexpr int INDICATOR_CORNER_RADIUS = 12;
 static constexpr float INDICATOR_BTN_RADIUS = 6.5f;
-
-static const wchar_t* resolveIndicatorFontFamily(IDWriteFactory* dwriteFactory) {
-    if (dwriteFactory) {
-        ComPtr<IDWriteFontCollection> fontCollection;
-        if (SUCCEEDED(dwriteFactory->GetSystemFontCollection(fontCollection.GetAddressOf(), FALSE)) && fontCollection) {
-            static constexpr const wchar_t* kCandidates[] = {
-                L"Noto Sans SC",
-                L"Source Han Sans SC",
-                L"Microsoft YaHei UI",
-                L"Segoe UI"
-            };
-            for (const wchar_t* candidate : kCandidates) {
-                UINT32 index = 0;
-                BOOL exists = FALSE;
-                if (SUCCEEDED(fontCollection->FindFamilyName(candidate, &index, &exists)) && exists) {
-                    return candidate;
-                }
-            }
-        }
-    }
-    return L"Microsoft YaHei UI";
-}
-
-static float indicatorDpiScale(HMONITOR monitor) {
-    return tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
-}
-
-static int scaledIndicatorMetric(int value, float scale) {
-    const float clamped = std::clamp(
-        scale,
-        tools3000::core::dpi::MinUserUiScale,
-        tools3000::core::dpi::MaxEffectiveUiScale);
-    return (std::max)(1, static_cast<int>(std::lround(static_cast<float>(value) * clamped)));
-}
 
 RecordingIndicator& RecordingIndicator::instance() {
     static RecordingIndicator inst;

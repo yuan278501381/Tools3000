@@ -1684,5 +1684,12 @@
   "Azure Translator": "Azure Translator",
   "OpenAI-Compatible": "OpenAI 호환",
   "Screen capture failed": "화면 캡처에 실패했습니다",
-  "Image size limit reached": "이미지 크기 제한에 도달했습니다"
+  "Image size limit reached": "이미지 크기 제한에 도달했습니다",
+  "Recording shortcuts": "녹화 단축키",
+  "Edit shortcuts": "단축키 편집",
+  "Click to toggle · Drag to reorder": "클릭하여 표시 전환 · 드래그하여 순서 변경",
+  "Done · Copy & Save": "완료 후 복사 및 저장",
+  "Done & Save": "완료 후 저장",
+  "Done & Copy": "완료 후 복사",
+  "Done & Close": "완료 후 닫기"
 }

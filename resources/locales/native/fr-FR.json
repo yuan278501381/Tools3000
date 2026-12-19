@@ -1684,5 +1684,12 @@
   "Azure Translator": "Azure Translator",
   "OpenAI-Compatible": "Compatible OpenAI",
   "Screen capture failed": "Échec de la capture d'écran",
-  "Image size limit reached": "Limite de taille d'image atteinte"
+  "Image size limit reached": "Limite de taille d'image atteinte",
+  "Recording shortcuts": "Raccourcis d’enregistrement",
+  "Edit shortcuts": "Modifier les raccourcis",
+  "Click to toggle · Drag to reorder": "Cliquer pour afficher ou masquer · Glisser pour réorganiser",
+  "Done · Copy & Save": "Terminer, copier et enregistrer",
+  "Done & Save": "Terminer et enregistrer",
+  "Done & Copy": "Terminer et copier",
+  "Done & Close": "Terminer et fermer"
 }

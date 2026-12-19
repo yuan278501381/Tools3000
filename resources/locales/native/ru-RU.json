@@ -1684,5 +1684,12 @@
   "Azure Translator": "Azure Translator",
   "OpenAI-Compatible": "OpenAI-совм.",
   "Screen capture failed": "Не удалось сделать снимок экрана",
-  "Image size limit reached": "Достигнут предел размера изображения"
+  "Image size limit reached": "Достигнут предел размера изображения",
+  "Recording shortcuts": "Горячие клавиши записи",
+  "Edit shortcuts": "Изменить сочетания клавиш",
+  "Click to toggle · Drag to reorder": "Щелчок меняет видимость · Перетаскивание меняет порядок",
+  "Done · Copy & Save": "Завершить, скопировать и сохранить",
+  "Done & Save": "Завершить и сохранить",
+  "Done & Copy": "Завершить и скопировать",
+  "Done & Close": "Завершить и закрыть"
 }
