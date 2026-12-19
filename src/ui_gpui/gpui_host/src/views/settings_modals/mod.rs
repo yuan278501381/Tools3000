@@ -159,6 +159,37 @@ pub(in crate::views::settings_view) fn resolve_modal_bounds(
     (target_w.min(safe_w), target_h.min(safe_h))
 }
 
+/// 为可展开二级弹窗顶栏绑定「双击放大 / 还原」交互（仅响应左键双击，不影响单击或拖拽）
+pub(in crate::views::settings_view) fn attach_modal_header_double_click<E>(
+    el: E,
+    flag_key: &'static str,
+    cx: &mut Context<SettingsAppView>,
+) -> E
+where
+    E: InteractiveElement,
+{
+    el.on_mouse_down(
+        gpui_kit::MouseButton::Left,
+        cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+            if ev.click_count >= 2 {
+                let cur = *this.ui_flags.get(flag_key).unwrap_or(&false);
+                this.ui_flags.insert(flag_key.into(), !cur);
+                cx.notify();
+            }
+        }),
+    )
+}
+
+/// 拦截顶栏按钮区左键按下冒泡，防止连点展开/关闭/语言切换按钮误触发双击放大或还原
+pub(in crate::views::settings_view) fn stop_modal_header_double_click<E>(el: E) -> E
+where
+    E: InteractiveElement,
+{
+    el.on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
+}
+
 impl SettingsAppView {
     pub(in crate::views::settings_view) fn render_modal_expand_button(
         &self,

@@ -23,6 +23,18 @@ Welcome to **Tools3000 v1.7.8** (compared against **v1.7.7**). This release unif
 4. **Installer Self-Protection During In-Place Upgrades** (`#351`, thanks to `@Yafine`)
    - **Excluded Active Installer Path**: Excluded `{srcexe}` during install-time locked-file inspection and NTFS rename-aside evacuation so running `Tools3000-Setup.exe` from inside the target installation folder can never accidentally rename the active installer itself.
 
+5. **Multi-Profile Translation Services & Regional Adapters Across All 16 Languages** (`#345`)
+   - **Isolated Per-Service Profiles**: Upgraded translation settings so every configured service saves its own endpoint, model, region, and DPAPI-encrypted credentials independently (`activeProfileId` + `profiles`), eliminating key overwrite or cross-endpoint leakage when switching providers and supporting cloud-backup secret sanitization/re-encryption.
+   - **25-Service Locale-Aware Catalog & 5 New Native Adapters**: Added an **Add Service** grouped picker that automatically prioritizes local/domestic options for Simplified Chinese (`zh-CN`) and international options for the other 15 languages (including RTL Arabic), with keyless, global, and China-mainland presets (SiliconFlow, DashScope/Qwen-MT, Zhipu GLM, Volcengine Ark, Tencent Hunyuan, Kimi, MiniMax, OpenRouter, Groq, LM Studio, and more) plus 5 zero-dependency Win32 CNG adapters (**NiuTrans**, **Baidu Translate**, **Tencent Cloud TMT**, **Volcengine Translate**, and **Microsoft Azure Translator**).
+
+6. **Per-Hotkey Fullscreen Force-Enable & Optional Left/Right Modifier Distinction** (`#357`, `#316`)
+   - **Fullscreen Game Policy & Single-Key Overrides**: Exposed the global **Fullscreen Game Bypass Policy** (`Smart` / `Strict` / `Gesture Only` / `Off`) and added a dedicated **Keep Active in Fullscreen Games** toggle inside each hotkey's exclusion modal—so bare keys like `F1` can be explicitly exempted in games such as Lost Ark without disabling protection globally.
+   - **Left/Right Modifier Constraints**: Added optional side-specific bindings (`LCtrl`/`RCtrl`/`LAlt`/`RAlt`/`LShift`/`RShift`/`LWin`/`RWin`, 100% backward-compatible with existing shortcuts) routed directly through physical key-bit matching to avoid IME collisions such as `Right Alt + Space`, along with one-click suggestions for `Alt+Space` / `Ctrl+Space`.
+
+7. **Super Panel Sizing Fix, Modal Double-Click Expand & Compact Segmented Tracks**
+   - **Fixed Oversized Cold-Start Super Panel**: Resolved a DPI coordinate mismatch where cold-starting the Super Panel on high-DPI displays (`150%+`) fell back to GPUI's default oversized window rectangle; popups now always bind to the cursor monitor's real DPI and work area.
+   - **Double-Click Modal Header & Adaptive Track Width**: Enabled double-clicking the header area of expandable modals (`What's New`, `Feedback`, `Window Picker`, `Hotkey Exclusions`, `Gesture Editor`) to expand/restore size, tightened stacked segmented tracks to hug option widths with zero trailing empty gray bar, and shortened verbose OCR option labels.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.8-Setup.exe` / `Tools3000-v1.7.8-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -45,6 +57,18 @@ Welcome to **Tools3000 v1.7.8** (compared against **v1.7.7**). This release unif
 
 ### 4. 加固覆盖安装时的安装包自身路径防护（`#351`，感谢 `@Yafine`）
 - **排除安装程序自身路径 (`{srcexe}`)**：在安装期文件占用检测与 NTFS 原地改名腾位逻辑中显式跳过当前正在运行的安装包自身路径（仅安装态生效，兼容卸载程序），防止将 `Tools3000-Setup.exe` 放在目标安装目录内覆盖运行时误改名自身而触发读取源数据错误。
+
+### 5. 多服务独立翻译槽位与 16 语种国内外翻译 API 全面扩展（`#345`）
+- **独立槽位防串台与云备份安全脱敏**：翻译配置升级为多服务独立槽位（`activeProfileId` + `profiles`），每家服务的地址、模型、区域与 DPAPI 加密密钥彼此隔离，切换或做多引擎并行对照时再也不会互相覆盖或误发密钥；云备份与跨机同步已同步支持多槽位密钥剥离与目标机重封装。
+- **25 家服务目录（按语言智能排序）+ 5 大原生机翻适配器**：新增清爽的「已配置服务列表 + 添加服务分组弹窗」，简体中文默认置顶免 Key 与国内高频大模型/机翻，其余 15 个语种默认置顶国际与全球常用服务（全面兼容 RTL 阿拉伯语与母语搜索）；除硅基流动、通义千问 DashScope (`qwen-mt`)、智谱 GLM、火山方舟、腾讯混元、Kimi、MiniMax、OpenRouter、Groq、LM Studio 等一键预设外，基于 Win32 BCrypt 零依赖新增 **小牛翻译、百度翻译、腾讯云 TMT、火山翻译、Microsoft Azure Translator** 5 大适配器并完整映射全部 16 语种代码。
+
+### 6. 全屏游戏策略与单键强制生效开关 + 修饰键左右侧别区分（`#357`、`#316`）
+- **解决 F1 等单键截图在游戏内无法显式豁免**：在通用设置暴露 **「全屏游戏自动避让策略」**（智能避让 / 严格全避让 / 仅避让手势 / 关闭避让），并在每条快捷键的避让弹窗中新增 **「全屏游戏内仍强制生效」** 独立开关（双层同步至热键与截图引擎，不被默认策略覆盖）；绑定裸单键时显示柔和避让提示。
+- **修饰键左右侧别可选区分**：支持 `LCtrl`/`RCtrl`/`LAlt`/`RAlt`/`LShift`/`RShift`/`LWin`/`RWin` 侧别限定（完全兼容旧配置默认任意左右），限定后自动走底层物理键位匹配并隔离欧洲键盘 `AltGr` 假 `LCtrl`；遇到 `Alt+Space` / `Ctrl+Space` 撞输入法时支持一键改绑为 `LAlt+Space` / `LCtrl+Space`。
+
+### 7. 修复超级面板偶发巨窗、弹窗双击放大与分段选择器贴合自适应
+- **根治 `Alt+Shift+Space` 超级面板冷启巨窗**：修复冷启阶段硬编码 `scale=1.0` 导致高分屏（150%+ DPI）越界回退默认巨窗与异步 `initial_placement` 覆写问题，统一按锚点所在显示器真实 DPI 与工作区落位。
+- **双击标题栏放大/还原 & 消除长死灰槽**：全部可展开二级弹窗（更新日志、问题反馈、窗口选择、热键避让、手势编辑器）均支持双击标题栏空白/标题区放大与还原（按钮区已防误触）；修复堆叠态分段选择器被拉满整行留下右半空灰槽的问题，增加描述文字呼吸间距并精简 OCR 分段选项文案。
 
 ---
 

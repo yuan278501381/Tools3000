@@ -401,17 +401,21 @@ impl SettingsAppView {
                                 this.cancel_hotkey_recording_from_outside_mouse_down(cx);
                             }),
                         )
-                        // ── 固定顶栏：身份标题 + 作用域与当前轨迹标签 + 关闭按钮 ──
+                        // ── 固定顶栏：身份标题 + 作用域与当前轨迹标签 + 关闭按钮（双击空白/标题区放大或还原） ──
                         .child(
-                            h_dir()
-                                .flex_shrink_0()
-                                .px(px(18.0))
-                                .py(px(13.0))
-                                .border_b_1()
-                                .border_color(pal.divider)
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
+                            super::settings_modals::attach_modal_header_double_click(
+                                h_dir()
+                                    .flex_shrink_0()
+                                    .px(px(18.0))
+                                    .py(px(13.0))
+                                    .border_b_1()
+                                    .border_color(pal.divider)
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(10.0)),
+                                "gst_editor_expanded",
+                                cx,
+                            )
                                 .child(
                                     h_dir()
                                         .flex_1()
@@ -459,7 +463,9 @@ impl SettingsAppView {
                                         }),
                                 )
                                 .child(
-                                    h_dir().flex_shrink_0().gap(px(4.0)).items_center()
+                                    super::settings_modals::stop_modal_header_double_click(
+                                        h_dir().flex_shrink_0().gap(px(4.0)).items_center(),
+                                    )
                                         .child(self.render_modal_expand_button("gst-ed-expand", "gst_editor_expanded", cx))
                                         .child(icon_button("gst-ed-cancel", "x", i18n::tr_zh_str("关闭 (Esc)"), 28.0)
                                             .on_click(cx.listener(|this, _, _, cx| { this.close_gesture_editor(cx); }))),

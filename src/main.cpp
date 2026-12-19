@@ -2113,6 +2113,19 @@ void initializeSubsystems(HWND hwnd) {
                 hkMgr.setHotkeyExcludedApps(it.key(), apps);
             }
         }
+        std::unordered_set<std::string> userExemptHotkeys;
+        if (const auto rawExempt = cfg.get<nlohmann::json>("/hotkeys/fullscreenExempt", nlohmann::json::array());
+            rawExempt.is_array()) {
+            for (const auto& item : rawExempt) {
+                if (item.is_string()) {
+                    const std::string val = item.get<std::string>();
+                    if (!val.empty()) {
+                        userExemptHotkeys.insert(val);
+                    }
+                }
+            }
+        }
+        hkMgr.setUserFullscreenExemptHotkeys(std::move(userExemptHotkeys));
         if (HWND initFg = GetForegroundWindow()) {
             hkMgr.updateForegroundProcess(tools3000::core::WinUtils::getProcessNameFromWindow(initFg));
         }
@@ -2260,6 +2273,24 @@ void initializeSubsystems(HWND hwnd) {
                             {"globalExcludedApps", tools3000::core::HotkeyManager::instance().getGlobalExcludedApps()}
                         });
                     });
+                } else if (e.key == "/hotkeys/fullscreenExempt") {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        auto& cfg = tools3000::core::ConfigManager::instance();
+                        std::unordered_set<std::string> reloadedExempt;
+                        if (const auto rawExempt = cfg.get<nlohmann::json>("/hotkeys/fullscreenExempt", nlohmann::json::array());
+                            rawExempt.is_array()) {
+                            for (const auto& item : rawExempt) {
+                                if (item.is_string()) {
+                                    const std::string val = item.get<std::string>();
+                                    if (!val.empty()) {
+                                        reloadedExempt.insert(val);
+                                    }
+                                }
+                            }
+                        }
+                        tools3000::core::HotkeyManager::instance().setUserFullscreenExemptHotkeys(std::move(reloadedExempt));
+                        syncForegroundFullscreenState(true);
+                    });
                 } else if (e.key == "/general/fullscreenMode" ||
                            e.key == "/gesture/autoBypassFullscreen" ||
                            e.key == "/capture" ||
@@ -2279,9 +2310,22 @@ void initializeSubsystems(HWND hwnd) {
                                 }
                             }
                         }
+                        std::unordered_set<std::string> reloadedExempt;
+                        if (const auto rawExempt = cfg.get<nlohmann::json>("/hotkeys/fullscreenExempt", nlohmann::json::array());
+                            rawExempt.is_array()) {
+                            for (const auto& item : rawExempt) {
+                                if (item.is_string()) {
+                                    const std::string val = item.get<std::string>();
+                                    if (!val.empty()) {
+                                        reloadedExempt.insert(val);
+                                    }
+                                }
+                            }
+                        }
                         auto& hkMgr = tools3000::core::HotkeyManager::instance();
                         const auto prevExcluded = hkMgr.getGlobalExcludedApps();
                         hkMgr.setGlobalExcludedApps(reloaded);
+                        hkMgr.setUserFullscreenExemptHotkeys(std::move(reloadedExempt));
                         const auto nextExcluded = hkMgr.getGlobalExcludedApps();
                         syncForegroundFullscreenState(true);
                         if (nextExcluded != prevExcluded) {

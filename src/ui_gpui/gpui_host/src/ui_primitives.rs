@@ -884,8 +884,10 @@ pub enum KeycapVisual {
 pub fn resolve_keycap_visual(raw_token: &str) -> KeycapVisual {
     let trimmed = raw_token.trim();
     match trimmed.to_ascii_lowercase().as_str() {
-        // Windows 田字格徽标键
-        "win" | "windows" | "lwin" | "rwin" | "super" | "meta" => KeycapVisual::Icon("key-win"),
+        // Windows 田字格徽标键（显式区分左右侧别 LWin / RWin，泛用 Win 仍显示四格徽标）
+        "lwin" => KeycapVisual::Text("LWin"),
+        "rwin" => KeycapVisual::Text("RWin"),
+        "win" | "windows" | "super" | "meta" => KeycapVisual::Icon("key-win"),
         // 实体四向方向键
         "up" | "arrowup" | "↑" => KeycapVisual::Icon("arrow-up"),
         "down" | "arrowdown" | "↓" => KeycapVisual::Icon("arrow-down"),
@@ -913,8 +915,14 @@ pub fn resolve_keycap_visual(raw_token: &str) -> KeycapVisual {
             KeycapVisual::Text("PrtSc")
         }
         "control" | "ctrl" => KeycapVisual::Text("Ctrl"),
+        "lctrl" | "lcontrol" => KeycapVisual::Text("LCtrl"),
+        "rctrl" | "rcontrol" => KeycapVisual::Text("RCtrl"),
         "alt" | "option" => KeycapVisual::Text("Alt"),
+        "lalt" | "loption" => KeycapVisual::Text("LAlt"),
+        "ralt" | "roption" | "altgr" => KeycapVisual::Text("RAlt"),
         "shift" => KeycapVisual::Text("Shift"),
+        "lshift" => KeycapVisual::Text("LShift"),
+        "rshift" => KeycapVisual::Text("RShift"),
         "capslock" | "caps lock" | "caps" => KeycapVisual::Text("Caps"),
         "scrolllock" | "scroll lock" | "scrlk" => KeycapVisual::Text("ScrLk"),
         "numlock" | "num lock" => KeycapVisual::Text("NumLock"),
@@ -3825,5 +3833,18 @@ mod tests {
         assert!(many.contains("4"));
         assert!(many.contains("a.exe, b.exe, c.exe ..."));
         assert!(!many.contains("d.exe"));
+    }
+
+    #[test]
+    fn resolve_keycap_visual_distinguishes_sided_modifiers() {
+        assert_eq!(resolve_keycap_visual("LAlt"), KeycapVisual::Text("LAlt"));
+        assert_eq!(resolve_keycap_visual("ralt"), KeycapVisual::Text("RAlt"));
+        assert_eq!(resolve_keycap_visual("LCtrl"), KeycapVisual::Text("LCtrl"));
+        assert_eq!(resolve_keycap_visual("RCtrl"), KeycapVisual::Text("RCtrl"));
+        assert_eq!(resolve_keycap_visual("LShift"), KeycapVisual::Text("LShift"));
+        assert_eq!(resolve_keycap_visual("RShift"), KeycapVisual::Text("RShift"));
+        assert_eq!(resolve_keycap_visual("LWin"), KeycapVisual::Text("LWin"));
+        assert_eq!(resolve_keycap_visual("RWin"), KeycapVisual::Text("RWin"));
+        assert_eq!(resolve_keycap_visual("Win"), KeycapVisual::Icon("key-win"));
     }
 }

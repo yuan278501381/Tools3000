@@ -16,10 +16,25 @@ namespace tools3000::core::translate {
 
 namespace TranslationConstants {
     inline constexpr const char* kProviderAutoFree = "auto_free";
+    inline constexpr const char* kProviderIndexTranslate = "index_translate";
+    inline constexpr const char* kProviderEdgeFree = "edge_free";
+    inline constexpr const char* kProviderGoogleFree = "google_free";
     inline constexpr const char* kProviderOpenAiCompatible = "openai_compatible";
     inline constexpr const char* kProviderDeepL = "deepl";
     inline constexpr const char* kProviderClaude = "claude";
+    inline constexpr const char* kProviderNiuTrans = "niutrans";
+    inline constexpr const char* kProviderBaidu = "baidu";
+    inline constexpr const char* kProviderTencentTmt = "tencent_tmt";
+    inline constexpr const char* kProviderVolcTranslate = "volc_translate";
+    inline constexpr const char* kProviderAzureTranslator = "azure_translator";
     inline constexpr const char* kDefaultProvider = kProviderOpenAiCompatible;
+
+    inline constexpr const char* kProfileIdIndexTranslate = "builtin_index_translate";
+    inline constexpr const char* kProfileIdEdgeFree = "builtin_edge_free";
+    inline constexpr const char* kProfileIdGoogleFree = "builtin_google_free";
+    inline constexpr const char* kProfileIdOpenAiLegacy = "legacy_openai_compatible";
+    inline constexpr const char* kProfileIdDeepLLegacy = "legacy_deepl";
+    inline constexpr const char* kProfileIdClaudeLegacy = "legacy_claude";
 
     inline constexpr const char* kFreePrimaryEdge = "edge";
     inline constexpr const char* kFreePrimaryGoogle = "google";
@@ -34,6 +49,15 @@ namespace TranslationConstants {
     inline constexpr const char* kIndexTranslateHost = "index-translate.bilibili.com";
     inline constexpr const char* kIndexTranslateBaseUrl = "https://index-translate.bilibili.com/v1";
     inline constexpr const char* kIndexTranslateDefaultModel = "Index-Translate-9B";
+
+    // 5 大传统/专业机翻官方默认端点与区域（单一事实源）
+    inline constexpr const char* kDefaultNiuTransBaseUrl = "https://api.niutrans.com/NiuTransServer/translation";
+    inline constexpr const char* kDefaultBaiduBaseUrl = "https://fanyi-api.baidu.com/api/trans/vip/translate";
+    inline constexpr const char* kDefaultTencentTmtBaseUrl = "https://tmt.tencentcloudapi.com/";
+    inline constexpr const char* kDefaultTencentTmtRegion = "ap-guangzhou";
+    inline constexpr const char* kDefaultVolcTranslateBaseUrl = "https://translate.volcengineapi.com/";
+    inline constexpr const char* kDefaultVolcTranslateRegion = "cn-north-1";
+    inline constexpr const char* kDefaultAzureTranslatorBaseUrl = "https://api.cognitive.microsofttranslator.com/translate";
 
     inline constexpr const char* kPromptPresetAccurate = "accurate";
     inline constexpr const char* kPromptPresetAcademic = "academic";
@@ -53,16 +77,39 @@ namespace TranslationConstants {
     inline constexpr size_t kMaxBatchCharacters = 18000u;
     inline constexpr size_t kMaxGlossaryEntries = 120u;
     inline constexpr size_t kMaxCompareEngines = 4u;
+    inline constexpr size_t kMaxTranslationProfiles = 32u;
     inline constexpr int kEdgeTokenTtlSeconds = 480; // 8 分钟，避免 10 分钟过期边界撞车
     inline constexpr float kAutoCjkThresholdRatio = 0.28f;
 } // namespace TranslationConstants
 
-/// 翻译提供方类型
+/// 翻译提供方类型（保留既有 0..3 数值契约，向后兼容）
 enum class TranslationProviderKind : int {
     AutoFree = 0,         // 免 Key 免费双源（Microsoft Edge 主通道 + Google Translate 备选）
-    OpenAiCompatible = 1, // BYOK OpenAI 兼容协议（OpenAI / DeepSeek / Gemini / 中转站 / 本地 Ollama）
+    OpenAiCompatible = 1, // BYOK OpenAI 兼容协议（SiliconFlow / 百炼 / 智谱 / 方舟 / 混元 / DeepSeek / OpenAI / Gemini / 本地 Ollama 等）
     DeepL = 2,            // BYOK DeepL API（自动按 :fx 后缀路由 Free/Pro，支持自定义端点）
     Claude = 3,           // BYOK 原生 Anthropic Claude Messages API
+    NiuTrans = 4,         // BYOK 小牛翻译
+    Baidu = 5,            // BYOK 百度翻译开放平台
+    TencentTmt = 6,       // BYOK 腾讯云机器翻译 TMT (TC3-HMAC-SHA256)
+    VolcTranslate = 7,    // BYOK 火山翻译 Volcengine (HMAC-SHA256)
+    AzureTranslator = 8,  // BYOK Microsoft Azure Translator
+    IndexTranslate = 9,   // 免 Key Bilibili Index-Translate 独立槽位
+    EdgeFree = 10,        // 免 Key 微软 Edge 独立槽位
+    GoogleFree = 11,      // 免 Key Google 翻译独立槽位
+};
+
+/// 独立翻译服务槽位（Multi-Profile：彻底隔离各厂商凭据，杜绝切预设覆盖与 Key 串台）
+struct TranslationProfile {
+    std::string id;          // 稳定唯一槽位 ID（如 "builtin_index_translate", "baidu_personal"）
+    std::string kind;        // 规范提供方类型（见 TranslationConstants::kProvider*）
+    std::string displayName; // 用户可读展示名
+    std::string baseUrl;     // 自定义端点（留空时按 kind 使用官方默认 HTTPS 端点）
+    std::string model;       // 模型名（OpenAI 兼容 / Claude 使用）
+    std::string apiKey;      // 内存态明文；持久化经 Windows DPAPI 存 apiKeyEnc，UI 仅返回脱敏字段
+    std::string appId;       // 内存态明文（百度 AppID / 腾讯 SecretId / 火山 AK）；持久化存 appIdEnc
+    std::string region;      // 区域（腾讯 TMT / 火山翻译 / Azure 可选区域）
+    bool enabled = true;     // 是否启用
+    int priority = 0;        // 排序与容灾优先级（越小越优先）
 };
 
 /// 持久化翻译设置快照（与 ConfigManager /translate/* 单一事实源对应）
@@ -102,6 +149,10 @@ struct TranslationSettings {
     // 多模态 VLM Vision OCR 通道（默认关闭）
     bool vlmOcrEnabled = false;
     std::string vlmOcrModel;
+
+    // 多服务独立槽位（Multi-Profile）：activeProfileId 为空时平滑回退旧 provider 字段
+    std::vector<TranslationProfile> profiles;
+    std::string activeProfileId;
 
     int timeoutMs = TranslationConstants::kDefaultTimeoutMs;
 };

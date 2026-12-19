@@ -186,61 +186,18 @@ pub fn compute_quick_add_centered_rect_phys(
     (x, y, phys_w, phys_h)
 }
 
-#[link(name = "shcore")]
-extern "system" {
-    fn GetDpiForMonitor(
-        hmonitor: *mut core::ffi::c_void,
-        dpi_type: u32,
-        dpi_x: *mut u32,
-        dpi_y: *mut u32,
-    ) -> i32;
-}
-
-/// 查询当前鼠标所在显示器的工作区物理边界与 DPI 缩放系数
-fn cursor_monitor_work_and_scale() -> (i32, i32, i32, i32, f64) {
-    use windows::Win32::Foundation::{POINT, RECT};
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-
-    unsafe {
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let rc: RECT = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-            mi.rcWork
-        } else {
-            RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1040,
-            }
-        };
-        let mut dpi_x: u32 = 96;
-        let mut dpi_y: u32 = 96;
-        let hr = GetDpiForMonitor(hmon.0, 0, &mut dpi_x, &mut dpi_y);
-        let scale = if hr == 0 && dpi_x >= 96 {
-            (dpi_x as f64) / 96.0
-        } else {
-            1.0
-        };
-        (rc.left, rc.top, rc.right, rc.bottom, scale)
-    }
-}
-
 /// 预计算建窗瞬间的逻辑 DIP 初始坐标，避免冷启先闪现别处再跳回居中位置
 pub fn predict_quick_add_origin_dip(width_dip: f32, height_dip: f32) -> Option<(f32, f32)> {
     let ui_scale = crate::window_shell::sync_ui_scale_for_cursor_monitor();
     let scaled_w = (width_dip * ui_scale).round();
     let scaled_h = (height_dip * ui_scale).round();
-    let (wl, wt, wr, wb, scale) = cursor_monitor_work_and_scale();
-    let s = scale.clamp(1.0, 4.0);
+    let (wl, wt, wr, wb, scale) =
+        crate::window_shell::cursor_or_point_monitor_work_and_scale(0, 0);
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
     let (x_phys, y_phys, _, _) =
         compute_quick_add_centered_rect_phys(wl, wt, wr, wb, scaled_w, scaled_h, s);
     Some(((x_phys as f64 / s) as f32, (y_phys as f64 / s) as f32))
@@ -254,10 +211,11 @@ pub fn place_and_focus_quick_add_centered(width_dip: f32, height_dip: f32) -> bo
     let ui_scale = crate::window_shell::sync_ui_scale_for_cursor_monitor();
     let scaled_w = (width_dip * ui_scale).round();
     let scaled_h = (height_dip * ui_scale).round();
-    let (wl, wt, wr, wb, mon_scale) = cursor_monitor_work_and_scale();
+    let (wl, wt, wr, wb, mon_scale) =
+        crate::window_shell::cursor_or_point_monitor_work_and_scale(0, 0);
     let win_scale = window_dpi_scale(hwnd) as f64;
-    let eff_scale = if mon_scale >= 1.0 {
-        mon_scale
+    let eff_scale = if mon_scale.is_finite() && mon_scale >= 1.0 {
+        mon_scale.clamp(1.0, 4.0)
     } else {
         win_scale.max(1.0)
     };
