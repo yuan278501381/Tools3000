@@ -1020,15 +1020,21 @@ end;
 function CheckDirFilesLocked(const DirPath: String): Boolean;
 var
   FindRec: TFindRec;
-  FullPath, FileNameLower, UninstallerName: String;
+  FullPath, FileNameLower, UninstallerName, SrcExeLower: String;
 begin
   Result := False;
   if (DirPath = '') or (not DirExists(DirPath)) then Exit;
 
   if IsUninstaller then
-    UninstallerName := Lowercase(ExtractFileName(ExpandConstant('{uninstallexe}')))
+  begin
+    UninstallerName := Lowercase(ExtractFileName(ExpandConstant('{uninstallexe}')));
+    SrcExeLower := '';
+  end
   else
+  begin
     UninstallerName := '';
+    SrcExeLower := Lowercase(ExpandConstant('{srcexe}'));
+  end;
 
   if FindFirst(DirPath + '\*.*', FindRec) then
   begin
@@ -1050,9 +1056,10 @@ begin
         end
         else
         begin
-          // 绝对排除卸载程序自身 (unins*) 与已移开的旧版本占位壳 (.old_del_*)
+          // 绝对排除卸载程序自身 (unins*)、当前安装包自身 ({srcexe}) 与已移开的旧版本占位壳 (.old_del_*)
           if (Pos('unins', FileNameLower) = 1) or
              ((UninstallerName <> '') and (FileNameLower = UninstallerName)) or
+             ((SrcExeLower <> '') and (Lowercase(FullPath) = SrcExeLower)) or
              (Pos('.old_del_', FileNameLower) > 0) then
             Continue;
 
@@ -3265,9 +3272,13 @@ end;
 procedure EvacuateLockedFilesInTree(const DirPath: String);
 var
   FindRec: TFindRec;
-  FullPath, LowerName, AsidePath: String;
+  FullPath, LowerName, AsidePath, SrcExeLower: String;
 begin
   if (DirPath = '') or (not DirExists(DirPath)) then Exit;
+  if not IsUninstaller then
+    SrcExeLower := Lowercase(ExpandConstant('{srcexe}'))
+  else
+    SrcExeLower := '';
   if FindFirst(DirPath + '\*.*', FindRec) then
   begin
     try
@@ -3281,7 +3292,9 @@ begin
         end
         else
         begin
-          if Pos('unins', LowerName) = 1 then Continue;
+          if (Pos('unins', LowerName) = 1) or
+             ((SrcExeLower <> '') and (Lowercase(FullPath) = SrcExeLower)) then
+            Continue;
           if Pos('.old_del_', LowerName) > 0 then
           begin
             if DeleteFile(FullPath) then
