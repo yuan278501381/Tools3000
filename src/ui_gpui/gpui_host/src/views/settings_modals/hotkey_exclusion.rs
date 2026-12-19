@@ -102,7 +102,6 @@ impl SettingsAppView {
         v_flex()
             .w_full()
             .h_full()
-            .max_h(px(636.0))
             .p(px(18.0))
             .gap(px(12.0))
             // 顶部栏
@@ -161,6 +160,7 @@ impl SettingsAppView {
                                     )),
                             ),
                     )
+                    .child(self.render_modal_expand_button("hk-excl-expand", "modal_expanded", cx))
                     .child(
                         icon_button("close-hk-excl", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
                             .on_click(cx.listener(|this, _, _, cx| {

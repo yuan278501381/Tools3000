@@ -72,7 +72,7 @@ use crate::ui_primitives::{
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
 #[path = "settings_modals/mod.rs"]
-mod settings_modals;
+pub(super) mod settings_modals;
 #[path = "settings_topbar.rs"]
 mod settings_topbar;
 #[path = "gesture_studio.rs"]
@@ -749,22 +749,10 @@ pub(super) fn inline_hotkey_allows_system_combos(target: &str) -> bool {
 }
 
 /// 全局触发类内联热键（WindowKit 热键、动作流热键、远控急救热键等）须拦截系统硬保留键
-pub(super) const SETTINGS_FORM_MAX_W: f32 = 1000.0;
-
-pub(super) fn is_wide_workbench_page(page_id: &str) -> bool {
-    matches!(
-        page_id,
-        "stats" | "performance" | "window_manager" | "gesture" | "keyboard_remapper"
-            | "hotkeys" | "capture" | "ocr" | "history" | "search"
-            | "workflows" | "plugins" | "file_locksmith"
-    )
-}
-
-fn form_measure(el: impl IntoElement) -> Div {
-    h_dir().w_full().min_w_0().child(
-        v_flex().w_full().max_w(px(SETTINGS_FORM_MAX_W)).min_w_0().child(el),
-    )
-}
+/// 全站设置页唯一内容区最大宽度（单一事实源 SSOT）：
+/// 1280px 笔记本 / 竖屏 / 1080p@125%-150% 自动 100% 铺满；
+/// 2K / 4K / 21:9 / 32:9 带鱼屏下全站 24 页页头、二级 Tab、工作台与表单卡片 100% 同一垂直边线对称居中，0px 跳动。
+pub(super) const SETTINGS_CANVAS_MAX_W: f32 = 1400.0;
 
 pub(super) fn inline_hotkey_blocks_hard_reserved(target: &str) -> bool {
     target.starts_with("wm-hk:")
@@ -7143,12 +7131,12 @@ impl Render for SettingsAppView {
                     }
                 }
                 let sec_title = i18n::t_or_str("", sec_zh, sec_en);
-                rendered_section_cards.push(form_measure(
+                rendered_section_cards.push(
                     v_flex()
                         .gap(px(8.0))
                         .child(section_heading(sec_title, pal))
                         .child(elevated_card(pal).overflow_hidden().children(rows)),
-                ));
+                );
             }
         }
 
@@ -7165,8 +7153,7 @@ impl Render for SettingsAppView {
             None
         };
 
-        // 方案 1（左锚点双轨，将在下一独立提交升级为全站统一 1400px 对称居中容器）
-        let wide_workbench = is_wide_workbench_page(&self.active_page);
+        // 全站唯一 1400px 流体对称居中容器（页头、二级 Tab、工作台、表单与排除名单 100% 同一垂线到底）
 
         // 打破「工作台永远压顶」一刀切：核心总开关与行为偏好应首屏直出的页面优先展示 Schema 卡片
         let schema_first = !searching
@@ -7187,13 +7174,15 @@ impl Render for SettingsAppView {
         let inner_canvas = v_flex()
             .w_full()
             .min_w_0()
+            .max_w(px(SETTINGS_CANVAS_MAX_W))
+            .mx_auto()
             .px(px(if is_narrow { 20.0 } else { 28.0 }))
             .pt(px(14.0))
             .pb(px(48.0))
             .gap(px(16.0))
             // 搜索命中已停用模块一键启用卡片（扁平无套盒，全面支持 RTL）
             .when(!disabled_hit_pages.is_empty(), |col| {
-                col.child(form_measure(
+                col.child(
                     elevated_card(pal)
                         .overflow_hidden()
                         .child(
@@ -7274,17 +7263,11 @@ impl Render for SettingsAppView {
                                     })),
                                 )
                         })),
-                ))
+                )
             })
             // 按页面主次决定专属工作台与核心设置卡呈现顺序，彻底消除主次倒置
             .children(top_section_cards)
-            .when_some(workbench_el, |c, el| {
-                if wide_workbench {
-                    c.child(el)
-                } else {
-                    c.child(form_measure(el))
-                }
-            })
+            .when_some(workbench_el, |c, el| c.child(el))
             .children(bottom_section_cards)
             .when_some(wm_snap_excluded_tail, |c, el| c.child(el))
             // 仅看已修改态下本页已全部恢复默认时的友好空态引导（避免留下空白画布）
@@ -7294,7 +7277,7 @@ impl Render for SettingsAppView {
                     && query_res.primary_items.is_empty()
                     && query_res.advanced_items.is_empty(),
                 |c| {
-                    c.child(form_measure(
+                    c.child(
                         elevated_card(pal)
                             .p(px(28.0))
                             .items_center()
@@ -7325,12 +7308,12 @@ impl Render for SettingsAppView {
                                     cx.notify();
                                 })),
                             ),
-                    ))
+                    )
                 },
             )
             // 空搜索结果友好提示
             .when(searching && query_res.primary_items.is_empty() && query_res.advanced_items.is_empty(), |c| {
-                c.child(form_measure(
+                c.child(
                     elevated_card(pal)
                         .p(px(28.0))
                         .items_center()
@@ -7356,7 +7339,7 @@ impl Render for SettingsAppView {
                                     "Try searching by keywords or feature names (e.g. capture, hotkey, tray, ripple)",
                                 )),
                         ),
-                ))
+                )
             })
             // 高信息密度「更多可调选项」折叠揭示卡（附隐藏项多语言名摘要，支持 RTL）
             .when(
@@ -7407,7 +7390,7 @@ impl Render for SettingsAppView {
                     "{{count}} items",
                     &[("count", hidden_cnt_s.as_str())],
                 );
-                c.child(form_measure(
+                c.child(
                     h_dir()
                         .id("expand-advanced")
                         .w_full()
@@ -7490,14 +7473,14 @@ impl Render for SettingsAppView {
                                 )
                                 .child(lucide_svg("chevron-down", 12.5).text_color(pal.text_muted)),
                         ),
-                ))
+                )
             })
             .when(
                 query_res.hidden_advanced_count > 0
                     && self.advanced_expanded
                     && !matches!(self.view_mode, SettingsViewMode::Advanced),
                 |c| {
-                    c.child(form_measure(
+                    c.child(
                         h_flex().w_full().justify_center().pt(px(2.0)).child(
                             std_button(
                                 "collapse-advanced",
@@ -7511,7 +7494,7 @@ impl Render for SettingsAppView {
                                 cx.notify();
                             })),
                         ),
-                    ))
+                    )
                 },
             );
 
@@ -7624,6 +7607,8 @@ impl Render for SettingsAppView {
                                     .child(
                                         h_dir()
                                             .w_full()
+                                            .max_w(px(SETTINGS_CANVAS_MAX_W))
+                                            .mx_auto()
                                             .px(px(if is_narrow { 20.0 } else { 28.0 }))
                                             .pt(px(20.0))
                                             .pb(px(if !searching && !page_tabs.is_empty() { 12.0 } else { 8.0 }))
@@ -7716,6 +7701,8 @@ impl Render for SettingsAppView {
                                         col.child(
                                             v_flex()
                                                 .w_full()
+                                                .max_w(px(SETTINGS_CANVAS_MAX_W))
+                                                .mx_auto()
                                                 .px(px(if is_narrow { 20.0 } else { 28.0 }))
                                                 .pb(px(4.0))
                                                 .gap(px(10.0))

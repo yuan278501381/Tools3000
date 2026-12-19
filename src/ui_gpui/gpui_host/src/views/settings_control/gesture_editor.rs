@@ -244,8 +244,14 @@ impl SettingsAppView {
         let track_segs = direction_track_arrows(cur_track);
 
         let vp = window.viewport_size();
-        let modal_w = (f32::from(vp.width) - 56.0).clamp(540.0, 760.0);
-        let modal_max_h = (f32::from(vp.height) - 68.0).clamp(460.0, 720.0);
+        let gst_expanded = *self.ui_flags.get("gst_editor_expanded").unwrap_or(&false);
+        let (modal_w, modal_max_h) = crate::views::settings_view::settings_modals::resolve_modal_bounds(
+            crate::views::settings_view::settings_modals::ModalSizeTier::GestureEditor,
+            f32::from(vp.width),
+            f32::from(vp.height),
+            gst_expanded,
+        );
+        let is_wide_split = modal_w >= 960.0;
         let is_narrow = modal_w < 620.0;
 
         let prof_name_for_save = active_profile_name.clone();
@@ -376,7 +382,7 @@ impl SettingsAppView {
                     v_flex()
                         .id("gst-editor-modal-card")
                         .w(px(modal_w))
-                        .max_w(px(740.0))
+                        .max_w_full()
                         .max_h(px(modal_max_h))
                         .rounded(px(R_OVERLAY))
                         .bg(pal.overlay_bg)
@@ -453,21 +459,29 @@ impl SettingsAppView {
                                         }),
                                 )
                                 .child(
-                                    icon_button("gst-ed-cancel", "x", i18n::tr_zh_str("关闭 (Esc)"), 28.0)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.close_gesture_editor(cx);
-                                        })),
+                                    h_dir().flex_shrink_0().gap(px(4.0)).items_center()
+                                        .child(self.render_modal_expand_button("gst-ed-expand", "gst_editor_expanded", cx))
+                                        .child(icon_button("gst-ed-cancel", "x", i18n::tr_zh_str("关闭 (Esc)"), 28.0)
+                                            .on_click(cx.listener(|this, _, _, cx| { this.close_gesture_editor(cx); }))),
                                 ),
                         )
                         // ── 独立垂直平滑滚轴正文区（永不裁切、列表位置丝毫不受影响） ──
                         .child(
-                            v_flex()
+                            div()
                                 .id("gst-editor-modal-body")
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scrollbar()
                                 .p(px(18.0))
-                                .gap(px(14.0))
+                                .flex()
+                                .when(is_wide_split, |d| d.flex_row_dir().items_start())
+                                .when(!is_wide_split, |d| d.flex_col())
+                                .gap(px(16.0))
+                                .child(
+                                    v_flex()
+                                        .when(is_wide_split, |c| c.flex_1().min_w_0())
+                                        .when(!is_wide_split, |c| c.w_full().flex_shrink_0())
+                                        .gap(px(14.0))
                                 // ── 第 1 步：手势轨迹绘制与实时动态预览舞台（上方演播室 + 下方全宽三摇杆与推荐动作快填） ──
                                 .child(
                                     v_flex()
@@ -1273,6 +1287,12 @@ impl SettingsAppView {
                                             ),
                                     )
                                 })
+                                )
+                                .child(
+                                    v_flex()
+                                        .when(is_wide_split, |c| c.flex_1().min_w_0())
+                                        .when(!is_wide_split, |c| c.w_full().flex_shrink_0())
+                                        .gap(px(10.0))
                                 // ── 第 2 步：选择要执行的动作（6 张可视化动作类型卡 + 对应参数面板） ──
                                 .child(
                                     v_flex()
@@ -2165,6 +2185,7 @@ impl SettingsAppView {
                                                 )
                                         }),
                                 ),
+                        )
                         )
                         // ── 固定底栏：清爽保存说明 + 取消 & 保存按钮 ──
                         .child(

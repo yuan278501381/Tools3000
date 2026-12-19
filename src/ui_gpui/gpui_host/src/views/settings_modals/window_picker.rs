@@ -220,7 +220,6 @@ impl SettingsAppView {
         v_flex()
             .w_full()
             .h_full()
-            .max_h(px(646.0))
             .p(px(18.0))
             .gap(px(12.0))
             // 顶部栏
@@ -266,6 +265,7 @@ impl SettingsAppView {
                                     )),
                             ),
                     )
+                    .child(self.render_modal_expand_button("wp-expand", "modal_expanded", cx))
                     .child({
                         let return_hk = target_tag.strip_prefix("hotkey_excl:").map(String::from);
                         icon_button("close-wp", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
