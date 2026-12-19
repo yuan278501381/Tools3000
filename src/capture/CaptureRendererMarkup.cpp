@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureRendererInternal.h"
+#include "capture/NumberBadgeMetrics.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/MarkupCurveGeometry.h"
@@ -2413,9 +2414,9 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
 
         case MarkupTool::Number: {
             const float baseDpi = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
-            const float sizeFactor = std::clamp(0.76f + static_cast<float>(state.currentStrokeWidth) * 0.08f, 0.80f, 3.00f);
+            const float sizeFactor = resolveNumberSizeScale(static_cast<float>(state.currentStrokeWidth), state.currentNumberSizeScale);
             float scale = baseDpi * sizeFactor;
-            float radius = 15.0f * scale;
+            float radius = kNumberBadgeBaseRadiusPx * scale;
             float dist = std::hypot(x2 - x1, y2 - y1);
 
             const float luminance = (0.299f * state.currentColor.r +
@@ -2498,34 +2499,38 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
             }
 
             if (accentBrush) {
+                const bool drawChrome = shouldDrawNumberBadgeChrome(hideLabel);
+                const float hollowStrokeW = resolveNumberHollowStrokeWidth(scale, hideLabel);
                 if (state.currentNumberShape == NumberBadgeShape::RoundedSquare) {
                     const float boxRad = std::max(5.5f * scale, radius * 0.42f);
                     auto sqBox = D2D1::RectF(x1 - halfW, y1 - radius, x1 + halfW, y1 + radius);
                     if (fillBadge) {
                         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), accentBrush.Get());
-                        if (ringBrush) {
+                        if (drawChrome && ringBrush) {
                             m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), ringBrush.Get(), 1.2f * scale);
                         }
                     } else {
-                        if (bgBrush) {
+                        if (drawChrome && bgBrush) {
                             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), bgBrush.Get());
                         }
-                        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), accentBrush.Get(), 2.2f * scale);
+                        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), accentBrush.Get(), hollowStrokeW);
                     }
                 } else {
                     auto circle = D2D1::Ellipse(D2D1::Point2F(x1, y1), radius, radius);
                     if (fillBadge) {
                         m_renderTarget->FillEllipse(circle, accentBrush.Get());
-                        if (ringBrush) {
+                        if (drawChrome && ringBrush) {
                             auto innerCircle = D2D1::Ellipse(D2D1::Point2F(x1, y1), radius - 1.0f * scale, radius - 1.0f * scale);
                             m_renderTarget->DrawEllipse(innerCircle, ringBrush.Get(), 1.5f * scale);
                         }
                     } else {
-                        if (bgBrush) {
+                        if (drawChrome && bgBrush) {
                             m_renderTarget->FillEllipse(circle, bgBrush.Get());
                         }
-                        auto ringCircle = D2D1::Ellipse(D2D1::Point2F(x1, y1), radius - 1.0f * scale, radius - 1.0f * scale);
-                        m_renderTarget->DrawEllipse(ringCircle, accentBrush.Get(), 2.2f * scale);
+                        const float inset = drawChrome ? 1.0f * scale : hollowStrokeW * 0.5f;
+                        const float drawR = (std::max)(0.5f, radius - inset);
+                        auto ringCircle = D2D1::Ellipse(D2D1::Point2F(x1, y1), drawR, drawR);
+                        m_renderTarget->DrawEllipse(ringCircle, accentBrush.Get(), hollowStrokeW);
                     }
                 }
             }

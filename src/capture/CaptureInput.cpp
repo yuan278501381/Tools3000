@@ -1976,7 +1976,7 @@ void CaptureInput::finishMarkup(POINT point) {
             if (elem) {
                 elem->fill = m_state->currentFillMode;
                 elem->thickness = static_cast<float>(m_state->currentStrokeWidth);
-                elem->lineStyle = m_state->currentLineStyle;
+                elem->numberSizeScale = m_state->currentNumberSizeScale; elem->lineStyle = m_state->currentLineStyle;
                 float dist = static_cast<float>(std::hypot(end.x - start.x, end.y - start.y));
                 if (dist >= 10.0f * currentDpiScale) {
                     elem->hasLeaderArrow = true;
