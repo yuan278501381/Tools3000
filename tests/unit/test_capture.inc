@@ -17586,10 +17586,10 @@ TEST(CaptureQuickSaveRegressionTest, ToolbarLayoutDpi100And150ContainsZeroOverla
         const auto& qsBtn = state.toolbarButtons[static_cast<std::size_t>(quickSaveIdx)];
         EXPECT_GT(qsBtn.rect.right - qsBtn.rect.left, 8.0f);
         EXPECT_GT(qsBtn.rect.bottom - qsBtn.rect.top, 8.0f);
-        EXPECT_EQ(tooltipForButton(qsBtn, true), L"快速保存 (Ctrl+Shift+S，右键另存为)");
-        EXPECT_EQ(tooltipForButton(qsBtn, false), L"Quick Save (Ctrl+Shift+S, Right-click Save As)");
-        EXPECT_EQ(toolbarButtonAccessibleName(qsBtn, true), L"快速保存 (Ctrl+Shift+S，右键另存为)");
-        EXPECT_EQ(toolbarButtonAccessibleName(qsBtn, false), L"Quick Save (Ctrl+Shift+S, Right-click Save As)");
+        EXPECT_EQ(tooltipForButton(qsBtn, true), L"另存为 (Ctrl+S，右键快速保存)");
+        EXPECT_EQ(tooltipForButton(qsBtn, false), L"Save As (Ctrl+S, Right-click Quick Save)");
+        EXPECT_EQ(toolbarButtonAccessibleName(qsBtn, true), L"另存为 (Ctrl+S，右键快速保存)");
+        EXPECT_EQ(toolbarButtonAccessibleName(qsBtn, false), L"Save As (Ctrl+S, Right-click Quick Save)");
         EXPECT_EQ(toolbarButtonKeyboardShortcut(qsBtn), L"Ctrl+Shift+S");
         EXPECT_TRUE(isTerminalToolbarCommand(ToolbarCommand::QuickSave));
         EXPECT_TRUE(isToolbarButtonEnabled(qsBtn, state));
@@ -17630,16 +17630,16 @@ TEST(CaptureQuickSaveRegressionTest, ShortcutRoutingCommandDispatchIconRenderAnd
                   CaptureShortcutAction::DelegateToTextEditor);
     }
 
-    // 2. 工具栏命令分发单一事实源：左键 QuickSave -> QuickSave，右键 QuickSave -> SaveAs，
+    // 2. 工具栏命令分发单一事实源：左键 QuickSave -> SaveAs，右键 QuickSave -> QuickSave，
     //    且完全保持 Copy / Confirm / PinWindow 原有语义不被破坏
     {
         const auto leftQuickSave = resolveToolbarCompletionAction(ToolbarCommand::QuickSave, false);
         ASSERT_TRUE(leftQuickSave.has_value());
-        EXPECT_EQ(*leftQuickSave, CaptureCompletionAction::QuickSave);
+        EXPECT_EQ(*leftQuickSave, CaptureCompletionAction::SaveAs);
 
         const auto rightQuickSave = resolveToolbarCompletionAction(ToolbarCommand::QuickSave, true);
         ASSERT_TRUE(rightQuickSave.has_value());
-        EXPECT_EQ(*rightQuickSave, CaptureCompletionAction::SaveAs);
+        EXPECT_EQ(*rightQuickSave, CaptureCompletionAction::QuickSave);
 
         const auto leftCopy = resolveToolbarCompletionAction(ToolbarCommand::Copy, false);
         ASSERT_TRUE(leftCopy.has_value());

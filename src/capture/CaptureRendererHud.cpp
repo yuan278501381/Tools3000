@@ -2005,6 +2005,71 @@ void CaptureRenderer::renderLongImageStudio(CaptureState& state) {
     drawFloatingToast(state);
 }
 
+void CaptureRenderer::drawCollage(CaptureState& state) {
+    auto& c = state.collage;
+    const auto surface = m_renderTarget->GetSize();
+    const auto frame = state.frozenScreen.size();
+    const float s = state.dpiScale;
+    m_renderTarget->FillRectangle(D2D1::RectF(0, 0, surface.width, surface.height), m_dimBrush.Get());
+    const auto reveal = [&](cv::Rect r) {
+        r &= cv::Rect(cv::Point{}, frame);
+        if (r.empty()) return;
+        const auto rect = D2D1::RectF(float(r.x), float(r.y), float(r.br().x), float(r.br().y));
+        if (m_screenBitmap)
+            m_renderTarget->DrawBitmap(m_screenBitmap.Get(), rect, 1.0f,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, rect);
+        else if (!m_screenTiles.empty())
+            drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH, rect, rect,
+                            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        m_renderTarget->DrawRectangle(rect, m_borderBrush.Get(), s);
+    };
+    for (const auto& r : c.regions) reveal(r);
+    if (c.dragging) reveal(c.draft());
+    if (!m_hudBadgeFormat || !m_infoBgBrush || !m_infoTextBrush) return;
+    const auto label = [&](const std::wstring& text, D2D1_RECT_F bounds, ID2D1Brush* ink) {
+        m_renderTarget->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()),
+            m_hudBadgeFormat.Get(), bounds, ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+    int index = 0;
+    for (const auto& r : c.regions) {
+        const auto badge = D2D1::RectF(r.x + 3*s, r.y + 3*s, r.x + 27*s, r.y + 25*s);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(badge, 6*s, 6*s), m_infoBgBrush.Get());
+        label(std::to_wstring(++index), badge, m_infoTextBrush.Get());
+    }
+    if (c.dragging) return;
+    const auto anchor = state.primaryToolbarRect;
+    const auto vp = resolveCaptureViewportBounds(state, anchor, surface);
+    const float unit = std::min(s, (vp.right - vp.left) / 440.f);
+    const float width = 440*unit, height = 40*unit;
+    const float x = std::max(vp.left, std::min(anchor.left, vp.right - width));
+    const float y = std::max(vp.top, std::min(anchor.top, vp.bottom - height));
+    const auto bar = D2D1::RoundedRect(D2D1::RectF(x, y, x+width, y+height), 10*unit, 10*unit);
+    m_renderTarget->FillRoundedRectangle(bar, m_infoBgBrush.Get());
+    const auto size = c.outputSize(frame, c.horizontal);
+    const auto status = c.rejected ? std::wstring(L"! 24 / 32 MP") :
+        std::to_wstring(size.width) + L" × " + std::to_wstring(size.height);
+    label(status, D2D1::RectF(x, y, x+122*unit, y+height), m_infoTextBrush.Get());
+    const auto palette = FloatingGlassBar::resolveThemePalette();
+    ComPtr<ID2D1SolidColorBrush> accent;
+    m_renderTarget->CreateSolidColorBrush(palette.accentText, accent.GetAddressOf());
+    const wchar_t* labels[] = {c.horizontal ? L"↔ Tab" : L"↕ Tab",
+        L"Ctrl+Z", L"Ctrl+S",
+        L"Esc", L"✓ Enter"};
+    constexpr int edges[] = {122, 190, 246, 324, 368, 436};
+    for (int i = 0; i < 5; ++i) {
+        const auto b = D2D1::RectF(x+edges[i]*unit, y+4*unit, x+edges[i+1]*unit, y+36*unit);
+        c.buttons[i] = cv::Rect(cv::Point(int(b.left), int(b.top)), cv::Point(int(b.right), int(b.bottom)));
+        if (c.hover == i || c.pressed == i || i == 4) {
+            if (accent) {
+                accent->SetOpacity(c.pressed == i ? 0.24f : c.hover == i ? 0.17f : 0.10f);
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 7*unit, 7*unit), accent.Get());
+                accent->SetOpacity(1);
+            }
+        }
+        label(labels[i], b, i == 4 && accent ? accent.Get() : m_infoTextBrush.Get());
+    }
+}
+
 void CaptureRenderer::render(CaptureState& state) {
     if (!m_renderTarget && m_hwnd && IsWindow(m_hwnd)) {
         if (!createRenderResources(state)) return;
@@ -2148,6 +2213,11 @@ void CaptureRenderer::render(CaptureState& state) {
     state.loupeHudRect = D2D1::RectF(0, 0, 0, 0);
     state.hierarchyBadgeRect = D2D1::RectF(0, 0, 0, 0);
 
+    if (state.collage.active()) {
+        drawCollage(state);
+        recoverFromDeviceLoss(m_renderTarget->EndDraw());
+        return;
+    }
     if ((int)state.state.load() == (int)OverlayState::Selecting && state.dragging) {
         // 正在拖拽选区
         float x1 = static_cast<float>(std::min(state.dragStart.x, state.dragEnd.x));

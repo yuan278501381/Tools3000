@@ -3043,6 +3043,8 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
          msg == WM_RBUTTONUP || msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN ||
          msg == WM_CHAR || msg == WM_IME_COMPOSITION || msg == WM_IME_ENDCOMPOSITION);
     ScopedImeSync imeSyncGuard{trackImeTransition ? this : nullptr, hwnd};
+    if (m_state->collage.active() && handleCollageMessage(hwnd, msg, wParam, lParam))
+        return msg == WM_SETCURSOR ? TRUE : 0;
 
     switch (msg) {
         case WM_CAPTURE_ELEMENT_REFINED:

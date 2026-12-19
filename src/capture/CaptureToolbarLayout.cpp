@@ -1952,8 +1952,8 @@ std::wstring tooltipForButton(
         case ToolbarCommand::QuickSave:
             return tools3000::core::trWCstrFor(
                 chinese,
-                L"快速保存 (Ctrl+Shift+S，右键另存为)",
-                L"Quick Save (Ctrl+Shift+S, Right-click Save As)");
+                L"另存为 (Ctrl+S，右键快速保存)",
+                L"Save As (Ctrl+S, Right-click Quick Save)");
         case ToolbarCommand::Confirm: {
             const CaptureOptions effectiveOpts = options ? *options : CaptureOptions{};
             const auto decision = resolveCaptureDeliveryDecision(

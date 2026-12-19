@@ -271,7 +271,7 @@ std::wstring captureToolbarToolDisplayName(std::string_view id, bool chinese) {
     if (id == "record") return tools3000::core::trWCstrFor(chinese, L"区域录屏", L"Record");
     if (id == "beauty") return tools3000::core::trWCstrFor(chinese, L"美化外壳", L"Beautify");
     if (id == "copy") return tools3000::core::trWCstrFor(chinese, L"复制", L"Copy");
-    if (id == "save") return tools3000::core::trWCstrFor(chinese, L"快速保存", L"Save");
+    if (id == "save") return tools3000::core::trWCstrFor(chinese, L"另存为", L"Save As");
     return L"";
 }
 
