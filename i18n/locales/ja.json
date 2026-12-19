@@ -140,6 +140,12 @@
     "aiResponseExample": "ライフサイクル終端（コールドパス）で統一的に WinUtils::trimWorkingSet() を呼び出し、重量級リソースは遅延初期化にすることを推奨します。"
   },
   "general": {
+    "regionPreference": "地域の設定",
+    "regionDescription": "翻訳サービスのおすすめ順と検索例を変更します。設定済みのサービスは維持されます。",
+    "regionAuto": "システムの地域",
+    "regionGlobal": "グローバル",
+    "regionChina": "中国本土",
+    "regionJapan": "日本",
     "title": "一般設定",
     "behavior": "システム動作",
     "autoStart": "Windows 起動時に自動起動",

@@ -140,6 +140,12 @@
     "aiResponseExample": "Recomenda-se chamar WinUtils::trimWorkingSet() de forma centralizada no fim do ciclo de vida (caminhos frios) com reinicialização sob demanda de recursos pesados."
   },
   "general": {
+    "regionPreference": "Preferência regional",
+    "regionDescription": "Ajusta a ordem dos serviços de tradução sugeridos e os exemplos de pesquisa sem alterar os serviços configurados.",
+    "regionAuto": "Região do sistema",
+    "regionGlobal": "Global",
+    "regionChina": "China continental",
+    "regionJapan": "Japão",
     "title": "Configurações Gerais",
     "behavior": "Comportamento do Sistema",
     "autoStart": "Iniciar com o Windows",

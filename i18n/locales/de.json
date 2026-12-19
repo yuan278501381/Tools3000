@@ -140,6 +140,12 @@
     "aiResponseExample": "Empfohlen wird der einheitliche Aufruf von WinUtils::trimWorkingSet() an Lebenszyklus-Endpunkten (Cold Paths) mit verzögerter Ressourcen-Neuinitialisierung."
   },
   "general": {
+    "regionPreference": "Region",
+    "regionDescription": "Passt die Reihenfolge der Übersetzungsvorschläge und Suchbeispiele an. Eingerichtete Dienste bleiben erhalten.",
+    "regionAuto": "Systemregion",
+    "regionGlobal": "Weltweit",
+    "regionChina": "Festlandchina",
+    "regionJapan": "Japan",
     "title": "Allgemeine Einstellungen",
     "behavior": "Systemverhalten",
     "autoStart": "Autostart",

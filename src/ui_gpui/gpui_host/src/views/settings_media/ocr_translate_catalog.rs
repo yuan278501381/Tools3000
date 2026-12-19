@@ -616,20 +616,14 @@ pub(super) struct TranslateProfileItem {
     pub app_id_masked: String,
 }
 
-/// 严格判定是否为简体中文主locale（繁中 zh-TW / zh-HK / zh-Hant 及其他 15 语种均归入国际优先序）
-pub(super) fn is_zh_cn_locale(locale: &str) -> bool {
-    let low = locale.trim().to_ascii_lowercase().replace('_', "-");
-    matches!(low.as_str(), "zh" | "zh-cn" | "zh-hans" | "zh-sg")
-        || low.starts_with("zh-cn-")
-        || low.starts_with("zh-hans-")
-}
+use tools3000_settings_model::region::RegionProfile;
 
-/// 返回按界面语言智能排序且经关键词筛选的 4 组服务目录
-pub(super) fn grouped_service_catalog_for_locale(
-    locale: &str,
+/// 地区仅影响推荐分组与顺序，文案继续使用界面语言。
+pub(super) fn grouped_service_catalog_for_region(
+    region: RegionProfile,
     query: &str,
 ) -> Vec<(&'static str, &'static str, Vec<&'static TranslateServiceSpec>)> {
-    let zh_cn = is_zh_cn_locale(locale);
+    let zh_cn = region == RegionProfile::MainlandChina;
     let q = query.trim().to_ascii_lowercase();
     let group_defs: [(u8, &'static str, &'static str); 4] = if zh_cn {
         [
@@ -849,9 +843,9 @@ pub(super) fn catalog_spec_for_profile(p: &TranslateProfileItem) -> Option<&'sta
     TRANSLATE_SERVICE_CATALOG.iter().find(|s| s.catalog_id == "custom_openai")
 }
 
-/// 槽位列表卡片的场景推荐徽标（非 zh-CN 下对 Index-Translate 显式标注「中文/亚太优化」）
-pub(super) fn profile_badge_label(p: &TranslateProfileItem, locale: &str) -> String {
-    if p.kind.eq_ignore_ascii_case("index_translate") && !is_zh_cn_locale(locale) {
+/// 槽位列表卡片的场景推荐徽标（其他地区下对 Index-Translate 显式标注「中文/亚太优化」）
+pub(super) fn profile_badge_label(p: &TranslateProfileItem, region: RegionProfile) -> String {
+    if p.kind.eq_ignore_ascii_case("index_translate") && region != RegionProfile::MainlandChina {
         return i18n::t_or_str("", "中文/亚太优化", "CN/APAC Tuned");
     }
     if p.kind.eq_ignore_ascii_case("openai_compatible") && is_local_ollama_url(&p.base_url) {
@@ -1038,26 +1032,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locale_aware_catalog_orders_zh_cn_and_intl_differently() {
-        assert!(is_zh_cn_locale("zh-CN"));
-        assert!(is_zh_cn_locale("zh-Hans"));
-        assert!(is_zh_cn_locale("zh"));
-        assert!(!is_zh_cn_locale("zh-TW"));
-        assert!(!is_zh_cn_locale("zh-HK"));
-        assert!(!is_zh_cn_locale("en-US"));
-        assert!(!is_zh_cn_locale("ja-JP"));
-        assert!(!is_zh_cn_locale("ar-SA"));
-
-        let zh_groups = grouped_service_catalog_for_locale("zh-CN", "");
+    fn region_controls_catalog_order() {
+        let zh_groups = grouped_service_catalog_for_region(RegionProfile::MainlandChina, "");
         assert_eq!(zh_groups.len(), 4);
         assert_eq!(zh_groups[0].2[0].catalog_id, "index_translate");
         assert_eq!(zh_groups[1].2[0].catalog_id, "siliconflow");
         assert_eq!(zh_groups[2].2[0].catalog_id, "niutrans");
         assert_eq!(zh_groups[3].2[0].catalog_id, "openai");
 
-        // 繁中 zh-TW 与欧美/阿语等 15 语种均走国际优先序，不把国内服务硬塞最前面
-        for loc in ["zh-TW", "en-US", "ja-JP", "ar-SA"] {
-            let g = grouped_service_catalog_for_locale(loc, "");
+        for loc in [RegionProfile::Global, RegionProfile::Japan] {
+            let g = grouped_service_catalog_for_region(loc, "");
             assert_eq!(g.len(), 4);
             assert_eq!(g[0].2[0].catalog_id, "edge_free");
             assert_eq!(g[0].2[1].catalog_id, "google_free");
@@ -1070,11 +1054,11 @@ mod tests {
 
     #[test]
     fn catalog_search_and_profile_id_generation_and_compare_limits() {
-        let hits = grouped_service_catalog_for_locale("zh-CN", "硅基流动");
+        let hits = grouped_service_catalog_for_region(RegionProfile::MainlandChina, "硅基流动");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].2[0].catalog_id, "siliconflow");
 
-        let azure = grouped_service_catalog_for_locale("en-US", "azure");
+        let azure = grouped_service_catalog_for_region(RegionProfile::Global, "azure");
         assert_eq!(azure.len(), 1);
         assert_eq!(azure[0].2[0].kind, "azure_translator");
 
