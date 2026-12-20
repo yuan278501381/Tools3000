@@ -805,8 +805,8 @@ public:
     int textMarkupAnchorBlock = -1;
     size_t textMarkupAnchorChar = 0;
     std::vector<cv::Rect> liveTextMarkupPreviewSpans;
-    bool currentTextOutline = false; // 文字是否描边 (初始默认不开启，保持清爽通透)
-    MarkupColor currentTextOutlineColor = MarkupColor::Auto(); // 文字描边颜色: Auto / Black / White / 自定义
+    bool currentTextOutline = true; // 文字是否描边 (初始默认高反差预设：白字黑描边 + 柔和投影，用户可随时修改)
+    MarkupColor currentTextOutlineColor{15, 23, 42, 255}; // 文字描边颜色: 默认深邃曜石黑 #0F172A，支持 Auto / 自定义
     int currentOutlineWidth = 2; // 文字描边线粗细 (0~12px，默认 2px)
     bool isEditingOutlineColor = false; // true: 调色板靶向修改几何边框色/箭头描边色; false: 修改主色/填充色
     // 几何图形平等双通道（边框 + 填充独立共存，唯一 currentStrokeWidth 管边框粗细，绝无双线宽打架与色槽劫持）
@@ -827,7 +827,7 @@ public:
     ToolFamilyProfile familyShapeLine{MarkupColor::Red(), 4};
     ToolFamilyProfile familyHighlight{MarkupColor{250, 204, 21, 255}, 3};
     ToolFamilyProfile familyPrivacyBrush{MarkupColor::Red(), 16};
-    ToolFamilyProfile familyText{MarkupColor::Red(), 18};
+    ToolFamilyProfile familyText{MarkupColor::White(), 18};
     ToolFamilyProfile familyMagnifier{MarkupColor::White(), 3};
     // 文字四通道高定样式与曲线文字状态（完全独立，不与矩形/椭圆边框串味）
     std::string currentTextFontFamily;                             // UTF-8 字体名，空串为默认思源/微软雅黑回退栈
@@ -842,7 +842,7 @@ public:
     float currentTextBoxCornerRadius = 6.0f;                       // 文字外框圆角半径 (0/4/8/12)
     bool currentTextBoxFill = false;                               // 文字自定义背景底色开关
     MarkupColor currentTextBoxFillColor = MarkupColor::White();    // 文字背景填充底色
-    bool currentTextShadow = false;                                // 文字柔和微投影开关
+    bool currentTextShadow = true;                                 // 文字柔和微投影开关（随高反差初始预设开启）
     TextColorTarget currentTextColorTarget = TextColorTarget::Text;// 当前右侧调色板作用的文字通道
     bool currentCurvedTextMode = false;                            // false=普通文本框, true=曲线文字
     bool currentCurvedTextShowPath = true;                         // 曲线文字显示/隐藏底线

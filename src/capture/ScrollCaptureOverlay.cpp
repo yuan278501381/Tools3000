@@ -1683,14 +1683,10 @@ void ScrollCaptureOverlay::renderDock(bool forceRedraw) {
     const bool isAutoScrolling = (state == ScrollRuntimeState::AutoScrolling);
 
     m_dockRenderTarget->BeginDraw();
-    m_dockRenderTarget->Clear(D2D1::ColorF(0, 0, 0, 1.0f));
-
-    // 1. 主面板背景与精工描边
-    const D2D1_RECT_F fullRect = D2D1::RectF(0.0f, 0.0f, w, h);
-    m_dockRenderTarget->FillRectangle(fullRect, m_dockPanelBg.Get());
-    const D2D1_ROUNDED_RECT borderRR = D2D1::RoundedRect(
-        D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), 11.5f * s, 11.5f * s);
-    m_dockRenderTarget->DrawRoundedRectangle(borderRR, m_dockPanelBorder.Get(), 1.0f);
+    // 1. 与主工具栏同源的双主题微晶垂直渐变 + 顶部 1px 玻璃高光内环 + 细腻内描边
+    const auto dockPal = FloatingGlassBar::resolveThemePalette();
+    FloatingGlassBar::drawOpaqueGlassSurface(
+        m_dockRenderTarget.Get(), D2D1::RectF(0.0f, 0.0f, w, h), 12.0f * s, dockPal.isDark);
 
     // 2. 顶部精简信息条（裁切后实时像素维度 + 重置 + 撤回上帧 + 速度三档切换）
     const int keptH = (std::max)(0, effBottom - m_dockCropTopRow);
@@ -2582,7 +2578,11 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
 
     if (m_ctrlTextPrimary) m_ctrlTextPrimary->SetColor(pal.textPrimary);
     if (m_ctrlTextSecondary) m_ctrlTextSecondary->SetColor(pal.textSecondary);
+    if (m_ctrlTextOnPrimary) m_ctrlTextOnPrimary->SetColor(pal.onAccent);
     if (m_ctrlDangerIconBrush) m_ctrlDangerIconBrush->SetColor(pal.dangerText);
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> ctrlIconDef, ctrlIconHov;
+    m_controlRenderTarget->CreateSolidColorBrush(pal.iconDefault, ctrlIconDef.GetAddressOf());
+    m_controlRenderTarget->CreateSolidColorBrush(pal.iconHover, ctrlIconHov.GetAddressOf());
 
     const D2D1_RECT_F statusRect = D2D1::RectF(
         leftX + dotR * 2.0f + dotGap, topRowTop,
@@ -2645,7 +2645,9 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
 
         ID2D1Brush* btnContentBrush = isPrimary
             ? m_ctrlTextOnPrimary.Get()
-            : ((isDanger && hovered) ? m_ctrlDangerIconBrush.Get() : m_ctrlTextPrimary.Get());
+            : ((isDanger && hovered) ? m_ctrlDangerIconBrush.Get()
+                : (hovered && ctrlIconHov) ? ctrlIconHov.Get()
+                : (ctrlIconDef ? ctrlIconDef.Get() : m_ctrlTextPrimary.Get()));
 
         if (btnContentBrush && btnId==ControlButtonId::Shortcuts) {
             const float cx = (bRect.left+bRect.right)*.5f;

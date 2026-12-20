@@ -1433,12 +1433,13 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
     const float popY = popRect.top;
     state.sliderPopup.popupRect = popRect;
 
-    // 1. 动态主题微晶浮岛
+    // 1. 动态主题微晶浮岛（12px 柔润圆角，对齐主工具栏家族视觉）
     const auto pal = FloatingGlassBar::resolveThemePalette();
-    drawGlassPanel(popRect, 10.0f * scale, false);
+    drawGlassPanel(popRect, 12.0f * scale, false);
 
-    ComPtr<ID2D1SolidColorBrush> titleBrush, badgeBg, badgeText, trackBg, trackFill, thumbBg, thumbBorder, thumbGlow, hintBrush;
+    ComPtr<ID2D1SolidColorBrush> titleBrush, sliderIconBrush, badgeBg, badgeText, trackBg, trackFill, thumbBg, thumbBorder, thumbGlow, hintBrush;
     m_renderTarget->CreateSolidColorBrush(pal.primaryText, titleBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.iconDefault, sliderIconBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.accentSoftBg, badgeBg.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.accentText, badgeText.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(
@@ -1472,7 +1473,8 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
             iconCx - iconBoxSz * 0.5f, iconCy - iconBoxSz * 0.5f,
             iconCx + iconBoxSz * 0.5f, iconCy + iconBoxSz * 0.5f);
         CaptureVectorIcons::renderIcon(
-            m_renderTarget.Get(), m_d2dFactory.Get(), popupIcon, popupIconBox, titleBrush.Get(), scale);
+            m_renderTarget.Get(), m_d2dFactory.Get(), popupIcon, popupIconBox,
+            sliderIconBrush ? sliderIconBrush.Get() : titleBrush.Get(), scale);
     }
     if (m_infoTextFormat && titleBrush) {
         const float titleLeft = popX + 27.0f * scale;
@@ -1991,8 +1993,8 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
 
     state.dropdownMenu.menuRect = D2D1::RectF(menuX, menuY, menuX + menuW, menuY + menuH);
 
-    // 2. 绘制微晶玻璃浮岛底板
-    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.menuRect, 8.0f * scale, isDark);
+    // 2. 绘制微晶玻璃浮岛底板（11px 柔润圆角，与主工具栏和样式面板统一）
+    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.menuRect, 11.0f * scale, isDark, scale);
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> textBrush, hintBrush, checkBrush;
     m_renderTarget->CreateSolidColorBrush(
@@ -2187,7 +2189,7 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
                 (std::max)(minMenuY, vp.bottom - childH - edgePad));
             state.dropdownMenu.childMenuRect = D2D1::RectF(childX, childY, childX + childW, childY + childH);
 
-            FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.childMenuRect, 9.0f * scale, isDark);
+            FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.childMenuRect, 11.0f * scale, isDark, scale);
 
             float cyChild = childY + padY;
             for (size_t c = 0; c < parent.childItems.size(); ++c) {

@@ -20916,14 +20916,54 @@ TEST(MarkupRotationWorldClassTest, ImageEdgeDominantAngleAutoSnapAndThreeTierMod
     EXPECT_NEAR(snapAlt.angleDeg, 17.2f, 0.05f);
 }
 
-TEST(MarkupRotationWorldClassTest, UndoRedoExportImportAndDefaultTextOutlineOff) {
+TEST(MarkupRotationWorldClassTest, UndoRedoExportImportAndDefaultTextHighContrastPreset) {
     using namespace tools3000::capture;
 
-    // 1. 截图标注文本初始默认不开启描边（全链路单一事实源断言）
+    // 1. 截图标注文字工具初始默认采用「白字黑描边 · 高反差」预设（同时底层通用 MarkupElement 保持默认无描边，不影响矩形/箭头）
     CaptureState defaultState;
-    EXPECT_FALSE(defaultState.currentTextOutline);
+    EXPECT_EQ(defaultState.familyText.color, MarkupColor::White());
+    EXPECT_TRUE(defaultState.currentTextOutline);
+    EXPECT_EQ(defaultState.currentTextOutlineColor, (MarkupColor{15, 23, 42, 255}));
+    EXPECT_TRUE(defaultState.currentTextShadow);
+    EXPECT_EQ(defaultState.familyShapeLine.color, MarkupColor::Red());
     MarkupElement defaultElem{};
     EXPECT_FALSE(defaultElem.textOutline);
+
+    // 1b. 空配置首次加载同样准确回退到高反差文字默认预设，且用户可自由覆盖持久化
+    {
+        const auto tmpDir = std::filesystem::temp_directory_path() /
+                            (L"tools3000_text_default_preset_" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        std::filesystem::create_directories(tmpDir, ec);
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        ASSERT_TRUE(cfg.initialize(tmpDir));
+
+        CaptureState fresh{};
+        loadUserMarkupPreferencesFromConfig(fresh);
+        EXPECT_EQ(fresh.familyShapeLine.color, MarkupColor::Red());
+        EXPECT_EQ(fresh.familyText.color, MarkupColor::White());
+        EXPECT_TRUE(fresh.currentTextOutline);
+        EXPECT_EQ(fresh.currentTextOutlineColor, (MarkupColor{15, 23, 42, 255}));
+        EXPECT_TRUE(fresh.currentTextShadow);
+        fresh.switchToolFamily(fresh.currentTool, MarkupTool::Text);
+        fresh.currentTool = MarkupTool::Text;
+        EXPECT_EQ(fresh.currentColor, MarkupColor::White());
+
+        // 用户切回纯红无描边无投影后可正常保存并覆盖默认
+        fresh.currentColor = MarkupColor::Red();
+        fresh.currentTextOutline = false;
+        fresh.currentTextShadow = false;
+        saveUserMarkupPreferences(fresh);
+        CaptureState customized{};
+        loadUserMarkupPreferencesFromConfig(customized);
+        EXPECT_EQ(customized.familyText.color, MarkupColor::Red());
+        EXPECT_FALSE(customized.currentTextOutline);
+        EXPECT_FALSE(customized.currentTextShadow);
+
+        cfg.shutdown();
+        std::filesystem::remove_all(tmpDir, ec);
+    }
 
     // 2. 旋转变更完整纳入撤销/重做栈与贴图导出导入无损往返
     MarkupEngine engine;
@@ -28739,6 +28779,21 @@ TEST(FloatingGlassThemePaletteTest, FrostedGlassBackdropRefractionAndModernVisua
             cv::cvtColor(rendered, bgr, cv::COLOR_BGRA2BGR);
             cv::imwrite((outDir / (std::string("glass_preview_") + themeMode + ".png")).string(), bgr);
         }
+
+        // 4. 独立不透明圆角窗口微晶表面契约（录屏控制条 / 长截图预览框 / 快捷键弹窗共用 SSOT）：
+        //    零透明黑角 + 垂直微晶渐变 + WCAG 高对比度
+        dcRt->BeginDraw();
+        FloatingGlassBar::drawOpaqueGlassSurface(
+            dcRt.Get(), D2D1::RectF(0.0f, 0.0f, static_cast<float>(kW), static_cast<float>(kH)),
+            14.0f, pal.isDark);
+        ASSERT_EQ(dcRt->EndDraw(), S_OK);
+        GdiFlush();
+        const cv::Vec4b cornerPx = rendered.at<cv::Vec4b>(1, 1);
+        const cv::Vec4b topCenterPx = rendered.at<cv::Vec4b>(16, kW / 2);
+        const cv::Vec4b botCenterPx = rendered.at<cv::Vec4b>(kH - 16, kW / 2);
+        EXPECT_EQ(cornerPx[3], 255) << "theme=" << themeMode;
+        EXPECT_GE(topCenterPx[1], botCenterPx[1]) << "theme=" << themeMode << " expected top-to-bottom optical gradient";
+        EXPECT_GE(wcagContrast(topCenterPx, pal.primaryText), 10.0) << "theme=" << themeMode;
     }
 
     SelectObject(memDc, oldBmp);
