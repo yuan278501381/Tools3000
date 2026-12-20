@@ -160,8 +160,83 @@ void OcrWorkerClient::closeWorkerLocked(bool sendShutdownCmd) {
 }
 
 void OcrWorkerClient::shutdownWorker() {
+    {
+        std::jthread pendingPrewarm;
+        {
+            std::lock_guard<std::mutex> pLock(m_prewarmMutex);
+            pendingPrewarm = std::move(m_prewarmThread);
+        }
+        if (pendingPrewarm.joinable()) {
+            pendingPrewarm.request_stop();
+            pendingPrewarm.join();
+        }
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     closeWorkerLocked(/*sendShutdownCmd=*/true);
+}
+
+void OcrWorkerClient::prewarmAsync() {
+    if (!isOutOfProcessAvailable()) {
+        return;
+    }
+    if (worker::envFlagEnabled(L"TOOLS3000_TEST_MODE")) {
+        return;
+    }
+    if (isWorkerRunning()) {
+        return;
+    }
+    bool installed = false;
+    const std::filesystem::path modelDir = DeepOcrEngine::instance().resolveModelDirectory(&installed);
+    if (!installed || modelDir.empty()) {
+        return;
+    }
+    const std::string modelTier = DeepOcrEngine::instance().effectiveModelTier();
+    if (m_prewarmInFlight.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    std::filesystem::path overrideExe;
+    {
+        std::lock_guard<std::mutex> cfgLock(m_configMutex);
+        if (m_testOverrideSet) {
+            if (!m_testOverrideEnabled) {
+                m_prewarmInFlight.store(false, std::memory_order_release);
+                return;
+            }
+            overrideExe = m_testWorkerExePath;
+        }
+    }
+    const std::filesystem::path exePath = worker::resolveHostWorkerExecutablePath(overrideExe);
+    if (exePath.empty()) {
+        m_prewarmInFlight.store(false, std::memory_order_release);
+        return;
+    }
+
+    std::jthread prevPrewarm;
+    {
+        std::lock_guard<std::mutex> pLock(m_prewarmMutex);
+        prevPrewarm = std::move(m_prewarmThread);
+        m_prewarmThread = std::jthread(
+            [this, prev = std::move(prevPrewarm), exePath, modelTier, modelDir](std::stop_token st) mutable {
+                if (prev.joinable()) {
+                    prev.join();
+                }
+                struct PrewarmGuard {
+                    std::atomic<bool>& flag;
+                    ~PrewarmGuard() { flag.store(false, std::memory_order_release); }
+                } guard{m_prewarmInFlight};
+                if (st.stop_requested()) return;
+                std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+                if (!lock.owns_lock() || st.stop_requested()) {
+                    return;
+                }
+                if (isChildAliveLocked()) {
+                    return;
+                }
+                const bool safeCpu = isSafeCpuModeLatched();
+                (void)ensureWorkerConnectedLocked(exePath, modelTier, modelDir, safeCpu);
+            });
+    }
 }
 
 bool OcrWorkerClient::ensureWorkerConnectedLocked(

@@ -9,12 +9,12 @@
       "kind": "patch",
       "publishedAt": "2026-12-20T10:36:12+08:00",
       "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.7.10**（以已正式发布的 **v1.7.9** 为对比基线）。本次版本重点根治了大文件库场景下的搜索索引磁盘写放大问题，为 `Alt+Space` 全局搜索新增独立的「快捷方式」搜索与排序类别并优化设置入口体验，修复 Windows 11 开始菜单展开时截屏无法获焦的问题，将贴图双击折叠升级为直观的圆角截图缩略方砖，并为搜索设置与截屏工具栏/快捷键定制增加了克制的首次发现引导：",
+        "summary": "欢迎升级至 **Tools3000 v1.7.10**（以已正式发布的 **v1.7.9** 为对比基线）。本次版本重点根治了大文件库场景下的搜索索引磁盘写放大问题，全面加固截屏后立刻粘贴的剪贴板交付可靠性，升级剪贴板历史双层去重与上游划词清洗自动合并，显著削平首次手动 OCR 瞬态内存尖峰并优化预热保护窗，为 `Alt+Space` 全局搜索新增独立的「快捷方式」搜索与排序类别并优化设置入口体验，修复 Windows 11 开始菜单展开时截屏无法获焦的问题，将贴图双击折叠升级为直观的圆角截图缩略方砖，并为搜索设置与截屏工具栏/快捷键定制增加了克制的首次发现引导：",
         "counts": {
           "feature": 0,
-          "improvement": 3,
+          "improvement": 6,
           "fix": 2,
-          "total": 5
+          "total": 8
         },
         "sections": [
           {
@@ -27,6 +27,34 @@
             "items": [
               "**主库只读 + 轻量增量侧车落盘**：搜索服务不再每 5~20 分钟或关机时重复重写数百 MB 的整份 `Tools3000.db`，而是保持主快照只读零拷贝映射，仅将运行期新增/变更的少量增量记录写入轻量侧车 `Tools3000.db.delta`（单次写入由数百 MB 降至几十 KB ~ 几 MB），将日写入量降低数个数量级。",
               "**自适应整理与断电容错**：根据索引体积动态拉长整库整理周期（300 MB 以上大库默认 12 小时），同时实时感知系统 NTFS 变更日志剩余窗口防止重启重扫；增量文件自带双重完整性校验，异常断电可无感安全回退。"
+            ]
+          },
+          {
+            "title": "加固截图后立即粘贴的剪贴板交付链路，根治「截图历史里有但粘贴不上」",
+            "category": "improvement",
+            "items": [
+              "**剪贴板优先交付 + 秒级归还焦点**：确认常规截图（默认纯图模式）后，优先将图像写入系统剪贴板并立刻隐藏截图覆盖层、将焦点交回目标应用，随后再完成自动落盘与截图历史入库，彻底消除截图完瞬间按 `Ctrl+V` 贴空或历史有图却贴不出的竞态。",
+              "**合规常驻剪贴板所有者与极端锁冲突自愈**：为多格式剪贴板写入引入线程级常驻隐藏所有者窗口（根治无主 `OpenClipboard(nullptr)` 违约导致的写入失稳）；对普通不透明截图不再重复构造冗余 32 位 `CF_DIBV5` 以降低 4K 瞬时内存占用；修复内置剪贴板监听旁路竞态，并在遭遇第三方软件极端死锁时自动启动有界非破坏性后台补写重试。"
+            ]
+          },
+          {
+            "title": "升级剪贴板历史双层去重，自动合并上游划词/文本清洗工具的连写重复",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 374,
+              "label": "#374 · @shantian2026"
+            },
+            "items": [
+              "**归一化内容指纹去重**：全历史去重时自动统一换行符、剥离不可见 BOM/零宽字符并忽略首尾空白差异（历史条目仍原样保留最新复制文本），避免因尾随空格/换行差异漏去重。",
+              "**650ms 短窗清洗合并**：当 Quicker 等划词增强/文本清洗工具在复制后数百毫秒内读取并自动去空格、去空行或去软回车再写回剪贴板时，Tools3000 自动将清洗后的文本就地合并至同条记录（绝不篡改已置顶条目或误伤无关短文本），告别两条相邻重复历史；粘贴队列录制模式同步就地刷新队尾预览，不产生重复排队项。"
+            ]
+          },
+          {
+            "title": "首次手动 OCR 内存尖峰大幅削峰，贴图预热保护窗与显式 OCR 拖框预热",
+            "category": "improvement",
+            "items": [
+              "**首次 OCR 内存削峰（GPU 探针健康缓存 + 编译后 2 秒即时软修剪）**：持久化记录已通过硬件自检的 DirectML 显卡/驱动/模型签名凭据，重启 OCR 进程时跳过冗余探针桶预编译；凡某次 OCR 触发了新推理会话编译，返回结果后 2 秒内即刻释放编译期高达 1 GB+ 的瞬态堆内存（不再死等 90 秒），同时保持模型热态确保后续 OCR 依旧毫秒级响应；CPU 模式同步启用编译后即刻释放 ONNX 图模型。",
+              "**纯截图零 OCR、贴图 1.2 秒粘贴保护窗与剪贴板序列号防误覆写**：连续纯截图全程不触发任何后台 OCR；开启贴图实况文本时静默预热默认等待 1.2 秒避开截图后粘贴高峰（鼠标悬停或点击立刻 0ms 抢占提权）；显式呼出「截图 OCR / 截图翻译」拉框期间仅异步预热子进程通道不提前编译重型模型；后台异步 OCR 自动复制前校验系统剪贴板序列号，绝不覆盖用户之后新截的图。"
             ]
           },
           {
@@ -76,12 +104,12 @@
         ]
       },
       "en": {
-        "summary": "Welcome to **Tools3000 v1.7.10** (compared against **v1.7.9**). This release eliminates large-index disk write amplification in the background search service, adds dedicated desktop and `.lnk` shortcut search alongside a refined Search settings experience, fixes screenshot focus capture while the Windows 11 Start Menu is open, upgrades double-click pin folding into a compact rounded corner thumbnail, and introduces subtle first-run discovery cues for both Search settings and capture toolbar/shortcut customization:",
+        "summary": "Welcome to **Tools3000 v1.7.10** (compared against **v1.7.9**). This release eliminates large-index disk write amplification in the background search service, hardens screenshot-to-clipboard delivery so screenshots paste reliably right away, adds smarter two-tier clipboard deduplication for text cleanup utilities, reduces first-time manual OCR memory spikes, adds dedicated desktop and `.lnk` shortcut search alongside a refined Search settings experience, fixes screenshot focus capture while the Windows 11 Start Menu is open, upgrades double-click pin folding into a compact rounded corner thumbnail, and introduces subtle first-run discovery cues for both Search settings and capture toolbar/shortcut customization:",
         "counts": {
           "feature": 0,
-          "improvement": 3,
+          "improvement": 6,
           "fix": 2,
-          "total": 5
+          "total": 8
         },
         "sections": [
           {
@@ -94,6 +122,34 @@
             "items": [
               "**Incremental Delta Sidecar Persistence**: Instead of rewriting the entire hundreds-of-megabytes `Tools3000.db` file every 5-20 minutes or on shutdown, the search service now keeps the main snapshot read-only memory-mapped and writes only lightweight incremental changes to `Tools3000.db.delta` (typically tens of KB to a few MB per flush), reducing daily disk writes by orders of magnitude.",
               "**Journal-Aware & Adaptive Compaction**: Compaction frequency now scales automatically with index size (up to 12 hours for >=300 MB databases) while actively watching the real NTFS USN journal window to stay resilient across reboots, with dual-checksum fallback protection against power loss."
+            ]
+          },
+          {
+            "title": "Reliable Instant Screenshot Clipboard Delivery & Zero Lost Pastes",
+            "category": "improvement",
+            "items": [
+              "**Clipboard-First Delivery Pipeline**: When confirming a regular screenshot (with default image-only copy), Tools3000 now writes the image to the Windows clipboard first, immediately hides the overlay and restores focus to your target app, and completes auto-save and capture history persistence afterward—eliminating races where pressing `Ctrl+V` immediately after a screenshot pasted nothing even though the capture appeared in history.",
+              "**Win32-Compliant Persistent Clipboard Owner & Resilient Retry**: Added a dedicated thread-persistent message-only clipboard owner window (fixing `OpenClipboard(nullptr) + EmptyClipboard()` ownership loss), eliminated redundant 32bpp `CF_DIBV5` allocation for opaque screenshots, fixed an internal clipboard watcher bypass race, and added bounded non-destructive background retry if an external clipboard tool temporarily locks the clipboard."
+            ]
+          },
+          {
+            "title": "Two-Tier Clipboard Deduplication for Text Cleanup Utilities",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 374,
+              "label": "#374 · @shantian2026"
+            },
+            "items": [
+              "**Normalized Content Fingerprinting**: Deduplication now unifies line endings, strips invisible BOM/zero-width markers, and ignores leading/trailing whitespace differences when matching duplicates while still preserving the exact latest copied text.",
+              "**Rapid Cleanup Coalescing (650ms Window)**: When an upstream helper tool (such as Quicker or selection-cleanup scripts) reads and rewrites the clipboard milliseconds after copying to trim whitespace, collapse blank lines, or clean soft line breaks, Tools3000 now merges the cleaned version into the same history entry instead of leaving adjacent duplicates—without ever altering pinned entries or unrelated short text. Paste Queue recording also updates the tail preview in place when merged."
+            ]
+          },
+          {
+            "title": "Lower First-Time Manual OCR Memory Spikes & Smarter Pin/OCR Warmup",
+            "category": "improvement",
+            "items": [
+              "**Persistent DirectML GPU Probe Cache & Post-Compile Soft Trim**: Caches verified DirectML hardware/driver/model probe results across worker restarts to skip redundant probe-bucket compilation, and automatically releases ~1 GB of transient DirectML/WinML compilation heap 2 seconds after a new session compiles while keeping the active OCR session warm (no longer waiting 90 seconds for idle trim).",
+              "**Paste-Protected Pin Warmup & Clipboard Sequence Guard**: Pure screenshots never trigger background OCR; pinned screenshots wait through a `1.2s` paste guard before silent Live Text warmup (preempted instantly on hover/click); explicit **Screenshot OCR / Translate** pre-warms only the worker IPC handshake while dragging a region; and delayed async OCR clipboard writes verify the clipboard sequence number so they never overwrite a newer screenshot."
             ]
           },
           {

@@ -1221,7 +1221,13 @@ bool ClipboardManager::initialize(
                 if (m_internalBypassDepth.load(std::memory_order_acquire) > 0) {
                     return;
                 }
-                if (ev.sequenceNumber == 0 || ev.pngBytes.size() <= 24) {
+                if (ev.sequenceNumber == 0) {
+                    return;
+                }
+                // 无论用户是否启用图片历史记录、是否超体积或命中排除名单，先无条件登记进程内旁路序列号，
+                // 彻底避免 45ms 后本进程 WM_CLIPBOARDUPDATE 回头调用 OpenClipboard 与用户 Ctrl+V 发生锁争抢！
+                m_lastBypassedSeq.store(static_cast<DWORD>(ev.sequenceNumber), std::memory_order_release);
+                if (ev.pngBytes.size() <= 24) {
                     return;
                 }
                 const ClipboardSettings snap = getSettings();
@@ -1233,11 +1239,8 @@ bool ClipboardManager::initialize(
                     return;
                 }
                 if (isExcludedProcessName(ev.sourceApp, snap.excludedApps)) {
-                    m_lastBypassedSeq.store(static_cast<DWORD>(ev.sequenceNumber), std::memory_order_release);
                     return;
                 }
-
-                m_lastBypassedSeq.store(static_cast<DWORD>(ev.sequenceNumber), std::memory_order_release);
                 PendingCaptureTask task{};
                 task.kind = 1; // Image
                 task.rawPngBytes = ev.pngBytes;

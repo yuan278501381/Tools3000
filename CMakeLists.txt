@@ -381,6 +381,7 @@ add_custom_command(
     COMMAND "${RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_clipboard_rs -C metadata=tools3000_clipboard_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}" -C opt-level=3 -C panic=abort "${RUST_CLIPBOARD_SRC}" -o "${RUST_CLIPBOARD_LIB}"
     DEPENDS
         "${RUST_CLIPBOARD_SRC}"
+        "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/dedup.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/model.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/storage.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/store.rs"

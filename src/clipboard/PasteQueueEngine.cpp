@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <utility>
 
 namespace tools3000::clipboard {
@@ -238,9 +239,53 @@ size_t PasteQueueEngine::enqueueItems(std::vector<PasteQueueItem> items, bool ap
 }
 
 bool PasteQueueEngine::appendItem(PasteQueueItem item) {
+    // 录制态下，若上游工具（如 Quicker 划词清洗）在短窗内二次写回被去重合并为同一 historyId，
+    // 直接就地刷新队尾预览而非重复追加第二条排队项；手工非录制态添加仍允许自由重复入队。
+    const uint64_t nowTick = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    PasteQueueSnapshot updatedSnap{};
+    bool updatedTailInPlace = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_recording &&
+            item.historyId != 0 &&
+            !m_items.empty() &&
+            m_items.back().historyId == item.historyId &&
+            m_lastRecordedHistoryId == item.historyId &&
+            nowTick >= m_lastRecordedTickMs &&
+            (nowTick - m_lastRecordedTickMs) <= kRapidRecordMergeWindowMs) {
+            auto& tail = m_items.back();
+            tail.kind = item.kind.empty() ? "text" : item.kind;
+            tail.preview = item.preview.empty()
+                ? makeSingleLinePreview(item.inlineText)
+                : makeSingleLinePreview(item.preview);
+            tail.colorHex = item.colorHex;
+            tail.imageWidth = item.imageWidth;
+            tail.imageHeight = item.imageHeight;
+            m_lastRecordedTickMs = nowTick;
+            updatedSnap = buildSnapshotLocked();
+            updatedTailInPlace = true;
+        }
+    }
+    if (updatedTailInPlace) {
+        notifyObserver(updatedSnap);
+        return true;
+    }
+
+    const uint64_t histId = item.historyId;
     std::vector<PasteQueueItem> batch;
     batch.push_back(std::move(item));
-    return enqueueItems(std::move(batch), true) > 0;
+    const bool ok = enqueueItems(std::move(batch), true) > 0;
+    if (ok && histId != 0) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_recording) {
+            m_lastRecordedHistoryId = histId;
+            m_lastRecordedTickMs = nowTick;
+        }
+    }
+    return ok;
 }
 
 size_t PasteQueueEngine::enqueueSplitLines(std::string_view rawTextUtf8, bool append) {

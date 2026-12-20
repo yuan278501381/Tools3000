@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace tools3000::ocr {
@@ -61,6 +62,9 @@ public:
 
     /// 主动关闭当前驻留的 OCR Worker 子进程（模型卸载、切换档位、删模型、宿主退出时调用）
     void shutdownWorker();
+
+    /// 显式进入 OCR/翻译框选时异步预拉起独立 Worker 进程并完成命名管道握手（零提前编译模型桶，对纯截图 0 开销）
+    void prewarmAsync();
 
     /// 查询当前是否仍有存活的 OCR Worker 子进程（供测试与监控观测）
     bool isWorkerRunning() const;
@@ -127,6 +131,10 @@ private:
     bool m_testOverrideEnabled = false;
     std::filesystem::path m_testWorkerExePath;
     int m_idleSecondsOverride = 0;
+
+    std::mutex m_prewarmMutex;
+    std::jthread m_prewarmThread;
+    std::atomic<bool> m_prewarmInFlight{false};
 };
 
 } // namespace tools3000::ocr

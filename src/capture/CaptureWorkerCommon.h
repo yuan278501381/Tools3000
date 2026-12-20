@@ -57,6 +57,7 @@ namespace Constants {
     inline constexpr DWORD kWorkerGracefulExitWaitMs    = 4000;
     inline constexpr int   kLowRamOcrWorkerSoftTrimSeconds  = 45;   // 低内存(<16GB)或 RDP 阶段 1 软修剪周期 45s
     inline constexpr int   kDefaultOcrWorkerSoftTrimSeconds = 90;   // 阶段 1: >=16GB 物理机闲置 90s 执行软修剪 (DXGI Trim + 工作集收缩)，兼顾连续截图不换页与及时瘦身
+    inline constexpr uint32_t kPostCompileOcrSoftTrimMs     = 2000; // 冷启首次编译 DirectML/WinML Session 完成后 2s 即时软修剪，立刻归还编译期 1GB+ 瞬态上传/暂存堆，同时保留全部已编译热桶
     inline constexpr int   kDefaultOcrWorkerIdleSeconds     = 300;  // 阶段 2: 16GB 级桌面机默认闲置 5 分钟优雅退出，及时归还 DirectML 独显与提交内存
     inline constexpr int   kHighRamOcrWorkerIdleSeconds     = 300;  // 阶段 2: 32GB+ 桌面机默认闲置 5 分钟优雅退出（告别 15 分钟死锁 1.4GB+ 独显）
     inline constexpr int   kAutoExitPolicyOcrIdleCapSeconds = 90;   // 「智能退场归零 (auto_exit)」内存策略下的 OCR Worker 退场封顶（90s 内 100% 释放显存与提交）

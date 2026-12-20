@@ -2091,7 +2091,15 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     cv::imencode(".png", clipboardCopy, pinSharedPng, {cv::IMWRITE_PNG_COMPRESSION, 1});
                 }
                 const std::vector<uint8_t>* preEncoded = pinSharedPng.empty() ? nullptr : &pinSharedPng;
-                ClipboardUtils::copyImageToClipboard(clipboardCopy, L"", nullptr, &reg, padX, padY, preEncoded);
+                const bool pinCopiedOk =
+                    ClipboardUtils::copyImageToClipboard(clipboardCopy, L"", nullptr, &reg, padX, padY, preEncoded);
+                if (!pinCopiedOk) {
+                    LOG_WARN("CaptureInputCommands: pin auto-copy to clipboard failed; scheduling background retry");
+                    ScreenCapture::instance().scheduleClipboardCopyRetry(
+                        clipboardCopy, L"", &reg, padX, padY, pinSharedPng,
+                        /*recordedHistory=*/(cfgCopyToClipboard || cfgSaveToFile),
+                        /*emitSuccessToast=*/false);
+                }
                 if (clipboardCopy.data != cropped.data) {
                     pinSharedPng.clear();
                 }

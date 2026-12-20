@@ -5646,3 +5646,62 @@ TEST(OcrWorkbenchDocumentTest, ImmutableDraftRowProvenanceSmartCleanUndoRedoAndT
     EXPECT_FALSE(renderedSplit.empty());
     win.cleanup();
 }
+
+TEST(OcrProbeCacheTest, RoundTripSignatureMismatchAndInvalidate) {
+    using namespace tools3000::ocr;
+    namespace fs = std::filesystem;
+
+    const fs::path tempDir =
+        fs::temp_directory_path() /
+        (L"tools3000_ocr_probe_cache_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(tempDir, ec);
+    ASSERT_TRUE(fs::create_directories(tempDir, ec) || fs::exists(tempDir));
+    const fs::path cachePath = tempDir / L"ocr_gpu_probe_cache.json";
+
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ignored;
+            fs::remove_all(dir, ignored);
+        }
+    } cleanup{tempDir};
+
+    OcrGpuProbeSignatureInput in{};
+    in.vendorId = 0x10DE;
+    in.deviceId = 0x2684;
+    in.luidLow = 0x00010203u;
+    in.luidHigh = 0;
+    in.driverVersionQuad = 0x001F0000000F1234ll;
+    in.dedicatedVramBytes = 8ull * 1024ull * 1024ull * 1024ull;
+    in.engineGeneration = "ppocrv5";
+    in.modelTier = "balanced";
+    in.detFileBytes = 4800000;
+    in.detMtimeTicks = 123456789;
+    in.recFileBytes = 12000000;
+    in.recMtimeTicks = 987654321;
+
+    const std::string sigA = OcrProbeCache::buildSignature(in);
+    EXPECT_FALSE(OcrProbeCache::loadIfMatches(sigA, cachePath).has_value());
+
+    // 1. 写入并原样命中（含 supportsBatchEval 状态往返）
+    ASSERT_TRUE(OcrProbeCache::save({sigA, false}, cachePath));
+    const auto hit = OcrProbeCache::loadIfMatches(sigA, cachePath);
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_EQ(hit->signature, sigA);
+    EXPECT_FALSE(hit->supportsBatchEval);
+
+    // 2. 显卡驱动升级或模型文件更新后签名失配，必须自动穿透重新探针
+    auto drvUpdated = in;
+    drvUpdated.driverVersionQuad += 1;
+    EXPECT_FALSE(OcrProbeCache::loadIfMatches(OcrProbeCache::buildSignature(drvUpdated), cachePath).has_value());
+
+    auto modelUpdated = in;
+    modelUpdated.recFileBytes += 1024;
+    EXPECT_FALSE(OcrProbeCache::loadIfMatches(OcrProbeCache::buildSignature(modelUpdated), cachePath).has_value());
+
+    // 3. 运行期 GPU 异常拉黑调用 invalidate() 后，本地凭据必须立即删除失效
+    OcrProbeCache::invalidate(cachePath);
+    EXPECT_FALSE(fs::exists(cachePath, ec));
+    EXPECT_FALSE(OcrProbeCache::loadIfMatches(sigA, cachePath).has_value());
+}

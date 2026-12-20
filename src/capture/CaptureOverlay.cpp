@@ -2133,22 +2133,42 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         !editPinnedCb && !editPinnedMarkupCb && !editLongCb &&
         completion.action != CaptureCompletionAction::SaveAs &&
         completion.action != CaptureCompletionAction::Pin;
-    if (shouldRestoreForeground) {
-        restoreFullscreenForeground(prevFg, prevWasFullscreen);
-    }
 
-    if (m_hwnd) {
-        tools3000::core::accessibility::hideOverlay(m_hwnd);
-        ShowWindow(m_hwnd, SW_HIDE);
-    }
+    auto visualReleased = std::make_shared<bool>(false);
+    auto releaseVisualAndFocus = [this, visualReleased, shouldRestoreForeground, prevFg, prevWasFullscreen]() {
+        if (*visualReleased) return;
+        *visualReleased = true;
+        if (shouldRestoreForeground) {
+            restoreFullscreenForeground(prevFg, prevWasFullscreen);
+        }
+        if (m_hwnd) {
+            tools3000::core::accessibility::hideOverlay(m_hwnd);
+            ShowWindow(m_hwnd, SW_HIDE);
+        }
+        if (shouldRestoreForeground) {
+            restoreFullscreenForeground(prevFg, prevWasFullscreen);
+        }
+    };
 
-    if (shouldRestoreForeground) {
-        restoreFullscreenForeground(prevFg, prevWasFullscreen);
+    // 常规确认/复制/快捷保存（非录屏/另存为/贴图/二次编辑）将「藏窗还焦点」回调交给交付管线：
+    // 交付管线优先在归还前台焦点前毫秒级完成剪贴板写入，随后立即隐藏覆盖层并还焦点，最后再落盘与记历史，
+    // 物理消除「遮罩刚消失用户立刻 Ctrl+V 却还没写入剪贴板」的时间窗竞态！
+    const bool deferHideUntilClipboardReady =
+        (mode != OverlayMode::RecordRegion) &&
+        !editPinnedCb && !editPinnedMarkupCb && !editLongCb &&
+        static_cast<bool>(cb) &&
+        completion.action != CaptureCompletionAction::SaveAs &&
+        completion.action != CaptureCompletionAction::Pin;
+
+    if (deferHideUntilClipboardReady) {
+        completion.onReadyToHideOverlay = releaseVisualAndFocus;
+    } else {
+        releaseVisualAndFocus();
     }
 
     // 阶段 2 & 3 (资源清理与业务交付):
     // - 录屏选区模式：先销毁选区覆盖层并跳过 trimWorkingSet（防止热启动瞬间缺页抖动吞噬倒计时动画），随后立即启动录屏与 60FPS 倒计时圆盘；
-    // - 常规截图模式：同步执行剪贴板/落盘交付后，在冷路径销毁覆盖层并主动修剪物理工作集。
+    // - 常规截图模式：先写剪贴板 -> 立即藏窗还焦点 -> 落盘与记历史 -> 销毁覆盖层并修剪工作集。
     if (mode == OverlayMode::RecordRegion) {
         const RecordSetupOptions recordSetupSnapshot = m_state.recordSetup;
         cropped.release();
@@ -2159,6 +2179,8 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         if (!editPinnedCb && !editPinnedMarkupCb && !editLongCb) {
             if (cb) cb(region, cropped, completion);
         }
+        // 幂等兜底：无论交付回调走了哪条分支，确保覆盖层与焦点必已释放
+        releaseVisualAndFocus();
         if (editPinnedCb && !cropped.empty()) {
             editPinnedCb(cropped);
         }
