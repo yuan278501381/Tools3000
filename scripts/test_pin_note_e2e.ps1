@@ -343,7 +343,12 @@ try {
     $popupHwnd = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_PinNotePopup" -TimeoutMs 4000
     if ($popupHwnd -eq [IntPtr]::Zero) { throw "[FAIL] 按下 F2 后备注编辑浮窗 Tools3000_PinNotePopup 未弹出！" }
 
+    # 防回退断言：备注弹窗打开后鼠标在贴图本体上微移，绝不允许悬停获焦抢走备注框焦点或重新拉出外部浮条
+    [void][PinNoteE2E]::SetCursorPos($cx + 8, $cy + 6)
     Start-Sleep -Milliseconds 180
+    if (-not [PinNoteE2E]::IsWindowVisible($popupHwnd)) {
+        throw "[FAIL] 贴图备注浮窗在鼠标悬停微移后被异常关闭（存在悬停抢焦回归）！"
+    }
     $barDuring = [PinNoteE2E]::FindByClassForProcess("Tools3000_PinFloatingBarWindow", $targetPid, $true)
     if ($barDuring -ne [IntPtr]::Zero) {
         throw "[FAIL] 贴图备注浮窗打开期间，外部工具栏 Tools3000_PinFloatingBarWindow 仍处于可见状态（存在遮挡风险）！"

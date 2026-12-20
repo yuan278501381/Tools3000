@@ -1614,6 +1614,7 @@ void PinWindow::focusWindow() {
 }
 
 void PinWindow::focusWindowPreserveZOrder() {
+    if (PinNotePopup::instance().isOpen()) return;
     focusWindowInternal(/*raiseZOrder=*/false);
 }
 

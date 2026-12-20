@@ -13,6 +13,7 @@
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/PinContextMenu.h"
+#include "capture/PinNotePopup.h"
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
@@ -1706,7 +1707,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             const bool isActuallyFocused = self->m_focused && (GetFocus() == hwnd);
             if (!anyPointerDragActive && !isActuallyFocused) {
                 bool transientPopupOpen =
-                    PinContextMenu::instance().isOpen() ||
+                    PinContextMenu::instance().isOpen() || PinNotePopup::instance().isOpen() ||
                     PinGroupBarOverlay::instance().isTransientInteractionActive();
                 if (!transientPopupOpen) {
                     GUITHREADINFO gti{};
