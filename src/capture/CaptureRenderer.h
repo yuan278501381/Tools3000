@@ -16,7 +16,9 @@ namespace tools3000::capture {
 
 class CaptureRenderer {
 public:
-    bool initialize(HWND hwnd, CaptureState& state);
+    static constexpr UINT kLayeredPresentMsg = WM_APP + 0x35;
+
+    bool initialize(HWND hwnd, CaptureState& state, bool useLayeredPerPixelAlpha = false);
     void shutdown();
     /// Release HWND/render-target resources while retaining thread-safe,
     /// device-independent factories for the next capture.
@@ -24,11 +26,31 @@ public:
     bool updateDpiScale(float scale);
     void applyThemeColors();
     void invalidateDisplayPalette() { m_displayPalette.invalidate(); invalidate(); }
+    bool isLayeredPerPixelAlpha() const noexcept { return m_useLayeredDcTarget; }
+    void clearLayeredPresentPosted() noexcept { m_layeredPresentPosted = false; }
+
+    /// 纯静态几何算法：计算非模态贴图编辑分层透明窗本帧可见内容包围盒与需要提交的脏矩形（可供单元测试直接验证）
+    static RECT computeLayeredDirtyRect(
+        const CaptureState& state,
+        int surfaceW,
+        int surfaceH,
+        const RECT& prevDirtyRect,
+        bool hasPrevDirty,
+        const D2D1_RECT_F* toastRect = nullptr,
+        RECT* outCurrentBounds = nullptr) noexcept;
     
     void render(CaptureState& state);
     void invalidate() {
         m_needsRender = true;
-        if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (!m_hwnd) return;
+        if (m_useLayeredDcTarget) {
+            if (!m_layeredPresentPosted) {
+                m_layeredPresentPosted = true;
+                PostMessageW(m_hwnd, kLayeredPresentMsg, 0, 0);
+            }
+        } else {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
     }
     bool needsRender() const { return m_needsRender; }
     void clearNeedsRender() { m_needsRender = false; }
@@ -48,9 +70,14 @@ public:
     bool isElementDragSpriteActive(uint32_t elementId = 0) const noexcept;
 
 public:
-    ID2D1HwndRenderTarget* getRenderTarget() const { return m_renderTarget.Get(); }
+    ID2D1RenderTarget* getRenderTarget() const { return m_renderTarget.Get(); }
 private:
     bool createRenderResources(CaptureState& state);
+    bool ensureLayeredSurface(int width, int height) noexcept;
+    void releaseLayeredSurface() noexcept;
+    bool beginLayeredFrame(CaptureState& state) noexcept;
+    HRESULT commitLayeredFrame(const CaptureState& state) noexcept;
+    void drawModelessPinBackdrop(const D2D1_RECT_F& selRect, CaptureState& state);
     bool createTextFormatsForScale(float scale);
 
     void drawCollage(CaptureState& state);
@@ -137,7 +164,21 @@ private:
     bool m_markupCacheDirty = true;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
-    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_renderTarget;
+    Microsoft::WRL::ComPtr<ID2D1RenderTarget> m_renderTarget;
+    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_hwndRenderTarget;
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcRenderTarget;
+    bool m_useLayeredDcTarget = false;
+    bool m_layeredPresentPosted = false;
+    bool m_layeredHasPresentedOnce = false;
+    HDC m_layeredDc = nullptr;
+    HBITMAP m_layeredDib = nullptr;
+    HGDIOBJ m_layeredOldBmp = nullptr;
+    uint8_t* m_layeredBits = nullptr;
+    int m_layeredW = 0;
+    int m_layeredH = 0;
+    RECT m_lastLayeredDirtyRect{};
+    bool m_hasLastLayeredDirty = false;
+    D2D1_RECT_F m_lastFloatingToastRect{};
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_screenBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_blurredBackdropBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_markupCacheBitmap;

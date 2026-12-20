@@ -14,6 +14,7 @@
 #include "capture/CaptureOverlay.h"
 #include "capture/PinContextMenu.h"
 #include "capture/PinNotePopup.h"
+#include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
@@ -649,7 +650,6 @@ bool PinWindow::copyPinImageWithFeedback() {
 }
 
 void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bool shiftHeld) {
-    if (handleInlineAnnotateToolbarCommand(btnId)) return;
     if (m_folded) return;
     if (btnId >= kPinBtnQrBadgeBase) {
         copyQrCodeText(static_cast<size_t>(btnId - kPinBtnQrBadgeBase));
@@ -980,7 +980,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_hoverFold || self->m_hoverRotate || self->m_hoverInvert ||
                     self->m_hoverEdit || self->m_hoverText || self->m_hoverTranslate ||
                     self->m_hoverCopy || self->m_hoverSave || self->m_hoverClose;
-                if (self->handleInlineAnnotateSetCursor(hoverAnyBtn)) return TRUE;
                 if (self->m_editingTextReplaceIdx >= 0 && !hoverAnyBtn) {
                     if (self->m_isDraggingReplacePos || self->m_hoverReplaceDragHandle) {
                         SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
@@ -1040,8 +1039,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_dragThresholdExceeded = false;
             self->m_pendingCtrlDragOut = false;
             self->m_isDragging = false;
-
-            if (self->handleInlineAnnotateMouseDown(hwnd, clickX, clickY)) return 0;
 
             // 局部二次裁剪模式：左键拖拽框选裁剪区域
             if (self->m_cropMode && !self->m_folded) {
@@ -1311,7 +1308,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
 
         case WM_CHAR: {
-            if (self && self->handleInlineAnnotateChar(static_cast<wchar_t>(wParam))) return 0;
             if (self && self->m_editingTextReplaceIdx >= 0) {
                 if (self->handleTextReplaceChar(static_cast<wchar_t>(wParam))) {
                     return 0;
@@ -1342,10 +1338,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool alt = (msg == WM_SYSKEYDOWN) || ((GetKeyState(VK_MENU) & 0x8000) != 0);
-            bool inlinePassDefProc = false;
-            if (self->handleInlineAnnotateKeyDown(wParam, ctrl, shift, alt, inlinePassDefProc)) {
-                return inlinePassDefProc ? DefWindowProcW(hwnd, msg, wParam, lParam) : 0;
-            }
             if (self->m_editingTextReplaceIdx >= 0) {
                 if (self->handleTextReplaceKeyDown(wParam, ctrl, shift, alt)) {
                     return 0;
@@ -1597,9 +1589,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_MOUSEMOVE: {
             if (!self) break;
-            if (self->handleInlineAnnotateMouseMove(hwnd, wParam, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) {
-                return 0;
-            }
             if (self->m_cropMode) {
                 const int cx = GET_X_LPARAM(lParam);
                 const int cy = GET_Y_LPARAM(lParam);
@@ -2531,7 +2520,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (self) {
                 const int upX = GET_X_LPARAM(lParam);
                 const int upY = GET_Y_LPARAM(lParam);
-                if (self->handleInlineAnnotateMouseUp(hwnd, upX, upY)) return 0;
                 if (self->m_pressedTranslateBarBtn != PinTranslateBarButton::None) {
                     const PinTranslateBarButton pressedBarBtn = self->m_pressedTranslateBarBtn;
                     self->m_pressedTranslateBarBtn = PinTranslateBarButton::None;
@@ -2820,6 +2808,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 RECT wr{};
                 if (GetWindowRect(hwnd, &wr)) {
                     PinFloatingBarWindow::instance().syncOwnerPosition(hwnd, wr);
+                    PinNoteCaptionWindow::instance().syncOwnerPosition(hwnd, wr);
                     PinBorderChromeWindow::instance().syncOwnerPosition(hwnd, wr);
                 }
                 const auto* wp = reinterpret_cast<const WINDOWPOS*>(lParam);
@@ -2839,6 +2828,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_NCDESTROY: {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
+            PinNoteCaptionWindow::instance().removeOwner(hwnd);
             PinBorderChromeWindow::instance().removeOwner(hwnd);
             if (self) {
                 self->stopZoomAnimation(false);

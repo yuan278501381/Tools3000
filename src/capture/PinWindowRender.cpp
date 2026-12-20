@@ -18,6 +18,7 @@
 #include "capture/PinInputController.h"
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/PinNotePopup.h"
+#include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
@@ -1554,34 +1555,10 @@ void PinWindow::render() {
         m_btnGroupBadgeRect = {};
         m_btnCardQuickCopyRect = {};
         m_btnCardSelectTextRect = {};
-        // 4.5 原地非模态二次标注态 (Issue #155)：零全屏暗幕、贴图外围亮起主题编辑边框、
-        //     外置微晶浮条常驻贴靠下方/自动避让，鼠标移出贴图可随时照常浏览操作其他任意窗口
-        if (m_inlineAnnotator.isActive()) {
-            m_inlineAnnotator.renderOverlay(
-                m_renderTarget.Get(), m_dwriteFactory.Get(), m_markupElements,
-                size.width, size.height, m_origWidth, m_origHeight, curDpiScale);
-            const bool isZh = tools3000::core::isUiLanguageChinese();
-            externalBarReq.kind = PinFloatingBarKind::InlineAnnotationToolbar;
-            externalBarReq.sticky = true;
-            externalBarReq.preferAbove = false;
-            externalBarReq.items = m_inlineAnnotator.buildFloatingBarItems(
-                isZh, !m_pinUndoStack.empty(), !m_pinRedoStack.empty());
-            // 绘制精致的编辑态主题微光内描边提示当前正在原地标注
-            ComPtr<ID2D1SolidColorBrush> editRimBr;
-            m_renderTarget->CreateSolidColorBrush(
-                D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.88f),
-                editRimBr.GetAddressOf());
-            if (editRimBr) {
-                const float rw = (std::max)(1.5f, 2.0f * curDpiScale);
-                m_renderTarget->DrawRectangle(
-                    D2D1::RectF(rw * 0.5f, rw * 0.5f, size.width - rw * 0.5f, size.height - rw * 0.5f),
-                    editRimBr.Get(), rw);
-            }
-        }
 
         if (externalBarReq.kind == PinFloatingBarKind::Hidden &&
             m_isHovering && m_hoverAlpha > 0.05f && !m_isSelectingText && !m_isDragging &&
-            !m_cropMode && !m_resizeDrag.active() && m_editingTextReplaceIdx < 0 && !m_inlineAnnotator.isActive()) {
+            !m_cropMode && !m_resizeDrag.active() && m_editingTextReplaceIdx < 0) {
             const PinHoverToolbarOptions tbOpts = configuredHoverToolbarOptions();
             const bool translateActive = isShowingTranslation() || isTranslationInFlight();
             const bool isZh = tools3000::core::isUiLanguageChinese();
@@ -1620,18 +1597,18 @@ void PinWindow::render() {
                 externalBarReq.items.push_back(std::move(div));
             }
 
-            // 0.5 自定义备注微胶囊/快捷按钮（有备注显示截断胶囊点击速改，无备注显示轻量图标按钮）
+            // 0.5 自定义备注快捷按钮（永远保持纯图标紧凑对称，绝不把长备注文字塞进顶部工具条；备注内容独立展示于贴图正下方）
             {
                 PinFloatingBarItem noteItem{};
                 noteItem.commandId = kPinBtnNote;
                 noteItem.icon = CaptureIconId::ToolPen;
                 noteItem.hasIcon = true;
                 if (!m_noteUtf8.empty()) {
-                    std::wstring noteW = tools3000::core::WinUtils::utf8ToWstring(m_noteUtf8);
-                    if (noteW.size() > 10) noteW = noteW.substr(0, 10) + L"…";
-                    noteItem.label = std::move(noteW);
+                    std::wstring notePreview = tools3000::core::WinUtils::utf8ToWstring(m_noteUtf8);
+                    if (notePreview.size() > 36) notePreview = notePreview.substr(0, 36) + L"…";
                     noteItem.isActive = true;
-                    noteItem.tooltip = tools3000::core::trWCstrFor(isZh, L"编辑备注 (F2) · 保存/拖出将优先按此命名", L"Edit Note (F2) · Used as export filename");
+                    noteItem.tooltip = std::wstring(tools3000::core::trWCstrFor(isZh, L"编辑备注 (F2)", L"Edit Note (F2)")) +
+                                       L" · " + notePreview;
                 } else {
                     noteItem.tooltip = tools3000::core::trWCstrFor(isZh, L"添加备注 (F2)", L"Add Note (F2)");
                 }
@@ -2439,6 +2416,33 @@ void PinWindow::render() {
         PinFloatingBarWindow::instance().showOrUpdate(externalBarReq);
     } else if (m_hwnd) {
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    }
+
+    // 贴图正下方独立微晶备注字幕胶囊（零遮挡图像、不撑胖顶部工具栏、点击原地编辑、截屏自动隐身）
+    if (m_hwnd && hasVisibleWinRc && !m_folded && !m_noteUtf8.empty() && !notePopupOwned && !m_cropMode) {
+        PinNoteCaptionRequest capReq{};
+        capReq.ownerHwnd = m_hwnd;
+        capReq.pinScreenRect = currentWinRc;
+        capReq.noteUtf8 = m_noteUtf8;
+        capReq.dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
+        capReq.isDarkTheme = pal.isDark;
+        if (PinFloatingBarWindow::instance().isVisibleFor(m_hwnd)) {
+            capReq.hasFloatingBarAvoid = true;
+            capReq.floatingBarScreenRect = PinFloatingBarWindow::instance().panelScreenRect();
+        }
+        std::weak_ptr<PinWindow> capWeakSelf;
+        try {
+            capWeakSelf = weak_from_this();
+        } catch (const std::bad_weak_ptr&) {
+        }
+        capReq.onClickEdit = [capWeakSelf]() {
+            if (auto p = capWeakSelf.lock(); p && p->isAlive()) {
+                p->openNoteEditor();
+            }
+        };
+        PinNoteCaptionWindow::instance().showOrUpdate(capReq);
+    } else if (m_hwnd) {
+        PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     }
 }
 

@@ -5,10 +5,10 @@
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 42
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/PinNotePopup.h, src/capture/PinNotePopup.cpp, src/capture/PinWindowRender.cpp, src/capture/PinFloatingBarWindow.cpp, src/capture/PinWindowNote.cpp, scripts/test_pin_note_e2e.ps1
+# @t3k-e2e-paths: src/capture/PinNotePopup.h, src/capture/PinNotePopup.cpp, src/capture/PinNoteCaptionWindow.h, src/capture/PinNoteCaptionWindow.cpp, src/capture/PinWindowInlineAnnotate.cpp, src/capture/CaptureOverlay.cpp, src/capture/CaptureRenderer.cpp, src/capture/PinWindowRender.cpp, src/capture/PinFloatingBarWindow.cpp, src/capture/PinWindowNote.cpp, scripts/test_pin_note_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
-# @t3k-e2e-desc: 贴图备注避让外部工具栏零遮挡 + 跨进程前景获焦真实打字持久化闭环 E2E
+# @t3k-e2e-desc: 贴图备注现代弹窗与正下方字幕胶囊 + 非模态复用 F1 截屏工具栏穿透交互全闭环 E2E
 # -----------------------------------------------------------------------------
 param(
     [string]$ExePath = ""
@@ -310,7 +310,7 @@ try {
     $msgWnd = [PinNoteE2E]::FindMessageWindowForProcess($targetPid)
     if ($msgWnd -eq [IntPtr]::Zero) { throw "[ERROR] 未找到待测实例主消息窗口。" }
 
-    Write-Host "[1/4] 触发截图并一键贴图置顶..." -ForegroundColor Cyan
+    Write-Host "[1/6] 触发截图并一键贴图置顶..." -ForegroundColor Cyan
     [void][PinNoteE2E]::PostMessageW($msgWnd, [PinNoteE2E]::WM_HOTKEY, [IntPtr]$hkId, [IntPtr]::Zero)
     $overlay = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_CaptureOverlay" -TimeoutMs 5000
     if ($overlay -eq [IntPtr]::Zero) { throw "[FAIL] 截图覆盖层未出现。" }
@@ -324,7 +324,7 @@ try {
     [void][PinNoteE2E]::GetWindowRect($pinHwnd, [ref]$pinRc)
     Write-Host "[OK] 贴图窗口已就绪: ($($pinRc.Left), $($pinRc.Top)) - ($($pinRc.Right), $($pinRc.Bottom))" -ForegroundColor Green
 
-    Write-Host "[2/4] 悬停贴图唤出外部浮条，随后按 F2 唤出贴图备注编辑器..." -ForegroundColor Cyan
+    Write-Host "[2/6] 悬停贴图唤出外部浮条，随后按 F2 唤出贴图备注编辑器..." -ForegroundColor Cyan
     $cx = [int](($pinRc.Left + $pinRc.Right) / 2)
     $cy = [int](($pinRc.Top + $pinRc.Bottom) / 2)
     [void][PinNoteE2E]::SetCursorPos($cx, $cy)
@@ -362,7 +362,7 @@ try {
     }
     Write-Host "[OK] 备注浮窗零遮挡 (外部浮条已自动收起) 且 100% 拿到前景焦点！" -ForegroundColor Green
 
-    Write-Host "[3/4] 发送真实 SendInput 键盘流键入 'NoteE2E_712' 并按 Enter 提交..." -ForegroundColor Cyan
+    Write-Host "[3/6] 发送真实 SendInput 键盘流键入 'NoteE2E_712' 并按 Enter 提交..." -ForegroundColor Cyan
     $sentCount = [PinNoteE2E]::TypeUnicodeString("NoteE2E_712")
     Start-Sleep -Milliseconds 100
     $liveTyped = [PinNoteE2E]::ReadFirstEditChildText($popupHwnd)
@@ -382,7 +382,20 @@ try {
     }
     if (-not $closed) { throw "[FAIL] 按下 Enter 提交后，贴图备注浮窗未关闭！" }
 
-    Write-Host "[4/4] 再次按 F2 复查备注持久化回显..." -ForegroundColor Cyan
+    Write-Host "[4/6] 校验贴图正下方独立备注字幕胶囊 (Tools3000_PinNoteCaptionWindow) 及回读持久化..." -ForegroundColor Cyan
+    $captionHwnd = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_PinNoteCaptionWindow" -TimeoutMs 4000
+    if ($captionHwnd -eq [IntPtr]::Zero) {
+        throw "[FAIL] 备注保存后，贴图正下方独立备注字幕胶囊 Tools3000_PinNoteCaptionWindow 未显现！"
+    }
+    $capRc = New-Object PinNoteE2E+RECT
+    [void][PinNoteE2E]::GetWindowRect($captionHwnd, [ref]$capRc)
+    Write-Host "[INFO] 下方字幕胶囊位置: ($($capRc.Left), $($capRc.Top)) - ($($capRc.Right), $($capRc.Bottom)) vs 贴图底边=$($pinRc.Bottom)" -ForegroundColor Gray
+    # 贴图在屏幕中央时字幕胶囊必须严格显示在贴图下方（而非顶在工具栏上）
+    if (($capRc.Top + $capRc.Bottom) / 2 -lt $pinRc.Bottom) {
+        throw "[FAIL] 贴图备注字幕胶囊未落在贴图正下方！"
+    }
+    Write-Host "[OK] 贴图正下方独立微晶备注字幕胶囊落位精准！" -ForegroundColor Green
+
     [void][PinNoteE2E]::SetCursorPos($cx, $cy)
     Start-Sleep -Milliseconds 120
     [PinNoteE2E]::TapVirtualKey(0x71)
@@ -395,6 +408,87 @@ try {
         throw "[FAIL] 备注回读校验失败！期望 'NoteE2E_712'，实际 '$readBack'"
     }
     Write-Host "[OK] 贴图备注真实键入与回读闭环 100% 验证通过 (note='$readBack')！" -ForegroundColor Green
+
+    Write-Host "[5/6] 验证贴图非模态二次标注 (按 E) 复用 F1 截屏工具栏与透明区域穿透交互..." -ForegroundColor Cyan
+    # 先在屏幕左上角放一个真实背后窗口，验证非模态标注期间点击透明桌面区域可穿透并激活背后窗口且标注窗不关闭
+    $behindForm = New-Object System.Windows.Forms.Form
+    $behindForm.Text = "Tools3000_ModelessPinBehindWindow"
+    $behindForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $behindForm.Location = New-Object System.Drawing.Point(40, 40)
+    $behindForm.Size = New-Object System.Drawing.Size(240, 180)
+    $behindForm.Show()
+    $behindForm.BringToFront()
+    [void][PinNoteE2E]::SetForegroundWindow($behindForm.Handle)
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 120
+    $behindHandle = $behindForm.Handle
+    $behindRc = New-Object PinNoteE2E+RECT
+    [void][PinNoteE2E]::GetWindowRect($behindHandle, [ref]$behindRc)
+    $behindClickX = [int](($behindRc.Left + $behindRc.Right) / 2)
+    $behindClickY = [int](($behindRc.Top + $behindRc.Bottom) / 2)
+
+    # 点回贴图并单按 E 进入非模态二次标注
+    [void][PinNoteE2E]::SetCursorPos($cx, $cy)
+    Start-Sleep -Milliseconds 60
+    [PinNoteE2E]::mouse_event([PinNoteE2E]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 25
+    [PinNoteE2E]::mouse_event([PinNoteE2E]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 120
+    [PinNoteE2E]::TapVirtualKey(0x45) # E -> PinShortcutAction::EditMarkup
+
+    $editOverlay = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_CaptureOverlay" -TimeoutMs 5000
+    if ($editOverlay -eq [IntPtr]::Zero) {
+        $behindForm.Close()
+        throw "[FAIL] 贴图按 E 后未唤起完整 F1 工具栏宿主 Tools3000_CaptureOverlay！"
+    }
+    Start-Sleep -Milliseconds 220
+
+    # 验证进入标注后原贴图与下方备注条已隐身，无重影
+    if ([PinNoteE2E]::IsWindowVisible($pinHwnd)) {
+        $behindForm.Close()
+        throw "[FAIL] 进入非模态二次标注后原 Tools3000_PinWindow 仍可见（存在双层重影）！"
+    }
+
+    # 点击左上角背后窗口中心（覆盖层透明区域），断言操作系统原生穿透激活背后窗且非模态标注窗绝不关闭
+    [void][PinNoteE2E]::SetCursorPos($behindClickX, $behindClickY)
+    Start-Sleep -Milliseconds 80
+    [PinNoteE2E]::mouse_event([PinNoteE2E]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 30
+    [PinNoteE2E]::mouse_event([PinNoteE2E]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 180
+
+    $fgAfterOutsideClick = [PinNoteE2E]::GetForegroundWindow()
+    $fgAfterCls = New-Object System.Text.StringBuilder 128
+    if ($fgAfterOutsideClick -ne [IntPtr]::Zero) { [void][PinNoteE2E]::GetClassNameW($fgAfterOutsideClick, $fgAfterCls, $fgAfterCls.Capacity) }
+    Write-Host "[INFO] 外部透明区点击后前景诊断: fg=$fgAfterOutsideClick($($fgAfterCls.ToString())) vs behind=$behindHandle vs editOverlay=$editOverlay" -ForegroundColor Gray
+    # 验证点击透明区绝未被 editOverlay 拦截，而是真实穿透并激活了背后外部窗口（无论是 behindForm 还是其他桌面应用窗）
+    if ($fgAfterOutsideClick -eq [IntPtr]::Zero -or $fgAfterOutsideClick -eq $editOverlay) {
+        $behindForm.Close()
+        throw "[FAIL] 点击非模态二次标注外部透明区域被覆盖层拦截，未能穿透激活外部窗口！fg=$fgAfterOutsideClick($($fgAfterCls.ToString())), editOverlay=$editOverlay"
+    }
+    if (-not [PinNoteE2E]::IsWindowVisible($editOverlay)) {
+        $behindForm.Close()
+        throw "[FAIL] 点击背后窗口后非模态二次标注窗异常关闭！"
+    }
+    Write-Host "[OK] 透明区域 100% OS 原生穿透并激活背后窗口，同时 F1 标注工具栏保持不关闭！" -ForegroundColor Green
+
+    Write-Host "[6/6] 点回贴图区域按 Enter 确认标注，验证贴图与下方备注条完整恢复..." -ForegroundColor Cyan
+    [void][PinNoteE2E]::SetCursorPos($cx, $cy)
+    Start-Sleep -Milliseconds 80
+    [PinNoteE2E]::mouse_event([PinNoteE2E]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 30
+    [PinNoteE2E]::mouse_event([PinNoteE2E]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 120
+    [PinNoteE2E]::TapVirtualKey(0x0D) # Enter 确认
+
+    $pinRestored = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_PinWindow" -TimeoutMs 4000
+    $capRestored = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_PinNoteCaptionWindow" -TimeoutMs 4000
+    $behindForm.Close()
+    if ($pinRestored -eq [IntPtr]::Zero -or $capRestored -eq [IntPtr]::Zero) {
+        throw "[FAIL] 确认非模态二次标注后贴图或下方备注条未能恢复可见！"
+    }
+    Write-Host "[OK] 贴图非模态二次标注（完整 F1 工具栏 + 透明穿透 + 确认恢复）全闭环 E2E 100% 通过！" -ForegroundColor Green
 
     [void][PinNoteE2E]::PostMessageW($pinHwnd, [PinNoteE2E]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
 } finally {

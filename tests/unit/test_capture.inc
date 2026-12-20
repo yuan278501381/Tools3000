@@ -29099,7 +29099,8 @@ TEST(CollageLayoutEngineTest, VerticalHorizontalGridFreeformRotationAndBackgroun
 }
 
 #include "capture/PinNotePopup.h"
-#include "capture/PinInlineAnnotator.h"
+#include "capture/PinNoteCaptionWindow.h"
+#include "capture/CaptureModelessPinHelper.h"
 
 TEST(PinNotePopupPlacementTest, FiveTierAvoidanceClearsWorkAreaAndFloatingBarWithoutOverlap) {
     using namespace tools3000::capture;
@@ -29137,40 +29138,76 @@ TEST(PinNotePopupPlacementTest, FiveTierAvoidanceClearsWorkAreaAndFloatingBarWit
     EXPECT_GE(rAvoid.top, midAnchor.bottom + gap - 1);
 }
 
-TEST(PinInlineAnnotatorTest, Issue155NonModalDrawingAltDragAndCancelRestore) {
+TEST(PinNoteCaptionPlacementTest, PlacesBelowPinAvoidsBottomBarAndFlipsAboveNearBottomEdge) {
     using namespace tools3000::capture;
 
-    PinInlineAnnotator annotator;
-    std::vector<MarkupElement> elements;
-    MarkupElement initial{};
-    initial.tool = MarkupTool::Rectangle;
-    initial.startPt = {10, 10};
-    initial.endPt = {60, 50};
-    elements.push_back(initial);
+    const RECT work{0, 0, 1920, 1040};
+    const int capW = 240;
+    const int capH = 30;
 
-    annotator.begin(elements);
-    EXPECT_TRUE(annotator.isActive());
+    // 1. 标准居中贴图且无下方障碍：稳稳落在贴图正下方 6 DIP 且水平居中
+    const RECT midPin{600, 300, 960, 560};
+    const auto pBelow = PinNoteCaptionWindow::computeCaptionPlacement(midPin, work, nullptr, capW, capH, 1.0f);
+    EXPECT_TRUE(pBelow.placedBelow);
+    EXPECT_GE(pBelow.panelScreenRect.top, midPin.bottom + 5);
+    EXPECT_EQ(pBelow.panelScreenRect.right - pBelow.panelScreenRect.left, capW);
+    EXPECT_EQ(pBelow.panelScreenRect.bottom - pBelow.panelScreenRect.top, capH);
 
-    // 1. Alt + 左键：无条件放行给 PinWindow 执行贴图平移，让路给背后窗口
-    const auto altOut = annotator.handleMouseDown({40, 40}, 400, 300, 400, 300,
-                                                  /*altHeld=*/true, /*shiftHeld=*/false, elements);
-    EXPECT_TRUE(altOut.allowPinWindowDrag);
+    // 2. 贴图下方已有外置工具条停靠时：自动顺移至浮条下方，0 像素重叠
+    const RECT barBelow{580, 566, 980, 608};
+    const auto pAvoid = PinNoteCaptionWindow::computeCaptionPlacement(midPin, work, &barBelow, capW, capH, 1.0f);
+    RECT inter{};
+    EXPECT_FALSE(IntersectRect(&inter, &pAvoid.panelScreenRect, &barBelow));
+    EXPECT_GE(pAvoid.panelScreenRect.top, barBelow.bottom + 4);
 
-    // 2. 切换矩形工具并拖出一个新矢量矩形
-    bool wantUndo = false, wantRedo = false;
-    (void)annotator.executeToolbarCommand(PinInlineCmd::kToolRect, elements, wantUndo, wantRedo);
-    const auto dOut = annotator.handleMouseDown({100, 80}, 400, 300, 400, 300, false, false, elements);
-    EXPECT_TRUE(dOut.handled);
-    EXPECT_TRUE(dOut.startCapture);
-    (void)annotator.handleMouseMove({220, 180}, 400, 300, 400, 300, true, false, elements);
-    const auto uOut = annotator.handleMouseUp({220, 180}, 400, 300, 400, 300, elements);
-    EXPECT_TRUE(uOut.handled);
-    EXPECT_TRUE(uOut.elementsChanged);
-    EXPECT_EQ(elements.size(), 2u);
+    // 3. 贴图紧贴任务栏底边：下方放不下，自动优雅翻转至贴图正上方
+    const RECT bottomPin{600, 780, 960, 1032};
+    const auto pFlip = PinNoteCaptionWindow::computeCaptionPlacement(bottomPin, work, nullptr, capW, capH, 1.0f);
+    EXPECT_FALSE(pFlip.placedBelow);
+    EXPECT_LE(pFlip.panelScreenRect.bottom, bottomPin.top - 5);
+    EXPECT_GE(pFlip.panelScreenRect.top, work.top);
+}
 
-    // 3. 取消并还原快照：100% 恢复至进入原地标注前的初始列表
-    const auto restored = annotator.cancelAndRestoreSnapshot();
-    EXPECT_FALSE(annotator.isActive());
-    ASSERT_EQ(restored.size(), 1u);
-    EXPECT_EQ(restored[0].startPt.x, 10);
+TEST(CaptureModelessPinEditDirtyRectTest, DirtyRectUnionsPanelsPrevFrameAndOffsetMarkupBaseIsLossless) {
+    using namespace tools3000::capture;
+
+    CaptureState st{};
+    st.modelessPinEdit = true;
+    st.dpiScale = 1.0f;
+    st.dragStart = {200, 150};
+    st.dragEnd = {520, 390};
+    st.pinEditOrigin = {200, 150};
+    st.primaryToolbarRect = D2D1::RectF(180.0f, 404.0f, 760.0f, 444.0f);
+    st.stylePopover.type = StylePopoverType::TextColor;
+    st.stylePopover.popupRect = D2D1::RectF(420.0f, 452.0f, 680.0f, 560.0f);
+    const D2D1_RECT_F toastRc = D2D1::RectF(700.0f, 36.0f, 1180.0f, 76.0f);
+
+    RECT curBounds{};
+    const RECT prevDirty{50, 50, 180, 160};
+    const RECT dirty = modeless_pin_helper::computeLayeredDirtyRect(
+        st, 1920, 1080, prevDirty, /*hasPrevDirty=*/true, &toastRc, &curBounds);
+
+    // 1. 当前包围盒必须完整覆盖贴图选区、F1 主工具栏、样式微面板及顶部 Toast，绝不剪裁
+    EXPECT_LE(curBounds.left, 180);
+    EXPECT_GE(curBounds.right, 1180);
+    EXPECT_LE(curBounds.top, 36);
+    EXPECT_GE(curBounds.bottom, 560);
+
+    // 2. 提交脏矩形必须是上一帧与当前帧的并集，确保贴图平移或面板关闭后零残影
+    EXPECT_LE(dirty.left, 50);
+    EXPECT_LE(dirty.top, 36);
+    EXPECT_GE(dirty.right, 1180);
+    EXPECT_GE(dirty.bottom, 560);
+
+    // 3. 偏移底图提取 1:1 像素无损性：即使贴图已 Alt+拖移至 (200, 150)，局部裁剪坐标精确命中原图像素
+    cv::Mat pinImg(100, 120, CV_8UC3, cv::Scalar(10, 20, 30));
+    pinImg(cv::Rect(20, 10, 40, 30)).setTo(cv::Scalar(44, 128, 222));
+    const cv::Rect subTarget(220, 160, 40, 30);
+    const cv::Mat cropped = cropOffsetMarkupBase(pinImg, POINT{200, 150}, subTarget);
+    ASSERT_EQ(cropped.cols, 40);
+    ASSERT_EQ(cropped.rows, 30);
+    const cv::Vec3b px = cropped.at<cv::Vec3b>(5, 5);
+    EXPECT_EQ(px[0], 44);
+    EXPECT_EQ(px[1], 128);
+    EXPECT_EQ(px[2], 222);
 }

@@ -1768,5 +1768,10 @@
   "Cancel and restore (Esc)": "キャンセルして元に戻す (Esc)",
   "Pin Note (F2)": "ピン留めメモ (F2)",
   "Enter Save · Esc Cancel": "Enter 保存 · Esc キャンセル",
-  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "その場注釈モード · 枠外は通常操作可能 · Alt+ドラッグで移動"
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "その場注釈モード · 枠外は通常操作可能 · Alt+ドラッグで移動",
+  "Modeless Annotate · Click outside to work freely · Alt+Drag to move": "モードレス注釈 · 外部クリックで他ウィンドウ操作 · Alt+ドラッグで移動",
+  "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "モードレスピン注釈。キャプチャツールバーで注釈し、Enter で確定、Esc でキャンセルします。",
+  "Pin Note": "ピンメモ",
+  "Used automatically as export and drag filename": "保存やドラッグ書き出し時のファイル名に自動適用",
+  "Edit Note (F2)": "メモを編集 (F2)"
 }

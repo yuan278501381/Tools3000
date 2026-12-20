@@ -31,6 +31,7 @@
 #include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/CaptureModelessPinHelper.h"
 #include "capture/MarkupTransform2D.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
@@ -889,6 +890,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 cv::Point local = inSelection ? toMarkupPoint(point) : cv::Point{0, 0};
                 const float markupHandleScale = m_state->resolveMarkupHandleScale();
 
+                if (modeless_pin_helper::tryBeginAltDragModelessPin(*m_state, point, inSelection)) {
+                    updateHoverCursor(point);
+                    return 0;
+                }
+
                 // 3. 选区控制点/外框拉伸手柄检测 (优先级高于画布标注元素，彻底解决正在编辑文本时外框手柄被文本框抢占的严重缺陷；
                 //    若光标正直接命中当前激活矩形标注的内角圆角手柄，则将同位圆角优先权让位给激活图元)
                 int cornerIdx = -1;
@@ -925,36 +931,14 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         updateHoverCursor(point);
                         return 0;
                     }
-                    m_state->isAdjustingSelection = true;
-                    m_state->selAdjustHandle = selHit;
-                    m_state->selAdjustLast = point;
-                    m_state->selAdjustStartRect = {
-                        std::min(m_state->dragStart.x, m_state->dragEnd.x),
-                        std::min(m_state->dragStart.y, m_state->dragEnd.y),
-                        std::max(m_state->dragStart.x, m_state->dragEnd.x),
-                        std::max(m_state->dragStart.y, m_state->dragEnd.y)
-                    };
-                    m_state->selAdjustStartDocPt = m_state->screenToDoc(px, py);
-                    m_state->hasSelAdjustStart = true;
-                    m_state->longCanvas.lastSelAdjustDocPt = m_state->selAdjustStartDocPt;
+                    modeless_pin_helper::beginSelectionAdjust(*m_state, selHit, point);
                     updateHoverCursor(point);
                     return 0;
                 }
 
                 // 录屏选区模式下：选区边框带 (HitArea::Body) 用于整体移动录屏选区
                 if (m_state->mode == OverlayMode::RecordRegion && selHit == HitArea::Body) {
-                    m_state->isAdjustingSelection = true;
-                    m_state->selAdjustHandle = HitArea::Body;
-                    m_state->selAdjustLast = point;
-                    m_state->selAdjustStartRect = {
-                        std::min(m_state->dragStart.x, m_state->dragEnd.x),
-                        std::min(m_state->dragStart.y, m_state->dragEnd.y),
-                        std::max(m_state->dragStart.x, m_state->dragEnd.x),
-                        std::max(m_state->dragStart.y, m_state->dragEnd.y)
-                    };
-                    m_state->selAdjustStartDocPt = m_state->screenToDoc(px, py);
-                    m_state->hasSelAdjustStart = true;
-                    m_state->longCanvas.lastSelAdjustDocPt = m_state->selAdjustStartDocPt;
+                    modeless_pin_helper::beginSelectionAdjust(*m_state, HitArea::Body, point);
                     updateHoverCursor(point);
                     return 0;
                 }
@@ -963,18 +947,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     if (m_state->isDrawingMultiPointLine) {
                         finalizeMultiPointLine(true);
                     }
-                    m_state->isAdjustingSelection = true;
-                    m_state->selAdjustHandle = HitArea::Body;
-                    m_state->selAdjustLast = point;
-                    m_state->selAdjustStartRect = {
-                        std::min(m_state->dragStart.x, m_state->dragEnd.x),
-                        std::min(m_state->dragStart.y, m_state->dragEnd.y),
-                        std::max(m_state->dragStart.x, m_state->dragEnd.x),
-                        std::max(m_state->dragStart.y, m_state->dragEnd.y)
-                    };
-                    m_state->selAdjustStartDocPt = m_state->screenToDoc(px, py);
-                    m_state->hasSelAdjustStart = true;
-                    m_state->longCanvas.lastSelAdjustDocPt = m_state->selAdjustStartDocPt;
+                    modeless_pin_helper::beginSelectionAdjust(*m_state, HitArea::Body, point);
                     updateHoverCursor(point);
                     return 0;
                 }
@@ -1400,18 +1373,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             m_state->longCanvas.dragMode = CaptureState::LongCanvasDragMode::PanCanvas;
                             m_state->longCanvas.panLastCursor = point;
                         } else {
-                            m_state->isAdjustingSelection = true;
-                            m_state->selAdjustHandle = HitArea::Body;
-                            m_state->selAdjustLast = point;
-                            m_state->selAdjustStartRect = {
-                                std::min(m_state->dragStart.x, m_state->dragEnd.x),
-                                std::min(m_state->dragStart.y, m_state->dragEnd.y),
-                                std::max(m_state->dragStart.x, m_state->dragEnd.x),
-                                std::max(m_state->dragStart.y, m_state->dragEnd.y)
-                            };
-                            m_state->selAdjustStartDocPt = m_state->screenToDoc(px, py);
-                            m_state->hasSelAdjustStart = true;
-                            m_state->longCanvas.lastSelAdjustDocPt = m_state->selAdjustStartDocPt;
+                            modeless_pin_helper::beginSelectionAdjust(*m_state, HitArea::Body, point);
                         }
                         updateHoverCursor(point);
                         return 0;

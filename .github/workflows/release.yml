@@ -1,14 +1,16 @@
 name: 'Tools3000 Cloud Release & SignPath Pipeline'
 
-# 云端发布与可信代码签名流水线:
-# - 支持 SignPath Foundation (开源免费云端 HSM 代码签名, 测试证书/正式证书双轨切换) 与 Azure Trusted Signing。
-# - 所有提交给 SignPath 的制品均严格由 GitHub-Hosted Runner 从公开源码透明构建，绝不混入本地预编译二进制。
-# - test-signing 模式仅用于 SignPath 测试证书端到端验收，硬性禁止发布到公网 GitHub Releases。
+# 统一云端可信发布流水线（单流程无缝兼容 GitHub SLSA 透明构建与未来 SignPath/Azure 正式证书）：
+# - github-attestation（默认，无正式签名证书阶段使用）：GitHub-Hosted Runner 公开源码透明构建 + 全量单测/静态门禁 +
+#   官方 GitHub SLSA Build Provenance Attestation（`gh attestation verify` 密码学验真）+ 3 步草稿不可变 Release；
+# - release-signing（SignPath / Azure 正式代码签名证书就绪后一键切换，0 改动复用同一条流水线）：
+#   在完全相同的构建/测试/SLSA 溯源流水线上自动叠加两轮公网 CA 代码签名与 `-RequirePublicTrust` 强制验签；
+# - test-signing：仅用于 SignPath 测试证书端到端验收，硬性禁止发布到公网 GitHub Releases。
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release Version (e.g. 1.4.12, leave empty to read VERSION)'
+        description: 'Release Version (e.g. 1.7.12, leave empty to read VERSION)'
         required: false
         default: ''
         type: string
@@ -21,11 +23,12 @@ on:
           - 'x64'
           - 'arm64'
       signing_policy:
-        description: 'SignPath Signing Policy (test-signing for initial verification, release-signing for production)'
+        description: 'Trust & Signing Policy (github-attestation: transparent CI + SLSA; release-signing: SignPath/Azure CA + SLSA; test-signing: SignPath test cert)'
         required: false
-        default: 'release-signing'
+        default: 'github-attestation'
         type: choice
         options:
+          - 'github-attestation'
           - 'release-signing'
           - 'test-signing'
       publish_release:
@@ -43,11 +46,12 @@ permissions:
 
 jobs:
   build-and-verify:
-    name: Build, Sign & Verify (${{ inputs.arch }} · ${{ inputs.signing_policy }})
+    name: Build, Verify & Release (${{ inputs.arch }} · ${{ inputs.signing_policy }})
     runs-on: windows-latest
     permissions:
       contents: write
       id-token: write
+      attestations: write
 
     steps:
       - name: Checkout Source Code
@@ -205,7 +209,11 @@ jobs:
           $TargetVer = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) { $env:INPUT_VERSION.Trim().TrimStart('v') } else { $VersionFromFile }
           $Tag = "v$TargetVer"
           $ArchVal = if ($env:INPUT_ARCH -eq "arm64") { "arm64" } else { "x64" }
-          $PolicyMode = if ($env:INPUT_SIGNING_POLICY -eq "test-signing") { "test-signing" } else { "release-signing" }
+          $PolicyMode = switch ($env:INPUT_SIGNING_POLICY) {
+            "test-signing" { "test-signing" }
+            "release-signing" { "release-signing" }
+            default { "github-attestation" }
+          }
 
           pwsh -File .\scripts\verify-version.ps1 -Tag $Tag
 
@@ -244,9 +252,13 @@ jobs:
           if ($env:GITHUB_REF_NAME_VAL -ne 'refs/heads/main') {
             throw "[ERROR] Production GitHub Release must be triggered from refs/heads/main (current: $($env:GITHUB_REF_NAME_VAL))."
           }
-          $HasCloudSigner = (($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') -or ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true'))
-          if (-not $HasCloudSigner) {
-            throw "[ERROR] Refusing to publish an unsigned public GitHub Release: no cloud signing provider (SignPath or Azure Trusted Signing) is configured."
+          if ($env:SIGNING_POLICY_MODE -eq 'release-signing') {
+            $HasCloudSigner = (($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') -or ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true'))
+            if (-not $HasCloudSigner) {
+              throw "[ERROR] Refusing to publish under release-signing policy: no cloud signing provider (SignPath or Azure Trusted Signing) is configured."
+            }
+          } elseif ($env:SIGNING_POLICY_MODE -eq 'github-attestation') {
+            Write-Host "[INFO] Trust mode = github-attestation (GitHub-Hosted transparent build + official SLSA Build Provenance Attestation)." -ForegroundColor Cyan
           }
           $NotesFile = "docs\RELEASE_NOTES_$($env:RELEASE_TAG).md"
           if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {
@@ -274,6 +286,13 @@ jobs:
           "allow_upload=true" >> $env:GITHUB_OUTPUT
           "notes_file=$NotesFile" >> $env:GITHUB_OUTPUT
 
+      - name: Run 8 Static Quality Gates (i18n / Log / Architecture / DPI)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          node scripts/gates/run-static-gates.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Static quality gates failed with exit code $LASTEXITCODE" }
+
       - name: Build Native C++ Core, Rust GPUI & Tools, and Stage deploy_dist (Pre-Installer)
         shell: pwsh
         run: |
@@ -294,10 +313,16 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Write-Host "[INFO] Running unified Rust workspace unit tests (cargo test --workspace)..." -ForegroundColor Cyan
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { throw "Unified Rust workspace unit tests failed (exit=$LASTEXITCODE)" }
-          Write-Host "[OK] Unified Rust workspace test suites passed." -ForegroundColor Green
+          $TestTargetDir = Join-Path $env:RUNNER_TEMP "cargo-test-target"
+          $env:CARGO_TARGET_DIR = $TestTargetDir
+          Write-Host "[INFO] Running unified Rust workspace unit tests (cargo test --workspace, isolated target=$TestTargetDir)..." -ForegroundColor Cyan
+          try {
+            cargo test --workspace
+            if ($LASTEXITCODE -ne 0) { throw "Unified Rust workspace unit tests failed (exit=$LASTEXITCODE)" }
+            Write-Host "[OK] Unified Rust workspace test suites passed." -ForegroundColor Green
+          } finally {
+            Remove-Item -LiteralPath $TestTargetDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Run C++ Native Unit Tests (x64 Runner)
         if: env.TARGET_ARCH == 'x64'
@@ -321,7 +346,11 @@ jobs:
           CFG_SIGNPATH_RELEASE_POLICY: ${{ vars.SIGNPATH_RELEASE_POLICY_SLUG }}
         run: |
           $Provider = "none"
-          if ($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') {
+          if ($env:SIGNING_POLICY_MODE -eq 'github-attestation') {
+            # 无正式签名证书阶段：显式跳过 SignPath/Azure 签名器，避免误调用仓库中的测试签名 Token；
+            # 未来 SignPath 正式证书就绪后仅需切换 signing_policy=release-signing 即可走同一条流水线自动叠加公网 CA 签名。
+            $Provider = "none"
+          } elseif ($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') {
             $Provider = "signpath"
           } elseif ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true') {
             $Provider = "azure"
@@ -625,6 +654,15 @@ jobs:
           "setup_sha256=$SetupSha" >> $env:GITHUB_OUTPUT
           "portable_sha256=$PortableSha" >> $env:GITHUB_OUTPUT
 
+      # 官方构建溯源证明：无论 github-attestation 还是未来 release-signing（公网 CA 签名），统一为最终发布产物签发不可伪造的 SLSA Build Provenance
+      - name: Generate Official GitHub SLSA Build Provenance Attestation
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            Output/${{ env.SETUP_FILENAME }}
+            Output/${{ env.PORTABLE_FILENAME }}
+
       - name: Upload Signed Preview Artifacts (Non-Published / Test Signing Run)
         if: inputs.publish_release != true
         uses: actions/upload-artifact@v4
@@ -654,8 +692,8 @@ jobs:
             "| ``$SetupLeaf`` | ``$($env:SETUP_SHA256)`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$($env:SETUP_SHA256)) |",
             "| ``$PortableLeaf`` | ``$($env:PORTABLE_SHA256)`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$($env:PORTABLE_SHA256)) |"
           )
-          if (Set-ReleaseNotesIntegritySection -NotesFile $env:NOTES_FILE -TargetTag $env:RELEASE_TAG -HashTableRows $HashTableRows) {
-            Write-Host "[OK] Updated SHA-256 & VirusTotal integrity table in $($env:NOTES_FILE)." -ForegroundColor Green
+          if (Set-ReleaseNotesIntegritySection -NotesFile $env:NOTES_FILE -TargetTag $env:RELEASE_TAG -HashTableRows $HashTableRows -TrustMode $env:SIGNING_POLICY_MODE) {
+            Write-Host "[OK] Updated SHA-256, VirusTotal & SLSA attestation table in $($env:NOTES_FILE)." -ForegroundColor Green
           }
 
           $StagePaths = [System.Collections.Generic.List[string]]@($env:NOTES_FILE)
@@ -678,14 +716,20 @@ jobs:
           git add -- @StagePaths
           $Staged = @(git diff --cached --name-only)
           if ($Staged.Count -gt 0) {
+            $TrustTitle = if ($env:SIGNING_POLICY_MODE -eq 'release-signing') { "云端签名产物" } else { "GitHub Actions 透明构建与 SLSA 溯源产物" }
+            $TrustTech = if ($env:SIGNING_POLICY_MODE -eq 'release-signing') {
+              "由 GitHub Actions 云端发布流水线根据 SignPath/Azure 正式签名与 SLSA 溯源产物的实测 SHA-256 幂等更新发布说明与清单文件"
+            } else {
+              "由 GitHub Actions 官方托管 Runner 透明构建并签发 SLSA Build Provenance 溯源证明后，根据实测 SHA-256 幂等更新发布说明与清单文件"
+            }
             $CommitMsg = @(
-              "同步 $($env:RELEASE_TAG) 云端签名产物校验和与包管理器清单",
+              "同步 $($env:RELEASE_TAG) $TrustTitle 校验和与包管理器清单",
               "",
               "[业务角度]",
-              "- 将 $($env:RELEASE_TAG) 云端公网签名后的精确 SHA-256 与 VirusTotal 查验表写入发布说明，并同步 Scoop Bucket 与 Winget 清单确保包管理器校验 100% 一致",
+              "- 将 $($env:RELEASE_TAG) $TrustTitle 的精确 SHA-256 与 VirusTotal 查验表写入发布说明，并同步 Scoop Bucket 与 Winget 清单确保包管理器校验 100% 一致",
               "",
               "[技术角度]",
-              "- 由 GitHub Actions 云端发布流水线根据 SignPath/Azure 正式签名产物的实测 SHA-256 幂等更新发布说明与清单文件"
+              "- $TrustTech"
             ) -join "`n"
             git commit -m $CommitMsg
             if ($LASTEXITCODE -ne 0) { throw "Failed to commit cloud-signed manifest updates" }
@@ -707,7 +751,7 @@ jobs:
             Write-Host "[INFO] Tag $($env:RELEASE_TAG) already exists on origin; reusing tag for immutable draft publish." -ForegroundColor Cyan
           }
 
-      - name: Publish Immutable GitHub Release via 3-Step Draft Atomic Flow (Production Signed Release Only)
+      - name: Publish Immutable GitHub Release via 3-Step Draft Atomic Flow (Production Release)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
         shell: pwsh
         env:

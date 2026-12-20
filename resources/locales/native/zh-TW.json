@@ -1768,5 +1768,10 @@
   "Cancel and restore (Esc)": "取消並還原 (Esc)",
   "Pin Note (F2)": "貼圖備註 (F2)",
   "Enter Save · Esc Cancel": "Enter 儲存 · Esc 取消",
-  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "原地標註模式 · 滑鼠移出可照常操作其他視窗 · Alt+拖移貼圖"
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "原地標註模式 · 滑鼠移出可照常操作其他視窗 · Alt+拖移貼圖",
+  "Modeless Annotate · Click outside to work freely · Alt+Drag to move": "非模態二次標註 · 點擊外部照常操作其他視窗 · Alt+拖移貼圖",
+  "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "貼圖非模態標註。使用完整截圖工具列標註；Enter 確認；Esc 取消。",
+  "Pin Note": "貼圖備註",
+  "Used automatically as export and drag filename": "另存為與拖出檔案將自動採用此備註命名",
+  "Edit Note (F2)": "編輯備註 (F2)"
 }

@@ -29,6 +29,7 @@
 #include "capture/CaptureStylePopover.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/CaptureModelessPinHelper.h"
 #include "capture/MarkupInpaintPipeline.h"
 #include "capture/MarkupArrowGeometry.h"
 #include "capture/MarkupCurvedText.h"
@@ -775,6 +776,22 @@ void CaptureInput::adjustSelectionFromSnapshot(const RECT& startRect, HitArea ha
         return;
     }
 
+    if (m_state->modelessPinEdit && !m_state->pinEditBaseImage.empty()) {
+        const float surfW = m_renderer->getRenderTarget() ? m_renderer->getRenderTarget()->GetSize().width : 1.0e6f;
+        const float surfH = m_renderer->getRenderTarget() ? m_renderer->getRenderTarget()->GetSize().height : 1.0e6f;
+        if (modeless_pin_helper::adjustModelessSelection(*m_state, startRect, handle, totalDx, totalDy, surfW, surfH)) {
+            if (m_state->markup.hasAnyMarkup()) {
+                rebuildMarkupBase();
+                m_renderer->markMarkupDirty();
+            } else {
+                m_state->markupBaseReady = false;
+                m_state->markupBaseRect = {0, 0, 0, 0};
+            }
+        }
+        m_renderer->invalidate();
+        return;
+    }
+
     float maxW = 1.0e6f, maxH = 1.0e6f;
     if (m_state->isLongImageMode()) {
         maxW = static_cast<float>(m_state->longCanvas.docWidth);
@@ -838,6 +855,9 @@ void CaptureInput::enforceAspectRatioOnCurrentSelection() {
     if (m_state->isLongImageMode()) {
         maxW = static_cast<float>(m_state->longCanvas.docWidth);
         maxH = static_cast<float>(m_state->longCanvas.docHeight);
+    } else if (m_state->modelessPinEdit && !m_state->pinEditBaseImage.empty()) {
+        maxW = static_cast<float>(m_state->pinEditBaseImage.cols);
+        maxH = static_cast<float>(m_state->pinEditBaseImage.rows);
     } else if (m_renderer->getRenderTarget()) {
         auto s = m_renderer->getRenderTarget()->GetSize();
         maxW = s.width; maxH = s.height;
@@ -1621,17 +1641,7 @@ void CaptureInput::applyExactSelectionDimensions(HWND hwnd, int targetW, int tar
         return;
     }
 
-    RECT canvasBounds{0, 0, 0, 0};
-    if (m_state->isLongImageMode()) {
-        canvasBounds.right = m_state->longCanvas.docWidth;
-        canvasBounds.bottom = m_state->longCanvas.docHeight;
-    } else if (!m_state->frozenScreen.empty()) {
-        canvasBounds.right = m_state->frozenScreen.cols;
-        canvasBounds.bottom = m_state->frozenScreen.rows;
-    } else {
-        canvasBounds.right = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        canvasBounds.bottom = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    }
+    const RECT canvasBounds = modeless_pin_helper::resolveSelectionCanvasBounds(*m_state);
     if (canvasBounds.right <= canvasBounds.left || canvasBounds.bottom <= canvasBounds.top) {
         return;
     }
@@ -2221,7 +2231,7 @@ void CaptureInput::finishMarkup(POINT point) {
 }
 
 void CaptureInput::prepareMarkupBase() {
-    if (!m_state || m_state->frozenScreen.empty()) return;
+    if (!m_state || !m_state->hasActiveBaseImage()) return;
 
     auto rect = currentSelectionRect();
     int x = static_cast<int>(std::round(rect.left));
@@ -2231,7 +2241,13 @@ void CaptureInput::prepareMarkupBase() {
     if (w <= 0 || h <= 0) return;
 
     cv::Rect targetRect(x, y, w, h);
-    syncMarkupBase(m_state->frozenScreen, targetRect, m_state->markupBaseReady, m_state->markupBaseRect, m_state->markup);
+    syncOffsetMarkupBase(
+        m_state->activeBaseImage(),
+        m_state->activeBaseOrigin(),
+        targetRect,
+        m_state->markupBaseReady,
+        m_state->markupBaseRect,
+        m_state->markup);
     if (m_renderer) {
         m_renderer->markMarkupDirty();
     }
@@ -2257,7 +2273,7 @@ void CaptureInput::clearSelectionQrState() noexcept {
 }
 
 void CaptureInput::triggerExplicitQrScan() {
-    if (!m_state || !m_renderer || m_state->frozenScreen.empty()) return;
+    if (!m_state || !m_renderer || !m_state->hasActiveBaseImage()) return;
     if (m_state->mode == OverlayMode::RecordRegion) return;
 
     // 若多码浮窗已打开，再次点击工具栏按钮或快捷键优雅切换收起
@@ -2268,20 +2284,14 @@ void CaptureInput::triggerExplicitQrScan() {
         return;
     }
 
-    const auto sel = currentSelectionRect();
-    const int rx = static_cast<int>(std::round(sel.left));
-    const int ry = static_cast<int>(std::round(sel.top));
-    const int rw = static_cast<int>(std::round(sel.right - sel.left));
-    const int rh = static_cast<int>(std::round(sel.bottom - sel.top));
-    const cv::Rect screenBounds(0, 0, m_state->frozenScreen.cols, m_state->frozenScreen.rows);
-    const cv::Rect clipped = cv::Rect(rx, ry, rw, rh) & screenBounds;
-    if (clipped.width < 16 || clipped.height < 16) return;
+    cv::Rect clipped{};
+    cv::Mat cropImg;
+    if (!modeless_pin_helper::extractActiveSelectionCrop(*m_state, currentSelectionRect(), 16, 16, clipped, cropImg)) return;
 
     std::vector<std::string> foundTexts;
     if (m_state->selectionQrCachedRect == clipped && !m_state->detectedQrItems.empty()) {
         foundTexts = m_state->detectedQrItems;
     } else {
-        cv::Mat cropImg = m_state->frozenScreen(clipped).clone();
         auto appendUnique = [&](const std::vector<tools3000::ocr::OcrQrResult>& items) {
             for (const auto& item : items) {
                 if (item.text.empty()) continue;
@@ -2333,7 +2343,7 @@ void CaptureInput::triggerExplicitQrScan() {
 }
 
 void CaptureInput::scheduleSelectionQrScan() {
-    if (!m_state || m_state->frozenScreen.empty()) return;
+    if (!m_state || !m_state->hasActiveBaseImage()) return;
     if (m_state->mode == OverlayMode::RecordRegion) {
         clearSelectionQrState();
         return;
@@ -2343,25 +2353,17 @@ void CaptureInput::scheduleSelectionQrScan() {
         return;
     }
 
-    const auto sel = currentSelectionRect();
-    const int rx = static_cast<int>(std::round(sel.left));
-    const int ry = static_cast<int>(std::round(sel.top));
-    const int rw = static_cast<int>(std::round(sel.right - sel.left));
-    const int rh = static_cast<int>(std::round(sel.bottom - sel.top));
-    const cv::Rect screenBounds(0, 0, m_state->frozenScreen.cols, m_state->frozenScreen.rows);
-    const cv::Rect clipped = cv::Rect(rx, ry, rw, rh) & screenBounds;
-    if (clipped.width < 24 || clipped.height < 24) {
+    cv::Rect clipped{};
+    cv::Mat cropImg;
+    if (!modeless_pin_helper::extractActiveSelectionCrop(*m_state, currentSelectionRect(), 24, 24, clipped, cropImg)) {
         clearSelectionQrState();
         return;
     }
-    if (m_state->selectionQrCachedRect == clipped) {
-        return;
-    }
+    if (m_state->selectionQrCachedRect == clipped) return;
 
     clearSelectionQrState();
     m_state->selectionQrCachedRect = clipped;
     const uint64_t reqSeq = m_state->selectionQrRequestSeq;
-    cv::Mat cropImg = m_state->frozenScreen(clipped).clone();
     CaptureState* statePtr = m_state;
     CaptureRenderer* rendererPtr = m_renderer;
     CaptureInput* selfPtr = this;
@@ -2429,19 +2431,12 @@ void CaptureInput::rebuildMarkupBase() {
 }
 
 void CaptureInput::ensureSelectionOcrForTextMarkup() {
-    if (!m_state || m_state->frozenScreen.empty()) return;
+    if (!m_state || !m_state->hasActiveBaseImage()) return;
     if (m_state->mode == OverlayMode::RecordRegion) return;
 
-    const auto sel = currentSelectionRect();
-    const int rx = static_cast<int>(std::round(sel.left));
-    const int ry = static_cast<int>(std::round(sel.top));
-    const int rw = static_cast<int>(std::round(sel.right - sel.left));
-    const int rh = static_cast<int>(std::round(sel.bottom - sel.top));
-    if (rw < 12 || rh < 10) return;
-
-    const cv::Rect screenBounds(0, 0, m_state->frozenScreen.cols, m_state->frozenScreen.rows);
-    const cv::Rect clipped = cv::Rect(rx, ry, rw, rh) & screenBounds;
-    if (clipped.width < 12 || clipped.height < 10) return;
+    cv::Rect clipped{};
+    cv::Mat cropImg;
+    if (!modeless_pin_helper::extractActiveSelectionCrop(*m_state, currentSelectionRect(), 12, 10, clipped, cropImg)) return;
 
     if (m_state->selectionOcrCachedRect == clipped &&
         (m_state->selectionOcrReady || m_state->selectionOcrInFlight)) {
@@ -2453,7 +2448,6 @@ void CaptureInput::ensureSelectionOcrForTextMarkup() {
     m_state->selectionOcrInFlight = true;
     m_state->selectionOcrBlocks.clear();
     const uint64_t reqSeq = ++m_state->selectionOcrRequestSeq;
-    cv::Mat cropImg = m_state->frozenScreen(clipped).clone();
     CaptureState* statePtr = m_state;
     CaptureRenderer* rendererPtr = m_renderer;
     CaptureInput* selfPtr = this;

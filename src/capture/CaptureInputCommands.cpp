@@ -1957,7 +1957,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
 
                 cv::Mat cropped;
                 if (m_state->markup.elementCount() > 0) cropped = m_state->markup.getCompositeImage();
-                else cropped = cropMarkupBase(m_state->frozenScreen, cv::Rect(x1, y1, w, h));
+                else cropped = cropOffsetMarkupBase(m_state->activeBaseImage(), m_state->activeBaseOrigin(), cv::Rect(x1, y1, w, h));
 
                 int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN);
                 int offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -1997,7 +1997,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
 
                 cv::Mat cropped;
                 if (m_state->markup.elementCount() > 0) cropped = m_state->markup.getCompositeImage();
-                else cropped = cropMarkupBase(m_state->frozenScreen, cv::Rect(x1, y1, w, h));
+                else cropped = cropOffsetMarkupBase(m_state->activeBaseImage(), m_state->activeBaseOrigin(), cv::Rect(x1, y1, w, h));
 
                 int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN);
                 int offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);

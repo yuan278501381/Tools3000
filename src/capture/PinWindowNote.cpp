@@ -8,6 +8,7 @@
 #include "capture/PinFileNamingPolicy.h"
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/PinNotePopup.h"
+#include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinSessionStore.h"
 #include "core/events/EventBus.h"
 #include "core/i18n/UiI18n.h"
@@ -43,6 +44,7 @@ void PinWindow::openNoteEditor() {
     RECT winRc{};
     if (!GetWindowRect(m_hwnd, &winRc)) return;
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     std::weak_ptr<PinWindow> weakSelf;
     try {
         weakSelf = weak_from_this();
