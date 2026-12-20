@@ -410,6 +410,87 @@ void FloatingGlassBar::drawGlassPanel(
     }
 }
 
+void FloatingGlassBar::drawOpaqueGlassSurface(
+    ID2D1RenderTarget* rt,
+    const D2D1_RECT_F& rect,
+    float radius,
+    bool isDark) {
+    if (!rt) return;
+
+    const std::string material = tools3000::core::ConfigManager::instance()
+        .get<std::string>("/general/surfaceMaterial", "mica");
+    const auto baseTint = (displayPalette && displayPalette->isDark == isDark)
+        ? displayPalette->panelBg
+        : surfaceTint(isDark, material);
+
+    // 1. 先用不透明基色填满物理画布四角（防止被 SetWindowRgn 裁切时出现黑角）
+    const D2D1_COLOR_F opaqueBase = D2D1::ColorF(baseTint.r, baseTint.g, baseTint.b, 1.0f);
+    rt->Clear(opaqueBase);
+
+    // 2. 与 drawGlassPanel 同源的丝滑垂直微晶光感渐变
+    const D2D1_COLOR_F bodyTop = isDark
+        ? shiftLuminance(opaqueBase, +0.026f, 1.0f)
+        : shiftLuminance(opaqueBase, +0.016f, 1.0f);
+    const D2D1_COLOR_F bodyBottom = isDark
+        ? shiftLuminance(opaqueBase, -0.014f, 1.0f)
+        : shiftLuminance(opaqueBase, -0.024f, 1.0f);
+
+    D2D1_GRADIENT_STOP bodyStops[2] = { { 0.0f, bodyTop }, { 1.0f, bodyBottom } };
+    ComPtr<ID2D1GradientStopCollection> bodyStopCol;
+    ComPtr<ID2D1LinearGradientBrush> bodyGrad;
+    if (SUCCEEDED(rt->CreateGradientStopCollection(
+            bodyStops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, bodyStopCol.GetAddressOf())) &&
+        SUCCEEDED(rt->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F(rect.left, rect.top),
+                D2D1::Point2F(rect.left, rect.bottom)),
+            bodyStopCol.Get(), bodyGrad.GetAddressOf())) && bodyGrad) {
+        rt->FillRectangle(rect, bodyGrad.Get());
+    }
+
+    // 3. 顶部 1px 微晶玻璃高光内环（内缩避开 RGN 边缘）
+    const float rimInset = 1.1f;
+    const D2D1_RECT_F innerRimRect = D2D1::RectF(
+        rect.left + rimInset, rect.top + rimInset,
+        rect.right - rimInset, rect.bottom - rimInset);
+    if (innerRimRect.right > innerRimRect.left && innerRimRect.bottom > innerRimRect.top) {
+        const float innerRimR = (std::max)(1.0f, radius - rimInset);
+        D2D1_GRADIENT_STOP rimStops[3] = {
+            { 0.0f, isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f)
+                           : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f) },
+            { 0.45f, isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f)
+                            : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f) },
+            { 1.0f, isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.04f)
+                           : D2D1::ColorF(226.0f / 255.0f, 232.0f / 255.0f, 240.0f / 255.0f, 0.30f) },
+        };
+        ComPtr<ID2D1GradientStopCollection> rimStopCol;
+        ComPtr<ID2D1LinearGradientBrush> rimGrad;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(
+                rimStops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, rimStopCol.GetAddressOf())) &&
+            SUCCEEDED(rt->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(
+                    D2D1::Point2F(innerRimRect.left, innerRimRect.top),
+                    D2D1::Point2F(innerRimRect.left, innerRimRect.bottom)),
+                rimStopCol.Get(), rimGrad.GetAddressOf())) && rimGrad) {
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(innerRimRect, innerRimR, innerRimR), rimGrad.Get(), 1.0f);
+        }
+    }
+
+    // 4. 细腻内分离外框丝（确保白底与暗底均有精致边界感）
+    const D2D1_RECT_F safeOuterRect = D2D1::RectF(
+        rect.left + 0.5f, rect.top + 0.5f,
+        rect.right - 0.5f, rect.bottom - 0.5f);
+    ComPtr<ID2D1SolidColorBrush> safeOuterBrush;
+    rt->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
+               : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.13f),
+        safeOuterBrush.GetAddressOf());
+    if (safeOuterBrush) {
+        const float safeR = (std::max)(1.0f, radius - 0.5f);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(safeOuterRect, safeR, safeR), safeOuterBrush.Get(), 1.0f);
+    }
+}
+
 void FloatingGlassBar::drawButtonPill(
     ID2D1RenderTarget* rt,
     const D2D1_RECT_F& rect,

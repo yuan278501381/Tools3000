@@ -277,7 +277,7 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     const int legacyFontSize = std::clamp(
         static_cast<int>(std::lround(config.get<double>("/capture/markup/text/fontSize", 18.0))), 10, 144);
     state.familyText.color = parseMarkupColorRgbaHex(
-        config.get<std::string>("/capture/markup/families/text/color", ""), state.currentColor, false);
+        config.get<std::string>("/capture/markup/families/text/color", ""), MarkupColor::White(), false);
     state.familyText.strokeWidth = std::clamp(
         config.get<int>("/capture/markup/families/text/fontSize", legacyFontSize), 10, 144);
     state.familyMagnifier.strokeWidth = std::clamp(
@@ -333,9 +333,9 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     state.currentTextUnderline = config.get<bool>("/capture/markup/text/underline", false);
     state.currentTextAlign = static_cast<TextAlign>(
         std::clamp(config.get<int>("/capture/markup/text/align", 0), 0, 2));
-    state.currentTextOutline = config.get<bool>("/capture/markup/text/outline", false);
+    state.currentTextOutline = config.get<bool>("/capture/markup/text/outline", true);
     state.currentTextOutlineColor = parseMarkupColorRgbaHex(
-        config.get<std::string>("/capture/markup/text/outlineColor", "auto"), MarkupColor::Auto(), true);
+        config.get<std::string>("/capture/markup/text/outlineColor", ""), MarkupColor{15, 23, 42, 255}, true);
     state.currentTextBoxBorder = config.get<bool>("/capture/markup/text/boxBorder", false);
     state.currentTextBoxBorderColor = parseMarkupColorRgbaHex(
         config.get<std::string>("/capture/markup/text/boxBorderColor", ""), MarkupColor::Red(), false);
@@ -348,7 +348,7 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     state.currentTextBoxFill = config.get<bool>("/capture/markup/text/boxFill", false);
     state.currentTextBoxFillColor = parseMarkupColorRgbaHex(
         config.get<std::string>("/capture/markup/text/boxFillColor", ""), MarkupColor::White(), false);
-    state.currentTextShadow = config.get<bool>("/capture/markup/text/shadow", false);
+    state.currentTextShadow = config.get<bool>("/capture/markup/text/shadow", true);
     state.currentCurvedTextMode = config.get<bool>("/capture/markup/text/curvedMode", false);
     state.currentCurvedTextShowPath = config.get<bool>("/capture/markup/text/curvedShowPath", true);
     state.currentCurvedTextShowEndDots = config.get<bool>("/capture/markup/text/curvedShowEndDots", true);

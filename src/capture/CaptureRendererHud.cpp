@@ -1532,7 +1532,7 @@ void CaptureRenderer::drawLongCanvasTopHeader(const D2D1_RECT_F& docSelRect, Cap
     state.longCanvas.topHeaderRect = headerRect;
 
     const auto pal = FloatingGlassBar::resolveThemePalette();
-    drawGlassPanel(headerRect, 11.0f * scale, false);
+    drawGlassPanel(headerRect, 12.0f * scale, false);
 
     ComPtr<ID2D1SolidColorBrush> priText, secText, chipBg, chipHoverBg, chipBorder, accentText, disabledText, dividerBr;
     m_renderTarget->CreateSolidColorBrush(pal.primaryText, priText.GetAddressOf());
@@ -1577,11 +1577,8 @@ void CaptureRenderer::drawLongCanvasTopHeader(const D2D1_RECT_F& docSelRect, Cap
     }
     curX += sizeW + 7.0f * scale;
 
-    if (dividerBr) {
-        m_renderTarget->DrawLine(D2D1::Point2F(curX, barTop + 9.0f * scale),
-                                 D2D1::Point2F(curX, barTop + barH - 9.0f * scale),
-                                 dividerBr.Get(), 1.0f * scale);
-    }
+    FloatingGlassBar::drawSeparator(
+        m_renderTarget.Get(), curX, barTop + 9.0f * scale, barTop + barH - 9.0f * scale, 1.0f, pal.isDark);
     curX += 7.0f * scale;
 
     state.longCanvas.hoveredHeaderBtn = -1;
@@ -1660,18 +1657,14 @@ void CaptureRenderer::drawLongCanvasMinimap(const D2D1_RECT_F& docSelRect, Captu
     }
 
     const auto pal = FloatingGlassBar::resolveThemePalette();
-    ComPtr<ID2D1SolidColorBrush> panelBg, panelBorder, trimMaskBr, cropBarBr, viewFillBr, viewBorderBr;
-    m_renderTarget->CreateSolidColorBrush(pal.panelBg, panelBg.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(pal.panelBorder, panelBorder.GetAddressOf());
+    ComPtr<ID2D1SolidColorBrush> trimMaskBr, cropBarBr, viewFillBr, viewBorderBr;
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.03f, 0.05f, 0.09f, 0.72f), trimMaskBr.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.accent, cropBarBr.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.accentSoftBg, viewFillBr.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(
         pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f) : pal.accentText, viewBorderBr.GetAddressOf());
 
-    const auto panelRound = D2D1::RoundedRect(panel, 11.0f * scale, 11.0f * scale);
-    if (panelBg) m_renderTarget->FillRoundedRectangle(panelRound, panelBg.Get());
-    if (panelBorder) m_renderTarget->DrawRoundedRectangle(panelRound, panelBorder.Get(), 1.0f * scale);
+    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), panel, 12.0f * scale, pal.isDark, scale);
 
     const int topRow = std::clamp(static_cast<int>(std::lround(docSelRect.top)), 0, state.longCanvas.docHeight);
     const int botRow = std::clamp(static_cast<int>(std::lround(docSelRect.bottom)), topRow, state.longCanvas.docHeight);

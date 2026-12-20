@@ -112,6 +112,13 @@ public:
         bool isDark = isEffectiveDarkMode(),
         float shadowScale = 1.0f);
 
+    /// 绘制独立不透明圆角窗口微晶表面（专为 SetLayeredWindowAttributes + SetWindowRgn 窗口提供与 drawGlassPanel 同源的垂直渐变、顶部 1px 玻璃高光与细腻内描边，零黑角）
+    static void drawOpaqueGlassSurface(
+        ID2D1RenderTarget* rt,
+        const D2D1_RECT_F& rect,
+        float radius,
+        bool isDark = isEffectiveDarkMode());
+
     /// 绘制多态微晶按键胶囊 (Hover / Active / Danger / Confirm)
     static void drawButtonPill(
         ID2D1RenderTarget* rt,
