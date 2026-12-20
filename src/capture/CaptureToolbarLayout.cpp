@@ -1828,8 +1828,8 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
 }
 
 const wchar_t* scrollDirectionHint(bool chinese) {
-    return tools3000::core::trWCstrFor(chinese, L"Ctrl+点击 横向 · Shift+点击 全向",
-                                      L"Ctrl+click horizontal · Shift+click free pan");
+    return tools3000::core::trWCstrFor(chinese, L"悬停可选 纵向 / 横向 / 全向",
+                                      L"Hover for vertical / horizontal / omni");
 }
 
 std::wstring tooltipForButton(

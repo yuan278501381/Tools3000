@@ -9814,11 +9814,16 @@ TEST(ExplorerTypeToSearchPolicyTest, GuardsNonListControlsAndMapsStarterCharacte
     EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kOemMinus, false, false), '-');
     EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kOemMinus, true, false), '_');
 
-    // 4. 综合决策校验
+    // 4. 综合决策校验：默认严格关闭（绝不破坏 Explorer 原生首字母定位），仅在显式开启后按需触发
+    EXPECT_FALSE(kDefaultExplorerTypeToSearchEnabled);
     ExplorerTypeToSearchContext ctx{};
     ctx.isKeyDown = true;
     ctx.isExplorerHostWindow = true;
     ctx.isFileListFocus = true;
+    EXPECT_FALSE(ctx.settingEnabled);
+    EXPECT_FALSE(evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA + ('r' - 'a'), ctx).shouldTrigger);
+
+    ctx.settingEnabled = true;
     const auto hit = evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA + ('r' - 'a'), ctx);
     EXPECT_TRUE(hit.shouldTrigger);
     EXPECT_EQ(hit.starterChar, 'r');
@@ -9873,6 +9878,31 @@ TEST(SearchPinnedItemsCategoriesAndSortTest, Limit200CategoriesDedupAndSortNorma
     EXPECT_EQ(cleanItems[0]["categoryId"], "dev");
     EXPECT_EQ(cleanItems[2]["launchCount"], 6);
     EXPECT_EQ(cleanItems[2]["lastLaunchedAt"], 1700000002);
+}
+
+TEST(SearchQueryConfigUtilsTest, TwoStageLazyFileServiceBypassWhenFoldersAndFilesDisabled) {
+    using namespace tools3000::search;
+
+    ViewportFilterOptions bothDisabled{};
+    bothDisabled.excludeFolders = true;
+    bothDisabled.excludeFiles = true;
+    ViewportFilterOptions filesEnabled{};
+    filesEnabled.excludeFolders = true;
+    filesEnabled.excludeFiles = false;
+
+    // 1. 文件夹与文件双关，常规启动器检索/空串 -> 必须直接走本地短路，0 唤醒搜索服务
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "", false));
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "chrome", false));
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "vscode", false));
+
+    // 2. 只要开启了文件或文件夹之一，或携带显式文件/正文/路径语法，或限定了目录作用域 -> 正常按需唤醒服务
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(filesEnabled, "chrome", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "ext:pdf", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "content:hello", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "doc: report", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "src\\main.cpp", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "lnk: code", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "chrome", true));
 }
 
 

@@ -568,7 +568,15 @@ pub(super) fn apply_local_window_topmost(pinned: bool) {
     }
 }
 
-pub(super) fn notify_search_shown_and_warmup() {
+pub(super) fn notify_search_window_shown_only() {
+    if !is_ipc_connected() {
+        return;
+    }
+    // 两级惰性唤醒：窗口显式展示仅上报 windowShown 预热进程内应用索引，绝不盲目拉起全盘 MFT 服务
+    call_rpc_fire_and_forget("search", "search.windowShown", json!({}));
+}
+
+pub(super) fn request_search_service_warmup() {
     if !is_ipc_connected() {
         return;
     }
@@ -821,6 +829,17 @@ impl SearchAppView {
                         && self.settings.icon_style == "native"
                     {
                         need_icon_prefetch = true;
+                    }
+                    if is_initial || was_initial_pending {
+                        if should_warmup_service_on_window_show(
+                            &self.settings,
+                            &self.query,
+                            self.folder_scope.is_some(),
+                            self.category,
+                            self.search_mode,
+                        ) {
+                            request_search_service_warmup();
+                        }
                     }
                     let is_bare_empty = self.query.trim().is_empty()
                         && self.folder_scope.is_none()
@@ -2293,9 +2312,20 @@ impl SearchAppView {
         }
 
         let is_content = is_effective_content_search(&backend_q, self.category, mode);
+        let is_explicit_calc =
+            (q.starts_with('=') || q.starts_with('\u{FF1D}')) && self.calc_result.is_some();
+        let needs_file_service = query_requires_file_service(
+            &self.settings,
+            &q,
+            &backend_q,
+            self.category,
+            mode,
+            self.folder_scope.is_some(),
+            is_explicit_calc,
+        );
         let empty_browse_enabled =
-            backend_q.is_empty() && !is_content && self.settings.empty_query_show_all;
-        let next_will_query_service = !backend_q.is_empty() || empty_browse_enabled;
+            backend_q.is_empty() && !is_content && self.settings.empty_query_show_all && needs_file_service;
+        let next_will_query_service = (!backend_q.is_empty() && !is_explicit_calc) || empty_browse_enabled;
 
         // 仅在真正清空回经典首页且此前有在途查询时发送显式 search.cancel；
         // 非空或全量浏览新查询交由服务端 issueServerEpoch 原子顶替旧查询，杜绝 detached cancel 竞态误杀！
@@ -2331,8 +2361,10 @@ impl SearchAppView {
 
             let limit = self.effective_result_limit_for_mode(is_content);
 
-            // 1. 0ms 瞬搜快轨：常规非全文、无文件夹限定且长度 >= 2 时并发秒出本地高置信应用/书签
+            // 1. 0ms 瞬搜快轨：仅当后续确需等待全盘文件服务时并发先出本地高置信应用/书签；
+            // 纯本地免服务模式直接由 openViewport local_offline 单次 0ms 返回完整结果，无需双发
             if !silent
+                && needs_file_service
                 && !is_content
                 && self.folder_scope.is_none()
                 && self.category == "all"

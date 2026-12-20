@@ -21,7 +21,6 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering as AtomicOrdering;
-use std::time::{Duration, Instant};
 
 pub use super::viewport_store::{
     ViewportPageInsertOutcome, VirtualViewportStore, VIEWPORT_PAGE_SIZE,
@@ -4549,6 +4548,7 @@ impl SearchAppView {
 mod tests {
     use super::*;
     use crate::views::search_view::ContentSnippet;
+    use std::time::{Duration, Instant};
 
     fn mock_hit(
         name: &str,

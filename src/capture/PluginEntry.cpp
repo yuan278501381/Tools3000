@@ -30,6 +30,7 @@
 #include "capture/WatermarkRenderer.h"
 #include "capture/PinWindow.h"
 #include "capture/PinContextMenu.h"
+#include "capture/PinNotePopup.h"
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/PinGroupBarOverlay.h"
@@ -2896,6 +2897,7 @@ public:
             const std::string sourceLang = params.value("sourceLang", std::string{"auto"});
             const std::string targetLang = params.value("targetLang", std::string{"auto"});
             const std::string promptPreset = params.value("promptPreset", std::string{});
+            const bool recordHistory = params.value("recordHistory", true);
             std::vector<std::string> engines;
             if (params.contains("engines") && params["engines"].is_array()) {
                 for (const auto& e : params["engines"]) {
@@ -2928,7 +2930,7 @@ public:
                     {"error", item.errorDetail.empty() ? item.errorCode : item.errorDetail}
                 });
             }
-            if (!firstOkText.empty()) {
+            if (recordHistory && !firstOkText.empty()) {
                 TranslateVault::instance().addHistory(
                     text, firstOkText,
                     multi.detectedSourceLang.empty() ? sourceLang : multi.detectedSourceLang,
@@ -3998,6 +4000,81 @@ public:
                     {"barHeight", snap.barHeight},
                     {"dividerX", snap.dividerX},
                     {"buttons", buttons}
+                };
+            });
+        });
+
+        mb.registerHandler("capture.inspectPinNoteState", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            return callOnUiThread([params]() -> nlohmann::json {
+                auto pin = tools3000::capture::PinWindow::latestInstance();
+                if (!pin || !pin->isAlive()) {
+                    return {{"success", false}, {"error", "no active pin window"}};
+                }
+                if (params.value("openEditor", false)) {
+                    pin->openNoteEditor();
+                }
+                if (params.contains("closeCommit") && params["closeCommit"].is_boolean()) {
+                    PinNotePopup::instance().close(params["closeCommit"].get<bool>());
+                }
+                HWND popHwnd = PinNotePopup::instance().popupHwnd();
+                HWND editHwnd = PinNotePopup::instance().editHwnd();
+                HWND fgHwnd = GetForegroundWindow();
+                HWND focusHwnd = GetFocus();
+                HWND barHwnd = FindWindowW(L"Tools3000_PinFloatingBarWindow", nullptr);
+                const bool barVisible = (barHwnd != nullptr && IsWindowVisible(barHwnd) != FALSE);
+                return {
+                    {"success", true},
+                    {"note", pin->noteUtf8()},
+                    {"popupOpen", PinNotePopup::instance().isOpen()},
+                    {"popupHwnd", reinterpret_cast<std::uintptr_t>(popHwnd)},
+                    {"editHwnd", reinterpret_cast<std::uintptr_t>(editHwnd)},
+                    {"fgHwnd", reinterpret_cast<std::uintptr_t>(fgHwnd)},
+                    {"focusHwnd", reinterpret_cast<std::uintptr_t>(focusHwnd)},
+                    {"floatingBarVisible", barVisible}
+                };
+            });
+        });
+
+        mb.registerHandler("capture.scrollCaptureE2eControl", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            return callOnUiThread([params]() -> nlohmann::json {
+                const std::string action = params.value("action", std::string{"state"});
+                auto& sc = ScrollCapture::instance();
+                if (action == "start") {
+                    const std::string modeStr = params.value("mode", std::string{"auto"});
+                    ScrollMode mode = ScrollMode::Auto;
+                    if (modeStr == "manual") mode = ScrollMode::Manual;
+                    else if (modeStr == "horizontal") mode = ScrollMode::Horizontal;
+                    else if (modeStr == "freepan") mode = ScrollMode::FreePan;
+                    RECT rc{};
+                    rc.left = params.value("left", 100);
+                    rc.top = params.value("top", 100);
+                    rc.right = params.value("right", 500);
+                    rc.bottom = params.value("bottom", 400);
+                    ScrollCaptureOptions opts{};
+                    opts.captureRect = rc;
+                    opts.mode = mode;
+                    opts.interactiveHoldAtBottom = true;
+                    opts.isUiHotZone = [](POINT pt) { return ScrollCaptureOverlay::instance().isPointInControlZone(pt); };
+                    ScrollCaptureOverlay::instance().show(rc);
+                    sc.start(opts);
+                    if (!sc.isRunning()) {
+                        ScrollCaptureOverlay::instance().hide();
+                    }
+                } else if (action == "finish") {
+                    sc.requestFinish(ScrollFinishAction::Copy);
+                } else if (action == "cancel") {
+                    sc.requestCancel();
+                }
+                const SIZE dims = sc.stitchedDimensions();
+                return {
+                    {"success", true},
+                    {"running", sc.isRunning()},
+                    {"frameCount", sc.currentFrameCount()},
+                    {"width", dims.cx},
+                    {"height", dims.cy},
+                    {"overlapLost", sc.isOverlapLost()},
+                    {"runtimeState", static_cast<int>(sc.runtimeState())},
+                    {"mode", static_cast<int>(sc.mode())}
                 };
             });
         });

@@ -187,26 +187,6 @@ std::optional<std::string> generatePipeToken() {
     return result;
 }
 
-nlohmann::json invalidSearchRequest(const std::string& message) {
-    return {
-        {"results", nlohmann::json::array()},
-        {"available", true},
-        {"status", "ready"},
-        {"error", message}
-    };
-}
-
-bool validStringArray(const nlohmann::json& params, const char* key,
-                      std::size_t maxItems, std::size_t maxStringBytes) {
-    const auto it = params.find(key);
-    if (it == params.end() || it->is_null()) return true;
-    if (!it->is_array() || it->size() > maxItems) return false;
-    return std::all_of(it->begin(), it->end(), [maxStringBytes](const auto& value) {
-        return value.is_string() &&
-               value.template get_ref<const std::string&>().size() <= maxStringBytes;
-    });
-}
-
 bool initializePipeEndpoint() {
     auto sid = currentUserSid();
     if (!sid) {
@@ -2212,6 +2192,18 @@ public:
                         : readResultTypeOrderFromConfig();
                     req["folderFileOrder"] = computeFolderFileOrderFromTypeOrder(typeOrder);
                 }
+                const bool hasFolderScope = params.contains("folderScope") &&
+                    params["folderScope"].is_string() &&
+                    !params["folderScope"].get_ref<const std::string&>().empty();
+                if (tools3000::search::shouldBypassFileServiceForViewport(vpFilterOpts, query, hasFolderScope)) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    nlohmann::json localItems = query.empty()
+                        ? nlohmann::json::array()
+                        : buildLocalFusedResultsShared(
+                              query, nlohmann::json::array(), /*launcherFirstFallback=*/true,
+                              100u, /*pinnedOnly=*/false, &params);
+                    return makeOfflineViewportResp(std::move(localItems), t0);
+                }
             }
 
             const std::string sortField = req.value("sortField", std::string("relevance"));
@@ -2654,7 +2646,7 @@ public:
             bool hideOnOpen = cfg.get<bool>("/search/hideOnOpen", false);
             bool clearQueryOnShow = cfg.get<bool>("/search/clearQueryOnShow", false);
             bool autoScopeActiveFolder = cfg.get<bool>("/search/autoScopeActiveFolder", false);
-            bool explorerTypeToSearch = cfg.get<bool>("/search/explorerTypeToSearch", true);
+            bool explorerTypeToSearch = cfg.get<bool>("/search/explorerTypeToSearch", false);
             bool catDoc = cfg.get<bool>("/search/contentCategory_doc", true);
             bool catCode = cfg.get<bool>("/search/contentCategory_code", true);
             bool catDesign = cfg.get<bool>("/search/contentCategory_design", true);
@@ -3103,8 +3095,12 @@ public:
             if (params.contains("contentCategory_archive") && params["contentCategory_archive"].is_boolean()) {
                 searchPatch["contentCategory_archive"] = params["contentCategory_archive"].get<bool>();
             }
+            bool hasAutoBypassFullscreenUpdate = false;
+            bool updatedAutoBypassFullscreen = true;
             if (params.contains("autoBypassFullscreen") && params["autoBypassFullscreen"].is_boolean()) {
-                searchPatch["autoBypassFullscreen"] = params["autoBypassFullscreen"].get<bool>();
+                updatedAutoBypassFullscreen = params["autoBypassFullscreen"].get<bool>();
+                searchPatch["autoBypassFullscreen"] = updatedAutoBypassFullscreen;
+                hasAutoBypassFullscreenUpdate = true;
             }
             if (params.contains("hideOnBlur") && params["hideOnBlur"].is_boolean()) {
                 searchPatch["hideOnBlur"] = params["hideOnBlur"].get<bool>();
@@ -3118,8 +3114,12 @@ public:
             if (params.contains("autoScopeActiveFolder") && params["autoScopeActiveFolder"].is_boolean()) {
                 searchPatch["autoScopeActiveFolder"] = params["autoScopeActiveFolder"].get<bool>();
             }
+            bool hasExplorerTypeToSearchUpdate = false;
+            bool updatedExplorerTypeToSearch = false;
             if (params.contains("explorerTypeToSearch") && params["explorerTypeToSearch"].is_boolean()) {
-                searchPatch["explorerTypeToSearch"] = params["explorerTypeToSearch"].get<bool>();
+                updatedExplorerTypeToSearch = params["explorerTypeToSearch"].get<bool>();
+                searchPatch["explorerTypeToSearch"] = updatedExplorerTypeToSearch;
+                hasExplorerTypeToSearchUpdate = true;
             }
             if (params.contains("iconStyle") && params["iconStyle"].is_string()) {
                 searchPatch["iconStyle"] = params["iconStyle"].get<std::string>();
@@ -3388,6 +3388,20 @@ public:
                     updatedKeepWindowResident ? "true" : "false"
                 });
             }
+            if (hasExplorerTypeToSearchUpdate) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
+                    "/search/explorerTypeToSearch",
+                    "",
+                    updatedExplorerTypeToSearch ? "true" : "false"
+                });
+            }
+            if (hasAutoBypassFullscreenUpdate) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
+                    "/search/autoBypassFullscreen",
+                    "",
+                    updatedAutoBypassFullscreen ? "true" : "false"
+                });
+            }
 
             if (hasIndexExcludeDrivesUpdate) (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);
             if (hasEnabledDrivesUpdate) {
@@ -3642,13 +3656,7 @@ public:
                         if (totalRecords > 0) {
                             auto& cfg = tools3000::core::ConfigManager::instance();
                             const uint64_t prev = cfg.get<uint64_t>("/search/lastKnownTotalRecords", 0);
-                            auto scaleTier = [](uint64_t n) noexcept -> int {
-                                if (n == 0) return 0;
-                                if (n < 500000ULL) return 1;
-                                if (n < 2000000ULL) return 2;
-                                return 3;
-                            };
-                            if (prev == 0 || scaleTier(prev) != scaleTier(totalRecords)) {
+                            if (prev == 0 || searchDbScaleTier(prev) != searchDbScaleTier(totalRecords)) {
                                 cfg.set<uint64_t>("/search/lastKnownTotalRecords", totalRecords);
                             }
                         }

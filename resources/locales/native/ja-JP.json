@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "ドラッグで並替 · 画像ドロップまたは Ctrl+V で追加",
   "Merge Pins into Collage...": "すべてのピンをコラージュに結合...",
   "At least 2 pins are required for collage": "コラージュには 2 枚以上のピンが必要です",
-  "Restored adaptive window size": "自動ウィンドウサイズに戻しました"
+  "Restored adaptive window size": "自動ウィンドウサイズに戻しました",
+  "Hover for vertical / horizontal / omni": "ホバーで縦・横・全方向を選択",
+  "Cycle stroke width (2 / 4 / 7 px)": "線の太さを切替 (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "元に戻す (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "直前の操作を元に戻す (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "フル注釈スタジオを開く（切抜・ルーペ・スポットライト）",
+  "Finish annotation (Enter / E)": "注釈を完了 (Enter / E)",
+  "Cancel and restore (Esc)": "キャンセルして元に戻す (Esc)",
+  "Pin Note (F2)": "ピン留めメモ (F2)",
+  "Enter Save · Esc Cancel": "Enter 保存 · Esc キャンセル",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "その場注釈モード · 枠外は通常操作可能 · Alt+ドラッグで移動"
 }

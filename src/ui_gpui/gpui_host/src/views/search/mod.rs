@@ -72,12 +72,12 @@ pub(in self) use file_exclusions::{
     encode_file_exclusion_for_service, resolve_hit_file_exclusion_rule,
 };
 pub(in self) use pinned_categories::{
-    PinnedCategoryContextMenuState, PinnedCategoryDrag, PinnedCategoryModalState,
+    derive_pinned_title_from_target, parse_keywords_input, PinnedCategoryContextMenuState,
+    PinnedCategoryDrag, PinnedCategoryModalState,
 };
 pub(in self) use pinned_items::{
-    derive_pinned_title_from_target, infer_pinned_item_kind, normalize_home_section_order,
-    HomeSectionDrag, PinnedItemCardDrag, PinnedItemContextMenuState, PinnedItemEditorModalState,
-    DEFAULT_HOME_SECTIONS,
+    infer_pinned_item_kind, normalize_home_section_order, HomeSectionDrag, PinnedItemCardDrag,
+    PinnedItemContextMenuState, PinnedItemEditorModalState, DEFAULT_HOME_SECTIONS,
 };
 pub use query_guards::{query_requests_path_match, should_dismiss_on_escape};
 
@@ -107,9 +107,10 @@ pub(in self) use query_pipeline::{
     apply_local_window_topmost, build_results_csv_utf8_bom, detect_explicit_category_from_query,
     extract_sort_directive_from_query, is_effective_content_search, is_honest_empty_index_state,
     is_local_only_prefix_query, matches_preview_shortcut, normalize_category_order,
-    notify_search_shown_and_warmup, parse_hit_from_json, parse_pinned_searches_from_value,
-    resolve_empty_query_show_all_with_override, should_defer_initial_empty_search,
-    should_reject_viewport_open_for_empty_start_page, should_show_prefs_first_run_hint,
+    notify_search_window_shown_only, parse_hit_from_json, parse_pinned_searches_from_value,
+    request_search_service_warmup, should_defer_initial_empty_search,
+    should_warmup_service_on_window_show, is_service_standby_state,
+    should_show_prefs_first_run_hint,
     sort_hits, strip_leading_category_prefix, tokenize_quote_aware, SettingsFetchSingleflight,
 };
 
@@ -657,6 +658,55 @@ impl SearchAppView {
             true
         });
 
+        // 2b+. 管理员提权 UIPI 穿透文件拖放桥（WM_DROPFILES）：
+        //      确保即使 Tools3000 以管理员身份运行，从普通权限桌面/资源管理器拖入 .exe / .lnk / 文件夹
+        //      也能 100% 穿透 Windows UIPI 拦截直接固定到常用启动区或自动填入添加弹窗。
+        {
+            let (drop_tx, drop_rx) = std::sync::mpsc::channel::<Vec<std::path::PathBuf>>();
+            let drop_rx = std::sync::Arc::new(std::sync::Mutex::new(drop_rx));
+            let tx_bridge = drop_tx.clone();
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let installed = crate::window_shell::install_elevated_uipi_drop_bridge(
+                    SEARCH_WINDOW_TITLE,
+                    move |paths| {
+                        let _ = tx_bridge.send(paths);
+                    },
+                );
+                if !installed {
+                    return;
+                }
+                loop {
+                    let rx_clone = drop_rx.clone();
+                    let next = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rx_clone.lock().ok().and_then(|g| g.recv().ok())
+                        })
+                        .await;
+                    let Some(paths) = next else {
+                        break;
+                    };
+                    let ok = weak
+                        .update(cx, |this, cx| {
+                            if this.pinned_item_editor_modal.is_some() {
+                                // 弹窗打开态仍可直接消费外部拖入文件并关闭弹窗，避免管理员态丢拖放
+                                this.pinned_item_editor_modal = None;
+                            }
+                            this.ingest_dropped_pinned_paths(&paths, cx);
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let _ = drop_tx;
+        }
+
         // 2c. 失焦自动隐藏（遵守 hideOnBlur && !pinned，且放行 450ms 冷启/热呼聚焦过渡期防止误杀刚呼出的窗口）
         let weak_blur = cx.entity().downgrade();
         subs.push(cx.observe_window_activation(window, move |this, window, cx| {
@@ -1083,7 +1133,7 @@ impl SearchAppView {
             _subscriptions: subs,
         };
 
-        notify_search_shown_and_warmup();
+        notify_search_window_shown_only();
         view.sync_input_placeholder(window, cx);
         view.fetch_remote_settings(true, cx);
         view.fetch_pinned_state(cx);
@@ -1183,7 +1233,19 @@ impl SearchAppView {
         self.cat_context_menu = None;
         self.history_dropdown_open = false;
         self.pinned_popover_open = false;
-        notify_search_shown_and_warmup();
+        notify_search_window_shown_only();
+        let next_q_preview = initial_query.as_deref().unwrap_or(self.query.as_str());
+        if self.initial_settings_loaded
+            && should_warmup_service_on_window_show(
+                &self.settings,
+                next_q_preview,
+                self.folder_scope.is_some(),
+                self.category,
+                self.search_mode,
+            )
+        {
+            request_search_service_warmup();
+        }
         self.fetch_remote_settings(false, cx);
         self.fetch_pinned_state(cx);
         self.fetch_db_stats(cx);
@@ -1656,6 +1718,10 @@ impl SearchAppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::query_pipeline::{
+        resolve_empty_query_show_all_with_override,
+        should_reject_viewport_open_for_empty_start_page,
+    };
 
     #[test]
     fn rename_selects_stem_or_complete_directory_and_dotfile() {

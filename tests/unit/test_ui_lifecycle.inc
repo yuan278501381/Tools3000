@@ -3331,9 +3331,14 @@ TEST(SlintClipboardUiDllFfiContractTest, LoadsAllExportsAndGuardsNullInputsWitho
 #endif
         std::filesystem::path cur = exeDir;
         for (int depth = 0; depth < 6; ++depth) {
-            const auto relCand = cur / L"src" / L"clipboard_ui" / L"target" / kTriple / L"release" / L"Tools3000_ClipboardUi.dll";
-            if (std::filesystem::is_regular_file(relCand, ec)) {
-                dllPath = relCand;
+            const auto rootRelCand = cur / L"target" / L"release" / L"Tools3000_ClipboardUi.dll";
+            if (std::filesystem::is_regular_file(rootRelCand, ec)) {
+                dllPath = rootRelCand;
+                break;
+            }
+            const auto rootTripleCand = cur / L"target" / kTriple / L"release" / L"Tools3000_ClipboardUi.dll";
+            if (std::filesystem::is_regular_file(rootTripleCand, ec)) {
+                dllPath = rootTripleCand;
                 break;
             }
             if (!cur.has_parent_path() || cur.parent_path() == cur) break;
@@ -3400,9 +3405,14 @@ TEST(SlintClipboardUiLiveWindowContractTest, DispatchesSameThreadDragTriggerAndI
 #endif
         std::filesystem::path cur = exeDir;
         for (int depth = 0; depth < 6; ++depth) {
-            const auto relCand = cur / L"src" / L"clipboard_ui" / L"target" / kTriple / L"release" / L"Tools3000_ClipboardUi.dll";
-            if (std::filesystem::is_regular_file(relCand, ec)) {
-                dllPath = relCand;
+            const auto rootRelCand = cur / L"target" / L"release" / L"Tools3000_ClipboardUi.dll";
+            if (std::filesystem::is_regular_file(rootRelCand, ec)) {
+                dllPath = rootRelCand;
+                break;
+            }
+            const auto rootTripleCand = cur / L"target" / kTriple / L"release" / L"Tools3000_ClipboardUi.dll";
+            if (std::filesystem::is_regular_file(rootTripleCand, ec)) {
+                dllPath = rootTripleCand;
                 break;
             }
             if (!cur.has_parent_path() || cur.parent_path() == cur) break;
@@ -4143,4 +4153,58 @@ TEST(HungHostRecoveryPolicyTest, ProbeSafelyHandlesZeroPidAndHealthyCurrentProce
 
     EXPECT_FALSE(probeProcessHasHungTopWindow(0));
     EXPECT_FALSE(probeProcessHasHungTopWindow(GetCurrentProcessId()));
+}
+
+TEST(ClipboardPopupPolicyTest, NoActivateF2ResolvesEditNoteWithInteractiveFocus) {
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    const auto f2Cmd = ClipboardPopupPolicy::resolveOverlayNavCommand(
+        VK_F2, /*ctrl=*/false, /*alt=*/false, /*shift=*/false, /*win=*/false, /*pinned=*/false);
+    ASSERT_TRUE(f2Cmd.valid());
+    EXPECT_STREQ(f2Cmd.navKey, "EditNote");
+    EXPECT_TRUE(f2Cmd.needInteractiveFocus);
+    EXPECT_FALSE(f2Cmd.suppressAltMenu);
+
+    // 钉住模式下同样响应 F2 备注
+    const auto f2Pinned = ClipboardPopupPolicy::resolveOverlayNavCommand(
+        VK_F2, false, false, false, false, true);
+    ASSERT_TRUE(f2Pinned.valid());
+    EXPECT_STREQ(f2Pinned.navKey, "EditNote");
+
+    // 组合修饰键不误触 F2 备注
+    EXPECT_FALSE(ClipboardPopupPolicy::resolveOverlayNavCommand(VK_F2, true, false, false, false, false).valid());
+    EXPECT_FALSE(ClipboardPopupPolicy::resolveOverlayNavCommand(VK_F2, false, true, false, false, false).valid());
+}
+
+#include "ui/ExplorerTypeToSearchBridge.h"
+
+TEST(ExplorerTypeToSearchBridgeHotReloadTest, DefaultsOffAndHotReloadsImmediatelyOnMergePatch) {
+    using tools3000::core::ConfigManager;
+    using tools3000::ui::ExplorerTypeToSearchBridge;
+
+    const auto tmpDir = std::filesystem::temp_directory_path() /
+                        (L"t3k_explorer_type_hotreload_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
+    auto& cfg = ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+
+    auto& bridge = ExplorerTypeToSearchBridge::instance();
+    bridge.uninstall();
+    bridge.install(true);
+    // 1. 默认必须严格关闭，绝不破坏 Windows 资源管理器原生首字母定位
+    EXPECT_FALSE(bridge.isSettingEnabled());
+
+    // 2. 经由与 search.saveSettings 相同的 mergePatch 路径热开启 -> 0ms 立即生效
+    ASSERT_TRUE(cfg.mergePatch({{"search", {{"explorerTypeToSearch", true}}}}));
+    EXPECT_TRUE(bridge.isSettingEnabled());
+
+    // 3. 经由 mergePatch 路径热关闭 -> 必须立刻关闭（防回退：禁止需要重启才生效）
+    ASSERT_TRUE(cfg.mergePatch({{"search", {{"explorerTypeToSearch", false}}}}));
+    EXPECT_FALSE(bridge.isSettingEnabled());
+
+    bridge.uninstall();
+    std::filesystem::remove_all(tmpDir, ec);
 }

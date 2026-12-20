@@ -698,7 +698,7 @@ impl Default for SearchUserSettings {
             show_pinned_items_on_empty: true,
             show_pinned_on_empty: false,
             show_history_on_empty: false,
-            explorer_type_to_search: true,
+            explorer_type_to_search: false,
             prefs_hint_seen: false,
         }
     }

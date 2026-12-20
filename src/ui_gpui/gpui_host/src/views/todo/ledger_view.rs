@@ -334,6 +334,7 @@ impl TodoAppView {
         Some(
             v_flex()
                 .w_full()
+                .flex_shrink_0()
                 .p(px(10.0))
                 .rounded(px(R_CARD))
                 .bg(hex_alpha(0xE11D48, if pal.dark { 0x1E } else { 0x0C }))
@@ -760,6 +761,7 @@ impl TodoAppView {
 
         v_flex()
             .w_full()
+            .flex_shrink_0()
             .p(px(11.0))
             .rounded(px(R_CARD))
             .bg(pal.surface_bg)

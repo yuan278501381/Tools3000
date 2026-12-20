@@ -12,11 +12,11 @@
 
 use crate::ledger::{attention_priority, recompute_task_rollup, task_needs_attention};
 use crate::model::{
-    extract_hashtags, normalize_line_breaks, now_unix_ms, now_utc_rfc3339, parse_reminder_unix_ms,
-    shift_reminder_for_next_due, today_iso_date, ListViewPref, RecurrenceRule, SmartCounts,
-    StepStatus, TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep,
-    TodoTask, WorkState, LIST_ALL, LIST_ASSIGNED, LIST_ATTENTION, LIST_COMPLETED, LIST_IMPORTANT,
-    LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    compute_between_position_key, extract_hashtags, normalize_line_breaks, now_unix_ms,
+    now_utc_rfc3339, parse_reminder_unix_ms, shift_reminder_for_next_due, today_iso_date,
+    ListViewPref, RecurrenceRule, SmartCounts, StepStatus, TodoAttachment, TodoDatabase, TodoList,
+    TodoListGroup, TodoSortBy, TodoStep, TodoTask, WorkState, LIST_ALL, LIST_ASSIGNED,
+    LIST_ATTENTION, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -855,20 +855,78 @@ impl TodoStore {
     }
 
     pub fn create_group(&mut self, name: &str) -> Result<TodoListGroup, String> {
+        self.create_group_after(name, None)
+    }
+
+    /// 在指定顶层清单或分组正下方新建分组（若锚点为空则落至末尾），保持与现有清单 100% 持久混排顺序
+    pub fn create_group_after(
+        &mut self,
+        name: &str,
+        after_anchor_id: Option<&str>,
+    ) -> Result<TodoListGroup, String> {
         let clean = name.trim();
         let resolved_name = if clean.is_empty() {
             "未命名的组".to_string()
         } else {
             clean.to_string()
         };
-        let group = TodoListGroup {
-            id: next_unique_id("grp"),
-            name: resolved_name,
-            position: now_utc_rfc3339(),
-            collapsed: false,
-            created_at: now_unix_ms(),
-        };
+        let created_at = now_unix_ms();
+        let fallback_pos = now_utc_rfc3339();
         self.with_write_tx(|db| {
+            // 收集所有顶层可见项（分组 + 未分组清单）的有效排序键，按与侧栏完全一致的顺序排列
+            let effective_key = |pos: &str, ts: i64| -> String {
+                if !pos.trim().is_empty() {
+                    pos.to_string()
+                } else {
+                    format!("{:020}", ts.max(0))
+                }
+            };
+            let mut top_keys: Vec<(String, String)> = Vec::new();
+            for g in &db.groups {
+                top_keys.push((g.id.clone(), effective_key(&g.position, g.created_at)));
+            }
+            for l in &db.lists {
+                if l.group_id.trim().is_empty() {
+                    top_keys.push((l.id.clone(), effective_key(&l.position, l.created_at)));
+                }
+            }
+            top_keys.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+            // 若传入的是某个分组内子清单，向上映射到其所属分组作为锚点
+            let resolved_anchor: Option<String> = after_anchor_id.and_then(|aid| {
+                if let Some(l) = db.lists.iter().find(|x| x.id == aid) {
+                    if !l.group_id.trim().is_empty() {
+                        return Some(l.group_id.clone());
+                    }
+                    return Some(l.id.clone());
+                }
+                if db.groups.iter().any(|g| g.id == aid) {
+                    return Some(aid.to_string());
+                }
+                None
+            });
+
+            let computed_pos = if let Some(anchor_id) = resolved_anchor {
+                if let Some(idx) = top_keys.iter().position(|(id, _)| id == &anchor_id) {
+                    let prev_key = top_keys[idx].1.as_str();
+                    let next_key = top_keys.get(idx + 1).map(|(_, k)| k.as_str());
+                    compute_between_position_key(prev_key, next_key)
+                } else {
+                    fallback_pos.clone()
+                }
+            } else if let Some((_, last_key)) = top_keys.last() {
+                compute_between_position_key(last_key, None)
+            } else {
+                fallback_pos.clone()
+            };
+
+            let group = TodoListGroup {
+                id: next_unique_id("grp"),
+                name: resolved_name,
+                position: computed_pos,
+                collapsed: false,
+                created_at,
+            };
             let rec = WalRecord::UpsertGroup {
                 group: group.clone(),
             };
@@ -2334,6 +2392,43 @@ mod sync_tests {
         // 写失败绝不污染内存中的 important 值
         assert!(ui_store.get_task(&t.id).unwrap().important);
         let _ = fs::remove_file(&lock_path);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_group_after_places_folder_directly_below_selected_list() {
+        let dir = temp_sync_dir("group_after");
+        let mut store = TodoStore::open(&dir).expect("open store");
+        let l1 = store.create_list("客户A", "blue", "list").expect("l1");
+        let l2 = store.create_list("客户B", "blue", "list").expect("l2");
+        let l3 = store.create_list("客户C", "blue", "list").expect("l3");
+        // 规范化不同位置键确保严格有序
+        let g = store
+            .create_group_after("重点客户", Some(&l2.id))
+            .expect("create_group_after");
+
+        let mut merged: Vec<(String, String)> = store
+            .database()
+            .groups
+            .iter()
+            .map(|gr| (gr.id.clone(), gr.position.clone()))
+            .chain(
+                store
+                    .database()
+                    .lists
+                    .iter()
+                    .filter(|l| l.group_id.is_empty())
+                    .map(|l| (l.id.clone(), l.position.clone())),
+            )
+            .collect();
+        merged.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        let idx_l2 = merged.iter().position(|(id, _)| id == &l2.id).unwrap();
+        let idx_g = merged.iter().position(|(id, _)| id == &g.id).unwrap();
+        let idx_l3 = merged.iter().position(|(id, _)| id == &l3.id).unwrap();
+        assert_eq!(idx_g, idx_l2 + 1, "new folder must sit immediately below selected list l2");
+        assert!(idx_g < idx_l3, "new folder must appear before l3 (l1={})", l1.id);
 
         let _ = fs::remove_dir_all(&dir);
     }

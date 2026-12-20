@@ -2472,7 +2472,8 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
         statusText = m_isChinese ? L"已停滚 · 回车裁切/完成" : L"Stopped · Enter to trim";
     } else if (state == ScrollRuntimeState::PausedManual) {
         dotColor = D2D1::ColorF(0.24f, 0.75f, 0.98f, 1.0f);
-        if (ScrollCapture::instance().wasPausedByUserWheel()) {
+        if (ScrollCapture::instance().wasPausedByUserWheel() ||
+            ScrollCapture::instance().mode() == ScrollMode::Manual) {
             statusText = m_isChinese ? L"手动滚动/方向键抓帧中 · 回车完成" : L"Manual scroll/keys · Enter to finish";
         } else {
             statusText = m_isChinese ? L"已暂停 · 回车裁切/完成" : L"Paused · Enter to trim";

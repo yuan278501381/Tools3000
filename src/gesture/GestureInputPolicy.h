@@ -760,7 +760,9 @@ inline bool isGestureExemptInteractiveClassName(std::wstring_view cls) noexcept 
            cls == L"Tools3000_DialogRibbon" ||
            cls == L"Tools3000_DialogRibbonOverlay" ||
            cls == L"Tools3000_ScreenAnnotatorCanvas" ||
-           cls == L"Tools3000_ScreenAnnotatorToolbar";
+           cls == L"Tools3000_ScreenAnnotatorToolbar" ||
+           cls == L"Tools3000_PinAnnotationToolbar" ||
+           cls == L"Tools3000_CollageEditorWindow";
 }
 
 /// 检查是否存在全局模态交互浮层处于可见状态（如全屏截图、长截图穿透框、非穿透态屏幕画板）

@@ -21,6 +21,7 @@
 #include "capture/PinOcrTypes.h"
 #include "capture/PinSessionStore.h"
 #include "capture/PinBorderChromeWindow.h"
+#include "capture/PinInlineAnnotator.h"
 #include "capture/MarkupEngine.h"
 #include "capture/InPlaceTranslateEngine.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -233,6 +234,19 @@ public:
 
     /// 重新进入标注编辑模式
     void editMarkup();
+    void editMarkupFullOverlay();
+    bool isInlineAnnotating() const noexcept { return m_inlineAnnotator.isActive(); }
+    void enterInlineAnnotation();
+    void exitInlineAnnotation(bool commit);
+    void applyInlineAnnotatorOutcome(const PinInlineMouseOutcome& out, bool wantUndo, bool wantRedo);
+    void pushInlineUndoSnapshot(std::vector<MarkupElement>&& beforeCopy);
+    bool handleInlineAnnotateToolbarCommand(int btnId);
+    bool handleInlineAnnotateSetCursor(bool hoverAnyBtn);
+    bool handleInlineAnnotateMouseDown(HWND hwnd, int clickX, int clickY);
+    bool handleInlineAnnotateChar(wchar_t ch);
+    bool handleInlineAnnotateKeyDown(WPARAM vk, bool ctrl, bool shift, bool alt, bool& passThroughDefProc);
+    bool handleInlineAnnotateMouseMove(HWND hwnd, WPARAM wParam, int x, int y);
+    bool handleInlineAnnotateMouseUp(HWND hwnd, int upX, int upY);
 
     /// 提取贴图文本 (OCR)
     void extractText();
@@ -350,6 +364,8 @@ public:
     bool startInPlaceTextReplace();
     /// 双击已存在的原位改字图元重新进入无损二次编辑
     bool startInPlaceTextReplaceOnElement(size_t elementIdx);
+    /// 双击客户端坐标命中已有原位改字图元时自动进入二次编辑
+    bool tryStartInPlaceTextReplaceAtClientPoint(int clientX, int clientY);
     /// 提交或取消回滚当前原位改字编辑态
     void commitInPlaceTextReplace(bool keepChanges = true);
     bool isEditingTextReplace() const noexcept { return m_editingTextReplaceIdx >= 0; }
@@ -825,7 +841,8 @@ private:
     int m_hoveredTrBtnId = -1;
     void updateImeCompositionAnchor() noexcept;
     void syncImeState(bool force = false) noexcept;
-    bool isTextInputActive() const noexcept { return m_editingTextReplaceIdx >= 0; }
+    bool isTextInputActive() const noexcept { return m_editingTextReplaceIdx >= 0 || m_inlineAnnotator.isEditingText(); }
+    PinInlineAnnotator m_inlineAnnotator;
     tools3000::core::WindowImeGuard m_imeGuard;
     void clearTextReplaceToolbarRects() noexcept;
     int m_hoveredQrBadgeIndex = -1;

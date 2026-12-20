@@ -2138,9 +2138,12 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         }
 
         case ToolbarCommand::ScrollCapture: {
+            // 彻底解绑与多区拼图冲突的 Ctrl 修饰键 (#383)：
+            // 默认单击按用户滚动模式偏好启动纵向长截图，悬停下拉菜单一键直选纵向自动 / 纵向手动 / 横向 / 全向；
+            // 仍保留不与拼图冲突的 Alt+点击 横向 / Shift+点击 全向 极客快捷手势。
             const bool autoStart = tools3000::core::ConfigManager::instance().get<bool>("/capture/scrollAutoStart", true);
             const auto mode = pointerClick && (GetKeyState(VK_SHIFT) & 0x8000) ? ScrollMode::FreePan :
-                              pointerClick && (GetKeyState(VK_CONTROL) & 0x8000) ? ScrollMode::Horizontal :
+                              pointerClick && (GetKeyState(VK_MENU) & 0x8000) ? ScrollMode::Horizontal :
                               (autoStart ? ScrollMode::Auto : ScrollMode::Manual);
             launchScrollCaptureWithMode(mode);
             break;

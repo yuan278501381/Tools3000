@@ -1718,6 +1718,38 @@ fn should_intercept_snap_wheel(
     snap_wheel_step_from_delta(wheel_delta)
 }
 
+#[inline]
+fn is_tools3000_interactive_overlay_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Tools3000_CaptureOverlay"
+            | "Tools3000_ScrollCaptureOverlay"
+            | "Tools3000_PinWindow"
+            | "Tools3000_PinFloatingBarWindow"
+            | "Tools3000_PinNotePopup"
+            | "Tools3000_SpotlightOverlay"
+            | "Tools3000_ScreenAnnotatorOverlay"
+            | "Tools3000_CollageEditor"
+    )
+}
+
+unsafe fn is_tools3000_interactive_overlay_at(pt: windows::Win32::Foundation::POINT) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT};
+    let raw = WindowFromPoint(pt);
+    if raw.0.is_null() {
+        return false;
+    }
+    let root = GetAncestor(raw, GA_ROOT);
+    let target = if !root.0.is_null() { root } else { raw };
+    let mut buf = [0u16; 96];
+    let len = GetClassNameW(target, &mut buf);
+    if len <= 0 {
+        return false;
+    }
+    let cls = String::from_utf16_lossy(&buf[..len as usize]);
+    is_tools3000_interactive_overlay_class(&cls)
+}
+
 unsafe extern "system" fn low_level_mouse_proc(
     code: i32,
     wparam: WPARAM,
@@ -1788,11 +1820,15 @@ unsafe extern "system" fn low_level_mouse_proc(
                 && (!HOOK_ALT_DRAG_REQUIRE_CTRL.load(Ordering::Acquire)
                     || async_key_down(VK_CONTROL.0));
 
-            // 2. Alt+左键 / Alt+右键（或 Ctrl+Alt）发起拖动或缩放（QuickSwitch 或 Windows 原生 Alt+Tab 会话期间自动避让，防止劫持按住 Alt 点选切换行！）
+            // 2. Alt+左键 / Alt+右键（或 Ctrl+Alt）发起拖动或缩放
+            //    QuickSwitch、原生 Alt+Tab 或光标位于 Tools3000 自有交互浮层（截屏/贴图/电影放大/屏幕画图/拼图工作台）上方时自动避让，
+            //    彻底杜绝 Alt+Drag 劫持截屏 Alt+点击横向长截图、贴图原地标注平移 (#155) 与电影放大画圈 (#164)。
             if !qs_open_mouse
                 && !HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire)
                 && drag_mod_ok
                 && HOOK_ALT_DRAG_ENABLED.load(Ordering::Acquire)
+                && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
+                && !is_tools3000_interactive_overlay_at(ms.pt)
             {
                 if msg == WM_LBUTTONDOWN {
                     crate::core::input_coherence::notify_alt_combo_consumed();
@@ -6250,5 +6286,17 @@ mod tests {
         assert!(!c2.snap_zones.scroll_wheel_switch_layout);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn alt_drag_bypasses_tools3000_interactive_overlays() {
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_CaptureOverlay"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_ScrollCaptureOverlay"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_PinWindow"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_SpotlightOverlay"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_ScreenAnnotatorOverlay"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_CollageEditor"));
+        assert!(!is_tools3000_interactive_overlay_class("Notepad"));
+        assert!(!is_tools3000_interactive_overlay_class("CabinetWClass"));
     }
 }

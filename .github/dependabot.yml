@@ -4,25 +4,7 @@
 version: 2
 updates:
   - package-ecosystem: "cargo"
-    directory: "/src/cli"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 0
-
-  - package-ecosystem: "cargo"
-    directory: "/src/viewer"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 0
-
-  - package-ecosystem: "cargo"
-    directory: "/src/clipboard/rust_clipboard"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 0
-
-  - package-ecosystem: "cargo"
-    directory: "/src/service/rust_content"
+    directory: "/"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 0

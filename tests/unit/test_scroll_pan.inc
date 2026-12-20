@@ -124,4 +124,134 @@ TEST(ScrollPanTest, ManualPanWorkerPublishesPreviewAndDeliversTheSamePixels) {
     ASSERT_EQ(result.stitchedImage.size(), doc.size());
     EXPECT_EQ(cv::norm(result.stitchedImage, doc, cv::NORM_INF), 0);
 }
+
+TEST(ScrollPanTest, Issue383OmniPanResistsFixedHeaderOverlayCursorAndClearTypeNoise) {
+    // 构造大尺寸高信息密度 2D 地图/表格文档（1280x960），视口 640x480
+    cv::Mat doc(960, 1280, CV_8UC3, cv::Scalar(248, 250, 252));
+    for (int y = 20; y < doc.rows; y += 36) {
+        cv::line(doc, {0, y}, {doc.cols - 1, y}, cv::Scalar(210, 215, 222), 1);
+    }
+    for (int x = 20; x < doc.cols; x += 80) {
+        cv::line(doc, {x, 0}, {x, doc.rows - 1}, cv::Scalar(210, 215, 222), 1);
+    }
+    for (int y = 44; y < doc.rows - 20; y += 56) {
+        for (int x = 24; x < doc.cols - 110; x += 140) {
+            const int hash = (x * 7 + y * 13) % 997;
+            cv::rectangle(doc, {x, y - 22, 26, 20}, cv::Scalar((hash * 3) % 200, (hash * 5) % 200, (hash * 11) % 200), cv::FILLED);
+            cv::putText(doc, "C" + std::to_string(x) + "_" + std::to_string(y), {x + 30, y - 6},
+                        cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(30, 35, 45), 1, cv::LINE_AA);
+        }
+    }
+
+    auto makeViewportWithInterference = [&](int vx, int vy, int stepIdx) {
+        cv::Mat frame = doc(cv::Rect(vx, vy, 640, 480)).clone();
+        // 1. 模拟网页顶部 44px 固定吸顶导航栏（随滚动纹丝不动）
+        cv::rectangle(frame, {0, 0, 640, 44}, cv::Scalar(34, 38, 46), cv::FILLED);
+        cv::putText(frame, "FIXED TOP NAVBAR · TOOLS3000", {18, 28},
+                    cv::FONT_HERSHEY_SIMPLEX, 0.58, cv::Scalar(238, 242, 248), 1, cv::LINE_AA);
+        // 2. 模拟右下角固定悬浮按钮/小地图控件
+        cv::rectangle(frame, {564, 404, 64, 64}, cv::Scalar(242, 244, 248), cv::FILLED);
+        cv::rectangle(frame, {564, 404, 64, 64}, cv::Scalar(160, 170, 185), 1);
+        cv::putText(frame, "+/-", {578, 442}, cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(40, 48, 60), 2);
+        // 3. 模拟每帧移动的鼠标指针（高对比黑边白芯箭头块）
+        const int cx = 220 + (stepIdx * 37) % 180;
+        const int cy = 180 + (stepIdx * 29) % 140;
+        cv::rectangle(frame, {cx, cy, 18, 24}, cv::Scalar(255, 255, 255), cv::FILLED);
+        cv::rectangle(frame, {cx, cy, 18, 24}, cv::Scalar(12, 12, 12), 2);
+        // 4. 模拟轻微 ClearType 次像素抖动（+/- 2 灰度）
+        cv::Mat noise(frame.size(), CV_8SC3);
+        cv::RNG(1000 + stepIdx).fill(noise, cv::RNG::UNIFORM, -2, 3);
+        cv::Mat f16, n16;
+        frame.convertTo(f16, CV_16SC3);
+        noise.convertTo(n16, CV_16SC3);
+        cv::add(f16, n16, f16);
+        f16.convertTo(frame, CV_8UC3);
+        return frame;
+    };
+
+    ScrollPanCanvas canvas;
+    const std::vector<cv::Point> path = {
+        {0, 0}, {160, 0}, {320, 0}, {480, 0},
+        {480, 160}, {480, 320}, {320, 320}, {160, 320}, {0, 320}
+    };
+    int updatedCount = 0;
+    for (size_t i = 0; i < path.size(); ++i) {
+        const auto res = canvas.add(makeViewportWithInterference(path[i].x, path[i].y, static_cast<int>(i)),
+                                    /*horizontalOnly=*/false, 12000000);
+        ASSERT_EQ(res, PanResult::Updated) << "step " << i << " at (" << path[i].x << "," << path[i].y << ")";
+        ++updatedCount;
+    }
+    EXPECT_EQ(updatedCount, static_cast<int>(path.size()));
+    EXPECT_GE(canvas.image().cols, 1100);
+    EXPECT_GE(canvas.image().rows, 780);
+}
+
+TEST(ScrollPanTest, Issue383OmniPanReanchorsToCanvasAfterFastJumpAndReturn) {
+    cv::Mat doc(720, 1200, CV_8UC3);
+    cv::RNG(2026).fill(doc, cv::RNG::UNIFORM, 0, 255);
+    ScrollPanCanvas canvas;
+    ASSERT_EQ(canvas.add(doc(cv::Rect(0, 0, 420, 300)), false, 6000000), PanResult::Updated);
+    ASSERT_EQ(canvas.add(doc(cv::Rect(180, 0, 420, 300)), false, 6000000), PanResult::Updated);
+    // 模拟瞬间大跳跃（完全无重叠）触发 Lost
+    EXPECT_EQ(canvas.add(doc(cv::Rect(760, 410, 420, 300)), false, 6000000), PanResult::Lost);
+    // 随后用户滑回已拼画布的任意邻域（哪怕不在上一帧附近，例如回到 x=0 向下滑动），应通过画布局部重锚无缝续接
+    ASSERT_EQ(canvas.add(doc(cv::Rect(0, 120, 420, 300)), false, 6000000), PanResult::Updated);
+    EXPECT_GE(canvas.image().cols, 600);
+    EXPECT_GE(canvas.image().rows, 420);
+}
+
+TEST(ScrollPanTest, ScrollModeManualStartsPollingWorkerAndStitchesFrames) {
+    class VerticalManualBackend final : public ICaptureBackend {
+        CaptureBackendInfo info_{"memory", "manual vertical test", true, false, {}};
+        cv::Mat doc_;
+        std::atomic<int> step_{0};
+    public:
+        explicit VerticalManualBackend(cv::Mat doc) : doc_(std::move(doc)) {}
+        const CaptureBackendInfo& info() const noexcept override { return info_; }
+        bool initialize(const CaptureRegion&, std::string&) override { return true; }
+        bool capture(CaptureFrameView& view, std::string&) override {
+            const int s = (std::min)(step_.fetch_add(1), 3);
+            const int y = s * 110;
+            view = {doc_.ptr(y), static_cast<int>(doc_.step), 360, 260, CapturePixelFormat::Bgr24};
+            return true;
+        }
+        void releaseFrame() noexcept override {}
+        void shutdown() noexcept override {}
+    };
+
+    cv::Mat doc(640, 360, CV_8UC3, cv::Scalar(250, 251, 253));
+    for (int y = 26; y < doc.rows; y += 26) {
+        cv::putText(doc, "Manual Scroll Row #" + std::to_string(y) + " · UniqueData_" + std::to_string(y * 17),
+                    {12, y}, cv::FONT_HERSHEY_SIMPLEX, 0.52, cv::Scalar(22, 26, 34), 1, cv::LINE_AA);
+    }
+
+    auto& capture = ScrollCapture::instance();
+    ScrollCaptureResult result;
+    setCaptureBackendFactoryForTesting([&] { return std::make_unique<VerticalManualBackend>(doc); });
+    capture.setProgressCallback([&](const cv::Mat&, int n) {
+        capture.notifyUserManualWheelInput();
+        if (n >= 3) {
+            capture.requestFinish(ScrollFinishAction::Copy);
+        }
+    });
+    capture.setCompletionCallback([&](const ScrollCaptureResult& value) { result = value; });
+
+    ScrollCaptureOptions options;
+    options.captureRect = {0, 0, 360, 260};
+    options.mode = ScrollMode::Manual;
+    options.manualBackgroundPolling = true;
+    options.forceManualPollForMemoryTest = true;
+    capture.start(options);
+    for (int i = 0; i < 400 && capture.isRunning(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    capture.stop(ScrollFinishAction::Copy);
+    capture.setProgressCallback({});
+    capture.setCompletionCallback({});
+    setCaptureBackendFactoryForTesting({});
+
+    ASSERT_TRUE(result.success) << result.errorMessage;
+    EXPECT_GE(result.frameCount, 3);
+    EXPECT_GT(result.stitchedImage.rows, 360);
+}
 } // namespace tools3000::capture

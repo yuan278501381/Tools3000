@@ -3,6 +3,14 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use super::trigger_corners_model::{
+    apply_optimistic_clear_zone, apply_optimistic_zone_action, build_clear_zone_payload,
+    build_monitor_override_payload, build_zone_batch_update_payload, build_zone_update_payload,
+    find_trigger_spec, find_zone_spec, parse_detected_monitors, parse_hotzone_action,
+    resolve_monitor_scope_mode, summarize_zone_bindings, MonitorScopeModeUi, HOT_TRIGGERS,
+    HOT_ZONES, SHARED_MONITOR_SCOPE, UI_KEY_MONITOR_SCOPE, UI_KEY_TRIGGER, UI_KEY_ZONE,
+    WHEEL_PAIR_PRESETS,
+};
 
 /// 屏幕触发角高频自定义组合键快捷预设
 pub(super) const HOTCORNER_QUICK_HOTKEYS: &[(&str, &str)] = &[
@@ -364,10 +372,12 @@ pub(super) fn format_hotcorner_action_label(
 
 impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
-    // 3. 屏幕触发角工作台 (hotcorner)
-    //    - 升级交互式显示器示意图（带精细屏幕边框 + 底座 + 四角激活点）
-    //    - 5 模式极简分段器切换：内置功能 / 模拟快捷键 / 启动应用 (run:) / 终端命令 (shell:) / Lua 脚本 (lua:)
-    //    - 100% 兼容旧 "builtin:<id>" 与 "keys:<combo>" 回显，切换角落同步清空脏输入
+    // 3. 屏幕触发角与贴边可视化工作台 (hotcorner — #359 & #360)
+    //    - 支持多显示器三态作用域（全部共用 / 单屏继承 / 单屏独立 / 单屏禁用 + 从共用复制）
+    //    - 3x3 阳极氧化铝合金显示器 8 热区舞台（4 角 + 4 边）
+    //    - 6 大交互模态（悬停 / 左键 / 右键 / 中键 / 上滚 / 下滚）+ 3 组滚轮成对一键预设
+    //    - 5 模动作编辑器（内置功能 / 模拟快捷键 / 启动应用 / 终端命令 / Lua 脚本）
+    //    - 0 行改动 settings_view.rs，全部 UI 选态寄存于 self.ui_strings
     // ═══════════════════════════════════════════════════════════════════════════
     pub(in crate::views::settings_view) fn render_hotcorner_workbench(
         &mut self,
@@ -414,8 +424,8 @@ impl SettingsAppView {
             "hc-lua-script",
             &i18n::t_or_str(
                 "hotcorner.lua.placeholder",
-                "-- 触发角 Lua 脚本示例（兼容旧版 easy.* / tools3000.*）\nt3k.toast(\"Hot corner triggered!\")",
-                "-- Hot corner Lua script example (compatible with legacy easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")",
+                "-- 触发角与贴边 Lua 脚本示例（兼容旧版 easy.* / tools3000.*）\nt3k.toast(\"Hot zone triggered!\")",
+                "-- Hot zone Lua script example (compatible with legacy easy.* / tools3000.*)\nt3k.toast(\"Hot zone triggered!\")",
             ),
             4,
             10,
@@ -431,23 +441,45 @@ impl SettingsAppView {
             .and_then(Value::as_bool)
             == Some(false);
 
-        let sel_corner = self.selected_hotcorner;
-        let sel_title = match sel_corner {
-            "topLeft" => i18n::tr_zh_str("左上角"),
-            "topRight" => i18n::tr_zh_str("右上角"),
-            "bottomLeft" => i18n::tr_zh_str("左下角"),
-            _ => i18n::tr_zh_str("右下角"),
+        let detected_monitors = parse_detected_monitors(&self.domains);
+        let raw_scope = self
+            .ui_strings
+            .get(UI_KEY_MONITOR_SCOPE)
+            .cloned()
+            .unwrap_or_else(|| SHARED_MONITOR_SCOPE.to_string());
+        let sel_scope = if raw_scope == SHARED_MONITOR_SCOPE
+            || detected_monitors.iter().any(|m| m.id == raw_scope)
+        {
+            raw_scope
+        } else {
+            SHARED_MONITOR_SCOPE.to_string()
         };
-        let sel_title_pick = sel_title.clone();
-        let sel_title_dis = sel_title.clone();
-        let sel_title_param = sel_title.clone();
-        let sel_title_qhk = sel_title.clone();
-        let sel_title_ks = sel_title.clone();
-        let sel_title_run = sel_title.clone();
-        let sel_title_shell = sel_title.clone();
-        let sel_title_lua = sel_title.clone();
+        let is_shared_scope = sel_scope == SHARED_MONITOR_SCOPE;
+        let cur_mon_mode = resolve_monitor_scope_mode(&self.domains, &sel_scope);
+        let mon_is_disabled = !is_shared_scope && cur_mon_mode == MonitorScopeModeUi::Disabled;
 
-        let sel_parsed = parse_hotcorner_action(&self.domains, sel_corner);
+        let sel_zone_key = self
+            .ui_strings
+            .get(UI_KEY_ZONE)
+            .cloned()
+            .filter(|k| HOT_ZONES.iter().any(|z| z.key == k))
+            .unwrap_or_else(|| self.selected_hotcorner.to_string());
+        let zone_spec = find_zone_spec(&sel_zone_key);
+        let sel_zone: &'static str = zone_spec.key;
+        let sel_zone_title = i18n::t_or_str("", zone_spec.label_zh, zone_spec.label_en);
+
+        let sel_trig_key = self
+            .ui_strings
+            .get(UI_KEY_TRIGGER)
+            .cloned()
+            .filter(|k| HOT_TRIGGERS.iter().any(|t| t.key == k))
+            .unwrap_or_else(|| "hover".to_string());
+        let trig_spec = find_trigger_spec(&sel_trig_key);
+        let sel_trig: &'static str = trig_spec.key;
+        let sel_trig_title = i18n::t_or_str("", trig_spec.label_zh, trig_spec.label_en);
+
+        let slot_sync_key = format!("{sel_scope}:{sel_zone}:{sel_trig}");
+        let sel_parsed = parse_hotzone_action(&self.domains, &sel_scope, sel_zone, sel_trig);
         let sel_configured = sel_parsed.kind != HotCornerActionKind::None;
         let sel_active_hotkey = (sel_parsed.kind == HotCornerActionKind::Hotkey)
             .then(|| sel_parsed.hotkey.clone());
@@ -458,17 +490,17 @@ impl SettingsAppView {
         };
         let hk_recording_hc = self.inline_hotkey_target.as_deref() == Some("hc-hotkey");
 
-        let mode_state_key = format!("hc_mode:{sel_corner}");
+        let mode_state_key = format!("hc_mode:{slot_sync_key}");
         let active_mode = self
             .ui_strings
             .get(&mode_state_key)
             .cloned()
             .unwrap_or_else(|| sel_parsed.mode_key().to_string());
 
-        // 按当前选中角落同步各模式输入框（仅在后端值变更或首次加载时水合，不打断用户输入）
+        // 按当前作用域 + 热区 + 模态水合各输入框（不打断用户输入）
         sync_input_from_backend(
             &mut self.text_input_last_backend,
-            &format!("hc-cmd-param:{sel_corner}"),
+            &format!("hc-cmd-param:{slot_sync_key}"),
             if sel_parsed.kind == HotCornerActionKind::Builtin {
                 &sel_parsed.param
             } else {
@@ -480,7 +512,7 @@ impl SettingsAppView {
         );
         sync_input_from_backend(
             &mut self.text_input_last_backend,
-            &format!("hc-run-path:{sel_corner}"),
+            &format!("hc-run-path:{slot_sync_key}"),
             &sel_parsed.program_path,
             &hc_run_path_inp,
             window,
@@ -488,7 +520,7 @@ impl SettingsAppView {
         );
         sync_input_from_backend(
             &mut self.text_input_last_backend,
-            &format!("hc-run-args:{sel_corner}"),
+            &format!("hc-run-args:{slot_sync_key}"),
             if sel_parsed.kind == HotCornerActionKind::Run {
                 &sel_parsed.param
             } else {
@@ -500,7 +532,7 @@ impl SettingsAppView {
         );
         sync_input_from_backend(
             &mut self.text_input_last_backend,
-            &format!("hc-shell-cmd:{sel_corner}"),
+            &format!("hc-shell-cmd:{slot_sync_key}"),
             &sel_parsed.shell_cmd,
             &hc_shell_inp,
             window,
@@ -508,23 +540,49 @@ impl SettingsAppView {
         );
         sync_textarea_from_backend(
             &mut self.text_input_last_backend,
-            &format!("hc-lua-script:{sel_corner}"),
+            &format!("hc-lua-script:{slot_sync_key}"),
             &sel_parsed.lua_script,
             &hc_lua_area,
             window,
             cx,
         );
 
+        let domains_snap = self.domains.clone();
+        let sel_current_lbl = format_hotcorner_action_label(&domains_snap, &sel_parsed);
+        let (sel_zone_count, _) = summarize_zone_bindings(&domains_snap, &sel_scope, sel_zone);
+
+        // 供各类点击回调克隆的上下文
+        let scope_pick = sel_scope.clone();
+        let scope_param = sel_scope.clone();
+        let scope_qhk = sel_scope.clone();
+        let scope_ks = sel_scope.clone();
+        let scope_run = sel_scope.clone();
+        let scope_shell = sel_scope.clone();
+        let scope_lua = sel_scope.clone();
+        let scope_clear_slot = sel_scope.clone();
+        let scope_clear_zone = sel_scope.clone();
+        let scope_wheel = sel_scope.clone();
+        let slot_key_param = slot_sync_key.clone();
+        let slot_key_run = slot_sync_key.clone();
+        let slot_key_shell = slot_sync_key.clone();
+        let slot_key_lua = slot_sync_key.clone();
+
+        let title_pick = format!("{sel_zone_title} · {sel_trig_title}");
+        let title_param = title_pick.clone();
+        let title_qhk = title_pick.clone();
+        let title_ks = title_pick.clone();
+        let title_run = title_pick.clone();
+        let title_shell = title_pick.clone();
+        let title_lua = title_pick.clone();
+        let title_clear_slot = title_pick.clone();
+        let title_clear_zone = sel_zone_title.clone();
+        let title_wheel = sel_zone_title.clone();
+
         let hc_param_for_pick = hc_param_inp.clone();
         let hc_param_for_save = hc_param_inp.clone();
-        let hc_param_for_disable = hc_param_inp.clone();
-        let hc_param_for_pill = hc_param_inp.clone();
+        let hc_param_for_dis = hc_param_inp.clone();
         let hc_param_for_qhk = hc_param_inp.clone();
         let hc_param_for_ks = hc_param_inp.clone();
-        let hc_run_path_pill = hc_run_path_inp.clone();
-        let hc_run_args_pill = hc_run_args_inp.clone();
-        let hc_shell_pill = hc_shell_inp.clone();
-        let hc_lua_pill = hc_lua_area.clone();
         let hc_run_path_dis = hc_run_path_inp.clone();
         let hc_run_args_dis = hc_run_args_inp.clone();
         let hc_shell_dis = hc_shell_inp.clone();
@@ -534,7 +592,7 @@ impl SettingsAppView {
         let hc_shell_save = hc_shell_inp.clone();
         let hc_lua_save = hc_lua_area.clone();
 
-        // 预先构建内置功能选择器（仅在内置功能模式下渲染，避免界面冗余）
+        // 预先构建内置功能选择器（仅内置功能模式渲染）
         let hc_builtin_picker = if active_mode == "builtin" {
             Some(self.render_builtin_command_picker(
                 "hc",
@@ -556,26 +614,34 @@ impl SettingsAppView {
                         "actionType": "builtin",
                         "commandIndex": cid as i64,
                         "keyStroke": "",
+                        "commandParam": cur_param,
                     });
-                    if !cur_param.is_empty() {
+                    if cur_param.is_empty() {
                         if let Some(m) = obj.as_object_mut() {
-                            m.insert("commandParam".into(), json!(cur_param));
+                            m.insert("commandParam".into(), json!(""));
                         }
                     }
                     let dom = this
                         .domains
                         .entry("hotcorner".to_string())
                         .or_insert_with(|| json!({}));
-                    write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
-                    write_dotted_value(dom, &format!("{sel_corner}Param"), json!(cur_param));
+                    apply_optimistic_zone_action(dom, &scope_pick, sel_zone, sel_trig, obj.clone());
+                    let payload = build_zone_update_payload(&scope_pick, sel_zone, sel_trig, obj);
                     let tip = if (cid == 39 || cid == 40 || cid == 55) && cur_param.is_empty() {
-                        i18n::tr_zh_fmt_str("已选择「{{name}}」，请继续在下方点选或填写目标参数并保存", &[("name", &clbl)])
+                        i18n::tr_zh_fmt_str(
+                            "已选择「{{name}}」，请继续在下方点选或填写目标参数并保存",
+                            &[("name", &clbl)],
+                        )
                     } else {
-                        i18n::tr_zh_fmt_str("已将{{corner}}动作设为：{{action}}", &[("corner", &sel_title_pick), ("action", &clbl)])
+                        fmt_bilingual(
+                            "已将{{corner}}动作设为：{{action}}",
+                            "Bound {{corner}} to: {{action}}",
+                            &[("corner", &title_pick), ("action", &clbl)],
+                        )
                     };
                     this.invoke_host_action_and_refresh(
                         "hotcorner.updateSettings",
-                        json!({ "corners": { sel_corner: obj } }),
+                        payload,
                         tip,
                         "hotcorner",
                         cx,
@@ -589,74 +655,98 @@ impl SettingsAppView {
             None
         };
 
-        let domains_snap = self.domains.clone();
-        let sel_current_lbl = format_hotcorner_action_label(&domains_snap, &sel_parsed);
-        let render_corner_pill = |cid: &'static str, title: String, cx: &mut Context<Self>| {
-            let active = self.selected_hotcorner == cid;
-            let parsed_c = parse_hotcorner_action(&domains_snap, cid);
-            let cur_lbl = format_hotcorner_action_label(&domains_snap, &parsed_c);
-            let configured = parsed_c.kind != HotCornerActionKind::None;
-            let ks_sync = parsed_c.hotkey.clone();
-            let b_param_sync = if parsed_c.kind == HotCornerActionKind::Builtin {
-                parsed_c.param.clone()
+        // 8 热区舞台卡片构造器
+        let render_zone_tile = |zkey: &'static str, cx: &mut Context<Self>| {
+            let zspec = find_zone_spec(zkey);
+            let active = sel_zone == zkey;
+            let (cnt, first_opt) = summarize_zone_bindings(&domains_snap, &sel_scope, zkey);
+            let summary = if let Some((ftrig, fparsed)) = first_opt {
+                let act_lbl = format_hotcorner_action_label(&domains_snap, &fparsed);
+                if cnt > 1 {
+                    let t_lbl = i18n::t_or_str("", ftrig.label_zh, ftrig.label_en);
+                    format!("{t_lbl}: {act_lbl} (+{})", cnt - 1)
+                } else {
+                    let t_lbl = i18n::t_or_str("", ftrig.label_zh, ftrig.label_en);
+                    format!("{t_lbl}: {act_lbl}")
+                }
             } else {
-                String::new()
+                i18n::t_or_str("", "未设置", "Unbound")
             };
-            let run_path_sync = parsed_c.program_path.clone();
-            let run_args_sync = if parsed_c.kind == HotCornerActionKind::Run {
-                parsed_c.param.clone()
-            } else {
-                String::new()
-            };
-            let shell_sync = parsed_c.shell_cmd.clone();
-            let lua_sync = parsed_c.lua_script.clone();
-            let next_mode_key = parsed_c.mode_key().to_string();
+            let z_title = i18n::t_or_str("", zspec.label_zh, zspec.label_en);
+            let configured = cnt > 0;
 
-            let param_inp_click = hc_param_for_pill.clone();
-            let run_p_click = hc_run_path_pill.clone();
-            let run_a_click = hc_run_args_pill.clone();
-            let sh_click = hc_shell_pill.clone();
-            let lua_click = hc_lua_pill.clone();
+            let scope_click = sel_scope.clone();
+            let domains_click = domains_snap.clone();
+            let param_c = hc_param_inp.clone();
+            let run_p_c = hc_run_path_inp.clone();
+            let run_a_c = hc_run_args_inp.clone();
+            let sh_c = hc_shell_inp.clone();
+            let lua_c = hc_lua_area.clone();
 
             v_flex()
-                .id(SharedString::from(format!("hc-stage-{cid}")))
+                .id(SharedString::from(format!("hc-zone-{zkey}")))
                 .flex_1()
-                .px(px(10.0))
-                .py(px(7.0))
-                .min_w(px(92.0))
-                .max_w(px(188.0))
+                .min_w_0()
+                .px(px(8.0))
+                .py(px(6.0))
                 .rounded(px(R_CONTROL))
                 .cursor_pointer()
-                .bg(pal.surface_bg)
+                .bg(if active { pal.accent_soft } else { pal.surface_bg })
                 .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
                 .when(!active, |el| {
                     el.border_1()
-                        .border_color(pal.border_subtle)
-                        .hover(move |s| s.border_color(pal.border_strong))
+                        .border_color(if configured {
+                            pal.border_strong
+                        } else {
+                            pal.border_subtle
+                        })
+                        .hover(move |s| s.border_color(pal.accent_border))
                 })
                 .gap(px(2.0))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.selected_hotcorner = cid;
+                    this.ui_strings.insert(UI_KEY_ZONE.into(), zkey.to_string());
+                    if matches!(zkey, "topLeft" | "topRight" | "bottomLeft" | "bottomRight") {
+                        this.selected_hotcorner = zkey;
+                    }
+                    // 优先落到当前热区首个已绑定模态，若全空则保留当前模态（边热区默认优先左键/滚轮，角热区默认悬停）
+                    let (_, first_b) = summarize_zone_bindings(&domains_click, &scope_click, zkey);
+                    let next_trig = first_b
+                        .map(|(t, _)| t.key)
+                        .unwrap_or_else(|| if zspec.is_corner { "hover" } else { "leftClick" });
                     this.ui_strings
-                        .insert(format!("hc_mode:{cid}"), next_mode_key.clone());
-                    // 切换角落时全量同步 5 套模式输入，杜绝任何脏值残留
+                        .insert(UI_KEY_TRIGGER.into(), next_trig.to_string());
+                    let parsed =
+                        parse_hotzone_action(&domains_click, &scope_click, zkey, next_trig);
+                    let next_slot = format!("{scope_click}:{zkey}:{next_trig}");
+                    this.ui_strings
+                        .insert(format!("hc_mode:{next_slot}"), parsed.mode_key().to_string());
                     this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
-                        .update(cx, |s, cx| s.set_value(ks_sync.clone(), window, cx));
-                    param_inp_click.update(cx, |s, cx| s.set_value(b_param_sync.clone(), window, cx));
-                    run_p_click.update(cx, |s, cx| s.set_value(run_path_sync.clone(), window, cx));
-                    run_a_click.update(cx, |s, cx| s.set_value(run_args_sync.clone(), window, cx));
-                    sh_click.update(cx, |s, cx| s.set_value(shell_sync.clone(), window, cx));
-                    lua_click.update(cx, |s, cx| s.set_value(lua_sync.clone(), window, cx));
+                        .update(cx, |s, cx| s.set_value(parsed.hotkey.clone(), window, cx));
+                    let b_p = if parsed.kind == HotCornerActionKind::Builtin {
+                        parsed.param.clone()
+                    } else {
+                        String::new()
+                    };
+                    let r_a = if parsed.kind == HotCornerActionKind::Run {
+                        parsed.param.clone()
+                    } else {
+                        String::new()
+                    };
+                    param_c.update(cx, |s, cx| s.set_value(b_p.clone(), window, cx));
+                    run_p_c.update(cx, |s, cx| s.set_value(parsed.program_path.clone(), window, cx));
+                    run_a_c.update(cx, |s, cx| s.set_value(r_a.clone(), window, cx));
+                    sh_c.update(cx, |s, cx| s.set_value(parsed.shell_cmd.clone(), window, cx));
+                    lua_c.update(cx, |s, cx| s.set_value(parsed.lua_script.clone(), window, cx));
                     this.text_input_last_backend
-                        .insert(format!("hc-cmd-param:{cid}"), b_param_sync.clone());
+                        .insert(format!("hc-cmd-param:{next_slot}"), b_p);
                     this.text_input_last_backend
-                        .insert(format!("hc-run-path:{cid}"), run_path_sync.clone());
+                        .insert(format!("hc-run-path:{next_slot}"), parsed.program_path);
                     this.text_input_last_backend
-                        .insert(format!("hc-run-args:{cid}"), run_args_sync.clone());
+                        .insert(format!("hc-run-args:{next_slot}"), r_a);
                     this.text_input_last_backend
-                        .insert(format!("hc-shell-cmd:{cid}"), shell_sync.clone());
+                        .insert(format!("hc-shell-cmd:{next_slot}"), parsed.shell_cmd);
                     this.text_input_last_backend
-                        .insert(format!("hc-lua-script:{cid}"), lua_sync.clone());
+                        .insert(format!("hc-lua-script:{next_slot}"), parsed.lua_script);
                     cx.notify();
                 }))
                 .child(
@@ -665,37 +755,44 @@ impl SettingsAppView {
                         .min_w_0()
                         .items_center()
                         .justify_between()
-                        .gap(px(6.0))
+                        .gap(px(4.0))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if active { pal.accent_text } else { pal.text_muted })
-                                .child(title),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if active { pal.accent_text } else { pal.text_secondary })
+                                .child(z_title),
                         )
-                        .child(
+                        .child(if configured {
                             div()
-                                .size(px(6.5))
+                                .px(px(5.0))
+                                .py(px(0.5))
+                                .rounded(px(99.0))
+                                .bg(if active { pal.accent } else { pal.success })
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tabular_nums()
+                                .text_color(gpui_kit::white())
+                                .child(cnt.to_string())
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size(px(6.0))
                                 .flex_shrink_0()
                                 .rounded(px(99.0))
-                                .bg(if active {
-                                    pal.accent
-                                } else if configured {
-                                    pal.success
-                                } else {
-                                    pal.border_strong
-                                }),
-                        ),
+                                .bg(if active { pal.accent } else { pal.border_strong })
+                                .into_any_element()
+                        }),
                 )
                 .child(
                     truncated_text_with_tooltip(
-                        SharedString::from(format!("hc-stage-lbl-{cid}")),
-                        cur_lbl,
-                        crate::typography::TYPE_BODY,
-                        FontWeight::SEMIBOLD,
+                        SharedString::from(format!("hc-zone-lbl-{zkey}")),
+                        summary,
+                        crate::typography::TYPE_CAPTION,
+                        FontWeight::MEDIUM,
                         if configured {
                             pal.text_primary
                         } else {
@@ -714,6 +811,13 @@ impl SettingsAppView {
             ("lua", i18n::tr_zh_str("Lua 脚本")),
         ];
 
+        let cur_monitor_info = detected_monitors.iter().find(|m| m.id == sel_scope).cloned();
+        let (pw, ph) = cur_monitor_info
+            .as_ref()
+            .filter(|m| m.width > 0 && m.height > 0)
+            .map(|m| (m.width as u32, m.height as u32))
+            .unwrap_or_else(crate::window_shell::primary_monitor_physical_resolution);
+
         elevated_card(pal)
             .p(px(16.0))
             .gap(px(14.0))
@@ -726,7 +830,11 @@ impl SettingsAppView {
                         div()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(i18n::tr_zh_str("桌面四角可视化配置")),
+                            .child(i18n::t_or_str(
+                                "",
+                                "屏幕触发角与贴边可视化工作台",
+                                "Hot Corners & Screen Edges Studio",
+                            )),
                     )
                     .child(
                         div()
@@ -734,8 +842,8 @@ impl SettingsAppView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(fmt_bilingual(
-                                "点击下方显示器任意角落，可自由配置 {{count}} 项内置功能、组合键、启动应用、终端命令或 Lua 脚本",
-                                "Click any corner below to assign one of {{count}} built-in commands, shortcuts, apps, shell commands, or Lua scripts",
+                                "支持 4 个屏幕角落 + 4 条屏幕边缘共 8 大热区，每个热区均可分别绑定悬停、左/右/中键点击及上下滚轮共 6 种交互模态（共 {{count}} 项内置动作、组合键、应用、终端或 Lua）",
+                                "Configure 8 screen zones (4 corners + 4 edges) across 6 triggers (hover, left/right/middle click, wheel up/down) with {{count}} built-in commands, shortcuts, apps, shell, or Lua",
                                 &[("count", &active_cmd_cnt.to_string())],
                             )),
                     ),
@@ -745,74 +853,344 @@ impl SettingsAppView {
                 card.child(notice_banner(
                     "info",
                     pal.warning,
-                    i18n::tr_zh_str("屏幕触发角总开关尚未开启"),
-                    i18n::tr_zh_str("上方总开关尚未开启，开启后四角触发即刻生效；您仍可先提前配置好各个角落的动作。"),
+                    i18n::t_or_str("", "屏幕触发角与贴边总开关尚未开启", "Hot Corners & Edges is turned off"),
+                    i18n::t_or_str(
+                        "",
+                        "上方总开关尚未开启，开启后四角与四边热区即刻生效；您仍可先提前配置好各个热区的动作。",
+                        "Turn on the master switch above to activate; you can pre-configure all zones now.",
+                    ),
                     pal,
                 ))
             })
-            // 交互式真实物理比例阳极氧化铝合金显示器示意图（按主屏真实宽高比 1:1 缩放）
+            // ── 多显示器作用域切换栏 ──
+            .when(!detected_monitors.is_empty(), |card| {
+                let shared_active = is_shared_scope;
+                card.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(8.0))
+                        .p(px(10.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.surface_elevated)
+                        .border_1()
+                        .border_color(pal.border_hairline)
+                        .child(
+                            h_dir()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(6.0))
+                                .flex_wrap()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_secondary)
+                                        .child(i18n::t_or_str("", "配置范围：", "Monitor Scope:")),
+                                )
+                                .child(
+                                    h_dir()
+                                        .id("hc-scope-shared")
+                                        .px(px(10.0))
+                                        .py(px(5.0))
+                                        .gap(px(5.0))
+                                        .items_center()
+                                        .rounded(px(99.0))
+                                        .cursor_pointer()
+                                        .bg(if shared_active { pal.accent_soft } else { pal.surface_bg })
+                                        .border_1()
+                                        .border_color(if shared_active { pal.accent } else { pal.border_subtle })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui_strings.insert(
+                                                UI_KEY_MONITOR_SCOPE.into(),
+                                                SHARED_MONITOR_SCOPE.into(),
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child(lucide_svg("monitors", 12.5).text_color(if shared_active {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_muted
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(if shared_active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(if shared_active {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_secondary
+                                                })
+                                                .child(i18n::t_or_str("", "全部显示器共用", "Shared (All Monitors)")),
+                                        ),
+                                )
+                                .children(detected_monitors.iter().map(|mon| {
+                                    let active = sel_scope == mon.id;
+                                    let mode = resolve_monitor_scope_mode(&domains_snap, &mon.id);
+                                    let mode_badge = match mode {
+                                        MonitorScopeModeUi::Inherit => i18n::t_or_str("", "继承", "Inherit"),
+                                        MonitorScopeModeUi::Custom => i18n::t_or_str("", "独立", "Custom"),
+                                        MonitorScopeModeUi::Disabled => i18n::t_or_str("", "禁用", "Off"),
+                                    };
+                                    let mon_id_click = mon.id.clone();
+                                    let label = if mon.is_primary {
+                                        format!(
+                                            "{} ({}) · {}×{}",
+                                            mon.display_name,
+                                            i18n::t_or_str("", "主屏", "Primary"),
+                                            mon.width,
+                                            mon.height
+                                        )
+                                    } else {
+                                        format!("{} · {}×{}", mon.display_name, mon.width, mon.height)
+                                    };
+                                    h_dir()
+                                        .id(SharedString::from(format!("hc-scope-mon-{}", mon.index)))
+                                        .px(px(10.0))
+                                        .py(px(5.0))
+                                        .gap(px(5.0))
+                                        .items_center()
+                                        .rounded(px(99.0))
+                                        .cursor_pointer()
+                                        .bg(if active { pal.accent_soft } else { pal.surface_bg })
+                                        .border_1()
+                                        .border_color(if active { pal.accent } else { pal.border_subtle })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.ui_strings
+                                                .insert(UI_KEY_MONITOR_SCOPE.into(), mon_id_click.clone());
+                                            cx.notify();
+                                        }))
+                                        .child(lucide_svg("monitor", 12.0).text_color(if active {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_muted
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(if active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(if active {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_secondary
+                                                })
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(px(99.0))
+                                                .bg(match mode {
+                                                    MonitorScopeModeUi::Custom => pal.accent,
+                                                    MonitorScopeModeUi::Disabled => pal.danger,
+                                                    MonitorScopeModeUi::Inherit => pal.wash_strong,
+                                                })
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(match mode {
+                                                    MonitorScopeModeUi::Inherit => pal.text_muted,
+                                                    _ => gpui_kit::white(),
+                                                })
+                                                .child(mode_badge),
+                                        )
+                                })),
+                        )
+                        // 当选中某台物理显示器时，展示三态策略条 + 「从共用复制」按钮
+                        .when(!is_shared_scope, |box_el| {
+                            let scope_inherit = sel_scope.clone();
+                            let scope_custom = sel_scope.clone();
+                            let scope_disable = sel_scope.clone();
+                            let scope_copy = sel_scope.clone();
+                            let mon_modes: [(MonitorScopeModeUi, String); 3] = [
+                                (MonitorScopeModeUi::Inherit, i18n::t_or_str("", "继承共用规则", "Inherit Shared")),
+                                (MonitorScopeModeUi::Custom, i18n::t_or_str("", "本屏独立配置", "Custom Per-Monitor")),
+                                (MonitorScopeModeUi::Disabled, i18n::t_or_str("", "此屏禁用热区", "Disable On Monitor")),
+                            ];
+                            box_el.child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        segmented_track(pal).flex_wrap().children(mon_modes.into_iter().map(|(m, lbl)| {
+                                            let is_cur = cur_mon_mode == m;
+                                            let target_mon = match m {
+                                                MonitorScopeModeUi::Inherit => scope_inherit.clone(),
+                                                MonitorScopeModeUi::Custom => scope_custom.clone(),
+                                                MonitorScopeModeUi::Disabled => scope_disable.clone(),
+                                            };
+                                            let lbl_toast = lbl.clone();
+                                            segmented_item(
+                                                SharedString::from(format!("hc-mon-mode-{}", m.as_str())),
+                                                lbl,
+                                                is_cur,
+                                                25.0,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let payload = build_monitor_override_payload(&target_mon, m, false);
+                                                this.invoke_host_action_and_refresh(
+                                                    "hotcorner.updateSettings",
+                                                    payload,
+                                                    fmt_bilingual(
+                                                        "已将当前显示器切换为：{{mode}}",
+                                                        "Monitor mode set to: {{mode}}",
+                                                        &[("mode", lbl_toast.as_str())],
+                                                    ),
+                                                    "hotcorner",
+                                                    cx,
+                                                );
+                                            }))
+                                        })),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "hc-mon-copy-shared",
+                                            i18n::t_or_str("", "从共用复制并独立编辑", "Copy Shared Rules"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .icon(t3k_btn_icon("copy"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let payload = build_monitor_override_payload(
+                                                &scope_copy,
+                                                MonitorScopeModeUi::Custom,
+                                                true,
+                                            );
+                                            this.invoke_host_action_and_refresh(
+                                                "hotcorner.updateSettings",
+                                                payload,
+                                                i18n::t_or_str(
+                                                    "",
+                                                    "已从共用配置复制到当前显示器",
+                                                    "Copied shared rules to this monitor",
+                                                ),
+                                                "hotcorner",
+                                                cx,
+                                            );
+                                        })),
+                                    ),
+                            )
+                        }),
+                )
+            })
+            .when(mon_is_disabled, |card| {
+                card.child(notice_banner(
+                    "info",
+                    pal.danger,
+                    i18n::t_or_str("", "当前显示器已单独禁用所有触发角与贴边", "Hot zones disabled on this monitor"),
+                    i18n::t_or_str(
+                        "",
+                        "此屏目前处于静默态；若需恢复，请切回「继承共用规则」或「本屏独立配置」。",
+                        "Switch back to Inherit Shared or Custom Per-Monitor to re-enable.",
+                    ),
+                    pal,
+                ))
+            })
+            // ── 3x3 阳极氧化铝合金显示器 8 热区可视化舞台 ──
             .child({
-                let (pw, ph) = crate::window_shell::primary_monitor_physical_resolution();
                 let (mon_w, mon_h) = compute_monitor_mockup_size(
                     pw,
                     ph,
-                    if is_narrow { 360.0 } else { 460.0 },
-                    276.0,
+                    if is_narrow { 380.0 } else { 520.0 },
+                    306.0,
                 );
                 let aspect = format_monitor_aspect_badge(pw, ph);
-                let caption = Some(i18n::tr_zh_fmt_str("主显示器比例 · {{pw}}×{{ph}} ({{aspect}})", &[("pw", &format!("{}", pw)), ("ph", &format!("{}", ph)), ("aspect", &format!("{}", aspect))]));
+                let scope_caption = if let Some(ref m) = cur_monitor_info {
+                    format!("{} · {}×{} ({})", m.display_name, pw, ph, aspect)
+                } else {
+                    i18n::tr_zh_fmt_str(
+                        "主显示器比例 · {{pw}}×{{ph}} ({{aspect}})",
+                        &[
+                            ("pw", &pw.to_string()),
+                            ("ph", &ph.to_string()),
+                            ("aspect", &aspect),
+                        ],
+                    )
+                };
                 let screen_body = v_flex()
                     .w_full()
                     .h_full()
                     .min_w_0()
-                    .p(px(12.0))
+                    .p(px(10.0))
+                    .gap(px(8.0))
                     .justify_between()
+                    // 上排：左上角 | 上边缘 | 右上角
                     .child(
                         h_flex()
                             .w_full()
                             .min_w_0()
-                            .gap(px(10.0))
-                            .justify_between()
-                            .child(render_corner_pill("topLeft", i18n::tr_zh_str("左上角"), cx))
-                            .child(render_corner_pill("topRight", i18n::tr_zh_str("右上角"), cx)),
+                            .gap(px(8.0))
+                            .child(render_zone_tile("topLeft", cx))
+                            .child(render_zone_tile("topEdge", cx))
+                            .child(render_zone_tile("topRight", cx)),
                     )
+                    // 中排：左边缘 | 中央当前热区状态卡 | 右边缘
                     .child(
-                        h_dir()
+                        h_flex()
                             .w_full()
+                            .flex_1()
                             .min_w_0()
-                            .justify_center()
+                            .gap(px(8.0))
                             .items_center()
-                            .gap(px(6.0))
+                            .child(render_zone_tile("leftEdge", cx))
                             .child(
-                                lucide_svg("monitor-up", 14.0)
-                                    .flex_shrink_0()
-                                    .text_color(pal.text_muted),
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(3.0))
+                                    .px(px(6.0))
+                                    .child(lucide_svg("monitor-up", 15.0).text_color(pal.accent_text))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(format!("{sel_zone_title} · {sel_trig_title}")),
+                                    )
+                                    .child(
+                                        truncated_text_with_tooltip(
+                                            "hc-stage-center-summary",
+                                            sel_current_lbl.clone(),
+                                            crate::typography::TYPE_CAPTION,
+                                            FontWeight::MEDIUM,
+                                            pal.text_muted,
+                                        )
+                                        .max_w(px(150.0)),
+                                    ),
                             )
-                            .child(
-                                truncated_text_with_tooltip(
-                                    "hc-stage-editing-label",
-                                    i18n::tr_zh_fmt_str("正在编辑：{{sel_title}} · {{sel_current_lbl}}", &[("sel_title", &format!("{}", sel_title)), ("sel_current_lbl", &format!("{}", sel_current_lbl))]),
-                                    crate::typography::TYPE_CAPTION,
-                                    FontWeight::MEDIUM,
-                                    pal.text_muted,
-                                )
-                                .max_w(px((mon_w - 48.0).max(120.0))),
-                            ),
+                            .child(render_zone_tile("rightEdge", cx)),
                     )
+                    // 下排：左下角 | 下边缘 | 右下角
                     .child(
                         h_flex()
                             .w_full()
                             .min_w_0()
-                            .gap(px(10.0))
-                            .justify_between()
-                            .child(render_corner_pill("bottomLeft", i18n::tr_zh_str("左下角"), cx))
-                            .child(render_corner_pill("bottomRight", i18n::tr_zh_str("右下角"), cx)),
+                            .gap(px(8.0))
+                            .child(render_zone_tile("bottomLeft", cx))
+                            .child(render_zone_tile("bottomEdge", cx))
+                            .child(render_zone_tile("bottomRight", cx)),
                     );
-                aluminum_monitor_mockup(mon_w, mon_h, caption, screen_body, pal)
-                    .when(hc_disabled, |el| el.opacity(0.58))
+                aluminum_monitor_mockup(mon_w, mon_h, Some(scope_caption), screen_body, pal)
+                    .when(hc_disabled || mon_is_disabled, |el| el.opacity(0.58))
             })
             .child(flat_divider(pal))
-            // 选中角落的 5 模分段器与清爽单模式表单
+            // ── 6 大交互模态切换条 + 选中热区动作配置区 ──
             .child(
                 v_flex()
                     .w_full()
@@ -837,55 +1215,365 @@ impl SettingsAppView {
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_fmt_str("配置 {{sel_title}} 触发动作", &[("sel_title", &format!("{}", sel_title))])),
+                                            .child(fmt_bilingual(
+                                                "配置「{{zone}}」· {{trig}} 动作",
+                                                "Configure {{zone}} · {{trig}}",
+                                                &[
+                                                    ("zone", sel_zone_title.as_str()),
+                                                    ("trig", sel_trig_title.as_str()),
+                                                ],
+                                            )),
                                     )
                                     .child(micro_tag(
-                                        i18n::tr_zh_fmt_str("当前：{{sel_current_lbl}}", &[("sel_current_lbl", &format!("{}", sel_current_lbl))]),
+                                        i18n::tr_zh_fmt_str(
+                                            "当前：{{sel_current_lbl}}",
+                                            &[("sel_current_lbl", sel_current_lbl.as_str())],
+                                        ),
                                         sel_configured,
                                         pal,
                                     )),
                             )
                             .child(
-                                std_button("hc-disable-corner", i18n::tr_zh_str("禁用此角落（无动作）"), BTN_H_COMPACT)
+                                h_dir()
                                     .flex_shrink_0()
-                                    .outline()
-                                    .icon(t3k_btn_icon("x"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        hc_param_for_disable
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        hc_run_path_dis
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        hc_run_args_dis
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        hc_shell_dis
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        hc_lua_dis
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        let obj = json!({
-                                            "actionType": "none",
-                                            "commandIndex": -1,
-                                            "keyStroke": "",
-                                            "commandParam": "",
-                                        });
-                                        let dom = this
-                                            .domains
-                                            .entry("hotcorner".to_string())
-                                            .or_insert_with(|| json!({}));
-                                        write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
-                                        write_dotted_value(dom, sel_corner, json!(""));
-                                        write_dotted_value(dom, &format!("{sel_corner}Param"), json!(""));
-                                        this.invoke_host_action_and_refresh(
-                                            "hotcorner.updateSettings",
-                                            json!({ "corners": { sel_corner: obj } }),
-                                            i18n::tr_zh_fmt_str("已禁用{{corner}}触发动作", &[("corner", &sel_title_dis)]),
-                                            "hotcorner",
-                                            cx,
-                                        );
-                                    })),
+                                    .gap(px(6.0))
+                                    .child(
+                                        std_button(
+                                            "hc-disable-slot",
+                                            i18n::t_or_str("", "清除此模态", "Clear Trigger"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .icon(t3k_btn_icon("x"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            hc_param_for_dis
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            hc_run_path_dis
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            hc_run_args_dis
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            hc_shell_dis
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            hc_lua_dis
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            let obj = json!({
+                                                "actionType": "none",
+                                                "commandIndex": -1,
+                                                "keyStroke": "",
+                                                "commandParam": "",
+                                            });
+                                            let dom = this
+                                                .domains
+                                                .entry("hotcorner".to_string())
+                                                .or_insert_with(|| json!({}));
+                                            apply_optimistic_zone_action(
+                                                dom,
+                                                &scope_clear_slot,
+                                                sel_zone,
+                                                sel_trig,
+                                                obj.clone(),
+                                            );
+                                            let payload = build_zone_update_payload(
+                                                &scope_clear_slot,
+                                                sel_zone,
+                                                sel_trig,
+                                                obj,
+                                            );
+                                            this.invoke_host_action_and_refresh(
+                                                "hotcorner.updateSettings",
+                                                payload,
+                                                fmt_bilingual(
+                                                    "已清除 {{slot}} 触发动作",
+                                                    "Cleared action for {{slot}}",
+                                                    &[("slot", title_clear_slot.as_str())],
+                                                ),
+                                                "hotcorner",
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .when(sel_zone_count > 1, |row| {
+                                        row.child(
+                                            std_button(
+                                                "hc-clear-zone-all",
+                                                i18n::t_or_str("", "清空此热区", "Clear Zone"),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .icon(t3k_btn_icon("trash-2"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let dom = this
+                                                    .domains
+                                                    .entry("hotcorner".to_string())
+                                                    .or_insert_with(|| json!({}));
+                                                apply_optimistic_clear_zone(
+                                                    dom,
+                                                    &scope_clear_zone,
+                                                    sel_zone,
+                                                );
+                                                let payload = build_clear_zone_payload(
+                                                    &scope_clear_zone,
+                                                    sel_zone,
+                                                );
+                                                this.invoke_host_action_and_refresh(
+                                                    "hotcorner.updateSettings",
+                                                    payload,
+                                                    fmt_bilingual(
+                                                        "已清空「{{zone}}」全部 6 项交互模态",
+                                                        "Cleared all triggers on {{zone}}",
+                                                        &[("zone", title_clear_zone.as_str())],
+                                                    ),
+                                                    "hotcorner",
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                    }),
                             ),
                     )
+                    // 6 大交互模态分段条（悬停 / 左键 / 右键 / 中键 / 上滚 / 下滚）
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(6.0))
+                            .flex_wrap()
+                            .items_center()
+                            .children(HOT_TRIGGERS.iter().map(|trig| {
+                                let active = sel_trig == trig.key;
+                                let parsed_t = parse_hotzone_action(
+                                    &domains_snap,
+                                    &sel_scope,
+                                    sel_zone,
+                                    trig.key,
+                                );
+                                let bound = parsed_t.kind != HotCornerActionKind::None;
+                                let t_label = i18n::t_or_str("", trig.label_zh, trig.label_en);
+                                let tkey = trig.key;
+                                let scope_t = sel_scope.clone();
+                                let param_t = hc_param_inp.clone();
+                                let run_p_t = hc_run_path_inp.clone();
+                                let run_a_t = hc_run_args_inp.clone();
+                                let sh_t = hc_shell_inp.clone();
+                                let lua_t = hc_lua_area.clone();
+                                h_dir()
+                                    .id(SharedString::from(format!("hc-trig-{sel_zone}-{tkey}")))
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .gap(px(5.0))
+                                    .items_center()
+                                    .rounded(px(8.0))
+                                    .cursor_pointer()
+                                    .bg(if active { pal.accent_soft } else { pal.surface_bg })
+                                    .border_1()
+                                    .border_color(if active {
+                                        pal.accent
+                                    } else if bound {
+                                        pal.border_strong
+                                    } else {
+                                        pal.border_subtle
+                                    })
+                                    .hover(move |s| s.border_color(pal.accent_border))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.ui_strings
+                                            .insert(UI_KEY_TRIGGER.into(), tkey.to_string());
+                                        let next_slot = format!("{scope_t}:{sel_zone}:{tkey}");
+                                        this.ui_strings.insert(
+                                            format!("hc_mode:{next_slot}"),
+                                            parsed_t.mode_key().to_string(),
+                                        );
+                                        this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
+                                            .update(cx, |s, cx| {
+                                                s.set_value(parsed_t.hotkey.clone(), window, cx)
+                                            });
+                                        let b_p = if parsed_t.kind == HotCornerActionKind::Builtin {
+                                            parsed_t.param.clone()
+                                        } else {
+                                            String::new()
+                                        };
+                                        let r_a = if parsed_t.kind == HotCornerActionKind::Run {
+                                            parsed_t.param.clone()
+                                        } else {
+                                            String::new()
+                                        };
+                                        param_t.update(cx, |s, cx| s.set_value(b_p.clone(), window, cx));
+                                        run_p_t.update(cx, |s, cx| {
+                                            s.set_value(parsed_t.program_path.clone(), window, cx)
+                                        });
+                                        run_a_t.update(cx, |s, cx| s.set_value(r_a.clone(), window, cx));
+                                        sh_t.update(cx, |s, cx| {
+                                            s.set_value(parsed_t.shell_cmd.clone(), window, cx)
+                                        });
+                                        lua_t.update(cx, |s, cx| {
+                                            s.set_value(parsed_t.lua_script.clone(), window, cx)
+                                        });
+                                        this.text_input_last_backend
+                                            .insert(format!("hc-cmd-param:{next_slot}"), b_p);
+                                        this.text_input_last_backend.insert(
+                                            format!("hc-run-path:{next_slot}"),
+                                            parsed_t.program_path.clone(),
+                                        );
+                                        this.text_input_last_backend
+                                            .insert(format!("hc-run-args:{next_slot}"), r_a);
+                                        this.text_input_last_backend.insert(
+                                            format!("hc-shell-cmd:{next_slot}"),
+                                            parsed_t.shell_cmd.clone(),
+                                        );
+                                        this.text_input_last_backend.insert(
+                                            format!("hc-lua-script:{next_slot}"),
+                                            parsed_t.lua_script.clone(),
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_svg(trig.icon, 12.5).text_color(if active {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_muted
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if active {
+                                                pal.accent_text
+                                            } else {
+                                                pal.text_primary
+                                            })
+                                            .child(t_label),
+                                    )
+                                    .when(bound, |el| {
+                                        el.child(
+                                            div()
+                                                .size(px(6.0))
+                                                .rounded(px(99.0))
+                                                .bg(pal.success),
+                                        )
+                                    })
+                            })),
+                    )
+                    // 滚轮模态专属：3 组「一键成对绑定滚轮上下」极客预设
+                    .when(sel_trig == "wheelUp" || sel_trig == "wheelDown", |col| {
+                        col.child(
+                            h_dir()
+                                .w_full()
+                                .min_w_0()
+                                .p(px(9.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(pal.surface_elevated)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .gap(px(8.0))
+                                .flex_wrap()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_secondary)
+                                        .child(i18n::t_or_str(
+                                            "",
+                                            "滚轮上下一键成对绑定：",
+                                            "Quick Wheel Pair Presets:",
+                                        )),
+                                )
+                                .children(WHEEL_PAIR_PRESETS.iter().map(|preset| {
+                                    let p_title = i18n::t_or_str("", preset.title_zh, preset.title_en);
+                                    let p_desc = i18n::t_or_str("", preset.desc_zh, preset.desc_en);
+                                    let p_title_toast = p_title.clone();
+                                    let scope_w = scope_wheel.clone();
+                                    let z_title_w = title_wheel.clone();
+                                    let up_k = preset.up_hotkey;
+                                    let dn_k = preset.down_hotkey;
+                                    h_dir()
+                                        .id(SharedString::from(format!("hc-wheel-pair-{sel_zone}-{}", preset.id)))
+                                        .px(px(9.0))
+                                        .py(px(4.5))
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .rounded(px(8.0))
+                                        .cursor_pointer()
+                                        .bg(pal.surface_bg)
+                                        .border_1()
+                                        .border_color(pal.border_subtle)
+                                        .hover(move |s| s.bg(pal.accent_soft).border_color(pal.accent))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let up_obj = json!({
+                                                "actionType": "hotkey",
+                                                "commandIndex": -1,
+                                                "keyStroke": up_k,
+                                                "commandParam": "",
+                                            });
+                                            let dn_obj = json!({
+                                                "actionType": "hotkey",
+                                                "commandIndex": -1,
+                                                "keyStroke": dn_k,
+                                                "commandParam": "",
+                                            });
+                                            let dom = this
+                                                .domains
+                                                .entry("hotcorner".to_string())
+                                                .or_insert_with(|| json!({}));
+                                            apply_optimistic_zone_action(
+                                                dom,
+                                                &scope_w,
+                                                sel_zone,
+                                                "wheelUp",
+                                                up_obj.clone(),
+                                            );
+                                            apply_optimistic_zone_action(
+                                                dom,
+                                                &scope_w,
+                                                sel_zone,
+                                                "wheelDown",
+                                                dn_obj.clone(),
+                                            );
+                                            let payload = build_zone_batch_update_payload(
+                                                &scope_w,
+                                                sel_zone,
+                                                json!({
+                                                    "wheelUp": up_obj,
+                                                    "wheelDown": dn_obj,
+                                                }),
+                                            );
+                                            this.invoke_host_action_and_refresh(
+                                                "hotcorner.updateSettings",
+                                                payload,
+                                                fmt_bilingual(
+                                                    "已为「{{zone}}」成对绑定滚轮：{{preset}}",
+                                                    "Bound wheel pair on {{zone}}: {{preset}}",
+                                                    &[
+                                                        ("zone", z_title_w.as_str()),
+                                                        ("preset", p_title_toast.as_str()),
+                                                    ],
+                                                ),
+                                                "hotcorner",
+                                                cx,
+                                            );
+                                        }))
+                                        .child(lucide_svg("sparkles", 12.0).text_color(pal.accent_text))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(p_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(p_desc),
+                                        )
+                                })),
+                        )
+                    })
                     // 5 模精致分段器（内置功能 / 模拟快捷键 / 启动应用 / 终端命令 / Lua 脚本）
                     .child(
                         h_dir()
@@ -897,7 +1585,7 @@ impl SettingsAppView {
                                     let next_m = (*mid).to_string();
                                     let mkey = mode_state_key.clone();
                                     segmented_item(
-                                        SharedString::from(format!("hc-mode-{sel_corner}-{mid}")),
+                                        SharedString::from(format!("hc-mode-{sel_zone}-{sel_trig}-{mid}")),
                                         mlbl.clone(),
                                         active,
                                         26.0,
@@ -936,7 +1624,10 @@ impl SettingsAppView {
                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
-                                                .child(i18n::tr_zh_fmt_str("{{target_kind}}（点选上方芯片后点击右侧保存生效）", &[("target_kind", &format!("{}", target_kind))])),
+                                                .child(i18n::tr_zh_fmt_str(
+                                                    "{{target_kind}}（点选上方芯片后点击右侧保存生效）",
+                                                    &[("target_kind", target_kind.as_str())],
+                                                )),
                                         )
                                         .child(
                                             h_dir()
@@ -968,17 +1659,25 @@ impl SettingsAppView {
                                                                 "commandParam": param_val,
                                                             });
                                                             this.text_input_last_backend.insert(
-                                                                format!("hc-cmd-param:{sel_corner}"),
+                                                                format!("hc-cmd-param:{slot_key_param}"),
                                                                 param_val.clone(),
                                                             );
                                                             let dom = this
                                                                 .domains
                                                                 .entry("hotcorner".to_string())
                                                                 .or_insert_with(|| json!({}));
-                                                            write_dotted_value(
+                                                            apply_optimistic_zone_action(
                                                                 dom,
-                                                                &format!("corners.{sel_corner}"),
+                                                                &scope_param,
+                                                                sel_zone,
+                                                                sel_trig,
                                                                 obj.clone(),
+                                                            );
+                                                            let payload = build_zone_update_payload(
+                                                                &scope_param,
+                                                                sel_zone,
+                                                                sel_trig,
+                                                                obj,
                                                             );
                                                             let resolved = resolve_builtin_param_display(
                                                                 &this.domains,
@@ -986,13 +1685,19 @@ impl SettingsAppView {
                                                                 &param_val,
                                                             );
                                                             let toast_msg = if resolved.is_empty() {
-                                                                i18n::tr_zh_fmt_str("已更新{{corner}}内置命令参数", &[("corner", &sel_title_param)])
+                                                                i18n::tr_zh_fmt_str(
+                                                                    "已更新{{corner}}内置命令参数",
+                                                                    &[("corner", &title_param)],
+                                                                )
                                                             } else {
-                                                                i18n::tr_zh_fmt_str("已为{{corner}}绑定目标：{{target}}", &[("corner", &sel_title_param), ("target", &resolved)])
+                                                                i18n::tr_zh_fmt_str(
+                                                                    "已为{{corner}}绑定目标：{{target}}",
+                                                                    &[("corner", &title_param), ("target", &resolved)],
+                                                                )
                                                             };
                                                             this.invoke_host_action_and_refresh(
                                                                 "hotcorner.updateSettings",
-                                                                json!({ "corners": { sel_corner: obj } }),
+                                                                payload,
                                                                 toast_msg,
                                                                 "hotcorner",
                                                                 cx,
@@ -1033,12 +1738,13 @@ impl SettingsAppView {
                                             let ks_str = *ks;
                                             let lbl_disp = i18n::tr_zh_str(lbl);
                                             let lbl_str = lbl_disp.clone();
-                                            let sel_title_qhk_i = sel_title_qhk.clone();
+                                            let title_i = title_qhk.clone();
+                                            let scope_i = scope_qhk.clone();
                                             let p_clr = hc_param_for_qhk.clone();
                                             let hover_bg = pal.accent_soft;
                                             let hover_border = pal.accent;
                                             h_dir()
-                                                .id(SharedString::from(format!("hc-qhk-{sel_corner}-{qi}")))
+                                                .id(SharedString::from(format!("hc-qhk-{sel_zone}-{sel_trig}-{qi}")))
                                                 .px(px(8.0))
                                                 .py(px(4.0))
                                                 .gap(px(6.0))
@@ -1063,11 +1769,26 @@ impl SettingsAppView {
                                                         .domains
                                                         .entry("hotcorner".to_string())
                                                         .or_insert_with(|| json!({}));
-                                                    write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
+                                                    apply_optimistic_zone_action(
+                                                        dom,
+                                                        &scope_i,
+                                                        sel_zone,
+                                                        sel_trig,
+                                                        obj.clone(),
+                                                    );
+                                                    let payload = build_zone_update_payload(
+                                                        &scope_i,
+                                                        sel_zone,
+                                                        sel_trig,
+                                                        obj,
+                                                    );
                                                     this.invoke_host_action_and_refresh(
                                                         "hotcorner.updateSettings",
-                                                        json!({ "corners": { sel_corner: obj } }),
-                                                        i18n::tr_zh_fmt_str("已为{{corner}}绑定组合键 {{hotkey}}（{{label}}）", &[("corner", &sel_title_qhk_i), ("hotkey", ks_str), ("label", &lbl_str)]),
+                                                        payload,
+                                                        i18n::tr_zh_fmt_str(
+                                                            "已为{{corner}}绑定组合键 {{hotkey}}（{{label}}）",
+                                                            &[("corner", &title_i), ("hotkey", ks_str), ("label", &lbl_str)],
+                                                        ),
                                                         "hotcorner",
                                                         cx,
                                                     );
@@ -1109,7 +1830,11 @@ impl SettingsAppView {
                                                 .child(
                                                     std_button(
                                                         "hc-rec-hk",
-                                                        if hk_recording_hc { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制按键") },
+                                                        if hk_recording_hc {
+                                                            i18n::tr_zh_str("请按键... (Esc取消)")
+                                                        } else {
+                                                            i18n::tr_zh_str("录制按键")
+                                                        },
                                                         BTN_H_STANDARD,
                                                     )
                                                     .flex_shrink_0()
@@ -1157,11 +1882,26 @@ impl SettingsAppView {
                                                         .domains
                                                         .entry("hotcorner".to_string())
                                                         .or_insert_with(|| json!({}));
-                                                    write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
+                                                    apply_optimistic_zone_action(
+                                                        dom,
+                                                        &scope_ks,
+                                                        sel_zone,
+                                                        sel_trig,
+                                                        obj.clone(),
+                                                    );
+                                                    let payload = build_zone_update_payload(
+                                                        &scope_ks,
+                                                        sel_zone,
+                                                        sel_trig,
+                                                        obj,
+                                                    );
                                                     this.invoke_host_action_and_refresh(
                                                         "hotcorner.updateSettings",
-                                                        json!({ "corners": { sel_corner: obj } }),
-                                                        i18n::tr_zh_fmt_str("已为{{corner}}绑定快捷键 {{hotkey}}", &[("corner", &sel_title_ks), ("hotkey", &ks)]),
+                                                        payload,
+                                                        i18n::tr_zh_fmt_str(
+                                                            "已为{{corner}}绑定快捷键 {{hotkey}}",
+                                                            &[("corner", &title_ks), ("hotkey", &ks)],
+                                                        ),
                                                         "hotcorner",
                                                         cx,
                                                     );
@@ -1170,7 +1910,7 @@ impl SettingsAppView {
                                 ),
                         )
                     })
-                    // ── 模式 3：启动应用（存 "run:<path>" + 参数存 "*Param"） ──
+                    // ── 模式 3：启动应用 ──
                     .when(active_mode == "run", |col| {
                         col.child(
                             v_flex()
@@ -1226,8 +1966,8 @@ impl SettingsAppView {
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::t_or_str(
                                                     "",
-                                                    "光标停靠该屏幕角落时直接启动目标软件并附带上述参数",
-                                                    "Launches the target application with optional arguments when reaching this corner",
+                                                    "触发此热区模态时直接启动目标程序并附带上述参数",
+                                                    "Launches the target application with optional arguments on this trigger",
                                                 )),
                                         )
                                         .child(
@@ -1253,29 +1993,43 @@ impl SettingsAppView {
                                                     return;
                                                 }
                                                 let args = hc_run_args_save.read(cx).value().trim().to_string();
-                                                let action_str = format!("run:{path}");
-                                                let param_key = format!("{sel_corner}Param");
-                                                this.text_input_last_backend
-                                                    .insert(format!("hc-run-path:{sel_corner}"), path.clone());
-                                                this.text_input_last_backend
-                                                    .insert(format!("hc-run-args:{sel_corner}"), args.clone());
+                                                let obj = json!({
+                                                    "actionType": "run",
+                                                    "programPath": path,
+                                                    "commandParam": args,
+                                                });
+                                                this.text_input_last_backend.insert(
+                                                    format!("hc-run-path:{slot_key_run}"),
+                                                    path.clone(),
+                                                );
+                                                this.text_input_last_backend.insert(
+                                                    format!("hc-run-args:{slot_key_run}"),
+                                                    args.clone(),
+                                                );
                                                 let dom = this
                                                     .domains
                                                     .entry("hotcorner".to_string())
                                                     .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, &format!("corners.{sel_corner}"), json!(action_str));
-                                                write_dotted_value(dom, sel_corner, json!(action_str));
-                                                write_dotted_value(dom, &param_key, json!(args));
+                                                apply_optimistic_zone_action(
+                                                    dom,
+                                                    &scope_run,
+                                                    sel_zone,
+                                                    sel_trig,
+                                                    obj.clone(),
+                                                );
+                                                let payload = build_zone_update_payload(
+                                                    &scope_run,
+                                                    sel_zone,
+                                                    sel_trig,
+                                                    obj,
+                                                );
                                                 this.invoke_host_action_and_refresh(
                                                     "hotcorner.updateSettings",
-                                                    json!({
-                                                        sel_corner: action_str,
-                                                        param_key: args,
-                                                    }),
+                                                    payload,
                                                     fmt_bilingual(
                                                         "已将{{corner}}设为启动应用：{{app}}",
                                                         "Bound {{corner}} to launch: {{app}}",
-                                                        &[("corner", sel_title_run.as_str()), ("app", path.as_str())],
+                                                        &[("corner", title_run.as_str()), ("app", path.as_str())],
                                                     ),
                                                     "hotcorner",
                                                     cx,
@@ -1285,7 +2039,7 @@ impl SettingsAppView {
                                 ),
                         )
                     })
-                    // ── 模式 4：终端命令（存 "shell:<cmd>"） ──
+                    // ── 模式 4：终端命令 ──
                     .when(active_mode == "shell", |col| {
                         col.child(
                             v_flex()
@@ -1328,27 +2082,38 @@ impl SettingsAppView {
                                                     cx.notify();
                                                     return;
                                                 }
-                                                let action_str = format!("shell:{cmd}");
-                                                let param_key = format!("{sel_corner}Param");
-                                                this.text_input_last_backend
-                                                    .insert(format!("hc-shell-cmd:{sel_corner}"), cmd.clone());
+                                                let obj = json!({
+                                                    "actionType": "shell",
+                                                    "shellCommand": cmd,
+                                                });
+                                                this.text_input_last_backend.insert(
+                                                    format!("hc-shell-cmd:{slot_key_shell}"),
+                                                    cmd.clone(),
+                                                );
                                                 let dom = this
                                                     .domains
                                                     .entry("hotcorner".to_string())
                                                     .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, &format!("corners.{sel_corner}"), json!(action_str));
-                                                write_dotted_value(dom, sel_corner, json!(action_str));
-                                                write_dotted_value(dom, &param_key, json!(""));
+                                                apply_optimistic_zone_action(
+                                                    dom,
+                                                    &scope_shell,
+                                                    sel_zone,
+                                                    sel_trig,
+                                                    obj.clone(),
+                                                );
+                                                let payload = build_zone_update_payload(
+                                                    &scope_shell,
+                                                    sel_zone,
+                                                    sel_trig,
+                                                    obj,
+                                                );
                                                 this.invoke_host_action_and_refresh(
                                                     "hotcorner.updateSettings",
-                                                    json!({
-                                                        sel_corner: action_str,
-                                                        param_key: "",
-                                                    }),
+                                                    payload,
                                                     fmt_bilingual(
                                                         "已为{{corner}}绑定终端命令",
                                                         "Bound shell command to {{corner}}",
-                                                        &[("corner", sel_title_shell.as_str())],
+                                                        &[("corner", title_shell.as_str())],
                                                     ),
                                                     "hotcorner",
                                                     cx,
@@ -1363,17 +2128,17 @@ impl SettingsAppView {
                                         .text_color(pal.text_muted)
                                         .child(i18n::t_or_str(
                                             "",
-                                            "支持任意 CMD / PowerShell 命令行指令，到达触发角后静默派发执行",
-                                            "Supports any CMD or PowerShell command dispatched when reaching this corner",
+                                            "支持任意 CMD / PowerShell 命令行指令，触发热区后静默派发执行",
+                                            "Supports any CMD or PowerShell command dispatched on this hot zone trigger",
                                         )),
                                 ),
                         )
                     })
-                    // ── 模式 5：Lua 脚本（存 "lua:<script>"） ──
+                    // ── 模式 5：Lua 脚本 ──
                     .when(active_mode == "lua", |col| {
                         let hc_lua_snip = hc_lua_area.clone();
                         const HC_T3K_SNIPPETS: &[(&str, &str)] = &[
-                            ("toast", "t3k.toast(\"Hot corner triggered!\")"),
+                            ("toast", "t3k.toast(\"Hot zone triggered!\")"),
                             ("proc", "local p = t3k.window.getProcess()"),
                             ("clip", "local s = t3k.clipboard.getText()"),
                             ("keys", "t3k.keyboard.sendKeys(\"Ctrl+C\")"),
@@ -1478,27 +2243,38 @@ impl SettingsAppView {
                                                     cx.notify();
                                                     return;
                                                 }
-                                                let action_str = format!("lua:{script}");
-                                                let param_key = format!("{sel_corner}Param");
-                                                this.text_input_last_backend
-                                                    .insert(format!("hc-lua-script:{sel_corner}"), script.clone());
+                                                let obj = json!({
+                                                    "actionType": "lua",
+                                                    "luaScript": script,
+                                                });
+                                                this.text_input_last_backend.insert(
+                                                    format!("hc-lua-script:{slot_key_lua}"),
+                                                    script.clone(),
+                                                );
                                                 let dom = this
                                                     .domains
                                                     .entry("hotcorner".to_string())
                                                     .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, &format!("corners.{sel_corner}"), json!(action_str));
-                                                write_dotted_value(dom, sel_corner, json!(action_str));
-                                                write_dotted_value(dom, &param_key, json!(""));
+                                                apply_optimistic_zone_action(
+                                                    dom,
+                                                    &scope_lua,
+                                                    sel_zone,
+                                                    sel_trig,
+                                                    obj.clone(),
+                                                );
+                                                let payload = build_zone_update_payload(
+                                                    &scope_lua,
+                                                    sel_zone,
+                                                    sel_trig,
+                                                    obj,
+                                                );
                                                 this.invoke_host_action_and_refresh(
                                                     "hotcorner.updateSettings",
-                                                    json!({
-                                                        sel_corner: action_str,
-                                                        param_key: "",
-                                                    }),
+                                                    payload,
                                                     fmt_bilingual(
                                                         "已为{{corner}}绑定 Lua 脚本",
                                                         "Bound Lua script to {{corner}}",
-                                                        &[("corner", sel_title_lua.as_str())],
+                                                        &[("corner", title_lua.as_str())],
                                                     ),
                                                     "hotcorner",
                                                     cx,
@@ -1510,5 +2286,4 @@ impl SettingsAppView {
                     }),
             )
     }
-
 }

@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "Kéo thẻ để đổi thứ tự · Thả ảnh vào hoặc nhấn Ctrl+V để dán",
   "Merge Pins into Collage...": "Ghép tất cả ảnh ghim thành ảnh ghép...",
   "At least 2 pins are required for collage": "Cần ít nhất 2 ảnh ghim để ghép ảnh",
-  "Restored adaptive window size": "Đã khôi phục kích thước cửa sổ tự động"
+  "Restored adaptive window size": "Đã khôi phục kích thước cửa sổ tự động",
+  "Hover for vertical / horizontal / omni": "Di chuột để chọn dọc / ngang / đa hướng",
+  "Cycle stroke width (2 / 4 / 7 px)": "Đổi độ dày nét (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "Hoàn tác (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "Hoàn tác bước trước (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "Mở trình chú thích đầy đủ (cắt/kính lúp/đèn chiếu)",
+  "Finish annotation (Enter / E)": "Hoàn tất chú thích (Enter / E)",
+  "Cancel and restore (Esc)": "Hủy và khôi phục (Esc)",
+  "Pin Note (F2)": "Ghi chú ảnh ghim (F2)",
+  "Enter Save · Esc Cancel": "Enter Lưu · Esc Hủy",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Chú thích tại chỗ · Thao tác tự do bên ngoài · Alt+Kéo để di chuyển"
 }

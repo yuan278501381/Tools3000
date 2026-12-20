@@ -67,7 +67,28 @@ TextReplaceRenderSpec buildTextReplaceSpecForOverlay(const MarkupElement& el) {
 } // namespace pin_detail
 
 void PinWindow::updateImeCompositionAnchor() noexcept {
-    if (!m_hwnd || m_editingTextReplaceIdx < 0 ||
+    if (!m_hwnd) return;
+    if (m_inlineAnnotator.isEditingText()) {
+        RECT cr{};
+        GetClientRect(m_hwnd, &cr);
+        D2D1_RECT_F tr{};
+        if (m_inlineAnnotator.getEditingTextClientRect(
+                m_markupElements,
+                static_cast<float>((std::max)(1L, cr.right - cr.left)),
+                static_cast<float>((std::max)(1L, cr.bottom - cr.top)),
+                m_origWidth, m_origHeight, tr)) {
+            if (HIMC himc = ImmGetContext(m_hwnd)) {
+                COMPOSITIONFORM cf{};
+                cf.dwStyle = CFS_POINT;
+                cf.ptCurrentPos.x = static_cast<LONG>(std::lround(tr.left + 8.0f));
+                cf.ptCurrentPos.y = static_cast<LONG>(std::lround(tr.bottom + 4.0f));
+                ImmSetCompositionWindow(himc, &cf);
+                ImmReleaseContext(m_hwnd, himc);
+            }
+        }
+        return;
+    }
+    if (m_editingTextReplaceIdx < 0 ||
         m_editingTextReplaceIdx >= static_cast<int>(m_markupElements.size())) {
         return;
     }
@@ -492,5 +513,28 @@ bool PinWindow::handleTextReplaceKeyDown(WPARAM vk, bool ctrl, bool shift, bool 
         return true;
     }
     return true;
+}
+
+bool PinWindow::tryStartInPlaceTextReplaceAtClientPoint(int clientX, int clientY) {
+    if (m_editingTextReplaceIdx >= 0 || m_markupElements.empty()) {
+        return false;
+    }
+    const float safeScale = (std::max)(0.05f, m_scale);
+    const cv::Point imgPt(
+        static_cast<int>(std::lround(static_cast<float>(clientX) / safeScale)),
+        static_cast<int>(std::lround(static_cast<float>(clientY) / safeScale)));
+    for (int i = static_cast<int>(m_markupElements.size()) - 1; i >= 0; --i) {
+        const auto& el = m_markupElements[static_cast<size_t>(i)];
+        if (el.tool != MarkupTool::TextReplace) continue;
+        const cv::Rect hitRc = (el.replaceLastRenderRect.width > 0 && el.replaceLastRenderRect.height > 0)
+            ? el.replaceLastRenderRect
+            : el.replaceSourceRect;
+        const cv::Rect expanded(hitRc.x - 4, hitRc.y - 4, hitRc.width + 8, hitRc.height + 8);
+        if (expanded.contains(imgPt)) {
+            startInPlaceTextReplaceOnElement(static_cast<size_t>(i));
+            return true;
+        }
+    }
+    return false;
 }
 } // namespace tools3000::capture

@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "Arrastra para reordenar · Suelta imágenes o pulsa Ctrl+V para pegar",
   "Merge Pins into Collage...": "Combinar pines en un collage...",
   "At least 2 pins are required for collage": "Se necesitan al menos 2 pines para crear un collage",
-  "Restored adaptive window size": "Tamaño adaptativo de ventana restaurado"
+  "Restored adaptive window size": "Tamaño adaptativo de ventana restaurado",
+  "Hover for vertical / horizontal / omni": "Pasa el cursor para vertical / horizontal / omnidireccional",
+  "Cycle stroke width (2 / 4 / 7 px)": "Cambiar grosor de trazo (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "Deshacer (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "Deshacer último paso (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "Abrir estudio completo de anotación (recorte/lupa/foco)",
+  "Finish annotation (Enter / E)": "Finalizar anotación (Enter / E)",
+  "Cancel and restore (Esc)": "Cancelar y restaurar (Esc)",
+  "Pin Note (F2)": "Nota del pin (F2)",
+  "Enter Save · Esc Cancel": "Enter Guardar · Esc Cancelar",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Anotación local · Opera fuera libremente · Alt+Arrastrar para mover"
 }

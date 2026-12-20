@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "Seret untuk mengurutkan · Jatuhkan gambar atau Ctrl+V untuk menempel",
   "Merge Pins into Collage...": "Gabungkan Pin menjadi Kolase...",
   "At least 2 pins are required for collage": "Minimal 2 pin diperlukan untuk membuat kolase",
-  "Restored adaptive window size": "Ukuran jendela adaptif dipulihkan"
+  "Restored adaptive window size": "Ukuran jendela adaptif dipulihkan",
+  "Hover for vertical / horizontal / omni": "Arahkan kursor untuk vertikal / horizontal / segala arah",
+  "Cycle stroke width (2 / 4 / 7 px)": "Ganti ketebalan garis (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "Urungkan (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "Urungkan langkah terakhir (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "Buka studio anotasi lengkap (potong/kaca pembesar/sorotan)",
+  "Finish annotation (Enter / E)": "Selesaikan anotasi (Enter / E)",
+  "Cancel and restore (Esc)": "Batal dan pulihkan (Esc)",
+  "Pin Note (F2)": "Catatan pin (F2)",
+  "Enter Save · Esc Cancel": "Enter Simpan · Esc Batal",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Anotasi langsung · Bebas bekerja di luar pin · Alt+Seret untuk pindah"
 }

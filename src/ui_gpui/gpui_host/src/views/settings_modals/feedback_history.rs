@@ -1153,4 +1153,36 @@ mod tests {
             "https://github.com/yuan278501381/Tools3000/issues/377"
         );
     }
+
+    #[test]
+    fn feedback_history_unread_fallback_counts_unread_items_even_without_top_level_unread_count() {
+        let raw = json!({
+            "ok": true,
+            "items": [
+                {
+                    "issueNumber": 372,
+                    "trackingId": "#372",
+                    "title": "[Feature] 示例",
+                    "state": "open",
+                    "latestReplyAuthor": "yuan278501381",
+                    "latestReplyBody": "已更新",
+                    "hasUnread": true
+                },
+                {
+                    "issueNumber": 379,
+                    "trackingId": "#379",
+                    "title": "[Bug] 示例 2",
+                    "state": "open",
+                    "hasUnread": false
+                }
+            ]
+        });
+        let mut domains = std::collections::HashMap::new();
+        domains.insert(FB_HISTORY_DOMAIN_KEY.to_string(), raw);
+        let parsed = parse_feedback_history_value(domains.get(FB_HISTORY_DOMAIN_KEY));
+        assert_eq!(parsed.items.len(), 2);
+        assert_eq!(parsed.unread_count, 1);
+        assert_eq!(parsed.items[0].status_kind(), FeedbackStatusKind::Replied);
+        assert_eq!(parsed.items[1].status_kind(), FeedbackStatusKind::InProgress);
+    }
 }

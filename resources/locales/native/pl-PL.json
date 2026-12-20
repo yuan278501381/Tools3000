@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "Przeciągnij, aby zmienić kolejność · Upuść obrazy lub wklej Ctrl+V",
   "Merge Pins into Collage...": "Połącz przypięcia w kolaż...",
   "At least 2 pins are required for collage": "Do utworzenia kolażu potrzebne są co najmniej 2 przypięcia",
-  "Restored adaptive window size": "Przywrócono adaptacyjny rozmiar okna"
+  "Restored adaptive window size": "Przywrócono adaptacyjny rozmiar okna",
+  "Hover for vertical / horizontal / omni": "Najedź, aby wybrać: pionowo / poziomo / wszechkierunkowo",
+  "Cycle stroke width (2 / 4 / 7 px)": "Zmień grubość linii (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "Cofnij (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "Cofnij ostatni krok (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "Otwórz pełne studio adnotacji (kadrowanie/lupa/reflektor)",
+  "Finish annotation (Enter / E)": "Zakończ adnotacje (Enter / E)",
+  "Cancel and restore (Esc)": "Anuluj i przywróć (Esc)",
+  "Pin Note (F2)": "Notatka przypięcia (F2)",
+  "Enter Save · Esc Cancel": "Enter Zapisz · Esc Anuluj",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Adnotacja w miejscu · Swobodna praca poza oknem · Alt+Przeciągnij, aby przesunąć"
 }

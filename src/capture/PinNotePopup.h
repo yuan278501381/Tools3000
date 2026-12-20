@@ -28,6 +28,15 @@ class PinNotePopup {
 public:
     static PinNotePopup& instance();
 
+    /// 纯函数：计算贴图备注弹窗的四向智能避让落位（优先贴图正上方 -> 正下方 -> 右外侧 -> 左外侧 -> 满屏内顶；
+    /// 自动避让屏幕工作区四边、任务栏与可选障碍矩形 avoidRect）
+    static RECT computeSmartPlacement(const RECT& anchorRect,
+                                      const RECT& workArea,
+                                      const RECT* avoidRect,
+                                      int popW,
+                                      int popH,
+                                      int gap) noexcept;
+
     /// 在 anchorRect 上方/下方显示单行备注编辑器，提交时回调 onCommit(utf8Note)
     void show(HWND ownerPinHwnd,
               const RECT& anchorRect,
@@ -37,6 +46,8 @@ public:
     void close(bool commitChanges);
     bool isOpen() const noexcept;
     bool isOwnedBy(HWND ownerPinHwnd) const noexcept;
+    HWND popupHwnd() const noexcept { return m_hwnd; }
+    HWND editHwnd() const noexcept { return m_editHwnd; }
     void shutdown() noexcept;
 
 private:
@@ -47,6 +58,7 @@ private:
 
     void applyThemeResources(float dpiScale);
     void destroyWindowOnly() noexcept;
+    void forceActivateAndFocusEdit() noexcept;
 
     static LRESULT CALLBACK hostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK editSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -64,6 +76,7 @@ private:
     bool m_closing = false;
     bool m_isChinese = true;
     float m_dpiScale = 1.0f;
+    ULONGLONG m_openedTickMs = 0;
     std::function<void(const std::string&)> m_onCommit;
 };
 

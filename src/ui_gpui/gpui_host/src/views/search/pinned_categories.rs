@@ -114,6 +114,54 @@ pub(super) fn parse_hex_color_u32(hex: &str) -> Option<u32> {
     u32::from_str_radix(s, 16).ok()
 }
 
+pub(super) fn derive_pinned_title_from_target(target: &str) -> String {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("http://")
+        || low.starts_with("https://")
+        || low.starts_with("cmd://")
+        || low.starts_with("ws://")
+        || low.starts_with("shell:")
+    {
+        return trimmed.chars().take(64).collect();
+    }
+    let stripped = trimmed.trim_end_matches(['\\', '/']);
+    let leaf = stripped
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+    let leaf_low = leaf.to_ascii_lowercase();
+    for ext in [".lnk", ".exe", ".url", ".appref-ms"] {
+        if leaf.len() > ext.len() && leaf_low.ends_with(ext) {
+            return leaf[..leaf.len() - ext.len()].to_string();
+        }
+    }
+    leaf.to_string()
+}
+
+pub(super) fn parse_keywords_input(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for part in raw.split([',', ';', '，', '；', '\n', '\r']) {
+        let tok = part.trim();
+        if tok.is_empty() || tok.len() > 64 {
+            continue;
+        }
+        let key = tok.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(tok.to_string());
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn parse_pinned_categories_from_value(val: &Value) -> Vec<PinnedCategory> {
     let Some(arr) = val.as_array() else {
         return Vec::new();
@@ -967,6 +1015,18 @@ impl SearchAppView {
         let is_edit = modal.editing_id.is_some();
         let active_color = modal.color.clone();
 
+        let preview_name = {
+            let v = self.pcat_name_input.read(cx).value().trim().to_string();
+            if v.is_empty() {
+                i18n::tr_zh_str("未命名分类")
+            } else {
+                v
+            }
+        };
+        let preview_dot = parse_hex_color_u32(&active_color)
+            .map(|c| hex_alpha(c, 0xFF))
+            .unwrap_or(pal.accent);
+
         div()
             .id("pcat-modal-backdrop")
             .absolute()
@@ -988,42 +1048,69 @@ impl SearchAppView {
             .child(
                 v_flex()
                     .id("pcat-modal-card")
-                    .w(px(360.0))
-                    .p(px(16.0))
-                    .rounded(px(R_OVERLAY))
+                    .w(px(396.0))
+                    .rounded(px(14.0))
                     .bg(pal.popover_bg)
                     .border_1()
                     .border_color(pal.overlay_border)
                     .shadow(floating_shadows(pal.dark))
-                    .gap(px(12.0))
+                    .overflow_hidden()
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // 1. 高定 Header
                     .child(
                         h_dir()
+                            .w_full()
+                            .px(px(18.0))
+                            .py(px(14.0))
                             .items_center()
                             .justify_between()
+                            .gap(px(10.0))
                             .child(
                                 h_dir()
-                                    .gap(px(7.0))
+                                    .gap(px(10.0))
                                     .items_center()
-                                    .child(lucide_svg("folder-plus", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(fpx(TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(if is_edit {
-                                                i18n::tr_zh("编辑固定项分类")
-                                            } else {
-                                                i18n::tr_zh("新建固定项分类")
-                                            }),
+                                            .size(px(32.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(9.0))
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(hex_alpha(0x3B82F6, if pal.dark { 0x45 } else { 0x2E }))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(lucide_svg("folder-plus", 15.5).text_color(pal.accent_text)),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(1.5))
+                                            .child(
+                                                div()
+                                                    .text_size(fpx(TYPE_SUBHEAD))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(if is_edit {
+                                                        i18n::tr_zh("编辑固定项分类")
+                                                    } else {
+                                                        i18n::tr_zh("新建固定项分类")
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(fpx(TYPE_CAPTION))
+                                                    .text_color(pal.text_muted)
+                                                    .child(i18n::tr_zh("用于归类常用应用、快捷方式与高频目录")),
+                                            ),
                                     ),
                             )
                             .child(
                                 div()
                                     .id("pcat-modal-close")
-                                    .size(px(24.0))
-                                    .rounded(px(R_CONTROL))
+                                    .size(px(28.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(8.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1033,74 +1120,150 @@ impl SearchAppView {
                                         this.pinned_category_modal = None;
                                         cx.notify();
                                     }))
-                                    .child(lucide_svg("x", 13.5).text_color(pal.text_muted)),
+                                    .child(lucide_svg("x", 14.0).text_color(pal.text_secondary)),
                             ),
                     )
                     .child(flat_divider(pal))
+                    // 2. 主体内容区（现代 8px 输入槽 + 实时预览胶囊 + 柔光勾选色珠）
                     .child(
                         v_flex()
-                            .gap(px(5.0))
+                            .w_full()
+                            .px(px(18.0))
+                            .py(px(14.0))
+                            .gap(px(14.0))
                             .child(
-                                div()
-                                    .text_size(fpx(TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .child(i18n::tr_zh("分类名称")),
-                            )
-                            .child(Input::new(&self.pcat_name_input).small()),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(fpx(TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .child(i18n::tr_zh("标识色")),
-                            )
-                            .child(
-                                h_dir().gap(px(8.0)).items_center().children(
-                                    CATEGORY_COLOR_PALETTE.iter().enumerate().map(|(i, &hex)| {
-                                        let picked = active_color.eq_ignore_ascii_case(hex);
-                                        let swatch = parse_hex_color_u32(hex)
-                                            .map(|c| hex_alpha(c, 0xFF))
-                                            .unwrap_or(pal.accent);
-                                        let hex_s = hex.to_string();
+                                v_flex()
+                                    .gap(px(5.0))
+                                    .child(
                                         div()
-                                            .id(SharedString::from(format!("pcat-swatch-{i}")))
-                                            .size(px(22.0))
-                                            .rounded(px(99.0))
-                                            .bg(swatch)
-                                            .cursor_pointer()
-                                            .border_2()
-                                            .border_color(if picked {
-                                                pal.text_primary
-                                            } else {
-                                                gpui_kit::transparent_black()
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(ref mut m) = this.pinned_category_modal
-                                                {
-                                                    m.color = hex_s.clone();
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    }),
-                                ),
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child(i18n::tr_zh("分类名称")),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .w_full()
+                                            .h(px(34.0))
+                                            .px(px(10.0))
+                                            .rounded(px(8.0))
+                                            .bg(pal.surface_elevated)
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(Input::new(&self.pcat_name_input).appearance(false)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(8.0))
+                                    .child(
+                                        h_dir()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_size(fpx(TYPE_CAPTION))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::tr_zh("标识色")),
+                                            )
+                                            // 所见即所得实时预览胶囊
+                                            .child(
+                                                h_dir()
+                                                    .px(px(9.0))
+                                                    .py(px(3.0))
+                                                    .gap(px(5.5))
+                                                    .rounded(px(99.0))
+                                                    .bg(pal.surface_elevated)
+                                                    .border_1()
+                                                    .border_color(pal.border_subtle)
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .size(px(7.5))
+                                                            .rounded(px(99.0))
+                                                            .bg(preview_dot),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .max_w(px(130.0))
+                                                            .truncate()
+                                                            .text_size(fpx(TYPE_CAPTION))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(pal.text_primary)
+                                                            .child(preview_name),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        h_dir().gap(px(9.0)).items_center().children(
+                                            CATEGORY_COLOR_PALETTE.iter().enumerate().map(|(i, &hex)| {
+                                                let picked = active_color.eq_ignore_ascii_case(hex);
+                                                let swatch_u32 = parse_hex_color_u32(hex).unwrap_or(0x3B82F6);
+                                                let swatch = hex_alpha(swatch_u32, 0xFF);
+                                                let ring_col = hex_alpha(swatch_u32, 0x55);
+                                                let hex_s = hex.to_string();
+                                                div()
+                                                    .id(SharedString::from(format!("pcat-swatch-{i}")))
+                                                    .size(px(28.0))
+                                                    .rounded(px(99.0))
+                                                    .p(px(2.5))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .bg(if picked { ring_col } else { gpui_kit::transparent_black() })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(ref mut m) = this.pinned_category_modal
+                                                        {
+                                                            m.color = hex_s.clone();
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .size(px(22.0))
+                                                            .rounded(px(99.0))
+                                                            .bg(swatch)
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .when(picked, |dot| {
+                                                                dot.child(
+                                                                    lucide_svg("check", 12.5)
+                                                                        .text_color(gpui_kit::white()),
+                                                                )
+                                                            }),
+                                                    )
+                                            }),
+                                        ),
+                                    ),
                             ),
                     )
+                    .child(flat_divider(pal))
+                    // 3. 规范微灰 Footer 托盘
                     .child(
                         h_dir()
+                            .w_full()
+                            .px(px(18.0))
+                            .py(px(12.0))
+                            .bg(pal.surface_elevated)
                             .justify_end()
                             .gap(px(8.0))
                             .child(
                                 div()
                                     .id("pcat-modal-cancel")
-                                    .h(px(28.0))
-                                    .px(px(12.0))
-                                    .rounded(px(R_CONTROL))
-                                    .bg(pal.surface_elevated)
+                                    .h(px(32.0))
+                                    .px(px(14.0))
+                                    .rounded(px(8.0))
+                                    .bg(pal.surface_bg)
                                     .border_1()
                                     .border_color(pal.border_subtle)
                                     .flex()
@@ -1109,7 +1272,7 @@ impl SearchAppView {
                                     .hover(|s| s.bg(pal.wash_strong))
                                     .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
+                                    .text_color(pal.text_secondary)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pinned_category_modal = None;
                                         cx.notify();
@@ -1119,9 +1282,9 @@ impl SearchAppView {
                             .child(
                                 div()
                                     .id("pcat-modal-save")
-                                    .h(px(28.0))
-                                    .px(px(14.0))
-                                    .rounded(px(R_CONTROL))
+                                    .h(px(32.0))
+                                    .px(px(18.0))
+                                    .rounded(px(8.0))
                                     .bg(pal.accent)
                                     .flex()
                                     .items_center()

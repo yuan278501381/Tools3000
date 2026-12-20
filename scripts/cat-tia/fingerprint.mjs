@@ -49,11 +49,15 @@ export function normalizeContentForFingerprint(posixRelPath, rawBuffer, { versio
   }
   const lower = posixRelPath.toLowerCase();
 
-  // 1. src/**/Cargo.toml: 仅剥离 [package] 区块中的主包 version
+  // 1. Cargo.toml / src/**/Cargo.toml: 仅剥离 [package] 与 [workspace.package] 区块中的主包 version
   if (lower.endsWith('/cargo.toml') || lower === 'cargo.toml') {
     const raw = rawBuffer.toString('utf8');
-    const normalized = raw.replace(
+    let normalized = raw.replace(
       /(^\[package\][^\[]*?^version\s*=\s*")[^"]+(")/ms,
+      '$1__SELF__$2'
+    );
+    normalized = normalized.replace(
+      /(^\[workspace\.package\][^\[]*?^version\s*=\s*")[^"]+(")/ms,
       '$1__SELF__$2'
     );
     return Buffer.from(normalized, 'utf8');

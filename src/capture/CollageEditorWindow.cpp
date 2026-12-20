@@ -111,11 +111,14 @@ void CollageEditorWindow::openWithImages(std::vector<cv::Mat> images, CollageLay
     m_viewPanY = 0.0f;
     m_selectedTile = -1;
     m_hoverTile = -1;
-    m_previewDirty = true;
+    m_layoutDirty = true;
+    m_tileGpuCache.clear();
+    m_freeDragLocked = false;
+    m_activeSnapGuides.clear();
     m_waitingCaptureReturn = false;
 
     if (!ensureWindowCreated()) return;
-    rebuildComposedPreview();
+    refreshLayoutOnly();
 
     ShowWindow(m_hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(m_hwnd);
@@ -139,8 +142,8 @@ void CollageEditorWindow::appendImages(std::vector<cv::Mat> images) {
         if (m_opts.mode == CollageLayoutMode::Freeform) {
             CollageLayoutEngine::seedFreeformFromCurrentLayout(m_tiles, m_opts);
         }
-        m_previewDirty = true;
-        rebuildComposedPreview();
+        m_layoutDirty = true;
+        refreshLayoutOnly();
     }
     if (m_hwnd && IsWindow(m_hwnd)) {
         m_waitingCaptureReturn = false;
@@ -156,10 +159,11 @@ void CollageEditorWindow::close() {
         ShowWindow(m_hwnd, SW_HIDE);
     }
     m_tiles.clear();
-    m_composedBgra.release();
-    m_composedBitmap.Reset();
+    m_tileGpuCache.clear();
     m_layout = {};
-    m_previewDirty = true;
+    m_layoutDirty = true;
+    m_freeDragLocked = false;
+    m_activeSnapGuides.clear();
     m_selectedTile = -1;
     m_hoverTile = -1;
     discardDeviceResources();
@@ -280,16 +284,102 @@ bool CollageEditorWindow::ensureRenderResources() {
 }
 
 void CollageEditorWindow::discardDeviceResources() {
-    m_composedBitmap.Reset();
+    for (auto& entry : m_tileGpuCache) {
+        entry.bitmap.Reset();
+    }
     m_rt.Reset();
 }
 
-void CollageEditorWindow::rebuildComposedPreview() {
-    if (!m_previewDirty) return;
-    m_previewDirty = false;
+void CollageEditorWindow::refreshLayoutOnly() {
+    if (!m_layoutDirty) return;
+    m_layoutDirty = false;
     m_layout = CollageLayoutEngine::computeLayout(m_tiles, m_opts);
-    m_composedBgra = CollageLayoutEngine::composeCollage(m_tiles, m_opts);
-    m_composedBitmap.Reset();
+    syncTileGpuCacheSize();
+}
+
+void CollageEditorWindow::syncTileGpuCacheSize() {
+    if (m_tileGpuCache.size() != m_tiles.size()) {
+        m_tileGpuCache.resize(m_tiles.size());
+    }
+}
+
+ID2D1Bitmap* CollageEditorWindow::ensureTileGpuBitmap(size_t index) {
+    if (!m_rt || index >= m_tiles.size()) return nullptr;
+    syncTileGpuCacheSize();
+    const auto& tile = m_tiles[index];
+    if (tile.image.empty()) return nullptr;
+    auto& cache = m_tileGpuCache[index];
+    const int rot = ((tile.rotationQuarter % 4) + 4) % 4;
+    if (cache.bitmap &&
+        cache.srcData == tile.image.data &&
+        cache.srcRows == tile.image.rows &&
+        cache.srcCols == tile.image.cols &&
+        cache.rotationQuarter == rot) {
+        return cache.bitmap.Get();
+    }
+
+    cv::Mat bgra = CollageLayoutEngine::ensureBgra(tile.image);
+    if (bgra.empty()) return nullptr;
+    if (rot == 1) cv::rotate(bgra, bgra, cv::ROTATE_90_CLOCKWISE);
+    else if (rot == 2) cv::rotate(bgra, bgra, cv::ROTATE_180);
+    else if (rot == 3) cv::rotate(bgra, bgra, cv::ROTATE_90_COUNTERCLOCKWISE);
+
+    // 预乘 Alpha（仅首次上传单张卡片时执行 1 次，后续 100% 驻留 GPU 零 CPU 开销）
+    cv::Mat premul = bgra.clone();
+    for (int y = 0; y < premul.rows; ++y) {
+        cv::Vec4b* row = premul.ptr<cv::Vec4b>(y);
+        for (int x = 0; x < premul.cols; ++x) {
+            const uint32_t a = row[x][3];
+            if (a < 255) {
+                row[x][0] = static_cast<uchar>((row[x][0] * a + 127) / 255);
+                row[x][1] = static_cast<uchar>((row[x][1] * a + 127) / 255);
+                row[x][2] = static_cast<uchar>((row[x][2] * a + 127) / 255);
+            }
+        }
+    }
+
+    cache.bitmap.Reset();
+    D2D1_BITMAP_PROPERTIES bmpProps = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    const HRESULT hr = m_rt->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(premul.cols), static_cast<UINT32>(premul.rows)),
+        premul.data, static_cast<UINT32>(premul.step[0]), bmpProps, cache.bitmap.GetAddressOf());
+    if (FAILED(hr)) return nullptr;
+    cache.srcData = tile.image.data;
+    cache.srcRows = tile.image.rows;
+    cache.srcCols = tile.image.cols;
+    cache.rotationQuarter = rot;
+    return cache.bitmap.Get();
+}
+
+cv::Mat CollageEditorWindow::composeExportImage() {
+    refreshLayoutOnly();
+    return CollageLayoutEngine::composeCollage(m_tiles, m_opts);
+}
+
+void CollageEditorWindow::beginLockedFreeformInteraction(int tileIndex, POINT clientPt) {
+    refreshLayoutOnly();
+    float sc = 1.0f, ox = 0.0f, oy = 0.0f;
+    computeCanvasTransform(m_stageRect, sc, ox, oy);
+    m_freeDragLocked = true;
+    m_lockedScale = (std::max)(0.05f, sc);
+    m_lockedOriginX = ox;
+    m_lockedOriginY = oy;
+    m_lockedFreeShiftX = m_layout.freeShiftX;
+    m_lockedFreeShiftY = m_layout.freeShiftY;
+    m_lockedDownScale = (std::max)(0.05, m_layout.downScale);
+    m_activeSnapGuides.clear();
+    m_dragSrcTile = tileIndex;
+    m_dragStartClient = clientPt;
+}
+
+void CollageEditorWindow::endLockedFreeformInteraction(bool refreshLayout) {
+    m_freeDragLocked = false;
+    m_activeSnapGuides.clear();
+    if (refreshLayout) {
+        m_layoutDirty = true;
+        refreshLayoutOnly();
+    }
 }
 
 void CollageEditorWindow::invalidate() {
@@ -300,6 +390,12 @@ void CollageEditorWindow::invalidate() {
 
 void CollageEditorWindow::computeCanvasTransform(
     const D2D1_RECT_F& stageRect, float& outScale, float& outOriginX, float& outOriginY) const noexcept {
+    if (m_freeDragLocked) {
+        outScale = m_lockedScale;
+        outOriginX = m_lockedOriginX;
+        outOriginY = m_lockedOriginY;
+        return;
+    }
     const float cw = static_cast<float>((std::max)(1, m_layout.canvasSize.width));
     const float ch = static_cast<float>((std::max)(1, m_layout.canvasSize.height));
     const float pad = 24.0f * m_scale;
@@ -345,9 +441,8 @@ void CollageEditorWindow::actionPasteClipboard() {
 }
 
 void CollageEditorWindow::actionEnterMarkupEdit() {
-    rebuildComposedPreview();
-    if (m_composedBgra.empty()) return;
-    cv::Mat snapshot = m_composedBgra.clone();
+    cv::Mat snapshot = composeExportImage();
+    if (snapshot.empty()) return;
     CaptureRegion region{};
     region.x = 0;
     region.y = 0;
@@ -360,17 +455,16 @@ void CollageEditorWindow::actionEnterMarkupEdit() {
 }
 
 void CollageEditorWindow::actionPinToDesktop() {
-    rebuildComposedPreview();
-    if (m_composedBgra.empty()) return;
-    cv::Mat snapshot = m_composedBgra.clone();
+    cv::Mat snapshot = composeExportImage();
+    if (snapshot.empty()) return;
     close();
     const POINT pos = PinWindow::calculateSmartSpawnPosition(snapshot.cols, snapshot.rows);
     PinWindow::create(snapshot, pos.x, pos.y);
 }
 
 void CollageEditorWindow::actionSaveAs() {
-    rebuildComposedPreview();
-    if (m_composedBgra.empty()) return;
+    cv::Mat exported = composeExportImage();
+    if (exported.empty()) return;
     const bool zh = core::isUiLanguageChinese();
     wchar_t fileBuf[MAX_PATH] = L"Tools3000_Collage.png";
     OPENFILENAMEW ofn{};
@@ -387,10 +481,10 @@ void CollageEditorWindow::actionSaveAs() {
     std::wstring ext = std::filesystem::path(fileBuf).extension().wstring();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
     std::string fmt = (ext == L".jpg" || ext == L".jpeg") ? ".jpg" : (ext == L".webp" ? ".webp" : ".png");
-    cv::Mat toSave = m_composedBgra;
+    cv::Mat toSave = exported;
     if (fmt == ".jpg") {
         cv::Mat bgr;
-        cv::cvtColor(m_composedBgra, bgr, cv::COLOR_BGRA2BGR);
+        cv::cvtColor(exported, bgr, cv::COLOR_BGRA2BGR);
         toSave = bgr;
     }
     if (cv::imencode(fmt, toSave, encoded)) {
@@ -405,10 +499,10 @@ void CollageEditorWindow::actionSaveAs() {
 }
 
 void CollageEditorWindow::actionCopyAndClose() {
-    rebuildComposedPreview();
-    if (m_composedBgra.empty()) return;
+    cv::Mat exported = composeExportImage();
+    if (exported.empty()) return;
     const bool zh = core::isUiLanguageChinese();
-    if (ClipboardUtils::copyImageToClipboard(m_composedBgra, L"", m_hwnd)) {
+    if (ClipboardUtils::copyImageToClipboard(exported, L"", m_hwnd)) {
         core::EventBus::instance().publish(core::ShowToastEvent{
             core::trWCstrFor(zh, L"拼图已复制到剪贴板", L"Collage copied to clipboard")});
     }
@@ -437,50 +531,46 @@ void CollageEditorWindow::handleButtonClick(int buttonId) {
         m_viewZoom = 1.0f;
         m_viewPanX = 0.0f;
         m_viewPanY = 0.0f;
-        m_previewDirty = true;
-        rebuildComposedPreview();
+        m_freeDragLocked = false;
+        m_activeSnapGuides.clear();
+        m_layoutDirty = true;
+        refreshLayoutOnly();
         invalidate();
         return;
     }
     if (buttonId == kBtnToggleUniform) {
         m_opts.uniformAlign = !m_opts.uniformAlign;
-        m_previewDirty = true;
-        rebuildComposedPreview();
+        m_layoutDirty = true;
+        refreshLayoutOnly();
         invalidate();
         return;
     }
     if (buttonId == kBtnCycleGap) {
         m_opts.gapPx = cycleStep(m_opts.gapPx, {0, 8, 12, 20, 32});
-        m_previewDirty = true;
-        rebuildComposedPreview();
+        m_layoutDirty = true;
+        refreshLayoutOnly();
         invalidate();
         return;
     }
     if (buttonId == kBtnCyclePad) {
         m_opts.paddingPx = cycleStep(m_opts.paddingPx, {0, 12, 20, 36, 48});
-        m_previewDirty = true;
-        rebuildComposedPreview();
+        m_layoutDirty = true;
+        refreshLayoutOnly();
         invalidate();
         return;
     }
     if (buttonId == kBtnCycleRadius) {
         m_opts.cornerRadiusPx = cycleStep(m_opts.cornerRadiusPx, {0, 8, 12, 20});
-        m_previewDirty = true;
-        rebuildComposedPreview();
         invalidate();
         return;
     }
     if (buttonId == kBtnToggleShadow) {
         m_opts.dropShadow = !m_opts.dropShadow;
-        m_previewDirty = true;
-        rebuildComposedPreview();
         invalidate();
         return;
     }
     if (buttonId >= kBtnBgBase && buttonId < kBtnBgBase + 6) {
         m_opts.background = static_cast<CollageBackgroundStyle>(buttonId - kBtnBgBase);
-        m_previewDirty = true;
-        rebuildComposedPreview();
         invalidate();
         return;
     }
@@ -494,7 +584,9 @@ void CollageEditorWindow::handleButtonClick(int buttonId) {
 
 void CollageEditorWindow::render() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || !ensureRenderResources()) return;
-    rebuildComposedPreview();
+    if (!m_freeDragLocked) {
+        refreshLayoutOnly();
+    }
 
     RECT client{};
     GetClientRect(m_hwnd, &client);
@@ -643,34 +735,16 @@ void CollageEditorWindow::render() {
                         D2D1::RectF(16.0f * s, 0, mx - 12.0f * s, headerH), br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
-    // ── 渲染中央高清拼图预览 ────────────────────────────────────────────────
-    if (!m_composedBgra.empty()) {
-        if (!m_composedBitmap) {
-            D2D1_BITMAP_PROPERTIES bmpProps = D2D1::BitmapProperties(
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-            cv::Mat premul = m_composedBgra.clone();
-            for (int y = 0; y < premul.rows; ++y) {
-                cv::Vec4b* row = premul.ptr<cv::Vec4b>(y);
-                for (int x = 0; x < premul.cols; ++x) {
-                    const uint32_t a = row[x][3];
-                    if (a < 255) {
-                        row[x][0] = static_cast<uchar>((row[x][0] * a + 127) / 255);
-                        row[x][1] = static_cast<uchar>((row[x][1] * a + 127) / 255);
-                        row[x][2] = static_cast<uchar>((row[x][2] * a + 127) / 255);
-                    }
-                }
-            }
-            m_rt->CreateBitmap(D2D1::SizeU(premul.cols, premul.rows),
-                               premul.data, static_cast<UINT32>(premul.step[0]), bmpProps,
-                               m_composedBitmap.GetAddressOf());
-        }
-
+    // ── 120FPS Direct2D GPU 硬件实时合成中央拼图预览（0 CPU 重绘、0 整图重传） ──
+    if (!m_tiles.empty() && m_layout.tileRects.size() == m_tiles.size()) {
         float sc = 1.0f, ox = 0.0f, oy = 0.0f;
         computeCanvasTransform(m_stageRect, sc, ox, oy);
         const D2D1_RECT_F dst = D2D1::RectF(
             ox, oy, ox + m_layout.canvasSize.width * sc, oy + m_layout.canvasSize.height * sc);
 
         m_rt->PushAxisAlignedClip(m_stageRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        // 1. 硬件绘制画布背景（纯色 / 透明棋盘格 / 3 款 GPU 线性渐变）
         if (m_opts.background == CollageBackgroundStyle::Transparent) {
             const float cell = 12.0f * s;
             for (float cy = dst.top; cy < dst.bottom; cy += cell) {
@@ -680,17 +754,119 @@ void CollageEditorWindow::render() {
                     m_rt->FillRectangle(D2D1::RectF(cx, cy, (std::min)(cx + cell, dst.right), (std::min)(cy + cell, dst.bottom)), br.Get());
                 }
             }
+        } else if (m_opts.background == CollageBackgroundStyle::White ||
+                   m_opts.background == CollageBackgroundStyle::Dark) {
+            br->SetColor(m_opts.background == CollageBackgroundStyle::Dark
+                ? D2D1::ColorF(26.0f / 255.0f, 30.0f / 255.0f, 38.0f / 255.0f, 1.0f)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+            m_rt->FillRectangle(dst, br.Get());
+        } else {
+            D2D1_GRADIENT_STOP stops[2]{};
+            stops[0].position = 0.0f;
+            stops[1].position = 1.0f;
+            if (m_opts.background == CollageBackgroundStyle::GradientSky) {
+                stops[0].color = D2D1::ColorF(224.0f / 255.0f, 236.0f / 255.0f, 255.0f / 255.0f, 1.0f);
+                stops[1].color = D2D1::ColorF(243.0f / 255.0f, 232.0f / 255.0f, 255.0f / 255.0f, 1.0f);
+            } else if (m_opts.background == CollageBackgroundStyle::GradientSunset) {
+                stops[0].color = D2D1::ColorF(255.0f / 255.0f, 234.0f / 255.0f, 224.0f / 255.0f, 1.0f);
+                stops[1].color = D2D1::ColorF(252.0f / 255.0f, 224.0f / 255.0f, 244.0f / 255.0f, 1.0f);
+            } else {
+                stops[0].color = D2D1::ColorF(220.0f / 255.0f, 252.0f / 255.0f, 240.0f / 255.0f, 1.0f);
+                stops[1].color = D2D1::ColorF(224.0f / 255.0f, 242.0f / 255.0f, 254.0f / 255.0f, 1.0f);
+            }
+            Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stopCol;
+            Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> gradBr;
+            if (SUCCEEDED(m_rt->CreateGradientStopCollection(stops, 2, stopCol.GetAddressOf())) &&
+                SUCCEEDED(m_rt->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(
+                        D2D1::Point2F(dst.left, dst.top), D2D1::Point2F(dst.right, dst.bottom)),
+                    stopCol.Get(), gradBr.GetAddressOf()))) {
+                m_rt->FillRectangle(dst, gradBr.Get());
+            } else {
+                br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                m_rt->FillRectangle(dst, br.Get());
+            }
         }
-        if (m_composedBitmap) {
-            m_rt->DrawBitmap(m_composedBitmap.Get(), dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+
+        // 2. 硬件渲染每张独立卡片（自由拖拽期当前卡片自动置顶绘制，避免被其他卡片压住）
+        const int liftedTile = ((m_draggingTile || m_resizingFreeTile) && m_opts.mode == CollageLayoutMode::Freeform)
+            ? m_dragSrcTile : -1;
+        auto drawOneTile = [&](int i) {
+            const auto& r = m_layout.tileRects[static_cast<size_t>(i)];
+            const D2D1_RECT_F tr = D2D1::RectF(
+                ox + r.x * sc, oy + r.y * sc,
+                ox + (r.x + r.width) * sc, oy + (r.y + r.height) * sc);
+            const float rad = (std::min)(
+                static_cast<float>(m_opts.cornerRadiusPx) * sc,
+                (std::min)(tr.right - tr.left, tr.bottom - tr.top) * 0.45f);
+
+            if (m_opts.dropShadow) {
+                const float shOffY = (i == liftedTile ? 7.0f : 4.0f) * s;
+                const float shSpread = (i == liftedTile ? 6.0f : 3.5f) * s;
+                const float alphaBase = (i == liftedTile) ? 0.16f : 0.10f;
+                for (int layer = 0; layer < 3; ++layer) {
+                    const float exp = shSpread * (1.0f + layer * 0.65f);
+                    const float a = alphaBase * (1.0f - layer * 0.30f);
+                    br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, a));
+                    const D2D1_RECT_F sr = D2D1::RectF(
+                        tr.left - exp * 0.45f, tr.top + shOffY * 0.35f,
+                        tr.right + exp * 0.45f, tr.bottom + shOffY + exp * 0.55f);
+                    if (rad > 0.5f) {
+                        m_rt->FillRoundedRectangle(D2D1::RoundedRect(sr, rad + exp * 0.25f, rad + exp * 0.25f), br.Get());
+                    } else {
+                        m_rt->FillRectangle(sr, br.Get());
+                    }
+                }
+            }
+
+            if (ID2D1Bitmap* bmp = ensureTileGpuBitmap(static_cast<size_t>(i))) {
+                if (rad > 0.5f && m_d2dFactory) {
+                    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
+                    if (SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(
+                            D2D1::RoundedRect(tr, rad, rad), clipGeo.GetAddressOf()))) {
+                        m_rt->PushLayer(D2D1::LayerParameters(tr, clipGeo.Get()), nullptr);
+                        m_rt->DrawBitmap(bmp, tr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                        m_rt->PopLayer();
+                    } else {
+                        m_rt->DrawBitmap(bmp, tr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    }
+                } else {
+                    m_rt->DrawBitmap(bmp, tr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                }
+            }
+        };
+
+        const int tileCount = static_cast<int>(m_layout.tileRects.size());
+        for (int i = 0; i < tileCount; ++i) {
+            if (i != liftedTile) drawOneTile(i);
         }
+        if (liftedTile >= 0 && liftedTile < tileCount) {
+            drawOneTile(liftedTile);
+        }
+
         br->SetColor(borderCol);
         m_rt->DrawRectangle(dst, br.Get(), 1.0f);
+
+        // 3. 自由拖拽期绘制智能磁吸对齐参考线
+        if (!m_activeSnapGuides.empty()) {
+            br->SetColor(D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.92f));
+            for (const auto& g : m_activeSnapGuides) {
+                if (g.vertical) {
+                    const float gx = ox + g.canvasPos * sc;
+                    m_rt->DrawLine(D2D1::Point2F(gx, oy + g.spanStart * sc),
+                                   D2D1::Point2F(gx, oy + g.spanEnd * sc), br.Get(), 1.5f * s);
+                } else {
+                    const float gy = oy + g.canvasPos * sc;
+                    m_rt->DrawLine(D2D1::Point2F(ox + g.spanStart * sc, gy),
+                                   D2D1::Point2F(ox + g.spanEnd * sc, gy), br.Get(), 1.5f * s);
+                }
+            }
+        }
 
         // 卡片高亮与悬停微操作条（左转/右转/删除 + 自由画布缩放柄）
         m_tileHoverAction = {};
         const int activeIdx = (m_hoverTile >= 0) ? m_hoverTile : m_selectedTile;
-        for (int i = 0; i < static_cast<int>(m_layout.tileRects.size()); ++i) {
+        for (int i = 0; i < tileCount; ++i) {
             const auto& r = m_layout.tileRects[static_cast<size_t>(i)];
             const D2D1_RECT_F tr = D2D1::RectF(ox + r.x * sc, oy + r.y * sc,
                                                ox + (r.x + r.width) * sc, oy + (r.y + r.height) * sc);
@@ -993,24 +1169,27 @@ LRESULT CollageEditorWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
                 const int ti = m_tileHoverAction.tileIndex;
                 if (ptInRectF(m_tileHoverAction.rotLeftRect, fx, fy)) {
                     m_tiles[static_cast<size_t>(ti)].rotationQuarter = (m_tiles[static_cast<size_t>(ti)].rotationQuarter + 3) % 4;
-                    m_previewDirty = true;
-                    rebuildComposedPreview();
+                    m_layoutDirty = true;
+                    refreshLayoutOnly();
                     invalidate();
                     return 0;
                 }
                 if (ptInRectF(m_tileHoverAction.rotRightRect, fx, fy)) {
                     m_tiles[static_cast<size_t>(ti)].rotationQuarter = (m_tiles[static_cast<size_t>(ti)].rotationQuarter + 1) % 4;
-                    m_previewDirty = true;
-                    rebuildComposedPreview();
+                    m_layoutDirty = true;
+                    refreshLayoutOnly();
                     invalidate();
                     return 0;
                 }
                 if (m_tiles.size() > 1 && ptInRectF(m_tileHoverAction.removeRect, fx, fy)) {
                     m_tiles.erase(m_tiles.begin() + ti);
+                    if (ti < static_cast<int>(m_tileGpuCache.size())) {
+                        m_tileGpuCache.erase(m_tileGpuCache.begin() + ti);
+                    }
                     m_selectedTile = -1;
                     m_hoverTile = -1;
-                    m_previewDirty = true;
-                    rebuildComposedPreview();
+                    m_layoutDirty = true;
+                    refreshLayoutOnly();
                     invalidate();
                     return 0;
                 }
@@ -1018,9 +1197,8 @@ LRESULT CollageEditorWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
                     ptInRectF(m_tileHoverAction.freeResizeRect, fx, fy)) {
                     m_selectedTile = ti;
                     m_resizingFreeTile = true;
-                    m_dragSrcTile = ti;
-                    m_dragStartClient = pt;
                     m_dragOrigFreeScale = m_tiles[static_cast<size_t>(ti)].freeScale;
+                    beginLockedFreeformInteraction(ti, pt);
                     SetCapture(hwnd);
                     return 0;
                 }
@@ -1034,6 +1212,9 @@ LRESULT CollageEditorWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
                 m_dragStartClient = pt;
                 m_dragOrigFreeX = m_tiles[static_cast<size_t>(hit)].freeX;
                 m_dragOrigFreeY = m_tiles[static_cast<size_t>(hit)].freeY;
+                if (m_opts.mode == CollageLayoutMode::Freeform) {
+                    beginLockedFreeformInteraction(hit, pt);
+                }
                 SetCapture(hwnd);
             }
             invalidate();
@@ -1048,25 +1229,51 @@ LRESULT CollageEditorWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
                 return 0;
             }
             if (m_resizingFreeTile && m_dragSrcTile >= 0 && m_dragSrcTile < static_cast<int>(m_tiles.size())) {
-                float sc = 1.0f, ox = 0.0f, oy = 0.0f;
-                computeCanvasTransform(m_stageRect, sc, ox, oy);
-                const float dxCanvas = static_cast<float>(pt.x - m_dragStartClient.x) / (std::max)(0.05f, sc);
-                const cv::Size baseSz = CollageLayoutEngine::rotatedSize(m_tiles[static_cast<size_t>(m_dragSrcTile)]);
-                const float deltaScale = dxCanvas / static_cast<float>((std::max)(32, baseSz.width));
-                m_tiles[static_cast<size_t>(m_dragSrcTile)].freeScale = std::clamp(m_dragOrigFreeScale + deltaScale, 0.15f, 3.0f);
-                m_previewDirty = true;
-                rebuildComposedPreview();
+                const float effScale = static_cast<float>(m_lockedScale * m_lockedDownScale);
+                const float dxFree = static_cast<float>(pt.x - m_dragStartClient.x) / (std::max)(0.05f, effScale);
+                auto& tile = m_tiles[static_cast<size_t>(m_dragSrcTile)];
+                const cv::Size baseSz = CollageLayoutEngine::rotatedSize(tile);
+                const float deltaScale = dxFree / static_cast<float>((std::max)(32, baseSz.width));
+                tile.freeScale = std::clamp(m_dragOrigFreeScale + deltaScale, 0.15f, 3.0f);
+                if (static_cast<size_t>(m_dragSrcTile) < m_layout.tileRects.size()) {
+                    const float ds = static_cast<float>(m_lockedDownScale);
+                    const int newW = (std::max)(16, static_cast<int>(std::lround(static_cast<float>(baseSz.width) * tile.freeScale * ds)));
+                    const int newH = (std::max)(16, static_cast<int>(std::lround(static_cast<float>(baseSz.height) * tile.freeScale * ds)));
+                    m_layout.tileRects[static_cast<size_t>(m_dragSrcTile)].width = newW;
+                    m_layout.tileRects[static_cast<size_t>(m_dragSrcTile)].height = newH;
+                }
                 invalidate();
                 return 0;
             }
             if (m_draggingTile && m_dragSrcTile >= 0 && m_dragSrcTile < static_cast<int>(m_tiles.size())) {
                 if (m_opts.mode == CollageLayoutMode::Freeform) {
-                    float sc = 1.0f, ox = 0.0f, oy = 0.0f;
-                    computeCanvasTransform(m_stageRect, sc, ox, oy);
-                    m_tiles[static_cast<size_t>(m_dragSrcTile)].freeX = m_dragOrigFreeX + static_cast<float>(pt.x - m_dragStartClient.x) / (std::max)(0.05f, sc);
-                    m_tiles[static_cast<size_t>(m_dragSrcTile)].freeY = m_dragOrigFreeY + static_cast<float>(pt.y - m_dragStartClient.y) / (std::max)(0.05f, sc);
-                    m_previewDirty = true;
-                    rebuildComposedPreview();
+                    const float effScale = static_cast<float>(m_lockedScale * m_lockedDownScale);
+                    auto& tile = m_tiles[static_cast<size_t>(m_dragSrcTile)];
+                    float nextX = m_dragOrigFreeX + static_cast<float>(pt.x - m_dragStartClient.x) / (std::max)(0.05f, effScale);
+                    float nextY = m_dragOrigFreeY + static_cast<float>(pt.y - m_dragStartClient.y) / (std::max)(0.05f, effScale);
+                    const cv::Size baseSz = CollageLayoutEngine::rotatedSize(tile);
+                    const float tileW = static_cast<float>(baseSz.width) * std::clamp(tile.freeScale, 0.15f, 3.0f);
+                    const float tileH = static_cast<float>(baseSz.height) * std::clamp(tile.freeScale, 0.15f, 3.0f);
+                    const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                    if (!altDown && m_layout.tileRects.size() == m_tiles.size()) {
+                        const float snapThreshCanvas = (8.0f * m_scale) / (std::max)(0.05f, m_lockedScale);
+                        const auto snap = CollageLayoutEngine::snapFreeformPosition(
+                            nextX, nextY, tileW, tileH, m_dragSrcTile, m_layout.tileRects,
+                            m_lockedFreeShiftX, m_lockedFreeShiftY, m_lockedDownScale, m_opts.gapPx, snapThreshCanvas);
+                        nextX = snap.x;
+                        nextY = snap.y;
+                        m_activeSnapGuides = snap.guides;
+                    } else {
+                        m_activeSnapGuides.clear();
+                    }
+                    tile.freeX = nextX;
+                    tile.freeY = nextY;
+                    if (static_cast<size_t>(m_dragSrcTile) < m_layout.tileRects.size()) {
+                        const float ds = static_cast<float>(m_lockedDownScale);
+                        auto& rc = m_layout.tileRects[static_cast<size_t>(m_dragSrcTile)];
+                        rc.x = static_cast<int>(std::lround((tile.freeX + static_cast<float>(m_lockedFreeShiftX)) * ds));
+                        rc.y = static_cast<int>(std::lround((tile.freeY + static_cast<float>(m_lockedFreeShiftY)) * ds));
+                    }
                     invalidate();
                 } else {
                     const int nh = hitTestTile(pt, m_stageRect);
@@ -1099,27 +1306,47 @@ LRESULT CollageEditorWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
             }
             return 0;
         }
+        case WM_CAPTURECHANGED: {
+            if (m_resizingFreeTile || m_draggingTile) {
+                m_resizingFreeTile = false;
+                m_draggingTile = false;
+                endLockedFreeformInteraction(m_opts.mode == CollageLayoutMode::Freeform);
+                m_dragSrcTile = -1;
+                m_dragHoverTile = -1;
+                invalidate();
+            }
+            m_panning = false;
+            return 0;
+        }
         case WM_LBUTTONUP: {
             if (m_resizingFreeTile) {
                 m_resizingFreeTile = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
+                endLockedFreeformInteraction(true);
+                m_dragSrcTile = -1;
                 invalidate();
                 return 0;
             }
             if (m_draggingTile) {
                 m_draggingTile = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
-                if (m_opts.mode != CollageLayoutMode::Freeform &&
-                    m_dragSrcTile >= 0 && m_dragHoverTile >= 0 &&
+                if (m_opts.mode == CollageLayoutMode::Freeform) {
+                    endLockedFreeformInteraction(true);
+                } else if (m_dragSrcTile >= 0 && m_dragHoverTile >= 0 &&
                     m_dragSrcTile != m_dragHoverTile &&
                     m_dragSrcTile < static_cast<int>(m_tiles.size()) &&
                     m_dragHoverTile < static_cast<int>(m_tiles.size())) {
                     auto moved = std::move(m_tiles[static_cast<size_t>(m_dragSrcTile)]);
                     m_tiles.erase(m_tiles.begin() + m_dragSrcTile);
                     m_tiles.insert(m_tiles.begin() + m_dragHoverTile, std::move(moved));
+                    if (m_tileGpuCache.size() == m_tiles.size()) {
+                        auto movedCache = std::move(m_tileGpuCache[static_cast<size_t>(m_dragSrcTile)]);
+                        m_tileGpuCache.erase(m_tileGpuCache.begin() + m_dragSrcTile);
+                        m_tileGpuCache.insert(m_tileGpuCache.begin() + m_dragHoverTile, std::move(movedCache));
+                    }
                     m_selectedTile = m_dragHoverTile;
-                    m_previewDirty = true;
-                    rebuildComposedPreview();
+                    m_layoutDirty = true;
+                    refreshLayoutOnly();
                 }
                 m_dragSrcTile = -1;
                 m_dragHoverTile = -1;
@@ -1153,9 +1380,12 @@ LRESULT CollageEditorWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
             if (ctrl && wParam == 'E') { actionEnterMarkupEdit(); return 0; }
             if (wParam == VK_DELETE && m_selectedTile >= 0 && m_selectedTile < static_cast<int>(m_tiles.size()) && m_tiles.size() > 1) {
                 m_tiles.erase(m_tiles.begin() + m_selectedTile);
+                if (m_selectedTile < static_cast<int>(m_tileGpuCache.size())) {
+                    m_tileGpuCache.erase(m_tileGpuCache.begin() + m_selectedTile);
+                }
                 m_selectedTile = -1;
-                m_previewDirty = true;
-                rebuildComposedPreview();
+                m_layoutDirty = true;
+                refreshLayoutOnly();
                 invalidate();
                 return 0;
             }

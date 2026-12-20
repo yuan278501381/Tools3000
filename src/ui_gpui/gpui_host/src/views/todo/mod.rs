@@ -1944,15 +1944,17 @@ impl TodoAppView {
 
     fn render_import_panel(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let card = elevated_card(pal)
+            .w_full()
+            .min_w_0()
             .flex_shrink_0()
-            .mx(px(18.0))
-            .mt(px(10.0))
-            .max_h(px(320.0))
-            .overflow_hidden()
+            .max_h(px(460.0))
+            .overflow_y_scrollbar()
             .p(px(14.0))
             .gap(px(10.0))
             .child(
                 h_dir()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
@@ -2006,19 +2008,28 @@ impl TodoAppView {
                             ),
                     )
                     .child(
-                        Button::new("close-import-panel")
-                            .ghost()
-                            .h(crate::typography::spx(BTN_H_COMPACT))
-                            .px(crate::typography::spx(7.0))
-                            .icon(t3k_btn_icon("x"))
+                        div()
+                            .id("close-import-panel")
+                            .size(px(28.0))
+                            .flex_shrink_0()
+                            .rounded(px(R_CONTROL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.import_panel_open = false;
                                 cx.notify();
-                            })),
+                            }))
+                            .child(lucide_svg("x", 14.0).text_color(pal.text_secondary)),
                     ),
             )
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
                     .p(px(11.0))
                     .rounded(px(R_CARD))
                     .bg(pal.surface_elevated)
@@ -2607,6 +2618,30 @@ impl TodoAppView {
             })
             .cloned()
             .collect();
+        enum SidebarTopNode {
+            Group(tools3000_todo_engine::TodoListGroup),
+            List(TodoList),
+        }
+        let eff_pos = |pos: &str, ts: i64| -> String {
+            if !pos.trim().is_empty() {
+                pos.to_string()
+            } else {
+                format!("{:020}", ts.max(0))
+            }
+        };
+        let mut top_nodes: Vec<(String, String, SidebarTopNode)> =
+            Vec::with_capacity(groups.len() + ungrouped_lists.len());
+        for g in groups {
+            let k = eff_pos(&g.position, g.created_at);
+            let id = g.id.clone();
+            top_nodes.push((k, id, SidebarTopNode::Group(g)));
+        }
+        for l in ungrouped_lists {
+            let k = eff_pos(&l.position, l.created_at);
+            let id = l.id.clone();
+            top_nodes.push((k, id, SidebarTopNode::List(l)));
+        }
+        top_nodes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
         v_flex()
             .w(px(drawer_w))
@@ -2807,213 +2842,7 @@ impl TodoAppView {
                             })
                     }))
                     .child(div().my(px(6.0)).child(flat_divider(pal)))
-                    // 分组树（支持折叠/展开、原地命名、右键菜单与拖拽落点）
-                    .children(groups.into_iter().map(|group| {
-                        let gid = group.id.clone();
-                        let gid_toggle = group.id.clone();
-                        let gid_ctx = group.id.clone();
-                        let gname_ctx = group.name.clone();
-                        let gid_drop = group.id.clone();
-                        let gname_drop = group.name.clone();
-                        let gid_empty_drop = group.id.clone();
-                        let gname_empty_drop = group.name.clone();
-                        let is_renaming =
-                            self.renaming_group_id.as_deref() == Some(group.id.as_str());
-                        let members: Vec<TodoList> = all_lists
-                            .iter()
-                            .filter(|l| l.group_id == group.id)
-                            .cloned()
-                            .collect();
-                        let group_active_total: usize = members
-                            .iter()
-                            .map(|l| self.store.active_count_for_list(&l.id))
-                            .sum();
-                        let drop_bg = pal.accent_soft;
-                        let drop_border = pal.accent;
-
-                        v_flex()
-                            .w_full()
-                            .gap(px(2.0))
-                            .child(
-                                h_dir()
-                                    .id(SharedString::from(format!("grp-hdr-{gid}")))
-                                    .h(px(33.0))
-                                    .px(px(9.0))
-                                    .rounded(px(R_CONTROL))
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .bg(if pal.dark {
-                                        rgba(0xFFFFFF07)
-                                    } else {
-                                        rgba(0x0F172A05)
-                                    })
-                                    .border_1()
-                                    .border_color(gpui_kit::transparent_black())
-                                    .hover(|s| s.bg(pal.wash))
-                                    .drag_over::<DraggedListPayload>(move |s, _, _, _| {
-                                        s.bg(drop_bg).border_color(drop_border)
-                                    })
-                                    .on_drop(cx.listener(
-                                        move |this, payload: &DraggedListPayload, _, cx| {
-                                            match this.store.assign_list_to_group(&payload.list_id, &gid_drop) {
-                                                Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
-                                                    "已将「{{list}}」移入分组「{{group}}」",
-                                                    &[("list", payload.list_name.as_str()), ("group", gname_drop.as_str())],
-                                                )),
-                                                Err(e) => this.report_store_error(&e),
-                                            }
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            let ax: f32 = ev.position.x.into();
-                                            let ay: f32 = ev.position.y.into();
-                                            this.active_popover =
-                                                ActivePopover::SidebarGroupMenu {
-                                                    group_id: gid_ctx.clone(),
-                                                    group_name: gname_ctx.clone(),
-                                                    anchor: (ax, ay),
-                                                };
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.renaming_group_id.as_deref()
-                                            != Some(gid_toggle.as_str())
-                                        {
-                                            if let Err(e) = this.store.toggle_group_collapsed(&gid_toggle) {
-                                                this.report_store_error(&e);
-                                            }
-                                            this.release_input_focus(window, cx);
-                                        }
-                                    }))
-                                    .child(
-                                        h_dir()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(7.0))
-                                            .items_center()
-                                            .child(
-                                                lucide_svg("folder", 14.0)
-                                                    .flex_shrink_0()
-                                                    .text_color(pal.text_secondary),
-                                            )
-                                            .child(if is_renaming {
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .px(px(5.0))
-                                                    .py(px(1.5))
-                                                    .rounded(px(4.0))
-                                                    .bg(pal.surface_bg)
-                                                    .border_1()
-                                                    .border_color(pal.accent)
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, _, cx| cx.stop_propagation(),
-                                                    )
-                                                    .child(
-                                                        Input::new(&self.rename_group_input)
-                                                            .appearance(false),
-                                                    )
-                                                    .into_any_element()
-                                            } else {
-                                                let display_group_name = if group.name == "未命名的组" {
-                                                    i18n::tr_zh_str("未命名的组")
-                                                } else {
-                                                    group.name.clone()
-                                                };
-                                                truncated_text_with_tooltip(
-                                                    SharedString::from(format!("grp-lbl-{gid}")),
-                                                    display_group_name,
-                                                    crate::typography::TYPE_BODY,
-                                                    FontWeight::SEMIBOLD,
-                                                    pal.text_primary,
-                                                )
-                                                .flex_1()
-                                                .into_any_element()
-                                            }),
-                                    )
-                                    .child(
-                                        h_dir()
-                                            .gap(px(5.0))
-                                            .items_center()
-                                            .flex_shrink_0()
-                                            .when(group_active_total > 0, |r| {
-                                                r.child(Self::render_count_pill(
-                                                    group_active_total,
-                                                    false,
-                                                    pal,
-                                                ))
-                                            })
-                                            .child(
-                                                lucide_svg(
-                                                    if group.collapsed {
-                                                        "chevron-down"
-                                                    } else {
-                                                        "chevron-up"
-                                                    },
-                                                    13.0,
-                                                )
-                                                .text_color(pal.text_muted),
-                                            ),
-                                    ),
-                            )
-                            .when(!group.collapsed, |col| {
-                                col.child(
-                                    v_flex()
-                                        .when(!rtl, |d| d.ml(px(12.0)).pl(px(6.0)))
-                                        .when(rtl, |d| d.mr(px(12.0)).pr(px(6.0)))
-                                        .border_start_1()
-                                        .border_color(pal.border_hairline)
-                                        .gap(px(2.0))
-                                        .when(members.is_empty(), |empty_col| {
-                                            empty_col.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "grp-empty-{gid_empty_drop}"
-                                                    )))
-                                                    .w_full()
-                                                    .text_start_dir()
-                                                    .px(px(10.0))
-                                                    .py(px(7.0))
-                                                    .rounded(px(R_CONTROL))
-                                                    .border_1()
-                                                    .border_color(pal.border_hairline)
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .text_color(pal.text_muted)
-                                                    .drag_over::<DraggedListPayload>(
-                                                        move |s, _, _, _| {
-                                                            s.bg(drop_bg).border_color(drop_border)
-                                                        },
-                                                    )
-                                                    .on_drop(cx.listener(
-                                                        move |this, payload: &DraggedListPayload, _, cx| {
-                                                            match this.store.assign_list_to_group(&payload.list_id, &gid_empty_drop) {
-                                                                Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
-                                                                    "已将「{{list}}」移入分组「{{group}}」",
-                                                                    &[("list", payload.list_name.as_str()), ("group", gname_empty_drop.as_str())],
-                                                                )),
-                                                                Err(e) => this.report_store_error(&e),
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child(i18n::tr_zh("拖拽列表到此分组")),
-                                            )
-                                        })
-                                        .children(members.iter().map(|list| {
-                                            self.render_sidebar_list_item(list, true, pal, cx)
-                                        })),
-                                )
-                            })
-                    }))
-                    // 顶层未分组列表容器（同时充当「拖出分组回到顶层」的落点区）
+                    // 顶层清单与分组树按持久化顺序统一混排（新建组精确落位当前选中条目正下方，支持拖出分组回到顶层）
                     .child(
                         v_flex()
                             .id("sidebar-ungrouped-dropzone")
@@ -3036,8 +2865,216 @@ impl TodoAppView {
                                     cx.notify();
                                 },
                             ))
-                            .children(ungrouped_lists.iter().map(|list| {
-                                self.render_sidebar_list_item(list, false, pal, cx)
+                            .children(top_nodes.into_iter().map(|(_, _, node)| match node {
+                                SidebarTopNode::List(list) => {
+                                    self.render_sidebar_list_item(&list, false, pal, cx).into_any_element()
+                                }
+                                SidebarTopNode::Group(group) => {
+                                    let gid = group.id.clone();
+                                    let gid_toggle = group.id.clone();
+                                    let gid_ctx = group.id.clone();
+                                    let gname_ctx = group.name.clone();
+                                    let gid_drop = group.id.clone();
+                                    let gname_drop = group.name.clone();
+                                    let gid_empty_drop = group.id.clone();
+                                    let gname_empty_drop = group.name.clone();
+                                    let is_renaming =
+                                        self.renaming_group_id.as_deref() == Some(group.id.as_str());
+                                    let members: Vec<TodoList> = all_lists
+                                        .iter()
+                                        .filter(|l| l.group_id == group.id)
+                                        .cloned()
+                                        .collect();
+                                    let group_active_total: usize = members
+                                        .iter()
+                                        .map(|l| self.store.active_count_for_list(&l.id))
+                                        .sum();
+                                    let drop_bg = pal.accent_soft;
+                                    let drop_border = pal.accent;
+
+                                    v_flex()
+                                        .w_full()
+                                        .gap(px(2.0))
+                                        .child(
+                                            h_dir()
+                                                .id(SharedString::from(format!("grp-hdr-{gid}")))
+                                                .h(px(33.0))
+                                                .px(px(9.0))
+                                                .rounded(px(R_CONTROL))
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(6.0))
+                                                .cursor_pointer()
+                                                .bg(if pal.dark {
+                                                    rgba(0xFFFFFF07)
+                                                } else {
+                                                    rgba(0x0F172A05)
+                                                })
+                                                .border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(|s| s.bg(pal.wash))
+                                                .drag_over::<DraggedListPayload>(move |s, _, _, _| {
+                                                    s.bg(drop_bg).border_color(drop_border)
+                                                })
+                                                .on_drop(cx.listener(
+                                                    move |this, payload: &DraggedListPayload, _, cx| {
+                                                        match this.store.assign_list_to_group(&payload.list_id, &gid_drop) {
+                                                            Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
+                                                                "已将「{{list}}」移入分组「{{group}}」",
+                                                                &[("list", payload.list_name.as_str()), ("group", gname_drop.as_str())],
+                                                            )),
+                                                            Err(e) => this.report_store_error(&e),
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let ax: f32 = ev.position.x.into();
+                                                        let ay: f32 = ev.position.y.into();
+                                                        this.active_popover =
+                                                            ActivePopover::SidebarGroupMenu {
+                                                                group_id: gid_ctx.clone(),
+                                                                group_name: gname_ctx.clone(),
+                                                                anchor: (ax, ay),
+                                                            };
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    if this.renaming_group_id.as_deref()
+                                                        != Some(gid_toggle.as_str())
+                                                    {
+                                                        if let Err(e) = this.store.toggle_group_collapsed(&gid_toggle) {
+                                                            this.report_store_error(&e);
+                                                        }
+                                                        this.release_input_focus(window, cx);
+                                                    }
+                                                }))
+                                                .child(
+                                                    h_dir()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(7.0))
+                                                        .items_center()
+                                                        .child(
+                                                            lucide_svg("folder", 14.0)
+                                                                .flex_shrink_0()
+                                                                .text_color(pal.text_secondary),
+                                                        )
+                                                        .child(if is_renaming {
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .px(px(5.0))
+                                                                .py(px(1.5))
+                                                                .rounded(px(4.0))
+                                                                .bg(pal.surface_bg)
+                                                                .border_1()
+                                                                .border_color(pal.accent)
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| cx.stop_propagation(),
+                                                                )
+                                                                .child(
+                                                                    Input::new(&self.rename_group_input)
+                                                                        .appearance(false),
+                                                                )
+                                                                .into_any_element()
+                                                        } else {
+                                                            let display_group_name = if group.name == "未命名的组" {
+                                                                i18n::tr_zh_str("未命名的组")
+                                                            } else {
+                                                                group.name.clone()
+                                                            };
+                                                            truncated_text_with_tooltip(
+                                                                SharedString::from(format!("grp-lbl-{gid}")),
+                                                                display_group_name,
+                                                                crate::typography::TYPE_BODY,
+                                                                FontWeight::SEMIBOLD,
+                                                                pal.text_primary,
+                                                            )
+                                                            .flex_1()
+                                                            .into_any_element()
+                                                        }),
+                                                )
+                                                .child(
+                                                    h_dir()
+                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .flex_shrink_0()
+                                                        .when(group_active_total > 0, |r| {
+                                                            r.child(Self::render_count_pill(
+                                                                group_active_total,
+                                                                false,
+                                                                pal,
+                                                            ))
+                                                        })
+                                                        .child(
+                                                            lucide_svg(
+                                                                if group.collapsed {
+                                                                    "chevron-down"
+                                                                } else {
+                                                                    "chevron-up"
+                                                                },
+                                                                13.0,
+                                                            )
+                                                            .text_color(pal.text_muted),
+                                                        ),
+                                                ),
+                                        )
+                                        .when(!group.collapsed, |col| {
+                                            col.child(
+                                                v_flex()
+                                                    .when(!rtl, |d| d.ml(px(12.0)).pl(px(6.0)))
+                                                    .when(rtl, |d| d.mr(px(12.0)).pr(px(6.0)))
+                                                    .border_start_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .gap(px(2.0))
+                                                    .when(members.is_empty(), |empty_col| {
+                                                        empty_col.child(
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "grp-empty-{gid_empty_drop}"
+                                                                )))
+                                                                .w_full()
+                                                                .text_start_dir()
+                                                                .px(px(10.0))
+                                                                .py(px(7.0))
+                                                                .rounded(px(R_CONTROL))
+                                                                .border_1()
+                                                                .border_color(pal.border_hairline)
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .text_color(pal.text_muted)
+                                                                .drag_over::<DraggedListPayload>(
+                                                                    move |s, _, _, _| {
+                                                                        s.bg(drop_bg).border_color(drop_border)
+                                                                    },
+                                                                )
+                                                                .on_drop(cx.listener(
+                                                                    move |this, payload: &DraggedListPayload, _, cx| {
+                                                                        match this.store.assign_list_to_group(&payload.list_id, &gid_empty_drop) {
+                                                                            Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
+                                                                                "已将「{{list}}」移入分组「{{group}}」",
+                                                                                &[("list", payload.list_name.as_str()), ("group", gname_empty_drop.as_str())],
+                                                                            )),
+                                                                            Err(e) => this.report_store_error(&e),
+                                                                        }
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(i18n::tr_zh("拖拽列表到此分组")),
+                                                        )
+                                                    })
+                                                    .children(members.iter().map(|list| {
+                                                        self.render_sidebar_list_item(list, true, pal, cx)
+                                                    })),
+                                            )
+                                        })
+                                        .into_any_element()
+                                }
                             })),
                     ),
                 )
@@ -3105,7 +3142,8 @@ impl TodoAppView {
                                         Tooltip::new(i18n::tr_zh("新建组")).build(w, cx)
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        match this.store.create_group("") {
+                                        let anchor_id = this.active_view.clone();
+                                        match this.store.create_group_after("", Some(anchor_id.as_str())) {
                                             Ok(grp) => {
                                                 this.status_notice = Some(i18n::tr_zh_str(
                                                     "已新建分组，可直接输入组名",
@@ -4157,9 +4195,17 @@ impl Render for TodoAppView {
                                 hdr.child(flat_divider(pal))
                             }),
                     )
-                    // Microsoft To Do 导入内嵌面板
+                    // Microsoft To Do 导入内嵌面板（对称外边距包裹，杜绝右侧超宽与底部截断）
                     .when(self.import_panel_open, |col| {
-                        col.child(self.render_import_panel(pal, cx))
+                        col.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex_shrink_0()
+                                .px(px(16.0))
+                                .pt(px(10.0))
+                                .child(self.render_import_panel(pal, cx)),
+                        )
                     })
                     // #AI 智能批量解析确认面板
                     .when(self.ai_state.parse_panel_open, |col| {

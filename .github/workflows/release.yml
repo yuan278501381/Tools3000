@@ -71,19 +71,8 @@ jobs:
           rustup target add aarch64-pc-windows-msvc
           Write-Host "[OK] Rust ARM64 target installed."
 
-      - name: Cache Cargo Registry and Rust Workspaces
+      - name: Cache Cargo Registry and Unified Rust Workspace
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            src/keyboard_remapper/rust_engine
-            src/cli
-            src/clipboard/rust_clipboard
-            src/clipboard_ui
-            src/service/rust_content
-            src/ui_shared
-            src/ui_gpui
-            src/viewer
-            src/window_kit
 
       - name: Setup Inno Setup Compiler (6.4.1+ with Arabic.isl)
         shell: pwsh
@@ -299,29 +288,16 @@ jobs:
           pwsh -File .\scripts\verify-version.ps1 -Tag $env:RELEASE_TAG -RequireBinary
           if ($LASTEXITCODE -ne 0) { throw "Compiled binary ProductVersion verification failed with exit code $LASTEXITCODE" }
 
-      - name: Run Rust Workspace Unit Tests (x64 Runner)
+      - name: Run Unified Rust Workspace Unit Tests (x64 Runner)
         if: env.TARGET_ARCH == 'x64'
         timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $Manifests = @(
-            "src\ui_shared\Cargo.toml",
-            "src\ui_gpui\Cargo.toml",
-            "src\window_kit\Cargo.toml",
-            "src\clipboard_ui\Cargo.toml",
-            "src\viewer\Cargo.toml",
-            "src\cli\Cargo.toml",
-            "src\clipboard\rust_clipboard\Cargo.toml",
-            "src\keyboard_remapper\rust_engine\Cargo.toml",
-            "src\service\rust_content\Cargo.toml"
-          )
-          foreach ($m in $Manifests) {
-            Write-Host "[INFO] Running Rust unit tests: $m ..." -ForegroundColor Cyan
-            cargo test --manifest-path $m
-            if ($LASTEXITCODE -ne 0) { throw "Rust unit tests failed for $m (exit=$LASTEXITCODE)" }
-          }
-          Write-Host "[OK] All 9 Rust workspace test suites passed." -ForegroundColor Green
+          Write-Host "[INFO] Running unified Rust workspace unit tests (cargo test --workspace)..." -ForegroundColor Cyan
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { throw "Unified Rust workspace unit tests failed (exit=$LASTEXITCODE)" }
+          Write-Host "[OK] Unified Rust workspace test suites passed." -ForegroundColor Green
 
       - name: Run C++ Native Unit Tests (x64 Runner)
         if: env.TARGET_ARCH == 'x64'

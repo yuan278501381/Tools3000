@@ -63,12 +63,13 @@ const CLIPBOARD_POLL_MS: u64 = 650;
 const MAX_CLIPBOARD_AUTO_CHARS: usize = 8000;
 #[allow(unused_imports)]
 pub use super::translator_profiles::{
-    normalize_compare_engines, normalize_compare_engines_with_allowed, toggle_compare_engine,
-    toggle_compare_engine_with_allowed, EngineToggleGuard,
+    normalize_compare_engines, normalize_compare_engines_with_allowed,
+    parse_multi_translate_response, toggle_compare_engine, toggle_compare_engine_with_allowed,
+    EngineToggleGuard, EngineTranslationItem,
 };
 use super::translator_profiles::{
-    default_compare_engines, engine_display_name, engine_needs_key, parse_enabled_profiles,
-    COMPARE_ENGINES, MAX_COMPARE_ENGINES,
+    default_compare_engines, engine_display_name, engine_needs_key, merge_single_engine_result,
+    parse_enabled_profiles, COMPARE_ENGINES, MAX_COMPARE_ENGINES,
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -229,16 +230,6 @@ impl ClipboardWatchState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EngineTranslationItem {
-    pub provider_id: String,
-    pub display_name: String,
-    pub success: bool,
-    pub text: String,
-    pub elapsed_ms: u64,
-    pub error: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictMeaning {
     pub pos: String,
     pub definitions: Vec<String>,
@@ -299,65 +290,6 @@ pub struct VocabEntry {
     pub translation: String,
     pub note: String,
     pub timestamp: String,
-}
-
-pub fn parse_multi_translate_response(
-    val: &Value,
-) -> (bool, String, String, Vec<EngineTranslationItem>) {
-    let success = val.get("success").and_then(Value::as_bool).unwrap_or(false);
-    let detected = val
-        .get("detectedSourceLang")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let effective = val
-        .get("effectiveTargetLang")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let results = val
-        .get("results")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|r| {
-                    let provider_id = r
-                        .get("providerId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let display_name = r
-                        .get("displayName")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let ok = r.get("success").and_then(Value::as_bool).unwrap_or(false);
-                    let text = r
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let elapsed_ms = r.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
-                    let error = r
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    EngineTranslationItem {
-                        provider_id,
-                        display_name,
-                        success: ok,
-                        text,
-                        elapsed_ms,
-                        error,
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    (success, detected, effective, results)
 }
 
 pub fn parse_lookup_word_response(val: &Value) -> Option<DictLookupData> {
@@ -685,8 +617,9 @@ fn offline_demo_translation(
 
 enum TranslatorAsyncMsg {
     SettingsLoaded(Value),
-    MultiTranslateDone {
+    SingleEngineTranslateDone {
         req_seq: u64,
+        engine_id: String,
         resp: Value,
     },
     LookupWordDone {
@@ -743,6 +676,8 @@ pub struct TranslatorAppView {
     selected_engines: Vec<String>,
     /// 已配置且启用的多服务槽位 `(profile.id, display_name)`（为空时自动回退 COMPARE_ENGINES）
     configured_profiles: Vec<(String, String)>,
+    settings_loaded: bool,
+    pending_auto_translate_after_settings: bool,
     lang_dropdown: Option<LangDropdownTarget>,
 
     // 输入与翻译请求状态
@@ -753,6 +688,7 @@ pub struct TranslatorAppView {
     translate_seq: u64,
     translating: bool,
     dict_loading: bool,
+    engine_pending: Vec<String>,
     engine_results: Vec<EngineTranslationItem>,
     dict_result: Option<DictLookupData>,
 
@@ -912,6 +848,8 @@ impl TranslatorAppView {
             prompt_preset: "accurate".to_string(),
             selected_engines: default_compare_engines(),
             configured_profiles: Vec::new(),
+            settings_loaded: !is_ipc_connected(),
+            pending_auto_translate_after_settings: false,
             lang_dropdown: None,
             source_input,
             drawer_filter_input,
@@ -920,6 +858,7 @@ impl TranslatorAppView {
             translate_seq: 0,
             translating: false,
             dict_loading: false,
+            engine_pending: Vec::new(),
             engine_results: Vec::new(),
             dict_result: None,
             always_on_top: false,
@@ -1220,20 +1159,96 @@ impl TranslatorAppView {
         .detach();
     }
 
+    fn effective_allowed_engine_ids(&self) -> Vec<String> {
+        self.configured_profiles
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn resolve_engine_display_name(&self, eid: &str, fallback: &str) -> String {
+        if let Some((_, disp)) = self
+            .configured_profiles
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(eid))
+        {
+            if !disp.trim().is_empty() {
+                return disp.clone();
+            }
+        }
+        engine_display_name(eid, fallback)
+    }
+
+    fn dispatch_single_engine_rpc(
+        &self,
+        req_seq: u64,
+        text: &str,
+        engine_id: &str,
+        record_history: bool,
+    ) {
+        let tx = self.async_tx.clone();
+        let eid = engine_id.to_string();
+        let payload = json!({
+            "text": text,
+            "sourceLang": self.source_lang,
+            "targetLang": self.target_lang,
+            "engines": [eid.clone()],
+            "promptPreset": self.prompt_preset,
+            "recordHistory": record_history,
+        });
+        call_rpc("translator", "translate.multiTranslate", payload, move |resp| {
+            let _ = tx.send(TranslatorAsyncMsg::SingleEngineTranslateDone {
+                req_seq,
+                engine_id: eid,
+                resp,
+            });
+        });
+    }
+
+    fn retry_single_engine(&mut self, engine_id: &str, cx: &mut Context<Self>) {
+        let text = self.source_text_cache.trim().to_string();
+        if text.is_empty() || !is_ipc_connected() {
+            return;
+        }
+        let eid = engine_id.to_string();
+        self.engine_results
+            .retain(|r| !r.provider_id.eq_ignore_ascii_case(&eid));
+        if !self.engine_pending.iter().any(|p| p.eq_ignore_ascii_case(&eid)) {
+            self.engine_pending.push(eid.clone());
+        }
+        self.translating = !self.engine_pending.is_empty();
+        let req_seq = self.translate_seq;
+        self.dispatch_single_engine_rpc(req_seq, &text, &eid, false);
+        cx.notify();
+    }
+
     fn trigger_translate_now(&mut self, cx: &mut Context<Self>) {
         let text = self.source_text_cache.trim().to_string();
         if text.is_empty() {
             self.translating = false;
             self.dict_loading = false;
+            self.engine_pending.clear();
             self.engine_results.clear();
             self.dict_result = None;
+            self.pending_auto_translate_after_settings = false;
             cx.notify();
             return;
         }
+        // 冷启动首帧若尚未收到 translate.getSettings，等待真实启用的槽位到位再发起请求，绝不误发默认三引擎
+        if is_ipc_connected() && !self.settings_loaded {
+            self.pending_auto_translate_after_settings = true;
+            self.translating = true;
+            self.engine_pending.clear();
+            self.engine_results.clear();
+            cx.notify();
+            return;
+        }
+        self.pending_auto_translate_after_settings = false;
         self.debounce_seq = self.debounce_seq.wrapping_add(1);
         self.translate_seq = self.translate_seq.wrapping_add(1);
         let req_seq = self.translate_seq;
-        let engines = normalize_compare_engines(&self.selected_engines);
+        let allowed = self.effective_allowed_engine_ids();
+        let engines = normalize_compare_engines_with_allowed(&self.selected_engines, &allowed);
         self.selected_engines = engines.clone();
 
         if !is_ipc_connected() {
@@ -1242,6 +1257,7 @@ impl TranslatorAppView {
             self.effective_target_lang = eff;
             self.engine_results = res;
             self.dict_result = dict;
+            self.engine_pending.clear();
             self.translating = false;
             self.dict_loading = false;
             cx.notify();
@@ -1249,20 +1265,13 @@ impl TranslatorAppView {
         }
 
         self.translating = true;
-        // 保留已选引擎占位，确保加载骨架与引擎顺序 1:1 稳定不跳动
+        self.engine_pending = engines.clone();
         self.engine_results.clear();
 
-        let tx = self.async_tx.clone();
-        let payload = json!({
-            "text": text,
-            "sourceLang": self.source_lang,
-            "targetLang": self.target_lang,
-            "engines": engines,
-            "promptPreset": self.prompt_preset,
-        });
-        call_rpc("translator", "translate.multiTranslate", payload, move |resp| {
-            let _ = tx.send(TranslatorAsyncMsg::MultiTranslateDone { req_seq, resp });
-        });
+        // 世界级逐引擎并发快显：每家引擎独立异步回流，谁先译完谁先上屏，慢/报错引擎绝不拖死快引擎
+        for (slot_idx, eid) in engines.iter().enumerate() {
+            self.dispatch_single_engine_rpc(req_seq, &text, eid, slot_idx == 0);
+        }
 
         if let Some(word) = extract_single_english_word(&text) {
             self.dict_loading = true;
@@ -1312,36 +1321,62 @@ impl TranslatorAppView {
                     if val.get("profiles").and_then(Value::as_array).is_some() {
                         self.configured_profiles = parse_enabled_profiles(&val);
                     }
+                    let allowed = self.effective_allowed_engine_ids();
                     if let Some(arr) = val.get("compareEngines").and_then(Value::as_array) {
                         let list: Vec<String> = arr
                             .iter()
                             .filter_map(Value::as_str)
                             .map(String::from)
                             .collect();
-                        if !list.is_empty() {
-                            let allowed: Vec<String> = self
-                                .configured_profiles
-                                .iter()
-                                .map(|(id, _)| id.clone())
-                                .collect();
-                            self.selected_engines =
-                                normalize_compare_engines_with_allowed(&list, &allowed);
-                        }
+                        self.selected_engines =
+                            normalize_compare_engines_with_allowed(&list, &allowed);
+                    } else if !allowed.is_empty() {
+                        self.selected_engines =
+                            normalize_compare_engines_with_allowed(&self.selected_engines, &allowed);
+                    }
+                    self.settings_loaded = true;
+                    if self.pending_auto_translate_after_settings
+                        && !self.source_text_cache.trim().is_empty()
+                    {
+                        self.trigger_translate_now(cx);
                     }
                 }
-                TranslatorAsyncMsg::MultiTranslateDone { req_seq, resp } => {
+                TranslatorAsyncMsg::SingleEngineTranslateDone {
+                    req_seq,
+                    engine_id,
+                    resp,
+                } => {
                     if req_seq != self.translate_seq {
                         continue;
                     }
-                    self.translating = false;
+                    self.engine_pending
+                        .retain(|eid| !eid.eq_ignore_ascii_case(&engine_id));
+                    self.translating = !self.engine_pending.is_empty();
                     let (_ok, detected, effective, results) =
                         parse_multi_translate_response(&resp);
-                    self.detected_source_lang = detected;
+                    if !detected.is_empty() {
+                        self.detected_source_lang = detected;
+                    }
                     if !effective.is_empty() {
                         self.effective_target_lang = effective;
                     }
-                    self.engine_results = results;
-                    self.refresh_history_and_vocab();
+                    let fallback_name = results
+                        .first()
+                        .map(|r| r.display_name.as_str())
+                        .unwrap_or(&engine_id);
+                    let resolved_name =
+                        self.resolve_engine_display_name(&engine_id, fallback_name);
+                    let got_success = merge_single_engine_result(
+                        &mut self.engine_results,
+                        &self.selected_engines,
+                        &engine_id,
+                        resolved_name,
+                        &resp,
+                        results,
+                    );
+                    if got_success {
+                        self.refresh_history_and_vocab();
+                    }
                 }
                 TranslatorAsyncMsg::LookupWordDone { req_seq, resp } => {
                     if req_seq != self.translate_seq {
@@ -3193,7 +3228,8 @@ impl TranslatorAppView {
                                         })),
                                 )
                             })
-                            .child(
+                            .child({
+                                let retry_eid = item.provider_id.clone();
                                 Button::new(SharedString::from(format!("tr-retry-{idx}")))
                                     .ghost()
                                     .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
@@ -3201,75 +3237,105 @@ impl TranslatorAppView {
                                     .rounded(px(R_CONTROL))
                                     .icon(t3k_btn_icon("refresh-cw"))
                                     .label(i18n::t_or("", "重试", "Retry"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.trigger_translate_now(cx);
-                                    })),
-                            ),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.retry_single_engine(&retry_eid, cx);
+                                    }))
+                            }),
                     )
                     .into_any_element()
             })
     }
 
-    fn render_loading_skeleton_cards(&self, pal: GpuiPalette) -> impl IntoElement {
-        v_flex()
+    fn render_single_loading_skeleton_card(&self, eid: &str, pal: GpuiPalette) -> gpui_kit::AnyElement {
+        let disp = self.resolve_engine_display_name(eid, eid);
+        elevated_card(pal)
             .w_full()
+            .p(px(13.0))
             .gap(px(9.0))
-            .children(self.selected_engines.iter().map(|eid| {
-                let disp = engine_display_name(eid, eid);
-                elevated_card(pal)
+            .child(
+                h_dir()
                     .w_full()
-                    .p(px(13.0))
-                    .gap(px(9.0))
+                    .items_center()
+                    .justify_between()
                     .child(
                         h_dir()
-                            .w_full()
                             .items_center()
-                            .justify_between()
-                            .child(
-                                h_dir()
-                                    .items_center()
-                                    .gap(px(7.0))
-                                    .child(Spinner::new().color(pal.accent))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(TYPE_BODY))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(disp),
-                                    ),
-                            )
+                            .gap(px(7.0))
+                            .child(Spinner::new().color(pal.accent))
                             .child(
                                 div()
-                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_muted)
-                                    .child(i18n::t_or("", "请求中...", "Translating...")),
+                                    .text_size(crate::typography::fpx(TYPE_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(disp),
                             ),
                     )
                     .child(
-                        v_flex()
+                        div()
+                            .text_size(crate::typography::fpx(TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(i18n::t_or("", "请求中...", "Translating...")),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(6.0))
+                    .child(
+                        div()
                             .w_full()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(12.0))
-                                    .rounded(px(R_CHIP))
-                                    .bg(pal.control_track),
-                            )
-                            .child(
-                                div()
-                                    .w(px(220.0))
-                                    .h(px(12.0))
-                                    .rounded(px(R_CHIP))
-                                    .bg(pal.control_track),
-                            ),
+                            .h(px(12.0))
+                            .rounded(px(R_CHIP))
+                            .bg(pal.control_track),
                     )
-            }))
+                    .child(
+                        div()
+                            .w(px(220.0))
+                            .h(px(12.0))
+                            .rounded(px(R_CHIP))
+                            .bg(pal.control_track),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_results_area(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_any = self.dict_result.is_some() || !self.engine_results.is_empty();
+        let has_any = self.dict_result.is_some()
+            || !self.engine_results.is_empty()
+            || !self.engine_pending.is_empty();
+
+        // 逐引擎渐进槽位列表：已返回结果立刻呈现真实译文，仍在途的引擎独立呈现各自骨架卡
+        let mut slot_cards: Vec<gpui_kit::AnyElement> = Vec::new();
+        for (slot_idx, eid) in self.selected_engines.iter().enumerate() {
+            if let Some(item) = self
+                .engine_results
+                .iter()
+                .find(|r| r.provider_id.eq_ignore_ascii_case(eid))
+            {
+                slot_cards.push(self.render_engine_result_card(slot_idx, item, pal, cx).into_any_element());
+            } else if self.engine_pending.iter().any(|p| p.eq_ignore_ascii_case(eid)) {
+                slot_cards.push(self.render_single_loading_skeleton_card(eid, pal));
+            }
+        }
+        // 兜底渲染不在 selected_engines 中的遗留结果项（如刚取消勾选前瞬间返回）
+        for (extra_i, item) in self.engine_results.iter().enumerate() {
+            if !self
+                .selected_engines
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&item.provider_id))
+            {
+                slot_cards.push(
+                    self.render_engine_result_card(self.selected_engines.len() + extra_i, item, pal, cx)
+                        .into_any_element(),
+                );
+            }
+        }
+        if slot_cards.is_empty() && self.translating {
+            for eid in &self.selected_engines {
+                slot_cards.push(self.render_single_loading_skeleton_card(eid, pal));
+            }
+        }
 
         v_flex()
             .flex_1()
@@ -3281,12 +3347,7 @@ impl TranslatorAppView {
             .when_some(self.dict_result.as_ref(), |col, dict| {
                 col.child(self.render_dictionary_card(dict, pal, cx))
             })
-            .when(self.translating && self.engine_results.is_empty(), |col| {
-                col.child(self.render_loading_skeleton_cards(pal))
-            })
-            .children(self.engine_results.iter().enumerate().map(|(i, item)| {
-                self.render_engine_result_card(i, item, pal, cx)
-            }))
+            .children(slot_cards)
             .when(!self.translating && !self.dict_loading && !has_any, |col| {
                 col.child(
                     elevated_card(pal)

@@ -487,6 +487,7 @@ struct ClipboardPopupPolicy {
             return {vk == VK_PRIOR ? "PageUp" : "PageDown", 0, false, false};
         }
         if (!ctrl && !alt && vk == VK_RETURN) return {"Enter", 0, false, false};
+        if (!ctrl && !alt && !shift && vk == VK_F2) return {"EditNote", 0, true, false};
         if (ctrl && !alt && !shift && vk == 'F') return {"FocusSearch", 0, true, false};
         if (ctrl && !alt && !shift && vk == 'P') return {"TogglePin", 0, false, false};
         if (alt && !ctrl && ((vk >= '1' && vk <= '9') || (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9))) {
