@@ -1565,12 +1565,7 @@ impl WindowKitConfig {
                     }
                 }
             }
-            // 旧版默认 Grid 模板与 Columns 重复（1×3）：升级为 2×2 四宫格，保留名称/间距/滚轮勾选
-            if let Some(g) = cfg.snap_zones.layouts.iter_mut().find(|l| l.id == "template_grid" && l.zone_count == 3 && ((l.layout_type == ZoneLayoutType::Grid && l.rows == 1 && l.columns == 3) || (l.layout_type == ZoneLayoutType::Canvas && l.zones.len() == 3))) {
-                let (wheel, gap, show, hi) = (g.wheel_switch_enabled, g.gap, g.show_spacing, g.highlight_distance);
-                let mut up = ZoneLayout::from_template(TemplateKind::Grid, 4, show, gap.unwrap_or(16)); up.wheel_switch_enabled = wheel; up.highlight_distance = hi; *g = up;
-            }
-            for l in cfg.snap_zones.layouts.iter_mut().filter(|l| l.built_in && l.template_kind.is_some()) { l.name = ZoneLayout::from_template(l.template_kind.unwrap(), 0, false, 0).name; }
+            crate::core::config_migration::migrate_legacy_builtin_layouts(&mut cfg);
         }
         if let Some(aot) = root.get("alwaysOnTop") {
             cfg.always_on_top.show_border = aot.get_bool("showBorder", true);
