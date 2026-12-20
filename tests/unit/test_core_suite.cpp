@@ -58,6 +58,7 @@
 #include "core/hotkey/HotkeyPolicy.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
+#include "core/translate/LlmCompletionClient.h"
 #include "core/mouse/MouseStreamCore.h"
 #include "core/mouse/MouseViewportManager.h"
 #include "core/mouse/MouseFeedbackOverlayBase.h"

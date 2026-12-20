@@ -224,6 +224,7 @@ void KeyboardHook::reclaimRetiredCallbacksLocked() noexcept {
         m_retiredNativeCaptureCallbacks.clear();
         m_retiredOverlayNavInterceptors.clear();
         m_retiredDirectTypeInterceptors.clear();
+        m_retiredExplorerDirectTypeInterceptors.clear();
     }
 }
 
@@ -800,6 +801,10 @@ void KeyboardHook::clearCallbacks() {
         if (m_directTypeInterceptorHolder) {
             m_retiredDirectTypeInterceptors.push_back(std::move(m_directTypeInterceptorHolder));
         }
+        m_explorerDirectTypeInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
+        if (m_explorerDirectTypeInterceptorHolder) {
+            m_retiredExplorerDirectTypeInterceptors.push_back(std::move(m_explorerDirectTypeInterceptorHolder));
+        }
         reclaimRetiredCallbacksLocked();
     }
     m_nativeCaptureActive.store(false, std::memory_order_release);
@@ -1060,6 +1065,23 @@ void KeyboardHook::setDirectTypeInterceptor(std::function<bool(const KBDLLHOOKST
         m_directTypeInterceptorPtr.store(m_directTypeInterceptorHolder.get(), std::memory_order_seq_cst);
     } else {
         m_directTypeInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
+void KeyboardHook::setExplorerDirectTypeInterceptor(std::function<bool(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> interceptor) {
+    if (interceptor) {
+        install();
+    }
+    std::lock_guard lock(m_callbackMutex);
+    if (m_explorerDirectTypeInterceptorHolder) {
+        m_retiredExplorerDirectTypeInterceptors.push_back(std::move(m_explorerDirectTypeInterceptorHolder));
+    }
+    if (interceptor) {
+        m_explorerDirectTypeInterceptorHolder = std::make_unique<DirectTypeInterceptorFn>(std::move(interceptor));
+        m_explorerDirectTypeInterceptorPtr.store(m_explorerDirectTypeInterceptorHolder.get(), std::memory_order_seq_cst);
+    } else {
+        m_explorerDirectTypeInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
     }
     reclaimRetiredCallbacksLocked();
 }
@@ -1914,6 +1936,10 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         ((data->flags & LLKHF_INJECTED) == 0)) {
                         if (auto* directType = self.m_directTypeInterceptorPtr.load(std::memory_order_acquire);
                             directType && *directType && (*directType)(*data, wParam)) {
+                            return 1;
+                        }
+                        if (auto* explorerDirectType = self.m_explorerDirectTypeInterceptorPtr.load(std::memory_order_acquire);
+                            explorerDirectType && *explorerDirectType && (*explorerDirectType)(*data, wParam)) {
                             return 1;
                         }
                     }

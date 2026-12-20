@@ -1268,6 +1268,7 @@ bool ClipboardManager::initialize(
     m_enabled.store(loaded.enabled, std::memory_order_release);
     m_initialized.store(true, std::memory_order_release);
     ensureListenerRegistered(loaded.enabled);
+    registerNoteSyncListener();
 
     // 6. 遵循依赖倒置原则 (DIP) 向 ConfigBackupService 注册剪贴板快照提供者（shutdown 时严格注销）
     tools3000::core::backup::ClipboardBackupProvider backupProvider{};

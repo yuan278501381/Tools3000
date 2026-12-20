@@ -762,10 +762,217 @@ fn help_output_contains_no_emoji_and_documents_full_cli_surface() {
     assert!(out.stdout.contains("group create"));
     assert!(out.stdout.contains("list move"));
     assert!(out.stdout.contains("step rename"));
+    assert!(out.stdout.contains("report <task-id>"));
+    assert!(out.stdout.contains("--work-state"));
     assert!(out.stdout.contains("export"));
     assert!(out.stdout.contains("stats"));
     assert!(
         out.stdout.chars().all(|c| (c as u32) < 0x1F000),
         "help output must not contain Unicode Emoji"
     );
+}
+
+#[test]
+fn todo_report_step_error_resolve_work_state_and_json_contract() {
+    let dir = temp_cli_dir("report_ledger");
+    let dir_s = dir.to_str().unwrap();
+
+    // 1. 创建含 2 个子步骤的任务
+    let out = execute_todo_command(
+        &vec_s(&[
+            "add",
+            "Ship v1.8 ledger",
+            "--step",
+            "Run cargo tests",
+            "--step",
+            "Verify packaged smoke",
+            "--data-dir",
+            dir_s,
+            "--json",
+        ]),
+        None,
+    );
+    assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
+    let add_j = parse_json(&out.stdout).unwrap();
+    let tid = add_j
+        .get("task")
+        .and_then(|t| t.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
+
+    // 2. AI 汇报步骤 1 异常阻塞并附产出物日志
+    let out = execute_todo_command(
+        &vec_s(&[
+            "report",
+            &tid,
+            "--step",
+            "1",
+            "--kind",
+            "error",
+            "--agent",
+            "claude-code",
+            "--summary",
+            "Unit test failed on missing API key",
+            "--detail",
+            "HTTP 401 when calling staging endpoint",
+            "--artifact",
+            "logs/test_run.log",
+            "--notify",
+            "--data-dir",
+            dir_s,
+            "--json",
+        ]),
+        None,
+    );
+    assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
+    let rep1 = parse_json(&out.stdout).unwrap();
+    assert_eq!(rep1.get("work_state").and_then(|v| v.as_str()), Some("blocked"));
+    assert_eq!(rep1.get("notify_requested").and_then(|v| v.as_bool()), Some(true));
+    let err_entry_id = rep1
+        .get("entry")
+        .and_then(|e| e.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        rep1.get("task")
+            .and_then(|t| t.get("unresolved_errors"))
+            .and_then(|v| v.as_i64()),
+        Some(1)
+    );
+    assert_eq!(
+        rep1.get("task")
+            .and_then(|t| t.get("steps"))
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|s| s.get("status"))
+            .and_then(|v| v.as_str()),
+        Some("blocked")
+    );
+
+    // 3. attention 视图 + --work-state blocked 精准筛选命中
+    let out = execute_todo_command(
+        &vec_s(&[
+            "tasks",
+            "--view",
+            "attention",
+            "--work-state",
+            "blocked",
+            "--data-dir",
+            dir_s,
+            "--json",
+        ]),
+        None,
+    );
+    assert_eq!(out.exit_code, EXIT_OK);
+    let q_j = parse_json(&out.stdout).unwrap();
+    assert_eq!(q_j.get("count").and_then(|v| v.as_i64()), Some(1));
+
+    // 4. stats 显示 attention=1
+    let out = execute_todo_command(&vec_s(&["stats", "--data-dir", dir_s, "--json"]), None);
+    assert_eq!(out.exit_code, EXIT_OK);
+    assert_eq!(
+        parse_json(&out.stdout)
+            .unwrap()
+            .get("smart_views")
+            .and_then(|s| s.get("attention"))
+            .and_then(|v| v.as_i64()),
+        Some(1)
+    );
+
+    // 5. 人类拍板解决该异常并一步勾完步骤 1（支持 entry 短前缀）
+    let prefix = &err_entry_id[..err_entry_id.len().min(10)];
+    let out = execute_todo_command(
+        &vec_s(&[
+            "report",
+            &tid,
+            "--resolve",
+            prefix,
+            "--kind",
+            "decision",
+            "--agent",
+            "human",
+            "--summary",
+            "Switch to mock endpoint in CI",
+            "--step-done",
+            "--data-dir",
+            dir_s,
+            "--json",
+        ]),
+        None,
+    );
+    assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
+    let rep2 = parse_json(&out.stdout).unwrap();
+    assert_eq!(
+        rep2.get("resolved_entry_id").and_then(|v| v.as_str()),
+        Some(err_entry_id.as_str())
+    );
+    assert_eq!(
+        rep2.get("work_state").and_then(|v| v.as_str()),
+        Some("in_progress")
+    );
+    assert_eq!(
+        rep2.get("task")
+            .and_then(|t| t.get("unresolved_errors"))
+            .and_then(|v| v.as_i64()),
+        Some(0)
+    );
+    assert_eq!(
+        rep2.get("task")
+            .and_then(|t| t.get("steps"))
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|s| s.get("completed"))
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        rep2.get("task")
+            .and_then(|t| t.get("steps"))
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|s| s.get("status_summary"))
+            .and_then(|v| v.as_str()),
+        Some("Switch to mock endpoint in CI")
+    );
+
+    // 6. AI 汇报步骤 2 待验收
+    let out = execute_todo_command(
+        &vec_s(&[
+            "report",
+            &tid,
+            "--step",
+            "2",
+            "--kind",
+            "review",
+            "--agent",
+            "claude-code",
+            "--summary",
+            "Smoke suite passed, ready for sign-off",
+            "--data-dir",
+            dir_s,
+            "--json",
+        ]),
+        None,
+    );
+    assert_eq!(out.exit_code, EXIT_OK);
+    assert_eq!(
+        parse_json(&out.stdout)
+            .unwrap()
+            .get("work_state")
+            .and_then(|v| v.as_str()),
+        Some("ready_for_review")
+    );
+
+    // 7. show 人类可读输出展示 work_state、Ledger 时间线与 artifacts 且 0 Emoji
+    let out = execute_todo_command(&vec_s(&["show", &tid, "--data-dir", dir_s]), None);
+    assert_eq!(out.exit_code, EXIT_OK);
+    assert!(out.stdout.contains("work_state=ready_for_review"));
+    assert!(out.stdout.contains("Ledger (3):"));
+    assert!(out.stdout.contains("logs/test_run.log"));
+    assert!(out.stdout.contains("[RESOLVED]"));
+    assert!(out.stdout.chars().all(|c| (c as u32) < 0x1F000));
+
+    let _ = fs::remove_dir_all(&dir);
 }

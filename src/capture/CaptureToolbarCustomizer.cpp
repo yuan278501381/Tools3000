@@ -56,6 +56,7 @@ CaptureIconId iconIdForToolbarToolId(std::string_view id) noexcept {
     if (id == "collage") return CaptureIconId::ActionCopy;
     if (id == "record") return CaptureIconId::ActionRecordVideo;
     if (id == "beauty") return CaptureIconId::ToolBeautyShell;
+    if (id == "watermark") return CaptureIconId::ToolWatermark;
     if (id == "copy") return CaptureIconId::ActionCopy;
     if (id == "save") return CaptureIconId::ActionQuickSave;
     return CaptureIconId::None;
@@ -113,7 +114,7 @@ void computeCustomizerGridGeometry(
         if (id=="rect" || id=="ellipse" || id=="line" || id=="arrow" ||
             id=="pen" || id=="text" || id=="number") return 0;
         if (id=="magnifier" || id=="spotlight" || id=="mosaic" || id=="inpaint" ||
-            id=="eraser" || id=="undo" || id=="redo" || id=="beauty") return 1;
+            id=="eraser" || id=="undo" || id=="redo" || id=="beauty" || id=="watermark") return 1;
         return 2;
     };
     int counts[3]{};
@@ -289,6 +290,12 @@ std::wstring captureToolbarToolDisplayName(std::string_view id, bool chinese) {
     if (id == "collage") return tools3000::core::trWCstrFor(chinese, L"多区拼图", L"Collage");
     if (id == "record") return tools3000::core::trWCstrFor(chinese, L"区域录屏", L"Record");
     if (id == "beauty") return tools3000::core::trWCstrFor(chinese, L"美化外壳", L"Beautify");
+    if (id == "watermark") {
+        const bool wmOn = tools3000::core::ConfigManager::instance().get<bool>("/capture/watermark/enabled", false);
+        return wmOn
+            ? tools3000::core::trWCstrFor(chinese, L"截图水印 · 开", L"Watermark · On")
+            : tools3000::core::trWCstrFor(chinese, L"截图水印", L"Watermark");
+    }
     if (id == "copy") return tools3000::core::trWCstrFor(chinese, L"复制", L"Copy");
     if (id == "save") return tools3000::core::trWCstrFor(chinese, L"另存为", L"Save As");
     return L"";

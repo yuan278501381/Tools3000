@@ -16495,3 +16495,96 @@ TEST(TranslationProfilesTest, LegacyMigrationCredentialIsolationAndSanitizedExpo
     }
 }
 
+TEST(LlmCompletionClientTest, ProfileSelectionFiltersTranslationOnlyAndAllowsLocalOllamaOrByok) {
+    using namespace tools3000::core::translate;
+
+    // 1. 仅内置免费 Index-Translate / Edge / Google 时必须返回 not_configured（绝不把专职翻译 9B 模型当通用 LLM）
+    TranslationSettings defaultOnly{};
+    const auto noneSpec = LlmCompletionClient::selectBestLlmProfile(defaultOnly);
+    EXPECT_FALSE(noneSpec.available);
+    EXPECT_EQ(noneSpec.unavailableReason, "not_configured");
+
+    // 2. 本机 Ollama 免 API Key 放行
+    TranslationSettings ollamaSettings{};
+    TranslationProfile ollama{};
+    ollama.id = "local_ollama";
+    ollama.kind = TranslationConstants::kProviderOpenAiCompatible;
+    ollama.displayName = "Ollama Qwen";
+    ollama.baseUrl = "http://127.0.0.1:11434/v1";
+    ollama.model = "qwen2.5:7b";
+    ollama.enabled = true;
+    ollama.priority = 10;
+    ollamaSettings.profiles.push_back(ollama);
+    const auto ollamaSpec = LlmCompletionClient::selectBestLlmProfile(ollamaSettings);
+    EXPECT_TRUE(ollamaSpec.available);
+    EXPECT_FALSE(ollamaSpec.isClaude);
+    EXPECT_EQ(ollamaSpec.model, "qwen2.5:7b");
+    EXPECT_EQ(ollamaSpec.fullUrl, "http://127.0.0.1:11434/v1/chat/completions");
+
+    // 3. 当激活槽位为有效 Claude 时优先选择激活槽位
+    TranslationProfile claude{};
+    claude.id = "work_claude";
+    claude.kind = TranslationConstants::kProviderClaude;
+    claude.displayName = "Claude Haiku";
+    claude.apiKey = "sk-ant-test-key";
+    claude.model = "claude-3-5-haiku-latest";
+    claude.enabled = true;
+    claude.priority = 20;
+    ollamaSettings.profiles.push_back(claude);
+    ollamaSettings.activeProfileId = claude.id;
+    const auto claudeSpec = LlmCompletionClient::selectBestLlmProfile(ollamaSettings);
+    EXPECT_TRUE(claudeSpec.available);
+    EXPECT_TRUE(claudeSpec.isClaude);
+    EXPECT_EQ(claudeSpec.profileId, claude.id);
+    EXPECT_EQ(claudeSpec.model, "claude-3-5-haiku-latest");
+}
+
+TEST(LlmCompletionClientTest, ExtractAndParseTodoAiResponsesRobustly) {
+    using namespace tools3000::core::translate;
+
+    const std::string rawParse =
+        "<think>先梳理一下会议纪要里的两件事</think>\n"
+        "好的，下面是整理后的待办：\n"
+        "```json\n"
+        "{\"tasks\":[\n"
+        "  {\"title\":\"周五提交季度汇报\",\"due_date\":\"2026-12-25\",\"reminder_at\":\"2026-12-25 14:30\",\"recurrence\":\"weekly\",\"important\":true,\"in_my_day\":true,\"list_hint\":\"工作\",\"tags\":[\"#汇报\",\"工作\",\"汇报\"],\"steps\":[\"1. 汇总Q4数据\",\"- 导出PPT\"],\"note\":\"给总监过目\"},\n"
+        "  {\"title\":\"给妈妈买体检套餐\",\"due_date\":\"invalid-date\",\"recurrence\":\"none\",\"important\":false,\"tags\":[\"家庭\"],\"steps\":[]}\n"
+        "]}\n"
+        "```\n希望有帮助！";
+
+    std::vector<ParsedTodoDraft> drafts;
+    std::string err;
+    ASSERT_TRUE(LlmCompletionClient::parseTodoAiParseResponse(rawParse, drafts, err)) << err;
+    ASSERT_EQ(drafts.size(), 2u);
+    EXPECT_EQ(drafts[0].title, "周五提交季度汇报");
+    EXPECT_EQ(drafts[0].dueDate, "2026-12-25");
+    EXPECT_EQ(drafts[0].reminderAt, "2026-12-25T14:30");
+    EXPECT_EQ(drafts[0].recurrence, "weekly");
+    EXPECT_TRUE(drafts[0].important);
+    EXPECT_TRUE(drafts[0].inMyDay);
+    EXPECT_EQ(drafts[0].listHint, "工作");
+    ASSERT_EQ(drafts[0].tags.size(), 2u);
+    EXPECT_EQ(drafts[0].tags[0], "汇报");
+    ASSERT_EQ(drafts[0].steps.size(), 2u);
+    EXPECT_EQ(drafts[0].steps[0], "汇总Q4数据");
+    EXPECT_EQ(drafts[0].steps[1], "导出PPT");
+    EXPECT_EQ(drafts[1].title, "给妈妈买体检套餐");
+    EXPECT_TRUE(drafts[1].dueDate.empty());
+
+    const std::string rawSteps =
+        "<think>拆成3步</think>{\"steps\":[\"1. 确认变更范围\",\"2、补充单元测试\",\"3. 跑全量门禁\"]}";
+    std::vector<std::string> steps;
+    ASSERT_TRUE(LlmCompletionClient::parseTodoAiBreakdownResponse(rawSteps, steps, err)) << err;
+    ASSERT_EQ(steps.size(), 3u);
+    EXPECT_EQ(steps[0], "确认变更范围");
+    EXPECT_EQ(steps[1], "补充单元测试");
+    EXPECT_EQ(steps[2], "跑全量门禁");
+
+    // 注册 IPC 处理器并校验 todo.aiStatus 返回合法结构
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    registerTodoAiIpcHandlers(bridge);
+    const auto statusResp = bridge.invokeHandler("todo.aiStatus", nlohmann::json::object());
+    EXPECT_TRUE(statusResp.value("success", false));
+    EXPECT_TRUE(statusResp.contains("available"));
+}
+

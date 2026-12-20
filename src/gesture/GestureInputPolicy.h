@@ -1209,6 +1209,25 @@ inline int pickGestureTargetSlot(GestureTargetMode mode,
     return -1;
 }
 
+/// 屏幕边缘手势目标选择策略 (Issue #359)：
+/// 鼠标位于屏幕物理外缘时，若当前前台是一个非最大化小窗且背后垫着全屏应用，
+/// 按边缘 0px 坐标命中会击中背后全屏窗并触发 SetForegroundWindow 覆盖小窗破坏 Z-order。
+/// 因此屏幕边缘触发 (isEdgeTriggered == true) 时，只要存在有效前台窗口即锁定前台窗口 (slot 2)，
+/// 绝不拉起背后全屏应用；非边缘手势则 100% 沿用 pickGestureTargetSlot。
+inline int pickEffectiveGestureTargetSlot(GestureTargetMode mode,
+                                          bool isEdgeTriggered,
+                                          bool startOk,
+                                          bool endOk,
+                                          bool foregroundOk) noexcept {
+    if (isEdgeTriggered) {
+        if (foregroundOk) return 2;
+        if (startOk) return 0;
+        if (endOk) return 1;
+        return -1;
+    }
+    return pickGestureTargetSlot(mode, startOk, endOk, foregroundOk);
+}
+
 /// Alt+F4 应直接向目标窗口投递关闭，而不是再合成按键（覆盖层抢前台时 SendInput 会打空）。
 inline bool keyStrokeShouldPostClose(uint8_t modifiers, uint16_t virtualKey) noexcept {
     const uint8_t withoutAlt = static_cast<uint8_t>(modifiers & ~static_cast<uint8_t>(MOD_ALT));

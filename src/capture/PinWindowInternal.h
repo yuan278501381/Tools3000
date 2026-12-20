@@ -61,6 +61,7 @@ enum PinInteractiveButton : int {
     kPinBtnDragOut = 39,
     kPinBtnCrop = 40,
     kPinBtnGifPlayPause = 41,
+    kPinBtnNote = 42,
     kPinBtnQrBadgeBase = 100,
 };
 
@@ -83,7 +84,7 @@ extern std::atomic<uint32_t> s_globalActiveOcrWorkers;
 
 // 剪贴板与保存辅助（唯一定义位于 PinWindow.cpp）
 bool copyImageToClipboard(const cv::Mat& image, HWND ownerHwnd = nullptr);
-bool savePinnedImage(HWND owner, const cv::Mat& image);
+bool savePinnedImage(HWND owner, const cv::Mat& image, std::string_view noteUtf8 = {});
 
 // OCR 块规整、字符定位与选区拼接辅助（唯一定义位于 PinWindowOcr.cpp）
 void cleanupOcrWorkingSet();

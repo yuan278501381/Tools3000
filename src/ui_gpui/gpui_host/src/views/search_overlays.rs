@@ -2940,6 +2940,8 @@ impl SearchAppView {
                                     .into_any_element()
                             }),
                     )
+                    // 5. 排除指定文件与类型（宽容输入自动转胶囊 + 常用噪音一键预设）
+                    .child(self.render_excluded_file_patterns_card(card_w, pal, cx))
                     .into_any_element()
             }
             "bookmarks" => {
@@ -3763,57 +3765,7 @@ impl SearchAppView {
                                     ),
                             )
                             .when(!empty_all_on, |col| {
-                                col.child(
-                                    inset_grouped_card(pal)
-                                        .child(
-                                            inset_switch_row(
-                                                "prefs-toggle-home-pinned",
-                                                i18n::tr_zh("启动页显示固定搜索"),
-                                                self.settings.show_pinned_on_empty,
-                                                false,
-                                                pal,
-                                            )
-                                            .tooltip(|w, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
-                                                    "清空搜索框时在快捷启动页直接展示固定常用搜索",
-                                                ))
-                                                .build(w, cx)
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings.show_pinned_on_empty =
-                                                    !this.settings.show_pinned_on_empty;
-                                                let v = this.settings.show_pinned_on_empty;
-                                                this.save_settings_patch(
-                                                    json!({ "uiPreferences": { "showPinnedOnEmpty": v } }),
-                                                );
-                                                cx.notify();
-                                            })),
-                                        )
-                                        .child(
-                                            inset_switch_row(
-                                                "prefs-toggle-home-history",
-                                                i18n::tr_zh("启动页显示搜索历史"),
-                                                self.settings.show_history_on_empty,
-                                                true,
-                                                pal,
-                                            )
-                                            .tooltip(|w, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
-                                                    "清空搜索框时在快捷启动页直接展示最近搜索历史",
-                                                ))
-                                                .build(w, cx)
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings.show_history_on_empty =
-                                                    !this.settings.show_history_on_empty;
-                                                let v = this.settings.show_history_on_empty;
-                                                this.save_settings_patch(
-                                                    json!({ "uiPreferences": { "showHistoryOnEmpty": v } }),
-                                                );
-                                                cx.notify();
-                                            })),
-                                        ),
-                                )
+                                col.child(self.render_prefs_home_sections_list(pal, cx))
                             })
                     })
                     // 3. 7 类搜索结果来源排序顺序（默认：应用 -> 系统设置与命令 -> 快捷方式 -> 文件夹 -> 文件 -> 书签 -> 网页搜索）
@@ -3914,6 +3866,28 @@ impl SearchAppView {
                                                 !this.settings.auto_scope_active_folder;
                                             let v = this.settings.auto_scope_active_folder;
                                             this.save_settings_patch(json!({ "autoScopeActiveFolder": v }));
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        inset_switch_row(
+                                            "prefs-toggle-explorer-type",
+                                            i18n::tr_zh("资源管理器直接打字搜当前目录"),
+                                            self.settings.explorer_type_to_search,
+                                            true,
+                                            pal,
+                                        )
+                                        .tooltip(|w, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
+                                                "在资源管理器文件列表区直接敲字母或数字，自动呼出全局搜索并锁定当前文件夹（自动避让重命名、地址栏与空格预览）",
+                                            ))
+                                            .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings.explorer_type_to_search =
+                                                !this.settings.explorer_type_to_search;
+                                            let v = this.settings.explorer_type_to_search;
+                                            this.save_settings_patch(json!({ "explorerTypeToSearch": v }));
                                             cx.notify();
                                         })),
                                     )
@@ -4354,8 +4328,10 @@ impl SearchAppView {
                                     let ex_cnt = self.settings.excluded_bookmark_browsers.len()
                                         + self.settings.excluded_bookmark_folders.len();
                                     if ex_cnt > 0 { Some(ex_cnt) } else { None }
-                                } else if tid == "index" && !self.settings.custom_excluded_paths.is_empty() {
-                                    Some(self.settings.custom_excluded_paths.len())
+                                } else if tid == "index" {
+                                    let ex_cnt = self.settings.custom_excluded_paths.len()
+                                        + self.settings.custom_excluded_file_patterns.len();
+                                    if ex_cnt > 0 { Some(ex_cnt) } else { None }
                                 } else {
                                     None
                                 };

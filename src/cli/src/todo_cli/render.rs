@@ -34,7 +34,7 @@ pub fn format_todo_help() -> String {
     s.push_str("  list delete <list> [--delete-tasks]          Delete a list (default keeps tasks in Tasks; alias: list rm)\n\n");
     s.push_str("TASKS:\n");
     s.push_str("  tasks [OPTIONS]                              Query tasks (aliases: list, ls)\n");
-    s.push_str("                                               (--view, --status open|done|all, --tag, --query, --limit)\n");
+    s.push_str("                                               (--view, --status open|done|all, --work-state, --tag, --query, --limit)\n");
     s.push_str("  show <id>                                    Show full task details, note, steps, and attachments\n");
     s.push_str("  add <title> [OPTIONS]                        Create a task (--list, --note, --due, --remind,\n");
     s.push_str("                                               --important, --my-day, --step <text>..., --assignee,\n");
@@ -52,6 +52,11 @@ pub fn format_todo_help() -> String {
     s.push_str("  step reopen <task-id> <step-id-or-index>     Uncheck a step\n");
     s.push_str("  step rename <task-id> <step-id-or-idx> <t>   Rename a step\n");
     s.push_str("  step rm <task-id> <step-id-or-index>         Remove a step\n\n");
+    s.push_str("LEDGER & AGENT REPORTS:\n");
+    s.push_str("  report <task-id> [OPTIONS]                   Append task/step progress, error, pending, decision, or review entry\n");
+    s.push_str("                                               (--step <N|id>, --kind progress|error|pending|decision|review|note,\n");
+    s.push_str("                                                --agent <name>, --summary <text>, --detail <text>,\n");
+    s.push_str("                                                --artifact <path>..., --step-done, --resolve <entry-id>, --notify)\n\n");
     s.push_str("STATS & EXPORT:\n");
     s.push_str("  stats                                        Show smart view, group, list, and task statistics\n");
     s.push_str("  export [--format markdown|json] [--view <v>] [--output <file>]\n");
@@ -75,11 +80,15 @@ pub fn format_todo_help() -> String {
         CLI_NAME
     ));
     s.push_str(&format!(
-        "  4. {} todo note <task-prefix> --append \"Verified build and tests\" --agent Claude --json\n",
+        "  4. {} todo report <task-prefix> --step 1 --kind error --agent Claude --summary \"Blocked by missing key\" --json\n",
         CLI_NAME
     ));
     s.push_str(&format!(
-        "  5. {} todo done <task-prefix> --append-note \"Shipped fix in PR #42\" --agent Claude --json\n",
+        "  5. {} todo tasks --view attention --work-state blocked --json\n",
+        CLI_NAME
+    ));
+    s.push_str(&format!(
+        "  6. {} todo done <task-prefix> --append-note \"Shipped fix in PR #42\" --agent Claude --json\n",
         CLI_NAME
     ));
     s
@@ -134,6 +143,17 @@ pub(super) fn format_task_row_human(store: &CliTodoStore, task: &TodoTask) -> St
     let star = if task.important { "[*]" } else { "   " };
     let mut meta: Vec<String> = Vec::new();
     meta.push(format!("list={}", store.list_display_name(&task.list_id)));
+    if let Some(ws_tag) = task.work_state.tag_label() {
+        meta.push(format!("[{ws_tag}]"));
+    }
+    let open_errs = task.unresolved_error_count();
+    if open_errs > 0 {
+        meta.push(format!("errors={}", open_errs));
+    }
+    let open_pend = task.unresolved_pending_count();
+    if open_pend > 0 {
+        meta.push(format!("pending={}", open_pend));
+    }
     if task.in_my_day {
         meta.push("my_day".into());
     }
@@ -182,8 +202,9 @@ pub(super) fn format_task_detail_human(store: &CliTodoStore, task: &TodoTask) ->
         task.list_id
     ));
     out.push_str(&format!(
-        "  Status:     {}\n",
-        if task.completed { "completed" } else { "open" }
+        "  Status:     {} (work_state={})\n",
+        if task.completed { "completed" } else { "open" },
+        task.work_state.as_str()
     ));
     out.push_str(&format!(
         "  Flags:      important={} my_day={}\n",
@@ -228,11 +249,23 @@ pub(super) fn format_task_detail_human(store: &CliTodoStore, task: &TodoTask) ->
         ));
         for (idx, step) in task.steps.iter().enumerate() {
             let sc = if step.completed { "[x]" } else { "[ ]" };
+            let st_tag = if step.status.as_str() == "todo" || step.status.as_str() == "done" {
+                String::new()
+            } else {
+                format!(" [{}]", step.status.as_str().to_ascii_uppercase())
+            };
+            let summary_tag = if step.status_summary.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", truncate_single_line(&step.status_summary, 48))
+            };
             out.push_str(&format!(
-                "    {}. {} {} ({})\n",
+                "    {}. {} {}{}{} ({})\n",
                 idx + 1,
                 sc,
                 step.title,
+                st_tag,
+                summary_tag,
                 step.id
             ));
         }
@@ -247,6 +280,37 @@ pub(super) fn format_task_detail_human(store: &CliTodoStore, task: &TodoTask) ->
         out.push_str("  Note:\n");
         for line in task.note.lines() {
             out.push_str(&format!("    {}\n", line));
+        }
+    }
+    if !task.ledger.is_empty() {
+        out.push_str(&format!("  Ledger ({}):\n", task.ledger.len()));
+        for entry in &task.ledger {
+            let resolved_tag = if entry.resolved { " [RESOLVED]" } else { "" };
+            let step_tag = if entry.step_title_snapshot.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" [step: {}]", entry.step_title_snapshot)
+            };
+            let actor = if entry.actor.trim().is_empty() {
+                "unknown"
+            } else {
+                entry.actor.as_str()
+            };
+            out.push_str(&format!(
+                "    - {} [{}]{}{} @{}: {}\n",
+                entry.id,
+                entry.kind.as_str().to_ascii_uppercase(),
+                resolved_tag,
+                step_tag,
+                actor,
+                entry.summary
+            ));
+            if !entry.detail.trim().is_empty() {
+                out.push_str(&format!("        detail: {}\n", entry.detail));
+            }
+            if !entry.artifacts.is_empty() {
+                out.push_str(&format!("        artifacts: {}\n", entry.artifacts.join(", ")));
+            }
         }
     }
     out

@@ -390,7 +390,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
                 const auto* node = m_Store.find(stepFrn);
                 if (node) {
                     const FileRecord dirRec = m_Store.view(*node, dirScratch);
-                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName)) {
+                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName, /*isDirectory=*/true)) {
                         excluded = true;
                     }
                 }
@@ -555,7 +555,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
                     record.parentFileReferenceNumber, lastExParentFrn, lastExResult, localExCache, dirScratch)) {
                 return CandidateEvalResult::Rejected;
             }
-            if (excludeMatcher.matchesSingleSegmentName(record.fileName)) {
+            if (excludeMatcher.matchesSingleSegmentName(record.fileName, record.isDirectory)) {
                 return CandidateEvalResult::Rejected;
             }
             if (!allExcludePatternsSingleSegment) {
@@ -1614,7 +1614,7 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
         }
 
         if (!contentExcludeMatcher.empty()) {
-            if (contentExcludeMatcher.matchesNormalizedFullPath(node.lowerDirPath, /*checkSingleSegmentInPath=*/true)) {
+            if (contentExcludeMatcher.matchesNormalizedFullPath(node.lowerDirPath, /*checkSingleSegmentInPath=*/true, /*isDirectory=*/true)) {
                 node.pruned = true;
                 return folderCache.emplace(parentFrn, std::move(node)).first->second;
             }
@@ -2168,7 +2168,7 @@ bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
             if (!excluded) {
                 if (const auto* node = m_Store.find(stepFrn)) {
                     const FileRecord dirRec = m_Store.view(*node, dirScratch);
-                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName)) {
+                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName, /*isDirectory=*/true)) {
                         excluded = true;
                     }
                 }
@@ -2220,7 +2220,7 @@ bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
                     const FileRecord record = m_Store.view(*stored, candScratch);
                     if (record.fileName.empty() || record.fileName == L".") continue;
                     if (record.isDirectory && eqAsciiLower(record.fileName, L"$recycle.bin")) continue;
-                    if (excludeMatcher.matchesSingleSegmentName(record.fileName)) continue;
+                    if (excludeMatcher.matchesSingleSegmentName(record.fileName, record.isDirectory)) continue;
                     if (!allSingleSeg) {
                         const std::wstring p = buildFullPath(stored->frn);
                         const std::wstring lowerP = tools3000::service::PathExclusionMatcher::normalizePathForMatch(p);
@@ -2318,7 +2318,7 @@ void MftParser::ResolveDirectChunkRange(const DirectVolumeChunkTable& table,
             if (!excluded) {
                 if (const auto* node = m_Store.find(stepFrn)) {
                     const FileRecord dirRec = m_Store.view(*node, dirScratch);
-                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName)) {
+                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName, /*isDirectory=*/true)) {
                         excluded = true;
                     }
                 }
@@ -2357,7 +2357,7 @@ void MftParser::ResolveDirectChunkRange(const DirectVolumeChunkTable& table,
             const FileRecord record = m_Store.view(*stored, candScratch);
             if (record.fileName.empty() || record.fileName == L".") continue;
             if (record.isDirectory && eqAsciiLower(record.fileName, L"$recycle.bin")) continue;
-            if (excludeMatcher.matchesSingleSegmentName(record.fileName)) continue;
+            if (excludeMatcher.matchesSingleSegmentName(record.fileName, record.isDirectory)) continue;
             if (!allSingleSeg) {
                 const std::wstring p = buildFullPath(stored->frn);
                 const std::wstring lowerP = tools3000::service::PathExclusionMatcher::normalizePathForMatch(p);
@@ -2497,7 +2497,7 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                 const auto* node = m_Store.find(stepFrn);
                 if (node) {
                     const FileRecord dirRec = m_Store.view(*node, dirScratch);
-                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName)) {
+                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName, /*isDirectory=*/true)) {
                         excluded = true;
                     }
                 }
@@ -2551,7 +2551,7 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                     const FileRecord record = m_Store.view(*stored, candScratch);
                     if (record.fileName.empty() || record.fileName == L".") continue;
                     if (record.isDirectory && eqAsciiLower(record.fileName, L"$recycle.bin")) continue;
-                    if (excludeMatcher.matchesSingleSegmentName(record.fileName)) continue;
+                    if (excludeMatcher.matchesSingleSegmentName(record.fileName, record.isDirectory)) continue;
                     if (!allExcludePatternsSingleSegment) {
                         const std::wstring p = buildFullPath(stored->frn);
                         const std::wstring lowerP = tools3000::service::PathExclusionMatcher::normalizePathForMatch(p);
@@ -2849,7 +2849,7 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                         record.parentFileReferenceNumber, lastExParentFrn, lastExResult, localExCache, dirScratch)) {
                     continue;
                 }
-                if (excludeMatcher.matchesSingleSegmentName(record.fileName)) continue;
+                if (excludeMatcher.matchesSingleSegmentName(record.fileName, record.isDirectory)) continue;
                 if (!allExcludePatternsSingleSegment) {
                     const std::wstring& p = getPath();
                     const std::wstring lowerP = tools3000::service::PathExclusionMatcher::normalizePathForMatch(p);

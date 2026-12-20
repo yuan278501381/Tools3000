@@ -34,6 +34,7 @@
 #include "capture/MarkupArrowGeometry.h"
 #include "capture/MarkupCurvedText.h"
 #include "capture/CaptureMarkupPreferences.h"
+#include "capture/CaptureFilenameTemplate.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
 #include "ocr/OcrEngine.h"
@@ -142,6 +143,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         button.command != ToolbarCommand::ToggleMagnifierCalloutStyleDropdown &&
         button.command != ToolbarCommand::ResetNumberCounter &&
         button.command != ToolbarCommand::ToggleBeautyShell &&
+        button.command != ToolbarCommand::ToggleCaptureWatermark &&
         button.command != ToolbarCommand::CycleBeautyStyle &&
         button.command != ToolbarCommand::CycleBeautyMacTheme &&
         button.command != ToolbarCommand::CycleBeautyBg &&
@@ -2124,44 +2126,23 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
             break;
         }
 
+        case ToolbarCommand::ToggleCaptureWatermark: {
+            const bool zh = tools3000::core::isUiLanguageChinese();
+            const auto wmCfg = WatermarkRenderer::loadGlobalCaptureConfig();
+            m_state->loupeToastUntil = GetTickCount() + 1500;
+            if (wmCfg.policyForced) { m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"水印已由企业策略强制锁定", L"Watermark locked by policy"); break; }
+            const bool nextOn = !wmCfg.enabled;
+            tools3000::core::ConfigManager::instance().set<bool>("/capture/watermark/enabled", nextOn);
+            m_state->loupeToastMessage = nextOn ? tools3000::core::trWCstrFor(zh, L"截图水印: 已开启", L"Capture Watermark: On") : tools3000::core::trWCstrFor(zh, L"截图水印: 已关闭", L"Capture Watermark: Off");
+            break;
+        }
+
         case ToolbarCommand::ScrollCapture: {
+            const bool autoStart = tools3000::core::ConfigManager::instance().get<bool>("/capture/scrollAutoStart", true);
             const auto mode = pointerClick && (GetKeyState(VK_SHIFT) & 0x8000) ? ScrollMode::FreePan :
                               pointerClick && (GetKeyState(VK_CONTROL) & 0x8000) ? ScrollMode::Horizontal :
-                              ScrollMode::Auto;
-            int x1 = std::min(m_state->dragStart.x, m_state->dragEnd.x);
-            int y1 = std::min(m_state->dragStart.y, m_state->dragEnd.y);
-            int w = std::abs(m_state->dragEnd.x - m_state->dragStart.x);
-            int h = std::abs(m_state->dragEnd.y - m_state->dragStart.y);
-
-            int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            int offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            RECT winRc{};
-            if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) {
-                offsetX = winRc.left;
-                offsetY = winRc.top;
-            }
-
-            RECT capRect = {x1 + offsetX, y1 + offsetY, x1 + offsetX + w, y1 + offsetY + h};
-            if (!m_state->isLongImageMode() && !CaptureOverlay::instance().isEditingPinned()) {
-                CaptureRegionHistory::instance().record(capRect);
-            }
-
-            // 先关闭常规覆盖层与提示浮窗，长截图统一使用带硬件防截隔离的专属交互式控制台
-            ShortcutHintOverlay::instance().hide();
-            if (m_cancelCb) m_cancelCb();
-
-            ScrollCaptureOptions opts;
-            opts.captureRect = capRect;
-            opts.mode = mode;
-            opts.interactiveHoldAtBottom = true;
-            opts.isUiHotZone = [](POINT pt) {
-                return ScrollCaptureOverlay::instance().isPointInControlZone(pt);
-            };
-            ScrollCaptureOverlay::instance().show(capRect);
-            ScrollCapture::instance().start(opts);
-            if (!ScrollCapture::instance().isRunning()) {
-                ScrollCaptureOverlay::instance().hide();
-            }
+                              (autoStart ? ScrollMode::Auto : ScrollMode::Manual);
+            launchScrollCaptureWithMode(mode);
             break;
         }
 
@@ -2346,6 +2327,9 @@ void CaptureInput::triggerHoverExpandableButton(const ToolbarButton& btn, bool o
                 break;
             case ToolbarCommand::RecordToggleSettingsMenu:
                 openDropdownMenu(DropdownType::RecordMoreSettings, btn.rect);
+                break;
+            case ToolbarCommand::ScrollCapture:
+                openDropdownMenu(DropdownType::ScrollCaptureMode, btn.rect);
                 break;
             case ToolbarCommand::RecordSelectMicSource: {
                 if (m_state->recordSetup.format == RecordFormat::GIF) return;
@@ -2581,11 +2565,17 @@ void CaptureInput::triggerSaveSelectionAs(HWND hwnd) {
         return;
     }
     const auto defaultExtension = extensionForFormat(m_state->options.format);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string extUtf8 = tools3000::core::WinUtils::wstringToUtf8(defaultExtension);
+    const std::string defNameUtf8 = formatSaveAsCaptureFilenameNow(
+        cfg.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}"),
+        cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}"),
+        "Tools3000", extUtf8);
     tools3000::core::FileDialogRequest req;
     req.mode = tools3000::core::FileDialogMode::SaveFile;
     req.ownerHwnd = hwnd;
     req.defaultExtension = defaultExtension;
-    req.defaultFileName = buildTimestampedCaptureFileName(L"Tools3000", defaultExtension);
+    req.defaultFileName = tools3000::core::WinUtils::utf8ToWstring(defNameUtf8);
     req.initialDirectory = resolveConfiguredCaptureSaveDirectory();
     req.initialFilterIndex = filterIndexForFormat(m_state->options.format);
     req.filters = {
@@ -2630,8 +2620,33 @@ void CaptureInput::openDropdownMenu(DropdownType type, const D2D1_RECT_F& anchor
     if (m_renderer) m_renderer->invalidate();
 }
 
+void CaptureInput::launchScrollCaptureWithMode(ScrollMode mode) {
+    if (!m_state) return;
+    int x1 = std::min(m_state->dragStart.x, m_state->dragEnd.x), y1 = std::min(m_state->dragStart.y, m_state->dragEnd.y);
+    int w = std::abs(m_state->dragEnd.x - m_state->dragStart.x), h = std::abs(m_state->dragEnd.y - m_state->dragStart.y);
+    int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN), offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    RECT winRc{};
+    if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) { offsetX = winRc.left; offsetY = winRc.top; }
+    RECT capRect = {x1 + offsetX, y1 + offsetY, x1 + offsetX + w, y1 + offsetY + h};
+    if (!m_state->isLongImageMode() && !CaptureOverlay::instance().isEditingPinned()) CaptureRegionHistory::instance().record(capRect);
+    ShortcutHintOverlay::instance().hide();
+    if (m_cancelCb) m_cancelCb();
+    ScrollCaptureOptions opts; opts.captureRect = capRect; opts.mode = mode; opts.interactiveHoldAtBottom = true;
+    opts.isUiHotZone = [](POINT pt) { return ScrollCaptureOverlay::instance().isPointInControlZone(pt); };
+    ScrollCaptureOverlay::instance().show(capRect); ScrollCapture::instance().start(opts);
+    if (!ScrollCapture::instance().isRunning()) ScrollCaptureOverlay::instance().hide();
+}
+
 void CaptureInput::commitDropdownSelection(DropdownType type, int id) {
     if (!m_state) return;
+    if (type == DropdownType::ScrollCaptureMode) {
+        closeDropdownMenu(*m_state, false);
+        const ScrollMode chosen = (id == 11) ? ScrollMode::Manual :
+                                  (id == 12) ? ScrollMode::Horizontal :
+                                  (id == 13) ? ScrollMode::FreePan : ScrollMode::Auto;
+        launchScrollCaptureWithMode(chosen);
+        return;
+    }
     if (type==DropdownType::RecordMoreSettings && id==9001) {
         const auto r = m_state->primaryToolbarRect;
         RECT anchor{LONG(r.left),LONG(r.top),LONG(r.right),LONG(r.bottom)};

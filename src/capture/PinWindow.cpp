@@ -15,6 +15,7 @@
 #include "capture/PinZoomStage.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/PinWindowInternal.h"
+#include "capture/CaptureFilenameTemplate.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/ScreenCapture.h"
 #include "capture/ClipboardUtils.h"
@@ -34,6 +35,8 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinContextMenu.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinNotePopup.h"
+#include "capture/PinFileNamingPolicy.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/HotkeyManager.h"
@@ -558,6 +561,7 @@ void PinWindow::close() {
     pushSnapshotToRecycleBin();
     PinContextMenu::instance().dismiss();
     if (m_hwnd) {
+        if (PinNotePopup::instance().isOwnedBy(m_hwnd)) PinNotePopup::instance().close(false);
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
@@ -605,6 +609,7 @@ void PinWindow::close() {
 
 void PinWindow::closeAll() {
     PinContextMenu::instance().dismiss();
+    PinNotePopup::instance().close(false);
     PinFloatingBarWindow::instance().hide();
     PinBorderChromeWindow::instance().hide();
     std::vector<std::shared_ptr<PinWindow>> targets = std::move(s_instances);
@@ -648,6 +653,7 @@ void PinWindow::closeAll() {
     s_createdGroups.fill(false);
     PinGroupBarOverlay::instance().shutdown();
     if (s_ocrShuttingDown.load(std::memory_order_acquire)) {
+        PinNotePopup::instance().shutdown();
         PinFloatingBarWindow::instance().shutdown();
         PinBorderChromeWindow::instance().shutdown();
         PinZoomStage::unregisterWindowClass();
@@ -1829,11 +1835,17 @@ bool copyImageToClipboard(const cv::Mat& image, HWND ownerHwnd) {
     return ClipboardUtils::copyImageToClipboard(exported, L"", ownerHwnd);
 }
 
-bool savePinnedImage(HWND owner, const cv::Mat& image) {
+bool savePinnedImage(HWND owner, const cv::Mat& image, std::string_view noteUtf8) {
     if (image.empty()) return false;
     const bool zh = tools3000::core::isUiLanguageChinese();
 
-    const std::wstring defaultName = buildTimestampedCaptureFileName(L"Tools3000", L"png");
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::wstring defaultName = tools3000::core::WinUtils::utf8ToWstring(
+        PinFileNamingPolicy::buildPinExportFilename(
+            noteUtf8,
+            cfg.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}"),
+            cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}"),
+            "Tools3000", "png"));
 
     tools3000::core::FileDialogRequest req;
     req.mode = tools3000::core::FileDialogMode::SaveFile;
@@ -3974,7 +3986,7 @@ bool PinWindow::startDragOutFile() {
         exportImg = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(displayImg);
     }
 
-    const bool dropped = PinOleDragDrop::startImageFileDrag(exportImg, existingFile);
+    const bool dropped = PinOleDragDrop::startImageFileDrag(exportImg, existingFile, m_noteUtf8);
     LOG_INFO("PinWindow: OLE file drag completed (accepted={})", dropped ? "true" : "false");
     return dropped;
 }

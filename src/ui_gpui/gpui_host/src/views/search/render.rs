@@ -73,6 +73,24 @@ impl Render for SearchAppView {
             ));
         }
 
+        // 消费 `search.browseLocalLaunchTarget` 异步选中的目标路径并回填至本地启动项编辑弹窗
+        if let Some(picked_target) = self.pending_pitem_target_from_picker.take() {
+            let derived_title = derive_pinned_title_from_target(&picked_target);
+            self.pitem_target_input
+                .update(cx, |st, cx| st.set_value(picked_target.clone(), window, cx));
+            if self.pitem_title_input.read(cx).value().trim().is_empty()
+                && !derived_title.is_empty()
+            {
+                self.pitem_title_input
+                    .update(cx, |st, cx| st.set_value(derived_title, window, cx));
+            }
+            if let Some(ref mut modal) = self.pinned_item_editor_modal {
+                let is_dir = std::path::Path::new(&picked_target).is_dir();
+                modal.is_directory = is_dir;
+                modal.kind = infer_pinned_item_kind(&picked_target, is_dir);
+            }
+        }
+
         // 消费搜索框文件夹选择器异步返回的目录作用域并立即聚焦输入框
         if let Some(picked_dir) = self.pending_scope_from_picker.take() {
             let dir_lbl = folder_scope_display_label(&picked_dir);
@@ -331,6 +349,8 @@ impl Render for SearchAppView {
                 this.handle_column_reorder_move(ev, cx);
                 this.handle_category_drag_move(ev, cx);
                 this.handle_result_order_drag_move(ev, cx);
+                this.handle_home_section_drag_move(ev, cx);
+                this.handle_pinned_item_card_drag_move(ev, cx);
                 this.handle_vscroll_drag_move(ev, cx);
                 this.handle_hscroll_drag_move(ev, cx);
             }))
@@ -341,6 +361,8 @@ impl Render for SearchAppView {
                     this.finish_column_reorder(cx);
                     this.finish_category_drag(window, cx);
                     this.finish_result_order_drag(cx);
+                    this.finish_home_section_drag(cx);
+                    this.finish_pinned_item_card_drag(cx);
                     this.finish_vscroll_drag(cx);
                     this.finish_hscroll_drag(cx);
                 }),
@@ -352,6 +374,8 @@ impl Render for SearchAppView {
                     this.finish_column_reorder(cx);
                     this.finish_category_drag(window, cx);
                     this.finish_result_order_drag(cx);
+                    this.finish_home_section_drag(cx);
+                    this.finish_pinned_item_card_drag(cx);
                     this.finish_vscroll_drag(cx);
                     this.finish_hscroll_drag(cx);
                 }),
@@ -1450,6 +1474,9 @@ impl Render for SearchAppView {
             .when_some(self.last_excluded_undo_path.clone(), |col, p| {
                 col.child(self.render_exclude_undo_banner(&p, pal, cx))
             })
+            .when_some(self.last_excluded_undo_file_pattern.clone(), |col, rule| {
+                col.child(self.render_file_exclude_undo_banner(&rule, pal, cx))
+            })
             // 7. 高信息密度可交互底部状态栏（多语言 + RTL 镜像 + 长语种弹性换行防重叠 + UI 缩放同步）
             .child(
                 desktop_status_bar(pal)
@@ -1677,6 +1704,9 @@ impl Render for SearchAppView {
             .when_some(self.context_menu.clone(), |root, menu| {
                 root.child(self.render_context_menu_overlay(&menu, pal, cx))
             })
+            .when_some(self.pinned_item_ctx_menu.clone(), |root, menu| {
+                root.child(self.render_pinned_item_context_menu(&menu, pal, cx))
+            })
             .when_some(self.column_menu.clone(), |root, menu| {
                 root.child(self.render_column_menu_overlay(&menu, vp_h, pal, cx))
             })
@@ -1701,6 +1731,9 @@ impl Render for SearchAppView {
             .when_some(self.pinned_editor_modal.clone(), |root, modal| {
                 root.child(self.render_pinned_editor_modal(&modal, pal, cx))
             })
+            .when_some(self.pinned_item_editor_modal.clone(), |root, modal| {
+                root.child(self.render_pinned_item_editor_modal(&modal, pal, cx))
+            })
             .when_some(self.column_manager_modal.clone(), |root, modal| {
                 root.child(self.render_column_manager_modal(&modal, pal, cx))
             })
@@ -1719,6 +1752,9 @@ impl Render for SearchAppView {
             })
             .when(self.result_order_drag.is_some(), |root| {
                 root.child(self.render_result_order_drag_scrim(window, pal, cx))
+            })
+            .when(self.home_section_drag.is_some(), |root| {
+                root.child(self.render_home_section_drag_scrim(pal, cx))
             })
             .when(self.vscroll_drag.is_some(), |root| {
                 root.child(self.render_vscroll_drag_scrim(cx))

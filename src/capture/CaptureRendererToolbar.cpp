@@ -276,6 +276,13 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             if (button.command == ToolbarCommand::ToggleBeautyShell) {
                 isActiveTool = state.beautyShell.enabled;
             }
+            if (button.command == ToolbarCommand::ToggleCaptureWatermark) {
+                isActiveTool = tools3000::core::ConfigManager::instance().get<bool>("/capture/watermark/enabled", false);
+            }
+            if (button.command == ToolbarCommand::ScrollCapture &&
+                state.dropdownMenu.type == DropdownType::ScrollCaptureMode) {
+                isActiveTool = true;
+            }
             if (button.command == ToolbarCommand::SideCycleAspectRatio) {
                 isActiveTool = (state.aspectRatio != AspectRatioPreset::Free);
             }

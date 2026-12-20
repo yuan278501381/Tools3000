@@ -1917,6 +1917,7 @@ fn execute_quick_add_todo_json(payload: &Value) -> Result<(), String> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
+        ..Default::default()
     };
     let mut store =
         tools3000_todo_engine::TodoStore::open(tools3000_todo_engine::TodoStore::default_data_dir())?;

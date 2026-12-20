@@ -11,7 +11,9 @@
 //   - 完整保留 TodoStore WAL 持久化、Markdown 导出及 Microsoft To Do 四格式双通道无损导入。
 // ─────────────────────────────────────────────────────────────────────────────
 
+pub mod ai_panel;
 pub mod detail_pane;
+pub mod ledger_view;
 pub mod popovers;
 pub mod quick_add;
 pub mod reminder_popup;
@@ -43,9 +45,9 @@ use tools3000_todo_engine::import_export::{
 };
 use tools3000_todo_engine::{
     export_list_to_plain_text, export_list_to_printable_html, export_to_markdown,
-    normalize_line_breaks, now_unix_ms, today_iso_date, DueUrgency, QuickAddParams,
-    RecurrenceRule, TodoList, TodoSortBy, TodoStore, TodoTask, LIST_ALL, LIST_ASSIGNED,
-    LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    normalize_line_breaks, now_unix_ms, today_iso_date, DueUrgency, RecurrenceRule, TodoList,
+    TodoSortBy, TodoStore, TodoTask, LIST_ALL, LIST_ASSIGNED, LIST_ATTENTION, LIST_COMPLETED,
+    LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 
 use self::detail_pane::{
@@ -235,6 +237,8 @@ pub(super) enum AsyncTodoOutcome {
     AttachmentsPicked(String, Vec<String>),
     ClipboardAttachmentSaved(String, String, Vec<String>),
     ThemeImagePicked(String, String),
+    AiParseFinished(ai_panel::AiParseOutcome),
+    AiBreakdownFinished(ai_panel::AiBreakdownOutcome),
     ToastNotice(String),
     ToastError(String),
 }
@@ -349,6 +353,8 @@ pub struct TodoAppView {
     pub(super) move_list_search_input: Entity<InputState>,
     pub(super) rem_date_input: Entity<InputState>,
     pub(super) rem_time_input: Entity<InputState>,
+    pub(super) ai_state: ai_panel::TodoAiState,
+    pub(super) ledger_state: ledger_view::TodoLedgerUiState,
     pub(super) detail_sync_dirty: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -432,8 +438,10 @@ impl TodoAppView {
             st.set_value(init_rem_time_str, window, cx);
             st
         });
-
+        let ledger_state = ledger_view::TodoLedgerUiState::new(window, cx);
         let mut subs = Vec::new();
+        subs.push(cx.observe(&new_task_input, |_, _, cx| cx.notify()));
+        ledger_state.attach_subscriptions(window, cx, &mut subs);
         subs.push(cx.subscribe_in(
             &search_input,
             window,
@@ -670,7 +678,7 @@ impl TodoAppView {
                 {
                     let raw = view.new_task_input.read(cx).value().trim().to_string();
                     if !raw.is_empty() {
-                        if view.add_new_task(&raw) {
+                        if view.add_new_task_smart(&raw, cx) {
                             view.new_task_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));
                         }
@@ -914,6 +922,8 @@ impl TodoAppView {
             move_list_search_input,
             rem_date_input,
             rem_time_input,
+            ai_state: ai_panel::TodoAiState::default(),
+            ledger_state,
             detail_sync_dirty,
             _subscriptions: subs,
         };
@@ -969,6 +979,7 @@ impl TodoAppView {
         self.move_list_search_input.update(cx, |s, cx| {
             s.set_placeholder(i18n::tr_zh("搜索目标清单..."), window, cx);
         });
+        self.ledger_state.refresh_placeholders(window, cx);
     }
 
     fn normalize_view_id(raw: Option<&str>) -> String {
@@ -980,6 +991,7 @@ impl TodoAppView {
             "important" => LIST_IMPORTANT.to_string(),
             "planned" => LIST_PLANNED.to_string(),
             "assigned" | "delegated" => LIST_ASSIGNED.to_string(),
+            "attention" | "alerts" | "blocked" => LIST_ATTENTION.to_string(),
             "all" => LIST_ALL.to_string(),
             "tasks" | "inbox" => LIST_TASKS.to_string(),
             "completed" => LIST_COMPLETED.to_string(),
@@ -1016,6 +1028,7 @@ impl TodoAppView {
             || self.move_list_search_input.focus_handle(cx).is_focused(window)
             || self.rem_date_input.focus_handle(cx).is_focused(window)
             || self.rem_time_input.focus_handle(cx).is_focused(window)
+            || self.ledger_state.is_focused(window, cx)
     }
 
     pub fn set_appearance(
@@ -1081,8 +1094,8 @@ impl TodoAppView {
         }
         let is_builtin = matches!(
             self.active_view.as_str(),
-            LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL | LIST_TASKS
-                | LIST_COMPLETED
+            LIST_MY_DAY | LIST_IMPORTANT | LIST_ATTENTION | LIST_PLANNED | LIST_ASSIGNED
+                | LIST_ALL | LIST_TASKS | LIST_COMPLETED
         );
         if !is_builtin
             && !self
@@ -1466,6 +1479,8 @@ impl TodoAppView {
                         Err(e) => self.report_store_error(&e),
                     }
                 }
+                AsyncTodoOutcome::AiParseFinished(out) => self.apply_ai_parse_outcome(out),
+                AsyncTodoOutcome::AiBreakdownFinished(out) => self.apply_ai_breakdown_outcome(out),
                 AsyncTodoOutcome::ToastNotice(msg) => {
                     self.status_notice = Some(msg);
                 }
@@ -1887,46 +1902,6 @@ impl TodoAppView {
         cx.notify();
     }
 
-    fn add_new_task(&mut self, title: &str) -> bool {
-        let normalized_title = title.replace("\r\n", "\n").replace('\r', "\n");
-        let list_id = match self.active_view.as_str() {
-            LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL
-            | LIST_COMPLETED => LIST_TASKS.to_string(),
-            other => other.to_string(),
-        };
-        let params = QuickAddParams {
-            title: normalized_title,
-            list_id,
-            in_my_day: self.active_view == LIST_MY_DAY,
-            important: self.active_view == LIST_IMPORTANT,
-            due_date: if self.active_view == LIST_PLANNED {
-                today_iso_date()
-            } else {
-                String::new()
-            },
-            assignee: if self.active_view == LIST_ASSIGNED {
-                i18n::tr_zh_str("待指派")
-            } else {
-                String::new()
-            },
-            ..Default::default()
-        };
-        match self.store.add_task(params) {
-            Ok(task) => {
-                let summary = task.title.lines().next().unwrap_or(&task.title);
-                self.status_notice = Some(i18n::tr_zh_fmt_str(
-                    "已创建任务「{{title}}」",
-                    &[("title", summary)],
-                ));
-                true
-            }
-            Err(e) => {
-                self.report_store_error(&e);
-                false
-            }
-        }
-    }
-
     fn select_task(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // 先释放旧输入框焦点，确保原详情框在旧任务 ID 上安全完成 Blur 落盘而不污染新任务
         if self.is_any_text_input_focused(window, cx) {
@@ -1957,6 +1932,7 @@ impl TodoAppView {
         match self.active_view.as_str() {
             LIST_MY_DAY => (i18n::tr_zh_str("我的一天"), "sun"),
             LIST_IMPORTANT => (i18n::tr_zh_str("重要"), "star"),
+            LIST_ATTENTION => (i18n::tr_zh_str("异常与待定"), "circle-alert"),
             LIST_PLANNED => (i18n::tr_zh_str("已计划"), "calendar"),
             LIST_ASSIGNED => (i18n::tr_zh_str("委派跟进"), "user-check"),
             LIST_ALL => (i18n::tr_zh_str("全部任务"), "layout-grid"),
@@ -2639,9 +2615,10 @@ impl TodoAppView {
     ) -> impl IntoElement {
         let rtl = is_rtl();
         let counts = self.store.smart_counts();
-        let smart_items: [(&str, SharedString, &str, usize); 7] = [
+        let smart_items: [(&str, SharedString, &str, usize); 8] = [
             (LIST_MY_DAY, i18n::tr_zh("我的一天"), "sun", counts.my_day),
             (LIST_IMPORTANT, i18n::tr_zh("重要"), "star", counts.important),
+            (LIST_ATTENTION, i18n::tr_zh("异常与待定"), "circle-alert", counts.attention),
             (LIST_PLANNED, i18n::tr_zh("已计划"), "calendar", counts.planned),
             (LIST_ASSIGNED, i18n::tr_zh("委派跟进"), "user-check", counts.assigned),
             (LIST_ALL, i18n::tr_zh("全部任务"), "layout-grid", counts.all_active),
@@ -3346,7 +3323,9 @@ impl TodoAppView {
             &task.recurrence_weekdays,
         );
 
-        let show_meta = due_urgency != DueUrgency::None
+        let work_badge = ledger_view::render_work_state_badge(task, pal);
+        let show_meta = work_badge.is_some()
+            || due_urgency != DueUrgency::None
             || rem_info.is_some()
             || has_assignee
             || steps_total > 0
@@ -3492,6 +3471,7 @@ impl TodoAppView {
                                         .gap(px(8.0))
                                         .flex_wrap()
                                         .items_center()
+                                        .children(work_badge)
                                         .when(
                                             task.in_my_day && self.active_view != LIST_MY_DAY,
                                             |row| {
@@ -4220,6 +4200,10 @@ impl Render for TodoAppView {
                     .when(self.import_panel_open, |col| {
                         col.child(self.render_import_panel(pal, cx))
                     })
+                    // #AI 智能批量解析确认面板
+                    .when(self.ai_state.parse_panel_open, |col| {
+                        col.child(self.render_ai_parse_panel(pal, cx))
+                    })
                     // 任务列表滚动区（点击列表空白区域自动释放输入框焦点回根容器，保障快捷键立即可用）
                     .child(
                         v_flex()
@@ -4515,12 +4499,13 @@ impl Render for TodoAppView {
                             list_theme.task_card_border
                         };
                         col.child(
-                            div()
+                            v_flex()
                                 .w_full()
                                 .flex_shrink_0()
                                 .px(px(if use_drawer_nav { 12.0 } else { 18.0 }))
                                 .pt(px(6.0))
                                 .pb(px(if self.compact_topmost { 12.0 } else { 14.0 }))
+                                .children(self.render_bottom_nlp_preview(pal, cx))
                                 .child(
                                     h_dir()
                                         .w_full()
@@ -4576,7 +4561,7 @@ impl Render for TodoAppView {
                                                         });
                                                         cx.notify();
                                                     } else {
-                                                        if this.add_new_task(&trimmed) {
+                                                        if this.add_new_task_smart(&trimmed, cx) {
                                                             this.new_task_input.update(cx, |s, cx| {
                                                                 s.set_value("", window, cx);
                                                             });

@@ -213,6 +213,16 @@ public:
     /// 原生 OLE 拖出贴图图片文件（拖入微信/QQ/浏览器/资源管理器；动图贴图直接拖出原 GIF）
     bool startDragOutFile();
 
+    /// 贴图自定义备注（保存/拖出优先按备注命名，并通过 EventBus 与剪贴板双向同步）
+    const std::string& noteUtf8() const noexcept { return m_noteUtf8; }
+    void setNoteUtf8(std::string_view noteUtf8, bool broadcastSync = true);
+    void setNoteOrigin(uint64_t clipboardItemId, std::string imageContentHash,
+                       std::string_view initialNoteUtf8, bool broadcastSync = false);
+    void openNoteEditor();
+    static void applySyncedNoteFromClipboard(uint64_t clipboardItemId,
+                                             std::string_view imageHash,
+                                             std::string_view noteUtf8);
+
     /// 贴图分组归属 (0 = 未分组, 1..32 = 第 1~32 组)
     int groupId() const noexcept { return m_groupId; }
     void setGroupId(int groupId);
@@ -884,6 +894,9 @@ private:
     std::vector<MarkupElement> m_markupElements;  // 1:1 原始像素空间下的独立可二次编辑矢量列表
     float m_cardCornerRadius = 0.0f;       // 微晶字签/色卡签基准像素圆角 (0 = 普通直角截图)
     std::wstring m_pinnedSourceText;       // 微晶字签/色卡签原始纯文本，支持零误差一键复制
+    std::string m_noteUtf8;                // 自定义备注（另存/拖出文件名 SSOT + 剪贴板双向同步）
+    uint64_t m_sourceClipboardItemId = 0;
+    std::string m_imageContentHash;
 
     // D2D & DirectWrite 缓存
     struct PinBitmapTile {
@@ -1031,6 +1044,9 @@ inline PinSessionSnapshot PinWindow::captureSessionSnapshotForStore(StoreT& stor
         item.gifPlaying = pin->m_gifPlaying;
         item.cardCornerRadius = pin->m_cardCornerRadius;
         item.ocrScriptMode = pin->m_ocrScriptModeOverride;
+        item.noteUtf8 = pin->m_noteUtf8;
+        item.sourceClipboardItemId = pin->m_sourceClipboardItemId;
+        item.imageContentHash = pin->m_imageContentHash;
         if (!pin->m_pinnedSourceText.empty()) {
             item.textContentUtf8 = tools3000::core::WinUtils::wstringToUtf8(pin->m_pinnedSourceText);
         }
@@ -1112,6 +1128,9 @@ inline size_t PinWindow::applyRestoredSessionFromStore(StoreT& store, PinSession
         if (!item.ocrScriptMode.empty()) {
             pin->m_ocrScriptModeOverride = item.ocrScriptMode;
         }
+        pin->m_noteUtf8 = item.noteUtf8;
+        pin->m_sourceClipboardItemId = item.sourceClipboardItemId;
+        pin->m_imageContentHash = item.imageContentHash;
 
         if (item.kind == PinSessionItemKind::Gif && !item.decodedGifFrames.empty()) {
             pin->m_gifFrames = std::move(item.decodedGifFrames);

@@ -442,6 +442,56 @@ inline std::string sanitizeExtension(std::string_view extension) {
     return cleaned + dotExt;
 }
 
+/// 另存为对话框默认文件名生成 SSOT (Issue #162)：
+/// 优先采用 saveAsTemplate；为空时回退 autoSaveTemplate；均为空或等于默认 "Tools3000_{datetime}" 且
+/// defaultPrefix != "Tools3000"（如长截图 "Tools3000_LongCapture"）时，自动生成 "<prefix>_{datetime}"
+/// 避免覆盖历史文件；用户自定义任意占位符模板时 100% 尊重用户规则。
+[[nodiscard]] inline std::string formatSaveAsCaptureFilename(
+    std::string_view configuredSaveAsTemplate,
+    std::string_view fallbackAutoSaveTemplate,
+    const FilenameTemplateContext& ctx,
+    std::string_view extension) {
+    using namespace filename_template_detail;
+    auto trimCopy = [](std::string_view sv) -> std::string {
+        while (!sv.empty() && isAsciiSpace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+        while (!sv.empty() && isAsciiSpace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+        return std::string(sv);
+    };
+
+    std::string effectiveTmpl = trimCopy(configuredSaveAsTemplate);
+    if (effectiveTmpl.empty()) {
+        effectiveTmpl = trimCopy(fallbackAutoSaveTemplate);
+    }
+    if (effectiveTmpl.empty() || effectiveTmpl == "Tools3000_{datetime}") {
+        const std::string prefix = ctx.defaultPrefix.empty() ? "Tools3000" : ctx.defaultPrefix;
+        effectiveTmpl = prefix + "_{datetime}";
+    }
+    return formatCaptureFilename(effectiveTmpl, ctx, extension);
+}
+
+/// 使用当前系统本地时间构造另存为默认文件名（UTF-8），供各另存为弹窗一行复用
+[[nodiscard]] inline std::string formatSaveAsCaptureFilenameNow(
+    std::string_view configuredSaveAsTemplate,
+    std::string_view fallbackAutoSaveTemplate,
+    std::string_view defaultPrefix,
+    std::string_view extension,
+    std::string_view appName = {},
+    std::string_view windowTitle = {}) {
+    const auto now = std::chrono::system_clock::now();
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+    const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+    std::tm lt{};
+    localtime_s(&lt, &tt);
+    FilenameTemplateContext ctx{};
+    ctx.localTime = lt;
+    ctx.milliseconds = static_cast<int>(ms.count());
+    ctx.appName = std::string(appName);
+    ctx.windowTitle = std::string(windowTitle);
+    ctx.sequenceNumber = nextDailySequenceNumber(&lt);
+    ctx.defaultPrefix = std::string(defaultPrefix);
+    return formatSaveAsCaptureFilename(configuredSaveAsTemplate, fallbackAutoSaveTemplate, ctx, extension);
+}
+
 /// 在目标目录中解析不重名文件路径：若目标文件已存在，依次在扩展名前追加 _2 / _3 ... 防止覆写
 [[nodiscard]] inline std::filesystem::path resolveUniqueCaptureFilePath(
     const std::filesystem::path& directory,

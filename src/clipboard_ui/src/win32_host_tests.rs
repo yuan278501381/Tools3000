@@ -422,8 +422,14 @@ fn hover_wheel_cursor_sync_and_modern_three_state_scrollbar_contracts_hold() {
 
     let list_src = include_str!("../ui/list_pane.slint");
     assert!(
-        list_src.contains("vertical-scrollbar-policy: ScrollBarPolicy.always-off;"),
-        "ClipListPane must replace Slint Fluent 2px hair-thin scrollbar with modern three-state custom scrollbar"
+        list_src.contains("list-view := Flickable") && !list_src.contains("list-view := ListView"),
+        "ClipListPane must use Route-B Flickable modulo-pinned virtual slot pool instead of Slint ListView"
+    );
+    assert!(
+        list_src.contains("for slot-idx in 48 : ClipListCard")
+            && list_src.contains("mod(slot-idx - mod(root.pool-start, 48) + 48, 48)")
+            && list_src.contains("!root.is-scrolling"),
+        "ClipListPane must keep 48 modulo-pinned slots with overscan and scroll-freeze hover guard"
     );
     assert!(
         list_src.contains("list-scrollbar := Rectangle"),

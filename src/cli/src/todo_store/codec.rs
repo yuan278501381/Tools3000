@@ -3,8 +3,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::types::{
-    ListViewPref, RecurrenceRule, TodoAttachment, TodoDatabase, TodoList, TodoListGroup,
-    TodoSortBy, TodoStep, TodoTask, WalRecord, LIST_TASKS,
+    LedgerKind, ListViewPref, RecurrenceRule, StepStatus, TaskLedgerEntry, TodoAttachment,
+    TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask, WalRecord, WorkState,
+    LIST_TASKS,
 };
 use crate::constants::TODO_SCHEMA_VERSION;
 use crate::json::JsonValue;
@@ -62,15 +63,103 @@ impl ListViewPref {
     }
 }
 
+impl TaskLedgerEntry {
+    pub fn from_json(v: &JsonValue) -> Option<Self> {
+        let id = v.get("id")?.as_str()?.to_string();
+        let step_id = v
+            .get("step_id")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty());
+        let artifacts = v
+            .get("artifacts")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let resolved_at = v.get("resolved_at").and_then(|x| x.as_i64());
+        Some(Self {
+            id,
+            step_id,
+            step_title_snapshot: json_str(v, "step_title_snapshot", ""),
+            kind: LedgerKind::from_str_loose(&json_str(v, "kind", "progress")),
+            actor: json_str(v, "actor", ""),
+            summary: json_str(v, "summary", ""),
+            detail: json_str(v, "detail", ""),
+            artifacts,
+            resolved: json_bool(v, "resolved", false),
+            resolved_at,
+            resolved_by: json_str(v, "resolved_by", ""),
+            created_at: json_i64(v, "created_at", 0),
+        })
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        let mut obj = JsonValue::object();
+        obj.insert("id", JsonValue::String(self.id.clone()));
+        obj.insert(
+            "step_id",
+            match &self.step_id {
+                Some(s) => JsonValue::String(s.clone()),
+                None => JsonValue::Null,
+            },
+        );
+        obj.insert(
+            "step_title_snapshot",
+            JsonValue::String(self.step_title_snapshot.clone()),
+        );
+        obj.insert("kind", JsonValue::String(self.kind.as_str().to_string()));
+        obj.insert("actor", JsonValue::String(self.actor.clone()));
+        obj.insert("summary", JsonValue::String(self.summary.clone()));
+        obj.insert("detail", JsonValue::String(self.detail.clone()));
+        obj.insert(
+            "artifacts",
+            JsonValue::Array(
+                self.artifacts
+                    .iter()
+                    .map(|a| JsonValue::String(a.clone()))
+                    .collect(),
+            ),
+        );
+        obj.insert("resolved", JsonValue::Bool(self.resolved));
+        obj.insert(
+            "resolved_at",
+            match self.resolved_at {
+                Some(ts) => JsonValue::Int(ts),
+                None => JsonValue::Null,
+            },
+        );
+        obj.insert("resolved_by", JsonValue::String(self.resolved_by.clone()));
+        obj.insert("created_at", JsonValue::Int(self.created_at));
+        obj
+    }
+}
+
 impl TodoStep {
     pub fn from_json(v: &JsonValue) -> Option<Self> {
         let id = v.get("id")?.as_str()?.to_string();
         let title = v.get("title")?.as_str()?.to_string();
         let completed = json_bool(v, "completed", false);
+        let status = match v.get("status").and_then(|x| x.as_str()) {
+            Some(raw) => StepStatus::from_str_loose(raw),
+            None => {
+                if completed {
+                    StepStatus::Done
+                } else {
+                    StepStatus::Todo
+                }
+            }
+        };
         Some(Self {
             id,
             title,
             completed,
+            status,
+            status_summary: json_str(v, "status_summary", ""),
+            updated_at: json_i64(v, "updated_at", 0),
         })
     }
 
@@ -79,6 +168,15 @@ impl TodoStep {
         obj.insert("id", JsonValue::String(self.id.clone()));
         obj.insert("title", JsonValue::String(self.title.clone()));
         obj.insert("completed", JsonValue::Bool(self.completed));
+        obj.insert(
+            "status",
+            JsonValue::String(self.status.as_str().to_string()),
+        );
+        obj.insert(
+            "status_summary",
+            JsonValue::String(self.status_summary.clone()),
+        );
+        obj.insert("updated_at", JsonValue::Int(self.updated_at));
         obj
     }
 }
@@ -232,13 +330,29 @@ impl TodoTask {
             .and_then(|x| x.as_array())
             .map(TodoAttachment::from_json_seq)
             .unwrap_or_default();
+        let completed = json_bool(v, "completed", false);
+        let work_state = match v.get("work_state").and_then(|x| x.as_str()) {
+            Some(raw) => WorkState::from_str_loose(raw),
+            None => {
+                if completed {
+                    WorkState::Done
+                } else {
+                    WorkState::Todo
+                }
+            }
+        };
+        let ledger = v
+            .get("ledger")
+            .and_then(|x| x.as_array())
+            .map(|arr| arr.iter().filter_map(TaskLedgerEntry::from_json).collect())
+            .unwrap_or_default();
 
         Some(Self {
             id,
             list_id,
             title,
             note: json_str(v, "note", ""),
-            completed: json_bool(v, "completed", false),
+            completed,
             important: json_bool(v, "important", false),
             in_my_day: json_bool(v, "in_my_day", false),
             my_day_date: json_str(v, "my_day_date", ""),
@@ -258,6 +372,11 @@ impl TodoTask {
             completed_at,
             position: json_str(v, "position", ""),
             attachments,
+            work_state,
+            ledger,
+            last_report_summary: json_str(v, "last_report_summary", ""),
+            last_report_actor: json_str(v, "last_report_actor", ""),
+            last_report_at: json_i64(v, "last_report_at", 0),
         })
     }
 
@@ -332,6 +451,23 @@ impl TodoTask {
                     .collect(),
             ),
         );
+        obj.insert(
+            "work_state",
+            JsonValue::String(self.work_state.as_str().to_string()),
+        );
+        obj.insert(
+            "ledger",
+            JsonValue::Array(self.ledger.iter().map(TaskLedgerEntry::to_json).collect()),
+        );
+        obj.insert(
+            "last_report_summary",
+            JsonValue::String(self.last_report_summary.clone()),
+        );
+        obj.insert(
+            "last_report_actor",
+            JsonValue::String(self.last_report_actor.clone()),
+        );
+        obj.insert("last_report_at", JsonValue::Int(self.last_report_at));
         obj
     }
 }

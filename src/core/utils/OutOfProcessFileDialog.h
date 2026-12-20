@@ -45,6 +45,8 @@ struct FileDialogRequest {
     std::vector<FileDialogFilterSpec> filters;
     uint32_t initialFilterIndex = 1; // 1-based, 与 COMDLG_FILTERSPEC / OPENFILENAMEW 对齐
     bool dontAddToRecent = true;
+    /// false 时挂载 FOS_NODEREFERENCELINKS，选择 .lnk 快捷方式时原样保留 .lnk 路径不解引用目标 exe
+    bool dereferenceLinks = true;
 
     // 仅用于自动化端到端单测：非空时在子进程内验证完 STA COM 环境后直接返回该路径，不阻塞人工点击
     std::filesystem::path autoSelectPathForTest;

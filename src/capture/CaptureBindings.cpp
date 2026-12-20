@@ -31,6 +31,7 @@ constexpr Command items[] = {
     {Shot,"scroll",L"长截图",L"Scroll capture",CaptureActionShortcutDefaults::kScrollCapture,"/capture/shortcutScrollCapture"},
     {Shot,"record",L"区域录屏",L"Record region","","/capture/keys/record"},
     {Shot,"beauty",L"美化外壳",L"Frame","B","/capture/keys/beauty"},
+    {Shot,"watermark",L"截图水印",L"Watermark","","/capture/keys/watermark"},
     {Shot,"copy",L"复制",L"Copy","Ctrl+C","/capture/keys/copy"},
     {Shot,"save",L"另存为",L"Save as","Ctrl+S","/capture/keys/save"},
     {Shot,"quick",L"快速保存",L"Quick save","Ctrl+Shift+S","/capture/keys/quick"},

@@ -88,6 +88,7 @@
 #include "core/utils/SessionIsolation.h"
 #include "core/ipc/AutoStartPolicy.h"
 #include "tray/TrayIcon.h"
+#include "ui/ExplorerTypeToSearchBridge.h"
 #include "ui/IClipboardPopupHost.h"
 #include "ui/SlintClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
@@ -2108,6 +2109,7 @@ void initializeSubsystems(HWND hwnd) {
         g_searchFeatureEnabled.store(searchEnabledAtLaunch, std::memory_order_release);
         tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", searchEnabledAtLaunch);
         tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", searchEnabledAtLaunch);
+        tools3000::ui::ExplorerTypeToSearchBridge::instance().install(searchEnabledAtLaunch);
 
         const tools3000::core::HotkeyDef searchFallback{tools3000::core::ModKey::Alt, VK_SPACE};
         const auto searchText = tools3000::core::ConfigManager::instance().get<std::string>(

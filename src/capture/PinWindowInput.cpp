@@ -92,6 +92,7 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.isAnimatedGif = self->isAnimatedGif();
     snap.isGifPlaying = self->isGifPlaying();
     snap.isCropMode = self->isCropMode();
+    snap.noteUtf8 = self->noteUtf8();
     snap.allPinsHidden = PinWindow::isAllHidden();
     {
         const std::string configuredHideAll = tools3000::core::ConfigManager::instance().get<std::string>(
@@ -195,9 +196,10 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
         case PinMenuAction::SetOcrScriptMode:
             self->setOcrScriptModeOverride(PinOcrScriptParam::toModeString(cmd.param));
             break;
+        case PinMenuAction::EditNote: self->openNoteEditor(); break;
         case PinMenuAction::SaveImage:
             if (hwnd && IsWindow(hwnd)) {
-                savePinnedImage(hwnd, self->activeDisplayImage());
+                savePinnedImage(hwnd, self->activeDisplayImage(), self->noteUtf8());
             }
             break;
         case PinMenuAction::ResetScale:
@@ -777,9 +779,10 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
         case kPinBtnCopy:
             copyPinImageWithFeedback();
             break;
+        case kPinBtnNote: openNoteEditor(); break;
         case kPinBtnSave:
             if (m_hwnd && IsWindow(m_hwnd)) {
-                savePinnedImage(m_hwnd, activeDisplayImage());
+                savePinnedImage(m_hwnd, activeDisplayImage(), m_noteUtf8);
             }
             break;
         case kPinBtnCrop:
@@ -1370,6 +1373,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
                 return 0;
             }
+            if (!ctrl && !alt && !shift && wParam == VK_F2) { self->openNoteEditor(); return 0; }
             if (!ctrl && !alt && !shift && wParam == 'K' && !self->m_folded) {
                 self->startCropMode();
                 return 0;
@@ -1477,7 +1481,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     }
                     return 0;
                 case PinShortcutAction::SaveImage:
-                    savePinnedImage(hwnd, self->activeDisplayImage());
+                    savePinnedImage(hwnd, self->activeDisplayImage(), self->noteUtf8());
                     return 0;
                 case PinShortcutAction::HistoryPrev: {
                     const int totalHist = CaptureHistory::instance().count();

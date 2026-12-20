@@ -88,6 +88,7 @@ enum class CaptureIconId {
     PropRainbowWheel,
     PropQrCode,
     ToolBeautyShell,
+    ToolWatermark,
     PropAspectRatio,
     PropNumberSquare,
     PropMagnifierSquare,

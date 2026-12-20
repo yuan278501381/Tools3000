@@ -19,6 +19,8 @@
 #define NOMINMAX
 #endif
 
+#include "capture/PinFileNamingPolicy.h"
+#include "core/utils/WinUtils.h"
 #include <windows.h>
 #include <ole2.h>
 #include <shlobj.h>
@@ -320,13 +322,13 @@ inline void cleanupExpiredDragOutFiles(const std::filesystem::path& dir) noexcep
          !ec && it != std::filesystem::directory_iterator();
          it.increment(ec)) {
         std::error_code itemEc;
-        if (!it->is_regular_file(itemEc) || itemEc) continue;
-        const std::wstring name = it->path().filename().wstring();
-        if (name.rfind(L"Tools3000_Pin_", 0) != 0) continue;
         const auto mtime = it->last_write_time(itemEc);
-        if (itemEc) continue;
-        if (now > mtime && (now - mtime) > kMaxAge) {
+        if (itemEc || !(now > mtime && (now - mtime) > kMaxAge)) continue;
+        const std::wstring name = it->path().filename().wstring();
+        if (it->is_regular_file(itemEc) && !itemEc && name.rfind(L"Tools3000_Pin_", 0) == 0) {
             std::filesystem::remove(it->path(), itemEc);
+        } else if (it->is_directory(itemEc) && !itemEc && name.rfind(L"n_", 0) == 0) {
+            std::filesystem::remove_all(it->path(), itemEc);
         }
     }
 }
@@ -340,7 +342,8 @@ public:
     /// 若 preferredExistingFile 指向已存在的有效文件（例如 GIF 动图源文件），零拷贝直接复用；
     /// 否则无损编码为 PNG 写入 %TEMP%\Tools3000\DragOut\Tools3000_Pin_<timestamp>_<seq>.png
     static std::wstring writeTempPinDragFile(const cv::Mat& bgrOrBgraImage,
-                                             std::wstring_view preferredExistingFile = {}) {
+                                             std::wstring_view preferredExistingFile = {},
+                                             std::string_view preferredNoteUtf8 = {}) {
         if (!preferredExistingFile.empty()) {
             std::error_code ec;
             const std::filesystem::path existingPath(preferredExistingFile);
@@ -372,7 +375,7 @@ public:
             return {};
         }
 
-        // 惰性清理超过 2 小时的历史临时拖拽图片，防止磁盘堆积
+        // 惰性清理超过 2 小时的历史临时拖拽图片与备注子目录，防止磁盘堆积
         detail::cleanupExpiredDragOutFiles(dragDir);
 
         static std::atomic<uint64_t> s_seq{0};
@@ -381,9 +384,23 @@ public:
                                std::chrono::system_clock::now().time_since_epoch())
                                .count();
 
-        const std::wstring fileName =
-            L"Tools3000_Pin_" + std::to_wstring(nowMs) + L"_" + std::to_wstring(seq) + L".png";
-        const std::filesystem::path fullPath = dragDir / fileName;
+        std::filesystem::path fullPath;
+        const std::string safeNote = PinFileNamingPolicy::sanitizeNoteForFilename(preferredNoteUtf8);
+        if (!safeNote.empty()) {
+            // 有备注时落盘至独立序列子目录 %TEMP%\Tools3000\DragOut\n_<ts>_<seq>\<备注>.png，
+            // 让拖入微信/QQ/资源管理器/浏览器的文件名保持纯粹备注名且永不撞名覆盖！
+            const std::filesystem::path subDir =
+                dragDir / (L"n_" + std::to_wstring(nowMs) + L"_" + std::to_wstring(seq));
+            std::filesystem::create_directories(subDir, ec);
+            if (!ec) {
+                fullPath = subDir / (tools3000::core::WinUtils::utf8ToWstring(safeNote) + L".png");
+            }
+        }
+        if (fullPath.empty()) {
+            const std::wstring fileName =
+                L"Tools3000_Pin_" + std::to_wstring(nowMs) + L"_" + std::to_wstring(seq) + L".png";
+            fullPath = dragDir / fileName;
+        }
 
         std::vector<uint8_t> pngBytes;
         try {
@@ -404,8 +421,9 @@ public:
     /// 发起原生 Windows OLE 文件拖拽会话（拖入微信/QQ/浏览器/资源管理器等）
     /// 返回 true 表示目标成功接受了拖拽投递
     static bool startImageFileDrag(const cv::Mat& image,
-                                   std::wstring_view existingFilePath = {}) {
-        const std::wstring filePath = writeTempPinDragFile(image, existingFilePath);
+                                   std::wstring_view existingFilePath = {},
+                                   std::string_view preferredNoteUtf8 = {}) {
+        const std::wstring filePath = writeTempPinDragFile(image, existingFilePath, preferredNoteUtf8);
         if (filePath.empty()) {
             return false;
         }
@@ -429,13 +447,15 @@ public:
 
 /// 命名空间级便捷自由函数转发
 inline std::wstring writeTempPinDragFile(const cv::Mat& bgrOrBgraImage,
-                                         std::wstring_view preferredExistingFile = {}) {
-    return PinOleDragDrop::writeTempPinDragFile(bgrOrBgraImage, preferredExistingFile);
+                                         std::wstring_view preferredExistingFile = {},
+                                         std::string_view preferredNoteUtf8 = {}) {
+    return PinOleDragDrop::writeTempPinDragFile(bgrOrBgraImage, preferredExistingFile, preferredNoteUtf8);
 }
 
 inline bool startImageFileDrag(const cv::Mat& image,
-                               std::wstring_view existingFilePath = {}) {
-    return PinOleDragDrop::startImageFileDrag(image, existingFilePath);
+                               std::wstring_view existingFilePath = {},
+                               std::string_view preferredNoteUtf8 = {}) {
+    return PinOleDragDrop::startImageFileDrag(image, existingFilePath, preferredNoteUtf8);
 }
 
 } // namespace tools3000::capture

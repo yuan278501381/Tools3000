@@ -187,6 +187,12 @@ bool makePrimaryButtonSpecForId(std::string_view id,
                LineStyle::Solid, ArrowStyle::Standard, state.beautyShell.enabled, false, false, sepBefore};
         return true;
     }
+    if (id == "watermark") {
+        const bool wmOn = tools3000::core::ConfigManager::instance().get<bool>("/capture/watermark/enabled", false);
+        out = {ToolbarCommand::ToggleCaptureWatermark, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, wmOn, false, false, sepBefore};
+        return true;
+    }
     if (id == "copy") {
         out = {ToolbarCommand::Copy, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
                LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};

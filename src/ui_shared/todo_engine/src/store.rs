@@ -10,11 +10,13 @@
 //   - 启动自愈: 加载 todo.db.json 后重放 todo.wal.jsonl 中未压实事务，极端断电 0 丢失
 // ─────────────────────────────────────────────────────────────────────────────
 
+use crate::ledger::{attention_priority, recompute_task_rollup, task_needs_attention};
 use crate::model::{
     extract_hashtags, normalize_line_breaks, now_unix_ms, now_utc_rfc3339, parse_reminder_unix_ms,
     shift_reminder_for_next_due, today_iso_date, ListViewPref, RecurrenceRule, SmartCounts,
-    TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask,
-    LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    StepStatus, TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep,
+    TodoTask, WorkState, LIST_ALL, LIST_ASSIGNED, LIST_ATTENTION, LIST_COMPLETED, LIST_IMPORTANT,
+    LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -357,7 +359,7 @@ pub(crate) fn next_unique_id(prefix: &str) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum WalRecord {
+pub(crate) enum WalRecord {
     UpsertGroup {
         group: TodoListGroup,
     },
@@ -398,6 +400,11 @@ pub struct QuickAddParams {
     pub in_my_day: bool,
     pub due_date: String,
     pub reminder_at: String,
+    pub recurrence: RecurrenceRule,
+    pub recurrence_interval: u32,
+    pub recurrence_weekdays: Vec<u8>,
+    pub extra_tags: Vec<String>,
+    pub steps: Vec<String>,
     pub assignee: String,
     pub attached_path: String,
     pub source_app: String,
@@ -701,7 +708,7 @@ impl TodoStore {
 
     /// 原子事务写入口：持锁 -> 检测外部磁盘变更并先重载合并 -> 在最新状态上执行变更 -> 落盘 WAL / 压实 -> 提交内存。
     /// 失败时绝不污染 `self.db`，根治跨进程 Lost Update 与内存/磁盘分裂。
-    fn with_write_tx<T>(
+    pub(crate) fn with_write_tx<T>(
         &mut self,
         op: impl FnOnce(&mut TodoDatabase) -> Result<(T, Vec<WalRecord>), String>,
     ) -> Result<T, String> {
@@ -993,6 +1000,8 @@ impl TodoStore {
                         id: next_unique_id("step"),
                         title: s.title,
                         completed: s.completed,
+                        status: if s.completed { StepStatus::Done } else { StepStatus::Todo },
+                        ..Default::default()
                     })
                     .collect();
                 let copied_atts = src
@@ -1149,7 +1158,7 @@ impl TodoStore {
         let (resolved_list, auto_my_day, auto_important) = match params.list_id.as_str() {
             "" | LIST_MY_DAY => (LIST_TASKS.to_string(), true, params.important),
             LIST_IMPORTANT => (LIST_TASKS.to_string(), params.in_my_day, true),
-            LIST_PLANNED | LIST_ASSIGNED | LIST_ALL | LIST_COMPLETED | LIST_TASKS => {
+            LIST_PLANNED | LIST_ASSIGNED | LIST_ATTENTION | LIST_ALL | LIST_COMPLETED | LIST_TASKS => {
                 (LIST_TASKS.to_string(), params.in_my_day, params.important)
             }
             custom => (custom.to_string(), params.in_my_day, params.important),
@@ -1171,6 +1180,33 @@ impl TodoStore {
             ));
         }
 
+        let mut tags = extract_hashtags(clean_title);
+        for extra in &params.extra_tags {
+            let clean = extra.trim().trim_start_matches('#');
+            if !clean.is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(clean)) {
+                tags.push(clean.to_string());
+            }
+        }
+        let steps: Vec<TodoStep> = params
+            .steps
+            .iter()
+            .filter_map(|s| {
+                let st = s.trim();
+                if st.is_empty() {
+                    None
+                } else {
+                    Some(TodoStep {
+                        id: next_unique_id("step"),
+                        title: st.to_string(),
+                        completed: false,
+                        status: StepStatus::Todo,
+                        status_summary: String::new(),
+                        updated_at: now,
+                    })
+                }
+            })
+            .collect();
+
         let task = TodoTask {
             id: next_unique_id("task"),
             list_id: resolved_list,
@@ -1183,12 +1219,12 @@ impl TodoStore {
             due_date,
             reminder_at: params.reminder_at.trim().to_string(),
             reminder_dismissed_at: String::new(),
-            recurrence: RecurrenceRule::None,
-            recurrence_interval: 1,
-            recurrence_weekdays: Vec::new(),
+            recurrence: params.recurrence,
+            recurrence_interval: params.recurrence_interval.max(1),
+            recurrence_weekdays: params.recurrence_weekdays,
             assignee: params.assignee.trim().to_string(),
-            steps: Vec::new(),
-            tags: extract_hashtags(clean_title),
+            steps,
+            tags,
             attached_path: params.attached_path,
             source_app: params.source_app,
             created_at: now,
@@ -1196,6 +1232,11 @@ impl TodoStore {
             completed_at: None,
             position: now_utc_rfc3339(),
             attachments,
+            work_state: WorkState::Todo,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         };
         self.with_write_tx(|db| {
             let rec = WalRecord::UpsertTask { task: task.clone() };
@@ -1217,6 +1258,7 @@ impl TodoStore {
             db.tasks[idx].completed = next_completed;
             db.tasks[idx].updated_at = now;
             db.tasks[idx].completed_at = if next_completed { Some(now) } else { None };
+            recompute_task_rollup(&mut db.tasks[idx]);
             let updated = db.tasks[idx].clone();
             let mut records = vec![WalRecord::UpsertTask {
                 task: updated.clone(),
@@ -1609,7 +1651,11 @@ impl TodoStore {
                 id: next_unique_id("step"),
                 title: clean_owned,
                 completed: false,
+                status: StepStatus::Todo,
+                status_summary: String::new(),
+                updated_at: now_unix_ms(),
             });
+            recompute_task_rollup(task);
             task.updated_at = now_unix_ms();
             let cloned = task.clone();
             Ok((
@@ -1627,8 +1673,50 @@ impl TodoStore {
                 return Ok((None, Vec::new()));
             };
             if let Some(step) = task.steps.iter_mut().find(|s| s.id == sid) {
+                let now = now_unix_ms();
                 step.completed = !step.completed;
-                task.updated_at = now_unix_ms();
+                step.status = if step.completed {
+                    StepStatus::Done
+                } else {
+                    StepStatus::Todo
+                };
+                step.updated_at = now;
+                recompute_task_rollup(task);
+                task.updated_at = now;
+                let cloned = task.clone();
+                return Ok((
+                    Some(cloned.clone()),
+                    vec![WalRecord::UpsertTask { task: cloned }],
+                ));
+            }
+            Ok((None, Vec::new()))
+        })
+    }
+
+    pub fn set_step_status(
+        &mut self,
+        task_id: &str,
+        step_id: &str,
+        status: StepStatus,
+        summary: Option<&str>,
+    ) -> Result<Option<TodoTask>, String> {
+        let tid = task_id.to_string();
+        let sid = step_id.to_string();
+        let summary_opt = summary.map(|s| normalize_line_breaks(s).trim().to_string());
+        self.with_write_tx(|db| {
+            let Some(task) = db.tasks.iter_mut().find(|t| t.id == tid) else {
+                return Ok((None, Vec::new()));
+            };
+            if let Some(step) = task.steps.iter_mut().find(|s| s.id == sid) {
+                let now = now_unix_ms();
+                step.status = status;
+                step.completed = status == StepStatus::Done;
+                if let Some(s) = summary_opt {
+                    step.status_summary = s;
+                }
+                step.updated_at = now;
+                recompute_task_rollup(task);
+                task.updated_at = now;
                 let cloned = task.clone();
                 return Ok((
                     Some(cloned.clone()),
@@ -1739,6 +1827,9 @@ impl TodoStore {
             if !t.assignee.trim().is_empty() {
                 counts.assigned += 1;
             }
+            if task_needs_attention(t) {
+                counts.attention += 1;
+            }
             if t.list_id == LIST_TASKS {
                 counts.tasks_inbox += 1;
             }
@@ -1778,6 +1869,7 @@ impl TodoStore {
                         LIST_IMPORTANT => t.important,
                         LIST_PLANNED => !t.due_date.is_empty(),
                         LIST_ASSIGNED => !t.assignee.trim().is_empty(),
+                        LIST_ATTENTION => task_needs_attention(t),
                         LIST_ALL => true,
                         LIST_COMPLETED => t.completed,
                         LIST_TASKS => t.list_id == LIST_TASKS,
@@ -1797,6 +1889,11 @@ impl TodoStore {
                     || t.steps
                         .iter()
                         .any(|s| s.title.to_ascii_lowercase().contains(&q))
+                    || t.ledger.iter().any(|l| {
+                        l.summary.to_ascii_lowercase().contains(&q)
+                            || l.detail.to_ascii_lowercase().contains(&q)
+                            || l.actor.to_ascii_lowercase().contains(&q)
+                    })
                     || t.attachments
                         .iter()
                         .any(|att| att.name.to_ascii_lowercase().contains(&q))
@@ -1810,6 +1907,7 @@ impl TodoStore {
             (TodoSortBy::Default, false)
         };
         let planned_mode = view_id == LIST_PLANNED && q.is_empty();
+        let attention_mode = view_id == LIST_ATTENTION && q.is_empty();
 
         out.sort_by(|a, b| {
             let cmp_pos_desc = || {
@@ -1834,7 +1932,12 @@ impl TodoStore {
 
             let primary = match sort_by {
                 TodoSortBy::Default => {
-                    if planned_mode {
+                    if attention_mode {
+                        attention_priority(b)
+                            .cmp(&attention_priority(a))
+                            .then_with(|| b.last_report_at.cmp(&a.last_report_at))
+                            .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    } else if planned_mode {
                         a.due_date
                             .is_empty()
                             .cmp(&b.due_date.is_empty())
@@ -1944,6 +2047,8 @@ mod sync_tests {
                 id: "step_ext_1".into(),
                 title: "校验 WAL 互操作".into(),
                 completed: true,
+                status: StepStatus::Done,
+                ..Default::default()
             }],
             tags: vec!["cli".into()],
             attached_path: String::new(),
@@ -1953,6 +2058,11 @@ mod sync_tests {
             completed_at: None,
             position: now_utc_rfc3339(),
             attachments: Vec::new(),
+            work_state: WorkState::InProgress,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         };
 
         let wal_path = dir.join("todo.wal.jsonl");
@@ -2116,6 +2226,11 @@ mod sync_tests {
             completed_at: None,
             position: now_utc_rfc3339(),
             attachments: Vec::new(),
+            work_state: WorkState::Todo,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         };
         let wal_line =
             serde_json::to_string(&WalRecord::UpsertTask { task: wal_task }).expect("ser wal");

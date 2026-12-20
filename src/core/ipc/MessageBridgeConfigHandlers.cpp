@@ -23,6 +23,7 @@
 #include "core/update/UpdateChecker.h"
 #include "core/events/EventBus.h"
 #include "core/backup/ConfigBackupService.h"
+#include "core/translate/LlmCompletionClient.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -1314,6 +1315,26 @@ void registerConfigHandlers(MessageBridge& bridge) {
         const auto selected = choosePath(false, true);
         return selected ? json(WinUtils::wstringToUtf8(selected->wstring())) : json(nullptr);
     });
+    bridge.registerAsyncHostHandler("search.browseLocalLaunchTarget", [](const json&) -> json {
+        const bool zh = isUiLanguageChinese();
+        FileDialogRequest req{};
+        req.mode = FileDialogMode::OpenFile;
+        req.title = trWCstrFor(zh, L"选择本地程序、快捷方式或文件", L"Select Local Program, Shortcut, or File");
+        req.dontAddToRecent = true;
+        // 关键：严禁解引用 .lnk，完整保留快捷方式本身的路径与启动参数 (#215 / #342)
+        req.dereferenceLinks = false;
+        req.filters = {
+            {trWCstrFor(zh, L"程序与快捷方式 (*.exe;*.lnk;*.bat;*.cmd;*.url;*.msc)",
+                        L"Programs & Shortcuts (*.exe;*.lnk;*.bat;*.cmd;*.url;*.msc)"),
+             L"*.exe;*.lnk;*.bat;*.cmd;*.url;*.msc"},
+            {trWCstrFor(zh, L"所有文件 (*.*)", L"All Files (*.*)"), L"*.*"},
+        };
+        const auto res = OutOfProcessFileDialog::show(req);
+        if (!res.accepted || res.selectedPath.empty()) {
+            return json(nullptr);
+        }
+        return json(WinUtils::wstringToUtf8(res.selectedPath.wstring()));
+    });
     bridge.registerAsyncHostHandler("capture.openSaveDirectory", [](const json& params) -> json {
         auto trimWs = [](std::string s) {
             while (!s.empty() && static_cast<unsigned char>(s.front()) <= 0x20) {
@@ -1444,6 +1465,9 @@ void registerConfigHandlers(MessageBridge& bridge) {
         state["success"] = saved;
         return state;
     });
+
+    // 注册待办 AI 通用大模型异步解析/拆解 IPC（复用翻译 DPAPI 槽位，零重复配置）
+    tools3000::core::translate::registerTodoAiIpcHandlers(bridge);
 }
 
 }  // namespace tools3000::core::bridge_detail

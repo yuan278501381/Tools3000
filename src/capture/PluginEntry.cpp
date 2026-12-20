@@ -1808,6 +1808,8 @@ public:
                 {"saveDirectory", config.get<std::string>(
                     "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""))},
                 {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
+                {"saveAsFilenameTemplate", config.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}")},
+                {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", true)},
                 {"captureDelaySeconds", std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10)},
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
@@ -2039,7 +2041,7 @@ public:
                 std::unordered_set<std::string> keys = {
                     "saveToFile", "copyToClipboard", "copyAsDropFile", "includeCursor", "showCrosshair", "autoDetectWindow",
                     "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
-                    "watermarkEnabled", "showSizePosition", "showSizeUnit",
+                    "watermarkEnabled", "showSizePosition", "showSizeUnit", "scrollAutoStart",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
                     "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
                 };
@@ -2061,6 +2063,8 @@ public:
                     return {{"success", false}, {"error", "invalid save directory"}};
                 if (key == "filenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
                     return {{"success", false}, {"error", "invalid filenameTemplate"}};
+                if (key == "saveAsFilenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
+                    return {{"success", false}, {"error", "invalid saveAsFilenameTemplate"}};
                 if (key == "captureDelaySeconds" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 10))
                     return {{"success", false}, {"error", "captureDelaySeconds must be between 1 and 10"}};
                 if (key == "beautyShellTheme" && (!value.is_string() || !themes.contains(value.get<std::string>())))
@@ -2127,7 +2131,7 @@ public:
                 if (boolKeys.contains(key) && !value.is_boolean())
                     return {{"success", false}, {"error", key + " must be boolean"}};
                 if (key != "format" && key != "quality" && key != "saveDirectory" &&
-                    key != "filenameTemplate" && key != "captureDelaySeconds" &&
+                    key != "filenameTemplate" && key != "saveAsFilenameTemplate" && key != "captureDelaySeconds" &&
                     key != "beautyShellTheme" && key != "beautyShellStyle" && key != "beautyShellMacTheme" &&
                     key != "beautyShellPadding" && key != "beautyShellRadius" &&
                     key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
@@ -2411,6 +2415,8 @@ public:
                     return {{"success", false}, {"error", "invalid save directory"}};
                 if (key == "filenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
                     return {{"success", false}, {"error", "invalid filenameTemplate"}};
+                if (key == "saveAsFilenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
+                    return {{"success", false}, {"error", "invalid saveAsFilenameTemplate"}};
                 if (key == "captureDelaySeconds" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 10))
                     return {{"success", false}, {"error", "captureDelaySeconds must be between 1 and 10"}};
                 if ((key == "systemAudioDeviceId" || key == "microphoneDeviceId") &&
@@ -3722,14 +3728,17 @@ public:
                 if (ev.text.empty()) return;
                 const std::wstring textW = tools3000::core::WinUtils::utf8ToWstring(ev.text);
                 if (textW.empty()) return;
-                auto runPin = [textW]() {
-                    if (!tools3000::capture::PinWindow::createFromText(textW)) {
+                auto runPin = [textW, clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8]() {
+                    auto pin = tools3000::capture::PinWindow::createFromText(textW);
+                    if (!pin) {
                         const bool isZh = tools3000::core::isUiLanguageChinese();
                         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                             tools3000::core::trWCstrFor(
                                 isZh,
                                 L"当前文本为空，无法生成桌面贴图",
                                 L"Text is empty and cannot be pinned to screen")});
+                    } else if (clipId > 0 || !hash.empty() || !note.empty()) {
+                        pin->setNoteOrigin(clipId, hash, note, /*broadcastSync=*/false);
                     }
                 };
                 auto& disp = tools3000::core::MainThreadDispatcher::instance();
@@ -3744,7 +3753,8 @@ public:
             [](const tools3000::core::ActionPinImageFileEvent& ev) {
                 if (ev.path.empty()) return;
                 std::thread([path = ev.path, autoOcr = ev.autoOcr, autoTranslate = ev.autoTranslate,
-                             openOcrWorkbench = ev.openOcrWorkbench]() {
+                             openOcrWorkbench = ev.openOcrWorkbench,
+                             clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8]() {
                     try {
                         const auto filePath = std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(path));
                         cv::Mat image;
@@ -3797,13 +3807,16 @@ public:
                             return;
                         }
                         tools3000::core::MainThreadDispatcher::instance().post(
-                            [img = std::move(image), autoOcr, autoTranslate]() {
+                            [img = std::move(image), autoOcr, autoTranslate, clipId, hash, note]() {
                                 POINT pt{};
                                 GetCursorPos(&pt);
                                 POINT spawnPos = tools3000::capture::PinWindow::calculateSmartSpawnPosition(
                                     img.cols, img.rows, &pt);
                                 const auto pin = tools3000::capture::PinWindow::create(img, spawnPos.x, spawnPos.y);
                                 if (pin) {
+                                    if (clipId > 0 || !hash.empty() || !note.empty()) {
+                                        pin->setNoteOrigin(clipId, hash, note, /*broadcastSync=*/false);
+                                    }
                                     if (autoTranslate) {
                                         pin->translateInPlace(false, false);
                                     } else if (autoOcr) {
@@ -3814,6 +3827,15 @@ public:
                     } catch (...) {
                     }
                 }).detach();
+            });
+
+        m_imageNoteSyncSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ImageNoteSyncEvent>(
+            [](const tools3000::core::ImageNoteSyncEvent& ev) {
+                if (ev.origin != "clipboard") return;
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.noteUtf8]() {
+                        tools3000::capture::PinWindow::applySyncedNoteFromClipboard(clipId, hash, note);
+                    });
             });
 
         mb.registerHandler("capture.copyHistoryItem", [](const nlohmann::json& params) -> nlohmann::json {
@@ -4559,12 +4581,14 @@ public:
         bus.unsubscribeAndWait(m_themeSubscription);
         bus.unsubscribeAndWait(m_pinImageFileSubId);
         bus.unsubscribeAndWait(m_pinTextSubId);
+        bus.unsubscribeAndWait(m_imageNoteSyncSubId);
         m_screenshotSubscription = 0;
         m_recordingSubscription = 0;
         m_ocrSubscription = 0;
         m_translateCaptureSubscription = 0;
         m_pinImageFileSubId = 0;
         m_pinTextSubId = 0;
+        m_imageNoteSyncSubId = 0;
         if (m_configChangeId != 0) {
             tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeId);
             m_configChangeId = 0;
@@ -4617,6 +4641,7 @@ private:
     tools3000::core::SubscriptionId m_themeSubscription = 0;
     tools3000::core::SubscriptionId m_pinImageFileSubId = 0;
     tools3000::core::SubscriptionId m_pinTextSubId = 0;
+    tools3000::core::SubscriptionId m_imageNoteSyncSubId = 0;
     size_t m_configChangeId = 0;
 };
 
