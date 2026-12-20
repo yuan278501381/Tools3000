@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "Nome do projeto",
     "kbNewBoardColorLabel": "Cor de identificação",
     "kbNewBoardNameRequired": "Digite um nome para o projeto",
-    "kbNewBoardNamePlaceholder": "Digite o nome do projeto, Enter ou clique em Criar..."
+    "kbNewBoardNamePlaceholder": "Digite o nome do projeto, Enter ou clique em Criar...",
+    "kbBoardColorLabel": "Cor do projeto",
+    "kbInvalidHexColorNotice": "Digite uma cor hexadecimal válida (ex.: #FF6B6B)",
+    "kbDueDateSetToast": "Prazo definido: {{date}}",
+    "kbReminderTimeLabel": "Horário do lembrete",
+    "kbQuickAddSingleLinePlaceholder": "Adicionar tarefa ao quadro (Enter para criar)",
+    "kbTaskTitlePlaceholder": "Título da tarefa",
+    "kbEditBoardDialogTitle": "Editar quadro de projeto",
+    "kbEditBoardUpdatedToast": "Quadro de projeto \"{{name}}\" atualizado"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

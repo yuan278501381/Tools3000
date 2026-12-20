@@ -1086,6 +1086,34 @@ impl TodoStore {
         })
     }
 
+    /// 修改项目清单的标识颜色（支持内置预设色名或自定义 #RRGGBB 十六进制色值）
+    pub fn set_list_color(
+        &mut self,
+        list_id: &str,
+        new_color: &str,
+    ) -> Result<Option<TodoList>, String> {
+        let clean = new_color.trim();
+        if clean.is_empty() {
+            return Err("list_color_empty".to_string());
+        }
+        let lid = list_id.to_string();
+        let clean_owned = clean.to_string();
+        self.with_write_tx(|db| {
+            let Some(list) = db.lists.iter_mut().find(|l| l.id == lid) else {
+                return Ok((None, Vec::new()));
+            };
+            if list.color == clean_owned {
+                return Ok((Some(list.clone()), Vec::new()));
+            }
+            list.color = clean_owned;
+            let cloned = list.clone();
+            Ok((
+                Some(cloned.clone()),
+                vec![WalRecord::UpsertList { list: cloned }],
+            ))
+        })
+    }
+
     pub fn delete_list(&mut self, list_id: &str) -> Result<bool, String> {
         self.delete_list_with_options(list_id, false)
     }

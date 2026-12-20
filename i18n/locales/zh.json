@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "项目名称",
     "kbNewBoardColorLabel": "标识颜色",
     "kbNewBoardNameRequired": "请输入项目名称",
-    "kbNewBoardNamePlaceholder": "输入项目名称，回车或点击创建..."
+    "kbNewBoardNamePlaceholder": "输入项目名称，回车或点击创建...",
+    "kbBoardColorLabel": "项目颜色",
+    "kbInvalidHexColorNotice": "请输入有效十六进制色值（如 #FF6B6B）",
+    "kbDueDateSetToast": "已设定截止日期：{{date}}",
+    "kbReminderTimeLabel": "提醒时间",
+    "kbQuickAddSingleLinePlaceholder": "添加任务到看板（回车创建）",
+    "kbTaskTitlePlaceholder": "任务标题",
+    "kbEditBoardDialogTitle": "编辑项目看板",
+    "kbEditBoardUpdatedToast": "已更新项目看板「{{name}}」"
   },
   "translateCatalog": {
     "catItem001": "Anthropic 原生协议，长文润色与专业语境表现优异",

@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "Proje Adı",
     "kbNewBoardColorLabel": "Etiket Rengi",
     "kbNewBoardNameRequired": "Lütfen bir proje adı girin",
-    "kbNewBoardNamePlaceholder": "Proje adını girin, Enter veya Oluştur’a tıklayın..."
+    "kbNewBoardNamePlaceholder": "Proje adını girin, Enter veya Oluştur’a tıklayın...",
+    "kbBoardColorLabel": "Proje Rengi",
+    "kbInvalidHexColorNotice": "Geçerli bir onaltılık renk kodu girin (örn. #FF6B6B)",
+    "kbDueDateSetToast": "Bitiş tarihi ayarlandı: {{date}}",
+    "kbReminderTimeLabel": "Hatırlatma Zamanı",
+    "kbQuickAddSingleLinePlaceholder": "Panoya görev ekle (Oluşturmak için Enter)",
+    "kbTaskTitlePlaceholder": "Görev Başlığı",
+    "kbEditBoardDialogTitle": "Proje Panosunu Düzenle",
+    "kbEditBoardUpdatedToast": "\"{{name}}\" proje panosu güncellendi"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

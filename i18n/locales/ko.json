@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "프로젝트 이름",
     "kbNewBoardColorLabel": "구분 색상",
     "kbNewBoardNameRequired": "프로젝트 이름을 입력하세요",
-    "kbNewBoardNamePlaceholder": "프로젝트 이름 입력 후 Enter 또는 만들기 클릭..."
+    "kbNewBoardNamePlaceholder": "프로젝트 이름 입력 후 Enter 또는 만들기 클릭...",
+    "kbBoardColorLabel": "프로젝트 색상",
+    "kbInvalidHexColorNotice": "유효한 16진수 색상 코드를 입력하세요 (예: #FF6B6B)",
+    "kbDueDateSetToast": "마감일이 설정되었습니다: {{date}}",
+    "kbReminderTimeLabel": "알림 시간",
+    "kbQuickAddSingleLinePlaceholder": "보드에 작업 추가 (Enter로 생성)",
+    "kbTaskTitlePlaceholder": "작업 제목",
+    "kbEditBoardDialogTitle": "프로젝트 보드 편집",
+    "kbEditBoardUpdatedToast": "프로젝트 보드 \"{{name}}\"을(를) 업데이트했습니다"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

@@ -26,10 +26,10 @@ use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{pill_shadows, truncated_text_with_tooltip, R_CONTROL};
 
-use super::detail_pane::describe_due_date_i18n;
+use super::detail_pane::{describe_due_date_i18n, format_reminder_display_i18n};
 use super::kanban_window::{
-    kanban_status_palette_color, status_color_hex, BoardHScrollDrag, BoardPanDrag, KanbanAppView,
-    KanbanPopover,
+    kanban_status_palette_color, sanitize_single_line_title, status_color_hex, BoardHScrollDrag,
+    BoardPanDrag, KanbanAppView, KanbanPopover,
 };
 
 const KANBAN_COLUMN_WIDTH_DIP: f32 = 296.0;
@@ -1034,13 +1034,13 @@ impl KanbanAppView {
                             cx.stop_propagation();
                             let ax: f32 = ev.position.x.into();
                             let ay: f32 = ev.position.y.into();
-                            this.popover = KanbanPopover::ColumnMenu {
-                                board_id: board_menu.clone(),
-                                status_id: status_menu.clone(),
-                                anchor: (ax, ay),
-                                confirm_delete: false,
-                            };
-                            this.release_input_focus(window, cx);
+                            this.open_column_menu(
+                                board_menu.clone(),
+                                status_menu.clone(),
+                                (ax, ay),
+                                window,
+                                cx,
+                            );
                         }),
                     )
                     .child(lucide_svg("ellipsis", 15.0).text_color(pal.text_secondary)),
@@ -1131,9 +1131,11 @@ impl KanbanAppView {
         let steps_done = task.steps.iter().filter(|s| s.completed).count();
         let has_steps = steps_total > 0;
         let has_assignee = !task.assignee.trim().is_empty();
-        let today = Local::now().date_naive();
+        let now = Local::now();
+        let today = now.date_naive();
         let (due_label, due_urgency) =
             describe_due_date_i18n(&task.due_date, today, task.completed);
+        let reminder_info = format_reminder_display_i18n(&task.reminder_at, now);
         let due_color = match due_urgency {
             DueUrgency::Overdue => pal.danger,
             DueUrgency::Today => pal.accent_text,
@@ -1141,7 +1143,11 @@ impl KanbanAppView {
             DueUrgency::Upcoming => pal.text_secondary,
             DueUrgency::Archived | DueUrgency::None => pal.text_muted,
         };
-        let show_meta = due_urgency != DueUrgency::None || has_steps || has_assignee || is_global;
+        let show_meta = due_urgency != DueUrgency::None
+            || reminder_info.is_some()
+            || has_steps
+            || has_assignee
+            || is_global;
         let project_name = if is_global {
             self.resolve_list_display_name(&task.list_id)
         } else {
@@ -1164,14 +1170,9 @@ impl KanbanAppView {
             pal.border_hairline
         };
 
-        let title_lines: Vec<String> = task
-            .title
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .lines()
-            .take(4)
-            .map(|s| s.to_string())
-            .collect();
+        let title_single_line = sanitize_single_line_title(&task.title);
+        let note_preview = sanitize_single_line_title(&task.note);
+        let has_note = !note_preview.is_empty();
 
         // 卡片本体仅记录防平移坐标而不调用 stop_propagation，保障 GPUI on_drag 与 on_click 顺畅触发，同时不误触发画布平移
         v_flex()
@@ -1279,8 +1280,8 @@ impl KanbanAppView {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(1.5))
-                            .children(title_lines.into_iter().map(|line| {
+                            .gap(px(2.5))
+                            .child(
                                 div()
                                     .w_full()
                                     .min_w_0()
@@ -1292,8 +1293,27 @@ impl KanbanAppView {
                                         pal.text_primary
                                     })
                                     .when(task.completed, |d| d.line_through())
-                                    .child(if line.is_empty() { " ".to_string() } else { line })
-                            })),
+                                    .truncate()
+                                    .child(if title_single_line.is_empty() {
+                                        " ".to_string()
+                                    } else {
+                                        title_single_line
+                                    }),
+                            )
+                            .when(has_note, |col| {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .truncate()
+                                        .child(note_preview),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1366,6 +1386,28 @@ impl KanbanAppView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(due_color)
                                             .child(due_label.clone()),
+                                    ),
+                            )
+                        })
+                        .when_some(reminder_info, |row, (rem_lbl, overdue)| {
+                            let rem_color = if overdue && !task.completed {
+                                pal.danger
+                            } else {
+                                pal.accent_text
+                            };
+                            row.child(
+                                h_dir()
+                                    .gap(px(3.0))
+                                    .items_center()
+                                    .child(lucide_svg("bell", 10.5).text_color(rem_color))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_CAPTION,
+                                            ))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rem_color)
+                                            .child(rem_lbl),
                                     ),
                             )
                         })

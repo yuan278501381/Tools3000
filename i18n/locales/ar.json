@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "اسم المشروع",
     "kbNewBoardColorLabel": "لون التمييز",
     "kbNewBoardNameRequired": "يرجى إدخال اسم المشروع",
-    "kbNewBoardNamePlaceholder": "أدخل اسم المشروع، واضغط Enter أو انقر إنشاء..."
+    "kbNewBoardNamePlaceholder": "أدخل اسم المشروع، واضغط Enter أو انقر إنشاء...",
+    "kbBoardColorLabel": "لون المشروع",
+    "kbInvalidHexColorNotice": "أدخل رمز لون سداسي عشر صالح (مثل #FF6B6B)",
+    "kbDueDateSetToast": "تم تعيين تاريخ الاستحقاق: {{date}}",
+    "kbReminderTimeLabel": "وقت التذكير",
+    "kbQuickAddSingleLinePlaceholder": "إضافة مهمة إلى اللوحة (اضغط Enter للإنشاء)",
+    "kbTaskTitlePlaceholder": "عنوان المهمة",
+    "kbEditBoardDialogTitle": "تعديل لوحة المشروع",
+    "kbEditBoardUpdatedToast": "تم تحديث لوحة المشروع «{{name}}»"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

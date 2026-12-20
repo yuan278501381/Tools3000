@@ -24,7 +24,10 @@ use crate::i18n::{self, h_dir};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, floating_shadows, BTN_H_COMPACT, R_CARD, R_CONTROL};
 
-use super::kanban_window::{status_color_hex, KanbanAppView, KanbanPopover, KANBAN_STATUS_PALETTE};
+use super::kanban_window::{
+    parse_hex_color_u32, status_color_hex, status_color_hex_string, KanbanAppView, KanbanPopover,
+    KANBAN_STATUS_PALETTE,
+};
 
 fn kb_menu_row(
     id: &'static str,
@@ -94,8 +97,8 @@ impl KanbanAppView {
                     anchor,
                     confirm_delete,
                 } => {
-                    let menu_w = 282.0f32;
-                    let menu_h = 420.0f32;
+                    let menu_w = 286.0f32;
+                    let menu_h = 468.0f32;
                     let l = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
                     let t = anchor.1.clamp(42.0, (vh - menu_h - 14.0).max(42.0));
                     let body = self.render_column_menu_body(
@@ -124,8 +127,8 @@ impl KanbanAppView {
                     anchor,
                     confirm_delete,
                 } => {
-                    let menu_w = 236.0f32;
-                    let menu_h = 188.0f32;
+                    let menu_w = 276.0f32;
+                    let menu_h = 304.0f32;
                     let l = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
                     let t = anchor.1.clamp(42.0, (vh - menu_h - 14.0).max(42.0));
                     let body = self.render_board_menu_body(list_id, *confirm_delete, pal, cx)?;
@@ -142,10 +145,18 @@ impl KanbanAppView {
                 }
                 KanbanPopover::NewBoard { anchor, color } => {
                     let menu_w = 296.0f32;
-                    let menu_h = 208.0f32;
+                    let menu_h = 256.0f32;
                     let l = anchor.0.clamp(12.0, (vw - menu_w - 12.0).max(12.0));
                     let t = (anchor.1 - menu_h - 10.0).clamp(44.0, (vh - menu_h - 14.0).max(44.0));
-                    let body = self.render_new_board_popover_body(color, pal, cx);
+                    let body = self.render_board_editor_popover_body(false, color, pal, cx);
+                    (l, t, menu_w, body)
+                }
+                KanbanPopover::EditBoard { anchor, color, .. } => {
+                    let menu_w = 296.0f32;
+                    let menu_h = 256.0f32;
+                    let l = anchor.0.clamp(12.0, (vw - menu_w - 12.0).max(12.0));
+                    let t = anchor.1.clamp(44.0, (vh - menu_h - 14.0).max(44.0));
+                    let body = self.render_board_editor_popover_body(true, color, pal, cx);
                     (l, t, menu_w, body)
                 }
             };
@@ -421,7 +432,18 @@ impl KanbanAppView {
                     .text_color(pal.text_muted)
                     .child(i18n::tr_zh("列颜色")),
             )
-            .child(h_dir().px(px(12.0)).pb(px(5.0)).gap(px(8.0)).items_center().children(color_dots))
+            .child(h_dir().px(px(12.0)).pb(px(6.0)).gap(px(8.0)).items_center().children(color_dots))
+            .child(
+                div()
+                    .px(px(12.0))
+                    .pb(px(6.0))
+                    .child(self.render_custom_color_row(
+                        "kb-col-custom-clr-apply",
+                        &status.color,
+                        pal,
+                        cx,
+                    )),
+            )
             .child(div().my(px(4.0)).child(flat_divider(pal)))
             .child(
                 div()
@@ -750,6 +772,35 @@ impl KanbanAppView {
                     .flex_wrap()
                     .children(proj_pills),
             )
+            .child(div().my(px(3.0)).child(flat_divider(pal)))
+            .child(
+                div()
+                    .px(px(12.0))
+                    .pb(px(5.0))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_muted)
+                    .child(i18n::tr_zh("项目颜色")),
+            )
+            .child(
+                h_dir()
+                    .px(px(12.0))
+                    .pb(px(6.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .children(board_color_dots),
+            )
+            .child(
+                div()
+                    .px(px(12.0))
+                    .pb(px(6.0))
+                    .child(self.render_custom_color_row(
+                        "kb-bmenu-custom-clr-apply",
+                        &list.color,
+                        pal,
+                        cx,
+                    )),
+            )
             .child(div().my(px(3.0)).child(flat_divider(pal)));
 
         if confirm_delete {
@@ -835,6 +886,45 @@ impl KanbanAppView {
         let lid_del_confirm = list.id.clone();
         let lid_del_cancel = list.id.clone();
 
+        let mut board_color_dots: Vec<gpui_kit::AnyElement> =
+            Vec::with_capacity(KANBAN_STATUS_PALETTE.len());
+        for &cname in KANBAN_STATUS_PALETTE {
+            let active = list.color.eq_ignore_ascii_case(cname)
+                || status_color_hex(&list.color) == status_color_hex(cname);
+            let hex = status_color_hex(cname);
+            let lid_clr = list.id.clone();
+            board_color_dots.push(
+                div()
+                    .id(SharedString::from(format!("kb-bmenu-clr-{cname}")))
+                    .size(px(22.0))
+                    .rounded(px(99.0))
+                    .bg(hex_alpha(hex, 0xFF))
+                    .border_2()
+                    .border_color(if active {
+                        pal.text_primary
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(e) = this.store.set_list_color(&lid_clr, cname) {
+                            this.report_store_error(&e);
+                        } else {
+                            this.notify_peer_todo_window();
+                        }
+                        this.popover = KanbanPopover::None;
+                        cx.notify();
+                    }))
+                    .when(active, |d| {
+                        d.child(lucide_svg("check", 11.0).text_color(pal.on_accent))
+                    })
+                    .into_any_element(),
+            );
+        }
+
         let mut col = v_flex()
             .py(px(5.0))
             .child(
@@ -864,13 +954,14 @@ impl KanbanAppView {
                 kb_menu_row(
                     "kb-bmenu-rename",
                     "pencil",
-                    i18n::tr_zh("重命名项目看板"),
+                    i18n::tr_zh("编辑项目看板"),
                     false,
                     false,
                     pal,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.begin_rename_board(&lid_rename, window, cx);
+                    let anchor = this.popover_anchor().unwrap_or((120.0, 120.0));
+                    this.open_edit_board_popover(&lid_rename, anchor, window, cx);
                 })),
             )
             .child(
@@ -890,6 +981,35 @@ impl KanbanAppView {
                     });
                     cx.notify();
                 })),
+            )
+            .child(div().my(px(3.0)).child(flat_divider(pal)))
+            .child(
+                div()
+                    .px(px(12.0))
+                    .pb(px(5.0))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_muted)
+                    .child(i18n::tr_zh("项目颜色")),
+            )
+            .child(
+                h_dir()
+                    .px(px(12.0))
+                    .pb(px(6.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .children(board_color_dots),
+            )
+            .child(
+                div()
+                    .px(px(12.0))
+                    .pb(px(6.0))
+                    .child(self.render_custom_color_row(
+                        "kb-bmenu-custom-clr-apply",
+                        &list.color,
+                        pal,
+                        cx,
+                    )),
             )
             .child(div().my(px(3.0)).child(flat_divider(pal)));
 
@@ -1087,8 +1207,9 @@ impl KanbanAppView {
             .into_any_element()
     }
 
-    fn render_new_board_popover_body(
+    fn render_board_editor_popover_body(
         &self,
+        is_edit: bool,
         selected_color: &str,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
@@ -1096,7 +1217,8 @@ impl KanbanAppView {
         let mut color_dots: Vec<gpui_kit::AnyElement> =
             Vec::with_capacity(KANBAN_STATUS_PALETTE.len());
         for &cname in KANBAN_STATUS_PALETTE {
-            let active = selected_color.eq_ignore_ascii_case(cname);
+            let active = selected_color.eq_ignore_ascii_case(cname)
+                || status_color_hex(selected_color) == status_color_hex(cname);
             let hex = status_color_hex(cname);
             color_dots.push(
                 div()
@@ -1114,10 +1236,17 @@ impl KanbanAppView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let KanbanPopover::NewBoard { ref mut color, .. } = this.popover {
-                            *color = cname.to_string();
-                            cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        match &mut this.popover {
+                            KanbanPopover::NewBoard { ref mut color, .. }
+                            | KanbanPopover::EditBoard { ref mut color, .. } => {
+                                *color = cname.to_string();
+                                let hex_str = status_color_hex_string(cname);
+                                this.custom_color_input
+                                    .update(cx, |s, cx| s.set_value(hex_str, window, cx));
+                                cx.notify();
+                            }
+                            _ => {}
                         }
                     }))
                     .when(active, |d| {
@@ -1141,7 +1270,10 @@ impl KanbanAppView {
                         h_dir()
                             .gap(px(6.0))
                             .items_center()
-                            .child(lucide_svg("folder-plus", 14.5).text_color(pal.accent_text))
+                            .child(
+                                lucide_svg(if is_edit { "pencil" } else { "folder-plus" }, 14.5)
+                                    .text_color(pal.accent_text),
+                            )
                             .child(
                                 div()
                                     .text_size(crate::typography::fpx(
@@ -1149,7 +1281,11 @@ impl KanbanAppView {
                                     ))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child(i18n::tr_zh("新建项目看板")),
+                                    .child(if is_edit {
+                                        i18n::tr_zh("编辑项目看板")
+                                    } else {
+                                        i18n::tr_zh("新建项目看板")
+                                    }),
                             ),
                     )
                     .child(
@@ -1211,7 +1347,13 @@ impl KanbanAppView {
                             .text_color(pal.text_secondary)
                             .child(i18n::tr_zh("标识颜色")),
                     )
-                    .child(h_dir().gap(px(7.0)).items_center().children(color_dots)),
+                    .child(h_dir().gap(px(7.0)).items_center().children(color_dots))
+                    .child(self.render_custom_color_row(
+                        "kb-new-board-custom-clr-apply",
+                        selected_color,
+                        pal,
+                        cx,
+                    )),
             )
             .child(flat_divider(pal))
             .child(
@@ -1237,11 +1379,73 @@ impl KanbanAppView {
                             .h(crate::typography::spx(BTN_H_COMPACT))
                             .px(crate::typography::spx(12.0))
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .label(i18n::tr_zh("创建"))
+                            .label(if is_edit {
+                                i18n::tr_zh("保存")
+                            } else {
+                                i18n::tr_zh("创建")
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_new_board(window, cx);
+                                this.submit_board_editor(window, cx);
                             })),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// 通用自定义十六进制颜色输入行（实时色块预览 + #RRGGBB 输入 + 应用按钮，支持回车直接生效）
+    fn render_custom_color_row(
+        &self,
+        apply_btn_id: &'static str,
+        fallback_color: &str,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let draft = self.custom_color_input.read(cx).value().to_string();
+        let preview_hex =
+            parse_hex_color_u32(&draft).unwrap_or_else(|| status_color_hex(fallback_color));
+
+        h_dir()
+            .w_full()
+            .gap(px(6.0))
+            .items_center()
+            .child(
+                div()
+                    .size(px(22.0))
+                    .flex_shrink_0()
+                    .rounded(px(6.0))
+                    .bg(hex_alpha(preview_hex, 0xFF))
+                    .border_1()
+                    .border_color(pal.border_strong),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(R_CONTROL))
+                    .bg(pal.window_bg)
+                    .border_1()
+                    .border_color(pal.border_hairline)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.custom_color_input).appearance(false)),
+                    ),
+            )
+            .child(
+                Button::new(apply_btn_id)
+                    .outline()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .label(i18n::tr_zh("应用"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.apply_custom_color_from_input(window, cx);
+                    })),
             )
             .into_any_element()
     }

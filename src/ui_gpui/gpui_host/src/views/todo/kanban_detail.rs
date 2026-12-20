@@ -24,7 +24,7 @@ use crate::i18n::{self, h_dir};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, BTN_H_COMPACT, R_CARD, R_CONTROL};
 
-use super::detail_pane::describe_due_date_i18n;
+use super::detail_pane::{describe_due_date_i18n, format_reminder_display_i18n};
 use super::kanban_window::{status_color_hex, KanbanAppView, KANBAN_DETAIL_WIDTH_DIP};
 
 impl KanbanAppView {
@@ -150,10 +150,13 @@ impl KanbanAppView {
         let tid_due_tmrw = task.id.clone();
         let tid_due_week = task.id.clone();
         let tid_due_clear = task.id.clone();
+        let tid_rem_clear = task.id.clone();
         let tid_del = task.id.clone();
 
-        let today = Local::now().date_naive();
+        let now = Local::now();
+        let today = now.date_naive();
         let (due_label, _) = describe_due_date_i18n(&task.due_date, today, task.completed);
+        let reminder_info = format_reminder_display_i18n(&task.reminder_at, now);
 
         let mut list_pills: Vec<gpui_kit::AnyElement> = Vec::with_capacity(lists.len() + 1);
         {
@@ -424,7 +427,24 @@ impl KanbanAppView {
                                     .bg(pal.surface_elevated)
                                     .border_1()
                                     .border_color(pal.border_hairline)
-                                    .child(Textarea::new(&self.detail_title_input).appearance(false))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(px(30.0))
+                                            .px(px(6.0))
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.window_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&self.detail_title_input)
+                                                        .appearance(false),
+                                                ),
+                                            ),
+                                    )
                                     .child(
                                         h_dir()
                                             .w_full()
@@ -683,7 +703,7 @@ impl KanbanAppView {
                                             .gap(px(5.0))
                                             .flex_wrap()
                                             .child(due_btn("kb-due-today", i18n::tr_zh("今天"), false).on_click(
-                                                cx.listener(move |this, _, _, cx| {
+                                                cx.listener(move |this, _, window, cx| {
                                                     let d = today_iso_date();
                                                     if let Err(e) = this.store.update_task_details(
                                                         &tid_due_today,
@@ -694,13 +714,15 @@ impl KanbanAppView {
                                                     ) {
                                                         this.report_store_error(&e);
                                                     } else {
+                                                        this.detail_due_date_input
+                                                            .update(cx, |s, cx| s.set_value(d, window, cx));
                                                         this.notify_peer_todo_window();
                                                     }
                                                     cx.notify();
                                                 }),
                                             ))
                                             .child(due_btn("kb-due-tmrw", i18n::tr_zh("明天"), false).on_click(
-                                                cx.listener(move |this, _, _, cx| {
+                                                cx.listener(move |this, _, window, cx| {
                                                     let d = offset_iso_date(1);
                                                     if let Err(e) = this.store.update_task_details(
                                                         &tid_due_tmrw,
@@ -711,13 +733,15 @@ impl KanbanAppView {
                                                     ) {
                                                         this.report_store_error(&e);
                                                     } else {
+                                                        this.detail_due_date_input
+                                                            .update(cx, |s, cx| s.set_value(d, window, cx));
                                                         this.notify_peer_todo_window();
                                                     }
                                                     cx.notify();
                                                 }),
                                             ))
                                             .child(due_btn("kb-due-week", i18n::tr_zh("下周"), false).on_click(
-                                                cx.listener(move |this, _, _, cx| {
+                                                cx.listener(move |this, _, window, cx| {
                                                     let d = offset_iso_date(7);
                                                     if let Err(e) = this.store.update_task_details(
                                                         &tid_due_week,
@@ -728,6 +752,8 @@ impl KanbanAppView {
                                                     ) {
                                                         this.report_store_error(&e);
                                                     } else {
+                                                        this.detail_due_date_input
+                                                            .update(cx, |s, cx| s.set_value(d, window, cx));
                                                         this.notify_peer_todo_window();
                                                     }
                                                     cx.notify();
@@ -736,7 +762,7 @@ impl KanbanAppView {
                                             .when(!task.due_date.trim().is_empty(), |row| {
                                                 row.child(
                                                     due_btn("kb-due-clear", i18n::tr_zh("清除"), true)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
                                                             if let Err(e) =
                                                                 this.store.update_task_details(
                                                                     &tid_due_clear,
@@ -748,12 +774,185 @@ impl KanbanAppView {
                                                             {
                                                                 this.report_store_error(&e);
                                                             } else {
+                                                                this.detail_due_date_input.update(
+                                                                    cx,
+                                                                    |s, cx| s.set_value("", window, cx),
+                                                                );
                                                                 this.notify_peer_todo_window();
                                                             }
                                                             cx.notify();
                                                         })),
                                                 )
                                             }),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .w_full()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(
+                                                lucide_svg("calendar", 13.5)
+                                                    .flex_shrink_0()
+                                                    .text_color(pal.text_muted),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .h(px(28.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.window_bg)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div().flex_1().min_w_0().child(
+                                                            Input::new(&self.detail_due_date_input)
+                                                                .appearance(false),
+                                                        ),
+                                                    ),
+                                            )
+                                            .child(
+                                                Button::new("kb-due-custom-apply")
+                                                    .outline()
+                                                    .h(px(28.0))
+                                                    .px(px(8.0))
+                                                    .text_size(crate::typography::fpx(
+                                                        crate::typography::TYPE_CAPTION,
+                                                    ))
+                                                    .label(i18n::tr_zh("应用"))
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.apply_detail_custom_due_date(window, cx);
+                                                    })),
+                                            ),
+                                    )
+                                    .child(flat_divider(pal))
+                                    .child(
+                                        h_dir()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(6.0))
+                                            .child(
+                                                h_dir()
+                                                    .gap(px(5.0))
+                                                    .items_center()
+                                                    .child(
+                                                        lucide_svg("bell", 13.0)
+                                                            .text_color(pal.text_muted),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(crate::typography::fpx(
+                                                                crate::typography::TYPE_CAPTION,
+                                                            ))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(pal.text_secondary)
+                                                            .child(i18n::tr_zh("提醒时间")),
+                                                    ),
+                                            )
+                                            .when_some(reminder_info.clone(), |row, (lbl, overdue)| {
+                                                row.child(
+                                                    h_dir()
+                                                        .gap(px(6.0))
+                                                        .items_center()
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(
+                                                                    crate::typography::TYPE_CAPTION,
+                                                                ))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(if overdue {
+                                                                    pal.danger
+                                                                } else {
+                                                                    pal.accent_text
+                                                                })
+                                                                .child(lbl),
+                                                        )
+                                                        .child(
+                                                            due_btn(
+                                                                "kb-rem-clear",
+                                                                i18n::tr_zh("清除"),
+                                                                true,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    if let Err(e) = this
+                                                                        .store
+                                                                        .set_task_reminder(
+                                                                            &tid_rem_clear,
+                                                                            "",
+                                                                        )
+                                                                    {
+                                                                        this.report_store_error(&e);
+                                                                    } else {
+                                                                        this.notify_peer_todo_window();
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        ),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .w_full()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .h(px(28.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.window_bg)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div().flex_1().min_w_0().child(
+                                                            Input::new(&self.detail_rem_date_input)
+                                                                .appearance(false),
+                                                        ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(74.0))
+                                                    .flex_shrink_0()
+                                                    .h(px(28.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.window_bg)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div().flex_1().min_w_0().child(
+                                                            Input::new(&self.detail_rem_time_input)
+                                                                .appearance(false),
+                                                        ),
+                                                    ),
+                                            )
+                                            .child(
+                                                Button::new("kb-rem-custom-apply")
+                                                    .outline()
+                                                    .h(px(28.0))
+                                                    .px(px(8.0))
+                                                    .text_size(crate::typography::fpx(
+                                                        crate::typography::TYPE_CAPTION,
+                                                    ))
+                                                    .label(i18n::tr_zh("应用"))
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.apply_detail_custom_reminder(window, cx);
+                                                    })),
+                                            ),
                                     )
                                     .child(flat_divider(pal))
                                     .child(

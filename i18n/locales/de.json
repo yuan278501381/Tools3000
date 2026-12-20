@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "Projektname",
     "kbNewBoardColorLabel": "Kennfarbe",
     "kbNewBoardNameRequired": "Bitte gib einen Projektnamen ein",
-    "kbNewBoardNamePlaceholder": "Projektname eingeben, Enter oder Erstellen klicken..."
+    "kbNewBoardNamePlaceholder": "Projektname eingeben, Enter oder Erstellen klicken...",
+    "kbBoardColorLabel": "Projektfarbe",
+    "kbInvalidHexColorNotice": "Gib einen gültigen Hex-Farbwert ein (z. B. #FF6B6B)",
+    "kbDueDateSetToast": "Fälligkeitsdatum festgelegt: {{date}}",
+    "kbReminderTimeLabel": "Erinnerungszeit",
+    "kbQuickAddSingleLinePlaceholder": "Aufgabe zum Board hinzufügen (Enter zum Erstellen)",
+    "kbTaskTitlePlaceholder": "Aufgabentitel",
+    "kbEditBoardDialogTitle": "Projekt-Board bearbeiten",
+    "kbEditBoardUpdatedToast": "Projekt-Board „{{name}}“ aktualisiert"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

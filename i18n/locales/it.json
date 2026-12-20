@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "Nome del progetto",
     "kbNewBoardColorLabel": "Colore distintivo",
     "kbNewBoardNameRequired": "Inserisci un nome per il progetto",
-    "kbNewBoardNamePlaceholder": "Inserisci il nome del progetto, Invio o clicca Crea..."
+    "kbNewBoardNamePlaceholder": "Inserisci il nome del progetto, Invio o clicca Crea...",
+    "kbBoardColorLabel": "Colore del progetto",
+    "kbInvalidHexColorNotice": "Inserisci un colore esadecimale valido (es. #FF6B6B)",
+    "kbDueDateSetToast": "Scadenza impostata: {{date}}",
+    "kbReminderTimeLabel": "Orario promemoria",
+    "kbQuickAddSingleLinePlaceholder": "Aggiungi attività alla bacheca (Invio per creare)",
+    "kbTaskTitlePlaceholder": "Titolo attività",
+    "kbEditBoardDialogTitle": "Modifica bacheca di progetto",
+    "kbEditBoardUpdatedToast": "Bacheca di progetto \"{{name}}\" aggiornata"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

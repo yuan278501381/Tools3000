@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "プロジェクト名",
     "kbNewBoardColorLabel": "識別カラー",
     "kbNewBoardNameRequired": "プロジェクト名を入力してください",
-    "kbNewBoardNamePlaceholder": "プロジェクト名を入力（Enter または作成をクリック）..."
+    "kbNewBoardNamePlaceholder": "プロジェクト名を入力（Enter または作成をクリック）...",
+    "kbBoardColorLabel": "プロジェクトカラー",
+    "kbInvalidHexColorNotice": "有効な16進カラーコードを入力してください（例: #FF6B6B）",
+    "kbDueDateSetToast": "期限を設定しました：{{date}}",
+    "kbReminderTimeLabel": "リマインダー時刻",
+    "kbQuickAddSingleLinePlaceholder": "ボードにタスクを追加（Enter で作成）",
+    "kbTaskTitlePlaceholder": "タスクのタイトル",
+    "kbEditBoardDialogTitle": "プロジェクトボードを編集",
+    "kbEditBoardUpdatedToast": "プロジェクトボード「{{name}}」を更新しました"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

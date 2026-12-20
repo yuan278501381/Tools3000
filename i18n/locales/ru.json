@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "Название проекта",
     "kbNewBoardColorLabel": "Цвет метки",
     "kbNewBoardNameRequired": "Введите название проекта",
-    "kbNewBoardNamePlaceholder": "Введите название проекта, Enter или «Создать»..."
+    "kbNewBoardNamePlaceholder": "Введите название проекта, Enter или «Создать»...",
+    "kbBoardColorLabel": "Цвет проекта",
+    "kbInvalidHexColorNotice": "Введите корректный HEX-цвет (например, #FF6B6B)",
+    "kbDueDateSetToast": "Срок установлен: {{date}}",
+    "kbReminderTimeLabel": "Время напоминания",
+    "kbQuickAddSingleLinePlaceholder": "Добавить задачу на доску (Enter для создания)",
+    "kbTaskTitlePlaceholder": "Название задачи",
+    "kbEditBoardDialogTitle": "Редактировать доску проекта",
+    "kbEditBoardUpdatedToast": "Доска проекта «{{name}}» обновлена"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

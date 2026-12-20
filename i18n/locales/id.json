@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "Nama Proyek",
     "kbNewBoardColorLabel": "Warna Penanda",
     "kbNewBoardNameRequired": "Masukkan nama proyek",
-    "kbNewBoardNamePlaceholder": "Masukkan nama proyek, tekan Enter atau klik Buat..."
+    "kbNewBoardNamePlaceholder": "Masukkan nama proyek, tekan Enter atau klik Buat...",
+    "kbBoardColorLabel": "Warna Proyek",
+    "kbInvalidHexColorNotice": "Masukkan kode warna heksadesimal yang valid (mis. #FF6B6B)",
+    "kbDueDateSetToast": "Tanggal jatuh tempo diatur: {{date}}",
+    "kbReminderTimeLabel": "Waktu Pengingat",
+    "kbQuickAddSingleLinePlaceholder": "Tambahkan tugas ke papan (Tekan Enter untuk membuat)",
+    "kbTaskTitlePlaceholder": "Judul Tugas",
+    "kbEditBoardDialogTitle": "Edit Papan Proyek",
+    "kbEditBoardUpdatedToast": "Papan proyek \"{{name}}\" diperbarui"
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

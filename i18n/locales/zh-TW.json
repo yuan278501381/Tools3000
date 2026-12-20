@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "專案名稱",
     "kbNewBoardColorLabel": "識別顏色",
     "kbNewBoardNameRequired": "請輸入專案名稱",
-    "kbNewBoardNamePlaceholder": "輸入專案名稱，按 Enter 或點擊建立..."
+    "kbNewBoardNamePlaceholder": "輸入專案名稱，按 Enter 或點擊建立...",
+    "kbBoardColorLabel": "專案顏色",
+    "kbInvalidHexColorNotice": "請輸入有效的十六進位色碼（如 #FF6B6B）",
+    "kbDueDateSetToast": "已設定截止日期：{{date}}",
+    "kbReminderTimeLabel": "提醒時間",
+    "kbQuickAddSingleLinePlaceholder": "新增任務到看板（按 Enter 建立）",
+    "kbTaskTitlePlaceholder": "任務標題",
+    "kbEditBoardDialogTitle": "編輯專案看板",
+    "kbEditBoardUpdatedToast": "已更新專案看板「{{name}}」"
   },
   "translateCatalog": {
     "catItem001": "Anthropic 原生協議，長文潤色與專業語境表現優異",

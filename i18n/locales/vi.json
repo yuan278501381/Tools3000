@@ -10653,7 +10653,15 @@
     "kbNewBoardNameLabel": "Tên dự án",
     "kbNewBoardColorLabel": "Màu nhận diện",
     "kbNewBoardNameRequired": "Vui lòng nhập tên dự án",
-    "kbNewBoardNamePlaceholder": "Nhập tên dự án, nhấn Enter hoặc nhấp Tạo..."
+    "kbNewBoardNamePlaceholder": "Nhập tên dự án, nhấn Enter hoặc nhấp Tạo...",
+    "kbBoardColorLabel": "Màu dự án",
+    "kbInvalidHexColorNotice": "Nhập mã màu hex hợp lệ (ví dụ #FF6B6B)",
+    "kbDueDateSetToast": "Đã đặt ngày đến hạn: {{date}}",
+    "kbReminderTimeLabel": "Thời gian nhắc nhở",
+    "kbQuickAddSingleLinePlaceholder": "Thêm công việc vào bảng (Nhấn Enter để tạo)",
+    "kbTaskTitlePlaceholder": "Tiêu đề công việc",
+    "kbEditBoardDialogTitle": "Chỉnh sửa bảng dự án",
+    "kbEditBoardUpdatedToast": "Đã cập nhật bảng dự án \"{{name}}\""
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{v_flex, TitleBar};
@@ -25,8 +25,11 @@ use gpui_kit::{
     Styled as _, Subscription, Window,
 };
 use tools3000_todo_engine::{
-    today_iso_date, QuickAddParams, TodoStore, TodoTask, LIST_ALL, LIST_GLOBAL_BOARD, LIST_TASKS,
+    parse_reminder_local_dt, today_iso_date, QuickAddParams, TodoStore, TodoTask, LIST_ALL,
+    LIST_GLOBAL_BOARD, LIST_TASKS,
 };
+
+use super::detail_pane::{parse_custom_date_ymd, parse_custom_time_hhmm};
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{push_host_command, HostUiCommand};
@@ -47,6 +50,24 @@ pub(super) const KANBAN_STATUS_PALETTE: &[&str] = &[
     "blue", "violet", "amber", "teal", "rose", "green", "slate",
 ];
 
+pub fn parse_hex_color_u32(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return u32::from_str_radix(trimmed, 16).ok();
+    }
+    if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let r = u32::from_str_radix(&trimmed[0..1], 16).ok()?;
+        let g = u32::from_str_radix(&trimmed[1..2], 16).ok()?;
+        let b = u32::from_str_radix(&trimmed[2..3], 16).ok()?;
+        return Some(((r * 17) << 16) | ((g * 17) << 8) | (b * 17));
+    }
+    None
+}
+
+pub fn normalize_custom_hex_color(raw: &str) -> Option<String> {
+    parse_hex_color_u32(raw).map(|v| format!("#{:06X}", v))
+}
+
 pub fn status_color_hex(color: &str) -> u32 {
     match color.trim().to_ascii_lowercase().as_str() {
         "blue" => 0x2563EB,
@@ -56,8 +77,21 @@ pub fn status_color_hex(color: &str) -> u32 {
         "rose" | "red" => 0xE11D48,
         "green" | "emerald" => 0x16A34A,
         "slate" => 0x64748B,
-        _ => 0x2563EB,
+        _ => parse_hex_color_u32(color).unwrap_or(0x2563EB),
     }
+}
+
+pub fn status_color_hex_string(color: &str) -> String {
+    format!("#{:06X}", status_color_hex(color))
+}
+
+/// 看板任务标题强制单行规范化：将粘贴或历史数据中的换行折叠为空格，杜绝多行标题
+pub(super) fn sanitize_single_line_title(raw: &str) -> String {
+    raw.split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(super) fn kanban_status_palette_color(index: usize) -> &'static str {
@@ -125,6 +159,11 @@ pub(super) enum KanbanPopover {
         anchor: (f32, f32),
     },
     NewBoard {
+        anchor: (f32, f32),
+        color: String,
+    },
+    EditBoard {
+        list_id: String,
         anchor: (f32, f32),
         color: String,
     },
@@ -197,11 +236,15 @@ pub struct KanbanAppView {
     search_input: Entity<InputState>,
     pub(super) new_board_input: Entity<InputState>,
     rename_board_input: Entity<InputState>,
-    pub(super) new_task_input: Entity<TextareaState>,
+    pub(super) custom_color_input: Entity<InputState>,
+    pub(super) new_task_input: Entity<InputState>,
     pub(super) rename_status_input: Entity<InputState>,
-    pub(super) detail_title_input: Entity<TextareaState>,
+    pub(super) detail_title_input: Entity<InputState>,
     pub(super) detail_note_input: Entity<TextareaState>,
     pub(super) detail_assignee_input: Entity<InputState>,
+    pub(super) detail_due_date_input: Entity<InputState>,
+    pub(super) detail_rem_date_input: Entity<InputState>,
+    pub(super) detail_rem_time_input: Entity<InputState>,
     pub(super) detail_step_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -248,21 +291,16 @@ impl KanbanAppView {
         let rename_board_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh("输入项目名称，回车保存..."))
         });
+        let custom_color_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(SharedString::from("#2563EB")));
         let new_task_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(i18n::tr_zh("添加任务到看板（Enter 创建，Shift+Enter 换行）"))
-                .soft_wrap(true)
-                .auto_grow(1, 5)
+            InputState::new(window, cx).placeholder(i18n::tr_zh("添加任务到看板（回车创建）"))
         });
         let rename_status_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh("输入状态列名称，回车保存..."))
         });
-        let detail_title_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(i18n::tr_zh("任务标题（支持换行与多行代码片段）"))
-                .soft_wrap(true)
-                .auto_grow(1, 6)
-        });
+        let detail_title_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::tr_zh("任务标题")));
         let detail_note_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(i18n::tr_zh("记录灵感、链接或执行细节..."))
@@ -272,6 +310,12 @@ impl KanbanAppView {
         let detail_assignee_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh("输入姓名或角色，回车确认..."))
         });
+        let detail_due_date_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(SharedString::from("YYYY-MM-DD")));
+        let detail_rem_date_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(SharedString::from("YYYY-MM-DD")));
+        let detail_rem_time_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(SharedString::from("HH:MM")));
         let detail_step_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh("添加步骤，回车确认..."))
         });
@@ -292,7 +336,7 @@ impl KanbanAppView {
             window,
             |this, _state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.submit_new_board(window, cx);
+                    this.submit_board_editor(window, cx);
                 }
             },
         ));
@@ -307,6 +351,19 @@ impl KanbanAppView {
                         this.release_input_focus(window, cx);
                     }
                 }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &custom_color_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.apply_custom_color_from_input(window, cx);
+                }
+                _ => {}
             },
         ));
         subs.push(cx.subscribe_in(
@@ -325,25 +382,27 @@ impl KanbanAppView {
         subs.push(cx.subscribe_in(
             &detail_title_input,
             window,
-            |this, state, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Blur | InputEvent::Change) {
-                    let title = state
-                        .read(cx)
-                        .value()
-                        .replace("\r\n", "\n")
-                        .replace('\r', "\n");
-                    let trimmed = title.trim();
-                    if !trimmed.is_empty() {
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(
+                    ev,
+                    InputEvent::PressEnter { .. } | InputEvent::Blur | InputEvent::Change
+                ) {
+                    let raw = state.read(cx).value().to_string();
+                    let cleaned = sanitize_single_line_title(&raw);
+                    if raw.contains('\n') || raw.contains('\r') {
+                        state.update(cx, |s, cx| s.set_value(cleaned.clone(), window, cx));
+                    }
+                    if !cleaned.is_empty() {
                         if let Some(tid) = this.selected_task_id.clone() {
                             let unchanged = this
                                 .store
                                 .get_task(&tid)
-                                .map(|t| t.title == trimmed)
+                                .map(|t| t.title == cleaned)
                                 .unwrap_or(true);
                             if !unchanged {
                                 if let Err(e) = this
                                     .store
-                                    .update_task_details(&tid, Some(trimmed), None, None, None)
+                                    .update_task_details(&tid, Some(&cleaned), None, None, None)
                                 {
                                     this.report_store_error(&e);
                                 } else {
@@ -352,6 +411,9 @@ impl KanbanAppView {
                                 cx.notify();
                             }
                         }
+                    }
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.release_input_focus(window, cx);
                     }
                 }
             },
@@ -392,6 +454,33 @@ impl KanbanAppView {
                     if matches!(ev, InputEvent::PressEnter { .. }) {
                         this.release_input_focus(window, cx);
                     }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &detail_due_date_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_detail_custom_due_date(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &detail_rem_date_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_detail_custom_reminder(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &detail_rem_time_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_detail_custom_reminder(window, cx);
                 }
             },
         ));
@@ -558,11 +647,15 @@ impl KanbanAppView {
             search_input,
             new_board_input,
             rename_board_input,
+            custom_color_input,
             new_task_input,
             rename_status_input,
             detail_title_input,
             detail_note_input,
             detail_assignee_input,
+            detail_due_date_input,
+            detail_rem_date_input,
+            detail_rem_time_input,
             detail_step_input,
             _subscriptions: subs,
         }
@@ -598,11 +691,15 @@ impl KanbanAppView {
         self.search_input.focus_handle(cx).is_focused(window)
             || self.new_board_input.focus_handle(cx).is_focused(window)
             || self.rename_board_input.focus_handle(cx).is_focused(window)
+            || self.custom_color_input.focus_handle(cx).is_focused(window)
             || self.new_task_input.focus_handle(cx).is_focused(window)
             || self.rename_status_input.focus_handle(cx).is_focused(window)
             || self.detail_title_input.focus_handle(cx).is_focused(window)
             || self.detail_note_input.focus_handle(cx).is_focused(window)
             || self.detail_assignee_input.focus_handle(cx).is_focused(window)
+            || self.detail_due_date_input.focus_handle(cx).is_focused(window)
+            || self.detail_rem_date_input.focus_handle(cx).is_focused(window)
+            || self.detail_rem_time_input.focus_handle(cx).is_focused(window)
             || self.detail_step_input.focus_handle(cx).is_focused(window)
     }
 
@@ -617,21 +714,13 @@ impl KanbanAppView {
             s.set_placeholder(i18n::tr_zh("输入项目名称，回车保存..."), window, cx);
         });
         self.new_task_input.update(cx, |s, cx| {
-            s.set_placeholder(
-                i18n::tr_zh("添加任务到看板（Enter 创建，Shift+Enter 换行）"),
-                window,
-                cx,
-            );
+            s.set_placeholder(i18n::tr_zh("添加任务到看板（回车创建）"), window, cx);
         });
         self.rename_status_input.update(cx, |s, cx| {
             s.set_placeholder(i18n::tr_zh("输入状态列名称，回车保存..."), window, cx);
         });
         self.detail_title_input.update(cx, |s, cx| {
-            s.set_placeholder(
-                i18n::tr_zh("任务标题（支持换行与多行代码片段）"),
-                window,
-                cx,
-            );
+            s.set_placeholder(i18n::tr_zh("任务标题"), window, cx);
         });
         self.detail_note_input.update(cx, |s, cx| {
             s.set_placeholder(i18n::tr_zh("记录灵感、链接或执行细节..."), window, cx);
@@ -841,9 +930,10 @@ impl KanbanAppView {
             return;
         };
         self.detail_sync_dirty = false;
+        let single_line_title = sanitize_single_line_title(&task.title);
         self.detail_title_input.update(cx, |s, cx| {
-            if s.value() != task.title {
-                s.set_value(task.title.clone(), window, cx);
+            if s.value() != single_line_title {
+                s.set_value(single_line_title.clone(), window, cx);
             }
         });
         self.detail_note_input.update(cx, |s, cx| {
@@ -856,6 +946,119 @@ impl KanbanAppView {
                 s.set_value(task.assignee.clone(), window, cx);
             }
         });
+        let due_val = task.due_date.trim().to_string();
+        self.detail_due_date_input.update(cx, |s, cx| {
+            if s.value() != due_val {
+                s.set_value(due_val.clone(), window, cx);
+            }
+        });
+        let (rem_date_val, rem_time_val) = if let Some(dt) = parse_reminder_local_dt(&task.reminder_at) {
+            (
+                dt.format("%Y-%m-%d").to_string(),
+                dt.format("%H:%M").to_string(),
+            )
+        } else {
+            let fallback_date = if !task.due_date.trim().is_empty() {
+                task.due_date.trim().to_string()
+            } else {
+                today_iso_date()
+            };
+            (fallback_date, "09:00".to_string())
+        };
+        self.detail_rem_date_input.update(cx, |s, cx| {
+            if s.value() != rem_date_val {
+                s.set_value(rem_date_val.clone(), window, cx);
+            }
+        });
+        self.detail_rem_time_input.update(cx, |s, cx| {
+            if s.value() != rem_time_val {
+                s.set_value(rem_time_val.clone(), window, cx);
+            }
+        });
+    }
+
+    pub(super) fn apply_detail_custom_due_date(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tid) = self.selected_task_id.clone() else {
+            return;
+        };
+        let raw = self.detail_due_date_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            if let Err(e) = self
+                .store
+                .update_task_details(&tid, None, None, Some(""), None)
+            {
+                self.report_store_error(&e);
+            } else {
+                self.notify_peer_todo_window();
+            }
+            self.release_input_focus(window, cx);
+            return;
+        }
+        let Some(date) = parse_custom_date_ymd(&raw) else {
+            self.status_notice = Some(i18n::tr_zh_str("日期格式无效，请输入 YYYY-MM-DD"));
+            cx.notify();
+            return;
+        };
+        let formatted = date.format("%Y-%m-%d").to_string();
+        if let Err(e) = self
+            .store
+            .update_task_details(&tid, None, None, Some(&formatted), None)
+        {
+            self.report_store_error(&e);
+        } else {
+            self.detail_due_date_input
+                .update(cx, |s, cx| s.set_value(formatted.clone(), window, cx));
+            self.status_notice = Some(i18n::tr_zh_fmt_str(
+                "已设定截止日期：{{date}}",
+                &[("date", formatted.as_str())],
+            ));
+            self.notify_peer_todo_window();
+        }
+        self.release_input_focus(window, cx);
+    }
+
+    pub(super) fn apply_detail_custom_reminder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tid) = self.selected_task_id.clone() else {
+            return;
+        };
+        let raw_date = self.detail_rem_date_input.read(cx).value().to_string();
+        let raw_time = self.detail_rem_time_input.read(cx).value().to_string();
+        let Some(date) = parse_custom_date_ymd(&raw_date) else {
+            self.status_notice = Some(i18n::tr_zh_str("日期格式无效，请输入 YYYY-MM-DD"));
+            cx.notify();
+            return;
+        };
+        let Some((hour, minute)) = parse_custom_time_hhmm(&raw_time) else {
+            self.status_notice =
+                Some(i18n::tr_zh_str("时间格式无效，请输入 HH:MM（如 22:30）"));
+            cx.notify();
+            return;
+        };
+        let date_str = date.format("%Y-%m-%d").to_string();
+        let time_str = format!("{:02}:{:02}", hour, minute);
+        let formatted = format!("{date_str} {time_str}");
+        if let Err(e) = self.store.set_task_reminder(&tid, &formatted) {
+            self.report_store_error(&e);
+        } else {
+            self.detail_rem_date_input
+                .update(cx, |s, cx| s.set_value(date_str, window, cx));
+            self.detail_rem_time_input
+                .update(cx, |s, cx| s.set_value(time_str, window, cx));
+            self.status_notice = Some(i18n::tr_zh_fmt_str(
+                "已设定提醒：{{time}}",
+                &[("time", formatted.as_str())],
+            ));
+            self.notify_peer_todo_window();
+        }
+        self.release_input_focus(window, cx);
     }
 
     pub(super) fn resolve_list_display_name(&self, list_id: &str) -> String {
@@ -881,7 +1084,10 @@ impl KanbanAppView {
     }
 
     fn add_new_task(&mut self, raw: &str) -> bool {
-        let normalized_title = raw.replace("\r\n", "\n").replace('\r', "\n");
+        let normalized_title = sanitize_single_line_title(raw);
+        if normalized_title.is_empty() {
+            return false;
+        }
         let list_id = self.resolve_effective_add_list_id();
         let params = QuickAddParams {
             title: normalized_title,
@@ -1069,9 +1275,61 @@ impl KanbanAppView {
             | KanbanPopover::CardMenu { anchor, .. }
             | KanbanPopover::BoardMenu { anchor, .. }
             | KanbanPopover::AddTargetProjectMenu { anchor }
-            | KanbanPopover::NewBoard { anchor, .. } => Some(*anchor),
+            | KanbanPopover::NewBoard { anchor, .. }
+            | KanbanPopover::EditBoard { anchor, .. } => Some(*anchor),
             KanbanPopover::None => None,
         }
+    }
+
+    pub(super) fn open_column_menu(
+        &mut self,
+        board_id: String,
+        status_id: String,
+        anchor: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur_hex = self
+            .store
+            .board_statuses(&board_id)
+            .into_iter()
+            .find(|s| s.id == status_id)
+            .map(|s| status_color_hex_string(&s.color))
+            .unwrap_or_else(|| "#2563EB".to_string());
+        self.custom_color_input
+            .update(cx, |s, cx| s.set_value(cur_hex, window, cx));
+        self.popover = KanbanPopover::ColumnMenu {
+            board_id,
+            status_id,
+            anchor,
+            confirm_delete: false,
+        };
+        self.release_input_focus(window, cx);
+    }
+
+    pub(super) fn open_board_menu(
+        &mut self,
+        list_id: String,
+        anchor: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur_hex = self
+            .store
+            .database()
+            .lists
+            .iter()
+            .find(|l| l.id == list_id)
+            .map(|l| status_color_hex_string(&l.color))
+            .unwrap_or_else(|| "#2563EB".to_string());
+        self.custom_color_input
+            .update(cx, |s, cx| s.set_value(cur_hex, window, cx));
+        self.popover = KanbanPopover::BoardMenu {
+            list_id,
+            anchor,
+            confirm_delete: false,
+        };
+        self.release_input_focus(window, cx);
     }
 
     pub(super) fn open_new_board_popover(
@@ -1082,12 +1340,15 @@ impl KanbanAppView {
     ) {
         let next_color =
             kanban_status_palette_color(self.store.database().lists.len()).to_string();
+        let next_hex = status_color_hex_string(&next_color);
         self.renaming_board_id = None;
         self.renaming_status = None;
         self.popover = KanbanPopover::NewBoard {
             anchor,
             color: next_color,
         };
+        self.custom_color_input
+            .update(cx, |s, cx| s.set_value(next_hex, window, cx));
         self.new_board_input.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.focus(window, cx);
@@ -1095,33 +1356,167 @@ impl KanbanAppView {
         cx.notify();
     }
 
-    pub(super) fn submit_new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_edit_board_popover(
+        &mut self,
+        list_id: &str,
+        anchor: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(list) = self
+            .store
+            .database()
+            .lists
+            .iter()
+            .find(|l| l.id == list_id)
+            .cloned()
+        else {
+            return;
+        };
+        let cur_hex = status_color_hex_string(&list.color);
+        self.renaming_board_id = None;
+        self.renaming_status = None;
+        self.popover = KanbanPopover::EditBoard {
+            list_id: list.id,
+            anchor,
+            color: list.color,
+        };
+        self.custom_color_input
+            .update(cx, |s, cx| s.set_value(cur_hex, window, cx));
+        self.new_board_input.update(cx, |s, cx| {
+            s.set_value(list.name, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn apply_custom_color_from_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.custom_color_input.read(cx).value().to_string();
+        let Some(hex) = normalize_custom_hex_color(&raw) else {
+            self.status_notice = Some(i18n::tr_zh_str("请输入有效十六进制色值（如 #FF6B6B）"));
+            cx.notify();
+            return;
+        };
+        match self.popover.clone() {
+            KanbanPopover::ColumnMenu {
+                board_id,
+                status_id,
+                ..
+            } => {
+                if let Err(e) = self
+                    .store
+                    .set_kanban_status_color(&board_id, &status_id, &hex)
+                {
+                    self.report_store_error(&e);
+                } else {
+                    self.notify_peer_todo_window();
+                }
+                self.popover = KanbanPopover::None;
+                self.release_input_focus(window, cx);
+            }
+            KanbanPopover::BoardMenu { list_id, .. } => {
+                if let Err(e) = self.store.set_list_color(&list_id, &hex) {
+                    self.report_store_error(&e);
+                } else {
+                    self.notify_peer_todo_window();
+                }
+                self.popover = KanbanPopover::None;
+                self.release_input_focus(window, cx);
+            }
+            KanbanPopover::NewBoard { anchor, .. } => {
+                self.popover = KanbanPopover::NewBoard {
+                    anchor,
+                    color: hex.clone(),
+                };
+                self.custom_color_input
+                    .update(cx, |s, cx| s.set_value(hex, window, cx));
+                cx.notify();
+            }
+            KanbanPopover::EditBoard {
+                list_id, anchor, ..
+            } => {
+                self.popover = KanbanPopover::EditBoard {
+                    list_id,
+                    anchor,
+                    color: hex.clone(),
+                };
+                self.custom_color_input
+                    .update(cx, |s, cx| s.set_value(hex, window, cx));
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn submit_board_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.new_board_input.read(cx).value().trim().to_string();
         if name.is_empty() {
             self.status_notice = Some(i18n::tr_zh_str("请输入项目名称"));
             cx.notify();
             return;
         }
-        let color = match &self.popover {
-            KanbanPopover::NewBoard { color, .. } if !color.trim().is_empty() => color.clone(),
+        let base_color = match &self.popover {
+            KanbanPopover::NewBoard { color, .. } | KanbanPopover::EditBoard { color, .. }
+                if !color.trim().is_empty() =>
+            {
+                color.clone()
+            }
             _ => "blue".to_string(),
         };
-        match self.store.create_list(&name, &color, "list") {
-            Ok(list) => {
-                self.active_board = list.id;
-                self.add_target_status_id = None;
-                self.popover = KanbanPopover::None;
-                self.reset_board_hscroll();
-                self.status_notice = Some(i18n::tr_zh_fmt_str(
-                    "已新建项目看板「{{name}}」",
-                    &[("name", name.as_str())],
-                ));
-                self.new_board_input
-                    .update(cx, |s, cx| s.set_value("", window, cx));
-                self.notify_peer_todo_window();
-                self.release_input_focus(window, cx);
+        let color = match normalize_custom_hex_color(&self.custom_color_input.read(cx).value()) {
+            Some(typed_hex)
+                if !typed_hex.eq_ignore_ascii_case(&status_color_hex_string(&base_color)) =>
+            {
+                typed_hex
             }
-            Err(e) => self.report_store_error(&e),
+            _ => base_color,
+        };
+        match self.popover.clone() {
+            KanbanPopover::EditBoard { list_id, .. } => {
+                let mut ok = true;
+                if let Err(e) = self.store.rename_list(&list_id, &name) {
+                    self.report_store_error(&e);
+                    ok = false;
+                }
+                if ok {
+                    if let Err(e) = self.store.set_list_color(&list_id, &color) {
+                        self.report_store_error(&e);
+                        ok = false;
+                    }
+                }
+                if ok {
+                    self.popover = KanbanPopover::None;
+                    self.status_notice = Some(i18n::tr_zh_fmt_str(
+                        "已更新项目看板「{{name}}」",
+                        &[("name", name.as_str())],
+                    ));
+                    self.new_board_input
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    self.notify_peer_todo_window();
+                    self.release_input_focus(window, cx);
+                }
+            }
+            _ => match self.store.create_list(&name, &color, "list") {
+                Ok(list) => {
+                    self.active_board = list.id;
+                    self.add_target_status_id = None;
+                    self.popover = KanbanPopover::None;
+                    self.reset_board_hscroll();
+                    self.status_notice = Some(i18n::tr_zh_fmt_str(
+                        "已新建项目看板「{{name}}」",
+                        &[("name", name.as_str())],
+                    ));
+                    self.new_board_input
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    self.notify_peer_todo_window();
+                    self.release_input_focus(window, cx);
+                }
+                Err(e) => self.report_store_error(&e),
+            },
         }
         cx.notify();
     }
@@ -1286,6 +1681,7 @@ impl KanbanAppView {
                                 let active_cnt = self.store.active_count_for_list(&list.id);
                                 let dot_hex = status_color_hex(&list.color);
                                 let lid_open = list.id.clone();
+                                let lid_dbl = list.id.clone();
                                 let lid_ctx = list.id.clone();
                                 let lid_menu = list.id.clone();
 
@@ -1342,18 +1738,36 @@ impl KanbanAppView {
                                     })
                                     .hover(|s| s.bg(pal.wash_strong))
                                     .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(
+                                            move |this, ev: &MouseDownEvent, window, cx| {
+                                                if ev.click_count >= 2 {
+                                                    cx.stop_propagation();
+                                                    let ax: f32 = ev.position.x.into();
+                                                    let ay: f32 = ev.position.y.into();
+                                                    this.open_edit_board_popover(
+                                                        &lid_dbl,
+                                                        (ax, ay),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(
                                             move |this, ev: &MouseDownEvent, window, cx| {
                                                 cx.stop_propagation();
                                                 let ax: f32 = ev.position.x.into();
                                                 let ay: f32 = ev.position.y.into();
-                                                this.popover = KanbanPopover::BoardMenu {
-                                                    list_id: lid_ctx.clone(),
-                                                    anchor: (ax, ay),
-                                                    confirm_delete: false,
-                                                };
-                                                this.release_input_focus(window, cx);
+                                                this.open_board_menu(
+                                                    lid_ctx.clone(),
+                                                    (ax, ay),
+                                                    window,
+                                                    cx,
+                                                );
                                             },
                                         ),
                                     )
@@ -1435,12 +1849,12 @@ impl KanbanAppView {
                                                         cx.stop_propagation();
                                                         let ax: f32 = ev.position.x.into();
                                                         let ay: f32 = ev.position.y.into();
-                                                        this.popover = KanbanPopover::BoardMenu {
-                                                            list_id: lid_menu.clone(),
-                                                            anchor: (ax, ay),
-                                                            confirm_delete: false,
-                                                        };
-                                                        this.release_input_focus(window, cx);
+                                                        this.open_board_menu(
+                                                            lid_menu.clone(),
+                                                            (ax, ay),
+                                                            window,
+                                                            cx,
+                                                        );
                                                     },
                                                 ),
                                             )
@@ -1703,7 +2117,7 @@ impl KanbanAppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Textarea::new(&self.new_task_input).appearance(false)),
+                            .child(Input::new(&self.new_task_input).appearance(false)),
                     )
                     .child(
                         Button::new("kb-add-task-submit")
