@@ -1,5 +1,6 @@
 #include "capture/CaptureBindings.h"
 #include "capture/CaptureDisplayPalette.h"
+#include "capture/CaptureToolbarConfig.h"
 #include "capture/ShortcutHintOverlay.h"
 #include "core/utils/WindowImeGuard.h"
 #include "core/hotkey/HotkeyManager.h"
@@ -301,6 +302,7 @@ void open(HWND owner,Scope scope,RECT anchor,std::function<void()> closed){
     HWND hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,kClass,L"Shortcuts",WS_POPUP,
         0,0,1,1,owner,nullptr,wc.hInstance,nullptr);
     if (!hwnd) return;
+    if(scope==Scope::Shot) (void)markCaptureToolbarShortcutsHintSeen();
     e->hwnd=popup=hwnd;
     e->recapture=GetCapture()==owner;
     if(e->recapture) ReleaseCapture();

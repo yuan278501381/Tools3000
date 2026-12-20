@@ -152,6 +152,23 @@ void renderToolbarCustomizerPopover(
     const CaptureState& state,
     IDWriteTextFormat* titleFormat);
 
+/// 统一绘制主题色微晶首次发现圆点（柔光外晕 + 底色抠边环 + 主题色实心核，全处视觉同源）
+void drawToolbarDiscoveryDot(
+    ID2D1RenderTarget* rt,
+    D2D1_POINT_2F center,
+    float scale,
+    D2D1_COLOR_F accent,
+    D2D1_COLOR_F cutoutBg) noexcept;
+
+/// 渲染主工具栏「...（更多工具）」按钮右上角的首次发现圆点（已进入过自定义面板后零绘制）
+void renderMoreToolsButtonDiscoveryDot(
+    ID2D1RenderTarget* rt,
+    const D2D1_RECT_F& buttonRect,
+    float scale,
+    bool isDark,
+    bool isActive,
+    bool isHovered) noexcept;
+
 /// 渲染主工具栏内 Alt+拖拽 实时插入线与「松手隐藏」微胶囊反馈
 void renderInlineToolbarDragFeedback(
     ID2D1RenderTarget* rt,

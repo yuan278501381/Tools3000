@@ -284,6 +284,7 @@ set(SERVICE_OBJECT_SOURCES
     src/service/MappedSnapshot.cpp
     src/service/FileIndexStore.cpp
     src/service/MftParser.cpp
+    src/service/MftParserDelta.cpp
     src/service/MftParserQuery.cpp
     src/service/db/RunHistoryManager.cpp
     src/service/db/SearchHistoryManager.cpp
@@ -465,6 +466,7 @@ set(SEARCH_OBJECT_SOURCES
     src/search/BrowserBookmarkIndex.cpp
     src/search/SystemCommandCatalog.cpp
     src/search/InstalledAppIndex.cpp
+    src/search/InstalledAppIndexFusion.cpp
     src/search/EverythingIpcBridge.cpp
 )
 add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
@@ -506,6 +508,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/CaptureRendererToolbar.cpp
     src/capture/PinGroupBarOverlay.cpp
     src/capture/PinWindow.cpp
+    src/capture/PinFoldPreview.cpp
     src/capture/PinWindowInput.cpp
     src/capture/PinWindowOcr.cpp
     src/capture/PinWindowRender.cpp

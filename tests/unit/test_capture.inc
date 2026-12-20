@@ -1566,11 +1566,14 @@ TEST(PinWindowTest, LiveWindowKeyboardRotationFlipAndFoldIntegration) {
     SendMessageW(pinHwnd, WM_KEYDOWN, 'G', 0);
     SendMessageW(pinHwnd, WM_KEYDOWN, '1', 0);
 
-    // 6. 折叠态 ('M') 下旋转 ('R')：自动一步展开并切换为旋转后尺寸 60x120
+    // 6. 折叠态 ('M') 下旋转 ('R')：先精确折叠为 56x56 DIP 圆角缩略方砖，再一步展开并切换为旋转后尺寸 60x120
     SendMessageW(pinHwnd, WM_KEYDOWN, 'M', 0);
     RECT rcFolded{};
     ASSERT_TRUE(GetWindowRect(pinHwnd, &rcFolded));
-    EXPECT_LT(rcFolded.bottom - rcFolded.top, 60);
+    const SIZE expectedFold = tools3000::capture::PinFoldThumbnailPolicy::computeThumbWindowSize(
+        tools3000::core::dpi::scaleForWindow(pinHwnd));
+    EXPECT_EQ(rcFolded.right - rcFolded.left, expectedFold.cx);
+    EXPECT_EQ(rcFolded.bottom - rcFolded.top, expectedFold.cy);
     SendMessageW(pinHwnd, WM_KEYDOWN, 'R', 0);
     RECT rcUnfoldedRot{};
     ASSERT_TRUE(GetWindowRect(pinHwnd, &rcUnfoldedRot));
@@ -28232,4 +28235,154 @@ TEST(NumberBadgeMetricsTest, PureDotNoChromeAndFineScalePresets) {
     EXPECT_NEAR(stepNumberSizeScale(0.20f, -1), 0.20f, 1e-4f);
     EXPECT_EQ(formatNumberSizeLabel(0.20f), L"0.20x (6px)");
     EXPECT_EQ(formatNumberSizeLabel(0.50f), L"0.50x (15px)");
+}
+
+TEST(CaptureOverlayFocusPolicyTest, Issue370ShellTransientClassificationAndSafeUnlockPulse) {
+    using Policy = tools3000::capture::CaptureOverlayFocusPolicy;
+
+    // 1. 精准识别 Win11 开始菜单 / 任务栏搜索 / 控制中心等高 Band 瞬态 Shell 窗
+    EXPECT_TRUE(Policy::isShellTransientOverlayWindow(
+        L"Windows.UI.Core.CoreWindow", "C:\\Windows\\SystemApps\\Microsoft.Windows.StartMenuExperienceHost\\StartMenuExperienceHost.exe"));
+    EXPECT_TRUE(Policy::isShellTransientOverlayWindow(
+        L"XamlExplorerHostIslandWindow", "StartMenuExperienceHost.exe"));
+    EXPECT_TRUE(Policy::isShellTransientOverlayWindow(
+        L"Windows.UI.Core.CoreWindow", "SearchHost.exe"));
+    EXPECT_TRUE(Policy::isShellTransientOverlayWindow(
+        L"ControlCenterWindow", "ShellExperienceHost.exe"));
+    EXPECT_TRUE(Policy::isShellTransientOverlayWindow(
+        L"TopLevelWindowForOverflowXamlIsland", "ShellHost.exe"));
+
+    // 普通桌面应用绝不误判为 Shell 瞬态窗
+    EXPECT_FALSE(Policy::isShellTransientOverlayWindow(L"Chrome_WidgetWin_1", "Code.exe"));
+    EXPECT_FALSE(Policy::isShellTransientOverlayWindow(L"Notepad", "notepad.exe"));
+    EXPECT_FALSE(Policy::isShellTransientOverlayWindow(L"CabinetWClass", "explorer.exe"));
+
+    // 2. 开始菜单等瞬态窗不得记录为退出截屏后的还焦目标（防止退出后把开始菜单重新唤出）
+    EXPECT_FALSE(Policy::shouldRecordAsPreviousForeground(L"Windows.UI.Core.CoreWindow", "StartMenuExperienceHost.exe"));
+    EXPECT_TRUE(Policy::shouldRecordAsPreviousForeground(L"Chrome_WidgetWin_1", "Code.exe"));
+
+    // 3. 安全破锁键击脉冲选型：物理 Alt 未按走 MaskedLeftAlt，物理 Alt 已按走 NeutralF24
+    EXPECT_EQ(Policy::selectUnlockPulse(false), Policy::UnlockPulseKind::MaskedLeftAlt);
+    EXPECT_EQ(Policy::selectUnlockPulse(true), Policy::UnlockPulseKind::NeutralF24);
+
+    // 4. 20ms 短周期补偿重试边界（获焦成功即停、最多 4 次）
+    EXPECT_TRUE(Policy::shouldScheduleFocusRetry(false, 0));
+    EXPECT_TRUE(Policy::shouldScheduleFocusRetry(false, Policy::kMaxFocusRetryAttempts - 1));
+    EXPECT_FALSE(Policy::shouldScheduleFocusRetry(false, Policy::kMaxFocusRetryAttempts));
+    EXPECT_FALSE(Policy::shouldScheduleFocusRetry(true, 0));
+}
+
+TEST(PinFoldThumbnailPolicyTest, Issue368CornerCropAnchorTransparentFallbackAndSmallImageFit) {
+    using Policy = tools3000::capture::PinFoldThumbnailPolicy;
+    using tools3000::capture::PinFoldRectI;
+
+    // 1. 高低分屏 56 DIP 方砖尺寸与 10 DIP 圆角
+    const SIZE sz100 = Policy::computeThumbWindowSize(1.0f);
+    EXPECT_EQ(sz100.cx, 56);
+    EXPECT_EQ(sz100.cy, 56);
+    EXPECT_EQ(Policy::computeThumbCornerRadiusPx(1.0f), 10);
+
+    const SIZE sz150 = Policy::computeThumbWindowSize(1.5f);
+    EXPECT_EQ(sz150.cx, 84);
+    EXPECT_EQ(sz150.cy, 84);
+    EXPECT_EQ(Policy::computeThumbCornerRadiusPx(1.5f), 15);
+
+    // 2. 双击落点原地居中收起 + 原图边界与工作区钳制
+    const RECT unfolded{200, 150, 800, 550};
+    const RECT workArea{0, 0, 1920, 1080};
+    const POINT dblClickMid{300, 200};
+    const POINT foldMid = Policy::computeFoldWindowOrigin(unfolded, sz100, &dblClickMid, workArea);
+    EXPECT_EQ(foldMid.x, 200 + 300 - 28);
+    EXPECT_EQ(foldMid.y, 150 + 200 - 28);
+
+    // 非双击（键盘 M）保持左上角锚点
+    const POINT foldKey = Policy::computeFoldWindowOrigin(unfolded, sz100, nullptr, workArea);
+    EXPECT_EQ(foldKey.x, 200);
+    EXPECT_EQ(foldKey.y, 150);
+
+    // 3. 普通 4K 大图局部一角裁切（围绕双击落点取 1.45x 温和取景窗）
+    const POINT clickCorner{400, 300};
+    const auto planNormal = Policy::computeSourceCropPlan(1920, 1080, 1.0f, 56, &clickCorner, false, nullptr);
+    EXPECT_FALSE(planNormal.centeredFit);
+    EXPECT_EQ(planNormal.srcRect.width, 81);
+    EXPECT_EQ(planNormal.srcRect.height, 81);
+    EXPECT_EQ(planNormal.srcRect.x, 400 - 40);
+    EXPECT_EQ(planNormal.srcRect.y, 300 - 40);
+
+    // 4. 文本卡片未传双击点时自动跳过外圈留白 padding
+    const auto planText = Policy::computeSourceCropPlan(400, 240, 1.0f, 56, nullptr, true, nullptr);
+    EXPECT_GT(planText.srcRect.x, 0);
+    EXPECT_GT(planText.srcRect.y, 0);
+
+    // 5. 透明 PNG 左上角全透明 -> 自动平移贴合至非透明包围盒
+    const PinFoldRectI opaqueBox{260, 180, 120, 100};
+    const auto planTransparent = Policy::computeSourceCropPlan(600, 400, 1.0f, 56, nullptr, false, &opaqueBox);
+    EXPECT_FALSE(planTransparent.centeredFit);
+    EXPECT_EQ(planTransparent.srcRect.x, 260);
+    EXPECT_EQ(planTransparent.srcRect.y, 180);
+
+    // 6. 极小图（<= 缩略边长）启用居中拟合，绝不强行拉伸失真
+    const auto planSmall = Policy::computeSourceCropPlan(32, 24, 1.0f, 56, nullptr, false, nullptr);
+    EXPECT_TRUE(planSmall.centeredFit);
+    EXPECT_EQ(planSmall.srcRect.width, 32);
+    EXPECT_EQ(planSmall.srcRect.height, 24);
+}
+
+TEST(CaptureToolbarDiscoveryHintPolicyTest, ThreeStageProgressiveBreadcrumbLifecycleAndIdempotency) {
+    using namespace tools3000::capture;
+    using Policy = CaptureToolbarDiscoveryHintPolicy;
+
+    // 1. 纯策略状态机：初始未探索 -> 三级节点全部亮起
+    CaptureToolbarDiscoveryHintState s0{};
+    EXPECT_TRUE(Policy::shouldShowMoreButtonDot(s0));
+    EXPECT_TRUE(Policy::shouldShowCustomizeEntryDot(s0));
+    EXPECT_TRUE(Policy::shouldShowEditShortcutsDot(s0));
+
+    // 2. 点击进入「自定义工具栏 & 快捷键」：外层「...」与「自定义工具栏 & 快捷键」立刻退场，「编辑快捷键」接力保留
+    const auto s1 = Policy::onCustomizerOpened(s0);
+    EXPECT_FALSE(Policy::shouldShowMoreButtonDot(s1));
+    EXPECT_FALSE(Policy::shouldShowCustomizeEntryDot(s1));
+    EXPECT_TRUE(Policy::shouldShowEditShortcutsDot(s1));
+
+    // 3. 点击进入「编辑快捷键」：全部三级圆点永久收口
+    const auto s2 = Policy::onShortcutsOpened(s1);
+    EXPECT_FALSE(Policy::shouldShowMoreButtonDot(s2));
+    EXPECT_FALSE(Policy::shouldShowCustomizeEntryDot(s2));
+    EXPECT_FALSE(Policy::shouldShowEditShortcutsDot(s2));
+
+    // 4. 从任意入口直达「编辑快捷键」同样同步收口全部三级圆点
+    const auto sDirect = Policy::onShortcutsOpened(s0);
+    EXPECT_FALSE(Policy::shouldShowMoreButtonDot(sDirect));
+    EXPECT_FALSE(Policy::shouldShowCustomizeEntryDot(sDirect));
+    EXPECT_FALSE(Policy::shouldShowEditShortcutsDot(sDirect));
+
+    // 5. ConfigManager 持久化闭环与幂等性验证（结束后无损恢复现场）
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool hadCz = cfg.has(kCaptureToolbarCustomizerHintSeenConfigKey);
+    const bool oldCz = cfg.get<bool>(kCaptureToolbarCustomizerHintSeenConfigKey, false);
+    const bool hadSc = cfg.has(kCaptureToolbarShortcutsHintSeenConfigKey);
+    const bool oldSc = cfg.get<bool>(kCaptureToolbarShortcutsHintSeenConfigKey, false);
+
+    cfg.set(kCaptureToolbarCustomizerHintSeenConfigKey, false);
+    cfg.set(kCaptureToolbarShortcutsHintSeenConfigKey, false);
+    auto live0 = loadCaptureToolbarDiscoveryHintState();
+    EXPECT_FALSE(live0.customizerSeen);
+    EXPECT_FALSE(live0.shortcutsSeen);
+
+    EXPECT_TRUE(markCaptureToolbarCustomizerHintSeen());
+    EXPECT_FALSE(markCaptureToolbarCustomizerHintSeen());  // 幂等，无冗余写盘
+    auto live1 = loadCaptureToolbarDiscoveryHintState();
+    EXPECT_TRUE(live1.customizerSeen);
+    EXPECT_FALSE(live1.shortcutsSeen);
+
+    EXPECT_TRUE(markCaptureToolbarShortcutsHintSeen());
+    EXPECT_FALSE(markCaptureToolbarShortcutsHintSeen());  // 幂等
+    auto live2 = loadCaptureToolbarDiscoveryHintState();
+    EXPECT_TRUE(live2.customizerSeen);
+    EXPECT_TRUE(live2.shortcutsSeen);
+
+    if (hadCz) cfg.set(kCaptureToolbarCustomizerHintSeenConfigKey, oldCz);
+    else cfg.set(kCaptureToolbarCustomizerHintSeenConfigKey, false);
+    if (hadSc) cfg.set(kCaptureToolbarShortcutsHintSeenConfigKey, oldSc);
+    else cfg.set(kCaptureToolbarShortcutsHintSeenConfigKey, false);
 }

@@ -194,8 +194,19 @@ public:
     void detachMappedBaseline() noexcept;
 
     bool isMappedBaselineActive() const noexcept { return m_baseline.valid(); }
+    bool baselineIdentity(uint64_t& outTimestamp, uint64_t& outFileSizeBytes) const noexcept {
+        if (!m_baseline.valid() || !m_baseline.owner) {
+            outTimestamp = 0;
+            outFileSizeBytes = 0;
+            return false;
+        }
+        outTimestamp = m_baseline.owner->header().timestamp;
+        outFileSizeBytes = m_baseline.owner->header().fileSizeBytes;
+        return outTimestamp != 0 && outFileSizeBytes != 0;
+    }
     size_t baselineRecordCount() const noexcept { return m_baseline.recordCount; }
     size_t deltaRecordCount() const noexcept { return m_liveCount; }
+    size_t deletedBaselineCount() const noexcept;
     uint64_t mappedBaselineBytes() const noexcept { return m_baseline.mappedBytes; }
     uint64_t privateHeapBytes() const noexcept;
 
@@ -278,6 +289,11 @@ public:
     // Visits every live record. Used by snapshot export so that callers never
     // have to materialize a second copy of the whole index.
     void forEach(const std::function<void(const StoredFileRecord&)>& visit) const;
+
+    // 仅遍历内存 Delta 层活记录与被掩蔽删除的基线 FRN（用于 EASYDL01 轻量侧车导出，O(Delta + 位图非零位)）
+    void forEachDeltaChange(
+        const std::function<void(const StoredFileRecord&)>& onLiveDeltaRecord,
+        const std::function<void(uint64_t)>& onDeletedBaselineFrn) const;
 
     // Drops dead records when they exceed a quarter of `m_records`.
     void compactIfSparse();

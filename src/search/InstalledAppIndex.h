@@ -99,6 +99,12 @@ public:
         size_t limit = 30,
         bool allowEmptyQuery = false);
 
+    /// 离线检索用户桌面与公共桌面快捷方式（.lnk / .url / .appref-ms / .desklink，兼容桌面路径重定向）
+    nlohmann::json searchLocalShortcuts(
+        std::string_view query,
+        size_t limit = 30,
+        bool allowEmptyQuery = false);
+
     /// 异步预热或后台静默刷新应用索引（永不阻塞搜索主线程）
     void warmupAsync();
 
@@ -114,12 +120,18 @@ private:
 
     void ensureFreshLocked(std::unique_lock<std::mutex>& lock);
     void launchAsyncRefreshLocked(uint64_t expectedVersion, std::vector<std::string> portableDirs);
-    std::vector<InstalledAppEntry> buildFreshEntries(const std::vector<std::string>& portableDirs);
+    void buildFreshEntries(
+        const std::vector<std::string>& portableDirs,
+        std::vector<InstalledAppEntry>& outApps,
+        std::vector<InstalledAppEntry>& outDesktopShortcuts);
     void scanKnownStartMenuFolders(
         std::vector<InstalledAppEntry>& out,
         std::unordered_map<std::string, size_t>& seenPaths,
         std::unordered_map<std::string, size_t>& seenStems,
         std::unordered_map<std::string, size_t>& seenTargets);
+    void scanKnownDesktopFolders(
+        std::vector<InstalledAppEntry>& out,
+        std::unordered_map<std::string, size_t>& seenPaths);
     void scanAppsFolderShell(
         std::vector<InstalledAppEntry>& out,
         std::unordered_map<std::string, size_t>& seenPaths,
@@ -140,6 +152,7 @@ private:
     mutable std::mutex m_mutex;
     std::condition_variable m_refreshCv;
     std::vector<InstalledAppEntry> m_entries;
+    std::vector<InstalledAppEntry> m_desktopShortcuts;
     std::vector<std::string> m_portableDirs;
     uint64_t m_lastRefreshTickMs = 0;
     uint64_t m_configVersion = 0;
@@ -211,20 +224,20 @@ struct FusionOptions {
     int balancedBookmarkScoreThreshold = 72;
     double balancedFrecencyThreshold = 200.0;
     double balancedBookmarkFrecencyThreshold = 100.0;
-    /// 可选自定义结果来源优先级序列（规范集合：app / command / folder / file / bookmark / web）。
+    /// 可选自定义结果来源优先级序列（规范集合：app / command / shortcut / folder / file / bookmark / web）。
     /// 为空时沿用既有 3 档静态 profile 行为，确保完全向后兼容。
     std::vector<std::string> resultTypeOrder;
     /// 可选不参与「全部」综合混排的结果来源类型集合（单分类 Tab 显式查看不受影响）。
     std::unordered_set<std::string> disabledTypes;
 };
 
-/// 返回默认 6 类结果来源优先级顺序：应用 -> 系统设置与命令 -> 文件夹 -> 文件 -> 浏览器书签 -> 网页搜索
+/// 返回默认 7 类结果来源优先级顺序：应用 -> 系统设置与命令 -> 快捷方式 -> 文件夹 -> 文件 -> 浏览器书签 -> 网页搜索
 std::vector<std::string> defaultResultTypeOrder();
 
-/// 返回指定排序档案对应的标准 6 类结果来源顺序（单一事实源，与前端预设 1:1 对齐）：
-/// - BalancedFrecency -> ["app", "command", "folder", "file", "bookmark", "web"]
-/// - FilesFirst       -> ["folder", "file", "app", "command", "bookmark", "web"]
-/// - LauncherFirst    -> ["app", "command", "bookmark", "file", "folder", "web"]
+/// 返回指定排序档案对应的标准 7 类结果来源顺序（单一事实源，与前端预设 1:1 对齐）：
+/// - BalancedFrecency -> ["app", "command", "shortcut", "folder", "file", "bookmark", "web"]
+/// - FilesFirst       -> ["folder", "file", "shortcut", "app", "command", "bookmark", "web"]
+/// - LauncherFirst    -> ["app", "command", "shortcut", "bookmark", "file", "folder", "web"]
 std::vector<std::string> defaultResultTypeOrderForProfile(RankingProfile profile);
 
 /// 规范化结果来源优先级配置（白名单校验、去重并自动补齐缺失项）
@@ -239,7 +252,8 @@ nlohmann::json fuseSearchResults(
     const nlohmann::json& appsJson,
     const nlohmann::json& commandsJson,
     const nlohmann::json& bookmarksJson,
-    const FusionOptions& options = {});
+    const FusionOptions& options = {},
+    const nlohmann::json& shortcutsJson = nlohmann::json::array());
 
 }  // namespace tools3000::search
 

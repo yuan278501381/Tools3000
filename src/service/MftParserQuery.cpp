@@ -3,6 +3,7 @@
 #include "PinyinEngine.h"
 #include "QueryThreadPool.h"
 #include "SensitivePathGuard.h"
+#include "ShortcutPathUtils.h"
 #include "content/ContentSearchEngine.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -25,6 +26,10 @@ uint64_t fileTimeToUint64(const FILETIME& value) noexcept {
     raw.HighPart = value.dwHighDateTime;
     return raw.QuadPart;
 }
+
+using tools3000::service::isShortcutFileNameWide;
+using tools3000::service::isShortcutStoredRecord;
+using tools3000::service::shouldExcludeNonDirRecord;
 
 enum class HydrateResult {
     Valid,
@@ -486,8 +491,10 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
         if (excludeOpts.excludeFolders && record.isDirectory) {
             return CandidateEvalResult::Rejected;
         }
-        if (excludeOpts.excludeFiles && !record.isDirectory) {
-            return CandidateEvalResult::Rejected;
+        if (!record.isDirectory && (excludeOpts.excludeFiles || excludeOpts.excludeShortcuts)) {
+            if (shouldExcludeNonDirRecord(excludeOpts, isShortcutFileNameWide(record.fileName))) {
+                return CandidateEvalResult::Rejected;
+            }
         }
 
         // 1. Prune directories and unsupported extensions early for content queries.
@@ -595,6 +602,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
             excludeOpts.excludeSystem == m_CachedExcludeSystem &&
             excludeOpts.excludeFolders == m_CachedExcludeFolders &&
             excludeOpts.excludeFiles == m_CachedExcludeFiles &&
+            excludeOpts.excludeShortcuts == m_CachedExcludeShortcuts &&
             excludeOpts.patterns == m_CachedExcludePatterns &&
             parseOpts == m_CachedParseOptions &&
             cacheQueryKey.rfind(m_CachedQuery, 0) == 0 &&
@@ -914,6 +922,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
                 m_CachedExcludeSystem = excludeOpts.excludeSystem;
                 m_CachedExcludeFolders = excludeOpts.excludeFolders;
                 m_CachedExcludeFiles = excludeOpts.excludeFiles;
+                m_CachedExcludeShortcuts = excludeOpts.excludeShortcuts;
                 m_CachedExcludePatterns = excludeOpts.patterns;
                 m_CachedParseOptions = parseOpts;
             } else {
@@ -2086,7 +2095,7 @@ bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
     outTable.totalLive = 0;
     outTable.chunkPrefixSums.clear();
     if (isCancelled && isCancelled()) return false;
-    if (excludeOpts.excludeFolders && excludeOpts.excludeFiles) return true;
+    if (excludeOpts.excludeFolders && excludeOpts.excludeFiles && excludeOpts.excludeShortcuts) return true;
 
     flushPendingUsnChanges();
 
@@ -2193,7 +2202,10 @@ bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
                 if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
                 const bool isDir = stored->isDirectory();
                 if (excludeOpts.excludeFolders && isDir) continue;
-                if (excludeOpts.excludeFiles && !isDir) continue;
+                if (!isDir && (excludeOpts.excludeFiles || excludeOpts.excludeShortcuts) &&
+                    shouldExcludeNonDirRecord(excludeOpts, isShortcutStoredRecord(m_Store, *stored))) {
+                    continue;
+                }
                 if (stored->isTierComputed()) {
                     if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                         (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2329,7 +2341,10 @@ void MftParser::ResolveDirectChunkRange(const DirectVolumeChunkTable& table,
         if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
         const bool isDir = stored->isDirectory();
         if (excludeOpts.excludeFolders && isDir) continue;
-        if (excludeOpts.excludeFiles && !isDir) continue;
+        if (!isDir && (excludeOpts.excludeFiles || excludeOpts.excludeShortcuts) &&
+            shouldExcludeNonDirRecord(excludeOpts, isShortcutStoredRecord(m_Store, *stored))) {
+            continue;
+        }
         if (stored->isTierComputed()) {
             if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                 (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2366,7 +2381,7 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                                      std::vector<ViewportSlotHit>& outHits,
                                      const SearchExpression* preParsedExpr) {
     if (isCancelled && isCancelled()) return;
-    if (excludeOpts.excludeFolders && excludeOpts.excludeFiles) return;
+    if (excludeOpts.excludeFolders && excludeOpts.excludeFiles && excludeOpts.excludeShortcuts) return;
 
     flushPendingUsnChanges();
 
@@ -2518,7 +2533,10 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                 if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
                 const bool isDir = stored->isDirectory();
                 if (excludeOpts.excludeFolders && isDir) continue;
-                if (excludeOpts.excludeFiles && !isDir) continue;
+                if (!isDir && (excludeOpts.excludeFiles || excludeOpts.excludeShortcuts) &&
+                    shouldExcludeNonDirRecord(excludeOpts, isShortcutStoredRecord(m_Store, *stored))) {
+                    continue;
+                }
                 if (stored->isTierComputed()) {
                     if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                         (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2753,7 +2771,10 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
             if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
             const bool isDir = stored->isDirectory();
             if (excludeOpts.excludeFolders && isDir) continue;
-            if (excludeOpts.excludeFiles && !isDir) continue;
+            if (!isDir && (excludeOpts.excludeFiles || excludeOpts.excludeShortcuts) &&
+                shouldExcludeNonDirRecord(excludeOpts, isShortcutStoredRecord(m_Store, *stored))) {
+                continue;
+            }
 
             const FileRecord record = m_Store.view(*stored, candScratch);
             if (useOptimisticDirPreFilter) {

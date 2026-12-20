@@ -1187,7 +1187,12 @@ void PinWindow::updateImage(const cv::Mat& newImage, bool clearCardMetadata) {
         updateWindowCornerRegion();
     }
 
-    createRenderResources(m_sourceImage);
+    if (m_folded) {
+        (void)prepareFoldPreviewCache(nullptr);
+        (void)compressCpuImagesToCold();
+    } else {
+        createRenderResources(m_sourceImage);
+    }
     render();
 }
 
@@ -1267,7 +1272,12 @@ void PinWindow::applyEditedMarkup(
     m_pinRedoStack.clear();
     m_ocrMarkupPreviewClean = false;
 
-    createRenderResources(m_sourceImage);
+    if (m_folded) {
+        (void)prepareFoldPreviewCache(nullptr);
+        (void)compressCpuImagesToCold();
+    } else {
+        createRenderResources(m_sourceImage);
+    }
     render();
 }
 
