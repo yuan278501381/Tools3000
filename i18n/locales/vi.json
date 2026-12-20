@@ -10188,6 +10188,8 @@
     "control_0939": "Di chuyển sang màn hình tiếp theo",
     "control_0940": "Cứu các cửa sổ bị mất ngoài màn hình",
     "control_0941": "Thu nhỏ cửa sổ hiện tại vào khay hệ thống",
+    "control_0986": "Chỉ mục Everything đang hoạt động (không trùng lặp chỉ mục)",
+    "control_0987": "Everything đang chạy trên máy này và chỉ mục của nó được dùng trực tiếp: không xây dựng chỉ mục MFT/USN riêng của Tools3000, không trùng lặp bộ nhớ và đĩa · Kiến trúc chạy: {{run_mode_zh}}.",
     "extra_0001": "Mẫu URL không hợp lệ cho \"{{name}}\" (phải bắt đầu bằng http(s):// và chứa {query})",
     "extra_0002": "Mẫu URL phải bắt đầu bằng https:// hoặc http:// và bao gồm trình giữ chỗ {query} hoặc %s",
     "extra_0003": "{{group}}:",

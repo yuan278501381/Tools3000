@@ -10188,6 +10188,8 @@
     "control_0939": "Ctrl Win Right",
     "control_0940": "Ctrl Win G",
     "control_0941": "Ctrl Win Down",
+    "control_0986": "Índice do Everything online (sem índice duplicado)",
+    "control_0987": "O Everything está em execução nesta máquina e seu índice é reutilizado diretamente: nenhum índice MFT/USN próprio do Tools3000 é criado, zero duplicação de memória e disco · Arquitetura: {{run_mode_zh}}.",
     "extra_0001": "Modelo de URL inválido para \"{{name}}\" (deve começar com http(s):// e conter {query})",
     "extra_0002": "O modelo de URL deve começar com https:// ou http:// e incluir o espaço reservado {query} ou %s",
     "extra_0003": "{{group}}:",

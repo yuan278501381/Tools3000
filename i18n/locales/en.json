@@ -10188,6 +10188,8 @@
     "control_0939": "Ctrl+Win+Right",
     "control_0940": "Ctrl+Win+G",
     "control_0941": "Ctrl+Win+Down",
+    "control_0986": "Everything index online (zero duplicate indexing)",
+    "control_0987": "Everything is running on this machine and its index is reused directly: no separate Tools3000 MFT/USN index is built, zero duplicate memory and disk usage · Runtime: {{run_mode_zh}}.",
     "extra_0001": "Invalid URL template for \"{{name}}\" (must start with http(s):// and contain {query})",
     "extra_0002": "URL template must start with https:// or http:// and include {query} or %s placeholder",
     "extra_0003": "{{group}}:",
