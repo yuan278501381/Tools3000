@@ -420,6 +420,7 @@ impl TodoDatabase {
             .and_then(|x| x.as_array())
             .map(|arr| arr.iter().filter_map(KanbanStatus::from_json).collect())
             .unwrap_or_default();
+        let kanban_done_collapsed_default = json_bool(v, "kanban_done_collapsed_default", true);
         Self {
             schema_version,
             groups,
@@ -427,6 +428,7 @@ impl TodoDatabase {
             tasks,
             view_prefs,
             global_kanban_statuses,
+            kanban_done_collapsed_default,
         }
     }
 
@@ -458,6 +460,10 @@ impl TodoDatabase {
                     .map(KanbanStatus::to_json)
                     .collect(),
             ),
+        );
+        obj.insert(
+            "kanban_done_collapsed_default",
+            JsonValue::Bool(self.kanban_done_collapsed_default),
         );
         obj
     }
@@ -500,6 +506,9 @@ impl WalRecord {
                     .and_then(|x| x.as_array())
                     .map(|arr| arr.iter().filter_map(KanbanStatus::from_json).collect())
                     .unwrap_or_default(),
+            }),
+            "set_kanban_done_collapsed_default" => Some(Self::SetKanbanDoneCollapsedDefault {
+                collapsed: json_bool(v, "collapsed", true),
             }),
             "replace_all" => Some(Self::ReplaceAll {
                 db: TodoDatabase::from_json(v.get("db")?),
@@ -555,6 +564,13 @@ impl WalRecord {
                     "statuses",
                     JsonValue::Array(statuses.iter().map(KanbanStatus::to_json).collect()),
                 );
+            }
+            Self::SetKanbanDoneCollapsedDefault { collapsed } => {
+                obj.insert(
+                    "op",
+                    JsonValue::String("set_kanban_done_collapsed_default".into()),
+                );
+                obj.insert("collapsed", JsonValue::Bool(*collapsed));
             }
             Self::ReplaceAll { db } => {
                 obj.insert("op", JsonValue::String("replace_all".into()));

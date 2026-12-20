@@ -22,6 +22,7 @@ pub const LIST_GLOBAL_BOARD: &str = "global_board";
 pub const KANBAN_VIEW_MODE_LIST: &str = "list";
 pub const KANBAN_VIEW_MODE_KANBAN: &str = "kanban";
 
+pub const KANBAN_STATUS_BACKLOG_ID: &str = "backlog";
 pub const KANBAN_STATUS_TODO_ID: &str = "todo";
 pub const KANBAN_STATUS_DOING_ID: &str = "doing";
 pub const KANBAN_STATUS_DONE_ID: &str = "done";
@@ -181,6 +182,7 @@ impl TodoSortBy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanStatusKind {
+    Backlog,
     #[default]
     Todo,
     Doing,
@@ -190,6 +192,7 @@ pub enum KanbanStatusKind {
 impl KanbanStatusKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Backlog => "backlog",
             Self::Todo => "todo",
             Self::Doing => "doing",
             Self::Done => "done",
@@ -198,6 +201,7 @@ impl KanbanStatusKind {
 
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
+            "backlog" | "icebox" | "triage" => Self::Backlog,
             "doing" | "in_progress" | "progress" => Self::Doing,
             "done" | "completed" | "complete" => Self::Done,
             _ => Self::Todo,
@@ -226,13 +230,21 @@ impl KanbanStatus {
     }
 }
 
-/// 新建清单/全局看板时的默认三列状态（固定 ID 保证旧数据零迁移即可安全落位）
-pub fn default_kanban_statuses() -> Vec<KanbanStatus> {
+/// 新建清单/全局看板时的默认四列状态（待规划 → 待处理 → 进行中 → 已完成，支持配置「已完成」默认收起为窄条）
+pub fn default_kanban_statuses_with_done_collapsed(done_collapsed: bool) -> Vec<KanbanStatus> {
     vec![
+        KanbanStatus {
+            id: KANBAN_STATUS_BACKLOG_ID.to_string(),
+            name: "待规划".to_string(),
+            color: "slate".to_string(),
+            kind: KanbanStatusKind::Backlog,
+            collapsed: false,
+            created_at: 0,
+        },
         KanbanStatus {
             id: KANBAN_STATUS_TODO_ID.to_string(),
             name: "待处理".to_string(),
-            color: "slate".to_string(),
+            color: "amber".to_string(),
             kind: KanbanStatusKind::Todo,
             collapsed: false,
             created_at: 0,
@@ -250,10 +262,15 @@ pub fn default_kanban_statuses() -> Vec<KanbanStatus> {
             name: "已完成".to_string(),
             color: "green".to_string(),
             kind: KanbanStatusKind::Done,
-            collapsed: false,
+            collapsed: done_collapsed,
             created_at: 0,
         },
     ]
+}
+
+/// 新建清单/全局看板时的默认四列状态（默认「已完成」收起为仅显示数量的窄条，点击可随时展开）
+pub fn default_kanban_statuses() -> Vec<KanbanStatus> {
+    default_kanban_statuses_with_done_collapsed(true)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -547,13 +564,20 @@ pub struct TodoDatabase {
     pub tasks: Vec<TodoTask>,
     #[serde(default)]
     pub view_prefs: HashMap<String, ListViewPref>,
-    /// 全局看板独立状态列配置（空数组表示使用默认三列）
+    /// 全局看板独立状态列配置（空数组表示使用默认四列）
     #[serde(default)]
     pub global_kanban_statuses: Vec<KanbanStatus>,
+    /// 看板「已完成」列默认收起为窄条（默认 true，可在设置中配置，点击窄条可随时展开）
+    #[serde(default = "default_kanban_done_collapsed")]
+    pub kanban_done_collapsed_default: bool,
 }
 
 fn default_schema_version() -> u32 {
     3
+}
+
+fn default_kanban_done_collapsed() -> bool {
+    true
 }
 
 impl Default for TodoDatabase {
@@ -565,6 +589,7 @@ impl Default for TodoDatabase {
             tasks: Vec::new(),
             view_prefs: HashMap::new(),
             global_kanban_statuses: Vec::new(),
+            kanban_done_collapsed_default: true,
         }
     }
 }

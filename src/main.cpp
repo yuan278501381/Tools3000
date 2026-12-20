@@ -2055,15 +2055,10 @@ void initializeSubsystems(HWND hwnd) {
             }
         });
         cmdBus.registerHandler(BuiltinCommand::OpenKanban, []() {
-            if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
-                return;
-            }
+            if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) return;
             if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
                 auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-                if (gpui.ensureConnected(4000)) {
-                    gpui.grantForegroundToHost();
-                    (void)gpui.sendCommand("kanban", "show", nlohmann::json::object());
-                }
+                if (gpui.ensureConnected(4000)) { gpui.grantForegroundToHost(); (void)gpui.sendCommand("kanban", "show", nlohmann::json::object()); }
             }
         });
         cmdBus.registerHandler(BuiltinCommand::ToggleScreenAnnotator, []() {
@@ -2606,17 +2601,13 @@ void initializeSubsystems(HWND hwnd) {
         tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
     });
 
-    // 独立看板工作台全局热键（默认空键零冲突，用户在待办设置页绑定后一键呼出独立宽屏看板窗口）
-    const auto openKanbanText = tools3000::core::ConfigManager::instance().get<std::string>(
-        "/hotkeys/Open Kanban", "");
-    const auto openKanbanHotkey = openKanbanText.empty()
-        ? tools3000::core::HotkeyDef{}
+    // 独立看板工作台全局热键（默认空键零冲突，绑定后一键呼出独立宽屏看板窗口）
+    const auto openKanbanText = tools3000::core::ConfigManager::instance().get<std::string>("/hotkeys/Open Kanban", "");
+    const auto openKanbanHotkey = openKanbanText.empty() ? tools3000::core::HotkeyDef{}
         : tools3000::core::HotkeyDef::fromString(openKanbanText).value_or(tools3000::core::HotkeyDef{});
     tools3000::core::HotkeyManager::instance().registerHotkey("Open Kanban", openKanbanHotkey, []() {
-        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
-            return;
-        }
-        tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenKanban);
+        if (tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true))
+            tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenKanban);
     });
 
     // 待办快速添加全局热键（默认空键零冲突，用户绑定后立刻生效，直接呼出待办并聚焦快速添加）
@@ -3764,18 +3755,10 @@ void initializeSubsystems(HWND hwnd) {
             }
             tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
         } else if (action == "kanban") {
-            if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+            if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true))
                 return {{"success", false}, {"error", "todo_module_disabled"}};
-            }
-            if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
-                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-                if (gpui.ensureConnected(4000)) {
-                    gpui.grantForegroundToHost();
-                    (void)gpui.sendCommand("kanban", "show", nlohmann::json::object());
-                    return {{"success", true}};
-                }
-            }
             tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenKanban);
+            return {{"success", true}};
         } else if (action == "clipboard") {
             tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
         } else if (action == "screenshot") {

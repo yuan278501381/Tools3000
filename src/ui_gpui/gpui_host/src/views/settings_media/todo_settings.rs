@@ -4,8 +4,40 @@
 
 use super::*;
 use crate::ui_primitives::{hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt};
+use tools3000_todo_engine::TodoStore;
 
 impl SettingsAppView {
+    fn set_todo_kanban_done_collapsed_default(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        match TodoStore::open(TodoStore::default_data_dir()) {
+            Ok(mut store) => match store.set_kanban_done_collapsed_default(collapsed) {
+                Ok(()) => {
+                    self.todo_kanban_done_collapsed_default = collapsed;
+                    push_host_command(HostUiCommand::ReloadTodo);
+                    self.toast_text = Some((
+                        if collapsed {
+                            i18n::tr_zh_str("已开启：看板「已完成」列默认收起为窄条")
+                        } else {
+                            i18n::tr_zh_str("已关闭：看板「已完成」列默认展开显示")
+                        },
+                        false,
+                    ));
+                }
+                Err(e) => {
+                    self.toast_text = Some((
+                        i18n::tr_zh_fmt_str("更新看板偏好失败：{{err}}", &[("err", e.as_str())]),
+                        true,
+                    ));
+                }
+            },
+            Err(e) => {
+                self.toast_text = Some((
+                    i18n::tr_zh_fmt_str("更新看板偏好失败：{{err}}", &[("err", e.as_str())]),
+                    true,
+                ));
+            }
+        }
+        cx.notify();
+    }
     fn render_todo_launch_mode_card(
         &self,
         card_id: &'static str,
@@ -350,6 +382,61 @@ impl SettingsAppView {
                         pal,
                         cx,
                     )),
+            )
+            // 看板显示偏好（支持配置「已完成」列默认收起为仅显示数量的窄条，点击窄条可随时展开）
+            .child(
+                elevated_card(pal)
+                    .p(px(14.0))
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .child(i18n::tr_zh("看板显示偏好")),
+                    )
+                    .child(flat_divider(pal))
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.5))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_BODY,
+                                            ))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .child(i18n::tr_zh("「已完成」列默认收起为窄条")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_CAPTION,
+                                            ))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh(
+                                                "开启后看板中的「已完成」列默认收起为仅显示数量的窄条，点击窄条可随时展开查看，也可直接拖入任务完成",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("todo-kanban-done-collapsed-sw")
+                                    .checked(self.todo_kanban_done_collapsed_default)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.set_todo_kanban_done_collapsed_default(*checked, cx);
+                                    })),
+                            ),
+                    ),
             )
             .child(
                 div()

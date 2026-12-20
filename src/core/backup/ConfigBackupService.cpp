@@ -194,28 +194,16 @@ nlohmann::json normalizeTodoDatabaseJson(const nlohmann::json& raw) {
         {"view_prefs", nlohmann::json::object()},
         {"global_kanban_statuses", nlohmann::json::array()},
     };
-    if (!raw.is_object()) {
-        return db;
-    }
+    if (!raw.is_object()) return db;
     if (raw.contains("schema_version") && raw["schema_version"].is_number_integer()) {
-        const int sv = raw["schema_version"].get<int>();
-        if (sv >= 1) db["schema_version"] = sv;
+        if (const int sv = raw["schema_version"].get<int>(); sv >= 1) db["schema_version"] = sv;
     }
-    if (raw.contains("groups") && raw["groups"].is_array()) {
-        db["groups"] = raw["groups"];
-    }
-    if (raw.contains("lists") && raw["lists"].is_array()) {
-        db["lists"] = raw["lists"];
-    }
-    if (raw.contains("tasks") && raw["tasks"].is_array()) {
-        db["tasks"] = raw["tasks"];
-    }
-    if (raw.contains("view_prefs") && raw["view_prefs"].is_object()) {
-        db["view_prefs"] = raw["view_prefs"];
-    }
-    if (raw.contains("global_kanban_statuses") && raw["global_kanban_statuses"].is_array()) {
+    if (raw.contains("groups") && raw["groups"].is_array()) db["groups"] = raw["groups"];
+    if (raw.contains("lists") && raw["lists"].is_array()) db["lists"] = raw["lists"];
+    if (raw.contains("tasks") && raw["tasks"].is_array()) db["tasks"] = raw["tasks"];
+    if (raw.contains("view_prefs") && raw["view_prefs"].is_object()) db["view_prefs"] = raw["view_prefs"];
+    if (raw.contains("global_kanban_statuses") && raw["global_kanban_statuses"].is_array())
         db["global_kanban_statuses"] = raw["global_kanban_statuses"];
-    }
     return db;
 }
 
@@ -314,18 +302,12 @@ void applyTodoWalRecord(nlohmann::json& db, const nlohmann::json& rec) {
         if (!viewId.empty() && rec.contains("pref") && rec["pref"].is_object()) {
             db["view_prefs"][viewId] = rec["pref"];
         }
-    } else if (op == "upsert_board_statuses") {
+    } else if (op == "upsert_board_statuses" && rec.contains("statuses") && rec["statuses"].is_array()) {
         const std::string boardId = jsonStringField(rec, "board_id");
-        if (rec.contains("statuses") && rec["statuses"].is_array()) {
-            if (boardId.empty()) {
-                db["global_kanban_statuses"] = rec["statuses"];
-            } else {
-                for (auto& listObj : db["lists"]) {
-                    if (listObj.is_object() && jsonStringField(listObj, "id") == boardId) {
-                        listObj["kanban_statuses"] = rec["statuses"];
-                        break;
-                    }
-                }
+        if (boardId.empty()) { db["global_kanban_statuses"] = rec["statuses"]; }
+        else {
+            for (auto& listObj : db["lists"]) {
+                if (listObj.is_object() && jsonStringField(listObj, "id") == boardId) { listObj["kanban_statuses"] = rec["statuses"]; break; }
             }
         }
     } else if (op == "replace_all") {

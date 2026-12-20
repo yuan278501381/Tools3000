@@ -53,6 +53,10 @@ pub enum HostUiCommand {
         payload: Value,
     },
     ReloadTodo,
+    /// 同进程内待办窗口与看板窗口之间的单向即时同步（避免自触发回环重读）
+    SyncPeerTodoWindow {
+        from_kanban: bool,
+    },
     QuickAddTodo {
         payload: Value,
     },

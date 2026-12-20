@@ -238,6 +238,7 @@ impl TodoSortBy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KanbanStatusKind {
+    Backlog,
     #[default]
     Todo,
     Doing,
@@ -247,6 +248,7 @@ pub enum KanbanStatusKind {
 impl KanbanStatusKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Backlog => "backlog",
             Self::Todo => "todo",
             Self::Doing => "doing",
             Self::Done => "done",
@@ -255,6 +257,7 @@ impl KanbanStatusKind {
 
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
+            "backlog" | "icebox" | "triage" => Self::Backlog,
             "doing" | "in_progress" | "progress" => Self::Doing,
             "done" | "completed" | "complete" => Self::Done,
             _ => Self::Todo,
@@ -275,9 +278,17 @@ pub struct KanbanStatus {
 pub fn default_kanban_statuses() -> Vec<KanbanStatus> {
     vec![
         KanbanStatus {
+            id: "backlog".to_string(),
+            name: "待规划".to_string(),
+            color: "slate".to_string(),
+            kind: KanbanStatusKind::Backlog,
+            collapsed: false,
+            created_at: 0,
+        },
+        KanbanStatus {
             id: "todo".to_string(),
             name: "待处理".to_string(),
-            color: "slate".to_string(),
+            color: "amber".to_string(),
             kind: KanbanStatusKind::Todo,
             collapsed: false,
             created_at: 0,
@@ -295,7 +306,7 @@ pub fn default_kanban_statuses() -> Vec<KanbanStatus> {
             name: "已完成".to_string(),
             color: "green".to_string(),
             kind: KanbanStatusKind::Done,
-            collapsed: false,
+            collapsed: true,
             created_at: 0,
         },
     ]
@@ -455,6 +466,7 @@ pub struct TodoDatabase {
     pub tasks: Vec<TodoTask>,
     pub view_prefs: BTreeMap<String, ListViewPref>,
     pub global_kanban_statuses: Vec<KanbanStatus>,
+    pub kanban_done_collapsed_default: bool,
 }
 
 impl Default for TodoDatabase {
@@ -466,6 +478,7 @@ impl Default for TodoDatabase {
             tasks: Vec::new(),
             view_prefs: BTreeMap::new(),
             global_kanban_statuses: Vec::new(),
+            kanban_done_collapsed_default: true,
         }
     }
 }
@@ -501,6 +514,9 @@ pub enum WalRecord {
     UpsertBoardStatuses {
         board_id: String,
         statuses: Vec<KanbanStatus>,
+    },
+    SetKanbanDoneCollapsedDefault {
+        collapsed: bool,
     },
     ReplaceAll {
         db: TodoDatabase,

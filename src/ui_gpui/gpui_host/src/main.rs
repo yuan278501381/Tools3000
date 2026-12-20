@@ -19,6 +19,7 @@ mod color_management;
 mod host_router;
 mod i18n;
 mod ipc_errors;
+mod kanban_host;
 mod memory_governor;
 mod theme_bridge;
 mod typography;
@@ -53,7 +54,8 @@ use crate::views::quicklook::{QuickLookAppView, QUICKLOOK_WINDOW_TITLE};
 use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
 use crate::views::superpanel_view::{SuperPanelView, SUPERPANEL_WINDOW_TITLE};
-use crate::views::todo::kanban_window::{KanbanAppView, KANBAN_WINDOW_TITLE};
+use crate::kanban_host::{open_or_focus_kanban, reload_todo_and_kanban};
+use crate::views::todo::kanban_window::KanbanAppView;
 use crate::views::todo::quick_add::{
     place_and_focus_quick_add_centered, predict_quick_add_origin_dip, TodoQuickAddView,
     QUICK_ADD_HEIGHT_DIP, QUICK_ADD_WIDTH_DIP, QUICK_ADD_WINDOW_TITLE,
@@ -90,7 +92,6 @@ use crate::window_shell::{
 const TITLE_SETTINGS: &str = "Tools3000 设置中心";
 const TITLE_SEARCH: &str = "Tools3000 搜索";
 const TITLE_TODO: &str = TODO_WINDOW_TITLE;
-const TITLE_KANBAN: &str = KANBAN_WINDOW_TITLE;
 
 const TRAY_WIDTH_DIP: f32 = TRAY_DEFAULT_WIDTH_DIP;
 const TRAY_HEIGHT_DIP: f32 = TRAY_DEFAULT_HEIGHT_DIP;
@@ -234,11 +235,11 @@ fn is_search_show_epoch_current(gate: &Arc<Mutex<SearchVisibilityGate>>, epoch: 
 }
 
 #[derive(Default)]
-struct OpenWindows {
+pub(crate) struct OpenWindows {
     settings: Option<(AnyWindowHandle, Entity<SettingsAppView>)>,
     search: Option<(AnyWindowHandle, Entity<SearchAppView>)>,
-    todo: Option<(AnyWindowHandle, Entity<TodoAppView>)>,
-    kanban: Option<(AnyWindowHandle, Entity<KanbanAppView>)>,
+    pub(crate) todo: Option<(AnyWindowHandle, Entity<TodoAppView>)>,
+    pub(crate) kanban: Option<(AnyWindowHandle, Entity<KanbanAppView>)>,
     todo_quick_add: Option<(AnyWindowHandle, Entity<TodoQuickAddView>)>,
     reminder: Option<(AnyWindowHandle, Entity<TodoReminderView>)>,
     tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
@@ -251,7 +252,7 @@ struct OpenWindows {
     search_toggle_epoch: u64,
     search_gate: Arc<Mutex<SearchVisibilityGate>>,
     opening_todo: bool,
-    opening_kanban: bool,
+    pub(crate) opening_kanban: bool,
     opening_todo_quick_add: bool,
     opening_reminder: bool,
     opening_tray: bool,
@@ -1459,65 +1460,6 @@ fn open_or_focus_todo(
     .detach();
 }
 
-fn open_or_focus_kanban(
-    wins: Rc<RefCell<OpenWindows>>,
-    board_id: Option<String>,
-    task_id: Option<String>,
-    dark: bool,
-    accent: String,
-    cx: &mut App,
-) {
-    let existing = wins.borrow().kanban.clone();
-    if let Some((handle, view)) = existing {
-        let target_board = board_id.clone();
-        let target_task = task_id.clone();
-        if handle
-            .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.switch_board(target_board, target_task, window, cx));
-                window.activate_window();
-            })
-            .is_ok()
-        {
-            reveal_and_focus_own_window(TITLE_KANBAN);
-            return;
-        }
-        wins.borrow_mut().kanban = None;
-    }
-    if wins.borrow().opening_kanban {
-        return;
-    }
-    wins.borrow_mut().opening_kanban = true;
-
-    let live_dark = current_effective_dark_mode(dark);
-    let live_accent = current_effective_accent_id(&accent);
-    // 独立宽屏看板工作台窗口（默认 1240x760，最小 720x500，与待办清单互不干扰）
-    let opts = build_app_window_options(TITLE_KANBAN, 1240.0, 760.0, 720.0, 500.0, cx);
-    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
-        window.on_window_should_close(cx, move |_window, _cx| {
-            cleanup_own_window_backdrop_cache_by_title(TITLE_KANBAN);
-            true
-        });
-        apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
-        cx.new(|cx| KanbanAppView::new(board_id, task_id, live_dark, live_accent, window, cx))
-    });
-    cx.spawn(async move |cx| {
-        let res = task.await;
-        let mut guard = wins.borrow_mut();
-        guard.opening_kanban = false;
-        if let Ok(pair) = res {
-            guard.kanban = Some(pair);
-            drop(guard);
-            reveal_and_focus_own_window(TITLE_KANBAN);
-            sync_own_window_backdrop_by_title_force(
-                TITLE_KANBAN,
-                current_effective_dark_mode(dark),
-                current_surface_material(),
-            );
-        }
-    })
-    .detach();
-}
-
 fn open_or_focus_todo_quick_add(
     wins: Rc<RefCell<OpenWindows>>,
     view_name: Option<String>,
@@ -2353,38 +2295,16 @@ fn main() {
                             }
                             HostUiCommand::ReloadTodo => {
                                 let w = wins.clone();
-                                let _ = cx.update(|cx| {
-                                    let todo_slot = w.borrow().todo.clone();
-                                    let kanban_slot = w.borrow().kanban.clone();
-                                    if let Some((h, v)) = todo_slot {
-                                        let _ = h.update(cx, |_, _, cx| {
-                                            v.update(cx, |view, cx| view.reload_store(cx));
-                                        });
-                                    }
-                                    if let Some((h, v)) = kanban_slot {
-                                        let _ = h.update(cx, |_, _, cx| {
-                                            v.update(cx, |view, cx| view.reload_store(cx));
-                                        });
-                                    }
-                                });
+                                let _ = cx.update(|cx| reload_todo_and_kanban(&w, true, true, cx));
+                            }
+                            HostUiCommand::SyncPeerTodoWindow { from_kanban } => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| reload_todo_and_kanban(&w, from_kanban, !from_kanban, cx));
                             }
                             HostUiCommand::QuickAddTodo { payload } => {
                                 if execute_quick_add_todo_json(&payload).is_ok() {
                                     let w = wins.clone();
-                                    let _ = cx.update(|cx| {
-                                        let todo_slot = w.borrow().todo.clone();
-                                        let kanban_slot = w.borrow().kanban.clone();
-                                        if let Some((h, v)) = todo_slot {
-                                            let _ = h.update(cx, |_, _, cx| {
-                                                v.update(cx, |view, cx| view.reload_store(cx));
-                                            });
-                                        }
-                                        if let Some((h, v)) = kanban_slot {
-                                            let _ = h.update(cx, |_, _, cx| {
-                                                v.update(cx, |view, cx| view.reload_store(cx));
-                                            });
-                                        }
-                                    });
+                                    let _ = cx.update(|cx| reload_todo_and_kanban(&w, true, true, cx));
                                 }
                             }
                             HostUiCommand::ToggleTray { anchor } => {

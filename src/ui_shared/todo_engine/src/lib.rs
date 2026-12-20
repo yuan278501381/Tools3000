@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub mod import_export;
+mod kanban_store;
 pub mod model;
 pub mod store;
 
@@ -13,7 +14,8 @@ pub use import_export::{
     DetectedMicrosoftTodoDb, ImportSummary,
 };
 pub use model::{
-    build_month_calendar, days_in_month, default_kanban_statuses, describe_due_date,
+    build_month_calendar, days_in_month, default_kanban_statuses,
+    default_kanban_statuses_with_done_collapsed, describe_due_date,
     describe_due_date_for_task, extract_hashtags, first_kanban_status_id_of_kind,
     first_open_kanban_status_id, format_recurrence_summary_zh, format_reminder_display,
     format_reminder_local_input, normalize_line_breaks, now_unix_ms, offset_iso_date,
@@ -21,8 +23,8 @@ pub use model::{
     shift_reminder_for_next_due, snooze_reminder_from, suggested_later_today_reminder,
     suggested_next_monday_reminder, today_iso_date, CalendarDayCell, DueUrgency, KanbanStatus,
     KanbanStatusKind, ListViewPref, RecurrenceRule, SmartCounts, TodoAttachment, TodoDatabase,
-    TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask, KANBAN_STATUS_DONE_ID,
-    KANBAN_STATUS_DOING_ID, KANBAN_STATUS_TODO_ID, KANBAN_VIEW_MODE_KANBAN,
+    TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask, KANBAN_STATUS_BACKLOG_ID,
+    KANBAN_STATUS_DONE_ID, KANBAN_STATUS_DOING_ID, KANBAN_STATUS_TODO_ID, KANBAN_VIEW_MODE_KANBAN,
     KANBAN_VIEW_MODE_LIST, LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_GLOBAL_BOARD,
     LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
@@ -622,7 +624,9 @@ mod tests {
             let mut store = TodoStore::open(&dir).expect("open");
             assert_eq!(store.get_view_mode(LIST_GLOBAL_BOARD), "list");
             let list = store.create_list("项目 A", "blue", "list").expect("list");
-            assert_eq!(list.kanban_statuses.len(), 3);
+            assert_eq!(list.kanban_statuses.len(), 4);
+            assert_eq!(list.kanban_statuses[0].id, KANBAN_STATUS_BACKLOG_ID);
+            assert_eq!(list.kanban_statuses[1].id, KANBAN_STATUS_TODO_ID);
             assert!(list
                 .kanban_statuses
                 .iter()
@@ -983,8 +987,9 @@ mod tests {
         .unwrap();
         let store = TodoStore::open(&dir).unwrap();
         let statuses = store.board_statuses("list_legacy");
-        assert_eq!(statuses.len(), 3);
-        assert_eq!(store.global_kanban_statuses().len(), 3);
+        assert_eq!(statuses.len(), 4);
+        assert_eq!(statuses[0].id, KANBAN_STATUS_BACKLOG_ID);
+        assert_eq!(store.global_kanban_statuses().len(), 4);
         assert_eq!(store.get_view_mode("list_legacy"), "list");
         let eff = resolve_effective_status_id(
             store.get_task("task_legacy").unwrap(),
@@ -1025,6 +1030,140 @@ mod tests {
         let after = store.get_task(&t.id).unwrap();
         assert!(!after.completed);
         assert_eq!(after.project_status_id, KANBAN_STATUS_TODO_ID);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kanban_reorder_task_before_persists_in_column_and_across_columns() {
+        let dir = temp_test_dir("kanban_reorder_before");
+        let (list_id, t1_id, t2_id, t3_id) = {
+            let mut store = TodoStore::open(&dir).expect("open");
+            let list = store.create_list("排序项目", "blue", "list").expect("list");
+            let t1 = store
+                .add_task(QuickAddParams {
+                    title: "卡片 1".into(),
+                    list_id: list.id.clone(),
+                    ..Default::default()
+                })
+                .expect("t1");
+            let t2 = store
+                .add_task(QuickAddParams {
+                    title: "卡片 2".into(),
+                    list_id: list.id.clone(),
+                    ..Default::default()
+                })
+                .expect("t2");
+            let t3 = store
+                .add_task(QuickAddParams {
+                    title: "卡片 3".into(),
+                    list_id: list.id.clone(),
+                    ..Default::default()
+                })
+                .expect("t3");
+
+            // 把卡片 1 拖到卡片 3 之前（顶位）
+            store
+                .reorder_task_before(&t1.id, &t3.id, &list.id, KANBAN_STATUS_TODO_ID)
+                .expect("reorder");
+            let p1 = store.get_task(&t1.id).unwrap().position.clone();
+            let p3 = store.get_task(&t3.id).unwrap().position.clone();
+            assert!(p1 > p3, "expected t1 position ({p1}) > t3 position ({p3})");
+            (list.id, t1.id, t2.id, t3.id)
+        };
+
+        let reopened = TodoStore::open(&dir).expect("reopen");
+        let p1 = reopened.get_task(&t1_id).unwrap().position.clone();
+        let p2 = reopened.get_task(&t2_id).unwrap().position.clone();
+        let p3 = reopened.get_task(&t3_id).unwrap().position.clone();
+        assert!(p1 > p3);
+        assert_eq!(
+            reopened.get_task(&t2_id).unwrap().list_id,
+            list_id
+        );
+        assert!(!p2.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kanban_done_column_defaults_collapsed_and_configurable() {
+        let dir = temp_test_dir("kanban_done_collapsed");
+        let mut store = TodoStore::open(&dir).expect("open");
+        assert!(store.kanban_done_collapsed_default());
+
+        // 全局看板与新建项目看板默认将「已完成」列收起为窄条
+        let global_st = store.global_kanban_statuses();
+        assert!(
+            global_st
+                .iter()
+                .find(|s| s.id == KANBAN_STATUS_DONE_ID)
+                .unwrap()
+                .collapsed
+        );
+        let list = store
+            .create_list("窄条测试项目", "blue", "list")
+            .expect("create_list");
+        assert!(
+            list.kanban_statuses
+                .iter()
+                .find(|s| s.id == KANBAN_STATUS_DONE_ID)
+                .unwrap()
+                .collapsed
+        );
+
+        // 点击默认窄条可单独展开，并跨重启持久化
+        let toggled = store
+            .toggle_kanban_status_collapsed(&list.id, KANBAN_STATUS_DONE_ID)
+            .expect("toggle");
+        assert_eq!(toggled, Some(false));
+        let reopened = TodoStore::open(&dir).expect("reopen");
+        assert!(
+            !reopened
+                .kanban_statuses_for_list(&list.id)
+                .iter()
+                .find(|s| s.id == KANBAN_STATUS_DONE_ID)
+                .unwrap()
+                .collapsed
+        );
+
+        // 关闭「已完成默认收起」配置：同步展开全部看板且后续新建看板也默认展开
+        store
+            .set_kanban_done_collapsed_default(false)
+            .expect("disable default collapse");
+        assert!(!store.kanban_done_collapsed_default());
+        assert!(
+            !store
+                .global_kanban_statuses()
+                .iter()
+                .find(|s| s.id == KANBAN_STATUS_DONE_ID)
+                .unwrap()
+                .collapsed
+        );
+        let list2 = store
+            .create_list("默认展开项目", "green", "list")
+            .expect("create_list2");
+        assert!(
+            !list2
+                .kanban_statuses
+                .iter()
+                .find(|s| s.id == KANBAN_STATUS_DONE_ID)
+                .unwrap()
+                .collapsed
+        );
+
+        // 重新开启配置并跨重启校验
+        store
+            .set_kanban_done_collapsed_default(true)
+            .expect("enable default collapse");
+        let reloaded = TodoStore::open(&dir).expect("reload");
+        assert!(reloaded.kanban_done_collapsed_default());
+        assert!(
+            reloaded
+                .kanban_statuses_for_list(&list2.id)
+                .iter()
+                .find(|s| s.id == KANBAN_STATUS_DONE_ID)
+                .unwrap()
+                .collapsed
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

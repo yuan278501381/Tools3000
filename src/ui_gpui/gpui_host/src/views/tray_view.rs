@@ -1889,14 +1889,8 @@ impl TrayMenuView {
                     page: Some("about".into()),
                     sub_tab: None,
                 }),
-                "todo" => push_host_command(HostUiCommand::ShowTodo {
-                    view: None,
-                    task_id: None,
-                }),
-                "kanban" => push_host_command(HostUiCommand::ShowKanban {
-                    board_id: None,
-                    task_id: None,
-                }),
+                "todo" => push_host_command(HostUiCommand::ShowTodo { view: None, task_id: None }),
+                "kanban" => push_host_command(HostUiCommand::ShowKanban { board_id: None, task_id: None }),
                 "search" => push_host_command(HostUiCommand::ShowSearch {
                     initial_query: None,
                     folder_scope: None,
@@ -1910,16 +1904,9 @@ impl TrayMenuView {
         call_rpc("tray", "tray.action", json!({ "action": action }), move |val| {
             let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
             if !ok && action == "todo" {
-                // 若主进程旧版未显式登记 todo 动作，直接本地拉起原生 GPUI 待办工作台
-                push_host_command(HostUiCommand::ShowTodo {
-                    view: None,
-                    task_id: None,
-                });
+                push_host_command(HostUiCommand::ShowTodo { view: None, task_id: None });
             } else if !ok && action == "kanban" {
-                push_host_command(HostUiCommand::ShowKanban {
-                    board_id: None,
-                    task_id: None,
-                });
+                push_host_command(HostUiCommand::ShowKanban { board_id: None, task_id: None });
             }
         });
         cx.notify();

@@ -1153,6 +1153,7 @@ pub struct SettingsAppView {
 
     // ── 待办工作台 (直连 TodoStore WAL 引擎) ──
     pub(super) todo_counts: (usize, usize, usize, usize), // (my_day, important, planned, completed)
+    pub(super) todo_kanban_done_collapsed_default: bool,
     pub(super) todo_detected_ms_dbs: Vec<DetectedMicrosoftTodoDb>,
     pub(super) todo_last_import_summary: Option<String>,
     pub(super) todo_importing: bool,
@@ -1585,6 +1586,7 @@ impl SettingsAppView {
             wf_new_step: "clean_newlines",
             wf_new_output: "copy_clipboard",
             todo_counts: (0, 0, 0, 0),
+            todo_kanban_done_collapsed_default: true,
             todo_detected_ms_dbs: Vec::new(),
             todo_last_import_summary: None,
             todo_importing: false,
@@ -2544,6 +2546,7 @@ impl SettingsAppView {
             store.refresh_my_day_for_today(&today_iso_date());
             let c = store.smart_counts();
             self.todo_counts = (c.my_day, c.important, c.planned, c.completed);
+            self.todo_kanban_done_collapsed_default = store.kanban_done_collapsed_default();
         }
         self.todo_detected_ms_dbs = detect_microsoft_todo_local_dbs();
     }
@@ -7021,9 +7024,21 @@ impl Render for SettingsAppView {
         let mut rendered_section_cards = Vec::new();
         if !suppress_schema_sections {
             rendered_section_cards.reserve(grouped_sections.len());
+            let dedupe_todo_launch_hotkeys =
+                !searching && !self.modified_only && self.active_page == "todo";
             for (sec_zh, sec_en, defs) in grouped_sections {
-                let mut rows = Vec::with_capacity(defs.len());
-                for (i, def) in defs.into_iter().enumerate() {
+                let filtered_defs: Vec<&'static SettingDef> = if dedupe_todo_launch_hotkeys {
+                    defs.into_iter()
+                        .filter(|d| d.id != "todo-hk-open" && d.id != "todo-hk-kanban")
+                        .collect()
+                } else {
+                    defs
+                };
+                if filtered_defs.is_empty() {
+                    continue;
+                }
+                let mut rows = Vec::with_capacity(filtered_defs.len());
+                for (i, def) in filtered_defs.into_iter().enumerate() {
                     rows.push(
                         self.render_setting_row(def, pal, i == 0, is_narrow, window, cx)
                             .into_any_element(),

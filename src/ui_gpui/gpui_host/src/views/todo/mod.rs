@@ -12,6 +12,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub mod detail_pane;
+mod kanban_board;
+mod kanban_detail;
+mod kanban_popovers;
 pub mod kanban_window;
 pub mod popovers;
 pub mod quick_add;
@@ -352,6 +355,7 @@ pub struct TodoAppView {
     pub(super) rem_date_input: Entity<InputState>,
     pub(super) rem_time_input: Entity<InputState>,
     pub(super) detail_sync_dirty: bool,
+    last_notified_disk_sig: (u64, u64, u64, u64),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -865,6 +869,7 @@ impl TodoAppView {
             }
         }
         let detail_sync_dirty = selected_task_id.is_some();
+        let initial_disk_sig = store.disk_signature();
 
         let mut view = Self {
             store,
@@ -917,6 +922,7 @@ impl TodoAppView {
             rem_date_input,
             rem_time_input,
             detail_sync_dirty,
+            last_notified_disk_sig: initial_disk_sig,
             _subscriptions: subs,
         };
         // #280-1：主窗打开默认自动聚焦添加任务框（若显式定位到某条任务，则保留任务根焦点）
@@ -1074,6 +1080,7 @@ impl TodoAppView {
     }
 
     fn reconcile_after_store_reload(&mut self, cx: &mut Context<Self>) {
+        self.last_notified_disk_sig = self.store.disk_signature();
         if let Some(sel) = self.selected_task_id.as_deref() {
             if self.store.get_task(sel).is_none() {
                 self.selected_task_id = None;
@@ -3730,26 +3737,25 @@ impl Render for TodoAppView {
             self.search_query = live_search;
         }
         let _ = self.drain_async_outcomes(cx);
+        let live_disk_sig = self.store.disk_signature();
+        if live_disk_sig != self.last_notified_disk_sig {
+            self.last_notified_disk_sig = live_disk_sig;
+            crate::host_router::push_host_command(crate::host_router::HostUiCommand::SyncPeerTodoWindow { from_kanban: false });
+        }
         if self.detail_sync_dirty {
             self.detail_sync_dirty = false;
-            if let Some(sel_id) = self.selected_task_id.clone() {
-                if let Some(task) = self.store.get_task(&sel_id).cloned() {
-                    // 仅在输入框未处于聚焦编辑态时覆写详情内容，保护用户正在敲入的草稿不被外部热刷新清空
-                    if !self.detail_title_input.focus_handle(cx).is_focused(window) {
-                        let norm_title = normalize_line_breaks(&task.title);
-                        let cur_title = self.detail_title_input.read(cx).value().to_string();
-                        if cur_title != norm_title {
-                            self.detail_title_input
-                                .update(cx, |s, cx| s.set_value(norm_title, window, cx));
-                        }
+            if let Some(task) = self.selected_task_id.as_deref().and_then(|id| self.store.get_task(id)).cloned() {
+                // 仅在输入框未处于聚焦编辑态时覆写详情内容，保护用户正在敲入的草稿不被外部热刷新清空
+                if !self.detail_title_input.focus_handle(cx).is_focused(window) {
+                    let norm_title = normalize_line_breaks(&task.title);
+                    if self.detail_title_input.read(cx).value() != norm_title {
+                        self.detail_title_input.update(cx, |s, cx| s.set_value(norm_title, window, cx));
                     }
-                    if !self.detail_note_input.focus_handle(cx).is_focused(window) {
-                        let norm_note = normalize_line_breaks(&task.note);
-                        let cur_note = self.detail_note_input.read(cx).value().to_string();
-                        if cur_note != norm_note {
-                            self.detail_note_input
-                                .update(cx, |s, cx| s.set_value(norm_note, window, cx));
-                        }
+                }
+                if !self.detail_note_input.focus_handle(cx).is_focused(window) {
+                    let norm_note = normalize_line_breaks(&task.note);
+                    if self.detail_note_input.read(cx).value() != norm_note {
+                        self.detail_note_input.update(cx, |s, cx| s.set_value(norm_note, window, cx));
                     }
                 }
             }
@@ -3797,13 +3803,8 @@ impl Render for TodoAppView {
         let effective_show_completed = self.show_completed || self.active_view == LIST_COMPLETED;
         let active_view_for_sort = self.active_view.clone();
         let active_view_for_clear_sort = self.active_view.clone();
-        let can_rename_header =
-            self.is_active_view_custom_list() && self.search_query.trim().is_empty();
-        let open_kanban_target = if self.is_active_view_custom_list() {
-            Some(self.active_view.clone())
-        } else {
-            None
-        };
+        let can_rename_header = self.is_active_view_custom_list() && self.search_query.trim().is_empty();
+        let open_kanban_target = self.is_active_view_custom_list().then(|| self.active_view.clone());
 
         // 主任务纸面容器（Fluent 2 精确 8px 四角对称 GPU 圆角裁切画布，RTL 下左右对称镜像）
         let (canvas_tl_r, canvas_tr_r, canvas_bl_r, canvas_br_r) =
@@ -4669,46 +4670,10 @@ impl Render for TodoAppView {
                                         .gap(px(6.0))
                                         .items_center()
                                         .when(!use_drawer_nav, |row| {
-                                            row.child(
-                                                titlebar_clickable(
-                                                    h_dir()
-                                                        .id("todo-top-open-kanban")
-                                                        .h(crate::typography::spx(BTN_H_COMPACT))
-                                                        .px(crate::typography::spx(9.0))
-                                                        .rounded(px(R_CONTROL))
-                                                        .gap(px(5.0))
-                                                        .items_center()
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.bg(pal.wash_strong)),
-                                                )
-                                                .tooltip(|w, cx| {
-                                                    Tooltip::new(i18n::tr_zh(
-                                                        "在独立宽屏看板窗口中打开",
-                                                    ))
-                                                    .build(w, cx)
-                                                })
-                                                .on_click(move |_, _, _| {
-                                                    crate::host_router::push_host_command(
-                                                        crate::host_router::HostUiCommand::ShowKanban {
-                                                            board_id: open_kanban_target.clone(),
-                                                            task_id: None,
-                                                        },
-                                                    );
-                                                })
-                                                .child(
-                                                    lucide_svg("columns-3", 13.5)
-                                                        .flex_shrink_0()
-                                                        .text_color(pal.text_secondary),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_primary)
-                                                        .whitespace_nowrap()
-                                                        .child(i18n::tr_zh("看板")),
-                                                ),
-                                            )
+                                            row.child(kanban_window::render_todo_titlebar_kanban_btn(
+                                                open_kanban_target.clone(),
+                                                pal,
+                                            ))
                                             .child(
                                                 titlebar_clickable(
                                                     h_dir()

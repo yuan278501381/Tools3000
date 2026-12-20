@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::datetime::{normalize_line_breaks, now_unix_ms};
-use super::types::{TodoDatabase, TodoStoreError, WalRecord, LIST_TASKS};
+use super::types::{KanbanStatusKind, TodoDatabase, TodoStoreError, WalRecord, LIST_TASKS};
 use crate::constants::{
     TODO_LOCK_FILE_NAME, TODO_LOCK_POLL_INTERVAL_MS, TODO_LOCK_RETRY_DEADLINE_MS,
     TODO_LOCK_STALE_SECS, TODO_WAL_COMPACT_THRESHOLD,
@@ -575,6 +575,21 @@ impl CliTodoStore {
                     db.global_kanban_statuses = statuses;
                 } else if let Some(list) = db.lists.iter_mut().find(|l| l.id == board_id) {
                     list.kanban_statuses = statuses;
+                }
+            }
+            WalRecord::SetKanbanDoneCollapsedDefault { collapsed } => {
+                db.kanban_done_collapsed_default = collapsed;
+                for st in &mut db.global_kanban_statuses {
+                    if st.kind == KanbanStatusKind::Done {
+                        st.collapsed = collapsed;
+                    }
+                }
+                for list in &mut db.lists {
+                    for st in &mut list.kanban_statuses {
+                        if st.kind == KanbanStatusKind::Done {
+                            st.collapsed = collapsed;
+                        }
+                    }
                 }
             }
             WalRecord::ReplaceAll { db: new_db } => {
