@@ -346,6 +346,11 @@ public:
     /// 每次真实执行 DeepOCR 识别并写入 lastRunStats 时单调递增，用于调用方区分本次是否真实走了 DeepOCR
     uint64_t runSequence() const noexcept { return m_runSequence.load(std::memory_order_acquire); }
 
+    /// 每次新编译 WinML/DirectML Session 时单调递增，供独立 Worker 触发首推编译后即时软修剪
+    uint64_t sessionCompileEpoch() const noexcept {
+        return m_sessionCompileEpoch.load(std::memory_order_acquire);
+    }
+
     /// 注册/清除慢路径阶段回调（仅进入低置信度精修或扩展语种切换时回调，常规快识静默零打扰）
     void setStageCallback(OcrStageCallback cb);
     OcrStageCallback currentStageCallback() const;
@@ -521,6 +526,7 @@ private:
     mutable std::mutex m_inferMutex;
     std::atomic<bool> m_modelsLoadedAtomic{false};
     std::atomic<size_t> m_activeSessionCountAtomic{0};
+    std::atomic<uint64_t> m_sessionCompileEpoch{0};
     bool m_modelsLoaded = false;
     bool m_bucketsPrecompiled = false;
     bool m_useWinMl = false;

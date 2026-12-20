@@ -2,6 +2,7 @@
 // lib.rs — Tools3000 轻量持久化剪贴板管理 Rust 内核 (tools3000_clipboard_rs)
 // ─────────────────────────────────────────────────────────────────────────────
 
+pub mod dedup;
 pub mod ffi;
 pub mod model;
 pub mod storage;

@@ -267,6 +267,16 @@ public:
                          int padX = 0,
                          int padY = 0,
                          const std::vector<uint8_t>* preEncodedPng = nullptr);
+
+    /// 剪贴板写入遭遇外部进程短暂死锁时，挂接有界非破坏性后台重试（仅在序列号未变时静默补写）
+    void scheduleClipboardCopyRetry(const cv::Mat& image,
+                                    const std::wstring& filePath,
+                                    const CaptureRegion* sourceRegion,
+                                    int padX,
+                                    int padY,
+                                    std::vector<uint8_t> preEncodedPng,
+                                    bool recordedHistory,
+                                    bool emitSuccessToast);
 public:
     static ScreenCapture& instance();
 
@@ -358,6 +368,8 @@ private:
     std::jthread m_ocrWorker;
     std::atomic<bool> m_ocrRunning{false};
     std::atomic<uint64_t> m_ocrGeneration{0};
+    std::jthread m_clipboardRetryWorker;
+    std::atomic<uint64_t> m_clipboardRetryGen{0};
 };
 
 }  // namespace tools3000::capture

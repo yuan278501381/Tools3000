@@ -28386,3 +28386,158 @@ TEST(CaptureToolbarDiscoveryHintPolicyTest, ThreeStageProgressiveBreadcrumbLifec
     if (hadSc) cfg.set(kCaptureToolbarShortcutsHintSeenConfigKey, oldSc);
     else cfg.set(kCaptureToolbarShortcutsHintSeenConfigKey, false);
 }
+
+TEST(ClipboardUtilsTest, PersistentOwnerHwndAndOpaqueFormatRoundTrip) {
+    using tools3000::capture::ClipboardUtils;
+
+    // 1. 普通 3 通道不透明截图传入 ownerHwnd=nullptr 时，必须由线程级常驻 HWND_MESSAGE 接管所有权，
+    //    杜绝 OpenClipboard(nullptr)+EmptyClipboard() 违约导致的瞬时剪贴板丢失或粘贴失灵；
+    //    同时 PNG / CF_DIB / CF_BITMAP 完整写入且 Windows 自动合成兼容 CF_DIBV5。
+    cv::Mat opaqueBgr(48, 64, CV_8UC3, cv::Scalar(34, 112, 218));
+    cv::rectangle(opaqueBgr, cv::Rect(8, 8, 24, 20), cv::Scalar(240, 200, 40), cv::FILLED);
+
+    bool copied = false;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (ClipboardUtils::copyImageToClipboard(
+                opaqueBgr, L"", nullptr, nullptr, 0, 0, nullptr, false)) {
+            copied = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(copied);
+
+    HWND owner = GetClipboardOwner();
+    ASSERT_NE(owner, nullptr);
+    DWORD ownerPid = 0;
+    GetWindowThreadProcessId(owner, &ownerPid);
+    EXPECT_EQ(ownerPid, GetCurrentProcessId());
+
+    const UINT cfPng = RegisterClipboardFormatW(L"PNG");
+    EXPECT_NE(IsClipboardFormatAvailable(cfPng), FALSE);
+    EXPECT_NE(IsClipboardFormatAvailable(CF_DIB), FALSE);
+    EXPECT_NE(IsClipboardFormatAvailable(CF_BITMAP), FALSE);
+    EXPECT_NE(IsClipboardFormatAvailable(CF_DIBV5), FALSE);
+
+    cv::Mat roundTrip = ClipboardUtils::readImageFromClipboard(nullptr);
+    ASSERT_FALSE(roundTrip.empty());
+    EXPECT_EQ(roundTrip.cols, 64);
+    EXPECT_EQ(roundTrip.rows, 48);
+    if (roundTrip.channels() == 4) {
+        const cv::Vec4b pxBg = roundTrip.at<cv::Vec4b>(2, 2);
+        EXPECT_EQ(pxBg[0], 34);
+        EXPECT_EQ(pxBg[1], 112);
+        EXPECT_EQ(pxBg[2], 218);
+        EXPECT_EQ(pxBg[3], 255);
+        const cv::Vec4b pxFg = roundTrip.at<cv::Vec4b>(12, 12);
+        EXPECT_EQ(pxFg[0], 240);
+        EXPECT_EQ(pxFg[1], 200);
+        EXPECT_EQ(pxFg[2], 40);
+    } else {
+        ASSERT_EQ(roundTrip.channels(), 3);
+        const cv::Vec3b pxBg = roundTrip.at<cv::Vec3b>(2, 2);
+        EXPECT_EQ(pxBg[0], 34);
+        EXPECT_EQ(pxBg[1], 112);
+        EXPECT_EQ(pxBg[2], 218);
+        const cv::Vec3b pxFg = roundTrip.at<cv::Vec3b>(12, 12);
+        EXPECT_EQ(pxFg[0], 240);
+        EXPECT_EQ(pxFg[1], 200);
+        EXPECT_EQ(pxFg[2], 40);
+    }
+
+    // 2. 真实含半透明像素的 BGRA 图仍完整保留 Alpha 通道无损往返
+    cv::Mat alphaBgra(32, 32, CV_8UC4, cv::Scalar(18, 96, 180, 128));
+    bool copiedAlpha = false;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (ClipboardUtils::copyImageToClipboard(
+                alphaBgra, L"", nullptr, nullptr, 0, 0, nullptr, false)) {
+            copiedAlpha = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(copiedAlpha);
+    cv::Mat alphaTrip = ClipboardUtils::readImageFromClipboard(nullptr);
+    ASSERT_FALSE(alphaTrip.empty());
+    ASSERT_EQ(alphaTrip.channels(), 4);
+    EXPECT_EQ(alphaTrip.at<cv::Vec4b>(16, 16)[3], 128);
+}
+
+TEST(PinMemoryGovernorTest, SilentWarmupPasteGuardDelaysAndInteractivePreemptsImmediately) {
+    using namespace tools3000::capture;
+
+    EXPECT_GE(PinMemoryConstants::kSilentWarmupPasteGuardMs, 1000u);
+
+    auto& sched = PinOcrScheduler::instance();
+    (void)sched.shutdownAndDrain(1000);
+    sched.resetShutdownGate();
+    sched.resetObservedMetricsForTest();
+
+    std::atomic<uint32_t> extractCount{0};
+    std::atomic<uint32_t> cancelledCount{0};
+    std::atomic<uint32_t> finishedCount{0};
+    std::promise<void> completedPromise;
+    auto completedFuture = completedPromise.get_future();
+
+    sched.setCustomExtractorForTest(
+        [&](const cv::Mat&, const std::string&) -> tools3000::ocr::OcrPageExtraction {
+            extractCount.fetch_add(1, std::memory_order_acq_rel);
+            tools3000::ocr::OcrPageExtraction page{};
+            page.activeEngine = "mock";
+            return page;
+        });
+
+    struct ResetGuard {
+        ~ResetGuard() {
+            auto& s = PinOcrScheduler::instance();
+            (void)s.shutdownAndDrain(1500);
+            s.setCustomExtractorForTest(nullptr);
+            s.resetShutdownGate();
+        }
+    } guard;
+
+    // 1. 投递带 500ms 粘贴保护窗的静默预热：前 100ms 内绝不可抢跑执行
+    PinOcrScheduler::JobRequest silentReq{};
+    silentReq.pinId = 901;
+    silentReq.version = 1;
+    silentReq.priority = PinOcrPriority::SilentWarmup;
+    silentReq.initialDelayMs = 500;
+    silentReq.acquireInput = []() -> PinOcrScheduler::AcquiredTaskInput {
+        return {cv::Mat(24, 24, CV_8UC3, cv::Scalar(10, 20, 30)), ""};
+    };
+    silentReq.onComplete = [&](tools3000::ocr::OcrPageExtraction&&, bool cancelled) {
+        if (cancelled) cancelledCount.fetch_add(1, std::memory_order_acq_rel);
+        else finishedCount.fetch_add(1, std::memory_order_acq_rel);
+    };
+    sched.submit(std::move(silentReq));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(extractCount.load(std::memory_order_acquire), 0u);
+    EXPECT_EQ(sched.pendingAndActiveCount(), 1u);
+
+    // 2. 在保护窗尚未到期时，用户悬停/点击触发同 pinId 的 Interactive 提权：
+    //    必须立即 0ms 唤醒执行，绝不继续死等剩余 400ms
+    const auto promoteStart = std::chrono::steady_clock::now();
+    PinOcrScheduler::JobRequest interactiveReq{};
+    interactiveReq.pinId = 901;
+    interactiveReq.version = 1;
+    interactiveReq.priority = PinOcrPriority::Interactive;
+    interactiveReq.initialDelayMs = 0;
+    interactiveReq.acquireInput = []() -> PinOcrScheduler::AcquiredTaskInput {
+        return {cv::Mat(24, 24, CV_8UC3, cv::Scalar(40, 50, 60)), ""};
+    };
+    interactiveReq.onComplete = [&](tools3000::ocr::OcrPageExtraction&&, bool cancelled) {
+        if (cancelled) cancelledCount.fetch_add(1, std::memory_order_acq_rel);
+        else finishedCount.fetch_add(1, std::memory_order_acq_rel);
+        completedPromise.set_value();
+    };
+    sched.submit(std::move(interactiveReq));
+
+    ASSERT_EQ(completedFuture.wait_for(std::chrono::milliseconds(250)), std::future_status::ready);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - promoteStart).count();
+    EXPECT_LT(elapsedMs, 250);
+    EXPECT_EQ(extractCount.load(std::memory_order_acquire), 1u);
+    EXPECT_EQ(cancelledCount.load(std::memory_order_acquire), 1u);
+    EXPECT_EQ(finishedCount.load(std::memory_order_acquire), 1u);
+}

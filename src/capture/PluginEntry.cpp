@@ -1006,8 +1006,9 @@ static void startMemoryOcrTask(
             tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
     }
 
+    const DWORD startClipSeq = GetClipboardSequenceNumber();
     std::jthread prevWorker = std::move(g_ocrWorker);
-    g_ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(img), myGen,
+    g_ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(img), myGen, startClipSeq,
                                 hasAnchor, anchorRc, presentation, useWorkbench, usePin, showResultWindow]() mutable {
         if (prev.joinable()) {
             prev.join();
@@ -1064,7 +1065,16 @@ static void startMemoryOcrTask(
             const bool copy = shouldCopyOcrResultToClipboard(
                 presentation,
                 ocrCfg.get<bool>("/ocr/copyResult", true));
-            const bool copied = copy && tools3000::ocr::copyOcrTextToClipboard(fullText, source, &page.lines);
+            bool copied = false;
+            if (copy) {
+                const DWORD nowClipSeq = GetClipboardSequenceNumber();
+                if (startClipSeq == 0 || nowClipSeq == startClipSeq) {
+                    copied = tools3000::ocr::copyOcrTextToClipboard(fullText, source, &page.lines);
+                } else {
+                    LOG_INFO("PluginEntry: skipped late OCR clipboard overwrite because clipboard changed (startSeq={}, nowSeq={})",
+                             startClipSeq, nowClipSeq);
+                }
+            }
 
             if (useWorkbench) {
                 tools3000::core::MainThreadDispatcher::instance().post(
@@ -1154,8 +1164,9 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
             tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
     }
+    const DWORD startClipSeq = GetClipboardSequenceNumber();
     if (g_ocrWorker.joinable()) g_ocrWorker.join();
-    g_ocrWorker = std::jthread([path]() {
+    g_ocrWorker = std::jthread([path, startClipSeq]() {
         const bool zh = tools3000::core::isUiLanguageChinese();
         struct FileStageGuard {
             ~FileStageGuard() {
@@ -1205,8 +1216,17 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
                 const bool copy = shouldCopyOcrResultToClipboard(
                     loadOcrCapturePresentation(ocrCfg), ocrCfg.get<bool>("/ocr/copyResult", true));
                 const bool showResult = ocrCfg.get<bool>("/ocr/showResultWindow", true);
-                const bool copied = copy && tools3000::ocr::copyOcrTextToClipboard(
-                    text, tools3000::ocr::OcrTextSource::Body, &page.lines);
+                bool copied = false;
+                if (copy) {
+                    const DWORD nowClipSeq = GetClipboardSequenceNumber();
+                    if (startClipSeq == 0 || nowClipSeq == startClipSeq) {
+                        copied = tools3000::ocr::copyOcrTextToClipboard(
+                            text, tools3000::ocr::OcrTextSource::Body, &page.lines);
+                    } else {
+                        LOG_INFO("PluginEntry: skipped late file OCR clipboard overwrite because clipboard changed (startSeq={}, nowSeq={})",
+                                 startClipSeq, nowClipSeq);
+                    }
+                }
                 if (showResult) {
                     tools3000::core::MainThreadDispatcher::instance().post(
                         [text = std::move(text), resultBadge, resultDetail]() {
@@ -1264,6 +1284,8 @@ static void triggerOcrCapture(std::optional<OcrCapturePresentation> presentation
         return;
     }
     LOG_INFO("OCR Capture Triggered");
+    // 用户显式呼出 OCR 框选：趁拖框的 500~1500ms 异步预热独立 OCR Worker 管道握手（纯截图零触发）
+    tools3000::ocr::OcrWorkerClient::instance().prewarmAsync();
     // 纯内存直达识别：零截图剪贴板污染、零临时文件落盘、零幽灵历史记录
     opts.copyToClipboard = false;
     opts.saveToFile = false;
@@ -1292,6 +1314,8 @@ static void triggerTranslateCapture() {
         return;
     }
     LOG_INFO("Capture Translate Triggered");
+    // 用户显式呼出截图翻译框选：趁拖框异步预热独立 OCR Worker 管道握手（纯截图零触发）
+    tools3000::ocr::OcrWorkerClient::instance().prewarmAsync();
     opts.copyToClipboard = false;
     opts.saveToFile = false;
     opts.savePath.clear();
