@@ -276,6 +276,8 @@ jobs:
           } catch {
             $GhApiExit = 1
           }
+          # gh api 对尚未发布的 Tag 返回 404 会留下 $LASTEXITCODE=1，必须显式清零防止 pwsh 步末误判失败
+          $global:LASTEXITCODE = 0
           if ($GhApiExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($ExistingJson)) {
             $Rel = $ExistingJson | ConvertFrom-Json
             if ($Rel.draft -eq $false) {
@@ -285,6 +287,7 @@ jobs:
           Write-Host "[OK] Release safety gate passed (branch=main, policy=$($env:SIGNING_POLICY_MODE), notes=$NotesFile)." -ForegroundColor Green
           "allow_upload=true" >> $env:GITHUB_OUTPUT
           "notes_file=$NotesFile" >> $env:GITHUB_OUTPUT
+          exit 0
 
       - name: Run 8 Static Quality Gates (i18n / Log / Architecture / DPI)
         shell: pwsh
@@ -741,6 +744,7 @@ jobs:
           }
 
           $RemoteTag = @(git ls-remote --tags origin "refs/tags/$($env:RELEASE_TAG)")
+          $global:LASTEXITCODE = 0
           if ($RemoteTag.Count -eq 0) {
             git tag -a $env:RELEASE_TAG -m "Tools3000 $($env:RELEASE_TAG)"
             if ($LASTEXITCODE -ne 0) { throw "Failed to create annotated tag $($env:RELEASE_TAG)" }
@@ -750,6 +754,7 @@ jobs:
           } else {
             Write-Host "[INFO] Tag $($env:RELEASE_TAG) already exists on origin; reusing tag for immutable draft publish." -ForegroundColor Cyan
           }
+          exit 0
 
       - name: Publish Immutable GitHub Release via 3-Step Draft Atomic Flow (Production Release)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
