@@ -19,6 +19,8 @@
 #define TOOLS3000_UI_SCREENANNOTATOROVERLAY_H
 
 #include "ui/ScreenAnnotatorTypes.h"
+#include "ui/ScreenAnnotatorTextEditor.h"
+#include "core/utils/WindowImeGuard.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -131,6 +133,37 @@ private:
                             bool highlightForErase);
     void renderDrawingCursor(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush);
     bool ensureStrokeStyles(ID2D1Factory* factory);
+    bool ensureDWriteFactory();
+    float resolveCanvasDpiScaleAt(float canvasX, float canvasY) const noexcept;
+
+    // ── 文本备注矢量描边渲染、内联编辑与动态 IME 跟随 (ScreenAnnotatorTextRenderer.cpp) ──
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> buildTextLayout(const std::wstring& text,
+                                                              float scaledFontSize,
+                                                              float maxWidth) const;
+    AnnotatorRectF measureTextBounds(const std::wstring& text,
+                                     float originX,
+                                     float originY,
+                                     float fontSize) const;
+    void renderTextStroke(ID2D1RenderTarget* rt,
+                          ID2D1Factory* factory,
+                          ID2D1SolidColorBrush* brush,
+                          const AnnotatorStroke& stroke,
+                          bool highlightForErase,
+                          bool highlightHover);
+    void renderActiveTextEditor(ID2D1RenderTarget* rt,
+                                ID2D1Factory* factory,
+                                ID2D1SolidColorBrush* brush);
+    AnnotatorRectF computeActiveTextEditorBoxRect() const;
+    AnnotatorPoint computeActiveTextCaretCanvasPoint(float* outLineHeight = nullptr) const;
+    size_t hitTestActiveTextCaret(float canvasX, float canvasY) const;
+    void beginTextEditAt(float canvasX, float canvasY);
+    void beginReEditTextStroke(uint64_t strokeId, float clickX, float clickY);
+    void commitActiveTextEdit(bool commit);
+    void syncTextImeState(bool force = false);
+    void syncTextImeWindowPosition();
+    bool handleTextEditorKeyDown(WPARAM vk);
+    bool handleTextEditorChar(wchar_t ch);
+    void setFontSize(float size);
 
     // ── 磨砂黑浮动工具栏窗口与纯矢量渲染 ────────────────────────────────────────
     bool ensureToolbarResources();
@@ -173,6 +206,8 @@ private:
     static constexpr const wchar_t* kToolbarWindowClass = L"Tools3000_ScreenAnnotatorToolbar";
     static constexpr const wchar_t* kHelperOwnerClass = L"Tools3000_ScreenAnnotatorHelperOwner";
     static constexpr UINT_PTR kCanvasRenderTimerId = 0x5433;
+    static constexpr UINT_PTR kTextCaretTimerId = 0x5434;
+    static constexpr UINT kTextCaretBlinkIntervalMs = 530;
     static constexpr uint64_t kMinCanvasFrameIntervalMs = 8;  // ~120Hz 合帧上限，消除 1000Hz 鼠标在 4K 屏的重绘洪峰
 
     // ── 线程与窗口句柄状态 ──────────────────────────────────────────────────────
@@ -197,6 +232,7 @@ private:
     AnnotatorTool m_activeTool = AnnotatorTool::Pen;
     std::string m_activeColorHex = "#EF4444";
     float m_activeStrokeWidth = kAnnotatorDefaultStrokeWidth;
+    float m_activeFontSize = kAnnotatorDefaultFontSize;
     bool m_usingHardwareCanvas = false;
     int m_maxTextureDim = 16384;
     AnnotatorIntRect m_canvasRect{};
@@ -212,6 +248,25 @@ private:
     bool m_hasCursorPos = false;
     AnnotatorPoint m_cursorCanvasPt{};
     std::optional<uint64_t> m_hoveredEraseStrokeId;
+    std::optional<uint64_t> m_hoveredTextStrokeId;
+
+    // ── 文本备注内联编辑、拖拽定位与动态 IME 门控状态 ────────────────────────────
+    tools3000::core::WindowImeGuard m_imeGuard;
+    bool m_isEditingText = false;
+    std::optional<uint64_t> m_editingExistingTextId;
+    AnnotatorStroke m_editingOriginalText{};
+    AnnotatorPoint m_textOrigin{};
+    std::wstring m_textBuffer;
+    size_t m_textCaret = 0;
+    size_t m_textSelAnchor = 0;
+    std::wstring m_imeCompStr;
+    uint64_t m_textCaretBlinkTickMs = 0;
+    bool m_isSelectingTextDrag = false;
+    bool m_isDraggingTextItem = false;
+    uint64_t m_draggingTextId = 0;
+    AnnotatorPoint m_dragTextStartCursor{};
+    AnnotatorStroke m_dragTextBefore{};
+    bool m_dragTextMoved = false;
 
     // ── 工具栏交互状态 ──────────────────────────────────────────────────────────
     float m_toolbarDpiScale = 1.0f;

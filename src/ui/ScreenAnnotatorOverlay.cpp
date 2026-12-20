@@ -185,12 +185,14 @@ bool ScreenAnnotatorOverlay::initialize(HINSTANCE hInstance) {
 
     if (!m_classesRegistered) {
         WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+        wc.style = CS_DBLCLKS;
         wc.hInstance = m_hInstance;
         wc.lpfnWndProc = &ScreenAnnotatorOverlay::canvasWndProc;
         wc.hCursor = LoadCursorW(nullptr, IDC_CROSS);
         wc.lpszClassName = kCanvasWindowClass;
         RegisterClassExW(&wc);
 
+        wc.style = 0;
         wc.lpfnWndProc = &ScreenAnnotatorOverlay::toolbarWndProc;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kToolbarWindowClass;
@@ -240,6 +242,7 @@ void ScreenAnnotatorOverlay::loadSettingsFromConfig() {
     raw.defaultTool = cfg.get<std::string>("/screenAnnotator/defaultTool", "pen");
     raw.defaultColor = cfg.get<std::string>("/screenAnnotator/defaultColor", "#EF4444");
     raw.defaultStrokeWidth = static_cast<float>(cfg.get<double>("/screenAnnotator/defaultStrokeWidth", kAnnotatorDefaultStrokeWidth));
+    raw.defaultFontSize = static_cast<float>(cfg.get<double>("/screenAnnotator/defaultFontSize", kAnnotatorDefaultFontSize));
     raw.highlighterOpacity = static_cast<float>(cfg.get<double>("/screenAnnotator/highlighterOpacity", kAnnotatorDefaultHighlighterOpacity));
     raw.exitBehavior = cfg.get<std::string>("/screenAnnotator/exitBehavior", "clear");
     raw.enablePenPressure = cfg.get<bool>("/screenAnnotator/enablePenPressure", true);
@@ -251,6 +254,7 @@ void ScreenAnnotatorOverlay::loadSettingsFromConfig() {
     m_activeTool = annotatorToolFromString(norm.defaultTool);
     m_activeColorHex = norm.defaultColor;
     m_activeStrokeWidth = norm.defaultStrokeWidth;
+    m_activeFontSize = norm.defaultFontSize;
 }
 
 void ScreenAnnotatorOverlay::persistSettingsLocked(const ScreenAnnotatorSettings& s) {
@@ -267,6 +271,7 @@ void ScreenAnnotatorOverlay::updateSettings(const ScreenAnnotatorSettings& setti
             m_activeTool = annotatorToolFromString(norm.defaultTool);
             m_activeColorHex = norm.defaultColor;
             m_activeStrokeWidth = norm.defaultStrokeWidth;
+            m_activeFontSize = norm.defaultFontSize;
         }
         persistSettingsLocked(norm);
     }
@@ -336,6 +341,8 @@ nlohmann::json ScreenAnnotatorOverlay::getStateJson() const {
     j["currentTool"] = annotatorToolToString(m_activeTool);
     j["currentColor"] = m_activeColorHex;
     j["currentStrokeWidth"] = m_activeStrokeWidth;
+    j["currentFontSize"] = m_activeFontSize;
+    j["editingText"] = m_isEditingText;
     return j;
 }
 
@@ -389,6 +396,7 @@ void ScreenAnnotatorOverlay::enterDrawingOnUiThread() {
             m_activeTool = annotatorToolFromString(cfg.defaultTool);
             m_activeColorHex = cfg.defaultColor;
             m_activeStrokeWidth = cfg.defaultStrokeWidth;
+            m_activeFontSize = cfg.defaultFontSize;
         }
     }
     if (!ensureWindowsCreated()) {
@@ -408,8 +416,15 @@ void ScreenAnnotatorOverlay::enterDrawingOnUiThread() {
 
     m_isDrawingStroke = false;
     m_isErasingDrag = false;
+    m_isEditingText = false;
+    m_isSelectingTextDrag = false;
+    m_isDraggingTextItem = false;
+    m_editingExistingTextId.reset();
+    m_textBuffer.clear();
+    m_imeCompStr.clear();
     m_activePointerId = 0;
     m_hoveredEraseStrokeId.reset();
+    m_hoveredTextStrokeId.reset();
     m_lastCanvasRenderTickMs = 0;
     m_canvasRenderPending = false;
     m_mode.store(static_cast<uint8_t>(AnnotatorMode::Drawing), std::memory_order_release);
@@ -421,6 +436,7 @@ void ScreenAnnotatorOverlay::enterDrawingOnUiThread() {
                  m_canvasRect.width, m_canvasRect.height, SWP_SHOWWINDOW);
     SetForegroundWindow(m_canvasHwnd);
     SetFocus(m_canvasHwnd);
+    syncTextImeState(/*force=*/true);
 
     POINT curPt{};
     if (GetCursorPos(&curPt)) {
@@ -452,9 +468,12 @@ void ScreenAnnotatorOverlay::togglePassthroughOnUiThread() {
     if (cur == AnnotatorMode::Inactive) return;
     if (cur == AnnotatorMode::Passthrough) { enterDrawingOnUiThread(); return; }
 
+    if (m_isEditingText) commitActiveTextEdit(/*commit=*/true);
     if (m_isDrawingStroke || m_isErasingDrag) endInputStroke(/*commit=*/false);
+    m_isDraggingTextItem = false;
     m_hasCursorPos = false;
     m_hoveredEraseStrokeId.reset();
+    m_hoveredTextStrokeId.reset();
     m_mode.store(static_cast<uint8_t>(AnnotatorMode::Passthrough), std::memory_order_release);
     tools3000::core::KeyboardHook::instance().setScreenAnnotatorDrawing(false);
 
@@ -481,11 +500,14 @@ void ScreenAnnotatorOverlay::togglePassthroughOnUiThread() {
 }
 
 void ScreenAnnotatorOverlay::clearAllOnUiThread() {
+    if (m_isEditingText) commitActiveTextEdit(/*commit=*/true);
     bool changed = false;
     { std::lock_guard lock(m_stateMutex); changed = m_document.clearAll(); }
     m_isDrawingStroke = false;
     m_isErasingDrag = false;
+    m_isDraggingTextItem = false;
     m_hoveredEraseStrokeId.reset();
+    m_hoveredTextStrokeId.reset();
     if (isActive()) {
         renderCanvas();
         redrawToolbarIfVisible();
@@ -514,18 +536,30 @@ void ScreenAnnotatorOverlay::ensureToolbarOnTopOfCanvas() noexcept {
 
 void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
     // 先清零所有绘制与拖拽状态位再释放鼠标捕获：防止 ReleaseCapture() 同步重入 WM_CAPTURECHANGED 误提交残余笔迹
-    if (m_canvasHwnd && IsWindow(m_canvasHwnd)) KillTimer(m_canvasHwnd, kCanvasRenderTimerId);
+    if (m_canvasHwnd && IsWindow(m_canvasHwnd)) {
+        KillTimer(m_canvasHwnd, kCanvasRenderTimerId);
+        KillTimer(m_canvasHwnd, kTextCaretTimerId);
+    }
     m_canvasRenderPending = false;
     m_lastCanvasRenderTickMs = 0;
     m_isDrawingStroke = false;
     m_isErasingDrag = false;
     m_tempPenTailEraser = false;
+    m_isEditingText = false;
+    m_isSelectingTextDrag = false;
+    m_isDraggingTextItem = false;
+    m_editingExistingTextId.reset();
+    m_editingOriginalText = AnnotatorStroke{};
+    m_textBuffer.clear();
+    m_imeCompStr.clear();
     m_activePointerId = 0;
     m_draggingToolbar = false;
     m_hasCursorPos = false;
     m_hoveredEraseStrokeId.reset();
+    m_hoveredTextStrokeId.reset();
     m_hoveredToolbarItem = ToolbarItemKind::None;
     m_pressedToolbarItem = ToolbarItemKind::None;
+    syncTextImeState(/*force=*/true);
     if (GetCapture() == m_canvasHwnd || GetCapture() == m_toolbarHwnd) ReleaseCapture();
 
     tools3000::core::KeyboardHook::instance().setScreenAnnotatorDrawing(false);
@@ -542,6 +576,7 @@ void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
 
     releaseCanvasGraphicsResources();
     releaseToolbarResources();
+    m_dwriteFactory.Reset();
 
     if (wasActive) {
         tools3000::core::WinUtils::trimWorkingSet();
@@ -578,8 +613,9 @@ bool ScreenAnnotatorOverlay::ensureWindowsCreated() {
                                              kCanvasWindowClass, 0, 0, 1, 1, m_helperOwnerHwnd);
         }
         if (!m_canvasHwnd) return false;
-        // 彻底禁用全屏画板 IME 组合上下文，杜绝中文输入法状态下 R/B/Y/G/O/W 与 1~7 快捷键被吞成 VK_PROCESSKEY
-        ImmAssociateContext(m_canvasHwnd, nullptr);
+        // 交由 WindowImeGuard 动态门控：非文本编辑态关闭 IME 保单键热键 0 吞键，进入文本备注编辑态即时恢复中文输入法
+        m_imeGuard.reset();
+        m_imeGuard.sync(m_canvasHwnd, false, true);
     }
     if (!m_toolbarHwnd || !IsWindow(m_toolbarHwnd)) {
         // 工具栏以画布窗口为 Win32 Owner：内核级硬性保证 Owned 窗永远位于画布 Z-Order 之上，
@@ -730,7 +766,8 @@ bool ScreenAnnotatorOverlay::initFallbackLayeredCanvas(int width, int height) {
         m_canvasHwnd = createPopupWindow(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                                          kCanvasWindowClass, m_canvasRect.x, m_canvasRect.y, width, height, m_helperOwnerHwnd);
         if (!m_canvasHwnd) return false;
-        ImmAssociateContext(m_canvasHwnd, nullptr);
+        m_imeGuard.reset();
+        m_imeGuard.sync(m_canvasHwnd, m_isEditingText, true);
         if (m_toolbarHwnd && IsWindow(m_toolbarHwnd)) {
             SetWindowLongPtrW(m_toolbarHwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(m_canvasHwnd));
         }
@@ -947,6 +984,7 @@ void ScreenAnnotatorOverlay::renderSingleStroke(ID2D1RenderTarget* rt, ID2D1Fact
 
 void ScreenAnnotatorOverlay::renderDrawingCursor(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush) {
     if (!rt || !brush || !m_hasCursorPos || mode() != AnnotatorMode::Drawing) return;
+    if (m_activeTool == AnnotatorTool::Text && !m_tempPenTailEraser) return;
     const float cx = m_cursorCanvasPt.x;
     const float cy = m_cursorCanvasPt.y;
     if (m_activeTool == AnnotatorTool::Eraser || m_tempPenTailEraser) {
@@ -974,11 +1012,23 @@ void ScreenAnnotatorOverlay::renderCanvasContent(ID2D1RenderTarget* rt, ID2D1Fac
     std::vector<AnnotatorStroke> strokesCopy;
     { std::lock_guard lock(m_stateMutex); strokesCopy = m_document.strokes(); }
     for (const auto& stroke : strokesCopy) {
+        if (m_isEditingText && m_editingExistingTextId.has_value() && *m_editingExistingTextId == stroke.id) {
+            continue;
+        }
         const bool hl = m_hoveredEraseStrokeId.has_value() && (*m_hoveredEraseStrokeId == stroke.id);
-        renderSingleStroke(rt, factory, m_canvasBrush.Get(), stroke, hl);
+        if (stroke.tool == AnnotatorTool::Text) {
+            const bool hoverText = !m_isEditingText && m_hoveredTextStrokeId.has_value() &&
+                                   (*m_hoveredTextStrokeId == stroke.id);
+            renderTextStroke(rt, factory, m_canvasBrush.Get(), stroke, hl, hoverText);
+        } else {
+            renderSingleStroke(rt, factory, m_canvasBrush.Get(), stroke, hl);
+        }
     }
     if (m_isDrawingStroke && !m_activeStroke.points.empty()) {
         renderSingleStroke(rt, factory, m_canvasBrush.Get(), m_activeStroke, false);
+    }
+    if (m_isEditingText) {
+        renderActiveTextEditor(rt, factory, m_canvasBrush.Get());
     }
     renderDrawingCursor(rt, m_canvasBrush.Get());
 }
@@ -1048,9 +1098,7 @@ bool ScreenAnnotatorOverlay::ensureToolbarResources() {
         (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_toolbarD2dFactory.GetAddressOf())) || !m_toolbarD2dFactory)) {
         return false;
     }
-    if (!m_dwriteFactory &&
-        (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                    reinterpret_cast<IUnknown**>(m_dwriteFactory.GetAddressOf()))) || !m_dwriteFactory)) {
+    if (!ensureDWriteFactory()) {
         return false;
     }
     if (!m_toolbarRt) {
@@ -1108,7 +1156,6 @@ void ScreenAnnotatorOverlay::releaseToolbarResources() {
     m_keycapTextFormat.Reset();
     m_toolbarBrush.Reset();
     m_toolbarRt.Reset();
-    m_dwriteFactory.Reset();
     m_toolbarD2dFactory.Reset();
     destroyDibSection(m_toolbarDc, m_toolbarBmp, m_toolbarOldBmp);
     m_toolbarSurfaceW = m_toolbarSurfaceH = 0;
@@ -1194,6 +1241,15 @@ void ScreenAnnotatorOverlay::renderToolbarGlyph(ID2D1RenderTarget* rt, ID2D1Fact
         case ToolbarItemKind::ToolEllipse:
             rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 6.0f * s, 4.8f * s), brush, sw, roundStyle.Get());
             break;
+        case ToolbarItemKind::ToolText: {
+            // 精工矢量 T 图标（对齐 Lucide type 语义：微衬线顶横 + 居中竖干 + 稳重基脚）
+            rt->DrawLine(pt(-5.4f, -5.2f), pt(5.4f, -5.2f), brush, sw * 1.12f, roundStyle.Get());
+            rt->DrawLine(pt(-5.4f, -5.2f), pt(-5.4f, -3.2f), brush, sw, roundStyle.Get());
+            rt->DrawLine(pt(5.4f, -5.2f), pt(5.4f, -3.2f), brush, sw, roundStyle.Get());
+            rt->DrawLine(pt(0.0f, -5.2f), pt(0.0f, 5.6f), brush, sw * 1.12f, roundStyle.Get());
+            rt->DrawLine(pt(-2.8f, 5.6f), pt(2.8f, 5.6f), brush, sw, roundStyle.Get());
+            break;
+        }
         case ToolbarItemKind::ToolEraser: {
             const D2D1_POINT_2F box[4] = {pt(-5.2f, 1.6f), pt(0.6f, -5.2f), pt(6.0f, -0.6f), pt(0.2f, 5.4f)};
             drawPolylineSegments(rt, brush, roundStyle.Get(), sw, box, 4, true);
@@ -1350,17 +1406,29 @@ void ScreenAnnotatorOverlay::renderToolbar() {
         }
     }
 
-    // 5. 线宽实时微晶指示胶囊
+    // 5. 线宽 / 字号实时微晶指示胶囊（文本备注工具自动切换为独立字号通道，互不串台）
     {
+        const bool isTextSizeMode = (m_activeTool == AnnotatorTool::Text || m_isEditingText);
         const D2D1_RECT_F wr = toD2dRect(m_toolbarLayout.widthBadgeRect);
         m_toolbarBrush->SetColor(makeD2dColor(255, 255, 255, m_hoveredToolbarItem == ToolbarItemKind::StrokeWidthBadge ? 0.14f : 0.07f));
         m_toolbarRt->FillRoundedRectangle(D2D1::RoundedRect(wr, 8.0f * s, 8.0f * s), m_toolbarBrush.Get());
-        const float previewR = std::clamp(m_activeStrokeWidth * 0.32f, 2.0f, 6.2f) * s;
-        m_toolbarBrush->SetColor(toD2dColor(resolveAnnotatorColor(m_activeColorHex, 0.95f)));
-        m_toolbarRt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(wr.left + 10.5f * s, (wr.top + wr.bottom) * 0.5f), previewR, previewR),
-                                 m_toolbarBrush.Get());
+        if (isTextSizeMode) {
+            const float cy = (wr.top + wr.bottom) * 0.5f;
+            const float tx = wr.left + 9.5f * s;
+            m_toolbarBrush->SetColor(toD2dColor(resolveAnnotatorColor(m_activeColorHex, 0.95f)));
+            m_toolbarRt->DrawLine(D2D1::Point2F(tx - 3.6f * s, cy - 4.2f * s),
+                                  D2D1::Point2F(tx + 3.6f * s, cy - 4.2f * s), m_toolbarBrush.Get(), 1.5f * s);
+            m_toolbarRt->DrawLine(D2D1::Point2F(tx, cy - 4.2f * s),
+                                  D2D1::Point2F(tx, cy + 4.4f * s), m_toolbarBrush.Get(), 1.5f * s);
+        } else {
+            const float previewR = std::clamp(m_activeStrokeWidth * 0.32f, 2.0f, 6.2f) * s;
+            m_toolbarBrush->SetColor(toD2dColor(resolveAnnotatorColor(m_activeColorHex, 0.95f)));
+            m_toolbarRt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(wr.left + 10.5f * s, (wr.top + wr.bottom) * 0.5f), previewR, previewR),
+                                     m_toolbarBrush.Get());
+        }
         if (m_badgeTextFormat) {
-            const std::wstring wText = std::to_wstring(static_cast<int>(std::lround(m_activeStrokeWidth)));
+            const int val = static_cast<int>(std::lround(isTextSizeMode ? m_activeFontSize : m_activeStrokeWidth));
+            const std::wstring wText = std::to_wstring(val);
             m_toolbarBrush->SetColor(makeD2dColor(241, 245, 249, 0.94f));
             m_toolbarRt->DrawTextW(wText.c_str(), static_cast<UINT32>(wText.size()), m_badgeTextFormat.Get(),
                                    D2D1::RectF(wr.left + 16.5f * s, wr.top, wr.right - 2.0f * s, wr.bottom), m_toolbarBrush.Get());
@@ -1408,8 +1476,14 @@ void ScreenAnnotatorOverlay::renderToolbar() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void ScreenAnnotatorOverlay::selectTool(AnnotatorTool tool) {
+    if (m_isEditingText && tool != AnnotatorTool::Text) {
+        commitActiveTextEdit(/*commit=*/true);
+    }
     m_activeTool = tool;
     m_hoveredEraseStrokeId.reset();
+    if (tool != AnnotatorTool::Text) {
+        m_hoveredTextStrokeId.reset();
+    }
     if (isPassthrough()) { enterDrawingOnUiThread(); return; }
     renderCanvas();
     redrawToolbarIfVisible();
@@ -1430,10 +1504,14 @@ void ScreenAnnotatorOverlay::setStrokeWidth(float width) {
 }
 
 void ScreenAnnotatorOverlay::performHistoryStep(bool isUndo) {
+    if (m_isEditingText) {
+        commitActiveTextEdit(/*commit=*/true);
+    }
     bool changed = false;
     { std::lock_guard lock(m_stateMutex); changed = isUndo ? m_document.undo() : m_document.redo(); }
     if (changed) {
         m_hoveredEraseStrokeId.reset();
+        m_hoveredTextStrokeId.reset();
         renderCanvas();
         redrawToolbarIfVisible();
         broadcastStateChanged();
@@ -1472,6 +1550,10 @@ void ScreenAnnotatorOverlay::beginInputStroke(float canvasX, float canvasY, floa
         m_lastErasePt = m_cursorCanvasPt;
         eraseAtSegment(m_lastErasePt, m_lastErasePt);
         SetCapture(m_canvasHwnd);
+        return;
+    }
+    if (m_activeTool == AnnotatorTool::Text) {
+        beginTextEditAt(canvasX, canvasY);
         return;
     }
 
@@ -1553,8 +1635,14 @@ void ScreenAnnotatorOverlay::updateHoverCursor(float canvasX, float canvasY) {
     if (m_activeTool == AnnotatorTool::Eraser) {
         std::lock_guard lock(m_stateMutex);
         m_hoveredEraseStrokeId = m_document.findTopmostHitStroke(m_cursorCanvasPt, m_cursorCanvasPt, 11.0f);
+        m_hoveredTextStrokeId.reset();
+    } else if (m_activeTool == AnnotatorTool::Text && !m_isEditingText) {
+        std::lock_guard lock(m_stateMutex);
+        m_hoveredEraseStrokeId.reset();
+        m_hoveredTextStrokeId = m_document.findTopmostHitTextStroke(canvasX, canvasY, 4.0f);
     } else {
         m_hoveredEraseStrokeId.reset();
+        m_hoveredTextStrokeId.reset();
     }
     requestCanvasRender(/*immediate=*/false);
 }
@@ -1576,11 +1664,13 @@ void ScreenAnnotatorOverlay::handleCanvasKeyDown(WPARAM vk) {
     }
     if (vk == 'E') { clearAllOnUiThread(); return; }
     if (vk == VK_OEM_4 || vk == VK_OEM_MINUS || vk == VK_SUBTRACT) {
-        setStrokeWidth(stepAnnotatorStrokeWidth(m_activeStrokeWidth, -1.0f));
+        if (m_activeTool == AnnotatorTool::Text) setFontSize(stepAnnotatorFontSize(m_activeFontSize, -2.0f));
+        else setStrokeWidth(stepAnnotatorStrokeWidth(m_activeStrokeWidth, -1.0f));
         return;
     }
     if (vk == VK_OEM_6 || vk == VK_OEM_PLUS || vk == VK_ADD) {
-        setStrokeWidth(stepAnnotatorStrokeWidth(m_activeStrokeWidth, 1.0f));
+        if (m_activeTool == AnnotatorTool::Text) setFontSize(stepAnnotatorFontSize(m_activeFontSize, 2.0f));
+        else setStrokeWidth(stepAnnotatorStrokeWidth(m_activeStrokeWidth, 1.0f));
         return;
     }
     if (auto tool = annotatorToolForShortcutVk(static_cast<uint32_t>(vk))) { selectTool(*tool); return; }
@@ -1597,7 +1687,11 @@ void ScreenAnnotatorOverlay::handleCanvasKeyDown(WPARAM vk) {
 
 void ScreenAnnotatorOverlay::handleCanvasWheel(int wheelDelta, bool ctrlHeld) {
     if (wheelDelta != 0 && (ctrlHeld || mode() == AnnotatorMode::Drawing)) {
-        setStrokeWidth(stepAnnotatorStrokeWidthByWheel(m_activeStrokeWidth, wheelDelta));
+        if (m_activeTool == AnnotatorTool::Text || m_isEditingText) {
+            setFontSize(stepAnnotatorFontSizeByWheel(m_activeFontSize, wheelDelta));
+        } else {
+            setStrokeWidth(stepAnnotatorStrokeWidthByWheel(m_activeStrokeWidth, wheelDelta));
+        }
     }
 }
 
@@ -1614,6 +1708,10 @@ void ScreenAnnotatorOverlay::handleToolbarItemClick(ToolbarItemKind item) {
     }
     switch (item) {
         case ToolbarItemKind::StrokeWidthBadge: {
+            if (m_activeTool == AnnotatorTool::Text || m_isEditingText) {
+                setFontSize(cycleAnnotatorFontSizePreset(m_activeFontSize));
+                break;
+            }
             static constexpr float kPresets[] = {2.0f, 4.0f, 7.0f, 12.0f, 18.0f};
             float next = kPresets[0];
             for (float v : kPresets) { if (v > m_activeStrokeWidth + 0.5f) { next = v; break; } }
@@ -1663,6 +1761,15 @@ LRESULT CALLBACK ScreenAnnotatorOverlay::toolbarWndProc(HWND hwnd, UINT msg, WPA
 LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (KeyboardPipeline::filterWindowMessage(hwnd, msg, wParam, lParam)) return 0;
 
+    if (msg == WM_SETFOCUS || msg == WM_ACTIVATE) {
+        syncTextImeState(/*force=*/true);
+    }
+    LRESULT imeResult = 0;
+    if (tools3000::core::WindowImeGuard::filterNonTextImeMessage(
+            hwnd, msg, wParam, lParam, m_isEditingText, imeResult)) {
+        return imeResult;
+    }
+
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
@@ -1686,9 +1793,22 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
                 renderCanvas();
                 return 0;
             }
+            if (wParam == kTextCaretTimerId && m_isEditingText) {
+                renderCanvas();
+                return 0;
+            }
             break;
         case WM_SETCURSOR:
-            if (mode() == AnnotatorMode::Drawing) { SetCursor(LoadCursorW(nullptr, IDC_CROSS)); return TRUE; }
+            if (mode() == AnnotatorMode::Drawing) {
+                if (m_activeTool == AnnotatorTool::Text && !m_tempPenTailEraser) {
+                    const wchar_t* curId = (!m_isEditingText && (m_isDraggingTextItem || m_hoveredTextStrokeId.has_value()))
+                        ? IDC_SIZEALL : IDC_IBEAM;
+                    SetCursor(LoadCursorW(nullptr, curId));
+                } else {
+                    SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+                }
+                return TRUE;
+            }
             break;
         case WM_POINTERDOWN: {
             ensurePointerApiLoaded();
@@ -1697,12 +1817,19 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
             POINTER_PEN_INFO penInfo{};
             if (m_getPointerType && m_getPointerType(pid, &ptype) && ptype == PT_PEN &&
                 m_getPointerPenInfo && m_getPointerPenInfo(pid, &penInfo)) {
+                const bool isTailEraser = (penInfo.penFlags & PEN_FLAG_ERASER) != 0;
+                const float px = static_cast<float>(penInfo.pointerInfo.ptPixelLocation.x - m_canvasRect.x);
+                const float py = static_cast<float>(penInfo.pointerInfo.ptPixelLocation.y - m_canvasRect.y);
+                if (m_activeTool == AnnotatorTool::Text && !isTailEraser) {
+                    if (m_isEditingText) commitActiveTextEdit(/*commit=*/true);
+                    beginTextEditAt(px, py);
+                    return 0;
+                }
                 const bool hasP = (penInfo.penMask & PEN_MASK_PRESSURE) != 0;
                 m_activePointerId = pid;
-                beginInputStroke(static_cast<float>(penInfo.pointerInfo.ptPixelLocation.x - m_canvasRect.x),
-                                 static_cast<float>(penInfo.pointerInfo.ptPixelLocation.y - m_canvasRect.y),
+                beginInputStroke(px, py,
                                  hasP ? normalizePenPressureRaw(penInfo.pressure) : 0.5f,
-                                 hasP, (penInfo.penFlags & PEN_FLAG_ERASER) != 0);
+                                 hasP, isTailEraser);
                 return 0;
             }
             break;
@@ -1730,6 +1857,30 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
             }
             break;
         }
+        case WM_LBUTTONDBLCLK: {
+            if (mode() != AnnotatorMode::Drawing || m_activeTool != AnnotatorTool::Text) return 0;
+            const float mx = static_cast<float>(GET_X_LPARAM(lParam));
+            const float my = static_cast<float>(GET_Y_LPARAM(lParam));
+            if (m_isEditingText) {
+                const AnnotatorRectF box = computeActiveTextEditorBoxRect();
+                if (box.contains(mx, my, 4.0f)) {
+                    annotator_text::selectAll(m_textBuffer, m_textCaret, m_textSelAnchor);
+                    m_textCaretBlinkTickMs = GetTickCount64();
+                    renderCanvas();
+                    return 0;
+                }
+                commitActiveTextEdit(/*commit=*/true);
+            }
+            std::optional<uint64_t> hitTextId;
+            {
+                std::lock_guard lock(m_stateMutex);
+                hitTextId = m_document.findTopmostHitTextStroke(mx, my, 4.0f);
+            }
+            if (hitTextId.has_value()) {
+                beginReEditTextStroke(*hitTextId, mx, my);
+            }
+            return 0;
+        }
         case WM_LBUTTONDOWN: {
             // 防御性双重检查：若鼠标屏幕坐标位于可见浮动工具栏内，绝不截胡落笔
             if (m_toolbarHwnd && IsWindow(m_toolbarHwnd) && IsWindowVisible(m_toolbarHwnd)) {
@@ -1743,39 +1894,212 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
             if (GetFocus() != hwnd) {
                 SetFocus(hwnd);
             }
+            const float mx = static_cast<float>(GET_X_LPARAM(lParam));
+            const float my = static_cast<float>(GET_Y_LPARAM(lParam));
+            if (m_isEditingText) {
+                const AnnotatorRectF box = computeActiveTextEditorBoxRect();
+                if (box.contains(mx, my, 4.0f)) {
+                    const size_t hitIdx = hitTestActiveTextCaret(mx, my);
+                    m_textCaret = hitIdx;
+                    if (!isShiftDownNow()) m_textSelAnchor = hitIdx;
+                    m_isSelectingTextDrag = true;
+                    m_textCaretBlinkTickMs = GetTickCount64();
+                    SetCapture(hwnd);
+                    syncTextImeWindowPosition();
+                    renderCanvas();
+                    return 0;
+                }
+                commitActiveTextEdit(/*commit=*/true);
+            }
+            if (m_activeTool == AnnotatorTool::Text && m_activePointerId == 0 && !isSynthesizedPointerMouseEvent()) {
+                std::optional<uint64_t> hitTextId;
+                std::optional<AnnotatorStroke> hitStroke;
+                {
+                    std::lock_guard lock(m_stateMutex);
+                    hitTextId = m_document.findTopmostHitTextStroke(mx, my, 4.0f);
+                    if (hitTextId.has_value()) hitStroke = m_document.findStrokeById(*hitTextId);
+                }
+                if (hitTextId.has_value() && hitStroke.has_value()) {
+                    m_isDraggingTextItem = true;
+                    m_draggingTextId = *hitTextId;
+                    m_dragTextStartCursor = AnnotatorPoint{mx, my, 0.5f};
+                    m_dragTextBefore = *hitStroke;
+                    m_dragTextMoved = false;
+                    SetCapture(hwnd);
+                    return 0;
+                }
+                beginTextEditAt(mx, my);
+                return 0;
+            }
             if (m_activePointerId == 0 && !isSynthesizedPointerMouseEvent()) {
-                beginInputStroke(static_cast<float>(GET_X_LPARAM(lParam)),
-                                 static_cast<float>(GET_Y_LPARAM(lParam)), 0.5f, false, false);
+                beginInputStroke(mx, my, 0.5f, false, false);
             }
             return 0;
         }
-        case WM_MOUSEMOVE:
+        case WM_MOUSEMOVE: {
+            const float mx = static_cast<float>(GET_X_LPARAM(lParam));
+            const float my = static_cast<float>(GET_Y_LPARAM(lParam));
+            if (m_isSelectingTextDrag && m_isEditingText) {
+                const size_t idx = hitTestActiveTextCaret(mx, my);
+                if (idx != m_textCaret) {
+                    m_textCaret = idx;
+                    m_textCaretBlinkTickMs = GetTickCount64();
+                    syncTextImeWindowPosition();
+                    requestCanvasRender(/*immediate=*/false);
+                }
+                return 0;
+            }
+            if (m_isDraggingTextItem) {
+                const float dx = mx - m_dragTextStartCursor.x;
+                const float dy = my - m_dragTextStartCursor.y;
+                if (std::hypot(dx, dy) >= 2.0f) m_dragTextMoved = true;
+                if (m_dragTextMoved) {
+                    AnnotatorStroke moved = m_dragTextBefore;
+                    for (auto& pt : moved.points) { pt.x += dx; pt.y += dy; }
+                    {
+                        std::lock_guard lock(m_stateMutex);
+                        (void)m_document.mutateStrokeInPlaceWithoutHistory(m_draggingTextId, moved);
+                    }
+                    m_hoveredTextStrokeId = m_draggingTextId;
+                    requestCanvasRender(/*immediate=*/false);
+                }
+                return 0;
+            }
             if (m_activePointerId == 0 && !isSynthesizedPointerMouseEvent()) {
-                updateInputStroke(static_cast<float>(GET_X_LPARAM(lParam)),
-                                  static_cast<float>(GET_Y_LPARAM(lParam)), 0.5f, false);
+                updateInputStroke(mx, my, 0.5f, false);
             }
             return 0;
-        case WM_LBUTTONUP:
+        }
+        case WM_LBUTTONUP: {
+            if (m_isSelectingTextDrag) {
+                m_isSelectingTextDrag = false;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                return 0;
+            }
+            if (m_isDraggingTextItem) {
+                const uint64_t dragId = m_draggingTextId;
+                const AnnotatorStroke before = m_dragTextBefore;
+                const bool moved = m_dragTextMoved;
+                m_isDraggingTextItem = false;
+                m_dragTextMoved = false;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (moved) {
+                    std::optional<AnnotatorStroke> finalStroke;
+                    {
+                        std::lock_guard lock(m_stateMutex);
+                        finalStroke = m_document.findStrokeById(dragId);
+                        if (finalStroke.has_value()) {
+                            (void)m_document.mutateStrokeInPlaceWithoutHistory(dragId, before);
+                            (void)m_document.updateStrokeById(dragId, *finalStroke);
+                        }
+                    }
+                    renderCanvas();
+                    redrawToolbarIfVisible();
+                    broadcastStateChanged();
+                }
+                return 0;
+            }
             if (m_activePointerId == 0 && !isSynthesizedPointerMouseEvent()) endInputStroke(true);
             return 0;
+        }
         case WM_RBUTTONUP:
-            // 绘制中途右键仅撤销当前未落定的这一笔；非绘制态不再静默切穿透（切穿透由 Tab / 工具栏显式触发）
+            // 绘制中途右键仅撤销当前未落定的这一笔；文本编辑态右键提交并退出编辑
+            if (m_isEditingText) { commitActiveTextEdit(/*commit=*/true); return 0; }
             if (m_isDrawingStroke) endInputStroke(false);
             return 0;
         case WM_CAPTURECHANGED:
+            if (m_isSelectingTextDrag) { m_isSelectingTextDrag = false; return 0; }
+            if (m_isDraggingTextItem) {
+                const uint64_t dragId = m_draggingTextId;
+                const AnnotatorStroke before = m_dragTextBefore;
+                const bool moved = m_dragTextMoved;
+                m_isDraggingTextItem = false;
+                m_dragTextMoved = false;
+                if (moved) {
+                    std::optional<AnnotatorStroke> finalStroke;
+                    {
+                        std::lock_guard lock(m_stateMutex);
+                        finalStroke = m_document.findStrokeById(dragId);
+                        if (finalStroke.has_value()) {
+                            (void)m_document.mutateStrokeInPlaceWithoutHistory(dragId, before);
+                            (void)m_document.updateStrokeById(dragId, *finalStroke);
+                        }
+                    }
+                    renderCanvas();
+                    redrawToolbarIfVisible();
+                    broadcastStateChanged();
+                }
+                return 0;
+            }
             if (m_isDrawingStroke || m_isErasingDrag) endInputStroke(true);
             return 0;
         case WM_MOUSEWHEEL:
             handleCanvasWheel(GET_WHEEL_DELTA_WPARAM(wParam), (GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0);
             return 0;
-        case WM_KEYDOWN: {
-            WPARAM resolvedVk = wParam;
-            if (resolvedVk == VK_PROCESSKEY) {
-                const UINT rawVk = ImmGetVirtualKey(hwnd);
-                if (rawVk != 0 && rawVk != VK_PROCESSKEY) {
-                    resolvedVk = static_cast<WPARAM>(rawVk);
+        case WM_IME_STARTCOMPOSITION:
+            if (m_isEditingText) {
+                syncTextImeWindowPosition();
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        case WM_IME_COMPOSITION:
+            if (m_isEditingText) {
+                HIMC hImc = ImmGetContext(hwnd);
+                if (hImc) {
+                    if (lParam & GCS_COMPSTR) {
+                        const LONG bytes = ImmGetCompositionStringW(hImc, GCS_COMPSTR, nullptr, 0);
+                        if (bytes > 0) {
+                            m_imeCompStr.assign(static_cast<size_t>(bytes) / sizeof(wchar_t), L'\0');
+                            ImmGetCompositionStringW(hImc, GCS_COMPSTR, m_imeCompStr.data(), static_cast<DWORD>(bytes));
+                        } else {
+                            m_imeCompStr.clear();
+                        }
+                        m_textCaretBlinkTickMs = GetTickCount64();
+                        renderCanvas();
+                    }
+                    if (lParam & GCS_RESULTSTR) {
+                        const LONG bytes = ImmGetCompositionStringW(hImc, GCS_RESULTSTR, nullptr, 0);
+                        if (bytes > 0) {
+                            std::wstring res(static_cast<size_t>(bytes) / sizeof(wchar_t), L'\0');
+                            ImmGetCompositionStringW(hImc, GCS_RESULTSTR, res.data(), static_cast<DWORD>(bytes));
+                            m_imeCompStr.clear();
+                            (void)annotator_text::insertText(m_textBuffer, m_textCaret, m_textSelAnchor, res);
+                            m_textCaretBlinkTickMs = GetTickCount64();
+                            renderCanvas();
+                        }
+                        ImmReleaseContext(hwnd, hImc);
+                        syncTextImeWindowPosition();
+                        return 0;
+                    }
+                    ImmReleaseContext(hwnd, hImc);
+                    syncTextImeWindowPosition();
                 }
             }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        case WM_IME_ENDCOMPOSITION:
+            if (!m_imeCompStr.empty()) {
+                m_imeCompStr.clear();
+                renderCanvas();
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        case WM_IME_CHAR:
+            return m_isEditingText ? 0 : DefWindowProcW(hwnd, msg, wParam, lParam);
+        case WM_CHAR:
+            if (m_isEditingText && handleTextEditorChar(static_cast<wchar_t>(wParam))) {
+                return 0;
+            }
+            return 0;
+        case WM_KEYDOWN: {
+            if (m_isEditingText) {
+                if (wParam == VK_PROCESSKEY) {
+                    return DefWindowProcW(hwnd, msg, wParam, lParam);
+                }
+                if (handleTextEditorKeyDown(wParam)) {
+                    return 0;
+                }
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            }
+            const WPARAM resolvedVk = tools3000::core::WindowImeGuard::resolveShortcutVirtualKey(
+                hwnd, wParam, lParam, false);
             handleCanvasKeyDown(resolvedVk);
             return 0;
         }
@@ -1896,7 +2220,11 @@ LRESULT ScreenAnnotatorOverlay::handleToolbarMessage(HWND hwnd, UINT msg, WPARAM
             if (m_hoveredToolbarItem != ToolbarItemKind::None) { m_hoveredToolbarItem = ToolbarItemKind::None; renderToolbar(); }
             return 0;
         case WM_MOUSEWHEEL:
-            setStrokeWidth(stepAnnotatorStrokeWidthByWheel(m_activeStrokeWidth, GET_WHEEL_DELTA_WPARAM(wParam)));
+            if (m_activeTool == AnnotatorTool::Text || m_isEditingText) {
+                setFontSize(stepAnnotatorFontSizeByWheel(m_activeFontSize, GET_WHEEL_DELTA_WPARAM(wParam)));
+            } else {
+                setStrokeWidth(stepAnnotatorStrokeWidthByWheel(m_activeStrokeWidth, GET_WHEEL_DELTA_WPARAM(wParam)));
+            }
             return 0;
         case WM_CANCELMODE:
         case WM_CAPTURECHANGED: {

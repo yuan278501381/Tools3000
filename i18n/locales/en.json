@@ -10328,7 +10328,10 @@
     "search_0518": "Show pinned searches on start page",
     "search_0519": "Display pinned searches on the quick start page when the query is empty",
     "search_0520": "Show search history on start page",
-    "search_0521": "Display recent search history on the quick start page when the query is empty"
+    "search_0521": "Display recent search history on the quick start page when the query is empty",
+    "annotatorTextNote": "Text Note",
+    "annotatorDefaultFontSize": "Default Text Size",
+    "annotatorDefaultFontSizeSet": "Default text size set to {{px}}px"
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

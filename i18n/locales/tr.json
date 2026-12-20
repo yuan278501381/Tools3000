@@ -10328,7 +10328,10 @@
     "search_0518": "Başlangıç sayfasında sabit aramaları göster",
     "search_0519": "Arama kutusu boşken başlangıç sayfasında sabit aramaları doğrudan göster",
     "search_0520": "Başlangıç sayfasında arama geçmişini göster",
-    "search_0521": "Arama kutusu boşken başlangıç sayfasında son arama geçmişini doğrudan göster"
+    "search_0521": "Arama kutusu boşken başlangıç sayfasında son arama geçmişini doğrudan göster",
+    "annotatorTextNote": "Metin Notu",
+    "annotatorDefaultFontSize": "Varsayılan Metin Boyutu",
+    "annotatorDefaultFontSizeSet": "Varsayılan metin boyutu {{px}}px olarak ayarlandı"
   },
   "workflows": {
     "hero_title": "Süper Panel ve Hızlı Eylemler",

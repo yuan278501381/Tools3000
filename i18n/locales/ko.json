@@ -10328,7 +10328,10 @@
     "search_0518": "시작 페이지에 고정 검색 표시",
     "search_0519": "검색어가 비어 있을 때 시작 페이지에 고정된 검색을 바로 표시합니다",
     "search_0520": "시작 페이지에 검색 기록 표시",
-    "search_0521": "검색어가 비어 있을 때 시작 페이지에 최근 검색 기록을 바로 표시합니다"
+    "search_0521": "검색어가 비어 있을 때 시작 페이지에 최근 검색 기록을 바로 표시합니다",
+    "annotatorTextNote": "텍스트 메모",
+    "annotatorDefaultFontSize": "기본 텍스트 크기",
+    "annotatorDefaultFontSizeSet": "기본 텍스트 크기가 {{px}}px로 설정되었습니다"
   },
   "workflows": {
     "hero_title": "슈퍼 패널 및 빠른 동작",
