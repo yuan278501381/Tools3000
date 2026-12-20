@@ -1,0 +1,44 @@
+name: Waiting Issue Gentle Cleanup
+
+on:
+  schedule:
+    # 每天 UTC 02:17（北京时间 10:17）执行一次温和巡检（避开整点高峰）
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Simulate sweep without commenting or closing issues'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: waiting-issue-cleanup
+  cancel-in-progress: false
+
+jobs:
+  sweep-waiting-issues:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout cleanup guardian
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/github
+          sparse-checkout-cone-mode: false
+
+      - name: Sweep expired needs-info and awaiting-verification issues only
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            node scripts/github/stale-guardian.mjs --run-sweep --dry-run
+          else
+            node scripts/github/stale-guardian.mjs --run-sweep
+          fi
