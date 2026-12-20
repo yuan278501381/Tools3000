@@ -735,6 +735,8 @@ fn commit_parsed_batch_with_groups(
                         id: next_unique_id("step"),
                         title: step.title.trim().to_string(),
                         completed: step.completed,
+                        status: if step.completed { crate::model::StepStatus::Done } else { crate::model::StepStatus::Todo },
+                        ..Default::default()
                     });
                     summary.steps_imported += 1;
                 }
@@ -875,6 +877,8 @@ fn commit_parsed_batch_with_groups(
                 id: next_unique_id("step"),
                 title: st.to_string(),
                 completed: step.completed,
+                status: if step.completed { crate::model::StepStatus::Done } else { crate::model::StepStatus::Todo },
+                ..Default::default()
             });
             summary.steps_imported += 1;
         }
@@ -914,6 +918,11 @@ fn commit_parsed_batch_with_groups(
             completed_at,
             position: parsed.position,
             attachments,
+            work_state: if parsed.completed { crate::model::WorkState::Done } else { crate::model::WorkState::Todo },
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         };
 
         let new_idx = db.tasks.len();
@@ -3283,10 +3292,10 @@ mod tests {
             recurrence_weekdays: Vec::new(),
             assignee: String::new(),
             steps: vec![
-                TodoStep { id: "s_a".into(), title: "无排序尾步".into(), completed: false },
-                TodoStep { id: "s_b".into(), title: "第三步".into(), completed: false },
-                TodoStep { id: "s_c".into(), title: "第二步".into(), completed: false },
-                TodoStep { id: "s_d".into(), title: "第一步".into(), completed: true },
+                TodoStep { id: "s_a".into(), title: "无排序尾步".into(), completed: false, ..Default::default() },
+                TodoStep { id: "s_b".into(), title: "第三步".into(), completed: false, ..Default::default() },
+                TodoStep { id: "s_c".into(), title: "第二步".into(), completed: false, ..Default::default() },
+                TodoStep { id: "s_d".into(), title: "第一步".into(), completed: true, ..Default::default() },
             ],
             tags: Vec::new(),
             attached_path: String::new(),
@@ -3296,6 +3305,11 @@ mod tests {
             completed_at: None,
             position: String::new(),
             attachments: Vec::new(),
+            work_state: crate::model::WorkState::Todo,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         });
         legacy_db.tasks.push(TodoTask {
             id: next_unique_id("task"),
@@ -3322,6 +3336,11 @@ mod tests {
             completed_at: None,
             position: String::new(),
             attachments: Vec::new(),
+            work_state: crate::model::WorkState::Todo,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         });
         store.replace_all_and_compact(legacy_db).unwrap();
 

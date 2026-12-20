@@ -2728,7 +2728,20 @@ MultiEngineTranslateResult TranslationService::translateMultiEngineWithSettings(
         engines = sanitizeCompareEngines(effectiveSettings.compareEngines, effectiveSettings.profiles);
     }
     if (engines.empty()) {
-        engines = {"index_translate", "edge_free", "google_free"};
+        std::vector<const TranslationProfile*> enabledProfs;
+        for (const auto& p : effectiveSettings.profiles) {
+            if (p.enabled && !p.id.empty()) enabledProfs.push_back(&p);
+        }
+        std::stable_sort(enabledProfs.begin(), enabledProfs.end(), [](const TranslationProfile* a, const TranslationProfile* b) {
+            return a->priority < b->priority;
+        });
+        const size_t cap = (std::min)(enabledProfs.size(), static_cast<size_t>(3));
+        for (size_t i = 0; i < cap; ++i) {
+            engines.push_back(enabledProfs[i]->id);
+        }
+        if (engines.empty()) {
+            engines = {"index_translate", "edge_free", "google_free"};
+        }
     }
 
     const std::string uiCanon = canonicalizeLanguageCode(uiLanguageCode);

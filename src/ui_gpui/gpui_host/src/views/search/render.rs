@@ -73,6 +73,24 @@ impl Render for SearchAppView {
             ));
         }
 
+        // 消费 `search.browseLocalLaunchTarget` 异步选中的目标路径并回填至本地启动项编辑弹窗
+        if let Some(picked_target) = self.pending_pitem_target_from_picker.take() {
+            let derived_title = derive_pinned_title_from_target(&picked_target);
+            self.pitem_target_input
+                .update(cx, |st, cx| st.set_value(picked_target.clone(), window, cx));
+            if self.pitem_title_input.read(cx).value().trim().is_empty()
+                && !derived_title.is_empty()
+            {
+                self.pitem_title_input
+                    .update(cx, |st, cx| st.set_value(derived_title, window, cx));
+            }
+            if let Some(ref mut modal) = self.pinned_item_editor_modal {
+                let is_dir = std::path::Path::new(&picked_target).is_dir();
+                modal.is_directory = is_dir;
+                modal.kind = infer_pinned_item_kind(&picked_target, is_dir);
+            }
+        }
+
         // 消费搜索框文件夹选择器异步返回的目录作用域并立即聚焦输入框
         if let Some(picked_dir) = self.pending_scope_from_picker.take() {
             let dir_lbl = folder_scope_display_label(&picked_dir);
@@ -142,6 +160,16 @@ impl Render for SearchAppView {
             &self.db_stats.phase,
             total_idx_display,
         );
+        let is_service_standby = is_service_standby_state(
+            ipc_online,
+            self.db_stats_loaded,
+            total_idx_display,
+            self.service_initializing,
+            self.searching,
+            self.rebuilding_index,
+            self.db_stats.indexing,
+            self.db_stats.rebuild_in_progress,
+        );
         let status_dot_color = if self.service_initializing
             || self.searching
             || self.rebuilding_index
@@ -151,6 +179,8 @@ impl Render for SearchAppView {
             pal.accent
         } else if is_empty_index {
             pal.warning
+        } else if is_service_standby {
+            pal.text_muted
         } else if ipc_online {
             pal.success
         } else {
@@ -285,6 +315,8 @@ impl Render for SearchAppView {
                     ("sel", selected_footer_str.as_str()),
                 ],
             )
+        } else if is_service_standby {
+            i18n::tr_zh_str("文件索引待机 · 按需启动")
         } else if ipc_online {
             i18n::tr_zh_fmt_str(
                 "索引在线 · 命中 {{count}} 项 · {{ms}} ms{{pos}}{{sel}}",
@@ -331,6 +363,9 @@ impl Render for SearchAppView {
                 this.handle_column_reorder_move(ev, cx);
                 this.handle_category_drag_move(ev, cx);
                 this.handle_result_order_drag_move(ev, cx);
+                this.handle_home_section_drag_move(ev, cx);
+                this.handle_pinned_item_card_drag_move(ev, cx);
+                this.handle_pinned_category_drag_move(ev, cx);
                 this.handle_vscroll_drag_move(ev, cx);
                 this.handle_hscroll_drag_move(ev, cx);
             }))
@@ -341,6 +376,9 @@ impl Render for SearchAppView {
                     this.finish_column_reorder(cx);
                     this.finish_category_drag(window, cx);
                     this.finish_result_order_drag(cx);
+                    this.finish_home_section_drag(cx);
+                    this.finish_pinned_item_card_drag(cx);
+                    this.finish_pinned_category_drag(cx);
                     this.finish_vscroll_drag(cx);
                     this.finish_hscroll_drag(cx);
                 }),
@@ -352,6 +390,9 @@ impl Render for SearchAppView {
                     this.finish_column_reorder(cx);
                     this.finish_category_drag(window, cx);
                     this.finish_result_order_drag(cx);
+                    this.finish_home_section_drag(cx);
+                    this.finish_pinned_item_card_drag(cx);
+                    this.finish_pinned_category_drag(cx);
                     this.finish_vscroll_drag(cx);
                     this.finish_hscroll_drag(cx);
                 }),
@@ -1450,6 +1491,9 @@ impl Render for SearchAppView {
             .when_some(self.last_excluded_undo_path.clone(), |col, p| {
                 col.child(self.render_exclude_undo_banner(&p, pal, cx))
             })
+            .when_some(self.last_excluded_undo_file_pattern.clone(), |col, rule| {
+                col.child(self.render_file_exclude_undo_banner(&rule, pal, cx))
+            })
             // 7. 高信息密度可交互底部状态栏（多语言 + RTL 镜像 + 长语种弹性换行防重叠 + UI 缩放同步）
             .child(
                 desktop_status_bar(pal)
@@ -1469,6 +1513,7 @@ impl Render for SearchAppView {
                             .child(div().size(spx(6.5)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
                             .child(
                                 div()
+                                    .id("status-summary-pill")
                                     .min_w_0()
                                     .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
@@ -1479,6 +1524,18 @@ impl Render for SearchAppView {
                                     })
                                     .text_start_dir()
                                     .truncate()
+                                    .when(is_service_standby, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|s| s.text_color(pal.accent))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                request_search_service_warmup();
+                                                this.service_initializing = true;
+                                                this.action_notice =
+                                                    Some(i18n::tr_zh_str("正在按需唤醒全盘文件索引…"));
+                                                this.fetch_db_stats(cx);
+                                                cx.notify();
+                                            }))
+                                    })
                                     .child(status_summary_text),
                             )
                             // 一键 F5 刷新重建索引小按钮
@@ -1677,6 +1734,12 @@ impl Render for SearchAppView {
             .when_some(self.context_menu.clone(), |root, menu| {
                 root.child(self.render_context_menu_overlay(&menu, pal, cx))
             })
+            .when_some(self.pinned_item_ctx_menu.clone(), |root, menu| {
+                root.child(self.render_pinned_item_context_menu(&menu, pal, cx))
+            })
+            .when_some(self.pinned_category_ctx_menu.clone(), |root, menu| {
+                root.child(self.render_pinned_category_context_menu(&menu, pal, cx))
+            })
             .when_some(self.column_menu.clone(), |root, menu| {
                 root.child(self.render_column_menu_overlay(&menu, vp_h, pal, cx))
             })
@@ -1701,6 +1764,12 @@ impl Render for SearchAppView {
             .when_some(self.pinned_editor_modal.clone(), |root, modal| {
                 root.child(self.render_pinned_editor_modal(&modal, pal, cx))
             })
+            .when_some(self.pinned_item_editor_modal.clone(), |root, modal| {
+                root.child(self.render_pinned_item_editor_modal(&modal, pal, cx))
+            })
+            .when_some(self.pinned_category_modal.clone(), |root, modal| {
+                root.child(self.render_pinned_category_modal(&modal, pal, cx))
+            })
             .when_some(self.column_manager_modal.clone(), |root, modal| {
                 root.child(self.render_column_manager_modal(&modal, pal, cx))
             })
@@ -1719,6 +1788,9 @@ impl Render for SearchAppView {
             })
             .when(self.result_order_drag.is_some(), |root| {
                 root.child(self.render_result_order_drag_scrim(window, pal, cx))
+            })
+            .when(self.home_section_drag.is_some(), |root| {
+                root.child(self.render_home_section_drag_scrim(pal, cx))
             })
             .when(self.vscroll_drag.is_some(), |root| {
                 root.child(self.render_vscroll_drag_scrim(cx))

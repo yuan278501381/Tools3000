@@ -7,6 +7,8 @@ pub mod ffi;
 pub mod model;
 pub mod storage;
 pub mod store;
+#[cfg(test)]
+mod note_tests;
 
 use std::ffi::c_void;
 

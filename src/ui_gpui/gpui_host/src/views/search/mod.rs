@@ -50,8 +50,11 @@ mod search_web_rank;
 
 mod actions;
 mod calculator;
+mod file_exclusions;
 mod folder_scope;
 mod model;
+mod pinned_categories;
+mod pinned_items;
 mod query_guards;
 mod query_pipeline;
 mod render;
@@ -62,8 +65,19 @@ pub use calculator::{eval_quick_calculator, CalcKind, CalcResult};
 pub use folder_scope::{extract_leading_existing_dir_scope, normalize_folder_scope_path};
 pub use model::{
     decode_icon_data_uri, extract_highlight_keywords, format_windows_filetime_local,
-    ContentSnippet, DbStatsInfo, DriveInfo, PinnedSearchItem, SearchHit, SearchHistoryItem,
-    SearchUserSettings,
+    ContentSnippet, DbStatsInfo, DriveInfo, PinnedLaunchItem, PinnedSearchItem, SearchHit,
+    SearchHistoryItem, SearchUserSettings,
+};
+pub(in self) use file_exclusions::{
+    encode_file_exclusion_for_service, resolve_hit_file_exclusion_rule,
+};
+pub(in self) use pinned_categories::{
+    derive_pinned_title_from_target, parse_keywords_input, PinnedCategoryContextMenuState,
+    PinnedCategoryDrag, PinnedCategoryModalState,
+};
+pub(in self) use pinned_items::{
+    infer_pinned_item_kind, normalize_home_section_order, HomeSectionDrag, PinnedItemCardDrag,
+    PinnedItemContextMenuState, PinnedItemEditorModalState, DEFAULT_HOME_SECTIONS,
 };
 pub use query_guards::{query_requests_path_match, should_dismiss_on_escape};
 
@@ -93,9 +107,10 @@ pub(in self) use query_pipeline::{
     apply_local_window_topmost, build_results_csv_utf8_bom, detect_explicit_category_from_query,
     extract_sort_directive_from_query, is_effective_content_search, is_honest_empty_index_state,
     is_local_only_prefix_query, matches_preview_shortcut, normalize_category_order,
-    notify_search_shown_and_warmup, parse_hit_from_json, parse_pinned_searches_from_value,
-    resolve_empty_query_show_all_with_override, should_defer_initial_empty_search,
-    should_reject_viewport_open_for_empty_start_page, should_show_prefs_first_run_hint,
+    notify_search_window_shown_only, parse_hit_from_json, parse_pinned_searches_from_value,
+    request_search_service_warmup, should_defer_initial_empty_search,
+    should_warmup_service_on_window_show, is_service_standby_state,
+    should_show_prefs_first_run_hint,
     sort_hits, strip_leading_category_prefix, tokenize_quote_aware, SettingsFetchSingleflight,
 };
 
@@ -246,6 +261,10 @@ enum AsyncUiUpdate {
         values: HashMap<String, HashMap<String, PropertyCellValue>>,
     },
     PinnedBrowseFolderPicked(String),
+    LocalLaunchTargetPicked {
+        path: String,
+        relocate_item_id: Option<String>,
+    },
     ScopeBrowseFolderPicked(String),
     ExcludeBrowseFolderPicked(String),
     ActionNotice(String),
@@ -320,6 +339,15 @@ pub struct SearchAppView {
     history_active_idx: usize,
     pinned_popover_open: bool,
     pinned_editor_modal: Option<PinnedEditorModalState>,
+    pinned_item_editor_modal: Option<PinnedItemEditorModalState>,
+    pinned_item_ctx_menu: Option<PinnedItemContextMenuState>,
+    pending_pitem_target_from_picker: Option<String>,
+    home_section_drag: Option<HomeSectionDrag>,
+    pinned_item_card_drag: Option<PinnedItemCardDrag>,
+    active_pinned_category_id: String,
+    pinned_category_drag: Option<PinnedCategoryDrag>,
+    pinned_category_ctx_menu: Option<PinnedCategoryContextMenuState>,
+    pinned_category_modal: Option<PinnedCategoryModalState>,
     context_menu: Option<ContextMenuState>,
     context_menu_active_idx: usize,
     inline_rename: Option<InlineRename>,
@@ -388,6 +416,7 @@ pub struct SearchAppView {
     content_scan_paused: Option<ContentScanPausedState>,
     scan_progress: Option<(u64, u64)>, // (scanned, total)
     last_excluded_undo_path: Option<String>,
+    last_excluded_undo_file_pattern: Option<String>,
 
     // 提示与计算器反馈
     error_banner: Option<String>,
@@ -429,9 +458,15 @@ pub struct SearchAppView {
     pin_name_input: Entity<InputState>,
     pin_query_input: Entity<InputState>,
     pin_folder_input: Entity<InputState>,
+    pitem_title_input: Entity<InputState>,
+    pitem_target_input: Entity<InputState>,
+    pitem_keywords_input: Entity<InputState>,
+    pitem_args_input: Entity<InputState>,
+    pcat_name_input: Entity<InputState>,
     custom_fmt_input: Entity<InputState>,
     bm_folder_exclude_input: Entity<InputState>,
     excl_folder_input: Entity<InputState>,
+    excl_file_pattern_input: Entity<InputState>,
     web_eng_name_input: Entity<InputState>,
     web_eng_kw_input: Entity<InputState>,
     web_eng_url_input: Entity<InputState>,
@@ -514,6 +549,11 @@ impl SearchAppView {
                 "输入或粘贴目录路径后按回车添加排除，如 D:\\Temp",
             ))
         });
+        let excl_file_pattern_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr_zh_str(
+                "输入扩展名或文件名模式后回车，如 tmp / *.bak / ~$*",
+            ))
+        });
         let web_eng_name_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(i18n::tr_zh_str("例如：NPM / DeepSeek / 内网 Wiki"))
@@ -522,6 +562,24 @@ impl SearchAppView {
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::tr_zh_str("如 npm / ds")));
         let web_eng_url_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://example.com/search?q={query}")
+        });
+        let pitem_title_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::tr_zh_str("例如：EditPlus / 常用项目目录"))
+        });
+        let pitem_target_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::tr_zh_str("选择或输入 .exe / .lnk / 文件 / 文件夹路径"))
+        });
+        let pitem_keywords_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::tr_zh_str("例如：edit, ep（精确输入时置顶直达）"))
+        });
+        let pitem_args_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr_zh_str("可选，例如 --incognito"))
+        });
+        let pcat_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr_zh_str("例如：开发工具 / 常用办公"))
         });
 
         let async_queue = Arc::new(Mutex::new(VecDeque::new()));
@@ -600,6 +658,55 @@ impl SearchAppView {
             true
         });
 
+        // 2b+. 管理员提权 UIPI 穿透文件拖放桥（WM_DROPFILES）：
+        //      确保即使 Tools3000 以管理员身份运行，从普通权限桌面/资源管理器拖入 .exe / .lnk / 文件夹
+        //      也能 100% 穿透 Windows UIPI 拦截直接固定到常用启动区或自动填入添加弹窗。
+        {
+            let (drop_tx, drop_rx) = std::sync::mpsc::channel::<Vec<std::path::PathBuf>>();
+            let drop_rx = std::sync::Arc::new(std::sync::Mutex::new(drop_rx));
+            let tx_bridge = drop_tx.clone();
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let installed = crate::window_shell::install_elevated_uipi_drop_bridge(
+                    SEARCH_WINDOW_TITLE,
+                    move |paths| {
+                        let _ = tx_bridge.send(paths);
+                    },
+                );
+                if !installed {
+                    return;
+                }
+                loop {
+                    let rx_clone = drop_rx.clone();
+                    let next = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rx_clone.lock().ok().and_then(|g| g.recv().ok())
+                        })
+                        .await;
+                    let Some(paths) = next else {
+                        break;
+                    };
+                    let ok = weak
+                        .update(cx, |this, cx| {
+                            if this.pinned_item_editor_modal.is_some() {
+                                // 弹窗打开态仍可直接消费外部拖入文件并关闭弹窗，避免管理员态丢拖放
+                                this.pinned_item_editor_modal = None;
+                            }
+                            this.ingest_dropped_pinned_paths(&paths, cx);
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let _ = drop_tx;
+        }
+
         // 2c. 失焦自动隐藏（遵守 hideOnBlur && !pinned，且放行 450ms 冷启/热呼聚焦过渡期防止误杀刚呼出的窗口）
         let weak_blur = cx.entity().downgrade();
         subs.push(cx.observe_window_activation(window, move |this, window, cx| {
@@ -618,7 +725,12 @@ impl SearchAppView {
                 || this.column_resize_drag.is_some()
                 || this.column_reorder_drag.is_some()
                 || this.cat_reorder_drag.is_some()
-                || this.result_order_drag.is_some();
+                || this.result_order_drag.is_some()
+                || this.home_section_drag.is_some()
+                || this.pinned_item_card_drag.is_some()
+                || this.pinned_category_drag.is_some()
+                || this.pinned_category_ctx_menu.is_some()
+                || this.pinned_category_modal.is_some();
             if had_active_drag {
                 this.vscroll_drag = None;
                 this.hscroll_drag = None;
@@ -626,6 +738,11 @@ impl SearchAppView {
                 this.column_reorder_drag = None;
                 this.cat_reorder_drag = None;
                 this.result_order_drag = None;
+                this.home_section_drag = None;
+                this.pinned_item_card_drag = None;
+                this.pinned_category_drag = None;
+                this.pinned_category_ctx_menu = None;
+                this.pinned_category_modal = None;
                 this.viewport_page_throttle_pending = false;
                 cx.notify();
             }
@@ -813,7 +930,7 @@ impl SearchAppView {
             },
         ));
 
-        // 8. 自定义排除目录输入框回车添加
+        // 8. 自定义排除目录与排除文件类型输入框回车添加
         subs.push(cx.subscribe_in(
             &excl_folder_input,
             window,
@@ -823,6 +940,38 @@ impl SearchAppView {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &excl_file_pattern_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.add_excluded_file_patterns_from_input(window, cx);
+                }
+            },
+        ));
+
+        // 8b. 本地启动项编辑弹窗任意输入框回车直接保存
+        for inp in [
+            &pitem_title_input,
+            &pitem_target_input,
+            &pitem_keywords_input,
+            &pitem_args_input,
+        ] {
+            subs.push(cx.subscribe_in(inp, window, |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && this.pinned_item_editor_modal.is_some()
+                {
+                    this.save_pinned_item_editor(cx);
+                }
+            }));
+        }
+
+        // 8c. 自定义分类弹窗回车直接保存
+        subs.push(cx.subscribe_in(&pcat_name_input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) && this.pinned_category_modal.is_some() {
+                this.save_pinned_category_modal(cx);
+            }
+        }));
 
         query_input.update(cx, |st, cx| {
             st.focus(window, cx);
@@ -864,6 +1013,15 @@ impl SearchAppView {
             history_active_idx: 0,
             pinned_popover_open: false,
             pinned_editor_modal: None,
+            pinned_item_editor_modal: None,
+            pinned_item_ctx_menu: None,
+            pending_pitem_target_from_picker: None,
+            home_section_drag: None,
+            pinned_item_card_drag: None,
+            active_pinned_category_id: String::new(),
+            pinned_category_drag: None,
+            pinned_category_ctx_menu: None,
+            pinned_category_modal: None,
             context_menu: None,
             context_menu_active_idx: 0,
             inline_rename: None,
@@ -924,6 +1082,7 @@ impl SearchAppView {
             content_scan_paused: None,
             scan_progress: None,
             last_excluded_undo_path: None,
+            last_excluded_undo_file_pattern: None,
             error_banner: None,
             action_notice: None,
             calc_result: calc_initial,
@@ -955,9 +1114,15 @@ impl SearchAppView {
             pin_name_input,
             pin_query_input,
             pin_folder_input,
+            pitem_title_input,
+            pitem_target_input,
+            pitem_keywords_input,
+            pitem_args_input,
+            pcat_name_input,
             custom_fmt_input,
             bm_folder_exclude_input,
             excl_folder_input,
+            excl_file_pattern_input,
             web_eng_name_input,
             web_eng_kw_input,
             web_eng_url_input,
@@ -968,7 +1133,7 @@ impl SearchAppView {
             _subscriptions: subs,
         };
 
-        notify_search_shown_and_warmup();
+        notify_search_window_shown_only();
         view.sync_input_placeholder(window, cx);
         view.fetch_remote_settings(true, cx);
         view.fetch_pinned_state(cx);
@@ -1058,17 +1223,38 @@ impl SearchAppView {
         self.column_reorder_drag = None;
         self.cat_reorder_drag = None;
         self.result_order_drag = None;
+        self.home_section_drag = None;
+        self.pinned_item_card_drag = None;
+        self.pinned_item_ctx_menu = None;
+        self.pinned_item_editor_modal = None;
+        self.pinned_category_drag = None;
+        self.pinned_category_ctx_menu = None;
+        self.pinned_category_modal = None;
         self.cat_context_menu = None;
         self.history_dropdown_open = false;
         self.pinned_popover_open = false;
-        notify_search_shown_and_warmup();
+        notify_search_window_shown_only();
+        let next_q_preview = initial_query.as_deref().unwrap_or(self.query.as_str());
+        if self.initial_settings_loaded
+            && should_warmup_service_on_window_show(
+                &self.settings,
+                next_q_preview,
+                self.folder_scope.is_some(),
+                self.category,
+                self.search_mode,
+            )
+        {
+            request_search_service_warmup();
+        }
         self.fetch_remote_settings(false, cx);
         self.fetch_pinned_state(cx);
         self.fetch_db_stats(cx);
         self.fetch_search_history(cx);
 
+        let mut had_non_empty_initial_query = false;
         if let Some(q) = initial_query {
             if !q.is_empty() {
+                had_non_empty_initial_query = true;
                 self.query = q.clone();
                 self.query_input.update(cx, |st, cx| {
                     st.set_value(q, window, cx);
@@ -1106,7 +1292,7 @@ impl SearchAppView {
             }
         }
         self.sync_input_placeholder(window, cx);
-        let should_select_all = !self.query.is_empty();
+        let should_select_all = !had_non_empty_initial_query && !self.query.is_empty();
         self.query_input.update(cx, |st, cx| {
             st.focus(window, cx);
             if should_select_all {
@@ -1216,6 +1402,13 @@ impl SearchAppView {
         self.column_reorder_drag = None;
         self.cat_reorder_drag = None;
         self.result_order_drag = None;
+        self.home_section_drag = None;
+        self.pinned_item_card_drag = None;
+        self.pinned_item_ctx_menu = None;
+        self.pinned_item_editor_modal = None;
+        self.pinned_category_drag = None;
+        self.pinned_category_ctx_menu = None;
+        self.pinned_category_modal = None;
         self.cat_context_menu = None;
         self.vscroll_drag = None;
         self.hscroll_drag = None;
@@ -1525,6 +1718,10 @@ impl SearchAppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::query_pipeline::{
+        resolve_empty_query_show_all_with_override,
+        should_reject_viewport_open_for_empty_start_page,
+    };
 
     #[test]
     fn rename_selects_stem_or_complete_directory_and_dotfile() {

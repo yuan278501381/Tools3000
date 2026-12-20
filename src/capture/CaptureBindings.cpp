@@ -1,7 +1,9 @@
 #include "capture/CaptureBindings.h"
 #include "capture/CaptureActionShortcutsConfig.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/ShortcutScopeArbiter.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/utils/WinUtils.h"
 #include <array>
 
 namespace tools3000::capture::bindings {
@@ -31,6 +33,7 @@ constexpr Command items[] = {
     {Shot,"scroll",L"长截图",L"Scroll capture",CaptureActionShortcutDefaults::kScrollCapture,"/capture/shortcutScrollCapture"},
     {Shot,"record",L"区域录屏",L"Record region","","/capture/keys/record"},
     {Shot,"beauty",L"美化外壳",L"Frame","B","/capture/keys/beauty"},
+    {Shot,"watermark",L"截图水印",L"Watermark","","/capture/keys/watermark"},
     {Shot,"copy",L"复制",L"Copy","Ctrl+C","/capture/keys/copy"},
     {Shot,"save",L"另存为",L"Save as","Ctrl+S","/capture/keys/save"},
     {Shot,"quick",L"快速保存",L"Quick save","Ctrl+Shift+S","/capture/keys/quick"},
@@ -79,6 +82,10 @@ const auto& snapshot() {
 std::span<const Command> commands() { return items; }
 const Command* command(std::string_view id) {
     for (const auto& cmd : items) if (cmd.id == id) return &cmd;
+    return nullptr;
+}
+const Command* commandByConfigPath(std::string_view configPath) {
+    for (const auto& cmd : items) if (cmd.path == configPath) return &cmd;
     return nullptr;
 }
 const CaptureActionShortcut& get(std::string_view id) {
@@ -139,35 +146,86 @@ const Command* conflict(const Command& cmd, const CaptureActionShortcut& key) {
     }
     return nullptr;
 }
-std::wstring assign(const Command& cmd, const CaptureActionShortcut& key, bool zh) {
-    if (const auto* other = conflict(cmd,key))
+namespace {
+core::ShortcutScope toArbiterScope(Scope s) noexcept {
+    switch (s) {
+        case Scope::Shot: return core::ShortcutScope::CaptureModal;
+        case Scope::Collage: return core::ShortcutScope::CollageModal;
+        case Scope::Scroll: return core::ShortcutScope::ScrollModal;
+        case Scope::Record: return core::ShortcutScope::RecordingActive;
+    }
+    return core::ShortcutScope::CaptureModal;
+}
+}  // namespace
+
+std::wstring validate(const Command& cmd, const CaptureActionShortcut& key, bool zh,
+                      bool enforceReservedCanvasKeys) {
+    if (const auto* other = conflict(cmd, key)) {
         return std::wstring(zh ? L"已占用 · " : L"Used by ") + other->title(zh);
+    }
     if (cmd.scope == Record) {
-        auto result = core::MessageBridge::instance().invokeHandler("hotkey.rebind",
-            {{"name",std::string(cmd.id)},{"hotkey",key.canonical}});
-        if (!result.is_object() || !result.value("success",false))
-            return zh ? L"录屏热键被占用或不可用" : L"Recording shortcut unavailable";
         return {};
     }
     if (key.isBound()) {
-        if (key.win || (key.alt && (key.vk == VK_F4 || key.vk == VK_TAB)) ||
-            (cmd.scope == Shot && (key.vk == VK_OEM_2 || key.vk == VK_OEM_PERIOD ||
+        // 系统硬保留键（任何作用域均禁止）
+        if (key.win || (key.alt && (key.vk == VK_F4 || key.vk == VK_TAB))) {
+            return zh ? L"此键为系统保留快捷键" : L"Reserved by the operating system";
+        }
+        // 截屏画布保留交互键（仅在严格模式拦截；支持鼠标按键直通）
+        if (enforceReservedCanvasKeys && !key.isMouseButton() &&
+            cmd.scope == Shot && (key.vk == VK_OEM_2 || key.vk == VK_OEM_PERIOD ||
             key.vk == VK_OEM_COMMA || key.vk == VK_TAB || key.vk == VK_SPACE ||
             (key.vk >= VK_LEFT && key.vk <= VK_DOWN) || key.vk == VK_DELETE ||
             (!key.ctrl && !key.alt && (key.vk=='C' || key.vk=='K' || key.vk==VK_F2 ||
                 key.vk==VK_OEM_4 || key.vk==VK_OEM_6 || key.vk==VK_OEM_PLUS || key.vk==VK_OEM_MINUS)) ||
             key.canonical == "Ctrl+A" || key.canonical == "Shift+B" || key.canonical == "Alt+B" ||
             (!key.ctrl && !key.alt && (key.vk == 'A' || key.vk == 'W' || key.vk == 'S' ||
-             key.vk == 'D' || (key.vk >= '1' && key.vk <= '9'))))))
+             key.vk == 'D' || (key.vk >= '1' && key.vk <= '9'))))) {
             return zh ? L"此键用于系统或选区操作" : L"Reserved for system or selection";
+        }
+        // 严格遵循 ShortcutScopeArbiter 作用域互斥矩阵：
+        // 截屏/拼图/长截图模态期间底层已物理隔离普通全局热键（例如 F3 贴图绝不与全局 Pin Paste F3 冲突），
+        // 仅拦截真正会并发抢键的作用域（如录屏中常驻的 RecordingActive 热键）。
+        const auto candidateScope = toArbiterScope(cmd.scope);
         for (const auto& other : core::HotkeyManager::instance().getAllHotkeys()) {
-            if (other.featureEnabled && other.armed && other.def.toString() == key.canonical &&
-                key.canonical != cmd.initial)
-                return zh ? L"与全局快捷键冲突" : L"Already used by a global shortcut";
+            if (!core::ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+                    candidateScope, other.scope, other.featureEnabled, other.armed)) {
+                continue;
+            }
+            if (other.def.toString() == key.canonical && key.canonical != cmd.initial) {
+                const std::wstring otherName = core::WinUtils::utf8ToWstring(other.name);
+                return std::wstring(zh ? L"与录屏热键冲突 · " : L"Conflicts with recording shortcut: ") + otherName;
+            }
         }
     }
-    if (!core::ConfigManager::instance().set(cmd.path,key.canonical))
+    return {};
+}
+
+std::wstring assign(const Command& cmd, const CaptureActionShortcut& key, bool zh) {
+    if (const auto err = validate(cmd, key, zh, /*enforceReservedCanvasKeys=*/true); !err.empty()) {
+        return err;
+    }
+    if (cmd.scope == Record) {
+        auto result = core::MessageBridge::instance().invokeHandler("hotkey.rebind",
+            {{"name",std::string(cmd.id)},{"hotkey",key.canonical}});
+        if (!result.is_object() || !result.value("success",false)) {
+            const std::string detail = result.is_object() ? result.value("conflictWith", std::string{}) : std::string{};
+            if (!detail.empty()) {
+                return std::wstring(zh ? L"热键冲突 · " : L"Conflicts with ") + core::WinUtils::utf8ToWstring(detail);
+            }
+            return zh ? L"录屏热键被占用或不可用" : L"Recording shortcut unavailable";
+        }
+        return {};
+    }
+    if (!core::ConfigManager::instance().set(cmd.path, key.canonical)) {
         return zh ? L"保存失败" : L"Could not save shortcut";
+    }
+    // 双向通知前端设置页同步刷新截图内快捷键，消除弹窗与设置页状态滞后
+    core::MessageBridge::instance().pushEvent("capture:shortcutsChanged", {
+        {"id", std::string(cmd.id)},
+        {"path", std::string(cmd.path)},
+        {"hotkey", key.canonical}
+    });
     return {};
 }
 } // namespace tools3000::capture::bindings

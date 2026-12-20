@@ -205,6 +205,32 @@ pub unsafe extern "C" fn t3k_clip_update_item_text(id: u64, new_text_utf8: *cons
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn t3k_clip_set_item_note(id: u64, note_utf8: *const c_char) -> i32 {
+    let note = cstr_to_str(note_utf8);
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return if store.set_item_note(id, note) { 1 } else { 0 };
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clip_set_note_by_hash(
+    content_hash_utf8: *const c_char,
+    note_utf8: *const c_char,
+) -> u32 {
+    let hash = cstr_to_str(content_hash_utf8);
+    let note = cstr_to_str(note_utf8);
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return store.set_note_by_content_hash(hash, note);
+        }
+    }
+    0
+}
+
+#[no_mangle]
 pub extern "C" fn t3k_clip_list_groups_json() -> *mut c_char {
     if let Ok(guard) = store_slot().lock() {
         if let Some(store) = guard.as_ref() {

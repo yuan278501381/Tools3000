@@ -37,7 +37,15 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 const DEFAULT_SPAWN_TIMEOUT_MS = 240_000;
+const RUST_WORKSPACE_TEST_TIMEOUT_MS = 600_000;
 const CI_CPP_UNIT_TIMEOUT_MS = 240_000;
+let rustWorkspaceSerialChain = Promise.resolve();
+
+function withRustWorkspaceLock(fn) {
+  const next = rustWorkspaceSerialChain.then(fn, fn);
+  rustWorkspaceSerialChain = next.then(() => {}, () => {});
+  return next;
+}
 const CI_HEARTBEAT_INTERVAL_MS = 15_000;
 const EXIT_PIPE_GRACE_MS = 1500;
 const GTEST_LIST_TIMEOUT_MS = 30_000;
@@ -459,24 +467,42 @@ async function executeCppUnit(unit) {
   }
 }
 
-async function executeRustUnit(unit, { arch }) {
+async function executeRustUnit(unit, { arch, projectRoot }) {
   const cargoExe = resolveCargoPath();
+  const hostArch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const isCrossCompile = arch !== hostArch;
   const target = arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
-  const res = await spawnCapture(cargoExe, ['test', '--target', target], {
-    cwd: unit.crateDir,
-  });
+  const rootCargoToml = projectRoot ? path.join(projectRoot, 'Cargo.toml') : '';
+  const hasRootWorkspace = Boolean(rootCargoToml) && fs.existsSync(rootCargoToml);
 
-  let passedCount = 0;
-  for (const m of res.stdout.matchAll(/test result: ok\.\s+(\d+)\s+passed/g)) {
-    passedCount += Number(m[1]);
-  }
-  return {
-    passed: res.code === 0,
-    durationMs: res.durationMs,
-    passedCount,
-    stdout: res.stdout,
-    stderr: res.stderr,
+  const runTest = async () => {
+    const args = hasRootWorkspace
+      ? ['test', '-p', unit.crateName]
+      : ['test'];
+    if (isCrossCompile) {
+      args.push('--target', target);
+    }
+    const res = await spawnCapture(cargoExe, args, {
+      cwd: hasRootWorkspace ? projectRoot : unit.crateDir,
+      timeoutMs: RUST_WORKSPACE_TEST_TIMEOUT_MS,
+    });
+
+    let passedCount = 0;
+    for (const m of res.stdout.matchAll(/test result: ok\.\s+(\d+)\s+passed/g)) {
+      passedCount += Number(m[1]);
+    }
+    return {
+      passed: res.code === 0,
+      durationMs: res.durationMs,
+      passedCount,
+      stdout: res.stdout,
+      stderr: res.stderr,
+    };
   };
+
+  // 统一 Workspace 共享单一 target/ 目录：排队在 spawnCapture 之前串行获取 Cargo 构建锁，
+  // 彻底避免并发排队时长被误计入子进程超时，同时复用同一份共享依赖编译缓存。
+  return hasRootWorkspace ? withRustWorkspaceLock(runTest) : runTest();
 }
 
 async function executeStaticGateUnit(unit, { projectRoot }) {
@@ -837,7 +863,7 @@ async function main() {
       if (u.kind === 'cpp') {
         result = await executeCppUnit(u);
       } else if (u.kind === 'rust') {
-        result = await executeRustUnit(u, { arch: opts.arch });
+        result = await executeRustUnit(u, { arch: opts.arch, projectRoot: opts.projectRoot });
       } else if (u.kind === 'static-gate') {
         result = await executeStaticGateUnit(u, { projectRoot: opts.projectRoot });
       } else if (u.kind === 'node-test') {

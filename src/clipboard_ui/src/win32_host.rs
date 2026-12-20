@@ -446,6 +446,10 @@ pub(crate) fn resolve_win32_shortcut_command(
             return Some(("AltDigit", (vk - 0x60) as i32));
         }
     }
+    if !ctrl && !alt && !shift && vk == 0x71 {
+        // VK_F2 = 0x71：任何获焦态/中文 IME 态下按下 F2 零延迟直达编辑备注
+        return Some(("EditNote", 0));
+    }
     if ctrl && !alt && !shift {
         match vk {
             0x46 => return Some(("FocusSearch", 0)),
@@ -2002,8 +2006,15 @@ pub(crate) fn client_point_inside_rect(x: i32, y: i32, rc: &RECT) -> bool {
     x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
 }
 
+static WHEEL_CURSOR_THROTTLE: crate::scroll_pool::WheelCursorThrottle =
+    crate::scroll_pool::WheelCursorThrottle::new();
+
+pub(crate) fn reset_wheel_cursor_throttle() {
+    WHEEL_CURSOR_THROTTLE.reset();
+}
+
 /// 在转发 WM_MOUSEWHEEL / WM_MOUSEHWHEEL 给 winit 前，优先以消息携带的屏幕物理坐标（失败时兜底实时物理光标）
-/// 补发一次轻量客户区 WM_MOUSEMOVE，确保左侧列表、右侧详情预览、顶部分组栏均可呼出即滚、分区零串扰。
+/// 仅当坐标变化或首次同步时补发轻量客户区 WM_MOUSEMOVE，杜绝原地连续滚轮每格触发冗余悬停重算导致卡片闪烁。
 unsafe fn sync_cursor_before_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let mut rc = RECT::default();
     if GetClientRect(hwnd, &mut rc).is_err() {
@@ -2023,7 +2034,7 @@ unsafe fn sync_cursor_before_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             valid_client_pt = true;
         }
     }
-    if valid_client_pt {
+    if valid_client_pt && WHEEL_CURSOR_THROTTLE.should_dispatch(pt.x, pt.y) {
         let move_wparam = WPARAM(wparam.0 & 0xFFFF);
         let _ = DefSubclassProc(hwnd, WM_MOUSEMOVE, move_wparam, make_client_lparam(pt.x, pt.y));
     }

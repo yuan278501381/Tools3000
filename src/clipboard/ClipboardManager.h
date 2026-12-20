@@ -153,6 +153,8 @@ public:
     bool deleteItem(uint64_t id);
     uint32_t deleteItems(const std::vector<uint64_t>& ids, bool skipPinned = false);
     bool updateItemText(uint64_t id, const std::string& newTextUtf8);
+    bool setItemNote(uint64_t id, const std::string& noteUtf8, bool broadcastSync = true);
+    uint32_t setNoteByContentHash(const std::string& contentHash, const std::string& noteUtf8);
     uint32_t clearHistory(bool keepPinned);
     nlohmann::json getStats() const;
 
@@ -366,6 +368,7 @@ private:
 
     static LRESULT CALLBACK listenerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     void ensureListenerRegistered(bool shouldListen);
+    void registerNoteSyncListener();
     bool loadStoreOnCurrentThread(bool useBackgroundIo);
     void handleClipboardUpdateDebounced();
     void enqueueTask(PendingCaptureTask&& task);

@@ -799,6 +799,7 @@ fn open_or_focus_settings(
     let accent_in_view = live_accent.clone();
     let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        theme_bridge::register_main_window_id(window.window_handle().window_id());
         // 趁 HWND 鲜活时在窗口关闭前持久化最终位置与最大化态，并清空 DWM 句柄缓存防止句柄复用污染
         window.on_window_should_close(cx, move |_window, _cx| {
             save_settings_window_placement(TITLE_SETTINGS);
@@ -1016,6 +1017,7 @@ fn open_or_focus_search(
     let opts = build_search_window_options(TITLE_SEARCH, 980.0, 640.0, cx);
     let gate_for_view = search_gate.clone();
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        theme_bridge::register_main_window_id(window.window_handle().window_id());
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| {
             let mut v =
@@ -1208,6 +1210,7 @@ fn open_or_focus_quicklook(
     let accent_in_view = live_accent.clone();
     let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        theme_bridge::register_main_window_id(window.window_handle().window_id());
         window.on_window_should_close(cx, move |_window, _cx| {
             cleanup_own_window_backdrop_cache_by_title(QUICKLOOK_WINDOW_TITLE);
             true
@@ -1316,6 +1319,7 @@ fn open_or_focus_translator(
     let accent_in_view = live_accent.clone();
     let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        theme_bridge::register_main_window_id(window.window_handle().window_id());
         window.on_window_should_close(cx, move |_window, _cx| {
             cleanup_own_window_backdrop_cache_by_title(TRANSLATOR_WINDOW_TITLE);
             true
@@ -1420,6 +1424,7 @@ fn open_or_focus_todo(
     let live_accent = current_effective_accent_id(&accent);
     let opts = build_app_window_options(TITLE_TODO, 1120.0, 720.0, 330.0, 420.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        theme_bridge::register_main_window_id(window.window_handle().window_id());
         window.on_window_should_close(cx, move |_window, _cx| {
             cleanup_own_window_backdrop_cache_by_title(TITLE_TODO);
             true
@@ -1917,6 +1922,7 @@ fn execute_quick_add_todo_json(payload: &Value) -> Result<(), String> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
+        ..Default::default()
     };
     let mut store =
         tools3000_todo_engine::TodoStore::open(tools3000_todo_engine::TodoStore::default_data_dir())?;

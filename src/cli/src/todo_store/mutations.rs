@@ -8,9 +8,10 @@ use super::datetime::{
     LocalDateTime, SimpleDate,
 };
 use super::types::{
-    next_unique_id, AddTaskRequest, DoneTaskResult, NoteMutation, RecurrenceRule, ReopenTaskResult,
-    TodoAttachment, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoStoreError, TodoTask,
-    UpdateTaskPatch, WalRecord, LIST_TASKS,
+    next_unique_id, AddTaskRequest, DoneTaskResult, LedgerKind, LedgerReportRequest,
+    LedgerReportResult, NoteMutation, RecurrenceRule, ReopenTaskResult, StepStatus,
+    TaskLedgerEntry, TodoAttachment, TodoList, TodoListGroup, TodoSortBy, TodoStep,
+    TodoStoreError, TodoTask, UpdateTaskPatch, WalRecord, WorkState, LIST_TASKS,
 };
 use super::wal::CliTodoStore;
 use crate::constants::TODO_VALID_LIST_COLORS;
@@ -327,6 +328,7 @@ impl CliTodoStore {
                 },
             };
 
+            let now = now_unix_ms();
             let steps: Vec<TodoStep> = req
                 .steps
                 .iter()
@@ -337,10 +339,12 @@ impl CliTodoStore {
                     id: next_unique_id("step"),
                     title,
                     completed: false,
+                    status: StepStatus::Todo,
+                    status_summary: String::new(),
+                    updated_at: now,
                 })
                 .collect();
 
-            let now = now_unix_ms();
             let task = TodoTask {
                 id: next_unique_id("task"),
                 list_id,
@@ -371,6 +375,11 @@ impl CliTodoStore {
                 completed_at: None,
                 position: now_utc_rfc3339(),
                 attachments,
+                work_state: WorkState::Todo,
+                ledger: Vec::new(),
+                last_report_summary: String::new(),
+                last_report_actor: String::new(),
+                last_report_at: 0,
             };
             let rec = WalRecord::UpsertTask { task: task.clone() };
             Self::apply_record_in_mem(&mut this.db, rec.clone());
@@ -414,6 +423,7 @@ impl CliTodoStore {
             if !already_completed {
                 this.db.tasks[idx].completed = true;
                 this.db.tasks[idx].completed_at = Some(now);
+                this.db.tasks[idx].recompute_rollup();
                 mutated = true;
             }
 
@@ -464,7 +474,15 @@ impl CliTodoStore {
                     }
                     for step in &mut next_task.steps {
                         step.completed = false;
+                        step.status = StepStatus::Todo;
+                        step.status_summary.clear();
+                        step.updated_at = now;
                     }
+                    next_task.work_state = WorkState::Todo;
+                    next_task.ledger.clear();
+                    next_task.last_report_summary.clear();
+                    next_task.last_report_actor.clear();
+                    next_task.last_report_at = 0;
                     let next_rec = WalRecord::UpsertTask {
                         task: next_task.clone(),
                     };
@@ -516,6 +534,7 @@ impl CliTodoStore {
             if !already_open {
                 this.db.tasks[idx].completed = false;
                 this.db.tasks[idx].completed_at = None;
+                this.db.tasks[idx].recompute_rollup();
                 mutated = true;
             }
             if let Some(text) = append_note {
@@ -778,13 +797,18 @@ impl CliTodoStore {
                 .ok_or_else(|| {
                     TodoStoreError::NotFound(format!("task not found: '{}'", task_ref))
                 })?;
+            let now = now_unix_ms();
             let step = TodoStep {
                 id: next_unique_id("step"),
                 title: clean.to_string(),
                 completed: false,
+                status: StepStatus::Todo,
+                status_summary: String::new(),
+                updated_at: now,
             };
             this.db.tasks[idx].steps.push(step.clone());
-            this.db.tasks[idx].updated_at = now_unix_ms();
+            this.db.tasks[idx].recompute_rollup();
+            this.db.tasks[idx].updated_at = now;
             let cloned = this.db.tasks[idx].clone();
             Ok((
                 (cloned.clone(), step),
@@ -868,8 +892,16 @@ impl CliTodoStore {
             let already = this.db.tasks[idx].steps[sidx].completed == completed;
             let mut records = Vec::new();
             if !already {
+                let now = now_unix_ms();
                 this.db.tasks[idx].steps[sidx].completed = completed;
-                this.db.tasks[idx].updated_at = now_unix_ms();
+                this.db.tasks[idx].steps[sidx].status = if completed {
+                    StepStatus::Done
+                } else {
+                    StepStatus::Todo
+                };
+                this.db.tasks[idx].steps[sidx].updated_at = now;
+                this.db.tasks[idx].recompute_rollup();
+                this.db.tasks[idx].updated_at = now;
                 records.push(WalRecord::UpsertTask {
                     task: this.db.tasks[idx].clone(),
                 });
@@ -932,10 +964,192 @@ impl CliTodoStore {
                 })?;
             let sidx = Self::resolve_step_index(&this.db.tasks[idx], step_ref)?;
             let removed = this.db.tasks[idx].steps.remove(sidx);
+            this.db.tasks[idx].recompute_rollup();
             this.db.tasks[idx].updated_at = now_unix_ms();
             let task = this.db.tasks[idx].clone();
             Ok((
                 (task.clone(), removed),
+                vec![WalRecord::UpsertTask { task }],
+            ))
+        })
+    }
+
+    fn resolve_ledger_entry_index(
+        task: &TodoTask,
+        entry_ref: &str,
+    ) -> Result<usize, TodoStoreError> {
+        let q = entry_ref.trim();
+        if q.is_empty() {
+            return Err(TodoStoreError::InvalidInput(
+                "ledger entry id cannot be empty".into(),
+            ));
+        }
+        if let Some(pos) = task.ledger.iter().position(|e| e.id == q) {
+            return Ok(pos);
+        }
+        let lower = q.to_ascii_lowercase();
+        if let Some(pos) = task
+            .ledger
+            .iter()
+            .position(|e| e.id.eq_ignore_ascii_case(&lower))
+        {
+            return Ok(pos);
+        }
+        let matches: Vec<(usize, String, String)> = task
+            .ledger
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.id.to_ascii_lowercase().starts_with(&lower))
+            .map(|(i, e)| (i, e.id.clone(), e.summary.clone()))
+            .collect();
+        match matches.len() {
+            0 => Err(TodoStoreError::NotFound(format!(
+                "ledger entry not found: '{}' in task '{}'",
+                q, task.id
+            ))),
+            1 => Ok(matches[0].0),
+            _ => Err(TodoStoreError::Ambiguous {
+                kind: "ledger entry id",
+                input: q.to_string(),
+                candidates: matches.into_iter().map(|(_, id, s)| (id, s)).collect(),
+            }),
+        }
+    }
+
+    /// 记录任务或指定子步骤的来龙去脉/异常/待定/拍板/验收汇报，并自动向上 Roll-up
+    pub fn report_task_ledger(
+        &mut self,
+        task_ref: &str,
+        req: LedgerReportRequest,
+    ) -> Result<LedgerReportResult, TodoStoreError> {
+        let norm_summary = normalize_line_breaks(&req.summary).trim().to_string();
+        if norm_summary.is_empty() && req.resolve_entry_ref.is_none() {
+            return Err(TodoStoreError::InvalidInput(
+                "report requires --summary <text> (or --resolve <entry-id>)".into(),
+            ));
+        }
+        let norm_detail = req
+            .detail
+            .as_deref()
+            .map(|d| normalize_line_breaks(d).trim().to_string())
+            .unwrap_or_default();
+        let actor = req
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("cli-agent")
+            .to_string();
+        let mut artifacts: Vec<String> = Vec::new();
+        for raw in &req.artifacts {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty()
+                && !artifacts
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
+                artifacts.push(trimmed.to_string());
+            }
+        }
+
+        self.with_write_tx(|this| {
+            let resolved_id = this.resolve_task_id(task_ref)?;
+            let idx = this
+                .db
+                .tasks
+                .iter()
+                .position(|t| t.id == resolved_id)
+                .ok_or_else(|| {
+                    TodoStoreError::NotFound(format!("task not found: '{}'", task_ref))
+                })?;
+
+            let now = now_unix_ms();
+            let mut resolved_entry_id: Option<String> = None;
+            let mut inherited_step_id: Option<String> = None;
+            if let Some(ref res_ref) = req.resolve_entry_ref {
+                let eidx = Self::resolve_ledger_entry_index(&this.db.tasks[idx], res_ref)?;
+                let target = &mut this.db.tasks[idx].ledger[eidx];
+                target.resolved = true;
+                target.resolved_at = Some(now);
+                target.resolved_by = actor.clone();
+                resolved_entry_id = Some(target.id.clone());
+                inherited_step_id = target.step_id.clone();
+            }
+
+            let step_idx_opt = if let Some(ref sref) = req.step_ref {
+                Some(Self::resolve_step_index(&this.db.tasks[idx], sref)?)
+            } else if let Some(ref sid) = inherited_step_id {
+                this.db.tasks[idx].steps.iter().position(|s| &s.id == sid)
+            } else {
+                None
+            };
+
+            let (step_id, step_title_snapshot) = if let Some(sidx) = step_idx_opt {
+                let st = &mut this.db.tasks[idx].steps[sidx];
+                st.updated_at = now;
+                if req.mark_step_done {
+                    st.completed = true;
+                    st.status = StepStatus::Done;
+                } else {
+                    match req.kind {
+                        LedgerKind::Error => {
+                            st.completed = false;
+                            st.status = StepStatus::Blocked;
+                        }
+                        LedgerKind::Pending => {
+                            st.completed = false;
+                            st.status = StepStatus::PendingDecision;
+                        }
+                        LedgerKind::Progress | LedgerKind::Decision | LedgerKind::Review => {
+                            if !st.completed {
+                                st.status = StepStatus::InProgress;
+                            }
+                        }
+                        LedgerKind::Note => {}
+                    }
+                }
+                (Some(st.id.clone()), st.title.clone())
+            } else {
+                (None, String::new())
+            };
+
+            let final_summary = if !norm_summary.is_empty() {
+                norm_summary
+            } else if let Some(ref rid) = resolved_entry_id {
+                format!("Resolved entry {}", rid)
+            } else {
+                String::new()
+            };
+
+            let entry = TaskLedgerEntry {
+                id: next_unique_id("led"),
+                step_id,
+                step_title_snapshot,
+                kind: req.kind,
+                actor,
+                summary: final_summary,
+                detail: norm_detail,
+                artifacts,
+                resolved: matches!(req.kind, LedgerKind::Decision | LedgerKind::Note),
+                resolved_at: if matches!(req.kind, LedgerKind::Decision) {
+                    Some(now)
+                } else {
+                    None
+                },
+                resolved_by: String::new(),
+                created_at: now,
+            };
+
+            this.db.tasks[idx].ledger.push(entry.clone());
+            this.db.tasks[idx].recompute_rollup();
+            this.db.tasks[idx].updated_at = now;
+            let task = this.db.tasks[idx].clone();
+            Ok((
+                LedgerReportResult {
+                    task: task.clone(),
+                    entry,
+                    resolved_entry_id,
+                },
                 vec![WalRecord::UpsertTask { task }],
             ))
         })

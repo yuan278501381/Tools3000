@@ -96,6 +96,25 @@ struct CaptureOverlayFocusPolicy {
         return physicalAltDown ? UnlockPulseKind::NeutralF24 : UnlockPulseKind::MaskedLeftAlt;
     }
 
+    /// 判定在冻屏就绪后是否需要通过合成 Escape 主动收起仍压在 ZBID_IMMERSIVE_* 上的开始菜单/搜索面板
+    static constexpr bool shouldDismissShellOverlayWithEscape(
+        bool allowShellDismissBoost,
+        bool foregroundIsShellTransient,
+        bool cursorOverShellTransient,
+        bool alreadySentDismissEscape) noexcept {
+        return allowShellDismissBoost && !alreadySentDismissEscape &&
+               (foregroundIsShellTransient || cursorOverShellTransient);
+    }
+
+    /// 判定当前是否处于忽略自身合成 Escape 的安全保护窗内（绝不误关截屏覆盖层）
+    static constexpr bool shouldSuppressSyntheticEscape(
+        uint64_t nowTickMs,
+        uint64_t suppressUntilTickMs) noexcept {
+        return suppressUntilTickMs != 0 && nowTickMs <= suppressUntilTickMs;
+    }
+
+    static constexpr uint64_t kSyntheticEscSuppressWindowMs = 240u;
+
     /// 判断是否需要继续排程补偿重试定时器
     static constexpr bool shouldScheduleFocusRetry(bool foregroundOwned, int attemptsSoFar) noexcept {
         return !foregroundOwned && attemptsSoFar < kMaxFocusRetryAttempts;

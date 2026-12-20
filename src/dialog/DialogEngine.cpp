@@ -985,8 +985,8 @@ void DialogEngine::handleDialogShown(HWND hwnd) {
         DialogSession session;
         session.hwnd = hwnd;
         session.processId = processId;
-        const float winScale = tools3000::core::dpi::scaleForWindow(hwnd);
-        const float monScale = tools3000::core::dpi::scaleForMonitor(
+        const float winScale = tools3000::core::dpi::scaleForWindow(hwnd); // dpi-ssot: host-dialog-dpi
+        const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
             MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
         session.dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
         session.discoveredAt = std::chrono::steady_clock::now();
@@ -1327,8 +1327,8 @@ void DialogEngine::monitorThreadMain() {
                 }
 
                 auto refreshCachedRects = [](HWND dlgHwnd, DialogSession& s) {
-                    const float winScale = tools3000::core::dpi::scaleForWindow(dlgHwnd);
-                    const float monScale = tools3000::core::dpi::scaleForMonitor(
+                    const float winScale = tools3000::core::dpi::scaleForWindow(dlgHwnd); // dpi-ssot: host-dialog-dpi
+                    const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
                         MonitorFromWindow(dlgHwnd, MONITOR_DEFAULTTONEAREST));
                     s.dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
                     GetWindowRect(dlgHwnd, &s.dialogRect);

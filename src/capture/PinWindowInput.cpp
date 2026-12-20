@@ -13,6 +13,8 @@
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/PinContextMenu.h"
+#include "capture/PinNotePopup.h"
+#include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
@@ -92,6 +94,7 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.isAnimatedGif = self->isAnimatedGif();
     snap.isGifPlaying = self->isGifPlaying();
     snap.isCropMode = self->isCropMode();
+    snap.noteUtf8 = self->noteUtf8();
     snap.allPinsHidden = PinWindow::isAllHidden();
     {
         const std::string configuredHideAll = tools3000::core::ConfigManager::instance().get<std::string>(
@@ -195,9 +198,10 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
         case PinMenuAction::SetOcrScriptMode:
             self->setOcrScriptModeOverride(PinOcrScriptParam::toModeString(cmd.param));
             break;
+        case PinMenuAction::EditNote: self->openNoteEditor(); break;
         case PinMenuAction::SaveImage:
             if (hwnd && IsWindow(hwnd)) {
-                savePinnedImage(hwnd, self->activeDisplayImage());
+                savePinnedImage(hwnd, self->activeDisplayImage(), self->noteUtf8());
             }
             break;
         case PinMenuAction::ResetScale:
@@ -235,6 +239,9 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
             break;
         case PinMenuAction::ArrangeAllPins:
             PinWindow::arrangeAll();
+            break;
+        case PinMenuAction::MergeAllPinsToCollage:
+            PinWindow::openCollageFromVisiblePins();
             break;
         case PinMenuAction::ToggleHideAllPins:
             PinWindow::toggleHideAll();
@@ -777,9 +784,10 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
         case kPinBtnCopy:
             copyPinImageWithFeedback();
             break;
+        case kPinBtnNote: openNoteEditor(); break;
         case kPinBtnSave:
             if (m_hwnd && IsWindow(m_hwnd)) {
-                savePinnedImage(m_hwnd, activeDisplayImage());
+                savePinnedImage(m_hwnd, activeDisplayImage(), m_noteUtf8);
             }
             break;
         case kPinBtnCrop:
@@ -1351,7 +1359,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 std::lock_guard<std::mutex> lock(self->m_ocrMutex);
                 hasSelectedBlocks = !self->m_selectedBlockIndices.empty();
             }
-            if (!ctrl && !alt && shift && wParam == VK_F3) {
+            if (PinWindow::matchesUndoCloseHotkey(wParam, ctrl, alt, shift)) {
                 PinWindow::undoLastClosed();
                 return 0;
             }
@@ -1370,6 +1378,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
                 return 0;
             }
+            if (!ctrl && !alt && !shift && wParam == VK_F2) { self->openNoteEditor(); return 0; }
             if (!ctrl && !alt && !shift && wParam == 'K' && !self->m_folded) {
                 self->startCropMode();
                 return 0;
@@ -1477,7 +1486,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     }
                     return 0;
                 case PinShortcutAction::SaveImage:
-                    savePinnedImage(hwnd, self->activeDisplayImage());
+                    savePinnedImage(hwnd, self->activeDisplayImage(), self->noteUtf8());
                     return 0;
                 case PinShortcutAction::HistoryPrev: {
                     const int totalHist = CaptureHistory::instance().count();
@@ -1687,7 +1696,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             const bool isActuallyFocused = self->m_focused && (GetFocus() == hwnd);
             if (!anyPointerDragActive && !isActuallyFocused) {
                 bool transientPopupOpen =
-                    PinContextMenu::instance().isOpen() ||
+                    PinContextMenu::instance().isOpen() || PinNotePopup::instance().isOpen() ||
                     PinGroupBarOverlay::instance().isTransientInteractionActive();
                 if (!transientPopupOpen) {
                     GUITHREADINFO gti{};
@@ -2648,23 +2657,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         return 0;
                     }
                     // 双击已修改过的原位文字图层 -> 立即无缝重新进入二次编辑
-                    if (self->m_editingTextReplaceIdx < 0 && !self->m_markupElements.empty()) {
-                        const float safeScale = (std::max)(0.05f, self->m_scale);
-                        const cv::Point imgPt(
-                            static_cast<int>(std::lround(static_cast<float>(dblX) / safeScale)),
-                            static_cast<int>(std::lround(static_cast<float>(dblY) / safeScale)));
-                        for (int i = static_cast<int>(self->m_markupElements.size()) - 1; i >= 0; --i) {
-                            const auto& el = self->m_markupElements[static_cast<size_t>(i)];
-                            if (el.tool != MarkupTool::TextReplace) continue;
-                            const cv::Rect hitRc = (el.replaceLastRenderRect.width > 0 && el.replaceLastRenderRect.height > 0)
-                                ? el.replaceLastRenderRect
-                                : el.replaceSourceRect;
-                            const cv::Rect expanded(hitRc.x - 4, hitRc.y - 4, hitRc.width + 8, hitRc.height + 8);
-                            if (expanded.contains(imgPt)) {
-                                self->startInPlaceTextReplaceOnElement(i);
-                                return 0;
-                            }
-                        }
+                    if (self->tryStartInPlaceTextReplaceAtClientPoint(dblX, dblY)) {
+                        return 0;
                     }
                     const auto configuredDbl = PinWindow::parseDoubleClickAction(
                         tools3000::core::ConfigManager::instance().get<std::string>(
@@ -2768,7 +2762,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             }
             self->releaseZoomStage();
             const UINT newDpi = HIWORD(wParam);
-            self->m_dpiScale = tools3000::core::dpi::scaleForDpi(newDpi);
+            self->m_dpiScale = tools3000::core::WinUtils::getUiScaleForDpi(newDpi, MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
             self->m_cachedTextScale = 0.0f;
             self->m_uiLeadTextFormat.Reset();
             self->m_uiCenterTextFormat.Reset();
@@ -2814,6 +2808,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 RECT wr{};
                 if (GetWindowRect(hwnd, &wr)) {
                     PinFloatingBarWindow::instance().syncOwnerPosition(hwnd, wr);
+                    PinNoteCaptionWindow::instance().syncOwnerPosition(hwnd, wr);
                     PinBorderChromeWindow::instance().syncOwnerPosition(hwnd, wr);
                 }
                 const auto* wp = reinterpret_cast<const WINDOWPOS*>(lParam);
@@ -2833,6 +2828,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_NCDESTROY: {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
+            PinNoteCaptionWindow::instance().removeOwner(hwnd);
             PinBorderChromeWindow::instance().removeOwner(hwnd);
             if (self) {
                 self->stopZoomAnimation(false);

@@ -22,7 +22,7 @@ pub const RUBBER_BAND_SPRING_DAMPING: f32 = 22.0;
 pub const RUBBER_BAND_MAX_DIP: f32 = 88.0;
 
 pub const FIT_SCREEN_MARGIN_RATIO: f32 = 0.94;
-pub const FIT_BOTTOM_SAFE_PAD_DIP: f32 = 98.0;
+pub const FIT_BOTTOM_SAFE_PAD_DIP: f32 = TOOLBAR_HEIGHT_DIP + 30.0;
 pub const FIT_TOP_SAFE_PAD_DIP: f32 = 26.0;
 pub const SLIDESHOW_MARGIN_RATIO: f32 = 1.00;
 
@@ -62,11 +62,11 @@ pub const SLIDE_FAST_REPEAT_DURATION_SEC: f32 = 0.075;  // 长按方向键高速
 pub const SLIDE_MICRO_OFFSET_DIP: f32 = 26.0;           // 26 DIP 柔和方向推进感，肉眼清脆灵动
 pub const SLIDE_FAST_OFFSET_DIP: f32 = 14.0;
 
-pub const SLIDESHOW_ENTER_DIM_DURATION_SEC: f32 = 1.00; // 1.00s 原版实测影院熄灯叠化 + 照片无白框平滑扩图至满屏
+pub const SLIDESHOW_ENTER_DIM_DURATION_SEC: f32 = 1.05; // 原位图与全屏黑底场景线性叠化
 pub const SLIDESHOW_EXIT_DIM_DURATION_SEC: f32 = 0.30;  // 0.30s 原版实测利落亮灯退回工作区看图态
 pub const SLIDESHOW_CROSSFADE_DURATION_SEC: f32 = 1.05; // 1.05s 幻灯片光学能量守恒双图层柔和交叉叠化 (Additive Cross-dissolve)
 pub const SLIDESHOW_ZOOM_ANIM_DAMPING: f32 = 4.6;       // 进出幻灯片平滑扩图/回缩专用柔和阻尼（与 1.0s 熄灯同频）
-pub const FILMSTRIP_SCROLL_DAMPING: f32 = 16.0;
+pub const FILMSTRIP_SCROLL_DAMPING: f32 = 13.0;
 pub const HOVER_ANIM_DAMPING: f32 = 16.5;
 pub const SLIDESHOW_INTERVAL_MS: u64 = 3200;            // 幻灯片每张沉稳清晰展示 3.2s 后开始 1.05s 光学叠化
 pub const LOADING_INDICATOR_DELAY_MS: u64 = 120;
@@ -101,25 +101,29 @@ pub const ANIM_SPEED_PRESETS: [f32; 5] = [0.25, 0.5, 1.0, 1.5, 2.0];
 // SVG 矢量栅格化最大边长上限
 pub const SVG_TARGET_LONG_SIDE: u32 = 1800;
 
-// 高分屏黄金 DIP 悬浮底栏（68 DIP 通栏 = 50 DIP 高清胶片缩略图 + 16.5 DIP 镜面倒影，前景按钮精确遮盖缩略图底 1/3）
-pub const TOOLBAR_HEIGHT_DIP: f32 = 68.0;
+// 控制键压住胶片底部约三分之一，播放键放大后仍完整留在视口内。
+pub const FILMSTRIP_TOP_PAD_DIP: f32 = 4.0;
+pub const CONTROL_CENTER_DIP: f32 =
+    FILMSTRIP_TOP_PAD_DIP + FILMSTRIP_ITEM_HEIGHT_DIP * (2.0 / 3.0) + TOOLBAR_BUTTON_H_DIP * 0.5;
+pub const TOOLBAR_HEIGHT_DIP: f32 = CONTROL_CENTER_DIP + PLAY_BUTTON_SIZE_DIP * 0.5 + 6.0;
 pub const TOOLBAR_BUTTON_W_DIP: f32 = 36.0;
 pub const TOOLBAR_ACTUAL_W_DIP: f32 = 42.0;
-pub const TOOLBAR_BUTTON_H_DIP: f32 = 26.0;
-pub const PLAY_BUTTON_SIZE_DIP: f32 = 44.0;
-pub const TOOLBAR_BUTTON_GAP_DIP: f32 = 4.5;
+pub const TOOLBAR_BUTTON_H_DIP: f32 = 28.0;
+pub const PLAY_BUTTON_SIZE_DIP: f32 = FILMSTRIP_ITEM_SIZE_DIP;
+pub const TOOLBAR_BUTTON_GAP_DIP: f32 = 3.0;
 
 pub const ANIM_BAR_HEIGHT_DIP: f32 = 32.0;
 pub const ANIM_SCRUBBER_WIDTH_DIP: f32 = 156.0;
 
-pub const FILMSTRIP_ITEM_SIZE_DIP: f32 = 50.0;
-pub const FILMSTRIP_ITEM_GAP_DIP: f32 = 2.0;
-pub const FILMSTRIP_DIM_OPACITY: f32 = 0.56;
+pub const FILMSTRIP_ITEM_SIZE_DIP: f32 = 44.0;
+pub const FILMSTRIP_ITEM_HEIGHT_DIP: f32 = 51.0;
+pub const FILMSTRIP_ITEM_GAP_DIP: f32 = 3.0;
+pub const FILMSTRIP_DIM_OPACITY: f32 = 0.72;
 
 pub const MINIMAP_MAX_SIDE_DIP: f32 = 168.0;
 pub const MINIMAP_MARGIN_DIP: f32 = 18.0;
 
-// 右上角标志性费茨定律关闭徽章（紧贴屏幕最右上角顶点，40 DIP 半径高分屏清晰好点，悬停微扩发光）
+// 右上角标志性费茨定律关闭徽章（紧贴屏幕最右上角顶点，40 DIP 半径高分屏清晰好点，悬停原位提亮）
 pub const CORNER_CLOSE_RADIUS_DIP: f32 = 40.0;
 
 pub const TOAST_DURATION_MS: u64 = 1600;
@@ -152,9 +156,9 @@ pub const COLOR_BACKDROP_LIGHT: [f32; 4] = [0.94, 0.95, 0.965, 0.94];
 pub const COLOR_WINDOWED_BG_DARK: [f32; 4] = [0.11, 0.115, 0.125, 1.0];
 pub const COLOR_WINDOWED_BG_SOLID_DARK: [f32; 4] = [0.03, 0.032, 0.038, 1.0];
 pub const COLOR_WINDOWED_BG_LIGHT: [f32; 4] = [0.945, 0.953, 0.965, 1.0];
-pub const COLOR_BAR_BG: [f32; 4] = [0.088, 0.092, 0.100, 0.88];
+pub const COLOR_BAR_BG: [f32; 4] = [0.073, 0.080, 0.096, 0.95];
 pub const COLOR_PANEL_BG: [f32; 4] = [0.085, 0.092, 0.11, 0.90];
-pub const COLOR_PANEL_TOP_SHEEN: [f32; 4] = [1.0, 1.0, 1.0, 0.18];
+pub const COLOR_PANEL_TOP_SHEEN: [f32; 4] = [1.0, 1.0, 1.0, 0.09];
 pub const COLOR_PANEL_BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.17];
 pub const COLOR_TEXT_PRIMARY: [f32; 4] = [0.96, 0.97, 0.98, 1.0];
 pub const COLOR_TEXT_SECONDARY: [f32; 4] = [0.78, 0.80, 0.84, 1.0];

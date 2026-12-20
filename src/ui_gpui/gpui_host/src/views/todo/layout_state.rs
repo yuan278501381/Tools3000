@@ -1,0 +1,551 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// todo/layout_state.rs — 待办三栏宽度持久化、动态防挤爆约束与可拖拽微晶分割条 (SSOT)
+//
+// 职责：
+//   1. 单一事实源维护左栏（列表导航）与右栏（任务详情）的默认/最小/最大宽度及中栏硬保底宽度；
+//   2. 持久化至独立 JSON 文件 (`todo_layout.json`)，与核心任务 WAL 日志完全解耦；
+//   3. 窗口缩窄时按弹性公式实时收敛有效渲染宽度（绝不覆盖用户记忆的期望宽度），窗口拉宽自动无损复原；
+//   4. 统一提供 6px 无缝热区 + 2px 悬停/拖拽态主题色微晶导轨 + 双击还原默认宽度的原生分割条。
+// ─────────────────────────────────────────────────────────────────────────────
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{
+    div, px, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _,
+};
+use serde::{Deserialize, Serialize};
+use tools3000_todo_engine::TodoStore;
+
+use crate::i18n::{self, is_rtl};
+use crate::theme_bridge::GpuiPalette;
+
+use super::{ActivePopover, TodoAppView};
+
+pub const CANVAS_CORNER_RADIUS: f32 = 8.0;
+pub const NARROW_DRAWER_BREAKPOINT_DIP: f32 = 720.0;
+pub const SIDEBAR_DRAWER_WIDTH_DIP: f32 = 252.0;
+
+pub const DEFAULT_SIDEBAR_WIDTH_DIP: f32 = 236.0;
+pub const MIN_SIDEBAR_WIDTH_DIP: f32 = 180.0;
+pub const MAX_SIDEBAR_WIDTH_DIP: f32 = 420.0;
+
+pub const DEFAULT_DETAIL_PANE_WIDTH_DIP: f32 = 336.0;
+pub const MIN_DETAIL_PANE_WIDTH_DIP: f32 = 280.0;
+pub const MAX_DETAIL_PANE_WIDTH_DIP: f32 = 540.0;
+
+pub const MIN_MAIN_CANVAS_WIDTH_DIP: f32 = 360.0;
+pub const SPLITTER_HIT_WIDTH_DIP: f32 = 6.0;
+
+/// 响应式导航抽屉判定（置顶微窗或窗口被拖窄至断点以下时自动收纳为左上角汉堡抽屉）
+pub fn should_use_drawer_nav(compact_topmost: bool, viewport_width_dip: f32) -> bool {
+    compact_topmost
+        || (viewport_width_dip > 1.0 && viewport_width_dip < NARROW_DRAWER_BREAKPOINT_DIP)
+}
+
+/// 计算主任务画布四角独立圆角半径 (tl, tr, bl, br) — 彻底消除「上圆下尖」割裂感
+pub fn resolve_canvas_corner_radii(
+    use_drawer_nav: bool,
+    show_detail_docked: bool,
+) -> (f32, f32, f32, f32) {
+    if use_drawer_nav {
+        (0.0, 0.0, 0.0, 0.0)
+    } else if show_detail_docked {
+        (
+            CANVAS_CORNER_RADIUS,
+            CANVAS_CORNER_RADIUS,
+            CANVAS_CORNER_RADIUS,
+            CANVAS_CORNER_RADIUS,
+        )
+    } else {
+        (CANVAS_CORNER_RADIUS, 0.0, CANVAS_CORNER_RADIUS, 0.0)
+    }
+}
+
+/// 按当前 LTR/RTL 方向对称镜像主任务画布四角圆角
+pub fn resolve_canvas_corner_radii_for_dir(
+    use_drawer_nav: bool,
+    show_detail_docked: bool,
+    rtl: bool,
+) -> (f32, f32, f32, f32) {
+    let (tl, tr, bl, br) = resolve_canvas_corner_radii(use_drawer_nav, show_detail_docked);
+    if rtl {
+        (tr, tl, br, bl)
+    } else {
+        (tl, tr, bl, br)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodoResizePane {
+    Sidebar,
+    Detail,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TodoPaneResizeDrag {
+    pub pane: TodoResizePane,
+    pub start_x: f32,
+    pub start_width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TodoLayoutWidths {
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default = "default_detail_width")]
+    pub detail_width: f32,
+}
+
+fn default_sidebar_width() -> f32 {
+    DEFAULT_SIDEBAR_WIDTH_DIP
+}
+
+fn default_detail_width() -> f32 {
+    DEFAULT_DETAIL_PANE_WIDTH_DIP
+}
+
+impl Default for TodoLayoutWidths {
+    fn default() -> Self {
+        Self {
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH_DIP,
+            detail_width: DEFAULT_DETAIL_PANE_WIDTH_DIP,
+        }
+    }
+}
+
+impl TodoLayoutWidths {
+    pub fn default_config_path() -> PathBuf {
+        TodoStore::default_data_dir().join("todo_layout.json")
+    }
+
+    pub fn load_from_default_path() -> Self {
+        Self::load_from_path(&Self::default_config_path())
+    }
+
+    pub fn load_from_path(path: &Path) -> Self {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut parsed) = serde_json::from_str::<Self>(&raw) else {
+            return Self::default();
+        };
+        parsed.sanitize();
+        parsed
+    }
+
+    pub fn save_to_default_path(&self) {
+        self.save_to_path(&Self::default_config_path());
+    }
+
+    pub fn save_to_path(&self, path: &Path) {
+        let mut clean = *self;
+        clean.sanitize();
+        let Ok(serialized) = serde_json::to_string_pretty(&clean) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, serialized).is_ok() {
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::copy(&tmp, path);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+
+    pub fn sanitize(&mut self) {
+        if !self.sidebar_width.is_finite() {
+            self.sidebar_width = DEFAULT_SIDEBAR_WIDTH_DIP;
+        }
+        if !self.detail_width.is_finite() {
+            self.detail_width = DEFAULT_DETAIL_PANE_WIDTH_DIP;
+        }
+        self.sidebar_width = self
+            .sidebar_width
+            .clamp(MIN_SIDEBAR_WIDTH_DIP, MAX_SIDEBAR_WIDTH_DIP);
+        self.detail_width = self
+            .detail_width
+            .clamp(MIN_DETAIL_PANE_WIDTH_DIP, MAX_DETAIL_PANE_WIDTH_DIP);
+    }
+
+    /// 计算当前窗口宽度下左栏与右栏的安全有效渲染宽度（绝不修改持久化的用户期望值）
+    pub fn resolve_effective_widths(
+        &self,
+        window_width: f32,
+        show_sidebar: bool,
+        show_detail: bool,
+    ) -> (f32, f32) {
+        let mut sw = if show_sidebar {
+            self.sidebar_width
+                .clamp(MIN_SIDEBAR_WIDTH_DIP, MAX_SIDEBAR_WIDTH_DIP)
+        } else {
+            0.0
+        };
+        let mut dw = if show_detail {
+            self.detail_width
+                .clamp(MIN_DETAIL_PANE_WIDTH_DIP, MAX_DETAIL_PANE_WIDTH_DIP)
+        } else {
+            0.0
+        };
+
+        let splitter_budget =
+            (if show_sidebar { SPLITTER_HIT_WIDTH_DIP } else { 0.0 })
+                + (if show_detail { SPLITTER_HIT_WIDTH_DIP } else { 0.0 });
+        let available_for_sides =
+            (window_width - MIN_MAIN_CANVAS_WIDTH_DIP - splitter_budget).max(0.0);
+
+        if show_sidebar && show_detail {
+            let total = sw + dw;
+            if total > available_for_sides {
+                let excess = total - available_for_sides;
+                // 先优先从右栏回收，再从左栏回收，均不低于最小可用下限（极端窄窗下再软压）
+                let detail_slack = (dw - MIN_DETAIL_PANE_WIDTH_DIP).max(0.0);
+                let trim_d = excess.min(detail_slack);
+                dw -= trim_d;
+                let rem1 = excess - trim_d;
+
+                let sidebar_slack = (sw - MIN_SIDEBAR_WIDTH_DIP).max(0.0);
+                let trim_s = rem1.min(sidebar_slack);
+                sw -= trim_s;
+                let rem2 = rem1 - trim_s;
+
+                if rem2 > 0.0 {
+                    let soft_d = (rem2 * 0.6).min((dw - 220.0).max(0.0));
+                    dw -= soft_d;
+                    let soft_s = (rem2 - soft_d).min((sw - 150.0).max(0.0));
+                    sw -= soft_s;
+                }
+            }
+        } else if show_sidebar {
+            sw = sw.min(available_for_sides.max(MIN_SIDEBAR_WIDTH_DIP));
+        } else if show_detail {
+            dw = dw.min(available_for_sides.max(MIN_DETAIL_PANE_WIDTH_DIP));
+        }
+
+        (sw.round(), dw.round())
+    }
+
+    /// 根据水平拖拽偏移计算目标侧栏宽度（原生适配 LTR / RTL，并强制保底中栏最小宽度）
+    pub fn compute_dragged_width(
+        pane: TodoResizePane,
+        start_width: f32,
+        delta_x: f32,
+        rtl: bool,
+        window_width: f32,
+        other_pane_visible: bool,
+        other_pane_width: f32,
+    ) -> f32 {
+        let signed_delta = match (pane, rtl) {
+            (TodoResizePane::Sidebar, false) => delta_x,
+            (TodoResizePane::Sidebar, true) => -delta_x,
+            (TodoResizePane::Detail, false) => -delta_x,
+            (TodoResizePane::Detail, true) => delta_x,
+        };
+        let (min_w, max_w) = match pane {
+            TodoResizePane::Sidebar => (MIN_SIDEBAR_WIDTH_DIP, MAX_SIDEBAR_WIDTH_DIP),
+            TodoResizePane::Detail => (MIN_DETAIL_PANE_WIDTH_DIP, MAX_DETAIL_PANE_WIDTH_DIP),
+        };
+        let splitter_budget =
+            SPLITTER_HIT_WIDTH_DIP + if other_pane_visible { SPLITTER_HIT_WIDTH_DIP } else { 0.0 };
+        let other_used = if other_pane_visible {
+            other_pane_width
+        } else {
+            0.0
+        };
+        let dynamic_max = (window_width - MIN_MAIN_CANVAS_WIDTH_DIP - splitter_budget - other_used)
+            .clamp(min_w, max_w);
+        (start_width + signed_delta).clamp(min_w, dynamic_max).round()
+    }
+}
+
+/// 渲染 6px 隐形热区 + 2px 悬停/拖拽主题色微晶导轨（挂在调用方事件绑定之上）
+pub fn build_splitter_track(
+    id: &'static str,
+    active: bool,
+    pal: GpuiPalette,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let guide_color = if active {
+        pal.accent
+    } else {
+        gpui_kit::transparent_black()
+    };
+    let hover_color = pal.accent_soft;
+
+    div()
+        .id(SharedString::from(id))
+        .w(px(SPLITTER_HIT_WIDTH_DIP))
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_col_resize()
+        .hover(move |s| s.bg(hover_color))
+        .tooltip(|w, cx| Tooltip::new(i18n::tr_zh("拖动调整宽度 · 双击还原默认")).build(w, cx))
+        .child(
+            div()
+                .w(px(if active { 2.0 } else { 1.0 }))
+                .h_full()
+                .rounded(px(99.0))
+                .bg(if active {
+                    guide_color
+                } else {
+                    pal.border_hairline
+                }),
+        )
+}
+
+impl TodoAppView {
+    pub(super) fn begin_pane_resize(
+        &mut self,
+        pane: TodoResizePane,
+        start_x: f32,
+        start_width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_popover = ActivePopover::None;
+        self.pane_resize_drag = Some(TodoPaneResizeDrag {
+            pane,
+            start_x,
+            start_width,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn reset_pane_width_to_default(
+        &mut self,
+        pane: TodoResizePane,
+        cx: &mut Context<Self>,
+    ) {
+        self.pane_resize_drag = None;
+        match pane {
+            TodoResizePane::Sidebar => {
+                self.layout_widths.sidebar_width = DEFAULT_SIDEBAR_WIDTH_DIP
+            }
+            TodoResizePane::Detail => {
+                self.layout_widths.detail_width = DEFAULT_DETAIL_PANE_WIDTH_DIP
+            }
+        }
+        self.layout_widths.save_to_default_path();
+        self.status_notice = Some(i18n::tr_zh_str("已还原默认分栏宽度"));
+        cx.notify();
+    }
+
+    pub(super) fn handle_pane_resize_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = self.pane_resize_drag else {
+            return;
+        };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_pane_resize(cx);
+            return;
+        }
+        let cur_x: f32 = ev.position.x.into();
+        let show_detail = self.selected_task_id.is_some();
+        let (other_vis, other_w) = match drag.pane {
+            TodoResizePane::Sidebar => (show_detail, self.layout_widths.detail_width),
+            TodoResizePane::Detail => (true, self.layout_widths.sidebar_width),
+        };
+        let next_w = TodoLayoutWidths::compute_dragged_width(
+            drag.pane,
+            drag.start_width,
+            cur_x - drag.start_x,
+            is_rtl(),
+            self.last_viewport_width.max(800.0),
+            other_vis,
+            other_w,
+        );
+        let target = match drag.pane {
+            TodoResizePane::Sidebar => &mut self.layout_widths.sidebar_width,
+            TodoResizePane::Detail => &mut self.layout_widths.detail_width,
+        };
+        if (*target - next_w).abs() >= 0.5 {
+            *target = next_w;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_pane_resize(&mut self, cx: &mut Context<Self>) {
+        if self.pane_resize_drag.take().is_some() {
+            self.layout_widths.save_to_default_path();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_pane_splitter(
+        &self,
+        id: &'static str,
+        pane: TodoResizePane,
+        current_width: f32,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = matches!(self.pane_resize_drag, Some(d) if d.pane == pane);
+        build_splitter_track(id, active, pal).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if ev.click_count >= 2 {
+                    this.reset_pane_width_to_default(pane, cx);
+                } else {
+                    this.begin_pane_resize(pane, ev.position.x.into(), current_width, cx);
+                }
+            }),
+        )
+    }
+
+    pub(super) fn render_pane_resize_scrim(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("todo-pane-resize-scrim")
+            .absolute()
+            .inset_0()
+            .cursor_col_resize()
+            .occlude()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_pane_resize_move(ev, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.finish_pane_resize(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.finish_pane_resize(cx);
+                }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawer_nav_and_canvas_corner_radii_stay_symmetrical() {
+        assert!(!should_use_drawer_nav(false, 1120.0));
+        assert!(should_use_drawer_nav(false, 620.0));
+        assert!(should_use_drawer_nav(true, 1120.0));
+        assert!(should_use_drawer_nav(true, 368.0));
+        assert_eq!(resolve_canvas_corner_radii(false, false), (8.0, 0.0, 8.0, 0.0));
+        assert_eq!(
+            resolve_canvas_corner_radii_for_dir(false, false, true),
+            (0.0, 8.0, 0.0, 8.0)
+        );
+        assert_eq!(resolve_canvas_corner_radii(false, true), (8.0, 8.0, 8.0, 8.0));
+        assert_eq!(resolve_canvas_corner_radii(true, false), (0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn layout_widths_roundtrip_and_clamp_corrupted_values() {
+        let dir = std::env::temp_dir().join(format!(
+            "tools3000_todo_layout_test_{}",
+            std::process::id()
+        ));
+        let path = dir.join("todo_layout.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let custom = TodoLayoutWidths {
+            sidebar_width: 312.0,
+            detail_width: 418.0,
+        };
+        custom.save_to_path(&path);
+        let loaded = TodoLayoutWidths::load_from_path(&path);
+        assert_eq!(loaded, custom);
+
+        // 越界 / NaN 容错夹紧
+        std::fs::write(&path, r#"{"sidebar_width": 9999, "detail_width": 12}"#).unwrap();
+        let clamped = TodoLayoutWidths::load_from_path(&path);
+        assert_eq!(clamped.sidebar_width, MAX_SIDEBAR_WIDTH_DIP);
+        assert_eq!(clamped.detail_width, MIN_DETAIL_PANE_WIDTH_DIP);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn effective_widths_protect_main_canvas_without_mutating_saved_preferences() {
+        let prefs = TodoLayoutWidths {
+            sidebar_width: 360.0,
+            detail_width: 460.0,
+        };
+        // 宽屏 1400px：完全按用户偏好渲染
+        assert_eq!(prefs.resolve_effective_widths(1400.0, true, true), (360.0, 460.0));
+
+        // 窄屏 920px：留出 >= 360px 主画布 + 12px 分割条，总侧栏预算 548px
+        let (sw, dw) = prefs.resolve_effective_widths(920.0, true, true);
+        assert!(sw + dw + MIN_MAIN_CANVAS_WIDTH_DIP + 2.0 * SPLITTER_HIT_WIDTH_DIP <= 920.5);
+        assert!(sw >= MIN_SIDEBAR_WIDTH_DIP);
+        assert!(dw >= MIN_DETAIL_PANE_WIDTH_DIP);
+    }
+
+    #[test]
+    fn drag_delta_respects_ltr_rtl_and_dynamic_ceiling() {
+        // LTR 左栏右拖变宽，RTL 左栏左拖变宽
+        assert_eq!(
+            TodoLayoutWidths::compute_dragged_width(
+                TodoResizePane::Sidebar,
+                236.0,
+                40.0,
+                false,
+                1280.0,
+                true,
+                336.0
+            ),
+            276.0
+        );
+        assert_eq!(
+            TodoLayoutWidths::compute_dragged_width(
+                TodoResizePane::Sidebar,
+                236.0,
+                -40.0,
+                true,
+                1280.0,
+                true,
+                336.0
+            ),
+            276.0
+        );
+        // LTR 右栏左拖变宽，RTL 右栏右拖变宽
+        assert_eq!(
+            TodoLayoutWidths::compute_dragged_width(
+                TodoResizePane::Detail,
+                336.0,
+                -50.0,
+                false,
+                1280.0,
+                true,
+                236.0
+            ),
+            386.0
+        );
+        assert_eq!(
+            TodoLayoutWidths::compute_dragged_width(
+                TodoResizePane::Detail,
+                336.0,
+                50.0,
+                true,
+                1280.0,
+                true,
+                236.0
+            ),
+            386.0
+        );
+        // 动态上限保底中栏 >= 360px
+        let capped = TodoLayoutWidths::compute_dragged_width(
+            TodoResizePane::Detail,
+            336.0,
+            -500.0,
+            false,
+            1000.0,
+            true,
+            236.0,
+        );
+        assert!(capped <= 1000.0 - MIN_MAIN_CANVAS_WIDTH_DIP - 236.0 - 2.0 * SPLITTER_HIT_WIDTH_DIP + 0.5);
+    }
+}

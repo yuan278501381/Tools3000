@@ -75,13 +75,13 @@ enum class CaptureToolbarPreset : int {
     Minimal = 2,
 };
 
-/// 23 项可定制工具的默认顺序。只有显式重置才覆盖用户排序。
+/// 24 项可定制工具的默认顺序。只有显式重置才覆盖用户排序。
 inline const std::vector<std::string>& defaultCaptureToolbarOrder() {
     static const std::vector<std::string> kDefaultOrder = {
         "rect", "ellipse", "line", "pen", "arrow", "text", "number",
         "magnifier", "mosaic", "spotlight", "inpaint", "eraser",
         "undo", "redo",
-        "ocr", "translate", "qrcode", "pin", "scroll", "record", "beauty",
+        "ocr", "translate", "qrcode", "pin", "scroll", "record", "beauty", "watermark",
         "copy", "save"
     };
     return kDefaultOrder;
@@ -102,7 +102,7 @@ inline int captureToolbarToolGroup(std::string_view id) noexcept {
     }
     // 组 2：增强能力
     if (id == "ocr" || id == "translate" || id == "qrcode" || id == "pin" ||
-        id == "scroll" || id == "record" || id == "beauty") {
+        id == "scroll" || id == "record" || id == "beauty" || id == "watermark") {
         return 2;
     }
     // 组 3：输出交付
@@ -184,12 +184,12 @@ inline std::vector<std::string> captureToolbarHiddenForPreset(CaptureToolbarPres
     switch (preset) {
         case CaptureToolbarPreset::Standard:
             return normalizeCaptureToolbarHidden({
-                "spotlight", "magnifier", "inpaint", "eraser", "qrcode", "beauty"
+                "spotlight", "magnifier", "inpaint", "eraser", "qrcode", "beauty", "watermark"
             });
         case CaptureToolbarPreset::Minimal:
             return normalizeCaptureToolbarHidden({
                 "pen", "number", "magnifier", "spotlight", "inpaint", "eraser",
-                "redo", "translate", "qrcode", "scroll", "record", "beauty"
+                "redo", "translate", "qrcode", "scroll", "record", "beauty", "watermark"
             });
         case CaptureToolbarPreset::Full:
         default:

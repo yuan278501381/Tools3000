@@ -19,11 +19,16 @@ use crate::domain::{
 };
 use crate::font_loader;
 use crate::i18n::LocaleBundle;
-use crate::media::{DecodedMediaResult, MediaCache, RgbaBitmap, SharedMediaCache};
+use crate::media::{DecodedMediaResult, MediaCache, SharedMediaCache};
 use crate::protocol::{
     AppMetaDto, AppearancePayload, ClipboardItemDto, DiagnosticsSnapshot, GroupDto,
     GroupsSnapshotDto, NavKeyPayload, QuerySnapshotDto, QueueStateDto, RectSpec, SettingsPayload,
     ShowPayload, WindowStatePayload,
+};
+use crate::scroll_pool::{
+    format_item_display_preview, prefetch_thumbs_around, resolve_row_media_cached,
+    rgba_bitmap_to_slint_image as rgba_to_slint_image, SlintImageHandleCache,
+    SCROLL_FREEZE_DEBOUNCE_MS,
 };
 use crate::selection::{
     apply_item_click_selection, apply_range_extend_by_keyboard, apply_select_all,
@@ -50,7 +55,7 @@ use slint::winit_030::winit::dpi::LogicalSize;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelNotify, ModelRc,
-    ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
+    ModelTracker, SharedString, Timer, TimerMode, VecModel,
 };
 use std::any::Any;
 use std::cell::RefCell;
@@ -247,15 +252,6 @@ fn emit_host_action_raw(json_str: &str) {
             cb.emit(json_str);
         }
     }
-}
-
-fn rgba_to_slint_image(bmp: &RgbaBitmap) -> Image {
-    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(bmp.width, bmp.height);
-    let dst = buf.make_mut_bytes();
-    if dst.len() == bmp.pixels.len() {
-        dst.copy_from_slice(&bmp.pixels);
-    }
-    Image::from_rgba8(buf)
 }
 
 pub fn resolve_accent_color(accent: &str, dark: bool) -> Color {
@@ -491,6 +487,7 @@ struct VirtualListInner {
 
 struct ClipboardListModel {
     inner: RefCell<VirtualListInner>,
+    image_handles: RefCell<SlintImageHandleCache>,
     notify: ModelNotify,
 }
 
@@ -508,6 +505,7 @@ impl ClipboardListModel {
                 ui_scale: 1.0,
                 media,
             }),
+            image_handles: RefCell::new(SlintImageHandleCache::default()),
             notify: ModelNotify::default(),
         }
     }
@@ -601,96 +599,30 @@ impl Model for ClipboardListModel {
             Color::from_argb_u8(0, 0, 0, 0)
         };
 
-        let (source_app_name, source_app_icon, has_source_icon, thumb, has_thumb) =
-            if let Some(mc) = &inner.media {
-                if let Ok(mut guard) = mc.lock() {
-                    guard.update_viewport_row(row);
-                    let app_name = guard.app_display_name(&item.source_app);
-                    let app_icon_img = guard.get_app_icon(&item.source_app).map(rgba_to_slint_image);
-                    let thumb_img = if item.kind == "image" && !item.image_file.is_empty() {
-                        let effective_scale = (inner.dpi_scale.max(1.0) * inner.ui_scale.clamp(0.85, 1.50)).max(1.0);
-                        let tw = (56.0 * effective_scale).round() as u32;
-                        let th = (40.0 * effective_scale).round() as u32;
-                        guard
-                            .request_thumb(
-                                row,
-                                &item.image_file,
-                                item.image_width,
-                                item.image_height,
-                                tw,
-                                th,
-                            )
-                            .map(|b| rgba_to_slint_image(&b))
-                    } else {
-                        None
-                    };
-                    (
-                        app_name,
-                        app_icon_img.clone().unwrap_or_default(),
-                        app_icon_img.is_some(),
-                        thumb_img.clone().unwrap_or_default(),
-                        thumb_img.is_some(),
-                    )
-                } else {
-                    (
-                        crate::domain::fallback_app_display_name(&item.source_app),
-                        Image::default(),
-                        false,
-                        Image::default(),
-                        false,
-                    )
-                }
-            } else {
-                (
-                    crate::domain::fallback_app_display_name(&item.source_app),
-                    Image::default(),
-                    false,
-                    Image::default(),
-                    false,
-                )
-            };
-
-        let display_preview: String = match item.kind.as_str() {
-            "color" => {
-                if !item.preview.is_empty()
-                    && !item.preview.eq_ignore_ascii_case(&item.color_hex)
-                {
-                    item.preview.clone()
-                } else {
-                    parse_color_formats(&item.color_hex)
-                        .map(|c| c.rgb)
-                        .unwrap_or_default()
-                }
-            }
-            "files" => {
-                let raw = item.text.as_deref().unwrap_or(&item.preview);
-                let entries = parse_file_entries(raw, false);
-                if entries.is_empty() {
-                    item.preview.clone()
-                } else if entries.len() == 1 {
-                    entries[0].file_name.clone()
-                } else {
-                    let head: Vec<&str> = entries
-                        .iter()
-                        .take(2)
-                        .map(|e| e.file_name.as_str())
-                        .collect();
-                    if entries.len() > 2 {
-                        format!("{} (+{})", head.join(", "), entries.len() - 2)
-                    } else {
-                        head.join(", ")
-                    }
-                }
-            }
-            _ => item.preview.clone(),
+        let (source_app_name, source_app_icon, has_source_icon, thumb, has_thumb) = {
+            let mut handles = self.image_handles.borrow_mut();
+            resolve_row_media_cached(
+                inner.media.as_ref(),
+                &mut handles,
+                row,
+                item,
+                inner.dpi_scale,
+                inner.ui_scale,
+            )
         };
 
-        let single_line_preview = collapse_preview_single_line(&display_preview);
+        let display_preview = format_item_display_preview(item);
+        let single_line_preview = if item.kind == "text" && !item.note.trim().is_empty() {
+            collapse_preview_single_line(&format!("[{}] {}", item.note.trim(), display_preview))
+        } else {
+            collapse_preview_single_line(&display_preview)
+        };
 
         Some(ClipListItemView {
             index: row as i32,
             item_id: SharedString::from(item.id.to_string()),
             kind: SharedString::from(item.kind.as_str()),
+            note: SharedString::from(item.note.trim()),
             preview: SharedString::from(display_preview),
             single_line_preview: SharedString::from(single_line_preview),
             meta_left: SharedString::from(meta_left),
@@ -782,6 +714,7 @@ struct UiControllerState {
     search_debounce_timer: Option<Timer>,
     suppress_click_timer: Option<Timer>,
     clear_confirm_timer: Option<Timer>,
+    scroll_idle_timer: Option<Timer>,
     hover_preview: crate::hover_preview::HoverPreviewState,
     pending_init: PendingHwndInit,
     pending_fixed_toast: bool,
@@ -832,6 +765,7 @@ impl UiControllerState {
             search_debounce_timer: None,
             suppress_click_timer: None,
             clear_confirm_timer: None,
+            scroll_idle_timer: None,
             hover_preview: crate::hover_preview::HoverPreviewState::default(),
             pending_init: PendingHwndInit::default(),
             pending_fixed_toast: false,
@@ -1048,6 +982,9 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     tr.set_tip_hide_preview_pane(SharedString::from(locale.tr("tipHidePreviewPane")));
     tr.set_tip_enable_minimal_mode(SharedString::from(locale.tr("tipEnableMinimalMode")));
     tr.set_tip_disable_minimal_mode(SharedString::from(locale.tr("tipDisableMinimalMode")));
+    tr.set_action_edit_note(SharedString::from(locale.tr("actionEditNote")));
+    tr.set_add_note_hint(SharedString::from(locale.tr("addNoteHint")));
+    tr.set_note_placeholder(SharedString::from(locale.tr("notePlaceholder")));
 
     let pin_img_label = if settings.pin_paste_hotkey.trim().is_empty() {
         locale.tr("actionPinImage")
@@ -1237,6 +1174,7 @@ fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
     let f3_paused = win.get_detail_is_editing()
         || win.get_creating_group()
         || !win.get_renaming_group_id().is_empty()
+        || !win.get_editing_note_item_id().is_empty()
         || win.get_ctx_menu_open()
         || win.get_group_picker_mode() != 0;
 
@@ -1338,6 +1276,7 @@ fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
                 emit_host_action(json!({"action": "setActivePreviewTarget", "imageItemId": id}));
             }
             win.set_detail_has_selection(false);
+            win.set_detail_note(SharedString::default());
             win.set_detail_is_editing(false);
             win.set_detail_has_preview_image(false);
             win.set_detail_preview_image(Image::default());
@@ -1363,6 +1302,7 @@ fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
             win.set_detail_has_selection(true);
             win.set_detail_item_id(SharedString::from(item.id.to_string()));
             win.set_detail_kind(SharedString::from(item.kind.as_str()));
+            win.set_detail_note(SharedString::from(item.note.trim()));
             win.set_detail_source_app_name(SharedString::from(app_name));
             win.set_detail_has_source_icon(app_icon.is_some());
             win.set_detail_source_app_icon(app_icon.unwrap_or_default());
@@ -1633,10 +1573,13 @@ fn finish_local_hide_cleanup(win: &ClipboardPopupWindow) {
     win.set_detail_is_editing(false);
     win.set_creating_group(false);
     win.set_renaming_group_id(SharedString::default());
+    win.set_editing_note_item_id(SharedString::default());
+    win.set_list_is_scrolling(false);
     win.set_dragging_card(false);
     win.set_tooltip_text(SharedString::default());
     win.set_window_focused(false);
     win.set_ime_composing(false);
+    win32_host::reset_wheel_cursor_throttle();
     let _ = win.hide();
     if let Some(hwnd) = extract_win32_hwnd(win.window()) {
         force_hide_hwnd(hwnd, false);
@@ -1647,6 +1590,7 @@ fn finish_local_hide_cleanup(win: &ClipboardPopupWindow) {
         st.suppress_next_click_item_id = 0;
         st.search_debounce_timer = None;
         st.clear_confirm_timer = None;
+        st.scroll_idle_timer = None;
         let _ = st.hover_preview.reset_and_take_was_open();
         st.group_wheel_acc.reset();
         st.list_model.inner.borrow_mut().dragging_item_id = 0;
@@ -2402,8 +2346,31 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         }
     });
 
-    win.on_list_scrolled(|| {
+    win.on_list_scrolled(|first_row| {
         cancel_hover_preview_now();
+        if let Some(w) = clone_window() {
+            if !w.get_list_is_scrolling() {
+                w.set_list_is_scrolling(true);
+            }
+            let weak = w.as_weak();
+            let timer = Timer::default();
+            timer.start(TimerMode::SingleShot, Duration::from_millis(SCROLL_FREEZE_DEBOUNCE_MS), move || {
+                if let Some(w2) = weak.upgrade() {
+                    w2.set_list_is_scrolling(false);
+                }
+            });
+            with_state(|st| {
+                st.scroll_idle_timer = Some(timer);
+                let inner = st.list_model.inner.borrow();
+                prefetch_thumbs_around(
+                    inner.media.as_ref(),
+                    &inner.items,
+                    first_row.max(0) as usize,
+                    inner.dpi_scale,
+                    inner.ui_scale,
+                );
+            });
+        }
     });
 
     win.on_card_hover_changed(|row_idx, hovered, anchor_y_dip| {
@@ -2694,6 +2661,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                         restore_root_focus_if_interactive(&w);
                     }
                 }
+                "editNote" => open_note_editor_for_row(idx),
                 "pin" => {
                     if let Some(id) = item_id_for_row(idx, false) {
                         emit_host_action(json!({"action": "togglePin", "id": id}));
@@ -2948,10 +2916,41 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         }
     });
 
+    win.on_detail_edit_note(|| {
+        if let Some(idx) = with_state(|st| st.list_model.inner.borrow().selection.active_index) {
+            open_note_editor_for_row(idx);
+        }
+    });
+    win.on_submit_item_note(|id_str, note_str| {
+        let Some(id) = id_str.as_str().parse::<u64>().ok() else { return };
+        let clean = note_str.trim().to_string();
+        if let Some(w) = clone_window() {
+            w.set_editing_note_item_id(SharedString::default());
+            restore_root_focus_if_interactive(&w);
+            if let Some(msg) = with_state(|st| st.locale.tr("noteSavedToast")) {
+                show_transient_toast(&w, msg);
+            }
+        }
+        emit_host_action(json!({"action": "setItemNote", "id": id, "note": clean}));
+    });
+
     // 8. 键盘命令路由（交互激活态与无焦点导航态统一复用）
     win.on_key_command(|key, alt, ctrl, shift| {
         handle_keyboard_command(key.as_str(), alt, ctrl, shift);
     });
+}
+
+fn open_note_editor_for_row(idx: usize) {
+    let target = with_state(|st| {
+        st.list_model.inner.borrow().items.get(idx).map(|it| (it.id, it.note.clone()))
+    }).flatten();
+    let (Some((id, note)), Some(w)) = (target, clone_window()) else { return };
+    if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+        activate_window_for_typing(hwnd);
+    }
+    w.set_window_focused(true);
+    w.set_note_editor_draft(SharedString::from(note));
+    w.set_editing_note_item_id(SharedString::from(id.to_string()));
 }
 
 fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
@@ -2994,6 +2993,12 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
         if win.get_creating_group() {
             win.set_creating_group(false);
             win.set_new_group_draft(SharedString::default());
+            sync_detail_pane_to_window(&win);
+            restore_root_focus_if_interactive(&win);
+            return;
+        }
+        if !win.get_editing_note_item_id().is_empty() {
+            win.set_editing_note_item_id(SharedString::default());
             sync_detail_pane_to_window(&win);
             restore_root_focus_if_interactive(&win);
             return;
@@ -3125,6 +3130,7 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
                 || win.get_detail_is_editing()
                 || win.get_creating_group()
                 || !win.get_renaming_group_id().is_empty()
+                || !win.get_editing_note_item_id().is_empty()
                 || win.get_group_picker_mode() != 0
                 || win.get_ctx_menu_open()
             {
@@ -3137,6 +3143,20 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
             win.invoke_batch_select_all();
         }
         "Space" => {
+            let open_img_id = with_state(|st| {
+                let inner = st.list_model.inner.borrow();
+                if !st.multi_select_mode && inner.selection.selected_ids.is_empty() {
+                    inner.items.get(inner.selection.active_index)
+                        .filter(|it| it.kind == "image")
+                        .map(|it| it.id)
+                } else {
+                    None
+                }
+            }).flatten();
+            if let Some(img_id) = open_img_id {
+                emit_host_action(json!({"action": "openImageViewer", "id": img_id}));
+                return;
+            }
             let res = with_state(|st| {
                 let cnt = {
                     let mut inner = st.list_model.inner.borrow_mut();
@@ -3149,6 +3169,19 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
             });
             if let Some((cnt, locale)) = res {
                 sync_selection_bar_to_window(&win, &locale, cnt);
+            }
+        }
+        "EditNote" => {
+            // 若当前已在编辑正文/建组/改组名/编辑备注，避免误覆盖正在敲的草稿
+            if win.get_detail_is_editing()
+                || win.get_creating_group()
+                || !win.get_renaming_group_id().is_empty()
+                || !win.get_editing_note_item_id().is_empty()
+            {
+                return;
+            }
+            if let Some(idx) = with_state(|st| st.list_model.inner.borrow().selection.active_index) {
+                open_note_editor_for_row(idx);
             }
         }
         "TogglePin" => {
@@ -3889,6 +3922,9 @@ pub fn show_window(payload: ShowPayload) -> bool {
         });
         win.set_creating_group(false);
         win.set_renaming_group_id(SharedString::default());
+        win.set_editing_note_item_id(SharedString::default());
+        win.set_list_is_scrolling(false);
+        win32_host::reset_wheel_cursor_throttle();
         win.set_dragging_card(false);
         win.set_tooltip_text(SharedString::default());
         win.set_window_focused(want_auto_focus_search);
@@ -4034,6 +4070,7 @@ pub fn trim_caches_tiered(clear_preview: bool, keep_hot_thumbs: Option<usize>) {
             }
             with_state(|st| {
                 st.detail_texts.clear();
+                st.list_model.image_handles.borrow_mut().clear_thumbs();
             });
         }
         if let Ok(g) = global_media_cache().lock() {

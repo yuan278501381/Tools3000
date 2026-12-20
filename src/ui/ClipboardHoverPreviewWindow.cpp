@@ -17,8 +17,12 @@
 
 #include <d2d1.h>
 #include <dwrite.h>
+#include <shellapi.h>
+#include <shlwapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+
+#pragma comment(lib, "shlwapi.lib")
 
 #include <algorithm>
 #include <cmath>
@@ -247,7 +251,8 @@ bool decodeImageForHoverPreviewWic(
 
     const UINT stride = static_cast<UINT>(out.layout.dstW) * 4u;
     const size_t totalBytes = static_cast<size_t>(stride) * static_cast<size_t>(out.layout.dstH);
-    if (totalBytes == 0 || totalBytes > 32u * 1024u * 1024u) {
+    // 扩大至 64 MiB 安全上限以适配 4K/超宽屏动态大视口悬停预览
+    if (totalBytes == 0 || totalBytes > 64u * 1024u * 1024u) {
         return false;
     }
     out.pbgra.resize(totalBytes);
@@ -343,9 +348,9 @@ void resolveMonitorAndScale(
     } else {
         outWorkArea = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     }
-    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u;
+    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u; // dpi-ssot: physical-coord
     if (outPhysicalDpiScale) {
-        *outPhysicalDpiScale = tools3000::core::dpi::scaleForDpi(dpi);
+        *outPhysicalDpiScale = tools3000::core::dpi::scaleForDpi(dpi); // dpi-ssot: physical-coord
     }
     outUiScale = mon
         ? tools3000::core::WinUtils::getUiScaleForMonitor(mon)
@@ -464,17 +469,14 @@ void ClipboardHoverPreviewWindow::showForItem(
         float physicalScale = 1.0f;
         resolveMonitorAndScale(anchorPopupHwnd, popupRc, workArea, uiScale, &physicalScale);
 
-        const int workW = (std::max)(320, static_cast<int>(workArea.right - workArea.left));
-        const int workH = (std::max)(240, static_cast<int>(workArea.bottom - workArea.top));
-        // 图像本身严格按物理 DPI / 工作区比例高清展示，绝不糊图拉伸
-        const int maxBoxW = (std::min)(
-            static_cast<int>(std::lround(ClipboardHoverPreviewPolicy::MAX_IMAGE_BOX_W_DIP * physicalScale)),
-            static_cast<int>(std::lround(workW * 0.46)));
-        const int maxBoxH = (std::min)(
-            static_cast<int>(std::lround(ClipboardHoverPreviewPolicy::MAX_IMAGE_BOX_H_DIP * physicalScale)),
-            static_cast<int>(std::lround(workH * 0.70)));
+        // 按显示器工作区与剪贴板主窗位置实时求解左右宽裕侧最大可用预览框（绝不压窗、带鱼屏温和封顶、纵向 86%）
+        const auto dynBox = ClipboardHoverPreviewPolicy::computeDynamicImageMaxBox(
+            popupRc, workArea, uiScale, physicalScale);
+        const int maxBoxW = dynBox.maxBoxW;
+        const int maxBoxH = dynBox.maxBoxH;
+        const std::wstring noteW = tools3000::core::WinUtils::utf8ToWstring(item.value("note", std::string{}));
 
-        std::thread([this, reqSeq, anchorPopupHwnd, anchorCardCenterYScreenPx, blobPath, maxBoxW, maxBoxH]() {
+        std::thread([this, reqSeq, anchorPopupHwnd, anchorCardCenterYScreenPx, blobPath, maxBoxW, maxBoxH, noteW]() {
             if (reqSeq != m_requestSeq.load(std::memory_order_acquire)) {
                 return;
             }
@@ -485,7 +487,11 @@ void ClipboardHoverPreviewWindow::showForItem(
             if (reqSeq != m_requestSeq.load(std::memory_order_acquire)) {
                 return;
             }
-            std::wstring footer = std::to_wstring(decoded.origW) + L" x " + std::to_wstring(decoded.origH);
+            std::wstring footer;
+            if (!noteW.empty()) {
+                footer = noteW + L"  |  ";
+            }
+            footer += std::to_wstring(decoded.origW) + L" x " + std::to_wstring(decoded.origH);
             if (decoded.layout.kind == HoverImageLayoutKind::LongVerticalTopCrop) {
                 footer += L"  |  " + tools3000::core::UiI18n::trW(L"长图首屏预览", L"Long Image Top View");
             } else if (decoded.layout.kind == HoverImageLayoutKind::SmallNative) {
@@ -493,6 +499,7 @@ void ClipboardHoverPreviewWindow::showForItem(
             } else {
                 footer += L"  |  " + std::to_wstring(decoded.layout.zoomPercent) + L"%";
             }
+            footer += L"  |  " + tools3000::core::UiI18n::trW(L"Space 查看原图", L"Space to open");
 
             tools3000::core::MainThreadDispatcher::instance().post(
                 [this, reqSeq, anchorPopupHwnd, anchorCardCenterYScreenPx,
@@ -984,7 +991,7 @@ bool ClipboardHoverPreviewWindow::computeAdaptiveModeResizeRectForHwnd(
     if (mon && GetMonitorInfoW(mon, &mi)) {
         workArea = mi.rcWork;
     }
-    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u;
+    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u; // dpi-ssot: physical-coord
     outRect = ClipboardPopupPolicy::computeModeResizeRect(curRc, workArea, dpi, targetWidthDip);
     return true;
 }
@@ -1000,8 +1007,8 @@ void ClipboardHoverPreviewWindow::showForItemAtPopupDipY(
     RECT winRc{};
     GetWindowRect(anchorPopupHwnd, &winRc);
     HMONITOR mon = MonitorFromWindow(anchorPopupHwnd, MONITOR_DEFAULTTONEAREST);
-    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u;
-    const float scale = tools3000::core::dpi::scaleForDpi(dpi);
+    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u; // dpi-ssot: physical-coord
+    const float scale = tools3000::core::dpi::scaleForDpi(dpi); // dpi-ssot: physical-coord (Slint logical DIP -> screen px)
     const int centerYScreen = winRc.top + static_cast<int>(std::lround(anchorYDip * scale));
     showForItem(anchorPopupHwnd, itemId, centerYScreen);
 }
@@ -1012,14 +1019,39 @@ void ClipboardHoverPreviewWindow::openImageBlobWithViewerPreference(uint64_t ite
     if (blobPath.empty() || !std::filesystem::exists(blobPath, ec)) {
         return;
     }
-    auto& cfgMgr = tools3000::core::ConfigManager::instance();
-    const bool picasaEnabled = cfgMgr.has("/plugins/picasa_viewer/enabled")
-        ? cfgMgr.get<bool>("/plugins/picasa_viewer/enabled", false)
-        : cfgMgr.get<bool>("/picasa_viewer/enabled", false);
+
+    // 按用户明确要求：严格优先使用 Windows 系统默认关联程序打开图片；
+    // 仅当系统未注册默认打开程序（或 ShellExecuteW 报告无关联/失败）时，回退内置 Picasa 看图器。
+    std::wstring ext = blobPath.extension().wstring();
+    if (ext.empty()) {
+        ext = L".png";
+    }
+    DWORD assocChars = 0;
+    const HRESULT assocHr = AssocQueryStringW(
+        ASSOCF_NONE, ASSOCSTR_EXECUTABLE, ext.c_str(), L"open", nullptr, &assocChars);
+    const bool hasSystemDefaultAssoc = (SUCCEEDED(assocHr) || assocHr == S_FALSE) && assocChars > 1;
+
     const auto viewerExe =
         tools3000::core::WinUtils::getExeDirectory() / L"Tools3000_Picasa_Viewer.exe";
     const bool viewerExists = std::filesystem::is_regular_file(viewerExe, ec);
-    if (ClipboardPopupPolicy::shouldUseBuiltinPicasaViewer(picasaEnabled, viewerExists)) {
+
+    const auto strategy = ClipboardPopupPolicy::resolveImageOpenStrategy(hasSystemDefaultAssoc, viewerExists);
+    if (strategy == ClipboardPopupPolicy::ImageOpenStrategy::SystemDefault) {
+        const HINSTANCE hRes = ShellExecuteW(
+            nullptr, L"open", blobPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        const auto code = reinterpret_cast<intptr_t>(hRes);
+        if (code > 32) {
+            return;
+        }
+        // 系统打开失败（如无关联 SE_ERR_NOASSOC / 关联损坏）时平滑回退内置 Picasa
+        if (viewerExists) {
+            const std::wstring arg = L"\"" + blobPath.wstring() + L"\"";
+            (void)tools3000::core::WinUtils::openProgram(viewerExe.wstring(), arg);
+        }
+        return;
+    }
+
+    if (viewerExists) {
         const std::wstring arg = L"\"" + blobPath.wstring() + L"\"";
         (void)tools3000::core::WinUtils::openProgram(viewerExe.wstring(), arg);
     } else {
@@ -1027,21 +1059,74 @@ void ClipboardHoverPreviewWindow::openImageBlobWithViewerPreference(uint64_t ite
     }
 }
 
+namespace {
+std::wstring sanitizeClipboardNoteFileStemW(const std::wstring& rawNote) {
+    std::wstring out;
+    out.reserve(rawNote.size());
+    for (wchar_t ch : rawNote) {
+        if (ch < 0x20 || ch == 0x7F || ch == L'<' || ch == L'>' || ch == L':' ||
+            ch == L'"' || ch == L'/' || ch == L'\\' || ch == L'|' || ch == L'?' || ch == L'*') {
+            out.push_back(L'_');
+        } else {
+            out.push_back(ch);
+        }
+        if (out.size() >= 80) break;
+    }
+    while (!out.empty() && (out.front() == L' ' || out.front() == L'.')) out.erase(out.begin());
+    while (!out.empty() && (out.back() == L' ' || out.back() == L'.')) out.pop_back();
+    std::wstring upper = out;
+    for (auto& c : upper) {
+        if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+    }
+    if (upper == L"CON" || upper == L"PRN" || upper == L"AUX" || upper == L"NUL" ||
+        (upper.size() == 4 && (upper.rfind(L"COM", 0) == 0 || upper.rfind(L"LPT", 0) == 0) &&
+         upper[3] >= L'1' && upper[3] <= L'9')) {
+        out.push_back(L'_');
+    }
+    return out;
+}
+
+std::wstring buildTimestampedClipFileNameW() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t buf[64]{};
+    swprintf_s(buf, L"Tools3000_Clip_%04u%02u%02u_%02u%02u%02u.png",
+               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return buf;
+}
+}  // namespace
+
 bool ClipboardHoverPreviewWindow::saveImageBlobAsAsync(
     HWND ownerHwnd,
     uint64_t itemId,
     std::function<void()> onFinished) {
-    const auto blobPath = tools3000::clipboard::ClipboardManager::instance().resolveImageBlobPath(itemId);
+    auto& mgr = tools3000::clipboard::ClipboardManager::instance();
+    const auto blobPath = mgr.resolveImageBlobPath(itemId);
     std::error_code ec;
     if (blobPath.empty() || !std::filesystem::exists(blobPath, ec)) {
         return false;
     }
-    std::thread([itemId, blobPath, ownerHwnd, onFinished = std::move(onFinished)]() mutable {
+    std::wstring defaultFileName;
+    const auto itemJson = mgr.getItem(itemId);
+    if (itemJson.is_object()) {
+        const std::string noteUtf8 = itemJson.value("note", std::string{});
+        if (!noteUtf8.empty()) {
+            const std::wstring stem = sanitizeClipboardNoteFileStemW(
+                tools3000::core::WinUtils::utf8ToWstring(noteUtf8));
+            if (!stem.empty()) {
+                defaultFileName = stem + L".png";
+            }
+        }
+    }
+    if (defaultFileName.empty()) {
+        defaultFileName = buildTimestampedClipFileNameW();
+    }
+    std::thread([blobPath, ownerHwnd, defaultFileName = std::move(defaultFileName), onFinished = std::move(onFinished)]() mutable {
         tools3000::core::FileDialogRequest req{};
         req.mode = tools3000::core::FileDialogMode::SaveFile;
         req.ownerHwnd = ownerHwnd;
         req.defaultExtension = L"png";
-        req.defaultFileName = L"Tools3000_Clip_" + std::to_wstring(itemId) + L".png";
+        req.defaultFileName = defaultFileName;
         req.filters = {
             {L"PNG Image (*.png)", L"*.png"},
             {L"All Files (*.*)", L"*.*"},

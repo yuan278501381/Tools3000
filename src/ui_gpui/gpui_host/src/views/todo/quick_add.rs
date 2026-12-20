@@ -23,8 +23,10 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use tools3000_todo_engine::{
-    today_iso_date, QuickAddParams, TodoStore, LIST_MY_DAY, LIST_TASKS,
+    parse_natural_todo_at, parse_natural_todo_now, today_iso_date, QuickAddParams, TodoStore,
+    LIST_MY_DAY, LIST_TASKS,
 };
+use super::ai_panel::render_nlp_preview_chips;
 use tools3000_win32_shell::{
     apply_window_rect_two_stage, force_foreground_window, is_ime_composing,
     probe_backdrop_capabilities, window_dpi_scale,
@@ -86,7 +88,7 @@ impl QuickAddTarget {
     }
 }
 
-/// 纯函数：根据输入标题、目标清单及快捷开关构造 `QuickAddParams`（空标题返回 `None`）
+/// 纯函数：根据输入标题、目标清单、快捷开关及 0ms 离线自然语言解析构造 `QuickAddParams`（空标题返回 `None`）
 pub fn build_quick_add_params(
     raw_title: &str,
     target: &QuickAddTarget,
@@ -94,29 +96,48 @@ pub fn build_quick_add_params(
     important: bool,
     today_iso: &str,
 ) -> Option<QuickAddParams> {
-    let title = raw_title
+    let normalized = raw_title
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .trim()
         .to_string();
-    if title.is_empty() {
+    if normalized.is_empty() {
         return None;
     }
+    let anchor = chrono::NaiveDate::parse_from_str(today_iso.trim(), "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.and_hms_opt(9, 0, 0))
+        .and_then(|ndt| chrono::TimeZone::from_local_datetime(&chrono::Local, &ndt).earliest())
+        .unwrap_or_else(chrono::Local::now);
+    let parsed = parse_natural_todo_at(&normalized, anchor, &[]);
+    let title = if parsed.clean_title.trim().is_empty() {
+        normalized
+    } else {
+        parsed.clean_title
+    };
     let (list_id, in_my_day) = match target {
         QuickAddTarget::MyDay => (LIST_TASKS.to_string(), true),
         QuickAddTarget::Tasks => (LIST_TASKS.to_string(), false),
         QuickAddTarget::CustomList { id, .. } => (id.clone(), false),
     };
+    let due_date = if !parsed.due_date.is_empty() {
+        parsed.due_date
+    } else if due_today {
+        today_iso.trim().to_string()
+    } else {
+        String::new()
+    };
     Some(QuickAddParams {
         title,
         list_id,
-        in_my_day,
-        important,
-        due_date: if due_today {
-            today_iso.trim().to_string()
-        } else {
-            String::new()
-        },
+        in_my_day: in_my_day || parsed.in_my_day,
+        important: important || parsed.important,
+        due_date,
+        reminder_at: parsed.reminder_at,
+        recurrence: parsed.recurrence,
+        recurrence_interval: parsed.recurrence_interval.max(1),
+        recurrence_weekdays: parsed.recurrence_weekdays,
+        extra_tags: parsed.tags,
         ..Default::default()
     })
 }
@@ -295,7 +316,7 @@ impl TodoQuickAddView {
             &title_input,
             window,
             |this, _state, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) && this.error_notice.is_some() {
+                if matches!(ev, InputEvent::Change) {
                     this.error_notice = None;
                     cx.notify();
                 }
@@ -419,7 +440,32 @@ impl TodoQuickAddView {
 
     fn submit_task(&mut self, keep_open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.title_input.read(cx).value().to_string();
-        let target = self.current_target().clone();
+        let known_lists: Vec<String> = self
+            .targets
+            .iter()
+            .filter_map(|t| match t {
+                QuickAddTarget::CustomList { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let parsed_live = parse_natural_todo_now(&raw, &known_lists);
+        let mut target = self.current_target().clone();
+        if let Some(hint) = parsed_live.target_list_name.as_deref() {
+            let h_low = hint.trim().to_ascii_lowercase();
+            if h_low == "my_day" || hint.trim() == "我的一天" {
+                target = QuickAddTarget::MyDay;
+            } else if h_low == "tasks" || h_low == "inbox" || hint.trim() == "收集箱" {
+                target = QuickAddTarget::Tasks;
+            } else if let Some(found) = self.targets.iter().find(|t| match t {
+                QuickAddTarget::CustomList { name, .. } => {
+                    name.eq_ignore_ascii_case(hint.trim())
+                        || name.to_ascii_lowercase().contains(&h_low)
+                }
+                _ => false,
+            }) {
+                target = found.clone();
+            }
+        }
         let Some(params) =
             build_quick_add_params(&raw, &target, self.due_today, self.important, &today_iso_date())
         else {
@@ -525,7 +571,24 @@ impl Render for TodoQuickAddView {
 
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         let win11_hw_chrome = probe_backdrop_capabilities().supports_win11_backdrop;
-        let has_text = !self.title_input.read(cx).value().trim().is_empty();
+        let current_raw = self.title_input.read(cx).value().to_string();
+        let has_text = !current_raw.trim().is_empty();
+        let known_lists: Vec<String> = self
+            .targets
+            .iter()
+            .filter_map(|t| match t {
+                QuickAddTarget::CustomList { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let live_nlp = if has_text {
+            Some(parse_natural_todo_now(&current_raw, &known_lists))
+        } else {
+            None
+        };
+        let has_nlp_chips = live_nlp
+            .as_ref()
+            .is_some_and(|p| !p.chips.is_empty() || p.is_ai_command);
         let input_focused = self.title_input.focus_handle(cx).is_focused(window);
         let target = self.current_target().clone();
         let target_label = target.display_label();
@@ -662,19 +725,20 @@ impl Render for TodoQuickAddView {
                             ),
                     ),
             )
-            // 2. 核心单行极速录入区（打开即获焦，支持盲打与语音输入）
+            // 2. 核心单行极速录入区（打开即获焦，支持 0ms 自然语言识别预览胶囊）
             .child(
-                h_dir()
+                v_flex()
                     .flex_1()
                     .w_full()
                     .min_h_0()
                     .px(crate::typography::spx(14.0))
-                    .py(crate::typography::spx(10.0))
-                    .items_center()
+                    .py(crate::typography::spx(if has_nlp_chips { 5.0 } else { 10.0 }))
+                    .gap(crate::typography::spx(4.0))
+                    .justify_center()
                     .child(
                         h_dir()
                             .w_full()
-                            .h(crate::typography::spx(42.0))
+                            .h(crate::typography::spx(if has_nlp_chips { 38.0 } else { 42.0 }))
                             .px(crate::typography::spx(12.0))
                             .gap(crate::typography::spx(9.0))
                             .items_center()
@@ -719,7 +783,10 @@ impl Render for TodoQuickAddView {
                                     add_btn.outline()
                                 }
                             }),
-                    ),
+                    )
+                    .when_some(live_nlp.as_ref().and_then(|p| render_nlp_preview_chips(p, pal)), |col, chips| {
+                        col.child(div().px(crate::typography::spx(2.0)).child(chips))
+                    }),
             )
             .child(flat_divider(pal))
             // 3. 底部轻量快捷一行（目标清单切换 + 今日截止 + 重要星标 + 打开完整待办）
@@ -978,6 +1045,22 @@ mod tests {
         assert_eq!(custom.list_id, "list_work");
         assert!(!custom.in_my_day);
         assert_eq!(custom.due_date, "2026-12-17");
+
+        // 0ms 自然语言识别融合：截止日/提醒/循环/星标/标签自动剥离并落入结构化字段
+        let nlp = build_quick_add_params(
+            "明天下午3点 提醒我每周交周报 ! #办公",
+            &QuickAddTarget::MyDay,
+            false,
+            false,
+            "2026-12-17",
+        )
+        .expect("nlp params");
+        assert_eq!(nlp.due_date, "2026-12-18");
+        assert_eq!(nlp.reminder_at, "2026-12-18 15:00");
+        assert_eq!(nlp.recurrence, tools3000_todo_engine::RecurrenceRule::Weekly);
+        assert!(nlp.important);
+        assert_eq!(nlp.extra_tags, vec!["办公"]);
+        assert!(nlp.title.contains("交周报"));
     }
 
     #[test]

@@ -1536,7 +1536,12 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
         return;
     }
 
-    if (startAuto) {
+    const bool isMemoryBackend = (m_captureBackend && isSyntheticMemoryBackendId(m_captureBackend->info().id));
+    const bool launchWorker = startAuto ||
+        (options.mode == ScrollMode::Manual && options.manualBackgroundPolling &&
+         (!isMemoryBackend || options.forceManualPollForMemoryTest));
+
+    if (launchWorker) {
         m_workerInLoop.store(true, std::memory_order_release);
         m_scrollThread = std::thread([this]() {
             if (isPanCapture()) panCaptureLoop();
@@ -1693,7 +1698,7 @@ void ScrollCapture::autoScrollLoop() {
     bool movedCursorProgrammatically = false;
 
     const bool isMemoryTestBackend =
-        (m_captureBackend && m_captureBackend->info().id == "memory");
+        (m_captureBackend && isSyntheticMemoryBackendId(m_captureBackend->info().id));
 
     auto restoreCursorIfUntouched = [&]() {
         if (!movedCursorProgrammatically || m_options.interactiveHoldAtBottom) return;
@@ -1808,9 +1813,10 @@ void ScrollCapture::autoScrollLoop() {
         }
         bool allowSubDetent = true;
 
-        // 启动瞬间若光标不在选区内部（刚点完截图工具栏按钮必然位于选区外，甚至可能恰好与新弹出的控制栏重合），
-        // 主动将其移至选区内容核心区偏上位置（避开顶部标题栏与底部输入框），避免首帧滚动落空秒停
-        if (!isMemoryTestBackend && m_running.load(std::memory_order_acquire)) {
+        // 启动瞬间仅在自动滚动模式且光标不在选区内部时将其移至选区内容核心区，
+        // 纵向手动模式 (ScrollMode::Manual) 绝不抢夺/瞬移用户正在操作滚动条或滚轮的光标。
+        if (!isMemoryTestBackend && m_running.load(std::memory_order_acquire) &&
+            m_autoScrolling.load(std::memory_order_acquire)) {
             POINT cur{};
             if (GetCursorPos(&cur)) {
                 const int inset = std::min(12, std::min(capW, capH) / 6);

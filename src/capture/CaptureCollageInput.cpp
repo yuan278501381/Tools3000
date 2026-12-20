@@ -5,7 +5,9 @@
 #include "capture/CaptureBindings.h"
 #include <windowsx.h>
 #include "capture/CaptureInputInternal.h"
+#include "capture/CollageEditorWindow.h"
 #include "capture/ShortcutHintOverlay.h"
+#include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 
@@ -22,7 +24,7 @@ bool CaptureInput::updateCollageHoverCursor(POINT point) {
             ? MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST) : nullptr;
         if (!m_collageCrosshair || monitor != m_collageCursorMonitor) {
             const float scale = monitor
-                ? core::dpi::scaleForDpi(core::dpi::effectiveDpiForMonitor(monitor))
+                ? core::WinUtils::getUiScaleForMonitor(monitor)
                 : m_state->dpiScale;
             m_collageCursorMonitor = monitor;
             m_collageCrosshair = getBeautifulCrosshairCursor(scale);
@@ -126,7 +128,7 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
         m_renderer->invalidate();
     };
     const auto perform = [&](int button) {
-        if (c.regions.size() < 2 && (button == 2 || button == 4)) return;
+        if (c.regions.size() < 2 && (button == 2 || button == 4 || button == 7)) return;
         switch (button) {
         case 0:
             c.rejected = c.outputSize(frame, !c.horizontal).empty();
@@ -143,6 +145,29 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
             break;
         }
         case 4: if (m_confirmCb) m_confirmCb({CaptureCompletionAction::Copy}); return;
+        case 6: {
+            if (c.regions.empty() || m_state->frozenScreen.empty()) return;
+            std::vector<cv::Mat> crops;
+            crops.reserve(c.regions.size());
+            const cv::Rect bounds(cv::Point{}, m_state->frozenScreen.size());
+            for (const auto& r : c.regions) {
+                const cv::Rect clipped = r & bounds;
+                if (clipped.width >= 2 && clipped.height >= 2) {
+                    crops.push_back(m_state->frozenScreen(clipped).clone());
+                }
+            }
+            if (crops.empty()) return;
+            const auto initialMode = c.horizontal
+                ? CollageLayoutMode::Horizontal
+                : CollageLayoutMode::Vertical;
+            if (m_cancelCb) m_cancelCb();
+            tools3000::core::MainThreadDispatcher::instance().post(
+                [imgs = std::move(crops), initialMode]() mutable {
+                    CollageEditorWindow::instance().openWithImages(std::move(imgs), initialMode);
+                });
+            return;
+        }
+        case 7: if (m_confirmCb) m_confirmCb({CaptureCompletionAction::Pin}); return;
         default: break;
         }
         refresh();
@@ -222,6 +247,10 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
             perform(3);
         } else if (!c.dragging && c.pressed < 0) {
             const auto down = [](int vk){ return (GetKeyState(vk)&0x8000)!=0; };
+            if (key == VK_SPACE && !ctrl && !down(VK_SHIFT) && !down(VK_MENU) && !down(VK_LWIN) && !down(VK_RWIN)) {
+                perform(6);
+                return true;
+            }
             if (auto* cmd = bindings::match(bindings::Scope::Collage,key,ctrl,down(VK_SHIFT),
                     down(VK_MENU),down(VK_LWIN)||down(VK_RWIN))) {
                 if (cmd->id=="join.axis") perform(0);

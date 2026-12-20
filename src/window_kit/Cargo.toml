@@ -1,9 +1,9 @@
 [package]
 name = "tools3000_window_kit"
-version = "1.7.11"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 description = "Tools3000 native standalone Windows window management engine (Quick Switch, SnapZones, Workspaces, Always-on-Top, Opacity, Alt+Drag, Focus Border, Multi-Monitor & Tray)"
-license = "GPL-3.0-only"
+license.workspace = true
 
 [[bin]]
 name = "Tools3000_WindowKit"
@@ -65,10 +65,3 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
-
-[profile.release]
-opt-level = "z"
-lto = "thin"
-codegen-units = 16
-panic = "abort"
-strip = true

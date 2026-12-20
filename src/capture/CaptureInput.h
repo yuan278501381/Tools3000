@@ -12,6 +12,8 @@
 
 namespace tools3000::capture {
 
+enum class ScrollMode;
+
 class CaptureInput {
 public:
     void initialize(HWND hwnd, CaptureState& state, CaptureRenderer& renderer,
@@ -29,6 +31,7 @@ public:
     void openDropdownMenu(DropdownType type, const D2D1_RECT_F& anchorRect);
     void commitDropdownSelection(DropdownType type, int id);
     void executeToolbarCommand(const ToolbarButton& button, bool pointerClick = false);
+    void launchScrollCaptureWithMode(ScrollMode mode);
     void updateHoverCursor(POINT point);
     bool applyHistoryRegionSelection(HWND hwnd, bool stepNewer);
     bool applyExplicitRegionSelection(HWND hwnd, const RECT& rawScreenRect, const std::string& labelUtf8 = {});
@@ -111,6 +114,7 @@ private:
     void updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isAnyDragActive);
     void handleHoverMenuTimer(HWND hwnd);
     void cancelHoverMenuTimers(HWND hwnd) noexcept;
+    void syncDpiToCurrentSelectionMonitor(HWND hwnd, bool resetToolbarAnchor);
     D2D1_RECT_F currentSelectionRect() const;
 
     LRESULT handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

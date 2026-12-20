@@ -458,3 +458,160 @@ pub(super) fn compose_backend_query(
         base
     }
 }
+
+/// 判定用户是否在综合「全部」视图中关闭了全盘文件与文件夹结果且默认检索模式非正文全文
+pub(super) fn is_file_service_disabled_in_all_view(settings: &SearchUserSettings) -> bool {
+    let dis_folder = settings
+        .disabled_result_types
+        .iter()
+        .any(|t| t == "folder");
+    let dis_file = settings
+        .disabled_result_types
+        .iter()
+        .any(|t| t == "file");
+    let default_is_content =
+        settings.default_search_mode == "content" || settings.default_search_mode == "both";
+    dis_folder && dis_file && !default_is_content
+}
+
+/// 判定输入是否包含显式文件/全文/快捷方式限定语法或路径分隔符
+pub(super) fn has_explicit_file_service_syntax(query: &str) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains('\\') || trimmed.contains('/') {
+        return true;
+    }
+    let norm = normalize_fullwidth_colon(trimmed).to_ascii_lowercase();
+    const FILE_PREFIXES: &[&str] = &[
+        "content:", "ext:", "folder:", "dir:", "doc:", "pic:", "img:", "image:", "audio:",
+        "code:", "video:", "archive:", "zip:", "lnk:", "shortcut:", "shortcuts:", "快捷方式:",
+        "size:", "dm:", "dc:", "regex:", "r:", "path:", "file:",
+    ];
+    FILE_PREFIXES.iter().any(|pfx| {
+        norm.starts_with(pfx) || norm.contains(&format!(" {pfx}"))
+    })
+}
+
+/// 搜索服务两级惰性唤醒 · 第一级（窗口呼出守卫）：
+/// - 快捷启动页 (`empty_query_show_all == false`) 且空输入时，绝不拉起 `Tools3000_Service.exe`；
+/// - 文件夹+文件全关且非全文模式时，绝不拉起 `Tools3000_Service.exe`；
+/// - 仅当「全部文件」模式、或带有需要扫盘的初始查询/目录作用域/文件分类时才预热唤醒服务。
+pub(super) fn should_warmup_service_on_window_show(
+    settings: &SearchUserSettings,
+    query: &str,
+    has_folder_scope: bool,
+    category: &str,
+    search_mode: &str,
+) -> bool {
+    let trimmed = query.trim();
+    let mode = if category == "content" {
+        "content"
+    } else {
+        canonical_backend_search_mode(search_mode)
+    };
+    if !trimmed.is_empty() || has_folder_scope || category != "all" {
+        return query_requires_file_service(
+            settings,
+            trimmed,
+            trimmed,
+            category,
+            mode,
+            has_folder_scope,
+            trimmed.starts_with('=') || trimmed.starts_with('\u{FF1D}'),
+        );
+    }
+    settings.empty_query_show_all && !is_file_service_disabled_in_all_view(settings)
+}
+
+/// 搜索服务两级惰性唤醒 · 第二级（查询路由守卫）：
+/// 判定当前查询是否必须唤醒跨进程全盘文件索引服务 `Tools3000_Service.exe`。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn query_requires_file_service(
+    settings: &SearchUserSettings,
+    raw_query: &str,
+    backend_query: &str,
+    category: &str,
+    mode: &str,
+    has_folder_scope: bool,
+    is_explicit_calc: bool,
+) -> bool {
+    if is_explicit_calc {
+        return false;
+    }
+    if has_folder_scope || is_effective_content_search(backend_query, category, mode) {
+        return true;
+    }
+    if is_local_only_prefix_query(raw_query, category) {
+        return false;
+    }
+    if category != "all" {
+        return true;
+    }
+    if has_explicit_file_service_syntax(raw_query) {
+        return true;
+    }
+    if backend_query.trim().is_empty() {
+        return settings.empty_query_show_all && !is_file_service_disabled_in_all_view(settings);
+    }
+    !is_file_service_disabled_in_all_view(settings)
+}
+
+/// 判定状态栏是否应呈现透明的「文件索引待机 · 按需启动」徽章
+#[allow(clippy::too_many_arguments)]
+pub(super) fn is_service_standby_state(
+    ipc_online: bool,
+    db_stats_loaded: bool,
+    total_indexed_display: u64,
+    service_initializing: bool,
+    searching: bool,
+    rebuilding_index: bool,
+    db_indexing: bool,
+    db_rebuild_in_progress: bool,
+) -> bool {
+    ipc_online
+        && !db_stats_loaded
+        && total_indexed_display == 0
+        && !service_initializing
+        && !searching
+        && !rebuilding_index
+        && !db_indexing
+        && !db_rebuild_in_progress
+}
+
+#[cfg(test)]
+mod lazy_service_tests {
+    use super::*;
+
+    #[test]
+    fn two_stage_lazy_activation_skips_service_for_start_page_and_disabled_files() {
+        let mut s = SearchUserSettings::default();
+        // 0. 资源管理器直接打字接管默认严格关闭，100% 保留系统原生首字母定位
+        assert!(!s.explorer_type_to_search);
+        // 1. 默认配置（全部文件 + 文件/文件夹均开启）：开窗即预热，100% 兼容既有契约
+        s.empty_query_show_all = true;
+        assert!(should_warmup_service_on_window_show(&s, "", false, "all", "name"));
+
+        // 2. 启动页设为「快捷启动页」：开窗绝不唤醒服务，但用户键入文件关键词时按需唤醒
+        s.empty_query_show_all = false;
+        assert!(!should_warmup_service_on_window_show(&s, "", false, "all", "name"));
+        assert!(query_requires_file_service(&s, "report", "report", "all", "name", false, false));
+        // 显式计算器算式不唤醒服务
+        assert!(!query_requires_file_service(&s, "=1+2", "=1+2", "all", "name", false, true));
+
+        // 3. 关闭「文件夹」与「文件」（纯启动器模式）：即使设为全部文件、即使打字搜 chrome，也绝不唤醒服务
+        s.empty_query_show_all = true;
+        s.disabled_result_types = vec!["folder".into(), "file".into()];
+        assert!(is_file_service_disabled_in_all_view(&s));
+        assert!(!should_warmup_service_on_window_show(&s, "", false, "all", "name"));
+        assert!(!query_requires_file_service(&s, "chrome", "chrome", "all", "name", false, false));
+
+        // 4. 即便处于纯启动器模式，用户主动点「文档」分类或手打 ext:/content: 时仍精准按需唤醒服务
+        assert!(query_requires_file_service(&s, "budget", "doc: budget", "doc", "name", false, false));
+        assert!(query_requires_file_service(&s, "ext:pdf", "ext:pdf", "all", "name", false, false));
+        assert!(query_requires_file_service(&s, "content:hello", "content:hello", "all", "name", false, false));
+        assert!(query_requires_file_service(&s, "readme", "readme", "all", "content", false, false));
+        assert!(query_requires_file_service(&s, "", "", "all", "name", true, false));
+    }
+}

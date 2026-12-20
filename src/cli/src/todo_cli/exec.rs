@@ -14,8 +14,8 @@ use super::{
 use crate::constants::EXIT_OK;
 use crate::json::JsonValue;
 use crate::todo_store::{
-    resolve_todo_data_dir, truncate_single_line, AddTaskRequest, CliTodoStore, NoteMutation,
-    TaskQueryFilter, TodoStoreError, UpdateTaskPatch,
+    resolve_todo_data_dir, truncate_single_line, AddTaskRequest, CliTodoStore, LedgerReportRequest,
+    NoteMutation, TaskQueryFilter, TodoStoreError, UpdateTaskPatch,
 };
 use std::fs;
 use std::io::{self, Read};
@@ -148,6 +148,7 @@ pub fn execute_todo_command(args: &[String], stdin_override: Option<&str>) -> To
                 smart.insert("all", JsonValue::Int(counts.all_active as i64));
                 smart.insert("tasks", JsonValue::Int(counts.tasks_inbox as i64));
                 smart.insert("completed", JsonValue::Int(counts.completed as i64));
+                smart.insert("attention", JsonValue::Int(counts.attention as i64));
 
                 let group_arr: Vec<JsonValue> = groups
                     .iter()
@@ -175,11 +176,12 @@ pub fn execute_todo_command(args: &[String], stdin_override: Option<&str>) -> To
                     store.data_dir().display()
                 ));
                 out.push_str(&format!(
-                    "  my_day={:<4} important={:<4} planned={:<4} assigned={:<4} all={:<4} tasks={:<4} completed={}\n",
+                    "  my_day={:<4} important={:<4} planned={:<4} assigned={:<4} attention={:<4} all={:<4} tasks={:<4} completed={}\n",
                     counts.my_day,
                     counts.important,
                     counts.planned,
                     counts.assigned,
+                    counts.attention,
                     counts.all_active,
                     counts.tasks_inbox,
                     counts.completed
@@ -326,6 +328,7 @@ pub fn execute_todo_command(args: &[String], stdin_override: Option<&str>) -> To
         TodoSubcommand::ListTasks {
             view,
             status,
+            work_state,
             tag,
             query,
             limit,
@@ -333,6 +336,7 @@ pub fn execute_todo_command(args: &[String], stdin_override: Option<&str>) -> To
             let filter = TaskQueryFilter {
                 view,
                 status,
+                work_state,
                 tag,
                 query,
                 limit,
@@ -723,6 +727,73 @@ pub fn execute_todo_command(args: &[String], stdin_override: Option<&str>) -> To
                 }
             }
         },
+        TodoSubcommand::Report {
+            id,
+            step,
+            kind,
+            actor,
+            summary,
+            detail,
+            artifacts,
+            step_done,
+            resolve,
+            notify,
+        } => {
+            let req = LedgerReportRequest {
+                step_ref: step,
+                kind,
+                actor,
+                summary,
+                detail,
+                artifacts,
+                mark_step_done: step_done,
+                resolve_entry_ref: resolve,
+            };
+            match store.report_task_ledger(&id, req) {
+                Ok(res) => {
+                    if parsed.json {
+                        let mut root = JsonValue::object();
+                        root.insert("success", JsonValue::Bool(true));
+                        root.insert(
+                            "work_state",
+                            JsonValue::String(res.task.work_state.as_str().to_string()),
+                        );
+                        root.insert("entry", res.entry.to_json());
+                        root.insert(
+                            "resolved_entry_id",
+                            match res.resolved_entry_id {
+                                Some(rid) => JsonValue::String(rid),
+                                None => JsonValue::Null,
+                            },
+                        );
+                        root.insert("notify_requested", JsonValue::Bool(notify));
+                        root.insert("task", store.task_detail_to_json(&res.task));
+                        ok_json(&root)
+                    } else {
+                        let step_part = if res.entry.step_title_snapshot.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" step=\"{}\"", res.entry.step_title_snapshot)
+                        };
+                        let res_part = match &res.resolved_entry_id {
+                            Some(rid) => format!(" resolved={}", rid),
+                            None => String::new(),
+                        };
+                        ok_text(format!(
+                            "[OK] Reported [{}] {} on task {} (work_state={}{}{}): {}\n",
+                            res.entry.kind.as_str().to_ascii_uppercase(),
+                            res.entry.id,
+                            res.task.id,
+                            res.task.work_state.as_str(),
+                            step_part,
+                            res_part,
+                            truncate_single_line(&res.entry.summary, 80)
+                        ))
+                    }
+                }
+                Err(err) => emit_store_error(&err, parsed.json),
+            }
+        }
         TodoSubcommand::Delete { id } => match store.delete_task(&id) {
             Ok(removed) => {
                 if parsed.json {
@@ -752,6 +823,7 @@ pub fn execute_todo_command(args: &[String], stdin_override: Option<&str>) -> To
                 smart.insert("all", JsonValue::Int(st.smart_counts.all_active as i64));
                 smart.insert("tasks", JsonValue::Int(st.smart_counts.tasks_inbox as i64));
                 smart.insert("completed", JsonValue::Int(st.smart_counts.completed as i64));
+                smart.insert("attention", JsonValue::Int(st.smart_counts.attention as i64));
 
                 let mut root = JsonValue::object();
                 root.insert("success", JsonValue::Bool(true));
@@ -785,11 +857,12 @@ pub fn execute_todo_command(args: &[String], stdin_override: Option<&str>) -> To
                     st.steps_total
                 ));
                 out.push_str(&format!(
-                    "  Smart Views: my_day={}  important={}  planned={}  assigned={}  all={}  tasks={}  completed={}\n",
+                    "  Smart Views: my_day={}  important={}  planned={}  assigned={}  attention={}  all={}  tasks={}  completed={}\n",
                     st.smart_counts.my_day,
                     st.smart_counts.important,
                     st.smart_counts.planned,
                     st.smart_counts.assigned,
+                    st.smart_counts.attention,
                     st.smart_counts.all_active,
                     st.smart_counts.tasks_inbox,
                     st.smart_counts.completed

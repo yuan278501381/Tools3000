@@ -1309,6 +1309,16 @@ void resizeFreehandEffect(MarkupElement& element, int dx, int dy, HitArea handle
 
 class MosaicHandler : public DefaultBoxHandler {
 public:
+    void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            const int hw = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 4);
+            HandleGeometry::renderFreehandPathHandles(
+                canvas, element.penPoints, cv::Scalar(246, 130, 59), hw, element.dpiScale);
+            return;
+        }
+        DefaultBoxHandler::renderActiveHandles(canvas, element);
+    }
+
     cv::Rect getBoundingBox(const MarkupElement& element) const override {
         if (element.isFreehandMask && !element.penPoints.empty()) {
             return computeFreehandEffectBox(element);
@@ -1418,6 +1428,16 @@ public:
 
 class BlurHandler : public DefaultBoxHandler {
 public:
+    void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            const int hw = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 4);
+            HandleGeometry::renderFreehandPathHandles(
+                canvas, element.penPoints, cv::Scalar(246, 130, 59), hw, element.dpiScale);
+            return;
+        }
+        DefaultBoxHandler::renderActiveHandles(canvas, element);
+    }
+
     cv::Rect getBoundingBox(const MarkupElement& element) const override {
         if (element.isFreehandMask && !element.penPoints.empty()) {
             return computeFreehandEffectBox(element);
@@ -2419,7 +2439,12 @@ public:
         const int focusOuterR = (std::max)(7, static_cast<int>(std::lround(7.0f * sqrtDpi)));
         const int focusInnerR = (std::max)(2, static_cast<int>(std::lround(2.0f * sqrtDpi)));
         const cv::Rect lensBox = getBoundingBox(element);
-        HandleGeometry::renderBoxHandles(canvas, lensBox, activeBlue, boxHandleR);
+        if (element.numberShape == NumberBadgeShape::Circle) {
+            HandleGeometry::renderEllipseHandles(
+                canvas, lensBox, 0.0f, activeBlue, boxHandleR, element.dpiScale, /*enableRotateHandle=*/false);
+        } else {
+            HandleGeometry::renderBoxHandles(canvas, lensBox, activeBlue, boxHandleR);
+        }
 
         // 绘制取景源靶心手柄（同心时位于右上弧线供一键拉出旁路放大，分离时位于被放大源正中心）
         const cv::Point focusPt = computeFocusHandlePoint(element);
@@ -3022,6 +3047,18 @@ public:
 
 class SpotlightHandler : public DefaultBoxHandler {
 public:
+    void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        if (element.spotlightEllipse) {
+            const cv::Rect bbox = getBoundingBox(element);
+            const int hw = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 4);
+            HandleGeometry::renderEllipseHandles(
+                canvas, bbox, element.rotationDeg, cv::Scalar(246, 130, 59), hw,
+                element.dpiScale, element.supportsRotation());
+            return;
+        }
+        DefaultBoxHandler::renderActiveHandles(canvas, element);
+    }
+
     static void appendElementMask(cv::Mat& unionMask, const MarkupElement& element) {
         const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);
         const int rawY1 = (std::min)(element.startPt.y, element.endPt.y);
@@ -3546,6 +3583,16 @@ public:
 
 class InpaintHandler : public DefaultBoxHandler {
 public:
+    void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            const int hw = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 4);
+            HandleGeometry::renderFreehandPathHandles(
+                canvas, element.penPoints, cv::Scalar(246, 130, 59), hw, element.dpiScale);
+            return;
+        }
+        DefaultBoxHandler::renderActiveHandles(canvas, element);
+    }
+
     cv::Rect getBoundingBox(const MarkupElement& element) const override {
         if (element.isFreehandMask && !element.penPoints.empty()) {
             return computeFreehandEffectBox(element);

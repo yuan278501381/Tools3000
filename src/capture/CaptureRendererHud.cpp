@@ -1359,13 +1359,17 @@ void CaptureRenderer::updateShortcutHintAvoidance(const CaptureState& state) {
 }
 
 bool CaptureRenderer::sampleScreenColor(int x, int y, int& r, int& g, int& b, CaptureState& state) const {
-    if (state.frozenScreen.empty()) return false;
-    if (x < 0 || y < 0 || x >= state.frozenScreen.cols || y >= state.frozenScreen.rows) return false;
-    if (state.frozenScreen.channels() == 4) {
-        const cv::Vec4b& px = state.frozenScreen.at<cv::Vec4b>(y, x);
+    const cv::Mat& base = state.activeBaseImage();
+    if (base.empty()) return false;
+    const POINT org = state.activeBaseOrigin();
+    const int lx = x - org.x;
+    const int ly = y - org.y;
+    if (lx < 0 || ly < 0 || lx >= base.cols || ly >= base.rows) return false;
+    if (base.channels() == 4) {
+        const cv::Vec4b& px = base.at<cv::Vec4b>(ly, lx);
         b = px[0]; g = px[1]; r = px[2];
-    } else if (state.frozenScreen.channels() == 3) {
-        const cv::Vec3b& px = state.frozenScreen.at<cv::Vec3b>(y, x);
+    } else if (base.channels() == 3) {
+        const cv::Vec3b& px = base.at<cv::Vec3b>(ly, lx);
         b = px[0]; g = px[1]; r = px[2];
     } else {
         return false;
@@ -2001,8 +2005,9 @@ void CaptureRenderer::renderLongImageStudio(CaptureState& state) {
 void CaptureRenderer::render(CaptureState& state) {
     if (!m_renderTarget && m_hwnd && IsWindow(m_hwnd)) {
         if (!createRenderResources(state)) return;
-        if (!state.frozenScreen.empty()) {
-            updateScreenBitmap(state.frozenScreen);
+        const cv::Mat& activeImg = state.activeBaseImage();
+        if (!activeImg.empty()) {
+            updateScreenBitmap(activeImg);
         }
         if (state.historyMode) {
             updateHistoryBitmap(state);
@@ -2015,19 +2020,28 @@ void CaptureRenderer::render(CaptureState& state) {
         if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             LOG_WARN("CaptureRenderer: EndDraw device lost (hr=0x{:08X}), scheduling target recovery", static_cast<uint32_t>(hr));
             const HWND savedHwnd = m_hwnd;
+            const bool savedLayered = m_useLayeredDcTarget;
             releaseWindowResources();
             m_hwnd = savedHwnd;
+            m_useLayeredDcTarget = savedLayered;
             m_markupCacheDirty = true;
             m_needsRender = true;
-            if (m_hwnd && IsWindow(m_hwnd)) {
-                InvalidateRect(m_hwnd, nullptr, FALSE);
-            }
+            invalidate();
         }
     };
 
     applyThemeColors();
-    m_renderTarget->BeginDraw();
-    m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
+    if (m_useLayeredDcTarget) {
+        if (!beginLayeredFrame(state)) return;
+    } else {
+        m_lastFloatingToastRect = {};
+        m_renderTarget->BeginDraw();
+        m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
+    }
+
+    auto finishFrame = [&]() {
+        recoverFromDeviceLoss(m_useLayeredDcTarget ? commitLayeredFrame(state) : m_renderTarget->EndDraw());
+    };
 
     const FloatingGlassBar::GlassBackdropContext glassBackdropCtx{
         m_d2dFactory.Get(),
@@ -2134,18 +2148,20 @@ void CaptureRenderer::render(CaptureState& state) {
         return;
     }
 
-    // 绘制冻结的屏幕（单纹理快路径或超宽多 4K / 8192 上限显卡二维瓦片回退）
-    if (m_screenBitmap) {
-        auto size = m_renderTarget->GetSize();
-        m_renderTarget->DrawBitmap(m_screenBitmap.Get(),
-                                   D2D1::RectF(0, 0, size.width, size.height));
-    } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
-        auto size = m_renderTarget->GetSize();
-        const D2D1_RECT_F fullDst = D2D1::RectF(0.0f, 0.0f, size.width, size.height);
-        const D2D1_RECT_F fullSrc = D2D1::RectF(
-            0.0f, 0.0f, static_cast<float>(m_screenTilesW), static_cast<float>(m_screenTilesH));
-        drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
-                        fullDst, fullSrc, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    // 绘制冻结的屏幕（单纹理快路径或超宽多 4K / 8192 上限显卡二维瓦片回退；非模态贴图编辑保持桌面 100% 透明不铺底）
+    if (!state.modelessPinEdit) {
+        if (m_screenBitmap) {
+            auto size = m_renderTarget->GetSize();
+            m_renderTarget->DrawBitmap(m_screenBitmap.Get(),
+                                       D2D1::RectF(0, 0, size.width, size.height));
+        } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
+            auto size = m_renderTarget->GetSize();
+            const D2D1_RECT_F fullDst = D2D1::RectF(0.0f, 0.0f, size.width, size.height);
+            const D2D1_RECT_F fullSrc = D2D1::RectF(
+                0.0f, 0.0f, static_cast<float>(m_screenTilesW), static_cast<float>(m_screenTilesH));
+            drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
+                            fullDst, fullSrc, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
     }
 
     state.loupeHudRect = D2D1::RectF(0, 0, 0, 0);
@@ -2164,7 +2180,11 @@ void CaptureRenderer::render(CaptureState& state) {
         float y2 = static_cast<float>(std::max(state.dragStart.y, state.dragEnd.y));
 
         D2D1_RECT_F selRect = D2D1::RectF(x1, y1, x2, y2);
-        drawDimOverlay(selRect, state);
+        if (state.modelessPinEdit) {
+            drawModelessPinBackdrop(selRect, state);
+        } else {
+            drawDimOverlay(selRect, state);
+        }
         if (state.beautyShell.enabled && state.mode != OverlayMode::RecordRegion) {
             drawBeautyShellPreview(selRect, state);
         }
@@ -2181,7 +2201,11 @@ void CaptureRenderer::render(CaptureState& state) {
         float y2 = static_cast<float>(std::max(state.dragStart.y, state.dragEnd.y));
 
         D2D1_RECT_F selRect = D2D1::RectF(x1, y1, x2, y2);
-        drawDimOverlay(selRect, state);
+        if (state.modelessPinEdit) {
+            drawModelessPinBackdrop(selRect, state);
+        } else {
+            drawDimOverlay(selRect, state);
+        }
 
         // 如果启用了美化外壳模式，必须在标注之前绘制底板与圆角原图，作为底层画布，绝不可覆盖标注！
         if (state.beautyShell.enabled && state.mode != OverlayMode::RecordRegion) {
@@ -2448,7 +2472,7 @@ void CaptureRenderer::render(CaptureState& state) {
     // 渲染微晶浮层数值反馈 (Toast)
     drawFloatingToast(state);
 
-    recoverFromDeviceLoss(m_renderTarget->EndDraw());
+    finishFrame();
 }
 
 void CaptureRenderer::drawRecordModeDock(CaptureState& state) {

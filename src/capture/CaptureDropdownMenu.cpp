@@ -1205,6 +1205,29 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
             break;
         }
 
+        case DropdownType::ScrollCaptureMode: {
+            const bool autoStart = tools3000::core::ConfigManager::instance().get<bool>("/capture/scrollAutoStart", true);
+            state.dropdownMenu.items = {
+                { 10,
+                  tools3000::core::trWCstrFor(isZh, L"纵向自动滚动", L"Vertical Auto-Scroll"),
+                  tools3000::core::trWCstrFor(isZh, L"网页/文档", L"Web / Docs"),
+                  autoStart },
+                { 11,
+                  tools3000::core::trWCstrFor(isZh, L"纵向手动（滚轮 / 方向键）", L"Vertical Manual (Wheel / Keys)"),
+                  tools3000::core::trWCstrFor(isZh, L"防误缩放", L"No Auto-Wheel"),
+                  !autoStart },
+                { 12,
+                  tools3000::core::trWCstrFor(isZh, L"横向长截图", L"Horizontal Scroll"),
+                  tools3000::core::trWCstrFor(isZh, L"宽表格", L"Wide Tables"),
+                  false },
+                { 13,
+                  tools3000::core::trWCstrFor(isZh, L"全向自由拼接", L"Omni-Directional Pan"),
+                  tools3000::core::trWCstrFor(isZh, L"地图/画布", L"Maps / Canvas"),
+                  false },
+            };
+            break;
+        }
+
         default:
             break;
     }

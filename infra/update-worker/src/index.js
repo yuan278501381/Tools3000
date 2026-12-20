@@ -2406,6 +2406,299 @@ async function handleFeedbackAssetGet(request, pathname, env, ctx) {
   return new Response(decoded.bytes, { status: 200, headers });
 }
 
+export const FEEDBACK_STATUS_MAX_IDS = 20;
+export const FEEDBACK_STATUS_CACHE_TTL_SEC = 300;
+const FEEDBACK_STATUS_REPLY_MAX_CHARS = 280;
+const FEEDBACK_STATUS_ID_RE = /^[1-9]\d{0,6}$/;
+const FEEDBACK_MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+/**
+ * 严格解析 `/v1/feedback/status?ids=...` 中的公开 Issue 编号集合：
+ * 仅允许正整数、自动去重并升序排序（提高边缘缓存命中率），单次最多 20 条。
+ */
+export function parseFeedbackStatusIds(rawIds) {
+  if (typeof rawIds !== 'string' || !rawIds.trim()) {
+    return [];
+  }
+  const unique = new Set();
+  for (const part of rawIds.split(',')) {
+    const token = part.trim();
+    if (!FEEDBACK_STATUS_ID_RE.test(token)) {
+      continue;
+    }
+    const num = Number.parseInt(token, 10);
+    if (Number.isSafeInteger(num) && num > 0) {
+      unique.add(num);
+    }
+    if (unique.size >= FEEDBACK_STATUS_MAX_IDS) {
+      break;
+    }
+  }
+  return [...unique].sort((a, b) => a - b);
+}
+
+/**
+ * 将 GitHub Issue 评论 Markdown 提炼为简洁、零 Emoji 的纯文本摘要，便于桌面端卡片回显。
+ */
+export function summarizeFeedbackReplyBody(rawBody, maxChars = FEEDBACK_STATUS_REPLY_MAX_CHARS) {
+  if (typeof rawBody !== 'string' || !rawBody.trim()) {
+    return '';
+  }
+  let text = rawBody
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/^[ \t]*>+[ \t]?/gm, '')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) {
+    return '';
+  }
+  const limit = Math.max(32, Number(maxChars) || FEEDBACK_STATUS_REPLY_MAX_CHARS);
+  if (text.length > limit) {
+    text = `${text.slice(0, limit - 3).trimEnd()}...`;
+  }
+  return text;
+}
+
+function isBotComment(comment) {
+  const user = comment && typeof comment === 'object' ? comment.user : null;
+  const login = typeof user?.login === 'string' ? user.login.trim().toLowerCase() : '';
+  const userType = typeof user?.type === 'string' ? user.type.trim().toLowerCase() : '';
+  if (userType === 'bot') {
+    return true;
+  }
+  return login.endsWith('[bot]') || login === 'github-actions';
+}
+
+/**
+ * 从 GitHub Issue 评论列表中筛选最具价值的最新人类回复：
+ * 1. 自动过滤自动分流/CI Bot 评论；
+ * 2. 优先取最新的项目维护者（OWNER / MEMBER / COLLABORATOR）回复；
+ * 3. 若尚无维护者回复，回退取最新一条非 Bot 社区用户回复。
+ */
+export function pickLatestHumanReply(comments, ownerLogin = DEFAULT_OWNER) {
+  if (!Array.isArray(comments) || comments.length === 0) {
+    return null;
+  }
+  const ownerLower = String(ownerLogin || DEFAULT_OWNER).trim().toLowerCase();
+  let latestMaintainer = null;
+  let latestHuman = null;
+
+  for (let i = comments.length - 1; i >= 0; i--) {
+    const item = comments[i];
+    if (!item || typeof item !== 'object' || isBotComment(item)) {
+      continue;
+    }
+    const summary = summarizeFeedbackReplyBody(item.body || '');
+    if (!summary) {
+      continue;
+    }
+    const author = typeof item.user?.login === 'string' ? item.user.login.trim() : '';
+    const assoc = typeof item.author_association === 'string'
+      ? item.author_association.trim().toUpperCase()
+      : '';
+    const isMaintainer = FEEDBACK_MAINTAINER_ASSOCIATIONS.has(assoc)
+      || (author !== '' && author.toLowerCase() === ownerLower);
+    const createdAt = typeof item.updated_at === 'string' && item.updated_at
+      ? item.updated_at
+      : (typeof item.created_at === 'string' ? item.created_at : '');
+
+    const candidate = {
+      author,
+      isMaintainer,
+      body: summary,
+      createdAt,
+    };
+    if (!latestHuman) {
+      latestHuman = candidate;
+    }
+    if (isMaintainer) {
+      latestMaintainer = candidate;
+      break;
+    }
+  }
+
+  return latestMaintainer || latestHuman;
+}
+
+/**
+ * 零 PII 只读反馈进度批量查询：按公开 Issue 编号聚合作者回复与关闭状态，
+ * 优先走边缘缓存（5 分钟），避免免登录客户端直接触发 GitHub 匿名限流。
+ */
+export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl = fetch) {
+  const ids = parseFeedbackStatusIds(url.searchParams.get('ids') || '');
+  if (ids.length === 0) {
+    return jsonResponse({ ok: false, error: 'invalid_ids' }, 400, {
+      'access-control-allow-origin': '*',
+    });
+  }
+
+  const normalizedKey = ids.join(',');
+  const useEdgeCache = fetchImpl === fetch && typeof caches !== 'undefined' && caches.default;
+  const cacheReq = useEdgeCache
+    ? new Request(`https://api.tools3000.org/__internal/feedback-status-v1?ids=${normalizedKey}`)
+    : null;
+
+  if (useEdgeCache && cacheReq) {
+    const hit = await caches.default.match(cacheReq);
+    if (hit) {
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: hit.status, headers: hit.headers });
+      }
+      return hit;
+    }
+  }
+
+  const owner = (env && env.GITHUB_OWNER) || DEFAULT_OWNER;
+  const repo = (env && env.GITHUB_REPO) || DEFAULT_REPO;
+  const token = (env && (env.FEEDBACK_GITHUB_TOKEN || env.GITHUB_TOKEN)) || '';
+  const ghHeaders = {
+    'User-Agent': 'Tools3000-Feedback-Status/1.0',
+    'Accept': 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (token) {
+    ghHeaders.Authorization = `Bearer ${token}`;
+  }
+
+  const items = {};
+  let upstreamFailures = 0;
+  let rateLimited = false;
+  const concurrency = 4;
+
+  const fetchSingleIssue = async (issueNumber) => {
+    let issueResp;
+    try {
+      issueResp = await fetchImpl(
+        `https://api.github.com/repos/${owner}/${repo}/issues/${issueNumber}`,
+        { method: 'GET', headers: ghHeaders }
+      );
+    } catch {
+      upstreamFailures += 1;
+      return;
+    }
+
+    if (issueResp.status === 404 || issueResp.status === 410) {
+      return;
+    }
+    if (issueResp.status === 403 || issueResp.status === 429) {
+      rateLimited = true;
+      upstreamFailures += 1;
+      return;
+    }
+    if (!issueResp.ok) {
+      upstreamFailures += 1;
+      return;
+    }
+
+    let issue;
+    try {
+      issue = await issueResp.json();
+    } catch {
+      upstreamFailures += 1;
+      return;
+    }
+
+    // 严格忽略 Pull Request，仅聚合真实 Issue
+    if (!issue || typeof issue !== 'object' || issue.pull_request) {
+      return;
+    }
+
+    const commentsCount = Number.isFinite(Number(issue.comments))
+      ? Math.max(0, Number(issue.comments))
+      : 0;
+    let latestReply = null;
+
+    if (commentsCount > 0) {
+      const perPage = 30;
+      const lastPage = Math.max(1, Math.ceil(commentsCount / perPage));
+      try {
+        const commentsResp = await fetchImpl(
+          `https://api.github.com/repos/${owner}/${repo}/issues/${issueNumber}/comments?per_page=${perPage}&page=${lastPage}`,
+          { method: 'GET', headers: ghHeaders }
+        );
+        if (commentsResp.ok) {
+          const commentsData = await commentsResp.json();
+          latestReply = pickLatestHumanReply(commentsData, owner);
+        }
+      } catch {
+        // 评论拉取失败不影响主状态返回
+      }
+    }
+
+    const issueUrl = (typeof issue.html_url === 'string' && issue.html_url.startsWith('https://github.com/'))
+      ? issue.html_url
+      : `https://github.com/${owner}/${repo}/issues/${issueNumber}`;
+    const labels = Array.isArray(issue.labels)
+      ? issue.labels
+        .map((l) => (typeof l === 'string' ? l : (l && typeof l.name === 'string' ? l.name : '')))
+        .filter(Boolean)
+        .slice(0, 12)
+      : [];
+
+    items[String(issueNumber)] = {
+      issueNumber,
+      state: issue.state === 'closed' ? 'closed' : 'open',
+      stateReason: typeof issue.state_reason === 'string' ? issue.state_reason : '',
+      title: String(issue.title || '').replace(/\p{Extended_Pictographic}/gu, '').trim().slice(0, 240),
+      issueUrl,
+      labels,
+      commentsCount,
+      updatedAt: typeof issue.updated_at === 'string' ? issue.updated_at : '',
+      latestReplyAuthor: latestReply ? latestReply.author : '',
+      latestReplyIsMaintainer: latestReply ? latestReply.isMaintainer : false,
+      latestReplyBody: latestReply ? latestReply.body : '',
+      latestReplyAt: latestReply ? latestReply.createdAt : '',
+    };
+  };
+
+  for (let i = 0; i < ids.length; i += concurrency) {
+    const batch = ids.slice(i, i + concurrency);
+    await Promise.all(batch.map((id) => fetchSingleIssue(id)));
+  }
+
+  if (Object.keys(items).length === 0 && upstreamFailures >= ids.length) {
+    return jsonResponse(
+      { ok: false, error: rateLimited ? 'github_upstream_rate_limited' : 'github_upstream_unavailable' },
+      503,
+      { 'access-control-allow-origin': '*' }
+    );
+  }
+
+  const payload = {
+    ok: true,
+    items,
+    checkedAt: new Date().toISOString(),
+    cacheTtlSeconds: FEEDBACK_STATUS_CACHE_TTL_SEC,
+  };
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': `public, max-age=${FEEDBACK_STATUS_CACHE_TTL_SEC}`,
+    'access-control-allow-origin': '*',
+    'x-tools3000-zero-pii': 'true',
+  };
+  const response = new Response(JSON.stringify(payload), { status: 200, headers });
+
+  if (useEdgeCache && cacheReq && upstreamFailures === 0) {
+    const putPromise = caches.default.put(cacheReq, response.clone()).catch(() => undefined);
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(putPromise);
+    }
+  }
+
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
+  }
+  return response;
+}
+
 /**
  * 从 D1 官方发布缓存读取权威最新正式版本号（去除前导 v），供公开统计看板锚定「最新版本占比」，
  * 彻底杜绝第三方自编译/伪造超前版本号（如 v1.7.7）劫持官方最新版本标签。
@@ -2467,6 +2760,13 @@ export default {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
       }
       return await handleFeedbackSubmit(request, env, ctx);
+    }
+
+    if (pathname === '/v1/feedback/status') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
+      }
+      return await handleFeedbackStatusGet(request, url, env, ctx);
     }
 
     if (pathname.startsWith('/v1/feedback/asset/')) {

@@ -80,6 +80,7 @@ struct FeedbackSubmitOutcome {
     std::string relayFallbackReason;         ///< 仅当 requestedChannel == "relay" 失败降级时填充可读错误码
     bool bundleRequired = true;              ///< 是否落盘 .zip 诊断包并写入剪贴板
     std::string trackingId;
+    int issueNumber = 0;
     std::string issueUrl;
     std::string exportedBundlePath;
     std::string exportedScreenshotPath;

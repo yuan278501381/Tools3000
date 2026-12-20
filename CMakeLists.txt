@@ -228,6 +228,8 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/PinContextMenuModel.cpp
     src/capture/PinContextMenu.cpp
     src/capture/PinFloatingBarWindow.cpp
+    src/capture/PinNotePopup.cpp
+    src/capture/PinNoteCaptionWindow.cpp
     src/capture/PinBorderChromeWindow.cpp
     src/capture/PinImageContextMenu.cpp
     src/capture/PinMemoryGovernor.cpp
@@ -257,7 +259,7 @@ target_link_libraries(capture_objects PUBLIC Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
 )
 
-# 2. gesture_objects (11 个源文件)
+# 2. gesture_objects (12 个源文件)
 set(GESTURE_OBJECT_SOURCES
     src/gesture/GestureRecognizer.cpp
     src/gesture/ScopeRule.cpp
@@ -265,6 +267,7 @@ set(GESTURE_OBJECT_SOURCES
     src/gesture/GestureProfile.cpp
     src/gesture/BuiltinCommands.cpp
     src/gesture/HotCornerEngine.cpp
+    src/gesture/HotZoneIndicatorOverlay.cpp
     src/gesture/MouseHook.cpp
     src/gesture/GesturePacer.cpp
     src/gesture/GestureEngine.cpp
@@ -410,6 +413,7 @@ add_custom_target(tools3000_kbd_remap_rs_target DEPENDS "${RUST_KBD_REMAP_LIB}")
 set(UI_OBJECT_SOURCES
     src/keyboard_remapper/KeyboardRemapper.cpp
     src/clipboard/ClipboardManager.cpp
+    src/clipboard/ClipboardNoteSync.cpp
     src/clipboard/ClipboardNativeDrag.cpp
     src/clipboard/PasteQueueEngine.cpp
     src/ui/PasteQueueOverlay.cpp
@@ -425,8 +429,10 @@ set(UI_OBJECT_SOURCES
     src/ui/SpotlightOverlayRenderer.cpp
     src/ui/ScreenAnnotatorOverlay.cpp
     src/ui/ScreenAnnotatorTextRenderer.cpp
+    src/ui/ScreenAnnotatorZoomBridge.cpp
     src/ui/QuickLookPreviewHost.cpp
     src/ui/TodoReminderService.cpp
+    src/ui/ExplorerTypeToSearchBridge.cpp
     src/tray/TrayIcon.cpp
 )
 add_library(ui_objects OBJECT ${UI_OBJECT_SOURCES})
@@ -506,6 +512,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/CaptureRenderer.cpp
     src/capture/CaptureRendererHud.cpp
     src/capture/CaptureCollageRenderer.cpp
+    src/capture/CollageEditorWindow.cpp
     src/capture/CaptureRendererMarkup.cpp
     src/capture/CaptureRendererToolbar.cpp
     src/capture/PinGroupBarOverlay.cpp
@@ -517,6 +524,8 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindowLayeredAlpha.cpp
     src/capture/PinWindowTextReplace.cpp
     src/capture/PinWindowTranslate.cpp
+    src/capture/PinWindowNote.cpp
+    src/capture/PinWindowInlineAnnotate.cpp
     src/capture/PluginEntry.cpp
     src/capture/PluginTranslateBridge.cpp
     src/capture/ScreenCapture.cpp
@@ -851,6 +860,7 @@ if(BUILD_TESTING)
         TARGET Tools3000Tests_Gesture
         TIER fast
         DESKTOP_EXCLUSIVE
+        BIGOBJ
         SOURCES
             tests/unit/test_gesture_suite.cpp
         OBJECT_LIBS gesture_objects ui_objects

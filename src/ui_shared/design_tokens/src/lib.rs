@@ -563,6 +563,45 @@ pub fn is_rtl_locale(code: &str) -> bool {
     lower == "ar" || lower.starts_with("ar-") || lower.starts_with("he") || lower.starts_with("fa")
 }
 
+/// 96 DPI 经典低分屏判定上限（`dpi_scale * user_ui_scale <= 1.05` 时优先微软原生 TrueType Hinting 中文字体，
+/// 彻底消除 1080p @ 100% 下无 Hinting 思源黑体笔画发虚问题；>= 125% 或高分屏放大后保持现代思源黑体）
+pub const LOW_DPI_HINTED_FONT_MAX_SCALE: f32 = 1.05;
+
+#[inline]
+pub fn should_prefer_hinted_cjk_font(dpi_scale: f32, user_ui_scale: f32) -> bool {
+    let eff = dpi_scale * user_ui_scale;
+    eff.is_finite() && eff > 0.0 && eff <= LOW_DPI_HINTED_FONT_MAX_SCALE
+}
+
+/// 按 16 语种与当前屏幕有效缩放倍率返回最匹配清晰度的 Windows 字族候选序列
+pub fn preferred_font_stack_for_locale_and_scale(
+    code: &str,
+    prefer_hinted_cjk: bool,
+) -> &'static [&'static str] {
+    if prefer_hinted_cjk {
+        match normalize_locale_code(code) {
+            "zh" => &[
+                "Microsoft YaHei UI",
+                "Segoe UI Variable Text",
+                "Segoe UI",
+                "Noto Sans SC",
+                "Source Han Sans SC",
+                "HarmonyOS Sans SC",
+            ],
+            "zh-TW" => &[
+                "Microsoft JhengHei UI",
+                "Microsoft YaHei UI",
+                "Segoe UI",
+                "Noto Sans TC",
+                "Noto Sans SC",
+            ],
+            _ => preferred_font_stack_for_locale(code),
+        }
+    } else {
+        preferred_font_stack_for_locale(code)
+    }
+}
+
 /// 按 16 语种返回最匹配文字塑形与 ClearType 清晰度的首选 Windows 字族候选序列
 pub fn preferred_font_stack_for_locale(code: &str) -> &'static [&'static str] {
     match normalize_locale_code(code) {
@@ -776,5 +815,24 @@ mod tests {
         assert_eq!(ui_scale::step_ui_scale_pref(1.0, 1), "110");
         assert_eq!(ui_scale::step_ui_scale_pref(1.12, 1), "115");
         assert_eq!(ui_scale::step_ui_scale_pref(1.0, -1), "90");
+
+        // 96 DPI (100%) 经典低分屏中文优先带 TrueType Hinting 的微软雅黑 / 正黑体，高分屏保持思源黑体
+        assert!(should_prefer_hinted_cjk_font(1.0, 1.0));
+        assert!(should_prefer_hinted_cjk_font(1.0, 0.9));
+        assert!(!should_prefer_hinted_cjk_font(1.0, 1.12));
+        assert!(!should_prefer_hinted_cjk_font(1.25, 1.0));
+        assert!(!should_prefer_hinted_cjk_font(1.5, 1.08));
+        assert_eq!(
+            preferred_font_stack_for_locale_and_scale("zh", true)[0],
+            "Microsoft YaHei UI"
+        );
+        assert_eq!(
+            preferred_font_stack_for_locale_and_scale("zh-TW", true)[0],
+            "Microsoft JhengHei UI"
+        );
+        assert_eq!(
+            preferred_font_stack_for_locale_and_scale("zh", false)[0],
+            "Noto Sans SC"
+        );
     }
 }

@@ -101,6 +101,14 @@ struct PinWindowCreatedEvent {
     int totalPinCount = 0;
 };
 
+/// 贴图 <-> 剪贴板图片自定义备注零耦合双向同步事件（严守 capture <-> clipboard 零横向 include 红线）
+struct ImageNoteSyncEvent {
+    std::string origin;          // "pin" | "clipboard"
+    uint64_t clipboardItemId = 0;
+    std::string imageHash;       // 可选内容哈希，用于在无明确 itemId 时按图像哈希对齐同步
+    std::string noteUtf8;        // 归一化后的单行备注（空串表示清除备注）
+};
+
 /// 插件加载事件
 struct PluginLoadedEvent {
     std::string pluginName;
@@ -206,11 +214,17 @@ struct ActionPinImageFileEvent {
     bool autoOcr = false;
     bool autoTranslate = false;
     bool openOcrWorkbench = false;
+    uint64_t clipboardItemId = 0;
+    std::string initialNoteUtf8;
+    std::string imageHash;
 };
 
 /// 请求将文本或色值悬浮贴图到桌面（不污染系统剪贴板，自动识别色卡与可划选文字卡片，跨模块零耦合桥接）
 struct ActionPinTextEvent {
     std::string text;
+    uint64_t clipboardItemId = 0;
+    std::string initialNoteUtf8;
+    std::string imageHash;
 };
 
 /// 请求唤起 GPUI 原生独立翻译窗口（可选携带初始原文与自动触发翻译）

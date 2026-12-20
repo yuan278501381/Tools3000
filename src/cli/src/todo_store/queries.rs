@@ -6,7 +6,8 @@ use super::datetime::truncate_single_line;
 use super::types::{
     GroupSummary, ListSummary, RecurrenceRule, SmartCounts, TaskQueryFilter, TaskQueryResult,
     TaskStatusFilter, TodoList, TodoListGroup, TodoSortBy, TodoStats, TodoStoreError, TodoTask,
-    LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    LIST_ALL, LIST_ASSIGNED, LIST_ATTENTION, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY,
+    LIST_PLANNED, LIST_TASKS,
 };
 use super::wal::CliTodoStore;
 use crate::constants::{TODO_MAX_LIST_LIMIT, TODO_NOTE_PREVIEW_CHARS};
@@ -22,6 +23,7 @@ impl CliTodoStore {
             LIST_ALL => "All".into(),
             LIST_TASKS => "Tasks".into(),
             LIST_COMPLETED => "Completed".into(),
+            LIST_ATTENTION => "Attention".into(),
             custom => self
                 .db
                 .lists
@@ -54,6 +56,9 @@ impl CliTodoStore {
             }
             if t.list_id == LIST_TASKS {
                 counts.tasks_inbox += 1;
+            }
+            if t.needs_attention() {
+                counts.attention += 1;
             }
         }
         counts
@@ -297,6 +302,9 @@ impl CliTodoStore {
             "all" => Ok((LIST_ALL.into(), "All".into())),
             "tasks" | "inbox" => Ok((LIST_TASKS.into(), "Tasks".into())),
             "completed" => Ok((LIST_COMPLETED.into(), "Completed".into())),
+            "attention" | "alerts" | "blocked" | "issues" => {
+                Ok((LIST_ATTENTION.into(), "Attention".into()))
+            }
             _ => {
                 let list = self.resolve_custom_list(q)?;
                 Ok((list.id.clone(), list.name.clone()))
@@ -343,6 +351,7 @@ impl CliTodoStore {
                     LIST_ASSIGNED => !t.assignee.trim().is_empty(),
                     LIST_ALL => true,
                     LIST_COMPLETED => t.completed,
+                    LIST_ATTENTION => t.needs_attention(),
                     LIST_TASKS => t.list_id == LIST_TASKS,
                     custom => t.list_id == custom,
                 };
@@ -357,6 +366,11 @@ impl CliTodoStore {
                 if !status_ok {
                     return false;
                 }
+                if let Some(ws) = filter.work_state {
+                    if t.work_state != ws {
+                        return false;
+                    }
+                }
                 if let Some(ref tag_q) = tag_lower {
                     if !t.tags.iter().any(|tg| tg.eq_ignore_ascii_case(tag_q)) {
                         return false;
@@ -366,10 +380,19 @@ impl CliTodoStore {
                     let hit = t.title.to_ascii_lowercase().contains(q)
                         || t.note.to_ascii_lowercase().contains(q)
                         || t.assignee.to_ascii_lowercase().contains(q)
+                        || t.last_report_summary.to_ascii_lowercase().contains(q)
+                        || t.last_report_actor.to_ascii_lowercase().contains(q)
                         || t.tags.iter().any(|tg| tg.to_ascii_lowercase().contains(q))
-                        || t.steps
-                            .iter()
-                            .any(|s| s.title.to_ascii_lowercase().contains(q))
+                        || t.steps.iter().any(|s| {
+                            s.title.to_ascii_lowercase().contains(q)
+                                || s.status_summary.to_ascii_lowercase().contains(q)
+                        })
+                        || t.ledger.iter().any(|e| {
+                            e.summary.to_ascii_lowercase().contains(q)
+                                || e.detail.to_ascii_lowercase().contains(q)
+                                || e.actor.to_ascii_lowercase().contains(q)
+                                || e.step_title_snapshot.to_ascii_lowercase().contains(q)
+                        })
                         || t.attachments
                             .iter()
                             .any(|a| a.name.to_ascii_lowercase().contains(q));
@@ -388,6 +411,7 @@ impl CliTodoStore {
             (TodoSortBy::Default, false)
         };
         let planned_mode = view_id == LIST_PLANNED && query_lower.is_none();
+        let attention_mode = view_id == LIST_ATTENTION && query_lower.is_none();
 
         matched.sort_by(|a, b| {
             let cmp_pos_desc = || {
@@ -409,7 +433,14 @@ impl CliTodoStore {
             }
             let primary = match sort_by {
                 TodoSortBy::Default => {
-                    if planned_mode {
+                    if attention_mode {
+                        b.attention_priority()
+                            .cmp(&a.attention_priority())
+                            .then_with(|| b.last_report_at.cmp(&a.last_report_at))
+                            .then_with(|| b.important.cmp(&a.important))
+                            .then_with(cmp_pos_desc)
+                            .then_with(|| b.created_at.cmp(&a.created_at))
+                    } else if planned_mode {
                         a.due_date
                             .is_empty()
                             .cmp(&b.due_date.is_empty())
@@ -540,6 +571,7 @@ impl CliTodoStore {
                 let res = self.query_tasks(&TaskQueryFilter {
                     view: view_raw.to_string(),
                     status: TaskStatusFilter::All,
+                    work_state: None,
                     tag: None,
                     query: None,
                     limit: TODO_MAX_LIST_LIMIT,
@@ -570,6 +602,7 @@ impl CliTodoStore {
                 let res = self.query_tasks(&TaskQueryFilter {
                     view: view_raw.to_string(),
                     status: TaskStatusFilter::All,
+                    work_state: None,
                     tag: None,
                     query: None,
                     limit: TODO_MAX_LIST_LIMIT,
@@ -623,6 +656,28 @@ impl CliTodoStore {
         obj.insert("steps_done", JsonValue::Int(task.steps_done_count() as i64));
         obj.insert("steps_total", JsonValue::Int(task.steps.len() as i64));
         obj.insert(
+            "work_state",
+            JsonValue::String(task.work_state.as_str().to_string()),
+        );
+        obj.insert(
+            "unresolved_errors",
+            JsonValue::Int(task.unresolved_error_count() as i64),
+        );
+        obj.insert(
+            "unresolved_pending",
+            JsonValue::Int(task.unresolved_pending_count() as i64),
+        );
+        obj.insert("ledger_count", JsonValue::Int(task.ledger.len() as i64));
+        obj.insert(
+            "last_report_summary",
+            JsonValue::String(task.last_report_summary.clone()),
+        );
+        obj.insert(
+            "last_report_actor",
+            JsonValue::String(task.last_report_actor.clone()),
+        );
+        obj.insert("last_report_at", JsonValue::Int(task.last_report_at));
+        obj.insert(
             "note_preview",
             JsonValue::String(truncate_single_line(&task.note, TODO_NOTE_PREVIEW_CHARS)),
         );
@@ -647,6 +702,14 @@ impl CliTodoStore {
         );
         obj.insert("steps_done", JsonValue::Int(task.steps_done_count() as i64));
         obj.insert("steps_total", JsonValue::Int(task.steps.len() as i64));
+        obj.insert(
+            "unresolved_errors",
+            JsonValue::Int(task.unresolved_error_count() as i64),
+        );
+        obj.insert(
+            "unresolved_pending",
+            JsonValue::Int(task.unresolved_pending_count() as i64),
+        );
         let indexed_steps: Vec<JsonValue> = task
             .steps
             .iter()
@@ -657,6 +720,12 @@ impl CliTodoStore {
                 so.insert("id", JsonValue::String(s.id.clone()));
                 so.insert("title", JsonValue::String(s.title.clone()));
                 so.insert("completed", JsonValue::Bool(s.completed));
+                so.insert("status", JsonValue::String(s.status.as_str().to_string()));
+                so.insert(
+                    "status_summary",
+                    JsonValue::String(s.status_summary.clone()),
+                );
+                so.insert("updated_at", JsonValue::Int(s.updated_at));
                 so
             })
             .collect();
@@ -671,6 +740,9 @@ fn append_markdown_task(out: &mut String, task: &TodoTask) {
     out.push_str(&format!("- [{}] {}", check, title_single));
     if task.important {
         out.push_str(" [IMPORTANT]");
+    }
+    if let Some(tag) = task.work_state.tag_label() {
+        out.push_str(&format!(" [{tag}]"));
     }
     if task.in_my_day {
         out.push_str(" [MY_DAY]");
@@ -728,5 +800,26 @@ fn append_markdown_task(out: &mut String, task: &TodoTask) {
         for line in task.note.lines() {
             out.push_str(&format!("  > {}\n", line));
         }
+    }
+    for entry in &task.ledger {
+        let resolved_tag = if entry.resolved { " [RESOLVED]" } else { "" };
+        let step_tag = if entry.step_title_snapshot.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" [step: {}]", entry.step_title_snapshot)
+        };
+        let actor_tag = if entry.actor.trim().is_empty() {
+            "unknown"
+        } else {
+            entry.actor.as_str()
+        };
+        out.push_str(&format!(
+            "  - [{}]{}{} {}: {}\n",
+            entry.kind.as_str().to_ascii_uppercase(),
+            resolved_tag,
+            step_tag,
+            actor_tag,
+            entry.summary
+        ));
     }
 }

@@ -14,7 +14,7 @@
 //   4. 零业务反向依赖：纯视觉排版原语层，全仓所有视图（设置/搜索/托盘/待办/QuickLook/超级面板）统一复用。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use gpui_kit::{px, FontFeatures, FontWeight, Pixels, Styled};
@@ -22,6 +22,7 @@ use gpui_kit::{px, FontFeatures, FontWeight, Pixels, Styled};
 use tools3000_design_tokens::ui_scale::query_system_text_scale_percent;
 #[cfg(test)]
 use tools3000_design_tokens::ui_scale::MIN_SYSTEM_TEXT_SCALE_PCT;
+use tools3000_design_tokens::should_prefer_hinted_cjk_font;
 use tools3000_design_tokens::ui_scale::{
     clamp_user_scale, normalize_ui_scale_pref, resolve_user_scale_with_text_scale, scale_dim_px,
     scale_font_px, DEFAULT_PREF, DEFAULT_USER_SCALE,
@@ -61,6 +62,8 @@ static LAST_MONITOR_METRICS: OnceLock<RwLock<(i32, i32, f32)>> = OnceLock::new()
 static UI_SCALE_FACTOR_BITS: AtomicU32 = AtomicU32::new(DEFAULT_USER_SCALE.to_bits());
 /// 缩放状态修订号（供 `theme_bridge` 签名比对识别缩放变更）
 static UI_SCALE_REVISION: AtomicU64 = AtomicU64::new(1);
+/// 当前屏幕有效缩放是否处于 96 DPI 低分屏档位（优先 TrueType Hinting 中文字体防发虚）
+static PREFER_HINTED_CJK_FONT: AtomicBool = AtomicBool::new(false);
 
 fn ui_scale_pref_lock() -> &'static RwLock<String> {
     UI_SCALE_PREF.get_or_init(|| RwLock::new(DEFAULT_PREF.to_string()))
@@ -84,7 +87,9 @@ fn recompute_and_store_ui_scale(pref: &str, phys_w: i32, phys_h: i32, dpi_scale:
     ));
     let next_bits = resolved.to_bits();
     let prev_bits = UI_SCALE_FACTOR_BITS.swap(next_bits, Ordering::AcqRel);
-    if prev_bits != next_bits {
+    let next_hinted = should_prefer_hinted_cjk_font(dpi_scale, resolved);
+    let prev_hinted = PREFER_HINTED_CJK_FONT.swap(next_hinted, Ordering::AcqRel);
+    if prev_bits != next_bits || prev_hinted != next_hinted {
         UI_SCALE_REVISION.fetch_add(1, Ordering::AcqRel);
     }
     resolved
@@ -154,6 +159,12 @@ pub fn current_ui_scale_factor() -> f32 {
 #[inline]
 pub fn ui_scale_revision() -> u64 {
     UI_SCALE_REVISION.load(Ordering::Acquire)
+}
+
+/// 读取当前活动屏是否应优先采用 96 DPI 带完整 TrueType 栅格 Hinting 的中文字体
+#[inline]
+pub fn current_prefer_hinted_cjk_font() -> bool {
+    PREFER_HINTED_CJK_FONT.load(Ordering::Acquire)
 }
 
 /// 标量维度/间距/图标尺寸缩放原语（复用 SSOT `design_tokens::ui_scale::scale_dim_px`）

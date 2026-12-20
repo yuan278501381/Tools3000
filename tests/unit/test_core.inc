@@ -16567,3 +16567,315 @@ TEST(TranslationProfilesTest, LegacyMigrationCredentialIsolationAndSanitizedExpo
     }
 }
 
+TEST(LlmCompletionClientTest, ProfileSelectionFiltersTranslationOnlyAndAllowsLocalOllamaOrByok) {
+    using namespace tools3000::core::translate;
+
+    // 1. 仅内置免费 Index-Translate / Edge / Google 时必须返回 not_configured（绝不把专职翻译 9B 模型当通用 LLM）
+    TranslationSettings defaultOnly{};
+    const auto noneSpec = LlmCompletionClient::selectBestLlmProfile(defaultOnly);
+    EXPECT_FALSE(noneSpec.available);
+    EXPECT_EQ(noneSpec.unavailableReason, "not_configured");
+
+    // 2. 本机 Ollama 免 API Key 放行
+    TranslationSettings ollamaSettings{};
+    TranslationProfile ollama{};
+    ollama.id = "local_ollama";
+    ollama.kind = TranslationConstants::kProviderOpenAiCompatible;
+    ollama.displayName = "Ollama Qwen";
+    ollama.baseUrl = "http://127.0.0.1:11434/v1";
+    ollama.model = "qwen2.5:7b";
+    ollama.enabled = true;
+    ollama.priority = 10;
+    ollamaSettings.profiles.push_back(ollama);
+    const auto ollamaSpec = LlmCompletionClient::selectBestLlmProfile(ollamaSettings);
+    EXPECT_TRUE(ollamaSpec.available);
+    EXPECT_FALSE(ollamaSpec.isClaude);
+    EXPECT_EQ(ollamaSpec.model, "qwen2.5:7b");
+    EXPECT_EQ(ollamaSpec.fullUrl, "http://127.0.0.1:11434/v1/chat/completions");
+
+    // 3. 当激活槽位为有效 Claude 时优先选择激活槽位
+    TranslationProfile claude{};
+    claude.id = "work_claude";
+    claude.kind = TranslationConstants::kProviderClaude;
+    claude.displayName = "Claude Haiku";
+    claude.apiKey = "sk-ant-test-key";
+    claude.model = "claude-3-5-haiku-latest";
+    claude.enabled = true;
+    claude.priority = 20;
+    ollamaSettings.profiles.push_back(claude);
+    ollamaSettings.activeProfileId = claude.id;
+    const auto claudeSpec = LlmCompletionClient::selectBestLlmProfile(ollamaSettings);
+    EXPECT_TRUE(claudeSpec.available);
+    EXPECT_TRUE(claudeSpec.isClaude);
+    EXPECT_EQ(claudeSpec.profileId, claude.id);
+    EXPECT_EQ(claudeSpec.model, "claude-3-5-haiku-latest");
+}
+
+TEST(LlmCompletionClientTest, ExtractAndParseTodoAiResponsesRobustly) {
+    using namespace tools3000::core::translate;
+
+    const std::string rawParse =
+        "<think>先梳理一下会议纪要里的两件事</think>\n"
+        "好的，下面是整理后的待办：\n"
+        "```json\n"
+        "{\"tasks\":[\n"
+        "  {\"title\":\"周五提交季度汇报\",\"due_date\":\"2026-12-25\",\"reminder_at\":\"2026-12-25 14:30\",\"recurrence\":\"weekly\",\"important\":true,\"in_my_day\":true,\"list_hint\":\"工作\",\"tags\":[\"#汇报\",\"工作\",\"汇报\"],\"steps\":[\"1. 汇总Q4数据\",\"- 导出PPT\"],\"note\":\"给总监过目\"},\n"
+        "  {\"title\":\"给妈妈买体检套餐\",\"due_date\":\"invalid-date\",\"recurrence\":\"none\",\"important\":false,\"tags\":[\"家庭\"],\"steps\":[]}\n"
+        "]}\n"
+        "```\n希望有帮助！";
+
+    std::vector<ParsedTodoDraft> drafts;
+    std::string err;
+    ASSERT_TRUE(LlmCompletionClient::parseTodoAiParseResponse(rawParse, drafts, err)) << err;
+    ASSERT_EQ(drafts.size(), 2u);
+    EXPECT_EQ(drafts[0].title, "周五提交季度汇报");
+    EXPECT_EQ(drafts[0].dueDate, "2026-12-25");
+    EXPECT_EQ(drafts[0].reminderAt, "2026-12-25T14:30");
+    EXPECT_EQ(drafts[0].recurrence, "weekly");
+    EXPECT_TRUE(drafts[0].important);
+    EXPECT_TRUE(drafts[0].inMyDay);
+    EXPECT_EQ(drafts[0].listHint, "工作");
+    ASSERT_EQ(drafts[0].tags.size(), 2u);
+    EXPECT_EQ(drafts[0].tags[0], "汇报");
+    ASSERT_EQ(drafts[0].steps.size(), 2u);
+    EXPECT_EQ(drafts[0].steps[0], "汇总Q4数据");
+    EXPECT_EQ(drafts[0].steps[1], "导出PPT");
+    EXPECT_EQ(drafts[1].title, "给妈妈买体检套餐");
+    EXPECT_TRUE(drafts[1].dueDate.empty());
+
+    const std::string rawSteps =
+        "<think>拆成3步</think>{\"steps\":[\"1. 确认变更范围\",\"2、补充单元测试\",\"3. 跑全量门禁\"]}";
+    std::vector<std::string> steps;
+    ASSERT_TRUE(LlmCompletionClient::parseTodoAiBreakdownResponse(rawSteps, steps, err)) << err;
+    ASSERT_EQ(steps.size(), 3u);
+    EXPECT_EQ(steps[0], "确认变更范围");
+    EXPECT_EQ(steps[1], "补充单元测试");
+    EXPECT_EQ(steps[2], "跑全量门禁");
+
+    // 注册 IPC 处理器并校验 todo.aiStatus 返回合法结构
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    registerTodoAiIpcHandlers(bridge);
+    const auto statusResp = bridge.invokeHandler("todo.aiStatus", nlohmann::json::object());
+    EXPECT_TRUE(statusResp.value("success", false));
+    EXPECT_TRUE(statusResp.contains("available"));
+}
+
+#include "core/hotkey/ShortcutScopeArbiter.h"
+
+TEST(ShortcutScopeArbiterTest, ScopeMatrixAndUiScaleForDpiSsot) {
+    using namespace tools3000::core;
+    // 1. 同作用域必互斥
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::Global, ShortcutScope::Global));
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::CaptureModal));
+    // 2. 物理隔离模态域与全局热键天然共存（截屏内贴图改 F3 绝不与全局 Pin Paste F3 冲突）
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CollageModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::ScrollModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::RemoteForeground, ShortcutScope::Global));
+    // 3. 真实并发作用域必须拦截（截屏期间录屏控制热键不挂起）
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::RecordingActive));
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CollageModal, ShortcutScope::RecordingActive));
+    // 4. HotkeyManager 条目仲裁精确性
+    EXPECT_FALSE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::CaptureModal, "global", true, true));
+    EXPECT_TRUE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::CaptureModal, "recording", true, false));
+    EXPECT_FALSE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::RemoteForeground, "global", true, true));
+    // 5. WinUtils::getUiScaleForDpi 严格叠加 userScale 偏好
+    const std::string prevPref = WinUtils::getUiScalePreference();
+    WinUtils::setUiScalePreference("125");
+    EXPECT_NEAR(WinUtils::getUiScaleForDpi(96u, nullptr), 1.25f, 0.005f);
+    EXPECT_NEAR(WinUtils::getUiScaleForDpi(144u, nullptr), 1.875f, 0.005f);
+    WinUtils::setUiScalePreference(prevPref);
+}
+
+#include "core/diagnostics/FeedbackHistoryRpc.h"
+
+TEST(FeedbackHistoryStoreTest, PersistenceCooldownUnreadTrackingAndRpcContract) {
+    using namespace tools3000::core;
+
+    const auto sandboxDir = std::filesystem::temp_directory_path() /
+        (L"t3k_feedback_history_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(sandboxDir, ec);
+    const auto storeFile = sandboxDir / L"feedback_history.json";
+
+    struct Guard {
+        std::filesystem::path dir;
+        ~Guard() {
+            FeedbackHistoryStore::setRemoteFetcherForTesting({});
+            FeedbackHistoryStore::setStoragePathForTesting({});
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{sandboxDir};
+
+    FeedbackHistoryStore::setStoragePathForTesting(storeFile);
+
+    // 1. 单号提取与 Markdown 摘要清洗
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(377, "", ""), 377);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "#375", ""), 375);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "", "https://github.com/yuan278501381/Tools3000/issues/381"), 381);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "invalid", "https://example.com"), 0);
+
+    const std::string summary = FeedbackHistoryStore::summarizeReplyBody(
+        "<!-- auto -->\n### 已修复\n请更新到 [v1.7.12](https://github.com/yuan278501381/Tools3000) ![pic](a.png)\n```cpp\nint a=1;\n```",
+        160u);
+    EXPECT_NE(summary.find("已修复"), std::string::npos);
+    EXPECT_NE(summary.find("v1.7.12"), std::string::npos);
+    EXPECT_EQ(summary.find("<!--"), std::string::npos);
+
+    // 2. 0 条记录时严禁触发远端拉取
+    int fetchCalls = 0;
+    FeedbackHistoryStore::setRemoteFetcherForTesting([&](const std::vector<int>&) {
+        ++fetchCalls;
+        FeedbackHistoryStore::RemoteFetchResult r;
+        r.ok = true;
+        r.source = "gateway";
+        return r;
+    });
+    const auto emptySnap = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(fetchCalls, 0);
+    EXPECT_EQ(emptySnap.source, "empty");
+    EXPECT_EQ(emptySnap.unreadCount, 0);
+
+    // 3. 记录提交 + 去重 + 30 条上限截断
+    for (int i = 1; i <= 32; ++i) {
+        ASSERT_TRUE(FeedbackHistoryStore::recordSubmitted(
+            100 + i, "#" + std::to_string(100 + i),
+            "https://github.com/yuan278501381/Tools3000/issues/" + std::to_string(100 + i),
+            "反馈标题 " + std::to_string(i), "bug", "2026-12-20T10:00:00Z"));
+    }
+    // 重复提交 #130 应去重并置顶
+    ASSERT_TRUE(FeedbackHistoryStore::recordSubmitted(
+        130, "#130", "", "反馈标题 30 更新", "feature", "2026-12-20T11:00:00Z"));
+    const auto cached = FeedbackHistoryStore::getHistory();
+    ASSERT_EQ(cached.items.size(), FeedbackHistoryStore::kMaxStoredItems);
+    EXPECT_EQ(cached.items[0].issueNumber, 130);
+    EXPECT_EQ(cached.items[0].feedbackType, "feature");
+    EXPECT_EQ(cached.unreadCount, 0);
+
+    // 4. 远端刷新合并状态与作者回复 -> 精准产生未读，且随后 5 分钟内非 force 命中冷却节流
+    FeedbackHistoryStore::setRemoteFetcherForTesting([&](const std::vector<int>& ids) {
+        ++fetchCalls;
+        FeedbackHistoryStore::RemoteFetchResult r;
+        r.ok = true;
+        r.source = "gateway";
+        if (!ids.empty()) {
+            RemoteFeedbackStatusUpdate u;
+            u.issueNumber = 130;
+            u.state = "closed";
+            u.stateReason = "completed";
+            u.title = "[Feature] 反馈标题 30 更新";
+            u.commentsCount = 2;
+            u.updatedAt = "2026-12-20T12:00:00Z";
+            u.latestReplyAuthor = "yuan278501381";
+            u.latestReplyIsMaintainer = true;
+            u.latestReplyBody = "已在 v1.7.12 实现并合入主干。";
+            u.latestReplyAt = "2026-12-20T11:55:00Z";
+            r.updates[130] = std::move(u);
+        }
+        return r;
+    });
+
+    const auto refreshed = FeedbackHistoryStore::refreshStatuses(false);
+    EXPECT_EQ(fetchCalls, 1);
+    EXPECT_TRUE(refreshed.refreshed);
+    EXPECT_FALSE(refreshed.throttled);
+    EXPECT_EQ(refreshed.unreadCount, 1);
+    ASSERT_FALSE(refreshed.items.empty());
+    EXPECT_TRUE(refreshed.items[0].hasUnread);
+    EXPECT_EQ(refreshed.items[0].state, "closed");
+    EXPECT_EQ(refreshed.items[0].stateReason, "completed");
+    EXPECT_TRUE(refreshed.items[0].latestReplyIsMaintainer);
+
+    // 冷却期非 force 不重复发请求
+    const auto throttled = FeedbackHistoryStore::refreshStatuses(false);
+    EXPECT_EQ(fetchCalls, 1);
+    EXPECT_TRUE(throttled.throttled);
+    EXPECT_EQ(throttled.unreadCount, 1);
+
+    // force=true 绕过冷却
+    const auto forced = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(fetchCalls, 2);
+    EXPECT_TRUE(forced.refreshed);
+
+    // 5. 标记已读推进游标 -> 再次刷新无新变化时仍为 0 未读
+    const auto readSnap = FeedbackHistoryStore::markRead(0);
+    EXPECT_EQ(readSnap.unreadCount, 0);
+    EXPECT_FALSE(readSnap.items[0].hasUnread);
+    const auto afterReadRefresh = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(afterReadRefresh.unreadCount, 0);
+
+    // 6. 单条移除与全量清空 + RPC 闭环验证
+    registerFeedbackHistoryRpcHandlers();
+    auto& bridge = MessageBridge::instance();
+    const auto rpcGet = bridge.invokeHandler("feedback.getHistory", nlohmann::json::object());
+    EXPECT_TRUE(rpcGet.value("ok", false));
+    EXPECT_EQ(rpcGet["items"].size(), FeedbackHistoryStore::kMaxStoredItems);
+
+    const auto rpcDelOne = bridge.invokeHandler("feedback.clearHistory", nlohmann::json{{"issueNumber", 130}});
+    EXPECT_EQ(rpcDelOne["items"].size(), FeedbackHistoryStore::kMaxStoredItems - 1u);
+
+    const auto rpcClearAll = bridge.invokeHandler("feedback.clearHistory", nlohmann::json::object());
+    EXPECT_TRUE(rpcClearAll["items"].empty());
+    EXPECT_EQ(rpcClearAll["unreadCount"].get<int>(), 0);
+}
+
+TEST(TranslationProfileStoreTest, Issue382SingleEnabledProfileNeverRevivesDisabledEdgeOrGoogle) {
+    using namespace tools3000::core;
+    using namespace tools3000::core::translate;
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_issue382_cfg_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempGuard {
+        std::filesystem::path dir;
+        ~TempGuard() {
+            ConfigManager::instance().shutdown();
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& svc = TranslationService::instance();
+
+    // 构造场景：仅启用 builtin_index_translate，显式关闭 builtin_edge_free 与 builtin_google_free
+    TranslationSettings s = svc.loadSettings();
+    s.profiles.clear();
+    TranslationProfile pIdx{};
+    pIdx.id = "builtin_index_translate";
+    pIdx.displayName = "Index-Translate";
+    pIdx.kind = "index_translate";
+    pIdx.enabled = true;
+    s.profiles.push_back(pIdx);
+
+    TranslationProfile pEdge{};
+    pEdge.id = "builtin_edge_free";
+    pEdge.displayName = "Edge";
+    pEdge.kind = "edge_free";
+    pEdge.enabled = false;
+    s.profiles.push_back(pEdge);
+
+    TranslationProfile pGoogle{};
+    pGoogle.id = "builtin_google_free";
+    pGoogle.displayName = "Google";
+    pGoogle.kind = "google_free";
+    pGoogle.enabled = false;
+    s.profiles.push_back(pGoogle);
+
+    s.activeProfileId = "builtin_index_translate";
+    // 即便传入旧别名 + 已禁用引擎，也必须严格收口到唯一启用的 builtin_index_translate
+    s.compareEngines = {"index_translate", "edge_free", "google_free"};
+    ASSERT_TRUE(svc.saveSettings(s));
+
+    const TranslationSettings loaded = svc.loadSettings();
+    ASSERT_EQ(loaded.compareEngines.size(), 1u);
+    EXPECT_EQ(loaded.compareEngines[0], "builtin_index_translate");
+}
+
+

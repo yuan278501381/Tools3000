@@ -1056,6 +1056,19 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         std_button(
+                                            "fb-relay-track-in-app",
+                                            i18n::t_or("", "在「我的反馈」中追踪", "Track in My Feedback"),
+                                            BTN_H_STANDARD,
+                                        )
+                                        .outline()
+                                        .icon(t3k_btn_icon("message-square-text"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.feedback_result = None;
+                                            this.switch_to_feedback_history_tab(cx);
+                                        })),
+                                    )
+                                    .child(
+                                        std_button(
                                             "fb-relay-copy-url",
                                             i18n::t_or("", "复制 Issue 链接", "Copy Issue Link"),
                                             BTN_H_STANDARD,
@@ -1666,6 +1679,11 @@ impl SettingsAppView {
         let steps_for_preview = steps_area.clone();
         let desc_for_submit = desc_area.clone();
         let steps_for_submit = steps_area.clone();
+        let is_history_tab = self.is_feedback_history_tab();
+        let tab_strip_el = self.render_feedback_tab_strip(pal, cx);
+        let history_body_el = is_history_tab.then(|| self.render_feedback_history_body(pal, cx));
+        let history_footer_el =
+            is_history_tab.then(|| self.render_feedback_history_footer(pal, cx));
 
         v_flex()
             .w_full()
@@ -1803,8 +1821,10 @@ impl SettingsAppView {
                         ),
                     ),
             )
-            // ── 顶部动态进度条（Stepper — 一眼明确总步数与当前所在步骤） ──
-            .child(render_feedback_stepper(stepper_mode, pal))
+            // ── 顶部双页签切换条（提交新反馈 / 我的反馈） ──
+            .child(tab_strip_el)
+            // ── 顶部动态进度条（Stepper — 提交新反馈页签显示） ──
+            .when(!is_history_tab, |col| col.child(render_feedback_stepper(stepper_mode, pal)))
             // ── 单层可滚动主体（严禁嵌套子滚动劫持滚轮，自适应视口高度零裁切） ──
             .child(
                 div()
@@ -1812,7 +1832,9 @@ impl SettingsAppView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .child(if let Some(res_el) = result_body {
+                    .child(if let Some(hist_el) = history_body_el {
+                        hist_el
+                    } else if let Some(res_el) = result_body {
                         div()
                             .when(rtl, |d| d.pl(px(6.0)))
                             .when(!rtl, |d| d.pr(px(6.0)))
@@ -2183,8 +2205,8 @@ impl SettingsAppView {
                                                             })
                                                             .child(i18n::t_or(
                                                                 "",
-                                                                "无法自动收回复，如需跟进请填写下方联系方式",
-                                                                "No auto-reply notifications; add contact info below if you want follow-up",
+                                                                "自动追踪处理进度，可在「我的反馈」查看作者回复与修复状态",
+                                                                "Tracks issue progress automatically — view author replies and fix status in My Feedback",
                                                             )),
                                                     ),
                                             ),
@@ -2849,8 +2871,9 @@ impl SettingsAppView {
                             .into_any_element()
                     }),
             )
-            // ── 底部固定操作栏（表单态显示） ──
-            .when(!has_result, |col| {
+            // ── 底部固定操作栏（我的反馈页签 / 表单态分别显示） ──
+            .when_some(history_footer_el, |col, footer| col.child(footer))
+            .when(!is_history_tab && !has_result, |col| {
                 col.child(
                     h_dir()
                         .flex_shrink_0()

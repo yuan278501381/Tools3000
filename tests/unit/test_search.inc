@@ -9,6 +9,8 @@
 #include "service/SearchPathPrefixCoalescer.h"
 #include "service/SensitivePathGuard.h"
 #include "service/VolumeIndexPolicy.h"
+#include "search/SearchPinnedItems.h"
+#include "common/search_protocol/ExplorerTypeToSearchPolicy.h"
 
 TEST(StringArenaTest, OversizedSideBlockPreservesActiveBlockCapacity) {
     tools3000::service::StringArena arena;
@@ -5823,6 +5825,49 @@ TEST(PathExclusionMatcherTest, EnforcesExactPathBoundariesAndMultiPatternSemanti
     EXPECT_FALSE(matchRaw(L"C:\\repo\\src\\index.js"));
 }
 
+TEST(PathExclusionMatcherTest, FileExtensionsWildcardsAndExactFileNamesNeverPruneDirs) {
+    using tools3000::service::PathExclusionMatcher;
+    PathExclusionMatcher matcher;
+    matcher.compile({
+        L"*.tmp",
+        L"*.d.ts",
+        L"~$*",
+        L"file:Thumbs.db",
+        L"file:desktop.ini",
+        L"bak?.log",
+    });
+
+    ASSERT_FALSE(matcher.empty());
+    EXPECT_TRUE(matcher.hasOnlySingleSegmentPatterns());
+
+    // 精确扩展名匹配：命中 `foo.tmp` / `FOO.TMP`，绝不误伤 `a.tmp.docx` 或同名目录
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"foo.tmp", false));
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"FOO.TMP", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"a.tmp.docx", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"cache.tmp", true));
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"types.d.ts", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"types.ts", false));
+
+    // 通配符规则：`~$*` 与 `bak?.log`
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"~$Report2026.docx", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"Report2026.docx", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"~$Folder", true));
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"bak1.log", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"bak12.log", false));
+
+    // `file:` 精确文件名匹配：命中 `Thumbs.db` / `desktop.ini`，不误伤包含子串或同名目录
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"Thumbs.db", false));
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"desktop.ini", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"my_thumbs.db.bak", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"Thumbs.db", true));
+
+    // 全路径匹配：文件命中，目录放行
+    EXPECT_TRUE(matcher.matchesNormalizedFullPath(
+        PathExclusionMatcher::normalizePathForMatch(L"D:\\work\\~$lock.xlsx"), true, false));
+    EXPECT_FALSE(matcher.matchesNormalizedFullPath(
+        PathExclusionMatcher::normalizePathForMatch(L"D:\\work\\~$lock.xlsx"), true, true));
+}
+
 TEST(MftParserExclusionTest, CustomMultiPathExclusionsApplyToBothNameAndContentCandidates) {
     auto parser = std::make_unique<MftParser>();
     ASSERT_TRUE(parser->Initialize('C'));
@@ -9676,6 +9721,190 @@ TEST(SearchShortcutSupportTest, ExpressionMacroExcludeOptionAndDesktopFusion) {
     ASSERT_EQ(fused.size(), 1u);
     EXPECT_EQ(fused[0].value("resultType", ""), "shortcut");
 }
+
+TEST(SearchPinnedItemsTest, SanitizeExactKeywordMatchAndPrependDedup) {
+    using namespace tools3000::search;
+
+    const nlohmann::json raw = nlohmann::json::array({
+        {
+            {"title", "EditPlus Portable"},
+            {"target", "D:/Portable/EditPlus/editplus.exe"},
+            {"args", "--single-instance"},
+            {"keywords", nlohmann::json::array({"edit", "EP", "edit"})}
+        },
+        {
+            {"title", "Dup Path"},
+            {"target", "d:\\portable\\editplus\\editplus.exe"},
+            {"keywords", nlohmann::json::array({"dup"})}
+        },
+        {
+            {"target", "C:\\Users\\Public\\Desktop\\Demo.lnk"},
+            {"keywords", nlohmann::json::array({"demo"})}
+        }
+    });
+
+    const auto clean = sanitizePinnedItemsJson(raw);
+    ASSERT_EQ(clean.size(), 2u);
+    EXPECT_EQ(clean[0].value("kind", ""), "app");
+    EXPECT_EQ(clean[0].value("args", ""), "--single-instance");
+    ASSERT_EQ(clean[0]["keywords"].size(), 2u);
+    EXPECT_EQ(clean[1].value("kind", ""), "shortcut");
+    EXPECT_EQ(clean[1].value("title", ""), "Demo");
+
+    // 精确关键词匹配（大小写不敏感、忽略首尾空白），非精确子串绝不误命中 (#215)
+    const auto hitExact = matchPinnedItemsForExactKeyword(clean, "  EDIT ");
+    ASSERT_EQ(hitExact.size(), 1u);
+    EXPECT_EQ(hitExact[0].value("name", ""), "EditPlus Portable");
+    EXPECT_TRUE(hitExact[0].value("topHitPinned", false));
+    EXPECT_TRUE(hitExact[0].value("pinnedKeywordMatch", false));
+    EXPECT_EQ(hitExact[0].value("launchArgs", ""), "--single-instance");
+
+    const auto hitPartial = matchPinnedItemsForExactKeyword(clean, "edi");
+    EXPECT_TRUE(hitPartial.empty());
+
+    // 置顶合并并按路径去重，不让同路径文件出现两条
+    const nlohmann::json existing = nlohmann::json::array({
+        {{"name", "readme.txt"}, {"path", "D:\\Work\\readme.txt"}, {"resultType", "file"}},
+        {{"name", "editplus.exe"}, {"path", "d:\\portable\\editplus\\editplus.exe"}, {"resultType", "file"}},
+    });
+    const auto merged = prependPinnedKeywordMatches(hitExact, existing);
+    ASSERT_EQ(merged.size(), 2u);
+    EXPECT_EQ(merged[0].value("name", ""), "EditPlus Portable");
+    EXPECT_EQ(merged[1].value("name", ""), "readme.txt");
+
+    // 启动页 3 区块顺序归一化
+    const auto order = normalizeHomeSectionOrder(nlohmann::json::array({"history", "invalid", "history"}));
+    ASSERT_EQ(order.size(), 3u);
+    EXPECT_EQ(order[0], "history");
+    EXPECT_EQ(order[1], "pinnedItems");
+    EXPECT_EQ(order[2], "pinnedSearches");
+}
+
+TEST(ExplorerTypeToSearchPolicyTest, GuardsNonListControlsAndMapsStarterCharacters) {
+    using namespace tools3000::search_protocol;
+
+    // 1. 宿主窗口白名单：仅接受 CabinetWClass / ExploreWClass
+    EXPECT_TRUE(isExplorerHostWindowClass(L"CabinetWClass"));
+    EXPECT_TRUE(isExplorerHostWindowClass(L"ExploreWClass"));
+    EXPECT_TRUE(isExplorerHostWindowClass(L"cabinetwclass"));
+    EXPECT_FALSE(isExplorerHostWindowClass(L"Progman"));
+    EXPECT_FALSE(isExplorerHostWindowClass(L"WorkerW"));
+    EXPECT_FALSE(isExplorerHostWindowClass(L"#32770"));
+
+    // 2. 焦点控件严格判定：必须为 DirectUIHWND/SysListView32 且祖先含 SHELLDLL_DefView，并避让编辑态与菜单态
+    const std::wstring_view defViewAncestors[] = {L"SHELLDLL_DefView", L"ShellTabWindowClass"};
+    EXPECT_TRUE(isExplorerFileListFocus(L"DirectUIHWND", defViewAncestors, 2, false, false));
+    EXPECT_TRUE(isExplorerFileListFocus(L"SysListView32", defViewAncestors, 2, false, false));
+    EXPECT_FALSE(isExplorerFileListFocus(L"DirectUIHWND", defViewAncestors, 2, true, false));  // 重命名/光标激活
+    EXPECT_FALSE(isExplorerFileListFocus(L"DirectUIHWND", defViewAncestors, 2, false, true));  // 弹出菜单
+    EXPECT_FALSE(isExplorerFileListFocus(L"Edit", defViewAncestors, 2, false, false));         // 重命名 Edit 框
+    EXPECT_FALSE(isExplorerFileListFocus(L"AutoSuggestBox", defViewAncestors, 2, false, false));
+    EXPECT_FALSE(isExplorerFileListFocus(L"SysTreeView32", defViewAncestors, 2, false, false)); // 左侧导航树
+    const std::wstring_view nonDefViewAncestors[] = {L"ReBarWindow32", L"WorkerW"};
+    EXPECT_FALSE(isExplorerFileListFocus(L"DirectUIHWND", nonDefViewAncestors, 2, false, false));
+
+    // 3. 起始键映射：空格留给 QuickLook，IME 键放行，字母/数字/-/_ 正常映射
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kSpace, false, false), '\0');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kProcessKey, false, false), '\0');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kKeyA, false, false), 'a');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kKeyA, true, false), 'A');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kKeyA, true, true), 'a');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kDigit9, false, false), '9');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kDigit9, true, false), '\0');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kOemMinus, false, false), '-');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kOemMinus, true, false), '_');
+
+    // 4. 综合决策校验：默认严格关闭（绝不破坏 Explorer 原生首字母定位），仅在显式开启后按需触发
+    EXPECT_FALSE(kDefaultExplorerTypeToSearchEnabled);
+    ExplorerTypeToSearchContext ctx{};
+    ctx.isKeyDown = true;
+    ctx.isExplorerHostWindow = true;
+    ctx.isFileListFocus = true;
+    EXPECT_FALSE(ctx.settingEnabled);
+    EXPECT_FALSE(evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA + ('r' - 'a'), ctx).shouldTrigger);
+
+    ctx.settingEnabled = true;
+    const auto hit = evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA + ('r' - 'a'), ctx);
+    EXPECT_TRUE(hit.shouldTrigger);
+    EXPECT_EQ(hit.starterChar, 'r');
+
+    ctx.ctrlDown = true;
+    EXPECT_FALSE(evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA, ctx).shouldTrigger);
+    ctx.ctrlDown = false;
+    ctx.settingEnabled = false;
+    EXPECT_FALSE(evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA, ctx).shouldTrigger);
+}
+
+#include "search/SearchPinnedItems.h"
+
+TEST(SearchPinnedItemsCategoriesAndSortTest, Limit200CategoriesDedupAndSortNormalization) {
+    using namespace tools3000::search;
+
+    EXPECT_EQ(kMaxPinnedLaunchItems, 200u);
+    EXPECT_EQ(kMaxPinnedCategories, 24u);
+    EXPECT_EQ(normalizePinnedSortMode("frequency"), "frequency");
+    EXPECT_EQ(normalizePinnedSortMode(" FREQUENCY "), "frequency");
+    EXPECT_EQ(normalizePinnedSortMode("manual"), "manual");
+    EXPECT_EQ(normalizePinnedSortMode("unknown"), "manual");
+
+    nlohmann::json rawCats = nlohmann::json::array({
+        {{"id", "dev"}, {"name", "开发工具"}, {"color", "#3B82F6"}},
+        {{"id", "dup_name"}, {"name", "开发工具"}, {"color", "#EF4444"}},
+        {{"id", ""}, {"name", "日常办公"}, {"color", "not-hex"}},
+        {{"id", "empty_name"}, {"name", "   "}, {"color", "#10B981"}},
+    });
+    const auto cleanCats = sanitizePinnedCategoriesJson(rawCats);
+    ASSERT_EQ(cleanCats.size(), 2u);
+    EXPECT_EQ(cleanCats[0]["id"], "dev");
+    EXPECT_EQ(cleanCats[0]["color"], "#3B82F6");
+    EXPECT_EQ(cleanCats[1]["name"], "日常办公");
+    EXPECT_FALSE(cleanCats[1]["id"].get<std::string>().empty());
+    EXPECT_EQ(cleanCats[1]["color"], "");
+
+    // 验证最多容纳 200 条常用固定项，且保留 categoryId 与 launchCount 字段
+    nlohmann::json rawItems = nlohmann::json::array();
+    for (int i = 0; i < 210; ++i) {
+        rawItems.push_back({
+            {"id", "pin_" + std::to_string(i)},
+            {"title", "Tool " + std::to_string(i)},
+            {"target", "C:\\Apps\\Tool" + std::to_string(i) + ".exe"},
+            {"categoryId", (i % 2 == 0) ? "dev" : ""},
+            {"launchCount", i * 3},
+            {"lastLaunchedAt", 1700000000 + i},
+        });
+    }
+    const auto cleanItems = sanitizePinnedItemsJson(rawItems);
+    ASSERT_EQ(cleanItems.size(), 200u);
+    EXPECT_EQ(cleanItems[0]["categoryId"], "dev");
+    EXPECT_EQ(cleanItems[2]["launchCount"], 6);
+    EXPECT_EQ(cleanItems[2]["lastLaunchedAt"], 1700000002);
+}
+
+TEST(SearchQueryConfigUtilsTest, TwoStageLazyFileServiceBypassWhenFoldersAndFilesDisabled) {
+    using namespace tools3000::search;
+
+    ViewportFilterOptions bothDisabled{};
+    bothDisabled.excludeFolders = true;
+    bothDisabled.excludeFiles = true;
+    ViewportFilterOptions filesEnabled{};
+    filesEnabled.excludeFolders = true;
+    filesEnabled.excludeFiles = false;
+
+    // 1. 文件夹与文件双关，常规启动器检索/空串 -> 必须直接走本地短路，0 唤醒搜索服务
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "", false));
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "chrome", false));
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "vscode", false));
+
+    // 2. 只要开启了文件或文件夹之一，或携带显式文件/正文/路径语法，或限定了目录作用域 -> 正常按需唤醒服务
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(filesEnabled, "chrome", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "ext:pdf", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "content:hello", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "doc: report", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "src\\main.cpp", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "lnk: code", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "chrome", true));
+}
+
 
 
 

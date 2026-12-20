@@ -3,14 +3,14 @@
 //   1. 右上角费茨定律 40 DIP 关闭徽章（紧贴屏幕最右上角物理顶点 `(vw, 0)`）
 //   2. 左上角极简元数据浮标 / 详细 EXIF 卡片
 //   3. 中央无框悬浮相片画布（幻灯片放映态全屏纯黑零界面干扰，1:1 致敬原版 Picasa）
-//   4. 底部一体化缩略图胶片流与对称水晶控制栏（含水平翻转 & 垂直翻转，精确遮盖缩略图底 1/3）
+//   4. 经典叠放的胶片带与播放键，共享绘制和点击布局
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::constants::{
     ANIM_BAR_HEIGHT_DIP, ANIM_SCRUBBER_WIDTH_DIP, CORNER_CLOSE_RADIUS_DIP, FILMSTRIP_ITEM_GAP_DIP,
-    FILMSTRIP_ITEM_SIZE_DIP, MINIMAP_MARGIN_DIP, MINIMAP_MAX_SIDE_DIP, PLAY_BUTTON_SIZE_DIP,
+    FILMSTRIP_ITEM_HEIGHT_DIP, FILMSTRIP_ITEM_SIZE_DIP, MINIMAP_MARGIN_DIP, MINIMAP_MAX_SIDE_DIP, PLAY_BUTTON_SIZE_DIP,
     TOOLBAR_ACTUAL_W_DIP, TOOLBAR_BUTTON_GAP_DIP, TOOLBAR_BUTTON_H_DIP, TOOLBAR_BUTTON_W_DIP,
-    TOOLBAR_HEIGHT_DIP,
+    FILMSTRIP_TOP_PAD_DIP, TOOLBAR_HEIGHT_DIP,
 };
 use crate::i18n::ViewerLanguage;
 use crate::types::{RectF, ToolbarAction};
@@ -45,9 +45,10 @@ pub struct ViewerUiLayout {
     // 左上角极简元数据浮标位置
     pub top_left_hud_rect: RectF,
 
-    // 常规看图态底部 68 DIP 一体化通栏（50 DIP 高清缩略图 + 16.5 DIP 镜面倒影 + 对称水晶按钮簇）
+    // 常规看图态底部控制栏
     pub toolbar_rect: RectF,
     pub center_pod_rect: RectF,
+    pub control_band_rect: RectF,
     pub caption_rect: RectF,
     pub buttons: Vec<ToolbarButtonLayout>,
 
@@ -139,20 +140,19 @@ impl ViewerUiLayout {
         // 2. 左上角极简元数据浮标（无死板底框，位于 (18, 14)）
         layout.top_left_hud_rect = RectF::new(18.0, 14.0, (vw - 88.0).max(200.0), 40.0);
 
-        // 3. 最底部：高分屏自适应 66 DIP 一体化全宽暗色底栏
-        let bar_top = vh - TOOLBAR_HEIGHT_DIP;
+        let show_nav = input.sibling_count > 1;
+        let bar_top = vh - if show_nav { TOOLBAR_HEIGHT_DIP } else { PLAY_BUTTON_SIZE_DIP + 12.0 };
         layout.toolbar_rect = RectF::new(0.0, bar_top, vw, vh);
 
-        // 3a. 胶片缩略图流：48 DIP 高度，紧贴底栏顶边下方 1.5 DIP，当前图居中
-        if input.sibling_count > 1 {
-            let strip_w = (vw * 0.78).min(1160.0).max(280.0);
+        if show_nav {
+            let strip_w = (vw * 0.78).clamp(280.0, 1160.0);
             let strip_left = (vw - strip_w) * 0.5;
             let strip_rect = RectF::new(strip_left, bar_top + 1.0, strip_left + strip_w, vh);
             layout.filmstrip_rect = Some(strip_rect);
 
             let side = FILMSTRIP_ITEM_SIZE_DIP;
             let pitch = side + FILMSTRIP_ITEM_GAP_DIP;
-            let item_top = bar_top + 1.5;
+            let item_top = bar_top + FILMSTRIP_TOP_PAD_DIP;
             let current_anchor = input.current_index as f32 + input.filmstrip_scroll_offset;
 
             let max_visible_half = ((strip_w * 0.5) / pitch).ceil() as isize + 1;
@@ -162,8 +162,18 @@ impl ViewerUiLayout {
 
             for idx in start_i..end_i {
                 let delta = idx as f32 - current_anchor;
-                let icx = cx + delta * pitch;
+                // 中心相框固定在播放键上方，两翼沿胶片轨道滑动。
                 let half = side * 0.5;
+                let moving_x = cx + delta * pitch;
+                if idx == input.current_index && (moving_x - cx).abs() > 0.5 {
+                    // 胶片继续从固定相框下滑过，避免选中图原来的位置突然留空。
+                    layout.filmstrip_items.push(FilmstripItemLayout {
+                        index: idx,
+                        rect: RectF::new(moving_x - half, item_top, moving_x + half, item_top + FILMSTRIP_ITEM_HEIGHT_DIP),
+                        is_current: false,
+                    });
+                }
+                let icx = if idx == input.current_index { cx } else { moving_x };
                 let left = icx - half;
                 let right = icx + half;
                 if right < strip_left + 2.0 || left > strip_left + strip_w - 2.0 {
@@ -171,18 +181,16 @@ impl ViewerUiLayout {
                 }
                 layout.filmstrip_items.push(FilmstripItemLayout {
                     index: idx,
-                    rect: RectF::new(left, item_top, right, item_top + side),
+                    rect: RectF::new(left, item_top, right, item_top + FILMSTRIP_ITEM_HEIGHT_DIP),
                     is_current: idx == input.current_index,
                 });
             }
         }
 
-        // 3b. 前景对称主控按钮簇（按钮精确遮盖 50 DIP 缩略图底部 16.5 DIP = 33.0% 黄金 1/3）：
-        //     [360°] [+] [-] [1:1]   |   ◀ (▶ 44 DIP 水晶播放圆球) ▶   |   [↺] [↻] [水平翻转] [垂直翻转] [OCR]
-        let wing_outer = 54.0f32;
-        let wing_inner = 16.5f32;
-        let wing_half_h = 15.2f32;
-        // 窄窗（480..560 DIP）自动微缩按钮宽与间距，确保右侧 5 键始终零溢出；>=560 DIP 保持 100% 原版黄金尺寸
+        // 两侧导航与播放圆钮各自保留独立热区。
+        let wing_inner = PLAY_BUTTON_SIZE_DIP * 0.5;
+        let wing_outer = wing_inner + 32.0;
+        let wing_half_h = 15.0;
         let std_right_half = wing_outer
             + 12.0
             + TOOLBAR_BUTTON_W_DIP * 5.0
@@ -220,7 +228,7 @@ impl ViewerUiLayout {
         } else {
             3.0
         };
-        let btn_cy = bar_top + 48.0;
+        let btn_cy = vh - PLAY_BUTTON_SIZE_DIP * 0.5 - 6.0;
         let btn_top = btn_cy - bh * 0.5;
         let btn_bottom = btn_cy + bh * 0.5;
 
@@ -228,13 +236,12 @@ impl ViewerUiLayout {
         let play_r = play_sz * 0.5;
         let play_rect = RectF::new(cx - play_r, btn_cy - play_r, cx + play_r, btn_cy + play_r);
 
-        let show_nav = input.sibling_count > 1;
         let pod_left = if show_nav { cx - wing_outer } else { cx - play_r };
         let pod_right = if show_nav { cx + wing_outer } else { cx + play_r };
         layout.center_pod_rect =
             RectF::new(pod_left, btn_cy - wing_half_h, pod_right, btn_cy + wing_half_h);
 
-        // 中央三联：先注册中央立体水晶圆球（保证圆球半径内命中优先级最高）
+        // 中央三联：先注册圆形播放键（保证圆球半径内命中优先级最高）
         layout.buttons.push(ToolbarButtonLayout {
             action: ToolbarAction::ToggleSlideshow,
             rect: play_rect,
@@ -270,6 +277,8 @@ impl ViewerUiLayout {
         }
 
         // 左侧 4 键：[360°] [+] [-] [1:1]
+        // 左侧四键稍宽，保持与右侧五键相同的总宽和间距。
+        let left_bw = bw + (2.0 * bw - actual_bw + gap + group_gap) / 3.0;
         let actual_right = layout.center_pod_rect.left - pod_gap;
         let actual_left = actual_right - actual_bw;
         layout.buttons.push(ToolbarButtonLayout {
@@ -281,7 +290,7 @@ impl ViewerUiLayout {
         });
 
         let zout_right = actual_left - gap;
-        let zout_left = zout_right - bw;
+        let zout_left = zout_right - left_bw;
         layout.buttons.push(ToolbarButtonLayout {
             action: ToolbarAction::ZoomOut,
             rect: RectF::new(zout_left, btn_top, zout_right, btn_bottom),
@@ -291,7 +300,7 @@ impl ViewerUiLayout {
         });
 
         let zin_right = zout_left - gap;
-        let zin_left = zin_right - bw;
+        let zin_left = zin_right - left_bw;
         layout.buttons.push(ToolbarButtonLayout {
             action: ToolbarAction::ZoomIn,
             rect: RectF::new(zin_left, btn_top, zin_right, btn_bottom),
@@ -301,7 +310,7 @@ impl ViewerUiLayout {
         });
 
         let pano_right = zin_left - gap - group_gap;
-        let pano_left = pano_right - bw;
+        let pano_left = pano_right - left_bw;
         layout.buttons.push(ToolbarButtonLayout {
             action: ToolbarAction::TogglePanorama,
             rect: RectF::new(pano_left, btn_top, pano_right, btn_bottom),
@@ -355,6 +364,8 @@ impl ViewerUiLayout {
             emphasized_circle: false,
             hint_dot: false,
         });
+
+        layout.control_band_rect = RectF::new(pano_left, btn_top, ocr_left + bw, btn_bottom);
 
         // 4. 底栏正上方：动图专属轻量胶囊 + 共享微文件名/操作提示文字 (ss/statustext)
         // （幻灯片放映态全屏纯黑净空，不渲染底部栏与文件名）
@@ -581,7 +592,7 @@ impl ViewerUiLayout {
         }
 
         if ui_visible && !self.is_slideshow {
-            // 常规看图态：1. 中央水晶播放圆球严格优先命中
+            // 常规看图态：1. 中央播放键严格优先命中
             for btn in &self.buttons {
                 if btn.emphasized_circle {
                     let r = btn.rect.width() * 0.5;
@@ -598,7 +609,15 @@ impl ViewerUiLayout {
                     return HitTarget::ToolbarButton(btn.action);
                 }
             }
-            // 3. 背景层一体化缩略图胶片流
+            if self.control_band_rect.contains(x, y) {
+                return HitTarget::ToolbarBackground;
+            }
+            // 移动中的邻图可能从中心相框下经过，命中顺序与绘制顺序一致。
+            if let Some(current) = self.filmstrip_items.iter().find(|it| it.is_current) {
+                if current.rect.contains(x, y) {
+                    return HitTarget::FilmstripItem(current.index);
+                }
+            }
             for item in &self.filmstrip_items {
                 if item.rect.contains(x, y) {
                     return HitTarget::FilmstripItem(item.index);
@@ -741,6 +760,47 @@ mod tests {
             "按钮遮盖缩略图比例应严格接近 1/3 (33.3%)，实际为 {:.3}",
             ratio
         );
+    }
+
+    #[test]
+    fn controls_clear_bottom_edge_even_when_hovered() {
+        for width in [480.0, 540.0, 840.0, 1280.0, 3840.0] {
+            for count in [1, 32] {
+                let mut input = sample_input();
+                input.view_w = width;
+                input.sibling_count = count;
+                input.current_index = count / 2;
+                let layout = ViewerUiLayout::compute(&input);
+                assert_eq!(layout.filmstrip_rect.is_some(), count > 1);
+                assert!((layout.control_band_rect.center_x() - width * 0.5).abs() < 0.01);
+                for btn in &layout.buttons {
+                    let margin = if btn.emphasized_circle { 2.0 } else { 0.0 };
+                    assert!(btn.rect.top - margin >= layout.toolbar_rect.top + 4.0);
+                    assert!(btn.rect.bottom + margin <= input.view_h - 4.0);
+                    assert_eq!(
+                        layout.hit_test(btn.rect.center_x(), btn.rect.center_y(), RectF::default(), true),
+                        HitTarget::ToolbarButton(btn.action)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selected_frame_stays_over_play_while_neighbors_scroll() {
+        for offset in [-1.5, -0.4, 0.0, 0.7, 1.5] {
+            let mut input = sample_input();
+            input.filmstrip_scroll_offset = offset;
+            let layout = ViewerUiLayout::compute(&input);
+            let cur = layout.filmstrip_items.iter().find(|i| i.is_current).unwrap();
+            let play = layout.buttons.iter().find(|b| b.emphasized_circle).unwrap();
+            assert_eq!(cur.rect.center_x(), play.rect.center_x());
+            assert_eq!(cur.rect.width(), play.rect.width());
+            assert_eq!(
+                layout.hit_test(cur.rect.center_x(), cur.rect.top + 3.0, RectF::default(), true),
+                HitTarget::FilmstripItem(input.current_index)
+            );
+        }
     }
 
     #[test]

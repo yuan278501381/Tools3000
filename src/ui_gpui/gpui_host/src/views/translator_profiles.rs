@@ -90,6 +90,32 @@ pub enum EngineToggleGuard {
     UnknownEngine,
 }
 
+fn match_allowed_engine_id<'a>(raw_id: &str, allowed_ids: &'a [String]) -> Option<&'a String> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(exact) = allowed_ids.iter().find(|a| a.eq_ignore_ascii_case(trimmed)) {
+        return Some(exact);
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let mapped_builtin = match low.as_str() {
+        "index_translate" | "bilibili" => Some("builtin_index_translate"),
+        "edge" | "edge_free" | "free_edge" | "microsoft_edge" => Some("builtin_edge_free"),
+        "google" | "google_free" | "free_google" => Some("builtin_google_free"),
+        "openai" | "openai_compatible" => Some("openai_legacy"),
+        "deepl" => Some("deepl_legacy"),
+        "claude" => Some("claude_legacy"),
+        _ => None,
+    };
+    if let Some(alias) = mapped_builtin {
+        if let Some(found) = allowed_ids.iter().find(|a| a.eq_ignore_ascii_case(alias)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// 按允许的引擎/槽位 ID 集合规范化并保序去重（上限 4 家；allowed_ids 为空时回退固定 COMPARE_ENGINES）
 pub fn normalize_compare_engines_with_allowed(
     raw: &[String],
@@ -100,8 +126,7 @@ pub fn normalize_compare_engines_with_allowed(
     }
     let mut out = Vec::new();
     for id in raw {
-        let trimmed = id.trim();
-        if let Some(matched) = allowed_ids.iter().find(|a| a.eq_ignore_ascii_case(trimmed)) {
+        if let Some(matched) = match_allowed_engine_id(id, allowed_ids) {
             if !out.iter().any(|x: &String| x == matched) && out.len() < MAX_COMPARE_ENGINES {
                 out.push(matched.clone());
             }
@@ -123,8 +148,7 @@ pub fn toggle_compare_engine_with_allowed(
     if allowed_ids.is_empty() {
         return toggle_compare_engine(current, engine_id);
     }
-    let tid = engine_id.trim();
-    let Some(matched) = allowed_ids.iter().find(|a| a.eq_ignore_ascii_case(tid)) else {
+    let Some(matched) = match_allowed_engine_id(engine_id, allowed_ids) else {
         return Err(EngineToggleGuard::UnknownEngine);
     };
     let mut next = normalize_compare_engines_with_allowed(current, allowed_ids);
@@ -195,9 +219,122 @@ pub fn toggle_compare_engine(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineTranslationItem {
+    pub provider_id: String,
+    pub display_name: String,
+    pub success: bool,
+    pub text: String,
+    pub elapsed_ms: u64,
+    pub error: String,
+}
+
+pub fn parse_multi_translate_response(
+    val: &Value,
+) -> (bool, String, String, Vec<EngineTranslationItem>) {
+    let success = val.get("success").and_then(Value::as_bool).unwrap_or(false);
+    let detected = val
+        .get("detectedSourceLang")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let effective = val
+        .get("effectiveTargetLang")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let results = val
+        .get("results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|r| {
+                    let provider_id = r
+                        .get("providerId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let display_name = r
+                        .get("displayName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let ok = r.get("success").and_then(Value::as_bool).unwrap_or(false);
+                    let text = r
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let elapsed_ms = r.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
+                    let error = r
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    EngineTranslationItem {
+                        provider_id,
+                        display_name,
+                        success: ok,
+                        text,
+                        elapsed_ms,
+                        error,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (success, detected, effective, results)
+}
+
+/// 逐引擎异步回流合并：将单路响应归一化回指定槽位 ID，按用户选中的引擎顺序稳定排序，防并发乱序跳动
+pub(super) fn merge_single_engine_result(
+    engine_results: &mut Vec<EngineTranslationItem>,
+    selected_order: &[String],
+    engine_id: &str,
+    resolved_display_name: String,
+    resp: &Value,
+    mut parsed_results: Vec<EngineTranslationItem>,
+) -> bool {
+    let mut item = if !parsed_results.is_empty() {
+        parsed_results.remove(0)
+    } else {
+        EngineTranslationItem {
+            provider_id: engine_id.to_string(),
+            display_name: resolved_display_name.clone(),
+            success: false,
+            text: String::new(),
+            elapsed_ms: 0,
+            error: resp
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("request_failed")
+                .to_string(),
+        }
+    };
+    item.provider_id = engine_id.to_string();
+    item.display_name = if !resolved_display_name.trim().is_empty() {
+        resolved_display_name
+    } else {
+        engine_display_name(engine_id, &item.display_name)
+    };
+    let got_success = item.success;
+    engine_results.retain(|r| !r.provider_id.eq_ignore_ascii_case(engine_id));
+    engine_results.push(item);
+    engine_results.sort_by_key(|r| {
+        selected_order
+            .iter()
+            .position(|id| id.eq_ignore_ascii_case(&r.provider_id))
+            .unwrap_or(usize::MAX)
+    });
+    got_success
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn compare_engine_toggle_enforces_min_1_max_4_and_deduplication() {
@@ -260,5 +397,83 @@ mod tests {
             toggle_compare_engine_with_allowed(&p4, "azure_translator", &allowed),
             Err(EngineToggleGuard::MaxFourReached)
         );
+    }
+
+    #[test]
+    fn issue_382_single_enabled_builtin_slot_never_revives_disabled_edge_or_google() {
+        let allowed = vec!["builtin_index_translate".to_string()];
+        // 直接传槽位 ID
+        assert_eq!(
+            normalize_compare_engines_with_allowed(
+                &["builtin_index_translate".to_string()],
+                &allowed
+            ),
+            vec!["builtin_index_translate".to_string()]
+        );
+        // 旧配置遗留别名也必须精确映射至唯一启用的 builtin_index_translate，绝不复活 edge/google
+        assert_eq!(
+            normalize_compare_engines_with_allowed(
+                &[
+                    "index_translate".to_string(),
+                    "edge_free".to_string(),
+                    "google_free".to_string(),
+                ],
+                &allowed
+            ),
+            vec!["builtin_index_translate".to_string()]
+        );
+    }
+
+    #[test]
+    fn issue_382_async_per_engine_merge_preserves_order_when_fast_engine_finishes_second_slot_first() {
+        let selected = vec![
+            "builtin_edge_free".to_string(),
+            "builtin_index_translate".to_string(),
+        ];
+        let mut results = Vec::new();
+        // 第二家先完成（快引擎立刻上屏）
+        let resp_fast = json!({
+            "success": true,
+            "results": [{
+                "providerId": "index_translate",
+                "displayName": "Index-Translate",
+                "success": true,
+                "text": "快引擎先出字",
+                "elapsedMs": 120,
+                "error": ""
+            }]
+        });
+        let (_, _, _, parsed_fast) = parse_multi_translate_response(&resp_fast);
+        assert!(merge_single_engine_result(
+            &mut results,
+            &selected,
+            "builtin_index_translate",
+            "Index-Translate".to_string(),
+            &resp_fast,
+            parsed_fast,
+        ));
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].provider_id, "builtin_index_translate");
+
+        // 第一家后完成（失败也不覆盖快引擎，且按选定顺序排到第 0 位）
+        let resp_slow_err = json!({
+            "success": false,
+            "error": "HTTP 403",
+            "results": []
+        });
+        let (_, _, _, parsed_err) = parse_multi_translate_response(&resp_slow_err);
+        assert!(!merge_single_engine_result(
+            &mut results,
+            &selected,
+            "builtin_edge_free",
+            "Edge".to_string(),
+            &resp_slow_err,
+            parsed_err,
+        ));
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].provider_id, "builtin_edge_free");
+        assert!(!results[0].success);
+        assert_eq!(results[1].provider_id, "builtin_index_translate");
+        assert!(results[1].success);
     }
 }
