@@ -3464,6 +3464,24 @@ TEST(SlintClipboardUiLiveWindowContractTest, DispatchesSameThreadDragTriggerAndI
     const int fixedX1 = workArea.left + 72;
     const int fixedY1 = workArea.top + 56;
 
+    // 测试隔离护栏：将系统物理光标暂泊至测试窗口之外（workArea 左上角，严格避开 fixedX1/fixedY1 与 fixedX2/fixedY2），
+    // 防止 GitHub Actions 1024x768 默认居中光标或开发者闲置光标恰好落入活窗内时，Win32k 在 SetCapture/重绘期
+    // 自动向窗口注入无 MK_LBUTTON 标志的物理 WM_MOUSEMOVE，误触生产态指针抓手自愈看门狗；退出时自动无痕复原。
+    struct ScopedCursorPark {
+        POINT saved{};
+        bool hasSaved = false;
+        ScopedCursorPark(int parkX, int parkY) {
+            hasSaved = GetCursorPos(&saved) != FALSE;
+            SetCursorPos(parkX, parkY);
+            Sleep(10);
+        }
+        ~ScopedCursorPark() {
+            if (hasSaved) {
+                SetCursorPos(saved.x, saved.y);
+            }
+        }
+    } cursorPark(workArea.left, workArea.top);
+
     const std::string showJson = nlohmann::json{
         {"rect", {{"left", fixedX1}, {"top", fixedY1}, {"right", fixedX1 + fixedW1}, {"bottom", fixedY1 + fixedH1}}},
         {"dpi", 96},
