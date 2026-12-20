@@ -1772,7 +1772,9 @@ impl KanbanAppView {
                                         ),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.active_board != lid_open {
+                                        if this.active_board != lid_open
+                                            && !matches!(this.popover, KanbanPopover::EditBoard { .. })
+                                        {
                                             this.active_board = lid_open.clone();
                                             this.add_target_status_id = None;
                                             this.renaming_status = None;

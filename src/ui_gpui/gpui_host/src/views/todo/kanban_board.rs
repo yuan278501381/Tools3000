@@ -879,6 +879,54 @@ impl KanbanAppView {
                         })
                         .child(count_text),
                 )
+                // 竖排显示折叠列标题（中/日/韩逐字竖排清晰直观，过长自动截断并保留完整悬停提示）
+                .child({
+                    let chars: Vec<char> = status_label
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect();
+                    let truncated = chars.len() > 14;
+                    let visible: Vec<String> = chars
+                        .into_iter()
+                        .take(14)
+                        .map(|c| c.to_string())
+                        .collect();
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(px(4.0))
+                        .pt(px(4.0))
+                        .gap(px(1.5))
+                        .items_center()
+                        .overflow_hidden()
+                        .children(visible.into_iter().map(|ch| {
+                            if ch.trim().is_empty() {
+                                div().h(px(5.0)).into_any_element()
+                            } else {
+                                div()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_secondary)
+                                    .line_height(px(15.0))
+                                    .child(ch)
+                                    .into_any_element()
+                            }
+                        }))
+                        .when(truncated, |col| {
+                            col.child(
+                                div()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_muted)
+                                    .child("…"),
+                            )
+                        })
+                })
                 .into_any_element();
         }
 

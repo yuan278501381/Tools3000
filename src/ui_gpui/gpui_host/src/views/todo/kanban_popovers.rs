@@ -161,25 +161,33 @@ impl KanbanAppView {
                 }
             };
 
+        // 底层透明遮罩与顶层浮层卡片采用独立兄弟分层 + .occlude() 物理遮挡：
+        // 点击卡片内部任意位置（含输入框、按钮、色点与留白）绝不会穿透或冒泡触发底层 backdrop 关闭弹窗！
         Some(
             div()
-                .id("kb-popover-backdrop")
+                .id("kb-popover-layer")
                 .absolute()
                 .inset_0()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.popover = KanbanPopover::None;
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, _, _, cx| {
-                        this.popover = KanbanPopover::None;
-                        cx.notify();
-                    }),
+                .child(
+                    div()
+                        .id("kb-popover-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.popover = KanbanPopover::None;
+                                this.release_input_focus(window, cx);
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, window, cx| {
+                                this.popover = KanbanPopover::None;
+                                this.release_input_focus(window, cx);
+                            }),
+                        ),
                 )
                 .child(
                     div()
