@@ -518,13 +518,19 @@ impl SettingsAppView {
                         .map(|l| l.zones.clone())
                         .unwrap_or_default()
                 };
-                let selected_preview_zone = self
-                    .ui_values
-                    .get("wm_preview_sel")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as usize)
-                    .filter(|i| *i < preview_zones_all.len())
-                    .or_else(|| (!preview_zones_all.is_empty()).then_some(0));
+                // 切换任意布局后默认选中第一个区块，避免沿用上一个布局的选中下标
+                let sel_owner = if new_grid_open { WM_CREATE_PREVIEW_ID.to_string() } else { active_lay_id_ops.clone() };
+                let sel_owner_changed = self.ui_strings.get("wm_preview_sel_owner").map(String::as_str) != Some(sel_owner.as_str());
+                if sel_owner_changed {
+                    self.ui_strings.insert("wm_preview_sel_owner".into(), sel_owner);
+                    self.ui_values.remove("wm_preview_sel");
+                    self.ui_values.remove("wm_preview_drag");
+                }
+                let selected_preview_zone = if sel_owner_changed {
+                    (!preview_zones_all.is_empty()).then_some(0)
+                } else {
+                    self.ui_values.get("wm_preview_sel").and_then(Value::as_u64).map(|v| v as usize).filter(|i| *i < preview_zones_all.len()).or_else(|| (!preview_zones_all.is_empty()).then_some(0))
+                };
                 let preview_free_mode = *self.ui_flags.get("wm_preview_free_mode").unwrap_or(&false);
                 let active_raw_layout_opt = raw_layouts
                     .iter()
@@ -1157,6 +1163,11 @@ impl SettingsAppView {
                                         let lid_for_rename = lay.id.clone();
                                         let lid_for_dup = lay.id.clone();
                                         let lid_for_hover = lay.id.clone();
+                                        let card_is_builtin = raw_layouts
+                                            .iter()
+                                            .find(|r| r.get("id").and_then(Value::as_str) == Some(lay.id.as_str()))
+                                            .and_then(|r| r.get("builtin").or_else(|| r.get("builtIn")).and_then(Value::as_bool))
+                                            .unwrap_or_else(|| lay.id.starts_with("template_"));
                                         let show_card_actions = active_visual || hovered_lay_target == lay.id;
                                         let raw_name_for_rename = lay.name.clone();
                                         let raw_name_for_dup = lay.name.clone();
@@ -1170,7 +1181,8 @@ impl SettingsAppView {
                                             .find(|r| r.get("id").and_then(Value::as_str) == Some(lay.id.as_str()));
                                         let lay_gap_px = effective_snap_layout_gap_px(raw_lay_for_thumb, global_zone_gap_px);
                                         let thumb = render_mini_snap_thumbnail(&lay, active_visual, pal, lay_gap_px);
-                                        let is_renaming = rename_lay_open
+                                        let is_renaming = !card_is_builtin
+                                            && rename_lay_open
                                             && !new_grid_open
                                             && rename_lay_target == lay.id;
                                         let (card_info, card_actions): (Div, Option<Div>) = if is_renaming {
@@ -1263,7 +1275,7 @@ impl SettingsAppView {
                                                 .top(px(4.0))
                                                 .items_center()
                                                 .gap(px(2.0))
-                                                .child(rename_btn)
+                                                .when(!card_is_builtin, |r| r.child(rename_btn))
                                                 .child(dup_btn);
                                             (
                                                 v_flex()
