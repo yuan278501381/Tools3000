@@ -1768,5 +1768,10 @@
   "Cancel and restore (Esc)": "Отменить и восстановить (Esc)",
   "Pin Note (F2)": "Заметка к закреплению (F2)",
   "Enter Save · Esc Cancel": "Enter сохранить · Esc отмена",
-  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Локальные аннотации · Окна вокруг активны · Alt+перетаскивание для сдвига"
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Локальные аннотации · Окна вокруг активны · Alt+перетаскивание для сдвига",
+  "Modeless Annotate · Click outside to work freely · Alt+Drag to move": "Немодальная разметка · Клик снаружи для других окон · Alt+перетаскивание",
+  "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Немодальная разметка закреплённого снимка. Используйте полную панель инструментов; Enter — подтвердить, Esc — отмена.",
+  "Pin Note": "Заметка снимка",
+  "Used automatically as export and drag filename": "Автоматически используется как имя файла при сохранении и перетаскивании",
+  "Edit Note (F2)": "Изменить заметку (F2)"
 }

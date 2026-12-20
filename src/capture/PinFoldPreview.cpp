@@ -5,6 +5,7 @@
 #include "capture/PinWindowInternal.h"
 #include "capture/PinFoldThumbnailPolicy.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinSessionStore.h"
@@ -177,6 +178,7 @@ void PinWindow::toggleFold(const POINT* triggerClientPt) {
         }
         stopGifAnimTimer();
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
         GetWindowRect(m_hwnd, &m_unfoldedRect);
         (void)prepareFoldPreviewCache(triggerClientPt);

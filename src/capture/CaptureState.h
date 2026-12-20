@@ -765,6 +765,24 @@ public:
 
     cv::Mat frozenScreen;
 
+    // 贴图非模态二次标注态（透明分层窗，0 暗幕、不冻结桌面、透明区穿透交互，100% 复用 F1 工具栏与样式引擎）
+    bool modelessPinEdit = false;
+    POINT pinEditOrigin{0, 0};
+    cv::Mat pinEditBaseImage;
+    bool isDraggingModelessPin = false;
+    POINT modelessPinDragLast{0, 0};
+
+    bool isModelessPinEditMode() const noexcept { return modelessPinEdit; }
+    const cv::Mat& activeBaseImage() const noexcept {
+        return (modelessPinEdit && !pinEditBaseImage.empty()) ? pinEditBaseImage : frozenScreen;
+    }
+    POINT activeBaseOrigin() const noexcept {
+        return modelessPinEdit ? pinEditOrigin : POINT{0, 0};
+    }
+    bool hasActiveBaseImage() const noexcept {
+        return !activeBaseImage().empty();
+    }
+
     MarkupEngine markup;
     MarkupTool currentTool = MarkupTool::Rectangle;
     bool isMarkupToolActive = false;

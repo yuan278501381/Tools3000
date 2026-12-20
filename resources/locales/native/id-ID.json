@@ -1768,5 +1768,10 @@
   "Cancel and restore (Esc)": "Batal dan pulihkan (Esc)",
   "Pin Note (F2)": "Catatan pin (F2)",
   "Enter Save · Esc Cancel": "Enter Simpan · Esc Batal",
-  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Anotasi langsung · Bebas bekerja di luar pin · Alt+Seret untuk pindah"
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Anotasi langsung · Bebas bekerja di luar pin · Alt+Seret untuk pindah",
+  "Modeless Annotate · Click outside to work freely · Alt+Drag to move": "Anotasi non-modal · Klik luar untuk jendela lain · Alt+Seret untuk memindah",
+  "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Anotasi pin non-modal. Gunakan bilah alat tangkapan lengkap; Enter konfirmasi, Esc batal.",
+  "Pin Note": "Catatan Pin",
+  "Used automatically as export and drag filename": "Otomatis dipakai sebagai nama berkas saat ekspor dan seret",
+  "Edit Note (F2)": "Edit Catatan (F2)"
 }

@@ -37,6 +37,7 @@
 #include "capture/PinContextMenu.h"
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/PinNotePopup.h"
+#include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinFileNamingPolicy.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "core/events/EventBus.h"
@@ -175,7 +176,7 @@ void PinWindow::notifyCursorRestOnHwnd(HWND targetHwnd) {
     }
     if (!target || target->m_folded || target->m_clickThrough ||
         target->m_isDragging || target->m_resizeDrag.active() ||
-        target->m_isSelectingText || target->m_editingTextReplaceIdx >= 0 || target->m_inlineAnnotator.isActive()) {
+        target->m_isSelectingText || target->m_editingTextReplaceIdx >= 0) {
         return;
     }
     if (PinFloatingBarWindow::instance().isVisibleFor(targetHwnd)) {
@@ -285,7 +286,7 @@ void PinWindow::ensureImagesMaterialized() const noexcept {
 
 bool PinWindow::compressCpuImagesToCold() {
     if (!isAlive() || m_isDragging || m_zoomAnimating ||
-        m_editingTextReplaceIdx >= 0 || m_inlineAnnotator.isActive() || m_grayscale ||
+        m_editingTextReplaceIdx >= 0 || m_grayscale ||
         isTranslationInFlight() || (isAnimatedGif() && !m_folded)) {
         return false;
     }
@@ -337,6 +338,7 @@ void PinWindow::enterHiddenDormantState() {
     if (m_hwnd) {
         KillTimer(m_hwnd, kTimerIdColorToast);
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
     stopZoomAnimation(false);
@@ -371,7 +373,7 @@ void PinWindow::enforceGlobalPinMemoryBudget(const PinWindow* protectedPin, uint
     candidates.reserve(s_instances.size());
     for (const auto& pin : s_instances) {
         if (!pin || !pin->isAlive() || pin.get() == protectedPin) continue;
-        if (pin->m_isHovering || pin->m_isDragging || pin->m_editingTextReplaceIdx >= 0 || pin->m_inlineAnnotator.isActive()) continue;
+        if (pin->m_isHovering || pin->m_isDragging || pin->m_editingTextReplaceIdx >= 0) continue;
         if (pin->currentHotCpuImageBytes() < 256ULL * 1024ULL) continue;
         candidates.push_back(pin);
     }
@@ -550,9 +552,6 @@ void PinWindow::close() {
     if (m_cropMode) {
         cancelCropMode();
     }
-    if (m_inlineAnnotator.isActive()) {
-        exitInlineAnnotation(/*commit=*/true);
-    }
     if (m_editingTextReplaceIdx >= 0) {
         if (m_hwnd && IsWindow(m_hwnd)) {
             KillTimer(m_hwnd, 3);
@@ -567,6 +566,7 @@ void PinWindow::close() {
     if (m_hwnd) {
         if (PinNotePopup::instance().isOwnedBy(m_hwnd)) PinNotePopup::instance().close(false);
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
     clearTranslationState();
@@ -615,6 +615,7 @@ void PinWindow::closeAll() {
     PinContextMenu::instance().dismiss();
     PinNotePopup::instance().close(false);
     PinFloatingBarWindow::instance().hide();
+    PinNoteCaptionWindow::instance().hideAll();
     PinBorderChromeWindow::instance().hide();
     std::vector<std::shared_ptr<PinWindow>> targets = std::move(s_instances);
     s_instances.clear();
@@ -658,6 +659,7 @@ void PinWindow::closeAll() {
     PinGroupBarOverlay::instance().shutdown();
     if (s_ocrShuttingDown.load(std::memory_order_acquire)) {
         PinNotePopup::instance().shutdown();
+        PinNoteCaptionWindow::instance().shutdown();
         PinFloatingBarWindow::instance().shutdown();
         PinBorderChromeWindow::instance().shutdown();
         PinZoomStage::unregisterWindowClass();
@@ -966,6 +968,7 @@ void PinWindow::toggleHideAll() {
 
     if (!show) {
         PinFloatingBarWindow::instance().hide();
+        PinNoteCaptionWindow::instance().hideAll();
         PinBorderChromeWindow::instance().hide();
     }
 
@@ -2145,6 +2148,7 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
     // 舞台首帧已提交并置顶显现：立即将原 PinWindow 视觉隐身但完整保留焦点与可见标志，同时隐藏外置装饰防缩放期间静止残留
     m_zoomStageActive = true;
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     applyLayeredOpacity();
     return true;
@@ -2858,10 +2862,6 @@ void PinWindow::toggleGrayscale() {
 
 void PinWindow::resetScale() {
     setScale(1.0f);
-}
-
-void PinWindow::editMarkup() {
-    enterInlineAnnotation();
 }
 
 POINT PinWindow::calculateMagneticSnap(HWND currentHwnd, POINT targetPos, int curW, int curH) {
@@ -3695,15 +3695,13 @@ void PinWindow::startCropMode() {
     if (m_folded) {
         toggleFold();
     }
-    if (m_inlineAnnotator.isActive()) {
-        exitInlineAnnotation(/*commit=*/true);
-    }
     if (m_editingTextReplaceIdx >= 0) {
         commitInPlaceTextReplace(true);
     }
     stopZoomAnimation(true);
     clearTextSelection();
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     m_cropMode = true;
     m_cropDragging = false;
     m_cropClientRect = RECT{0, 0, 0, 0};
@@ -3984,6 +3982,7 @@ bool PinWindow::startDragOutFile() {
     }
 
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     if (GetCapture() == m_hwnd) {
         ReleaseCapture();
     }

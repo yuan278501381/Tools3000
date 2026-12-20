@@ -1033,6 +1033,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
             top = (std::max)(hostRect.top + margin, hostRect.bottom - toastH - 42.0f * scale);
         }
     }
+    m_lastFloatingToastRect = D2D1::RectF(left, top, left + toastW, top + toastH);
     top = std::clamp(
         top,
         hostRect.top + margin,
@@ -1536,16 +1537,23 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                         m_renderTarget->PushLayer(
                             D2D1::LayerParameters(rect, litGeo.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
                             litLayer.Get());
+                        const float spotOffX = state.modelessPinEdit ? static_cast<float>(state.pinEditOrigin.x) : 0.0f;
+                        const float spotOffY = state.modelessPinEdit ? static_cast<float>(state.pinEditOrigin.y) : 0.0f;
                         if (!m_screenTiles.empty()) {
+                            const D2D1_RECT_F spotSrc = D2D1::RectF(
+                                rect.left - spotOffX, rect.top - spotOffY,
+                                rect.right - spotOffX, rect.bottom - spotOffY);
                             drawTiledRegion(
                                 m_screenTiles, m_screenTilesW, m_screenTilesH,
-                                rect, rect,
+                                rect, spotSrc,
                                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                         } else if (m_screenBitmap) {
                             auto bmpSz = m_screenBitmap->GetPixelSize();
                             m_renderTarget->DrawBitmap(
                                 m_screenBitmap.Get(),
-                                D2D1::RectF(0.0f, 0.0f, static_cast<float>(bmpSz.width), static_cast<float>(bmpSz.height)),
+                                D2D1::RectF(spotOffX, spotOffY,
+                                            spotOffX + static_cast<float>(bmpSz.width),
+                                            spotOffY + static_cast<float>(bmpSz.height)),
                                 1.0f,
                                 D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
                         }
@@ -2861,17 +2869,24 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                     m_renderTarget->PushLayer(D2D1::LayerParameters(
                         D2D1::InfiniteRect(), clipGeo.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                         D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS_NONE), layer.Get());
+                    const D2D1_RECT_F effectiveSrc = state.modelessPinEdit
+                        ? D2D1::RectF(
+                              srcRect.left - static_cast<float>(state.pinEditOrigin.x),
+                              srcRect.top - static_cast<float>(state.pinEditOrigin.y),
+                              srcRect.right - static_cast<float>(state.pinEditOrigin.x),
+                              srcRect.bottom - static_cast<float>(state.pinEditOrigin.y))
+                        : srcRect;
                     if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
                         drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
-                                        dstRect, srcRect, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, true);
+                                        dstRect, effectiveSrc, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, true);
                     } else if (m_screenBitmap) {
                         ComPtr<ID2D1DeviceContext> dc;
                         if (SUCCEEDED(m_renderTarget.As(&dc)) && dc) {
                             dc->DrawBitmap(m_screenBitmap.Get(), &dstRect, 1.0f,
-                                           D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &srcRect, nullptr);
+                                           D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &effectiveSrc, nullptr);
                         } else {
                             m_renderTarget->DrawBitmap(m_screenBitmap.Get(), dstRect, 1.0f,
-                                                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, srcRect);
+                                                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, effectiveSrc);
                         }
                     }
                     // 顶部微高光折射线

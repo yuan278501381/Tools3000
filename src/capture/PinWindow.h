@@ -21,7 +21,6 @@
 #include "capture/PinOcrTypes.h"
 #include "capture/PinSessionStore.h"
 #include "capture/PinBorderChromeWindow.h"
-#include "capture/PinInlineAnnotator.h"
 #include "capture/MarkupEngine.h"
 #include "capture/InPlaceTranslateEngine.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -232,21 +231,8 @@ public:
     void showOcrScriptPopupMenu(POINT screenPt);
     void showTranslateTargetPopupMenu(POINT screenPt);
 
-    /// 重新进入标注编辑模式
+    /// 重新进入非模态二次标注编辑模式（100% 复用 F1 截屏全量工具栏与样式引擎）
     void editMarkup();
-    void editMarkupFullOverlay();
-    bool isInlineAnnotating() const noexcept { return m_inlineAnnotator.isActive(); }
-    void enterInlineAnnotation();
-    void exitInlineAnnotation(bool commit);
-    void applyInlineAnnotatorOutcome(const PinInlineMouseOutcome& out, bool wantUndo, bool wantRedo);
-    void pushInlineUndoSnapshot(std::vector<MarkupElement>&& beforeCopy);
-    bool handleInlineAnnotateToolbarCommand(int btnId);
-    bool handleInlineAnnotateSetCursor(bool hoverAnyBtn);
-    bool handleInlineAnnotateMouseDown(HWND hwnd, int clickX, int clickY);
-    bool handleInlineAnnotateChar(wchar_t ch);
-    bool handleInlineAnnotateKeyDown(WPARAM vk, bool ctrl, bool shift, bool alt, bool& passThroughDefProc);
-    bool handleInlineAnnotateMouseMove(HWND hwnd, WPARAM wParam, int x, int y);
-    bool handleInlineAnnotateMouseUp(HWND hwnd, int upX, int upY);
 
     /// 提取贴图文本 (OCR)
     void extractText();
@@ -841,8 +827,7 @@ private:
     int m_hoveredTrBtnId = -1;
     void updateImeCompositionAnchor() noexcept;
     void syncImeState(bool force = false) noexcept;
-    bool isTextInputActive() const noexcept { return m_editingTextReplaceIdx >= 0 || m_inlineAnnotator.isEditingText(); }
-    PinInlineAnnotator m_inlineAnnotator;
+    bool isTextInputActive() const noexcept { return m_editingTextReplaceIdx >= 0; }
     tools3000::core::WindowImeGuard m_imeGuard;
     void clearTextReplaceToolbarRects() noexcept;
     int m_hoveredQrBadgeIndex = -1;

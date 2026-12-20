@@ -1768,5 +1768,10 @@
   "Cancel and restore (Esc)": "Cancelar y restaurar (Esc)",
   "Pin Note (F2)": "Nota del pin (F2)",
   "Enter Save · Esc Cancel": "Enter Guardar · Esc Cancelar",
-  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Anotación local · Opera fuera libremente · Alt+Arrastrar para mover"
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Anotación local · Opera fuera libremente · Alt+Arrastrar para mover",
+  "Modeless Annotate · Click outside to work freely · Alt+Drag to move": "Anotación no modal · Haz clic fuera para usar otras ventanas · Alt+Arrastrar para mover",
+  "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Anotación no modal del pin. Usa la barra completa de captura; Enter para confirmar; Esc para cancelar.",
+  "Pin Note": "Nota del pin",
+  "Used automatically as export and drag filename": "Se usa automáticamente como nombre de archivo al guardar o arrastrar",
+  "Edit Note (F2)": "Editar nota (F2)"
 }

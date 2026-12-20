@@ -1768,5 +1768,10 @@
   "Cancel and restore (Esc)": "İptal et ve geri yükle (Esc)",
   "Pin Note (F2)": "Sabit not (F2)",
   "Enter Save · Esc Cancel": "Enter Kaydet · Esc İptal",
-  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Yerinde açıklama · Dışarıda serbest çalışın · Taşımak için Alt+Sürükle"
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Yerinde açıklama · Dışarıda serbest çalışın · Taşımak için Alt+Sürükle",
+  "Modeless Annotate · Click outside to work freely · Alt+Drag to move": "Kipsiz Not · Diğer pencereler için dışarı tıklayın · Taşımak için Alt+Sürükle",
+  "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Kipsiz sabitleme notu. Tam yakalama araç çubuğunu kullanın; Enter onaylar, Esc iptal eder.",
+  "Pin Note": "Sabitleme Notu",
+  "Used automatically as export and drag filename": "Dışa aktarma ve sürükleme dosya adı olarak otomatik kullanılır",
+  "Edit Note (F2)": "Notu Düzenle (F2)"
 }

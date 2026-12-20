@@ -1768,5 +1768,10 @@
   "Cancel and restore (Esc)": "Anuluj i przywróć (Esc)",
   "Pin Note (F2)": "Notatka przypięcia (F2)",
   "Enter Save · Esc Cancel": "Enter Zapisz · Esc Anuluj",
-  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Adnotacja w miejscu · Swobodna praca poza oknem · Alt+Przeciągnij, aby przesunąć"
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Adnotacja w miejscu · Swobodna praca poza oknem · Alt+Przeciągnij, aby przesunąć",
+  "Modeless Annotate · Click outside to work freely · Alt+Drag to move": "Adnotacja niemodalna · Kliknij poza oknem, by pracować dalej · Alt+Przeciągnij, aby przesunąć",
+  "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Niemodalna adnotacja przypięcia. Użyj pełnego paska narzędzi zrzutu; Enter potwierdza, Esc anuluje.",
+  "Pin Note": "Notatka przypięcia",
+  "Used automatically as export and drag filename": "Automatycznie używana jako nazwa pliku przy zapisie i przeciąganiu",
+  "Edit Note (F2)": "Edytuj notatkę (F2)"
 }

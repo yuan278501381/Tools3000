@@ -1768,5 +1768,10 @@
   "Cancel and restore (Esc)": "Hủy và khôi phục (Esc)",
   "Pin Note (F2)": "Ghi chú ảnh ghim (F2)",
   "Enter Save · Esc Cancel": "Enter Lưu · Esc Hủy",
-  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Chú thích tại chỗ · Thao tác tự do bên ngoài · Alt+Kéo để di chuyển"
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Chú thích tại chỗ · Thao tác tự do bên ngoài · Alt+Kéo để di chuyển",
+  "Modeless Annotate · Click outside to work freely · Alt+Drag to move": "Chú thích không khóa · Nhấp ra ngoài để dùng cửa sổ khác · Alt+Kéo để di chuyển",
+  "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Chú thích ghim không khóa. Dùng đầy đủ thanh công cụ chụp; Enter để xác nhận; Esc để hủy.",
+  "Pin Note": "Ghi chú ghim",
+  "Used automatically as export and drag filename": "Tự động dùng làm tên tệp khi lưu và kéo thả",
+  "Edit Note (F2)": "Sửa ghi chú (F2)"
 }
