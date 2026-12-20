@@ -616,6 +616,7 @@ pub struct SearchUserSettings {
     pub show_inline_snippets: bool, // 全文匹配行内展开 1~5 行独立代码块卡片
     pub show_pinned_on_empty: bool, // 空态引导页是否展开「固定常用搜索」区（默认隐藏，顶栏星标随时可用）
     pub show_history_on_empty: bool, // 空态引导页是否展开「最近搜索历史」区（默认隐藏，顶栏时钟随时可用）
+    pub prefs_hint_seen: bool, // 是否已首次打开过搜索设置抽屉（用于首次高亮胶囊与提示点一次性收敛）
 }
 
 impl Default for SearchUserSettings {
@@ -661,6 +662,7 @@ impl Default for SearchUserSettings {
             show_inline_snippets: true,
             show_pinned_on_empty: false,
             show_history_on_empty: false,
+            prefs_hint_seen: false,
         }
     }
 }
@@ -687,6 +689,10 @@ pub(super) struct RemoteSearchSyncSnapshot {
     ranking_profile: String,
     enable_apps_and_commands: bool,
     include_bookmarks: bool,
+    empty_query_show_all: bool,
+    show_pinned_on_empty: bool,
+    show_history_on_empty: bool,
+    prefs_hint_seen: bool,
     web_search: WebSearchConfig,
 }
 
@@ -717,6 +723,10 @@ impl RemoteSearchSyncSnapshot {
             ranking_profile: s.ranking_profile.clone(),
             enable_apps_and_commands: s.enable_apps_and_commands,
             include_bookmarks: s.include_bookmarks,
+            empty_query_show_all: s.empty_query_show_all,
+            show_pinned_on_empty: s.show_pinned_on_empty,
+            show_history_on_empty: s.show_history_on_empty,
+            prefs_hint_seen: s.prefs_hint_seen,
             web_search: s.web_search.clone(),
         }
     }
@@ -741,11 +751,15 @@ impl RemoteSearchSyncSnapshot {
             || self.ranking_profile != next.ranking_profile
             || self.enable_apps_and_commands != next.enable_apps_and_commands
             || self.include_bookmarks != next.include_bookmarks
+            || self.empty_query_show_all != next.empty_query_show_all
     }
 
     pub(super) fn needs_redraw(&self, next: &Self) -> bool {
         self.needs_requery(next)
             || self.icon_style != next.icon_style
+            || self.show_pinned_on_empty != next.show_pinned_on_empty
+            || self.show_history_on_empty != next.show_history_on_empty
+            || self.prefs_hint_seen != next.prefs_hint_seen
             || self.web_search != next.web_search
     }
 }
@@ -963,6 +977,9 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
         if let Some(v) = prefs.get("showHistoryOnEmpty").and_then(Value::as_bool) {
             s.show_history_on_empty = v;
         }
+        if let Some(v) = prefs.get("prefsHintSeen").and_then(Value::as_bool) {
+            s.prefs_hint_seen = v;
+        }
         if let Some(arr) = prefs.get("customContentFormats").and_then(Value::as_array) {
             s.custom_content_formats = arr
                 .iter()
@@ -995,7 +1012,7 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
     }
 
     // 单一事实源向下兼容：若历史配置关闭了 enableAppsAndCommands / includeBookmarks / webSearch，
-    // 自动同步映射到 disabled_result_types，确保 6 类排序开关与实际生效态 100% 一致
+    // 自动同步映射到 disabled_result_types，确保 7 类排序开关与实际生效态 100% 一致
     if !s.enable_apps_and_commands {
         for tid in ["app", "command"] {
             if !s.disabled_result_types.iter().any(|x| x == tid) {
@@ -1182,6 +1199,13 @@ pub(super) const SEARCH_CATEGORIES: &[CategorySpec] = &[
         placeholder_hint: "离线秒搜 Windows 系统设置与管理工具（如 env 环境变量、服务、设备管理器、hosts…）",
     },
     CategorySpec {
+        id: "shortcut",
+        label: "快捷方式",
+        icon: "external-link",
+        prefix: "lnk:",
+        placeholder_hint: "检索桌面与全盘 .lnk / .url 快捷方式（退格键清除范围）",
+    },
+    CategorySpec {
         id: "content",
         label: "全文",
         icon: "file-text",
@@ -1309,6 +1333,7 @@ pub(super) const SYNTAX_GUIDE_ITEMS: &[SyntaxGuideItem] = &[
     SyntaxGuideItem { tab: "meta_calc", group: "创建时间", example: "dc:thisweek", desc: "按文件创建日期筛选（支持 dc:/datecreated:/创建日期:）", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "书签直搜", example: "b:github", desc: "离线秒搜 Edge/Chrome/Brave 书签（不唤醒索引）", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "应用直搜", example: "app:code", desc: "离线秒搜开始菜单、App Paths 与便携应用", highlight: true },
+    SyntaxGuideItem { tab: "meta_calc", group: "快捷方式", example: "lnk:code", desc: "快速定位桌面与全盘 .lnk / .url 快捷方式（支持 shortcut:/快捷方式:）", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "系统命令", example: "cmd:env", desc: "直达 35+ Windows 系统命令（env/services/hosts）", highlight: false },
     SyntaxGuideItem { tab: "meta_calc", group: "系统设置", example: "set:display", desc: "直达 85+ Windows 10/11 系统设置（wifi/proxy/sound）", highlight: false },
     SyntaxGuideItem { tab: "meta_calc", group: "科学计算", example: "exp(2) + log2(8)", desc: "离线科学计算（含 sqrt/atan2/sinh/cosh/tanh/pi）", highlight: true },
@@ -1336,6 +1361,9 @@ pub(super) fn format_size(bytes: u64, is_dir: bool, result_type: &str) -> String
     }
     if bytes == 0 && result_type == "app" {
         return i18n::t_str("search.catApps");
+    }
+    if bytes == 0 && result_type == "shortcut" {
+        return i18n::tr_zh_str("快捷方式");
     }
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
@@ -1384,7 +1412,8 @@ pub(super) fn visual_category_for_ext(name: &str, is_dir: bool) -> &'static str 
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "flv" | "m2ts" | "wmv" | "rmvb" => "video",
         "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "ape" => "audio",
         "zip" | "7z" | "rar" | "tar" | "gz" | "zst" | "iso" | "bz2" | "xz" | "apk" => "archive",
-        "exe" | "msi" | "lnk" | "bat" | "cmd" | "appref-ms" => "app",
+        "lnk" | "url" | "appref-ms" | "desklink" => "shortcut",
+        "exe" | "msi" | "bat" | "cmd" => "app",
         "rs" | "cpp" | "cc" | "cxx" | "c" | "h" | "hpp" | "cs" | "ts" | "tsx" | "mts" | "cts"
         | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt" | "vue" | "svelte" | "lua"
         | "rb" | "php" | "swift" | "dart" | "json" | "toml" | "yaml" | "yml" | "xml" | "sql"
@@ -1399,7 +1428,7 @@ pub(super) fn is_pinnable_image_name(name: &str) -> bool {
 }
 
 pub(super) fn can_run_as_admin_hit(hit: &SearchHit) -> bool {
-    if hit.result_type == "command" || hit.result_type == "app" {
+    if hit.result_type == "command" || hit.result_type == "app" || hit.result_type == "shortcut" {
         return true;
     }
     if hit.is_dir {
@@ -1416,6 +1445,7 @@ pub(super) fn visual_for_category(cat: &str, dark: bool) -> (&'static str, u32, 
         "doc" => ("file-text", if dark { 0x34D399 } else { 0x059669 }, i18n::t("search.catDocs")),
         "code" => ("code", if dark { 0xA78BFA } else { 0x7C3AED }, i18n::t("search.catCode")),
         "app" => ("app-window", if dark { 0x22D3EE } else { 0x0891B2 }, i18n::t("search.catApps")),
+        "shortcut" => ("external-link", if dark { 0x2DD4BF } else { 0x0D9488 }, i18n::tr_zh("快捷方式")),
         "command" => ("terminal", if dark { 0x38BDF8 } else { 0x0284C7 }, i18n::tr_zh("命令")),
         "bookmark" => ("bookmark", if dark { 0xFBBF24 } else { 0xD97706 }, i18n::t("search.catBookmarks")),
         "content" => ("file-text", if dark { 0x38BDF8 } else { 0x0284C7 }, i18n::t("search.catContent")),

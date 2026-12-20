@@ -10315,7 +10315,20 @@
     "rec_encoder_mode_switched": "已切換編碼器策略",
     "rec_encoder_reset_cache_btn": "重新偵測硬體編碼器",
     "rec_encoder_reset_cache_toast": "已清除編碼器快取，下次錄影將重新偵測",
-    "rec_encoder_h265_note": "提示：MP4 (H.265) 需顯示卡硬體編碼支援；目前內建軟編為 libx264 (H.264)"
+    "rec_encoder_h265_note": "提示：MP4 (H.265) 需顯示卡硬體編碼支援；目前內建軟編為 libx264 (H.264)",
+    "search_0509": "捷徑",
+    "search_0510": "桌面 / .lnk",
+    "search_0511": "開啟捷徑",
+    "search_0512": "捷徑 (.lnk / .url)",
+    "search_0513": "搜尋桌面與全機 .lnk / .url 捷徑（按 Backspace 清除範圍）",
+    "search_0514": "快速定位桌面與全機 .lnk / .url 捷徑（支援 shortcut:/lnk:）",
+    "search_0515": "未輸入時顯示",
+    "search_0516": "全部檔案",
+    "search_0517": "快捷啟動頁",
+    "search_0518": "啟動頁顯示釘選搜尋",
+    "search_0519": "清空搜尋框時在快捷啟動頁直接顯示釘選常用搜尋",
+    "search_0520": "啟動頁顯示搜尋紀錄",
+    "search_0521": "清空搜尋框時在快捷啟動頁直接顯示最近搜尋紀錄"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",

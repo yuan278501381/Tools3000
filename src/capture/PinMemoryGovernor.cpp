@@ -285,7 +285,12 @@ void PinOcrScheduler::submit(JobRequest request) {
         if (m_shuttingDown) {
             replacedCallback = std::move(request.onComplete);
         } else {
-            // 检查队列中是否已有同一张贴图的待执行任务：原地合并并支持 SilentWarmup -> Interactive 插队提权
+            const auto nowTp = std::chrono::steady_clock::now();
+            request.readyAt = (request.priority == PinOcrPriority::Interactive || request.initialDelayMs == 0)
+                ? nowTp
+                : (nowTp + std::chrono::milliseconds(request.initialDelayMs));
+
+            // 检查队列中是否已有同一张贴图的待执行任务：原地合并并支持 SilentWarmup -> Interactive 0ms 插队提权
             bool mergedInPlace = false;
             for (auto it = m_queue.begin(); it != m_queue.end(); ++it) {
                 if (it->pinId == request.pinId) {
@@ -296,8 +301,11 @@ void PinOcrScheduler::submit(JobRequest request) {
                     it->version = request.version;
                     it->acquireInput = std::move(request.acquireInput);
                     it->onComplete = std::move(request.onComplete);
+                    it->onStage = std::move(request.onStage);
                     if (upgradeToInteractive) {
                         it->priority = PinOcrPriority::Interactive;
+                        it->initialDelayMs = 0;
+                        it->readyAt = nowTp;
                         JobRequest promoted = std::move(*it);
                         m_queue.erase(it);
                         auto insertPos = m_queue.begin();
@@ -306,6 +314,8 @@ void PinOcrScheduler::submit(JobRequest request) {
                             ++insertPos;
                         }
                         m_queue.insert(insertPos, std::move(promoted));
+                    } else if (request.readyAt < it->readyAt) {
+                        it->readyAt = request.readyAt;
                     }
                     mergedInPlace = true;
                     break;
@@ -441,6 +451,21 @@ void PinOcrScheduler::workerLoop() {
                 return;
             }
             if (m_queue.empty()) {
+                continue;
+            }
+
+            // 若队首为尚在粘贴保护窗内的 SilentWarmup，可中断等待直至到期、被 Interactive 抢占或取消
+            const auto nowTp = std::chrono::steady_clock::now();
+            if (m_queue.front().priority != PinOcrPriority::Interactive &&
+                m_queue.front().readyAt > nowTp) {
+                const auto wakeAt = m_queue.front().readyAt;
+                const uint64_t headPinId = m_queue.front().pinId;
+                m_cv.wait_until(lock, wakeAt, [this, headPinId]() {
+                    return m_shuttingDown || m_queue.empty() ||
+                           m_queue.front().priority == PinOcrPriority::Interactive ||
+                           m_queue.front().pinId != headPinId ||
+                           m_queue.front().readyAt <= std::chrono::steady_clock::now();
+                });
                 continue;
             }
 

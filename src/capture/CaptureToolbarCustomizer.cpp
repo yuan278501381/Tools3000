@@ -188,7 +188,7 @@ void computeCustomizerGridGeometry(
     if (cz.more) {
         cz.editRect = D2D1::RectF(cz.headerRect.left, footerY, cz.headerRect.right, footerY + 32.f * s);
     } else {
-        cz.editRect = D2D1::RectF(cz.headerRect.left, footerY, cz.headerRect.left + 114.f*s, footerY + 32.f*s);
+        cz.editRect = D2D1::RectF(cz.headerRect.left, footerY, cz.headerRect.left + (compact ? 118.f : 132.f) * s, footerY + 32.f * s);
         cz.resetBtnRect = D2D1::RectF(cz.headerRect.right - (compact ? 54.f : 104.f) * s,
             footerY, cz.headerRect.right, footerY + 32.f * s);
         float x = cz.closeBtnRect.left - 12.f * s;
@@ -304,6 +304,68 @@ void openToolbarCustomizerPopover(
     state.toolbarCustomizer.visible = true;
     state.toolbarCustomizer.anchorRect = anchorRect;
     computeCustomizerGridGeometry(state, surfaceSize, viewportBounds, false);
+    if (!state.toolbarCustomizer.more) {
+        (void)markCaptureToolbarCustomizerHintSeen();
+    }
+}
+
+void drawToolbarDiscoveryDot(
+    ID2D1RenderTarget* rt,
+    D2D1_POINT_2F center,
+    float scale,
+    D2D1_COLOR_F accent,
+    D2D1_COLOR_F cutoutBg) noexcept {
+    if (!rt) return;
+    const float s = (std::max)(0.5f, scale);
+    D2D1_COLOR_F haloColor = accent;
+    haloColor.a = 0.24f;
+    D2D1_COLOR_F ringColor = cutoutBg;
+    ringColor.a = 1.0f;
+    D2D1_COLOR_F coreColor = accent;
+    coreColor.a = 1.0f;
+
+    ComPtr<ID2D1SolidColorBrush> haloBrush, ringBrush, coreBrush;
+    rt->CreateSolidColorBrush(haloColor, &haloBrush);
+    rt->CreateSolidColorBrush(ringColor, &ringBrush);
+    rt->CreateSolidColorBrush(coreColor, &coreBrush);
+    if (haloBrush) {
+        rt->FillEllipse(D2D1::Ellipse(center, 5.2f * s, 5.2f * s), haloBrush.Get());
+    }
+    if (ringBrush) {
+        rt->FillEllipse(D2D1::Ellipse(center, 3.9f * s, 3.9f * s), ringBrush.Get());
+    }
+    if (coreBrush) {
+        rt->FillEllipse(D2D1::Ellipse(center, 2.75f * s, 2.75f * s), coreBrush.Get());
+    }
+}
+
+void renderMoreToolsButtonDiscoveryDot(
+    ID2D1RenderTarget* rt,
+    const D2D1_RECT_F& buttonRect,
+    float scale,
+    bool isDark,
+    bool isActive,
+    bool isHovered) noexcept {
+    if (!rt) return;
+    const auto hintState = loadCaptureToolbarDiscoveryHintState();
+    if (!CaptureToolbarDiscoveryHintPolicy::shouldShowMoreButtonDot(hintState)) {
+        return;
+    }
+    const auto pal = FloatingGlassBar::resolveThemePalette();
+    D2D1_COLOR_F cutout = pal.panelBg;
+    if (isActive) {
+        cutout = isDark ? D2D1::ColorF(0.20f, 0.24f, 0.34f, 1.0f)
+                        : D2D1::ColorF(0.91f, 0.94f, 1.00f, 1.0f);
+    } else if (isHovered) {
+        cutout = isDark ? D2D1::ColorF(0.20f, 0.22f, 0.27f, 1.0f)
+                        : D2D1::ColorF(0.93f, 0.94f, 0.96f, 1.0f);
+    } else {
+        cutout.a = 1.0f;
+    }
+    const D2D1_POINT_2F dotCenter = D2D1::Point2F(
+        buttonRect.right - 5.2f * scale,
+        buttonRect.top + 5.2f * scale);
+    drawToolbarDiscoveryDot(rt, dotCenter, scale, pal.accent, cutout);
 }
 
 void refreshToolbarCustomizerLayout(
@@ -381,7 +443,14 @@ void renderToolbarCustomizerPopover(
 
     FloatingGlassBar::drawGlassPanel(rt, panel, 12.f * scale, isDark, scale);
     fill(panel, 12.f, surface.Get());
-    const std::wstring customize = core::trWCstrFor(isZh, L"自定义工具栏", L"Customize Toolbar");
+    const std::wstring customize = core::trWCstrFor(
+        isZh, L"自定义工具栏 & 快捷键", L"Customize Toolbar & Shortcuts");
+    const auto hintState = loadCaptureToolbarDiscoveryHintState();
+    const bool showCustomizeDot = CaptureToolbarDiscoveryHintPolicy::shouldShowCustomizeEntryDot(hintState);
+    const bool showShortcutsDot = CaptureToolbarDiscoveryHintPolicy::shouldShowEditShortcutsDot(hintState);
+    D2D1_COLOR_F softAccentBg = pal.accent;
+    softAccentBg.a = isDark ? 0.14f : 0.08f;
+    auto softAccentBrush = brush(softAccentBg);
     const auto titleRight = cz.more ? cz.closeBtnRect.left : cz.presetRects.front().left - 10.f * scale;
     const bool scrollHint = cz.more && cz.hoveredRow >= 0 &&
         static_cast<size_t>(cz.hoveredRow) < cz.rows.size() && cz.rows[cz.hoveredRow].id == "scroll";
@@ -397,11 +466,20 @@ void renderToolbarCustomizerPopover(
     rule(footerY - 4.f * scale);
     if (cz.more) {
         const auto& edit = cz.editRect;
-        if (cz.hoveredEdit) fill(edit, 6.f, hover.Get());
+        if (cz.hoveredEdit) {
+            fill(edit, 6.f, hover.Get());
+        } else if (showCustomizeDot && softAccentBrush) {
+            fill(edit, 6.f, softAccentBrush.Get());
+        }
         const float cy = (edit.top + edit.bottom) / 2;
-        icon(CaptureIconId::PropTextStyleMenu, edit.left + 16.f * scale, cy, 27.f, secondary.Get());
-        label(customize, {edit.left + 33.f * scale, edit.top, edit.right - 22.f * scale, edit.bottom},
+        icon(CaptureIconId::PropTextStyleMenu, edit.left + 16.f * scale, cy, 27.f,
+             showCustomizeDot ? accentBrush.Get() : secondary.Get());
+        const float labelRight = edit.right - (showCustomizeDot ? 35.f : 22.f) * scale;
+        label(customize, {edit.left + 33.f * scale, edit.top, labelRight, edit.bottom},
               textPrimary.Get());
+        if (showCustomizeDot) {
+            drawToolbarDiscoveryDot(rt, {edit.right - 25.f * scale, cy}, scale, pal.accent, paper);
+        }
         const float x = edit.right - 14.f * scale;
         rt->DrawLine({x - 2.f*scale, cy - 3.f*scale}, {x + scale, cy}, secondary.Get(), 1.25f * scale);
         rt->DrawLine({x + scale, cy}, {x - 2.f*scale, cy + 3.f*scale}, secondary.Get(), 1.25f * scale);
@@ -419,8 +497,16 @@ void renderToolbarCustomizerPopover(
         }
         if (cz.hoveredReset) fill(cz.resetBtnRect, 6.f, hover.Get());
         label(core::trWCstrFor(isZh, L"重置", L"Reset"), cz.resetBtnRect, secondary.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (cz.hoveredEdit) fill(cz.editRect, 6.f, hover.Get());
+        if (cz.hoveredEdit) {
+            fill(cz.editRect, 6.f, hover.Get());
+        } else if (showShortcutsDot && softAccentBrush) {
+            fill(cz.editRect, 6.f, softAccentBrush.Get());
+        }
         label(core::trWCstrFor(isZh,L"编辑快捷键",L"Edit shortcuts"),cz.editRect,accentBrush.Get(),DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (showShortcutsDot) {
+            drawToolbarDiscoveryDot(
+                rt, {cz.editRect.right - 6.0f * scale, cz.editRect.top + 6.0f * scale}, scale, pal.accent, paper);
+        }
         label(core::trWCstrFor(isZh,L"点击显隐 · 拖动排序",L"Click to toggle · Drag to reorder"),
             {cz.editRect.right, footerY, cz.resetBtnRect.left, cz.resetBtnRect.bottom},secondary.Get(),DWRITE_TEXT_ALIGNMENT_CENTER);
         const wchar_t* titles[] = {isZh?L"绘图标注":L"Annotate", isZh?L"强调与编辑":L"Effects & edits",

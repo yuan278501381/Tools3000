@@ -1,5 +1,6 @@
 #include "DatabaseManager.h"
 #include "common/AtomicFile.h"
+#include "../DeltaSidecar.h"
 #include "../MappedSnapshot.h"
 #include "../MftEnumerationPolicy.h"
 #include "../MftParser.h"
@@ -364,6 +365,25 @@ void DatabaseManager::init(const std::wstring& customDbPath) {
     }
     cleanupStaleSnapshotFiles(resolvedPath);
     cleanupOrphanSnapshotTempFiles(resolvedPath);
+    cleanupOrphanSnapshotTempFiles(delta_v1::resolveDeltaSidecarPath(resolvedPath));
+}
+
+bool DatabaseManager::removeDeltaSidecar(const std::wstring& dbPath) noexcept {
+    if (dbPath.empty()) return false;
+    const std::wstring deltaPath = delta_v1::resolveDeltaSidecarPath(dbPath);
+    if (deltaPath.empty() || tools3000::common::pathContainsReparsePoint(deltaPath)) {
+        return false;
+    }
+    if (GetFileAttributesW(deltaPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    return DeleteFileW(deltaPath.c_str()) != FALSE;
+}
+
+uint64_t DatabaseManager::getDeltaSidecarSizeBytes() const noexcept {
+    const std::wstring dbPath = getDbPath();
+    if (dbPath.empty()) return 0ULL;
+    return queryExistingFileSize(delta_v1::resolveDeltaSidecarPath(dbPath));
 }
 
 std::wstring DatabaseManager::getDbPath() const {
@@ -1043,10 +1063,11 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             spdlog::warn("saveSnapshot: snapshot written to disk, but reopening read-only mmap baseline failed");
         }
 
-        // 此时所有已热切卷均已释放对旧 MappedSnapshotFile 的 shared_ptr 引用，直接清理 stalePath
+        // 此时所有已热切卷均已释放对旧 MappedSnapshotFile 的 shared_ptr 引用，直接清理 stalePath 与已合并的旧侧车
         if (!stalePath.empty()) {
             DeleteFileW(stalePath.c_str());
         }
+        (void)removeDeltaSidecar(dbPath);
     }
 
     // 释放 m_ioMutex 后补跑极少量导出窗口期内产生的并发 USN 事件
@@ -1060,15 +1081,255 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
     return true;
 }
 
-bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers, bool* outNeedsV3Upgrade) {
+bool DatabaseManager::saveDeltaSidecar(const std::vector<MftParser*>& parsers, uint64_t* outWrittenBytes) {
+    if (outWrittenBytes) *outWrittenBytes = 0ULL;
+
+    std::lock_guard<std::mutex> ioLock(m_ioMutex);
+    std::wstring dbPath = getDbPath();
+    if (dbPath.empty() || parsers.empty()) {
+        return false;
+    }
+
+    const std::wstring canonicalPath = canonicalizeSnapshotPath(dbPath);
+    if (!canonicalPath.empty() && canonicalPath != dbPath) {
+        dbPath = canonicalPath;
+        std::lock_guard<std::mutex> pathLock(m_pathMutex);
+        m_dbPath = canonicalPath;
+    }
+
+    const std::wstring deltaPath = delta_v1::resolveDeltaSidecarPath(dbPath);
+    if (deltaPath.empty()) return false;
+    cleanupOrphanSnapshotTempFiles(deltaPath);
+
+    std::vector<MftParser*> activeParsers;
+    activeParsers.reserve(parsers.size());
+    for (auto* parser : parsers) {
+        if (!parser) continue;
+        if (parser->lastEnumerateFailed() || !parser->isInitialScanDone()) {
+            continue;
+        }
+        activeParsers.push_back(parser);
+    }
+    if (activeParsers.empty() || activeParsers.size() > delta_v1::kMaxDeltaVolumesV1) {
+        return false;
+    }
+
+    for (auto* parser : activeParsers) {
+        parser->flushPendingUsnChanges();
+    }
+
+    const size_t lastSlash = deltaPath.find_last_of(L"\\/");
+    if (lastSlash != std::wstring::npos) {
+        const std::wstring parentDir = deltaPath.substr(0, lastSlash);
+        if (!parentDir.empty() && !tools3000::common::ensureDirectorySafeNoReparse(parentDir)) {
+            return false;
+        }
+    }
+    if (tools3000::common::pathContainsReparsePoint(deltaPath)) {
+        return false;
+    }
+
+    uint64_t baselineTimestamp = 0;
+    uint64_t baselineFileSizeBytes = 0;
+    const size_t volCount = activeParsers.size();
+    std::vector<delta_v1::DeltaVolumeEntryV1> volEntries(volCount);
+    std::vector<uint8_t> volDataBuf;
+    volDataBuf.reserve(64u * 1024u);
+
+    auto appendBytes = [&](const void* src, size_t n) -> bool {
+        if (n == 0) return true;
+        if (volDataBuf.size() > delta_v1::kMaxDeltaSidecarFileBytesV1 ||
+            n > delta_v1::kMaxDeltaSidecarFileBytesV1 - volDataBuf.size()) {
+            return false;
+        }
+        const auto* p = static_cast<const uint8_t*>(src);
+        volDataBuf.insert(volDataBuf.end(), p, p + n);
+        return true;
+    };
+
+    const uint64_t dirEndOffset =
+        sizeof(delta_v1::DeltaHeaderV1) + static_cast<uint64_t>(volCount) * sizeof(delta_v1::DeltaVolumeEntryV1);
+
+    for (size_t vIdx = 0; vIdx < volCount; ++vIdx) {
+        MftParser* parser = activeParsers[vIdx];
+        delta_v1::DeltaVolumeEntryV1 entry{};
+        entry.driveLetter = static_cast<uint16_t>(toUpperDriveChar(parser->getDriveLetter()));
+        entry.usnJournalId = tools3000::service::getMftParserUsnJournalId(parser);
+        entry.dataOffset = dirEndOffset + static_cast<uint64_t>(volDataBuf.size());
+        const size_t dataStartSize = volDataBuf.size();
+
+        bool volOk = parser->withSnapshotLock(
+            [&](const tools3000::service::FileIndexStore& store,
+                uint64_t lastUsn,
+                uint32_t volumeSerial) -> bool {
+                uint64_t ts = 0;
+                uint64_t sz = 0;
+                if (!store.baselineIdentity(ts, sz)) {
+                    return false;
+                }
+                if (baselineTimestamp == 0) {
+                    baselineTimestamp = ts;
+                    baselineFileSizeBytes = sz;
+                } else if (baselineTimestamp != ts || baselineFileSizeBytes != sz) {
+                    return false;
+                }
+
+                entry.volumeSerial = volumeSerial;
+                entry.lastUsn = lastUsn;
+
+                std::vector<uint64_t> deletedFrns;
+                std::vector<const StoredFileRecord*> liveDeltaRecs;
+                liveDeltaRecs.reserve(store.deltaRecordCount());
+                store.forEachDeltaChange(
+                    [&](const StoredFileRecord& rec) { liveDeltaRecs.push_back(&rec); },
+                    [&](uint64_t frn) { deletedFrns.push_back(frn); });
+
+                entry.deletedFrnCount = static_cast<uint32_t>(deletedFrns.size());
+                entry.liveRecordCount = static_cast<uint32_t>(liveDeltaRecs.size());
+
+                if (!deletedFrns.empty() &&
+                    !appendBytes(deletedFrns.data(), deletedFrns.size() * sizeof(uint64_t))) {
+                    return false;
+                }
+
+                for (const auto* rec : liveDeltaRecs) {
+                    std::string_view nA;
+                    std::wstring_view nW;
+                    store.rawNameView(*rec, nA, nW);
+
+                    delta_v1::DeltaRecordPodV1 pod{};
+                    pod.frn = rec->frn;
+                    pod.parentFrn = rec->parentFrn;
+                    pod.fileSize = store.fileSizeOf(*rec);
+                    pod.creationTime = store.creationTimeOf(*rec);
+                    pod.lastWriteTime = store.lastWriteTimeOf(*rec);
+                    pod.attributes = rec->unpackAttributes();
+                    uint8_t flags = 0;
+                    if (rec->isDirectory()) flags |= delta_v1::kDeltaFlagDirectory;
+                    if (rec->isAsciiName()) flags |= delta_v1::kDeltaFlagAsciiName;
+                    if (rec->isMetadataHydrated()) flags |= delta_v1::kDeltaFlagMetadataHydrated;
+                    pod.flags = flags;
+
+                    if (rec->isAsciiName()) {
+                        if (nA.size() > delta_v1::kMaxDeltaNameCharsV1) return false;
+                        pod.nameCharCount = static_cast<uint16_t>(nA.size());
+                        if (!appendBytes(&pod, sizeof(pod))) return false;
+                        if (!nA.empty() && !appendBytes(nA.data(), nA.size())) return false;
+                    } else {
+                        if (nW.size() > delta_v1::kMaxDeltaNameCharsV1) return false;
+                        pod.nameCharCount = static_cast<uint16_t>(nW.size());
+                        if (!appendBytes(&pod, sizeof(pod))) return false;
+                        if (!nW.empty() && !appendBytes(nW.data(), nW.size() * sizeof(wchar_t))) return false;
+                    }
+                }
+                return true;
+            });
+
+        if (!volOk) {
+            return false;
+        }
+        entry.dataBytes = static_cast<uint64_t>(volDataBuf.size() - dataStartSize);
+        volEntries[vIdx] = entry;
+    }
+
+    if (baselineTimestamp == 0 || baselineFileSizeBytes == 0) {
+        return false;
+    }
+
+    const size_t dirBytes = volEntries.size() * sizeof(delta_v1::DeltaVolumeEntryV1);
+    const uint64_t totalPayloadBytes = static_cast<uint64_t>(dirBytes + volDataBuf.size());
+    if (sizeof(delta_v1::DeltaHeaderV1) + totalPayloadBytes > delta_v1::kMaxDeltaSidecarFileBytesV1) {
+        return false;
+    }
+
+    delta_v1::DeltaPayloadHasher hasher;
+    hasher.update(volEntries.data(), dirBytes);
+    hasher.update(volDataBuf.data(), volDataBuf.size());
+
+    delta_v1::DeltaHeaderV1 header{};
+    header.magic = delta_v1::kDeltaMagicV1;
+    header.version = delta_v1::kDeltaVersionV1;
+    header.volumeCount = static_cast<uint32_t>(volCount);
+    header.baselineTimestamp = baselineTimestamp;
+    header.baselineFileSizeBytes = baselineFileSizeBytes;
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli{};
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    header.savedTimestamp = uli.QuadPart;
+    header.payloadBytes = totalPayloadBytes;
+    header.payloadFnv64 = hasher.finishFnv64();
+    header.payloadCrc32 = hasher.finishCrc32();
+
+    static std::atomic<uint64_t> s_deltaTmpSeq{0};
+    const uint64_t seq = s_deltaTmpSeq.fetch_add(1, std::memory_order_relaxed) + 1;
+    const std::wstring tmpPath =
+        deltaPath + L"." + std::to_wstring(GetCurrentProcessId()) +
+        L"_" + std::to_wstring(GetTickCount64()) + L"_" + std::to_wstring(seq) + L".tmp";
+    if (tools3000::common::pathContainsReparsePoint(tmpPath)) {
+        return false;
+    }
+
+    HANDLE hFile = CreateFileW(
+        tmpPath.c_str(),
+        GENERIC_WRITE,
+        0,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION tmpInfo{};
+    if (GetFileType(hFile) != FILE_TYPE_DISK ||
+        !GetFileInformationByHandle(hFile, &tmpInfo) ||
+        (tmpInfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(hFile);
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+
+    const bool writeOk =
+        writeAll(hFile, &header, sizeof(header)) &&
+        writeAll(hFile, volEntries.data(), dirBytes) &&
+        writeAll(hFile, volDataBuf.data(), volDataBuf.size()) &&
+        (FlushFileBuffers(hFile) != FALSE);
+    const bool closeOk = (CloseHandle(hFile) != FALSE);
+    if (!writeOk || !closeOk) {
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+
+    if (!MoveFileExW(tmpPath.c_str(), deltaPath.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+
+    if (outWrittenBytes) {
+        *outWrittenBytes = sizeof(delta_v1::DeltaHeaderV1) + totalPayloadBytes;
+    }
+    return true;
+}
+
+bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers,
+                                   bool* outNeedsV3Upgrade,
+                                   bool* outDeltaSidecarLoaded) {
     if (outNeedsV3Upgrade) {
         *outNeedsV3Upgrade = false;
+    }
+    if (outDeltaSidecarLoaded) {
+        *outDeltaSidecarLoaded = false;
     }
     const std::wstring dbPath = getDbPath();
     if (dbPath.empty() || parsers.empty()) return false;
 
     cleanupStaleSnapshotFiles(dbPath);
     cleanupOrphanSnapshotTempFiles(dbPath);
+    const std::wstring deltaPath = delta_v1::resolveDeltaSidecarPath(dbPath);
+    cleanupOrphanSnapshotTempFiles(deltaPath);
 
     std::vector<std::pair<MftParser*, uint64_t>> pendingCatchUps;
     bool anyVolumeLoaded = false;
@@ -1125,6 +1386,177 @@ bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers, bool* outNe
                 if (targetParser->attachMappedBaseline(std::move(volView), lastUsn, serial)) {
                     pendingCatchUps.emplace_back(targetParser, lastUsn);
                     anyVolumeLoaded = true;
+                }
+            }
+
+            // 若存在与当前 EASYDB03 基线严格绑定且双校验和通过的 EASYDL01 轻量侧车，毫秒级重放并推进追平游标
+            if (anyVolumeLoaded && !deltaPath.empty() && !tools3000::common::pathContainsReparsePoint(deltaPath)) {
+                ScopedHandle hDelta(CreateFileW(
+                    deltaPath.c_str(),
+                    GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_DELETE,
+                    nullptr,
+                    OPEN_EXISTING,
+                    FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT,
+                    nullptr));
+                if (hDelta.handle != INVALID_HANDLE_VALUE) {
+                    LARGE_INTEGER deltaSizeLi{};
+                    bool deltaValid = false;
+                    size_t replayedVolumes = 0;
+                    size_t replayedUpserts = 0;
+                    size_t replayedDeletes = 0;
+                    if (GetFileSizeEx(hDelta.handle, &deltaSizeLi) &&
+                        deltaSizeLi.QuadPart >= static_cast<LONGLONG>(sizeof(delta_v1::DeltaHeaderV1)) &&
+                        static_cast<uint64_t>(deltaSizeLi.QuadPart) <= delta_v1::kMaxDeltaSidecarFileBytesV1) {
+                        const size_t totalDeltaBytes = static_cast<size_t>(deltaSizeLi.QuadPart);
+                        std::vector<uint8_t> rawDelta(totalDeltaBytes);
+                        size_t readTotal = 0;
+                        bool readOk = true;
+                        while (readTotal < totalDeltaBytes) {
+                            const DWORD chunk = static_cast<DWORD>(
+                                (std::min<size_t>)(totalDeltaBytes - readTotal, 16u * 1024u * 1024u));
+                            DWORD got = 0;
+                            if (!ReadFile(hDelta.handle, rawDelta.data() + readTotal, chunk, &got, nullptr) || got == 0) {
+                                readOk = false;
+                                break;
+                            }
+                            readTotal += got;
+                        }
+                        if (readOk) {
+                            delta_v1::DeltaHeaderV1 dHeader{};
+                            std::memcpy(&dHeader, rawDelta.data(), sizeof(dHeader));
+                            if (delta_v1::validateDeltaHeaderAgainstBaseline(
+                                    dHeader,
+                                    mappedFile->header().timestamp,
+                                    mappedFile->header().fileSizeBytes,
+                                    totalDeltaBytes)) {
+                                delta_v1::DeltaPayloadHasher verifyHasher;
+                                verifyHasher.update(rawDelta.data() + sizeof(delta_v1::DeltaHeaderV1),
+                                                    static_cast<size_t>(dHeader.payloadBytes));
+                                if (verifyHasher.finishFnv64() == dHeader.payloadFnv64 &&
+                                    verifyHasher.finishCrc32() == dHeader.payloadCrc32) {
+                                    deltaValid = true;
+                                    const size_t dirOffset = sizeof(delta_v1::DeltaHeaderV1);
+                                    for (uint32_t v = 0; v < dHeader.volumeCount; ++v) {
+                                        delta_v1::DeltaVolumeEntryV1 volEntry{};
+                                        std::memcpy(&volEntry,
+                                                    rawDelta.data() + dirOffset + static_cast<size_t>(v) * sizeof(volEntry),
+                                                    sizeof(volEntry));
+                                        if (volEntry.dataOffset < dirOffset + static_cast<size_t>(dHeader.volumeCount) * sizeof(volEntry) ||
+                                            volEntry.dataOffset > totalDeltaBytes ||
+                                            volEntry.dataBytes > totalDeltaBytes - volEntry.dataOffset) {
+                                            deltaValid = false;
+                                            break;
+                                        }
+                                        const wchar_t drive = toUpperDriveW(volEntry.driveLetter);
+                                        size_t catchUpIdx = pendingCatchUps.size();
+                                        for (size_t k = 0; k < pendingCatchUps.size(); ++k) {
+                                            if (pendingCatchUps[k].first &&
+                                                toUpperDriveChar(pendingCatchUps[k].first->getDriveLetter()) == drive) {
+                                                catchUpIdx = k;
+                                                break;
+                                            }
+                                        }
+                                        if (catchUpIdx >= pendingCatchUps.size()) continue;
+
+                                        const size_t volEnd = static_cast<size_t>(volEntry.dataOffset + volEntry.dataBytes);
+                                        size_t cur = static_cast<size_t>(volEntry.dataOffset);
+                                        const uint64_t delBytes = static_cast<uint64_t>(volEntry.deletedFrnCount) * sizeof(uint64_t);
+                                        if (delBytes > volEnd - cur) {
+                                            deltaValid = false;
+                                            break;
+                                        }
+                                        std::vector<uint64_t> deletedFrns(volEntry.deletedFrnCount);
+                                        if (delBytes > 0) {
+                                            std::memcpy(deletedFrns.data(), rawDelta.data() + cur, static_cast<size_t>(delBytes));
+                                            cur += static_cast<size_t>(delBytes);
+                                        }
+
+                                        std::vector<FileRecordInit> upserts;
+                                        std::vector<bool> hydratedFlags;
+                                        upserts.reserve(volEntry.liveRecordCount);
+                                        hydratedFlags.reserve(volEntry.liveRecordCount);
+                                        bool recsOk = true;
+                                        for (uint32_t r = 0; r < volEntry.liveRecordCount; ++r) {
+                                            if (sizeof(delta_v1::DeltaRecordPodV1) > volEnd - cur) {
+                                                recsOk = false;
+                                                break;
+                                            }
+                                            delta_v1::DeltaRecordPodV1 pod{};
+                                            std::memcpy(&pod, rawDelta.data() + cur, sizeof(pod));
+                                            cur += sizeof(pod);
+                                            if (pod.nameCharCount > delta_v1::kMaxDeltaNameCharsV1) {
+                                                recsOk = false;
+                                                break;
+                                            }
+                                            const bool isAscii = (pod.flags & delta_v1::kDeltaFlagAsciiName) != 0;
+                                            const size_t nameBytes = isAscii
+                                                ? static_cast<size_t>(pod.nameCharCount)
+                                                : static_cast<size_t>(pod.nameCharCount) * sizeof(wchar_t);
+                                            if (nameBytes > volEnd - cur) {
+                                                recsOk = false;
+                                                break;
+                                            }
+                                            FileRecordInit init{};
+                                            init.fileReferenceNumber = pod.frn;
+                                            init.parentFileReferenceNumber = pod.parentFrn;
+                                            init.fileSize = pod.fileSize;
+                                            init.creationTime = pod.creationTime;
+                                            init.lastWriteTime = pod.lastWriteTime;
+                                            init.fileAttributes = pod.attributes;
+                                            init.isDirectory = (pod.flags & delta_v1::kDeltaFlagDirectory) != 0;
+                                            init.fileName.resize(pod.nameCharCount);
+                                            if (pod.nameCharCount > 0) {
+                                                if (isAscii) {
+                                                    const char* s = reinterpret_cast<const char*>(rawDelta.data() + cur);
+                                                    for (uint16_t ci = 0; ci < pod.nameCharCount; ++ci) {
+                                                        init.fileName[ci] = static_cast<wchar_t>(static_cast<unsigned char>(s[ci]));
+                                                    }
+                                                } else {
+                                                    std::memcpy(init.fileName.data(), rawDelta.data() + cur, nameBytes);
+                                                }
+                                                cur += nameBytes;
+                                            }
+                                            upserts.push_back(std::move(init));
+                                            hydratedFlags.push_back((pod.flags & delta_v1::kDeltaFlagMetadataHydrated) != 0);
+                                        }
+                                        if (!recsOk || cur != volEnd) {
+                                            deltaValid = false;
+                                            break;
+                                        }
+
+                                        MftParser* targetParser = pendingCatchUps[catchUpIdx].first;
+                                        if (targetParser->applyDeltaSidecar(
+                                                deletedFrns, upserts, hydratedFlags,
+                                                volEntry.lastUsn, volEntry.volumeSerial, volEntry.usnJournalId)) {
+                                            if (volEntry.lastUsn > pendingCatchUps[catchUpIdx].second) {
+                                                pendingCatchUps[catchUpIdx].second = volEntry.lastUsn;
+                                            }
+                                            ++replayedVolumes;
+                                            replayedUpserts += upserts.size();
+                                            replayedDeletes += deletedFrns.size();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (hDelta.handle != INVALID_HANDLE_VALUE) {
+                        CloseHandle(hDelta.handle);
+                        hDelta.handle = INVALID_HANDLE_VALUE;
+                    }
+                    if (deltaValid && replayedVolumes > 0) {
+                        if (outDeltaSidecarLoaded) {
+                            *outDeltaSidecarLoaded = true;
+                        }
+                        spdlog::info(
+                            "Replayed delta sidecar Tools3000.db.delta ({} KB, volumes={}, upserts={}, deletes={})",
+                            static_cast<uint64_t>(deltaSizeLi.QuadPart) / 1024ULL,
+                            replayedVolumes, replayedUpserts, replayedDeletes);
+                    } else if (!deltaValid) {
+                        spdlog::warn("Discarding stale or corrupt delta sidecar Tools3000.db.delta; falling back to baseline USN catch-up");
+                        (void)removeDeltaSidecar(dbPath);
+                    }
                 }
             }
         } else {

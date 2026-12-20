@@ -10315,7 +10315,20 @@
     "rec_encoder_mode_switched": "已切换编码器策略",
     "rec_encoder_reset_cache_btn": "重新检测硬件编码器",
     "rec_encoder_reset_cache_toast": "已清除编码器缓存，下次录屏将重新检测",
-    "rec_encoder_h265_note": "提示：MP4 (H.265) 需显卡硬件编码支持；当前内置软编为 libx264 (H.264)"
+    "rec_encoder_h265_note": "提示：MP4 (H.265) 需显卡硬件编码支持；当前内置软编为 libx264 (H.264)",
+    "search_0509": "快捷方式",
+    "search_0510": "桌面 / .lnk",
+    "search_0511": "打开快捷方式",
+    "search_0512": "快捷方式 (.lnk / .url)",
+    "search_0513": "检索桌面与全盘 .lnk / .url 快捷方式（退格键清除范围）",
+    "search_0514": "快速定位桌面与全盘 .lnk / .url 快捷方式（支持 shortcut:/快捷方式:）",
+    "search_0515": "未输入时显示",
+    "search_0516": "全部文件",
+    "search_0517": "快捷启动页",
+    "search_0518": "启动页显示固定搜索",
+    "search_0519": "清空搜索框时在快捷启动页直接展示固定常用搜索",
+    "search_0520": "启动页显示搜索历史",
+    "search_0521": "清空搜索框时在快捷启动页直接展示最近搜索历史"
   },
   "workflows": {
     "hero_title": "超级面板与快捷动作",

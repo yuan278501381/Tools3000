@@ -34,6 +34,67 @@ Tools3000PinMetadata s_lastPinMeta{};
 std::atomic<uint64_t> s_lastTempPruneTickMs{0};
 std::atomic<bool> s_tempPruneInFlight{false};
 
+struct ThreadClipboardOwner {
+    HWND hwnd = nullptr;
+
+    HWND acquire() noexcept {
+        if (hwnd && IsWindow(hwnd)) {
+            return hwnd;
+        }
+        hwnd = CreateWindowExW(
+            0,
+            L"STATIC",
+            L"Tools3000_CaptureClipboardOwner",
+            0,
+            0, 0, 0, 0,
+            HWND_MESSAGE,
+            nullptr,
+            GetModuleHandleW(nullptr),
+            nullptr);
+        return hwnd;
+    }
+
+    ~ThreadClipboardOwner() noexcept {
+        if (hwnd && IsWindow(hwnd)) {
+            DestroyWindow(hwnd);
+        }
+        hwnd = nullptr;
+    }
+};
+
+HWND resolveSafeClipboardOwnerHwnd(HWND preferredOwner) noexcept {
+    if (preferredOwner && IsWindow(preferredOwner)) {
+        DWORD ownerPid = 0;
+        const DWORD ownerTid = GetWindowThreadProcessId(preferredOwner, &ownerPid);
+        if (ownerTid == GetCurrentThreadId()) {
+            return preferredOwner;
+        }
+    }
+    thread_local ThreadClipboardOwner s_threadOwner;
+    if (HWND owned = s_threadOwner.acquire(); owned && IsWindow(owned)) {
+        return owned;
+    }
+    if (preferredOwner && IsWindow(preferredOwner)) {
+        return preferredOwner;
+    }
+    return nullptr;
+}
+
+bool imageHasNonOpaqueAlpha(const cv::Mat& image) noexcept {
+    if (image.empty() || image.channels() != 4 || image.depth() != CV_8U) {
+        return false;
+    }
+    for (int y = 0; y < image.rows; ++y) {
+        const uint8_t* row = image.ptr<uint8_t>(y);
+        for (int x = 0; x < image.cols; ++x) {
+            if (row[static_cast<size_t>(x) * 4ULL + 3ULL] != 255u) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::string describeClipboardOwnerForLog() noexcept {
     const HWND owner = GetClipboardOwner();
     if (!owner) {
@@ -138,9 +199,10 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
         return false;
     }
 
-    // 1. 剪贴板宿主窗口保障：若外部传入合法窗口则绑定，否则传入 nullptr 直接与当前任务(Current Task)绑定。
-    // 严禁创建临时窗口又在退出时 DestroyWindow，避免破坏 Windows 剪贴板底层句柄所有权。
-    HWND safeOwner = (ownerHwnd && IsWindow(ownerHwnd)) ? ownerHwnd : nullptr;
+    // 1. 剪贴板宿主窗口保障：优先绑定外部传入的同线程合法窗口，否则使用线程级常驻 HWND_MESSAGE 窗口，
+    //    严格遵守 Win32 EmptyClipboard() 需要有效 Clipboard Owner 的契约，杜绝 OpenClipboard(nullptr) 导致
+    //    SetClipboardData 失败或 GetClipboardOwner() 返回 NULL 引发下游粘贴异常；且绝不在写完后立刻销毁句柄。
+    HWND safeOwner = resolveSafeClipboardOwnerHwnd(ownerHwnd);
 
     // 2. 在进入系统剪贴板全局锁之前预先完成单次极速 PNG 编码（复用调用方已编码载荷避免双倍耗时）、
     //    像素色彩转换与页缓存 CF_HDROP 临时文件写入（禁用阻塞式 FlushFileBuffers，旧文件清理移至后台线程），
@@ -177,10 +239,14 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
         ? (stride32 * h64)
         : (std::numeric_limits<uint64_t>::max)();
 
+    const bool hasAlphaTransparency = imageHasNonOpaqueAlpha(image);
     const bool allowDib24 = (dibImageBytes64 > 0 &&
                              dibImageBytes64 <= kMaxUncompressedDibBytes &&
                              dibImageBytes64 <= static_cast<uint64_t>((std::numeric_limits<DWORD>::max)()));
-    const bool allowDib32 = (dib5ImageBytes64 > 0 &&
+    // 仅当图像真正包含非完全不透明像素（圆角/阴影/美化外壳/透明贴图）时才额外写入 32bpp BI_BITFIELDS CF_DIBV5；
+    // 普通不透明矩形截图省去一份 32bpp 整图转换与大内存拷贝（4K 立省 ~33MB），并由 Windows 从 CF_DIB/CF_BITMAP 自动合成兼容格式。
+    const bool allowDib32 = hasAlphaTransparency &&
+                            (dib5ImageBytes64 > 0 &&
                              dib5ImageBytes64 <= kMaxUncompressedDibBytes &&
                              dib5ImageBytes64 <= static_cast<uint64_t>((std::numeric_limits<DWORD>::max)()));
 
@@ -476,7 +542,7 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
     //    整个持锁区仅做 O(1) 指针移交 SetClipboardData，绝不做任何大内存拷贝或编码解码。
     bool opened = false;
     for (int retry = 0; retry < 24; ++retry) {
-        HWND attemptOwner = (safeOwner && (retry < 14 || (retry % 2 == 0))) ? safeOwner : nullptr;
+        HWND attemptOwner = (safeOwner && (retry < 18 || (retry % 2 == 0))) ? safeOwner : nullptr;
         if (OpenClipboard(attemptOwner)) {
             opened = true;
             break;

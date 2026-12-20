@@ -83,10 +83,14 @@ private:
     static bool isWindowedFullscreenForeground(HWND fgHwnd, HWND selfHwnd) noexcept;
     void syncNonRudeWindowProp() noexcept;
     void restoreFullscreenForeground(HWND prevFg, bool wasFullscreen) noexcept;
+    bool claimOverlayForeground(bool allowShellDismissBoost) noexcept;
+    void presentAndActivateOverlay(const RECT& bounds, bool refreshMonitors, const std::function<void()>& updateHints);
+    void stopFocusRetryTimer() noexcept;
 
     HWND m_hwnd = nullptr;
     HWND m_prevForegroundHwnd = nullptr;
     bool m_prevForegroundWasFullscreen = false;
+    int m_focusRetryCount = 0;
     HINSTANCE m_hInstance = nullptr;
 
     CaptureState m_state;

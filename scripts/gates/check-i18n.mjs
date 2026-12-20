@@ -673,6 +673,7 @@ function checkGpuiViewsNoBareChineseLeak() {
     '日本語',
     '内容:',
     '文档内容:',
+    '快捷方式:',
     '{:.1}万',
     '{m}月',
     '机缘巧合；意外发现美好事物的运气',

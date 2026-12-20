@@ -64,6 +64,7 @@ class PasteQueueEngine final {
 public:
     static constexpr size_t kMaxQueueItems = 200;
     static constexpr size_t kMaxPreviewChars = 96;
+    static constexpr uint64_t kRapidRecordMergeWindowMs = 650;
 
     PasteQueueEngine() = default;
     ~PasteQueueEngine() = default;
@@ -143,6 +144,8 @@ private:
     bool m_recording = false;
     bool m_loopMode = false;
     bool m_autoFilling = false;
+    uint64_t m_lastRecordedHistoryId = 0;
+    uint64_t m_lastRecordedTickMs = 0;
 
     std::atomic<bool> m_activeFast{false};
     std::atomic<bool> m_recordingFast{false};

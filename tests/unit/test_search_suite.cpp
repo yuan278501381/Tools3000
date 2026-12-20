@@ -29,6 +29,7 @@
 #include "service/SearchCancellation.h"
 #include "service/SearchExpression.h"
 #include "service/SearchRequestLimits.h"
+#include "service/DeltaSidecar.h"
 #include "service/ServiceLifecyclePolicy.h"
 #include "service/ServiceMemoryPolicy.h"
 #include "service/MftParser.h"
