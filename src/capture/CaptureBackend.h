@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tools3000::capture {
@@ -60,6 +61,12 @@ std::unique_ptr<ICaptureBackend> createCaptureBackend();
 
 /// Creates a synthetic memory capture backend for headless testing or validation.
 std::unique_ptr<ICaptureBackend> createMemoryCaptureBackend(CapturePixelFormat format = CapturePixelFormat::Bgr24);
+
+/// Returns true when the backend ID denotes a synthetic in-memory test backend
+/// (covers both built-in "memory-synthetic" and custom test mocks using "memory" / "memory-*").
+inline bool isSyntheticMemoryBackendId(std::string_view id) noexcept {
+    return id == "memory" || id.starts_with("memory-");
+}
 
 /// Test hook to inject mock or memory backends into capture pipelines (ScrollCapture, ScreenRecorder).
 using CaptureBackendFactory = std::function<std::unique_ptr<ICaptureBackend>()>;
