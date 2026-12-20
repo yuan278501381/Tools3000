@@ -404,4 +404,70 @@ inline ViewportFilterOptions resolveViewportFilterOptions(
     return opts;
 }
 
+/// 判定查询是否显式带有依赖全盘文件/正文索引服务的限定语法前缀或路径分隔符
+inline bool queryHasExplicitFileServiceSyntax(std::string_view rawQuery) {
+    while (!rawQuery.empty() && std::isspace(static_cast<unsigned char>(rawQuery.front()))) {
+        rawQuery.remove_prefix(1);
+    }
+    if (rawQuery.empty()) return false;
+    if (rawQuery.find('\\') != std::string_view::npos || rawQuery.find('/') != std::string_view::npos) {
+        return true;
+    }
+    if (queryHasExplicitShortcutPrefix(rawQuery)) {
+        return true;
+    }
+    std::string lower;
+    lower.reserve((std::min<size_t>)(rawQuery.size(), 96u));
+    for (size_t i = 0; i < rawQuery.size() && i < 96u; ++i) {
+        const unsigned char c = static_cast<unsigned char>(rawQuery[i]);
+        lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+    }
+    static constexpr const char* kFilePrefixes[] = {
+        "content:", "ext:", "folder:", "dir:", "doc:", "pic:", "img:", "image:",
+        "audio:", "code:", "video:", "archive:", "zip:", "size:", "dm:", "dc:",
+        "regex:", "r:", "path:", "file:",
+    };
+    for (const char* pfx : kFilePrefixes) {
+        const size_t len = std::char_traits<char>::length(pfx);
+        if (lower.compare(0, len, pfx) == 0) return true;
+        if (lower.find(std::string(" ") + pfx) != std::string::npos) return true;
+    }
+    return false;
+}
+
+/// 两级惰性唤醒后端硬守卫：当用户同时关闭了「文件夹」与「文件」且本次查询无目录作用域、
+/// 无显式文件/全文/快捷方式限定语法时，openViewport 直接在进程内走 0ms 本地融合返回，绝不拉起搜索服务。
+inline bool shouldBypassFileServiceForViewport(const ViewportFilterOptions& opts,
+                                               std::string_view query,
+                                               bool hasFolderScope) {
+    return opts.excludeFolders && opts.excludeFiles && !hasFolderScope && !queryHasExplicitFileServiceSyntax(query);
+}
+
+inline nlohmann::json invalidSearchRequest(const std::string& message) {
+    return {
+        {"results", nlohmann::json::array()},
+        {"available", true},
+        {"status", "ready"},
+        {"error", message}
+    };
+}
+
+inline bool validStringArray(const nlohmann::json& params, const char* key,
+                             std::size_t maxItems, std::size_t maxStringBytes) {
+    const auto it = params.find(key);
+    if (it == params.end() || it->is_null()) return true;
+    if (!it->is_array() || it->size() > maxItems) return false;
+    return std::all_of(it->begin(), it->end(), [maxStringBytes](const auto& value) {
+        return value.is_string() &&
+               value.template get_ref<const std::string&>().size() <= maxStringBytes;
+    });
+}
+
+inline constexpr int searchDbScaleTier(uint64_t totalRecords) noexcept {
+    if (totalRecords == 0) return 0;
+    if (totalRecords < 500000ULL) return 1;
+    if (totalRecords < 2000000ULL) return 2;
+    return 3;
+}
+
 }  // namespace tools3000::search

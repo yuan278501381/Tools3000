@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "드래그하여 순서 변경 · 이미지 드롭 또는 Ctrl+V로 붙여넣기",
   "Merge Pins into Collage...": "모든 핀을 콜라주로 합치기...",
   "At least 2 pins are required for collage": "콜라주를 만들려면 최소 2개의 핀이 필요합니다",
-  "Restored adaptive window size": "자동 창 크기로 복원했습니다"
+  "Restored adaptive window size": "자동 창 크기로 복원했습니다",
+  "Hover for vertical / horizontal / omni": "마우스를 올려 세로 / 가로 / 전방향 선택",
+  "Cycle stroke width (2 / 4 / 7 px)": "선 굵기 전환 (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "실행 취소 (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "이전 작업 실행 취소 (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "전체 주석 편집 열기 (자르기/돋보기/스포트라이트)",
+  "Finish annotation (Enter / E)": "주석 완료 (Enter / E)",
+  "Cancel and restore (Esc)": "취소하고 복원 (Esc)",
+  "Pin Note (F2)": "고정 이미지 메모 (F2)",
+  "Enter Save · Esc Cancel": "Enter 저장 · Esc 취소",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "제자리 주석 · 외부 창 자유 작업 · Alt+드래그로 이동"
 }

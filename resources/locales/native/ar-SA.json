@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "اسحب لإعادة الترتيب · أسقط الصور أو اضغط Ctrl+V للصق",
   "Merge Pins into Collage...": "دمج الصور المثبتة في كولاج...",
   "At least 2 pins are required for collage": "يلزم وجود صورتين مثبتتين على الأقل لإنشاء كولاج",
-  "Restored adaptive window size": "تمت استعادة الحجم التكيفي للنافذة"
+  "Restored adaptive window size": "تمت استعادة الحجم التكيفي للنافذة",
+  "Hover for vertical / horizontal / omni": "مرّر للاختيار بين عمودي / أفقي / متعدد الاتجاهات",
+  "Cycle stroke width (2 / 4 / 7 px)": "تبديل سماكة الخط (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "تراجع (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "تراجع عن الخطوة الأخيرة (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "فتح استوديو التعليق الكامل (قص/عدسة/تسليط ضوء)",
+  "Finish annotation (Enter / E)": "إنهاء التعليق (Enter / E)",
+  "Cancel and restore (Esc)": "إلغاء واستعادة (Esc)",
+  "Pin Note (F2)": "ملاحظة التثبيت (F2)",
+  "Enter Save · Esc Cancel": "Enter حفظ · Esc إلغاء",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "تعليق موضعي · اعمل بحرية خارج التثبيت · Alt+سحب للتحريك"
 }

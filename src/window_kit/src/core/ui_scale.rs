@@ -143,6 +143,7 @@ pub fn auto_ui_scale_for_monitor_metrics_with_text_scale(
     clamp_user_ui_scale(display_scale.max(text_boost))
 }
 
+#[cfg(test)]
 #[inline]
 pub fn auto_ui_scale_for_monitor_metrics(
     physical_width: i32,
@@ -207,23 +208,6 @@ pub fn resolve_user_ui_scale_for_metrics_with_text_scale(
             system_text_scale_pct,
         ),
     }
-}
-
-/// 按配置串与显示器物理分辨率/DPI 计算用户 UI 倍率（0.85..=1.50）。
-#[inline]
-pub fn resolve_user_ui_scale_for_metrics(
-    pref: &str,
-    physical_width: i32,
-    physical_height: i32,
-    dpi: u32,
-) -> f32 {
-    resolve_user_ui_scale_for_metrics_with_text_scale(
-        pref,
-        physical_width,
-        physical_height,
-        dpi,
-        MIN_SYSTEM_TEXT_SCALE_PCT,
-    )
 }
 
 /// 计算指定显示器上的用户 UI 倍率（0.85..=1.50，auto 模式下自动感知 Windows 系统文本大小）。

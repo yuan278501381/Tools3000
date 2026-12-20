@@ -29088,4 +29088,89 @@ TEST(CollageLayoutEngineTest, VerticalHorizontalGridFreeformRotationAndBackgroun
     const cv::Mat gradCanvas = CollageLayoutEngine::composeCollage(items, gradOpts);
     ASSERT_FALSE(gradCanvas.empty());
     EXPECT_EQ(gradCanvas.at<cv::Vec4b>(0, 0)[3], 255);
+
+    // 6. 自由画布 8px 智能磁吸对齐（吸附左边缘并生成垂直对齐参考线）
+    const std::vector<cv::Rect> rects = {cv::Rect(100, 100, 200, 120), cv::Rect(360, 260, 180, 120)};
+    const auto snapped = CollageLayoutEngine::snapFreeformPosition(
+        104.0f, 260.0f, 180.0f, 120.0f, /*movingIndex=*/1, rects,
+        /*freeShiftX=*/0, /*freeShiftY=*/0, /*downScale=*/1.0, /*gapPx=*/12, /*thresholdCanvasPx=*/8.0f);
+    EXPECT_NEAR(snapped.x, 100.0f, 0.5f);
+    EXPECT_FALSE(snapped.guides.empty());
+}
+
+#include "capture/PinNotePopup.h"
+#include "capture/PinInlineAnnotator.h"
+
+TEST(PinNotePopupPlacementTest, FiveTierAvoidanceClearsWorkAreaAndFloatingBarWithoutOverlap) {
+    using namespace tools3000::capture;
+
+    const RECT work{0, 0, 1920, 1040};
+    const int popW = 300;
+    const int popH = 70;
+    const int gap = 10;
+
+    // 1. 贴图位于屏幕中央且无障碍：优先落在贴图正上方
+    const RECT midAnchor{600, 400, 960, 660};
+    const RECT rAbove = PinNotePopup::computeSmartPlacement(midAnchor, work, nullptr, popW, popH, gap);
+    EXPECT_LE(rAbove.bottom, midAnchor.top - gap + 1);
+    EXPECT_GE(rAbove.top, work.top);
+    EXPECT_EQ(rAbove.right - rAbove.left, popW);
+    EXPECT_EQ(rAbove.bottom - rAbove.top, popH);
+
+    // 2. 贴图紧贴屏幕顶部：上方放不下，自动退至贴图正下方
+    const RECT topAnchor{600, 12, 960, 280};
+    const RECT rBelow = PinNotePopup::computeSmartPlacement(topAnchor, work, nullptr, popW, popH, gap);
+    EXPECT_GE(rBelow.top, topAnchor.bottom + gap - 1);
+    EXPECT_LE(rBelow.bottom, work.bottom);
+
+    // 3. 贴图纵贯整个工作区高度（上下均无空间）：自动退至贴图右侧外沿
+    const RECT tallAnchor{500, 4, 860, 1036};
+    const RECT rRight = PinNotePopup::computeSmartPlacement(tallAnchor, work, nullptr, popW, popH, gap);
+    EXPECT_GE(rRight.left, tallAnchor.right + gap - 1);
+    EXPECT_LE(rRight.right, work.right);
+
+    // 4. 贴图正上方存在浮条障碍 avoidRect 时，必须自动避让（0 重叠）
+    const RECT avoidAbove{580, 310, 980, 396};
+    const RECT rAvoid = PinNotePopup::computeSmartPlacement(midAnchor, work, &avoidAbove, popW, popH, gap);
+    RECT inter{};
+    EXPECT_FALSE(IntersectRect(&inter, &rAvoid, &avoidAbove));
+    EXPECT_GE(rAvoid.top, midAnchor.bottom + gap - 1);
+}
+
+TEST(PinInlineAnnotatorTest, Issue155NonModalDrawingAltDragAndCancelRestore) {
+    using namespace tools3000::capture;
+
+    PinInlineAnnotator annotator;
+    std::vector<MarkupElement> elements;
+    MarkupElement initial{};
+    initial.tool = MarkupTool::Rectangle;
+    initial.startPt = {10, 10};
+    initial.endPt = {60, 50};
+    elements.push_back(initial);
+
+    annotator.begin(elements);
+    EXPECT_TRUE(annotator.isActive());
+
+    // 1. Alt + 左键：无条件放行给 PinWindow 执行贴图平移，让路给背后窗口
+    const auto altOut = annotator.handleMouseDown({40, 40}, 400, 300, 400, 300,
+                                                  /*altHeld=*/true, /*shiftHeld=*/false, elements);
+    EXPECT_TRUE(altOut.allowPinWindowDrag);
+
+    // 2. 切换矩形工具并拖出一个新矢量矩形
+    bool wantUndo = false, wantRedo = false;
+    (void)annotator.executeToolbarCommand(PinInlineCmd::kToolRect, elements, wantUndo, wantRedo);
+    const auto dOut = annotator.handleMouseDown({100, 80}, 400, 300, 400, 300, false, false, elements);
+    EXPECT_TRUE(dOut.handled);
+    EXPECT_TRUE(dOut.startCapture);
+    (void)annotator.handleMouseMove({220, 180}, 400, 300, 400, 300, true, false, elements);
+    const auto uOut = annotator.handleMouseUp({220, 180}, 400, 300, 400, 300, elements);
+    EXPECT_TRUE(uOut.handled);
+    EXPECT_TRUE(uOut.elementsChanged);
+    EXPECT_EQ(elements.size(), 2u);
+
+    // 3. 取消并还原快照：100% 恢复至进入原地标注前的初始列表
+    const auto restored = annotator.cancelAndRestoreSnapshot();
+    EXPECT_FALSE(annotator.isActive());
+    ASSERT_EQ(restored.size(), 1u);
+    EXPECT_EQ(restored[0].startPt.x, 10);
 }

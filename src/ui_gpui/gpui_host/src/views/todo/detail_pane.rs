@@ -539,6 +539,7 @@ impl TodoAppView {
         let card_box = |p: GpuiPalette| {
             v_flex()
                 .w_full()
+                .flex_shrink_0()
                 .rounded(px(R_CARD))
                 .bg(p.surface_bg)
                 .border_1()
@@ -669,6 +670,8 @@ impl TodoAppView {
                         let total_steps = task.steps.len();
                         let done_steps = task.steps.iter().filter(|s| s.completed).count();
                         v_flex()
+                            .w_full()
+                            .flex_shrink_0()
                             .gap(px(8.0))
                             .child(
                                 card_box(pal)
@@ -1537,6 +1540,8 @@ impl TodoAppView {
                         let updated_tip = format_task_timestamp_full_zh(effective_updated_ms)
                             .map(|s| i18n::tr_zh_fmt_str("最近更新时间：{{time}}", &[("time", &s)]));
                         v_flex()
+                            .w_full()
+                            .flex_shrink_0()
                             .p(px(11.0))
                             .rounded(px(R_CARD))
                             .bg(pal.surface_bg)

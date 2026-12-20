@@ -3370,6 +3370,7 @@ impl SettingsAppView {
                         .get("items")
                         .and_then(Value::as_array)
                         .is_some_and(|a| !a.is_empty());
+                    self.domains.insert(k, v);
                     if has_items
                         && !self
                             .ui_flags
@@ -6584,9 +6585,9 @@ impl SettingsAppView {
                                             .top(px(3.0))
                                             .when(!rtl, |d| d.right(px(3.0)))
                                             .when(rtl, |d| d.left(px(3.0)))
-                                            .size(px(7.0))
+                                            .size(px(7.5))
                                             .rounded(px(99.0))
-                                            .bg(pal.accent)
+                                            .bg(pal.danger)
                                             .border_1()
                                             .border_color(pal.sidebar_bg),
                                     )
@@ -6831,9 +6832,9 @@ impl SettingsAppView {
                                                         .top(px(-2.5))
                                                         .when(!rtl, |d| d.right(px(-3.0)))
                                                         .when(rtl, |d| d.left(px(-3.0)))
-                                                        .size(px(6.5))
+                                                        .size(px(7.0))
                                                         .rounded(px(99.0))
-                                                        .bg(pal.accent)
+                                                        .bg(pal.danger)
                                                         .border_1()
                                                         .border_color(pal.sidebar_bg),
                                                 )

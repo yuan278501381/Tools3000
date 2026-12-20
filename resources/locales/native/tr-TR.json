@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "Sıralamak için sürükleyin · Görsel bırakın veya Ctrl+V ile yapıştırın",
   "Merge Pins into Collage...": "Sabitlemeleri Kolajda Birleştir...",
   "At least 2 pins are required for collage": "Kolaj için en az 2 sabitleme gerekir",
-  "Restored adaptive window size": "Uyarlanabilir pencere boyutu geri yüklendi"
+  "Restored adaptive window size": "Uyarlanabilir pencere boyutu geri yüklendi",
+  "Hover for vertical / horizontal / omni": "Dikey / yatay / çok yönlü için üzerine gelin",
+  "Cycle stroke width (2 / 4 / 7 px)": "Çizgi kalınlığını değiştir (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "Geri al (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "Son adımı geri al (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "Tam açıklama stüdyosunu aç (kırpma/büyüteç/spot)",
+  "Finish annotation (Enter / E)": "Açıklamayı bitir (Enter / E)",
+  "Cancel and restore (Esc)": "İptal et ve geri yükle (Esc)",
+  "Pin Note (F2)": "Sabit not (F2)",
+  "Enter Save · Esc Cancel": "Enter Kaydet · Esc İptal",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Yerinde açıklama · Dışarıda serbest çalışın · Taşımak için Alt+Sürükle"
 }

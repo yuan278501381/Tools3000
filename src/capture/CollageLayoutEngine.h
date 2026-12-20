@@ -63,6 +63,24 @@ struct CollageStyleOptions {
 struct CollageLayoutResult {
     cv::Size canvasSize{0, 0};
     std::vector<cv::Rect> tileRects;
+    int freeShiftX = 0;
+    int freeShiftY = 0;
+    double downScale = 1.0;
+};
+
+struct FreeformSnapGuide {
+    bool vertical = true;   // true = X 轴参考线, false = Y 轴参考线
+    float canvasPos = 0.0f; // 画布坐标
+    float spanStart = 0.0f; // 线起止画布坐标
+    float spanEnd = 0.0f;
+};
+
+struct FreeformSnapOutcome {
+    float x = 0.0f;
+    float y = 0.0f;
+    bool snappedX = false;
+    bool snappedY = false;
+    std::vector<FreeformSnapGuide> guides;
 };
 
 class CollageLayoutEngine {
@@ -230,6 +248,8 @@ public:
             }
             const int shiftX = pad - minX;
             const int shiftY = pad - minY;
+            res.freeShiftX = shiftX;
+            res.freeShiftY = shiftY;
             for (auto& rc : res.tileRects) {
                 rc.x += shiftX;
                 rc.y += shiftY;
@@ -248,6 +268,7 @@ public:
         if (cw * ch > kMaxCanvasPixels) {
             downScale = (std::min)(downScale, std::sqrt(static_cast<double>(kMaxCanvasPixels) / static_cast<double>(cw * ch)));
         }
+        res.downScale = downScale;
         if (downScale < 0.999) {
             res.canvasSize.width = (std::max)(1, static_cast<int>(std::lround(cw * downScale)));
             res.canvasSize.height = (std::max)(1, static_cast<int>(std::lround(ch * downScale)));
@@ -259,6 +280,107 @@ public:
             }
         }
         return res;
+    }
+
+    /// 自由画布智能磁吸对齐解算器：与其余卡片左/中/右、顶/中/底及等距 gap 对齐，输出吸附坐标与参考线
+    static FreeformSnapOutcome snapFreeformPosition(
+        float rawX,
+        float rawY,
+        float tileW,
+        float tileH,
+        int movingIndex,
+        const std::vector<cv::Rect>& canvasRects,
+        int freeShiftX,
+        int freeShiftY,
+        double downScale,
+        int gapPx,
+        float thresholdCanvasPx) {
+        FreeformSnapOutcome out{};
+        out.x = rawX;
+        out.y = rawY;
+        const float ds = static_cast<float>((std::max)(0.05, downScale));
+        const float candLeft = (rawX + static_cast<float>(freeShiftX)) * ds;
+        const float candTop = (rawY + static_cast<float>(freeShiftY)) * ds;
+        const float candW = tileW * ds;
+        const float candH = tileH * ds;
+        const float candRight = candLeft + candW;
+        const float candBottom = candTop + candH;
+        const float candMidX = candLeft + candW * 0.5f;
+        const float candMidY = candTop + candH * 0.5f;
+        const float gapC = static_cast<float>((std::max)(0, gapPx)) * ds;
+
+        float bestDx = thresholdCanvasPx + 1.0f;
+        float bestAdjLeft = candLeft;
+        FreeformSnapGuide guideX{};
+
+        float bestDy = thresholdCanvasPx + 1.0f;
+        float bestAdjTop = candTop;
+        FreeformSnapGuide guideY{};
+
+        for (int i = 0; i < static_cast<int>(canvasRects.size()); ++i) {
+            if (i == movingIndex) continue;
+            const auto& r = canvasRects[static_cast<size_t>(i)];
+            const float ol = static_cast<float>(r.x);
+            const float ot = static_cast<float>(r.y);
+            const float orr = static_cast<float>(r.x + r.width);
+            const float ob = static_cast<float>(r.y + r.height);
+            const float omx = ol + static_cast<float>(r.width) * 0.5f;
+            const float omy = ot + static_cast<float>(r.height) * 0.5f;
+
+            auto tryX = [&](float curVal, float targetVal, float newLeft) {
+                const float d = std::abs(curVal - targetVal);
+                if (d <= thresholdCanvasPx && d < bestDx) {
+                    bestDx = d;
+                    bestAdjLeft = newLeft;
+                    out.snappedX = true;
+                    guideX.vertical = true;
+                    guideX.canvasPos = targetVal;
+                    guideX.spanStart = (std::min)(candTop, ot) - 18.0f;
+                    guideX.spanEnd = (std::max)(candBottom, ob) + 18.0f;
+                }
+            };
+            tryX(candLeft, ol, ol);
+            tryX(candRight, orr, orr - candW);
+            tryX(candMidX, omx, omx - candW * 0.5f);
+            tryX(candLeft, orr + gapC, orr + gapC);
+            tryX(candRight, ol - gapC, ol - gapC - candW);
+            if (gapC > 0.5f) {
+                tryX(candLeft, orr, orr);
+                tryX(candRight, ol, ol - candW);
+            }
+
+            auto tryY = [&](float curVal, float targetVal, float newTop) {
+                const float d = std::abs(curVal - targetVal);
+                if (d <= thresholdCanvasPx && d < bestDy) {
+                    bestDy = d;
+                    bestAdjTop = newTop;
+                    out.snappedY = true;
+                    guideY.vertical = false;
+                    guideY.canvasPos = targetVal;
+                    guideY.spanStart = (std::min)(candLeft, ol) - 18.0f;
+                    guideY.spanEnd = (std::max)(candRight, orr) + 18.0f;
+                }
+            };
+            tryY(candTop, ot, ot);
+            tryY(candBottom, ob, ob - candH);
+            tryY(candMidY, omy, omy - candH * 0.5f);
+            tryY(candTop, ob + gapC, ob + gapC);
+            tryY(candBottom, ot - gapC, ot - gapC - candH);
+            if (gapC > 0.5f) {
+                tryY(candTop, ob, ob);
+                tryY(candBottom, ot, ot - candH);
+            }
+        }
+
+        if (out.snappedX) {
+            out.x = bestAdjLeft / ds - static_cast<float>(freeShiftX);
+            out.guides.push_back(guideX);
+        }
+        if (out.snappedY) {
+            out.y = bestAdjTop / ds - static_cast<float>(freeShiftY);
+            out.guides.push_back(guideY);
+        }
+        return out;
     }
 
     /// 首次切入自定义自由画布时，继承当前规整布局坐标作为各卡片自由起点，零重叠丝滑过渡

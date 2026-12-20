@@ -270,6 +270,7 @@ void MouseHook::reclaimRetiredCallbacksLocked() noexcept {
     if (m_activeHookCalls.load(std::memory_order_seq_cst) == 0) {
         m_retiredActivityCallbacks.clear();
         m_retiredOverlayWheelInterceptors.clear();
+        m_retiredHotZoneInterceptors.clear();
         m_retiredPreInterceptors.clear();
         m_retiredInterceptors.clear();
         m_retiredRawMoveCallbacks.clear();
@@ -284,6 +285,8 @@ void MouseHook::uninstall() {
         m_activityCallback.store(nullptr, std::memory_order_seq_cst);
         m_hasOverlayWheelInterceptor.store(false, std::memory_order_release);
         m_overlayWheelInterceptor.store(nullptr, std::memory_order_seq_cst);
+        m_hasHotZoneInterceptor.store(false, std::memory_order_release);
+        m_hotZoneInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasPreInterceptor.store(false, std::memory_order_release);
         m_preInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasInterceptor.store(false, std::memory_order_release);
@@ -314,6 +317,9 @@ void MouseHook::uninstall() {
         }
         if (m_overlayWheelInterceptorHolder) {
             m_retiredOverlayWheelInterceptors.push_back(std::move(m_overlayWheelInterceptorHolder));
+        }
+        if (m_hotZoneInterceptorHolder) {
+            m_retiredHotZoneInterceptors.push_back(std::move(m_hotZoneInterceptorHolder));
         }
         if (m_preInterceptorHolder) {
             m_retiredPreInterceptors.push_back(std::move(m_preInterceptorHolder));
@@ -389,6 +395,22 @@ void MouseHook::setOverlayWheelInterceptor(MouseHookRawCallback interceptor) {
     } else {
         m_hasOverlayWheelInterceptor.store(false, std::memory_order_release);
         m_overlayWheelInterceptor.store(nullptr, std::memory_order_seq_cst);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
+void MouseHook::setHotZoneInterceptor(MouseHookRawCallback interceptor) {
+    std::lock_guard lock(m_callbackMutex);
+    if (m_hotZoneInterceptorHolder) {
+        m_retiredHotZoneInterceptors.push_back(std::move(m_hotZoneInterceptorHolder));
+    }
+    if (interceptor) {
+        m_hotZoneInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
+        m_hotZoneInterceptor.store(m_hotZoneInterceptorHolder.get(), std::memory_order_seq_cst);
+        m_hasHotZoneInterceptor.store(true, std::memory_order_release);
+    } else {
+        m_hasHotZoneInterceptor.store(false, std::memory_order_release);
+        m_hotZoneInterceptor.store(nullptr, std::memory_order_seq_cst);
     }
     reclaimRetiredCallbacksLocked();
 }
@@ -515,6 +537,39 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
                 LOG_ERROR("MouseHook overlay-wheel interceptor exception: {}", e.what());
             } catch (...) {
                 LOG_ERROR("MouseHook overlay-wheel interceptor unknown exception");
+            }
+        }
+    }
+
+    // 屏幕触发角/贴边多模态交互拦截槽：仅离散按键与滚轮消息进入（WM_MOUSEMOVE 0 开销跳过），
+    // 独立于鼠标手势暂停门控，全屏避让由 HotCornerEngine 独立控制。
+    const bool isHotZoneInteractiveMsg =
+        wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP ||
+        wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP ||
+        wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP ||
+        wParam == WM_MOUSEWHEEL;
+    if (isHotZoneInteractiveMsg &&
+        self.m_hasHotZoneInterceptor.load(std::memory_order_relaxed)) {
+        struct ActiveHotZoneGuard {
+            std::atomic<uint32_t>& counter;
+            explicit ActiveHotZoneGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
+                counter.fetch_add(1, std::memory_order_seq_cst);
+            }
+            ~ActiveHotZoneGuard() noexcept {
+                counter.fetch_sub(1, std::memory_order_release);
+            }
+        } hotZoneGuard{self.m_activeHookCalls};
+
+        auto* hotZone = self.m_hotZoneInterceptor.load(std::memory_order_acquire);
+        if (hotZone && *hotZone) {
+            try {
+                if ((*hotZone)(nCode, wParam, *data)) {
+                    return 1;
+                }
+            } catch (const std::exception& e) {
+                LOG_ERROR("MouseHook hot-zone interceptor exception: {}", e.what());
+            } catch (...) {
+                LOG_ERROR("MouseHook hot-zone interceptor unknown exception");
             }
         }
     }

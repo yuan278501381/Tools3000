@@ -8,6 +8,7 @@
 #include "capture/FloatingGlassBar.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/PinContextMenu.h"
+#include "capture/PinNotePopup.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
@@ -622,7 +623,8 @@ bool PinFloatingBarWindow::isRequestVisuallyEquivalent(const PinFloatingBarShowR
 }
 
 void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
-    if (!req.ownerHwnd || !IsWindow(req.ownerHwnd) || req.kind == PinFloatingBarKind::Hidden || req.items.empty()) {
+    if (!req.ownerHwnd || !IsWindow(req.ownerHwnd) || req.kind == PinFloatingBarKind::Hidden || req.items.empty() ||
+        PinNotePopup::instance().isOwnedBy(req.ownerHwnd)) {
         hideIfOwnedBy(req.ownerHwnd);
         return;
     }

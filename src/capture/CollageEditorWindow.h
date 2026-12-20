@@ -71,10 +71,23 @@ private:
         D2D1_RECT_F freeResizeRect{};
     };
 
+    struct TileGpuCache {
+        const uchar* srcData = nullptr;
+        int srcRows = 0;
+        int srcCols = 0;
+        int rotationQuarter = -1;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+    };
+
     bool ensureWindowCreated();
     bool ensureRenderResources();
     void discardDeviceResources();
-    void rebuildComposedPreview();
+    void refreshLayoutOnly();
+    ID2D1Bitmap* ensureTileGpuBitmap(size_t index);
+    void syncTileGpuCacheSize();
+    cv::Mat composeExportImage();
+    void beginLockedFreeformInteraction(int tileIndex, POINT clientPt);
+    void endLockedFreeformInteraction(bool refreshLayout);
     void invalidate();
 
     void handleButtonClick(int buttonId);
@@ -101,10 +114,20 @@ private:
     float m_scale = 1.0f;
 
     std::vector<CollageTileItem> m_tiles;
+    std::vector<TileGpuCache> m_tileGpuCache;
     CollageStyleOptions m_opts{};
     CollageLayoutResult m_layout{};
-    cv::Mat m_composedBgra;
-    bool m_previewDirty = true;
+    bool m_layoutDirty = true;
+
+    // 自由模式拖拽/缩放期冻结画布坐标系（防止包围盒实时跳动与光标反向打架）
+    bool m_freeDragLocked = false;
+    float m_lockedScale = 1.0f;
+    float m_lockedOriginX = 0.0f;
+    float m_lockedOriginY = 0.0f;
+    int m_lockedFreeShiftX = 0;
+    int m_lockedFreeShiftY = 0;
+    double m_lockedDownScale = 1.0;
+    std::vector<FreeformSnapGuide> m_activeSnapGuides;
 
     // 预览视口交互状态
     float m_viewZoom = 1.0f;
@@ -141,7 +164,6 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwFactory;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_rt;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_composedBitmap;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_titleFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_bodyFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_captionFmt;

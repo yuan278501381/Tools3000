@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "拖曳卡片換序 · 支援拖入本機圖片或 Ctrl+V 貼上",
   "Merge Pins into Collage...": "合併全部貼圖為拼圖...",
   "At least 2 pins are required for collage": "至少需要 2 張貼圖才能合併拼圖",
-  "Restored adaptive window size": "已恢復自適應視窗尺寸"
+  "Restored adaptive window size": "已恢復自適應視窗尺寸",
+  "Hover for vertical / horizontal / omni": "懸停可選 縱向 / 橫向 / 全向",
+  "Cycle stroke width (2 / 4 / 7 px)": "切換線寬 (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "復原 (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "復原上一步 (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "進入完整標註模式（裁切/放大鏡/聚光燈）",
+  "Finish annotation (Enter / E)": "完成標註 (Enter / E)",
+  "Cancel and restore (Esc)": "取消並還原 (Esc)",
+  "Pin Note (F2)": "貼圖備註 (F2)",
+  "Enter Save · Esc Cancel": "Enter 儲存 · Esc 取消",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "原地標註模式 · 滑鼠移出可照常操作其他視窗 · Alt+拖移貼圖"
 }

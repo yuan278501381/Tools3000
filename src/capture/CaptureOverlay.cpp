@@ -282,6 +282,8 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.hasCustomToolbarPos = false;
     m_state.hasLockedToolbarAnchor = false;
     m_state.isDraggingToolbar = false;
+    m_state.pressedToolbarButton.reset();
+    m_state.isSelectingText = false;
     m_state.toolbarCustomizer.resetAll();
     m_state.sizeHudRect = {0, 0, 0, 0};
     m_state.sizeHudAspectBadgeRect = {0, 0, 0, 0};
@@ -1481,6 +1483,17 @@ void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
     m_suppressSyntheticEscUntilTick = 0;
     setOverlayInputIsolation(false);
     m_state.dragging = false;
+    m_state.dragSpacePanActive = false;
+    m_state.pressedToolbarButton.reset();
+    m_state.isSelectingText = false;
+    m_state.isDraggingToolbar = false;
+    m_state.isErasingStroke = false;
+    m_state.stylePopover.type = StylePopoverType::None;
+    m_state.stylePopover.isDraggingSlider = false;
+    m_state.sliderPopup.type = SliderPopupType::None;
+    m_state.sliderPopup.isDragging = false;
+    m_state.dropdownMenu.type = DropdownType::None;
+    m_state.toolbarCustomizer.resetAll();
     m_state.isMarking = false;
     m_state.isManipulating = false;
     m_state.hasManipulateStartElement = false;
@@ -1944,11 +1957,11 @@ void CaptureOverlay::presentAndActivateOverlay(
     RedrawWindow(m_hwnd, nullptr, nullptr,
                  RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
 
-    // 必须先成功夺取前台焦点（促使 Win11 开始菜单退出 Immersive Band），再执行 SetActiveWindow / SetFocus / SetCapture
+    // 必须先成功夺取前台焦点（促使 Win11 开始菜单退出 Immersive Band），再执行 SetActiveWindow / SetFocus；
+    // 严禁在用户尚未按下鼠标左键前盲目预占 SetCapture，避免拖拽选区时与系统捕获状态打架。
     const bool claimed = claimOverlayForeground(/*allowShellDismissBoost=*/true);
     SetActiveWindow(m_hwnd);
     SetFocus(m_hwnd);
-    SetCapture(m_hwnd);
 
     if (!claimed) {
         m_focusRetryCount = 0;
@@ -1993,6 +2006,17 @@ void CaptureOverlay::realCancel() {
 
     m_state.state = OverlayState::Idle;
     m_state.dragging = false;
+    m_state.dragSpacePanActive = false;
+    m_state.pressedToolbarButton.reset();
+    m_state.isSelectingText = false;
+    m_state.isDraggingToolbar = false;
+    m_state.isErasingStroke = false;
+    m_state.stylePopover.type = StylePopoverType::None;
+    m_state.stylePopover.isDraggingSlider = false;
+    m_state.sliderPopup.type = SliderPopupType::None;
+    m_state.sliderPopup.isDragging = false;
+    m_state.dropdownMenu.type = DropdownType::None;
+    m_state.toolbarCustomizer.resetAll();
     m_state.isMarking = false;
     m_state.isManipulating = false;
     m_state.hasManipulateStartElement = false;
@@ -2176,6 +2200,17 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     ShortcutHintOverlay::instance().hide();
     m_state.state = OverlayState::Idle;
     m_state.dragging = false;
+    m_state.dragSpacePanActive = false;
+    m_state.pressedToolbarButton.reset();
+    m_state.isSelectingText = false;
+    m_state.isDraggingToolbar = false;
+    m_state.isErasingStroke = false;
+    m_state.stylePopover.type = StylePopoverType::None;
+    m_state.stylePopover.isDraggingSlider = false;
+    m_state.sliderPopup.type = SliderPopupType::None;
+    m_state.sliderPopup.isDragging = false;
+    m_state.dropdownMenu.type = DropdownType::None;
+    m_state.toolbarCustomizer.resetAll();
     m_state.isMarking = false;
     m_state.isManipulating = false;
     m_state.hasManipulateStartElement = false;
@@ -2343,9 +2378,6 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                 if (claimed) {
                     SetActiveWindow(hwnd);
                     SetFocus(hwnd);
-                    if (GetCapture() != hwnd && !self->m_state.hoverMenu.modalDialogActive) {
-                        SetCapture(hwnd);
-                    }
                     self->stopFocusRetryTimer();
                 } else if (!CaptureOverlayFocusPolicy::shouldScheduleFocusRetry(claimed, self->m_focusRetryCount)) {
                     self->stopFocusRetryTimer();

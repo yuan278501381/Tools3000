@@ -16823,4 +16823,59 @@ TEST(FeedbackHistoryStoreTest, PersistenceCooldownUnreadTrackingAndRpcContract) 
     EXPECT_EQ(rpcClearAll["unreadCount"].get<int>(), 0);
 }
 
+TEST(TranslationProfileStoreTest, Issue382SingleEnabledProfileNeverRevivesDisabledEdgeOrGoogle) {
+    using namespace tools3000::core;
+    using namespace tools3000::core::translate;
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_issue382_cfg_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempGuard {
+        std::filesystem::path dir;
+        ~TempGuard() {
+            ConfigManager::instance().shutdown();
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& svc = TranslationService::instance();
+
+    // 构造场景：仅启用 builtin_index_translate，显式关闭 builtin_edge_free 与 builtin_google_free
+    TranslationSettings s = svc.loadSettings();
+    s.profiles.clear();
+    TranslationProfile pIdx{};
+    pIdx.id = "builtin_index_translate";
+    pIdx.displayName = "Index-Translate";
+    pIdx.kind = "index_translate";
+    pIdx.enabled = true;
+    s.profiles.push_back(pIdx);
+
+    TranslationProfile pEdge{};
+    pEdge.id = "builtin_edge_free";
+    pEdge.displayName = "Edge";
+    pEdge.kind = "edge_free";
+    pEdge.enabled = false;
+    s.profiles.push_back(pEdge);
+
+    TranslationProfile pGoogle{};
+    pGoogle.id = "builtin_google_free";
+    pGoogle.displayName = "Google";
+    pGoogle.kind = "google_free";
+    pGoogle.enabled = false;
+    s.profiles.push_back(pGoogle);
+
+    s.activeProfileId = "builtin_index_translate";
+    // 即便传入旧别名 + 已禁用引擎，也必须严格收口到唯一启用的 builtin_index_translate
+    s.compareEngines = {"index_translate", "edge_free", "google_free"};
+    ASSERT_TRUE(svc.saveSettings(s));
+
+    const TranslationSettings loaded = svc.loadSettings();
+    ASSERT_EQ(loaded.compareEngines.size(), 1u);
+    EXPECT_EQ(loaded.compareEngines[0], "builtin_index_translate");
+}
+
 

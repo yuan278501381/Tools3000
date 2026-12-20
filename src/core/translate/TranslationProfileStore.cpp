@@ -35,19 +35,73 @@ std::string normalizeCompareEngineId(
     const std::vector<TranslationProfile>& profiles = {}) {
     const std::string trimmed = internal::trimAscii(raw);
     if (trimmed.empty()) return {};
-    // 优先精确匹配已配置的独立槽位 ID（保留原始大小写）
+
+    bool hasEnabledProfiles = false;
     for (const auto& p : profiles) {
-        if (!p.id.empty() && p.id == trimmed) {
-            return p.id;
+        if (p.enabled && !p.id.empty()) {
+            hasEnabledProfiles = true;
+            break;
         }
     }
+
+    // 1. 优先精确匹配已配置的独立槽位 ID（若槽位列表存在已启用项，绝不放行已禁用的槽位）
+    for (const auto& p : profiles) {
+        if (!p.id.empty() && p.id == trimmed) {
+            if (!hasEnabledProfiles || p.enabled) {
+                return p.id;
+            }
+            return {};
+        }
+    }
+
+    // 2. 兼容历史旧别名，优先映射到对应 kind 的已启用最高优先级槽位 ID（确保与设置槽位 100% 契约统一）
     const std::string low = internal::toLowerAscii(trimmed);
-    if (low == "edge") return TranslationConstants::kProviderEdgeFree;
-    if (low == "google") return TranslationConstants::kProviderGoogleFree;
-    if (TranslationService::isSupportedProfileKind(low)) {
-        return low;
+    std::string canonicalKind = low;
+    if (low == "edge" || low == "free_edge" || low == "microsoft_edge") {
+        canonicalKind = TranslationConstants::kProviderEdgeFree;
+    } else if (low == "google" || low == "free_google") {
+        canonicalKind = TranslationConstants::kProviderGoogleFree;
+    } else if (low == "bilibili") {
+        canonicalKind = TranslationConstants::kProviderIndexTranslate;
+    } else if (low == "openai") {
+        canonicalKind = TranslationConstants::kProviderOpenAiCompatible;
+    }
+
+    if (hasEnabledProfiles) {
+        if (const TranslationProfile* byKind = internal::findBestEnabledProfileByKind(profiles, canonicalKind)) {
+            return byKind->id;
+        }
+        // 用户已明确配置启用槽位集合时，严禁私自复活已被禁用的内置引擎
+        return {};
+    }
+
+    if (TranslationService::isSupportedProfileKind(canonicalKind)) {
+        return canonicalKind;
     }
     return {};
+}
+
+std::vector<std::string> fallbackCompareEnginesFromProfiles(
+    const std::vector<TranslationProfile>& profiles) {
+    std::vector<const TranslationProfile*> enabled;
+    for (const auto& p : profiles) {
+        if (p.enabled && !p.id.empty()) {
+            enabled.push_back(&p);
+        }
+    }
+    std::stable_sort(enabled.begin(), enabled.end(), [](const TranslationProfile* a, const TranslationProfile* b) {
+        return a->priority < b->priority;
+    });
+    std::vector<std::string> out;
+    const size_t cap = (std::min)(enabled.size(), static_cast<size_t>(3));
+    out.reserve(cap);
+    for (size_t i = 0; i < cap; ++i) {
+        out.push_back(enabled[i]->id);
+    }
+    if (out.empty()) {
+        out = {"index_translate", "edge_free", "google_free"};
+    }
+    return out;
 }
 
 bool isValidProfileIdToken(std::string_view id) noexcept {
@@ -359,12 +413,12 @@ TranslationSettings TranslationService::loadSettings() const {
     s.customSystemPrompt = cfg.get<std::string>("/translate/customSystemPrompt", "");
     s.glossaryText = cfg.get<std::string>("/translate/glossaryText", "");
 
-    // 多引擎对照默认引擎集合（上限 4 家，兼容槽位 ID 与全部内置别名）
+    // 多引擎对照默认引擎集合（上限 4 家，严格受已启用槽位约束，绝不偷偷复活用户已关闭的引擎）
     const auto rawCompare = cfg.get<std::vector<std::string>>(
         "/translate/compareEngines", {"index_translate", "edge_free", "google_free"});
     s.compareEngines = internal::sanitizeCompareEngines(rawCompare, s.profiles);
     if (s.compareEngines.empty()) {
-        s.compareEngines = {"index_translate", "edge_free", "google_free"};
+        s.compareEngines = fallbackCompareEnginesFromProfiles(s.profiles);
     }
 
     // 划词浮标、三连空格与多模态 VLM OCR 开关
@@ -494,7 +548,7 @@ bool TranslationService::saveSettings(const TranslationSettings& settings) {
     const std::string promptPreset = internal::normalizePromptPreset(settings.promptPreset);
     std::vector<std::string> compareEngines = internal::sanitizeCompareEngines(settings.compareEngines, sanitizedProfiles);
     if (compareEngines.empty()) {
-        compareEngines = {"index_translate", "edge_free", "google_free"};
+        compareEngines = fallbackCompareEnginesFromProfiles(sanitizedProfiles);
     }
     const int timeoutMs = std::clamp(
         settings.timeoutMs, TranslationConstants::kMinTimeoutMs, TranslationConstants::kMaxTimeoutMs);

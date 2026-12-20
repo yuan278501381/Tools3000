@@ -1,0 +1,7 @@
+# 仓库唯一 Rust 编译配置单一事实源：
+# 1. 全仓 13 个 Rust crate 共享仓库根 target/（彻底消灭 9 套独立 target/ ×5~9 倍重复占用）；
+# 2. 同构宿主机编译一律不传 --target，仅交叉编译（x64 机编 ARM64）才传 --target aarch64-pc-windows-msvc，
+#    彻底消灭 target/debug 与 target/x86_64-pc-windows-msvc/debug 双胞胎分裂。
+
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

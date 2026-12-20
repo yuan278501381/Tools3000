@@ -843,7 +843,7 @@ impl SearchAppView {
         self.settings.case_sensitive = false;
         self.settings.match_path = false;
         self.settings.auto_scope_active_folder = false;
-        self.settings.explorer_type_to_search = true;
+        self.settings.explorer_type_to_search = false;
         self.settings.hide_on_open = false;
         self.settings.enable_apps_and_commands = true;
         self.settings.include_bookmarks = true;
@@ -867,7 +867,7 @@ impl SearchAppView {
             "caseSensitive": false,
             "matchPath": false,
             "autoScopeActiveFolder": false,
-            "explorerTypeToSearch": true,
+            "explorerTypeToSearch": false,
             "hideOnOpen": false,
             "enableAppsAndCommands": true,
             "includeBookmarks": true,

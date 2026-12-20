@@ -228,6 +228,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/PinContextMenuModel.cpp
     src/capture/PinContextMenu.cpp
     src/capture/PinFloatingBarWindow.cpp
+    src/capture/PinInlineAnnotator.cpp
     src/capture/PinNotePopup.cpp
     src/capture/PinBorderChromeWindow.cpp
     src/capture/PinImageContextMenu.cpp
@@ -258,7 +259,7 @@ target_link_libraries(capture_objects PUBLIC Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
 )
 
-# 2. gesture_objects (11 个源文件)
+# 2. gesture_objects (12 个源文件)
 set(GESTURE_OBJECT_SOURCES
     src/gesture/GestureRecognizer.cpp
     src/gesture/ScopeRule.cpp
@@ -266,6 +267,7 @@ set(GESTURE_OBJECT_SOURCES
     src/gesture/GestureProfile.cpp
     src/gesture/BuiltinCommands.cpp
     src/gesture/HotCornerEngine.cpp
+    src/gesture/HotZoneIndicatorOverlay.cpp
     src/gesture/MouseHook.cpp
     src/gesture/GesturePacer.cpp
     src/gesture/GestureEngine.cpp
@@ -430,6 +432,7 @@ set(UI_OBJECT_SOURCES
     src/ui/ScreenAnnotatorZoomBridge.cpp
     src/ui/QuickLookPreviewHost.cpp
     src/ui/TodoReminderService.cpp
+    src/ui/ExplorerTypeToSearchBridge.cpp
     src/tray/TrayIcon.cpp
 )
 add_library(ui_objects OBJECT ${UI_OBJECT_SOURCES})
@@ -522,6 +525,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindowTextReplace.cpp
     src/capture/PinWindowTranslate.cpp
     src/capture/PinWindowNote.cpp
+    src/capture/PinWindowInlineAnnotate.cpp
     src/capture/PluginEntry.cpp
     src/capture/PluginTranslateBridge.cpp
     src/capture/ScreenCapture.cpp
@@ -619,7 +623,6 @@ set_target_properties(Plugin_DialogEnhancer PROPERTIES RUNTIME_OUTPUT_DIRECTORY 
 # ── 4. Tools3000 Host (可执行文件) ─────────────────────────────────────────────
 set(HOST_OTHER_SOURCES
     src/main.cpp
-    src/ui/ExplorerTypeToSearchBridge.cpp
     src/ui/SlintClipboardWindow.cpp
     src/ui/ClipboardHoverPreviewWindow.cpp
     src/ui/FileLocksmithWindow.cpp
@@ -857,6 +860,7 @@ if(BUILD_TESTING)
         TARGET Tools3000Tests_Gesture
         TIER fast
         DESKTOP_EXCLUSIVE
+        BIGOBJ
         SOURCES
             tests/unit/test_gesture_suite.cpp
         OBJECT_LIBS gesture_objects ui_objects

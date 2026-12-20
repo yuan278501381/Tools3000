@@ -47,12 +47,11 @@ pwsh -NoProfile -File .\scripts\verify-version.ps1
 node scripts/gates/run-static-gates.mjs
 ```
 
-### 3. Rust Native UI, CLI & MCP Server
+### 3. Rust Native UI, CLI & MCP Server (Unified Root Workspace)
 ```powershell
-cargo test --manifest-path src/ui_shared/Cargo.toml
-cargo test --manifest-path src/ui_gpui/Cargo.toml
-cargo test --manifest-path src/cli/Cargo.toml
-cargo build --release --manifest-path src/cli/Cargo.toml
+cargo test --workspace
+cargo test -p tools3000_cli
+cargo build --release -p tools3000_cli
 ```
 
 ---

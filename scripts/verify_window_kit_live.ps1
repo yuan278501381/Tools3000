@@ -29,8 +29,8 @@ $ProjectRoot = Split-Path -Parent $ScriptDir
 if ([string]::IsNullOrWhiteSpace($BinaryDir)) {
     $Candidates = @(
         (Join-Path $ProjectRoot "build\bin\Release"),
-        (Join-Path $ProjectRoot "src\window_kit\target\x86_64-pc-windows-msvc\release"),
-        (Join-Path $ProjectRoot "src\window_kit\target\release")
+        (Join-Path $ProjectRoot "target\release"),
+        (Join-Path $ProjectRoot "target\x86_64-pc-windows-msvc\release")
     )
     foreach ($c in $Candidates) {
         if (Test-Path -LiteralPath (Join-Path $c "Tools3000_WindowKit.exe")) {

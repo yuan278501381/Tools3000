@@ -160,6 +160,16 @@ impl Render for SearchAppView {
             &self.db_stats.phase,
             total_idx_display,
         );
+        let is_service_standby = is_service_standby_state(
+            ipc_online,
+            self.db_stats_loaded,
+            total_idx_display,
+            self.service_initializing,
+            self.searching,
+            self.rebuilding_index,
+            self.db_stats.indexing,
+            self.db_stats.rebuild_in_progress,
+        );
         let status_dot_color = if self.service_initializing
             || self.searching
             || self.rebuilding_index
@@ -169,6 +179,8 @@ impl Render for SearchAppView {
             pal.accent
         } else if is_empty_index {
             pal.warning
+        } else if is_service_standby {
+            pal.text_muted
         } else if ipc_online {
             pal.success
         } else {
@@ -303,6 +315,8 @@ impl Render for SearchAppView {
                     ("sel", selected_footer_str.as_str()),
                 ],
             )
+        } else if is_service_standby {
+            i18n::tr_zh_str("文件索引待机 · 按需启动")
         } else if ipc_online {
             i18n::tr_zh_fmt_str(
                 "索引在线 · 命中 {{count}} 项 · {{ms}} ms{{pos}}{{sel}}",
@@ -1499,6 +1513,7 @@ impl Render for SearchAppView {
                             .child(div().size(spx(6.5)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
                             .child(
                                 div()
+                                    .id("status-summary-pill")
                                     .min_w_0()
                                     .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
@@ -1509,6 +1524,18 @@ impl Render for SearchAppView {
                                     })
                                     .text_start_dir()
                                     .truncate()
+                                    .when(is_service_standby, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|s| s.text_color(pal.accent))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                request_search_service_warmup();
+                                                this.service_initializing = true;
+                                                this.action_notice =
+                                                    Some(i18n::tr_zh_str("正在按需唤醒全盘文件索引…"));
+                                                this.fetch_db_stats(cx);
+                                                cx.notify();
+                                            }))
+                                    })
                                     .child(status_summary_text),
                             )
                             // 一键 F5 刷新重建索引小按钮

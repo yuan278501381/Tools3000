@@ -54,7 +54,18 @@ void ExplorerTypeToSearchBridge::install(bool searchFeatureEnabledAtLaunch) {
 
     tools3000::core::EventBus::instance().subscribe<tools3000::core::ConfigChangedEvent>(
         [this](const tools3000::core::ConfigChangedEvent& e) {
-            if (e.key == "/search/explorerTypeToSearch" || e.key == "/search/autoBypassFullscreen") {
+            if (e.key == "*" || e.key == "/search" ||
+                e.key == "/search/explorerTypeToSearch" || e.key == "/search/autoBypassFullscreen") {
+                syncConfigFromManager();
+            }
+        });
+
+    // 直连 ConfigManager::onChange：保证 mergePatch("*")、热加载磁盘配置与单键 set 均 0ms 原子热同步，
+    // 彻底杜绝 UI 切换关闭后仅落盘但钩子内存缓存仍残留旧值的问题。
+    m_configChangeListenerId = tools3000::core::ConfigManager::instance().onChange(
+        [this](const std::string& key) {
+            if (key.empty() || key == "*" || key == "/search" ||
+                key == "/search/explorerTypeToSearch" || key == "/search/autoBypassFullscreen") {
                 syncConfigFromManager();
             }
         });
@@ -68,6 +79,10 @@ void ExplorerTypeToSearchBridge::install(bool searchFeatureEnabledAtLaunch) {
 void ExplorerTypeToSearchBridge::uninstall() {
     if (!m_installed.exchange(false, std::memory_order_acq_rel)) {
         return;
+    }
+    if (m_configChangeListenerId != 0) {
+        tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeListenerId);
+        m_configChangeListenerId = 0;
     }
     tools3000::core::KeyboardHook::instance().setExplorerDirectTypeInterceptor(nullptr);
     for (auto& slot : m_suppressedVks) {
@@ -84,7 +99,11 @@ void ExplorerTypeToSearchBridge::setFeatureEnabled(bool enabled) noexcept {
 
 void ExplorerTypeToSearchBridge::syncConfigFromManager() {
     auto& cfg = tools3000::core::ConfigManager::instance();
-    m_settingEnabled.store(cfg.get<bool>("/search/explorerTypeToSearch", true), std::memory_order_release);
+    m_settingEnabled.store(
+        cfg.get<bool>(
+            "/search/explorerTypeToSearch",
+            tools3000::search_protocol::kDefaultExplorerTypeToSearchEnabled),
+        std::memory_order_release);
     m_autoBypassFullscreen.store(cfg.get<bool>("/search/autoBypassFullscreen", true), std::memory_order_release);
 }
 

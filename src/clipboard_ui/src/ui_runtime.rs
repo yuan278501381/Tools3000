@@ -3172,6 +3172,14 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
             }
         }
         "EditNote" => {
+            // 若当前已在编辑正文/建组/改组名/编辑备注，避免误覆盖正在敲的草稿
+            if win.get_detail_is_editing()
+                || win.get_creating_group()
+                || !win.get_renaming_group_id().is_empty()
+                || !win.get_editing_note_item_id().is_empty()
+            {
+                return;
+            }
             if let Some(idx) = with_state(|st| st.list_model.inner.borrow().selection.active_index) {
                 open_note_editor_for_row(idx);
             }

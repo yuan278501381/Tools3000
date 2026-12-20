@@ -14,13 +14,91 @@ namespace tools3000::capture {
 namespace {
 constexpr const wchar_t* kPinNotePopupClass = L"Tools3000_PinNotePopup";
 constexpr int kEditCtrlId = 4101;
-constexpr int kPopupLogicalW = 320;
-constexpr int kPopupLogicalH = 66;
-constexpr int kPopupGapDip = 8;
-constexpr int kPopupPadDip = 10;
-constexpr int kTitleHeightDip = 18;
-constexpr int kEditHeightDip = 26;
+constexpr int kPopupLogicalW = 352;
+constexpr int kPopupLogicalH = 78;
+constexpr int kPopupGapDip = 10;
+constexpr int kPopupPadDip = 12;
+constexpr int kTitleHeightDip = 20;
+constexpr int kEditHeightDip = 28;
 } // namespace
+
+RECT PinNotePopup::computeSmartPlacement(const RECT& anchorRect,
+                                         const RECT& workArea,
+                                         const RECT* avoidRect,
+                                         int popW,
+                                         int popH,
+                                         int gap) noexcept {
+    const int safeW = (std::max)(120, popW);
+    const int safeH = (std::max)(48, popH);
+    const int safeGap = (std::max)(4, gap);
+    const int edgePad = 8;
+
+    const int waL = workArea.left + edgePad;
+    const int waT = workArea.top + edgePad;
+    const int waR = (std::max)(waL + safeW, static_cast<int>(workArea.right) - edgePad);
+    const int waB = (std::max)(waT + safeH, static_cast<int>(workArea.bottom) - edgePad);
+
+    auto clampX = [&](int rawX) noexcept {
+        return std::clamp(rawX, waL, (std::max)(waL, waR - safeW));
+    };
+    auto clampY = [&](int rawY) noexcept {
+        return std::clamp(rawY, waT, (std::max)(waT, waB - safeH));
+    };
+    auto makeRect = [&](int x, int y) noexcept -> RECT {
+        return RECT{x, y, x + safeW, y + safeH};
+    };
+    auto fitsInWorkArea = [&](const RECT& r) noexcept {
+        return r.left >= waL && r.top >= waT && r.right <= waR && r.bottom <= waB;
+    };
+    auto overlaps = [](const RECT& a, const RECT& b) noexcept {
+        return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    };
+    const bool hasAvoid = (avoidRect != nullptr && avoidRect->right > avoidRect->left &&
+                           avoidRect->bottom > avoidRect->top);
+
+    const int anchorCx = (anchorRect.left + anchorRect.right) / 2;
+    const int centeredX = clampX(anchorCx - safeW / 2);
+
+    // 5 级智能避让候选：正上方 -> 正下方 -> 右外侧 -> 左外侧 -> 满屏贴图才贴顶内嵌
+    const RECT candidates[5] = {
+        makeRect(centeredX, anchorRect.top - safeH - safeGap),
+        makeRect(centeredX, anchorRect.bottom + safeGap),
+        makeRect(anchorRect.right + safeGap, clampY(anchorRect.top)),
+        makeRect(anchorRect.left - safeW - safeGap, clampY(anchorRect.top)),
+        makeRect(centeredX, clampY(anchorRect.top + safeGap)),
+    };
+
+    // 第 1 轮：同时满足落在工作区内 + 0 像素遮挡贴图 + 0 像素碰撞障碍物（如浮条/顶栏）
+    for (int i = 0; i < 4; ++i) {
+        const RECT& c = candidates[i];
+        if (!fitsInWorkArea(c)) continue;
+        if (overlaps(c, anchorRect)) continue;
+        if (hasAvoid && overlaps(c, *avoidRect)) continue;
+        return c;
+    }
+
+    // 第 2 轮：若存在障碍物但能无遮挡地放在任意一侧（避开贴图本体）
+    for (int i = 0; i < 4; ++i) {
+        const RECT& c = candidates[i];
+        if (!fitsInWorkArea(c)) continue;
+        if (overlaps(c, anchorRect)) continue;
+        return c;
+    }
+
+    // 第 3 轮：贴图几乎铺满整个屏幕时的兜底（尽量避开障碍矩形）
+    RECT fallback = candidates[4];
+    if (hasAvoid && overlaps(fallback, *avoidRect)) {
+        const RECT belowAvoid = makeRect(centeredX, clampY(avoidRect->bottom + safeGap));
+        if (!overlaps(belowAvoid, *avoidRect)) {
+            return belowAvoid;
+        }
+        const RECT aboveAvoid = makeRect(centeredX, clampY(avoidRect->top - safeH - safeGap));
+        if (!overlaps(aboveAvoid, *avoidRect)) {
+            return aboveAvoid;
+        }
+    }
+    return fallback;
+}
 
 bool PinNotePopup::s_classRegistered = false;
 
@@ -108,19 +186,20 @@ void PinNotePopup::show(HWND ownerPinHwnd,
         }
     }
 
-    const int anchorCx = (anchorRect.left + anchorRect.right) / 2;
-    int posX = std::clamp(anchorCx - popW / 2,
-                          static_cast<int>(workArea.left + 8),
-                          (std::max)(static_cast<int>(workArea.left + 8),
-                                     static_cast<int>(workArea.right - popW - 8)));
-    int posY = anchorRect.top - popH - gap;
-    if (posY < workArea.top + 8) {
-        posY = anchorRect.bottom + gap;
+    RECT avoidRc{};
+    bool hasAvoid = false;
+    if (HWND barHwnd = FindWindowW(L"Tools3000_PinFloatingBarWindow", nullptr);
+        barHwnd && IsWindowVisible(barHwnd) && GetWindowRect(barHwnd, &avoidRc)) {
+        hasAvoid = true;
+    } else if (HWND grpHwnd = FindWindowW(L"Tools3000_PinGroupBarOverlay", nullptr);
+               grpHwnd && IsWindowVisible(grpHwnd) && GetWindowRect(grpHwnd, &avoidRc)) {
+        hasAvoid = true;
     }
-    if (posY + popH > workArea.bottom - 8) {
-        posY = (std::max)(static_cast<int>(workArea.top + 8),
-                          static_cast<int>(workArea.bottom - popH - 8));
-    }
+
+    const RECT placed = computeSmartPlacement(
+        anchorRect, workArea, hasAvoid ? &avoidRc : nullptr, popW, popH, gap);
+    const int posX = placed.left;
+    const int posY = placed.top;
 
     m_hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -148,7 +227,7 @@ void PinNotePopup::show(HWND ownerPinHwnd,
         0,
         L"EDIT",
         initialW.c_str(),
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT,
         pad, editY, (std::max)(80, popW - pad * 2), editH,
         m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEditCtrlId)), hInst, nullptr);
     if (m_editHwnd) {
@@ -164,11 +243,33 @@ void PinNotePopup::show(HWND ownerPinHwnd,
             SetWindowLongPtrW(m_editHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(editSubclassProc)));
     }
 
-    ShowWindow(m_hwnd, SW_SHOW);
+    m_openedTickMs = GetTickCount64();
+    SetWindowPos(m_hwnd, HWND_TOPMOST, posX, posY, popW, popH, SWP_SHOWWINDOW);
+    forceActivateAndFocusEdit();
+}
+
+void PinNotePopup::forceActivateAndFocusEdit() noexcept {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    // 贴图窗本身为 WS_EX_NOACTIVATE，呼出备注框时前景线程可能属于外部应用；
+    // 通过短瞬 AttachThreadInput 突破 Windows 前台锁，确保 100% 拿到键盘与中文 IME 输入焦点。
+    HWND fgWnd = GetForegroundWindow();
+    const DWORD curTid = GetCurrentThreadId();
+    const DWORD fgTid = fgWnd ? GetWindowThreadProcessId(fgWnd, nullptr) : 0;
+    bool attached = false;
+    if (fgTid != 0 && fgTid != curTid) {
+        attached = (AttachThreadInput(fgTid, curTid, TRUE) != FALSE);
+    }
+    BringWindowToTop(m_hwnd);
     SetForegroundWindow(m_hwnd);
-    if (m_editHwnd) {
+    SetActiveWindow(m_hwnd);
+    if (m_editHwnd && IsWindow(m_editHwnd)) {
         SetFocus(m_editHwnd);
         SendMessageW(m_editHwnd, EM_SETSEL, 0, -1);
+    } else {
+        SetFocus(m_hwnd);
+    }
+    if (attached) {
+        AttachThreadInput(fgTid, curTid, FALSE);
     }
 }
 
@@ -254,13 +355,19 @@ LRESULT CALLBACK PinNotePopup::hostWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
             const int titleH = static_cast<int>(std::lround(kTitleHeightDip * self->m_dpiScale));
             RECT titleRc{pad, pad - 1, rc.right - pad, pad + titleH};
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, self->m_isDark ? RGB(176, 184, 200) : RGB(82, 88, 102));
+            SetTextColor(hdc, self->m_isDark ? RGB(196, 204, 220) : RGB(62, 68, 82));
             HGDIOBJ oldFont = self->m_titleFont ? SelectObject(hdc, self->m_titleFont) : nullptr;
             const wchar_t* title = tools3000::core::trWCstrFor(
                 self->m_isChinese,
-                L"贴图备注 (F2) · 另存与拖出将优先使用此名",
-                L"Pin Note (F2) · Used as default export filename");
-            DrawTextW(hdc, title, -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                L"贴图备注 (F2)",
+                L"Pin Note (F2)");
+            DrawTextW(hdc, title, -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            SetTextColor(hdc, self->m_isDark ? RGB(130, 140, 160) : RGB(122, 130, 146));
+            const wchar_t* hint = tools3000::core::trWCstrFor(
+                self->m_isChinese,
+                L"Enter 保存 · Esc 取消",
+                L"Enter Save · Esc Cancel");
+            DrawTextW(hdc, hint, -1, &titleRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             if (oldFont) SelectObject(hdc, oldFont);
 
             // 输入框柔和边框
@@ -286,9 +393,31 @@ LRESULT CALLBACK PinNotePopup::hostWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
             SetBkColor(hdc, self->m_isDark ? RGB(20, 22, 29) : RGB(255, 255, 255));
             return reinterpret_cast<LRESULT>(self->m_editBgBrush);
         }
+        case WM_SETFOCUS: {
+            if (self->m_editHwnd && IsWindow(self->m_editHwnd)) {
+                SetFocus(self->m_editHwnd);
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            self->forceActivateAndFocusEdit();
+            return 0;
+        }
         case WM_ACTIVATE: {
             if (LOWORD(wParam) == WA_INACTIVE && !self->m_closing) {
+                HWND nextActive = reinterpret_cast<HWND>(lParam);
+                if (nextActive == self->m_editHwnd) {
+                    return 0;
+                }
+                // 刚弹出 140ms 宽限内抵御右键菜单/浮条收起导致的残余失焦消息，自动重新夺回输入框焦点
+                const ULONGLONG elapsed = GetTickCount64() - self->m_openedTickMs;
+                if (elapsed < 140) {
+                    self->forceActivateAndFocusEdit();
+                    return 0;
+                }
                 self->close(true);
+            } else if (LOWORD(wParam) != WA_INACTIVE && self->m_editHwnd && IsWindow(self->m_editHwnd)) {
+                SetFocus(self->m_editHwnd);
             }
             return 0;
         }
@@ -321,9 +450,15 @@ LRESULT CALLBACK PinNotePopup::editSubclassProc(HWND hwnd, UINT msg, WPARAM wPar
             self->close(false);
             return 0;
         }
+        if (wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
     }
-    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
-        return 0; // 抑制单行 EDIT 控件系统提示音
+    if (self && msg == WM_CHAR) {
+        if (wParam == VK_RETURN || wParam == VK_ESCAPE || wParam == 1 /* Ctrl+A */) {
+            return 0; // 吞掉单行 EDIT 默认的叮咚提示音
+        }
     }
     return origProc ? CallWindowProcW(origProc, hwnd, msg, wParam, lParam)
                     : DefWindowProcW(hwnd, msg, wParam, lParam);

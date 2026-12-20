@@ -20,9 +20,12 @@ struct ExplorerVirtualKey {
     static constexpr uint32_t kKeyZ       = 0x5A;
 };
 
+/// 默认严格关闭：100% 尊重 Windows 资源管理器原生首字母定位肌肉记忆，仅在用户主动开启后按需接管
+inline constexpr bool kDefaultExplorerTypeToSearchEnabled = false;
+
 struct ExplorerTypeToSearchContext {
     bool featureEnabled = true;
-    bool settingEnabled = true;
+    bool settingEnabled = kDefaultExplorerTypeToSearchEnabled;
     bool isKeyDown = false;
     bool isInjected = false;
     bool ctrlDown = false;

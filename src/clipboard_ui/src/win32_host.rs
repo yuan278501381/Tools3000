@@ -446,6 +446,10 @@ pub(crate) fn resolve_win32_shortcut_command(
             return Some(("AltDigit", (vk - 0x60) as i32));
         }
     }
+    if !ctrl && !alt && !shift && vk == 0x71 {
+        // VK_F2 = 0x71：任何获焦态/中文 IME 态下按下 F2 零延迟直达编辑备注
+        return Some(("EditNote", 0));
+    }
     if ctrl && !alt && !shift {
         match vk {
             0x46 => return Some(("FocusSearch", 0)),

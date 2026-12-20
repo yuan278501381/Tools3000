@@ -977,3 +977,47 @@ pub fn normalize_line_breaks(raw: &str) -> String {
     raw.replace("\r\n", "\n")
         .replace(['\r', '\u{000B}', '\u{0085}', '\u{2028}', '\u{2029}'], "\n")
 }
+
+/// 纯函数：生成严格介于 `prev` 与可选 `next` 之间的 ASCII 字典序排序键，保障新建分组 100% 落于选中条目正下方
+pub fn compute_between_position_key(prev: &str, next: Option<&str>) -> String {
+    let p = prev.as_bytes();
+    let Some(n_str) = next else {
+        return format!("{prev}~");
+    };
+    let n = n_str.as_bytes();
+    if p >= n {
+        return format!("{prev}~");
+    }
+    const MIN_B: u8 = b'!';
+    const MAX_B: u8 = b'~';
+    let max_len = p.len().max(n.len());
+    let mut out: Vec<u8> = Vec::with_capacity(max_len + 2);
+    for i in 0..max_len {
+        let pb = if i < p.len() { p[i] } else { MIN_B };
+        let nb = if i < n.len() { n[i] } else { MAX_B };
+        if pb == nb {
+            out.push(pb);
+            continue;
+        }
+        if nb > pb.saturating_add(1) {
+            let mid = pb + (nb - pb) / 2;
+            if mid >= MIN_B && mid <= MAX_B {
+                out.push(mid);
+                if let Ok(s) = String::from_utf8(out.clone()) {
+                    if s.as_str() > prev && s.as_str() < n_str {
+                        return s;
+                    }
+                }
+            }
+        }
+        out.push(pb);
+        let mut tail = out.clone();
+        tail.push(b'm');
+        if let Ok(s) = String::from_utf8(tail) {
+            if s.as_str() > prev && s.as_str() < n_str {
+                return s;
+            }
+        }
+    }
+    format!("{prev}m")
+}

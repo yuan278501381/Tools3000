@@ -1554,9 +1554,34 @@ void PinWindow::render() {
         m_btnGroupBadgeRect = {};
         m_btnCardQuickCopyRect = {};
         m_btnCardSelectTextRect = {};
+        // 4.5 原地非模态二次标注态 (Issue #155)：零全屏暗幕、贴图外围亮起主题编辑边框、
+        //     外置微晶浮条常驻贴靠下方/自动避让，鼠标移出贴图可随时照常浏览操作其他任意窗口
+        if (m_inlineAnnotator.isActive()) {
+            m_inlineAnnotator.renderOverlay(
+                m_renderTarget.Get(), m_dwriteFactory.Get(), m_markupElements,
+                size.width, size.height, m_origWidth, m_origHeight, curDpiScale);
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            externalBarReq.kind = PinFloatingBarKind::InlineAnnotationToolbar;
+            externalBarReq.sticky = true;
+            externalBarReq.preferAbove = false;
+            externalBarReq.items = m_inlineAnnotator.buildFloatingBarItems(
+                isZh, !m_pinUndoStack.empty(), !m_pinRedoStack.empty());
+            // 绘制精致的编辑态主题微光内描边提示当前正在原地标注
+            ComPtr<ID2D1SolidColorBrush> editRimBr;
+            m_renderTarget->CreateSolidColorBrush(
+                D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.88f),
+                editRimBr.GetAddressOf());
+            if (editRimBr) {
+                const float rw = (std::max)(1.5f, 2.0f * curDpiScale);
+                m_renderTarget->DrawRectangle(
+                    D2D1::RectF(rw * 0.5f, rw * 0.5f, size.width - rw * 0.5f, size.height - rw * 0.5f),
+                    editRimBr.Get(), rw);
+            }
+        }
+
         if (externalBarReq.kind == PinFloatingBarKind::Hidden &&
             m_isHovering && m_hoverAlpha > 0.05f && !m_isSelectingText && !m_isDragging &&
-            !m_cropMode && !m_resizeDrag.active() && m_editingTextReplaceIdx < 0) {
+            !m_cropMode && !m_resizeDrag.active() && m_editingTextReplaceIdx < 0 && !m_inlineAnnotator.isActive()) {
             const PinHoverToolbarOptions tbOpts = configuredHoverToolbarOptions();
             const bool translateActive = isShowingTranslation() || isTranslationInFlight();
             const bool isZh = tools3000::core::isUiLanguageChinese();
@@ -2366,7 +2391,8 @@ void PinWindow::render() {
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
 
-    if (externalBarReq.kind != PinFloatingBarKind::Hidden && hasVisibleWinRc) {
+    const bool notePopupOwned = (m_hwnd && PinNotePopup::instance().isOwnedBy(m_hwnd));
+    if (externalBarReq.kind != PinFloatingBarKind::Hidden && hasVisibleWinRc && !notePopupOwned) {
         externalBarReq.ownerHwnd = m_hwnd;
         externalBarReq.pinScreenRect = currentWinRc;
         externalBarReq.dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
@@ -2408,7 +2434,6 @@ void PinWindow::render() {
         };
         externalBarReq.shouldPauseAutoHide = []() noexcept {
             return PinContextMenu::instance().isOpen() ||
-                   PinNotePopup::instance().isOpen() ||
                    PinGroupBarOverlay::instance().isTransientInteractionActive();
         };
         PinFloatingBarWindow::instance().showOrUpdate(externalBarReq);

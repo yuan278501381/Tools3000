@@ -1522,6 +1522,15 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             cancelPendingFastSweepProbe(hwnd);
             flushPendingCoarseDetection(hwnd, /*requirePointMatch=*/true, point);
 
+            // 防御性清除任何残留的非预选态交互标志，确保 Selecting 态按住左键 100% 可自由拖拉选区
+            m_state->pressedToolbarButton.reset();
+            m_state->isDraggingToolbar = false;
+            m_state->isSelectingText = false;
+            m_state->isErasingStroke = false;
+            m_state->stylePopover.isDraggingSlider = false;
+            m_state->sliderPopup.isDragging = false;
+            m_state->toolbarCustomizer.resetAll();
+
             m_state->dragStart = point;
             m_state->dragEnd = m_state->dragStart;
             m_state->lastMousePos = point;
@@ -1529,6 +1538,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             m_state->dragSpacePanActive = false;
             m_state->state = OverlayState::Selecting;
             m_state->isMarkupToolActive = false;
+            SetCapture(hwnd);
             if (m_state->options.showShortcutHints) {
                 ShortcutHintOverlay::instance().show(
                     m_state->mode == OverlayMode::RecordRegion
@@ -1723,19 +1733,26 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
 
             if (m_state->pressedToolbarButton.active) {
-                const bool leftDown = (wParam & MK_LBUTTON) != 0;
-                MSG pendingUp{};
-                const bool hasQueuedUp = !leftDown && hwnd &&
-                    PeekMessageW(&pendingUp, hwnd, WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE) != 0;
-                if (CaptureToolbarPressState::shouldCancelPressOnMoveWithoutLeftButton(true, leftDown, hasQueuedUp)) {
+                if (curOverlayState == OverlayState::Selecting || m_state->dragging) {
                     const auto snap = m_state->pressedToolbarButton.takeAndReset();
-                    if (snap.acquiredCapture && hwnd && GetCapture() == hwnd) ReleaseCapture();
-                    m_renderer->invalidate();
+                    if (snap.acquiredCapture && hwnd && GetCapture() == hwnd && !m_state->dragging) {
+                        ReleaseCapture();
+                    }
                 } else {
-                    m_renderer->invalidate();
-                    m_state->lastMousePos = m_state->currentCursor;
-                    updateHoverCursor(m_state->currentCursor);
-                    return 0;
+                    const bool leftDown = (wParam & MK_LBUTTON) != 0;
+                    MSG pendingUp{};
+                    const bool hasQueuedUp = !leftDown && hwnd &&
+                        PeekMessageW(&pendingUp, hwnd, WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE) != 0;
+                    if (CaptureToolbarPressState::shouldCancelPressOnMoveWithoutLeftButton(true, leftDown, hasQueuedUp)) {
+                        const auto snap = m_state->pressedToolbarButton.takeAndReset();
+                        if (snap.acquiredCapture && hwnd && GetCapture() == hwnd) ReleaseCapture();
+                        m_renderer->invalidate();
+                    } else {
+                        m_renderer->invalidate();
+                        m_state->lastMousePos = m_state->currentCursor;
+                        updateHoverCursor(m_state->currentCursor);
+                        return 0;
+                    }
                 }
             }
 
@@ -2569,6 +2586,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
 
             if (!m_state->dragging) break;
+            if (GetCapture() == hwnd) ReleaseCapture();
             const POINT releasePt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
             if (m_renderer && m_renderer->getRenderTarget()) {
@@ -2733,11 +2751,6 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                          (int)m_state->state.load() == (int)OverlayState::Marking)) {
                 m_renderer->markMarkupDirty();
                 POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                // A second press near the end of the first selection can be
-                // delivered as WM_LBUTTONDBLCLK instead of WM_LBUTTONDOWN.
-                if (m_state->canStartCollage() && !isPointInSelection(pt) && collageCtrlPressed(wParam)) {
-                    return handleMessage(hwnd, WM_LBUTTONDOWN, wParam, lParam);
-                }
                 if (m_state->isLongImageMode()) {
                     const auto inPanel = [&](const D2D1_RECT_F& rc) {
                         return rc.right > rc.left && pt.x >= rc.left && pt.x <= rc.right &&
@@ -2749,6 +2762,22 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
                 rebuildToolbarButtons(currentSelectionRect());
+                // 工具栏、下拉菜单与尺寸胶囊永远优先于选区外 Ctrl 拼图双击，避免点击工具栏时被拼图劫持 (#383)
+                const auto inRectF = [&](const D2D1_RECT_F& rc) {
+                    return rc.right > rc.left && pt.x >= rc.left && pt.x <= rc.right &&
+                           pt.y >= rc.top && pt.y <= rc.bottom;
+                };
+                const bool overUiChrome =
+                    (hitTestToolbar(pt) != nullptr) ||
+                    inRectF(m_state->primaryToolbarRect) ||
+                    inRectF(m_state->secondaryToolbarRect) ||
+                    inRectF(m_state->selectionSideRect) ||
+                    (m_state->dropdownMenu.type != DropdownType::None && inRectF(m_state->dropdownMenu.menuRect));
+                // A second press near the end of the first selection can be
+                // delivered as WM_LBUTTONDBLCLK instead of WM_LBUTTONDOWN.
+                if (!overUiChrome && m_state->canStartCollage() && !isPointInSelection(pt) && collageCtrlPressed(wParam)) {
+                    return handleMessage(hwnd, WM_LBUTTONDOWN, wParam, lParam);
+                }
                 // 双击顶部尺寸胶囊：原地激活精确像素尺寸 (W × H) 行内输入，绝不误触发双击确认截图
                 if (m_state->sizeHudRect.right > m_state->sizeHudRect.left &&
                     pt.x >= m_state->sizeHudRect.left && pt.x <= m_state->sizeHudRect.right &&

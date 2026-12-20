@@ -175,7 +175,7 @@ void PinWindow::notifyCursorRestOnHwnd(HWND targetHwnd) {
     }
     if (!target || target->m_folded || target->m_clickThrough ||
         target->m_isDragging || target->m_resizeDrag.active() ||
-        target->m_isSelectingText || target->m_editingTextReplaceIdx >= 0) {
+        target->m_isSelectingText || target->m_editingTextReplaceIdx >= 0 || target->m_inlineAnnotator.isActive()) {
         return;
     }
     if (PinFloatingBarWindow::instance().isVisibleFor(targetHwnd)) {
@@ -285,7 +285,7 @@ void PinWindow::ensureImagesMaterialized() const noexcept {
 
 bool PinWindow::compressCpuImagesToCold() {
     if (!isAlive() || m_isDragging || m_zoomAnimating ||
-        m_editingTextReplaceIdx >= 0 || m_grayscale ||
+        m_editingTextReplaceIdx >= 0 || m_inlineAnnotator.isActive() || m_grayscale ||
         isTranslationInFlight() || (isAnimatedGif() && !m_folded)) {
         return false;
     }
@@ -371,7 +371,7 @@ void PinWindow::enforceGlobalPinMemoryBudget(const PinWindow* protectedPin, uint
     candidates.reserve(s_instances.size());
     for (const auto& pin : s_instances) {
         if (!pin || !pin->isAlive() || pin.get() == protectedPin) continue;
-        if (pin->m_isHovering || pin->m_isDragging || pin->m_editingTextReplaceIdx >= 0) continue;
+        if (pin->m_isHovering || pin->m_isDragging || pin->m_editingTextReplaceIdx >= 0 || pin->m_inlineAnnotator.isActive()) continue;
         if (pin->currentHotCpuImageBytes() < 256ULL * 1024ULL) continue;
         candidates.push_back(pin);
     }
@@ -549,6 +549,9 @@ void PinWindow::close() {
     }
     if (m_cropMode) {
         cancelCropMode();
+    }
+    if (m_inlineAnnotator.isActive()) {
+        exitInlineAnnotation(/*commit=*/true);
     }
     if (m_editingTextReplaceIdx >= 0) {
         if (m_hwnd && IsWindow(m_hwnd)) {
@@ -2857,43 +2860,7 @@ void PinWindow::resetScale() {
 }
 
 void PinWindow::editMarkup() {
-    if (!m_hwnd) return;
-    ensureImagesMaterialized();
-    if (m_sourceImage.empty()) return;
-    stopZoomAnimation(true);
-    releaseZoomStage();
-
-    RECT rc{};
-    GetWindowRect(m_hwnd, &rc);
-    CaptureRegion reg{rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top};
-
-    const cv::Mat baseForEdit = (!m_cleanBaseImage.empty() &&
-                                 m_cleanBaseImage.cols == m_origWidth &&
-                                 m_cleanBaseImage.rows == m_origHeight)
-        ? m_cleanBaseImage
-        : m_sourceImage;
-
-    ShowWindow(m_hwnd, SW_HIDE);
-    std::weak_ptr<PinWindow> weakSelf = shared_from_this();
-    CaptureOverlay::instance().startEditPinnedMarkup(
-        baseForEdit,
-        m_markupElements,
-        reg,
-        [weakSelf](bool accepted,
-                   const cv::Mat& newCleanBase,
-                   const cv::Mat& compositedImage,
-                   std::vector<MarkupElement> updatedElements) {
-            if (auto self = weakSelf.lock()) {
-                if (accepted && !newCleanBase.empty()) {
-                    self->applyEditedMarkup(newCleanBase, updatedElements, compositedImage);
-                    ++self->m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
-                }
-                if (self->m_hwnd && IsWindow(self->m_hwnd)) {
-                    ShowWindow(self->m_hwnd, SW_SHOW);
-                    self->focusWindow();
-                }
-            }
-        });
+    enterInlineAnnotation();
 }
 
 POINT PinWindow::calculateMagneticSnap(HWND currentHwnd, POINT targetPos, int curW, int curH) {
@@ -3726,6 +3693,9 @@ void PinWindow::startCropMode() {
     }
     if (m_folded) {
         toggleFold();
+    }
+    if (m_inlineAnnotator.isActive()) {
+        exitInlineAnnotation(/*commit=*/true);
     }
     if (m_editingTextReplaceIdx >= 0) {
         commitInPlaceTextReplace(true);

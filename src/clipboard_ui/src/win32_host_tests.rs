@@ -280,6 +280,10 @@ fn win32_hardware_vk_shortcut_resolver_supports_main_numpad_and_ime_safe_combos(
     assert_eq!(resolve_win32_shortcut_command(0x69, false, true, true, false), Some(("AltDigit", 9)));
     assert_eq!(resolve_win32_shortcut_command(0x46, true, false, false, false), Some(("FocusSearch", 0)));
     assert_eq!(resolve_win32_shortcut_command(0x50, true, false, false, false), Some(("TogglePin", 0)));
+    assert_eq!(resolve_win32_shortcut_command(0x71, false, false, false, false), Some(("EditNote", 0)));
+    assert_eq!(resolve_win32_shortcut_command(0x71, true, false, false, false), None);
+    assert_eq!(resolve_win32_shortcut_command(0x71, false, true, false, false), None);
+    assert_eq!(resolve_win32_shortcut_command(0x71, false, false, true, false), None);
     // Ctrl+Alt+1 (AltGr) 或 Win+键不得误触发
     assert_eq!(resolve_win32_shortcut_command(0x31, true, true, false, false), None);
     assert_eq!(resolve_win32_shortcut_command(0x31, false, true, false, true), None);

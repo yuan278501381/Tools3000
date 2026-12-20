@@ -1758,5 +1758,15 @@
   "Drag tiles to reorder · Drop images or Ctrl+V to paste": "Перетащите для порядка · Сбросьте фото или вставьте по Ctrl+V",
   "Merge Pins into Collage...": "Объединить стикеры в коллаж...",
   "At least 2 pins are required for collage": "Для коллажа требуется не менее 2 стикеров",
-  "Restored adaptive window size": "Восстановлен адаптивный размер окна"
+  "Restored adaptive window size": "Восстановлен адаптивный размер окна",
+  "Hover for vertical / horizontal / omni": "Наведите для выбора: верт. / гориз. / во все стороны",
+  "Cycle stroke width (2 / 4 / 7 px)": "Переключить толщину линии (2 / 4 / 7 px)",
+  "撤销 (Ctrl+Z)||Undo (Ctrl+Z)": "Отменить (Ctrl+Z)",
+  "撤销上一步 (Ctrl+Z)||Undo (Ctrl+Z)": "Отменить последнее действие (Ctrl+Z)",
+  "Open full annotation studio (crop/loupe/spotlight)": "Открыть полную студию аннотаций (обрезка/лупа/подсветка)",
+  "Finish annotation (Enter / E)": "Завершить аннотирование (Enter / E)",
+  "Cancel and restore (Esc)": "Отменить и восстановить (Esc)",
+  "Pin Note (F2)": "Заметка к закреплению (F2)",
+  "Enter Save · Esc Cancel": "Enter сохранить · Esc отмена",
+  "Inline Annotate · Work freely outside pin · Alt+Drag to move pin": "Локальные аннотации · Окна вокруг активны · Alt+перетаскивание для сдвига"
 }

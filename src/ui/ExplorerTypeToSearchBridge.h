@@ -21,6 +21,7 @@ public:
 
     void setFeatureEnabled(bool enabled) noexcept;
     void syncConfigFromManager();
+    bool isSettingEnabled() const noexcept { return m_settingEnabled.load(std::memory_order_acquire); }
 
 private:
     ExplorerTypeToSearchBridge() = default;
@@ -40,11 +41,12 @@ private:
 
     std::atomic<bool> m_installed{false};
     std::atomic<bool> m_featureEnabled{true};
-    std::atomic<bool> m_settingEnabled{true};
+    std::atomic<bool> m_settingEnabled{false};
     std::atomic<bool> m_autoBypassFullscreen{true};
     std::atomic<bool> m_dispatchInFlight{false};
     std::atomic<uint64_t> m_lastBurstTickMs{0};
     std::array<std::atomic<DWORD>, kMaxSuppressedVkSlots> m_suppressedVks{};
+    size_t m_configChangeListenerId = 0;
 
     std::mutex m_burstMutex;
     std::string m_pendingBurstChars;
