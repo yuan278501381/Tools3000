@@ -20,13 +20,14 @@ AnnotatorStroke makeLineStroke(float x0, float y0, float x1, float y1,
 }  // namespace
 
 TEST(ScreenAnnotatorTest, ToolEnumStringAndShortcutMapping) {
-    const std::array<std::pair<AnnotatorTool, const char*>, 7> cases = {{
+    const std::array<std::pair<AnnotatorTool, const char*>, 8> cases = {{
         {AnnotatorTool::Pen, "pen"},
         {AnnotatorTool::Highlighter, "highlighter"},
         {AnnotatorTool::Line, "line"},
         {AnnotatorTool::Arrow, "arrow"},
         {AnnotatorTool::Rect, "rect"},
         {AnnotatorTool::Ellipse, "ellipse"},
+        {AnnotatorTool::Text, "text"},
         {AnnotatorTool::Eraser, "eraser"},
     }};
 
@@ -40,6 +41,8 @@ TEST(ScreenAnnotatorTest, ToolEnumStringAndShortcutMapping) {
         EXPECT_EQ(annotatorToolForShortcutVk(numpadVk), cases[i].first);
     }
 
+    EXPECT_EQ(annotatorToolForShortcutVk('T'), AnnotatorTool::Text);
+    EXPECT_EQ(annotatorToolFromString("text_note"), AnnotatorTool::Text);
     EXPECT_EQ(annotatorToolFromString("rectangle"), AnnotatorTool::Rect);
     EXPECT_EQ(annotatorToolFromString("circle"), AnnotatorTool::Ellipse);
     EXPECT_EQ(annotatorToolFromString("unknown_tool"), AnnotatorTool::Pen);
@@ -423,6 +426,9 @@ TEST(ScreenAnnotatorTest, OverlaySingletonStateJsonContractWithoutShowingWindows
     EXPECT_TRUE(state.contains("defaultTool"));
     EXPECT_TRUE(state.contains("defaultColor"));
     EXPECT_TRUE(state.contains("defaultStrokeWidth"));
+    EXPECT_TRUE(state.contains("defaultFontSize"));
+    EXPECT_TRUE(state.contains("currentFontSize"));
+    EXPECT_TRUE(state.contains("editingText"));
     EXPECT_TRUE(state.contains("exitBehavior"));
     EXPECT_TRUE(state.contains("enablePenPressure"));
     EXPECT_TRUE(state.contains("showToolbar"));
@@ -482,7 +488,8 @@ TEST(ScreenAnnotatorTest, ToolbarMouseClickReentrancyAndCanvasOwnerLock) {
 
     RECT trc{};
     ASSERT_TRUE(GetWindowRect(toolbar, &trc));
-    const float approxScale = static_cast<float>(trc.right - trc.left) / 674.0f;
+    const float baseToolbarW = static_cast<float>(computeAnnotatorToolbarLayout(1.0f).windowWidth);
+    const float approxScale = static_cast<float>(trc.right - trc.left) / baseToolbarW;
     const auto layout = computeAnnotatorToolbarLayout(approxScale);
     auto clickToolbarRect = [&](const AnnotatorRectF& r) {
         const LPARAM lp = MAKELPARAM(static_cast<int>(std::lround(r.centerX())),
@@ -507,13 +514,134 @@ TEST(ScreenAnnotatorTest, ToolbarMouseClickReentrancyAndCanvasOwnerLock) {
     EXPECT_NE(exPass & WS_EX_LAYERED, 0);
     EXPECT_NE(exPass & WS_EX_TRANSPARENT, 0);
 
-    // 3. 穿透态下再点击工具栏「椭圆」按钮，断言自动切回绘画态且工具切换成功
-    clickToolbarRect(layout.toolRects[static_cast<size_t>(AnnotatorTool::Ellipse)]);
+    // 3. 穿透态下再点击工具栏「文本备注」按钮，断言自动切回绘画态并支持点击落点输入 + Esc 仅退出编辑不关画布
+    clickToolbarRect(layout.toolRects[static_cast<size_t>(AnnotatorTool::Text)]);
     EXPECT_FALSE(overlay.isPassthrough());
-    EXPECT_EQ(overlay.getStateJson()["currentTool"].get<std::string>(), "ellipse");
+    EXPECT_EQ(overlay.getStateJson()["currentTool"].get<std::string>(), "text");
+    const LPARAM textPt = MAKELPARAM(220, 220);
+    SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, textPt);
+    SendMessageW(canvas, WM_LBUTTONUP, 0, textPt);
+    EXPECT_TRUE(overlay.getStateJson()["editingText"].get<bool>());
+    SendMessageW(canvas, WM_CHAR, static_cast<WPARAM>(L'A'), 0);
+    SendMessageW(canvas, WM_CHAR, static_cast<WPARAM>(L'B'), 0);
+    // 编辑态按 Esc 仅提交当前文本并退出编辑态，画布保持激活
+    SendMessageW(canvas, WM_KEYDOWN, VK_ESCAPE, 0);
+    EXPECT_TRUE(overlay.isActive());
+    EXPECT_FALSE(overlay.getStateJson()["editingText"].get<bool>());
+    EXPECT_EQ(overlay.strokeCount(), 1u);
 
     // 4. 点击工具栏最右侧「× 关闭」按钮，断言干净退出释放
     clickToolbarRect(layout.closeRect);
     EXPECT_FALSE(overlay.isActive());
     overlay.shutdown();
+}
+
+TEST(ScreenAnnotatorTest, TextNoteEditorOperationsImeCompositionAndHighContrastOutline) {
+    using namespace tools3000::ui::annotator_text;
+
+    std::wstring buf;
+    size_t caret = 0;
+    size_t anchor = 0;
+
+    // 1. 插入、CRLF 规范化、多行光标跳转与 Shift 划词替换
+    EXPECT_TRUE(insertText(buf, caret, anchor, L"Hello\r\n世界"));
+    EXPECT_EQ(buf, L"Hello\n世界");
+    EXPECT_EQ(caret, 8u);
+    EXPECT_EQ(anchor, 8u);
+
+    // 上移一行保持列号 -> 第 1 行第 2 列 ("He|llo")
+    moveCaretVertical(buf, caret, anchor, -1, false);
+    EXPECT_EQ(caret, 2u);
+    moveCaretLineBoundary(buf, caret, anchor, true, true);
+    EXPECT_EQ(selectedText(buf, caret, anchor), L"llo");
+    EXPECT_TRUE(insertText(buf, caret, anchor, L"y"));
+    EXPECT_EQ(buf, L"Hey\n世界");
+
+    // 2. 退格、Delete 与 Ctrl+A 全选
+    EXPECT_TRUE(deleteForward(buf, caret, anchor, false));  // 删掉 '\n'
+    EXPECT_EQ(buf, L"Hey世界");
+    selectAll(buf, caret, anchor);
+    EXPECT_EQ(selectedText(buf, caret, anchor), L"Hey世界");
+
+    // 3. IME 未上屏组合串快照（有选区时临时覆盖选区显示）
+    const auto compSnap = buildCompositionDisplay(buf, caret, anchor, L"beizhu");
+    EXPECT_EQ(compSnap.displayText, L"beizhu");
+    EXPECT_EQ(compSnap.compStart, 0u);
+    EXPECT_EQ(compSnap.compLength, 6u);
+    EXPECT_EQ(compSnap.caretPos, 6u);
+
+    EXPECT_TRUE(backspace(buf, caret, anchor, false));
+    EXPECT_TRUE(buf.empty());
+    EXPECT_TRUE(isWhitespaceOnly(L"  \t\n "));
+    EXPECT_FALSE(isWhitespaceOnly(L"  备注 "));
+
+    // 4. 高反差矢量描边色智能计算：亮色/演示色配曜石黑，极暗色自动反纯白
+    const auto onWhite = resolveHighContrastOutlineColor(AnnotatorColorF{1.0f, 1.0f, 1.0f, 1.0f});
+    EXPECT_LT(onWhite.r, 0.15f);
+    EXPECT_LT(onWhite.b, 0.25f);
+    const auto onRed = resolveHighContrastOutlineColor(resolveAnnotatorColor("#EF4444", 1.0f));
+    EXPECT_LT(onRed.r, 0.15f);
+    const auto onNearBlack = resolveHighContrastOutlineColor(AnnotatorColorF{0.02f, 0.02f, 0.03f, 1.0f});
+    EXPECT_FLOAT_EQ(onNearBlack.r, 1.0f);
+    EXPECT_FLOAT_EQ(onNearBlack.g, 1.0f);
+    EXPECT_FLOAT_EQ(onNearBlack.b, 1.0f);
+}
+
+TEST(ScreenAnnotatorTest, TextStrokeHitTestUpdateUndoRedoAndDefaultToolSettings) {
+    // 1. 文本备注默认起手工具与独立字号配置契约
+    ScreenAnnotatorSettings raw{};
+    raw.defaultTool = "text";
+    raw.defaultFontSize = 120.0f;
+    const auto norm = normalizeScreenAnnotatorSettings(raw);
+    EXPECT_EQ(norm.defaultTool, "text");
+    EXPECT_FLOAT_EQ(norm.defaultFontSize, kAnnotatorMaxFontSize);
+
+    const auto patched = applyScreenAnnotatorSettingsPatch(norm, nlohmann::json{
+        {"defaultTool", "text"},
+        {"defaultFontSize", 34.0},
+    });
+    EXPECT_EQ(patched.defaultTool, "text");
+    EXPECT_FLOAT_EQ(patched.defaultFontSize, 34.0f);
+    EXPECT_FLOAT_EQ(screenAnnotatorSettingsToJson(patched)["defaultFontSize"].get<float>(), 34.0f);
+
+    // 独立字号滚轮与预设循环
+    EXPECT_FLOAT_EQ(clampAnnotatorFontSize(6.0f), kAnnotatorMinFontSize);
+    EXPECT_FLOAT_EQ(stepAnnotatorFontSizeByWheel(26.0f, 120), 28.0f);
+    EXPECT_FLOAT_EQ(stepAnnotatorFontSizeByWheel(26.0f, -120), 24.0f);
+    EXPECT_FLOAT_EQ(cycleAnnotatorFontSizePreset(24.0f), 32.0f);
+    EXPECT_FLOAT_EQ(cycleAnnotatorFontSizePreset(56.0f), 18.0f);
+
+    // 2. 文本图元包围盒命中 + findTopmostHitTextStroke 忽略重叠线条 + UpdateStroke 可逆撤销重做
+    AnnotatorHistoryDocument doc;
+    AnnotatorStroke txt{};
+    txt.tool = AnnotatorTool::Text;
+    txt.color = resolveAnnotatorColor("#FFFFFF", 1.0f);
+    txt.fontSize = 26.0f;
+    txt.text = "重点标注";
+    txt.points = {AnnotatorPoint{100.0f, 100.0f, 0.5f}, AnnotatorPoint{260.0f, 140.0f, 0.5f}};
+    const uint64_t tid = doc.addStroke(txt);
+    (void)doc.addStroke(makeLineStroke(90.0f, 120.0f, 270.0f, 120.0f, AnnotatorTool::Line, 4.0f));
+
+    // 对象级橡皮擦与文本命中测试均精准命中文本内部区域
+    EXPECT_TRUE(hitTestStrokePoint(txt, 180.0f, 120.0f, 6.0f));
+    EXPECT_FALSE(hitTestStrokePoint(txt, 400.0f, 400.0f, 6.0f));
+    EXPECT_EQ(doc.findTopmostHitTextStroke(180.0f, 120.0f, 4.0f), tid);
+
+    // 模拟双击重编辑文本内容与拖拽平移 -> Undo/Redo 100% 精确往返
+    AnnotatorStroke edited = txt;
+    edited.text = "已修改备注";
+    edited.fontSize = 36.0f;
+    edited.points = {AnnotatorPoint{140.0f, 150.0f, 0.5f}, AnnotatorPoint{320.0f, 200.0f, 0.5f}};
+    ASSERT_TRUE(doc.updateStrokeById(tid, edited));
+    ASSERT_TRUE(doc.findStrokeById(tid).has_value());
+    EXPECT_EQ(doc.findStrokeById(tid)->text, "已修改备注");
+    EXPECT_FLOAT_EQ(doc.findStrokeById(tid)->fontSize, 36.0f);
+
+    ASSERT_TRUE(doc.undo());
+    EXPECT_EQ(doc.findStrokeById(tid)->text, "重点标注");
+    EXPECT_FLOAT_EQ(doc.findStrokeById(tid)->fontSize, 26.0f);
+
+    ASSERT_TRUE(doc.redo());
+    EXPECT_EQ(doc.findStrokeById(tid)->text, "已修改备注");
+    EXPECT_FLOAT_EQ(doc.findStrokeById(tid)->fontSize, 36.0f);
 }

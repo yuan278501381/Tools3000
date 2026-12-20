@@ -1692,5 +1692,7 @@
   "Done · Copy & Save": "완료 후 복사 및 저장",
   "Done & Save": "완료 후 저장",
   "Done & Copy": "완료 후 복사",
-  "Done & Close": "완료 후 닫기"
+  "Done & Close": "완료 후 닫기",
+  "Type note...": "텍스트 메모 입력...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Enter 줄바꿈 · Ctrl+Enter 완료 · 스크롤로 크기 조절"
 }

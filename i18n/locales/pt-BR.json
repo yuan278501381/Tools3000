@@ -10328,7 +10328,10 @@
     "search_0518": "Mostrar buscas fixadas na página inicial",
     "search_0519": "Exibir buscas fixadas na página inicial quando o campo de busca estiver vazio",
     "search_0520": "Mostrar histórico de busca na página inicial",
-    "search_0521": "Exibir histórico recente na página inicial quando o campo de busca estiver vazio"
+    "search_0521": "Exibir histórico recente na página inicial quando o campo de busca estiver vazio",
+    "annotatorTextNote": "Nota de texto",
+    "annotatorDefaultFontSize": "Tamanho padrão do texto",
+    "annotatorDefaultFontSizeSet": "Tamanho padrão do texto definido para {{px}}px"
   },
   "workflows": {
     "hero_title": "Super Painel e ações rápidas",

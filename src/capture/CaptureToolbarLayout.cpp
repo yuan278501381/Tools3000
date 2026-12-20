@@ -1196,14 +1196,14 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     const float vpH = vpBottom - vpTop;
 
     const float buttonHeight = 32.0f * scale;
-    const float gapX = (state.mode == OverlayMode::RecordRegion ? 5.0f : 2.0f) * scale;
-    const float sepWidth = 8.5f * scale;
-    const float paddingX = 7.5f * scale;
+    const float gapX = (state.mode == OverlayMode::RecordRegion ? 5.0f : 2.5f) * scale;
+    const float sepWidth = 11.5f * scale;
+    const float paddingX = 8.5f * scale;
     const float paddingY = 6.0f * scale;
-    const float tierGap = 7.0f * scale;
+    const float tierGap = 7.5f * scale;
     const float screenMargin = 8.0f * scale;
     const float gripW = 14.0f * scale;
-    const float gripGap = 4.0f * scale;
+    const float gripGap = 4.5f * scale;
     const bool chinese = useChineseLabels();
 
     const float minViewportX = vpLeft + screenMargin;

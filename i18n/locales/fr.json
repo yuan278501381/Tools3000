@@ -10328,7 +10328,10 @@
     "search_0518": "Afficher les recherches épinglées sur la page de démarrage",
     "search_0519": "Afficher les recherches épinglées sur la page de démarrage lorsque le champ est vide",
     "search_0520": "Afficher l’historique sur la page de démarrage",
-    "search_0521": "Afficher l’historique récent sur la page de démarrage lorsque le champ est vide"
+    "search_0521": "Afficher l’historique récent sur la page de démarrage lorsque le champ est vide",
+    "annotatorTextNote": "Note de texte",
+    "annotatorDefaultFontSize": "Taille de texte par défaut",
+    "annotatorDefaultFontSizeSet": "Taille de texte par défaut définie sur {{px}}px"
   },
   "workflows": {
     "hero_title": "Super Panneau et actions rapides",

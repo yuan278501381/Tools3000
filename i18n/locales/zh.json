@@ -10328,7 +10328,10 @@
     "search_0518": "启动页显示固定搜索",
     "search_0519": "清空搜索框时在快捷启动页直接展示固定常用搜索",
     "search_0520": "启动页显示搜索历史",
-    "search_0521": "清空搜索框时在快捷启动页直接展示最近搜索历史"
+    "search_0521": "清空搜索框时在快捷启动页直接展示最近搜索历史",
+    "annotatorTextNote": "文本备注",
+    "annotatorDefaultFontSize": "默认文本字号",
+    "annotatorDefaultFontSizeSet": "已设置默认文本字号为 {{px}}px"
   },
   "workflows": {
     "hero_title": "超级面板与快捷动作",

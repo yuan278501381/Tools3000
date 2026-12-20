@@ -10328,7 +10328,10 @@
     "search_0518": "Mostrar búsquedas fijadas en la página de inicio",
     "search_0519": "Mostrar las búsquedas fijadas en la página de inicio cuando el cuadro esté vacío",
     "search_0520": "Mostrar historial en la página de inicio",
-    "search_0521": "Mostrar el historial reciente en la página de inicio cuando el cuadro esté vacío"
+    "search_0521": "Mostrar el historial reciente en la página de inicio cuando el cuadro esté vacío",
+    "annotatorTextNote": "Nota de texto",
+    "annotatorDefaultFontSize": "Tamaño de texto predeterminado",
+    "annotatorDefaultFontSizeSet": "Tamaño de texto predeterminado establecido en {{px}}px"
   },
   "workflows": {
     "hero_title": "Super Panel y acciones rápidas",
