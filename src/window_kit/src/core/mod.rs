@@ -1,5 +1,6 @@
 pub mod app_icon;
 pub mod config;
+pub mod config_migration;
 pub mod constants;
 pub mod filter;
 pub mod geometry;
