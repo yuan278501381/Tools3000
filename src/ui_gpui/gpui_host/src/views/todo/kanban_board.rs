@@ -837,49 +837,35 @@ impl KanbanAppView {
                                 .text_color(pal.text_secondary),
                         ),
                 )
-                .child(if is_done_col {
-                    div()
-                        .size(px(18.0))
-                        .rounded(px(99.0))
-                        .bg(hex_alpha(color_hex, if pal.dark { 0x33 } else { 0x1F }))
-                        .border_1()
-                        .border_color(dot_color)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(lucide_svg("check", 10.5).text_color(dot_color))
-                        .into_any_element()
-                } else {
-                    div()
-                        .size(px(9.0))
-                        .rounded(px(99.0))
-                        .bg(dot_color)
-                        .into_any_element()
-                })
+                // 统一 20px 固定高度图标槽，确保普通列圆点与「已完成」勾选图标下方的标题起始纵坐标 100% 水平对齐
                 .child(
                     div()
-                        .min_w(px(26.0))
-                        .px(px(6.0))
-                        .py(px(2.5))
-                        .rounded(px(99.0))
-                        .bg(if is_done_col {
-                            hex_alpha(color_hex, if pal.dark { 0x2A } else { 0x18 })
-                        } else {
-                            pal.control_track
-                        })
+                        .size(px(20.0))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if is_done_col {
-                            dot_color
+                        .child(if is_done_col {
+                            div()
+                                .size(px(18.0))
+                                .rounded(px(99.0))
+                                .bg(hex_alpha(color_hex, if pal.dark { 0x33 } else { 0x1F }))
+                                .border_1()
+                                .border_color(dot_color)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(lucide_svg("check", 10.5).text_color(dot_color))
+                                .into_any_element()
                         } else {
-                            pal.text_primary
-                        })
-                        .child(count_text),
+                            div()
+                                .size(px(9.0))
+                                .rounded(px(99.0))
+                                .bg(dot_color)
+                                .into_any_element()
+                        }),
                 )
-                // 竖排显示折叠列标题（中/日/韩逐字竖排清晰直观，过长自动截断并保留完整悬停提示）
+                // 竖排显示折叠列标题（统一基线对齐，过长自动截断并保留完整悬停提示）
                 .child({
                     let chars: Vec<char> = status_label
                         .chars()
@@ -892,11 +878,9 @@ impl KanbanAppView {
                         .map(|c| c.to_string())
                         .collect();
                     v_flex()
-                        .flex_1()
-                        .min_h_0()
+                        .flex_shrink_0()
                         .w_full()
                         .px(px(4.0))
-                        .pt(px(4.0))
                         .gap(px(1.5))
                         .items_center()
                         .overflow_hidden()
@@ -927,6 +911,31 @@ impl KanbanAppView {
                             )
                         })
                 })
+                // 任务数量徽标放在标题最后
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .min_w(px(26.0))
+                        .px(px(6.0))
+                        .py(px(2.5))
+                        .rounded(px(99.0))
+                        .bg(if is_done_col {
+                            hex_alpha(color_hex, if pal.dark { 0x2A } else { 0x18 })
+                        } else {
+                            pal.control_track
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if is_done_col {
+                            dot_color
+                        } else {
+                            pal.text_primary
+                        })
+                        .child(count_text),
+                )
                 .into_any_element();
         }
 
