@@ -10328,7 +10328,10 @@
     "search_0518": "Hiện tìm kiếm đã ghim ở trang khởi động",
     "search_0519": "Hiển thị các tìm kiếm đã ghim trên trang khởi động nhanh khi ô tìm kiếm trống",
     "search_0520": "Hiện lịch sử tìm kiếm ở trang khởi động",
-    "search_0521": "Hiển thị lịch sử tìm kiếm gần đây trên trang khởi động nhanh khi ô tìm kiếm trống"
+    "search_0521": "Hiển thị lịch sử tìm kiếm gần đây trên trang khởi động nhanh khi ô tìm kiếm trống",
+    "annotatorTextNote": "Ghi chú văn bản",
+    "annotatorDefaultFontSize": "Cỡ chữ mặc định",
+    "annotatorDefaultFontSizeSet": "Đã đặt cỡ chữ mặc định thành {{px}}px"
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

@@ -10328,7 +10328,10 @@
     "search_0518": "Mostra ricerche fissate nella pagina iniziale",
     "search_0519": "Mostra le ricerche fissate nella pagina iniziale quando la casella è vuota",
     "search_0520": "Mostra cronologia nella pagina iniziale",
-    "search_0521": "Mostra la cronologia recente nella pagina iniziale quando la casella è vuota"
+    "search_0521": "Mostra la cronologia recente nella pagina iniziale quando la casella è vuota",
+    "annotatorTextNote": "Nota di testo",
+    "annotatorDefaultFontSize": "Dimensione testo predefinita",
+    "annotatorDefaultFontSizeSet": "Dimensione testo predefinita impostata su {{px}}px"
   },
   "workflows": {
     "hero_title": "Super Pannello e azioni rapide",

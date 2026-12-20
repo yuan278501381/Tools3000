@@ -977,19 +977,22 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
     m_lastAccentG = accentRgb.g;
     m_lastAccentB = accentRgb.b;
     ++m_renderCount;
-    const float cornerR = (m_kind == PinFloatingBarKind::HoverToolbar ? 7.0f : 9.0f) * s;
+    const float cornerR = (m_kind == PinFloatingBarKind::HoverToolbar ? 10.5f : 11.5f) * s;
 
     m_dcTarget->BeginDraw();
     m_dcTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
     FloatingGlassBar::drawGlassPanel(m_dcTarget.Get(), m_panelRect, cornerR, pal.isDark, s);
 
-    ComPtr<ID2D1SolidColorBrush> txtBr, subBr, accentBr, accentSoftBr, whiteBr, ringWhiteBr, dotShadowBr;
+    ComPtr<ID2D1SolidColorBrush> txtBr, iconDefBr, iconHovBr, subBr, accentBr, accentTextBr, accentSoftBr, onAccentBr, ringWhiteBr, dotShadowBr;
     m_dcTarget->CreateSolidColorBrush(pal.textPrimary, txtBr.GetAddressOf());
+    m_dcTarget->CreateSolidColorBrush(pal.iconDefault, iconDefBr.GetAddressOf());
+    m_dcTarget->CreateSolidColorBrush(pal.iconHover, iconHovBr.GetAddressOf());
     m_dcTarget->CreateSolidColorBrush(pal.textSecondary, subBr.GetAddressOf());
     m_dcTarget->CreateSolidColorBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 0.96f), accentBr.GetAddressOf());
-    m_dcTarget->CreateSolidColorBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, pal.isDark ? 0.28f : 0.16f), accentSoftBr.GetAddressOf());
-    m_dcTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f), whiteBr.GetAddressOf());
+    m_dcTarget->CreateSolidColorBrush(pal.accentText, accentTextBr.GetAddressOf());
+    m_dcTarget->CreateSolidColorBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, pal.isDark ? 0.24f : 0.14f), accentSoftBr.GetAddressOf());
+    m_dcTarget->CreateSolidColorBrush(pal.onAccent, onAccentBr.GetAddressOf());
     m_dcTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f), ringWhiteBr.GetAddressOf());
     m_dcTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, pal.isDark ? 0.36f : 0.14f), dotShadowBr.GetAddressOf());
 
@@ -1041,27 +1044,30 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
             continue;
         }
 
-        const float pillR = 5.5f * s;
-        if (it.isPrimary && accentBr) {
-            m_dcTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, pillR, pillR), accentBr.Get());
-            if (whiteBr && m_centerFmt && !it.label.empty()) {
+        const float pillR = 7.0f * s;
+        if (it.isPrimary) {
+            FloatingGlassBar::drawButtonPill(
+                m_dcTarget.Get(), rc, pillR, hov, false, false, true, 1.0f, pal.isDark);
+            if (onAccentBr && m_centerFmt && !it.label.empty()) {
                 m_dcTarget->DrawTextW(
                     it.label.c_str(), static_cast<UINT32>(it.label.size()),
-                    m_centerFmt.Get(), rc, whiteBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    m_centerFmt.Get(), rc, onAccentBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             continue;
         }
 
-        if (it.isActive && accentSoftBr && !it.isDanger) {
-            m_dcTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, pillR, pillR), accentSoftBr.Get());
-        }
         FloatingGlassBar::drawButtonPill(
-            m_dcTarget.Get(), rc, pillR, hov, it.isActive, it.isDanger, false, 0.98f, pal.isDark);
+            m_dcTarget.Get(), rc, pillR, hov, it.isActive, it.isDanger, false, 1.0f, pal.isDark);
 
         ComPtr<ID2D1SolidColorBrush> customAccBr;
         if (it.hasCustomAccent) {
             m_dcTarget->CreateSolidColorBrush(it.customAccent, customAccBr.GetAddressOf());
         }
+
+        ID2D1SolidColorBrush* activeGlyphBr =
+            (it.isActive && !it.isDanger && accentTextBr) ? accentTextBr.Get()
+            : (hov && iconHovBr) ? iconHovBr.Get()
+            : (iconDefBr ? iconDefBr.Get() : txtBr.Get());
 
         if (it.hasLeadingDot) {
             ComPtr<ID2D1SolidColorBrush> leadDotBr;
@@ -1072,7 +1078,7 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
                 const float dotCy = (rc.top + rc.bottom) * 0.5f;
                 m_dcTarget->FillEllipse(D2D1::Ellipse({dotCx, dotCy}, rDot, rDot), leadDotBr.Get());
             }
-        } else if (it.hasIcon && it.icon != CaptureIconId::None && txtBr) {
+        } else if (it.hasIcon && it.icon != CaptureIconId::None && activeGlyphBr) {
             const bool iconOnly = it.label.empty();
             const D2D1_RECT_F icRc = iconOnly
                 ? D2D1::RectF(rc.left + 2.5f * s, rc.top + 2.0f * s, rc.right - 2.5f * s, rc.bottom - 2.0f * s)
@@ -1080,10 +1086,10 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
             if (customAccBr) {
                 CaptureVectorIcons::renderIconWithAccent(
                     m_dcTarget.Get(), m_d2dFactory.Get(), it.icon, icRc,
-                    txtBr.Get(), customAccBr.Get(), s);
+                    activeGlyphBr, customAccBr.Get(), s);
             } else {
                 CaptureVectorIcons::renderIcon(
-                    m_dcTarget.Get(), m_d2dFactory.Get(), it.icon, icRc, txtBr.Get(), s);
+                    m_dcTarget.Get(), m_d2dFactory.Get(), it.icon, icRc, activeGlyphBr, s);
             }
         }
 

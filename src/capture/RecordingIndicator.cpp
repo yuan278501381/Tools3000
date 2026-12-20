@@ -47,7 +47,7 @@ static constexpr int INDICATOR_COMPLETED_WIDTH = 448;
 static constexpr int INDICATOR_HEIGHT = 40;
 static constexpr int BTN_SIZE = 28;
 static constexpr int INDICATOR_CORNER_RADIUS = 12;
-static constexpr float INDICATOR_BTN_RADIUS = 6.5f;
+static constexpr float INDICATOR_BTN_RADIUS = 7.5f;
 
 RecordingIndicator& RecordingIndicator::instance() {
     static RecordingIndicator inst;
@@ -861,11 +861,19 @@ void RecordingIndicator::render() {
     auto size = D2D1::SizeF(physicalSize.width / m_dpiScale,
                             physicalSize.height / m_dpiScale);
 
-    // This layered HWND uses constant alpha. The window region owns the
-    // silhouette. Transparent D2D corners would otherwise composite as black.
-    auto base = pal.panelBg;
-    base.a = 1.f;
-    m_renderTarget->Clear(base);
+    // 与主截图工具栏同源的双主题微晶垂直渐变 + 顶部 1px 玻璃高光内棱 + 细腻内描边（零黑角）
+    FloatingGlassBar::drawOpaqueGlassSurface(
+        m_renderTarget.Get(), D2D1::RectF(0.0f, 0.0f, size.width, size.height),
+        static_cast<float>(INDICATOR_CORNER_RADIUS), isDark);
+    ComPtr<ID2D1SolidColorBrush> iconDefBrush, iconHovBrush, iconActBrush;
+    m_renderTarget->CreateSolidColorBrush(pal.iconDefault, iconDefBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.iconHover, iconHovBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentText, iconActBrush.GetAddressOf());
+    auto pickIconBrush = [&](bool hov, bool act = false) -> ID2D1Brush* {
+        if (act && iconActBrush) return iconActBrush.Get();
+        if (hov && iconHovBrush) return iconHovBrush.Get();
+        return iconDefBrush ? iconDefBrush.Get() : m_textBrush.Get();
+    };
 
     if (m_saving) {
         const float phase = static_cast<float>((GetTickCount() - m_blinkTick) % 900) / 900.0f;
@@ -975,7 +983,7 @@ void RecordingIndicator::render() {
             FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), pgRc, INDICATOR_BTN_RADIUS,
                 m_hoverPinGif || m_pressedButton == IndicatorButton::PinGif, true, false, false, 1.0f, isDark);
             D2D1_RECT_F pgIconRc = D2D1::RectF(pgRc.left + 4, pgRc.top + 4, pgRc.right - 4, pgRc.bottom - 4);
-            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionPinWindow, pgIconRc, m_textBrush.Get(), 1.0f);
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionPinWindow, pgIconRc, pickIconBrush(m_hoverPinGif, true), 1.0f);
         }
 
         // 按钮1: 打开所在文件夹
@@ -985,7 +993,7 @@ void RecordingIndicator::render() {
             m_hoverOpenFolder || m_pressedButton == IndicatorButton::OpenFolder,
             m_pressedButton == IndicatorButton::OpenFolder, false, false, 1.0f, isDark);
         D2D1_RECT_F ofIconRc = D2D1::RectF(ofRc.left + 4, ofRc.top + 4, ofRc.right - 4, ofRc.bottom - 4);
-        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionOpenFolder, ofIconRc, m_textBrush.Get(), 1.0f);
+        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionOpenFolder, ofIconRc, pickIconBrush(m_hoverOpenFolder), 1.0f);
 
         // 按钮2: 复制文件到剪贴板
         D2D1_RECT_F cfRc = D2D1::RectF(static_cast<float>(m_copyFileBtn.left), static_cast<float>(m_copyFileBtn.top),
@@ -994,7 +1002,7 @@ void RecordingIndicator::render() {
             m_hoverCopyFile || m_pressedButton == IndicatorButton::CopyFile,
             m_pressedButton == IndicatorButton::CopyFile, false, false, 1.0f, isDark);
         D2D1_RECT_F cfIconRc = D2D1::RectF(cfRc.left + 4, cfRc.top + 4, cfRc.right - 4, cfRc.bottom - 4);
-        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCopy, cfIconRc, m_textBrush.Get(), 1.0f);
+        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCopy, cfIconRc, pickIconBrush(m_hoverCopyFile), 1.0f);
 
         // 按钮3: 关闭浮岛卡片
         D2D1_RECT_F clRc = D2D1::RectF(static_cast<float>(m_closeBtn.left), static_cast<float>(m_closeBtn.top),
@@ -1003,7 +1011,7 @@ void RecordingIndicator::render() {
             m_hoverClose || m_pressedButton == IndicatorButton::Close,
             m_pressedButton == IndicatorButton::Close, false, false, 1.0f, isDark);
         D2D1_RECT_F clIconRc = D2D1::RectF(clRc.left + 5, clRc.top + 5, clRc.right - 5, clRc.bottom - 5);
-        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCancel, clIconRc, m_textBrush.Get(), 1.0f);
+        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCancel, clIconRc, pickIconBrush(m_hoverClose), 1.0f);
     } else {
         if (!m_paused) {
             auto* auraBrush = m_recordingAuraBrush.Get();
@@ -1134,7 +1142,7 @@ void RecordingIndicator::render() {
             CaptureVectorIcons::renderIcon(
                 m_renderTarget.Get(), m_d2dFactory.Get(),
                 muted ? mutedIconId : activeIconId,
-                iconRect, m_textBrush.Get(), 1.0f);
+                iconRect, pickIconBrush(hovered), 1.0f);
 
             const float normalized = std::clamp(peak, 0.0f, 1.0f);
             if (!muted) {
@@ -1215,7 +1223,7 @@ void RecordingIndicator::render() {
                 m_hoverSnapshot || m_pressedButton == IndicatorButton::Snapshot,
                 m_pressedButton == IndicatorButton::Snapshot, false, false, 1.0f, isDark);
             D2D1_RECT_F snapIconRc = D2D1::RectF(snapRc.left + 4, snapRc.top + 4, snapRc.right - 4, snapRc.bottom - 4);
-            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionSnapshot, snapIconRc, m_textBrush.Get(), 1.0f);
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionSnapshot, snapIconRc, pickIconBrush(m_hoverSnapshot), 1.0f);
         }
 
         // 倒计时只能取消，开始写帧后才显示暂停按钮。
@@ -1225,7 +1233,7 @@ void RecordingIndicator::render() {
             FloatingGlassBar::drawButtonPill(m_renderTarget.Get(),keyRc,INDICATOR_BTN_RADIUS,
                 m_hoverShortcuts,m_pressedButton==IndicatorButton::Shortcuts,false,false,1.f,isDark);
             for (int i=-1;i<=1;++i)
-                m_renderTarget->FillEllipse(D2D1::Ellipse({keyRc.left+14.f+i*5.f,keyRc.top+14.f},1.4f,1.4f),m_textBrush.Get());
+                m_renderTarget->FillEllipse(D2D1::Ellipse({keyRc.left+14.f+i*5.f,keyRc.top+14.f},1.4f,1.4f),pickIconBrush(m_hoverShortcuts));
             D2D1_RECT_F pauseRc = D2D1::RectF(static_cast<float>(m_pauseBtn.left), static_cast<float>(m_pauseBtn.top),
                                               static_cast<float>(m_pauseBtn.right), static_cast<float>(m_pauseBtn.bottom));
             FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), pauseRc, INDICATOR_BTN_RADIUS,
@@ -1236,7 +1244,7 @@ void RecordingIndicator::render() {
                 static_cast<float>(m_pauseBtn.right - 4), static_cast<float>(m_pauseBtn.bottom - 4));
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
                 m_paused ? CaptureIconId::ActionRecordStart : CaptureIconId::ActionRecordPause,
-                pIconRc, m_textBrush.Get(), 1.0f);
+                pIconRc, pickIconBrush(m_hoverPause, m_paused), 1.0f);
         }
 
         // 停止按钮（与截图完成钮同级的立体珊瑚绯红实心微晶胶囊 + 纯白停止方块芯）

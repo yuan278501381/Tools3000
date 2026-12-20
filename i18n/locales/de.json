@@ -10328,7 +10328,10 @@
     "search_0518": "Angeheftete Suchen auf der Startseite anzeigen",
     "search_0519": "Angeheftete Suchen bei leerem Suchfeld direkt auf der Startseite anzeigen",
     "search_0520": "Suchverlauf auf der Startseite anzeigen",
-    "search_0521": "Letzten Suchverlauf bei leerem Suchfeld direkt auf der Startseite anzeigen"
+    "search_0521": "Letzten Suchverlauf bei leerem Suchfeld direkt auf der Startseite anzeigen",
+    "annotatorTextNote": "Textnotiz",
+    "annotatorDefaultFontSize": "Standard-Textgröße",
+    "annotatorDefaultFontSizeSet": "Standard-Textgröße auf {{px}}px gesetzt"
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

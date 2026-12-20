@@ -41,6 +41,7 @@ const ANNOTATOR_DEFAULT_TOOLS: &[(&str, &str, &str)] = &[
     ("arrow", "矢量箭头", "arrow-up-right"),
     ("rect", "矩形", "layers"),
     ("ellipse", "椭圆", "circle"),
+    ("text", "文本备注", "type"),
 ];
 
 /// 屏幕实时画图 6 款高对比演示色预设（快捷键 R/B/Y/G/O/W）
@@ -55,6 +56,9 @@ const ANNOTATOR_COLOR_PRESETS: &[(&str, &str, &str)] = &[
 
 /// 屏幕实时画图常用默认线宽档位 (px)
 const ANNOTATOR_STROKE_WIDTHS: &[f64] = &[2.0, 4.0, 6.0, 10.0, 16.0];
+
+/// 屏幕实时画图常用默认文本字号档位 (px)
+const ANNOTATOR_FONT_SIZES: &[f64] = &[18.0, 26.0, 34.0, 44.0];
 
 /// 控制 screenAnnotator.getSettings 的页面级单次惰性拉取，避免重复发包
 static SCREEN_ANNOTATOR_INITIAL_FETCHED: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
@@ -815,6 +819,10 @@ impl SettingsAppView {
             .and_then(|v| v.get("defaultStrokeWidth"))
             .and_then(Value::as_f64)
             .unwrap_or(4.0);
+        let cur_font_size = adom
+            .and_then(|v| v.get("defaultFontSize"))
+            .and_then(Value::as_f64)
+            .unwrap_or(26.0);
         let cur_exit = adom
             .and_then(|v| v.get("exitBehavior"))
             .and_then(Value::as_str)
@@ -1160,6 +1168,44 @@ impl SettingsAppView {
                                             );
                                         }))
                                     }))),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child(i18n::tr_zh_str("默认文本字号")),
+                                    )
+                                    .child(segmented_track(pal).children(ANNOTATOR_FONT_SIZES.iter().map(|&fs| {
+                                        let active = (cur_font_size - fs).abs() < 1.5;
+                                        let label = format!("{}px", fs as i32);
+                                        segmented_item(
+                                            SharedString::from(format!("annotator-fontsize-{}", fs as i32)),
+                                            label,
+                                            active,
+                                            26.0,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let dom = this
+                                                .domains
+                                                .entry("screenAnnotator".into())
+                                                .or_insert_with(|| json!({}));
+                                            write_dotted_value(dom, "defaultFontSize", json!(fs));
+                                            this.invoke_host_action(
+                                                "screenAnnotator.updateSettings",
+                                                json!({ "defaultFontSize": fs }),
+                                                i18n::tr_zh_fmt_str(
+                                                    "已设置默认文本字号为 {{px}}px",
+                                                    &[("px", &format!("{}", fs as i32))],
+                                                ),
+                                                cx,
+                                            );
+                                        }))
+                                    }))),
                             ),
                     )
                     // 3. 退出保留策略 + 数位板压感 + 浮动工具栏开关
@@ -1340,13 +1386,26 @@ impl SettingsAppView {
                                 h_dir()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(kbd_cap("1-7", pal))
+                                    .child(kbd_cap("1-8", pal))
                                     .child(
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("切工具")),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd_cap("T", pal))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("文本备注")),
                                     ),
                             )
                             .child(

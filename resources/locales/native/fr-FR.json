@@ -1692,5 +1692,7 @@
   "Done · Copy & Save": "Terminer, copier et enregistrer",
   "Done & Save": "Terminer et enregistrer",
   "Done & Copy": "Terminer et copier",
-  "Done & Close": "Terminer et fermer"
+  "Done & Close": "Terminer et fermer",
+  "Type note...": "Saisir une note...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Entrée ligne · Ctrl+Entrée valider · Molette taille"
 }

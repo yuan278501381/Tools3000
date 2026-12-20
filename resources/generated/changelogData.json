@@ -1,13 +1,99 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 100,
+  "totalKnownReleases": 101,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.11",
+      "tag": "v1.7.11",
+      "kind": "patch",
+      "publishedAt": "2026-12-20T13:03:56+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.11**（以已正式发布的 **v1.7.10** 为对比基线）。本次版本将截屏、录屏、长截图、贴图与快捷键自定义等全系原生浮层全面升级为现代双主题真毛玻璃视觉体系，将高可读性的「白字黑描边 · 高反差」设为截图文字标注的开箱默认预设，并为屏幕实时画布补齐了完整的「文本备注」输入、编辑与默认起手工具支持：",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "截屏、录屏、长截图、贴图与快捷键弹窗全面升级为双主题现代真毛玻璃视觉",
+            "category": "improvement",
+            "items": [
+              "**截屏工具栏与自定义面板现代重塑**：主/副工具栏、侧边快捷竖条、自定义工具栏弹窗、样式微面板与选区尺寸胶囊全面支持跟随系统/软件明暗的双主题真毛玻璃实时背景折射，搭配双层柔和投影、顶部 1px 玻璃高光内棱、常态柔化/悬停提纯的图标视觉层级、更清晰的分组竖线、现代无框微光确认按钮、微凹立体分段条与三列圆角微卡片分组，并在展开自定义面板时自动避让右侧竖条防重叠。",
+              "**全系同类原生浮层视觉 100% 统一**：将同一套现代微晶表面、柔润圆角比例、图标对比度与强调主按钮同步覆盖至录屏进行中顶部悬浮控制条、长截图滚动控制条与实时预览侧窗、长图编辑工作台顶栏/迷你缩略图卡、桌面贴图悬浮工具栏/右键顶栏/翻译条，以及截屏下拉菜单与无级滑块浮窗。",
+              "**「编辑快捷键」弹窗 Direct2D 全新重绘**：告别传统白底平铺表格，重构为 Direct2D 微晶玻璃表面 + 顶部 4 分类微凹分段条 + 对称圆角微卡片分组 + 实体微晶键帽与录制态柔光高亮。"
+            ]
+          },
+          {
+            "title": "截图文字标注开箱默认采用「白字黑描边 · 高反差」预设",
+            "category": "improvement",
+            "items": [
+              "首次使用截屏文字标注时，直接默认应用纯白字体 + 深邃曜石黑描边 + 柔和微投影的高反差样式，无论标注在亮色文档、网页还是深色代码/终端画面上都清晰锐利；不影响矩形、箭头等其他图形工具的默认配色，用户随时可按习惯调整并跨次自动记忆。"
+            ]
+          },
+          {
+            "title": "屏幕画布新增「文本备注」工具与默认起手绘图工具支持",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 376,
+              "label": "#376"
+            },
+            "items": [
+              "**新增「文本备注」工具与设置项**：屏幕画布浮动工具栏新增第 7 项 **「文本备注」**（快捷键 `7` 或非编辑态按 `T` 秒切，橡皮擦顺延至 `8`）；在 `设置 -> 效率工具 -> 鼠标演示与特效 -> 屏幕画图与实时标注` 的 **「默认起手绘图工具」** 中新增 **「文本备注」** 选项，并同步提供独立的 **「默认文本字号」** 档位选择。",
+              "**动态中文输入法（IME）门控与候选窗光标跟随**：非编辑态自动静默输入法，保证 `1-8`、`T`、`R/B/Y/G/O/W`、`E`、`Tab`、`Esc` 单键秒响不吞键；点击画布落点进入文本编辑态后自动激活中文输入法，支持未上屏拼音下划线预览，并将输入法候选框精准锚定在当前光标正下方，打字期间绝不误触清屏或切工具。",
+              "**高反差矢量描边字幕与完整编辑体验**：采用硬件加速 DirectWrite 真矢量轮廓描边 + 柔和微投影，提供独立于画笔线宽的字号通道（`14px~72px`，默认 `26px`），支持鼠标滚轮、`[`/`]` 与工具栏微晶胶囊实时调字号及编辑中不失焦换色；沿用与截图文字标注完全一致的操作习惯（`Enter` 换行、`Ctrl+Enter` / 点击画布空白 / `Esc` 结束编辑且不误关画布），定稿后仍支持直接拖拽平移位置、双击原地重编辑、对象级橡皮擦精准擦除与全链路 `Ctrl+Z` / `Ctrl+Y` 撤销重做。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.11** (compared against **v1.7.10**). This release modernizes the entire screenshot, screen recording, scrolling capture, pin toolbar, and shortcut customizer visual language with real frosted glass and refined typography, promotes the high-contrast white-text dark-outline style to the out-of-the-box default for screenshot text annotations, and adds full inline **Text Note** support to the live Screen Annotator overlay alongside matching settings:",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "Modern Dual-Theme Frosted Glass Redesign Across Capture, Recording, Scrolling & Pin Overlays",
+            "category": "improvement",
+            "items": [
+              "**Real Backdrop-Refracting Frosted Glass**: Screenshot primary/secondary toolbars, quick-action side dock, customize-toolbar popover, style popovers, and dimension pill now refract the live screen backdrop behind rounded geometry in both Light (Porcelain Frost) and Dark (Obsidian Frost) themes, paired with dual soft elevation shadows, a crisp 1px top glass highlight rim, softened icon contrast, clearer group dividers, and a frameless glowing confirm pill.",
+              "**Unified Visual Language Across Related Overlays**: Extended the same modern frosted surface, rounded corners, softened iconography, and accent pill styling to the live recording top control bar, scrolling capture control bar and live preview dock, long-image studio header and minimap card, desktop pin floating bar / context menu / translate bar, and capture dropdown/slider popovers.",
+              "**Direct2D \"Edit Shortcuts\" Popup Overhaul**: Rebuilt the capture shortcut binding dialog from legacy GDI tables into a crisp Direct2D frosted-surface popup featuring tactile segmented tabs, symmetrical grouped cards, and physical micro-keycap badges."
+            ]
+          },
+          {
+            "title": "High-Contrast White-Text + Dark-Outline Default for Screenshot Text Annotations",
+            "category": "improvement",
+            "items": [
+              "Opening screenshot text annotation for the first time now defaults directly to the **White + Dark Outline** high-contrast preset (crisp white ink, deep obsidian outline, and subtle drop shadow) so labels remain immediately readable over both light web pages and dark code editors—without affecting rectangle/arrow default colors and while continuing to remember any custom style changes you make."
+            ]
+          },
+          {
+            "title": "Live Screen Annotator: Inline \"Text Note\" Tool & Default Startup Tool",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 376,
+              "label": "#376"
+            },
+            "items": [
+              "**New 8th Tool (`7` or `T`) & Startup Tool Option**: Added **Text Note** (`7` / `T`, with Eraser now on `8`) to the Screen Annotator toolbar and added **Text Note** plus a dedicated **Default Text Size** selector under `Settings -> Productivity -> Mouse Spotlight & Effects -> Screen Drawing & Live Annotation`.",
+              "**Full Inline Editing with Live Chinese/CJK IME Tracking**: Dynamically enables system IME only while typing a text note—keeping all single-key drawing shortcuts (`1-8`, `T`, `R/B/Y/G/O/W`, `E`, `Tab`, `Esc`) instant outside text editing while supporting live IME composition underlines and cursor-anchored candidate windows while typing.",
+              "**Sharp High-Contrast Vector Outlines & Seamless Post-Edit Control**: Renders crisp hardware-accelerated vector-outlined text with soft shadows and an independent font-size channel (`14px-72px`, default `26px`) adjustable via mouse wheel, `[`/`]`, or the toolbar size pill without disturbing brush stroke width. Matches screenshot text muscle memory (`Enter` for newline, `Ctrl+Enter` / click outside / `Esc` to finish without closing the canvas), and supports live recoloring while typing, drag-to-move, double-click re-editing, object-level erasing, and full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`)."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.10",
       "tag": "v1.7.10",
       "kind": "patch",
-      "publishedAt": "2026-12-20T11:27:47+08:00",
+      "publishedAt": "2026-12-20T11:45:46+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.10**（以已正式发布的 **v1.7.9** 为对比基线）。本次版本重点根治了大文件库场景下的搜索索引磁盘写放大问题，全面加固截屏后立刻粘贴的剪贴板交付可靠性，升级剪贴板历史双层去重与上游划词清洗自动合并，显著削平首次手动 OCR 瞬态内存尖峰并优化预热保护窗，为 `Alt+Space` 全局搜索新增独立的「快捷方式」搜索与排序类别并优化设置入口体验，修复 Windows 11 开始菜单展开时截屏无法获焦的问题，将贴图双击折叠升级为直观的圆角截图缩略方砖，并为搜索设置与截屏工具栏/快捷键定制增加了克制的首次发现引导：",
         "counts": {
@@ -5430,82 +5516,6 @@
               "**Strict Top-Level Window Isolation**: Added a four-layer top-level window guard across event filtering, window metadata inspection, eligibility rules, and the low-level window-positioning barrier. Embedded Win32 child views (such as `SHELLDLL_DefView` inside modern Windows Open/Save/Pick-Folder dialogs and File Explorer panes) are now strictly isolated and can never be misclassified as standalone top-level windows or moved using screen-space coordinates.",
               "**Respects System Dialogs & Borderless Popups**: Automatic new-window centering (`centerNewWindows`) and automatic last-zone snapping (`rememberLastZone`) now leave standard system dialogs (`#32770`) and non-resizable borderless popups untouched, while continuing to smoothly center and snap regular top-level application windows (and preserving manual drag-to-zone snapping for all eligible windows).",
               "**Enhanced Diagnostics & Regression Guards**: Added window-class details to auto-center/auto-snap diagnostics logs and locked the fix with native Win32 child-window regression tests and live E2E verification."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.7",
-      "tag": "v1.6.7",
-      "kind": "patch",
-      "publishedAt": "2026-12-02T12:30:47+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.7**（以已正式发布的 **v1.6.6** 为对比基线）。本版本聚焦并彻底根治了两项来自社区反馈的高频桌面体验痛点，并已完成全链路真机端到端验收。",
-        "counts": {
-          "feature": 0,
-          "improvement": 2,
-          "fix": 0,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "文件对话框助手彻底杜绝误触发外部 `Alt+D` / `Ctrl+L` 快捷键",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 50,
-              "label": "#50 · @fxzou"
-            },
-            "items": [
-              "**物理移除全局键盘注入**：全面废弃并移除现代文件对话框自动跳转时的系统级 `SendInput`（`Ctrl+L` / `Alt+D`）组合键回退路径，浏览器或桌面软件弹出打开/保存对话框时，绝不再误触发本地绑定了 `Alt+D` 或 `Ctrl+L` 的第三方软件；",
-              "**高分屏与长路径精准静默激活 + 原生无损回退**：修复地址栏右侧刷新按钮工具栏误覆盖面包屑工具栏的问题，升级高分屏（含 4K 200% 缩放）与深层路径下的面包屑空白区精准定位，并在标准打开/保存对话框场景补齐零全局热键的原生安全回退通道（自动完整保留另存为默认文件名，且严格禁止文件夹选择器误提交）；",
-              "**快速跳转支持压缩包视图自动降级**：当资源管理器当前打开的是 `.zip` 压缩文件夹时，在文件对话框中执行快速跳转将自动定位至其所在父目录，不再静默失败。"
-            ]
-          },
-          {
-            "title": "右键托盘菜单与剪贴板历史窗口彻底告别唤出短暂空白",
-            "category": "improvement",
-            "attribution": {
-              "label": "感谢 Linux.do @wei_gao"
-            },
-            "items": [
-              "**原生隐身帧同步原子揭幕（出现即成品）**：为系统托盘右键菜单与剪贴板历史悬浮面板全面接入原生桌面合成隐身护航（`DWMWA_CLOAK`）与双帧渲染握手——无论是冷启动、长时闲置重建还是挂起后唤醒，窗口均在首屏数据、最终列表与精确尺寸完全绘制完毕后再瞬时展现，彻底消除“先弹出一块空白停留片刻才出内容”的闪烁与尺寸跳动；",
-              "**消除过激冷重建与首屏串行等待**：为托盘菜单新增 30 秒热保活宽限期（高频连续右键瞬时弹出，超时后仍自动挂起省内存），并将剪贴板与托盘的闲置渲染器销毁周期统一调整为 10 分钟（修复剪贴板此前误设为 90 秒导致日常办公频繁重建的问题）；同时将剪贴板首屏数据查询全面并行化并去重，冷启动响应速度大幅提升。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.7** (compared against **v1.6.6**). This targeted maintenance release resolves two high-impact real-world usability issues reported by the community, with full regression and hardware-hook E2E verification.",
-        "counts": {
-          "feature": 0,
-          "improvement": 2,
-          "fix": 0,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "Zero Global Hotkey Interference in Dialog Enhancer — Never Triggers External `Alt+D` / `Ctrl+L` Apps",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 50,
-              "label": "#50 · @fxzou"
-            },
-            "items": [
-              "**Eliminated Global `SendInput` Key Injection**: Completely removed the legacy global `Ctrl+L` / `Alt+D` keyboard-injection fallback when navigating modern Windows file dialogs (`IFileDialog`). Third-party utilities bound to `Alt+D` or `Ctrl+L` will never be accidentally triggered when a browser or app opens a Save/Open dialog.",
-              "**Precision Breadcrumb Activation & Safe Native Fallback**: Fixed a control-tree mismatch where the address-bar refresh/history toolbar could overshadow the real breadcrumb bar, upgraded breadcrumb blank-area targeting for high-DPI monitors (including 200% 4K displays) and deep paths, and added a zero-hotkey filename-box fallback for `Open` / `Save` dialogs that preserves existing default filenames intact (while strictly protecting folder pickers from accidental submission).",
-              "**Archive Path Fallback for Quick Jump**: Pressing Quick Jump while browsing inside a `.zip` compressed folder in File Explorer now automatically jumps to its parent folder instead of silently failing."
-            ]
-          },
-          {
-            "title": "Zero-Blank Atomic Reveal for Tray Menu & Clipboard History Panel",
-            "category": "improvement",
-            "attribution": {
-              "label": "Thanks to Linux.do @wei_gao"
-            },
-            "items": [
-              "**No More Brief Blank Flash When Opening Tray Menu or Clipboard**: Upgraded both the right-click Tray Menu and the Clipboard History panel to use native DWM Cloak (`DWMWA_CLOAK`) atomic frame-synchronized reveal across cold starts, idle rebuilds, and resume-from-suspend wakeups. Windows stay completely invisible until content and final layout dimensions are rendered and committed—appearing fully painted on the very first visible frame.",
-              "**Eliminated Premature Idle Rebuilds & Serial Startup Stalls**: Added a 30-second hot keep-alive grace period for the Tray Menu (instant `< 16 ms` reopening while preserving background suspend memory savings), aligned idle renderer teardown for both Tray and Clipboard to 10 minutes (fixing an unintended 90-second clipboard teardown), and parallelized initial clipboard data fetching so history items load immediately without waiting serially on settings IPC."
             ]
           }
         ]

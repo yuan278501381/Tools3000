@@ -10328,7 +10328,10 @@
     "search_0518": "啟動頁顯示釘選搜尋",
     "search_0519": "清空搜尋框時在快捷啟動頁直接顯示釘選常用搜尋",
     "search_0520": "啟動頁顯示搜尋紀錄",
-    "search_0521": "清空搜尋框時在快捷啟動頁直接顯示最近搜尋紀錄"
+    "search_0521": "清空搜尋框時在快捷啟動頁直接顯示最近搜尋紀錄",
+    "annotatorTextNote": "文字備註",
+    "annotatorDefaultFontSize": "預設文字字號",
+    "annotatorDefaultFontSizeSet": "已設定預設文字字號為 {{px}}px"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",
