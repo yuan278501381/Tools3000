@@ -3,6 +3,7 @@
 #include "core/logger/Logger.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/i18n/UiI18n.h"
+#include "core/i18n/RegionPreferences.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
@@ -1060,7 +1061,8 @@ bool pushMemoryPolicyToRunningService(bool force) {
     DWORD err = ERROR_SUCCESS;
     auto resp = querySearchService(req.dump(), err, /*autoStart=*/false, 2000);
     if (!resp || resp->empty()) return false;
-    (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/true);
+    // 以用户配置为单一事实源，启动/建连时即使未显式配置也推送空列表以清除服务侧残留排除项
+    (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);
     g_memoryPolicySynced.store(true, std::memory_order_release);
     return true;
 }
@@ -2833,7 +2835,11 @@ public:
             uiPreferences["customContentFormats"] = customFormats;
             uiPreferences["disabledContentFormats"] = disabledFormats;
 
+            const auto region = tools3000::core::regions::snapshot(
+                cfg.get<std::string>("/general/regionPreference", "auto"),
+                tools3000::core::UiI18n::getEffectiveLanguageTag());
             return {
+                {"resolvedRegion", region.resolved()},
                 // 保留字段以兼容旧 UI/API，服务生命周期仍严格遵循 DEMAND_START。
                 {"residentInBackground", memPolicy.memoryMode != "idle_stop"},
                 {"keepServiceRunning", memPolicy.memoryMode != "idle_stop"},

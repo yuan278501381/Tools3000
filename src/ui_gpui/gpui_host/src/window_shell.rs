@@ -379,6 +379,11 @@ pub fn hide_own_window_by_title(expected_title: &str) -> bool {
     false
 }
 
+/// 按标题查找自有 GPUI 窗口（供电源监听在亮屏时无损恢复）
+pub(crate) fn find_own_window_by_title_pub(expected_title: &str) -> Option<HWND> {
+    find_own_window_by_title(expected_title)
+}
+
 /// 判断自有 GPUI 窗口当前是否处于可见态
 pub fn is_own_window_visible(expected_title: &str) -> bool {
     find_own_window_by_title(expected_title)

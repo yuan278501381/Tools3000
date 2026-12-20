@@ -356,6 +356,29 @@ bool ArkeIntegrationClient::isArkeMainWindow(HWND hwnd) noexcept {
     return len == 10 && std::wcsncmp(cls, kArkeMainClass, 10) == 0;
 }
 
+HWND ArkeIntegrationClient::findMainWindow() noexcept {
+    HWND fallbackHidden = nullptr;
+    HWND fallbackIconic = nullptr;
+    HWND cur = nullptr;
+    while ((cur = FindWindowExW(nullptr, cur, kArkeMainClass, nullptr)) != nullptr) {
+        if (!isArkeMainWindow(cur)) continue;
+        if (IsWindowVisible(cur)) {
+            if (!IsIconic(cur)) return cur;
+            if (!fallbackIconic) fallbackIconic = cur;
+        } else if (!fallbackHidden) {
+            fallbackHidden = cur;
+        }
+    }
+    return fallbackIconic ? fallbackIconic : fallbackHidden;
+}
+
+bool ArkeIntegrationClient::shouldUseIntegrationSelect(
+    std::string_view resolvedManagerId,
+    bool revealInParent,
+    std::wstring_view fileName) noexcept {
+    return resolvedManagerId == "arke" && revealInParent && !fileName.empty();
+}
+
 std::wstring ArkeIntegrationClient::buildPipePath(DWORD sessionId, std::wstring_view username) {
     if (username.empty()) return {};
     std::wstring path = L"\\\\.\\pipe\\arke.";

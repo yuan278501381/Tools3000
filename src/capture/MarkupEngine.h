@@ -265,6 +265,7 @@ struct MarkupElement {
     // 序列号值与缩放
     int numberValue = 0;
     float dpiScale = 1.0f;
+    float numberSizeScale = 0.0f; // >0 时覆盖旧整数 thickness 映射，支持 0.20x~3.00x 精细小点
     NumberBadgeShape numberShape = NumberBadgeShape::Circle;
     NumberFormat numberFormat = NumberFormat::Arabic;
     bool hideNumberLabel = false; // 是否隐藏编号文字（仅显示徽章圆点/圆角方点）

@@ -140,6 +140,12 @@
     "aiResponseExample": "Khuyến nghị gọi thống nhất WinUtils::trimWorkingSet() tại các điểm kết thúc vòng đời (nhánh lạnh) kèm khởi tạo trễ các tài nguyên nặng."
   },
   "general": {
+    "regionPreference": "Tùy chọn khu vực",
+    "regionDescription": "Điều chỉnh thứ tự đề xuất dịch vụ dịch và ví dụ tìm kiếm, giữ nguyên các dịch vụ đã thiết lập.",
+    "regionAuto": "Khu vực hệ thống",
+    "regionGlobal": "Toàn cầu",
+    "regionChina": "Trung Quốc đại lục",
+    "regionJapan": "Nhật Bản",
     "title": "Cài đặt chung",
     "behavior": "Hành vi hệ thống",
     "autoStart": "Tự động khởi chạy",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "Đã loại trừ {{count}} ứng dụng: {{apps}} (nhấn để chỉnh sửa)"
   },
   "search": {
+    "batchTitle": "Đổi tên hàng loạt",
+    "batchHint": "Mỗi dòng một tên. Có thể dán từ Excel. Giữ nguyên phần mở rộng.",
+    "batchInvalid": "Kiểm tra dòng trống, tên không hợp lệ hoặc trùng lặp.",
+    "selectionLimit": "Chọn tối đa 512 tệp đã tải.",
+    "confirmRecycle": "Chuyển mục này vào Thùng rác?",
+    "recycled": "Đã chuyển vào Thùng rác",
+    "recycleFailed": "Không thể chuyển vào Thùng rác. Hãy kiểm tra trong File Explorer.",
     "title": "Tìm kiếm tệp nhanh",
     "placeholder": "Tìm tên tệp, ký tự đại diện (*.txt), ext:png hoặc từ khóa... [Dùng content: để tìm nội dung]",
     "serviceUnavailable": "Dịch vụ chỉ mục tệp hiện không khả dụng. Hãy sửa chữa hoặc cài lại Tools3000 để khôi phục tìm kiếm tức thì.",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "Tự động (HiDPI thông minh)",
     "cap_copy_drop_file_title": "Đồng thời sao chép ảnh chụp dưới dạng tệp ảnh (CF_HDROP)",
     "search_empty_index_status": "Chỉ mục trống (0 mục) · Nhấn F5 để xây dựng lại",
-    "system_update_signature_invalid": "Xác minh chữ ký số của trình cài đặt không thành công (thường gặp khi nâng cấp khác chứng chỉ từ phiên bản cũ). Hãy nhấp vào \"Mở trang phát hành\" ở bên phải để tải thủ công và cài đè một lần; toàn bộ cấu hình cá nhân sẽ được giữ nguyên."
+    "system_update_signature_invalid": "Xác minh chữ ký số của trình cài đặt không thành công (thường gặp khi nâng cấp khác chứng chỉ từ phiên bản cũ). Hãy nhấp vào \"Mở trang phát hành\" ở bên phải để tải thủ công và cài đè một lần; toàn bộ cấu hình cá nhân sẽ được giữ nguyên.",
+    "search_excluded_drives_chip": "Đã loại trừ {{drives}}",
+    "search_file_not_found_notice": "Không tìm thấy hoặc tệp đã bị di chuyển: {{name}}",
+    "search_reveal_failed_notice": "Không thể định vị tệp: {{name}}",
+    "search_open_failed_notice": "Không thể mở tệp: {{name}}",
+    "rec_encoder_policy_title": "Chính sách bộ mã hóa video",
+    "rec_encoder_policy_desc": "Tự động ưu tiên tăng tốc phần cứng và nhớ bộ mã hóa bị treo; Chỉ phần mềm khởi động ngay",
+    "rec_encoder_mode_auto": "Tự động (khuyến nghị)",
+    "rec_encoder_mode_hardware": "Chỉ phần cứng",
+    "rec_encoder_mode_software": "Chỉ phần mềm",
+    "rec_encoder_mode_switched": "Đã cập nhật chính sách bộ mã hóa",
+    "rec_encoder_reset_cache_btn": "Dò lại bộ mã hóa phần cứng",
+    "rec_encoder_reset_cache_toast": "Đã xóa bộ nhớ đệm; lần ghi tiếp theo sẽ dò lại",
+    "rec_encoder_h265_note": "Lưu ý: MP4 (H.265) cần mã hóa GPU; bộ mã hóa phần mềm tích hợp là libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

@@ -7,6 +7,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/ScreenRecorder.h"
+#include "capture/RecordEncoderPolicy.h"
 #include "capture/RecordEncodeWorker.h"
 #include "capture/StudioVideoCompositor.h"
 #include "capture/WgcWindowCaptureBackend.h"
@@ -89,58 +90,59 @@ void addEncoderCandidate(std::vector<const AVCodec*>& codecs, const AVCodec* cod
     codecs.push_back(codec);
 }
 
-bool isHardwareEncoder(const char* name) {
-    if (!name) return false;
-    return std::strstr(name, "_nvenc") || std::strstr(name, "_qsv") ||
-           std::strstr(name, "_amf") || std::strstr(name, "_mf");
-}
-
-std::vector<const AVCodec*> encoderCandidates(RecordFormat format, bool softwareFallbackOnly = false) {
+std::vector<const AVCodec*> encoderCandidates(
+    RecordFormat format,
+    bool softwareFallbackOnly = false,
+    int width = 0,
+    int height = 0,
+    RecordEncoderMode mode = RecordEncoderMode::Auto,
+    const std::vector<std::string>& blockedCodecs = {}) {
     std::vector<const AVCodec*> codecs;
-    AVCodecID codecId = AV_CODEC_ID_H264;
-    auto pushFiltered = [&](const AVCodec* codec) {
-        if (!codec) return;
-        if (softwareFallbackOnly && isHardwareEncoder(codec->name)) return;
-        addEncoderCandidate(codecs, codec);
-    };
-    switch (format) {
-        case RecordFormat::MP4_H264:
-            codecId = AV_CODEC_ID_H264;
-            for (const char* name : {"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf",
-                                     "libx264", "libopenh264", "mpeg4"}) {
-                pushFiltered(avcodec_find_encoder_by_name(name));
-            }
-            break;
-        case RecordFormat::MP4_H265:
-            codecId = AV_CODEC_ID_HEVC;
-            for (const char* name : {"hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf",
-                                     "libx265", "libx264", "mpeg4"}) {
-                pushFiltered(avcodec_find_encoder_by_name(name));
-            }
-            break;
-        case RecordFormat::WebM_VP9:
-            codecId = AV_CODEC_ID_VP9;
-            pushFiltered(avcodec_find_encoder_by_name("libvpx-vp9"));
-            break;
-        case RecordFormat::GIF:
-            codecId = AV_CODEC_ID_GIF;
-            break;
+    const auto effectiveMode = softwareFallbackOnly ? RecordEncoderMode::SoftwareOnly : mode;
+    const auto gpuVendor = detectPrimaryGpuIdentity().vendor;
+    const auto names = buildOrderedEncoderCandidateNames(format, width, height, effectiveMode, gpuVendor, blockedCodecs);
+    for (const auto& name : names) {
+        addEncoderCandidate(codecs, avcodec_find_encoder_by_name(name.c_str()));
     }
-    // 对 H.264/H.265 只使用明确知道输入约束的编码器。FFmpeg 的 generic lookup
-    // 在某些构建中会返回仅接收 GPU frame 的 d3d12va encoder，软件帧必然失败。
-    if (format != RecordFormat::MP4_H264 && format != RecordFormat::MP4_H265) {
-        pushFiltered(avcodec_find_encoder(codecId));
+    if (format == RecordFormat::GIF || (format == RecordFormat::WebM_VP9 && codecs.empty())) {
+        const AVCodecID cid = (format == RecordFormat::GIF) ? AV_CODEC_ID_GIF : AV_CODEC_ID_VP9;
+        if (const AVCodec* fallback = avcodec_find_encoder(cid);
+            fallback && !(effectiveMode == RecordEncoderMode::HardwareOnly && !isHardwareEncoderCodecName(fallback->name))) {
+            addEncoderCandidate(codecs, fallback);
+        }
     }
     return codecs;
 }
 
-void publishEncoderInitFailureToast() {
+void publishToastText(const std::wstring& zh, const std::wstring& en) {
     const bool isZh = tools3000::core::isUiLanguageChinese();
     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-        tools3000::core::trWCstrFor(
-            isZh,
-            L"录屏编码器初始化失败，请切换录制格式或重试",
-            L"Recording encoder initialization failed. Please switch format or retry")});
+        tools3000::core::trWCstrFor(isZh, zh.c_str(), en.c_str())});
+}
+
+void notifyEncoderTimeoutToast(std::string_view hungCodec) {
+    const std::wstring codecW = tools3000::core::WinUtils::utf8ToWstring(std::string(hungCodec));
+    publishToastText(
+        L"编码器 " + codecW + L" 初始化超时，已跳过并回退软编（可在设置中重新检测）",
+        L"Encoder " + codecW + L" timed out; skipped and fell back to software (resettable in Settings)");
+}
+
+void notifyCodecFallbackToast(RecordFormat requested, std::string_view chosenCodec) {
+    if (!isCodecFormatDowngraded(requested, chosenCodec)) return;
+    const std::wstring codecW = tools3000::core::WinUtils::utf8ToWstring(std::string(chosenCodec));
+    publishToastText(
+        requested == RecordFormat::MP4_H265
+            ? L"H.265 编码器不可用，已自动回退为兼容编码 (" + codecW + L")"
+            : L"请求的编码器不可用，已回退为兼容编码 (" + codecW + L")",
+        requested == RecordFormat::MP4_H265
+            ? L"H.265 encoder unavailable; fell back to compatible codec (" + codecW + L")"
+            : L"Requested encoder unavailable; fell back to compatible codec (" + codecW + L")");
+}
+
+void publishEncoderInitFailureToast() {
+    publishToastText(
+        L"录屏编码器初始化失败，请切换录制格式或重试",
+        L"Recording encoder initialization failed. Please switch format or retry");
 }
 
 const char* formatId(RecordFormat format) {
@@ -1645,7 +1647,7 @@ RecordingCapabilities ScreenRecorder::capabilities() {
                               RecordFormat::WebM_VP9, RecordFormat::GIF}) {
         for (const auto* codec : encoderCandidates(format)) {
             result.encoders.push_back({formatId(format), codec->name,
-                                       isHardwareEncoder(codec->name)});
+                                       isHardwareEncoderCodecName(codec->name)});
         }
     }
     return result;
@@ -2057,8 +2059,14 @@ bool ScreenRecorder::updateOutputStorageStatus() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 bool ScreenRecorder::initializeEncoder(const RecordOptions& options, bool softwareFallbackOnly) {
+    const auto cfgMode = parseRecordEncoderMode(
+        tools3000::core::ConfigManager::instance().get<std::string>("/recording/encoderMode", "auto"));
+    RecordEncoderMode effectiveMode = softwareFallbackOnly ? RecordEncoderMode::SoftwareOnly : cfgMode;
+    const auto gpu = detectPrimaryGpuIdentity();
+    const auto blockedCodecs = RecordEncoderProbeCache::instance().getBlockedCodecs(gpu.envKey);
     const std::filesystem::path workerOverride = currentRecordWorkerOverride();
-    if (!softwareFallbackOnly && RecordEncodeWorkerClient::isAvailableForFormat(options.format, workerOverride)) {
+    if (effectiveMode != RecordEncoderMode::SoftwareOnly &&
+        RecordEncodeWorkerClient::isAvailableForFormat(options.format, workerOverride)) {
         auto remote = std::make_unique<RecordEncodeWorkerClient>();
         RecordEncodeInitConfig initCfg{};
         initCfg.format = options.format;
@@ -2071,6 +2079,8 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options, bool softwa
         initCfg.audioChannels = AudioCapture::Channels;
         initCfg.workingOutputPathUtf8 = m_workingOutputPath;
         initCfg.traceId = tools3000::core::TraceId::current();
+        initCfg.encoderMode = effectiveMode;
+        initCfg.blockedCodecsCsv = joinCsvTokens(blockedCodecs);
 
         RecordEncodeInitResult initRes{};
         if (remote->start(initCfg, initRes, workerOverride)) {
@@ -2081,6 +2091,8 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options, bool softwa
                 m_stats.encoderName = initRes.encoderName;
                 m_stats.hardwareEncoder = initRes.hardwareEncoder;
             }
+            RecordEncoderProbeCache::instance().recordCodecSuccess(gpu.envKey, options.format, initRes.encoderName);
+            notifyCodecFallbackToast(options.format, initRes.encoderName);
             if (initCfg.enableAudio) {
                 if (initRes.audioEnabled) {
                     m_audioInput.reserve(static_cast<std::size_t>(initRes.audioFrameSamples) * AudioCapture::Channels);
@@ -2101,59 +2113,43 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options, bool softwa
             }
             return true;
         }
-        // 关键防二次撞墙死锁策略：短命编码子进程已尝试硬件/MFT 并因超时或驱动挂起失败，
-        // 进程内回退必须跳过所有硬件/MFT 候选，直奔稳定软编 (libx264 / libopenh264 / mpeg4)！
+        if (!initRes.hungCodecName.empty()) {
+            RecordEncoderProbeCache::instance().recordCodecTimeoutOrHang(gpu.envKey, initRes.hungCodecName, initRes.error);
+            notifyEncoderTimeoutToast(initRes.hungCodecName);
+        }
+        if (effectiveMode == RecordEncoderMode::HardwareOnly) {
+            LOG_WARN("RecordEncodeWorker: hardware-only mode failed (reason={}), aborting without software fallback",
+                     initRes.error.empty() ? "unknown" : initRes.error);
+            return false;
+        }
+        // 短命子进程已尝试硬件/MFT 并失败，进程内回退必须直奔稳定软编
+        effectiveMode = RecordEncoderMode::SoftwareOnly;
         softwareFallbackOnly = true;
         LOG_WARN("RecordEncodeWorker: isolated encoder launch failed (reason={}), falling back to in-process software encoder only",
                  initRes.error.empty() ? "unknown" : initRes.error);
     }
 
     const char* formatName = nullptr;
-
     switch (options.format) {
         case RecordFormat::MP4_H264:
-            formatName = "mp4";
-            break;
-        case RecordFormat::MP4_H265:
-            formatName = "mp4";
-            break;
-        case RecordFormat::WebM_VP9:
-            formatName = "webm";
-            break;
-        case RecordFormat::GIF:
-            formatName = "gif";
-            break;
+        case RecordFormat::MP4_H265: formatName = "mp4"; break;
+        case RecordFormat::WebM_VP9: formatName = "webm"; break;
+        case RecordFormat::GIF: formatName = "gif"; break;
     }
-
-    const auto candidates = encoderCandidates(options.format, softwareFallbackOnly);
-    if (candidates.empty()) {
+    const auto effectiveCandidates = encoderCandidates(
+        options.format, softwareFallbackOnly, options.width, options.height, effectiveMode, blockedCodecs);
+    if (effectiveCandidates.empty()) {
         LOG_ERROR("未找到编码器: format={}", formatExtension(options.format));
         return false;
     }
-
-    // 创建输出上下文
     AVFormatContext* fmtCtx = nullptr;
-    int ret = avformat_alloc_output_context2(
-        &fmtCtx, nullptr, formatName, m_workingOutputPath.c_str());
+    int ret = avformat_alloc_output_context2(&fmtCtx, nullptr, formatName, m_workingOutputPath.c_str());
     if (ret < 0 || !fmtCtx) {
         LOG_ERROR("avformat_alloc_output_context2 失败");
         return false;
     }
     m_fmtCtx = fmtCtx;
-
-    // 不同机器上的 FFmpeg 可能提供 libx264、Media Foundation 或显卡编码器。
-    // 逐个尝试，并依据编码器实际能力选择像素格式，避免固定 YUV420P 导致 EINVAL。
-    std::vector<const AVCodec*> effectiveCandidates = candidates;
     const int64_t totalAreaPx = static_cast<int64_t>(options.width) * static_cast<int64_t>(options.height);
-    if (!softwareFallbackOnly && options.format == RecordFormat::MP4_H264 && totalAreaPx > (1920LL * 1200LL)) {
-        // 2K/4K 高分屏下若硬件 H.264 MFT 受 Level 限制，优先尝试同为原生 MP4 硬件秒播的 HEVC MFT，避免落入慢速 CPU 软编
-        if (const AVCodec* hevcMf = avcodec_find_encoder_by_name("hevc_mf")) {
-            auto posIt = std::find_if(effectiveCandidates.begin(), effectiveCandidates.end(), [](const AVCodec* c) {
-                return c && (std::strcmp(c->name, "libx264") == 0 || std::strcmp(c->name, "libopenh264") == 0);
-            });
-            effectiveCandidates.insert(posIt, hevcMf);
-        }
-    }
 
     // 按 1080p 基准像素比自适应保障高分屏码率下限，杜绝 4K 画面因 6~8Mbps 码率饥渴糊片
     const double areaScale = std::clamp(static_cast<double>(totalAreaPx) / (1920.0 * 1080.0), 0.5, 6.0);
@@ -2308,8 +2304,10 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options, bool softwa
     {
         std::lock_guard lock(m_statsMutex);
         m_stats.encoderName = codec->name;
-        m_stats.hardwareEncoder = isHardwareEncoder(codec->name);
+        m_stats.hardwareEncoder = isHardwareEncoderCodecName(codec->name);
     }
+    RecordEncoderProbeCache::instance().recordCodecSuccess(gpu.envKey, options.format, codec->name);
+    notifyCodecFallbackToast(options.format, codec->name);
 
     if ((options.format == RecordFormat::MP4_H264 && codecCtx->codec_id != AV_CODEC_ID_H264) ||
         (options.format == RecordFormat::MP4_H265 && codecCtx->codec_id != AV_CODEC_ID_HEVC)) {

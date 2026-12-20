@@ -9,6 +9,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/ScrollCapture.h"
+#include "capture/ScrollPanCanvas.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/ScrollCaptureStorage.h"
 #include "core/logger/Logger.h"
@@ -1501,7 +1502,8 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
     m_suppressCompletion.store(false, std::memory_order_release);
     m_finishAction.store(ScrollFinishAction::Confirm, std::memory_order_release);
     m_resumeNudgeCursor.store(false, std::memory_order_release);
-    const bool startAuto = (options.mode == ScrollMode::Auto);
+    m_mode.store(options.mode, std::memory_order_release);
+    const bool startAuto = options.mode != ScrollMode::Manual;
     m_autoScrolling.store(startAuto, std::memory_order_release);
     m_workerInLoop.store(false, std::memory_order_release);
     m_runtimeState.store(
@@ -1536,11 +1538,15 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
 
     if (startAuto) {
         m_workerInLoop.store(true, std::memory_order_release);
-        m_scrollThread = std::thread([this]() { autoScrollLoop(); });
+        m_scrollThread = std::thread([this]() {
+            if (isPanCapture()) panCaptureLoop();
+            else autoScrollLoop();
+        });
     }
 
     LOG_INFO("长截图已启动: mode={}, scrollDelay={}ms, maxFrames={}",
-             startAuto ? "Auto" : "Manual",
+             options.mode == ScrollMode::Horizontal ? "Horizontal" :
+             options.mode == ScrollMode::FreePan ? "FreePan" : startAuto ? "Auto" : "Manual",
              options.scrollDelayMs, options.maxFrames);
 }
 
@@ -1595,6 +1601,7 @@ void ScrollCapture::pause() {
 
 void ScrollCapture::resume() {
     if (!m_running.load(std::memory_order_acquire)) return;
+    if (isPanCapture() && runtimeState() == ScrollRuntimeState::HoldAtBottom) return;
     m_pausedByUserWheel.store(false, std::memory_order_release);
     m_overlapLost.store(false, std::memory_order_release);
     m_lastTooFastTickMs.store(0, std::memory_order_release);
@@ -1604,6 +1611,7 @@ void ScrollCapture::resume() {
 }
 
 void ScrollCapture::notifyUserManualWheelInput() noexcept {
+    if (isPanCapture()) return;
     if (!m_running.load(std::memory_order_acquire)) return;
     ScrollRuntimeState expected = ScrollRuntimeState::AutoScrolling;
     if (m_runtimeState.compare_exchange_strong(
@@ -1655,6 +1663,7 @@ void ScrollCapture::shutdown() {
 }
 
 void ScrollCapture::captureCurrentFrame() {
+    if (isPanCapture()) return;
     if (!m_running.load(std::memory_order_acquire)) return;
 
     auto frame = captureRegion(m_options.captureRect);
@@ -2537,6 +2546,7 @@ cv::Mat ScrollCapture::buildStitchedImage() const {
     std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
     if (m_segments.empty() && m_spilledSegments.empty()) return {};
     if (m_spilledSegments.empty()) {
+        if (isPanCapture() && m_segments.size() == 1) return m_segments.front();
         cv::Mat stitched;
         cv::vconcat(m_segments, stitched);
         return stitched;

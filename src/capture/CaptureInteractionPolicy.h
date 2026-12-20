@@ -134,20 +134,13 @@ inline bool isTerminalToolbarCommand(ToolbarCommand cmd) noexcept {
 }
 
 /// 工具栏动作按钮到交付完成动作的单一事实源路由（支持左键与右键双通道语义）
-/// - 左键点击 QuickSave -> CaptureCompletionAction::QuickSave（一键免弹窗直存默认目录）
-/// - 右键点击 QuickSave -> CaptureCompletionAction::SaveAs（弹出系统另存为对话框）
-/// - 左键点击 Copy / Confirm / PinWindow -> 对应原有交付动作，绝不破坏
+/// Keep the persisted QuickSave command ID for the Save As / Quick Save button.
 inline std::optional<CaptureCompletionAction> resolveToolbarCompletionAction(
     ToolbarCommand cmd, bool isRightClick) noexcept {
-    if (isRightClick) {
-        if (cmd == ToolbarCommand::QuickSave) {
-            return CaptureCompletionAction::SaveAs;
-        }
-        return std::nullopt;
-    }
+    if (cmd == ToolbarCommand::QuickSave)
+        return isRightClick ? CaptureCompletionAction::QuickSave : CaptureCompletionAction::SaveAs;
+    if (isRightClick) return std::nullopt;
     switch (cmd) {
-        case ToolbarCommand::QuickSave:
-            return CaptureCompletionAction::QuickSave;
         case ToolbarCommand::Copy:
             return CaptureCompletionAction::Copy;
         case ToolbarCommand::Confirm:

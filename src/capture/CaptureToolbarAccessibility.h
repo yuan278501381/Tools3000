@@ -1,5 +1,6 @@
 #pragma once
 
+#include "capture/CaptureBindings.h"
 #include "capture/CaptureState.h"
 #include "capture/CaptureActionShortcutsConfig.h"
 #include "core/i18n/UiI18n.h"
@@ -12,6 +13,7 @@ namespace tools3000::capture {
 // require UI/window construction in unit tests.
 inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, bool zh) {
     switch (button.command) {
+        case ToolbarCommand::StartCollage: return tools3000::core::trWCstrFor(zh, L"多区拼图", L"Collage");
         case ToolbarCommand::SelectTool:
             switch (button.tool) {
                 case MarkupTool::Rectangle: return tools3000::core::trWCstrFor(zh, L"矩形标注", L"Rectangle Annotation");
@@ -154,7 +156,7 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
         case ToolbarCommand::RecordToggleSettingsMenu: return tools3000::core::trWCstrFor(zh, L"录屏更多设置", L"More Recording Settings");
         case ToolbarCommand::RecordStartConfirm: return tools3000::core::trWCstrFor(zh, L"正式开始录屏", L"Start Recording");
         case ToolbarCommand::Copy: return tools3000::core::trWCstrFor(zh, L"复制到剪贴板", L"Copy to Clipboard");
-        case ToolbarCommand::QuickSave: return tools3000::core::trWCstrFor(zh, L"快速保存 (Ctrl+Shift+S，右键另存为)", L"Quick Save (Ctrl+Shift+S, Right-click Save As)");
+        case ToolbarCommand::QuickSave: return bindings::saveDescription(zh);
         case ToolbarCommand::ToggleToolbarCustomizer: return tools3000::core::trWCstrFor(zh, L"更多工具", L"More tools");
         case ToolbarCommand::Confirm: return tools3000::core::trWCstrFor(zh, L"确认截图", L"Confirm Capture");
         case ToolbarCommand::Cancel: return tools3000::core::trWCstrFor(zh, L"取消截图", L"Cancel Capture");
@@ -170,20 +172,10 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button) {
 }
 
 inline std::wstring toolbarButtonKeyboardShortcut(const ToolbarButton& button) {
+    if (auto id = bindings::buttonId(button); !id.empty()) return bindings::get(id).toWString();
     switch (button.command) {
         case ToolbarCommand::ToggleCornerRadius: return L"[ / ]";
         case ToolbarCommand::SideCycleAspectRatio: return L"Shift+1..5";
-        case ToolbarCommand::ToggleBeautyShell: return L"B";
-        case ToolbarCommand::PinWindow: return loadCaptureActionShortcutsFromConfig().pin.toWString();
-        case ToolbarCommand::ExtractText: return loadCaptureActionShortcutsFromConfig().ocr.toWString();
-        case ToolbarCommand::Translate: return loadCaptureActionShortcutsFromConfig().translate.toWString();
-        case ToolbarCommand::ScanQrCode: return loadCaptureActionShortcutsFromConfig().qrCode.toWString();
-        case ToolbarCommand::ScrollCapture: return loadCaptureActionShortcutsFromConfig().scrollCapture.toWString();
-        case ToolbarCommand::Undo: return L"Ctrl+Z";
-        case ToolbarCommand::Redo: return L"Ctrl+Y";
-        case ToolbarCommand::Copy: return L"Ctrl+C";
-        case ToolbarCommand::QuickSave: return L"Ctrl+Shift+S";
-        case ToolbarCommand::Confirm: return L"Enter";
         case ToolbarCommand::Cancel: return L"Escape";
         default: return L"";
     }
@@ -340,6 +332,7 @@ inline bool isToolbarButtonEnabled(const ToolbarButton& button, const CaptureSta
     if (overlayState != OverlayState::Selected && overlayState != OverlayState::Marking) return false;
     switch (button.command) {
         case ToolbarCommand::Undo: return state.markup.canUndo();
+        case ToolbarCommand::StartCollage: return state.canStartCollage();
         case ToolbarCommand::Redo: return state.markup.canRedo();
         case ToolbarCommand::Clear: return state.markup.elementCount() > 0;
         case ToolbarCommand::ExtractText: return static_cast<bool>(state.ocrCallback);

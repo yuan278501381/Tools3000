@@ -140,6 +140,12 @@
     "aiResponseExample": "Empfohlen wird der einheitliche Aufruf von WinUtils::trimWorkingSet() an Lebenszyklus-Endpunkten (Cold Paths) mit verzögerter Ressourcen-Neuinitialisierung."
   },
   "general": {
+    "regionPreference": "Region",
+    "regionDescription": "Passt die Reihenfolge der Übersetzungsvorschläge und Suchbeispiele an. Eingerichtete Dienste bleiben erhalten.",
+    "regionAuto": "Systemregion",
+    "regionGlobal": "Weltweit",
+    "regionChina": "Festlandchina",
+    "regionJapan": "Japan",
     "title": "Allgemeine Einstellungen",
     "behavior": "Systemverhalten",
     "autoStart": "Autostart",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "In {{count}} App(s) ausgenommen: {{apps}} (zum Bearbeiten klicken)"
   },
   "search": {
+    "batchTitle": "Mehrere Dateien umbenennen",
+    "batchHint": "Ein Name pro Zeile. Einfügen aus Excel möglich. Dateiendungen bleiben erhalten.",
+    "batchInvalid": "Auf Leerzeilen, ungültige oder doppelte Namen prüfen.",
+    "selectionLimit": "Bis zu 512 geladene Dateien auswählen.",
+    "confirmRecycle": "Dieses Element in den Papierkorb verschieben?",
+    "recycled": "In den Papierkorb verschoben",
+    "recycleFailed": "Verschieben in den Papierkorb fehlgeschlagen. Bitte im Explorer prüfen.",
     "title": "Dateischnellsuche",
     "placeholder": "Dateiname, Platzhalter (*.txt), ext:png oder Begriffe suchen... [content: für Volltext]",
     "serviceUnavailable": "Der Dateiindexdienst ist nicht verfügbar. Reparieren Sie Tools3000 oder installieren Sie es neu, um die Sofortsuche wiederherzustellen.",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "Automatisch (HiDPI Smart)",
     "cap_copy_drop_file_title": "Screenshot zusätzlich als Bilddatei kopieren (CF_HDROP)",
     "search_empty_index_status": "Index leer (0 Einträge) · F5 zum Neuerstellen drücken",
-    "system_update_signature_invalid": "Die Prüfung der digitalen Signatur des Installationsprogramms ist fehlgeschlagen (häufig bei Zertifikatswechsel von einer älteren Version). Klicken Sie rechts auf „Veröffentlichungsseite öffnen“, um einmalig manuell herunterzuladen und darüber zu installieren; alle persönlichen Einstellungen bleiben vollständig erhalten."
+    "system_update_signature_invalid": "Die Prüfung der digitalen Signatur des Installationsprogramms ist fehlgeschlagen (häufig bei Zertifikatswechsel von einer älteren Version). Klicken Sie rechts auf „Veröffentlichungsseite öffnen“, um einmalig manuell herunterzuladen und darüber zu installieren; alle persönlichen Einstellungen bleiben vollständig erhalten.",
+    "search_excluded_drives_chip": "Ausgeschlossen {{drives}}",
+    "search_file_not_found_notice": "Datei nicht gefunden oder verschoben: {{name}}",
+    "search_reveal_failed_notice": "Datei konnte nicht angezeigt werden: {{name}}",
+    "search_open_failed_notice": "Datei konnte nicht geöffnet werden: {{name}}",
+    "rec_encoder_policy_title": "Video-Encoder-Richtlinie",
+    "rec_encoder_policy_desc": "Bevorzugt Hardwarebeschleunigung und merkt sich Zeitüberschreitungen; Nur Software startet sofort",
+    "rec_encoder_mode_auto": "Auto (empfohlen)",
+    "rec_encoder_mode_hardware": "Nur Hardware",
+    "rec_encoder_mode_software": "Nur Software",
+    "rec_encoder_mode_switched": "Encoder-Richtlinie aktualisiert",
+    "rec_encoder_reset_cache_btn": "Hardware-Encoder neu prüfen",
+    "rec_encoder_reset_cache_toast": "Encoder-Cache gelöscht; nächste Aufnahme prüft neu",
+    "rec_encoder_h265_note": "Hinweis: MP4 (H.265) erfordert GPU-Encoding; integrierter Software-Encoder ist libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

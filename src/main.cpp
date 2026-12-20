@@ -170,6 +170,7 @@ static std::optional<std::wstring> extractLaunchWorkspaceArg();
 static std::optional<std::filesystem::path> g_performanceScenarioOutput;
 static std::atomic<bool> g_restartLaunchStarted{false};
 static HPOWERNOTIFY g_powerNotify = nullptr;
+static HPOWERNOTIFY g_displayPowerNotify = nullptr;
 static HWINEVENTHOOK g_fullscreenWinEventHook = nullptr;
 static HWINEVENTHOOK g_fullscreenMoveSizeHook = nullptr;
 static tools3000::core::SubscriptionId g_hostThemeSubId = 0;
@@ -1334,6 +1335,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     tools3000::core::MainThreadDispatcher::instance().initialize(hwndMessage);
     WTSRegisterSessionNotification(hwndMessage, NOTIFY_FOR_THIS_SESSION);
     g_powerNotify = RegisterSuspendResumeNotification(hwndMessage, DEVICE_NOTIFY_WINDOW_HANDLE);
+    g_displayPowerNotify = RegisterPowerSettingNotification(hwndMessage, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
 
     // ── 7. 初始化其他子系统 ──────────────────────────────────────────────
     const auto cliLaunchWorkspace = extractLaunchWorkspaceArg();
@@ -6148,6 +6150,19 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (msg == WM_POWERBROADCAST) {
+        if (wParam == PBT_POWERSETTINGCHANGE && lParam != 0) {
+            const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam);
+            if (setting->PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting->DataLength >= 1) {
+                if (setting->Data[0] == 0) {
+                    LOG_INFO("Display power off detected (GUID_CONSOLE_DISPLAY_STATE=0); dismissing transient overlays");
+                    tools3000::core::EventBus::instance().publish(tools3000::core::CancelTransientUiEvent{});
+                    tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("display_off");
+                    tools3000::ui::SpotlightOverlay::instance().dismiss();
+                    tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
+                }
+            }
+            return TRUE;
+        }
         tools3000::core::EventBus::instance().publish(tools3000::core::CancelTransientUiEvent{});
         tools3000::core::EventBus::instance().publish(tools3000::core::SystemPowerChangedEvent{static_cast<uint32_t>(wParam)});
         if (wParam == PBT_APMSUSPEND) {
@@ -6175,6 +6190,10 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (g_fullscreenWinEventHook) {
             UnhookWinEvent(g_fullscreenWinEventHook);
             g_fullscreenWinEventHook = nullptr;
+        }
+        if (g_displayPowerNotify) {
+            UnregisterPowerSettingNotification(g_displayPowerNotify);
+            g_displayPowerNotify = nullptr;
         }
         if (g_powerNotify) {
             UnregisterSuspendResumeNotification(g_powerNotify);

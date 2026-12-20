@@ -5,6 +5,7 @@
 #include "core/ipc/MessageBridgeInternal.h"
 #include "core/ipc/WindowKitController.h"
 #include "core/i18n/UiI18n.h"
+#include "core/i18n/RegionPreferences.h"
 #include "core/logger/Logger.h"
 #include "core/config/ConfigManager.h"
 #include "core/config/TrayClickPolicy.h"
@@ -964,8 +965,13 @@ void registerConfigHandlers(MessageBridge& bridge) {
         const auto parsedFullscreenMode = WinUtils::parseFullscreenPolicyMode(
             config.get<std::string>("/general/fullscreenMode", "smart"));
         WinUtils::setFullscreenPolicyMode(parsedFullscreenMode);
+        const auto region = regions::snapshot(config.get<std::string>("/general/regionPreference", "auto"),
+                                              UiI18n::getEffectiveLanguageTag());
         return {
             {"autoStart", autoStart},
+            {"regionPreference", region.preference},
+            {"automaticRegion", region.automaticRegion},
+            {"resolvedRegion", region.resolved()},
             {"runAsAdmin", config.get<bool>("/general/runAsAdmin", true)},
             {"elevated", WinUtils::isCurrentProcessElevated()},
             {"minimizeToTray", config.get<bool>("/general/minimizeToTray", true)},
@@ -1069,7 +1075,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
         };
         static const std::unordered_set<std::string> readOnlyKeys = {
             "elevated", "isPortableMode", "dataDirectory", "activeCustomPackId", "isRtl",
-            "systemLanguage", "rawSystemLanguage", "resolvedLanguage"
+            "systemLanguage", "rawSystemLanguage", "resolvedLanguage", "automaticRegion", "resolvedRegion"
         };
         static const std::unordered_set<std::string> accents = {
             "violet", "cyan", "amber", "blue", "mint", "coral", "emerald", "rose"
@@ -1122,6 +1128,9 @@ void registerConfigHandlers(MessageBridge& bridge) {
             if (key == "logLevel" && (!value.is_string() || !logLevels.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid log level"}};
             }
+            if (key == "regionPreference" && (!value.is_string() || !regions::isPreference(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid region preference"}};
+            }
             if (key == "language" && (!value.is_string() ||
                 value.get<std::string>().empty() ||
                 !UiI18n::isSupportedLanguageSetting(value.get<std::string>()))) {
@@ -1144,7 +1153,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
                     return {{"success", false}, {"error", "invalid log retention days"}};
                 }
             }
-            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "uiScale" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "regionPreference" && key != "fontFamily" && key != "uiScale" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
                 return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
             if (key == "uiScale" && value.is_string()) {

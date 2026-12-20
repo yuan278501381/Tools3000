@@ -3,6 +3,7 @@
 #define TOOLS3000_CAPTURE_CAPTURE_STATE_H
 
 #include "capture/ScreenCapture.h"
+#include "capture/CaptureCollage.h"
 #include "capture/MarkupEngine.h"
 #include "capture/BeautyShell.h"
 #include "capture/CaptureToolbarCustomizer.h"
@@ -38,7 +39,7 @@ enum class ToolbarCommand {
     StartRecord,
     ToggleBeautyShell,       // 一键切换美化外壳导出模式 (CleanShot X / PixPin 风格)
     Copy,                    // 复制到剪贴板 (Ctrl+C)
-    QuickSave,               // 一键快速保存到默认截图目录 (Ctrl+Shift+S，右键另存为)
+    QuickSave,               // 保留原命令 ID，左键另存为，右键快速保存
     Confirm,
     Cancel,
     // 二级属性栏专属命令
@@ -104,6 +105,7 @@ enum class ToolbarCommand {
     ScanQrCode,              // 主动识别选区内二维码（Ctrl+Q 可自定义，弹出多码微晶结果浮窗）
     ToggleEffectBrushMode,   // 切换马赛克/模糊/智能消除绘制形态（0=矩形框, 1=自由涂抹画笔）
     ToggleToolbarCustomizer, // 打开/关闭截图工具栏现场就地自定义浮卡（永久锁定不可隐藏）
+    StartCollage,
 };
 
 enum class AspectRatioPreset {
@@ -732,6 +734,7 @@ public:
     std::atomic<OverlayState> state{OverlayState::Idle};
     OverlayMode mode = OverlayMode::Screenshot;
     CaptureOptions options;
+    CaptureCollage collage;
 
     POINT dragStart{};
     POINT dragEnd{};
@@ -953,10 +956,11 @@ public:
     RECT savedSelectionBeforeInvert{0, 0, 0, 0};
     bool hasSavedSelectionBeforeInvert = false;
 
-    // 序号标号形状、编号制式与隐藏编号（仅显示徽章圆点）开关
+    // 序号标号形状、编号制式、隐藏编号（仅显示纯色圆点）开关与精细缩放系数
     NumberBadgeShape currentNumberShape = NumberBadgeShape::Circle;
     NumberFormat currentNumberFormat = NumberFormat::Arabic;
     bool currentNumberHideLabel = false;
+    float currentNumberSizeScale = 0.0f;
 
     // 聚光灯 (Spotlight) 多区域联合弱化属性
     bool currentSpotlightEllipse = false;
@@ -1160,6 +1164,14 @@ public:
     };
 
     LongCanvasViewState longCanvas{};
+
+    bool canStartCollage() const noexcept {
+        const auto current = state.load();
+        return collage.enabled && !collage.active() && mode == OverlayMode::Screenshot &&
+               !historyMode && !isLongImageMode() && !isMarking && !isDrawingMultiPointLine &&
+               (current == OverlayState::Selected || current == OverlayState::Marking) &&
+               markup.elementCount() == 0 && !activeElement;
+    }
 
     bool isLongImageMode() const noexcept {
         return longCanvas.active && longCanvas.docWidth > 0 && longCanvas.docHeight > 0;

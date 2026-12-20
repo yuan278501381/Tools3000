@@ -140,6 +140,12 @@
     "aiResponseExample": "Zalecamy wywołanie WinUtils::trimWorkingSet() jednolicie na końcu cyklu życia (zimne ścieżki) z leniwą ponowną inicjalizacją zasobów."
   },
   "general": {
+    "regionPreference": "Preferowany region",
+    "regionDescription": "Zmienia kolejność polecanych usług tłumaczenia i przykłady wyszukiwania. Skonfigurowane usługi pozostają bez zmian.",
+    "regionAuto": "Region systemu",
+    "regionGlobal": "Cały świat",
+    "regionChina": "Chiny kontynentalne",
+    "regionJapan": "Japonia",
     "title": "Ustawienia ogólne",
     "behavior": "Zachowanie systemu",
     "autoStart": "Autostart",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "Wykluczono w {{count}} aplikacjach: {{apps}} (kliknij, aby edytować)"
   },
   "search": {
+    "batchTitle": "Zmiana nazw wielu plików",
+    "batchHint": "Jedna nazwa w wierszu, także z Excela. Rozszerzenia zostaną zachowane.",
+    "batchInvalid": "Sprawdź puste wiersze oraz nieprawidłowe lub powtarzające się nazwy.",
+    "selectionLimit": "Wybierz do 512 wczytanych plików.",
+    "confirmRecycle": "Przenieść ten element do Kosza?",
+    "recycled": "Przeniesiono do Kosza",
+    "recycleFailed": "Nie można przenieść do Kosza. Sprawdź w Eksploratorze plików.",
     "title": "Szybkie wyszukiwanie plików",
     "placeholder": "Szukaj nazwy pliku, maski (*.txt), ext:png lub słów kluczowych... [Użyj content: do treści]",
     "serviceUnavailable": "Usługa indeksowania plików jest niedostępna. Napraw lub zainstaluj ponownie Tools3000, aby przywrócić błyskawiczne wyszukiwanie.",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "Automatyczna (inteligentne HiDPI)",
     "cap_copy_drop_file_title": "Kopiuj zrzut także jako plik obrazu (CF_HDROP)",
     "search_empty_index_status": "Indeks jest pusty (0 elementów) · Naciśnij F5, aby odbudować",
-    "system_update_signature_invalid": "Weryfikacja podpisu cyfrowego instalatora nie powiodła się (częste przy aktualizacji ze starszej wersji z innym certyfikatem). Kliknij „Otwórz stronę publikacji” po prawej, aby raz ręcznie pobrać i zainstalować na obecną wersję; wszystkie ustawienia osobiste zostaną w pełni zachowane."
+    "system_update_signature_invalid": "Weryfikacja podpisu cyfrowego instalatora nie powiodła się (częste przy aktualizacji ze starszej wersji z innym certyfikatem). Kliknij „Otwórz stronę publikacji” po prawej, aby raz ręcznie pobrać i zainstalować na obecną wersję; wszystkie ustawienia osobiste zostaną w pełni zachowane.",
+    "search_excluded_drives_chip": "Wykluczone {{drives}}",
+    "search_file_not_found_notice": "Nie znaleziono lub przeniesiono plik: {{name}}",
+    "search_reveal_failed_notice": "Nie udało się wskazać pliku: {{name}}",
+    "search_open_failed_notice": "Nie udało się otworzyć pliku: {{name}}",
+    "rec_encoder_policy_title": "Polityka kodera wideo",
+    "rec_encoder_policy_desc": "Automatycznie wybiera akcelerację sprzętową i zapamiętuje zawieszenia; Tylko programowy uruchamia się od razu",
+    "rec_encoder_mode_auto": "Auto (zalecane)",
+    "rec_encoder_mode_hardware": "Tylko sprzętowy",
+    "rec_encoder_mode_software": "Tylko programowy",
+    "rec_encoder_mode_switched": "Zaktualizowano politykę kodera",
+    "rec_encoder_reset_cache_btn": "Ponownie wykryj kodery sprzętowe",
+    "rec_encoder_reset_cache_toast": "Wyczyszczono pamięć podręczną; kolejne nagranie ponownie wykryje kodery",
+    "rec_encoder_h265_note": "Uwaga: MP4 (H.265) wymaga kodowania GPU; wbudowany koder programowy to libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

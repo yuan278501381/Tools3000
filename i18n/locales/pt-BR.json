@@ -140,6 +140,12 @@
     "aiResponseExample": "Recomenda-se chamar WinUtils::trimWorkingSet() de forma centralizada no fim do ciclo de vida (caminhos frios) com reinicialização sob demanda de recursos pesados."
   },
   "general": {
+    "regionPreference": "Preferência regional",
+    "regionDescription": "Ajusta a ordem dos serviços de tradução sugeridos e os exemplos de pesquisa sem alterar os serviços configurados.",
+    "regionAuto": "Região do sistema",
+    "regionGlobal": "Global",
+    "regionChina": "China continental",
+    "regionJapan": "Japão",
     "title": "Configurações Gerais",
     "behavior": "Comportamento do Sistema",
     "autoStart": "Iniciar com o Windows",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "Excluído em {{count}} app(s): {{apps}} (clique para editar)"
   },
   "search": {
+    "batchTitle": "Renomear em lote",
+    "batchHint": "Um nome por linha. Cole do Excel. As extensões são mantidas.",
+    "batchInvalid": "Verifique linhas em branco e nomes inválidos ou duplicados.",
+    "selectionLimit": "Selecione até 512 arquivos carregados.",
+    "confirmRecycle": "Mover este item para a Lixeira?",
+    "recycled": "Movido para a Lixeira",
+    "recycleFailed": "Não foi possível mover para a Lixeira. Verifique no Explorador de Arquivos.",
     "title": "Pesquisa rápida de arquivos",
     "placeholder": "Pesquisar nome, curinga (*.txt), ext:png ou palavras-chave... [Use content: para texto completo]",
     "serviceUnavailable": "O serviço de índice de arquivos está indisponível. Repare ou reinstale o Tools3000 para restaurar a pesquisa instantânea.",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "Automático (HiDPI inteligente)",
     "cap_copy_drop_file_title": "Copiar captura também como arquivo de imagem (CF_HDROP)",
     "search_empty_index_status": "Índice vazio (0 itens) · Pressione F5 para reconstruir",
-    "system_update_signature_invalid": "A verificação da assinatura digital do instalador falhou (comum ao atualizar a partir de uma versão antiga com outro certificado). Clique em \"Abrir página de publicação\" à direita para baixar e reinstalar por cima uma vez; todas as suas configurações pessoais serão preservadas."
+    "system_update_signature_invalid": "A verificação da assinatura digital do instalador falhou (comum ao atualizar a partir de uma versão antiga com outro certificado). Clique em \"Abrir página de publicação\" à direita para baixar e reinstalar por cima uma vez; todas as suas configurações pessoais serão preservadas.",
+    "search_excluded_drives_chip": "Excluídas {{drives}}",
+    "search_file_not_found_notice": "Arquivo não encontrado ou movido: {{name}}",
+    "search_reveal_failed_notice": "Falha ao localizar o arquivo: {{name}}",
+    "search_open_failed_notice": "Falha ao abrir o arquivo: {{name}}",
+    "rec_encoder_policy_title": "Política de codificador de vídeo",
+    "rec_encoder_policy_desc": "Prioriza aceleração por hardware e memoriza falhas; Apenas software inicia instantaneamente",
+    "rec_encoder_mode_auto": "Auto (recomendado)",
+    "rec_encoder_mode_hardware": "Apenas hardware",
+    "rec_encoder_mode_software": "Apenas software",
+    "rec_encoder_mode_switched": "Política de codificador atualizada",
+    "rec_encoder_reset_cache_btn": "Detectar codificadores novamente",
+    "rec_encoder_reset_cache_toast": "Cache limpo; a próxima gravação fará nova detecção",
+    "rec_encoder_h265_note": "Nota: MP4 (H.265) requer codificação por GPU; o codificador de software incluído é libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super Painel e ações rápidas",

@@ -140,6 +140,12 @@
     "aiResponseExample": "建議在生命週期終點（冷路徑）統一觸發 WinUtils::trimWorkingSet()，並對重型資源採取延遲載入。"
   },
   "general": {
+    "regionPreference": "地區偏好",
+    "regionDescription": "調整翻譯服務推薦順序與搜尋範例，保留已設定的服務",
+    "regionAuto": "跟隨系統地區",
+    "regionGlobal": "全球通用",
+    "regionChina": "中國大陸",
+    "regionJapan": "日本",
     "title": "一般設定",
     "behavior": "系統行為",
     "autoStart": "開機自動啟動",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "已避讓 {{count}} 個應用程式：{{apps}}（點擊編輯）"
   },
   "search": {
+    "batchTitle": "批次重新命名",
+    "batchHint": "每行一個名稱，可從 Excel 貼上。自動保留原副檔名。",
+    "batchInvalid": "請檢查空行、無效或重複的名稱。",
+    "selectionLimit": "請選取已載入的檔案，每次最多 512 個。",
+    "confirmRecycle": "將以下項目移至資源回收筒嗎？",
+    "recycled": "已移至資源回收筒",
+    "recycleFailed": "無法移至資源回收筒，請在檔案總管中檢查。",
     "title": "快速檔案搜尋",
     "placeholder": "搜尋檔名、萬用字元 (*.txt)、副檔名 (ext:png) 或拼音... [輸入 content: 搜內容]",
     "serviceUnavailable": "檔案索引服務暫時無法使用，請修復或重新安裝 Tools3000 以恢復極速搜尋。",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "智慧高分屏自適應",
     "cap_copy_drop_file_title": "複製截圖時同時附帶圖片檔案格式 (CF_HDROP)",
     "search_empty_index_status": "索引為空 (0 項) · 按 F5 重建",
-    "system_update_signature_invalid": "安裝包數位簽章校驗未通過（常見於舊版跨憑證升級），請點擊右側「開啟發布頁」手動下載覆蓋安裝一次，所有個人設定將完整保留。"
+    "system_update_signature_invalid": "安裝包數位簽章校驗未通過（常見於舊版跨憑證升級），請點擊右側「開啟發布頁」手動下載覆蓋安裝一次，所有個人設定將完整保留。",
+    "search_excluded_drives_chip": "已排除 {{drives}}",
+    "search_file_not_found_notice": "檔案不存在或已被移動：{{name}}",
+    "search_reveal_failed_notice": "定位檔案失敗：{{name}}",
+    "search_open_failed_notice": "開啟檔案失敗：{{name}}",
+    "rec_encoder_policy_title": "視訊編碼器策略",
+    "rec_encoder_policy_desc": "自動優先硬體加速並在異常時記憶略過；僅軟體可實現零等待秒開",
+    "rec_encoder_mode_auto": "自動（建議）",
+    "rec_encoder_mode_hardware": "僅硬體",
+    "rec_encoder_mode_software": "僅軟體",
+    "rec_encoder_mode_switched": "已切換編碼器策略",
+    "rec_encoder_reset_cache_btn": "重新偵測硬體編碼器",
+    "rec_encoder_reset_cache_toast": "已清除編碼器快取，下次錄影將重新偵測",
+    "rec_encoder_h265_note": "提示：MP4 (H.265) 需顯示卡硬體編碼支援；目前內建軟編為 libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",

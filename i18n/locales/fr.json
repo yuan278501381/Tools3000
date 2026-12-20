@@ -140,6 +140,12 @@
     "aiResponseExample": "Recommandation : appelez WinUtils::trimWorkingSet() uniformément aux fins de cycle de vie (chemins froids) avec réinitialisation paresseuse des ressources."
   },
   "general": {
+    "regionPreference": "Région préférée",
+    "regionDescription": "Adapte le classement des services de traduction et les exemples de recherche sans modifier les services configurés.",
+    "regionAuto": "Région du système",
+    "regionGlobal": "Monde",
+    "regionChina": "Chine continentale",
+    "regionJapan": "Japon",
     "title": "Paramètres généraux",
     "behavior": "Comportement du système",
     "autoStart": "Démarrage automatique",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "Exclu dans {{count}} application(s) : {{apps}} (cliquer pour modifier)"
   },
   "search": {
+    "batchTitle": "Renommage par lot",
+    "batchHint": "Un nom par ligne, y compris depuis Excel. Les extensions sont conservées.",
+    "batchInvalid": "Vérifiez les lignes vides, les noms non valides et les doublons.",
+    "selectionLimit": "Sélectionnez jusqu’à 512 fichiers chargés.",
+    "confirmRecycle": "Déplacer cet élément vers la Corbeille ?",
+    "recycled": "Déplacé dans la Corbeille",
+    "recycleFailed": "Déplacement vers la Corbeille impossible. Vérifiez dans l’Explorateur de fichiers.",
     "title": "Recherche rapide de fichiers",
     "placeholder": "Nom de fichier, joker (*.txt), ext:png ou mots-clés... [Utilisez content: pour le plein texte]",
     "serviceUnavailable": "Le service d'indexation est indisponible. Réparez ou réinstallez Tools3000 pour rétablir la recherche instantanée.",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "Automatique (HiDPI intelligent)",
     "cap_copy_drop_file_title": "Copier aussi la capture en tant que fichier image (CF_HDROP)",
     "search_empty_index_status": "Index vide (0 élément) · Appuyez sur F5 pour reconstruire",
-    "system_update_signature_invalid": "La vérification de la signature numérique du programme d'installation a échoué (fréquent lors d'une mise à niveau avec changement de certificat depuis une ancienne version). Cliquez sur « Ouvrir la page de publication » à droite pour télécharger et installer manuellement par-dessus une fois ; tous vos paramètres personnels seront conservés."
+    "system_update_signature_invalid": "La vérification de la signature numérique du programme d'installation a échoué (fréquent lors d'une mise à niveau avec changement de certificat depuis une ancienne version). Cliquez sur « Ouvrir la page de publication » à droite pour télécharger et installer manuellement par-dessus une fois ; tous vos paramètres personnels seront conservés.",
+    "search_excluded_drives_chip": "Exclus {{drives}}",
+    "search_file_not_found_notice": "Fichier introuvable ou déplacé : {{name}}",
+    "search_reveal_failed_notice": "Impossible de localiser le fichier : {{name}}",
+    "search_open_failed_notice": "Impossible d'ouvrir le fichier : {{name}}",
+    "rec_encoder_policy_title": "Politique d’encodeur vidéo",
+    "rec_encoder_policy_desc": "Privilégie l’accélération matérielle et mémorise les délais dépassés ; le mode logiciel démarre instantanément",
+    "rec_encoder_mode_auto": "Auto (recommandé)",
+    "rec_encoder_mode_hardware": "Matériel uniquement",
+    "rec_encoder_mode_software": "Logiciel uniquement",
+    "rec_encoder_mode_switched": "Politique d’encodeur mise à jour",
+    "rec_encoder_reset_cache_btn": "Redétecter les encodeurs matériels",
+    "rec_encoder_reset_cache_toast": "Cache effacé ; la prochaine capture redétectera les encodeurs",
+    "rec_encoder_h265_note": "Note : MP4 (H.265) requiert un encodage GPU ; l’encodeur logiciel intégré est libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super Panneau et actions rapides",

@@ -2,6 +2,7 @@
 // CaptureInputCommands.cpp — 截图工具栏命令执行与下拉菜单提交子模块
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/CaptureBindings.h"
 #include <algorithm>
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureFeedbackSound.h"
@@ -60,50 +61,17 @@ namespace tools3000::capture {
 
 using namespace input_detail;
 
-bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
-    auto& panel = m_state->toolbarCustomizer;
-    if (panel.more && !release && isPointInsideRectF(point, panel.editRect)) {
-        const auto anchor = panel.anchorRect;
-        openToolbarCustomizerPopover(*m_state, anchor, m_state->toolbarLayoutSurface, &m_state->toolbarLayoutViewport);
-        updateHoverCursor(point);
-        m_renderer->invalidate();
-        return true;
-    }
-    if (panel.more && release) {
-        const int index = panel.dragSourceIndex;
-        ToolbarButton tool{};
-        const bool invoke = index >= 0 && static_cast<size_t>(index) < panel.rows.size() &&
-            isPointInsideRectF(point, panel.rows[index].rowRect) &&
-            captureToolForId(*m_state, panel.rows[index].id, tool);
-        closeToolbarCustomizerPopover(*m_state);
-        m_renderer->invalidate();
-        updateHoverCursor(point);
-        if (invoke && isToolbarButtonEnabled(tool, *m_state)) executeToolbarCommand(tool);
-        return true;
-    }
-
-    bool changed = false, redraw = false;
-    const bool consumed = release
-        ? handleToolbarCustomizerMouseUp(*m_state, point, changed, redraw)
-        : handleToolbarCustomizerMouseDown(*m_state, point, changed, redraw);
-    if (changed) {
-        m_state->toolbarLayoutValid = false;
-        m_state->hasLockedToolbarAnchor = false;
-        rebuildToolbarButtons(currentSelectionRect());
-        refreshToolbarCustomizerLayout(*m_state, m_state->toolbarLayoutSurface, &m_state->toolbarLayoutViewport);
-    }
-    if (redraw) m_renderer->invalidate();
-    if (consumed) updateHoverCursor(point);
-    return consumed;
-}
-
-void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
+void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool pointerClick) {
     // CaptureInput only receives window messages on the overlay UI thread. The
     // announcement therefore never calls UIA/Win32 from a hook or worker
     // thread, and remains invisible to sighted users.
     tools3000::core::accessibility::announceOverlay(
         m_hwnd, toolbarButtonAccessibleName(button));
 
+    if (button.command == ToolbarCommand::StartCollage) {
+        if (m_state->canStartCollage()) startCollage(nullptr);
+        return;
+    }
     // Opening the menu must not commit a partially drawn line or deselect the active object.
     if (button.command == ToolbarCommand::ToggleToolbarCustomizer) {
         if (m_state->toolbarCustomizer.visible) closeToolbarCustomizerPopover(*m_state);
@@ -2149,6 +2117,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         }
 
         case ToolbarCommand::ScrollCapture: {
+            const auto mode = pointerClick && (GetKeyState(VK_SHIFT) & 0x8000) ? ScrollMode::FreePan :
+                              pointerClick && (GetKeyState(VK_CONTROL) & 0x8000) ? ScrollMode::Horizontal :
+                              ScrollMode::Auto;
             int x1 = std::min(m_state->dragStart.x, m_state->dragEnd.x);
             int y1 = std::min(m_state->dragStart.y, m_state->dragEnd.y);
             int w = std::abs(m_state->dragEnd.x - m_state->dragStart.x);
@@ -2173,7 +2144,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
 
             ScrollCaptureOptions opts;
             opts.captureRect = capRect;
-            opts.mode = ScrollMode::Auto;
+            opts.mode = mode;
             opts.interactiveHoldAtBottom = true;
             opts.isUiHotZone = [](POINT pt) {
                 return ScrollCaptureOverlay::instance().isPointInControlZone(pt);
@@ -2204,7 +2175,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             break;
 
         case ToolbarCommand::QuickSave:
-            triggerQuickSave();
+            if (resolveToolbarCompletionAction(button.command, false) == CaptureCompletionAction::SaveAs)
+                triggerSaveSelectionAs(m_hwnd);
+            else triggerQuickSave();
             break;
 
         case ToolbarCommand::Confirm:
@@ -2651,6 +2624,15 @@ void CaptureInput::openDropdownMenu(DropdownType type, const D2D1_RECT_F& anchor
 
 void CaptureInput::commitDropdownSelection(DropdownType type, int id) {
     if (!m_state) return;
+    if (type==DropdownType::RecordMoreSettings && id==9001) {
+        const auto r = m_state->primaryToolbarRect;
+        RECT anchor{LONG(r.left),LONG(r.top),LONG(r.right),LONG(r.bottom)};
+        MapWindowPoints(m_hwnd,nullptr,reinterpret_cast<POINT*>(&anchor),2);
+        closeDropdownMenu(*m_state,false);
+        m_renderer->invalidate();
+        bindings::open(m_hwnd,bindings::Scope::Record,anchor);
+        return;
+    }
     tools3000::capture::commitDropdownSelection(*m_state, type, id);
     if (m_renderer) {
         if ((type == DropdownType::MagnifierCalloutStyle ||

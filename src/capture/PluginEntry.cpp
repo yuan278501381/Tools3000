@@ -20,6 +20,7 @@
 #include "capture/ScreenCapture.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/ScreenRecorder.h"
+#include "capture/RecordEncoderPolicy.h"
 #include "capture/WgcWindowCaptureBackend.h"
 #include "capture/RecordingEnvironmentGuard.h"
 #include "capture/RecordingIndicator.h"
@@ -2261,6 +2262,7 @@ public:
                 {"gifShowProgressBar", config.get<bool>("/recording/gifShowProgressBar", false)},
                 {"gifLoopCount", std::clamp(config.get<int>("/recording/gifLoopCount", 0), -1, 100)},
                 {"experimentalGpuEncoding", config.get<bool>("/recording/experimentalGpuEncoding", false)},
+                {"encoderMode", config.get<std::string>("/recording/encoderMode", "auto")},
                 {"voiceEnhance", config.get<bool>("/recording/voiceEnhance", true)},
                 {"hideDesktopIcons", config.get<bool>("/recording/hideDesktopIcons", false)},
                 {"hideTaskbar", config.get<bool>("/recording/hideTaskbar", false)},
@@ -2359,6 +2361,7 @@ public:
 
         mb.registerHandler("recording.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
             static const std::unordered_set<std::string> formats = {"mp4_h264", "mp4_h265", "webm_vp9", "gif"};
+            static const std::unordered_set<std::string> encoderModes = {"auto", "hardware", "software"};
             static const std::unordered_set<int> countdowns = {0, 3, 5, 10};
             if (!params.is_object() || params.empty()) return {{"success", false}, {"error", "no settings supplied"}};
             auto curStudioWm = tools3000::capture::WatermarkRenderer::loadStudioWatermarkConfig();
@@ -2368,6 +2371,8 @@ public:
             for (const auto& [key, value] : params.items()) {
                 if (key == "format" && (!value.is_string() || !formats.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid recording format"}};
+                if (key == "encoderMode" && (!value.is_string() || !encoderModes.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid encoderMode"}};
                 if (key == "fps" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 120))
                     return {{"success", false}, {"error", "fps must be between 1 and 120"}};
                 if (key == "bitrate" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 100))
@@ -2500,7 +2505,7 @@ public:
                      key == "studioCursorHalo" || key == "gifShowProgressBar") &&
                     !value.is_boolean())
                     return {{"success", false}, {"error", key + " must be boolean"}};
-                if (key != "format" && key != "fps" && key != "bitrate" && key != "saveDirectory" &&
+                if (key != "format" && key != "encoderMode" && key != "fps" && key != "bitrate" && key != "saveDirectory" &&
                     key != "countdownSeconds" && key != "gifShowProgressBar" && key != "gifLoopCount" &&
                     key != "includeCursor" && key != "showClickEffects" &&
                     key != "showClickZoom" && key != "includeKeycast" &&
@@ -2570,6 +2575,11 @@ public:
                 });
             }
             return {{"success", saved}, {"error", saved ? "" : "failed to persist settings"}};
+        });
+
+        mb.registerHandler("recording.resetEncoderCache", [](const nlohmann::json&) -> nlohmann::json {
+            tools3000::capture::RecordEncoderProbeCache::instance().clearAll();
+            return {{"success", true}};
         });
 
         mb.registerHandler("ocr.getSettings", [](const nlohmann::json&) -> nlohmann::json {

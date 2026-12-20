@@ -140,6 +140,12 @@
     "aiResponseExample": "라이프사이클 종료 지점(콜드 패스)에서 WinUtils::trimWorkingSet()을 일괄 호출하고 무거운 리소스는 지연 초기화하는 것을 권장합니다."
   },
   "general": {
+    "regionPreference": "지역 설정",
+    "regionDescription": "번역 서비스 추천 순서와 검색 예시를 변경합니다. 설정한 서비스는 유지됩니다.",
+    "regionAuto": "시스템 지역",
+    "regionGlobal": "전 세계",
+    "regionChina": "중국 본토",
+    "regionJapan": "일본",
     "title": "일반 설정",
     "behavior": "시스템 동작",
     "autoStart": "Windows 시작 시 자동 실행",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "{{count}}개 앱 제외됨: {{apps}} (클릭하여 편집)"
   },
   "search": {
+    "batchTitle": "일괄 이름 바꾸기",
+    "batchHint": "한 줄에 이름 하나씩 입력하거나 Excel에서 붙여넣으세요. 원래 확장자는 유지됩니다.",
+    "batchInvalid": "빈 줄이나 잘못된 이름, 중복을 확인하세요.",
+    "selectionLimit": "불러온 파일을 최대 512개까지 선택하세요.",
+    "confirmRecycle": "이 항목을 휴지통으로 이동할까요?",
+    "recycled": "휴지통으로 이동했습니다",
+    "recycleFailed": "휴지통으로 이동할 수 없습니다. 파일 탐색기에서 확인하세요.",
     "title": "초고속 파일 검색",
     "placeholder": "파일명, 와일드카드(*.txt), ext:png 또는 키워드 입력... [본문 검색은 content:]",
     "serviceUnavailable": "파일 색인 서비스를 사용할 수 없습니다. 초고속 검색을 복구하려면 Tools3000을 복구하거나 재설치해 주세요.",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "자동 (고해상도 스마트)",
     "cap_copy_drop_file_title": "스크린샷 복사 시 이미지 파일 형식(CF_HDROP)도 함께 포함",
     "search_empty_index_status": "인덱스가 비어 있음 (0개 항목) · F5를 눌러 다시 빌드",
-    "system_update_signature_invalid": "설치 프로그램의 디지털 서명 확인에 실패했습니다(이전 버전에서 인증서가 변경된 업그레이드 시 흔히 발생). 오른쪽의 '게시 페이지 열기'를 클릭하여 수동으로 다운로드해 한 번 덮어쓰기 설치해 주세요. 모든 개인 설정은 그대로 유지됩니다."
+    "system_update_signature_invalid": "설치 프로그램의 디지털 서명 확인에 실패했습니다(이전 버전에서 인증서가 변경된 업그레이드 시 흔히 발생). 오른쪽의 '게시 페이지 열기'를 클릭하여 수동으로 다운로드해 한 번 덮어쓰기 설치해 주세요. 모든 개인 설정은 그대로 유지됩니다.",
+    "search_excluded_drives_chip": "제외됨 {{drives}}",
+    "search_file_not_found_notice": "파일을 찾을 수 없거나 이동되었습니다: {{name}}",
+    "search_reveal_failed_notice": "파일 위치를 표시하지 못했습니다: {{name}}",
+    "search_open_failed_notice": "파일을 열지 못했습니다: {{name}}",
+    "rec_encoder_policy_title": "비디오 인코더 정책",
+    "rec_encoder_policy_desc": "하드웨어 가속을 자동 우선 적용하고 지연 시 기억하여 건너뜁니다. 소프트웨어 전용은 즉시 시작됩니다",
+    "rec_encoder_mode_auto": "자동(권장)",
+    "rec_encoder_mode_hardware": "하드웨어 전용",
+    "rec_encoder_mode_software": "소프트웨어 전용",
+    "rec_encoder_mode_switched": "인코더 정책이 변경되었습니다",
+    "rec_encoder_reset_cache_btn": "하드웨어 인코더 다시 감지",
+    "rec_encoder_reset_cache_toast": "인코더 캐시를 지웠습니다. 다음 녹화 시 다시 감지합니다",
+    "rec_encoder_h265_note": "안내: MP4 (H.265)는 GPU 하드웨어 인코딩이 필요하며 내장 소프트웨어 인코더는 libx264 (H.264)입니다"
   },
   "workflows": {
     "hero_title": "슈퍼 패널 및 빠른 동작",

@@ -140,6 +140,12 @@
     "aiResponseExample": "建议在生命周期终点（冷路径）统一触发 WinUtils::trimWorkingSet()，并对重型资源采取惰性加载。"
   },
   "general": {
+    "regionPreference": "地区偏好",
+    "regionDescription": "调整翻译服务推荐顺序和搜索示例，保留已配置的服务",
+    "regionAuto": "跟随系统地区",
+    "regionGlobal": "全球通用",
+    "regionChina": "中国大陆",
+    "regionJapan": "日本",
     "title": "通用设置",
     "behavior": "系统行为",
     "autoStart": "开机自启动",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "已避让 {{count}} 个应用：{{apps}}（点击编辑）"
   },
   "search": {
+    "batchTitle": "批量重命名",
+    "batchHint": "每行一个名称，可从 Excel 粘贴。自动保留原扩展名。",
+    "batchInvalid": "请检查空行、无效名称或重复名称。",
+    "selectionLimit": "请选择已加载的文件，每次最多 512 个。",
+    "confirmRecycle": "将以下项目移入回收站吗？",
+    "recycled": "已移入回收站",
+    "recycleFailed": "无法移入回收站，请在资源管理器中检查。",
     "title": "快速文件搜索",
     "placeholder": "搜索文件名、通配符 (*.txt)、扩展名 (ext:png) 或拼音... [输入 content: 搜内容]",
     "serviceUnavailable": "文件索引服务暂不可用，请修复或重新安装 Tools3000 以恢复极速搜索。",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "智能高分屏自适应",
     "cap_copy_drop_file_title": "复制截图时同时附带图片文件格式 (CF_HDROP)",
     "search_empty_index_status": "索引为空 (0 项) · 按 F5 重建",
-    "system_update_signature_invalid": "安装包数字签名校验未通过（常见于旧版跨证书升级），请点击右侧「打开发布页」手动下载覆盖安装一次，所有个人配置将完整保留。"
+    "system_update_signature_invalid": "安装包数字签名校验未通过（常见于旧版跨证书升级），请点击右侧「打开发布页」手动下载覆盖安装一次，所有个人配置将完整保留。",
+    "search_excluded_drives_chip": "已排除 {{drives}}",
+    "search_file_not_found_notice": "文件不存在或已被移动：{{name}}",
+    "search_reveal_failed_notice": "定位文件失败：{{name}}",
+    "search_open_failed_notice": "打开文件失败：{{name}}",
+    "rec_encoder_policy_title": "视频编码器策略",
+    "rec_encoder_policy_desc": "自动优先硬件加速并在异常时记忆跳过；仅软件可实现零等待秒开",
+    "rec_encoder_mode_auto": "自动（推荐）",
+    "rec_encoder_mode_hardware": "仅硬件",
+    "rec_encoder_mode_software": "仅软件",
+    "rec_encoder_mode_switched": "已切换编码器策略",
+    "rec_encoder_reset_cache_btn": "重新检测硬件编码器",
+    "rec_encoder_reset_cache_toast": "已清除编码器缓存，下次录屏将重新检测",
+    "rec_encoder_h265_note": "提示：MP4 (H.265) 需显卡硬件编码支持；当前内置软编为 libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "超级面板与快捷动作",

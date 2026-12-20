@@ -363,6 +363,7 @@ void CaptureInput::ensureCursorVisible() {
 }
 
 void CaptureInput::updateHoverCursor(POINT point) {
+    if (updateCollageHoverCursor(point)) return;
     if (m_state->toolbarCustomizer.visible) {
         ensureCursorVisible();
         SetCursor(LoadCursorW(nullptr, toolbarPanelCursor(m_state->toolbarCustomizer, point)));
@@ -529,6 +530,9 @@ void CaptureInput::updateHoverCursor(POINT point) {
         // 必须优先显示拉伸光标；若光标正直接命中当前激活矩形标注的内角圆角手柄，则让位给激活图元圆角手柄。
         const float markupHandleScale = m_state->resolveMarkupHandleScale();
         const bool inSelection = isPointInSelection(point);
+        if (!cur && !inSelection && m_state->collage.ctrlHeld && m_state->canStartCollage()) {
+            cur = getBeautifulCrosshairCursor(curDpi);
+        }
         const auto selRectF = currentSelectionRect();
         const auto rawDocPt = m_state->screenToDoc(static_cast<float>(point.x), static_cast<float>(point.y));
         const cv::Point rawLocal(
@@ -1026,7 +1030,7 @@ void CaptureInput::completeToolbarButtonPress(HWND hwnd, POINT releasePt) {
                 m_state->lastTerminalToolbarTriggerTick = GetTickCount();
                 m_state->lastTerminalToolbarCommand = snap.button.command;
             }
-            executeToolbarCommand(snap.button);
+            executeToolbarCommand(snap.button, true);
             if (snap.isSubmenu && m_renderer) m_renderer->invalidate();
         }
     } else if (m_renderer) {
@@ -1972,7 +1976,7 @@ void CaptureInput::finishMarkup(POINT point) {
             if (elem) {
                 elem->fill = m_state->currentFillMode;
                 elem->thickness = static_cast<float>(m_state->currentStrokeWidth);
-                elem->lineStyle = m_state->currentLineStyle;
+                elem->numberSizeScale = m_state->currentNumberSizeScale; elem->lineStyle = m_state->currentLineStyle;
                 float dist = static_cast<float>(std::hypot(end.x - start.x, end.y - start.y));
                 if (dist >= 10.0f * currentDpiScale) {
                     elem->hasLeaderArrow = true;
@@ -3043,6 +3047,9 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
          msg == WM_RBUTTONUP || msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN ||
          msg == WM_CHAR || msg == WM_IME_COMPOSITION || msg == WM_IME_ENDCOMPOSITION);
     ScopedImeSync imeSyncGuard{trackImeTransition ? this : nullptr, hwnd};
+    if (m_state->collage.active() && handleCollageMessage(hwnd, msg, wParam, lParam))
+        return msg == WM_SETCURSOR ? TRUE : 0;
+    handleCollageKeyTransition(msg, wParam);
 
     switch (msg) {
         case WM_CAPTURE_ELEMENT_REFINED:
