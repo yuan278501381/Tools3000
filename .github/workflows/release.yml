@@ -736,8 +736,15 @@ jobs:
             ) -join "`n"
             git commit -m $CommitMsg
             if ($LASTEXITCODE -ne 0) { throw "Failed to commit cloud-signed manifest updates" }
-            git pull --rebase origin main
-            if ($LASTEXITCODE -ne 0) { throw "Failed to rebase manifest commit onto origin/main" }
+            git fetch origin main
+            if ($LASTEXITCODE -ne 0) { throw "Failed to fetch origin/main before pushing manifest commit" }
+            git merge-base --is-ancestor origin/main HEAD 2>$null
+            $CanFastForwardPush = ($LASTEXITCODE -eq 0)
+            $global:LASTEXITCODE = 0
+            if (-not $CanFastForwardPush) {
+              git pull --rebase --autostash origin main
+              if ($LASTEXITCODE -ne 0) { throw "Failed to rebase manifest commit onto origin/main" }
+            }
             git push origin HEAD:main
             if ($LASTEXITCODE -ne 0) { throw "Failed to push manifest commit to origin/main" }
             Write-Host "[OK] Pushed cloud-signed manifests and integrity table back to origin/main." -ForegroundColor Green
