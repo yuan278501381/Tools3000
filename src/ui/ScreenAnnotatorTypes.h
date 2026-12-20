@@ -35,6 +35,9 @@ inline constexpr const char* kScreenAnnotatorConfigPrefix = "/screenAnnotator";
 inline constexpr float kAnnotatorMinStrokeWidth = 2.0f;
 inline constexpr float kAnnotatorMaxStrokeWidth = 24.0f;
 inline constexpr float kAnnotatorDefaultStrokeWidth = 4.0f;
+inline constexpr float kAnnotatorMinFontSize = 14.0f;
+inline constexpr float kAnnotatorMaxFontSize = 72.0f;
+inline constexpr float kAnnotatorDefaultFontSize = 26.0f;
 inline constexpr float kAnnotatorDefaultHighlighterOpacity = 0.36f;
 inline constexpr float kAnnotatorMinHighlighterOpacity = 0.15f;
 inline constexpr float kAnnotatorMaxHighlighterOpacity = 0.75f;
@@ -49,7 +52,7 @@ inline constexpr size_t kAnnotatorMaxHistoryDepth = 128;
 inline constexpr size_t kAnnotatorMaxStrokePoints = 16384;
 inline constexpr float kAnnotatorPi = 3.14159265358979323846f;
 
-/// 画板 7 大工具枚举（顺序对应快捷键 1~7）
+/// 画板 8 大工具枚举（顺序对应快捷键 1~8；非编辑态另支持 T 键秒切文本备注）
 enum class AnnotatorTool : uint8_t {
     Pen = 0,          // 1: 自由手写画笔（支持平滑曲线与压感笔锋）
     Highlighter = 1,  // 2: 半透明荧光笔
@@ -57,10 +60,11 @@ enum class AnnotatorTool : uint8_t {
     Arrow = 3,        // 4: 现代精工矢量箭头（Shift 吸附 45°）
     Rect = 4,         // 5: 矩形（Shift 锁定正方形）
     Ellipse = 5,      // 6: 椭圆（Shift 锁定正圆）
-    Eraser = 6,       // 7: 对象级精准橡皮擦（支持撤销）
+    Text = 6,         // 7 / T: 文本备注（高反差矢量描边字幕 + 中文 IME 跟随 + 拖拽/双击重编辑）
+    Eraser = 7,       // 8: 对象级精准橡皮擦（支持撤销）
 };
 
-inline constexpr size_t kAnnotatorToolCount = 7;
+inline constexpr size_t kAnnotatorToolCount = 8;
 
 /// 画板运行态枚举
 enum class AnnotatorMode : uint8_t {
@@ -75,6 +79,7 @@ struct ScreenAnnotatorSettings {
     std::string defaultTool = "pen";
     std::string defaultColor = "#EF4444";
     float defaultStrokeWidth = kAnnotatorDefaultStrokeWidth;
+    float defaultFontSize = kAnnotatorDefaultFontSize;
     float highlighterOpacity = kAnnotatorDefaultHighlighterOpacity;
     std::string exitBehavior = "clear";  // "clear" | "keep"
     bool enablePenPressure = true;
@@ -142,14 +147,18 @@ struct AnnotatorIntRect {
     }
 };
 
-/// 单个矢量标注图元
+/// 单个矢量标注图元（含文本备注图元：points[0]=左上锚点, points[1]=布局测量右下角）
 struct AnnotatorStroke {
     uint64_t id = 0;
     AnnotatorTool tool = AnnotatorTool::Pen;
     AnnotatorColorF color{};
     float strokeWidth = kAnnotatorDefaultStrokeWidth;
+    float fontSize = kAnnotatorDefaultFontSize;
     bool variableWidth = false;  // 仅数位板压感开启且有效时置 true
     std::vector<AnnotatorPoint> points;
+    std::string text;            // UTF-8 文本备注正文（仅 tool == AnnotatorTool::Text 有效）
+
+    constexpr bool isText() const noexcept { return tool == AnnotatorTool::Text; }
 };
 
 /// 三次贝塞尔曲线段（用于 Catmull-Rom 平滑矢量渲染）
@@ -181,6 +190,7 @@ inline constexpr const char* annotatorToolToString(AnnotatorTool tool) noexcept 
         case AnnotatorTool::Arrow:       return "arrow";
         case AnnotatorTool::Rect:        return "rect";
         case AnnotatorTool::Ellipse:     return "ellipse";
+        case AnnotatorTool::Text:        return "text";
         case AnnotatorTool::Eraser:      return "eraser";
         default:                         return "pen";
     }
@@ -193,6 +203,7 @@ inline AnnotatorTool annotatorToolFromString(std::string_view name) noexcept {
     if (name == "arrow") return AnnotatorTool::Arrow;
     if (name == "rect" || name == "rectangle") return AnnotatorTool::Rect;
     if (name == "ellipse" || name == "circle") return AnnotatorTool::Ellipse;
+    if (name == "text" || name == "text_note") return AnnotatorTool::Text;
     if (name == "eraser") return AnnotatorTool::Eraser;
     return AnnotatorTool::Pen;
 }
@@ -269,7 +280,8 @@ inline std::optional<AnnotatorTool> annotatorToolForShortcutVk(uint32_t vk) noex
         case '4': case 0x64: return AnnotatorTool::Arrow;        // '4' / VK_NUMPAD4
         case '5': case 0x65: return AnnotatorTool::Rect;         // '5' / VK_NUMPAD5
         case '6': case 0x66: return AnnotatorTool::Ellipse;      // '6' / VK_NUMPAD6
-        case '7': case 0x67: return AnnotatorTool::Eraser;       // '7' / VK_NUMPAD7
+        case '7': case 0x67: case 'T': return AnnotatorTool::Text;  // '7' / VK_NUMPAD7 / 'T'
+        case '8': case 0x68: return AnnotatorTool::Eraser;       // '8' / VK_NUMPAD8
         default:             return std::nullopt;
     }
 }
@@ -300,6 +312,33 @@ inline float stepAnnotatorStrokeWidthByWheel(float currentWidth, int wheelDelta)
     return stepAnnotatorStrokeWidth(currentWidth, wheelDelta > 0 ? step : -step);
 }
 
+inline float clampAnnotatorFontSize(float fontSize) noexcept {
+    if (!std::isfinite(fontSize)) {
+        return kAnnotatorDefaultFontSize;
+    }
+    return std::clamp(std::round(fontSize), kAnnotatorMinFontSize, kAnnotatorMaxFontSize);
+}
+
+inline float stepAnnotatorFontSize(float currentSize, float delta) noexcept {
+    return clampAnnotatorFontSize(currentSize + delta);
+}
+
+inline float stepAnnotatorFontSizeByWheel(float currentSize, int wheelDelta) noexcept {
+    if (wheelDelta == 0) return clampAnnotatorFontSize(currentSize);
+    const float step = (currentSize >= 40.0f) ? 4.0f : 2.0f;
+    return stepAnnotatorFontSize(currentSize, wheelDelta > 0 ? step : -step);
+}
+
+inline float cycleAnnotatorFontSizePreset(float currentSize) noexcept {
+    static constexpr std::array<float, 5> kFontPresets = {18.0f, 24.0f, 32.0f, 42.0f, 56.0f};
+    for (float v : kFontPresets) {
+        if (v > currentSize + 1.0f) {
+            return v;
+        }
+    }
+    return kFontPresets.front();
+}
+
 inline ScreenAnnotatorSettings normalizeScreenAnnotatorSettings(const ScreenAnnotatorSettings& raw) {
     ScreenAnnotatorSettings s = raw;
     s.defaultTool = annotatorToolToString(annotatorToolFromString(s.defaultTool));
@@ -309,6 +348,7 @@ inline ScreenAnnotatorSettings normalizeScreenAnnotatorSettings(const ScreenAnno
     }
     s.defaultColor = normalizeAnnotatorHexColor(s.defaultColor, "#EF4444");
     s.defaultStrokeWidth = clampAnnotatorStrokeWidth(s.defaultStrokeWidth);
+    s.defaultFontSize = clampAnnotatorFontSize(s.defaultFontSize);
     if (!std::isfinite(s.highlighterOpacity)) {
         s.highlighterOpacity = kAnnotatorDefaultHighlighterOpacity;
     }
@@ -327,6 +367,7 @@ inline nlohmann::json screenAnnotatorSettingsToJson(const ScreenAnnotatorSetting
         {"defaultTool", s.defaultTool},
         {"defaultColor", s.defaultColor},
         {"defaultStrokeWidth", s.defaultStrokeWidth},
+        {"defaultFontSize", s.defaultFontSize},
         {"highlighterOpacity", s.highlighterOpacity},
         {"exitBehavior", s.exitBehavior},
         {"enablePenPressure", s.enablePenPressure},
@@ -350,6 +391,9 @@ inline ScreenAnnotatorSettings applyScreenAnnotatorSettingsPatch(
         }
         if (patch.contains("defaultStrokeWidth") && patch["defaultStrokeWidth"].is_number()) {
             s.defaultStrokeWidth = static_cast<float>(patch["defaultStrokeWidth"].get<double>());
+        }
+        if (patch.contains("defaultFontSize") && patch["defaultFontSize"].is_number()) {
+            s.defaultFontSize = static_cast<float>(patch["defaultFontSize"].get<double>());
         }
         if (patch.contains("highlighterOpacity") && patch["highlighterOpacity"].is_number()) {
             s.highlighterOpacity = static_cast<float>(patch["highlighterOpacity"].get<double>());
@@ -557,6 +601,18 @@ inline AnnotatorRectF computeStrokeBounds(const AnnotatorStroke& stroke) noexcep
     if (stroke.points.empty()) {
         return AnnotatorRectF{};
     }
+    if (stroke.tool == AnnotatorTool::Text) {
+        const float x0 = stroke.points[0].x;
+        const float y0 = stroke.points[0].y;
+        float x1 = x0 + (std::max)(24.0f, stroke.fontSize * 1.4f);
+        float y1 = y0 + (std::max)(24.0f, stroke.fontSize * 1.35f);
+        if (stroke.points.size() >= 2) {
+            x1 = (std::max)(x0 + 16.0f, stroke.points[1].x);
+            y1 = (std::max)(y0 + 16.0f, stroke.points[1].y);
+        }
+        const float pad = 4.0f;
+        return AnnotatorRectF{x0 - pad, y0 - pad, x1 + pad, y1 + pad};
+    }
     float minX = stroke.points[0].x;
     float minY = stroke.points[0].y;
     float maxX = minX;
@@ -666,6 +722,10 @@ inline bool hitTestStrokePoint(const AnnotatorStroke& stroke,
             const float innerVal = (dx * dx) / (innerRx * innerRx) + (dy * dy) / (innerRy * innerRy);
             return innerVal >= 1.0f;
         }
+        case AnnotatorTool::Text: {
+            // 文本备注属于实心阅读块：落在包围盒内（含温和容差）即精准命中，便于拖拽、双击重编辑与对象级擦除
+            return bounds.contains(px, py, (std::min)(eraserRadius, 6.0f));
+        }
         default:
             return false;
     }
@@ -698,12 +758,14 @@ public:
         AddStroke = 0,
         EraseStroke = 1,
         ClearAll = 2,
+        UpdateStroke = 3,
     };
 
     struct HistoryAction {
         ActionKind kind = ActionKind::AddStroke;
         size_t index = 0;
         AnnotatorStroke stroke{};
+        AnnotatorStroke beforeStroke{};
         std::vector<AnnotatorStroke> clearedSnapshot;
     };
 
@@ -716,6 +778,43 @@ public:
         m_strokes.push_back(std::move(stroke));
         pushAction(std::move(act));
         return m_strokes.back().id;
+    }
+
+    bool updateStrokeById(uint64_t id, AnnotatorStroke updated) {
+        for (size_t i = 0; i < m_strokes.size(); ++i) {
+            if (m_strokes[i].id == id) {
+                updated.id = id;
+                HistoryAction act{};
+                act.kind = ActionKind::UpdateStroke;
+                act.index = i;
+                act.beforeStroke = m_strokes[i];
+                act.stroke = updated;
+                m_strokes[i] = std::move(updated);
+                pushAction(std::move(act));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool mutateStrokeInPlaceWithoutHistory(uint64_t id, const AnnotatorStroke& updated) {
+        for (auto& s : m_strokes) {
+            if (s.id == id) {
+                s = updated;
+                s.id = id;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::optional<AnnotatorStroke> findStrokeById(uint64_t id) const {
+        for (const auto& s : m_strokes) {
+            if (s.id == id) {
+                return s;
+            }
+        }
+        return std::nullopt;
     }
 
     bool eraseStrokeById(uint64_t id) {
@@ -740,6 +839,17 @@ public:
         for (size_t rev = m_strokes.size(); rev > 0; --rev) {
             const auto& stroke = m_strokes[rev - 1];
             if (hitTestStrokeSegment(stroke, fromPt, toPt, eraserRadius)) {
+                return stroke.id;
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// 查找屏幕点命中的最顶层文本备注图元 ID（自顶向下搜索）
+    std::optional<uint64_t> findTopmostHitTextStroke(float x, float y, float pad = 4.0f) const noexcept {
+        for (size_t rev = m_strokes.size(); rev > 0; --rev) {
+            const auto& stroke = m_strokes[rev - 1];
+            if (stroke.tool == AnnotatorTool::Text && hitTestStrokePoint(stroke, x, y, pad)) {
                 return stroke.id;
             }
         }
@@ -795,6 +905,14 @@ public:
                 m_strokes = act.clearedSnapshot;
                 break;
             }
+            case ActionKind::UpdateStroke: {
+                auto it = std::find_if(m_strokes.begin(), m_strokes.end(),
+                                       [&](const AnnotatorStroke& s) { return s.id == act.beforeStroke.id; });
+                if (it != m_strokes.end()) {
+                    *it = act.beforeStroke;
+                }
+                break;
+            }
         }
         m_redoStack.push_back(std::move(act));
         return true;
@@ -823,6 +941,14 @@ public:
             }
             case ActionKind::ClearAll: {
                 m_strokes.clear();
+                break;
+            }
+            case ActionKind::UpdateStroke: {
+                auto it = std::find_if(m_strokes.begin(), m_strokes.end(),
+                                       [&](const AnnotatorStroke& s) { return s.id == act.stroke.id; });
+                if (it != m_strokes.end()) {
+                    *it = act.stroke;
+                }
                 break;
             }
         }
@@ -909,19 +1035,20 @@ enum class ToolbarItemKind : int {
     ToolArrow = 4,
     ToolRect = 5,
     ToolEllipse = 6,
-    ToolEraser = 7,
-    Color0 = 8,
-    Color1 = 9,
-    Color2 = 10,
-    Color3 = 11,
-    Color4 = 12,
-    Color5 = 13,
-    StrokeWidthBadge = 14,
-    TogglePassthrough = 15,
-    Undo = 16,
-    Redo = 17,
-    Clear = 18,
-    Close = 19,
+    ToolText = 7,
+    ToolEraser = 8,
+    Color0 = 9,
+    Color1 = 10,
+    Color2 = 11,
+    Color3 = 12,
+    Color4 = 13,
+    Color5 = 14,
+    StrokeWidthBadge = 15,
+    TogglePassthrough = 16,
+    Undo = 17,
+    Redo = 18,
+    Clear = 19,
+    Close = 20,
 };
 
 struct AnnotatorToolbarLayout {
@@ -930,7 +1057,7 @@ struct AnnotatorToolbarLayout {
     float cornerRadius = 14.0f;
     AnnotatorRectF capsuleRect{};
     AnnotatorRectF gripRect{};
-    std::array<AnnotatorRectF, 7> toolRects{};
+    std::array<AnnotatorRectF, kAnnotatorToolCount> toolRects{};
     std::array<AnnotatorRectF, 6> colorRects{};
     AnnotatorRectF widthBadgeRect{};
     AnnotatorRectF passthroughRect{};

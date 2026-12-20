@@ -10328,7 +10328,10 @@
     "search_0518": "Pokaż przypięte wyszukiwania na stronie startowej",
     "search_0519": "Wyświetlaj przypięte wyszukiwania na stronie startowej, gdy pole jest puste",
     "search_0520": "Pokaż historię wyszukiwania na stronie startowej",
-    "search_0521": "Wyświetlaj ostatnią historię wyszukiwania na stronie startowej, gdy pole jest puste"
+    "search_0521": "Wyświetlaj ostatnią historię wyszukiwania na stronie startowej, gdy pole jest puste",
+    "annotatorTextNote": "Notatka tekstowa",
+    "annotatorDefaultFontSize": "Domyślny rozmiar tekstu",
+    "annotatorDefaultFontSizeSet": "Ustawiono domyślny rozmiar tekstu na {{px}}px"
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",
