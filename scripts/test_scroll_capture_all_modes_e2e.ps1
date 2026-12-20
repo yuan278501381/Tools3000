@@ -65,6 +65,7 @@ public sealed class ScrollTargetCanvasForm : Form {
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         Bounds = new Rectangle(180, 120, 620, 440);
+        TopMost = true;
         Text = "Tools3000_ScrollTargetCanvas";
 
         // 构造 1600x1600 高纹理 2D 网格文档（含唯一编号色块与文字行，绝无重复纯白区）
@@ -360,8 +361,13 @@ function Invoke-ScrollModeSession {
     [System.IO.File]::WriteAllText((Join-Path $cfgDir "config.json"), $cfg, [System.Text.UTF8Encoding]::new($false))
 
     $canvasForm.ResetScroll()
-    [void][ScrollE2ENative]::SetForegroundWindow($canvasForm.Handle)
-    Pump-Sleep 150
+    $canvasForm.TopMost = $true
+    $canvasForm.BringToFront()
+    # 真实左键点击靶窗中心以取得系统前台焦点并确保不被普通桌面窗口遮挡（TopMost 截图/长截图覆盖层后起自然置顶于靶窗之上）
+    [void][ScrollE2ENative]::SetCursorPos($canvasForm.Left + 280, $canvasForm.Top + 200)
+    Pump-Sleep 60
+    [ScrollE2ENative]::SendRealLeftClick()
+    Pump-Sleep 120
 
     $proc = $null
     try {
@@ -456,12 +462,13 @@ function Invoke-ScrollModeSession {
             throw "[$ModeLabel] 长截图覆盖层 Tools3000_ScrollCaptureOverlay 未出现！日志尾部:`n$tail"
         }
 
-        # 将鼠标移入靶窗内以便滚轮/平移直接作用于靶窗
+        # 将靶窗重新前置并把鼠标移入靶窗内，确保自动/手动滚轮与平移 100% 精准命中靶窗
         [void][ScrollE2ENative]::SetCursorPos($canvasForm.Left + 280, $canvasForm.Top + 200)
-        Pump-Sleep 260
+        Pump-Sleep 280
 
         # 执行各模式真实滚动/平移驱动
         & $DriveAction
+        Write-Host "[INFO] [$ModeLabel] 靶窗滚动/平移终态: Offset=($($canvasForm.OffsetX), $($canvasForm.OffsetY))" -ForegroundColor Gray
 
         Pump-Sleep 350
         # 按 Enter 完成长截图交付（触发落盘 PNG）
@@ -510,7 +517,7 @@ try {
 
     # 1. 纵向自动滚动（验证引擎自动注入滚轮驱动靶窗向下拼接）
     Invoke-ScrollModeSession -ModeLabel "VerticalAuto" -ScrollAutoStart $true -ModifierVk 0 -MinExpectedWidth 500 -MinExpectedHeight 520 -DriveAction {
-        Pump-Sleep 1400
+        Pump-Sleep 1900
     }
 
     # 2. 纵向手动滚动（回归锁死 0 帧 P0 Bug：ScrollMode::Manual 必须拉起后台抓帧线程，用户手动滚轮持续扩高）
