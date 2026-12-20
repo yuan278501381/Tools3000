@@ -43,6 +43,8 @@ public:
         D2D1_COLOR_F textSecondary{};
         D2D1_COLOR_F mutedText{};
         D2D1_COLOR_F textMuted{};
+        D2D1_COLOR_F iconDefault{};
+        D2D1_COLOR_F iconHover{};
         D2D1_COLOR_F divider{};
         D2D1_COLOR_F hoverBg{};
         D2D1_COLOR_F pressBg{};
@@ -68,10 +70,31 @@ public:
     /// 返回带透明度的 D2D 强调色
     static D2D1_COLOR_F effectiveAccentColor(float alpha = 1.0f) noexcept;
 
+    /// 截屏画布实时毛玻璃背景上下文（零侵入传递已缓存的高斯模糊背景图供所有浮岛共享折射）
+    struct GlassBackdropContext {
+        ID2D1Factory* factory = nullptr;
+        ID2D1Bitmap* blurredBitmap = nullptr;
+        D2D1_SIZE_F canvasSize{};
+    };
+
+    /// RAII 作用域：在一次截屏渲染帧内自动为所有 FloatingGlassBar 浮岛激活真毛玻璃折射
+    class ScopedGlassBackdrop {
+    public:
+        explicit ScopedGlassBackdrop(const GlassBackdropContext* context) noexcept
+            : m_previous(exchangeGlassBackdrop(context)) {}
+        ~ScopedGlassBackdrop() { exchangeGlassBackdrop(m_previous); }
+        ScopedGlassBackdrop(const ScopedGlassBackdrop&) = delete;
+        ScopedGlassBackdrop& operator=(const ScopedGlassBackdrop&) = delete;
+
+    private:
+        const GlassBackdropContext* m_previous = nullptr;
+    };
+
     /// 解析当前全套动态微晶调色板（雪瓷白 / 黑曜石玻璃 + 用户强调色）
     static ThemePalette resolveThemePalette() noexcept;
     // Only scoped UI draws may override the sRGB palette. Image pixels never use it.
     static const ThemePalette* exchangeDisplayPalette(const ThemePalette* palette) noexcept;
+    static const GlassBackdropContext* exchangeGlassBackdrop(const GlassBackdropContext* context) noexcept;
     static ThemePalette resolveThemePalette(bool isDark) noexcept;
 
     // Direct2D overlays use a tinted surface; never blur the captured image itself.

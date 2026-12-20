@@ -402,17 +402,46 @@ void renderToolbarCustomizerPopover(
     };
     auto paper = pal.panelBg;
     paper.a = 1.f;
-    auto surface = brush(paper);
     auto textPrimary = brush(pal.primaryText);
+    auto iconNormal = brush(pal.iconDefault);
+    auto iconHot = brush(pal.iconHover);
     auto secondary = brush(pal.secondaryText);
+    auto mutedBrush = brush(pal.mutedText);
     auto accentBrush = brush(pal.accentText);
     auto hover = brush(pal.hoverBg);
     auto divider = brush(pal.divider);
     auto grip = brush(pal.gripDotIdle);
-    auto selected = brush(isDark ? D2D1::ColorF(0x454752u) : D2D1::ColorF(0xFFFFFFu));
-    if (!surface || !textPrimary || !secondary || !accentBrush || !hover || !divider || !grip || !selected) return;
+    auto selected = brush(isDark ? D2D1::ColorF(54.f / 255.f, 59.f / 255.f, 72.f / 255.f, 0.96f)
+                                 : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+    auto segTrackBg = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f)
+                                   : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.055f));
+    auto segTrackRim = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
+                                    : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.08f));
+    auto segActiveShadow = brush(isDark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.30f)
+                                        : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.09f));
+    auto cardBg = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.042f)
+                               : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.032f));
+    auto cardRim = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.072f)
+                                : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.058f));
+    auto checkBadgeBg = brush(isDark ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.24f)
+                                     : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.14f));
+    auto checkBadgeRim = brush(isDark ? D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.38f)
+                                      : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.24f));
+    auto hiddenRingBrush = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f)
+                                        : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.16f));
+    auto editPillBg = brush(isDark ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.15f)
+                                   : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.095f));
+    auto editPillHoverBg = brush(isDark ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.24f)
+                                        : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.16f));
+    auto editPillRim = brush(isDark ? D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.30f)
+                                    : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.22f));
+    if (!textPrimary || !iconNormal || !iconHot || !secondary || !mutedBrush || !accentBrush ||
+        !hover || !divider || !grip || !selected) return;
     auto fill = [&](D2D1_RECT_F r, float radius, ID2D1Brush* b) {
         rt->FillRoundedRectangle(D2D1::RoundedRect(r, radius * scale, radius * scale), b);
+    };
+    auto stroke = [&](D2D1_RECT_F r, float radius, ID2D1Brush* b, float w = 0.9f) {
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(r, radius * scale, radius * scale), b, w * scale);
     };
     auto label = [&](const std::wstring& str, D2D1_RECT_F r, ID2D1SolidColorBrush* ink,
                      DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -441,15 +470,15 @@ void renderToolbarCustomizerPopover(
         rt->DrawLine({header.left + inset, snapped}, {header.right - inset, snapped}, divider.Get(), 1.f);
     };
 
-    FloatingGlassBar::drawGlassPanel(rt, panel, 12.f * scale, isDark, scale);
-    fill(panel, 12.f, surface.Get());
+    // 真正透光的现代毛玻璃底板（移除此前覆写毛玻璃的 100% 实心底涂）
+    FloatingGlassBar::drawGlassPanel(rt, panel, 14.f * scale, isDark, scale);
     const std::wstring customize = core::trWCstrFor(
         isZh, L"自定义工具栏 & 快捷键", L"Customize Toolbar & Shortcuts");
     const auto hintState = loadCaptureToolbarDiscoveryHintState();
     const bool showCustomizeDot = CaptureToolbarDiscoveryHintPolicy::shouldShowCustomizeEntryDot(hintState);
     const bool showShortcutsDot = CaptureToolbarDiscoveryHintPolicy::shouldShowEditShortcutsDot(hintState);
     D2D1_COLOR_F softAccentBg = pal.accent;
-    softAccentBg.a = isDark ? 0.14f : 0.08f;
+    softAccentBg.a = isDark ? 0.15f : 0.09f;
     auto softAccentBrush = brush(softAccentBg);
     const auto titleRight = cz.more ? cz.closeBtnRect.left : cz.presetRects.front().left - 10.f * scale;
     const bool scrollHint = cz.more && cz.hoveredRow >= 0 &&
@@ -458,22 +487,22 @@ void renderToolbarCustomizerPopover(
           cz.more ? core::trWCstrFor(isZh, L"更多工具", L"More tools") : customize,
           {header.left + inset, header.top, titleRight, header.bottom},
           textPrimary.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, scrollHint ? textFormat : titleFormat);
-    if (cz.hoveredClose) fill(cz.closeBtnRect, 6.f, hover.Get());
+    if (cz.hoveredClose) fill(cz.closeBtnRect, 7.f, hover.Get());
     icon(CaptureIconId::ActionCancel, (cz.closeBtnRect.left + cz.closeBtnRect.right) / 2,
-         (header.top + header.bottom) / 2, 25.f, secondary.Get());
+         (header.top + header.bottom) / 2, 24.f, cz.hoveredClose ? iconHot.Get() : secondary.Get());
 
     const float footerY = panel.bottom - 38.f * scale;
     rule(footerY - 4.f * scale);
     if (cz.more) {
         const auto& edit = cz.editRect;
         if (cz.hoveredEdit) {
-            fill(edit, 6.f, hover.Get());
+            fill(edit, 8.f, hover.Get());
         } else if (showCustomizeDot && softAccentBrush) {
-            fill(edit, 6.f, softAccentBrush.Get());
+            fill(edit, 8.f, softAccentBrush.Get());
         }
         const float cy = (edit.top + edit.bottom) / 2;
-        icon(CaptureIconId::PropTextStyleMenu, edit.left + 16.f * scale, cy, 27.f,
-             showCustomizeDot ? accentBrush.Get() : secondary.Get());
+        icon(CaptureIconId::PropTextStyleMenu, edit.left + 16.f * scale, cy, 26.f,
+             showCustomizeDot ? accentBrush.Get() : iconNormal.Get());
         const float labelRight = edit.right - (showCustomizeDot ? 35.f : 22.f) * scale;
         label(customize, {edit.left + 33.f * scale, edit.top, labelRight, edit.bottom},
               textPrimary.Get());
@@ -484,37 +513,73 @@ void renderToolbarCustomizerPopover(
         rt->DrawLine({x - 2.f*scale, cy - 3.f*scale}, {x + scale, cy}, secondary.Get(), 1.25f * scale);
         rt->DrawLine({x + scale, cy}, {x - 2.f*scale, cy + 3.f*scale}, secondary.Get(), 1.25f * scale);
     } else {
+        // 顶部 Apple/Linear 风格现代微凹分段预设条
         const auto& presets = cz.presetRects;
-        fill({presets[0].left - 2*scale, presets[0].top - 2*scale,
-              presets[2].right + 2*scale, presets[2].bottom + 2*scale}, 8.f, hover.Get());
+        const D2D1_RECT_F segTrackRc = {
+            presets[0].left - 2.5f * scale, presets[0].top - 2.f * scale,
+            presets[2].right + 2.5f * scale, presets[2].bottom + 2.f * scale
+        };
+        if (segTrackBg) fill(segTrackRc, 8.5f, segTrackBg.Get());
+        if (segTrackRim) stroke(segTrackRc, 8.5f, segTrackRim.Get(), 0.85f);
         const wchar_t* names[] = {core::trWCstrFor(isZh, L"全显", L"All"),
             core::trWCstrFor(isZh, L"标准", L"Std"), core::trWCstrFor(isZh, L"精简", L"Lite")};
         for (int i = 0; i < 3; ++i) {
             const bool active = cz.selectedPreset == i;
-            if (active || cz.hoveredPreset == i)
-                fill(presets[i], 6.f, active ? selected.Get() : hover.Get());
+            if (active) {
+                if (segActiveShadow) {
+                    fill({presets[i].left, presets[i].top + 0.9f * scale,
+                          presets[i].right, presets[i].bottom + 1.1f * scale}, 6.5f, segActiveShadow.Get());
+                }
+                fill(presets[i], 6.5f, selected.Get());
+                if (segTrackRim) stroke(presets[i], 6.5f, segTrackRim.Get(), 0.75f);
+            } else if (cz.hoveredPreset == i) {
+                fill(presets[i], 6.5f, hover.Get());
+            }
             label(names[i], presets[i], active ? accentBrush.Get() : secondary.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
         }
-        if (cz.hoveredReset) fill(cz.resetBtnRect, 6.f, hover.Get());
-        label(core::trWCstrFor(isZh, L"重置", L"Reset"), cz.resetBtnRect, secondary.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (cz.hoveredEdit) {
-            fill(cz.editRect, 6.f, hover.Get());
-        } else if (showShortcutsDot && softAccentBrush) {
-            fill(cz.editRect, 6.f, softAccentBrush.Get());
+
+        // 底部「编辑快捷键」精致微晶次级按钮胶囊 &「重置」轻按钮
+        if (cz.hoveredReset) fill(cz.resetBtnRect, 7.5f, hover.Get());
+        label(core::trWCstrFor(isZh, L"重置", L"Reset"), cz.resetBtnRect,
+              cz.hoveredReset ? textPrimary.Get() : secondary.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const D2D1_RECT_F editPillRc = {
+            cz.editRect.left, cz.editRect.top + 2.f * scale,
+            cz.editRect.right, cz.editRect.bottom - 2.f * scale
+        };
+        if (cz.hoveredEdit && editPillHoverBg) {
+            fill(editPillRc, 8.f, editPillHoverBg.Get());
+        } else if (editPillBg) {
+            fill(editPillRc, 8.f, editPillBg.Get());
         }
-        label(core::trWCstrFor(isZh,L"编辑快捷键",L"Edit shortcuts"),cz.editRect,accentBrush.Get(),DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (editPillRim) {
+            stroke(editPillRc, 8.f, editPillRim.Get(), 0.85f);
+        }
+        label(core::trWCstrFor(isZh, L"编辑快捷键", L"Edit shortcuts"), editPillRc,
+              accentBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
         if (showShortcutsDot) {
             drawToolbarDiscoveryDot(
-                rt, {cz.editRect.right - 6.0f * scale, cz.editRect.top + 6.0f * scale}, scale, pal.accent, paper);
+                rt, {editPillRc.right - 5.5f * scale, editPillRc.top + 5.5f * scale}, scale, pal.accent, paper);
         }
-        label(core::trWCstrFor(isZh,L"点击显隐 · 拖动排序",L"Click to toggle · Drag to reorder"),
-            {cz.editRect.right, footerY, cz.resetBtnRect.left, cz.resetBtnRect.bottom},secondary.Get(),DWRITE_TEXT_ALIGNMENT_CENTER);
-        const wchar_t* titles[] = {isZh?L"绘图标注":L"Annotate", isZh?L"强调与编辑":L"Effects & edits",
-            isZh?L"识别与输出":L"Capture & share"};
-        const float colWidth = (header.right-header.left+6.f*scale)/3;
-        for(int i=0;i<3;++i) {
-            const float left=header.left+i*colWidth+inset;
-            label(titles[i],{left,header.bottom+6.f*scale,left+colWidth-inset,header.bottom+28.f*scale},secondary.Get());
+        label(core::trWCstrFor(isZh, L"点击显隐 · 拖动排序", L"Click to toggle · Drag to reorder"),
+            {cz.editRect.right, footerY, cz.resetBtnRect.left, cz.resetBtnRect.bottom},
+            mutedBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        // 三列现代微圆角分组卡片底槽（消除老式白纸平铺感）
+        const wchar_t* titles[] = {isZh ? L"绘图标注" : L"Annotate",
+                                   isZh ? L"强调与编辑" : L"Effects & edits",
+                                   isZh ? L"识别与输出" : L"Capture & share"};
+        const float colGap = 6.f * scale;
+        const float colW = ((header.right - header.left) - 2.f * colGap) / 3.f;
+        const float cardTop = header.bottom + 4.f * scale;
+        const float cardBottom = footerY - 8.f * scale;
+        for (int i = 0; i < 3; ++i) {
+            const float left = header.left + static_cast<float>(i) * (colW + colGap);
+            const D2D1_RECT_F cardRc = { left, cardTop, left + colW, cardBottom };
+            if (cardBg) fill(cardRc, 10.f, cardBg.Get());
+            if (cardRim) stroke(cardRc, 10.f, cardRim.Get(), 0.85f);
+            label(titles[i], { left + 10.f * scale, cardTop + 3.f * scale, left + colW - 6.f * scale, cardTop + 24.f * scale },
+                  mutedBrush.Get());
         }
     }
 
@@ -524,7 +589,8 @@ void renderToolbarCustomizerPopover(
         const float cy = (r.top + r.bottom) / 2;
         const bool hot = item.enabled && !cz.dragging && i == cz.hoveredRow;
         const bool source = cz.dragging && i == cz.dragSourceIndex;
-        if (hot) fill(r, 7.f, hover.Get());
+        const D2D1_RECT_F rowBgRc = { r.left + 3.f * scale, r.top + 1.f * scale, r.right - 3.f * scale, r.bottom - 1.f * scale };
+        if (hot) fill(rowBgRc, 7.5f, hover.Get());
         if (cz.dragging && i == cz.dropTargetIndex) {
             const float x = i > cz.dragSourceIndex ? r.right + scale : r.left - 3.f * scale;
             fill({x, r.top + 4*scale, x + 2*scale, r.bottom - 4*scale}, 1.f, accentBrush.Get());
@@ -534,22 +600,46 @@ void renderToolbarCustomizerPopover(
         if (!cz.more && hot) {
             for (int dy = -1; dy <= 1; ++dy)
                 for (int dx : {-1, 1})
-                    rt->FillEllipse(D2D1::Ellipse({r.left + (6.f + 1.5f*dx)*scale, cy + 3.4f*dy*scale},
-                                                  .85f*scale, .85f*scale), grip.Get());
+                    rt->FillEllipse(D2D1::Ellipse({r.left + (7.5f + 1.4f*dx)*scale, cy + 3.2f*dy*scale},
+                                                  .82f*scale, .82f*scale), grip.Get());
         }
         const float iconX = r.left + (cz.more ? 16.f : 23.f) * scale;
-        auto* ink = item.hidden && !hot ? secondary.Get() : textPrimary.Get();
-        ink->SetOpacity(source || !item.enabled ? .45f : 1.f);
-        icon(iconIdForToolbarToolId(item.id), iconX, cy, 28.f, ink);
+        auto* iconInk = (item.hidden && !hot) ? mutedBrush.Get()
+                      : hot ? iconHot.Get()
+                      : iconNormal.Get();
+        auto* textInk = (item.hidden && !hot) ? secondary.Get() : textPrimary.Get();
+        const float rowOp = (source || !item.enabled) ? 0.45f : 1.0f;
+        iconInk->SetOpacity(rowOp);
+        textInk->SetOpacity(rowOp);
+        icon(iconIdForToolbarToolId(item.id), iconX, cy, 27.f, iconInk);
         label(captureToolbarToolDisplayName(item.id, isZh),
-            {iconX + 16.f*scale, r.top, cz.more ? r.right - 4*scale : item.toggleRect.left, r.bottom}, ink);
-        ink->SetOpacity(1.f);
+            {iconX + 16.f*scale, r.top, cz.more ? r.right - 4*scale : item.toggleRect.left, r.bottom}, textInk);
+        iconInk->SetOpacity(1.f);
+        textInk->SetOpacity(1.f);
         if (!cz.more) {
-            const float x = (item.toggleRect.left + item.toggleRect.right) / 2;
-            if (!item.hidden) icon(CaptureIconId::ActionConfirm, x, cy, 23.f, accentBrush.Get());
-            else if (hot) {
-                rt->DrawLine({x-4*scale, cy}, {x+4*scale, cy}, secondary.Get(), 1.35f*scale);
-                rt->DrawLine({x, cy-4*scale}, {x, cy+4*scale}, secondary.Get(), 1.35f*scale);
+            const float x = (item.toggleRect.left + item.toggleRect.right) / 2 - 2.f * scale;
+            const float badgeR = 7.8f * scale;
+            if (!item.hidden) {
+                if (checkBadgeBg) {
+                    rt->FillEllipse(D2D1::Ellipse({x, cy}, badgeR, badgeR), checkBadgeBg.Get());
+                }
+                if (checkBadgeRim) {
+                    rt->DrawEllipse(D2D1::Ellipse({x, cy}, badgeR, badgeR), checkBadgeRim.Get(), 0.85f * scale);
+                }
+                // 精致纤细矢量对勾（居中于微晶圆徽章内）
+                rt->DrawLine({x - 3.3f * scale, cy + 0.1f * scale}, {x - 0.9f * scale, cy + 2.5f * scale},
+                             accentBrush.Get(), 1.45f * scale);
+                rt->DrawLine({x - 0.9f * scale, cy + 2.5f * scale}, {x + 3.5f * scale, cy - 2.3f * scale},
+                             accentBrush.Get(), 1.45f * scale);
+            } else if (hot) {
+                if (hiddenRingBrush) {
+                    rt->DrawEllipse(D2D1::Ellipse({x, cy}, badgeR, badgeR), hiddenRingBrush.Get(), 1.0f * scale);
+                }
+                rt->DrawLine({x - 3.4f * scale, cy}, {x + 3.4f * scale, cy}, secondary.Get(), 1.35f * scale);
+                rt->DrawLine({x, cy - 3.4f * scale}, {x, cy + 3.4f * scale}, secondary.Get(), 1.35f * scale);
+            } else if (hiddenRingBrush) {
+                rt->DrawEllipse(D2D1::Ellipse({x, cy}, badgeR - 0.5f * scale, badgeR - 0.5f * scale),
+                                hiddenRingBrush.Get(), 1.0f * scale);
             }
         }
     }

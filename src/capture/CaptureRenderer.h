@@ -93,6 +93,7 @@ private:
                                       D2D1_RECT_F& outMonitorRect, D2D1_RECT_F& outWorkRect) const;
     bool rebuildBitmapTiles(const cv::Mat& bgra, D2D1_ALPHA_MODE alphaMode,
                             std::vector<BitmapTile>& tiles, int& outW, int& outH);
+    void rebuildBlurredBackdropBitmap(const cv::Mat& bgra);
     void drawTiledRegion(const std::vector<BitmapTile>& tiles, int totalW, int totalH,
                          const D2D1_RECT_F& dstRect, const D2D1_RECT_F& srcRect,
                          D2D1_BITMAP_INTERPOLATION_MODE interp, bool highQualityCubic = false);
@@ -138,6 +139,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_renderTarget;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_screenBitmap;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_blurredBackdropBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_markupCacheBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_historyBitmap;
     std::vector<BitmapTile> m_historyTiles;

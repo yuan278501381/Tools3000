@@ -28541,3 +28541,208 @@ TEST(PinMemoryGovernorTest, SilentWarmupPasteGuardDelaysAndInteractivePreemptsIm
     EXPECT_EQ(cancelledCount.load(std::memory_order_acquire), 1u);
     EXPECT_EQ(finishedCount.load(std::memory_order_acquire), 1u);
 }
+
+TEST(FloatingGlassThemePaletteTest, FrostedGlassBackdropRefractionAndModernVisualContract) {
+    using namespace tools3000::capture;
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+                            (L"tools3000_frosted_glass_cfg_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code cfgEc;
+    std::filesystem::remove_all(tempCfgDir, cfgEc);
+    std::filesystem::create_directories(tempCfgDir, cfgEc);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+    cfg.set<std::string>("/general/accentColor", "blue");
+    cfg.set<std::string>("/general/surfaceMaterial", "mica");
+
+    auto srgbToLinear = [](double c01) -> double {
+        return (c01 <= 0.04045) ? (c01 / 12.92) : std::pow((c01 + 0.055) / 1.055, 2.4);
+    };
+    auto relativeLuminance = [&](double r01, double g01, double b01) -> double {
+        return 0.2126 * srgbToLinear(r01) + 0.7152 * srgbToLinear(g01) + 0.0722 * srgbToLinear(b01);
+    };
+    auto wcagContrast = [&](const cv::Vec4b& bgBgra, const D2D1_COLOR_F& fg) -> double {
+        const double lBg = relativeLuminance(bgBgra[2] / 255.0, bgBgra[1] / 255.0, bgBgra[0] / 255.0);
+        const double lFg = relativeLuminance(fg.r, fg.g, fg.b);
+        return ((std::max)(lBg, lFg) + 0.05) / ((std::min)(lBg, lFg) + 0.05);
+    };
+
+    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
+    ASSERT_EQ(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf()), S_OK);
+    Microsoft::WRL::ComPtr<IDWriteFactory> dwFactory;
+    ASSERT_EQ(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                  reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf())), S_OK);
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcRt;
+    const D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    ASSERT_EQ(d2dFactory->CreateDCRenderTarget(&rtProps, dcRt.GetAddressOf()), S_OK);
+
+    // 构造模拟桌面背景图（左半鲜亮冰蓝渐变，右半深邃暗色编辑器 + 彩色强调块，检验真实毛玻璃折射）
+    constexpr int kW = 1080;
+    constexpr int kH = 560;
+    cv::Mat mockScreen(kH, kW, CV_8UC4);
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            if (x < kW / 2) {
+                const uint8_t b = static_cast<uint8_t>(235 - (y * 35) / kH);
+                const uint8_t g = static_cast<uint8_t>(185 - (x * 40) / (kW / 2));
+                const uint8_t r = static_cast<uint8_t>(110 + (y * 65) / kH);
+                mockScreen.at<cv::Vec4b>(y, x) = cv::Vec4b(b, g, r, 255);
+            } else {
+                mockScreen.at<cv::Vec4b>(y, x) = cv::Vec4b(34, 28, 24, 255);
+            }
+        }
+    }
+    cv::rectangle(mockScreen, cv::Rect(kW / 2 + 40, 200, 180, 90), cv::Scalar(160, 88, 52, 255), cv::FILLED);
+    cv::rectangle(mockScreen, cv::Rect(kW / 2 + 260, 120, 160, 140), cv::Scalar(148, 92, 178, 255), cv::FILLED);
+
+    cv::Mat blurred;
+    cv::GaussianBlur(mockScreen, blurred, cv::Size(0, 0), 14.0, 14.0, cv::BORDER_REPLICATE);
+
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> screenBmp, blurredBmp;
+    const auto bmpProps = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+    ASSERT_EQ(dcRt->CreateBitmap(D2D1::SizeU(kW, kH), mockScreen.data, static_cast<UINT32>(mockScreen.step[0]),
+                                 bmpProps, screenBmp.GetAddressOf()), S_OK);
+    ASSERT_EQ(dcRt->CreateBitmap(D2D1::SizeU(kW, kH), blurred.data, static_cast<UINT32>(blurred.step[0]),
+                                 bmpProps, blurredBmp.GetAddressOf()), S_OK);
+
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> textFmt, titleFmt;
+    ASSERT_EQ(dwFactory->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
+                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                          13.0f, L"zh-CN", textFmt.GetAddressOf()), S_OK);
+    ASSERT_EQ(dwFactory->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                          14.5f, L"zh-CN", titleFmt.GetAddressOf()), S_OK);
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = kW;
+    bmi.bmiHeader.biHeight = -kH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* dibBits = nullptr;
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    HBITMAP hBmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+    ReleaseDC(nullptr, screenDc);
+    ASSERT_NE(memDc, nullptr);
+    ASSERT_NE(hBmp, nullptr);
+    ASSERT_NE(dibBits, nullptr);
+    HGDIOBJ oldBmp = SelectObject(memDc, hBmp);
+    RECT bindRc{0, 0, kW, kH};
+    ASSERT_EQ(dcRt->BindDC(memDc, &bindRc), S_OK);
+
+    const char* dumpDirEnv = std::getenv("TOOLS3000_DUMP_GLASS_PREVIEW_DIR");
+
+    for (const char* themeMode : {"light", "dark"}) {
+        cfg.set<std::string>("/general/theme", themeMode);
+        const auto pal = FloatingGlassBar::resolveThemePalette();
+
+        // 1. 柔化图标对比层级契约：常态图标比纯主文更克制柔和，悬停瞬间提纯聚焦
+        const double lIconDef = relativeLuminance(pal.iconDefault.r, pal.iconDefault.g, pal.iconDefault.b);
+        const double lIconHov = relativeLuminance(pal.iconHover.r, pal.iconHover.g, pal.iconHover.b);
+        if (pal.isDark) {
+            EXPECT_LT(lIconDef, lIconHov);
+        } else {
+            EXPECT_GT(lIconDef, lIconHov);
+        }
+
+        dcRt->BeginDraw();
+        dcRt->DrawBitmap(screenBmp.Get(), D2D1::RectF(0, 0, static_cast<float>(kW), static_cast<float>(kH)));
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dimBr;
+        dcRt->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), dimBr.GetAddressOf());
+        if (dimBr) {
+            dcRt->FillRectangle(D2D1::RectF(0, 0, static_cast<float>(kW), static_cast<float>(kH)), dimBr.Get());
+        }
+
+        const FloatingGlassBar::GlassBackdropContext backdropCtx{
+            d2dFactory.Get(),
+            blurredBmp.Get(),
+            D2D1::SizeF(static_cast<float>(kW), static_cast<float>(kH)),
+        };
+        const FloatingGlassBar::ScopedGlassBackdrop scope(&backdropCtx);
+
+        // 2. 横跨左右截然不同底色的主工具栏真毛玻璃浮岛
+        const D2D1_RECT_F barRc = D2D1::RectF(140.0f, 456.0f, 940.0f, 500.0f);
+        FloatingGlassBar::drawGlassPanel(dcRt.Get(), barRc, 12.0f, pal.isDark, 1.0f);
+
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> iconBr, activeIconBr, confirmIconBr;
+        dcRt->CreateSolidColorBrush(pal.iconDefault, iconBr.GetAddressOf());
+        dcRt->CreateSolidColorBrush(pal.accentText, activeIconBr.GetAddressOf());
+        dcRt->CreateSolidColorBrush(pal.onAccent, confirmIconBr.GetAddressOf());
+
+        const CaptureIconId demoIcons[] = {
+            CaptureIconId::ToolRectangle, CaptureIconId::ToolEllipse, CaptureIconId::ToolLine,
+            CaptureIconId::ToolPen, CaptureIconId::ToolArrow, CaptureIconId::ToolText,
+            CaptureIconId::ToolNumber, CaptureIconId::ToolMosaic, CaptureIconId::ActionUndo,
+            CaptureIconId::ActionExtractText, CaptureIconId::ActionTranslate, CaptureIconId::ActionPinWindow,
+            CaptureIconId::ActionCopy, CaptureIconId::ActionQuickSave, CaptureIconId::ActionCustomizeToolbar,
+            CaptureIconId::ActionCancel
+        };
+        float x = barRc.left + 28.0f;
+        for (size_t i = 0; i < std::size(demoIcons); ++i) {
+            if (i == 7 || i == 9 || i == 14) {
+                FloatingGlassBar::drawSeparator(dcRt.Get(), x + 4.0f, barRc.top + 11.0f, barRc.bottom - 11.0f, 1.0f, pal.isDark);
+                x += 11.5f;
+            }
+            const D2D1_RECT_F bRc = D2D1::RectF(x, barRc.top + 6.0f, x + 32.0f, barRc.bottom - 6.0f);
+            if (i == 4) {
+                FloatingGlassBar::drawButtonPill(dcRt.Get(), bRc, 7.5f, false, true, false, false, 1.0f, pal.isDark);
+            } else if (i == 9) {
+                FloatingGlassBar::drawButtonPill(dcRt.Get(), bRc, 7.5f, true, false, false, false, 1.0f, pal.isDark);
+            }
+            CaptureVectorIcons::renderIcon(dcRt.Get(), d2dFactory.Get(), demoIcons[i], bRc,
+                                           (i == 4) ? activeIconBr.Get() : iconBr.Get(), 1.0f);
+            x += 34.5f;
+        }
+        const D2D1_RECT_F confirmRc = D2D1::RectF(barRc.right - 50.0f, barRc.top + 6.0f, barRc.right - 8.0f, barRc.bottom - 6.0f);
+        FloatingGlassBar::drawButtonPill(dcRt.Get(), confirmRc, 7.5f, false, false, false, true, 1.0f, pal.isDark);
+        CaptureVectorIcons::renderIcon(dcRt.Get(), d2dFactory.Get(), CaptureIconId::ActionConfirm, confirmRc, confirmIconBr.Get(), 1.0f);
+
+        // 3. 在主栏上方展开现代微卡片化「自定义工具栏 & 快捷键」真毛玻璃弹窗
+        CaptureState st{};
+        st.dpiScale = 1.0f;
+        st.toolbarLayoutScale = 1.0f;
+        st.primaryToolbarRect = barRc;
+        const D2D1_SIZE_F surf = D2D1::SizeF(static_cast<float>(kW), static_cast<float>(kH));
+        const D2D1_RECT_F vp = D2D1::RectF(0.0f, 0.0f, surf.width, surf.height);
+        openToolbarCustomizerPopover(st, D2D1::RectF(barRc.right - 120.0f, barRc.top, barRc.right - 88.0f, barRc.bottom),
+                                     surf, &vp, false);
+        renderToolbarCustomizerPopover(dcRt.Get(), d2dFactory.Get(), textFmt.Get(), st, titleFmt.Get());
+
+        ASSERT_EQ(dcRt->EndDraw(), S_OK);
+        GdiFlush();
+
+        const cv::Mat rendered(kH, kW, CV_8UC4, dibBits);
+        // 采样主栏空白区域：左侧落在冰蓝背景上方 vs 右侧落在深暗背景上方，验证真毛玻璃透色差
+        const cv::Vec4b leftGlassPx = rendered.at<cv::Vec4b>(460, 220);
+        const cv::Vec4b rightGlassPx = rendered.at<cv::Vec4b>(460, 760);
+        const int blueDiff = std::abs(static_cast<int>(leftGlassPx[0]) - static_cast<int>(rightGlassPx[0]));
+        const int greenDiff = std::abs(static_cast<int>(leftGlassPx[1]) - static_cast<int>(rightGlassPx[1]));
+        EXPECT_GE((std::max)(blueDiff, greenDiff), 10)
+            << "theme=" << themeMode << " expected live frosted glass backdrop refraction";
+
+        // WCAG 对比度红线：即便透射复杂明暗背景，文字与柔和图标仍清晰锐利
+        EXPECT_GE(wcagContrast(leftGlassPx, pal.primaryText), 7.5) << "theme=" << themeMode;
+        EXPECT_GE(wcagContrast(rightGlassPx, pal.primaryText), 7.5) << "theme=" << themeMode;
+        EXPECT_GE(wcagContrast(rightGlassPx, pal.iconDefault), 5.5) << "theme=" << themeMode;
+
+        if (dumpDirEnv && *dumpDirEnv) {
+            std::filesystem::path outDir(dumpDirEnv);
+            std::filesystem::create_directories(outDir, cfgEc);
+            cv::Mat bgr;
+            cv::cvtColor(rendered, bgr, cv::COLOR_BGRA2BGR);
+            cv::imwrite((outDir / (std::string("glass_preview_") + themeMode + ".png")).string(), bgr);
+        }
+    }
+
+    SelectObject(memDc, oldBmp);
+    DeleteObject(hBmp);
+    DeleteDC(memDc);
+    std::filesystem::remove_all(tempCfgDir, cfgEc);
+}
