@@ -1,13 +1,208 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 99,
+  "totalKnownReleases": 100,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.10",
+      "tag": "v1.7.10",
+      "kind": "patch",
+      "publishedAt": "2026-12-20T11:27:47+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.10**（以已正式发布的 **v1.7.9** 为对比基线）。本次版本重点根治了大文件库场景下的搜索索引磁盘写放大问题，全面加固截屏后立刻粘贴的剪贴板交付可靠性，升级剪贴板历史双层去重与上游划词清洗自动合并，显著削平首次手动 OCR 瞬态内存尖峰并优化预热保护窗，为 `Alt+Space` 全局搜索新增独立的「快捷方式」搜索与排序类别并优化设置入口体验，修复 Windows 11 开始菜单展开时截屏无法获焦的问题，将贴图双击折叠升级为直观的圆角截图缩略方砖，并为搜索设置与截屏工具栏/快捷键定制增加了克制的首次发现引导：",
+        "counts": {
+          "feature": 0,
+          "improvement": 6,
+          "fix": 2,
+          "total": 8
+        },
+        "sections": [
+          {
+            "title": "根治大文件库场景下搜索索引持续磁盘写放大",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 372,
+              "label": "#372 · @dsyrock"
+            },
+            "items": [
+              "**主库只读 + 轻量增量侧车落盘**：搜索服务不再每 5~20 分钟或关机时重复重写数百 MB 的整份 `Tools3000.db`，而是保持主快照只读零拷贝映射，仅将运行期新增/变更的少量增量记录写入轻量侧车 `Tools3000.db.delta`（单次写入由数百 MB 降至几十 KB ~ 几 MB），将日写入量降低数个数量级。",
+              "**自适应整理与断电容错**：根据索引体积动态拉长整库整理周期（300 MB 以上大库默认 12 小时），同时实时感知系统 NTFS 变更日志剩余窗口防止重启重扫；增量文件自带双重完整性校验，异常断电可无感安全回退。"
+            ]
+          },
+          {
+            "title": "加固截图后立即粘贴的剪贴板交付链路，根治「截图历史里有但粘贴不上」",
+            "category": "improvement",
+            "items": [
+              "**剪贴板优先交付 + 秒级归还焦点**：确认常规截图（默认纯图模式）后，优先将图像写入系统剪贴板并立刻隐藏截图覆盖层、将焦点交回目标应用，随后再完成自动落盘与截图历史入库，彻底消除截图完瞬间按 `Ctrl+V` 贴空或历史有图却贴不出的竞态。",
+              "**合规常驻剪贴板所有者与极端锁冲突自愈**：为多格式剪贴板写入引入线程级常驻隐藏所有者窗口（根治无主 `OpenClipboard(nullptr)` 违约导致的写入失稳）；对普通不透明截图不再重复构造冗余 32 位 `CF_DIBV5` 以降低 4K 瞬时内存占用；修复内置剪贴板监听旁路竞态，并在遭遇第三方软件极端死锁时自动启动有界非破坏性后台补写重试。"
+            ]
+          },
+          {
+            "title": "升级剪贴板历史双层去重，自动合并上游划词/文本清洗工具的连写重复",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 374,
+              "label": "#374 · @shantian2026"
+            },
+            "items": [
+              "**归一化内容指纹去重**：全历史去重时自动统一换行符、剥离不可见 BOM/零宽字符并忽略首尾空白差异（历史条目仍原样保留最新复制文本），避免因尾随空格/换行差异漏去重。",
+              "**650ms 短窗清洗合并**：当 Quicker 等划词增强/文本清洗工具在复制后数百毫秒内读取并自动去空格、去空行或去软回车再写回剪贴板时，Tools3000 自动将清洗后的文本就地合并至同条记录（绝不篡改已置顶条目或误伤无关短文本），告别两条相邻重复历史；粘贴队列录制模式同步就地刷新队尾预览，不产生重复排队项。"
+            ]
+          },
+          {
+            "title": "首次手动 OCR 内存尖峰大幅削峰，贴图预热保护窗与显式 OCR 拖框预热",
+            "category": "improvement",
+            "items": [
+              "**首次 OCR 内存削峰（GPU 探针健康缓存 + 编译后 2 秒即时软修剪）**：持久化记录已通过硬件自检的 DirectML 显卡/驱动/模型签名凭据，重启 OCR 进程时跳过冗余探针桶预编译；凡某次 OCR 触发了新推理会话编译，返回结果后 2 秒内即刻释放编译期高达 1 GB+ 的瞬态堆内存（不再死等 90 秒），同时保持模型热态确保后续 OCR 依旧毫秒级响应；CPU 模式同步启用编译后即刻释放 ONNX 图模型。",
+              "**纯截图零 OCR、贴图 1.2 秒粘贴保护窗与剪贴板序列号防误覆写**：连续纯截图全程不触发任何后台 OCR；开启贴图实况文本时静默预热默认等待 1.2 秒避开截图后粘贴高峰（鼠标悬停或点击立刻 0ms 抢占提权）；显式呼出「截图 OCR / 截图翻译」拉框期间仅异步预热子进程通道不提前编译重型模型；后台异步 OCR 自动复制前校验系统剪贴板序列号，绝不覆盖用户之后新截的图。"
+            ]
+          },
+          {
+            "title": "全局搜索新增「快捷方式」类别、修复空态启动页并优化设置体验",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 318,
+              "label": "#318 · @xiaadd"
+            },
+            "items": [
+              "**新增第 7 类「快捷方式」独立搜索与排序**：支持扫描用户与公共桌面（含重定向桌面）的 `.lnk` / `.url` / `.appref-ms` 快捷方式并在「综合排序顺序」中自由拖拽排序或单独开关；新增「快捷方式」分类标签与 `lnk:` / `shortcut:` / `快捷方式:` 语法，自动与普通文件结果去重。",
+              "**彻底修复「快捷启动页」自动恢复为显示全部文件（`#318`, `@xiaadd`）**：消除冷启动、窗口销毁重建及后台异步回包覆盖空输入设置的多处竞态，设置后长期稳定生效。",
+              "**设置项重排与常驻「设置」入口**：将空输入选项更名为更直观的 **「未输入时显示」**（`全部文件` / `快捷启动页`）并提至「视图与排序」靠前位置，将 **「匹配完整路径」** 提至「检索与交互偏好」首位；顶栏设置入口升级为带文字的常驻 **「设置」** 胶囊并支持 `Ctrl+,` 一键开关，首次未打开过时附带柔和主题色圆点引导，点击一次后永久恢复低调常驻。"
+            ]
+          },
+          {
+            "title": "修复 Windows 11 开始菜单展开时截屏无法获取焦点",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 370,
+              "label": "#370 · @sky9639"
+            },
+            "items": [
+              "修复 Windows 11（含 4K 高分屏与 HDR 场景）在开始菜单、系统搜索或通知中心展开时呼出截屏，覆盖层无法正常获得焦点或被系统浮层压制的问题，实现毫秒级稳定置顶响应。"
+            ]
+          },
+          {
+            "title": "贴图双击折叠升级为直观的「截图一角」圆角缩略方砖",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 368,
+              "label": "#368 · @17351590701"
+            },
+            "items": [
+              "**原地缩略、一眼辨识**：双击贴图收起不再是单调的纯文字胶囊，而是在双击落点原地收起为紧凑的圆角小方砖，直接展示截图一角局部画面；文本卡片自动跳过外圈留白，透明 PNG 自动贴合有内容区域并衬底柔和棋盘格防止点穿。",
+              "**保持低内存占用**：折叠前生成极小预览微图并立即释放大图显存与冷压缩原图，即使同时折叠多张 4K 贴图依旧保持极低内存占用。"
+            ]
+          },
+          {
+            "title": "截屏工具栏「自定义工具栏 & 快捷键」文案升级与三级首次轻引导",
+            "category": "improvement",
+            "items": [
+              "将截屏工具栏「更多工具」底部入口升级为 **「自定义工具栏 & 快捷键」**（16 语种同步更新），让快捷键自定义入口一目了然。",
+              "新增克制的三级级联首次发现小圆点（主工具栏 `...` -> `自定义工具栏 & 快捷键` -> `编辑快捷键`）：仅在首次未探索时柔和提示，点开「自定义工具栏 & 快捷键」后外层圆点立即永久消散、仅在面板内保留「编辑快捷键」接力提示，点开一次快捷键编辑后全部永久静默。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.10** (compared against **v1.7.9**). This release eliminates large-index disk write amplification in the background search service, hardens screenshot-to-clipboard delivery so screenshots paste reliably right away, adds smarter two-tier clipboard deduplication for text cleanup utilities, reduces first-time manual OCR memory spikes, adds dedicated desktop and `.lnk` shortcut search alongside a refined Search settings experience, fixes screenshot focus capture while the Windows 11 Start Menu is open, upgrades double-click pin folding into a compact rounded corner thumbnail, and introduces subtle first-run discovery cues for both Search settings and capture toolbar/shortcut customization:",
+        "counts": {
+          "feature": 0,
+          "improvement": 6,
+          "fix": 2,
+          "total": 8
+        },
+        "sections": [
+          {
+            "title": "Eliminated Search Index Disk Write Amplification",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 372,
+              "label": "#372 · @dsyrock"
+            },
+            "items": [
+              "**Incremental Delta Sidecar Persistence**: Instead of rewriting the entire hundreds-of-megabytes `Tools3000.db` file every 5-20 minutes or on shutdown, the search service now keeps the main snapshot read-only memory-mapped and writes only lightweight incremental changes to `Tools3000.db.delta` (typically tens of KB to a few MB per flush), reducing daily disk writes by orders of magnitude.",
+              "**Journal-Aware & Adaptive Compaction**: Compaction frequency now scales automatically with index size (up to 12 hours for >=300 MB databases) while actively watching the real NTFS USN journal window to stay resilient across reboots, with dual-checksum fallback protection against power loss."
+            ]
+          },
+          {
+            "title": "Reliable Instant Screenshot Clipboard Delivery & Zero Lost Pastes",
+            "category": "improvement",
+            "items": [
+              "**Clipboard-First Delivery Pipeline**: When confirming a regular screenshot (with default image-only copy), Tools3000 now writes the image to the Windows clipboard first, immediately hides the overlay and restores focus to your target app, and completes auto-save and capture history persistence afterward—eliminating races where pressing `Ctrl+V` immediately after a screenshot pasted nothing even though the capture appeared in history.",
+              "**Win32-Compliant Persistent Clipboard Owner & Resilient Retry**: Added a dedicated thread-persistent message-only clipboard owner window (fixing `OpenClipboard(nullptr) + EmptyClipboard()` ownership loss), eliminated redundant 32bpp `CF_DIBV5` allocation for opaque screenshots, fixed an internal clipboard watcher bypass race, and added bounded non-destructive background retry if an external clipboard tool temporarily locks the clipboard."
+            ]
+          },
+          {
+            "title": "Two-Tier Clipboard Deduplication for Text Cleanup Utilities",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 374,
+              "label": "#374 · @shantian2026"
+            },
+            "items": [
+              "**Normalized Content Fingerprinting**: Deduplication now unifies line endings, strips invisible BOM/zero-width markers, and ignores leading/trailing whitespace differences when matching duplicates while still preserving the exact latest copied text.",
+              "**Rapid Cleanup Coalescing (650ms Window)**: When an upstream helper tool (such as Quicker or selection-cleanup scripts) reads and rewrites the clipboard milliseconds after copying to trim whitespace, collapse blank lines, or clean soft line breaks, Tools3000 now merges the cleaned version into the same history entry instead of leaving adjacent duplicates—without ever altering pinned entries or unrelated short text. Paste Queue recording also updates the tail preview in place when merged."
+            ]
+          },
+          {
+            "title": "Lower First-Time Manual OCR Memory Spikes & Smarter Pin/OCR Warmup",
+            "category": "improvement",
+            "items": [
+              "**Persistent DirectML GPU Probe Cache & Post-Compile Soft Trim**: Caches verified DirectML hardware/driver/model probe results across worker restarts to skip redundant probe-bucket compilation, and automatically releases ~1 GB of transient DirectML/WinML compilation heap 2 seconds after a new session compiles while keeping the active OCR session warm (no longer waiting 90 seconds for idle trim).",
+              "**Paste-Protected Pin Warmup & Clipboard Sequence Guard**: Pure screenshots never trigger background OCR; pinned screenshots wait through a `1.2s` paste guard before silent Live Text warmup (preempted instantly on hover/click); explicit **Screenshot OCR / Translate** pre-warms only the worker IPC handshake while dragging a region; and delayed async OCR clipboard writes verify the clipboard sequence number so they never overwrite a newer screenshot."
+            ]
+          },
+          {
+            "title": "Shortcut Search, Refined Search Settings & First-Run Discovery",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 318,
+              "label": "#318 · @xiaadd"
+            },
+            "items": [
+              "**Dedicated 7th Result Type - Shortcuts**: Added **Shortcuts** as an independent, reorderable, toggleable category in Search results (scanning user and public Desktop `.lnk`/`.url`/`.appref-ms` items, including redirected Desktop folders), plus a **Shortcuts** filter tab and `lnk:` / `shortcut:` search prefixes with automatic path deduplication.",
+              "**Reliable Start Page on Empty Input (`#318`, `@xiaadd`)**: Fixed cold-start, window-rebuild, and async-response races that previously reverted **Quick Start Page** back to showing all files.",
+              "**Clearer Settings Layout & Discoverable Entry**: Renamed empty-input wording to **When Empty** (**All Files** / **Quick Start Page**) and moved it near the top of **View & Sort**, promoted **Match Full Path** to the top of **Search & Interaction**, and upgraded the Search top-bar settings icon into a persistent **Settings** pill (`Ctrl+,`) with a gentle one-time highlight dot that permanently settles after the first click."
+            ]
+          },
+          {
+            "title": "Reliable Screenshot Focus Over Windows 11 Start Menu",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 370,
+              "label": "#370 · @sky9639"
+            },
+            "items": [
+              "Fixed an issue on Windows 11 (including 4K HiDPI and HDR setups) where triggering a screenshot while the Start Menu, Search, or Notification Center was open prevented the capture overlay from taking focus or staying on top."
+            ]
+          },
+          {
+            "title": "Visual Rounded Corner Thumbnail for Folded Pins",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 368,
+              "label": "#368 · @17351590701"
+            },
+            "items": [
+              "**Instant Visual Recognition**: Double-clicking a pinned screenshot now folds it in place at the clicked point into a compact `56x56 DIP` rounded thumbnail showing a cropped corner of the image rather than a plain text pill, with smart padding skip for text notes and checkerboard backing for transparent PNGs.",
+              "**Low Memory Preserved**: Generates a tiny `<= 64 KB` thumbnail before releasing GPU textures and cold-compressing large 4K images, keeping folded pins virtually weightless."
+            ]
+          },
+          {
+            "title": "Clearer Capture Toolbar & Shortcut Customization Entry",
+            "category": "improvement",
+            "items": [
+              "Updated the **More Tools** footer entry to **Customize Toolbar & Shortcuts** across all 16 languages and added a progressive one-time discovery dot trail (`...` -> **Customize Toolbar & Shortcuts** -> **Edit shortcuts**) that clears each stage automatically once visited."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.9",
       "tag": "v1.7.9",
       "kind": "patch",
-      "publishedAt": "2026-12-20T00:28:35+08:00",
+      "publishedAt": "2026-12-20T01:05:28+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.9**（以已正式发布的 **v1.7.8** 为对比基线）。本次版本新增多区截图拼图与横向/全向滚动截图，为 `Alt+Space` 全局搜索补齐原生 `F2` 行内重命名、多选 `Del` 回收站确认与独立页批量重命名，将地区偏好与界面语言解耦，全面优化在线更新吞吐与断点续传，并修复 Arke 文件定位选中及排除盘符双端配置撕裂问题：",
         "counts": {
@@ -5311,112 +5506,6 @@
             "items": [
               "**No More Brief Blank Flash When Opening Tray Menu or Clipboard**: Upgraded both the right-click Tray Menu and the Clipboard History panel to use native DWM Cloak (`DWMWA_CLOAK`) atomic frame-synchronized reveal across cold starts, idle rebuilds, and resume-from-suspend wakeups. Windows stay completely invisible until content and final layout dimensions are rendered and committed—appearing fully painted on the very first visible frame.",
               "**Eliminated Premature Idle Rebuilds & Serial Startup Stalls**: Added a 30-second hot keep-alive grace period for the Tray Menu (instant `< 16 ms` reopening while preserving background suspend memory savings), aligned idle renderer teardown for both Tray and Clipboard to 10 minutes (fixing an unintended 90-second clipboard teardown), and parallelized initial clipboard data fetching so history items load immediately without waiting serially on settings IPC."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.6",
-      "tag": "v1.6.6",
-      "kind": "patch",
-      "publishedAt": "2026-12-02T09:58:49+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.6**（以已正式发布的 **v1.6.4** 为对比基线；`v1.6.5` 因不可变发布资产上传中断而跳过，完整安装包与全部更新统一于本版交付）。 > **补发说明**：本版本正式补发 **2026-12-01** 已完成开发提交与本地实机测试、但在打包发布 `v1.6.4` 时遗漏合并进主干的 **3 项重要性能优化与新特性**，并同步纳入智能消除防 AI 鬼影补字与机械盘退出写盘修复，现已完成全量合并、门禁校验与回归验收并统一交付。",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "微信二次贴图零延迟、F3 历史贴图提速、快捷键精简与全模块开关实时联动",
-            "category": "improvement",
-            "items": [
-              "**根治连续复制图片/截图贴入微信时的第二次卡顿**：将剪贴板图像格式构造与解码彻底移出系统剪贴板排他锁，新增进程内旁路零争抢入库，同时跳过 Excel / Office 复制文本时的延迟位图强拉并优化剪贴板日常写盘策略，连续复制粘贴图片到微信等聊天软件全程瞬时响应；",
-              "**F3 历史贴图告别卡顿**：历史截图入库时预计算轻量内容指纹，按 `F3` 回溯历史贴图时先零解码完成去重与槽位决策，仅按需读取最终选中的那 1 张图，彻底消除翻阅历史截图时同步解码数十张高分屏图片造成的 300~1500ms 停顿；",
-              "**精简快捷键一览与独立「粘贴队列」分组**：移除「高清录屏与场控」下不必要暴露的 3 项前景应用音量快捷键（*当前应用静音 / 音量 + / 音量 -*，原有鼠标手势、边缘滚轮与触发角音量调节功能完整保留）；将粘贴队列 3 项快捷键独立归类为「粘贴队列」分组（8 国语言完整覆盖）；",
-              "**主功能开关与全局快捷键一览表实时联动**：关闭任意核心模块（截图、快速搜索、鼠标手势、文件对话框助手、聚光灯、剪贴板、窗口管理）时，立即物理释放对应系统热键并从快捷键一览表实时隐藏，同时完整保留您的自定义键位；重新开启后毫秒级无损恢复，且在关闭搜索时严格不触发后台搜索服务启动。"
-            ]
-          },
-          {
-            "title": "搜索索引服务零拷贝内存映射（mmap）架构升级与机械盘退出写盘修复",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 29,
-              "label": "#29 · @xwshan"
-            },
-            "items": [
-              "**彻底解决搜索服务私有内存常驻 260MB+ 痛点**：将本地文件索引快照升级为「只读零拷贝文件映射基线 + 轻量写时复制增量层」双层架构。只读映射页不再计入进程私有提交内存，系统需要回收内存时可直接释放而不会向 `pagefile.sys` 写入换页，大幅降低机械盘与常规电脑的内存与磁盘压力；",
-              "**冷启动索引挂载提速至毫秒级**：20 万级文件记录冷挂载耗时从数秒压缩至毫秒级，且 100% 向下兼容旧版索引库并在后台静默平滑升级，老用户升级零感知；",
-              "**修复机械硬盘退出主程序后服务突发持续写盘问题**：修复右击退出主程序时触发的退场修剪被搜索服务误判为「用户手动强制清理」、从而绕过机械盘保护把数百 MB 私有内存强刷至 `pagefile.sys` 的缺陷；现已严格区分退场自动修剪与手动清理，在机械盘上坚决守护零换页写盘（说明：搜索服务按需启动后在本次会话独立常驻属既有设计，若希望不用时自动停止，可在 `设置 -> 快速搜索` 切换「闲置自动停止」模式）。"
-            ]
-          },
-          {
-            "title": "智能消除三层场景自适应与防 AI 鬼影补字守卫",
-            "category": "improvement",
-            "items": [
-              "**彻底根治文字行/纯色界面消除后过一秒冒出乱码鬼影字的问题**：智能消除现先对周边背景做毫秒级拓扑分析——遇到纯色或平滑渐变界面（如聊天窗、文档、代码行中框选抹除几个字）时，直接通过离群鲁棒二维渐变平面在 `< 1.5ms` 内一步无痕抹净（自动屏蔽左右紧邻白字干扰），**不再送给基于自然照片训练的 AI 模型胡乱续写假字**，彻底消灭“田田田”鬼影乱码与深灰补丁框；",
-              "**跨色块边界保护 + 照片 AI 色彩对齐与防幻觉质量门禁**：自动识别并保护跨双色 UI 区块的清晰直边；仅在真实复杂纹理照片场景启动后台 AI 精修，并在替换画面前自动做边界色偏对齐与高频鬼影质量验收，不合格输出直接拒收并锁定保留更干净的第 1 层结果。"
-            ]
-          },
-          {
-            "title": "零隐私三槽物理脱钩统计、设置页明文抓包预览与官网公开透明看板",
-            "category": "improvement",
-            "items": [
-              "**设置页所见即所得「明文请求预览」**：在 `设置 -> 常规 -> 隐私与数据透明` 中新增可展开预览卡片，实时展示本机 3 条物理脱钩统计请求（零 IP 存储、零设备 ID）的完整明文 URL、72 小时稳态倒计时与本月上报状态，与实际网络抓包 1 字节不差；关闭统计开关后即刻切换为静默状态；",
-              "**官网上线公开透明统计看板**：同步发布 `https://tools3000.org/stats.html`，面向全体用户公开展示聚合统计分布与开源网关代码入口，接受社区公开审计。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.6** (compared against **v1.6.4**; `v1.6.5` was skipped due to an interrupted immutable release asset upload). > **Note on this follow-up release**: This release ships three major improvements and features that were committed and locally verified on **2026-12-01** on separate feature branches, but were inadvertently left unmerged when `v1.6.4` was packaged—together with two targeted fixes for Smart Eraser and HDD exit I/O. All changes are now cleanly merged, regression-tested, and delivered with complete signed release packages in `v1.6.6`.",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Zero-Delay Repeated Image Pasting (WeChat / IM Apps), Instant `F3` Pin History & Live Hotkey Overview Sync",
-            "category": "improvement",
-            "items": [
-              "**No More Second-Paste Lag in WeChat & IM Apps**: Eliminated clipboard lock contention and synchronous background disk flushes when repeatedly copying screenshots or images and pasting them into chat apps, while avoiding forced delayed-rendering bitmap pulls when copying spreadsheet cells from Excel/Office.",
-              "**Instant `F3` Historical Pin Switching**: `F3` pin-history cycling now evaluates lightweight precomputed content fingerprints first and decodes only the single chosen screenshot on demand, eliminating 300-1500 ms pauses when stepping through dozens of high-DPI screenshots.",
-              "**Cleaner Hotkey Overview & Dedicated Paste Queue Group**: Removed the three rarely used foreground app-volume hotkeys (*Mute / Volume + / Volume -*) from the Screen Recording hotkey section (mouse gestures, edge scroll, and hot-corner volume control remain fully intact), and moved the three **Paste Queue** shortcuts into their own dedicated category across all 8 languages.",
-              "**Real-Time Sync Between Module Toggles & Global Hotkeys**: Turning off any core module (Capture, Instant Search, Mouse Gestures, Dialog Enhancer, Spotlight, Clipboard, or Window Manager) immediately releases its OS hotkeys and hides its entries from the Hotkey Overview without losing your custom key bindings; turning the module back on restores your exact bindings right away."
-            ]
-          },
-          {
-            "title": "Zero-Copy Memory-Mapped (`mmap`) Search Index Architecture & Fixed HDD Exit Pagefile Burst",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 29,
-              "label": "#29 · @xwshan"
-            },
-            "items": [
-              "**Eliminated 260 MB+ Resident Private Memory in Search Service**: Upgraded the search index snapshot format to a zero-copy read-only memory-mapped baseline paired with a lightweight copy-on-write delta layer. Read-only mapped index pages no longer inflate private commit memory and can be reclaimed cleanly by Windows without writing to `pagefile.sys`.",
-              "**Millisecond Cold-Start Index Mounting**: Cold-loading a 200k-entry index now takes less than a millisecond instead of multi-second heap reconstruction, with automatic backward compatibility and silent background upgrades for existing index databases.",
-              "**Fixed Disk I/O Spike After Exiting Tools3000 on Mechanical Drives (HDD)**: Fixed an issue where exiting the main app sent a generic memory-trim command that the search service treated as a forced manual trim, bypassing HDD protection and flushing hundreds of megabytes of legacy heap pages to `pagefile.sys`. Exit-time trimming is now explicitly tagged as automatic (`manual=false`) and strictly honors HDD zero-pagefile protection."
-            ]
-          },
-          {
-            "title": "Smart Eraser Scene-Aware Routing & Anti-Hallucination Guard (No More Ghost Text on UI Screenshots)",
-            "category": "improvement",
-            "items": [
-              "**Clean Plane Erasing for Solid/Gradient UI & Text Rows**: Smart Eraser now analyzes the surrounding background topology before choosing an engine. Solid or smooth-gradient UI screenshots (such as erasing words inside a line of text in chats, documents, or IDEs) are erased cleanly in `< 1.5 ms` using an outlier-robust linear background plane that ignores adjacent text strokes—completely preventing the natural-photo AI model (MI-GAN) from overwriting clean results with hallucinated grid/text artifacts or tinted patches.",
-              "**Boundary Protection & AI Quality Gate**: Added four-side boundary consistency checks (protecting two-tone UI panel borders), automatic AI boundary color-shift calibration, and an objective anti-hallucination quality gate that rejects spurious high-frequency AI artifacts on textured photos."
-            ]
-          },
-          {
-            "title": "Verifiable Zero-PII Insights, In-App Plaintext Request Preview & Public Transparency Stats",
-            "category": "improvement",
-            "items": [
-              "**Live In-App Plaintext Preview**: Added an expandable preview panel under `Settings -> General -> Privacy & Data Transparency` that displays the exact 3 physically decoupled GET URLs (no IP storage, no device ID, 100% matching packet capture), the 72-hour steady-state countdown, and immediate mute status whenever the toggle is switched off.",
-              "**Public Open Stats Page**: Added a live public transparency dashboard at `https://tools3000.org/stats.html` showing aggregate environment and feature usage distributions alongside direct links to the open-source gateway code."
             ]
           }
         ]

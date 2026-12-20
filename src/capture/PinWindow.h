@@ -189,7 +189,7 @@ public:
     void resetScale();
 
     /// 折叠 / 展开贴图 (微晶迷你胶囊, 快捷键 M)
-    void toggleFold();
+    void toggleFold(const POINT* triggerClientPt = nullptr);
     bool isFolded() const { return m_folded; }
 
     /// 贴图内直接像素取色（默认 HEX，complementaryFormat=true 输出 rgb(r, g, b)），写入剪贴板并展示 1.6s 微晶色块 Toast
@@ -585,6 +585,10 @@ private:
     bool ensureTextResources(float dpiScale);
     float measureUiTextWidth(const std::wstring& text, float dpiScale);
     SIZE computeFoldCapsuleSize(float dpiScale);
+    bool prepareFoldPreviewCache(const POINT* triggerClientPt);
+    bool ensureFoldPreviewBitmap();
+    void clearFoldPreviewCache() noexcept;
+    void renderFoldedThumbnail(D2D1_SIZE_F size, bool isDark, const D2D1_COLOR_F& textPrimary);
     void applySharpWindowCorners();
     void updateWindowCornerRegion();
     void focusWindowInternal(bool raiseZOrder);
@@ -902,6 +906,10 @@ private:
     UINT m_layeredHeight = 0;
     bool m_layeredSurfaceReady = false;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_bitmap;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_foldPreviewBitmap;
+    cv::Mat m_foldPreviewBgra;
+    bool m_foldPreviewHasAlpha = false;
+    bool m_foldPreviewCenteredFit = false;
     std::vector<PinBitmapTile> m_bitmapTiles;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_uiLeadTextFormat;

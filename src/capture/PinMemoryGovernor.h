@@ -23,6 +23,7 @@
 #include <opencv2/core.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -66,6 +67,11 @@ inline constexpr float kLodTextureSupersampleFactor = 1.50f;
 
 /// 调度队列彻底排空后延迟执行单次工作集修剪的防抖窗口（毫秒）
 inline constexpr uint32_t kSchedulerIdleTrimDelayMs = 3000u;
+
+/// 贴图默认开启实况选字时，上屏后台静默预热的粘贴保护窗（毫秒）：
+/// 避让截图/贴图后 1.2 秒黄金 Ctrl+V 粘贴期，不与系统剪贴板/焦点抢占 CPU/显存；
+/// 若期间鼠标主动移入或点击识字，自动 P0 零延迟抢占提权。
+inline constexpr uint32_t kSilentWarmupPasteGuardMs = 1200u;
 
 /// 单飞调度工作线程在队列空闲超过该时长后自动退场归零线程（毫秒）
 inline constexpr uint32_t kSchedulerThreadKeepAliveMs = 20'000u;
@@ -207,9 +213,11 @@ public:
         uint64_t pinId = 0;
         uint64_t version = 0;
         PinOcrPriority priority = PinOcrPriority::SilentWarmup;
+        uint32_t initialDelayMs = 0;
         AcquireInputFn acquireInput;
         CompleteTaskFn onComplete;
         tools3000::ocr::OcrStageCallback onStage;
+        std::chrono::steady_clock::time_point readyAt{};
     };
 
     static PinOcrScheduler& instance();

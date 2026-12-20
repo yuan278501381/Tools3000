@@ -334,6 +334,8 @@ struct CaptureCompletion {
     ImageFormat format = ImageFormat::PNG;
     std::string sourceApp;
     std::string windowTitle;
+    /// 可选的幂等收尾回调：供交付管线在写入剪贴板之后、执行慢速磁盘落盘之前，即时隐藏覆盖层并归还前台焦点
+    std::function<void()> onReadyToHideOverlay;
 };
 
 /// 截图完成交付决策单一事实源（供 ScreenCapture 与防回退单测复用）

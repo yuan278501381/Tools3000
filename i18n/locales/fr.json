@@ -10315,7 +10315,20 @@
     "rec_encoder_mode_switched": "Politique d’encodeur mise à jour",
     "rec_encoder_reset_cache_btn": "Redétecter les encodeurs matériels",
     "rec_encoder_reset_cache_toast": "Cache effacé ; la prochaine capture redétectera les encodeurs",
-    "rec_encoder_h265_note": "Note : MP4 (H.265) requiert un encodage GPU ; l’encodeur logiciel intégré est libx264 (H.264)"
+    "rec_encoder_h265_note": "Note : MP4 (H.265) requiert un encodage GPU ; l’encodeur logiciel intégré est libx264 (H.264)",
+    "search_0509": "Raccourcis",
+    "search_0510": "Bureau / .lnk",
+    "search_0511": "Ouvrir le raccourci",
+    "search_0512": "Raccourcis (.lnk / .url)",
+    "search_0513": "Rechercher les raccourcis .lnk / .url du Bureau et des disques (Retour arrière pour effacer)",
+    "search_0514": "Localiser les raccourcis .lnk / .url du Bureau et de tous les disques (prend en charge shortcut:)",
+    "search_0515": "Si vide, afficher",
+    "search_0516": "Tous les fichiers",
+    "search_0517": "Page de démarrage",
+    "search_0518": "Afficher les recherches épinglées sur la page de démarrage",
+    "search_0519": "Afficher les recherches épinglées sur la page de démarrage lorsque le champ est vide",
+    "search_0520": "Afficher l’historique sur la page de démarrage",
+    "search_0521": "Afficher l’historique récent sur la page de démarrage lorsque le champ est vide"
   },
   "workflows": {
     "hero_title": "Super Panneau et actions rapides",

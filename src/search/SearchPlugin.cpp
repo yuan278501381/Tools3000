@@ -1470,6 +1470,7 @@ static nlohmann::json buildLocalFusedResultsShared(
     const bool allowBookmarksType = includeBookmarks && (disabledSet.find("bookmark") == disabledSet.end());
     const bool allowAppsType = enableAppsAndCommands && (disabledSet.find("app") == disabledSet.end());
     const bool allowCommandsType = enableAppsAndCommands && (disabledSet.find("command") == disabledSet.end());
+    const bool allowShortcutsType = (disabledSet.find("shortcut") == disabledSet.end());
 
     nlohmann::json mixedBookmarks = nlohmann::json::array();
     if (allowBookmarksType &&
@@ -1480,57 +1481,38 @@ static nlohmann::json buildLocalFusedResultsShared(
 
     nlohmann::json mixedCommands = nlohmann::json::array();
     nlohmann::json mixedApps = nlohmann::json::array();
-    if ((allowAppsType || allowCommandsType) &&
+    nlohmann::json mixedShortcuts = nlohmann::json::array();
+    if ((allowAppsType || allowCommandsType || allowShortcutsType) &&
         tools3000::search::SystemCommandCatalog::shouldMixLauncherInGeneralQuery(query)) {
-        if (allowCommandsType) {
-            mixedCommands = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-                query, 10u, /*allowEmptyQuery=*/false, isPreferChineseLanguageFromConfig());
-        }
-        if (allowAppsType) {
-            mixedApps = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
-                query, 12u, /*allowEmptyQuery=*/false);
-        }
+        if (allowCommandsType)
+            mixedCommands = tools3000::search::SystemCommandCatalog::searchCommandsToJson(query, 10u, false, isPreferChineseLanguageFromConfig());
+        if (allowAppsType)
+            mixedApps = tools3000::search::InstalledAppIndex::instance().searchLocalApps(query, 12u, false);
+        if (allowShortcutsType)
+            mixedShortcuts = tools3000::search::InstalledAppIndex::instance().searchLocalShortcuts(query, 12u, false);
 
-        // 直通 WindowKit 场景工作区：仅当 Workspaces 开启且存在已保存工作区时零开销混排
         const auto workspaces = allowCommandsType
             ? tools3000::core::WindowKitController::instance().listSearchableWorkspacesJson()
             : nlohmann::json::array();
         if (workspaces.is_array() && !workspaces.empty()) {
             const std::string qLower = tools3000::core::WinUtils::toLower(query);
             const bool explicitWs = (qLower.rfind("ws:", 0) == 0 || qLower.rfind("workspace:", 0) == 0);
-            std::string needle = qLower;
-            if (qLower.rfind("ws:", 0) == 0) needle = qLower.substr(3);
-            else if (qLower.rfind("workspace:", 0) == 0) needle = qLower.substr(10);
+            std::string needle = explicitWs ? qLower.substr(qLower.rfind("ws:", 0) == 0 ? 3 : 10) : qLower;
             while (!needle.empty() && needle.front() == ' ') needle.erase(needle.begin());
-
             for (const auto& ws : workspaces) {
                 if (!ws.is_object()) continue;
-                const std::string wsId = ws.value("id", std::string{});
-                const std::string wsName = ws.value("name", std::string{});
+                const std::string wsId = ws.value("id", std::string{}), wsName = ws.value("name", std::string{});
                 if (wsId.empty() || wsName.empty()) continue;
                 const std::string nameLower = tools3000::core::WinUtils::toLower(wsName);
                 const std::string idLower = tools3000::core::WinUtils::toLower(wsId);
-                if ((explicitWs && needle.empty()) ||
-                    (!needle.empty() && (nameLower.find(needle) != std::string::npos ||
-                                         idLower.find(needle) != std::string::npos))) {
-                    mixedCommands.push_back({
-                        {"name", wsName},
-                        {"path", "ws://" + wsId},
-                        {"directory", "Tools3000 Workspaces"},
-                        {"extension", ""},
-                        {"isDirectory", false},
-                        {"size", 0},
-                        {"resultType", "command"},
-                        {"iconHint", "layout"},
-                        {"launcherScore", explicitWs ? 1600 : 1120},
-                        {"score", explicitWs ? 1600 : 1120}
-                    });
+                if ((explicitWs && needle.empty()) || (!needle.empty() && (nameLower.find(needle) != std::string::npos || idLower.find(needle) != std::string::npos))) {
+                    mixedCommands.push_back({{"name", wsName}, {"path", "ws://" + wsId}, {"directory", "Tools3000 Workspaces"}, {"extension", ""}, {"isDirectory", false}, {"size", 0}, {"resultType", "command"}, {"iconHint", "layout"}, {"launcherScore", explicitWs ? 1600 : 1120}, {"score", explicitWs ? 1600 : 1120}});
                 }
             }
         }
     }
 
-    if (mixedBookmarks.empty() && mixedCommands.empty() && mixedApps.empty()) {
+    if (mixedBookmarks.empty() && mixedCommands.empty() && mixedApps.empty() && mixedShortcuts.empty()) {
         return pinnedOnly ? nlohmann::json::array() : baseFilesJson;
     }
 
@@ -1540,6 +1522,7 @@ static nlohmann::json buildLocalFusedResultsShared(
     frecencyStore.applyToResults(mixedApps);
     frecencyStore.applyToResults(mixedCommands);
     frecencyStore.applyToResults(mixedBookmarks);
+    frecencyStore.applyToResults(mixedShortcuts);
 
     tools3000::search::FusionOptions fusionOpts;
     fusionOpts.profile = rankingProfile;
@@ -1554,7 +1537,8 @@ static nlohmann::json buildLocalFusedResultsShared(
         mixedApps,
         mixedCommands,
         mixedBookmarks,
-        fusionOpts);
+        fusionOpts,
+        mixedShortcuts);
 
     if (!pinnedOnly) {
         return fused;
@@ -2298,6 +2282,7 @@ public:
                     cfg.get<int>("/search/maxResults", 0));
                 req["excludeFolders"] = vpFilterOpts.excludeFolders;
                 req["excludeFiles"] = vpFilterOpts.excludeFiles;
+                req["excludeShortcuts"] = vpFilterOpts.excludeShortcuts;
                 req["maxResults"] = vpFilterOpts.maxResults;
                 if (!req.contains("folderFileOrder") || !req["folderFileOrder"].is_string()) {
                     const auto typeOrder = (req.contains("resultTypeOrder") && req["resultTypeOrder"].is_array())

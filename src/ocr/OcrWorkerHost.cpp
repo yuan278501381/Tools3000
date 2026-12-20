@@ -114,22 +114,31 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
     const DWORD stage2TimeoutMs = static_cast<DWORD>(idleSchedule.stage2Seconds) * 1000u;
 
     bool softTrimmedThisIdle = false;
+    bool pendingPostCompileTrim = false;
     std::string lastAppliedModelDirUtf8;
 
     while (true) {
         worker_proto::RequestHeader req{};
-        const DWORD waitTimeoutMs = (!softTrimmedThisIdle) ? stage1TimeoutMs : stage2TimeoutMs;
+        const DWORD waitTimeoutMs = pendingPostCompileTrim
+            ? (std::min<DWORD>)(worker::Constants::kPostCompileOcrSoftTrimMs, stage1TimeoutMs)
+            : ((!softTrimmedThisIdle) ? stage1TimeoutMs : stage2TimeoutMs);
         const worker::PipeReadStatus readSt = worker::readPodWithStatus(
             pipe.get(), req, /*overlapped=*/true, waitTimeoutMs, abortEvent.get());
 
         if (readSt == worker::PipeReadStatus::Timeout) {
+            if (pendingPostCompileTrim) {
+                // 冷启首次编译 DirectML Session 后 2s 即时软修剪：保留热桶 0ms 响应，立即归还编译期瞬态尖峰内存
+                DeepOcrEngine::instance().trimIdleMemory();
+                pendingPostCompileTrim = false;
+                continue;
+            }
             if (enableSoftTrimStage && !softTrimmedThisIdle) {
-                // 阶段 1（默认闲置 45s）：保留进程与已编译 DirectML Session，仅执行 DXGI Trim + 物理工作集软修剪
+                // 阶段 1（默认闲置 45~90s）：保留进程与已编译 DirectML Session，仅执行 DXGI Trim + 物理工作集软修剪
                 DeepOcrEngine::instance().trimIdleMemory();
                 softTrimmedThisIdle = true;
                 continue;
             }
-            // 阶段 2（累计闲置达到 idleSec，默认 3 分钟 / 低内存或 RDP 为 60s）：仍无新请求则优雅退场，OS 100% 回收物理+虚拟内存
+            // 阶段 2（累计闲置达到 idleSec，默认 3~5 分钟 / 低内存或 RDP 为 120s）：仍无新请求则优雅退场，OS 100% 回收物理+虚拟内存
             break;
         }
         if (readSt != worker::PipeReadStatus::Ok) {
@@ -218,6 +227,7 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
             });
         // 主动发送首条心跳帧，确认请求已接管并刷新宿主侧阶段超时计时器
         worker_proto::writeStageHeartbeat(pipe.get(), "worker_accepted", /*overlapped=*/true);
+        const uint64_t compileEpochBefore = DeepOcrEngine::instance().sessionCompileEpoch();
         try {
             results = DeepOcrEngine::instance().extractText(sharedView, scriptMode);
             stats = DeepOcrEngine::instance().lastRunStats();
@@ -257,6 +267,9 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
 
         if (!worker_proto::writeOcrResults(pipe.get(), results, stats, activeTier, /*overlapped=*/true)) {
             break;
+        }
+        if (DeepOcrEngine::instance().sessionCompileEpoch() > compileEpochBefore) {
+            pendingPostCompileTrim = true;
         }
     }
 

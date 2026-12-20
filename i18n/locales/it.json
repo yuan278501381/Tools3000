@@ -10315,7 +10315,20 @@
     "rec_encoder_mode_switched": "Criterio codificatore aggiornato",
     "rec_encoder_reset_cache_btn": "Rileva di nuovo i codificatori",
     "rec_encoder_reset_cache_toast": "Cache svuotata; la prossima registrazione eseguirà un nuovo controllo",
-    "rec_encoder_h265_note": "Nota: MP4 (H.265) richiede codifica GPU; il codificatore software integrato è libx264 (H.264)"
+    "rec_encoder_h265_note": "Nota: MP4 (H.265) richiede codifica GPU; il codificatore software integrato è libx264 (H.264)",
+    "search_0509": "Collegamenti",
+    "search_0510": "Desktop / .lnk",
+    "search_0511": "Apri collegamento",
+    "search_0512": "Collegamenti (.lnk / .url)",
+    "search_0513": "Cerca collegamenti .lnk / .url sul Desktop e su tutte le unità (Backspace per azzerare)",
+    "search_0514": "Trova rapidamente collegamenti .lnk / .url su Desktop e unità (supporta shortcut:)",
+    "search_0515": "Quando vuoto, mostra",
+    "search_0516": "Tutti i file",
+    "search_0517": "Pagina iniziale",
+    "search_0518": "Mostra ricerche fissate nella pagina iniziale",
+    "search_0519": "Mostra le ricerche fissate nella pagina iniziale quando la casella è vuota",
+    "search_0520": "Mostra cronologia nella pagina iniziale",
+    "search_0521": "Mostra la cronologia recente nella pagina iniziale quando la casella è vuota"
   },
   "workflows": {
     "hero_title": "Super Pannello e azioni rapide",

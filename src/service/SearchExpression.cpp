@@ -602,6 +602,11 @@ constexpr std::wstring_view kCodeMacroExtensions[] = {
     L"ini", L"cfg", L"conf", L"proto", L"graphql", L"gql", L"cmake", L"gradle", L"diff", L"patch"
 };
 
+constexpr std::wstring_view kShortcutMacroAliases[] = {L"lnk:", L"shortcut:", L"shortcuts:", L"快捷方式:"};
+constexpr std::wstring_view kShortcutMacroExtensions[] = {
+    L"lnk", L"url", L"appref-ms", L"desklink"
+};
+
 constexpr CategoryMacroSpec kCategoryMacros[] = {
     {L"doc", kDocMacroAliases, std::size(kDocMacroAliases), kDocMacroExtensions, std::size(kDocMacroExtensions)},
     {L"image", kPicMacroAliases, std::size(kPicMacroAliases), kPicMacroExtensions, std::size(kPicMacroExtensions)},
@@ -609,6 +614,7 @@ constexpr CategoryMacroSpec kCategoryMacros[] = {
     {L"audio", kAudioMacroAliases, std::size(kAudioMacroAliases), kAudioMacroExtensions, std::size(kAudioMacroExtensions)},
     {L"archive", kArchiveMacroAliases, std::size(kArchiveMacroAliases), kArchiveMacroExtensions, std::size(kArchiveMacroExtensions)},
     {L"code", kCodeMacroAliases, std::size(kCodeMacroAliases), kCodeMacroExtensions, std::size(kCodeMacroExtensions)},
+    {L"shortcut", kShortcutMacroAliases, std::size(kShortcutMacroAliases), kShortcutMacroExtensions, std::size(kShortcutMacroExtensions)},
 };
 
 const CategoryMacroSpec* matchCategoryMacroToken(std::wstring_view token, size_t& outPrefixLen) noexcept {

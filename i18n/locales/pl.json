@@ -10315,7 +10315,20 @@
     "rec_encoder_mode_switched": "Zaktualizowano politykę kodera",
     "rec_encoder_reset_cache_btn": "Ponownie wykryj kodery sprzętowe",
     "rec_encoder_reset_cache_toast": "Wyczyszczono pamięć podręczną; kolejne nagranie ponownie wykryje kodery",
-    "rec_encoder_h265_note": "Uwaga: MP4 (H.265) wymaga kodowania GPU; wbudowany koder programowy to libx264 (H.264)"
+    "rec_encoder_h265_note": "Uwaga: MP4 (H.265) wymaga kodowania GPU; wbudowany koder programowy to libx264 (H.264)",
+    "search_0509": "Skróty",
+    "search_0510": "Pulpit / .lnk",
+    "search_0511": "Otwórz skrót",
+    "search_0512": "Skróty (.lnk / .url)",
+    "search_0513": "Szukaj skrótów .lnk / .url na Pulpicie i dyskach (Backspace, aby wyczyścić)",
+    "search_0514": "Szybko znajdź skróty .lnk / .url na Pulpicie i wszystkich dyskach (obsługuje shortcut:)",
+    "search_0515": "Gdy puste, pokaż",
+    "search_0516": "Wszystkie pliki",
+    "search_0517": "Strona startowa",
+    "search_0518": "Pokaż przypięte wyszukiwania na stronie startowej",
+    "search_0519": "Wyświetlaj przypięte wyszukiwania na stronie startowej, gdy pole jest puste",
+    "search_0520": "Pokaż historię wyszukiwania na stronie startowej",
+    "search_0521": "Wyświetlaj ostatnią historię wyszukiwania na stronie startowej, gdy pole jest puste"
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

@@ -10315,7 +10315,20 @@
     "rec_encoder_mode_switched": "Encoder policy updated",
     "rec_encoder_reset_cache_btn": "Re-probe Hardware Encoders",
     "rec_encoder_reset_cache_toast": "Encoder cache cleared; next recording will re-probe",
-    "rec_encoder_h265_note": "Note: MP4 (H.265) requires GPU hardware encoding; bundled software encoder is libx264 (H.264)"
+    "rec_encoder_h265_note": "Note: MP4 (H.265) requires GPU hardware encoding; bundled software encoder is libx264 (H.264)",
+    "search_0509": "Shortcuts",
+    "search_0510": "Desktop / .lnk",
+    "search_0511": "Open shortcut",
+    "search_0512": "Shortcuts (.lnk / .url)",
+    "search_0513": "Search desktop & all-drive .lnk / .url shortcuts (Backspace to clear)",
+    "search_0514": "Locate desktop & all-drive .lnk / .url shortcuts (supports shortcut:)",
+    "search_0515": "When empty, show",
+    "search_0516": "All files",
+    "search_0517": "Start page",
+    "search_0518": "Show pinned searches on start page",
+    "search_0519": "Display pinned searches on the quick start page when the query is empty",
+    "search_0520": "Show search history on start page",
+    "search_0521": "Display recent search history on the quick start page when the query is empty"
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

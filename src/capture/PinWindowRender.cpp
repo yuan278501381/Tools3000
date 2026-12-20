@@ -8,6 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PinWindowInternal.h"
+#include "capture/PinFoldThumbnailPolicy.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureVectorIcons.h"
 #include "capture/FloatingGlassBar.h"
@@ -127,17 +128,6 @@ float PinWindow::measureUiTextWidth(const std::wstring& text, float dpiScale) {
         }
     }
     return std::ceil(static_cast<float>(text.size()) * 12.0f * safeScale);
-}
-
-SIZE PinWindow::computeFoldCapsuleSize(float dpiScale) {
-    const float safeScale = (dpiScale > 0.0f) ? dpiScale : 1.0f;
-    const bool isZh = tools3000::core::isUiLanguageChinese();
-    const wchar_t* txt = tools3000::core::trWCstrFor(isZh, L"贴图 (双击展开)", L"Pinned (Folded)");
-    const float textW = measureUiTextWidth(txt, safeScale);
-    const int foldW = static_cast<int>(std::ceil(
-        (std::max)(148.0f * safeScale, 34.0f * safeScale + textW + 14.0f * safeScale)));
-    const int foldH = static_cast<int>(std::lround(38.0f * safeScale));
-    return SIZE{foldW, foldH};
 }
 
 void PinWindow::updateHoverAnimation() {
@@ -334,46 +324,7 @@ void PinWindow::render() {
     m_lastChromeIsDark = pal.isDark;
     auto size = m_renderTarget->GetSize();
     if (m_folded) {
-        const float dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
-        m_dpiScale = dpiScale;
-        const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
-
-        ComPtr<ID2D1SolidColorBrush> bgBrush, textBrush, accentBrush;
-        m_renderTarget->CreateSolidColorBrush(pal.panelBg, bgBrush.GetAddressOf());
-        m_renderTarget->CreateSolidColorBrush(pal.textPrimary, textBrush.GetAddressOf());
-        const D2D1_COLOR_F foldAccent = (m_groupId >= PinGroupConstants::kMinGroupId)
-            ? PinGroupPalette::accentColor(m_groupId, 0.96f)
-            : D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.95f);
-        m_renderTarget->CreateSolidColorBrush(foldAccent, accentBrush.GetAddressOf());
-
-        const float foldStroke = 1.5f * dpiScale;
-        const float foldInset = 0.75f * dpiScale;
-        const float capsuleR = (std::max)(1.0f, 8.0f * dpiScale - foldInset);
-        D2D1_ROUNDED_RECT capsule = D2D1::RoundedRect(
-            D2D1::RectF(foldInset, foldInset,
-                        (std::max)(foldInset, size.width - foldInset),
-                        (std::max)(foldInset, size.height - foldInset)),
-            capsuleR, capsuleR);
-        if (bgBrush) m_renderTarget->FillRoundedRectangle(&capsule, bgBrush.Get());
-        if (accentBrush) m_renderTarget->DrawRoundedRectangle(&capsule, accentBrush.Get(), foldStroke);
-
-        // Fold 图标居左
-        auto iconRect = D2D1::RectF(6.0f * dpiScale, 6.0f * dpiScale, 30.0f * dpiScale, size.height - 6.0f * dpiScale);
-        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionFold, iconRect, textBrush.Get(), dpiScale);
-
-        // 文字居右（复用缓存 DWrite 12px 格式，强制 NO_WRAP）
-        if (ensureTextResources(dpiScale) && m_uiLeadTextFormat && textBrush) {
-            const bool isZh = tools3000::core::isUiLanguageChinese();
-            const wchar_t* txt = tools3000::core::trWCstrFor(isZh, L"贴图 (双击展开)", L"Pinned (Folded)");
-            const D2D1_RECT_F textRect = D2D1::RectF(
-                34.0f * dpiScale, 0.0f,
-                (std::max)(34.0f * dpiScale, size.width - 6.0f * dpiScale),
-                size.height);
-            m_renderTarget->DrawTextW(
-                txt, static_cast<UINT32>(wcslen(txt)),
-                m_uiLeadTextFormat.Get(), textRect, textBrush.Get(),
-                D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        }
+        renderFoldedThumbnail(size, pal.isDark, pal.textPrimary);
     } else {
         // 利用 Direct2D SetTransform 硬件矩阵直接缩放绘制源纹理（或二维瓦片），
         // 避免高倍放大 (5.0x) 时分配超限重采样位图，并按视口可见范围裁剪绘制超长截图瓦片
@@ -2344,6 +2295,7 @@ void PinWindow::render() {
         hrEnd == DXGI_ERROR_DEVICE_RESET) {
         resetRenderTargets();
         m_bitmap.Reset();
+        m_foldPreviewBitmap.Reset();
         m_bitmapTiles.clear();
         if (m_hwnd && IsWindow(m_hwnd)) {
             InvalidateRect(m_hwnd, nullptr, FALSE);

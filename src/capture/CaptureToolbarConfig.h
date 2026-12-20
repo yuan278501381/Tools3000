@@ -24,6 +24,49 @@ namespace tools3000::capture {
 
 inline constexpr const char* kCaptureToolbarOrderConfigKey = "/capture/toolbarOrder";
 inline constexpr const char* kCaptureToolbarHiddenConfigKey = "/capture/toolbarHidden";
+inline constexpr const char* kCaptureToolbarCustomizerHintSeenConfigKey = "/capture/toolbarCustomizerHintSeen";
+inline constexpr const char* kCaptureToolbarShortcutsHintSeenConfigKey = "/capture/toolbarShortcutsHintSeen";
+
+/// 截屏工具栏「... -> 自定义工具栏 & 快捷键 -> 编辑快捷键」三级级联首次发现小圆点策略 (SSOT)
+///
+/// 交互闭环：
+///   1. 首次未探索前，主工具栏「...」、更多工具底部「自定义工具栏 & 快捷键」、自定义面板左下角「编辑快捷键」
+///      三级链路依次呈现同款主题色微晶圆点，形成清晰的视觉面包屑指引；
+///   2. 仅展开「更多工具」但不点进自定义面板时，保留圆点以防用户只是临时点用了放大镜/聚光灯而错过设置入口；
+///   3. 点进「自定义工具栏 & 快捷键」面板瞬间，外层「...」与「自定义工具栏 & 快捷键」圆点立即永久消散，
+///      主工具栏恢复绝对克制零干扰，仅在自定义面板内的「编辑快捷键」保留接力圆点；
+///   4. 点进「编辑快捷键」弹窗后，全部发现圆点永久消散（直达快捷键弹窗同样收口全部三级圆点）。
+struct CaptureToolbarDiscoveryHintState {
+    bool customizerSeen = false;
+    bool shortcutsSeen = false;
+};
+
+struct CaptureToolbarDiscoveryHintPolicy {
+    static constexpr bool shouldShowMoreButtonDot(CaptureToolbarDiscoveryHintState s) noexcept {
+        return !s.customizerSeen;
+    }
+
+    static constexpr bool shouldShowCustomizeEntryDot(CaptureToolbarDiscoveryHintState s) noexcept {
+        return !s.customizerSeen;
+    }
+
+    static constexpr bool shouldShowEditShortcutsDot(CaptureToolbarDiscoveryHintState s) noexcept {
+        return !s.shortcutsSeen;
+    }
+
+    static constexpr CaptureToolbarDiscoveryHintState onCustomizerOpened(
+        CaptureToolbarDiscoveryHintState s) noexcept {
+        s.customizerSeen = true;
+        return s;
+    }
+
+    static constexpr CaptureToolbarDiscoveryHintState onShortcutsOpened(
+        CaptureToolbarDiscoveryHintState s) noexcept {
+        s.customizerSeen = true;
+        s.shortcutsSeen = true;
+        return s;
+    }
+};
 
 /// 工具栏一键布局预设枚举（全显 / 标准精选 / 极简快截）
 enum class CaptureToolbarPreset : int {
@@ -220,6 +263,45 @@ inline std::vector<std::string> loadCaptureToolbarHiddenFromConfig() {
     if (!config.has(kCaptureToolbarHiddenConfigKey) && !config.has(kCaptureToolbarOrderConfigKey))
         return captureToolbarHiddenForPreset(CaptureToolbarPreset::Standard);
     return normalizeCaptureToolbarHidden(readCaptureToolbarStringArray(kCaptureToolbarHiddenConfigKey));
+}
+
+/// 热路径零 JSON 解析开销地读取三级发现圆点状态（随 ConfigManager::version 自动失效刷新）
+inline CaptureToolbarDiscoveryHintState loadCaptureToolbarDiscoveryHintState() {
+    static thread_local uint64_t cachedVersion = UINT64_MAX;
+    static thread_local CaptureToolbarDiscoveryHintState cachedState{};
+    auto& config = core::ConfigManager::instance();
+    const uint64_t currentVersion = config.version();
+    if (cachedVersion != currentVersion) {
+        cachedState.customizerSeen = config.get<bool>(kCaptureToolbarCustomizerHintSeenConfigKey, false);
+        cachedState.shortcutsSeen = config.get<bool>(kCaptureToolbarShortcutsHintSeenConfigKey, false);
+        cachedVersion = currentVersion;
+    }
+    return cachedState;
+}
+
+/// 幂等持久化：用户首次进入「自定义工具栏 & 快捷键」面板后立即消散外层「...」与入口圆点
+inline bool markCaptureToolbarCustomizerHintSeen() {
+    const auto current = loadCaptureToolbarDiscoveryHintState();
+    const auto next = CaptureToolbarDiscoveryHintPolicy::onCustomizerOpened(current);
+    if (next.customizerSeen == current.customizerSeen) {
+        return false;
+    }
+    return core::ConfigManager::instance().set(kCaptureToolbarCustomizerHintSeenConfigKey, true);
+}
+
+/// 幂等持久化：用户首次进入「编辑快捷键」弹窗后彻底收口全部三级发现圆点
+inline bool markCaptureToolbarShortcutsHintSeen() {
+    const auto current = loadCaptureToolbarDiscoveryHintState();
+    const auto next = CaptureToolbarDiscoveryHintPolicy::onShortcutsOpened(current);
+    bool updated = false;
+    auto& config = core::ConfigManager::instance();
+    if (next.customizerSeen != current.customizerSeen) {
+        updated = config.set(kCaptureToolbarCustomizerHintSeenConfigKey, true) || updated;
+    }
+    if (next.shortcutsSeen != current.shortcutsSeen) {
+        updated = config.set(kCaptureToolbarShortcutsHintSeenConfigKey, true) || updated;
+    }
+    return updated;
 }
 
 }  // namespace tools3000::capture

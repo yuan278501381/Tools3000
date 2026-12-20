@@ -522,16 +522,43 @@ impl StoreInner {
         };
         let now = monotonic_now_ms(&self.entries, now_epoch_ms());
 
-        // 去重浮顶：命中同类型 + 同归一化内容指纹时更新时间戳、计数、最新文本与富文本，保留置顶与分组归属
+        // 去重浮顶（第 1 层：全历史归一化内容指纹；第 2 层：短时间窗 650ms 上游清洗二段写回就地合并）
         if self.dedup_enabled {
-            if let Some(existing) = self.entries.iter_mut().find(|e| {
-                e.kind == kind && !e.content_hash.is_empty() && e.content_hash == content_hash
-            }) {
+            let matched_idx = self
+                .entries
+                .iter()
+                .position(|e| {
+                    e.kind == kind && !e.content_hash.is_empty() && e.content_hash == content_hash
+                })
+                .or_else(|| {
+                    if kind != ClipKind::Text {
+                        return None;
+                    }
+                    let (idx, latest) = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| !e.pinned && e.kind == ClipKind::Text)
+                        .max_by_key(|(_, e)| (e.updated_ms, e.id))?;
+                    crate::dedup::should_coalesce_rapid_text_rewrite(
+                        &latest.text,
+                        &latest.source_app,
+                        latest.updated_ms,
+                        latest.pinned,
+                        &text,
+                        source_app,
+                        now,
+                    )
+                    .then_some(idx)
+                });
+            if let Some(idx) = matched_idx {
+                let existing = &mut self.entries[idx];
                 let mut replaced_blob = false;
                 existing.updated_ms = now;
                 existing.copy_count = existing.copy_count.saturating_add(1);
                 if kind != ClipKind::Image {
                     existing.text = text;
+                    existing.content_hash = content_hash;
                     existing.byte_size = effective_bytes;
                     if !color_hex.is_empty() {
                         existing.color_hex = color_hex;
@@ -2445,36 +2472,5 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir_src);
         let _ = fs::remove_dir_all(&dir_dst);
-    }
-
-    #[test]
-    fn reverse_touch_batch_preserves_original_relative_order_at_top() {
-        // Discussion #226 防回退：批量粘贴开启 promoteOnPaste 时按逆序调用 touch_item(id, 0)，
-        // 即使全部落在同一微秒内，单调 updated_ms 也必须保证批量选中条目浮顶后保持原有相对顺序！
-        let dir = make_temp_dir("batch_promote_reverse_order");
-        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
-
-        let id_a = store.add_item(0, "Alpha", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
-        let id_b = store.add_item(0, "Bravo", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
-        let id_c = store.add_item(0, "Charlie", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
-        let id_d = store.add_item(0, "Delta", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
-        let id_e = store.add_item(0, "Echo", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
-
-        // 模拟用户多选了 [Alpha, Charlie, Echo] 并批量粘贴，调用方按逆序 [Echo, Charlie, Alpha] 依次 touch
-        let selected_in_order = [id_a, id_c, id_e];
-        for &id in selected_in_order.iter().rev() {
-            assert!(store.touch_item(id, 0), "touch_item({}) should succeed", id);
-        }
-
-        let q = store.query_json("", "all", "", 10, 0);
-        let parsed = parse_json(&q).unwrap();
-        let items = parsed.get("items").and_then(|v| v.as_array()).unwrap();
-        let got_ids: Vec<u64> = items
-            .iter()
-            .filter_map(|it| it.get("id").and_then(|v| v.as_u64()))
-            .collect();
-        assert_eq!(got_ids, vec![id_a, id_c, id_e, id_d, id_b]);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

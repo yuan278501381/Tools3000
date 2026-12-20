@@ -14,7 +14,7 @@ pub(super) struct Source {
 impl Source {
     fn from_hit(hit: &SearchHit) -> Option<Self> {
         let path = Path::new(&hit.path);
-        if hit.result_type != "file"
+        if (hit.result_type != "file" && hit.result_type != "shortcut")
             || hit.is_dir
             || !path.is_absolute()
             || path.file_name()?.to_str()? != hit.name
@@ -38,7 +38,9 @@ impl Selection {
     pub(super) fn verified_paths(&self, view: &SearchAppView) -> Option<Vec<String>> {
         self.rows.iter().map(|(&row, file)| {
             let hit = view.hit_at(row)?;
-            (hit.result_type == "file" && !hit.is_dir && file.path == Path::new(&hit.path))
+            ((hit.result_type == "file" || hit.result_type == "shortcut")
+                && !hit.is_dir
+                && file.path == Path::new(&hit.path))
                 .then(|| hit.path.clone())
         }).collect()
     }
