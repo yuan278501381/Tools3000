@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "Activado: la columna Completado ahora se contrae en barra estrecha por defecto",
     "kbDoneCollapsedDisabledToast": "Desactivado: la columna Completado ahora se muestra expandida por defecto",
     "kbDoneCollapsedSaveFailed": "No se pudo actualizar la preferencia de Kanban: {{err}}",
-    "kbAddColumnCardHint": "Haz clic para añadir una nueva columna de estado"
+    "kbAddColumnCardHint": "Haz clic para añadir una nueva columna de estado",
+    "kbSidebarNewProjectBtn": "Nuevo proyecto",
+    "kbSidebarProjectsHeader": "Tableros de proyecto",
+    "kbSidebarNoProjects": "Aún no hay tableros de proyecto",
+    "kbNewBoardDialogTitle": "Nuevo tablero de proyecto",
+    "kbNewBoardNameLabel": "Nombre del proyecto",
+    "kbNewBoardColorLabel": "Color distintivo",
+    "kbNewBoardNameRequired": "Introduce un nombre para el proyecto",
+    "kbNewBoardNamePlaceholder": "Escribe el nombre del proyecto, Enter o haz clic en Crear..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

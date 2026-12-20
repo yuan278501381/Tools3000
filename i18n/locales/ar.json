@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "تم التفعيل: يُطوى عمود «مكتمل» افتراضيًا إلى شريط ضيق",
     "kbDoneCollapsedDisabledToast": "تم التعطيل: يُعرض عمود «مكتمل» موسّعًا افتراضيًا",
     "kbDoneCollapsedSaveFailed": "تعذر تحديث تفضيل كانبان: {{err}}",
-    "kbAddColumnCardHint": "انقر لإضافة عمود حالة جديد"
+    "kbAddColumnCardHint": "انقر لإضافة عمود حالة جديد",
+    "kbSidebarNewProjectBtn": "مشروع جديد",
+    "kbSidebarProjectsHeader": "لوحات المشاريع",
+    "kbSidebarNoProjects": "لا توجد لوحات مشاريع بعد",
+    "kbNewBoardDialogTitle": "إنشاء لوحة مشروع جديدة",
+    "kbNewBoardNameLabel": "اسم المشروع",
+    "kbNewBoardColorLabel": "لون التمييز",
+    "kbNewBoardNameRequired": "يرجى إدخال اسم المشروع",
+    "kbNewBoardNamePlaceholder": "أدخل اسم المشروع، واضغط Enter أو انقر إنشاء..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

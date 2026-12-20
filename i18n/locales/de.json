@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "Aktiviert: Spalte „Erledigt“ ist nun standardmäßig als schmale Leiste eingeklappt",
     "kbDoneCollapsedDisabledToast": "Deaktiviert: Spalte „Erledigt“ wird nun standardmäßig ausgeklappt angezeigt",
     "kbDoneCollapsedSaveFailed": "Kanban-Einstellung konnte nicht aktualisiert werden: {{err}}",
-    "kbAddColumnCardHint": "Klicken, um eine neue Statusspalte hinzuzufügen"
+    "kbAddColumnCardHint": "Klicken, um eine neue Statusspalte hinzuzufügen",
+    "kbSidebarNewProjectBtn": "Neues Projekt",
+    "kbSidebarProjectsHeader": "Projekt-Boards",
+    "kbSidebarNoProjects": "Noch keine Projekt-Boards",
+    "kbNewBoardDialogTitle": "Neues Projekt-Board",
+    "kbNewBoardNameLabel": "Projektname",
+    "kbNewBoardColorLabel": "Kennfarbe",
+    "kbNewBoardNameRequired": "Bitte gib einen Projektnamen ein",
+    "kbNewBoardNamePlaceholder": "Projektname eingeben, Enter oder Erstellen klicken..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

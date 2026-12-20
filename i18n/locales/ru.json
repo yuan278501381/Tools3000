@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "Включено: столбец «Готово» по умолчанию свернут в узкую полосу",
     "kbDoneCollapsedDisabledToast": "Отключено: столбец «Готово» по умолчанию отображается развернутым",
     "kbDoneCollapsedSaveFailed": "Не удалось обновить настройки канбана: {{err}}",
-    "kbAddColumnCardHint": "Нажмите, чтобы добавить новый столбец статуса"
+    "kbAddColumnCardHint": "Нажмите, чтобы добавить новый столбец статуса",
+    "kbSidebarNewProjectBtn": "Новый проект",
+    "kbSidebarProjectsHeader": "Доски проектов",
+    "kbSidebarNoProjects": "Пока нет досок проектов",
+    "kbNewBoardDialogTitle": "Создать доску проекта",
+    "kbNewBoardNameLabel": "Название проекта",
+    "kbNewBoardColorLabel": "Цвет метки",
+    "kbNewBoardNameRequired": "Введите название проекта",
+    "kbNewBoardNamePlaceholder": "Введите название проекта, Enter или «Создать»..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "有効化しました：「完了」列をデフォルトで細いバーに折りたたみます",
     "kbDoneCollapsedDisabledToast": "無効化しました：「完了」列をデフォルトで展開表示します",
     "kbDoneCollapsedSaveFailed": "カンバン設定の更新に失敗しました：{{err}}",
-    "kbAddColumnCardHint": "クリックして新しいステータス列を追加"
+    "kbAddColumnCardHint": "クリックして新しいステータス列を追加",
+    "kbSidebarNewProjectBtn": "新規プロジェクト",
+    "kbSidebarProjectsHeader": "プロジェクトボード",
+    "kbSidebarNoProjects": "プロジェクトボードはありません",
+    "kbNewBoardDialogTitle": "プロジェクトボードを作成",
+    "kbNewBoardNameLabel": "プロジェクト名",
+    "kbNewBoardColorLabel": "識別カラー",
+    "kbNewBoardNameRequired": "プロジェクト名を入力してください",
+    "kbNewBoardNamePlaceholder": "プロジェクト名を入力（Enter または作成をクリック）..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

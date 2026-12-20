@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "Diaktifkan: kolom Selesai kini default diciutkan menjadi bilah sempit",
     "kbDoneCollapsedDisabledToast": "Dinonaktifkan: kolom Selesai kini default ditampilkan terbuka",
     "kbDoneCollapsedSaveFailed": "Gagal memperbarui preferensi Kanban: {{err}}",
-    "kbAddColumnCardHint": "Klik untuk menambahkan kolom status baru"
+    "kbAddColumnCardHint": "Klik untuk menambahkan kolom status baru",
+    "kbSidebarNewProjectBtn": "Proyek Baru",
+    "kbSidebarProjectsHeader": "Papan Proyek",
+    "kbSidebarNoProjects": "Belum ada papan proyek",
+    "kbNewBoardDialogTitle": "Buat Papan Proyek Baru",
+    "kbNewBoardNameLabel": "Nama Proyek",
+    "kbNewBoardColorLabel": "Warna Penanda",
+    "kbNewBoardNameRequired": "Masukkan nama proyek",
+    "kbNewBoardNamePlaceholder": "Masukkan nama proyek, tekan Enter atau klik Buat..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "켜짐: 완료 열이 기본으로 좁은 막대로 접힙니다",
     "kbDoneCollapsedDisabledToast": "꺼짐: 완료 열이 기본으로 펼쳐져 표시됩니다",
     "kbDoneCollapsedSaveFailed": "칸반 설정을 업데이트하지 못했습니다: {{err}}",
-    "kbAddColumnCardHint": "클릭하여 새 상태 열 추가"
+    "kbAddColumnCardHint": "클릭하여 새 상태 열 추가",
+    "kbSidebarNewProjectBtn": "새 프로젝트",
+    "kbSidebarProjectsHeader": "프로젝트 보드",
+    "kbSidebarNoProjects": "프로젝트 보드가 없습니다",
+    "kbNewBoardDialogTitle": "새 프로젝트 보드",
+    "kbNewBoardNameLabel": "프로젝트 이름",
+    "kbNewBoardColorLabel": "구분 색상",
+    "kbNewBoardNameRequired": "프로젝트 이름을 입력하세요",
+    "kbNewBoardNamePlaceholder": "프로젝트 이름 입력 후 Enter 또는 만들기 클릭..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

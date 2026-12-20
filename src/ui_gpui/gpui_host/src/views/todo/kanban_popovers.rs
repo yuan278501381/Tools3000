@@ -6,6 +6,8 @@
 //   - AddTargetProjectMenu : 全局看板底部新建任务目标项目选择器
 // ─────────────────────────────────────────────────────────────────────────────
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,7 +22,7 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::{push_host_command, HostUiCommand};
 use crate::i18n::{self, h_dir};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
-use crate::ui_primitives::{flat_divider, floating_shadows, R_CARD, R_CONTROL};
+use crate::ui_primitives::{flat_divider, floating_shadows, BTN_H_COMPACT, R_CARD, R_CONTROL};
 
 use super::kanban_window::{status_color_hex, KanbanAppView, KanbanPopover, KANBAN_STATUS_PALETTE};
 
@@ -136,6 +138,14 @@ impl KanbanAppView {
                     let l = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
                     let t = (anchor.1 - menu_h - 8.0).clamp(42.0, (vh - menu_h - 14.0).max(42.0));
                     let body = self.render_target_project_menu_body(pal, cx);
+                    (l, t, menu_w, body)
+                }
+                KanbanPopover::NewBoard { anchor, color } => {
+                    let menu_w = 296.0f32;
+                    let menu_h = 208.0f32;
+                    let l = anchor.0.clamp(12.0, (vw - menu_w - 12.0).max(12.0));
+                    let t = (anchor.1 - menu_h - 10.0).clamp(44.0, (vh - menu_h - 14.0).max(44.0));
+                    let body = self.render_new_board_popover_body(color, pal, cx);
                     (l, t, menu_w, body)
                 }
             };
@@ -1074,6 +1084,165 @@ impl KanbanAppView {
                     .child(i18n::tr_zh("新建任务归属项目")),
             )
             .children(rows)
+            .into_any_element()
+    }
+
+    fn render_new_board_popover_body(
+        &self,
+        selected_color: &str,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let mut color_dots: Vec<gpui_kit::AnyElement> =
+            Vec::with_capacity(KANBAN_STATUS_PALETTE.len());
+        for &cname in KANBAN_STATUS_PALETTE {
+            let active = selected_color.eq_ignore_ascii_case(cname);
+            let hex = status_color_hex(cname);
+            color_dots.push(
+                div()
+                    .id(SharedString::from(format!("kb-new-board-clr-{cname}")))
+                    .size(px(22.0))
+                    .rounded(px(99.0))
+                    .bg(hex_alpha(hex, 0xFF))
+                    .border_2()
+                    .border_color(if active {
+                        pal.text_primary
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let KanbanPopover::NewBoard { ref mut color, .. } = this.popover {
+                            *color = cname.to_string();
+                            cx.notify();
+                        }
+                    }))
+                    .when(active, |d| {
+                        d.child(lucide_svg("check", 11.0).text_color(pal.on_accent))
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        v_flex()
+            .w_full()
+            .p(px(12.0))
+            .gap(px(10.0))
+            .child(
+                h_dir()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        h_dir()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(lucide_svg("folder-plus", 14.5).text_color(pal.accent_text))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_SUBHEAD,
+                                    ))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(i18n::tr_zh("新建项目看板")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("kb-new-board-close")
+                            .size(px(22.0))
+                            .rounded(px(R_CONTROL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.popover = KanbanPopover::None;
+                                this.release_input_focus(window, cx);
+                            }))
+                            .child(lucide_svg("x", 13.0).text_color(pal.text_muted)),
+                    ),
+            )
+            .child(flat_divider(pal))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_secondary)
+                            .child(i18n::tr_zh("项目名称")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(32.0))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.window_bg)
+                            .border_1()
+                            .border_color(pal.border_strong)
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.new_board_input).appearance(false)),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_secondary)
+                            .child(i18n::tr_zh("标识颜色")),
+                    )
+                    .child(h_dir().gap(px(7.0)).items_center().children(color_dots)),
+            )
+            .child(flat_divider(pal))
+            .child(
+                h_dir()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(7.0))
+                    .child(
+                        Button::new("kb-new-board-cancel")
+                            .outline()
+                            .h(crate::typography::spx(BTN_H_COMPACT))
+                            .px(crate::typography::spx(10.0))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .label(i18n::tr_zh("取消"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.popover = KanbanPopover::None;
+                                this.release_input_focus(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("kb-new-board-confirm")
+                            .primary()
+                            .h(crate::typography::spx(BTN_H_COMPACT))
+                            .px(crate::typography::spx(12.0))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .label(i18n::tr_zh("创建"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_new_board(window, cx);
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 }

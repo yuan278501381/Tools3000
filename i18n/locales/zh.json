@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "已开启：看板「已完成」列默认收起为窄条",
     "kbDoneCollapsedDisabledToast": "已关闭：看板「已完成」列默认展开显示",
     "kbDoneCollapsedSaveFailed": "更新看板偏好失败：{{err}}",
-    "kbAddColumnCardHint": "点击添加新的看板状态列"
+    "kbAddColumnCardHint": "点击添加新的看板状态列",
+    "kbSidebarNewProjectBtn": "新建项目",
+    "kbSidebarProjectsHeader": "项目看板",
+    "kbSidebarNoProjects": "暂无项目看板",
+    "kbNewBoardDialogTitle": "新建项目看板",
+    "kbNewBoardNameLabel": "项目名称",
+    "kbNewBoardColorLabel": "标识颜色",
+    "kbNewBoardNameRequired": "请输入项目名称",
+    "kbNewBoardNamePlaceholder": "输入项目名称，回车或点击创建..."
   },
   "translateCatalog": {
     "catItem001": "Anthropic 原生协议，长文润色与专业语境表现优异",

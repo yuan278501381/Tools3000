@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "Đã bật: cột Đã hoàn thành mặc định thu gọn thành thanh hẹp",
     "kbDoneCollapsedDisabledToast": "Đã tắt: cột Đã hoàn thành mặc định hiển thị mở rộng",
     "kbDoneCollapsedSaveFailed": "Không thể cập nhật tùy chọn Kanban: {{err}}",
-    "kbAddColumnCardHint": "Nhấp để thêm cột trạng thái mới"
+    "kbAddColumnCardHint": "Nhấp để thêm cột trạng thái mới",
+    "kbSidebarNewProjectBtn": "Dự án mới",
+    "kbSidebarProjectsHeader": "Bảng dự án",
+    "kbSidebarNoProjects": "Chưa có bảng dự án nào",
+    "kbNewBoardDialogTitle": "Tạo bảng dự án mới",
+    "kbNewBoardNameLabel": "Tên dự án",
+    "kbNewBoardColorLabel": "Màu nhận diện",
+    "kbNewBoardNameRequired": "Vui lòng nhập tên dự án",
+    "kbNewBoardNamePlaceholder": "Nhập tên dự án, nhấn Enter hoặc nhấp Tạo..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

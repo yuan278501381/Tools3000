@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "Enabled: Done column now defaults to a collapsed narrow strip",
     "kbDoneCollapsedDisabledToast": "Disabled: Done column now defaults to expanded view",
     "kbDoneCollapsedSaveFailed": "Failed to update Kanban preference: {{err}}",
-    "kbAddColumnCardHint": "Click to add a new status column"
+    "kbAddColumnCardHint": "Click to add a new status column",
+    "kbSidebarNewProjectBtn": "New Project",
+    "kbSidebarProjectsHeader": "Project Boards",
+    "kbSidebarNoProjects": "No project boards yet",
+    "kbNewBoardDialogTitle": "New Project Board",
+    "kbNewBoardNameLabel": "Project Name",
+    "kbNewBoardColorLabel": "Accent Color",
+    "kbNewBoardNameRequired": "Please enter a project name",
+    "kbNewBoardNamePlaceholder": "Enter project name, press Enter or click Create..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",

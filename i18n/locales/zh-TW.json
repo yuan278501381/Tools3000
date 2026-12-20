@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "已開啟：看板「已完成」欄預設收合為窄條",
     "kbDoneCollapsedDisabledToast": "已關閉：看板「已完成」欄預設展開顯示",
     "kbDoneCollapsedSaveFailed": "更新看板偏好失敗：{{err}}",
-    "kbAddColumnCardHint": "點擊新增看板狀態欄"
+    "kbAddColumnCardHint": "點擊新增看板狀態欄",
+    "kbSidebarNewProjectBtn": "新增專案",
+    "kbSidebarProjectsHeader": "專案看板",
+    "kbSidebarNoProjects": "尚無專案看板",
+    "kbNewBoardDialogTitle": "新增專案看板",
+    "kbNewBoardNameLabel": "專案名稱",
+    "kbNewBoardColorLabel": "識別顏色",
+    "kbNewBoardNameRequired": "請輸入專案名稱",
+    "kbNewBoardNamePlaceholder": "輸入專案名稱，按 Enter 或點擊建立..."
   },
   "translateCatalog": {
     "catItem001": "Anthropic 原生協議，長文潤色與專業語境表現優異",

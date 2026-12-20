@@ -124,6 +124,10 @@ pub(super) enum KanbanPopover {
     AddTargetProjectMenu {
         anchor: (f32, f32),
     },
+    NewBoard {
+        anchor: (f32, f32),
+        color: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -191,7 +195,7 @@ pub struct KanbanAppView {
 
     root_focus: FocusHandle,
     search_input: Entity<InputState>,
-    new_board_input: Entity<InputState>,
+    pub(super) new_board_input: Entity<InputState>,
     rename_board_input: Entity<InputState>,
     pub(super) new_task_input: Entity<TextareaState>,
     pub(super) rename_status_input: Entity<InputState>,
@@ -239,7 +243,7 @@ impl KanbanAppView {
             InputState::new(window, cx).placeholder(i18n::tr_zh("在当前看板中搜索任务..."))
         });
         let new_board_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(i18n::tr_zh("新建项目看板..."))
+            InputState::new(window, cx).placeholder(i18n::tr_zh("输入项目名称，回车或点击创建..."))
         });
         let rename_board_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh("输入项目名称，回车保存..."))
@@ -286,27 +290,9 @@ impl KanbanAppView {
         subs.push(cx.subscribe_in(
             &new_board_input,
             window,
-            |this, state, ev: &InputEvent, window, cx| {
+            |this, _state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
-                    let name = state.read(cx).value().trim().to_string();
-                    if !name.is_empty() {
-                        match this.store.create_list(&name, "blue", "list") {
-                            Ok(list) => {
-                                this.active_board = list.id;
-                                this.add_target_status_id = None;
-                                this.popover = KanbanPopover::None;
-                                this.reset_board_hscroll();
-                                this.status_notice = Some(i18n::tr_zh_fmt_str(
-                                    "已新建项目看板「{{name}}」",
-                                    &[("name", name.as_str())],
-                                ));
-                                state.update(cx, |s, cx| s.set_value("", window, cx));
-                                this.notify_peer_todo_window();
-                            }
-                            Err(e) => this.report_store_error(&e),
-                        }
-                        cx.notify();
-                    }
+                    this.submit_new_board(window, cx);
                 }
             },
         ));
@@ -625,7 +611,7 @@ impl KanbanAppView {
             s.set_placeholder(i18n::tr_zh("在当前看板中搜索任务..."), window, cx);
         });
         self.new_board_input.update(cx, |s, cx| {
-            s.set_placeholder(i18n::tr_zh("新建项目看板..."), window, cx);
+            s.set_placeholder(i18n::tr_zh("输入项目名称，回车或点击创建..."), window, cx);
         });
         self.rename_board_input.update(cx, |s, cx| {
             s.set_placeholder(i18n::tr_zh("输入项目名称，回车保存..."), window, cx);
@@ -1082,175 +1068,112 @@ impl KanbanAppView {
             KanbanPopover::ColumnMenu { anchor, .. }
             | KanbanPopover::CardMenu { anchor, .. }
             | KanbanPopover::BoardMenu { anchor, .. }
-            | KanbanPopover::AddTargetProjectMenu { anchor } => Some(*anchor),
+            | KanbanPopover::AddTargetProjectMenu { anchor }
+            | KanbanPopover::NewBoard { anchor, .. } => Some(*anchor),
             KanbanPopover::None => None,
         }
     }
 
-    fn render_board_tabs(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn open_new_board_popover(
+        &mut self,
+        anchor: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next_color =
+            kanban_status_palette_color(self.store.database().lists.len()).to_string();
+        self.renaming_board_id = None;
+        self.renaming_status = None;
+        self.popover = KanbanPopover::NewBoard {
+            anchor,
+            color: next_color,
+        };
+        self.new_board_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn submit_new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.new_board_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.status_notice = Some(i18n::tr_zh_str("请输入项目名称"));
+            cx.notify();
+            return;
+        }
+        let color = match &self.popover {
+            KanbanPopover::NewBoard { color, .. } if !color.trim().is_empty() => color.clone(),
+            _ => "blue".to_string(),
+        };
+        match self.store.create_list(&name, &color, "list") {
+            Ok(list) => {
+                self.active_board = list.id;
+                self.add_target_status_id = None;
+                self.popover = KanbanPopover::None;
+                self.reset_board_hscroll();
+                self.status_notice = Some(i18n::tr_zh_fmt_str(
+                    "已新建项目看板「{{name}}」",
+                    &[("name", name.as_str())],
+                ));
+                self.new_board_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.notify_peer_todo_window();
+                self.release_input_focus(window, cx);
+            }
+            Err(e) => self.report_store_error(&e),
+        }
+        cx.notify();
+    }
+
+    fn render_board_sidebar(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let is_global = self.active_board == LIST_GLOBAL_BOARD;
         let counts = self.store.smart_counts();
         let lists = self.store.database().lists.clone();
+        let rtl = i18n::is_rtl();
 
-        h_dir()
-            .w_full()
+        v_flex()
+            .id("kb-left-sidebar")
+            .w(px(216.0))
             .flex_shrink_0()
-            .px(px(16.0))
-            .py(px(8.0))
-            .gap(px(8.0))
-            .items_center()
+            .h_full()
+            .min_h_0()
             .bg(pal.surface_bg)
-            .border_b_1()
-            .border_color(pal.border_hairline)
+            .when(!rtl, |d| d.border_r_1().border_color(pal.border_hairline))
+            .when(rtl, |d| d.border_l_1().border_color(pal.border_hairline))
+            // 1. 顶部全局看板入口
             .child(
-                h_dir()
-                    .id("kb-tab-global")
+                div()
+                    .w_full()
                     .flex_shrink_0()
-                    .h(px(30.0))
                     .px(px(10.0))
-                    .gap(px(6.0))
-                    .rounded(px(R_CONTROL))
-                    .items_center()
-                    .cursor_pointer()
-                    .bg(if is_global {
-                        pal.accent_soft
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
-                    .border_1()
-                    .border_color(if is_global {
-                        pal.accent
-                    } else {
-                        pal.border_hairline
-                    })
-                    .hover(|s| s.bg(pal.wash_strong))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.active_board != LIST_GLOBAL_BOARD {
-                            this.active_board = LIST_GLOBAL_BOARD.to_string();
-                            this.add_target_status_id = None;
-                            this.renaming_status = None;
-                            this.popover = KanbanPopover::None;
-                            this.reset_board_hscroll();
-                            cx.notify();
-                        }
-                    }))
-                    .child(lucide_svg("columns-3", 13.5).text_color(if is_global {
-                        pal.accent_text
-                    } else {
-                        pal.text_secondary
-                    }))
+                    .pt(px(10.0))
+                    .pb(px(8.0))
                     .child(
-                        div()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(if is_global {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if is_global {
-                                pal.accent_text
-                            } else {
-                                pal.text_primary
-                            })
-                            .whitespace_nowrap()
-                            .child(i18n::tr_zh("全局看板")),
-                    )
-                    .child(
-                        div()
-                            .px(px(5.5))
-                            .py(px(0.5))
-                            .rounded(px(99.0))
-                            .bg(pal.control_track)
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_secondary)
-                            .child(counts.all_active.to_string()),
-                    ),
-            )
-            .child(div().w(px(1.0)).h(px(18.0)).bg(pal.divider).flex_shrink_0())
-            .child(
-                h_dir()
-                    .id("kb-project-tabs-scroll")
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(6.0))
-                    .items_center()
-                    .overflow_x_scrollbar()
-                    .children(lists.into_iter().map(|list| {
-                        let active = self.active_board == list.id;
-                        let is_renaming = self.renaming_board_id.as_deref() == Some(list.id.as_str());
-                        let active_cnt = self.store.active_count_for_list(&list.id);
-                        let dot_hex = status_color_hex(&list.color);
-                        let lid_open = list.id.clone();
-                        let lid_ctx = list.id.clone();
-                        let lid_menu = list.id.clone();
-
-                        if is_renaming {
-                            return h_dir()
-                                .id(SharedString::from(format!("kb-tab-ren-{}", list.id)))
-                                .flex_shrink_0()
-                                .h(px(30.0))
-                                .w(px(176.0))
-                                .px(px(8.0))
-                                .gap(px(6.0))
-                                .rounded(px(R_CONTROL))
-                                .items_center()
-                                .bg(pal.window_bg)
-                                .border_1()
-                                .border_color(pal.accent)
-                                .child(
-                                    div()
-                                        .size(px(8.0))
-                                        .rounded(px(99.0))
-                                        .bg(hex_alpha(dot_hex, 0xFF)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(Input::new(&self.rename_board_input).appearance(false)),
-                                )
-                                .into_any_element();
-                        }
-
                         h_dir()
-                            .id(SharedString::from(format!("kb-tab-{}", list.id)))
-                            .flex_shrink_0()
-                            .h(px(30.0))
+                            .id("kb-tab-global")
+                            .w_full()
+                            .h(px(34.0))
                             .px(px(10.0))
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .rounded(px(R_CONTROL))
                             .items_center()
                             .cursor_pointer()
-                            .bg(if active {
+                            .bg(if is_global {
                                 pal.accent_soft
                             } else {
                                 gpui_kit::transparent_black()
                             })
                             .border_1()
-                            .border_color(if active {
+                            .border_color(if is_global {
                                 pal.accent
                             } else {
-                                pal.border_hairline
+                                gpui_kit::transparent_black()
                             })
                             .hover(|s| s.bg(pal.wash_strong))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    let ax: f32 = ev.position.x.into();
-                                    let ay: f32 = ev.position.y.into();
-                                    this.popover = KanbanPopover::BoardMenu {
-                                        list_id: lid_ctx.clone(),
-                                        anchor: (ax, ay),
-                                        confirm_delete: false,
-                                    };
-                                    this.release_input_focus(window, cx);
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.active_board != lid_open {
-                                    this.active_board = lid_open.clone();
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.active_board != LIST_GLOBAL_BOARD {
+                                    this.active_board = LIST_GLOBAL_BOARD.to_string();
                                     this.add_target_status_id = None;
                                     this.renaming_status = None;
                                     this.popover = KanbanPopover::None;
@@ -1258,103 +1181,324 @@ impl KanbanAppView {
                                     cx.notify();
                                 }
                             }))
+                            .child(lucide_svg("columns-3", 14.0).flex_shrink_0().text_color(
+                                if is_global {
+                                    pal.accent_text
+                                } else {
+                                    pal.text_secondary
+                                },
+                            ))
                             .child(
                                 div()
-                                    .size(px(8.0))
-                                    .rounded(px(99.0))
-                                    .bg(hex_alpha(dot_hex, 0xFF)),
-                            )
-                            .child(
-                                div()
-                                    .max_w(px(160.0))
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(crate::typography::fpx(
-                                        crate::typography::TYPE_CAPTION,
+                                        crate::typography::TYPE_BODY,
                                     ))
-                                    .font_weight(if active {
+                                    .font_weight(if is_global {
                                         FontWeight::SEMIBOLD
                                     } else {
                                         FontWeight::MEDIUM
                                     })
-                                    .text_color(if active {
+                                    .text_color(if is_global {
                                         pal.accent_text
                                     } else {
                                         pal.text_primary
                                     })
                                     .truncate()
-                                    .child(list.name),
+                                    .child(i18n::tr_zh("全局看板")),
                             )
-                            .when(active_cnt > 0, |row| {
-                                row.child(
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(99.0))
+                                    .bg(pal.control_track)
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(counts.all_active.to_string()),
+                            ),
+                    ),
+            )
+            .child(div().mx(px(12.0)).h(px(1.0)).bg(pal.divider).flex_shrink_0())
+            // 2. 项目看板分组标题
+            .child(
+                h_dir()
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(14.0))
+                    .pt(px(10.0))
+                    .pb(px(5.0))
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_muted)
+                            .child(i18n::tr_zh("项目看板")),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(lists.len().to_string()),
+                    ),
+            )
+            // 3. 可滚动项目列表菜单
+            .child(
+                div()
+                    .id("kb-project-list-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .px(px(10.0))
+                            .pb(px(8.0))
+                            .gap(px(3.0))
+                            .when(lists.is_empty(), |col| {
+                                col.child(
                                     div()
-                                        .px(px(5.0))
-                                        .py(px(0.5))
-                                        .rounded(px(99.0))
-                                        .bg(pal.control_track)
+                                        .w_full()
+                                        .px(px(8.0))
+                                        .py(px(16.0))
+                                        .text_center()
                                         .text_size(crate::typography::fpx(
                                             crate::typography::TYPE_CAPTION,
                                         ))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(active_cnt.to_string()),
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::tr_zh("暂无项目看板")),
                                 )
                             })
-                            .when(active, |row| {
-                                row.child(
-                                    div()
-                                        .id(SharedString::from(format!("kb-tab-menu-{}", list.id)))
-                                        .size(px(18.0))
-                                        .rounded(px(4.0))
-                                        .flex()
+                            .children(lists.into_iter().map(|list| {
+                                let active = self.active_board == list.id;
+                                let is_renaming =
+                                    self.renaming_board_id.as_deref() == Some(list.id.as_str());
+                                let active_cnt = self.store.active_count_for_list(&list.id);
+                                let dot_hex = status_color_hex(&list.color);
+                                let lid_open = list.id.clone();
+                                let lid_ctx = list.id.clone();
+                                let lid_menu = list.id.clone();
+
+                                if is_renaming {
+                                    return h_dir()
+                                        .id(SharedString::from(format!("kb-tab-ren-{}", list.id)))
+                                        .w_full()
+                                        .h(px(34.0))
+                                        .px(px(10.0))
+                                        .gap(px(8.0))
+                                        .rounded(px(R_CONTROL))
                                         .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(pal.wash_strong))
-                                        .tooltip(|w, cx| {
-                                            Tooltip::new(i18n::tr_zh("项目看板选项")).build(w, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, ev: &MouseDownEvent, window, cx| {
-                                                    cx.stop_propagation();
-                                                    let ax: f32 = ev.position.x.into();
-                                                    let ay: f32 = ev.position.y.into();
-                                                    this.popover = KanbanPopover::BoardMenu {
-                                                        list_id: lid_menu.clone(),
-                                                        anchor: (ax, ay),
-                                                        confirm_delete: false,
-                                                    };
-                                                    this.release_input_focus(window, cx);
-                                                },
-                                            ),
+                                        .bg(pal.window_bg)
+                                        .border_1()
+                                        .border_color(pal.accent)
+                                        .child(
+                                            div()
+                                                .size(px(8.0))
+                                                .flex_shrink_0()
+                                                .rounded(px(99.0))
+                                                .bg(hex_alpha(dot_hex, 0xFF)),
                                         )
                                         .child(
-                                            lucide_svg("ellipsis", 12.0)
-                                                .text_color(pal.accent_text),
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    Input::new(&self.rename_board_input)
+                                                        .appearance(false),
+                                                ),
+                                        )
+                                        .into_any_element();
+                                }
+
+                                h_dir()
+                                    .id(SharedString::from(format!("kb-tab-{}", list.id)))
+                                    .w_full()
+                                    .h(px(34.0))
+                                    .px(px(10.0))
+                                    .gap(px(8.0))
+                                    .rounded(px(R_CONTROL))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .bg(if active {
+                                        pal.accent_soft
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .border_1()
+                                    .border_color(if active {
+                                        pal.accent
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(
+                                            move |this, ev: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                let ax: f32 = ev.position.x.into();
+                                                let ay: f32 = ev.position.y.into();
+                                                this.popover = KanbanPopover::BoardMenu {
+                                                    list_id: lid_ctx.clone(),
+                                                    anchor: (ax, ay),
+                                                    confirm_delete: false,
+                                                };
+                                                this.release_input_focus(window, cx);
+                                            },
                                         ),
-                                )
-                            })
-                            .into_any_element()
-                    })),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.active_board != lid_open {
+                                            this.active_board = lid_open.clone();
+                                            this.add_target_status_id = None;
+                                            this.renaming_status = None;
+                                            this.popover = KanbanPopover::None;
+                                            this.reset_board_hscroll();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        div()
+                                            .size(px(8.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(99.0))
+                                            .bg(hex_alpha(dot_hex, 0xFF)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_BODY,
+                                            ))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if active {
+                                                pal.accent_text
+                                            } else {
+                                                pal.text_primary
+                                            })
+                                            .truncate()
+                                            .child(list.name),
+                                    )
+                                    .when(active_cnt > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(99.0))
+                                                .bg(pal.control_track)
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_CAPTION,
+                                                ))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(active_cnt.to_string()),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "kb-tab-menu-{}",
+                                                list.id
+                                            )))
+                                            .size(px(22.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(5.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.control_track))
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("项目看板选项"))
+                                                    .build(w, cx)
+                                            })
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        let ax: f32 = ev.position.x.into();
+                                                        let ay: f32 = ev.position.y.into();
+                                                        this.popover = KanbanPopover::BoardMenu {
+                                                            list_id: lid_menu.clone(),
+                                                            anchor: (ax, ay),
+                                                            confirm_delete: false,
+                                                        };
+                                                        this.release_input_focus(window, cx);
+                                                    },
+                                                ),
+                                            )
+                                            .child(lucide_svg("ellipsis", 13.0).text_color(
+                                                if active {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_muted
+                                                },
+                                            )),
+                                    )
+                                    .into_any_element()
+                            })),
+                    ),
             )
+            // 4. 底部「+ 新建项目」按钮（点击弹出轻量浮层：名称 + 7 色选色 + 回车/按钮双确认）
             .child(
-                h_dir()
+                div()
+                    .w_full()
                     .flex_shrink_0()
-                    .w(px(168.0))
-                    .h(px(30.0))
-                    .px(px(8.0))
-                    .gap(px(5.0))
-                    .items_center()
-                    .rounded(px(R_CONTROL))
-                    .bg(pal.window_bg)
-                    .border_1()
-                    .border_color(pal.border_hairline)
-                    .child(lucide_svg("folder-plus", 13.0).text_color(pal.text_muted))
+                    .p(px(10.0))
+                    .border_t_1()
+                    .border_color(pal.divider)
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.new_board_input).appearance(false)),
+                        h_dir()
+                            .id("kb-sidebar-new-project")
+                            .w_full()
+                            .h(px(34.0))
+                            .px(px(10.0))
+                            .gap(px(7.0))
+                            .rounded(px(R_CONTROL))
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(pal.window_bg)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .hover(|s| s.bg(pal.wash_strong).border_color(pal.accent))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    let ax: f32 = ev.position.x.into();
+                                    let ay: f32 = ev.position.y.into();
+                                    this.open_new_board_popover((ax, ay), window, cx);
+                                }),
+                            )
+                            .child(lucide_svg("folder-plus", 14.0).text_color(pal.accent_text))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .whitespace_nowrap()
+                                    .child(i18n::tr_zh("新建项目")),
+                            ),
                     ),
             )
     }
@@ -1767,11 +1911,7 @@ impl Render for KanbanAppView {
                         ),
                 ),
             )
-            // 2. 看板切换顶栏（全局看板 + 各项目独立看板 + 新建项目）
-            .child(self.render_board_tabs(pal, cx))
-            // 3. 搜索、按项目筛选与新建状态列工具条
-            .child(self.render_toolbar(pal, cx))
-            // 4. 主画布（多列泳道 + 底部快速新建）+ 右侧详情抽屉
+            // 2. 主体区：左侧项目列表菜单 + 右侧（搜索工具条 + 多列泳道 + 底部快速新建）+ 右侧详情抽屉
             .child(
                 h_dir()
                     .flex_1()
@@ -1779,6 +1919,7 @@ impl Render for KanbanAppView {
                     .min_w_0()
                     .w_full()
                     .overflow_hidden()
+                    .child(self.render_board_sidebar(pal, cx))
                     .child(
                         v_flex()
                             .flex_1()
@@ -1786,6 +1927,7 @@ impl Render for KanbanAppView {
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
+                            .child(self.render_toolbar(pal, cx))
                             .child(board_columns)
                             .child(self.render_bottom_add_bar(pal, cx)),
                     )

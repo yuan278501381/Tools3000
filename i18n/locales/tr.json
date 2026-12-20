@@ -10645,7 +10645,15 @@
     "kbDoneCollapsedEnabledToast": "Etkinleştirildi: Tamamlandı sütunu artık varsayılan olarak dar şerit halinde daraltılır",
     "kbDoneCollapsedDisabledToast": "Devre dışı: Tamamlandı sütunu artık varsayılan olarak genişletilmiş görünür",
     "kbDoneCollapsedSaveFailed": "Kanban tercihi güncellenemedi: {{err}}",
-    "kbAddColumnCardHint": "Yeni bir durum sütunu eklemek için tıklayın"
+    "kbAddColumnCardHint": "Yeni bir durum sütunu eklemek için tıklayın",
+    "kbSidebarNewProjectBtn": "Yeni Proje",
+    "kbSidebarProjectsHeader": "Proje Panoları",
+    "kbSidebarNoProjects": "Henüz proje panosu yok",
+    "kbNewBoardDialogTitle": "Yeni Proje Panosu",
+    "kbNewBoardNameLabel": "Proje Adı",
+    "kbNewBoardColorLabel": "Etiket Rengi",
+    "kbNewBoardNameRequired": "Lütfen bir proje adı girin",
+    "kbNewBoardNamePlaceholder": "Proje adını girin, Enter veya Oluştur’a tıklayın..."
   },
   "translateCatalog": {
     "catItem001": "Native Anthropic Claude Messages API",
