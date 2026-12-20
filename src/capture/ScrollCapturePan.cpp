@@ -17,7 +17,7 @@ void ScrollCapture::panCaptureLoop() {
     std::string error;
     try {
         ScrollPanCanvas canvas;
-        if (m_captureBackend->info().id != "memory") {
+        if (!isSyntheticMemoryBackendId(m_captureBackend->info().id)) {
             DwmFlush();
             std::this_thread::sleep_for(std::chrono::milliseconds(55));
         }

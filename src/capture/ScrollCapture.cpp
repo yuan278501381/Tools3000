@@ -1536,7 +1536,7 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
         return;
     }
 
-    const bool isMemoryBackend = (m_captureBackend && m_captureBackend->info().id == "memory");
+    const bool isMemoryBackend = (m_captureBackend && isSyntheticMemoryBackendId(m_captureBackend->info().id));
     const bool launchWorker = startAuto ||
         (options.mode == ScrollMode::Manual && options.manualBackgroundPolling &&
          (!isMemoryBackend || options.forceManualPollForMemoryTest));
@@ -1698,7 +1698,7 @@ void ScrollCapture::autoScrollLoop() {
     bool movedCursorProgrammatically = false;
 
     const bool isMemoryTestBackend =
-        (m_captureBackend && m_captureBackend->info().id == "memory");
+        (m_captureBackend && isSyntheticMemoryBackendId(m_captureBackend->info().id));
 
     auto restoreCursorIfUntouched = [&]() {
         if (!movedCursorProgrammatically || m_options.interactiveHoldAtBottom) return;
