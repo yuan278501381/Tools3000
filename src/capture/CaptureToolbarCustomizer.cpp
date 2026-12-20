@@ -414,27 +414,29 @@ void renderToolbarCustomizerPopover(
     auto selected = brush(isDark ? D2D1::ColorF(54.f / 255.f, 59.f / 255.f, 72.f / 255.f, 0.96f)
                                  : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
     auto segTrackBg = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f)
-                                   : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.055f));
+                                   : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.052f));
     auto segTrackRim = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
-                                    : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.08f));
+                                    : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.075f));
     auto segActiveShadow = brush(isDark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.30f)
-                                        : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.09f));
-    auto cardBg = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.042f)
-                               : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.032f));
-    auto cardRim = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.072f)
-                                : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.058f));
-    auto checkBadgeBg = brush(isDark ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.24f)
-                                     : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.14f));
-    auto checkBadgeRim = brush(isDark ? D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.38f)
-                                      : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.24f));
-    auto hiddenRingBrush = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f)
-                                        : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.16f));
-    auto editPillBg = brush(isDark ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.15f)
-                                   : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.095f));
-    auto editPillHoverBg = brush(isDark ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.24f)
-                                        : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.16f));
-    auto editPillRim = brush(isDark ? D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.30f)
-                                    : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.22f));
+                                        : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.085f));
+    // 正向提亮分组卡片层级（Apple / Linear 现代轻卡美学）：浅色模式下以通透雪白卡片浮于微冰瓷白底板上，彻底告别越叠越灰
+    auto cardBg = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.052f)
+                               : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.84f));
+    auto cardRim = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.085f)
+                                : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.068f));
+    auto checkHoverBg = brush(isDark ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.22f)
+                                     : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.12f));
+    auto hiddenRingBrush = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f)
+                                        : D2D1::ColorF(100.f / 255.f, 116.f / 255.f, 139.f / 255.f, 0.30f));
+    // 底栏「编辑快捷键」干净纯白微浮次级按钮（不再叠成发乌灰紫块）
+    auto editPillBg = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.085f)
+                                   : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
+    auto editPillHoverBg = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.145f)
+                                        : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+    auto editPillRim = brush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f)
+                                    : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.11f));
+    auto editPillHoverRim = brush(isDark ? D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.42f)
+                                         : D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.38f));
     if (!textPrimary || !iconNormal || !iconHot || !secondary || !mutedBrush || !accentBrush ||
         !hover || !divider || !grip || !selected) return;
     auto fill = [&](D2D1_RECT_F r, float radius, ID2D1Brush* b) {
@@ -547,16 +549,22 @@ void renderToolbarCustomizerPopover(
             cz.editRect.left, cz.editRect.top + 2.f * scale,
             cz.editRect.right, cz.editRect.bottom - 2.f * scale
         };
+        if (segActiveShadow) {
+            fill({editPillRc.left, editPillRc.top + 0.9f * scale,
+                  editPillRc.right, editPillRc.bottom + 1.1f * scale}, 8.f, segActiveShadow.Get());
+        }
         if (cz.hoveredEdit && editPillHoverBg) {
             fill(editPillRc, 8.f, editPillHoverBg.Get());
         } else if (editPillBg) {
             fill(editPillRc, 8.f, editPillBg.Get());
         }
-        if (editPillRim) {
+        if (cz.hoveredEdit && editPillHoverRim) {
+            stroke(editPillRc, 8.f, editPillHoverRim.Get(), 0.95f);
+        } else if (editPillRim) {
             stroke(editPillRc, 8.f, editPillRim.Get(), 0.85f);
         }
         label(core::trWCstrFor(isZh, L"编辑快捷键", L"Edit shortcuts"), editPillRc,
-              accentBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+              cz.hoveredEdit ? accentBrush.Get() : textPrimary.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
         if (showShortcutsDot) {
             drawToolbarDiscoveryDot(
                 rt, {editPillRc.right - 5.5f * scale, editPillRc.top + 5.5f * scale}, scale, pal.accent, paper);
@@ -620,17 +628,14 @@ void renderToolbarCustomizerPopover(
             const float x = (item.toggleRect.left + item.toggleRect.right) / 2 - 2.f * scale;
             const float badgeR = 7.8f * scale;
             if (!item.hidden) {
-                if (checkBadgeBg) {
-                    rt->FillEllipse(D2D1::Ellipse({x, cy}, badgeR, badgeR), checkBadgeBg.Get());
+                // 清爽无噪点设计：常态仅绘利落主题蓝对勾，悬停时才轻浮柔和蓝晕小圆，彻底消除 23 枚密集圆斑点
+                if (hot && checkHoverBg) {
+                    rt->FillEllipse(D2D1::Ellipse({x, cy}, badgeR, badgeR), checkHoverBg.Get());
                 }
-                if (checkBadgeRim) {
-                    rt->DrawEllipse(D2D1::Ellipse({x, cy}, badgeR, badgeR), checkBadgeRim.Get(), 0.85f * scale);
-                }
-                // 精致纤细矢量对勾（居中于微晶圆徽章内）
-                rt->DrawLine({x - 3.3f * scale, cy + 0.1f * scale}, {x - 0.9f * scale, cy + 2.5f * scale},
-                             accentBrush.Get(), 1.45f * scale);
-                rt->DrawLine({x - 0.9f * scale, cy + 2.5f * scale}, {x + 3.5f * scale, cy - 2.3f * scale},
-                             accentBrush.Get(), 1.45f * scale);
+                rt->DrawLine({x - 3.6f * scale, cy + 0.2f * scale}, {x - 1.0f * scale, cy + 2.8f * scale},
+                             accentBrush.Get(), 1.75f * scale);
+                rt->DrawLine({x - 1.0f * scale, cy + 2.8f * scale}, {x + 3.9f * scale, cy - 2.6f * scale},
+                             accentBrush.Get(), 1.75f * scale);
             } else if (hot) {
                 if (hiddenRingBrush) {
                     rt->DrawEllipse(D2D1::Ellipse({x, cy}, badgeR, badgeR), hiddenRingBrush.Get(), 1.0f * scale);
@@ -638,7 +643,7 @@ void renderToolbarCustomizerPopover(
                 rt->DrawLine({x - 3.4f * scale, cy}, {x + 3.4f * scale, cy}, secondary.Get(), 1.35f * scale);
                 rt->DrawLine({x, cy - 3.4f * scale}, {x, cy + 3.4f * scale}, secondary.Get(), 1.35f * scale);
             } else if (hiddenRingBrush) {
-                rt->DrawEllipse(D2D1::Ellipse({x, cy}, badgeR - 0.5f * scale, badgeR - 0.5f * scale),
+                rt->DrawEllipse(D2D1::Ellipse({x, cy}, badgeR - 0.8f * scale, badgeR - 0.8f * scale),
                                 hiddenRingBrush.Get(), 1.0f * scale);
             }
         }

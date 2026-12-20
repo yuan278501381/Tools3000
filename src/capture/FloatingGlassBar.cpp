@@ -317,23 +317,29 @@ void FloatingGlassBar::drawGlassPanel(
     float bottomAlpha = baseTint.a;
     if (backdropDrawn) {
         if (material == "acrylic") {
-            topAlpha = isDark ? 0.74f : 0.79f;
-            bottomAlpha = isDark ? 0.80f : 0.74f;
+            // Fluent 2 发光瓷白 (Porcelain White) 光学校准：
+            // 浅色玻璃压在深色 IDE 暗幕上必须保持 >=0.91 高亮瓷白基底防变“脏水泥灰”，同时在彩底保留微妙色彩折射
+            topAlpha = isDark ? 0.78f : 0.930f;
+            bottomAlpha = isDark ? 0.84f : 0.905f;
         } else if (material == "warm") {
-            topAlpha = isDark ? 0.80f : 0.85f;
-            bottomAlpha = isDark ? 0.86f : 0.80f;
+            topAlpha = isDark ? 0.84f : 0.945f;
+            bottomAlpha = isDark ? 0.90f : 0.925f;
         } else {
-            topAlpha = isDark ? 0.80f : 0.85f;
-            bottomAlpha = isDark ? 0.86f : 0.80f;
+            topAlpha = isDark ? 0.82f : 0.945f;
+            bottomAlpha = isDark ? 0.88f : 0.925f;
         }
     }
 
     const D2D1_COLOR_F bodyTop = isDark
         ? shiftLuminance(baseTint, +0.028f, topAlpha)
-        : shiftLuminance(baseTint, +0.016f, topAlpha);
+        : (material == "warm"
+            ? shiftLuminance(baseTint, +0.012f, topAlpha)
+            : D2D1::ColorF(1.0f, 1.0f, 1.0f, topAlpha));
     const D2D1_COLOR_F bodyBottom = isDark
         ? shiftLuminance(baseTint, -0.014f, bottomAlpha)
-        : shiftLuminance(baseTint, -0.022f, bottomAlpha);
+        : (material == "warm"
+            ? shiftLuminance(baseTint, -0.008f, bottomAlpha)
+            : D2D1::ColorF(246.0f / 255.0f, 248.0f / 255.0f, 252.0f / 255.0f, bottomAlpha));
 
     D2D1_GRADIENT_STOP bodyStops[2] = {
         { 0.0f, bodyTop },
