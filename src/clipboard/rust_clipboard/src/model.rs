@@ -8,7 +8,38 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MAX_PREVIEW_CHARS: usize = 320;
 pub const MAX_TEXT_BYTES: usize = 512 * 1024; // 单条文本持久化上限 512 KB
 pub const MAX_GROUP_NAME_CHARS: usize = 32;
+pub const MAX_NOTE_CHARS: usize = 120;
 pub const MAX_GROUPS: usize = 40;
+
+/// 归一化自定义备注：折叠换行为单空格、去除首尾空白与控制字符，按字符数安全限长
+pub fn normalize_note(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_NOTE_CHARS * 4));
+    let mut prev_space = true;
+    let mut chars = 0usize;
+    for ch in raw.chars() {
+        if ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ' {
+            if !prev_space && chars < MAX_NOTE_CHARS {
+                out.push(' ');
+                chars += 1;
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        if chars >= MAX_NOTE_CHARS {
+            break;
+        }
+        out.push(ch);
+        chars += 1;
+        prev_space = false;
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -92,6 +123,7 @@ pub struct ClipboardEntry {
     pub group_id: String,      // 所属收藏分组 ID（空串表示未分组）
     pub html_rel_path: String, // 相对 blobs/ 的富文本 HTML 文件（惰性按需读取）
     pub rtf_rel_path: String,  // 相对 blobs/ 的富文本 RTF 文件（惰性按需读取）
+    pub note: String,          // 用户自定义备注（仅用于展示、检索提权与图片保存命名，绝不混入粘贴原载荷）
     // 预计算小写检索索引，避免每次按键搜索重复分配转换
     pub search_blob_lower: String,
 }
@@ -109,7 +141,13 @@ impl ClipboardEntry {
             self.image_width,
             self.image_height,
         );
-        let mut blob = String::with_capacity(self.text.len().min(4096) + self.source_app.len() + 32);
+        let mut blob = String::with_capacity(
+            self.note.len() + self.text.len().min(4096) + self.source_app.len() + 32,
+        );
+        if !self.note.is_empty() {
+            blob.push_str(&self.note.to_lowercase());
+            blob.push('\n');
+        }
         blob.push_str(&self.text.to_lowercase());
         if !self.source_app.is_empty() {
             blob.push('\n');
@@ -149,6 +187,8 @@ impl ClipboardEntry {
         out.push_str(if self.has_rich_text() { "true" } else { "false" });
         out.push_str(",\"groupId\":");
         push_json_str(&self.group_id, &mut out);
+        out.push_str(",\"note\":");
+        push_json_str(&self.note, &mut out);
         out.push_str(",\"charCount\":");
         out.push_str(&self.text.chars().count().to_string());
         out.push_str(",\"lineCount\":");

@@ -372,6 +372,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
             std::vector<ShortcutHintItem> items;
             items.reserve(6);
             if (auto key=bindings::label("long.pause",zh); !key.empty()) items.push_back({key, tools3000::core::trWCstrFor(zh, L"暂停自动滚动", L"Pause auto-scroll")});
+            items.push_back({L"↑↓←→", tools3000::core::trWCstrFor(zh, L"方向键平移抓帧", L"Arrow keys pan & capture")});
             if (!kPin.empty()) {
                 items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"完成并贴图", L"Finish and pin")});
             }
@@ -447,17 +448,13 @@ ShortcutHintOverlay::compactItemsFor(ShortcutHintContext context) const {
                         : confirmDecision.shouldCopyToClipboard
                             ? tools3000::core::trWCstrFor(zh, L"完成并复制", L"Copy & finish")
                             : tools3000::core::trWCstrFor(zh, L"完成", L"Done");
-            const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
             std::vector<ShortcutHintItem> items;
             items.reserve(5);
             if (auto key = bindings::label("confirm",zh); !key.empty()) items.push_back({key, enterActionLabel});
-            if (auto key=bindings::label("save",zh); !key.empty()) items.push_back({key, tools3000::core::trWCstrFor(zh, L"保存", L"Save")});
-            if (const auto kPin = actionShortcuts.pin.toDisplayWString(zh); !kPin.empty()) {
-                items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"贴图", L"Pin")});
-            }
-            if (const auto kOcr = actionShortcuts.ocr.toDisplayWString(zh); !kOcr.empty()) {
-                items.push_back({kOcr, L"OCR"});
-            }
+            items.push_back({L"WASD", tools3000::core::trWCstrFor(zh, L"1px 微调", L"1px nudge")});
+            items.push_back({tools3000::core::trWCstrFor(zh, L"Ctrl+框外拖", L"Ctrl+Drag"),
+                             tools3000::core::trWCstrFor(zh, L"拼图", L"Collage")});
+            items.push_back({L"[ / ]", tools3000::core::trWCstrFor(zh, L"圆角", L"Radius")});
             items.push_back({L"Esc", tools3000::core::trWCstrFor(zh, L"退出", L"Exit")});
             return items;
         }
@@ -507,8 +504,8 @@ ShortcutHintOverlay::compactItemsFor(ShortcutHintContext context) const {
             return {
                 {L"Space",
                  tools3000::core::trWCstrFor(zh, L"暂停", L"Pause")},
-                {L"Ctrl+C",
-                 tools3000::core::trWCstrFor(zh, L"复制", L"Copy")},
+                {L"↑↓←→",
+                 tools3000::core::trWCstrFor(zh, L"平移抓帧", L"Pan")},
                 {L"Enter",
                  tools3000::core::trWCstrFor(zh, L"完成", L"Done")},
                 {L"Esc",

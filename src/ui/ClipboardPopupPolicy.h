@@ -107,12 +107,28 @@ struct ClipboardPopupPolicy {
         return isEffectiveSinglePaneMode(showPreviewPane, minimalMode);
     }
 
-    /// 判定双击/打开剪贴板图片时是否应启动内置 Picasa 看图器 (#160)：
-    /// 必须同时满足用户启用了 picasa_viewer 插件且可执行文件存在；未启用时严格交由系统默认看图器打开。
+    /// 判定双击/打开剪贴板图片时是否应启动内置 Picasa 看图器 (#160 兼容旧调用)
     static constexpr bool shouldUseBuiltinPicasaViewer(
         bool picasaPluginEnabled,
         bool viewerExeExists) noexcept {
         return picasaPluginEnabled && viewerExeExists;
+    }
+
+    /// 剪贴板图片原图打开策略（按 Windows 系统默认打开方式优先，无默认程序时回退内置 Picasa）
+    enum class ImageOpenStrategy : uint8_t {
+        SystemDefault = 0,
+        BuiltinPicasaFallback = 1,
+    };
+
+    static constexpr ImageOpenStrategy resolveImageOpenStrategy(
+        bool hasSystemDefaultAssoc,
+        bool picasaViewerExists) noexcept {
+        if (hasSystemDefaultAssoc) {
+            return ImageOpenStrategy::SystemDefault;
+        }
+        return picasaViewerExists
+            ? ImageOpenStrategy::BuiltinPicasaFallback
+            : ImageOpenStrategy::SystemDefault;
     }
 
     /// 纯数学多屏定位描述与求解输入（支持 100% 无 HWND 确定性多屏混合 DPI 单元测试）

@@ -17,6 +17,7 @@
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinNotePopup.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
@@ -325,6 +326,21 @@ void PinWindow::render() {
     auto size = m_renderTarget->GetSize();
     if (m_folded) {
         renderFoldedThumbnail(size, pal.isDark, pal.textPrimary);
+        if (m_isHovering && !m_noteUtf8.empty() && !m_isDragging) {
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            std::wstring noteW = tools3000::core::WinUtils::utf8ToWstring(m_noteUtf8);
+            if (noteW.size() > 22) noteW = noteW.substr(0, 22) + L"…";
+            externalBarReq.kind = PinFloatingBarKind::HoverToolbar;
+            externalBarReq.sticky = false;
+            externalBarReq.preferAbove = true;
+            PinFloatingBarItem noteChip{};
+            noteChip.commandId = kPinBtnNote;
+            noteChip.icon = CaptureIconId::ToolPen;
+            noteChip.hasIcon = true;
+            noteChip.label = std::move(noteW);
+            noteChip.tooltip = tools3000::core::trWCstrFor(isZh, L"点击编辑贴图备注 (F2)", L"Click to edit pin note (F2)");
+            externalBarReq.items.push_back(std::move(noteChip));
+        }
     } else {
         // 利用 Direct2D SetTransform 硬件矩阵直接缩放绘制源纹理（或二维瓦片），
         // 避免高倍放大 (5.0x) 时分配超限重采样位图，并按视口可见范围裁剪绘制超长截图瓦片
@@ -1579,6 +1595,24 @@ void PinWindow::render() {
                 externalBarReq.items.push_back(std::move(div));
             }
 
+            // 0.5 自定义备注微胶囊/快捷按钮（有备注显示截断胶囊点击速改，无备注显示轻量图标按钮）
+            {
+                PinFloatingBarItem noteItem{};
+                noteItem.commandId = kPinBtnNote;
+                noteItem.icon = CaptureIconId::ToolPen;
+                noteItem.hasIcon = true;
+                if (!m_noteUtf8.empty()) {
+                    std::wstring noteW = tools3000::core::WinUtils::utf8ToWstring(m_noteUtf8);
+                    if (noteW.size() > 10) noteW = noteW.substr(0, 10) + L"…";
+                    noteItem.label = std::move(noteW);
+                    noteItem.isActive = true;
+                    noteItem.tooltip = tools3000::core::trWCstrFor(isZh, L"编辑备注 (F2) · 保存/拖出将优先按此命名", L"Edit Note (F2) · Used as export filename");
+                } else {
+                    noteItem.tooltip = tools3000::core::trWCstrFor(isZh, L"添加备注 (F2)", L"Add Note (F2)");
+                }
+                externalBarReq.items.push_back(std::move(noteItem));
+            }
+
             auto pushTb = [&](int cmdId, CaptureIconId iconId, std::wstring tip,
                               bool active = false, bool danger = false, bool dragTrigger = false) {
                 PinFloatingBarItem it{};
@@ -2374,6 +2408,7 @@ void PinWindow::render() {
         };
         externalBarReq.shouldPauseAutoHide = []() noexcept {
             return PinContextMenu::instance().isOpen() ||
+                   PinNotePopup::instance().isOpen() ||
                    PinGroupBarOverlay::instance().isTransientInteractionActive();
         };
         PinFloatingBarWindow::instance().showOrUpdate(externalBarReq);

@@ -39,6 +39,8 @@ int32_t t3k_clip_toggle_pin(uint64_t id);
 int32_t t3k_clip_delete_item(uint64_t id);
 uint32_t t3k_clip_delete_items_batch(const uint64_t* ids, uint32_t count, int32_t skip_pinned);
 int32_t t3k_clip_update_item_text(uint64_t id, const char* new_text_utf8);
+int32_t t3k_clip_set_item_note(uint64_t id, const char* note_utf8);
+uint32_t t3k_clip_set_note_by_hash(const char* content_hash_utf8, const char* note_utf8);
 
 char* t3k_clip_list_groups_json();
 char* t3k_clip_create_group(const char* name_utf8);

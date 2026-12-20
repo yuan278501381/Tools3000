@@ -15,6 +15,8 @@
 #include "search/EverythingIpcBridge.h"
 #include "search/InstalledAppIndex.h"
 #include "search/SearchInteractionHandlers.h"
+#include "search/SearchPinnedItems.h"
+#include "search/SearchExclusionConfig.h"
 #include "search/SearchPropertyExtractor.h"
 #include "search/SearchQueryConfigUtils.h"
 #include "search/SystemCommandCatalog.h"
@@ -1085,118 +1087,13 @@ static const std::unordered_map<std::string, std::vector<std::string>> CONTENT_C
     {"archive", {"zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso"}}
 };
 
-static std::vector<std::string> normalizeFormatListJson(const nlohmann::json& raw) {
-    std::vector<std::string> out;
-    const auto pushClean = [&](std::string_view token) {
-        while (!token.empty() && (token.front() == ' ' || token.front() == '\t' || token.front() == '.')) {
-            token.remove_prefix(1);
-        }
-        while (!token.empty() && (token.back() == ' ' || token.back() == '\t')) {
-            token.remove_suffix(1);
-        }
-        if (token.empty() || token.size() > tools3000::service::search_limits::MaxFormatUtf8Bytes) {
-            return;
-        }
-        std::string lower(token);
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (std::find(out.begin(), out.end(), lower) == out.end() &&
-            out.size() < tools3000::service::search_limits::MaxFormatItems) {
-            out.push_back(std::move(lower));
-        }
-    };
-
-    if (raw.is_array()) {
-        for (const auto& item : raw) {
-            if (item.is_string()) {
-                pushClean(item.get_ref<const std::string&>());
-            }
-        }
-    } else if (raw.is_string()) {
-        const auto& text = raw.get_ref<const std::string&>();
-        std::size_t start = 0;
-        while (start <= text.size()) {
-            std::size_t comma = text.find_first_of(",;", start);
-            if (comma == std::string::npos) {
-                pushClean(std::string_view(text).substr(start));
-                break;
-            }
-            pushClean(std::string_view(text).substr(start, comma - start));
-            start = comma + 1;
-        }
-    }
-    return out;
-}
-
-static std::vector<std::string> normalizeExcludedPathListJson(const nlohmann::json& raw) {
-    std::vector<std::string> out;
-    std::unordered_set<std::string> seenLower;
-
-    const auto pushClean = [&](std::string_view token) {
-        while (!token.empty() &&
-               (token.front() == ' ' || token.front() == '\t' || token.front() == '\r' || token.front() == '\n')) {
-            token.remove_prefix(1);
-        }
-        while (!token.empty() &&
-               (token.back() == ' ' || token.back() == '\t' || token.back() == '\r' || token.back() == '\n')) {
-            token.remove_suffix(1);
-        }
-        if (token.size() >= 2 && token.front() == '"' && token.back() == '"') {
-            token.remove_prefix(1);
-            token.remove_suffix(1);
-        }
-        if (token.empty() || token.size() > tools3000::service::search_limits::MaxExcludeUtf8Bytes) {
-            return;
-        }
-        std::string cleaned(token);
-        std::replace(cleaned.begin(), cleaned.end(), '/', '\\');
-        while (cleaned.size() > 3 && cleaned.back() == '\\') {
-            cleaned.pop_back();
-        }
-        if (cleaned.empty()) return;
-        std::string key = cleaned;
-        std::transform(key.begin(), key.end(), key.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (seenLower.insert(key).second &&
-            out.size() < tools3000::service::search_limits::MaxExcludeItems) {
-            out.push_back(std::move(cleaned));
-        }
-    };
-
-    if (raw.is_array()) {
-        for (const auto& item : raw) {
-            if (item.is_string()) {
-                pushClean(item.get_ref<const std::string&>());
-            }
-        }
-    } else if (raw.is_string()) {
-        const auto& text = raw.get_ref<const std::string&>();
-        std::size_t start = 0;
-        while (start <= text.size()) {
-            const std::size_t sep = text.find_first_of(";\r\n", start);
-            if (sep == std::string::npos) {
-                pushClean(std::string_view(text).substr(start));
-                break;
-            }
-            pushClean(std::string_view(text).substr(start, sep - start));
-            start = sep + 1;
-        }
-    }
-    return out;
-}
-
-static std::vector<std::string> getCustomExcludedPathsFromConfig() {
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    auto paths = normalizeExcludedPathListJson(
-        cfg.get<nlohmann::json>("/search/customExcludedPaths", nlohmann::json::array()));
-    if (paths.empty()) {
-        const auto uiPrefs = cfg.get<nlohmann::json>("/search/uiPreferences", nlohmann::json::object());
-        if (uiPrefs.is_object() && uiPrefs.contains("customExcludedPaths")) {
-            paths = normalizeExcludedPathListJson(uiPrefs["customExcludedPaths"]);
-        }
-    }
-    return paths;
-}
+using tools3000::search::normalizeFormatListJson;
+using tools3000::search::normalizeExcludedPathListJson;
+using tools3000::search::normalizeSingleExcludedFilePattern;
+using tools3000::search::normalizeExcludedFilePatternListJson;
+using tools3000::search::encodeFileExclusionRuleForMatcher;
+using tools3000::search::getCustomExcludedFilePatternsFromConfig;
+using tools3000::search::getCustomExcludedPathsFromConfig;
 
 static std::vector<std::string> getCustomContentExtsFromConfig() {
     auto& cfg = tools3000::core::ConfigManager::instance();
@@ -1512,7 +1409,23 @@ static nlohmann::json buildLocalFusedResultsShared(
         }
     }
 
-    if (mixedBookmarks.empty() && mixedCommands.empty() && mixedApps.empty() && mixedShortcuts.empty()) {
+    nlohmann::json exactPinnedMatches = nlohmann::json::array();
+    {
+        const bool hasFolderScope = hasReqObj && reqOverrides->contains("folderScope") &&
+            (*reqOverrides)["folderScope"].is_string() &&
+            !(*reqOverrides)["folderScope"].get_ref<const std::string&>().empty();
+        const std::string reqMode = (hasReqObj && reqOverrides->contains("searchMode") && (*reqOverrides)["searchMode"].is_string())
+            ? (*reqOverrides)["searchMode"].get<std::string>()
+            : std::string{};
+        const bool isContentOnly = (reqMode == "content") || tools3000::search::hasExplicitContentQuerySyntax(query);
+        if (!hasFolderScope && !isContentOnly) {
+            const nlohmann::json pinnedItemsRaw = cfg.get<nlohmann::json>("/search/pinnedItems", nlohmann::json::array());
+            exactPinnedMatches = tools3000::search::matchPinnedItemsForExactKeyword(pinnedItemsRaw, query);
+        }
+    }
+
+    if (exactPinnedMatches.empty() &&
+        mixedBookmarks.empty() && mixedCommands.empty() && mixedApps.empty() && mixedShortcuts.empty()) {
         return pinnedOnly ? nlohmann::json::array() : baseFilesJson;
     }
 
@@ -1539,6 +1452,9 @@ static nlohmann::json buildLocalFusedResultsShared(
         mixedBookmarks,
         fusionOpts,
         mixedShortcuts);
+    if (!exactPinnedMatches.empty()) {
+        fused = tools3000::search::prependPinnedKeywordMatches(exactPinnedMatches, fused);
+    }
 
     if (!pinnedOnly) {
         return fused;
@@ -1922,9 +1838,12 @@ public:
                         }
                     }
                 }
-                // 服务端兜底合并全局持久化自定义排除文件夹，确保所有入口（搜索框/全文搜索/外部 API）全域屏蔽一致
+                // 服务端兜底合并全局持久化自定义排除文件夹与排除文件类型，确保所有入口（搜索框/全文搜索/外部 API）全域屏蔽一致
                 for (const auto& customPath : getCustomExcludedPathsFromConfig()) {
                     appendExclude(customPath);
+                }
+                for (const auto& fileRule : getCustomExcludedFilePatternsFromConfig()) {
+                    appendExclude(encodeFileExclusionRuleForMatcher(fileRule));
                 }
                 if (!mergedExcludes.empty()) {
                     normalized["excludes"] = std::move(mergedExcludes);
@@ -2254,6 +2173,9 @@ public:
                 }
                 for (const auto& customPath : getCustomExcludedPathsFromConfig()) {
                     appendExclude(customPath);
+                }
+                for (const auto& fileRule : getCustomExcludedFilePatternsFromConfig()) {
+                    appendExclude(encodeFileExclusionRuleForMatcher(fileRule));
                 }
                 if (!mergedExcludes.empty()) {
                     req["excludes"] = std::move(mergedExcludes);
@@ -2732,6 +2654,7 @@ public:
             bool hideOnOpen = cfg.get<bool>("/search/hideOnOpen", false);
             bool clearQueryOnShow = cfg.get<bool>("/search/clearQueryOnShow", false);
             bool autoScopeActiveFolder = cfg.get<bool>("/search/autoScopeActiveFolder", false);
+            bool explorerTypeToSearch = cfg.get<bool>("/search/explorerTypeToSearch", true);
             bool catDoc = cfg.get<bool>("/search/contentCategory_doc", true);
             bool catCode = cfg.get<bool>("/search/contentCategory_code", true);
             bool catDesign = cfg.get<bool>("/search/contentCategory_design", true);
@@ -2778,6 +2701,7 @@ public:
             }
 
             const auto customExcludedPaths = getCustomExcludedPathsFromConfig();
+            const auto customExcludedFilePatterns = getCustomExcludedFilePatternsFromConfig();
             const auto customFormats = getCustomContentExtsFromConfig();
             const auto disabledFormats = getDisabledContentExtsFromConfig();
             const auto bmFilterCfg = readBookmarkFilterFromConfig();
@@ -2806,6 +2730,18 @@ public:
                     cfg.get<nlohmann::json>("/search/pinnedSearches", nlohmann::json::array()), 48u);
             }
 
+            nlohmann::json pinnedItems = tools3000::search::annotatePinnedItemsMissingStatus(
+                tools3000::search::sanitizePinnedItemsJson(
+                    cfg.get<nlohmann::json>("/search/pinnedItems", nlohmann::json::array())));
+            const std::vector<std::string> homeSectionOrder = tools3000::search::normalizeHomeSectionOrder(
+                uiPreferences.contains("homeSectionOrder")
+                    ? uiPreferences["homeSectionOrder"]
+                    : cfg.get<nlohmann::json>("/search/homeSectionOrder", nlohmann::json::array()));
+            const bool showPinnedItemsOnEmpty = uiPreferences.contains("showPinnedItemsOnEmpty") &&
+                    uiPreferences["showPinnedItemsOnEmpty"].is_boolean()
+                ? uiPreferences["showPinnedItemsOnEmpty"].get<bool>()
+                : true;
+
             if (!uiPreferences.contains("searchMode")) {
                 uiPreferences["searchMode"] = defaultSearchMode;
             }
@@ -2816,7 +2752,11 @@ public:
             uiPreferences["excludeHidden"] = excludeHidden;
             uiPreferences["excludeGitAndModules"] = excludeGitAndModules;
             uiPreferences["pinnedSearches"] = pinnedSearches;
+            uiPreferences["pinnedItems"] = pinnedItems;
+            uiPreferences["showPinnedItemsOnEmpty"] = showPinnedItemsOnEmpty;
+            uiPreferences["homeSectionOrder"] = homeSectionOrder;
             uiPreferences["customExcludedPaths"] = customExcludedPaths;
+            uiPreferences["customExcludedFilePatterns"] = customExcludedFilePatterns;
             uiPreferences["customContentFormats"] = customFormats;
             uiPreferences["disabledContentFormats"] = disabledFormats;
 
@@ -2854,15 +2794,19 @@ public:
                 {"indexExcludeDrives", readIndexExcludeDrivesFromConfig()},
                 {"excludePatterns", excludePatterns},
                 {"customExcludedPaths", customExcludedPaths},
+                {"customExcludedFilePatterns", customExcludedFilePatterns},
                 {"excludeHidden", excludeHidden},
                 {"excludeSystem", excludeSystem},
                 {"excludeGitAndModules", excludeGitAndModules},
                 {"pinnedSearches", std::move(pinnedSearches)},
+                {"pinnedItems", std::move(pinnedItems)},
+                {"homeSectionOrder", homeSectionOrder},
                 {"autoBypassFullscreen", autoBypassFullscreen},
                 {"hideOnBlur", hideOnBlur},
                 {"hideOnOpen", hideOnOpen},
                 {"clearQueryOnShow", clearQueryOnShow},
                 {"autoScopeActiveFolder", autoScopeActiveFolder},
+                {"explorerTypeToSearch", explorerTypeToSearch},
                 {"iconStyle", iconStyle},
                 {"includeBookmarks", includeBookmarks},
                 {"excludedBookmarkBrowsers", bmFilterCfg.excludedBrowsers},
@@ -3120,6 +3064,11 @@ public:
                 searchPatch["customExcludedPaths"] = cleanPaths;
                 uiPrefPatch["customExcludedPaths"] = cleanPaths;
             }
+            if (params.contains("customExcludedFilePatterns")) {
+                const auto cleanFilePats = normalizeExcludedFilePatternListJson(params["customExcludedFilePatterns"]);
+                searchPatch["customExcludedFilePatterns"] = cleanFilePats;
+                uiPrefPatch["customExcludedFilePatterns"] = cleanFilePats;
+            }
             if (params.contains("excludeHidden") && params["excludeHidden"].is_boolean()) {
                 const bool exHidden = params["excludeHidden"].get<bool>();
                 searchPatch["excludeHidden"] = exHidden;
@@ -3136,6 +3085,16 @@ public:
             if (params.contains("pinnedSearches") && params["pinnedSearches"].is_array()) {
                 uiPrefPatch["pinnedSearches"] =
                     tools3000::search::sanitizePinnedSearchesJson(params["pinnedSearches"], 48u);
+            }
+            if (params.contains("pinnedItems") && params["pinnedItems"].is_array()) {
+                const auto cleanItems = tools3000::search::sanitizePinnedItemsJson(params["pinnedItems"]);
+                searchPatch["pinnedItems"] = cleanItems;
+                uiPrefPatch["pinnedItems"] = cleanItems;
+            }
+            if (params.contains("homeSectionOrder") && params["homeSectionOrder"].is_array()) {
+                const auto cleanOrder = tools3000::search::normalizeHomeSectionOrder(params["homeSectionOrder"]);
+                searchPatch["homeSectionOrder"] = cleanOrder;
+                uiPrefPatch["homeSectionOrder"] = cleanOrder;
             }
             if (params.contains("contentCategory_doc") && params["contentCategory_doc"].is_boolean()) {
                 searchPatch["contentCategory_doc"] = params["contentCategory_doc"].get<bool>();
@@ -3163,6 +3122,9 @@ public:
             }
             if (params.contains("autoScopeActiveFolder") && params["autoScopeActiveFolder"].is_boolean()) {
                 searchPatch["autoScopeActiveFolder"] = params["autoScopeActiveFolder"].get<bool>();
+            }
+            if (params.contains("explorerTypeToSearch") && params["explorerTypeToSearch"].is_boolean()) {
+                searchPatch["explorerTypeToSearch"] = params["explorerTypeToSearch"].get<bool>();
             }
             if (params.contains("iconStyle") && params["iconStyle"].is_string()) {
                 searchPatch["iconStyle"] = params["iconStyle"].get<std::string>();
@@ -3360,10 +3322,27 @@ public:
                     uiPrefPatch["pinnedSearches"] =
                         tools3000::search::sanitizePinnedSearchesJson(incomingUi["pinnedSearches"], 48u);
                 }
+                if (!params.contains("pinnedItems") &&
+                    incomingUi.contains("pinnedItems") && incomingUi["pinnedItems"].is_array()) {
+                    const auto cleanItems = tools3000::search::sanitizePinnedItemsJson(incomingUi["pinnedItems"]);
+                    searchPatch["pinnedItems"] = cleanItems;
+                    uiPrefPatch["pinnedItems"] = cleanItems;
+                }
+                if (!params.contains("homeSectionOrder") &&
+                    incomingUi.contains("homeSectionOrder") && incomingUi["homeSectionOrder"].is_array()) {
+                    const auto cleanOrder = tools3000::search::normalizeHomeSectionOrder(incomingUi["homeSectionOrder"]);
+                    searchPatch["homeSectionOrder"] = cleanOrder;
+                    uiPrefPatch["homeSectionOrder"] = cleanOrder;
+                }
                 if (!params.contains("customExcludedPaths") && incomingUi.contains("customExcludedPaths")) {
                     const auto cleanPaths = normalizeExcludedPathListJson(incomingUi["customExcludedPaths"]);
                     searchPatch["customExcludedPaths"] = cleanPaths;
                     uiPrefPatch["customExcludedPaths"] = cleanPaths;
+                }
+                if (!params.contains("customExcludedFilePatterns") && incomingUi.contains("customExcludedFilePatterns")) {
+                    const auto cleanFilePats = normalizeExcludedFilePatternListJson(incomingUi["customExcludedFilePatterns"]);
+                    searchPatch["customExcludedFilePatterns"] = cleanFilePats;
+                    uiPrefPatch["customExcludedFilePatterns"] = cleanFilePats;
                 }
                 if (!params.contains("customContentFormats") && !params.contains("contentExtensions") &&
                     incomingUi.contains("customContentFormats")) {

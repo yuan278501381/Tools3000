@@ -99,13 +99,17 @@ export component ClipboardPopupWindow inherits Window {
     in-out property <string> batch-delete-label: "";
     in-out property <int> merge-sep-index: 0; // 0=\n, 1=\n\n, 2=" "
 
-    // ── 列表模型 ──
+    // ── 列表模型与滚动/备注状态 ──
     in-out property <[ClipListItemView]> items: [];
+    in-out property <bool> list-is-scrolling: false;
+    in-out property <string> editing-note-item-id: "";
+    in-out property <string> note-editor-draft: "";
 
     // ── 右侧详情模型 ──
     in-out property <bool> detail-has-selection: false;
     in-out property <string> detail-item-id: "";
     in-out property <string> detail-kind: "text";
+    in-out property <string> detail-note: "";
     in-out property <string> detail-source-app-name: "";
     in-out property <image> detail-source-app-icon;
     in-out property <bool> detail-has-source-icon: false;
@@ -192,8 +196,10 @@ export component ClipboardPopupWindow inherits Window {
     callback card-open-context-menu(int, float, float);
     callback card-inline-action(int, string);
     callback card-hover-changed(int, bool, float);
-    callback list-scrolled();
-    callback ctx-action(string); // "paste"|"pastePlain"|"copy"|"queue"|"pin"|"group"|"delete"
+    callback list-scrolled(int);
+    callback ctx-action(string); // "paste"|"pastePlain"|"copy"|"queue"|"editNote"|"pin"|"group"|"delete"
+    callback submit-item-note(string, string);
+    callback detail-edit-note();
 
     callback detail-paste(bool);
     callback detail-copy-only();
@@ -227,7 +233,7 @@ export component ClipboardPopupWindow inherits Window {
     }
 
     out property <bool> search-input-focused: search-input.has-focus;
-    property <bool> is-typing-in-editor: root.detail-is-editing || root.creating-group || root.renaming-group-id != "";
+    property <bool> is-typing-in-editor: root.detail-is-editing || root.creating-group || root.renaming-group-id != "" || root.editing-note-item-id != "";
     property <bool> show-group-bar: root.groups.length > 0 || root.creating-group || root.active-group-id != "";
     property <bool> narrow-mode: root.width <= 540px;
     property <bool> effective-show-preview: !root.minimal-mode && root.show-preview-pane && !root.narrow-mode;
@@ -287,6 +293,10 @@ export component ClipboardPopupWindow inherits Window {
             }
             if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "p" || ev.text == "P")) {
                 root.key-command("TogglePin", false, true, false);
+                return accept;
+            }
+            if (ev.text == Key.F2 && !ev.modifiers.control && !ev.modifiers.alt) {
+                root.key-command("EditNote", false, false, ev.modifiers.shift);
                 return accept;
             }
             if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "a" || ev.text == "A" || ev.text == "\u{0001}")) {
@@ -976,6 +986,13 @@ export component ClipboardPopupWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: ThemeTokens.border-subtle;
                     }
                 }
 
@@ -1737,7 +1754,8 @@ export component ClipboardPopupWindow inherits Window {
                         show-checkbox: root.multi-select-mode || root.selected-count > 0;
                         multi-select-active: root.multi-select-mode || root.selected-count > 0;
                         single-click-paste: root.single-click-paste;
-                        editing-active: root.detail-is-editing;
+                        editing-active: root.detail-is-editing || root.editing-note-item-id != "";
+                        is-scrolling: root.list-is-scrolling;
 
                         card-pointer-down(i) => { root.card-pointer-down(i); }
                         card-clicked(i) => { root.card-clicked(i); }
@@ -1749,7 +1767,7 @@ export component ClipboardPopupWindow inherits Window {
                         }
                         card-inline-action(i, act) => { root.card-inline-action(i, act); }
                         card-hover-changed(i, hov, cy) => { root.card-hover-changed(i, hov, cy / 1px); }
-                        list-scrolled => { root.list-scrolled(); }
+                        list-scrolled(r) => { root.list-scrolled(r); }
                         pane-interacted => {
                             if (root.window-focused && !root.is-typing-in-editor && root.group-picker-mode == 0 && !root.ctx-menu-open) {
                                 root.reset-focus-to-root();
@@ -1812,6 +1830,7 @@ export component ClipboardPopupWindow inherits Window {
                         pinned: root.detail-pinned;
                         current-group-label: root.detail-group-label;
                         has-groups: root.groups.length > 0;
+                        note: root.detail-note;
                         detail-text <=> root.detail-text;
                         edit-draft <=> root.detail-edit-draft;
                         is-editing: root.detail-is-editing;
@@ -1847,6 +1866,7 @@ export component ClipboardPopupWindow inherits Window {
                         copy-color-format(v) => { root.detail-copy-color(v); }
                         open-file-folder(p) => { root.detail-open-file-folder(p); }
                         copy-all-file-paths => { root.detail-copy-file-paths(); }
+                        edit-note-clicked => { root.detail-edit-note(); }
                     }
                 }
 
@@ -2182,6 +2202,7 @@ export component ClipboardPopupWindow inherits Window {
                             { id: "copy", label: I18nStrings.action-copy-only, icon: LucideIcons.copy, danger: false, show: true },
                             { id: "pinScreen", label: I18nStrings.action-pin-to-screen, icon: LucideIcons.sticky-note, danger: false, show: root.ctx-menu-can-pin-screen },
                             { id: "queue", label: "+ " + I18nStrings.action-add-to-queue, icon: LucideIcons.circle-dot, danger: false, show: true },
+                            { id: "editNote", label: I18nStrings.action-edit-note, icon: LucideIcons.pencil, danger: false, show: true },
                             { id: "pin", label: root.ctx-menu-pinned ? I18nStrings.action-unpin : I18nStrings.action-pin, icon: root.ctx-menu-pinned ? LucideIcons.pin-off : LucideIcons.pin, danger: false, show: true },
                             { id: "group", label: I18nStrings.context-move-to-group, icon: LucideIcons.folder, danger: false, show: root.groups.length > 0 },
                             { id: "delete", label: I18nStrings.action-delete, icon: LucideIcons.trash, danger: true, show: true },
@@ -2224,6 +2245,99 @@ export component ClipboardPopupWindow inherits Window {
                                         root.ctx-action(act-id);
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═════════════════════════════════════════════════════════════════════════
+            // 9.5 浮层：自定义备注编辑弹窗（支持全视图/简洁模式 F2 & 右键编辑，Enter 提交 / Esc 取消）
+            // ═════════════════════════════════════════════════════════════════════════
+            if root.editing-note-item-id != "" : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: ThemeTokens.scrim;
+                TouchArea {
+                    clicked => {
+                        root.editing-note-item-id = "";
+                        if (root.window-focused) { root.reset-focus-to-root(); }
+                    }
+                }
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: max(48px, (parent.height - self.height) / 2 - 20px);
+                    width: min(parent.width - 32px, round(380.0 * ThemeTokens.ui-scale) * 1px);
+                    height: round(120.0 * ThemeTokens.ui-scale) * 1px;
+                    border-radius: 11px;
+                    background: ThemeTokens.menu-bg;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border-strong;
+                    drop-shadow-blur: 20px;
+                    drop-shadow-color: ThemeTokens.menu-shadow;
+                    TouchArea { width: 100%; height: 100%; }
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: I18nStrings.action-edit-note;
+                            font-size: ThemeTokens.font-small;
+                            font-weight: 650;
+                            color: ThemeTokens.text-primary;
+                        }
+                        FocusRingFrame {
+                            height: round(34.0 * ThemeTokens.ui-scale) * 1px;
+                            focused: note-edit-input.has-focus;
+                            inner-radius: 8px;
+                            ring-pad: 3px;
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: transparent;
+                                    clip: true;
+                                    if root.note-editor-draft == "" : Text {
+                                        width: 100%; height: 100%;
+                                        text: I18nStrings.note-placeholder;
+                                        font-size: ThemeTokens.font-caption;
+                                        font-weight: 500;
+                                        color: ThemeTokens.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    note-edit-input := TextInput {
+                                        width: 100%; height: 100%;
+                                        text <=> root.note-editor-draft;
+                                        font-size: ThemeTokens.font-small;
+                                        font-weight: 500;
+                                        color: ThemeTokens.text-primary;
+                                        selection-background-color: ThemeTokens.accent-pill-bg;
+                                        selection-foreground-color: ThemeTokens.text-primary;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        init => { self.focus(); self.select-all(); }
+                                        accepted => { root.submit-item-note(root.editing-note-item-id, self.text); }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            ActionButton {
+                                btn-height: ThemeTokens.action-btn-compact-height;
+                                label: I18nStrings.action-cancel-edit;
+                                clicked => {
+                                    root.editing-note-item-id = "";
+                                    if (root.window-focused) { root.reset-focus-to-root(); }
+                                }
+                            }
+                            ActionButton {
+                                btn-height: ThemeTokens.action-btn-compact-height;
+                                label: I18nStrings.action-save-edit;
+                                primary: true;
+                                clicked => { root.submit-item-note(root.editing-note-item-id, root.note-editor-draft); }
                             }
                         }
                     }

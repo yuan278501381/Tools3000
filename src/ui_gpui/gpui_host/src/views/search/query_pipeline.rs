@@ -272,6 +272,22 @@ pub(super) fn parse_hit_from_json(v: &Value) -> Option<SearchHit> {
         .get("topHitPinned")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let pinned_keyword_match = v
+        .get("pinnedKeywordMatch")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let matched_keyword = v
+        .get("matchedKeyword")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let launch_args = v
+        .get("launchArgs")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let match_rank = v
         .get("matchRank")
         .and_then(Value::as_i64)
@@ -313,6 +329,9 @@ pub(super) fn parse_hit_from_json(v: &Value) -> Option<SearchHit> {
         is_system_setting,
         run_count,
         top_hit_pinned,
+        pinned_keyword_match,
+        matched_keyword,
+        launch_args,
         match_rank,
         content_relevance_tier,
         content_relevance_score,
@@ -512,6 +531,9 @@ pub(super) fn standalone_local_scan(
                     is_system_setting: false,
                     run_count: 0,
                     top_hit_pinned: false,
+                    pinned_keyword_match: false,
+                    matched_keyword: None,
+                    launch_args: None,
                     match_rank: 0,
                     content_relevance_tier: None,
                     content_relevance_score: 0.0,
@@ -789,6 +811,11 @@ impl SearchAppView {
                     );
                     if !self.settings.web_search.enabled {
                         self.active_web_engine_id = None;
+                    }
+                    if !self.settings.pinned_items.is_empty()
+                        && self.settings.icon_style == "native"
+                    {
+                        self.prefetch_pinned_item_native_icons(cx);
                     }
                     if prev_snap.icon_style != next_snap.icon_style
                         && self.settings.icon_style == "native"
@@ -1411,6 +1438,32 @@ impl SearchAppView {
                         self.action_notice = Some(format!("__PIN_FOLDER_PICKED__:{picked}"));
                     }
                 }
+                AsyncUiUpdate::LocalLaunchTargetPicked {
+                    path,
+                    relocate_item_id,
+                } => {
+                    let clean = path.trim().to_string();
+                    if !clean.is_empty() {
+                        if let Some(reloc_id) = relocate_item_id {
+                            if let Some(item) =
+                                self.settings.pinned_items.iter_mut().find(|p| p.id == reloc_id)
+                            {
+                                item.target = clean.clone();
+                                item.is_directory = std::path::Path::new(&clean).is_dir();
+                                item.kind = infer_pinned_item_kind(&clean, item.is_directory);
+                                item.missing = false;
+                                let title = item.title.clone();
+                                self.persist_pinned_items(cx);
+                                self.action_notice = Some(i18n::tr_zh_fmt_str(
+                                    "已重新定位「{{name}}」的目标路径",
+                                    &[("name", title.as_str())],
+                                ));
+                            }
+                        } else if self.pinned_item_editor_modal.is_some() {
+                            self.pending_pitem_target_from_picker = Some(clean);
+                        }
+                    }
+                }
                 AsyncUiUpdate::ScopeBrowseFolderPicked(dir) => {
                     self.folder_picker_open = false;
                     if let Some(norm) = normalize_folder_scope_path(&dir) {
@@ -2022,6 +2075,12 @@ impl SearchAppView {
         for custom in &self.settings.custom_excluded_paths {
             if !custom.is_empty() && !excludes.iter().any(|e| e.eq_ignore_ascii_case(custom)) {
                 excludes.push(custom.clone());
+            }
+        }
+        for rule in &self.settings.custom_excluded_file_patterns {
+            let encoded = encode_file_exclusion_for_service(rule);
+            if !encoded.is_empty() && !excludes.iter().any(|e| e.eq_ignore_ascii_case(&encoded)) {
+                excludes.push(encoded);
             }
         }
 

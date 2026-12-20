@@ -513,6 +513,10 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ToolBeautyShell, rect, brush, scale);
             return;
         }
+        case ToolbarCommand::ToggleCaptureWatermark: {
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ToolWatermark, rect, brush, scale);
+            return;
+        }
         case ToolbarCommand::SideCycleAspectRatio: {
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::PropAspectRatio, rect, brush, scale);
             return;

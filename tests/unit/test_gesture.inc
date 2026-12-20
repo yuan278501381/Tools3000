@@ -10963,3 +10963,22 @@ TEST(GestureAuditRegressionTest, Issue337RecentBypassedGameWindowCrossWindowZero
     engine.setAutoBypassFullscreen(prevAutoBypass);
     hook.setRecentBypassedGameWindow(prevGame);
 }
+
+TEST(GestureAuditRegressionTest, Issue359EdgeGesturePreservesForegroundInsteadOfRaisingBehindFullscreen) {
+    using namespace tools3000::gesture;
+
+    // 1. 屏幕边缘触发 + UnderPointer 模式 + 前台小窗有效 + 边缘点命中背后全屏窗：必须锁定前台 (slot=2)，绝不抢焦
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, true, true, true, true), 2);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::Foreground, true, true, true, true), 2);
+
+    // 2. 边缘触发但无前台窗口时优雅回退到指针下窗口
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, true, true, false, false), 0);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, true, false, true, false), 1);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, true, false, false, false), -1);
+
+    // 3. 非边缘普通手势 100% 保持原 UnderPointer / Foreground 语义不变
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, false, true, true, true), 0);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, false, false, true, true), 1);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, false, false, false, true), -1);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::Foreground, false, true, true, true), 2);
+}

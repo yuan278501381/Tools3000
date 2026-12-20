@@ -622,7 +622,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     const bool clickedAnchor = anchorRc.right > anchorRc.left &&
                         px >= anchorRc.left && px <= anchorRc.right &&
                         py >= anchorRc.top && py <= anchorRc.bottom;
-                    if (clickedAnchor &&
+                    const bool isScrollDirectActionAnchor =
+                        (m_state->dropdownMenu.type == DropdownType::ScrollCaptureMode);
+                    if (clickedAnchor && !isScrollDirectActionAnchor &&
                         m_state->hoverMenu.openedByHover &&
                         (GetTickCount() - m_state->hoverMenu.openedTick) <= HoverMenuTiming::kClickGuardMs) {
                         m_state->hoverMenu.openedByHover = false;
@@ -633,7 +635,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     m_state->hoverMenu.active = false;
                     m_state->hoverMenu.openedByHover = false;
                     m_renderer->invalidate();
-                    if (clickedAnchor) {
+                    if (clickedAnchor && !isScrollDirectActionAnchor) {
                         return 0; // 点击原触发按钮完成 Toggle 收起，避免立刻重开或误切换工具
                     }
                 }
@@ -3251,6 +3253,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 }
 
 void CaptureInput::handleToolbarRightClick(HWND hwnd, POINT rpt) {
+    (void)hwnd;
     D2D1_RECT_F anchorRc = m_state->primaryToolbarRect;
     for (const auto& btn : m_state->toolbarButtons) {
         if (!isPointInsideRectF(rpt, btn.rect)) continue;

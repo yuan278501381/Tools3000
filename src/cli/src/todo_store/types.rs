@@ -18,6 +18,7 @@ pub const LIST_ASSIGNED: &str = "assigned";
 pub const LIST_ALL: &str = "all";
 pub const LIST_TASKS: &str = "tasks";
 pub const LIST_COMPLETED: &str = "completed";
+pub const LIST_ATTENTION: &str = "attention";
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -243,11 +244,175 @@ pub struct ListViewPref {
     pub sort_asc: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkState {
+    #[default]
+    Todo,
+    InProgress,
+    Blocked,
+    PendingDecision,
+    ReadyForReview,
+    Done,
+}
+
+impl WorkState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::PendingDecision => "pending_decision",
+            Self::ReadyForReview => "ready_for_review",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "in_progress" | "running" | "progress" => Self::InProgress,
+            "blocked" | "error" => Self::Blocked,
+            "pending_decision" | "pending" => Self::PendingDecision,
+            "ready_for_review" | "review" => Self::ReadyForReview,
+            "done" | "completed" => Self::Done,
+            _ => Self::Todo,
+        }
+    }
+
+    pub fn parse_strict(s: &str) -> Result<Self, TodoStoreError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "todo" => Ok(Self::Todo),
+            "in_progress" | "running" | "progress" => Ok(Self::InProgress),
+            "blocked" | "error" => Ok(Self::Blocked),
+            "pending_decision" | "pending" => Ok(Self::PendingDecision),
+            "ready_for_review" | "review" => Ok(Self::ReadyForReview),
+            "done" | "completed" => Ok(Self::Done),
+            other => Err(TodoStoreError::InvalidInput(format!(
+                "invalid --work-state '{}' (expected todo|in_progress|blocked|pending_decision|ready_for_review|done)",
+                other
+            ))),
+        }
+    }
+
+    pub fn tag_label(self) -> Option<&'static str> {
+        match self {
+            Self::Todo | Self::Done => None,
+            Self::InProgress => Some("IN_PROGRESS"),
+            Self::Blocked => Some("BLOCKED"),
+            Self::PendingDecision => Some("PENDING"),
+            Self::ReadyForReview => Some("REVIEW"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StepStatus {
+    #[default]
+    Todo,
+    InProgress,
+    Blocked,
+    PendingDecision,
+    Done,
+    Skipped,
+}
+
+impl StepStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::PendingDecision => "pending_decision",
+            Self::Done => "done",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "in_progress" | "running" | "progress" => Self::InProgress,
+            "blocked" | "error" => Self::Blocked,
+            "pending_decision" | "pending" => Self::PendingDecision,
+            "done" | "completed" => Self::Done,
+            "skipped" | "skip" => Self::Skipped,
+            _ => Self::Todo,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LedgerKind {
+    #[default]
+    Progress,
+    Error,
+    Pending,
+    Decision,
+    Review,
+    Note,
+}
+
+impl LedgerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Progress => "progress",
+            Self::Error => "error",
+            Self::Pending => "pending",
+            Self::Decision => "decision",
+            Self::Review => "review",
+            Self::Note => "note",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "error" | "blocked" | "fail" => Self::Error,
+            "pending" | "pending_decision" | "question" => Self::Pending,
+            "decision" | "resolved" => Self::Decision,
+            "review" | "ready_for_review" => Self::Review,
+            "note" | "memo" => Self::Note,
+            _ => Self::Progress,
+        }
+    }
+
+    pub fn parse_strict(s: &str) -> Result<Self, TodoStoreError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "progress" => Ok(Self::Progress),
+            "error" | "blocked" => Ok(Self::Error),
+            "pending" | "pending_decision" => Ok(Self::Pending),
+            "decision" => Ok(Self::Decision),
+            "review" | "ready_for_review" => Ok(Self::Review),
+            "note" => Ok(Self::Note),
+            other => Err(TodoStoreError::InvalidInput(format!(
+                "invalid --kind '{}' (expected progress|error|pending|decision|review|note)",
+                other
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TaskLedgerEntry {
+    pub id: String,
+    pub step_id: Option<String>,
+    pub step_title_snapshot: String,
+    pub kind: LedgerKind,
+    pub actor: String,
+    pub summary: String,
+    pub detail: String,
+    pub artifacts: Vec<String>,
+    pub resolved: bool,
+    pub resolved_at: Option<i64>,
+    pub resolved_by: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodoStep {
     pub id: String,
     pub title: String,
     pub completed: bool,
+    pub status: StepStatus,
+    pub status_summary: String,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +541,11 @@ pub struct TodoTask {
     pub completed_at: Option<i64>,
     pub position: String,
     pub attachments: Vec<TodoAttachment>,
+    pub work_state: WorkState,
+    pub ledger: Vec<TaskLedgerEntry>,
+    pub last_report_summary: String,
+    pub last_report_actor: String,
+    pub last_report_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -436,6 +606,155 @@ impl TodoTask {
     pub fn steps_done_count(&self) -> usize {
         self.steps.iter().filter(|s| s.completed).count()
     }
+
+    pub fn unresolved_error_count(&self) -> usize {
+        self.ledger
+            .iter()
+            .filter(|e| e.kind == LedgerKind::Error && !e.resolved)
+            .count()
+    }
+
+    pub fn unresolved_pending_count(&self) -> usize {
+        self.ledger
+            .iter()
+            .filter(|e| e.kind == LedgerKind::Pending && !e.resolved)
+            .count()
+    }
+
+    pub fn needs_attention(&self) -> bool {
+        if self.completed {
+            return false;
+        }
+        matches!(
+            self.work_state,
+            WorkState::Blocked | WorkState::PendingDecision | WorkState::ReadyForReview
+        ) || self.unresolved_error_count() > 0
+            || self.unresolved_pending_count() > 0
+    }
+
+    pub fn attention_priority(&self) -> u8 {
+        if self.completed {
+            return 0;
+        }
+        if self.work_state == WorkState::Blocked || self.unresolved_error_count() > 0 {
+            return 3;
+        }
+        if self.work_state == WorkState::PendingDecision || self.unresolved_pending_count() > 0 {
+            return 2;
+        }
+        if self.work_state == WorkState::ReadyForReview {
+            return 1;
+        }
+        0
+    }
+
+    /// 与 todo_engine/src/ledger.rs::recompute_task_rollup 100% 同构的自动向上 Roll-up 计算
+    pub fn recompute_rollup(&mut self) {
+        for step in &mut self.steps {
+            if step.completed {
+                step.status = StepStatus::Done;
+            } else if step.status == StepStatus::Done {
+                step.completed = true;
+            } else {
+                let has_open_error = self.ledger.iter().any(|e| {
+                    e.step_id.as_deref() == Some(step.id.as_str())
+                        && e.kind == LedgerKind::Error
+                        && !e.resolved
+                });
+                let has_open_pending = self.ledger.iter().any(|e| {
+                    e.step_id.as_deref() == Some(step.id.as_str())
+                        && e.kind == LedgerKind::Pending
+                        && !e.resolved
+                });
+                if has_open_error {
+                    step.status = StepStatus::Blocked;
+                } else if has_open_pending {
+                    step.status = StepStatus::PendingDecision;
+                } else if matches!(step.status, StepStatus::Blocked | StepStatus::PendingDecision) {
+                    let had_progress = self.ledger.iter().any(|e| {
+                        e.step_id.as_deref() == Some(step.id.as_str())
+                            && matches!(
+                                e.kind,
+                                LedgerKind::Progress | LedgerKind::Decision | LedgerKind::Review
+                            )
+                    });
+                    step.status = if had_progress {
+                        StepStatus::InProgress
+                    } else {
+                        StepStatus::Todo
+                    };
+                }
+            }
+            if let Some(latest) = self.ledger.iter().rev().find(|e| {
+                e.step_id.as_deref() == Some(step.id.as_str()) && !e.summary.trim().is_empty()
+            }) {
+                step.status_summary = latest.summary.clone();
+            }
+        }
+
+        if let Some(latest) = self.ledger.last() {
+            self.last_report_summary = latest.summary.clone();
+            self.last_report_actor = latest.actor.clone();
+            self.last_report_at = latest.created_at;
+        } else {
+            self.last_report_summary.clear();
+            self.last_report_actor.clear();
+            self.last_report_at = 0;
+        }
+
+        if self.completed {
+            self.work_state = WorkState::Done;
+            return;
+        }
+
+        let any_open_error = self.unresolved_error_count() > 0
+            || self
+                .steps
+                .iter()
+                .any(|s| !s.completed && s.status == StepStatus::Blocked);
+        if any_open_error {
+            self.work_state = WorkState::Blocked;
+            return;
+        }
+
+        let any_open_pending = self.unresolved_pending_count() > 0
+            || self
+                .steps
+                .iter()
+                .any(|s| !s.completed && s.status == StepStatus::PendingDecision);
+        if any_open_pending {
+            self.work_state = WorkState::PendingDecision;
+            return;
+        }
+
+        let latest_is_open_review = self
+            .ledger
+            .iter()
+            .rev()
+            .find(|e| !e.resolved)
+            .map(|e| e.kind == LedgerKind::Review)
+            .unwrap_or(false);
+        if latest_is_open_review {
+            self.work_state = WorkState::ReadyForReview;
+            return;
+        }
+
+        let any_progress = self
+            .steps
+            .iter()
+            .any(|s| s.completed || s.status == StepStatus::InProgress)
+            || self.ledger.iter().any(|e| {
+                matches!(
+                    e.kind,
+                    LedgerKind::Progress | LedgerKind::Decision | LedgerKind::Review
+                )
+            });
+        self.work_state = if any_progress {
+            WorkState::InProgress
+        } else {
+            WorkState::Todo
+        };
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -451,6 +770,7 @@ pub struct SmartCounts {
     pub all_active: usize,
     pub tasks_inbox: usize,
     pub completed: usize,
+    pub attention: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -492,6 +812,7 @@ pub enum TaskStatusFilter {
 pub struct TaskQueryFilter {
     pub view: String,
     pub status: TaskStatusFilter,
+    pub work_state: Option<WorkState>,
     pub tag: Option<String>,
     pub query: Option<String>,
     pub limit: usize,
@@ -502,6 +823,7 @@ impl Default for TaskQueryFilter {
         Self {
             view: LIST_ALL.to_string(),
             status: TaskStatusFilter::Open,
+            work_state: None,
             tag: None,
             query: None,
             limit: TODO_DEFAULT_LIST_LIMIT,
@@ -588,4 +910,23 @@ pub struct DoneTaskResult {
 pub struct ReopenTaskResult {
     pub task: TodoTask,
     pub already_open: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LedgerReportRequest {
+    pub step_ref: Option<String>,
+    pub kind: LedgerKind,
+    pub actor: Option<String>,
+    pub summary: String,
+    pub detail: Option<String>,
+    pub artifacts: Vec<String>,
+    pub mark_step_done: bool,
+    pub resolve_entry_ref: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LedgerReportResult {
+    pub task: TodoTask,
+    pub entry: TaskLedgerEntry,
+    pub resolved_entry_id: Option<String>,
 }

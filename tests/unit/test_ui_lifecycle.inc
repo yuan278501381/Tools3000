@@ -4014,6 +4014,32 @@ TEST(ClipboardHoverPreviewPolicyTest, TriModalImageLayoutAndOffPopupDockingPreve
     EXPECT_TRUE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("text", "line1\nline2\nline3", 0, 0, 0));
     EXPECT_TRUE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("text", std::string(160, 'A'), 0, 0, 0));
     EXPECT_FALSE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("color", "#8B5CF6", 0, 0, 0));
+
+    // 6. 动态视口最大图片预览框求解（突破旧版 700x540 硬上限，按显示器剩余净宽自适应，带鱼屏温和封顶，窄侧优雅降级）
+    const RECT wideWork{0, 0, 2560, 1400};
+    const RECT leftPopup{80, 140, 500, 920}; // 右侧余量 ~2042px，受 0.72 * 2560 = 1843px 温和封顶
+    const auto wideBox = ClipboardHoverPreviewPolicy::computeDynamicImageMaxBox(leftPopup, wideWork, 1.0f, 1.0f);
+    EXPECT_FALSE(wideBox.usedNarrowFallback);
+    EXPECT_GT(wideBox.maxBoxW, 1200);
+    EXPECT_LE(wideBox.maxBoxW, 1843);
+    EXPECT_GT(wideBox.maxBoxH, 1050);
+
+    // 窄侧降级：剪贴板拉到极宽（100..2460），两侧余量均 < 320px，触发优雅降级防挤成细条
+    const RECT ultraWidePopup{100, 140, 2460, 920};
+    const auto fallbackBox = ClipboardHoverPreviewPolicy::computeDynamicImageMaxBox(ultraWidePopup, wideWork, 1.0f, 1.0f);
+    EXPECT_TRUE(fallbackBox.usedNarrowFallback);
+    EXPECT_GT(fallbackBox.maxBoxW, 700);
+
+    // 7. 打开原图策略：严格按 Windows 系统默认关联程序优先，仅无系统默认时回退内置 Picasa
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveImageOpenStrategy(true, true),
+        ClipboardPopupPolicy::ImageOpenStrategy::SystemDefault);
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveImageOpenStrategy(false, true),
+        ClipboardPopupPolicy::ImageOpenStrategy::BuiltinPicasaFallback);
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveImageOpenStrategy(false, false),
+        ClipboardPopupPolicy::ImageOpenStrategy::SystemDefault);
 }
 
 #include "ui/HungHostRecoveryPolicy.h"

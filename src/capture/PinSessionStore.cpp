@@ -994,6 +994,15 @@ bool PinSessionStore::saveSessionToDirectory(const std::filesystem::path& sessio
         if (!srcItem.ocrScriptMode.empty()) {
             itemJson["ocrScriptMode"] = tools3000::core::WinUtils::sanitizeUtf8(srcItem.ocrScriptMode);
         }
+        if (!srcItem.noteUtf8.empty()) {
+            itemJson["note"] = tools3000::core::WinUtils::sanitizeUtf8(srcItem.noteUtf8);
+        }
+        if (srcItem.sourceClipboardItemId > 0) {
+            itemJson["sourceClipboardItemId"] = srcItem.sourceClipboardItemId;
+        }
+        if (!srcItem.imageContentHash.empty()) {
+            itemJson["imageContentHash"] = tools3000::core::WinUtils::sanitizeUtf8(srcItem.imageContentHash);
+        }
         if (srcItem.hasUnfoldedRect &&
             srcItem.unfoldedRect.right > srcItem.unfoldedRect.left &&
             srcItem.unfoldedRect.bottom > srcItem.unfoldedRect.top) {
@@ -1145,6 +1154,9 @@ std::optional<PinSessionSnapshot> PinSessionStore::loadSessionFromDirectory(
         item.cardCornerRadius = (std::max)(0.0f, entry.value("cardCornerRadius", 0.0f));
         item.textContentUtf8 = entry.value("textContent", std::string{});
         item.ocrScriptMode = entry.value("ocrScriptMode", std::string{});
+        item.noteUtf8 = entry.value("note", std::string{});
+        item.sourceClipboardItemId = entry.value("sourceClipboardItemId", static_cast<uint64_t>(0));
+        item.imageContentHash = entry.value("imageContentHash", std::string{});
 
         if (entry.contains("unfoldedRect") && entry["unfoldedRect"].is_object()) {
             const auto& ur = entry["unfoldedRect"];

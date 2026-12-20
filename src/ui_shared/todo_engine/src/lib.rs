@@ -3,7 +3,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub mod import_export;
+pub mod ledger;
 pub mod model;
+pub mod nlp;
 pub mod store;
 
 pub use import_export::{
@@ -12,15 +14,23 @@ pub use import_export::{
     import_from_json_str, import_from_markdown_str, import_from_microsoft_todo_sqlite,
     DetectedMicrosoftTodoDb, ImportSummary,
 };
+pub use ledger::{
+    attention_priority, recompute_task_rollup, step_ledger_entries, task_needs_attention,
+    unresolved_alert_entries, unresolved_error_count, unresolved_pending_count, LedgerReportParams,
+};
 pub use model::{
     build_month_calendar, days_in_month, describe_due_date, describe_due_date_for_task,
     extract_hashtags, format_recurrence_summary_zh, format_reminder_display,
     format_reminder_local_input, normalize_line_breaks, now_unix_ms, offset_iso_date,
     parse_reminder_local_dt, parse_reminder_unix_ms, shift_reminder_for_next_due,
     snooze_reminder_from, suggested_later_today_reminder, suggested_next_monday_reminder,
-    today_iso_date, CalendarDayCell, DueUrgency, ListViewPref, RecurrenceRule, SmartCounts,
-    TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask,
-    LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    today_iso_date, CalendarDayCell, DueUrgency, LedgerKind, ListViewPref, RecurrenceRule,
+    SmartCounts, StepStatus, TaskLedgerEntry, TodoAttachment, TodoDatabase, TodoList,
+    TodoListGroup, TodoSortBy, TodoStep, TodoTask, WorkState, LIST_ALL, LIST_ASSIGNED,
+    LIST_ATTENTION, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+};
+pub use nlp::{
+    parse_natural_todo_at, parse_natural_todo_now, NlpChipKind, NlpParseResult, NlpPreviewChip,
 };
 pub use store::{QuickAddParams, TodoStore};
 
@@ -609,5 +619,64 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir_src);
         let _ = fs::remove_dir_all(&dir_dst);
+    }
+
+    #[test]
+    fn ledger_step_report_rollup_attention_view_and_resolve_persist_across_reopen() {
+        let dir = temp_test_dir("ledger_rollup");
+        let task_id;
+        let entry_err_id;
+        {
+            let mut store = TodoStore::open(&dir).expect("open store");
+            let task = store
+                .add_task(QuickAddParams {
+                    title: "发版 v1.8 流水线".into(),
+                    steps: vec!["跑全量测试".into(), "生成安装包".into()],
+                    ..Default::default()
+                })
+                .expect("add task");
+            task_id = task.id.clone();
+            let s1 = task.steps[0].id.clone();
+            let (after_err, err_entry) = store
+                .add_ledger_entry(
+                    &task_id,
+                    LedgerReportParams {
+                        step_id: Some(s1.clone()),
+                        kind: LedgerKind::Error,
+                        actor: "claude-code".into(),
+                        summary: "签名证书服务超时".into(),
+                        detail: "timestamp server 504".into(),
+                        artifacts: vec!["logs/sign.log".into()],
+                        ..Default::default()
+                    },
+                )
+                .expect("report error")
+                .expect("task present");
+            entry_err_id = err_entry.id.clone();
+            assert_eq!(after_err.work_state, WorkState::Blocked);
+            assert_eq!(after_err.steps[0].status, StepStatus::Blocked);
+            assert_eq!(store.smart_counts().attention, 1);
+            assert_eq!(store.query_tasks(LIST_ATTENTION, "").len(), 1);
+        }
+
+        {
+            let mut store = TodoStore::open(&dir).expect("reopen store");
+            assert_eq!(store.smart_counts().attention, 1);
+            let t = store.get_task(&task_id).expect("task persisted");
+            assert_eq!(t.work_state, WorkState::Blocked);
+            assert_eq!(t.ledger.len(), 1);
+            assert_eq!(t.ledger[0].artifacts, vec!["logs/sign.log"]);
+
+            let resolved = store
+                .resolve_ledger_entry(&task_id, &entry_err_id, "user", Some("改用备用时间戳服务器"))
+                .expect("resolve")
+                .expect("task");
+            assert_eq!(resolved.work_state, WorkState::InProgress);
+            assert_eq!(resolved.ledger.len(), 2);
+            assert!(resolved.ledger[0].resolved);
+            assert_eq!(resolved.ledger[1].kind, LedgerKind::Decision);
+            assert_eq!(store.smart_counts().attention, 0);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

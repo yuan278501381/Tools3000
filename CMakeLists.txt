@@ -228,6 +228,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/PinContextMenuModel.cpp
     src/capture/PinContextMenu.cpp
     src/capture/PinFloatingBarWindow.cpp
+    src/capture/PinNotePopup.cpp
     src/capture/PinBorderChromeWindow.cpp
     src/capture/PinImageContextMenu.cpp
     src/capture/PinMemoryGovernor.cpp
@@ -410,6 +411,7 @@ add_custom_target(tools3000_kbd_remap_rs_target DEPENDS "${RUST_KBD_REMAP_LIB}")
 set(UI_OBJECT_SOURCES
     src/keyboard_remapper/KeyboardRemapper.cpp
     src/clipboard/ClipboardManager.cpp
+    src/clipboard/ClipboardNoteSync.cpp
     src/clipboard/ClipboardNativeDrag.cpp
     src/clipboard/PasteQueueEngine.cpp
     src/ui/PasteQueueOverlay.cpp
@@ -517,6 +519,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindowLayeredAlpha.cpp
     src/capture/PinWindowTextReplace.cpp
     src/capture/PinWindowTranslate.cpp
+    src/capture/PinWindowNote.cpp
     src/capture/PluginEntry.cpp
     src/capture/PluginTranslateBridge.cpp
     src/capture/ScreenCapture.cpp
@@ -614,6 +617,7 @@ set_target_properties(Plugin_DialogEnhancer PROPERTIES RUNTIME_OUTPUT_DIRECTORY 
 # ── 4. Tools3000 Host (可执行文件) ─────────────────────────────────────────────
 set(HOST_OTHER_SOURCES
     src/main.cpp
+    src/ui/ExplorerTypeToSearchBridge.cpp
     src/ui/SlintClipboardWindow.cpp
     src/ui/ClipboardHoverPreviewWindow.cpp
     src/ui/FileLocksmithWindow.cpp

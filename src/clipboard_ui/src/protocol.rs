@@ -127,6 +127,7 @@ pub struct ClipboardItemDto {
     pub text: Option<String>,
     pub has_rich_text: bool,
     pub group_id: String,
+    pub note: String,
     pub char_count: u64,
     pub line_count: u64,
     pub image_file: String,

@@ -62,6 +62,63 @@ struct ClipboardHoverPreviewPolicy {
     static constexpr int TEXT_PREVIEW_MAX_H_DIP = 480;
     static constexpr int FILES_PREVIEW_W_DIP = 440;
     static constexpr int FILES_PREVIEW_MAX_H_DIP = 420;
+    static constexpr int NARROW_SIDE_FALLBACK_THRESHOLD_DIP = 320;
+    static constexpr double ULTRAWIDE_MAX_WIDTH_RATIO = 0.72;
+    static constexpr double MAX_VIEWPORT_HEIGHT_RATIO = 0.86;
+
+    struct DynamicImageBoxBounds {
+        int maxBoxW = 0;
+        int maxBoxH = 0;
+        bool usedNarrowFallback = false;
+    };
+
+    /// 按当前显示器工作区与剪贴板弹窗位置精确求解悬停图片可用最大净空间：
+    /// - 横向精确吃满左右宽裕侧真实剩余净宽（绝不压住剪贴板主窗），带鱼屏温和封顶 workW * 72%；
+    /// - 纵向吃满显示器工作区高度 86%（彻底解除旧版 700×540 DIP 硬上限，高分屏大图与长图清晰可读）；
+    /// - 若剪贴板被拉得很宽导致两侧剩余净宽均 < 320 DIP，则优雅降级避免预览挤成窄条。
+    static inline DynamicImageBoxBounds computeDynamicImageMaxBox(
+        const RECT& anchorPopupRect,
+        const RECT& monitorWorkArea,
+        float uiScale,
+        float /*physicalScale*/ = 1.0f) noexcept {
+        const float s = (uiScale > 0.25f) ? uiScale : 1.0f;
+        const int workW = (std::max)(320, static_cast<int>(monitorWorkArea.right - monitorWorkArea.left));
+        const int workH = (std::max)(240, static_cast<int>(monitorWorkArea.bottom - monitorWorkArea.top));
+
+        const int gapPx = static_cast<int>(std::lround(10.0f * s));
+        const int marginPx = static_cast<int>(std::lround(8.0f * s));
+        const int shadowPad = static_cast<int>(std::lround(12.0f * s));
+        const int pad = static_cast<int>(std::lround(10.0f * s));
+        const int footerH = static_cast<int>(std::lround(28.0f * s));
+        const int chromeW = (shadowPad + pad) * 2;
+        const int chromeH = (shadowPad + pad) * 2 + footerH;
+
+        const int rightAvail = static_cast<int>((monitorWorkArea.right - marginPx) - (anchorPopupRect.right + gapPx));
+        const int leftAvail = static_cast<int>((anchorPopupRect.left - gapPx) - (monitorWorkArea.left + marginPx));
+        const int bestSideW = (std::max)(rightAvail, leftAvail);
+
+        const int narrowThreshold = static_cast<int>(std::lround(NARROW_SIDE_FALLBACK_THRESHOLD_DIP * s));
+        const int minContentW = static_cast<int>(std::lround(MIN_PREVIEW_W_DIP * s));
+        const int ultrawideWinCap = static_cast<int>(std::lround(static_cast<double>(workW) * ULTRAWIDE_MAX_WIDTH_RATIO));
+        const int maxWorkContentW = (std::max)(minContentW, workW - marginPx * 2 - chromeW);
+
+        DynamicImageBoxBounds out{};
+        if (bestSideW >= narrowThreshold) {
+            const int chosenWinW = (std::min)(bestSideW, ultrawideWinCap);
+            out.maxBoxW = std::clamp(chosenWinW - chromeW, minContentW, maxWorkContentW);
+            out.usedNarrowFallback = false;
+        } else {
+            const int fallbackContentW = static_cast<int>(std::lround(static_cast<double>(workW) * 0.42)) - chromeW;
+            out.maxBoxW = std::clamp(fallbackContentW, minContentW, maxWorkContentW);
+            out.usedNarrowFallback = true;
+        }
+
+        const int desiredWinH = static_cast<int>(std::lround(static_cast<double>(workH) * MAX_VIEWPORT_HEIGHT_RATIO));
+        const int minContentH = static_cast<int>(std::lround(180.0f * s));
+        const int maxWorkContentH = (std::max)(minContentH, workH - marginPx * 2 - chromeH);
+        out.maxBoxH = std::clamp(desiredWinH - chromeH, minContentH, maxWorkContentH);
+        return out;
+    }
 
     /// 三分型图片布局求解器：
     /// - imgW <= maxBoxW && imgH <= maxBoxH -> SmallNative (1:1 不拉糊)
