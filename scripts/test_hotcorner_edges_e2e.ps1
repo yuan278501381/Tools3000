@@ -260,6 +260,11 @@ try {
     Write-Host "[OK] 微光承接条可见 (${indW}x${indH}) 且前景小窗焦点纹丝不动！" -ForegroundColor Green
 
     Write-Host "[2/3] 在右边缘发送真实左键单击 + 上滚 + 下滚，验证拦截零穿透且不唤醒底层全屏窗..." -ForegroundColor Cyan
+    [System.Windows.Forms.Application]::DoEvents()
+    $bgClicks.Value = 0
+    $bgWheels.Value = 0
+    [void][HotEdgeE2E]::SetCursorPos($edgeX, $edgeY)
+    Start-Sleep -Milliseconds 30
     [HotEdgeE2E]::SendLeftClick()
     Start-Sleep -Milliseconds 120
     [System.Windows.Forms.Application]::DoEvents()
