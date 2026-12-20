@@ -4156,13 +4156,25 @@ TEST(SearchPluginInteractionAndSettingsSyncTest, ReturnsFileNotFoundCodeAndPersi
     EXPECT_EQ(migrated["uiPreferences"].value("searchMode", ""), "name");
     EXPECT_TRUE(cfg.get<bool>("/search/explicitContentOnlyV1Migrated", false));
 
-    // 5. 验证 env 与 环境变量 0ms 瞬搜必将「编辑系统环境变量」置顶（topHitPinned=true）
-    for (const char* q : {"env", "环境变量"}) {
-        const auto instant = callSync("search.queryLocalInstant", {{"query", q}});
-        ASSERT_TRUE(instant.contains("results") && instant["results"].is_array()) << q;
-        ASSERT_FALSE(instant["results"].empty()) << q;
-        EXPECT_EQ(instant["results"][0].value("name", ""), "编辑系统环境变量") << q;
-        EXPECT_TRUE(instant["results"][0].value("topHitPinned", false)) << q;
+    // 5. 验证 env 与 环境变量 0ms 瞬搜在中英文界面语种下均必将「编辑系统环境变量 / Edit System Environment Variables」置顶（topHitPinned=true）
+    struct ScopedUiLangOverride {
+        ~ScopedUiLangOverride() { tools3000::core::UiI18n::setLanguageOverrideForTest(""); }
+    } langGuard;
+    const std::array<std::pair<const char*, const char*>, 2> langCases = {{
+        {"zh-CN", "编辑系统环境变量"},
+        {"en-US", "Edit System Environment Variables"},
+    }};
+    for (const auto& [langTag, expectedName] : langCases) {
+        tools3000::core::UiI18n::setLanguageOverrideForTest(langTag);
+        for (const char* q : {"env", "环境变量"}) {
+            const auto instant = callSync("search.queryLocalInstant", {{"query", q}});
+            ASSERT_TRUE(instant.contains("results") && instant["results"].is_array()) << langTag << ":" << q;
+            ASSERT_FALSE(instant["results"].empty()) << langTag << ":" << q;
+            EXPECT_EQ(instant["results"][0].value("commandId", ""), "env") << langTag << ":" << q;
+            EXPECT_EQ(instant["results"][0].value("titleKey", ""), "search.cmd.env") << langTag << ":" << q;
+            EXPECT_EQ(instant["results"][0].value("name", ""), expectedName) << langTag << ":" << q;
+            EXPECT_TRUE(instant["results"][0].value("topHitPinned", false)) << langTag << ":" << q;
+        }
     }
 }
 

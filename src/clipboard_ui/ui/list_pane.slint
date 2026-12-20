@@ -1296,7 +1296,7 @@ export component ClipListPane inherits Rectangle {
     property <int> pool-start: max(0, self.first-visible-row - 2);
 
     public function scroll-to-row(idx: int) {
-        if (root.items.length == 0) {
+        if (root.items.length == 0 || idx <= 0) {
             list-view.content-y = 0px;
             return;
         }
@@ -1306,7 +1306,7 @@ export component ClipListPane inherits Rectangle {
         let cur-top = -list-view.content-y;
         let cur-bot = cur-top + list-view.height;
         let max-scroll = max(0px, root.items.length * root.row-h - list-view.height);
-        if (top-y < cur-top) {
+        if (top-y < cur-top || list-view.height <= root.row-h) {
             list-view.content-y = -clamp(top-y, 0px, max-scroll);
         } else if (bot-y > cur-bot) {
             list-view.content-y = -clamp(bot-y - list-view.height, 0px, max-scroll);

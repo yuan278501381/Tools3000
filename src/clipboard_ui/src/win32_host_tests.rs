@@ -432,8 +432,10 @@ fn hover_wheel_cursor_sync_and_modern_three_state_scrollbar_contracts_hold() {
     assert!(
         list_src.contains("for slot-idx in 48 : ClipListCard")
             && list_src.contains("mod(slot-idx - mod(root.pool-start, 48) + 48, 48)")
-            && list_src.contains("!root.is-scrolling"),
-        "ClipListPane must keep 48 modulo-pinned slots with overscan and scroll-freeze hover guard"
+            && list_src.contains("!root.is-scrolling")
+            && list_src.contains("root.items.length == 0 || idx <= 0")
+            && list_src.contains("list-view.height <= root.row-h"),
+        "ClipListPane must keep 48 modulo-pinned slots, scroll-freeze hover guard, and cold-start scroll-to-row(0) top-alignment guard"
     );
     assert!(
         list_src.contains("list-scrollbar := Rectangle"),
