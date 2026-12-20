@@ -558,6 +558,9 @@ pub struct PinnedLaunchItem {
     pub show_on_home: bool,
     pub is_directory: bool,
     pub missing: bool,
+    pub category_id: String,
+    pub launch_count: u64,
+    pub last_launched_at: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -627,6 +630,8 @@ pub struct SearchUserSettings {
     pub disabled_content_formats: Vec<String>,
     pub pinned_searches: Vec<PinnedSearchItem>,
     pub pinned_items: Vec<PinnedLaunchItem>,
+    pub pinned_categories: Vec<super::pinned_categories::PinnedCategory>,
+    pub pinned_sort_mode: String, // "manual" | "frequency"
     pub home_section_order: Vec<String>,
     pub category_order: Vec<String>,
     pub density: &'static str, // "compact" | "standard" | "comfortable"
@@ -678,6 +683,8 @@ impl Default for SearchUserSettings {
             disabled_content_formats: Vec::new(),
             pinned_searches: Vec::new(),
             pinned_items: Vec::new(),
+            pinned_categories: Vec::new(),
+            pinned_sort_mode: "manual".into(),
             home_section_order: super::pinned_items::DEFAULT_HOME_SECTIONS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -726,6 +733,8 @@ pub(super) struct RemoteSearchSyncSnapshot {
     show_history_on_empty: bool,
     home_section_order: Vec<String>,
     pinned_items: Vec<PinnedLaunchItem>,
+    pinned_categories: Vec<super::pinned_categories::PinnedCategory>,
+    pinned_sort_mode: String,
     explorer_type_to_search: bool,
     prefs_hint_seen: bool,
     web_search: WebSearchConfig,
@@ -765,6 +774,8 @@ impl RemoteSearchSyncSnapshot {
             show_history_on_empty: s.show_history_on_empty,
             home_section_order: s.home_section_order.clone(),
             pinned_items: s.pinned_items.clone(),
+            pinned_categories: s.pinned_categories.clone(),
+            pinned_sort_mode: s.pinned_sort_mode.clone(),
             explorer_type_to_search: s.explorer_type_to_search,
             prefs_hint_seen: s.prefs_hint_seen,
             web_search: s.web_search.clone(),
@@ -1050,6 +1061,13 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
         if let Some(pi_val) = prefs.get("pinnedItems") {
             s.pinned_items = super::pinned_items::parse_pinned_items_from_value(pi_val);
         }
+        if let Some(pc_val) = prefs.get("pinnedCategories") {
+            s.pinned_categories =
+                super::pinned_categories::parse_pinned_categories_from_value(pc_val);
+        }
+        if let Some(sm) = prefs.get("pinnedSortMode").and_then(Value::as_str) {
+            s.pinned_sort_mode = super::pinned_categories::normalize_pinned_sort_mode(sm);
+        }
         if let Some(v) = prefs.get("prefsHintSeen").and_then(Value::as_bool) {
             s.prefs_hint_seen = v;
         }
@@ -1089,6 +1107,13 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
     }
     if let Some(pi_val) = val.get("pinnedItems") {
         s.pinned_items = super::pinned_items::parse_pinned_items_from_value(pi_val);
+    }
+    if let Some(pc_val) = val.get("pinnedCategories") {
+        s.pinned_categories =
+            super::pinned_categories::parse_pinned_categories_from_value(pc_val);
+    }
+    if let Some(sm) = val.get("pinnedSortMode").and_then(Value::as_str) {
+        s.pinned_sort_mode = super::pinned_categories::normalize_pinned_sort_mode(sm);
     }
     if let Some(arr) = val.get("homeSectionOrder").and_then(Value::as_array) {
         let raw: Vec<String> = arr

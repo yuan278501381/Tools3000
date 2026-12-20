@@ -772,8 +772,8 @@ bool StudioPreviewWindow::ensureWindowCreated() {
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     const HMONITOR mon = tools3000::core::dpi::activeMonitor();
-    const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(mon);
-    m_dpiScale = tools3000::core::dpi::scaleForDpi(dpi);
+    const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(mon); // dpi-ssot: system-icon-metric
+    m_dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
 
     HICON hBigIcon = static_cast<HICON>(LoadImageW(
         hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
@@ -923,7 +923,7 @@ bool StudioPreviewWindow::showPreparingOverlay(double recordedDurationSec) {
     m_isMaximized = cm.get<bool>("/recording/studioWindowMaximized", false);
 
     const HMONITOR mon = tools3000::core::dpi::activeMonitor();
-    m_dpiScale = tools3000::core::dpi::scaleForMonitor(mon);
+    m_dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
     const RECT work = tools3000::core::dpi::workArea(mon);
     const SIZE desiredPhys{
         tools3000::core::dpi::scaleMetric(m_logicalWidth, m_dpiScale),
@@ -1198,7 +1198,7 @@ bool StudioPreviewWindow::showSession(
         m_isMaximized = cm.get<bool>("/recording/studioWindowMaximized", false);
 
         const HMONITOR mon = tools3000::core::dpi::activeMonitor();
-        m_dpiScale = tools3000::core::dpi::scaleForMonitor(mon);
+        m_dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
         const RECT work = tools3000::core::dpi::workArea(mon);
         const SIZE desiredPhys{
             tools3000::core::dpi::scaleMetric(m_logicalWidth, m_dpiScale),

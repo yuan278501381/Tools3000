@@ -1570,13 +1570,13 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 HMONITOR hMon = MonitorFromPoint(screenPoint, MONITOR_DEFAULTTONEAREST);
                 if (hMon != m_lastDpiMonitor) {
                     m_lastDpiMonitor = hMon;
-                    const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(hMon);
-                    const float newScale = tools3000::core::dpi::scaleForDpi(dpiX);
+                    const float newScale = tools3000::core::WinUtils::getUiScaleForMonitor(hMon);
                     if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
                         m_state->dpiScale = newScale;
                         m_state->toolbarLayoutValid = false;
                         if (!m_renderer->updateDpiScale(newScale)) {
-                            LOG_WARN("截图覆盖层 DPI 文本资源更新失败: dpi={}", dpiX);
+                            LOG_WARN("截图覆盖层 DPI 文本资源更新失败: dpi={}",
+                                     static_cast<UINT>(std::lround(newScale * 96.0f)));
                         }
                         m_renderer->invalidate();
                     }
@@ -2470,30 +2470,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->isAdjustingSelection = false;
                 m_state->hasSelAdjustStart = false;
                 m_state->selAdjustHandle = HitArea::None;
-                RECT winRc{};
-                int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                if (hwnd && IsWindow(hwnd) && GetWindowRect(hwnd, &winRc)) {
-                    vx = winRc.left;
-                    vy = winRc.top;
-                }
-                RECT selScreen{
-                    std::min(m_state->dragStart.x, m_state->dragEnd.x) + vx,
-                    std::min(m_state->dragStart.y, m_state->dragEnd.y) + vy,
-                    std::max(m_state->dragStart.x, m_state->dragEnd.x) + vx,
-                    std::max(m_state->dragStart.y, m_state->dragEnd.y) + vy
-                };
-                if (selScreen.right <= selScreen.left) selScreen.right = selScreen.left + 1;
-                if (selScreen.bottom <= selScreen.top) selScreen.bottom = selScreen.top + 1;
-                if (HMONITOR selMon = MonitorFromRect(&selScreen, MONITOR_DEFAULTTONEAREST)) {
-                    m_lastDpiMonitor = selMon;
-                    const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(selMon);
-                    const float newScale = tools3000::core::dpi::scaleForDpi(dpiX);
-                    if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
-                        m_state->dpiScale = newScale;
-                        (void)m_renderer->updateDpiScale(newScale);
-                    }
-                }
+                syncDpiToCurrentSelectionMonitor(hwnd, false);
                 prepareMarkupBase();
                 m_state->hasLockedToolbarAnchor = false;
                 m_state->toolbarLayoutValid = false;
@@ -2660,36 +2637,43 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     initialAvoid);
             };
 
-            auto syncDpiToLockedSelectionMonitor = [&]() {
-                RECT winRc{};
-                int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                if (hwnd && IsWindow(hwnd) && GetWindowRect(hwnd, &winRc)) {
-                    vx = winRc.left;
-                    vy = winRc.top;
-                }
-                RECT selScreen{
-                    std::min(m_state->dragStart.x, m_state->dragEnd.x) + vx,
-                    std::min(m_state->dragStart.y, m_state->dragEnd.y) + vy,
-                    std::max(m_state->dragStart.x, m_state->dragEnd.x) + vx,
-                    std::max(m_state->dragStart.y, m_state->dragEnd.y) + vy
-                };
-                if (selScreen.right <= selScreen.left) selScreen.right = selScreen.left + 1;
-                if (selScreen.bottom <= selScreen.top) selScreen.bottom = selScreen.top + 1;
-                HMONITOR selMon = MonitorFromRect(&selScreen, MONITOR_DEFAULTTONEAREST);
-                if (selMon) {
-                    m_lastDpiMonitor = selMon;
-                    const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(selMon);
-                    const float newScale = tools3000::core::dpi::scaleForDpi(dpiX);
-                    if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
-                        m_state->dpiScale = newScale;
-                        if (!m_renderer->updateDpiScale(newScale)) {
-                            LOG_WARN("截图覆盖层 DPI 文本资源更新失败: dpi={}", dpiX);
-                        }
+            auto finishNewSelection = [&]() {
+                m_state->state = OverlayState::Selected;
+                m_state->isMarkupToolActive = false;
+                syncDpiToCurrentSelectionMonitor(hwnd, true);
+                const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                const auto releaseAction = resolveSelectionReleaseAction(
+                    m_state->options.afterSelectionAction,
+                    m_state->mode,
+                    static_cast<bool>(m_state->options.onImageCaptured),
+                    m_state->isLongImageMode(),
+                    CaptureOverlay::instance().isEditingPinned(),
+                    altDown,
+                    ctrlDown);
+                if (releaseAction == SelectionReleaseAction::CopyAndExit) {
+                    // 跳过二维码后台扫描与快捷键 HUD，0 延迟直接复制并退出（遵循自动保存开关）
+                    if (m_confirmCb) {
+                        m_confirmCb({CaptureCompletionAction::Copy});
                     }
+                    return;
                 }
-                m_state->hasLockedToolbarAnchor = false;
-                m_state->toolbarLayoutValid = false;
+                if (releaseAction == SelectionReleaseAction::PinImmediate) {
+                    // 跳过二维码扫描与 HUD，直接复用无损贴图管线（贴图支持随时双击二次无损编辑）
+                    ToolbarButton pinBtn{};
+                    pinBtn.command = ToolbarCommand::PinWindow;
+                    executeToolbarCommand(pinBtn);
+                    return;
+                }
+                if (releaseAction == SelectionReleaseAction::EnterCollage && m_state->canStartCollage()) {
+                    prepareMarkupBase();
+                    startCollage(nullptr);
+                    m_renderer->invalidate();
+                    return;
+                }
+                prepareMarkupBase();
+                showSelectedShortcutHints();
+                m_renderer->invalidate();
             };
 
             if (w > 3 && h > 3) {
@@ -2697,12 +2681,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->recordSetup.lockTargetWindow = false;
                 m_state->recordSetup.targetWindowHwnd = nullptr;
                 m_state->recordSetup.targetWindowTitle.clear();
-                m_state->state = OverlayState::Selected;
-                m_state->isMarkupToolActive = false;
-                syncDpiToLockedSelectionMonitor();
-                prepareMarkupBase();
-                showSelectedShortcutHints();
-                m_renderer->invalidate();
+                finishNewSelection();
             } else {
                 // 拖拽太小，视为点击——吸附到检测的窗口
                 if (m_state->detectedWindow.right > m_state->detectedWindow.left &&
@@ -2740,12 +2719,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     } else if (m_state->mode == OverlayMode::RecordRegion) {
                         m_state->recordSetup.scopeMode = RecordScopeMode::Region;
                     }
-                    m_state->state = OverlayState::Selected;
-                    m_state->isMarkupToolActive = false;
-                    syncDpiToLockedSelectionMonitor();
-                    prepareMarkupBase();
-                    showSelectedShortcutHints();
-                    m_renderer->invalidate();
+                    finishNewSelection();
                 } else {
                     if (m_cancelCb) m_cancelCb();
                 }

@@ -128,6 +128,7 @@ enum class PinMenuAction {
     ToggleAlwaysOnTop,
     ToggleShadow,
     ArrangeAllPins,
+    MergeAllPinsToCollage,
     ToggleHideAllPins,
     CloseOtherPins,
     CloseAllPins,

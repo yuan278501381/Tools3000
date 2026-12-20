@@ -1477,6 +1477,8 @@ void CaptureOverlay::setShortcutHintsEnabled(bool enabled) {
 
 void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
     stopFocusRetryTimer();
+    m_shellDismissEscapeSent = false;
+    m_suppressSyntheticEscUntilTick = 0;
     setOverlayInputIsolation(false);
     m_state.dragging = false;
     m_state.isMarking = false;
@@ -1781,13 +1783,67 @@ bool CaptureOverlay::claimOverlayForeground(bool allowShellDismissBoost) noexcep
         SetForegroundWindow(hwnd);
     };
 
+    auto isWindowShellTransient = [](HWND candidate) noexcept -> bool {
+        if (!candidate || !IsWindow(candidate)) return false;
+        const HWND root = GetAncestor(candidate, GA_ROOT);
+        const HWND target = (root && IsWindow(root)) ? root : candidate;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(target, &pid);
+        if (pid == 0 || pid == GetCurrentProcessId()) return false;
+        return CaptureOverlayFocusPolicy::isShellTransientOverlayWindow(
+            tools3000::core::WinUtils::getWindowClassName(target),
+            tools3000::core::WinUtils::getProcessNameFromWindow(target));
+    };
+
+    const HWND initialFg = GetForegroundWindow();
+    const bool initialFgShellTransient = isWindowShellTransient(initialFg);
+    POINT cursorPt{};
+    const bool cursorOverShellTransient =
+        (GetCursorPos(&cursorPt) != FALSE) && isWindowShellTransient(WindowFromPoint(cursorPt));
+
+    // Issue #370 终极破带：Win11 开始菜单 / 任务栏搜索位于高于 ZBID_DESKTOP 的 ZBID_IMMERSIVE_START，
+    // 只要未真正收起就会死死盖在冻屏覆盖层之上并截走区域内全部鼠标事件（WM_CANCELMODE 对 XAML 开始菜单无效）。
+    // 此时冻屏底图已 100% 锁定开始菜单像素并展示于底层，发送一次带保护窗的合成 Escape 促其优雅退出 Immersive Band，
+    // 0 闪烁无缝交棒给截屏覆盖层。
+    if (CaptureOverlayFocusPolicy::shouldDismissShellOverlayWithEscape(
+            allowShellDismissBoost,
+            initialFgShellTransient,
+            cursorOverShellTransient,
+            m_shellDismissEscapeSent)) {
+        m_shellDismissEscapeSent = true;
+        m_suppressSyntheticEscUntilTick =
+            GetTickCount64() + CaptureOverlayFocusPolicy::kSyntheticEscSuppressWindowMs;
+        if (initialFg && IsWindow(initialFg) && initialFgShellTransient) {
+            PostMessageW(initialFg, WM_CANCELMODE, 0, 0);
+        }
+        INPUT escInputs[2]{};
+        escInputs[0].type = INPUT_KEYBOARD;
+        escInputs[0].ki.wVk = VK_ESCAPE;
+        escInputs[0].ki.dwExtraInfo = CaptureOverlayFocusPolicy::kInternalKeyboardExtraTag;
+        escInputs[1].type = INPUT_KEYBOARD;
+        escInputs[1].ki.wVk = VK_ESCAPE;
+        escInputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        escInputs[1].ki.dwExtraInfo = CaptureOverlayFocusPolicy::kInternalKeyboardExtraTag;
+        SendInput(2, escInputs, sizeof(INPUT));
+        Sleep(12);
+    }
+
     AllowSetForegroundWindow(ASFW_ANY);
     AllowSetForegroundWindow(GetCurrentProcessId());
     LockSetForegroundWindow(LSFW_UNLOCK);
 
+    auto isOverlayForegroundAndUncovered = [&]() noexcept -> bool {
+        if (!isOverlayForeground()) return false;
+        POINT pt{};
+        if (GetCursorPos(&pt) != FALSE && isWindowShellTransient(WindowFromPoint(pt))) {
+            return false;
+        }
+        return true;
+    };
+
     // Tier 1: 直接合法置顶与前台激活
     tryRaiseAndFocus();
-    if (isOverlayForeground()) {
+    if (isOverlayForegroundAndUncovered()) {
         return true;
     }
 
@@ -1822,7 +1878,7 @@ bool CaptureOverlay::claimOverlayForeground(bool allowShellDismissBoost) noexcep
     }
     Sleep(1);
     tryRaiseAndFocus();
-    if (isOverlayForeground()) {
+    if (isOverlayForegroundAndUncovered()) {
         return true;
     }
 
@@ -1843,7 +1899,7 @@ bool CaptureOverlay::claimOverlayForeground(bool allowShellDismissBoost) noexcep
         if (attached) {
             AttachThreadInput(curTid, fgTid, FALSE);
         }
-        if (isOverlayForeground()) {
+        if (isOverlayForegroundAndUncovered()) {
             return true;
         }
     }
@@ -1856,7 +1912,7 @@ bool CaptureOverlay::claimOverlayForeground(bool allowShellDismissBoost) noexcep
         tryRaiseAndFocus();
     }
 
-    return isOverlayForeground();
+    return isOverlayForegroundAndUncovered();
 }
 
 void CaptureOverlay::presentAndActivateOverlay(
@@ -1867,6 +1923,8 @@ void CaptureOverlay::presentAndActivateOverlay(
         return;
     }
     stopFocusRetryTimer();
+    m_shellDismissEscapeSent = false;
+    m_suppressSyntheticEscUntilTick = 0;
     const int width = (std::max)(1, static_cast<int>(bounds.right - bounds.left));
     const int height = (std::max)(1, static_cast<int>(bounds.bottom - bounds.top));
 
@@ -1911,6 +1969,8 @@ void CaptureOverlay::presentAndActivateOverlay(
 
 void CaptureOverlay::realCancel() {
     stopFocusRetryTimer();
+    m_shellDismissEscapeSent = false;
+    m_suppressSyntheticEscUntilTick = 0;
     HWND prevFg = std::exchange(m_prevForegroundHwnd, nullptr);
     const bool prevWasFullscreen = std::exchange(m_prevForegroundWasFullscreen, false);
 
@@ -2253,6 +2313,12 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
 
     if (self) {
         try {
+            if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) &&
+                wParam == VK_ESCAPE &&
+                CaptureOverlayFocusPolicy::shouldSuppressSyntheticEscape(
+                    GetTickCount64(), self->m_suppressSyntheticEscUntilTick)) {
+                return 0;
+            }
             if (msg == WM_MOUSEACTIVATE) {
                 if (self->m_state.hoverMenu.modalDialogActive) {
                     return MA_NOACTIVATEANDEAT;

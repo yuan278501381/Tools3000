@@ -1683,10 +1683,45 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                 D2D1::ColorF(state.currentColor.r / 255.0f,
                              state.currentColor.g / 255.0f,
                              state.currentColor.b / 255.0f,
-                             0.35f),
+                             0.38f),
                 highlightBrush.GetAddressOf());
-            if (highlightBrush) m_renderTarget->FillRectangle(rect, highlightBrush.Get());
-            m_renderTarget->DrawRectangle(rect, toolBrush, 1.0f);
+
+            if (state.currentTextMarkupMode == TextMarkupMode::Highlight &&
+                !state.penPoints.empty() &&
+                highlightBrush) {
+                const float bandW = (std::max)(14.0f, static_cast<float>(state.currentStrokeWidth) * 3.5f);
+                if (state.penPoints.size() == 1) {
+                    const D2D1_POINT_2F c = D2D1::Point2F(
+                        selectionRect.left + static_cast<float>(state.penPoints[0].x),
+                        selectionRect.top + static_cast<float>(state.penPoints[0].y));
+                    m_renderTarget->FillEllipse(D2D1::Ellipse(c, bandW * 0.5f, bandW * 0.5f), highlightBrush.Get());
+                } else if (m_d2dFactory) {
+                    ComPtr<ID2D1PathGeometry> geo;
+                    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+                        ComPtr<ID2D1GeometrySink> sink;
+                        if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                            sink->BeginFigure(
+                                D2D1::Point2F(
+                                    selectionRect.left + static_cast<float>(state.penPoints[0].x),
+                                    selectionRect.top + static_cast<float>(state.penPoints[0].y)),
+                                D2D1_FIGURE_BEGIN_HOLLOW);
+                            for (size_t i = 1; i < state.penPoints.size(); ++i) {
+                                sink->AddLine(D2D1::Point2F(
+                                    selectionRect.left + static_cast<float>(state.penPoints[i].x),
+                                    selectionRect.top + static_cast<float>(state.penPoints[i].y)));
+                            }
+                            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                            sink->Close();
+                            m_renderTarget->DrawGeometry(geo.Get(), highlightBrush.Get(), bandW, solidRoundStyle.Get());
+                        }
+                    }
+                }
+                break;
+            }
+
+            if (highlightBrush) {
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rect, 3.0f, 3.0f), highlightBrush.Get());
+            }
             break;
         }
 

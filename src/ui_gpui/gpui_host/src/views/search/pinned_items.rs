@@ -35,7 +35,7 @@ fn switch_pill(checked: bool, pal: GpuiPalette) -> impl IntoElement {
         )
 }
 
-pub(super) const PINNED_ITEMS_MAX: usize = 48;
+pub(super) const PINNED_ITEMS_MAX: usize = 200;
 pub(super) const HOME_SECTION_ROW_H: f32 = 34.0;
 const HOME_SECTION_DRAG_THRESHOLD_PX: f32 = 4.0;
 const PINNED_CARD_DRAG_THRESHOLD_PX: f32 = 6.0;
@@ -228,6 +228,20 @@ pub(super) fn parse_pinned_items_from_value(val: &Value) -> Vec<PinnedLaunchItem
             .filter(|s| !s.is_empty())
             .map(String::from)
             .unwrap_or_else(|| format!("pitem_{}", idx + 1));
+        let category_id = item
+            .get("categoryId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let launch_count = item
+            .get("launchCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let last_launched_at = item
+            .get("lastLaunchedAt")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
 
         out.push(PinnedLaunchItem {
             id,
@@ -239,6 +253,9 @@ pub(super) fn parse_pinned_items_from_value(val: &Value) -> Vec<PinnedLaunchItem
             show_on_home,
             is_directory: is_directory || kind == "folder",
             missing,
+            category_id,
+            launch_count,
+            last_launched_at,
         });
     }
     out
@@ -259,6 +276,9 @@ pub(super) fn pinned_items_to_json(items: &[PinnedLaunchItem]) -> Value {
                     "keywords": p.keywords,
                     "showOnHome": p.show_on_home,
                     "isDirectory": p.is_directory,
+                    "categoryId": p.category_id,
+                    "launchCount": p.launch_count,
+                    "lastLaunchedAt": p.last_launched_at,
                 })
             })
             .collect(),
@@ -335,6 +355,7 @@ pub(super) struct PinnedItemCardDrag {
     pub title: String,
     pub src_idx: usize,
     pub hover_idx: usize,
+    pub drop_category_id: Option<String>,
     pub start_x: f32,
     pub start_y: f32,
     pub cur_x: f32,
@@ -349,6 +370,7 @@ impl PinnedItemCardDrag {
             title,
             src_idx,
             hover_idx: src_idx,
+            drop_category_id: None,
             start_x: x,
             start_y: y,
             cur_x: x,
@@ -378,6 +400,7 @@ pub(super) struct PinnedItemEditorModalState {
     pub kind: String,
     pub is_directory: bool,
     pub show_on_home: bool,
+    pub category_id: String,
 }
 
 /// 快捷启动页「常用固定」卡片右键菜单状态
@@ -501,7 +524,7 @@ impl SearchAppView {
             return;
         }
         if self.settings.pinned_items.len() >= PINNED_ITEMS_MAX {
-            self.action_notice = Some(i18n::tr_zh_str("常用固定数量已达上限（最多 48 项）"));
+            self.action_notice = Some(i18n::tr_zh_str("常用固定数量已达上限（最多 200 项）"));
             cx.notify();
             return;
         }
@@ -525,6 +548,13 @@ impl SearchAppView {
                 .map(|d| d.as_millis())
                 .unwrap_or(1)
         );
+        let target_cat = if self.active_pinned_category_id.is_empty()
+            || self.active_pinned_category_id == super::pinned_categories::UNCATEGORIZED_FILTER_ID
+        {
+            String::new()
+        } else {
+            self.active_pinned_category_id.clone()
+        };
         self.settings.pinned_items.push(PinnedLaunchItem {
             id,
             kind,
@@ -535,6 +565,9 @@ impl SearchAppView {
             show_on_home: true,
             is_directory: hit.is_dir,
             missing: false,
+            category_id: target_cat,
+            launch_count: 0,
+            last_launched_at: 0,
         });
         if !self.settings.show_pinned_items_on_empty {
             self.settings.show_pinned_items_on_empty = true;
@@ -607,11 +640,19 @@ impl SearchAppView {
     ) {
         self.context_menu = None;
         self.pinned_item_ctx_menu = None;
+        let init_cat = if self.active_pinned_category_id.is_empty()
+            || self.active_pinned_category_id == super::pinned_categories::UNCATEGORIZED_FILTER_ID
+        {
+            String::new()
+        } else {
+            self.active_pinned_category_id.clone()
+        };
         self.pinned_item_editor_modal = Some(PinnedItemEditorModalState {
             editing_id: None,
             kind: "app".to_string(),
             is_directory: false,
             show_on_home: true,
+            category_id: init_cat,
         });
         self.pitem_title_input
             .update(cx, |st, cx| st.set_value(String::new(), window, cx));
@@ -639,6 +680,7 @@ impl SearchAppView {
             kind: item.kind.clone(),
             is_directory: item.is_directory,
             show_on_home: item.show_on_home,
+            category_id: item.category_id.clone(),
         });
         self.pitem_title_input
             .update(cx, |st, cx| st.set_value(item.title.clone(), window, cx));
@@ -705,6 +747,13 @@ impl SearchAppView {
                     .unwrap_or(1)
             )
         });
+        let existing_stats = self
+            .settings
+            .pinned_items
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| (p.launch_count, p.last_launched_at))
+            .unwrap_or((0, 0));
         let updated = PinnedLaunchItem {
             id: id.clone(),
             kind,
@@ -715,6 +764,9 @@ impl SearchAppView {
             show_on_home: modal.show_on_home,
             is_directory: is_dir,
             missing: false,
+            category_id: modal.category_id,
+            launch_count: existing_stats.0,
+            last_launched_at: existing_stats.1,
         };
 
         if let Some(pos) = self.settings.pinned_items.iter().position(|p| p.id == id) {
@@ -731,7 +783,7 @@ impl SearchAppView {
             } else {
                 if self.settings.pinned_items.len() >= PINNED_ITEMS_MAX {
                     self.action_notice =
-                        Some(i18n::tr_zh_str("常用固定数量已达上限（最多 48 项）"));
+                        Some(i18n::tr_zh_str("常用固定数量已达上限（最多 200 项）"));
                     cx.notify();
                     return;
                 }
@@ -822,6 +874,9 @@ impl SearchAppView {
             icon_ext: String::new(),
             icon_request_path: None,
         };
+        if !reveal_in_folder {
+            self.record_pinned_item_launch(&item.id, cx);
+        }
         self.open_hit(hit, reveal_in_folder, window, cx);
     }
 
@@ -982,26 +1037,41 @@ impl SearchAppView {
         let Some(drag) = self.pinned_item_card_drag.take() else {
             return;
         };
-        if drag.active && drag.src_idx != drag.hover_idx {
-            let visible_ids: Vec<String> = self
-                .settings
-                .pinned_items
-                .iter()
-                .filter(|p| p.show_on_home)
-                .map(|p| p.id.clone())
+        if drag.active {
+            if let Some(target_cat) = drag.drop_category_id {
+                self.assign_pinned_item_category(&drag.item_id, &target_cat, cx);
+                return;
+            }
+            if drag.src_idx != drag.hover_idx {
+                let visible_ids: Vec<String> = super::pinned_categories::filter_and_sort_pinned_items(
+                    &self.settings.pinned_items,
+                    &self.settings.pinned_categories,
+                    &self.active_pinned_category_id,
+                    &self.settings.pinned_sort_mode,
+                )
+                .into_iter()
+                .map(|p| p.id)
                 .collect();
-            if drag.src_idx < visible_ids.len() && drag.hover_idx < visible_ids.len() {
-                let src_id = &visible_ids[drag.src_idx];
-                let dst_id = &visible_ids[drag.hover_idx];
-                if let (Some(a), Some(b)) = (
-                    self.settings.pinned_items.iter().position(|p| &p.id == src_id),
-                    self.settings.pinned_items.iter().position(|p| &p.id == dst_id),
-                ) {
-                    let moved = self.settings.pinned_items.remove(a);
-                    let target = b.min(self.settings.pinned_items.len());
-                    self.settings.pinned_items.insert(target, moved);
-                    self.persist_pinned_items(cx);
-                    return;
+                if drag.src_idx < visible_ids.len() && drag.hover_idx < visible_ids.len() {
+                    let src_id = &visible_ids[drag.src_idx];
+                    let dst_id = &visible_ids[drag.hover_idx];
+                    if let (Some(a), Some(b)) = (
+                        self.settings.pinned_items.iter().position(|p| &p.id == src_id),
+                        self.settings.pinned_items.iter().position(|p| &p.id == dst_id),
+                    ) {
+                        let moved = self.settings.pinned_items.remove(a);
+                        let target = b.min(self.settings.pinned_items.len());
+                        self.settings.pinned_items.insert(target, moved);
+                        if self.settings.pinned_sort_mode == "frequency" {
+                            self.settings.pinned_sort_mode = "manual".to_string();
+                            self.save_settings_patch(json!({
+                                "pinnedSortMode": "manual",
+                                "uiPreferences": { "pinnedSortMode": "manual" }
+                            }));
+                        }
+                        self.persist_pinned_items(cx);
+                        return;
+                    }
                 }
             }
         }
@@ -1248,20 +1318,26 @@ impl SearchAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let visible_items: Vec<PinnedLaunchItem> = self
-            .settings
-            .pinned_items
-            .iter()
-            .filter(|p| p.show_on_home)
-            .cloned()
-            .collect();
+        let visible_items = super::pinned_categories::filter_and_sort_pinned_items(
+            &self.settings.pinned_items,
+            &self.settings.pinned_categories,
+            &self.active_pinned_category_id,
+            &self.settings.pinned_sort_mode,
+        );
+        let sort_is_freq = self.settings.pinned_sort_mode == "frequency";
         let active_card_drag = self.pinned_item_card_drag.as_ref().filter(|d| d.active);
         let drag_src_id = active_card_drag.map(|d| d.item_id.as_str());
-        let drag_hover_idx = active_card_drag.map(|d| d.hover_idx);
+        let drag_hover_idx = active_card_drag
+            .filter(|d| d.drop_category_id.is_none())
+            .map(|d| d.hover_idx);
         let native_icons = self.settings.icon_style == "native";
 
         v_flex()
+            .id("home-pinned-items-dropzone")
             .gap(spx(8.0))
+            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                this.ingest_dropped_pinned_paths(paths.paths(), cx);
+            }))
             .child(
                 h_dir()
                     .items_center()
@@ -1294,33 +1370,120 @@ impl SearchAppView {
                     )
                     .child(
                         h_dir()
-                            .id("home-add-local-launch")
-                            .h(spx(25.0))
-                            .px(spx(9.0))
-                            .gap(spx(5.0))
-                            .rounded(spx(R_CONTROL))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_subtle)
+                            .gap(spx(6.0))
                             .items_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(pal.wash_strong).border_color(pal.accent))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_pinned_item_editor_new(window, cx);
-                            }))
+                            .when(!self.settings.pinned_items.is_empty(), |row| {
+                                row.child(
+                                    h_dir()
+                                        .id("home-pitem-sort-toggle")
+                                        .h(spx(25.0))
+                                        .px(spx(8.5))
+                                        .gap(spx(4.5))
+                                        .rounded(spx(R_CONTROL))
+                                        .bg(if sort_is_freq {
+                                            pal.accent_soft
+                                        } else {
+                                            pal.surface_elevated
+                                        })
+                                        .border_1()
+                                        .border_color(if sort_is_freq {
+                                            pal.accent
+                                        } else {
+                                            pal.border_subtle
+                                        })
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong).border_color(pal.accent))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_pinned_sort_mode(cx);
+                                        }))
+                                        .child(
+                                            lucide_svg(
+                                                if sort_is_freq { "flame" } else { "arrow-up-down" },
+                                                scale_dim(12.0),
+                                            )
+                                            .text_color(if sort_is_freq {
+                                                pal.accent_text
+                                            } else {
+                                                pal.text_secondary
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(fpx(TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if sort_is_freq {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_primary
+                                                })
+                                                .child(if sort_is_freq {
+                                                    i18n::tr_zh("按频次")
+                                                } else {
+                                                    i18n::tr_zh("手动排序")
+                                                }),
+                                        ),
+                                )
+                            })
                             .child(
-                                lucide_svg("plus", scale_dim(12.5))
-                                    .text_color(pal.accent_text),
+                                h_dir()
+                                    .id("home-add-pinned-category")
+                                    .h(spx(25.0))
+                                    .px(spx(8.5))
+                                    .gap(spx(4.5))
+                                    .rounded(spx(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_subtle)
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong).border_color(pal.accent))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_pinned_category_modal(None, window, cx);
+                                    }))
+                                    .child(
+                                        lucide_svg("folder-plus", scale_dim(12.5))
+                                            .text_color(pal.text_secondary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .child(i18n::tr_zh("新建分类")),
+                                    ),
                             )
                             .child(
-                                div()
-                                    .text_size(fpx(TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
-                                    .child(i18n::tr_zh("添加本地启动")),
+                                h_dir()
+                                    .id("home-add-local-launch")
+                                    .h(spx(25.0))
+                                    .px(spx(9.0))
+                                    .gap(spx(5.0))
+                                    .rounded(spx(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_subtle)
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong).border_color(pal.accent))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_pinned_item_editor_new(window, cx);
+                                    }))
+                                    .child(
+                                        lucide_svg("plus", scale_dim(12.5))
+                                            .text_color(pal.accent_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .child(i18n::tr_zh("添加本地启动")),
+                                    ),
                             ),
                     ),
             )
+            .children(self.render_pinned_categories_bar(pal, cx))
             .child(if visible_items.is_empty() {
                 h_dir()
                     .px(spx(12.0))
@@ -1440,8 +1603,9 @@ impl SearchAppView {
                             )
                             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                 if let Some(ref mut d) = this.pinned_item_card_drag {
-                                    if d.active && d.hover_idx != idx {
+                                    if d.active && (d.hover_idx != idx || d.drop_category_id.is_some()) {
                                         d.hover_idx = idx;
+                                        d.drop_category_id = None;
                                         cx.notify();
                                     }
                                 }
@@ -1678,6 +1842,94 @@ impl SearchAppView {
                             })),
                         )
                     })
+                    .when(!self.settings.pinned_categories.is_empty(), |col| {
+                        let item_id_cat = menu.item.id.clone();
+                        let cur_cat_id = menu.item.category_id.clone();
+                        col.child(flat_divider(pal)).child(
+                            v_flex()
+                                .px(spx(8.0))
+                                .py(spx(5.0))
+                                .gap(spx(5.0))
+                                .child(
+                                    div()
+                                        .text_size(fpx(TYPE_CAPTION))
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::tr_zh("移动到分类")),
+                                )
+                                .child(
+                                    h_dir()
+                                        .flex_wrap()
+                                        .gap(spx(4.0))
+                                        .child({
+                                            let iid = item_id_cat.clone();
+                                            let is_cur = cur_cat_id.is_empty();
+                                            div()
+                                                .id("pitem-ctx-cat-none")
+                                                .px(spx(7.0))
+                                                .py(spx(2.0))
+                                                .rounded(px(99.0))
+                                                .cursor_pointer()
+                                                .bg(if is_cur {
+                                                    pal.accent_soft
+                                                } else {
+                                                    pal.surface_elevated
+                                                })
+                                                .border_1()
+                                                .border_color(if is_cur {
+                                                    pal.accent
+                                                } else {
+                                                    pal.border_hairline
+                                                })
+                                                .text_size(fpx(TYPE_CAPTION))
+                                                .text_color(if is_cur {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_secondary
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.pinned_item_ctx_menu = None;
+                                                    this.assign_pinned_item_category(&iid, "", cx);
+                                                }))
+                                                .child(i18n::tr_zh("未分类"))
+                                        })
+                                        .children(self.settings.pinned_categories.iter().enumerate().map(
+                                            |(ci, cat)| {
+                                                let iid = item_id_cat.clone();
+                                                let cid = cat.id.clone();
+                                                let is_cur = cur_cat_id == cat.id;
+                                                div()
+                                                    .id(SharedString::from(format!("pitem-ctx-cat-{ci}")))
+                                                    .px(spx(7.0))
+                                                    .py(spx(2.0))
+                                                    .rounded(px(99.0))
+                                                    .cursor_pointer()
+                                                    .bg(if is_cur {
+                                                        pal.accent_soft
+                                                    } else {
+                                                        pal.surface_elevated
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if is_cur {
+                                                        pal.accent
+                                                    } else {
+                                                        pal.border_hairline
+                                                    })
+                                                    .text_size(fpx(TYPE_CAPTION))
+                                                    .text_color(if is_cur {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_primary
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.pinned_item_ctx_menu = None;
+                                                        this.assign_pinned_item_category(&iid, &cid, cx);
+                                                    }))
+                                                    .child(cat.name.clone())
+                                            },
+                                        )),
+                                ),
+                        )
+                    })
                     .child(flat_divider(pal))
                     .child(
                         menu_row(
@@ -1859,6 +2111,95 @@ impl SearchAppView {
                             )
                             .child(Input::new(&self.pitem_args_input).small()),
                     )
+                    // 所属分类（有自定义分类时展示快捷胶囊选择）
+                    .when(!self.settings.pinned_categories.is_empty(), |col| {
+                        let sel_cat = modal.category_id.clone();
+                        col.child(
+                            v_flex()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .text_size(fpx(TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(i18n::tr_zh("所属分类")),
+                                )
+                                .child(
+                                    h_dir()
+                                        .flex_wrap()
+                                        .gap(px(5.0))
+                                        .child({
+                                            let picked = sel_cat.is_empty();
+                                            div()
+                                                .id("pitem-ed-cat-none")
+                                                .px(px(9.0))
+                                                .py(px(3.0))
+                                                .rounded(px(99.0))
+                                                .cursor_pointer()
+                                                .bg(if picked {
+                                                    pal.accent_soft
+                                                } else {
+                                                    pal.surface_elevated
+                                                })
+                                                .border_1()
+                                                .border_color(if picked {
+                                                    pal.accent
+                                                } else {
+                                                    pal.border_hairline
+                                                })
+                                                .text_size(fpx(TYPE_CAPTION))
+                                                .text_color(if picked {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_secondary
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(ref mut m) = this.pinned_item_editor_modal {
+                                                        m.category_id.clear();
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                                .child(i18n::tr_zh("未分类"))
+                                        })
+                                        .children(self.settings.pinned_categories.iter().enumerate().map(
+                                            |(ci, cat)| {
+                                                let cid = cat.id.clone();
+                                                let picked = sel_cat == cat.id;
+                                                div()
+                                                    .id(SharedString::from(format!("pitem-ed-cat-{ci}")))
+                                                    .px(px(9.0))
+                                                    .py(px(3.0))
+                                                    .rounded(px(99.0))
+                                                    .cursor_pointer()
+                                                    .bg(if picked {
+                                                        pal.accent_soft
+                                                    } else {
+                                                        pal.surface_elevated
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if picked {
+                                                        pal.accent
+                                                    } else {
+                                                        pal.border_hairline
+                                                    })
+                                                    .text_size(fpx(TYPE_CAPTION))
+                                                    .text_color(if picked {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_primary
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(ref mut m) = this.pinned_item_editor_modal {
+                                                            m.category_id = cid.clone();
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(cat.name.clone())
+                                            },
+                                        )),
+                                ),
+                        )
+                    })
                     // 在启动页显示开关
                     .child(
                         h_dir()

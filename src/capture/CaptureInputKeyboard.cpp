@@ -106,12 +106,12 @@ bool CaptureInput::applyExplicitRegionSelection(
     }
 
     if (HMONITOR hMon = MonitorFromRect(&screenRect, MONITOR_DEFAULTTONEAREST)) {
-        const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(hMon);
-        const float newScale = tools3000::core::dpi::scaleForDpi(dpiX);
+        const float newScale = tools3000::core::WinUtils::getUiScaleForMonitor(hMon);
         if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
             m_state->dpiScale = newScale;
             if (!m_renderer->updateDpiScale(newScale)) {
-                LOG_WARN("Failed to update capture overlay DPI resources for explicit region: dpi={}", dpiX);
+                LOG_WARN("Failed to update capture overlay DPI resources for explicit region: dpi={}",
+                         static_cast<UINT>(std::lround(newScale * 96.0f)));
             }
         }
     }

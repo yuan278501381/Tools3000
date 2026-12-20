@@ -44,7 +44,7 @@ bool PinWindow::prepareFoldPreviewCache(const POINT* triggerClientPt) {
         return false;
     }
 
-    const float dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
+    const float dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
     const SIZE thumbSz = computeFoldCapsuleSize(dpiScale);
     const int thumbPx = (std::max)(static_cast<int>(thumbSz.cx), static_cast<int>(thumbSz.cy));
 
@@ -169,7 +169,7 @@ void PinWindow::toggleFold(const POINT* triggerClientPt) {
     if (!m_hwnd) return;
     endResizeDrag();
     stopZoomAnimation(false);
-    const float dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
+    const float dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
     m_dpiScale = dpiScale;
     if (!m_folded) {
         if (m_cropMode) {
@@ -230,7 +230,7 @@ void PinWindow::toggleFold(const POINT* triggerClientPt) {
 }
 
 void PinWindow::renderFoldedThumbnail(D2D1_SIZE_F size, bool isDark, const D2D1_COLOR_F& textPrimary) {
-    const float dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
+    const float dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
     m_dpiScale = dpiScale;
     const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
     const bool hasThumbBmp = ensureFoldPreviewBitmap();

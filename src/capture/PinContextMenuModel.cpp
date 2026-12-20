@@ -735,6 +735,14 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         arrangeAll.command = {PinMenuAction::ArrangeAllPins, 0};
         multiParent.submenu.push_back(std::move(arrangeAll));
 
+        if (snap.totalPinCount >= 2) {
+            PinMenuItem mergeCollage;
+            mergeCollage.icon = CaptureIconId::ActionArrangeGrid;
+            mergeCollage.label = tools3000::core::trWCstrFor(zh, L"合并全部贴图为拼图...", L"Merge Pins into Collage...");
+            mergeCollage.command = {PinMenuAction::MergeAllPinsToCollage, 0};
+            multiParent.submenu.push_back(std::move(mergeCollage));
+        }
+
         PinMenuItem undoClose;
         undoClose.icon = CaptureIconId::ActionUndo;
         undoClose.label = tools3000::core::trWCstrFor(zh, L"恢复最近关闭的贴图", L"Restore Last Closed Pin");

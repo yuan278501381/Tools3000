@@ -564,7 +564,7 @@ void PinGroupBarOverlay::rebuildAndRender(int retryDepth) {
         mon = MonitorFromPoint(fallbackPt, MONITOR_DEFAULTTOPRIMARY);
     }
     const RECT work = tools3000::core::dpi::workArea(mon);
-    const float scale = std::clamp(tools3000::core::dpi::scaleForMonitor(mon), 1.0f, 4.0f);
+    const float scale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(mon), 1.0f, 4.0f);
     m_dpiScale = scale;
 
     if (!ensureResources(scale)) return;

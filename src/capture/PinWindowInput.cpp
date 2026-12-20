@@ -238,6 +238,9 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
         case PinMenuAction::ArrangeAllPins:
             PinWindow::arrangeAll();
             break;
+        case PinMenuAction::MergeAllPinsToCollage:
+            PinWindow::openCollageFromVisiblePins();
+            break;
         case PinMenuAction::ToggleHideAllPins:
             PinWindow::toggleHideAll();
             break;
@@ -1354,7 +1357,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 std::lock_guard<std::mutex> lock(self->m_ocrMutex);
                 hasSelectedBlocks = !self->m_selectedBlockIndices.empty();
             }
-            if (!ctrl && !alt && shift && wParam == VK_F3) {
+            if (PinWindow::matchesUndoCloseHotkey(wParam, ctrl, alt, shift)) {
                 PinWindow::undoLastClosed();
                 return 0;
             }
@@ -2772,7 +2775,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             }
             self->releaseZoomStage();
             const UINT newDpi = HIWORD(wParam);
-            self->m_dpiScale = tools3000::core::dpi::scaleForDpi(newDpi);
+            self->m_dpiScale = tools3000::core::WinUtils::getUiScaleForDpi(newDpi, MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
             self->m_cachedTextScale = 0.0f;
             self->m_uiLeadTextFormat.Reset();
             self->m_uiCenterTextFormat.Reset();

@@ -67,6 +67,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/HotkeyConflictValidator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
@@ -85,6 +86,7 @@
 #include "core/utils/ShellContextMenuService.h"
 #include "core/utils/FileLocksmithEngine.h"
 #include "core/diagnostics/FeedbackDiagnosticService.h"
+#include "core/diagnostics/FeedbackHistoryRpc.h"
 #include "core/utils/SessionIsolation.h"
 #include "core/ipc/AutoStartPolicy.h"
 #include "tray/TrayIcon.h"
@@ -3419,6 +3421,7 @@ void initializeSubsystems(HWND hwnd) {
             {"relayFallbackReason", res.relayFallbackReason},
             {"bundleRequired", res.bundleRequired},
             {"trackingId", res.trackingId},
+            {"issueNumber", res.issueNumber},
             {"issueUrl", res.issueUrl},
             {"exportedBundlePath", res.exportedBundlePath},
             {"exportedScreenshotPath", res.exportedScreenshotPath},
@@ -3461,6 +3464,7 @@ void initializeSubsystems(HWND hwnd) {
         tools3000::core::WinUtils::openUrl(tools3000::core::WinUtils::utf8ToWstring(url));
         return {{"success", true}};
     });
+    tools3000::core::registerFeedbackHistoryRpcHandlers();
 
     // 注册导出诊断日志 IPC 处理器（模态保存框 + 磁盘合并解压必须在异步池执行，严禁阻塞 UI 消息泵）
     tools3000::core::MessageBridge::instance().markMethodAsync("app.exportLogs");
@@ -3847,6 +3851,12 @@ void initializeSubsystems(HWND hwnd) {
                 wParam == WM_MOUSEWHEEL) {
                 tools3000::core::KeyboardHook::instance().notifyMouseActivity();
             }
+            // Issue #164：电影放大活跃期按住 Alt+左键拖动即时瞬态画圈标记（普通左键 100% 穿透）
+            if (wParam == WM_LBUTTONDOWN || wParam == WM_MOUSEMOVE || wParam == WM_LBUTTONUP) {
+                if (tools3000::ui::ScreenAnnotatorOverlay::instance().handleZoomQuickDrawMouseEvent(wParam, data.pt)) {
+                    return true;
+                }
+            }
             if (wParam != WM_MOUSEWHEEL) {
                 return false;
             }
@@ -4218,15 +4228,8 @@ void initializeSubsystems(HWND hwnd) {
                         {"hotkey", rawEmergency}
                     };
                 }
-                const auto conflict = tools3000::core::HotkeyManager::instance().checkConflict(emDef, "");
-                if (conflict.hasConflict) {
-                    return {
-                        {"success", false},
-                        {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
-                        {"conflictType", conflict.conflictType},
-                        {"conflictWith", conflict.conflictWith},
-                        {"hotkey", emDef.toString()}
-                    };
+                if (const auto err = tools3000::core::HotkeyConflictValidator::validateRemoteEmergencyShortcut(emDef)) {
+                    return *err;
                 }
                 s.emergencyShortcut = emDef.toString();
             } else {

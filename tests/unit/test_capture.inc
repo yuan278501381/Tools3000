@@ -801,6 +801,10 @@ TEST(ShortcutHintTest, DpiMetricsAndAlignment) {
     EXPECT_GE(ShortcutHintStyle::BaseKeyFont, 13.0f);
     EXPECT_GE(ShortcutHintStyle::BaseLabelFont, 13.0f);
     EXPECT_GE(ShortcutHintStyle::BaseKeyHeight, ShortcutHintStyle::BaseKeyFont * 2.0f);
+    EXPECT_GE(ShortcutHintStyle::CompactKeyFont, 14.0f);
+    EXPECT_GE(ShortcutHintStyle::CompactLabelFont, 14.5f);
+    EXPECT_GE(ShortcutHintStyle::CompactKeyHeight, 26.0f);
+    EXPECT_GE(ShortcutHintStyle::CompactChipHeight, 26.0f);
 
     float previousFontPixels = 0.0f;
     for (const unsigned dpi : {96u, 120u, 144u, 192u, 240u, 288u, 384u, 480u}) {
@@ -1571,7 +1575,7 @@ TEST(PinWindowTest, LiveWindowKeyboardRotationFlipAndFoldIntegration) {
     RECT rcFolded{};
     ASSERT_TRUE(GetWindowRect(pinHwnd, &rcFolded));
     const SIZE expectedFold = tools3000::capture::PinFoldThumbnailPolicy::computeThumbWindowSize(
-        tools3000::core::dpi::scaleForWindow(pinHwnd));
+        tools3000::core::WinUtils::getUiScale(pinHwnd));
     EXPECT_EQ(rcFolded.right - rcFolded.left, expectedFold.cx);
     EXPECT_EQ(rcFolded.bottom - rcFolded.top, expectedFold.cy);
     SendMessageW(pinHwnd, WM_KEYDOWN, 'R', 0);
@@ -10839,8 +10843,7 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
         EXPECT_NE(edited.value("currentText", "").find("Deep vision models require"), std::string::npos);
 
         // V-01: 验证 WM_GETMINMAXINFO 严格消费并生效 BaseMinWidth / BaseMinHeight 最小尺寸约束
-        const UINT dpi = GetDpiForWindow(ocrHwnd);
-        const float scale = tools3000::core::dpi::scaleForDpi(dpi);
+        const float scale = tools3000::core::WinUtils::getUiScale(ocrHwnd);
         MINMAXINFO mmi{};
         SendMessageW(ocrHwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&mmi));
         EXPECT_EQ(mmi.ptMinTrackSize.x,
@@ -28317,6 +28320,16 @@ TEST(CaptureOverlayFocusPolicyTest, Issue370ShellTransientClassificationAndSafeU
     EXPECT_TRUE(Policy::shouldScheduleFocusRetry(false, Policy::kMaxFocusRetryAttempts - 1));
     EXPECT_FALSE(Policy::shouldScheduleFocusRetry(false, Policy::kMaxFocusRetryAttempts));
     EXPECT_FALSE(Policy::shouldScheduleFocusRetry(true, 0));
+
+    // Issue #370 强化破带：鼠标在开始菜单内或前台为开始菜单时触发一次带保护窗的合成 Escape
+    EXPECT_TRUE(Policy::shouldDismissShellOverlayWithEscape(true, true, false, false));
+    EXPECT_TRUE(Policy::shouldDismissShellOverlayWithEscape(true, false, true, false));
+    EXPECT_FALSE(Policy::shouldDismissShellOverlayWithEscape(true, true, true, true));
+    EXPECT_FALSE(Policy::shouldDismissShellOverlayWithEscape(false, true, true, false));
+    EXPECT_FALSE(Policy::shouldDismissShellOverlayWithEscape(true, false, false, false));
+    EXPECT_TRUE(Policy::shouldSuppressSyntheticEscape(1000, 1200));
+    EXPECT_FALSE(Policy::shouldSuppressSyntheticEscape(1201, 1200));
+    EXPECT_FALSE(Policy::shouldSuppressSyntheticEscape(1000, 0));
 }
 
 TEST(PinFoldThumbnailPolicyTest, Issue368CornerCropAnchorTransparentFallbackAndSmallImageFit) {
@@ -28927,4 +28940,152 @@ TEST(PinFileNamingPolicyAndSessionNoteTest, SanitizationDragOutNamingSessionRoun
               PinMenuAction::EditNote);
 
     std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(CaptureSelectionReleaseActionTest, Issue348ImmediateCopyPinAndEscapeValves) {
+    using namespace tools3000::capture;
+
+    // 1. 默认 toolbar / 未知配置 -> 停留工具栏
+    EXPECT_EQ(resolveSelectionReleaseAction("toolbar", OverlayMode::Screenshot, false, false, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("unknown_value", OverlayMode::Screenshot, false, false, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+
+    // 2. 常规截屏支持立即复制与立即贴图
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::Screenshot, false, false, false, false, false),
+              SelectionReleaseAction::CopyAndExit);
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, false, false, false, false, false),
+              SelectionReleaseAction::PinImmediate);
+
+    // 3. Alt 临时停留工具栏逃生阀（优先级高于 copy/pin）
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::Screenshot, false, false, false, true, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, false, false, false, true, false),
+              SelectionReleaseAction::StayOnToolbar);
+
+    // 4. Ctrl 逃生阀直入拼图（不封死连截路径）
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, false, false, false, false, true),
+              SelectionReleaseAction::EnterCollage);
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::Screenshot, false, false, false, false, true),
+              SelectionReleaseAction::EnterCollage);
+
+    // 5. 录屏、OCR/翻译自定义回调、长截图编辑、贴图二次编辑严格豁免
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::RecordRegion, false, false, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, true, false, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, false, true, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::Screenshot, false, false, true, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+}
+
+TEST(MarkupFreehandHighlightAndHandlesTest, FreehandHighlightPathHitTestAndResize) {
+    using namespace tools3000::capture;
+
+    MarkupEngine engine;
+    cv::Mat base(240, 320, CV_8UC4, cv::Scalar(245, 245, 245, 255));
+    engine.setBaseImage(base);
+
+    std::vector<cv::Point> pts = {
+        cv::Point(30, 60),
+        cv::Point(110, 65),
+        cv::Point(190, 120),
+    };
+    auto* elem = engine.drawFreehandHighlight(pts, MarkupColor::Yellow(), 18.0f);
+    ASSERT_NE(elem, nullptr);
+    EXPECT_EQ(elem->tool, MarkupTool::Highlight);
+    EXPECT_GE(elem->penPoints.size(), 3u);
+    EXPECT_EQ(elem->penPoints.front(), cv::Point(30, 60));
+    EXPECT_EQ(elem->penPoints.back(), cv::Point(190, 120));
+
+    // 命中路径本身而非包围盒空白对角（证明不再是离谱大矩形命中）
+    EXPECT_EQ(engine.getElementAt(cv::Point(110, 65)), elem);
+    EXPECT_EQ(engine.getElementAt(cv::Point(35, 118)), nullptr);
+
+    // 渲染输出合法且不崩溃（含激活态路径贴合手柄）
+    elem->isActive = true;
+    cv::Mat out = base.clone();
+    engine.renderAll(out, /*includeActiveHandles=*/true);
+    EXPECT_EQ(out.cols, 320);
+    EXPECT_EQ(out.rows, 240);
+
+    // 通过策略注册表支持拖拽移动与等比缩放笔迹路径
+    const auto* handler = MarkupToolRegistry::instance().getHandler(MarkupTool::Highlight);
+    ASSERT_NE(handler, nullptr);
+    handler->resize(*elem, 10, 5, HitArea::Body);
+    EXPECT_EQ(elem->penPoints.front(), cv::Point(40, 65));
+    EXPECT_EQ(elem->penPoints.back(), cv::Point(200, 125));
+
+    handler->resize(*elem, 80, 60, HitArea::RB);
+    EXPECT_GT(elem->penPoints.back().x, 220);
+    EXPECT_GT(elem->penPoints.back().y, 145);
+}
+
+#include "capture/CollageLayoutEngine.h"
+
+TEST(CollageLayoutEngineTest, VerticalHorizontalGridFreeformRotationAndBackgrounds) {
+    using namespace tools3000::capture;
+
+    CollageTileItem t1{};
+    t1.image = cv::Mat(100, 200, CV_8UC4, cv::Scalar(40, 80, 220, 255));
+    CollageTileItem t2{};
+    t2.image = cv::Mat(160, 120, CV_8UC4, cv::Scalar(50, 190, 90, 255));
+    CollageTileItem t3{};
+    t3.image = cv::Mat(80, 80, CV_8UC4, cv::Scalar(220, 120, 40, 255));
+    std::vector<CollageTileItem> items = {t1, t2, t3};
+
+    // 1. 纵向等宽对齐：所有卡片缩放至相同宽度且上下无重叠
+    CollageStyleOptions vOpts{};
+    vOpts.mode = CollageLayoutMode::Vertical;
+    vOpts.uniformAlign = true;
+    vOpts.gapPx = 10;
+    vOpts.paddingPx = 16;
+    const auto vLayout = CollageLayoutEngine::computeLayout(items, vOpts);
+    ASSERT_EQ(vLayout.tileRects.size(), 3u);
+    EXPECT_EQ(vLayout.tileRects[0].width, vLayout.tileRects[1].width);
+    EXPECT_EQ(vLayout.tileRects[1].width, vLayout.tileRects[2].width);
+    EXPECT_EQ(vLayout.tileRects[1].y, vLayout.tileRects[0].br().y + 10);
+    EXPECT_EQ(vLayout.tileRects[2].y, vLayout.tileRects[1].br().y + 10);
+
+    // 2. 横向等高对齐
+    CollageStyleOptions hOpts = vOpts;
+    hOpts.mode = CollageLayoutMode::Horizontal;
+    const auto hLayout = CollageLayoutEngine::computeLayout(items, hOpts);
+    ASSERT_EQ(hLayout.tileRects.size(), 3u);
+    EXPECT_EQ(hLayout.tileRects[0].height, hLayout.tileRects[1].height);
+    EXPECT_EQ(hLayout.tileRects[1].height, hLayout.tileRects[2].height);
+    EXPECT_EQ(hLayout.tileRects[1].x, hLayout.tileRects[0].br().x + 10);
+
+    // 3. 2 列宫格 & 3 列宫格
+    CollageStyleOptions g2Opts = vOpts;
+    g2Opts.mode = CollageLayoutMode::Grid2;
+    const auto g2Layout = CollageLayoutEngine::computeLayout(items, g2Opts);
+    ASSERT_EQ(g2Layout.tileRects.size(), 3u);
+    EXPECT_GT(g2Layout.tileRects[1].x, g2Layout.tileRects[0].x);
+    EXPECT_GT(g2Layout.tileRects[2].y, g2Layout.tileRects[0].y);
+
+    // 4. 自由画布无重叠种子初始化 + 自定义位置合成
+    CollageLayoutEngine::seedFreeformFromCurrentLayout(items, g2Opts);
+    EXPECT_TRUE(items[0].freePosInitialized);
+    items[0].freeX = 40.0f;
+    items[0].freeY = 30.0f;
+    items[0].rotationQuarter = 1;  // 90° CW -> 宽变 100 高变 200
+    EXPECT_EQ(CollageLayoutEngine::rotatedSize(items[0]), cv::Size(100, 200));
+
+    CollageStyleOptions freeOpts = vOpts;
+    freeOpts.mode = CollageLayoutMode::Freeform;
+    freeOpts.background = CollageBackgroundStyle::Transparent;
+    const cv::Mat freeCanvas = CollageLayoutEngine::composeCollage(items, freeOpts);
+    ASSERT_FALSE(freeCanvas.empty());
+    EXPECT_EQ(freeCanvas.type(), CV_8UC4);
+    EXPECT_EQ(freeCanvas.at<cv::Vec4b>(0, 0)[3], 0);  // 透明背景边角 Alpha 为 0
+
+    // 5. 渐变背景 + 柔和阴影合成
+    CollageStyleOptions gradOpts = vOpts;
+    gradOpts.background = CollageBackgroundStyle::GradientSunset;
+    gradOpts.dropShadow = true;
+    const cv::Mat gradCanvas = CollageLayoutEngine::composeCollage(items, gradOpts);
+    ASSERT_FALSE(gradCanvas.empty());
+    EXPECT_EQ(gradCanvas.at<cv::Vec4b>(0, 0)[3], 255);
 }

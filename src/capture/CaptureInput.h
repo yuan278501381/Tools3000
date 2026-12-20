@@ -114,6 +114,7 @@ private:
     void updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isAnyDragActive);
     void handleHoverMenuTimer(HWND hwnd);
     void cancelHoverMenuTimers(HWND hwnd) noexcept;
+    void syncDpiToCurrentSelectionMonitor(HWND hwnd, bool resetToolbarAnchor);
     D2D1_RECT_F currentSelectionRect() const;
 
     LRESULT handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

@@ -495,7 +495,7 @@ bool TransientResultOverlay::createResources() {
 
     HMONITOR mon = MonitorFromRect(&m_captureRect, MONITOR_DEFAULTTONEAREST);
     if (!mon) mon = tools3000::core::dpi::activeMonitor();
-    m_dpiScale = tools3000::core::dpi::scaleForDpi(tools3000::core::dpi::effectiveDpiForMonitor(mon));
+    m_dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
 
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
     const wchar_t* localeW = tools3000::core::resolveInstalledUiLocaleNameW();
@@ -609,7 +609,7 @@ void TransientResultOverlay::layoutWindowForScale() {
     HMONITOR mon = MonitorFromRect(&m_captureRect, MONITOR_DEFAULTTONEAREST);
     if (!mon) mon = tools3000::core::dpi::activeMonitor();
     const RECT work = tools3000::core::dpi::workArea(mon);
-    m_dpiScale = tools3000::core::dpi::scaleForDpi(tools3000::core::dpi::effectiveDpiForMonitor(mon));
+    m_dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
 
     const float pad = kBaseShadowPad * m_dpiScale;
     const float barH = kBaseBarHeight * m_dpiScale;

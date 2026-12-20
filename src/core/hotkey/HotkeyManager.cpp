@@ -700,6 +700,8 @@ const std::vector<std::string>& HotkeyManager::captureFamilyHotkeyNames() {
         "Repeat Last Capture",
         "Quick Fullscreen Capture",
         "Quick Window Capture",
+        "Quick Pin Capture",
+        "Quick Copy Capture",
         "Delayed Capture",
         "OCR",
         "Pin Paste",

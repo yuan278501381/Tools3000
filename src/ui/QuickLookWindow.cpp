@@ -1502,6 +1502,7 @@ void QuickLookWindow::setOfficeNativeViewModeForHwnd(HWND hostHwnd, bool enabled
     m_nativeOfficeAvailableForCurrent = true;
     RECT clientRc{};
     GetClientRect(hostHwnd, &clientRc);
+    // dpi-ssot: physical-coord (GPUI logical viewport -> Win32 client px)
     const float scale = tools3000::core::dpi::scaleForWindow(hostHwnd);
     RECT localRc = m_hasNativeViewportRect
         ? RECT{

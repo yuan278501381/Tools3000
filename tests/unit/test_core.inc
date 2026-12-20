@@ -16660,3 +16660,167 @@ TEST(LlmCompletionClientTest, ExtractAndParseTodoAiResponsesRobustly) {
     EXPECT_TRUE(statusResp.contains("available"));
 }
 
+#include "core/hotkey/ShortcutScopeArbiter.h"
+
+TEST(ShortcutScopeArbiterTest, ScopeMatrixAndUiScaleForDpiSsot) {
+    using namespace tools3000::core;
+    // 1. 同作用域必互斥
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::Global, ShortcutScope::Global));
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::CaptureModal));
+    // 2. 物理隔离模态域与全局热键天然共存（截屏内贴图改 F3 绝不与全局 Pin Paste F3 冲突）
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CollageModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::ScrollModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::RemoteForeground, ShortcutScope::Global));
+    // 3. 真实并发作用域必须拦截（截屏期间录屏控制热键不挂起）
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::RecordingActive));
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CollageModal, ShortcutScope::RecordingActive));
+    // 4. HotkeyManager 条目仲裁精确性
+    EXPECT_FALSE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::CaptureModal, "global", true, true));
+    EXPECT_TRUE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::CaptureModal, "recording", true, false));
+    EXPECT_FALSE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::RemoteForeground, "global", true, true));
+    // 5. WinUtils::getUiScaleForDpi 严格叠加 userScale 偏好
+    const std::string prevPref = WinUtils::getUiScalePreference();
+    WinUtils::setUiScalePreference("125");
+    EXPECT_NEAR(WinUtils::getUiScaleForDpi(96u, nullptr), 1.25f, 0.005f);
+    EXPECT_NEAR(WinUtils::getUiScaleForDpi(144u, nullptr), 1.875f, 0.005f);
+    WinUtils::setUiScalePreference(prevPref);
+}
+
+#include "core/diagnostics/FeedbackHistoryRpc.h"
+
+TEST(FeedbackHistoryStoreTest, PersistenceCooldownUnreadTrackingAndRpcContract) {
+    using namespace tools3000::core;
+
+    const auto sandboxDir = std::filesystem::temp_directory_path() /
+        (L"t3k_feedback_history_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(sandboxDir, ec);
+    const auto storeFile = sandboxDir / L"feedback_history.json";
+
+    struct Guard {
+        std::filesystem::path dir;
+        ~Guard() {
+            FeedbackHistoryStore::setRemoteFetcherForTesting({});
+            FeedbackHistoryStore::setStoragePathForTesting({});
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{sandboxDir};
+
+    FeedbackHistoryStore::setStoragePathForTesting(storeFile);
+
+    // 1. 单号提取与 Markdown 摘要清洗
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(377, "", ""), 377);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "#375", ""), 375);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "", "https://github.com/yuan278501381/Tools3000/issues/381"), 381);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "invalid", "https://example.com"), 0);
+
+    const std::string summary = FeedbackHistoryStore::summarizeReplyBody(
+        "<!-- auto -->\n### 已修复\n请更新到 [v1.7.12](https://github.com/yuan278501381/Tools3000) ![pic](a.png)\n```cpp\nint a=1;\n```",
+        160u);
+    EXPECT_NE(summary.find("已修复"), std::string::npos);
+    EXPECT_NE(summary.find("v1.7.12"), std::string::npos);
+    EXPECT_EQ(summary.find("<!--"), std::string::npos);
+
+    // 2. 0 条记录时严禁触发远端拉取
+    int fetchCalls = 0;
+    FeedbackHistoryStore::setRemoteFetcherForTesting([&](const std::vector<int>&) {
+        ++fetchCalls;
+        FeedbackHistoryStore::RemoteFetchResult r;
+        r.ok = true;
+        r.source = "gateway";
+        return r;
+    });
+    const auto emptySnap = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(fetchCalls, 0);
+    EXPECT_EQ(emptySnap.source, "empty");
+    EXPECT_EQ(emptySnap.unreadCount, 0);
+
+    // 3. 记录提交 + 去重 + 30 条上限截断
+    for (int i = 1; i <= 32; ++i) {
+        ASSERT_TRUE(FeedbackHistoryStore::recordSubmitted(
+            100 + i, "#" + std::to_string(100 + i),
+            "https://github.com/yuan278501381/Tools3000/issues/" + std::to_string(100 + i),
+            "反馈标题 " + std::to_string(i), "bug", "2026-12-20T10:00:00Z"));
+    }
+    // 重复提交 #130 应去重并置顶
+    ASSERT_TRUE(FeedbackHistoryStore::recordSubmitted(
+        130, "#130", "", "反馈标题 30 更新", "feature", "2026-12-20T11:00:00Z"));
+    const auto cached = FeedbackHistoryStore::getHistory();
+    ASSERT_EQ(cached.items.size(), FeedbackHistoryStore::kMaxStoredItems);
+    EXPECT_EQ(cached.items[0].issueNumber, 130);
+    EXPECT_EQ(cached.items[0].feedbackType, "feature");
+    EXPECT_EQ(cached.unreadCount, 0);
+
+    // 4. 远端刷新合并状态与作者回复 -> 精准产生未读，且随后 5 分钟内非 force 命中冷却节流
+    FeedbackHistoryStore::setRemoteFetcherForTesting([&](const std::vector<int>& ids) {
+        ++fetchCalls;
+        FeedbackHistoryStore::RemoteFetchResult r;
+        r.ok = true;
+        r.source = "gateway";
+        if (!ids.empty()) {
+            RemoteFeedbackStatusUpdate u;
+            u.issueNumber = 130;
+            u.state = "closed";
+            u.stateReason = "completed";
+            u.title = "[Feature] 反馈标题 30 更新";
+            u.commentsCount = 2;
+            u.updatedAt = "2026-12-20T12:00:00Z";
+            u.latestReplyAuthor = "yuan278501381";
+            u.latestReplyIsMaintainer = true;
+            u.latestReplyBody = "已在 v1.7.12 实现并合入主干。";
+            u.latestReplyAt = "2026-12-20T11:55:00Z";
+            r.updates[130] = std::move(u);
+        }
+        return r;
+    });
+
+    const auto refreshed = FeedbackHistoryStore::refreshStatuses(false);
+    EXPECT_EQ(fetchCalls, 1);
+    EXPECT_TRUE(refreshed.refreshed);
+    EXPECT_FALSE(refreshed.throttled);
+    EXPECT_EQ(refreshed.unreadCount, 1);
+    ASSERT_FALSE(refreshed.items.empty());
+    EXPECT_TRUE(refreshed.items[0].hasUnread);
+    EXPECT_EQ(refreshed.items[0].state, "closed");
+    EXPECT_EQ(refreshed.items[0].stateReason, "completed");
+    EXPECT_TRUE(refreshed.items[0].latestReplyIsMaintainer);
+
+    // 冷却期非 force 不重复发请求
+    const auto throttled = FeedbackHistoryStore::refreshStatuses(false);
+    EXPECT_EQ(fetchCalls, 1);
+    EXPECT_TRUE(throttled.throttled);
+    EXPECT_EQ(throttled.unreadCount, 1);
+
+    // force=true 绕过冷却
+    const auto forced = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(fetchCalls, 2);
+    EXPECT_TRUE(forced.refreshed);
+
+    // 5. 标记已读推进游标 -> 再次刷新无新变化时仍为 0 未读
+    const auto readSnap = FeedbackHistoryStore::markRead(0);
+    EXPECT_EQ(readSnap.unreadCount, 0);
+    EXPECT_FALSE(readSnap.items[0].hasUnread);
+    const auto afterReadRefresh = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(afterReadRefresh.unreadCount, 0);
+
+    // 6. 单条移除与全量清空 + RPC 闭环验证
+    registerFeedbackHistoryRpcHandlers();
+    auto& bridge = MessageBridge::instance();
+    const auto rpcGet = bridge.invokeHandler("feedback.getHistory", nlohmann::json::object());
+    EXPECT_TRUE(rpcGet.value("ok", false));
+    EXPECT_EQ(rpcGet["items"].size(), FeedbackHistoryStore::kMaxStoredItems);
+
+    const auto rpcDelOne = bridge.invokeHandler("feedback.clearHistory", nlohmann::json{{"issueNumber", 130}});
+    EXPECT_EQ(rpcDelOne["items"].size(), FeedbackHistoryStore::kMaxStoredItems - 1u);
+
+    const auto rpcClearAll = bridge.invokeHandler("feedback.clearHistory", nlohmann::json::object());
+    EXPECT_TRUE(rpcClearAll["items"].empty());
+    EXPECT_EQ(rpcClearAll["unreadCount"].get<int>(), 0);
+}
+
+

@@ -284,6 +284,7 @@ static ScreenEdgeZone detectScreenEdgeZone(POINT pt, int toleranceDp = 4) {
     if (!hMon) return ScreenEdgeZone::None;
     MONITORINFO mi = { sizeof(mi) };
     if (!GetMonitorInfoW(hMon, &mi)) return ScreenEdgeZone::None;
+    // dpi-ssot: physical-coord (screen edge tolerance in physical pixels)
     const float dpiScale = tools3000::core::dpi::scaleForMonitor(hMon);
     const int tolerance = tools3000::core::dpi::scaleMetric(toleranceDp, dpiScale);
     const RECT& rc = mi.rcMonitor;

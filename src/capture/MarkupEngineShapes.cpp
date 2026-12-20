@@ -11,6 +11,7 @@
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/MarkupCurveGeometry.h"
+#include "capture/MarkupPathGeometry.h"
 #include "capture/MarkupDashGeometry.h"
 #include "capture/MarkupArrowGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
@@ -2550,6 +2551,14 @@ public:
 
 class EllipseHandler : public DefaultBoxHandler {
 public:
+    void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        const cv::Rect bbox = getBoundingBox(element);
+        const int hw = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 4);
+        HandleGeometry::renderEllipseHandles(
+            canvas, bbox, element.rotationDeg, cv::Scalar(246, 130, 59), hw,
+            element.dpiScale, element.supportsRotation());
+    }
+
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
         auto color = element.color.toCvScalar();
         int thick = (std::max)(1, static_cast<int>(element.thickness));
@@ -2629,6 +2638,16 @@ public:
 
 class PenHandler : public DefaultBoxHandler {
 public:
+    void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        if (!element.penPoints.empty()) {
+            const int hw = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 4);
+            HandleGeometry::renderFreehandPathHandles(
+                canvas, element.penPoints, cv::Scalar(246, 130, 59), hw, element.dpiScale);
+            return;
+        }
+        DefaultBoxHandler::renderActiveHandles(canvas, element);
+    }
+
     cv::Rect getBoundingBox(const MarkupElement& element) const override {
         if (element.penPoints.empty()) return cv::Rect();
         int minX = element.penPoints[0].x, minY = element.penPoints[0].y;
@@ -2729,6 +2748,26 @@ public:
 
 class HighlightHandler : public DefaultBoxHandler {
 public:
+    void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        const int hw = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 4);
+        if (!element.penPoints.empty()) {
+            HandleGeometry::renderFreehandPathHandles(
+                canvas, element.penPoints, cv::Scalar(246, 130, 59), hw, element.dpiScale);
+            return;
+        }
+        if (!element.textSpans.empty()) {
+            // 仅沿各段文字跨度绘出轻柔圆角微框，告别整段外接大蓝框
+            for (const auto& sp : element.textSpans) {
+                if (sp.width <= 0 || sp.height <= 0) continue;
+                const cv::Rect r(sp.x - 2, sp.y - 2, sp.width + 4, sp.height + 4);
+                cv::rectangle(canvas, r, cv::Scalar(255, 255, 255), 2, cv::LINE_AA);
+                cv::rectangle(canvas, r, cv::Scalar(246, 130, 59), 1, cv::LINE_AA);
+            }
+            return;
+        }
+        DefaultBoxHandler::renderActiveHandles(canvas, element);
+    }
+
     cv::Rect getBoundingBox(const MarkupElement& element) const override {
         if (!element.textSpans.empty()) {
             int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
@@ -2776,10 +2815,18 @@ public:
             }
             return HitArea::None;
         }
+        if (!element.penPoints.empty()) {
+            const int p = (std::max)(padding, static_cast<int>(std::ceil(element.thickness * 0.5f)) + 5);
+            return path_geom::hitTestPolyline(element.penPoints, pt, p);
+        }
         return DefaultBoxHandler::hitTest(element, pt, padding);
     }
 
     void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override {
+        if (!element.penPoints.empty()) {
+            path_geom::resizePolylineElement(element, dx, dy, handle);
+            return;
+        }
         if (!element.textSpans.empty()) {
             const cv::Rect oldBox = getBoundingBox(element);
             const cv::Rect newBox = HandleGeometry::computeResizedRect(oldBox, dx, dy, handle, 12, 8);

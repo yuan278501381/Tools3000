@@ -462,7 +462,7 @@ void PinWindow::render() {
         clearTextReplaceToolbarRects();
         if (m_ocrReady) {
             std::lock_guard<std::mutex> lock(m_ocrMutex);
-            m_dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
+            m_dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
             const float dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
             const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
 
@@ -1546,7 +1546,7 @@ void PinWindow::render() {
             }
         }
 
-        const float curDpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
+        const float curDpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
         // 统一净空策略：无论大/小贴图，顶部工具栏与分组快捷入口均物理剥离至外置无焦点微晶浮条
         // (PinFloatingBarWindow)，彻底杜绝压住图片首行文字与日常截屏污染；
         // 且外置浮条故意不加 WDA_EXCLUDEFROMCAPTURE，需要演示/反馈截图时拉大框选即可完整截下。

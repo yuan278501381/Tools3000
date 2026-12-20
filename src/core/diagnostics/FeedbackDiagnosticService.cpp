@@ -1,4 +1,5 @@
 #include "core/diagnostics/FeedbackDiagnosticService.h"
+#include "core/diagnostics/FeedbackHistoryStore.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/i18n/UiI18n.h"
@@ -1417,9 +1418,32 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
                 outcome.copiedToClipboard = false;
                 if (parsed.is_object()) {
                     outcome.trackingId = parsed.value("trackingId", parsed.value("id", ""));
+                    if (parsed.contains("issueNumber") && parsed["issueNumber"].is_number_integer()) {
+                        outcome.issueNumber = parsed["issueNumber"].get<int>();
+                    }
                     if (parsed.contains("issueUrl") && parsed["issueUrl"].is_string()) {
                         outcome.issueUrl = parsed["issueUrl"].get<std::string>();
                     }
+                }
+                outcome.issueNumber = FeedbackHistoryStore::extractIssueNumber(
+                    outcome.issueNumber, outcome.trackingId, outcome.issueUrl);
+                if (outcome.issueNumber > 0) {
+                    if (outcome.trackingId.empty()) {
+                        outcome.trackingId = "#" + std::to_string(outcome.issueNumber);
+                    }
+                    std::string displayTitle = trimAscii(input.title);
+                    if (displayTitle.empty()) {
+                        const std::string descTrim = trimAscii(input.description);
+                        const size_t eol = descTrim.find_first_of("\r\n");
+                        displayTitle = WinUtils::truncateUtf8Head(
+                            eol == std::string::npos ? descTrim : descTrim.substr(0, eol), 100u);
+                    }
+                    (void)FeedbackHistoryStore::recordSubmitted(
+                        outcome.issueNumber,
+                        outcome.trackingId,
+                        outcome.issueUrl,
+                        displayTitle,
+                        normalizeFeedbackType(input.feedbackType));
                 }
                 return outcome;
             }

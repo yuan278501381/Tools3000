@@ -1980,6 +1980,48 @@ TEST(CinemaZoomEngineContractTest, ZoomLevelClampingAndWheelStep) {
     EXPECT_FLOAT_EQ(CinemaZoomEngine::stepZoomWheel(1.25f, -WHEEL_DELTA), 1.25f);
 }
 
+TEST(CinemaZoomEngineContractTest, Issue164VisibleViewportAndZoomLaserQuickDrawPolicy) {
+    using tools3000::ui::CinemaZoomEngine;
+    using tools3000::ui::ScreenAnnotatorOverlay;
+
+    // 1. 放大态实时可见逻辑视口矩形精确计算
+    const RECT vp2x = CinemaZoomEngine::computeZoomVisibleViewportRect(480, 270, 2.0f, 1920, 1080);
+    EXPECT_EQ(vp2x.left, 480);
+    EXPECT_EQ(vp2x.top, 270);
+    EXPECT_EQ(vp2x.right, 1440);
+    EXPECT_EQ(vp2x.bottom, 810);
+
+    const RECT vp4x = CinemaZoomEngine::computeZoomVisibleViewportRect(100, 50, 4.0f, 1920, 1080);
+    EXPECT_EQ(vp4x.right - vp4x.left, 480);
+    EXPECT_EQ(vp4x.bottom - vp4x.top, 270);
+
+    // 2. 落笔跟焦锁镜开关往返幂等
+    auto& zoom = CinemaZoomEngine::instance();
+    EXPECT_FALSE(zoom.isFollowCursorPaused());
+    zoom.setFollowCursorPaused(true);
+    EXPECT_TRUE(zoom.isFollowCursorPaused());
+    zoom.setFollowCursorPaused(false);
+    EXPECT_FALSE(zoom.isFollowCursorPaused());
+
+    // 3. 瞬态激光画圈驻留 2500ms + 350ms 平滑淡出不透明度曲线
+    EXPECT_FLOAT_EQ(ScreenAnnotatorOverlay::computeZoomLaserStrokeOpacity(0, 2500, 350), 1.0f);
+    EXPECT_FLOAT_EQ(ScreenAnnotatorOverlay::computeZoomLaserStrokeOpacity(2500, 2500, 350), 1.0f);
+    const float midFade = ScreenAnnotatorOverlay::computeZoomLaserStrokeOpacity(2675, 2500, 350);
+    EXPECT_GT(midFade, 0.05f);
+    EXPECT_LT(midFade, 0.95f);
+    EXPECT_FLOAT_EQ(ScreenAnnotatorOverlay::computeZoomLaserStrokeOpacity(2850, 2500, 350), 0.0f);
+    EXPECT_FLOAT_EQ(ScreenAnnotatorOverlay::computeZoomLaserStrokeOpacity(5000, 2500, 350), 0.0f);
+
+    // 4. 放大倍率反向线宽补偿（倍率越高逻辑线宽越精致，避免 3x 放大后显得粗笨）
+    const float w1x = ScreenAnnotatorOverlay::computeZoomCompensatedStrokeWidth(5.0f, 1.0f);
+    const float w2x = ScreenAnnotatorOverlay::computeZoomCompensatedStrokeWidth(5.0f, 2.0f);
+    const float w4x = ScreenAnnotatorOverlay::computeZoomCompensatedStrokeWidth(5.0f, 4.0f);
+    EXPECT_FLOAT_EQ(w1x, 5.0f);
+    EXPECT_LT(w2x, w1x);
+    EXPECT_LT(w4x, w2x);
+    EXPECT_GE(w4x, 1.6f);
+}
+
 TEST(KeyboardRemapperTest, DefaultOffAndKeyComboParsing) {
     using namespace tools3000::keyboard_remapper;
 
