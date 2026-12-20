@@ -1,0 +1,39 @@
+name: Issue Auto-Triage & Known-Fix Responder
+
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  triage-issue:
+    # 严格仅处理 Issue，彻底排除 Pull Request；且跳过 bot 自身评论防止自循环
+    if: >-
+      !github.event.issue.pull_request &&
+      (github.event_name == 'issues' ||
+        (github.event_name == 'issue_comment' &&
+          github.event.comment.user.type != 'Bot'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout triage engine and VERSION
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            VERSION
+            scripts/github
+          sparse-checkout-cone-mode: false
+
+      - name: Run Issue triage, known-fix advisor, and re-engagement handler
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/github/issue-triage.mjs --run-github-event
