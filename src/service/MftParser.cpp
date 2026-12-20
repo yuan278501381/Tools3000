@@ -231,6 +231,10 @@ uint64_t getMftParserUsnJournalId(const MftParser* parser) noexcept {
     return (it->second.liveJournalId != 0ULL) ? it->second.liveJournalId : it->second.snapshotJournalId;
 }
 
+void setMftParserSnapshotUsnJournalId(const MftParser* parser, uint64_t journalId) noexcept {
+    setParserSnapshotJournalId(parser, journalId);
+}
+
 bool parseUsnRecord(const BYTE* pBytes, DWORD remainingBytes, ParsedUsnRecord& out) noexcept {
     if (!pBytes || remainingBytes < sizeof(USN_RECORD_COMMON_HEADER)) {
         return false;
@@ -598,6 +602,7 @@ size_t MftParser::applyUsnEventBatchLocked(const std::vector<tools3000::service:
     std::vector<std::pair<uint64_t, std::wstring>> pendingStatRefresh;
     std::unordered_set<uint64_t> queuedFrns;
     std::unordered_set<uint64_t> deletedInBatch;
+    std::unordered_set<uint64_t> mutatedFrnsInBatch;
     const bool needPathFallback =
         (m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE ||
          m_IsFallbackDirectoryWalk);
@@ -609,7 +614,11 @@ size_t MftParser::applyUsnEventBatchLocked(const std::vector<tools3000::service:
         for (const auto& ev : events) {
             const uint64_t frn = ev.fileReferenceNumber;
             if (ev.reason & USN_REASON_FILE_DELETE) {
-                changed = m_Store.erase(frn) || changed;
+                const bool erased = m_Store.erase(frn);
+                changed = erased || changed;
+                if (erased) {
+                    mutatedFrnsInBatch.insert(frn);
+                }
                 deletedInBatch.insert(frn);
             } else if ((ev.reason & USN_REASON_FILE_CREATE) ||
                        (ev.reason & USN_REASON_RENAME_NEW_NAME)) {
@@ -640,6 +649,7 @@ size_t MftParser::applyUsnEventBatchLocked(const std::vector<tools3000::service:
 
                     m_Store.upsert(record);
                     changed = true;
+                    mutatedFrnsInBatch.insert(frn);
 
                     if (!isDir &&
                         ((ev.reason & USN_REASON_RENAME_NEW_NAME) != 0 ||
@@ -674,6 +684,7 @@ size_t MftParser::applyUsnEventBatchLocked(const std::vector<tools3000::service:
 
                     m_Store.upsert(record);
                     changed = true;
+                    mutatedFrnsInBatch.insert(frn);
 
                     if (!oldRec.isDirectory &&
                         ((ev.reason & USN_REASON_CLOSE) != 0 ||
@@ -695,6 +706,9 @@ size_t MftParser::applyUsnEventBatchLocked(const std::vector<tools3000::service:
             m_Store.compactIfSparse();
             m_FileCount.store(m_Store.size(), std::memory_order_release);
             m_IndexGeneration.fetch_add(1, std::memory_order_release);
+            if (!mutatedFrnsInBatch.empty()) {
+                m_MeaningfulUsnMutationCount.fetch_add(mutatedFrnsInBatch.size(), std::memory_order_release);
+            }
             std::lock_guard<std::mutex> cacheLock(m_SearchCacheMutex);
             m_CachedQuery.clear();
             m_CachedCandidates.clear();
@@ -2418,6 +2432,9 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         std::unique_lock lock(m_MapMutex);
         m_Store.compactIfSparse();
         m_IndexGeneration.fetch_add(1, std::memory_order_release);
+        m_MeaningfulUsnMutationCount.fetch_add(
+            (std::max<size_t>)(1u, deletedInCatchUp.size() + pendingStatRefresh.size()),
+            std::memory_order_release);
         std::lock_guard<std::mutex> cacheLock(m_SearchCacheMutex);
         m_CachedQuery.clear();
         m_CachedCandidates.clear();

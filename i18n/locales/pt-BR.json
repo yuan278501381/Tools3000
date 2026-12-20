@@ -10315,7 +10315,20 @@
     "rec_encoder_mode_switched": "Política de codificador atualizada",
     "rec_encoder_reset_cache_btn": "Detectar codificadores novamente",
     "rec_encoder_reset_cache_toast": "Cache limpo; a próxima gravação fará nova detecção",
-    "rec_encoder_h265_note": "Nota: MP4 (H.265) requer codificação por GPU; o codificador de software incluído é libx264 (H.264)"
+    "rec_encoder_h265_note": "Nota: MP4 (H.265) requer codificação por GPU; o codificador de software incluído é libx264 (H.264)",
+    "search_0509": "Atalhos",
+    "search_0510": "Área de Trabalho / .lnk",
+    "search_0511": "Abrir atalho",
+    "search_0512": "Atalhos (.lnk / .url)",
+    "search_0513": "Pesquisar atalhos .lnk / .url na Área de Trabalho e discos (Backspace para limpar)",
+    "search_0514": "Localizar atalhos .lnk / .url na Área de Trabalho e em todos os discos (aceita shortcut:)",
+    "search_0515": "Quando vazio, mostrar",
+    "search_0516": "Todos os arquivos",
+    "search_0517": "Página inicial",
+    "search_0518": "Mostrar buscas fixadas na página inicial",
+    "search_0519": "Exibir buscas fixadas na página inicial quando o campo de busca estiver vazio",
+    "search_0520": "Mostrar histórico de busca na página inicial",
+    "search_0521": "Exibir histórico recente na página inicial quando o campo de busca estiver vazio"
   },
   "workflows": {
     "hero_title": "Super Painel e ações rápidas",

@@ -603,6 +603,10 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                     renderBtn.color = state.resolveActivePaletteColor(renderBtn.tool);
                 }
                 drawVectorButtonIcon(renderBtn, renderBtn.rect, currentIconBrush, scale);
+                if (button.command == ToolbarCommand::ToggleToolbarCustomizer) {
+                    renderMoreToolsButtonDiscoveryDot(
+                        m_renderTarget.Get(), button.rect, scale, isDark, isActiveTool, isHovered);
+                }
             }
 
             // 如果带有下拉指示器：主工具栏正方形图标按钮采用右下角微斜切角标；二级胶囊采用右侧 V 型折角箭头

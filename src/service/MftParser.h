@@ -77,6 +77,7 @@ struct SearchExcludeOptions {
     bool excludeSystem = false;
     bool excludeFolders = false;
     bool excludeFiles = false;
+    bool excludeShortcuts = false;
 };
 
 struct ContentCandidate {
@@ -301,6 +302,29 @@ public:
                               uint64_t lastUsn,
                               uint32_t volumeSerial);
 
+    /// 重放 EASYDL01 轻量增量侧车记录至只读基线之上的 Delta 层，并推进该卷 USN 游标
+    bool applyDeltaSidecar(const std::vector<uint64_t>& deletedFrns,
+                           const std::vector<FileRecordInit>& upserts,
+                           const std::vector<bool>& hydratedFlags,
+                           uint64_t newLastUsn,
+                           uint32_t expectedVolumeSerial,
+                           uint64_t expectedJournalId);
+
+    /// NTFS USN Journal 实时边界快照（供看门狗冷路径评估距环回安全边距，绝不在热路径调用）
+    struct UsnJournalBounds {
+        uint64_t journalId = 0;
+        uint64_t lowestValidUsn = 0;
+        uint64_t nextUsn = 0;
+        uint64_t maxSizeBytes = 0;
+        bool valid = false;
+    };
+    UsnJournalBounds queryUsnJournalBounds() const;
+
+    /// 单调递增的去重有效索引变更计数（用于区分真实文件变动与纯日志/游标噪音）
+    uint64_t getMeaningfulMutationCount() const noexcept {
+        return m_MeaningfulUsnMutationCount.load(std::memory_order_acquire);
+    }
+
     /// 保存 EASYDB03 后无中断热切入新只读基线并释放旧堆内存：
     /// 若保存窗口期间发生并发 USN 变更且持有卷句柄，自动通知调用方补跑一次轻量 USN 追赶，保证零丢事件。
     bool trySwapMappedBaselineAfterSave(tools3000::service::MappedVolumeBaseline baseline,
@@ -414,6 +438,7 @@ private:
     bool m_CachedExcludeSystem = false;
     bool m_CachedExcludeFolders = false;
     bool m_CachedExcludeFiles = false;
+    bool m_CachedExcludeShortcuts = false;
     std::vector<std::wstring> m_CachedExcludePatterns;
     SearchParseOptions m_CachedParseOptions{};
 
@@ -454,4 +479,5 @@ private:
     std::atomic<uint8_t> m_ScanPhase{static_cast<uint8_t>(ScanPhase::Idle)};
     std::atomic<uint64_t> m_ScannedRecords{0};
     std::atomic<uint64_t> m_EstimatedRecords{0};
+    std::atomic<uint64_t> m_MeaningfulUsnMutationCount{0};
 };

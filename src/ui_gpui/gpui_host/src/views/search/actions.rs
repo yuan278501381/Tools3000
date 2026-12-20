@@ -827,6 +827,7 @@ impl SearchAppView {
         self.settings.density = "standard";
         self.settings.icon_style = "native".into();
         self.settings.empty_query_show_all = true;
+        self.local_empty_query_override = Some((true, Instant::now()));
         self.settings.show_inline_snippets = true;
         self.settings.show_pinned_on_empty = false;
         self.settings.show_history_on_empty = false;
@@ -882,6 +883,36 @@ impl SearchAppView {
             "已恢复全部视图、列布局与检索偏好至出厂默认",
         ));
         self.trigger_search(cx);
+    }
+
+    pub(super) fn open_prefs_drawer(&mut self, tab: Option<&'static str>, cx: &mut Context<Self>) {
+        if let Some(t) = tab {
+            self.prefs_active_tab = t;
+            self.prefs_scroll_handle
+                .set_offset(gpui_kit::point(px(0.0), px(0.0)));
+        }
+        self.prefs_drawer_open = true;
+        self.syntax_help_open = false;
+        self.history_dropdown_open = false;
+        self.pinned_popover_open = false;
+        self.column_menu = None;
+        if !self.settings.prefs_hint_seen {
+            self.settings.prefs_hint_seen = true;
+            self.save_settings_patch(json!({ "uiPreferences": { "prefsHintSeen": true } }));
+        }
+        self.fetch_remote_settings(false, cx);
+        self.fetch_system_drives(cx);
+        self.fetch_db_stats(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_prefs_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.prefs_drawer_open {
+            self.prefs_drawer_open = false;
+            cx.notify();
+        } else {
+            self.open_prefs_drawer(None, cx);
+        }
     }
 
     pub(super) fn toggle_drive_filter(&mut self, letter: &str, cx: &mut Context<Self>) {
@@ -1329,7 +1360,7 @@ impl SearchAppView {
     }
 
     pub(super) fn resolve_hit_scope_folder(hit: &SearchHit) -> Option<String> {
-        if hit.result_type != "file" && hit.result_type != "app" {
+        if hit.result_type != "file" && hit.result_type != "app" && hit.result_type != "shortcut" {
             return None;
         }
         let raw = if hit.is_dir {
@@ -1468,7 +1499,7 @@ impl SearchAppView {
             self.selection.verified_paths(self)
         } else {
             self.selected_idx.and_then(|idx| self.hit_at(idx))
-                .filter(|hit| hit.result_type == "file")
+                .filter(|hit| hit.result_type == "file" || hit.result_type == "shortcut")
                 .map(|hit| vec![hit.path.clone()])
         };
         let Some(paths) = paths else {
@@ -1498,7 +1529,7 @@ impl SearchAppView {
             self.begin_batch(window, cx);
             return;
         }
-        if hit.result_type != "file" {
+        if hit.result_type != "file" && hit.result_type != "shortcut" {
             self.action_notice = Some(i18n::tr_zh_str("仅磁盘文件或文件夹支持重命名"));
             cx.notify();
             return;
@@ -1710,7 +1741,11 @@ impl SearchAppView {
         self.selected_idx = Some(idx);
         self.context_menu_active_idx = 0;
         // Shift+右键 直呼 Windows 原生 Shell 右键菜单
-        if ev.modifiers.shift && (hit.result_type == "file" || hit.result_type == "app") {
+        if ev.modifiers.shift
+            && (hit.result_type == "file"
+                || hit.result_type == "app"
+                || hit.result_type == "shortcut")
+        {
             self.context_menu = None;
             self.show_hit_shell_context_menu(&hit, true, cx);
             cx.notify();
@@ -1926,6 +1961,12 @@ impl SearchAppView {
         // F11 切换工作区铺满最大化 / 还原并记住窗口状态
         if !ctrl && !alt && !shift && !platform && key.eq_ignore_ascii_case("f11") {
             self.toggle_window_maximize(cx);
+            return true;
+        }
+
+        // Ctrl+, 一键开关搜索设置抽屉（与 VS Code / Raycast / Windows Terminal 通用快捷键习惯一致）
+        if ctrl && !alt && !shift && !platform && key == "," {
+            self.toggle_prefs_drawer(cx);
             return true;
         }
 

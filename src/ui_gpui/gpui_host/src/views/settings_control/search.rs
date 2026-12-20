@@ -70,8 +70,8 @@ impl SettingsAppView {
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or(
                                                 "",
-                                                "6 类结果拖拽排序与网页搜索引擎请在搜索窗右上角设置中实时同步微调",
-                                                "Adjust 6-category ordering & web search engines live in the Search window settings",
+                                                "7 类结果拖拽排序与网页搜索引擎请在搜索窗右上角设置中实时同步微调",
+                                                "Adjust 7-category ordering & web search engines live in the Search window settings",
                                             )),
                                     ),
                             )

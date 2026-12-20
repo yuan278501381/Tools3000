@@ -1275,12 +1275,7 @@ impl SearchAppView {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(pal.wash_strong))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pinned_popover_open = false;
-                                    this.history_dropdown_open = false;
-                                    this.prefs_active_tab = "view";
-                                    this.prefs_drawer_open = true;
-                                    this.prefs_scroll_handle.set_offset(gpui_kit::point(px(0.0), px(0.0)));
-                                    cx.notify();
+                                    this.open_prefs_drawer(Some("view"), cx);
                                 }))
                                 .child(
                                     lucide_svg("sliders-horizontal", scale_dim(11.5))
@@ -1307,10 +1302,12 @@ impl SearchAppView {
     ) -> impl IntoElement {
         let hit = menu.hit.clone();
         let is_file = hit.result_type == "file";
+        let is_shortcut = hit.result_type == "shortcut";
+        let is_local_file = is_file || is_shortcut;
         let is_app = hit.result_type == "app";
         let is_cmd = hit.result_type == "command";
         let is_bm = hit.result_type == "bookmark";
-        let is_disk = is_file || is_app;
+        let is_disk = is_local_file || is_app;
         let is_img = is_file && !hit.is_dir && is_pinnable_image_name(&hit.name);
         let can_admin = can_run_as_admin_hit(&hit);
 
@@ -1318,6 +1315,8 @@ impl SearchAppView {
             i18n::tr_zh("运行系统命令")
         } else if is_app {
             i18n::tr_zh("启动应用程序")
+        } else if is_shortcut {
+            i18n::tr_zh("打开快捷方式")
         } else if is_bm {
             i18n::tr_zh("在浏览器中打开")
         } else if hit.is_dir {
@@ -1477,7 +1476,7 @@ impl SearchAppView {
                         )
                     })
                     // 3. QuickLook 快速预览（动态展示用户真实 previewShortcut，无硬编码）
-                    .when(is_file && !hit.is_dir, |col| {
+                    .when(is_local_file && !hit.is_dir, |col| {
                         let hk_label = if preview_hk.trim().is_empty() {
                             "Space".to_string()
                         } else {
@@ -1507,7 +1506,7 @@ impl SearchAppView {
                         )
                     })
                     // 5. 重命名 (F2)
-                    .when(is_file, |col| {
+                    .when(is_local_file, |col| {
                         col.child(
                             menu_row("ctx-rename", "pencil", i18n::tr_zh("重命名"), "F2").on_click(
                                 cx.listener(move |this, _, window, cx| {
@@ -1517,7 +1516,7 @@ impl SearchAppView {
                         )
                     })
                     // 6. 查看文件占用与解锁
-                    .when(is_file, |col| {
+                    .when(is_local_file, |col| {
                         col.child(
                             menu_row(
                                 "ctx-locksmith",
@@ -1532,7 +1531,7 @@ impl SearchAppView {
                         )
                     })
                     // 7. 排除所在文件夹
-                    .when(is_file, |col| {
+                    .when(is_local_file, |col| {
                         let ex_lbl = if hit.is_dir {
                             i18n::tr_zh("从搜索中排除此文件夹")
                         } else {

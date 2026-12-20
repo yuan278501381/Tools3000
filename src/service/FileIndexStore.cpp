@@ -2,6 +2,7 @@
 #include "PinyinEngine.h"
 
 #include <algorithm>
+#include <bit>
 #include <cwctype>
 #include <unordered_set>
 
@@ -1793,6 +1794,56 @@ void FileIndexStore::forEach(const std::function<void(const StoredFileRecord&)>&
     }
     for (const auto& record : m_records) {
         if (!record.isDeleted()) visit(record);
+    }
+}
+
+size_t FileIndexStore::deletedBaselineCount() const noexcept {
+    if (!isMappedBaselineActive() || m_baseMaskedBits.empty()) return 0u;
+    size_t count = 0u;
+    const size_t baseCount = static_cast<size_t>(m_baseline.recordCount);
+    for (size_t wordIdx = 0; wordIdx < m_baseMaskedBits.size(); ++wordIdx) {
+        uint64_t bits = m_baseMaskedBits[wordIdx];
+        while (bits != 0ULL) {
+            const unsigned tz = static_cast<unsigned>(std::countr_zero(bits));
+            bits &= (bits - 1ULL);
+            const size_t baseIdx = (wordIdx << 6) + tz;
+            if (baseIdx >= baseCount) break;
+            const auto& baseRec = m_baseline.records[baseIdx];
+            if (baseRec.isDeleted() || baseRec.frn == 0) continue;
+            if (findProbeIndex(baseRec.frn) == kNoSlotIndex) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+void FileIndexStore::forEachDeltaChange(
+    const std::function<void(const StoredFileRecord&)>& onLiveDeltaRecord,
+    const std::function<void(uint64_t)>& onDeletedBaselineFrn) const {
+    if (onLiveDeltaRecord) {
+        for (const auto& record : m_records) {
+            if (!record.isDeleted()) {
+                onLiveDeltaRecord(record);
+            }
+        }
+    }
+    if (onDeletedBaselineFrn && isMappedBaselineActive() && !m_baseMaskedBits.empty()) {
+        const size_t baseCount = static_cast<size_t>(m_baseline.recordCount);
+        for (size_t wordIdx = 0; wordIdx < m_baseMaskedBits.size(); ++wordIdx) {
+            uint64_t bits = m_baseMaskedBits[wordIdx];
+            while (bits != 0ULL) {
+                const unsigned tz = static_cast<unsigned>(std::countr_zero(bits));
+                bits &= (bits - 1ULL);
+                const size_t baseIdx = (wordIdx << 6) + tz;
+                if (baseIdx >= baseCount) break;
+                const auto& baseRec = m_baseline.records[baseIdx];
+                if (baseRec.isDeleted() || baseRec.frn == 0) continue;
+                if (findProbeIndex(baseRec.frn) == kNoSlotIndex) {
+                    onDeletedBaselineFrn(baseRec.frn);
+                }
+            }
+        }
     }
 }
 

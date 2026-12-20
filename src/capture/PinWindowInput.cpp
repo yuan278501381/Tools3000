@@ -8,6 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PinWindowInternal.h"
+#include "capture/PinFoldThumbnailPolicy.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureOverlay.h"
@@ -2675,7 +2676,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         return 0;
                     }
                     if (effectiveDbl == PinWindow::DoubleClickAction::Fold) {
-                        self->toggleFold();
+                        const POINT dblClientPt{dblX, dblY};
+                        self->toggleFold(&dblClientPt);
                         return 0;
                     }
                     if (self->selectWordAtClientPoint(dblX, dblY)) {
@@ -2784,7 +2786,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (!self->m_usePerPixelAlpha) {
                     tools3000::core::WinUtils::applyUniversalRoundedCorners(
                         hwnd, foldSz.cx, foldSz.cy,
-                        static_cast<int>(std::round(8.0f * self->m_dpiScale)));
+                        PinFoldThumbnailPolicy::computeThumbCornerRadiusPx(self->m_dpiScale));
                 }
             } else if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
                 if (!self->m_resizeDrag.active()) {

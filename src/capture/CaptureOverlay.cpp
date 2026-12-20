@@ -1,4 +1,5 @@
 #include "capture/CaptureOverlay.h"
+#include "capture/CaptureOverlayFocusPolicy.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/AudioCapture.h"
@@ -479,7 +480,13 @@ void CaptureOverlay::startSelection(
                 return false;
             }
         }
-        return tools3000::core::WinUtils::isWindowVisibleOnCurrentDesktop(hwnd);
+        if (!tools3000::core::WinUtils::isWindowVisibleOnCurrentDesktop(hwnd)) {
+            return false;
+        }
+        // 排除 Windows Shell 瞬态沉浸式浮层（开始菜单 / 任务栏搜索 / 通知中心），避免截屏结束后将焦点交回已收起菜单
+        const std::wstring cls = tools3000::core::WinUtils::getWindowClassName(hwnd);
+        const std::string exeName = tools3000::core::WinUtils::getProcessNameFromWindow(hwnd);
+        return CaptureOverlayFocusPolicy::shouldRecordAsPreviousForeground(cls, exeName);
     };
     if (!isCapturedFgValidOnCurrentDesktop(capturedPrevFg, m_hwnd)) {
         capturedPrevFg = nullptr;
@@ -693,31 +700,23 @@ void CaptureOverlay::startSelection(
         m_input.endDetectionSession();
     }
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_SHOWWINDOW);
-    refreshMonitorCanvasRects();
-    setOverlayInputIsolation(true);
-
-    SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
-    if (options.showShortcutHints) {
-        const LONG pad = static_cast<LONG>(std::lround(52.0f * (m_state.dpiScale > 0.0f ? m_state.dpiScale : 1.0f)));
-        std::vector<RECT> initialAvoid = {
-            RECT{cursorScreen.x - pad, cursorScreen.y - pad, cursorScreen.x + pad, cursorScreen.y + pad}
-        };
-        ShortcutHintOverlay::instance().show(
-            mode == OverlayMode::RecordRegion
-                ? ShortcutHintContext::RecordSelecting
-                : ShortcutHintContext::CaptureSelecting,
-            cursorScreen,
-            initialAvoid);
-    } else {
-        ShortcutHintOverlay::instance().hide();
-    }
-    RedrawWindow(m_hwnd, nullptr, nullptr,
-                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-    SetCapture(m_hwnd);
-    SetForegroundWindow(m_hwnd);
-    SetActiveWindow(m_hwnd);
-    SetFocus(m_hwnd);
+    const RECT overlayBounds{vx, vy, vx + vw, vy + vh};
+    presentAndActivateOverlay(overlayBounds, /*refreshMonitors=*/true, [&]() {
+        if (options.showShortcutHints) {
+            const LONG pad = static_cast<LONG>(std::lround(52.0f * (m_state.dpiScale > 0.0f ? m_state.dpiScale : 1.0f)));
+            std::vector<RECT> initialAvoid = {
+                RECT{cursorScreen.x - pad, cursorScreen.y - pad, cursorScreen.x + pad, cursorScreen.y + pad}
+            };
+            ShortcutHintOverlay::instance().show(
+                mode == OverlayMode::RecordRegion
+                    ? ShortcutHintContext::RecordSelecting
+                    : ShortcutHintContext::CaptureSelecting,
+                cursorScreen,
+                initialAvoid);
+        } else {
+            ShortcutHintOverlay::instance().hide();
+        }
+    });
     CaptureInput::ensureCursorVisible();
     m_input.updateHoverCursor(m_state.currentCursor);
     if (mode == OverlayMode::Screenshot) {
@@ -855,28 +854,18 @@ void CaptureOverlay::startEditPinned(const cv::Mat& image, const CaptureRegion& 
     m_renderer.invalidate();
     m_input.endDetectionSession();
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST,
-                 GetSystemMetrics(SM_XVIRTUALSCREEN),
-                 GetSystemMetrics(SM_YVIRTUALSCREEN),
-                 GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                 GetSystemMetrics(SM_CYVIRTUALSCREEN),
-                 SWP_SHOWWINDOW);
-    refreshMonitorCanvasRects();
-    setOverlayInputIsolation(true);
-
-    if (m_state.options.showShortcutHints) {
-        ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
-    } else {
-        ShortcutHintOverlay::instance().hide();
-    }
-
-    SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
-    RedrawWindow(m_hwnd, nullptr, nullptr,
-                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-    SetCapture(m_hwnd);
-    SetForegroundWindow(m_hwnd);
-    SetActiveWindow(m_hwnd);
-    SetFocus(m_hwnd);
+    const RECT pinnedEditBounds{
+        GetSystemMetrics(SM_XVIRTUALSCREEN),
+        GetSystemMetrics(SM_YVIRTUALSCREEN),
+        GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+        GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+    presentAndActivateOverlay(pinnedEditBounds, /*refreshMonitors=*/true, [&]() {
+        if (m_state.options.showShortcutHints) {
+            ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
+        } else {
+            ShortcutHintOverlay::instance().hide();
+        }
+    });
     CaptureInput::ensureCursorVisible();
     m_input.updateHoverCursor(m_state.currentCursor);
     tools3000::core::accessibility::announceOverlay(
@@ -1023,23 +1012,14 @@ void CaptureOverlay::startEditPinnedMarkup(
 
     m_renderer.invalidate();
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_SHOWWINDOW);
-    refreshMonitorCanvasRects();
-    setOverlayInputIsolation(true);
-
-    if (m_state.options.showShortcutHints) {
-        ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
-    } else {
-        ShortcutHintOverlay::instance().hide();
-    }
-
-    SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
-    RedrawWindow(m_hwnd, nullptr, nullptr,
-                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-    SetCapture(m_hwnd);
-    SetForegroundWindow(m_hwnd);
-    SetActiveWindow(m_hwnd);
-    SetFocus(m_hwnd);
+    const RECT markupBounds{vx, vy, vx + vw, vy + vh};
+    presentAndActivateOverlay(markupBounds, /*refreshMonitors=*/true, [&]() {
+        if (m_state.options.showShortcutHints) {
+            ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
+        } else {
+            ShortcutHintOverlay::instance().hide();
+        }
+    });
     CaptureInput::ensureCursorVisible();
     m_input.updateHoverCursor(m_state.currentCursor);
     tools3000::core::accessibility::announceOverlay(
@@ -1163,27 +1143,13 @@ bool CaptureOverlay::startEditLongImage(
 
     m_renderer.invalidate();
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST,
-                 winBounds.left,
-                 winBounds.top,
-                 winBounds.right - winBounds.left,
-                 winBounds.bottom - winBounds.top,
-                 SWP_SHOWWINDOW);
-    setOverlayInputIsolation(true);
-
-    if (m_state.options.showShortcutHints) {
-        ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
-    } else {
-        ShortcutHintOverlay::instance().hide();
-    }
-
-    SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
-    RedrawWindow(m_hwnd, nullptr, nullptr,
-                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-    SetCapture(m_hwnd);
-    SetForegroundWindow(m_hwnd);
-    SetActiveWindow(m_hwnd);
-    SetFocus(m_hwnd);
+    presentAndActivateOverlay(winBounds, /*refreshMonitors=*/false, [&]() {
+        if (m_state.options.showShortcutHints) {
+            ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
+        } else {
+            ShortcutHintOverlay::instance().hide();
+        }
+    });
     CaptureInput::ensureCursorVisible();
     m_input.updateHoverCursor(m_state.currentCursor);
     tools3000::core::accessibility::announceOverlay(
@@ -1356,23 +1322,14 @@ bool CaptureOverlay::startEditHistoryImage(
     m_renderer.invalidate();
     m_input.endDetectionSession();
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_SHOWWINDOW);
-    refreshMonitorCanvasRects();
-    setOverlayInputIsolation(true);
-
-    if (m_state.options.showShortcutHints) {
-        ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
-    } else {
-        ShortcutHintOverlay::instance().hide();
-    }
-
-    SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
-    RedrawWindow(m_hwnd, nullptr, nullptr,
-                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-    SetCapture(m_hwnd);
-    SetForegroundWindow(m_hwnd);
-    SetActiveWindow(m_hwnd);
-    SetFocus(m_hwnd);
+    const RECT historyBounds{vx, vy, vx + vw, vy + vh};
+    presentAndActivateOverlay(historyBounds, /*refreshMonitors=*/true, [&]() {
+        if (m_state.options.showShortcutHints) {
+            ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
+        } else {
+            ShortcutHintOverlay::instance().hide();
+        }
+    });
     CaptureInput::ensureCursorVisible();
     m_input.updateHoverCursor(m_state.currentCursor);
     tools3000::core::accessibility::announceOverlay(
@@ -1519,6 +1476,7 @@ void CaptureOverlay::setShortcutHintsEnabled(bool enabled) {
 }
 
 void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
+    stopFocusRetryTimer();
     setOverlayInputIsolation(false);
     m_state.dragging = false;
     m_state.isMarking = false;
@@ -1802,7 +1760,157 @@ void CaptureOverlay::restoreFullscreenForeground(HWND prevFg, bool wasFullscreen
     }
 }
 
+void CaptureOverlay::stopFocusRetryTimer() noexcept {
+    m_focusRetryCount = 0;
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, CaptureOverlayFocusPolicy::kFocusRetryTimerId);
+    }
+}
+
+bool CaptureOverlay::claimOverlayForeground(bool allowShellDismissBoost) noexcept {
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        return false;
+    }
+    auto isOverlayForeground = [hwnd = m_hwnd]() noexcept -> bool {
+        const HWND fg = GetForegroundWindow();
+        return fg == hwnd || (fg != nullptr && IsChild(hwnd, fg) != FALSE);
+    };
+    auto tryRaiseAndFocus = [hwnd = m_hwnd]() noexcept {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+    };
+
+    AllowSetForegroundWindow(ASFW_ANY);
+    AllowSetForegroundWindow(GetCurrentProcessId());
+    LockSetForegroundWindow(LSFW_UNLOCK);
+
+    // Tier 1: 直接合法置顶与前台激活
+    tryRaiseAndFocus();
+    if (isOverlayForeground()) {
+        return true;
+    }
+
+    // Tier 2: 无副作用按键破锁（严禁调用 SwitchToThisWindow(hwnd, TRUE)，避免 Win11 26100+ 触发 ForegroundStaging 保护带）
+    const bool physAltDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const auto pulseKind = CaptureOverlayFocusPolicy::selectUnlockPulse(physAltDown);
+    if (pulseKind == CaptureOverlayFocusPolicy::UnlockPulseKind::MaskedLeftAlt) {
+        INPUT inputs[4]{};
+        for (auto& inp : inputs) {
+            inp.type = INPUT_KEYBOARD;
+            inp.ki.dwExtraInfo = CaptureOverlayFocusPolicy::kInternalKeyboardExtraTag;
+        }
+        inputs[0].ki.wVk = VK_LMENU;
+        inputs[0].ki.wScan = CaptureOverlayFocusPolicy::kLeftAltScanCode;
+        inputs[1].ki.wVk = CaptureOverlayFocusPolicy::kAltSuppressMaskVk;
+        inputs[2].ki.wVk = CaptureOverlayFocusPolicy::kAltSuppressMaskVk;
+        inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+        inputs[3].ki.wVk = VK_LMENU;
+        inputs[3].ki.wScan = CaptureOverlayFocusPolicy::kLeftAltScanCode;
+        inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(4, inputs, sizeof(INPUT));
+    } else {
+        INPUT inputs[2]{};
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].ki.wVk = VK_F24;
+        inputs[0].ki.dwExtraInfo = CaptureOverlayFocusPolicy::kInternalKeyboardExtraTag;
+        inputs[1].type = INPUT_KEYBOARD;
+        inputs[1].ki.wVk = VK_F24;
+        inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        inputs[1].ki.dwExtraInfo = CaptureOverlayFocusPolicy::kInternalKeyboardExtraTag;
+        SendInput(2, inputs, sizeof(INPUT));
+    }
+    Sleep(1);
+    tryRaiseAndFocus();
+    if (isOverlayForeground()) {
+        return true;
+    }
+
+    // Tier 3: 若前台线程未假死，短时 AttachThreadInput 共享输入状态直夺前台（覆盖 Win11 StartMenuExperienceHost）
+    const HWND fg = GetForegroundWindow();
+    const DWORD curTid = GetCurrentThreadId();
+    DWORD fgPid = 0;
+    const DWORD fgTid = (fg && IsWindow(fg)) ? GetWindowThreadProcessId(fg, &fgPid) : 0;
+    const bool fgIsShellTransient = (fg && fgPid != 0 && fgPid != GetCurrentProcessId())
+        ? CaptureOverlayFocusPolicy::isShellTransientOverlayWindow(
+              tools3000::core::WinUtils::getWindowClassName(fg),
+              tools3000::core::WinUtils::getProcessNameFromWindow(fg))
+        : false;
+
+    if (fgTid != 0 && fgTid != curTid && !IsHungAppWindow(fg)) {
+        const bool attached = (AttachThreadInput(curTid, fgTid, TRUE) != FALSE);
+        tryRaiseAndFocus();
+        if (attached) {
+            AttachThreadInput(curTid, fgTid, FALSE);
+        }
+        if (isOverlayForeground()) {
+            return true;
+        }
+    }
+
+    // Tier 4（仅在冻屏完成后且前台明确为开始菜单/任务栏搜索等 Shell 瞬态高 Band 窗时）:
+    // 异步投递 WM_CANCELMODE 促使其退出 Immersive Z-Order Band，再立即抬升本覆盖层获焦。
+    if (allowShellDismissBoost && fgIsShellTransient && fg && IsWindow(fg)) {
+        PostMessageW(fg, WM_CANCELMODE, 0, 0);
+        Sleep(2);
+        tryRaiseAndFocus();
+    }
+
+    return isOverlayForeground();
+}
+
+void CaptureOverlay::presentAndActivateOverlay(
+    const RECT& bounds,
+    bool refreshMonitors,
+    const std::function<void()>& updateHints) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        return;
+    }
+    stopFocusRetryTimer();
+    const int width = (std::max)(1, static_cast<int>(bounds.right - bounds.left));
+    const int height = (std::max)(1, static_cast<int>(bounds.bottom - bounds.top));
+
+    // 先解除全透明再显窗并完成首帧绘制，避免 LWA_ALPHA=0 阶段过早消耗系统一次性前台激活机会
+    SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+    SetWindowPos(
+        m_hwnd, HWND_TOPMOST,
+        bounds.left, bounds.top, width, height,
+        SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    if (refreshMonitors) {
+        refreshMonitorCanvasRects();
+    }
+    setOverlayInputIsolation(true);
+    if (updateHints) {
+        updateHints();
+    }
+    RedrawWindow(m_hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+
+    // 必须先成功夺取前台焦点（促使 Win11 开始菜单退出 Immersive Band），再执行 SetActiveWindow / SetFocus / SetCapture
+    const bool claimed = claimOverlayForeground(/*allowShellDismissBoost=*/true);
+    SetActiveWindow(m_hwnd);
+    SetFocus(m_hwnd);
+    SetCapture(m_hwnd);
+
+    if (!claimed) {
+        m_focusRetryCount = 0;
+        const HWND currentFg = GetForegroundWindow();
+        DWORD fgPid = 0;
+        if (currentFg) GetWindowThreadProcessId(currentFg, &fgPid);
+        LOG_WARN(
+            "CaptureOverlay initial foreground claim deferred (fgClass={}, fgPid={}); scheduling short focus retry",
+            currentFg ? tools3000::core::WinUtils::wstringToUtf8(tools3000::core::WinUtils::getWindowClassName(currentFg)) : "none",
+            fgPid);
+        SetTimer(
+            m_hwnd,
+            CaptureOverlayFocusPolicy::kFocusRetryTimerId,
+            CaptureOverlayFocusPolicy::kFocusRetryIntervalMs,
+            nullptr);
+    }
+}
+
 void CaptureOverlay::realCancel() {
+    stopFocusRetryTimer();
     HWND prevFg = std::exchange(m_prevForegroundHwnd, nullptr);
     const bool prevWasFullscreen = std::exchange(m_prevForegroundWasFullscreen, false);
 
@@ -2127,9 +2235,35 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                 if (self->m_state.hoverMenu.modalDialogActive) {
                     return MA_NOACTIVATEANDEAT;
                 }
-                SetForegroundWindow(hwnd);
+                self->claimOverlayForeground(/*allowShellDismissBoost=*/false);
                 SetFocus(hwnd);
                 return MA_ACTIVATE;
+            }
+            if (msg == WM_ACTIVATE) {
+                if (LOWORD(wParam) != WA_INACTIVE && self->m_state.state.load() != OverlayState::Idle) {
+                    self->stopFocusRetryTimer();
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+            if (msg == WM_TIMER && wParam == CaptureOverlayFocusPolicy::kFocusRetryTimerId) {
+                if (self->m_state.state.load() == OverlayState::Idle) {
+                    self->stopFocusRetryTimer();
+                    return 0;
+                }
+                ++self->m_focusRetryCount;
+                const bool claimed = self->claimOverlayForeground(/*allowShellDismissBoost=*/true);
+                if (claimed) {
+                    SetActiveWindow(hwnd);
+                    SetFocus(hwnd);
+                    if (GetCapture() != hwnd && !self->m_state.hoverMenu.modalDialogActive) {
+                        SetCapture(hwnd);
+                    }
+                    self->stopFocusRetryTimer();
+                } else if (!CaptureOverlayFocusPolicy::shouldScheduleFocusRetry(claimed, self->m_focusRetryCount)) {
+                    self->stopFocusRetryTimer();
+                    LOG_WARN("CaptureOverlay foreground claim did not settle after retries");
+                }
+                return 0;
             }
             if (msg == WM_CLOSE) {
                 self->realCancel();
@@ -2156,6 +2290,7 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                      toolbarUiaActions(hwnd, self->m_state));
             }
             if (msg == WM_NCDESTROY) {
+                self->stopFocusRetryTimer();
                 self->m_input.resetImeState();
                 if (self->m_hwnd == hwnd) {
                     self->m_hwnd = nullptr;

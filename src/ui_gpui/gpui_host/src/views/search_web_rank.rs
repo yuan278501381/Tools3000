@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// search_web_rank.rs — Tools3000 世界级浏览器网页搜索与 6 类结果优先级引擎
+// search_web_rank.rs — Tools3000 世界级浏览器网页搜索与 7 类结果优先级引擎
 //
 // 核心架构（高内聚、低耦合、单一事实源 SSOT、零硬编码、0 Emoji）：
 //   1. 浏览器网页搜索：
@@ -9,8 +9,8 @@
 //      - 前缀即时触发（`<keyword> <query>` 或 `<keyword>:<query>`），不误触普通英文单词；
 //      - 支持 Shift+Enter 一键用默认引擎浏览器直搜、搜索框右侧地球胶囊一键直搜与引擎速切、
 //        结果列表/空态直达行与独立引擎胶囊舞台；
-//   2. 6 类搜索结果来源优先级排序（与 C++ `InstalledAppIndex::fuseSearchResults` 100% 同构）：
-//      - 默认顺序：应用 (`app`) -> 系统设置与命令 (`command`) -> 文件夹 (`folder`) -> 文件 (`file`) -> 浏览器书签 (`bookmark`) -> 网页搜索 (`web`)；
+//   2. 7 类搜索结果来源优先级排序（与 C++ `InstalledAppIndex::fuseSearchResults` 100% 同构）：
+//      - 默认顺序：应用 (`app`) -> 系统设置与命令 (`command`) -> 快捷方式 (`shortcut`) -> 文件夹 (`folder`) -> 文件 (`file`) -> 浏览器书签 (`bookmark`) -> 网页搜索 (`web`)；
 //      - 支持 3 组场景一键预设、上下微调/点击调序、单类参与「全部」混排开关与一键恢复默认；
 //      - 配置统一持久化至 `/search/resultTypeOrder`、`/search/disabledResultTypes`、`/search/webSearch`。
 // ─────────────────────────────────────────────────────────────────────────────
@@ -66,7 +66,7 @@ pub struct ResultTypeSpec {
     pub sample: &'static str,
 }
 
-/// 6 大搜索结果来源规范元数据（默认顺序 SSOT）
+/// 7 大搜索结果来源规范元数据（默认顺序 SSOT）
 pub const RESULT_TYPE_SPECS: &[ResultTypeSpec] = &[
     ResultTypeSpec {
         id: "app",
@@ -79,6 +79,12 @@ pub const RESULT_TYPE_SPECS: &[ResultTypeSpec] = &[
         label: "系统设置与命令",
         icon: "sliders-horizontal",
         sample: "env / 环境变量",
+    },
+    ResultTypeSpec {
+        id: "shortcut",
+        label: "快捷方式",
+        icon: "external-link",
+        sample: "桌面 / .lnk",
     },
     ResultTypeSpec {
         id: "folder",
@@ -115,28 +121,28 @@ pub struct ResultOrderPreset {
     pub order: &'static [&'static str],
 }
 
-/// 3 套场景排序预设（1:1 严格对齐 `settings_model::schema::SEARCH_RANKING_CHOICES`）
+/// 3 套场景排序预设（1:1 严格对齐 `settings_model::schema::SEARCH_RANKING_CHOICES` 与 C++ `InstalledAppIndex`）
 pub const RESULT_ORDER_PRESETS: &[ResultOrderPreset] = &[
     ResultOrderPreset {
         id: "launcher",
         ranking_profile: "balanced_frecency",
         label_zh: "启动器优先",
         label_en: "Launcher First",
-        order: &["app", "command", "folder", "file", "bookmark", "web"],
+        order: &["app", "command", "shortcut", "folder", "file", "bookmark", "web"],
     },
     ResultOrderPreset {
         id: "files",
         ranking_profile: "files_first",
         label_zh: "文件优先",
         label_en: "Files First",
-        order: &["folder", "file", "app", "command", "bookmark", "web"],
+        order: &["folder", "file", "shortcut", "app", "command", "bookmark", "web"],
     },
     ResultOrderPreset {
         id: "knowledge",
         ranking_profile: "launcher_first",
         label_zh: "书签与开发",
         label_en: "Bookmarks & Dev",
-        order: &["app", "command", "bookmark", "file", "folder", "web"],
+        order: &["app", "command", "shortcut", "bookmark", "file", "folder", "web"],
     },
 ];
 
@@ -411,7 +417,7 @@ pub fn result_type_spec(id: &str) -> Option<&'static ResultTypeSpec> {
     RESULT_TYPE_SPECS.iter().find(|s| s.id == id)
 }
 
-/// 规范化 6 类结果排序序列（去重、过滤非法项并补齐缺失项）
+/// 规范化 7 类结果排序序列（去重、过滤非法项并补齐缺失项）
 pub fn normalize_result_type_order(raw: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(RESULT_TYPE_SPECS.len());
     for item in raw {
@@ -439,11 +445,11 @@ pub fn normalize_disabled_result_types(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// 搜索结果 6 类排序表行高 (DIP) 与拖拽激活阈值 (DIP)
+/// 搜索结果 7 类排序表行高 (DIP) 与拖拽激活阈值 (DIP)
 pub(super) const RESULT_ORDER_ROW_H: f32 = 34.0;
 const RESULT_ORDER_DRAG_THRESHOLD_PX: f32 = 4.0;
 
-/// 搜索结果 6 类来源原生指针拖拽状态（支持 4px 死区、强调色插入线与悬浮跟随胶囊）
+/// 搜索结果 7 类来源原生指针拖拽状态（支持 4px 死区、强调色插入线与悬浮跟随胶囊）
 #[derive(Debug, Clone)]
 pub(super) struct ResultOrderDrag {
     pub type_id: String,
@@ -1611,7 +1617,7 @@ impl SearchAppView {
         )
     }
 
-    /// 渲染搜索设置弹窗 -> 「视图与排序」内的 6 类搜索结果来源优先级配置卡片
+    /// 渲染搜索设置弹窗 -> 「视图与排序」内的 7 类搜索结果来源优先级配置卡片
     pub(super) fn render_result_type_order_section(
         &self,
         pal: GpuiPalette,
@@ -2741,7 +2747,10 @@ mod tests {
     #[test]
     fn result_type_order_normalization_and_web_priority_guard() {
         let def = default_result_type_order();
-        assert_eq!(def, vec!["app", "command", "folder", "file", "bookmark", "web"]);
+        assert_eq!(
+            def,
+            vec!["app", "command", "shortcut", "folder", "file", "bookmark", "web"]
+        );
         assert!(!is_web_prioritized_before_files(&def));
 
         let custom = normalize_result_type_order(&[
@@ -2750,10 +2759,20 @@ mod tests {
             "invalid".into(),
             "file".into(),
         ]);
-        assert_eq!(custom.len(), 6);
+        assert_eq!(custom.len(), 7);
         assert_eq!(custom[0], "web");
         assert_eq!(custom[1], "file");
+        assert!(custom.iter().any(|x| x == "shortcut"));
         assert!(is_web_prioritized_before_files(&custom));
+
+        // 向下兼容旧版 6 类持久化配置：自动补齐新增第 7 类 "shortcut"
+        let legacy_6: Vec<String> = ["app", "command", "folder", "file", "bookmark", "web"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let migrated = normalize_result_type_order(&legacy_6);
+        assert_eq!(migrated.len(), 7);
+        assert_eq!(migrated[6], "shortcut");
     }
 
     #[test]
@@ -2762,20 +2781,22 @@ mod tests {
         assert_eq!(reorder_result_type_slice(&base, 2, 2), None);
         assert_eq!(reorder_result_type_slice(&base, 2, 3), None);
         assert_eq!(
-            reorder_result_type_slice(&base, 5, 0),
+            reorder_result_type_slice(&base, 6, 0),
             Some(vec![
                 "web".into(),
                 "app".into(),
                 "command".into(),
+                "shortcut".into(),
                 "folder".into(),
                 "file".into(),
                 "bookmark".into(),
             ])
         );
         assert_eq!(
-            reorder_result_type_slice(&base, 0, 6),
+            reorder_result_type_slice(&base, 0, 7),
             Some(vec![
                 "command".into(),
+                "shortcut".into(),
                 "folder".into(),
                 "file".into(),
                 "bookmark".into(),
@@ -2784,10 +2805,10 @@ mod tests {
             ])
         );
         let slot_down =
-            compute_result_order_drop_index(0, 6, 100.0, 100.0 + RESULT_ORDER_ROW_H * 2.0);
+            compute_result_order_drop_index(0, 7, 100.0, 100.0 + RESULT_ORDER_ROW_H * 2.0);
         assert_eq!(slot_down, 3);
         let slot_up =
-            compute_result_order_drop_index(5, 6, 300.0, 300.0 - RESULT_ORDER_ROW_H * 6.0);
+            compute_result_order_drop_index(6, 7, 300.0, 300.0 - RESULT_ORDER_ROW_H * 7.0);
         assert_eq!(slot_up, 0);
     }
 
@@ -2802,21 +2823,27 @@ mod tests {
             active_result_order_preset(&default_result_type_order()),
             Some("launcher")
         );
-        let files_ord: Vec<String> = ["folder", "file", "app", "command", "bookmark", "web"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let files_ord: Vec<String> = [
+            "folder", "file", "shortcut", "app", "command", "bookmark", "web",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         assert_eq!(active_result_order_preset(&files_ord), Some("files"));
-        let know_ord: Vec<String> = ["app", "command", "bookmark", "file", "folder", "web"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let know_ord: Vec<String> = [
+            "app", "command", "shortcut", "bookmark", "file", "folder", "web",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         assert_eq!(active_result_order_preset(&know_ord), Some("knowledge"));
 
-        let custom_ord: Vec<String> = ["web", "file", "folder", "app", "command", "bookmark"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let custom_ord: Vec<String> = [
+            "web", "file", "folder", "shortcut", "app", "command", "bookmark",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         assert_eq!(active_result_order_preset(&custom_ord), None);
 
         // 与 settings_model 的 SEARCH_RANKING_CHOICES 1:1 对齐校验
@@ -2877,7 +2904,7 @@ mod tests {
         assert_eq!(click_only.finish(&base), None);
 
         // 2. 完整拖拽生命周期：active=false -> move >= 4px 激活 -> 拖至顶部 -> drop 重排
-        let mut drag_up = ResultOrderDrag::start("web".into(), 5, 160.0, 300.0);
+        let mut drag_up = ResultOrderDrag::start("web".into(), 6, 160.0, 300.0);
         assert!(!drag_up.active);
         // 死区边界内 (< 4px) 保持未激活
         assert!(!drag_up.update_pointer(160.0, 296.5, len));
@@ -2888,34 +2915,34 @@ mod tests {
         // 相同坐标重复事件（双保险冒泡幂等去重）-> 返回 false 不做多余重绘
         assert!(!drag_up.update_pointer(160.0, 296.0, len));
         // 向上拖动至第 0 行中线（插在第 0 行下方 -> drop_idx = 1），继续越过中线至顶部（drop_idx = 0）
-        assert!(drag_up.update_pointer(162.0, 300.0 - RESULT_ORDER_ROW_H * 5.0, len));
+        assert!(drag_up.update_pointer(162.0, 300.0 - RESULT_ORDER_ROW_H * 6.0, len));
         assert_eq!(drag_up.drop_idx, 1);
-        assert!(drag_up.update_pointer(162.0, 300.0 - RESULT_ORDER_ROW_H * 5.5, len));
+        assert!(drag_up.update_pointer(162.0, 300.0 - RESULT_ORDER_ROW_H * 6.5, len));
         assert_eq!(drag_up.drop_idx, 0);
         let reordered_up = drag_up.finish(&base).expect("must reorder web to top");
         assert_eq!(
             reordered_up,
-            vec!["web", "app", "command", "folder", "file", "bookmark"]
+            vec!["web", "app", "command", "shortcut", "folder", "file", "bookmark"]
         );
 
-        // 3. 向下拖拽完整生命周期：第 0 行 ("app") 拖至最底槽位 (drop_idx = 6)
+        // 3. 向下拖拽完整生命周期：第 0 行 ("app") 拖至最底槽位 (drop_idx = 7)
         let mut drag_down = ResultOrderDrag::start("app".into(), 0, 140.0, 120.0);
         assert!(drag_down.update_pointer(140.0, 124.0, len));
         assert!(drag_down.active);
-        assert!(drag_down.update_pointer(140.0, 120.0 + RESULT_ORDER_ROW_H * 6.0, len));
+        assert!(drag_down.update_pointer(140.0, 120.0 + RESULT_ORDER_ROW_H * 7.0, len));
         assert_eq!(drag_down.drop_idx, len);
         let reordered_down = drag_down.finish(&base).expect("must reorder app to bottom");
         assert_eq!(
             reordered_down,
-            vec!["command", "folder", "file", "bookmark", "web", "app"]
+            vec!["command", "shortcut", "folder", "file", "bookmark", "web", "app"]
         );
 
         // 4. 激活后拖回原位松手 -> 槽位落在原项相邻边 (src_idx 或 src_idx + 1)，finish 返回 None 不触发冗余持久化
-        let mut drag_back = ResultOrderDrag::start("file".into(), 3, 150.0, 220.0);
+        let mut drag_back = ResultOrderDrag::start("file".into(), 4, 150.0, 220.0);
         assert!(drag_back.update_pointer(150.0, 220.0 + RESULT_ORDER_ROW_H * 2.0, len));
         assert!(drag_back.active);
         assert!(drag_back.update_pointer(150.0, 220.0, len));
-        assert_eq!(drag_back.drop_idx, 4);
+        assert_eq!(drag_back.drop_idx, 5);
         assert_eq!(drag_back.finish(&base), None);
     }
 }

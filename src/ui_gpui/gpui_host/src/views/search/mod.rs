@@ -52,9 +52,11 @@ mod actions;
 mod calculator;
 mod folder_scope;
 mod model;
+mod query_guards;
 mod query_pipeline;
 mod render;
 mod render_overlays;
+mod viewport_store;
 
 pub use calculator::{eval_quick_calculator, CalcKind, CalcResult};
 pub use folder_scope::{extract_leading_existing_dir_scope, normalize_folder_scope_path};
@@ -63,7 +65,7 @@ pub use model::{
     ContentSnippet, DbStatsInfo, DriveInfo, PinnedSearchItem, SearchHit, SearchHistoryItem,
     SearchUserSettings,
 };
-pub use query_pipeline::{query_requests_path_match, should_dismiss_on_escape};
+pub use query_guards::{query_requests_path_match, should_dismiss_on_escape};
 
 #[cfg(test)]
 use model::{compute_highlight_ranges, format_windows_filetime_utc};
@@ -92,6 +94,8 @@ pub(in self) use query_pipeline::{
     extract_sort_directive_from_query, is_effective_content_search, is_honest_empty_index_state,
     is_local_only_prefix_query, matches_preview_shortcut, normalize_category_order,
     notify_search_shown_and_warmup, parse_hit_from_json, parse_pinned_searches_from_value,
+    resolve_empty_query_show_all_with_override, should_defer_initial_empty_search,
+    should_reject_viewport_open_for_empty_start_page, should_show_prefs_first_run_hint,
     sort_hits, strip_leading_category_prefix, tokenize_quote_aware, SettingsFetchSingleflight,
 };
 
@@ -397,6 +401,8 @@ pub struct SearchAppView {
     highlight_keywords: Vec<String>,
     region: tools3000_settings_model::region::RegionProfile,
     settings: SearchUserSettings,
+    initial_settings_loaded: bool,
+    local_empty_query_override: Option<(bool, Instant)>,
     settings_fetch_singleflight: SettingsFetchSingleflight,
     db_stats: DbStatsInfo,
     db_stats_loaded: bool,
@@ -927,6 +933,8 @@ impl SearchAppView {
             highlight_keywords: init_highlights,
             region: tools3000_settings_model::region::RegionProfile::Global,
             settings: SearchUserSettings::default(),
+            initial_settings_loaded: false,
+            local_empty_query_override: None,
             settings_fetch_singleflight: SettingsFetchSingleflight::default(),
             db_stats: DbStatsInfo::default(),
             db_stats_loaded: false,
@@ -968,7 +976,16 @@ impl SearchAppView {
         view.fetch_db_stats(cx);
         view.fetch_system_drives(cx);
         view.start_live_watch_loop(cx);
-        view.trigger_search(cx);
+        // Issue #318：联机冷启且当前为空输入无目录作用域时，等待首次 search.getSettings 回包后再决定
+        // 展示「快捷启动页」还是「全部文件」，彻底杜绝本地默认值 empty_query_show_all=true 抢跑拉全盘列表！
+        if !should_defer_initial_empty_search(
+            is_ipc_connected(),
+            &view.query,
+            view.folder_scope.is_some(),
+            view.initial_settings_loaded,
+        ) {
+            view.trigger_search(cx);
+        }
         // 独立预览模式兜底：若外部宿主未显式调用 mark_placement_restored，350ms 后自动解锁位置记忆
         cx.spawn(async move |weak, cx| {
             cx.background_executor()
@@ -1066,6 +1083,12 @@ impl SearchAppView {
             self.trigger_search(cx);
         } else if !scope_already_triggered
             && !self.has_any_rows()
+            && !should_defer_initial_empty_search(
+                is_ipc_connected(),
+                &self.query,
+                self.folder_scope.is_some(),
+                self.initial_settings_loaded,
+            )
             && (self.settings.empty_query_show_all
                 || !self.query.trim().is_empty()
                 || self.folder_scope.is_some())
@@ -1658,25 +1681,33 @@ mod tests {
 
     #[test]
     fn categories_and_syntax_guide_cover_full_production_specs() {
-        assert_eq!(SEARCH_CATEGORIES.len(), 12);
+        assert_eq!(SEARCH_CATEGORIES.len(), 13);
         assert_eq!(SEARCH_CATEGORIES[3].id, "system");
         assert_eq!(SEARCH_CATEGORIES[3].prefix, "cmd:");
+        assert_eq!(SEARCH_CATEGORIES[4].id, "shortcut");
+        assert_eq!(SEARCH_CATEGORIES[4].prefix, "lnk:");
         assert!(is_local_only_prefix_query("env", "system"));
         assert_eq!(
             compose_backend_query("env", "system", None, None),
             "cmd:env"
         );
         assert_eq!(detect_explicit_category_from_query("cmd:env"), Some("system"));
+        assert_eq!(detect_explicit_category_from_query("lnk:微信"), Some("shortcut"));
+        assert_eq!(detect_explicit_category_from_query("shortcut:vscode"), Some("shortcut"));
+        assert_eq!(detect_explicit_category_from_query("快捷方式:桌面"), Some("shortcut"));
         assert_eq!(strip_leading_category_prefix("cmd:env"), "env");
+        assert_eq!(strip_leading_category_prefix("lnk:微信"), "微信");
+        assert_eq!(strip_leading_category_prefix("快捷方式:桌面"), "桌面");
         assert_eq!(
             format_relative_dir_in_scope("D:\\Work\\Sub", Some("D:\\Work")),
             ".\\Sub"
         );
         assert_eq!(localize_index_phase("syncing"), "正在同步变更");
-        assert!(SYNTAX_GUIDE_ITEMS.len() >= 40);
+        assert!(SYNTAX_GUIDE_ITEMS.len() >= 41);
         assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "dc:thisweek"));
         assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "wfn:Cargo.toml"));
         assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "后缀:pdf;docx"));
+        assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "lnk:code"));
         assert_eq!(
             compose_backend_query("dm:today", "doc", None, None),
             "doc: dm:today"
@@ -1685,8 +1716,14 @@ mod tests {
             compose_backend_query("size:>10mb", "doc", None, None),
             "doc: size:>10mb"
         );
+        assert_eq!(
+            compose_backend_query("wechat", "shortcut", None, None),
+            "lnk: wechat"
+        );
         assert_eq!(visual_category_for_ext("server.ts", false), "code");
         assert_eq!(visual_category_for_ext("clip.m2ts", false), "video");
+        assert_eq!(visual_category_for_ext("WeChat.lnk", false), "shortcut");
+        assert_eq!(visual_category_for_ext("Steam.url", false), "shortcut");
         assert_eq!(SYNTAX_TABS.len(), 5);
         assert_eq!(HOME_QUICK_EXAMPLES.len(), 6);
         assert!(is_initializing_error_text("Search service initializing"));
@@ -2076,5 +2113,83 @@ mod tests {
         assert!(is_honest_empty_index_state(
             true, true, false, false, false, false, false, "", 0
         ));
+    }
+
+    #[test]
+    fn issue_318_empty_query_start_page_guards_cold_start_sync_and_stale_viewport() {
+        // 1. 冷启联机且空输入无目录作用域，未收到首次 getSettings 前必须延迟首搜
+        assert!(should_defer_initial_empty_search(true, "", false, false));
+        assert!(should_defer_initial_empty_search(true, "   ", false, false));
+        // 收到首次配置后、带初始词/目录作用域或离线时不延迟
+        assert!(!should_defer_initial_empty_search(true, "", false, true));
+        assert!(!should_defer_initial_empty_search(true, "report", false, false));
+        assert!(!should_defer_initial_empty_search(true, "", true, false));
+        assert!(!should_defer_initial_empty_search(false, "", false, false));
+
+        // 2. ViewportOpened 空态守卫：仅当空输入 + 无目录作用域 + all 分类 + 设为快捷启动页时拦截过时全盘回包
+        assert!(should_reject_viewport_open_for_empty_start_page("", false, "all", false));
+        assert!(should_reject_viewport_open_for_empty_start_page("   ", false, "all", false));
+        assert!(!should_reject_viewport_open_for_empty_start_page("", false, "all", true));
+        assert!(!should_reject_viewport_open_for_empty_start_page("lnk:", false, "all", false));
+        assert!(!should_reject_viewport_open_for_empty_start_page("", true, "all", false));
+        assert!(!should_reject_viewport_open_for_empty_start_page("", false, "shortcut", false));
+
+        // 3. RemoteSearchSyncSnapshot 必须感知 empty_query_show_all 与启动页子开关变更
+        let mut s_all = SearchUserSettings::default();
+        let snap_all = RemoteSearchSyncSnapshot::capture(&s_all, "name", "all");
+        s_all.empty_query_show_all = false;
+        let snap_start = RemoteSearchSyncSnapshot::capture(&s_all, "name", "all");
+        assert!(snap_all.needs_requery(&snap_start));
+        assert!(snap_all.needs_redraw(&snap_start));
+
+        let mut s_pin = s_all.clone();
+        s_pin.show_pinned_on_empty = true;
+        let snap_pin = RemoteSearchSyncSnapshot::capture(&s_pin, "name", "all");
+        assert!(!snap_start.needs_requery(&snap_pin));
+        assert!(snap_start.needs_redraw(&snap_pin));
+
+        // 4. 本地点击切换后的短窗口保护：防止在途旧 getSettings 闪回覆盖，一旦远端追平即自动清除保护
+        let now = Instant::now();
+        let mut ov = Some((false, now));
+        assert!(!resolve_empty_query_show_all_with_override(true, &mut ov, now + Duration::from_millis(200)));
+        assert!(ov.is_some());
+        assert!(!resolve_empty_query_show_all_with_override(false, &mut ov, now + Duration::from_millis(300)));
+        assert!(ov.is_none());
+        let mut ov_expired = Some((false, now));
+        assert!(resolve_empty_query_show_all_with_override(true, &mut ov_expired, now + Duration::from_secs(3)));
+        assert!(ov_expired.is_none());
+    }
+
+    #[test]
+    fn shortcut_hit_parses_metadata_and_supports_disk_scope_and_admin_launch() {
+        let hit = parse_hit_from_json(&json!({
+            "name": "Visual Studio Code.lnk",
+            "path": "C:\\Users\\Demo\\Desktop\\Visual Studio Code.lnk",
+            "resultType": "shortcut",
+            "isDirectory": false,
+            "size": 1536
+        }))
+        .expect("shortcut parsed");
+        assert_eq!(hit.result_type, "shortcut");
+        assert_eq!(hit.category, "shortcut");
+        assert_eq!(hit.ext_label, "LNK");
+        assert!(can_run_as_admin_hit(&hit));
+        assert_eq!(
+            SearchAppView::resolve_hit_scope_folder(&hit).as_deref(),
+            Some("C:\\Users\\Demo\\Desktop")
+        );
+    }
+
+    #[test]
+    fn prefs_first_run_hint_avoids_cold_start_flicker_and_retires_once_discovered() {
+        // 联机冷启尚未收到首包配置前绝不提前闪亮，防老用户闪烁
+        assert!(!should_show_prefs_first_run_hint(true, false, false, false));
+        // 首包落定且从未点过设置 -> 亮起首次主题色胶囊 + 提示点
+        assert!(should_show_prefs_first_run_hint(true, true, false, false));
+        // 离线预览模式未看过也正常展示首次醒目态
+        assert!(should_show_prefs_first_run_hint(false, false, false, false));
+        // 设置抽屉已展开或已点击过一次 -> 永久退去首次醒目态，回归低调常驻「设置」胶囊
+        assert!(!should_show_prefs_first_run_hint(true, true, false, true));
+        assert!(!should_show_prefs_first_run_hint(true, true, true, false));
     }
 }
