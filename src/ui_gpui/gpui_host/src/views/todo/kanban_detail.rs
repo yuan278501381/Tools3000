@@ -2,7 +2,7 @@
 // todo/kanban_detail.rs — 独立看板工作台右侧任务详情抽屉
 // ─────────────────────────────────────────────────────────────────────────────
 
-use chrono::Local;
+use chrono::{Datelike, Local, NaiveDate};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -10,8 +10,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, px, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use tools3000_todo_engine::{
     offset_iso_date, resolve_effective_status_id, today_iso_date, KanbanStatus, LIST_GLOBAL_BOARD,
@@ -25,7 +25,9 @@ use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, BTN_H_COMPACT, R_CARD, R_CONTROL};
 
 use super::detail_pane::{describe_due_date_i18n, format_reminder_display_i18n};
-use super::kanban_window::{status_color_hex, KanbanAppView, KANBAN_DETAIL_WIDTH_DIP};
+use super::kanban_window::{
+    status_color_hex, KanbanAppView, KanbanPopover, KANBAN_DETAIL_WIDTH_DIP,
+};
 
 impl KanbanAppView {
     #[allow(clippy::too_many_arguments)]
@@ -130,15 +132,18 @@ impl KanbanAppView {
                 cx,
             )
         });
-        let global_pills_el = self.render_status_pills(
-            "kb-det-gst",
-            LIST_GLOBAL_BOARD,
-            &global_statuses,
-            &active_global_id,
-            &task.id,
-            pal,
-            cx,
-        );
+        // 项目下的任务只维护项目看板状态；仅未归属项目的任务展示全局看板状态
+        let global_pills_el = (!has_custom_project).then(|| {
+            self.render_status_pills(
+                "kb-det-gst",
+                LIST_GLOBAL_BOARD,
+                &global_statuses,
+                &active_global_id,
+                &task.id,
+                pal,
+                cx,
+            )
+        });
 
         let lists = self.store.database().lists.clone();
         let tid_open_todo = task.id.clone();
@@ -157,69 +162,25 @@ impl KanbanAppView {
         let today = now.date_naive();
         let (due_label, _) = describe_due_date_i18n(&task.due_date, today, task.completed);
         let reminder_info = format_reminder_display_i18n(&task.reminder_at, now);
+        let due_open_date = NaiveDate::parse_from_str(&task.due_date, "%Y-%m-%d").unwrap_or(today);
+        let due_open_y = due_open_date.year();
+        let due_open_m = due_open_date.month();
+        let tid_due_cal = task.id.clone();
 
-        let mut list_pills: Vec<gpui_kit::AnyElement> = Vec::with_capacity(lists.len() + 1);
-        {
-            let active = task.list_id == LIST_TASKS;
-            let tid = task.id.clone();
-            list_pills.push(
-                div()
-                    .id("kb-det-list-inbox")
-                    .h(px(25.0))
-                    .px(px(8.0))
-                    .rounded(px(99.0))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .bg(if active { pal.accent_soft } else { pal.window_bg })
-                    .border_1()
-                    .border_color(if active { pal.accent } else { pal.border_hairline })
-                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_primary)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(e) = this.store.move_task_to_list(&tid, LIST_TASKS) {
-                            this.report_store_error(&e);
-                        } else {
-                            this.notify_peer_todo_window();
-                        }
-                        cx.notify();
-                    }))
-                    .child(i18n::tr_zh("收集箱"))
-                    .into_any_element(),
-            );
-        }
-        for list in lists {
-            let active = task.list_id == list.id;
-            let tid = task.id.clone();
-            let lid = list.id.clone();
-            list_pills.push(
-                div()
-                    .id(SharedString::from(format!("kb-det-list-{}", list.id)))
-                    .h(px(25.0))
-                    .px(px(8.0))
-                    .rounded(px(99.0))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .bg(if active { pal.accent_soft } else { pal.window_bg })
-                    .border_1()
-                    .border_color(if active { pal.accent } else { pal.border_hairline })
-                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_primary)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(e) = this.store.move_task_to_list(&tid, &lid) {
-                            this.report_store_error(&e);
-                        } else {
-                            this.notify_peer_todo_window();
-                        }
-                        cx.notify();
-                    }))
-                    .child(list.name)
-                    .into_any_element(),
-            );
-        }
+        let current_list_name = if task.list_id == LIST_TASKS {
+            i18n::tr_zh_str("收集箱")
+        } else {
+            lists
+                .iter()
+                .find(|l| l.id == task.list_id)
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| i18n::tr_zh_str("收集箱"))
+        };
+        let current_list_hex = lists
+            .iter()
+            .find(|l| l.id == task.list_id)
+            .map(|l| status_color_hex(&l.color));
+        let tid_list_select = task.id.clone();
 
         let mut step_rows: Vec<gpui_kit::AnyElement> = Vec::with_capacity(task.steps.len());
         for step in &task.steps {
@@ -622,23 +583,24 @@ impl KanbanAppView {
                                                 )
                                                 .child(pills),
                                         )
-                                        .child(flat_divider(pal))
                                     })
-                                    .child(
-                                        v_flex()
-                                            .w_full()
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(
-                                                        crate::typography::TYPE_CAPTION,
-                                                    ))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_secondary)
-                                                    .child(i18n::tr_zh("全局看板状态")),
-                                            )
-                                            .child(global_pills_el),
-                                    ),
+                                    .when_some(global_pills_el, |card, pills| {
+                                        card.child(
+                                            v_flex()
+                                                .w_full()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(crate::typography::fpx(
+                                                            crate::typography::TYPE_CAPTION,
+                                                        ))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_secondary)
+                                                        .child(i18n::tr_zh("全局看板状态")),
+                                                )
+                                                .child(pills),
+                                        )
+                                    }),
                             )
                             // 3. 所属项目清单
                             .child(
@@ -659,7 +621,75 @@ impl KanbanAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh("所属项目清单")),
                                     )
-                                    .child(h_dir().w_full().gap(px(5.0)).flex_wrap().children(list_pills)),
+                                    .child(
+                                        h_dir()
+                                            .id("kb-det-list-select")
+                                            .w_full()
+                                            .h(px(34.0))
+                                            .px(px(10.0))
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .justify_between()
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.window_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, window, cx| {
+                                                        let ax: f32 = ev.position.x.into();
+                                                        let ay: f32 = ev.position.y.into();
+                                                        this.popover =
+                                                            KanbanPopover::DetailListMenu {
+                                                                task_id: tid_list_select.clone(),
+                                                                anchor: (ax, ay),
+                                                            };
+                                                        this.release_input_focus(window, cx);
+                                                        cx.notify();
+                                                    },
+                                                ),
+                                            )
+                                            .child(
+                                                h_dir()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .child(if let Some(hex) = current_list_hex {
+                                                        div()
+                                                            .size(px(8.0))
+                                                            .flex_shrink_0()
+                                                            .rounded(px(99.0))
+                                                            .bg(hex_alpha(hex, 0xFF))
+                                                            .into_any_element()
+                                                    } else {
+                                                        lucide_svg("layers", 13.0)
+                                                            .flex_shrink_0()
+                                                            .text_color(pal.text_secondary)
+                                                            .into_any_element()
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(crate::typography::fpx(
+                                                                crate::typography::TYPE_CAPTION,
+                                                            ))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_primary)
+                                                            .child(current_list_name),
+                                                    ),
+                                            )
+                                            .child(
+                                                lucide_svg("chevron-down", 13.0)
+                                                    .flex_shrink_0()
+                                                    .text_color(pal.text_muted),
+                                            ),
+                                    ),
                             )
                             // 4. 截止日期快捷设置 + 跟进人
                             .child(
@@ -787,45 +817,76 @@ impl KanbanAppView {
                                     )
                                     .child(
                                         h_dir()
+                                            .id("kb-det-due-picker")
                                             .w_full()
-                                            .gap(px(6.0))
+                                            .h(px(32.0))
+                                            .px(px(10.0))
+                                            .gap(px(8.0))
                                             .items_center()
-                                            .child(
-                                                lucide_svg("calendar", 13.5)
-                                                    .flex_shrink_0()
-                                                    .text_color(pal.text_muted),
+                                            .justify_between()
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.window_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this,
+                                                          ev: &MouseDownEvent,
+                                                          window,
+                                                          cx| {
+                                                        let ax: f32 = ev.position.x.into();
+                                                        let ay: f32 = ev.position.y.into();
+                                                        this.popover =
+                                                            KanbanPopover::DetailDueDateCalendar {
+                                                                task_id: tid_due_cal.clone(),
+                                                                anchor: (ax, ay),
+                                                                year: due_open_y,
+                                                                month: due_open_m,
+                                                            };
+                                                        this.release_input_focus(window, cx);
+                                                        cx.notify();
+                                                    },
+                                                ),
                                             )
                                             .child(
-                                                div()
+                                                h_dir()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .h(px(28.0))
-                                                    .px(px(8.0))
-                                                    .rounded(px(R_CONTROL))
-                                                    .bg(pal.window_bg)
-                                                    .border_1()
-                                                    .border_color(pal.border_hairline)
-                                                    .flex()
+                                                    .gap(px(7.0))
                                                     .items_center()
                                                     .child(
-                                                        div().flex_1().min_w_0().child(
-                                                            Input::new(&self.detail_due_date_input)
-                                                                .appearance(false),
-                                                        ),
+                                                        lucide_svg("calendar", 13.5)
+                                                            .flex_shrink_0()
+                                                            .text_color(pal.text_muted),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(crate::typography::fpx(
+                                                                crate::typography::TYPE_CAPTION,
+                                                            ))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(if due_label.is_empty() {
+                                                                pal.text_secondary
+                                                            } else {
+                                                                pal.text_primary
+                                                            })
+                                                            .child(if due_label.is_empty() {
+                                                                i18n::tr_zh("选择截止日期")
+                                                            } else {
+                                                                SharedString::from(due_label.clone())
+                                                            }),
                                                     ),
                                             )
                                             .child(
-                                                Button::new("kb-due-custom-apply")
-                                                    .outline()
-                                                    .h(px(28.0))
-                                                    .px(px(8.0))
-                                                    .text_size(crate::typography::fpx(
-                                                        crate::typography::TYPE_CAPTION,
-                                                    ))
-                                                    .label(i18n::tr_zh("应用"))
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.apply_detail_custom_due_date(window, cx);
-                                                    })),
+                                                lucide_svg("chevron-down", 13.0)
+                                                    .flex_shrink_0()
+                                                    .text_color(pal.text_muted),
                                             ),
                                     )
                                     .child(flat_divider(pal))

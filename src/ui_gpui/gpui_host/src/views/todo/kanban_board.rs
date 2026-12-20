@@ -845,25 +845,13 @@ impl KanbanAppView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(if is_done_col {
-                            div()
-                                .size(px(18.0))
-                                .rounded(px(99.0))
-                                .bg(hex_alpha(color_hex, if pal.dark { 0x33 } else { 0x1F }))
-                                .border_1()
-                                .border_color(dot_color)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(lucide_svg("check", 10.5).text_color(dot_color))
-                                .into_any_element()
-                        } else {
+                        .child(
                             div()
                                 .size(px(9.0))
                                 .rounded(px(99.0))
                                 .bg(dot_color)
-                                .into_any_element()
-                        }),
+                                .into_any_element(),
+                        ),
                 )
                 // 竖排显示折叠列标题（统一基线对齐，过长自动截断并保留完整悬停提示）
                 .child({

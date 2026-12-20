@@ -17,6 +17,20 @@ use tools3000_ipc_client::{
 
 use crate::window_shell::GpuiHostDiagnostics;
 
+/// 父进程经命名管道发往 GPUI 宿主的全部命令目标；`kanban` 缺失会使热键/托盘/超级面板
+/// 通过 C++ `sendCommand("kanban", "show")` 发出的看板工作台呼出命令被静默丢弃。
+const HOST_PIPE_TARGETS: &[&str] = &[
+    "settings",
+    "search",
+    "todo",
+    "kanban",
+    "tray",
+    "superpanel",
+    "quicklook",
+    "translator",
+    "*",
+];
+
 #[derive(Debug, Clone)]
 pub struct TrayAnchorSpec {
     pub anchor_x: i32,
@@ -465,17 +479,8 @@ pub fn try_connect_parent_pipe(diag: &GpuiHostDiagnostics) -> bool {
         return false;
     };
 
-    for target in [
-        "settings",
-        "search",
-        "todo",
-        "tray",
-        "superpanel",
-        "quicklook",
-        "translator",
-        "*",
-    ] {
-        register_target_handler(target, Arc::new(handle_envelope));
+    for target in HOST_PIPE_TARGETS {
+        register_target_handler(*target, Arc::new(handle_envelope));
     }
 
     let hello = json!({
@@ -758,5 +763,31 @@ mod tests {
             rx.try_recv().expect("expected QuickAddTodo"),
             HostUiCommand::QuickAddTodo { .. }
         ));
+    }
+
+    #[test]
+    fn kanban_pipe_target_is_registered_and_show_routes_to_host_command() {
+        assert!(HOST_PIPE_TARGETS.contains(&"kanban"));
+        let _guard = TEST_CHAN_LOCK.lock().unwrap();
+        let rx = init_command_channel();
+        while rx.try_recv().is_ok() {}
+
+        register_target_handler("kanban", Arc::new(handle_envelope));
+        assert!(tools3000_ipc_client::dispatch_inbound_envelope(
+            HostEnvelope {
+                id: 0,
+                kind: "cmd".into(),
+                target: "kanban".into(),
+                method: "show".into(),
+                payload: json!({ "boardId": "global_board", "taskId": "task_1" }),
+            }
+        ));
+        match rx.try_recv().expect("expected ShowKanban") {
+            HostUiCommand::ShowKanban { board_id, task_id } => {
+                assert_eq!(board_id.as_deref(), Some("global_board"));
+                assert_eq!(task_id.as_deref(), Some("task_1"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

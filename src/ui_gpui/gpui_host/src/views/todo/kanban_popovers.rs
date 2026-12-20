@@ -6,6 +6,7 @@
 //   - AddTargetProjectMenu : 全局看板底部新建任务目标项目选择器
 // ─────────────────────────────────────────────────────────────────────────────
 
+use chrono::Local;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::v_flex;
@@ -15,12 +16,13 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use tools3000_todo_engine::{
-    resolve_effective_status_id, KanbanStatusKind, LIST_GLOBAL_BOARD, LIST_TASKS,
+    build_month_calendar, offset_iso_date, resolve_effective_status_id, today_iso_date,
+    KanbanStatusKind, LIST_GLOBAL_BOARD, LIST_TASKS,
 };
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{push_host_command, HostUiCommand};
-use crate::i18n::{self, h_dir};
+use crate::i18n::{self, h_dir, icon_chevron_back, icon_chevron_forward};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, floating_shadows, BTN_H_COMPACT, R_CARD, R_CONTROL};
 
@@ -28,6 +30,7 @@ use super::kanban_window::{
     parse_hex_color_u32, status_color_hex, status_color_hex_string, KanbanAppView, KanbanPopover,
     KANBAN_STATUS_PALETTE,
 };
+use super::localized_weekday_single;
 
 fn kb_menu_row(
     id: &'static str,
@@ -143,6 +146,30 @@ impl KanbanAppView {
                     let body = self.render_target_project_menu_body(pal, cx);
                     (l, t, menu_w, body)
                 }
+                KanbanPopover::DetailListMenu { task_id, anchor } => {
+                    let menu_w = 236.0f32;
+                    let item_cnt = self.store.database().lists.len() + 1;
+                    let menu_h = (42.0 + item_cnt as f32 * 32.0).min(320.0);
+                    let l = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
+                    let t = anchor.1.clamp(42.0, (vh - menu_h - 14.0).max(42.0));
+                    let body = self.render_detail_list_menu_body(task_id, pal, cx);
+                    (l, t, menu_w, body)
+                }
+                KanbanPopover::DetailDueDateCalendar {
+                    task_id,
+                    anchor,
+                    year,
+                    month,
+                } => {
+                    let menu_w = 296.0f32;
+                    let menu_h = 404.0f32;
+                    let l = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
+                    let t = (anchor.1 - menu_h - 6.0).clamp(42.0, (vh - menu_h - 14.0).max(42.0));
+                    let body = self.render_detail_due_date_calendar_body(
+                        task_id, *anchor, *year, *month, pal, cx,
+                    );
+                    (l, t, menu_w, body)
+                }
                 KanbanPopover::NewBoard { anchor, color } => {
                     let menu_w = 296.0f32;
                     let menu_h = 256.0f32;
@@ -197,9 +224,9 @@ impl KanbanAppView {
                         .top(px(top))
                         .w(px(width))
                         .rounded(px(R_CARD))
-                        .bg(pal.surface_elevated)
+                        .bg(pal.popover_bg)
                         .border_1()
-                        .border_color(pal.border_strong)
+                        .border_color(pal.overlay_border)
                         .shadow(floating_shadows(pal.dark))
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -780,35 +807,6 @@ impl KanbanAppView {
                     .flex_wrap()
                     .children(proj_pills),
             )
-            .child(div().my(px(3.0)).child(flat_divider(pal)))
-            .child(
-                div()
-                    .px(px(12.0))
-                    .pb(px(5.0))
-                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.text_muted)
-                    .child(i18n::tr_zh("项目颜色")),
-            )
-            .child(
-                h_dir()
-                    .px(px(12.0))
-                    .pb(px(6.0))
-                    .gap(px(8.0))
-                    .items_center()
-                    .children(board_color_dots),
-            )
-            .child(
-                div()
-                    .px(px(12.0))
-                    .pb(px(6.0))
-                    .child(self.render_custom_color_row(
-                        "kb-bmenu-custom-clr-apply",
-                        &list.color,
-                        pal,
-                        cx,
-                    )),
-            )
             .child(div().my(px(3.0)).child(flat_divider(pal)));
 
         if confirm_delete {
@@ -1212,6 +1210,460 @@ impl KanbanAppView {
                     .child(i18n::tr_zh("新建任务归属项目")),
             )
             .children(rows)
+            .into_any_element()
+    }
+
+    fn render_detail_list_menu_body(
+        &self,
+        task_id: &str,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let active_list = self
+            .store
+            .get_task(task_id)
+            .map(|t| t.list_id.clone())
+            .unwrap_or_default();
+        let lists = self.store.database().lists.clone();
+        let tid_inbox = task_id.to_string();
+        let inbox_selected = active_list == LIST_TASKS;
+
+        let mut rows: Vec<gpui_kit::AnyElement> = Vec::with_capacity(lists.len() + 1);
+        rows.push(
+            h_dir()
+                .id("kb-det-proj-inbox")
+                .h(px(32.0))
+                .px(px(12.0))
+                .gap(px(8.0))
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(|s| s.bg(pal.wash_strong))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !inbox_selected {
+                        if let Err(e) = this.store.move_task_to_list(&tid_inbox, LIST_TASKS) {
+                            this.report_store_error(&e);
+                        } else {
+                            this.notify_peer_todo_window();
+                        }
+                    }
+                    this.popover = KanbanPopover::None;
+                    cx.notify();
+                }))
+                .child(
+                    h_dir()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(7.0))
+                        .items_center()
+                        .child(lucide_svg("layers", 13.0).text_color(pal.text_secondary))
+                        .child(
+                            div()
+                                .text_size(crate::typography::fpx(
+                                    crate::typography::TYPE_CAPTION,
+                                ))
+                                .font_weight(if inbox_selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(pal.text_primary)
+                                .child(i18n::tr_zh("收集箱")),
+                        ),
+                )
+                .when(inbox_selected, |r| {
+                    r.child(lucide_svg("check", 12.5).text_color(pal.accent_text))
+                })
+                .into_any_element(),
+        );
+
+        for list in lists {
+            let selected = active_list == list.id;
+            let not_current = !selected;
+            let tid = task_id.to_string();
+            let lid = list.id.clone();
+            let dot_hex = status_color_hex(&list.color);
+            rows.push(
+                h_dir()
+                    .id(SharedString::from(format!("kb-det-proj-{}", list.id)))
+                    .h(px(32.0))
+                    .px(px(12.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(pal.wash_strong))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if not_current {
+                            if let Err(e) = this.store.move_task_to_list(&tid, &lid) {
+                                this.report_store_error(&e);
+                            } else {
+                                this.notify_peer_todo_window();
+                            }
+                        }
+                        this.popover = KanbanPopover::None;
+                        cx.notify();
+                    }))
+                    .child(
+                        h_dir()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(7.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(8.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(99.0))
+                                    .bg(hex_alpha(dot_hex, 0xFF)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(pal.text_primary)
+                                    .truncate()
+                                    .child(list.name),
+                            ),
+                    )
+                    .when(selected, |r| {
+                        r.child(lucide_svg("check", 12.5).text_color(pal.accent_text))
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        v_flex()
+            .py(px(5.0))
+            .max_h(px(310.0))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_detail_due_date_calendar_body(
+        &self,
+        task_id: &str,
+        anchor: (f32, f32),
+        year: i32,
+        month: u32,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let selected_due = self
+            .store
+            .get_task(task_id)
+            .map(|t| t.due_date.clone())
+            .unwrap_or_default();
+        let today = Local::now().date_naive();
+        let cells = build_month_calendar(year, month, today);
+        let (prev_y, prev_m) = if month <= 1 {
+            (year - 1, 12)
+        } else {
+            (year, month - 1)
+        };
+        let (next_y, next_m) = if month >= 12 {
+            (year + 1, 1)
+        } else {
+            (year, month + 1)
+        };
+        let year_str = year.to_string();
+        let month_str = format!("{month:02}");
+
+        let apply_due_btn =
+            |id: &'static str, lbl: SharedString, iso: String, cx: &mut Context<Self>| {
+                let tid = task_id.to_string();
+                Button::new(id)
+                    .outline()
+                    .flex_1()
+                    .h(px(BTN_H_COMPACT))
+                    .px(px(6.0))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .label(lbl)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(e) =
+                            this.store
+                                .update_task_details(&tid, None, None, Some(&iso), None)
+                        {
+                            this.report_store_error(&e);
+                        } else {
+                            this.notify_peer_todo_window();
+                        }
+                        this.popover = KanbanPopover::None;
+                        cx.notify();
+                    }))
+            };
+
+        let tid_prev = task_id.to_string();
+        let tid_next = task_id.to_string();
+
+        v_flex()
+            .w_full()
+            .child(
+                h_dir()
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        h_dir()
+                            .gap(px(7.0))
+                            .items_center()
+                            .child(lucide_svg("calendar", 14.0).text_color(pal.accent_text))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_BODY,
+                                    ))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(i18n::tr_zh("选择截止日期")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("kb-cal-close")
+                            .size(px(24.0))
+                            .rounded(px(R_CONTROL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.popover = KanbanPopover::None;
+                                cx.notify();
+                            }))
+                            .child(lucide_svg("x", 13.0).text_color(pal.text_muted)),
+                    ),
+            )
+            .child(flat_divider(pal))
+            .child(
+                v_flex()
+                    .p(px(10.0))
+                    .gap(px(9.0))
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(5.0))
+                            .child(apply_due_btn(
+                                "kb-cal-today",
+                                i18n::tr_zh("今天"),
+                                today_iso_date(),
+                                cx,
+                            ))
+                            .child(apply_due_btn(
+                                "kb-cal-tmr",
+                                i18n::tr_zh("明天"),
+                                offset_iso_date(1),
+                                cx,
+                            ))
+                            .child(apply_due_btn(
+                                "kb-cal-week",
+                                i18n::tr_zh("下周"),
+                                offset_iso_date(7),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .px(px(2.0))
+                            .child(
+                                div()
+                                    .id("kb-cal-prev-month")
+                                    .size(px(24.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.popover = KanbanPopover::DetailDueDateCalendar {
+                                            task_id: tid_prev.clone(),
+                                            anchor,
+                                            year: prev_y,
+                                            month: prev_m,
+                                        };
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        lucide_svg(icon_chevron_back(), 14.0)
+                                            .text_color(pal.text_secondary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_center()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_BODY,
+                                    ))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(i18n::tr_zh_fmt(
+                                        "{{year}} 年 {{month}} 月",
+                                        &[("year", &year_str), ("month", &month_str)],
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("kb-cal-next-month")
+                                    .size(px(24.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.popover = KanbanPopover::DetailDueDateCalendar {
+                                            task_id: tid_next.clone(),
+                                            anchor,
+                                            year: next_y,
+                                            month: next_m,
+                                        };
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        lucide_svg(icon_chevron_forward(), 14.0)
+                                            .text_color(pal.text_secondary),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .justify_between()
+                            .children((1u8..=7u8).map(|d| {
+                                div()
+                                    .w(px(36.0))
+                                    .text_center()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_muted)
+                                    .overflow_x_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(localized_weekday_single(d))
+                            })),
+                    )
+                    .child(
+                        v_flex().gap(px(2.0)).children((0..6).map(|row| {
+                            h_dir().w_full().justify_between().children((0..7).map(|col| {
+                                let cell = &cells[row * 7 + col];
+                                let is_selected = cell.iso == selected_due;
+                                let iso_click = cell.iso.clone();
+                                let tid_cell = task_id.to_string();
+                                div()
+                                    .id(SharedString::from(format!("kb-cal-d-{}", cell.iso)))
+                                    .w(px(36.0))
+                                    .h(px(28.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .bg(if is_selected {
+                                        pal.accent
+                                    } else if cell.is_today {
+                                        hex_alpha(0x2563EB, if pal.dark { 0x26 } else { 0x12 })
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .border_1()
+                                    .border_color(if cell.is_today && !is_selected {
+                                        pal.accent
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .hover(|s| {
+                                        s.bg(if is_selected {
+                                            pal.accent
+                                        } else {
+                                            pal.wash_strong
+                                        })
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Err(e) = this.store.update_task_details(
+                                            &tid_cell,
+                                            None,
+                                            None,
+                                            Some(&iso_click),
+                                            None,
+                                        ) {
+                                            this.report_store_error(&e);
+                                        } else {
+                                            this.notify_peer_todo_window();
+                                        }
+                                        this.popover = KanbanPopover::None;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_CAPTION,
+                                            ))
+                                            .font_weight(if is_selected || cell.is_today {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if is_selected {
+                                                pal.on_accent
+                                            } else if !cell.in_current_month {
+                                                pal.text_muted
+                                            } else {
+                                                pal.text_primary
+                                            })
+                                            .child(cell.day.to_string()),
+                                    )
+                            }))
+                        })),
+                    )
+                    .child(flat_divider(pal))
+                    .child({
+                        let tid_clear = task_id.to_string();
+                        Button::new("kb-cal-clear")
+                            .ghost()
+                            .w_full()
+                            .h(px(BTN_H_COMPACT))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .label(i18n::tr_zh("清除截止日期"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Err(e) = this.store.update_task_details(
+                                    &tid_clear,
+                                    None,
+                                    None,
+                                    Some(""),
+                                    None,
+                                ) {
+                                    this.report_store_error(&e);
+                                } else {
+                                    this.notify_peer_todo_window();
+                                }
+                                this.popover = KanbanPopover::None;
+                                cx.notify();
+                            }))
+                    }),
+            )
             .into_any_element()
     }
 

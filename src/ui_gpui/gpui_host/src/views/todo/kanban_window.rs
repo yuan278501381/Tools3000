@@ -158,6 +158,16 @@ pub(super) enum KanbanPopover {
     AddTargetProjectMenu {
         anchor: (f32, f32),
     },
+    DetailListMenu {
+        task_id: String,
+        anchor: (f32, f32),
+    },
+    DetailDueDateCalendar {
+        task_id: String,
+        anchor: (f32, f32),
+        year: i32,
+        month: u32,
+    },
     NewBoard {
         anchor: (f32, f32),
         color: String,
@@ -1095,13 +1105,22 @@ impl KanbanAppView {
             in_my_day: false,
             important: false,
             due_date: String::new(),
+            reminder_at: String::new(),
+            assignee: String::new(),
             note: String::new(),
             attached_path: String::new(),
             source_app: "Tools3000 Kanban".to_string(),
         };
         match self.store.add_task(params) {
             Ok(task) => {
-                if let Some(target_status) = self.add_target_status_id.take() {
+                let target_status = self.add_target_status_id.take().or_else(|| {
+                    self.store
+                        .board_statuses(&self.active_board)
+                        .into_iter()
+                        .next()
+                        .map(|s| s.id)
+                });
+                if let Some(target_status) = target_status {
                     if let Err(e) = self.store.set_task_board_status(
                         &task.id,
                         &self.active_board,
@@ -1275,6 +1294,8 @@ impl KanbanAppView {
             | KanbanPopover::CardMenu { anchor, .. }
             | KanbanPopover::BoardMenu { anchor, .. }
             | KanbanPopover::AddTargetProjectMenu { anchor }
+            | KanbanPopover::DetailListMenu { anchor, .. }
+            | KanbanPopover::DetailDueDateCalendar { anchor, .. }
             | KanbanPopover::NewBoard { anchor, .. }
             | KanbanPopover::EditBoard { anchor, .. } => Some(*anchor),
             KanbanPopover::None => None,
@@ -1533,7 +1554,7 @@ impl KanbanAppView {
             .flex_shrink_0()
             .h_full()
             .min_h_0()
-            .bg(pal.surface_bg)
+            .bg(pal.sidebar_bg)
             .when(!rtl, |d| d.border_r_1().border_color(pal.border_hairline))
             .when(rtl, |d| d.border_l_1().border_color(pal.border_hairline))
             // 1. 顶部全局看板入口
@@ -2371,7 +2392,7 @@ impl Render for KanbanAppView {
                                 h_dir()
                                     .gap(px(4.0))
                                     .items_center()
-                                    .child(kbd_combo_compact(&["Ctrl", "F"], pal))
+                                    .child(kbd_combo_compact("Ctrl+F", pal))
                                     .child(
                                         div()
                                             .text_size(crate::typography::fpx(

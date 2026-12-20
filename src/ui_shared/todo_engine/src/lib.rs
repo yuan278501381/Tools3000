@@ -793,12 +793,13 @@ mod tests {
             .set_task_board_status(&task.id, &list.id, &added.id)
             .unwrap();
 
-        // 左移一位：默认 [todo, doing, done] + added 末尾 → 移到索引 2（doing 前）
+        // 左移一位：默认 [backlog, todo, doing, done] + added 末尾 → 移到索引 3（done 前）
         let reordered = store.move_kanban_status(&list.id, &added.id, -1).unwrap();
         let ids: Vec<&str> = reordered.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
+                KANBAN_STATUS_BACKLOG_ID,
                 KANBAN_STATUS_TODO_ID,
                 KANBAN_STATUS_DOING_ID,
                 added.id.as_str(),
