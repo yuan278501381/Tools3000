@@ -4344,7 +4344,11 @@ void GestureEngine::executeActionInternal(
 
     HWND keyTarget = nullptr;
     const auto targetMode = m_targetMode.load(std::memory_order_acquire);
-    if (targetMode == GestureTargetMode::Foreground) {
+    if (isEdgeTriggered) {
+        // Issue #359: 屏幕边缘手势优先作用于当前前台窗口，绝不按屏幕边缘 0px 坐标激活背后全屏窗口破坏层叠
+        keyTarget = static_cast<HWND>(resolveGestureKeyTarget(
+            previousForeground, startWindow, nullptr));
+    } else if (targetMode == GestureTargetMode::Foreground) {
         keyTarget = static_cast<HWND>(resolveGestureKeyTarget(
             previousForeground, nullptr, nullptr));
     } else {
@@ -4399,14 +4403,15 @@ void GestureEngine::executeActionInternal(
     if (gestureActionNeedsInputThread(action.type)) {
         GestureAction act = action;
         const std::string traceId = m_gestureTraceId;
-        auto selectAndRun = [this, act, startPt, endPt, keyTarget, previousForeground, targetMode](bool onInputThread) {
+        auto selectAndRun = [this, act, startPt, endPt, keyTarget, previousForeground, targetMode, isEdgeTriggered](bool onInputThread) {
             GestureTrailOverlay::instance().yieldZOrderForInput();
             HWND underStart = static_cast<HWND>(
                 windowFromPointSkippingGestureOverlay(startPt.x, startPt.y));
             HWND underEnd = static_cast<HWND>(
                 windowFromPointSkippingGestureOverlay(endPt.x, endPt.y));
-            const int slot = pickGestureTargetSlot(
+            const int slot = pickEffectiveGestureTargetSlot(
                 targetMode,
+                isEdgeTriggered,
                 underStart != nullptr,
                 underEnd != nullptr,
                 previousForeground != nullptr);

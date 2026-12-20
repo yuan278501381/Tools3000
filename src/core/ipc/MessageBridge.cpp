@@ -581,6 +581,7 @@ std::chrono::steady_clock::duration asyncJobTimeoutForMethod(std::string_view me
         method == "backup.backupNow" ||
         method == "backup.restoreSnapshot" ||
         method == "search.browseExcludeDirectory" ||
+        method == "search.browseLocalLaunchTarget" ||
         method == "system.browseFileLocksmithTarget" ||
         method == "app.exportLogs" ||
         method == "capture.saveHistoryItemAs" ||
@@ -1199,6 +1200,7 @@ void MessageBridge::registerBuiltinHandlers() {
              "windowManager.browseFolder",
              "windowManager.browseExecutable",
              "search.browseFolder",
+             "search.browseLocalLaunchTarget",
              "general.getFileManagerConfig",
              "general.updateFileManagerConfig",
              "general.browseFileManagerExe",

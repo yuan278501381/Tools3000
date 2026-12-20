@@ -7,6 +7,7 @@
 #include "capture/PinContextMenuModel.h"
 #include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
+#include "core/utils/WinUtils.h"
 #include "core/translate/TranslationService.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
@@ -398,6 +399,21 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         data.items.push_back(std::move(gifItem));
     }
     {
+        PinMenuItem noteItem;
+        noteItem.icon = CaptureIconId::ToolPen;
+        noteItem.label = snap.noteUtf8.empty()
+            ? tools3000::core::trWCstrFor(zh, L"添加备注...", L"Add Note...")
+            : tools3000::core::trWCstrFor(zh, L"编辑备注...", L"Edit Note...");
+        if (!snap.noteUtf8.empty()) {
+            std::wstring noteW = tools3000::core::WinUtils::utf8ToWstring(snap.noteUtf8);
+            if (noteW.size() > 12) noteW = noteW.substr(0, 12) + L"…";
+            noteItem.statusBadge = std::move(noteW);
+        }
+        noteItem.shortcutText = L"F2";
+        noteItem.command = {PinMenuAction::EditNote, 0};
+        data.items.push_back(std::move(noteItem));
+    }
+    {
         PinMenuItem foldItem;
         foldItem.icon = CaptureIconId::ActionFold;
         foldItem.isChecked = snap.isFolded;
@@ -719,6 +735,14 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         arrangeAll.command = {PinMenuAction::ArrangeAllPins, 0};
         multiParent.submenu.push_back(std::move(arrangeAll));
 
+        if (snap.totalPinCount >= 2) {
+            PinMenuItem mergeCollage;
+            mergeCollage.icon = CaptureIconId::ActionArrangeGrid;
+            mergeCollage.label = tools3000::core::trWCstrFor(zh, L"合并全部贴图为拼图...", L"Merge Pins into Collage...");
+            mergeCollage.command = {PinMenuAction::MergeAllPinsToCollage, 0};
+            multiParent.submenu.push_back(std::move(mergeCollage));
+        }
+
         PinMenuItem undoClose;
         undoClose.icon = CaptureIconId::ActionUndo;
         undoClose.label = tools3000::core::trWCstrFor(zh, L"恢复最近关闭的贴图", L"Restore Last Closed Pin");
@@ -838,6 +862,7 @@ PinMenuCommand PinContextMenuBuilder::resolveDirectKeyShortcut(WPARAM vk,
 
     if (!ctrl && !alt) {
         switch (vk) {
+            case VK_F2: return !shift ? PinMenuCommand{PinMenuAction::EditNote, 0} : PinMenuCommand{};
             case 'E': return {PinMenuAction::EditMarkup, 0};
             case 'M': return {PinMenuAction::ToggleFold, 0};
             case 'T':

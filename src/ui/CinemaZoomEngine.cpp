@@ -106,6 +106,17 @@ CinemaZoomEngine::ViewportOrigin CinemaZoomEngine::computeZoomViewportOrigin(
     };
 }
 
+RECT CinemaZoomEngine::computeZoomVisibleViewportRect(
+    int originX, int originY, float zoomLevel,
+    int primaryW, int primaryH) noexcept {
+    const float z = (std::max)(1.0f, zoomLevel);
+    const int safeW = (std::max)(1, primaryW);
+    const int safeH = (std::max)(1, primaryH);
+    const int viewW = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(safeW) / static_cast<double>(z))));
+    const int viewH = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(safeH) / static_cast<double>(z))));
+    return RECT{originX, originY, originX + viewW, originY + viewH};
+}
+
 std::pair<double, double> CinemaZoomEngine::applyCursorDeadzone(
     double currentCenterX, double currentCenterY,
     double cursorX, double cursorY,
@@ -327,10 +338,32 @@ void CinemaZoomEngine::resetZoomToConfigured() {
 
 void CinemaZoomEngine::notifyCursorMoved() noexcept {
     if (!m_active.load(std::memory_order_relaxed)) return;
+    if (m_followCursorPaused.load(std::memory_order_acquire)) return;
     if (m_isSettled.load(std::memory_order_acquire)) {
         m_cursorMovedWake.store(true, std::memory_order_release);
         m_cv.notify_one();
     }
+}
+
+void CinemaZoomEngine::setFollowCursorPaused(bool paused) noexcept {
+    const bool prev = m_followCursorPaused.exchange(paused, std::memory_order_acq_rel);
+    if (prev && !paused && m_active.load(std::memory_order_acquire)) {
+        m_cursorMovedWake.store(true, std::memory_order_release);
+        m_cv.notify_one();
+    }
+}
+
+bool CinemaZoomEngine::isFollowCursorPaused() const noexcept {
+    return m_followCursorPaused.load(std::memory_order_acquire);
+}
+
+bool CinemaZoomEngine::getCurrentVisibleViewport(RECT& outRect, float& outZoom) const noexcept {
+    if (!m_active.load(std::memory_order_acquire)) return false;
+    std::lock_guard lock(m_viewportMutex);
+    if (!m_hasVisibleViewport || m_visibleZoom <= 1.01f) return false;
+    outRect = m_visibleViewport;
+    outZoom = m_visibleZoom;
+    return true;
 }
 
 bool CinemaZoomEngine::isActive() const noexcept {
@@ -375,6 +408,14 @@ void CinemaZoomEngine::shutdown() {
             m_magSetFullscreenTransform(1.0f, 0, 0);
         }
     }
+
+    {
+        std::lock_guard vLock(m_viewportMutex);
+        m_visibleViewport = RECT{};
+        m_visibleZoom = 1.0f;
+        m_hasVisibleViewport = false;
+    }
+    m_followCursorPaused.store(false, std::memory_order_release);
 
     {
         std::lock_guard lock(m_mutex);
@@ -466,8 +507,9 @@ void CinemaZoomEngine::workerLoop(POINT anchorPt, std::string traceId) {
         const bool zoomingOut = (phase == Phase::ZoomingOut);
         const double zoomOmega = zoomingOut ? kZoomOutOmega : kZoomInOmega;
 
-        // 活跃期间跟踪光标位置并通过中心柔和死区平滑跟焦
-        if (!zoomingOut && followCursor) {
+        // 活跃期间跟踪光标位置并通过中心柔和死区平滑跟焦（落笔画圈/屏幕画图期间自动锁镜防抖）
+        const bool followNow = followCursor && !m_followCursorPaused.load(std::memory_order_acquire);
+        if (!zoomingOut && followNow) {
             POINT curPt{};
             if (GetCursorPos(&curPt)) {
                 const float refZoom = (std::max)(1.05f, static_cast<float>(zoomSpring.pos));
@@ -513,6 +555,12 @@ void CinemaZoomEngine::workerLoop(POINT anchorPt, std::string traceId) {
             lastAppliedZoom = curZoom;
             lastAppliedX = origin.x;
             lastAppliedY = origin.y;
+            {
+                std::lock_guard vLock(m_viewportMutex);
+                m_visibleViewport = computeZoomVisibleViewportRect(origin.x, origin.y, curZoom, primaryW, primaryH);
+                m_visibleZoom = curZoom;
+                m_hasVisibleViewport = (curZoom > 1.01f);
+            }
         }
 
         // VSync 节拍同步：紧贴显示器刷新率 (60/120/144/240Hz) 零撕裂推进；
@@ -554,6 +602,14 @@ void CinemaZoomEngine::workerLoop(POINT anchorPt, std::string traceId) {
     if (m_magUninitialize) {
         m_magUninitialize();
     }
+
+    {
+        std::lock_guard vLock(m_viewportMutex);
+        m_visibleViewport = RECT{};
+        m_visibleZoom = 1.0f;
+        m_hasVisibleViewport = false;
+    }
+    m_followCursorPaused.store(false, std::memory_order_release);
 
     {
         std::lock_guard lock(m_mutex);

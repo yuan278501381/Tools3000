@@ -1908,7 +1908,7 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
             if (!mon) mon = tools3000::core::dpi::activeMonitor();
             const float scale = mon
                 ? tools3000::core::WinUtils::getUiScaleForMonitor(mon)
-                : tools3000::core::dpi::scaleForDpi(msg.value("dpi", 96u));
+                : tools3000::core::WinUtils::getUiScaleForDpi(msg.value("dpi", 96u));
             if (right - left >= 300 && bottom - top >= 240) {
                 auto s = mgr.getSettings();
                 const int dipW = std::clamp(
@@ -2246,18 +2246,24 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         const bool autoOcr = msg.value("autoOcr", false);
         const bool autoTranslate = msg.value("autoTranslate", false);
         const auto blobPath = mgr.resolveImageBlobPath(id);
+        const auto item = (id > 0) ? mgr.getItem(id) : nlohmann::json{};
+        const std::string itemNote = item.is_object() ? item.value("note", std::string{}) : std::string{};
+        const std::string itemHash = item.is_object() ? item.value("contentHash", std::string{}) : std::string{};
         std::error_code ec;
         if (!blobPath.empty() && std::filesystem::exists(blobPath, ec)) {
             if (!m_pinned) hide();
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
                 tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
                 autoOcr,
-                autoTranslate
+                autoTranslate,
+                false,
+                id,
+                itemNote,
+                itemHash
             });
             return;
         }
         if (action == "pinItem" && id > 0) {
-            const auto item = mgr.getItem(id);
             if (item.is_object()) {
                 const std::string kind = item.value("kind", "");
                 if (kind == "text" || kind == "color") {
@@ -2271,7 +2277,8 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
                     if (!fullText.empty()) {
                         if (!m_pinned) hide();
                         tools3000::core::EventBus::instance().publish(
-                            tools3000::core::ActionPinTextEvent{std::move(fullText)});
+                            tools3000::core::ActionPinTextEvent{
+                                std::move(fullText), id, itemNote, itemHash});
                     }
                 }
             }
@@ -2281,6 +2288,12 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
     if (action == "openImageViewer") {
         ClipboardHoverPreviewWindow::openImageBlobWithViewerPreference(
             msg.value("id", static_cast<uint64_t>(0)));
+        return;
+    }
+    if (action == "setItemNote") {
+        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
+        const std::string note = msg.value("note", std::string{});
+        (void)tools3000::clipboard::ClipboardManager::instance().setItemNote(id, note, /*broadcastSync=*/true);
         return;
     }
     if (action == "saveImageAs") {

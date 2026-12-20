@@ -365,7 +365,7 @@ impl MediaCache {
             worker,
             preview_gen,
             file_probe_gen,
-            max_thumbs: 72,
+            max_thumbs: 180,
         }
     }
 
@@ -374,7 +374,7 @@ impl MediaCache {
     }
 
     pub fn set_max_thumbs(&mut self, max_thumbs: usize) {
-        let clamped = max_thumbs.clamp(16, 192);
+        let clamped = max_thumbs.clamp(32, 256);
         self.max_thumbs = clamped;
         while self.thumb_lru.len() > self.max_thumbs {
             if let Some(oldest) = self.thumb_lru.pop_front() {

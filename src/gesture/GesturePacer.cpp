@@ -182,6 +182,7 @@ DisplayPacingInfo GesturePacer::queryMonitorHardware(HMONITOR hMon) const noexce
     info.refreshRateHz = clampedHz;
     info.framePeriodTicks = computeFramePeriodTicks(m_qpcFreq, info.refreshRateHz);
     info.framePeriodMs = computeFramePeriodMs(info.refreshRateHz);
+    // dpi-ssot: physical-coord (gesture stroke physical pixel pacing)
     info.dpiScale = tools3000::core::dpi::scaleForMonitor(hMon);
 
     return info;

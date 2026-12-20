@@ -45,6 +45,7 @@ extern "C" {
 #include "capture/HudAvoidanceEngine.h"
 #include "capture/CaptureOverlayFocusPolicy.h"
 #include "capture/PinFoldThumbnailPolicy.h"
+#include "capture/PinFileNamingPolicy.h"
 #include "capture/PinSpawnCalculator.h"
 #include "capture/PinPasteCoordinator.h"
 #include "capture/PinInputController.h"

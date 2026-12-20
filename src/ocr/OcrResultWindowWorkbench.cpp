@@ -1100,8 +1100,21 @@ void OcrResultWindow::setViewMode(OcrViewMode mode, bool persist) {
     m_canvasPanX = 0.0f;
     m_canvasPanY = 0.0f;
     if (m_hwnd && IsWindow(m_hwnd)) {
-        updatePlacement();
+        updatePlacement(/*isModeSwitch=*/true);
         if (IsWindowVisible(m_hwnd)) render();
+    }
+}
+
+void OcrResultWindow::resetSavedWindowSizeToAdaptive() {
+    tools3000::core::ConfigManager::instance().mergePatch(
+        {{"ocr", {{"resultWindowWidthDip", 0}, {"resultWindowHeightDip", 0}}}}, "/ocr");
+    updatePlacement(/*isModeSwitch=*/false);
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    setTransientNotice(
+        tools3000::core::trWCstrFor(zh, L"已恢复自适应窗口尺寸", L"Restored adaptive window size"),
+        CopyStateDurationMsWb);
+    if (m_hwnd && IsWindowVisible(m_hwnd)) {
+        render();
     }
 }
 
@@ -1157,7 +1170,7 @@ bool OcrResultWindow::triggerInWindowTranslate(const std::string& targetLangCode
                 }
                 if (m_viewMode == OcrViewMode::Text && hasWorkbenchImage()) {
                     m_viewMode = OcrViewMode::InPlace;
-                    updatePlacement();
+                    updatePlacement(/*isModeSwitch=*/true);
                 }
                 m_transientNotice = chinese ? L"原位翻译完成 (Tab 切原文)" : L"Translated (Tab: Original)";
                 m_transientNoticeUntil = GetTickCount64() + 2600ULL;
@@ -1192,7 +1205,7 @@ bool OcrResultWindow::toggleShowTranslated() {
     }
     if (m_showingTranslated && m_viewMode == OcrViewMode::Text && hasWorkbenchImage()) {
         m_viewMode = OcrViewMode::InPlace;
-        updatePlacement();
+        updatePlacement(/*isModeSwitch=*/true);
     }
     const bool zh = tools3000::core::isUiLanguageChinese();
     m_transientNotice = m_showingTranslated
@@ -1634,7 +1647,7 @@ bool OcrResultWindow::triggerVlmOcr(int vlmMode) {
                 clearSelection();
                 if (m_viewMode == OcrViewMode::InPlace) {
                     m_viewMode = OcrViewMode::Split;
-                    updatePlacement();
+                    updatePlacement(/*isModeSwitch=*/true);
                 } else {
                     rebuildTextLayout();
                 }

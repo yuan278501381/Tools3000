@@ -363,8 +363,7 @@ pub struct CloseImplodeSnapshot {
     pub start_cinema_dim: f32,
 }
 
-/// 进出幻灯片放映整屏双场景叠化快照（1:1 复刻原版 Picasa `1.00s` 熄灯叠化与 `0.30s` 亮灯叠化）：
-/// 记录离场场景的几何姿态，使常规带白框原位图与全屏纯黑满屏图实现精确光学线性交叉叠化 `lerp(Viewing, Slideshow, a)`
+/// 放映切换前的固定姿态，叠化过程中仅改变两个场景的混合权重。
 #[derive(Clone, Copy, Debug)]
 pub struct SlideshowPortalSnapshot {
     pub zoom: f32,

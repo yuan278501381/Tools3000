@@ -442,7 +442,7 @@ private:
         }
 
         HMONITOR mon = tools3000::core::dpi::monitorAtPoint(pt);
-        const float scale = tools3000::core::dpi::scaleForMonitor(mon);
+        const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
         const RECT work = tools3000::core::dpi::workArea(mon);
         const int sizePx = tools3000::core::dpi::scaleMetric(kIconSizeDip, scale);
         const int offsetPx = tools3000::core::dpi::scaleMetric(kIconOffsetDip, scale);

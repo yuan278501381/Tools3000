@@ -425,19 +425,23 @@ $ClipboardUiDllName = "Tools3000_ClipboardUi.dll"
 $CliProjectDir = Join-Path $ScriptDir "src\cli"
 $CliExeName = "tools3000-cli.exe"
 $ViewerRustTarget = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
-$ViewerTargetBinPath = Join-Path $ViewerProjectDir "target\$ViewerRustTarget\release\$ViewerExeName"
-$ViewerBinCandidates = @($ViewerTargetBinPath)
-$WindowKitTargetBinPath = Join-Path $WindowKitProjectDir "target\$ViewerRustTarget\release\$WindowKitExeName"
-$WindowKitBinCandidates = @($WindowKitTargetBinPath)
-$ClipboardUiTargetBinPath = Join-Path $ClipboardUiProjectDir "target\$ViewerRustTarget\release\$ClipboardUiDllName"
-$ClipboardUiBinCandidates = @($ClipboardUiTargetBinPath)
-$CliTargetBinPath = Join-Path $CliProjectDir "target\$ViewerRustTarget\release\$CliExeName"
-$CliBinCandidates = @($CliTargetBinPath)
-if ($Arch -eq "x64" -and -not $RequireSigning -and -not $RequirePublicTrust) {
-    $ViewerBinCandidates += (Join-Path $ViewerProjectDir "target\release\$ViewerExeName")
-    $WindowKitBinCandidates += (Join-Path $WindowKitProjectDir "target\release\$WindowKitExeName")
-    $ClipboardUiBinCandidates += (Join-Path $ClipboardUiProjectDir "target\release\$ClipboardUiDllName")
-    $CliBinCandidates += (Join-Path $CliProjectDir "target\release\$CliExeName")
+$HostArchLower = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64) { "arm64" } else { "x64" }
+$IsRustCrossCompile = ($Arch -ne $HostArchLower)
+# 统一仓库根 Cargo Workspace 输出目录：同构不传 --target 写入 target\release，交叉编译写入 target\<triple>\release
+$RootRustReleaseDir = if ($IsRustCrossCompile) {
+    Join-Path $ScriptDir "target\$ViewerRustTarget\release"
+} else {
+    Join-Path $ScriptDir "target\release"
+}
+$ViewerBinCandidates = @((Join-Path $RootRustReleaseDir $ViewerExeName))
+$WindowKitBinCandidates = @((Join-Path $RootRustReleaseDir $WindowKitExeName))
+$ClipboardUiBinCandidates = @((Join-Path $RootRustReleaseDir $ClipboardUiDllName))
+$CliBinCandidates = @((Join-Path $RootRustReleaseDir $CliExeName))
+if (-not $IsRustCrossCompile) {
+    $ViewerBinCandidates += (Join-Path $ScriptDir "target\$ViewerRustTarget\release\$ViewerExeName")
+    $WindowKitBinCandidates += (Join-Path $ScriptDir "target\$ViewerRustTarget\release\$WindowKitExeName")
+    $ClipboardUiBinCandidates += (Join-Path $ScriptDir "target\$ViewerRustTarget\release\$ClipboardUiDllName")
+    $CliBinCandidates += (Join-Path $ScriptDir "target\$ViewerRustTarget\release\$CliExeName")
 }
 
 $CargoCmd = Get-Command "cargo" -ErrorAction SilentlyContinue
@@ -602,30 +606,30 @@ if (-not (Test-Path -LiteralPath $BuiltExeCheck)) {
     $BuiltExeCheck = Join-Path $BuildDir "bin\Tools3000.exe"
 }
 
-$BuiltViewerExe = $ViewerBinCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$BuiltViewerExe = ($ViewerBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
 if (-not $BuiltViewerExe) {
-    throw "找不到编译后的 $ViewerExeName (架构: $Arch, 目标: $ViewerRustTarget)。请安装 Rust 工具链 (cargo) 后重试。"
+    throw "找不到编译后的 $ViewerExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
 }
 Assert-PeMachineArchitecture -FilePath $BuiltViewerExe -ExpectedArch $Arch
 
-$BuiltCliExe = $CliBinCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$BuiltCliExe = ($CliBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
 if (-not $BuiltCliExe) {
-    throw "找不到编译后的 $CliExeName (架构: $Arch, 目标: $ViewerRustTarget)。请安装 Rust 工具链 (cargo) 后重试。"
+    throw "找不到编译后的 $CliExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
 }
 Assert-PeMachineArchitecture -FilePath $BuiltCliExe -ExpectedArch $Arch
 
-$BuiltWindowKitExe = $WindowKitBinCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$BuiltWindowKitExe = ($WindowKitBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
 if (-not $BuiltWindowKitExe) {
-    throw "找不到编译后的 $WindowKitExeName (架构: $Arch, 目标: $ViewerRustTarget)。请安装 Rust 工具链 (cargo) 后重试。"
+    throw "找不到编译后的 $WindowKitExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
 }
 Assert-PeMachineArchitecture -FilePath $BuiltWindowKitExe -ExpectedArch $Arch
 if (Test-Path -LiteralPath $BuiltExeCheck) {
     Copy-Item -LiteralPath $BuiltWindowKitExe -Destination (Join-Path (Split-Path -Parent $BuiltExeCheck) $WindowKitExeName) -Force
 }
 
-$BuiltClipboardUiDll = $ClipboardUiBinCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$BuiltClipboardUiDll = ($ClipboardUiBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
 if (-not $BuiltClipboardUiDll) {
-    throw "找不到编译后的 $ClipboardUiDllName (架构: $Arch, 目标: $ViewerRustTarget)。请安装 Rust 工具链 (cargo) 后重试。"
+    throw "找不到编译后的 $ClipboardUiDllName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
 }
 Assert-PeMachineArchitecture -FilePath $BuiltClipboardUiDll -ExpectedArch $Arch
 if (Test-Path -LiteralPath $BuiltExeCheck) {
@@ -837,10 +841,11 @@ if (Test-Path $ExePath) {
 
     $GpuiHostExeName = "Tools3000_GpuiHost.exe"
     $GpuiHostCandidates = @(
-        (Join-Path $ScriptDir "src\ui_gpui\target\$ViewerRustTarget\release\$GpuiHostExeName"),
-        (Join-Path $ScriptDir "src\ui_gpui\target\release\$GpuiHostExeName"),
+        (Join-Path $RootRustReleaseDir $GpuiHostExeName),
+        (Join-Path $ScriptDir "target\$ViewerRustTarget\release\$GpuiHostExeName"),
+        (Join-Path $ScriptDir "target\release\$GpuiHostExeName"),
         (Join-Path $ExeDir $GpuiHostExeName)
-    )
+    ) | Select-Object -Unique
     # 严防历史产物逆向覆盖：在所有真实存在的候选产物中按 LastWriteTimeUtc 降序消费最新编译版本
     $BuiltGpuiHostItem = $GpuiHostCandidates |
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |

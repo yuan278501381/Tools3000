@@ -10,11 +10,13 @@
 //   - 启动自愈: 加载 todo.db.json 后重放 todo.wal.jsonl 中未压实事务，极端断电 0 丢失
 // ─────────────────────────────────────────────────────────────────────────────
 
+use crate::ledger::{attention_priority, recompute_task_rollup, task_needs_attention};
 use crate::model::{
-    extract_hashtags, normalize_line_breaks, now_unix_ms, now_utc_rfc3339, parse_reminder_unix_ms,
-    shift_reminder_for_next_due, today_iso_date, ListViewPref, RecurrenceRule, SmartCounts,
-    TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask,
-    LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    compute_between_position_key, extract_hashtags, normalize_line_breaks, now_unix_ms,
+    now_utc_rfc3339, parse_reminder_unix_ms, shift_reminder_for_next_due, today_iso_date,
+    ListViewPref, RecurrenceRule, SmartCounts, StepStatus, TodoAttachment, TodoDatabase, TodoList,
+    TodoListGroup, TodoSortBy, TodoStep, TodoTask, WorkState, LIST_ALL, LIST_ASSIGNED,
+    LIST_ATTENTION, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -357,7 +359,7 @@ pub(crate) fn next_unique_id(prefix: &str) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum WalRecord {
+pub(crate) enum WalRecord {
     UpsertGroup {
         group: TodoListGroup,
     },
@@ -398,6 +400,11 @@ pub struct QuickAddParams {
     pub in_my_day: bool,
     pub due_date: String,
     pub reminder_at: String,
+    pub recurrence: RecurrenceRule,
+    pub recurrence_interval: u32,
+    pub recurrence_weekdays: Vec<u8>,
+    pub extra_tags: Vec<String>,
+    pub steps: Vec<String>,
     pub assignee: String,
     pub attached_path: String,
     pub source_app: String,
@@ -701,7 +708,7 @@ impl TodoStore {
 
     /// 原子事务写入口：持锁 -> 检测外部磁盘变更并先重载合并 -> 在最新状态上执行变更 -> 落盘 WAL / 压实 -> 提交内存。
     /// 失败时绝不污染 `self.db`，根治跨进程 Lost Update 与内存/磁盘分裂。
-    fn with_write_tx<T>(
+    pub(crate) fn with_write_tx<T>(
         &mut self,
         op: impl FnOnce(&mut TodoDatabase) -> Result<(T, Vec<WalRecord>), String>,
     ) -> Result<T, String> {
@@ -848,20 +855,78 @@ impl TodoStore {
     }
 
     pub fn create_group(&mut self, name: &str) -> Result<TodoListGroup, String> {
+        self.create_group_after(name, None)
+    }
+
+    /// 在指定顶层清单或分组正下方新建分组（若锚点为空则落至末尾），保持与现有清单 100% 持久混排顺序
+    pub fn create_group_after(
+        &mut self,
+        name: &str,
+        after_anchor_id: Option<&str>,
+    ) -> Result<TodoListGroup, String> {
         let clean = name.trim();
         let resolved_name = if clean.is_empty() {
             "未命名的组".to_string()
         } else {
             clean.to_string()
         };
-        let group = TodoListGroup {
-            id: next_unique_id("grp"),
-            name: resolved_name,
-            position: now_utc_rfc3339(),
-            collapsed: false,
-            created_at: now_unix_ms(),
-        };
+        let created_at = now_unix_ms();
+        let fallback_pos = now_utc_rfc3339();
         self.with_write_tx(|db| {
+            // 收集所有顶层可见项（分组 + 未分组清单）的有效排序键，按与侧栏完全一致的顺序排列
+            let effective_key = |pos: &str, ts: i64| -> String {
+                if !pos.trim().is_empty() {
+                    pos.to_string()
+                } else {
+                    format!("{:020}", ts.max(0))
+                }
+            };
+            let mut top_keys: Vec<(String, String)> = Vec::new();
+            for g in &db.groups {
+                top_keys.push((g.id.clone(), effective_key(&g.position, g.created_at)));
+            }
+            for l in &db.lists {
+                if l.group_id.trim().is_empty() {
+                    top_keys.push((l.id.clone(), effective_key(&l.position, l.created_at)));
+                }
+            }
+            top_keys.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+            // 若传入的是某个分组内子清单，向上映射到其所属分组作为锚点
+            let resolved_anchor: Option<String> = after_anchor_id.and_then(|aid| {
+                if let Some(l) = db.lists.iter().find(|x| x.id == aid) {
+                    if !l.group_id.trim().is_empty() {
+                        return Some(l.group_id.clone());
+                    }
+                    return Some(l.id.clone());
+                }
+                if db.groups.iter().any(|g| g.id == aid) {
+                    return Some(aid.to_string());
+                }
+                None
+            });
+
+            let computed_pos = if let Some(anchor_id) = resolved_anchor {
+                if let Some(idx) = top_keys.iter().position(|(id, _)| id == &anchor_id) {
+                    let prev_key = top_keys[idx].1.as_str();
+                    let next_key = top_keys.get(idx + 1).map(|(_, k)| k.as_str());
+                    compute_between_position_key(prev_key, next_key)
+                } else {
+                    fallback_pos.clone()
+                }
+            } else if let Some((_, last_key)) = top_keys.last() {
+                compute_between_position_key(last_key, None)
+            } else {
+                fallback_pos.clone()
+            };
+
+            let group = TodoListGroup {
+                id: next_unique_id("grp"),
+                name: resolved_name,
+                position: computed_pos,
+                collapsed: false,
+                created_at,
+            };
             let rec = WalRecord::UpsertGroup {
                 group: group.clone(),
             };
@@ -993,6 +1058,8 @@ impl TodoStore {
                         id: next_unique_id("step"),
                         title: s.title,
                         completed: s.completed,
+                        status: if s.completed { StepStatus::Done } else { StepStatus::Todo },
+                        ..Default::default()
                     })
                     .collect();
                 let copied_atts = src
@@ -1149,7 +1216,7 @@ impl TodoStore {
         let (resolved_list, auto_my_day, auto_important) = match params.list_id.as_str() {
             "" | LIST_MY_DAY => (LIST_TASKS.to_string(), true, params.important),
             LIST_IMPORTANT => (LIST_TASKS.to_string(), params.in_my_day, true),
-            LIST_PLANNED | LIST_ASSIGNED | LIST_ALL | LIST_COMPLETED | LIST_TASKS => {
+            LIST_PLANNED | LIST_ASSIGNED | LIST_ATTENTION | LIST_ALL | LIST_COMPLETED | LIST_TASKS => {
                 (LIST_TASKS.to_string(), params.in_my_day, params.important)
             }
             custom => (custom.to_string(), params.in_my_day, params.important),
@@ -1171,6 +1238,33 @@ impl TodoStore {
             ));
         }
 
+        let mut tags = extract_hashtags(clean_title);
+        for extra in &params.extra_tags {
+            let clean = extra.trim().trim_start_matches('#');
+            if !clean.is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(clean)) {
+                tags.push(clean.to_string());
+            }
+        }
+        let steps: Vec<TodoStep> = params
+            .steps
+            .iter()
+            .filter_map(|s| {
+                let st = s.trim();
+                if st.is_empty() {
+                    None
+                } else {
+                    Some(TodoStep {
+                        id: next_unique_id("step"),
+                        title: st.to_string(),
+                        completed: false,
+                        status: StepStatus::Todo,
+                        status_summary: String::new(),
+                        updated_at: now,
+                    })
+                }
+            })
+            .collect();
+
         let task = TodoTask {
             id: next_unique_id("task"),
             list_id: resolved_list,
@@ -1183,12 +1277,12 @@ impl TodoStore {
             due_date,
             reminder_at: params.reminder_at.trim().to_string(),
             reminder_dismissed_at: String::new(),
-            recurrence: RecurrenceRule::None,
-            recurrence_interval: 1,
-            recurrence_weekdays: Vec::new(),
+            recurrence: params.recurrence,
+            recurrence_interval: params.recurrence_interval.max(1),
+            recurrence_weekdays: params.recurrence_weekdays,
             assignee: params.assignee.trim().to_string(),
-            steps: Vec::new(),
-            tags: extract_hashtags(clean_title),
+            steps,
+            tags,
             attached_path: params.attached_path,
             source_app: params.source_app,
             created_at: now,
@@ -1196,6 +1290,11 @@ impl TodoStore {
             completed_at: None,
             position: now_utc_rfc3339(),
             attachments,
+            work_state: WorkState::Todo,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         };
         self.with_write_tx(|db| {
             let rec = WalRecord::UpsertTask { task: task.clone() };
@@ -1217,6 +1316,7 @@ impl TodoStore {
             db.tasks[idx].completed = next_completed;
             db.tasks[idx].updated_at = now;
             db.tasks[idx].completed_at = if next_completed { Some(now) } else { None };
+            recompute_task_rollup(&mut db.tasks[idx]);
             let updated = db.tasks[idx].clone();
             let mut records = vec![WalRecord::UpsertTask {
                 task: updated.clone(),
@@ -1609,7 +1709,11 @@ impl TodoStore {
                 id: next_unique_id("step"),
                 title: clean_owned,
                 completed: false,
+                status: StepStatus::Todo,
+                status_summary: String::new(),
+                updated_at: now_unix_ms(),
             });
+            recompute_task_rollup(task);
             task.updated_at = now_unix_ms();
             let cloned = task.clone();
             Ok((
@@ -1627,8 +1731,50 @@ impl TodoStore {
                 return Ok((None, Vec::new()));
             };
             if let Some(step) = task.steps.iter_mut().find(|s| s.id == sid) {
+                let now = now_unix_ms();
                 step.completed = !step.completed;
-                task.updated_at = now_unix_ms();
+                step.status = if step.completed {
+                    StepStatus::Done
+                } else {
+                    StepStatus::Todo
+                };
+                step.updated_at = now;
+                recompute_task_rollup(task);
+                task.updated_at = now;
+                let cloned = task.clone();
+                return Ok((
+                    Some(cloned.clone()),
+                    vec![WalRecord::UpsertTask { task: cloned }],
+                ));
+            }
+            Ok((None, Vec::new()))
+        })
+    }
+
+    pub fn set_step_status(
+        &mut self,
+        task_id: &str,
+        step_id: &str,
+        status: StepStatus,
+        summary: Option<&str>,
+    ) -> Result<Option<TodoTask>, String> {
+        let tid = task_id.to_string();
+        let sid = step_id.to_string();
+        let summary_opt = summary.map(|s| normalize_line_breaks(s).trim().to_string());
+        self.with_write_tx(|db| {
+            let Some(task) = db.tasks.iter_mut().find(|t| t.id == tid) else {
+                return Ok((None, Vec::new()));
+            };
+            if let Some(step) = task.steps.iter_mut().find(|s| s.id == sid) {
+                let now = now_unix_ms();
+                step.status = status;
+                step.completed = status == StepStatus::Done;
+                if let Some(s) = summary_opt {
+                    step.status_summary = s;
+                }
+                step.updated_at = now;
+                recompute_task_rollup(task);
+                task.updated_at = now;
                 let cloned = task.clone();
                 return Ok((
                     Some(cloned.clone()),
@@ -1739,6 +1885,9 @@ impl TodoStore {
             if !t.assignee.trim().is_empty() {
                 counts.assigned += 1;
             }
+            if task_needs_attention(t) {
+                counts.attention += 1;
+            }
             if t.list_id == LIST_TASKS {
                 counts.tasks_inbox += 1;
             }
@@ -1778,6 +1927,7 @@ impl TodoStore {
                         LIST_IMPORTANT => t.important,
                         LIST_PLANNED => !t.due_date.is_empty(),
                         LIST_ASSIGNED => !t.assignee.trim().is_empty(),
+                        LIST_ATTENTION => task_needs_attention(t),
                         LIST_ALL => true,
                         LIST_COMPLETED => t.completed,
                         LIST_TASKS => t.list_id == LIST_TASKS,
@@ -1797,6 +1947,11 @@ impl TodoStore {
                     || t.steps
                         .iter()
                         .any(|s| s.title.to_ascii_lowercase().contains(&q))
+                    || t.ledger.iter().any(|l| {
+                        l.summary.to_ascii_lowercase().contains(&q)
+                            || l.detail.to_ascii_lowercase().contains(&q)
+                            || l.actor.to_ascii_lowercase().contains(&q)
+                    })
                     || t.attachments
                         .iter()
                         .any(|att| att.name.to_ascii_lowercase().contains(&q))
@@ -1810,6 +1965,7 @@ impl TodoStore {
             (TodoSortBy::Default, false)
         };
         let planned_mode = view_id == LIST_PLANNED && q.is_empty();
+        let attention_mode = view_id == LIST_ATTENTION && q.is_empty();
 
         out.sort_by(|a, b| {
             let cmp_pos_desc = || {
@@ -1834,7 +1990,12 @@ impl TodoStore {
 
             let primary = match sort_by {
                 TodoSortBy::Default => {
-                    if planned_mode {
+                    if attention_mode {
+                        attention_priority(b)
+                            .cmp(&attention_priority(a))
+                            .then_with(|| b.last_report_at.cmp(&a.last_report_at))
+                            .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    } else if planned_mode {
                         a.due_date
                             .is_empty()
                             .cmp(&b.due_date.is_empty())
@@ -1944,6 +2105,8 @@ mod sync_tests {
                 id: "step_ext_1".into(),
                 title: "校验 WAL 互操作".into(),
                 completed: true,
+                status: StepStatus::Done,
+                ..Default::default()
             }],
             tags: vec!["cli".into()],
             attached_path: String::new(),
@@ -1953,6 +2116,11 @@ mod sync_tests {
             completed_at: None,
             position: now_utc_rfc3339(),
             attachments: Vec::new(),
+            work_state: WorkState::InProgress,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         };
 
         let wal_path = dir.join("todo.wal.jsonl");
@@ -2116,6 +2284,11 @@ mod sync_tests {
             completed_at: None,
             position: now_utc_rfc3339(),
             attachments: Vec::new(),
+            work_state: WorkState::Todo,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         };
         let wal_line =
             serde_json::to_string(&WalRecord::UpsertTask { task: wal_task }).expect("ser wal");
@@ -2219,6 +2392,43 @@ mod sync_tests {
         // 写失败绝不污染内存中的 important 值
         assert!(ui_store.get_task(&t.id).unwrap().important);
         let _ = fs::remove_file(&lock_path);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_group_after_places_folder_directly_below_selected_list() {
+        let dir = temp_sync_dir("group_after");
+        let mut store = TodoStore::open(&dir).expect("open store");
+        let l1 = store.create_list("客户A", "blue", "list").expect("l1");
+        let l2 = store.create_list("客户B", "blue", "list").expect("l2");
+        let l3 = store.create_list("客户C", "blue", "list").expect("l3");
+        // 规范化不同位置键确保严格有序
+        let g = store
+            .create_group_after("重点客户", Some(&l2.id))
+            .expect("create_group_after");
+
+        let mut merged: Vec<(String, String)> = store
+            .database()
+            .groups
+            .iter()
+            .map(|gr| (gr.id.clone(), gr.position.clone()))
+            .chain(
+                store
+                    .database()
+                    .lists
+                    .iter()
+                    .filter(|l| l.group_id.is_empty())
+                    .map(|l| (l.id.clone(), l.position.clone())),
+            )
+            .collect();
+        merged.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        let idx_l2 = merged.iter().position(|(id, _)| id == &l2.id).unwrap();
+        let idx_g = merged.iter().position(|(id, _)| id == &g.id).unwrap();
+        let idx_l3 = merged.iter().position(|(id, _)| id == &l3.id).unwrap();
+        assert_eq!(idx_g, idx_l2 + 1, "new folder must sit immediately below selected list l2");
+        assert!(idx_g < idx_l3, "new folder must appear before l3 (l1={})", l1.id);
 
         let _ = fs::remove_dir_all(&dir);
     }

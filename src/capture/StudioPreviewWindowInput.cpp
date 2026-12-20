@@ -2374,7 +2374,8 @@ LRESULT CALLBACK StudioPreviewWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam
             self->handleMouseLeave();
             return 0;
         case WM_DPICHANGED: {
-            self->m_dpiScale = tools3000::core::dpi::scaleForDpi(HIWORD(wParam));
+            self->m_dpiScale = tools3000::core::WinUtils::getUiScaleForDpi(
+                HIWORD(wParam), MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
             const auto* suggested = reinterpret_cast<const RECT*>(lParam);
             if (suggested) {
                 const int w = suggested->right - suggested->left;

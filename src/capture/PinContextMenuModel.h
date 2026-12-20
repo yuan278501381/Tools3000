@@ -128,6 +128,7 @@ enum class PinMenuAction {
     ToggleAlwaysOnTop,
     ToggleShadow,
     ArrangeAllPins,
+    MergeAllPinsToCollage,
     ToggleHideAllPins,
     CloseOtherPins,
     CloseAllPins,
@@ -139,6 +140,7 @@ enum class PinMenuAction {
     StartCropMode,
     ToggleGifPlayback,
     DragOutFile,
+    EditNote,               // F2 / 右键自定义贴图备注（另存与拖出优先按备注命名）
 
     // 贴图分组与按组过滤动作家族
     GroupAssign,            // param = groupId (1..32)
@@ -302,6 +304,7 @@ struct PinContextMenuSnapshot {
     bool isGifPlaying = false;
     bool isCropMode = false;
     bool allPinsHidden = false;
+    std::string noteUtf8;
     std::wstring hideAllShortcutText = L"Ctrl+Alt+Shift+H";
     bool currentGroupHasCustomization = false;
     std::wstring currentGroupShortLabel;

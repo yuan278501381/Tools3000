@@ -189,13 +189,6 @@ fn run_offscreen_ui_dump(
     let phys_h = (view_h * scale).round() as u32;
 
     let mut renderer = renderer::ViewerRenderer::new_offscreen(phys_w, phys_h, dpi, lang)?;
-    let protected: HashSet<&Path> = siblings.iter().take(16).map(|p| p.as_path()).collect();
-    for p in siblings.iter().take(16) {
-        if let Some(tb) = decode::decode_thumbnail(p, constants::THUMB_TARGET_SIZE) {
-            renderer.ensure_thumb_uploaded(p, &tb, &protected);
-        }
-    }
-
     let fit_mode = if is_slideshow {
         types::FitLayoutMode::Slideshow
     } else if is_windowed {
@@ -235,6 +228,19 @@ fn run_offscreen_ui_dump(
         img_eff_h: decoded.height as f32,
         exif_line_count: decoded.exif_summary.len() + 2,
     });
+
+    // 与实际看图一致，只解码视口覆盖的胶片，目录中第 16 张之后也有预览。
+    if !is_slideshow {
+        let protected: HashSet<&Path> = layout.filmstrip_items.iter()
+            .map(|item| siblings[item.index].as_path())
+            .collect();
+        for item in &layout.filmstrip_items {
+            let path = &siblings[item.index];
+            if let Some(tb) = decode::decode_thumbnail(path, constants::THUMB_TARGET_SIZE) {
+                renderer.ensure_thumb_uploaded(path, &tb, &protected);
+            }
+        }
+    }
 
     let open_started_at = Instant::now();
     let now = open_started_at + Duration::from_secs(2);

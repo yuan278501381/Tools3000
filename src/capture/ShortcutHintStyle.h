@@ -14,6 +14,24 @@ struct ShortcutHintStyle {
     static constexpr float BaseHeaderFont = 15.0f;
     static constexpr float BaseBadgeFont = 12.0f;
     static constexpr float BaseKeyHeight = 32.0f;
+    // Compact 单行黑曜石胶囊 SSOT 度量（96-DPI 逻辑像素，与展开态自然衔接并保障清晰可读）
+    static constexpr float CompactKeyFont = 14.0f;
+    static constexpr float CompactLabelFont = 14.5f;
+    static constexpr float CompactKeyHeight = 26.0f;
+    static constexpr float CompactKeyMinWidth = 26.0f;
+    static constexpr float CompactKeyPadX = 8.0f;
+    static constexpr float CompactKeyCornerRadius = 6.0f;
+    static constexpr float CompactPadX = 15.0f;
+    static constexpr float CompactPadY = 8.0f;
+    static constexpr float CompactCornerRadius = 12.0f;
+    static constexpr float CompactLabelGap = 6.5f;
+    static constexpr float CompactItemGap = 16.0f;
+    static constexpr float CompactDotRadius = 1.6f;
+    static constexpr float CompactToggleGap = 11.0f;
+    static constexpr float CompactChipPadX = 8.0f;
+    static constexpr float CompactChipHeight = 26.0f;
+    static constexpr float CompactChipCornerRadius = 7.0f;
+    static constexpr float CompactShadowPadding = 8.0f;
     static constexpr float BaseKeyMinWidth = 50.0f;
     static constexpr float BaseHeaderHeight = 28.0f;
     static constexpr float BaseHeaderBottomGap = 14.0f;

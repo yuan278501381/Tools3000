@@ -21,7 +21,6 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering as AtomicOrdering;
-use std::time::{Duration, Instant};
 
 pub use super::viewport_store::{
     ViewportPageInsertOutcome, VirtualViewportStore, VIEWPORT_PAGE_SIZE,
@@ -2382,9 +2381,26 @@ impl SearchAppView {
                 let cell_inner_w = (col_w - 18.0).max(16.0);
                 match col {
                     TableColId::Builtin(SearchColumn::Name) => {
-                        let badge = badge_info.clone();
-                        let reserved_badge_w = if badge.is_some() { 48.0 } else { 0.0 }
-                            + if !run_count_col_visible && hit.run_count > 0 { 36.0 } else { 0.0 };
+                        let badge = if hit.pinned_keyword_match {
+                            Some((
+                                hit.matched_keyword
+                                    .as_deref()
+                                    .map(|kw| i18n::tr_zh_fmt_str("关键词: {{kw}}", &[("kw", kw)]))
+                                    .unwrap_or_else(|| i18n::tr_zh_str("关键词直达")),
+                                pal.accent_soft,
+                                pal.accent,
+                                pal.accent_text,
+                            ))
+                        } else {
+                            badge_info.clone()
+                        };
+                        let reserved_badge_w = if hit.pinned_keyword_match {
+                            88.0
+                        } else if badge.is_some() {
+                            48.0
+                        } else {
+                            0.0
+                        } + if !run_count_col_visible && hit.run_count > 0 { 36.0 } else { 0.0 };
                         let name_avail_w =
                             (col_w - 21.0 - icon_box_px - 9.0 - reserved_badge_w).max(24.0);
                         let name_inner = div()
@@ -4532,6 +4548,7 @@ impl SearchAppView {
 mod tests {
     use super::*;
     use crate::views::search_view::ContentSnippet;
+    use std::time::{Duration, Instant};
 
     fn mock_hit(
         name: &str,
@@ -4572,6 +4589,9 @@ mod tests {
             is_system_setting: false,
             run_count,
             top_hit_pinned,
+            pinned_keyword_match: false,
+            matched_keyword: None,
+            launch_args: None,
             match_rank: 0,
             content_relevance_tier: None,
             content_relevance_score: 0.0,

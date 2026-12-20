@@ -1,5 +1,6 @@
 #include "ui/SpotlightOverlay.h"
 #include "ui/CinemaZoomEngine.h"
+#include "ui/ScreenAnnotatorOverlay.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 #include "core/events/EventBus.h"
@@ -20,7 +21,8 @@ constexpr int ANIM_INTERVAL_MS = 16;
 
 bool isCaptureOverlayVisible() noexcept {
     auto& kh = tools3000::core::KeyboardHook::instance();
-    if (kh.isAnyCaptureOverlayVisible() || kh.isScreenAnnotatorDrawing()) {
+    // Issue #164：解除对 ScreenAnnotatorOverlay 的一刀切屏蔽，允许屏幕画图与电影放大双向自由联动
+    if (kh.isAnyCaptureOverlayVisible()) {
         return true;
     }
     HWND captureHwnd = FindWindowW(L"Tools3000_CaptureOverlay", nullptr);
@@ -31,7 +33,7 @@ bool isCaptureOverlayVisible() noexcept {
 
 bool isCaptureOverlayVisibleFast() noexcept {
     auto& kh = tools3000::core::KeyboardHook::instance();
-    return kh.isAnyCaptureOverlayVisible() || kh.isScreenAnnotatorDrawing();
+    return kh.isAnyCaptureOverlayVisible();
 }
 
 int randomIntInclusive(int minVal, int maxVal) {
@@ -126,6 +128,7 @@ void SpotlightOverlay::trigger(POINT pt, bool autoFetch, bool allowCinemaZoom) {
 }
 
 void SpotlightOverlay::onCinemaZoomEnded() {
+    ScreenAnnotatorOverlay::instance().onCinemaZoomSessionEnded();
     std::lock_guard lock(m_mutex);
     if (!m_ringOnlyMode) return;
     if (m_animState != AnimState::Idle) {
@@ -176,6 +179,10 @@ void SpotlightOverlay::onKeyboardEvent(DWORD vkCode, WPARAM wParam) {
     if (isDown) {
         if (vkCode == VK_ESCAPE) {
             m_ctrlState = CtrlDoubleTapState::Idle;
+            // Issue #164 分层 Esc 栈：若屏幕画图正处于绘画态，交由画板优先退出画图并按来源决定是否保留放大
+            if (ScreenAnnotatorOverlay::instance().mode() == AnnotatorMode::Drawing) {
+                return;
+            }
             if (cinemaZoomActive) {
                 CinemaZoomEngine::instance().dismiss(false);
             }

@@ -43,6 +43,7 @@ enum class PinFloatingBarKind : int {
     HoverToolbar = 1,
     SelectedTextWorkshop = 2,
     TextReplaceControls = 3,
+    InlineAnnotationToolbar = 4,
 };
 
 enum class PinFloatingBarDockSide : int {

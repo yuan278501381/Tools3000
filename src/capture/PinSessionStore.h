@@ -112,6 +112,9 @@ struct PinSessionItem {
     bool grayscale = false;
     bool gifPlaying = true;
     std::string ocrScriptMode;
+    std::string noteUtf8;
+    uint64_t sourceClipboardItemId = 0;
+    std::string imageContentHash;
 
     // 供后台工作线程将运行期灰度/反色像素还原为可逆原图（零主线程像素遍历开销）
     bool needsPixelNormalization = false;

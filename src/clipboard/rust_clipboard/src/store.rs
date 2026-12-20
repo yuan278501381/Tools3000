@@ -210,10 +210,15 @@ impl ClipboardStore {
     }
 
     pub fn update_item_text(&mut self, id: u64, raw_text: &str) -> bool {
-        self.inner
-            .lock()
-            .map(|mut inner| inner.update_item_text(id, raw_text))
-            .unwrap_or(false)
+        self.inner.lock().map(|mut inner| inner.update_item_text(id, raw_text)).unwrap_or(false)
+    }
+
+    pub fn set_item_note(&mut self, id: u64, raw_note: &str) -> bool {
+        self.inner.lock().map(|mut inner| inner.set_item_note(id, raw_note)).unwrap_or(false)
+    }
+
+    pub fn set_note_by_content_hash(&mut self, content_hash: &str, raw_note: &str) -> u32 {
+        self.inner.lock().map(|mut inner| inner.set_note_by_content_hash(content_hash, raw_note)).unwrap_or(0)
     }
 
     pub fn list_groups_json(&self) -> String {
@@ -632,6 +637,7 @@ impl StoreInner {
             group_id: String::new(),
             html_rel_path,
             rtf_rel_path,
+            note: String::new(),
             search_blob_lower: String::new(),
         };
         entry.rebuild_derived_fields();
@@ -665,34 +671,22 @@ impl StoreInner {
         let mut total_matched = 0usize;
         let mut total_pinned = 0usize;
         let mut hidden_pinned = 0usize;
-        let mut matched: Vec<&ClipboardEntry> = Vec::with_capacity(cap);
-
+        let mut note_hits: Vec<&ClipboardEntry> = Vec::new();
+        let mut body_hits: Vec<&ClipboardEntry> = Vec::new();
         for entry in &self.entries {
-            if entry.pinned {
-                total_pinned += 1;
+            if entry.pinned { total_pinned += 1; }
+            if !matches_kind_filter(entry, &kind_filter) { continue; }
+            if !group_filter.is_empty() && entry.group_id != group_filter { continue; }
+            if !terms.is_empty() && !terms.iter().all(|term| entry.search_blob_lower.contains(term.as_str())) { continue; }
+            if should_exclude_pinned && entry.pinned { hidden_pinned += 1; continue; }
+            if !terms.is_empty() && !entry.note.is_empty() {
+                let nl = entry.note.to_lowercase();
+                if terms.iter().all(|t| nl.contains(t.as_str())) { note_hits.push(entry); total_matched += 1; continue; }
             }
-            if !matches_kind_filter(entry, &kind_filter) {
-                continue;
-            }
-            if !group_filter.is_empty() && entry.group_id != group_filter {
-                continue;
-            }
-            if !terms.is_empty()
-                && !terms
-                    .iter()
-                    .all(|term| entry.search_blob_lower.contains(term.as_str()))
-            {
-                continue;
-            }
-            if should_exclude_pinned && entry.pinned {
-                hidden_pinned += 1;
-                continue;
-            }
-            if total_matched >= offset && matched.len() < cap {
-                matched.push(entry);
-            }
+            body_hits.push(entry);
             total_matched += 1;
         }
+        let matched: Vec<&ClipboardEntry> = note_hits.into_iter().chain(body_hits).skip(offset).take(cap).collect();
 
         let mut out = String::with_capacity(matched.len().saturating_mul(288) + 128);
         out.push_str("{\"total\":");
@@ -779,6 +773,32 @@ impl StoreInner {
             }
         }
         removed
+    }
+
+    fn set_item_note(&mut self, id: u64, raw_note: &str) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else { return false; };
+        let norm = crate::model::normalize_note(raw_note);
+        if entry.note == norm { return true; }
+        entry.note = norm;
+        entry.rebuild_derived_fields();
+        let _ = self.persist();
+        true
+    }
+
+    fn set_note_by_content_hash(&mut self, content_hash: &str, raw_note: &str) -> u32 {
+        let key = content_hash.trim();
+        if key.is_empty() { return 0; }
+        let norm = crate::model::normalize_note(raw_note);
+        let mut updated = 0u32;
+        for entry in &mut self.entries {
+            if entry.content_hash.eq_ignore_ascii_case(key) && entry.note != norm {
+                entry.note = norm.clone();
+                entry.rebuild_derived_fields();
+                updated += 1;
+            }
+        }
+        if updated > 0 { let _ = self.persist(); }
+        updated
     }
 
     fn update_item_text(&mut self, id: u64, raw_text: &str) -> bool {
@@ -1560,6 +1580,7 @@ impl StoreInner {
                         group_id: resolved_group_id,
                         html_rel_path: String::new(),
                         rtf_rel_path: String::new(),
+                        note: crate::model::normalize_note(item.get("note").and_then(|v| v.as_str()).unwrap_or("")),
                         search_blob_lower: String::new(),
                     };
                     entry.rebuild_derived_fields();
@@ -1671,8 +1692,8 @@ impl StoreInner {
                         pinned,
                         copy_count,
                         group_id: resolved_group_id,
-                        html_rel_path,
-                        rtf_rel_path,
+                        html_rel_path, rtf_rel_path,
+                        note: crate::model::normalize_note(item.get("note").and_then(|v| v.as_str()).unwrap_or("")),
                         search_blob_lower: String::new(),
                     };
                     entry.rebuild_derived_fields();
@@ -2183,6 +2204,7 @@ mod tests {
             group_id: "grp_1".to_string(),
             html_rel_path: "h_legacy_old.html".to_string(),
             rtf_rel_path: String::new(),
+            note: String::new(),
             search_blob_lower: String::new(),
         };
         e_old.rebuild_derived_fields();
@@ -2206,6 +2228,7 @@ mod tests {
             group_id: String::new(),
             html_rel_path: "h_legacy_new.html".to_string(),
             rtf_rel_path: String::new(),
+            note: String::new(),
             search_blob_lower: String::new(),
         };
         e_new.rebuild_derived_fields();

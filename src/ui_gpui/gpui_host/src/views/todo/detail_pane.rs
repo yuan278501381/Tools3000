@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Weekday};
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -27,7 +27,7 @@ use tools3000_todo_engine::{
 };
 
 use crate::assets_icons::lucide_svg;
-use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
+use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, BTN_H_STANDARD, R_CARD, R_CONTROL};
 
@@ -539,6 +539,7 @@ impl TodoAppView {
         let card_box = |p: GpuiPalette| {
             v_flex()
                 .w_full()
+                .flex_shrink_0()
                 .rounded(px(R_CARD))
                 .bg(p.surface_bg)
                 .border_1()
@@ -644,18 +645,33 @@ impl TodoAppView {
                     ),
             )
             .child(flat_divider(pal))
-            // 详情滚动主体
+            // 详情滚动主体（末端 16px 专属滚动走廊 + RTL 自动翻转，杜绝贴边裁切）
             .child(
-                v_flex()
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .p(px(12.0))
-                    .gap(px(10.0))
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .id("todo-detail-scroll-body")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.detail_scroll_handle)
+                            .pt(px(12.0))
+                            .pb(px(12.0))
+                            .pl(px(if is_rtl() { 16.0 } else { 12.0 }))
+                            .pr(px(if is_rtl() { 12.0 } else { 16.0 }))
+                            .gap(px(10.0))
+                    // 0. 顶置未解决异常与待定告警卡（仅存在未解决 Error/Pending 时展示）
+                    .children(self.render_detail_unresolved_alerts(task, pal, cx))
                     // 1. 任务主体与强关联子步骤融合主卡（标题 + 紧贴其下的步骤拆解与「+ 添加步骤」）+ 快捷标记
                     .child({
                         let total_steps = task.steps.len();
                         let done_steps = task.steps.iter().filter(|s| s.completed).count();
                         v_flex()
+                            .w_full()
+                            .flex_shrink_0()
                             .gap(px(8.0))
                             .child(
                                 card_box(pal)
@@ -715,120 +731,126 @@ impl TodoAppView {
                                                     let sid_st = step.id.clone();
                                                     let tid_sd = task.id.clone();
                                                     let sid_sd = step.id.clone();
-                                                    h_dir()
-                                                        .gap(px(6.0))
-                                                        .py(px(3.0))
-                                                        .items_center()
-                                                        .justify_between()
+                                                    v_flex()
+                                                        .w_full()
                                                         .child(
                                                             h_dir()
-                                                                .id(SharedString::from(format!(
-                                                                    "step-{}",
-                                                                    step.id
-                                                                )))
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .overflow_hidden()
-                                                                .gap(px(8.0))
+                                                                .gap(px(6.0))
+                                                                .py(px(3.0))
                                                                 .items_center()
-                                                                .cursor_pointer()
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        let _ = this
-                                                                            .store
-                                                                            .toggle_step(
-                                                                                &tid_st, &sid_st,
-                                                                            );
-                                                                        cx.notify();
-                                                                    },
-                                                                ))
+                                                                .justify_between()
+                                                                .child(
+                                                                    h_dir()
+                                                                        .id(SharedString::from(format!(
+                                                                            "step-{}",
+                                                                            step.id
+                                                                        )))
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .overflow_hidden()
+                                                                        .gap(px(8.0))
+                                                                        .items_center()
+                                                                        .cursor_pointer()
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                let _ = this
+                                                                                    .store
+                                                                                    .toggle_step(
+                                                                                        &tid_st, &sid_st,
+                                                                                    );
+                                                                                cx.notify();
+                                                                            },
+                                                                        ))
+                                                                        .child(
+                                                                            div()
+                                                                                .size(px(16.0))
+                                                                                .flex_shrink_0()
+                                                                                .rounded(px(99.0))
+                                                                                .border_1()
+                                                                                .border_color(
+                                                                                    if step.completed {
+                                                                                        pal.success
+                                                                                    } else {
+                                                                                        pal.border_strong
+                                                                                    },
+                                                                                )
+                                                                                .bg(if step.completed {
+                                                                                    pal.success
+                                                                                } else {
+                                                                                    gpui_kit::transparent_black()
+                                                                                })
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .justify_center()
+                                                                                .when(
+                                                                                    step.completed,
+                                                                                    |d| {
+                                                                                        d.child(
+                                                                                            lucide_svg(
+                                                                                                "check",
+                                                                                                10.0,
+                                                                                            )
+                                                                                            .text_color(
+                                                                                                pal.on_accent,
+                                                                                            ),
+                                                                                        )
+                                                                                    },
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                                                .text_color(
+                                                                                    if step.completed {
+                                                                                        pal.text_muted
+                                                                                    } else {
+                                                                                        pal.text_primary
+                                                                                    },
+                                                                                )
+                                                                                .text_start_dir()
+                                                                                .when(step.completed, |d| {
+                                                                                    d.line_through()
+                                                                                })
+                                                                                .overflow_x_hidden()
+                                                                                .text_ellipsis()
+                                                                                .whitespace_nowrap()
+                                                                                .child(step.title.clone()),
+                                                                        ),
+                                                                )
+                                                                .child(self.render_step_status_pill(task, step, pal, cx))
                                                                 .child(
                                                                     div()
-                                                                        .size(px(16.0))
+                                                                        .id(SharedString::from(format!(
+                                                                            "del-step-{}",
+                                                                            step.id
+                                                                        )))
+                                                                        .size(px(22.0))
+                                                                        .rounded(px(4.0))
                                                                         .flex_shrink_0()
-                                                                        .rounded(px(99.0))
-                                                                        .border_1()
-                                                                        .border_color(
-                                                                            if step.completed {
-                                                                                pal.success
-                                                                            } else {
-                                                                                pal.border_strong
-                                                                            },
-                                                                        )
-                                                                        .bg(if step.completed {
-                                                                            pal.success
-                                                                        } else {
-                                                                            gpui_kit::transparent_black()
-                                                                        })
                                                                         .flex()
                                                                         .items_center()
                                                                         .justify_center()
-                                                                        .when(
-                                                                            step.completed,
-                                                                            |d| {
-                                                                                d.child(
-                                                                                    lucide_svg(
-                                                                                        "check",
-                                                                                        10.0,
-                                                                                    )
-                                                                                    .text_color(
-                                                                                        pal.on_accent,
-                                                                                    ),
-                                                                                )
+                                                                        .cursor_pointer()
+                                                                        .hover(|s| s.bg(pal.wash_strong))
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                let _ = this
+                                                                                    .store
+                                                                                    .delete_step(
+                                                                                        &tid_sd, &sid_sd,
+                                                                                    );
+                                                                                cx.notify();
                                                                             },
+                                                                        ))
+                                                                        .child(
+                                                                            lucide_svg("x", 12.0)
+                                                                                .text_color(pal.text_muted),
                                                                         ),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .flex_1()
-                                                                        .min_w_0()
-                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                                        .text_color(
-                                                                            if step.completed {
-                                                                                pal.text_muted
-                                                                            } else {
-                                                                                pal.text_primary
-                                                                            },
-                                                                        )
-                                                                        .text_start_dir()
-                                                                        .when(step.completed, |d| {
-                                                                            d.line_through()
-                                                                        })
-                                                                        .overflow_x_hidden()
-                                                                        .text_ellipsis()
-                                                                        .whitespace_nowrap()
-                                                                        .child(step.title.clone()),
                                                                 ),
                                                         )
-                                                        .child(
-                                                            div()
-                                                                .id(SharedString::from(format!(
-                                                                    "del-step-{}",
-                                                                    step.id
-                                                                )))
-                                                                .size(px(22.0))
-                                                                .rounded(px(4.0))
-                                                                .flex_shrink_0()
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(pal.wash_strong))
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        let _ = this
-                                                                            .store
-                                                                            .delete_step(
-                                                                                &tid_sd, &sid_sd,
-                                                                            );
-                                                                        cx.notify();
-                                                                    },
-                                                                ))
-                                                                .child(
-                                                                    lucide_svg("x", 12.0)
-                                                                        .text_color(pal.text_muted),
-                                                                ),
-                                                        )
+                                                        .children(self.render_step_expanded_ledger(task, step, pal, cx))
                                                 })),
                                         )
                                     })
@@ -852,7 +874,8 @@ impl TodoAppView {
                                                         .appearance(false),
                                                 ),
                                             ),
-                                    ),
+                                    )
+                                    .child(self.render_ai_breakdown_section(task, pal, cx)),
                             )
                             .child({
                                 let myday_lbl = if task.in_my_day {
@@ -1517,6 +1540,8 @@ impl TodoAppView {
                         let updated_tip = format_task_timestamp_full_zh(effective_updated_ms)
                             .map(|s| i18n::tr_zh_fmt_str("最近更新时间：{{time}}", &[("time", &s)]));
                         v_flex()
+                            .w_full()
+                            .flex_shrink_0()
                             .p(px(11.0))
                             .rounded(px(R_CARD))
                             .bg(pal.surface_bg)
@@ -1568,7 +1593,21 @@ impl TodoAppView {
                                 )
                             })
                     })
-                    .overflow_y_scrollbar(),
+                    // 6. 人机协同「来龙去脉与记账本」时间线卡片
+                    .child(self.render_detail_ledger_card(task, pal, cx)),
+                )
+                .child(
+                    div().absolute().inset_0().child(
+                        Scrollbar::vertical(&self.detail_scroll_handle)
+                            .id("todo-detail-scrollbar")
+                            .placement(if is_rtl() {
+                                ScrollbarPlacement::BottomLeft
+                            } else {
+                                ScrollbarPlacement::BottomRight
+                            })
+                            .viewport_from_layout(),
+                    ),
+                ),
             )
             // 精致固定底栏（始终完整呈现「创建日期 + 星期几 + 精确时间」与「更新日期 + 星期几 + 精确时间」+ 安全删除图标按钮）
             .child(flat_divider(pal))

@@ -8,7 +8,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
-#include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/HotkeyConflictValidator.h"
 #include "core/hotkey/SharedInputCoherence.h"
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
@@ -1927,25 +1927,15 @@ nlohmann::json WindowKitController::updateSettings(const nlohmann::json& params)
                 };
             }
             if (HotkeyManager::classifySafety(*parsed) == HotkeySafetyLevel::HardBlocked) {
-                return {
-                    {"success", false},
-                    {"error", "system_reserved_hotkey"},
-                    {"safetyLevel", "hard_blocked"},
-                    {"conflictType", "unsafe"},
-                    {"hotkeyKey", hkKey},
-                    {"hotkey", raw}
-                };
+                return {{"success", false}, {"error", "system_reserved_hotkey"}, {"safetyLevel", "hard_blocked"},
+                        {"conflictType", "unsafe"}, {"hotkeyKey", hkKey}, {"hotkey", raw}};
             }
             const std::string canonical = parsed->toString();
             if (const auto dupIt = batchCanonicalToKey.find(canonical); dupIt != batchCanonicalToKey.end()) {
-                return {
-                    {"success", false},
-                    {"error", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {dupIt->second})},
-                    {"conflictType", "internal"},
-                    {"conflictWith", dupIt->second},
-                    {"hotkeyKey", hkKey},
-                    {"hotkey", canonical}
-                };
+                return {{"success", false},
+                        {"error", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {dupIt->second})},
+                        {"conflictType", "internal"}, {"conflictWith", dupIt->second},
+                        {"hotkeyKey", hkKey}, {"hotkey", canonical}};
             }
             batchCanonicalToKey.emplace(canonical, hkKey);
 
@@ -1953,16 +1943,15 @@ nlohmann::json WindowKitController::updateSettings(const nlohmann::json& params)
             const std::string currentRegName = regNamePtr ? std::string(regNamePtr) : std::string{};
             const auto conflict = hm.checkConflict(*parsed, currentRegName);
             if (conflict.hasConflict) {
-                return {
-                    {"success", false},
-                    {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
-                    {"conflictType", conflict.conflictType},
-                    {"conflictWith", conflict.conflictWith},
-                    {"hotkeyKey", hkKey},
-                    {"hotkey", canonical}
-                };
+                return {{"success", false},
+                        {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType}, {"conflictWith", conflict.conflictWith},
+                        {"hotkeyKey", hkKey}, {"hotkey", canonical}};
             }
         }
+    }
+    if (const auto sameAppErr = HotkeyConflictValidator::validateQuickSwitchSameAppHotkey(params)) {
+        return *sameAppErr;
     }
 
     bool shouldWatch = false;

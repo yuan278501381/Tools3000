@@ -449,6 +449,12 @@ float WinUtils::getUiScaleForMonitor(HMONITOR monitor) {
     return std::clamp(physScale * userScale, dpi::MinUserUiScale, dpi::MaxEffectiveUiScale);
 }
 
+float WinUtils::getUiScaleForDpi(unsigned dpi, HMONITOR monitor) {
+    const float physScale = dpi::scaleForDpi(dpi);
+    const float userScale = getUserUiScaleMultiplierForMonitor(monitor);
+    return std::clamp(physScale * userScale, dpi::MinUserUiScale, dpi::MaxEffectiveUiScale);
+}
+
 float WinUtils::getUiScale(HWND hwnd) {
     const float physScale = dpi::scaleForWindow(hwnd);
     const float userScale = getUserUiScaleMultiplier(hwnd);

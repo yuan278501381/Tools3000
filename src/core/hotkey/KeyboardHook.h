@@ -70,6 +70,9 @@ public:
     /// 文件对话框 / 资源管理器直接打字唤起内嵌搜索拦截器（按需挂载，位于 QuickLook 空格预览之后，平时 1ns 原子读跳过）
     void setDirectTypeInterceptor(std::function<bool(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> interceptor);
 
+    /// 资源管理器直接打字直唤完整全局搜索拦截器（独立于对话框助手内嵌小条，位于其后且 1ns 原子读跳过）
+    void setExplorerDirectTypeInterceptor(std::function<bool(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> interceptor);
+
     /// 注入无害虚拟键码 (0xE8) 抑制松开 Win 键时误弹 Windows 开始菜单（PowerToys / AutoHotkey 行业标准）
     static void suppressWinStartMenu() noexcept;
 
@@ -316,6 +319,10 @@ private:
     std::atomic<DirectTypeInterceptorFn*> m_directTypeInterceptorPtr{nullptr};
     std::unique_ptr<DirectTypeInterceptorFn> m_directTypeInterceptorHolder;
     std::vector<std::unique_ptr<DirectTypeInterceptorFn>> m_retiredDirectTypeInterceptors;
+
+    std::atomic<DirectTypeInterceptorFn*> m_explorerDirectTypeInterceptorPtr{nullptr};
+    std::unique_ptr<DirectTypeInterceptorFn> m_explorerDirectTypeInterceptorHolder;
+    std::vector<std::unique_ptr<DirectTypeInterceptorFn>> m_retiredExplorerDirectTypeInterceptors;
 
     mutable std::mutex m_callbackMutex;
     std::atomic<bool> m_hasNativeCaptureConsumedVks{false};

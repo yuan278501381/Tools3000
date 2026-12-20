@@ -524,6 +524,9 @@ pub struct SearchHit {
     pub is_system_setting: bool,
     pub run_count: u64,
     pub top_hit_pinned: bool,
+    pub pinned_keyword_match: bool,
+    pub matched_keyword: Option<String>,
+    pub launch_args: Option<String>,
     pub match_rank: i64,
     pub content_relevance_tier: Option<i64>,
     pub content_relevance_score: f64,
@@ -541,6 +544,23 @@ pub struct PinnedSearchItem {
     pub folder_scope: Option<String>,
     pub category: Option<String>,
     pub search_mode: Option<String>,
+}
+
+/// 融合 #342（首页固定应用/文件/快捷方式）与 #215（手动本地启动项 + 关键词精确命中置顶）的单一事实源模型
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedLaunchItem {
+    pub id: String,
+    pub kind: String, // "app" | "shortcut" | "file" | "folder" | "bookmark" | "command"
+    pub title: String,
+    pub target: String,
+    pub args: String,
+    pub keywords: Vec<String>,
+    pub show_on_home: bool,
+    pub is_directory: bool,
+    pub missing: bool,
+    pub category_id: String,
+    pub launch_count: u64,
+    pub last_launched_at: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -601,6 +621,7 @@ pub struct SearchUserSettings {
     pub exclude_system: bool,
     pub exclude_git_and_modules: bool,
     pub custom_excluded_paths: Vec<String>,
+    pub custom_excluded_file_patterns: Vec<String>,
     pub include_bookmarks: bool,
     pub excluded_bookmark_browsers: Vec<String>,
     pub excluded_bookmark_folders: Vec<String>,
@@ -608,14 +629,20 @@ pub struct SearchUserSettings {
     pub custom_content_formats: Vec<String>,
     pub disabled_content_formats: Vec<String>,
     pub pinned_searches: Vec<PinnedSearchItem>,
+    pub pinned_items: Vec<PinnedLaunchItem>,
+    pub pinned_categories: Vec<super::pinned_categories::PinnedCategory>,
+    pub pinned_sort_mode: String, // "manual" | "frequency"
+    pub home_section_order: Vec<String>,
     pub category_order: Vec<String>,
     pub density: &'static str, // "compact" | "standard" | "comfortable"
     pub sort_field: String, // "relevance" | "name" | "path" | ... | 任意扩展属性列 ID
     pub sort_direction: &'static str, // "asc" | "desc"
     pub empty_query_show_all: bool, // Everything 体验：空输入自动列出全盘全部文件
     pub show_inline_snippets: bool, // 全文匹配行内展开 1~5 行独立代码块卡片
+    pub show_pinned_items_on_empty: bool, // 快捷启动页是否展开「常用固定（应用/文件/快捷方式）」区（默认开启）
     pub show_pinned_on_empty: bool, // 空态引导页是否展开「固定常用搜索」区（默认隐藏，顶栏星标随时可用）
     pub show_history_on_empty: bool, // 空态引导页是否展开「最近搜索历史」区（默认隐藏，顶栏时钟随时可用）
+    pub explorer_type_to_search: bool, // 在资源管理器文件列表区直接打字自动搜索当前文件夹 (#278)
     pub prefs_hint_seen: bool, // 是否已首次打开过搜索设置抽屉（用于首次高亮胶囊与提示点一次性收敛）
 }
 
@@ -647,6 +674,7 @@ impl Default for SearchUserSettings {
             exclude_system: false,
             exclude_git_and_modules: true,
             custom_excluded_paths: Vec::new(),
+            custom_excluded_file_patterns: Vec::new(),
             include_bookmarks: true,
             excluded_bookmark_browsers: Vec::new(),
             excluded_bookmark_folders: Vec::new(),
@@ -654,14 +682,23 @@ impl Default for SearchUserSettings {
             custom_content_formats: Vec::new(),
             disabled_content_formats: Vec::new(),
             pinned_searches: Vec::new(),
+            pinned_items: Vec::new(),
+            pinned_categories: Vec::new(),
+            pinned_sort_mode: "manual".into(),
+            home_section_order: super::pinned_items::DEFAULT_HOME_SECTIONS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
             category_order: SEARCH_CATEGORIES.iter().map(|c| c.id.to_string()).collect(),
             density: "standard",
             sort_field: "relevance".into(),
             sort_direction: "desc",
             empty_query_show_all: true,
             show_inline_snippets: true,
+            show_pinned_items_on_empty: true,
             show_pinned_on_empty: false,
             show_history_on_empty: false,
+            explorer_type_to_search: false,
             prefs_hint_seen: false,
         }
     }
@@ -680,6 +717,7 @@ pub(super) struct RemoteSearchSyncSnapshot {
     exclude_system: bool,
     exclude_git_and_modules: bool,
     custom_excluded_paths: Vec<String>,
+    custom_excluded_file_patterns: Vec<String>,
     max_results: u64,
     default_search_mode: String,
     default_category: String,
@@ -690,8 +728,14 @@ pub(super) struct RemoteSearchSyncSnapshot {
     enable_apps_and_commands: bool,
     include_bookmarks: bool,
     empty_query_show_all: bool,
+    show_pinned_items_on_empty: bool,
     show_pinned_on_empty: bool,
     show_history_on_empty: bool,
+    home_section_order: Vec<String>,
+    pinned_items: Vec<PinnedLaunchItem>,
+    pinned_categories: Vec<super::pinned_categories::PinnedCategory>,
+    pinned_sort_mode: String,
+    explorer_type_to_search: bool,
     prefs_hint_seen: bool,
     web_search: WebSearchConfig,
 }
@@ -714,6 +758,7 @@ impl RemoteSearchSyncSnapshot {
             exclude_system: s.exclude_system,
             exclude_git_and_modules: s.exclude_git_and_modules,
             custom_excluded_paths: s.custom_excluded_paths.clone(),
+            custom_excluded_file_patterns: s.custom_excluded_file_patterns.clone(),
             max_results: s.max_results,
             default_search_mode: s.default_search_mode.clone(),
             default_category: s.default_category.clone(),
@@ -724,8 +769,14 @@ impl RemoteSearchSyncSnapshot {
             enable_apps_and_commands: s.enable_apps_and_commands,
             include_bookmarks: s.include_bookmarks,
             empty_query_show_all: s.empty_query_show_all,
+            show_pinned_items_on_empty: s.show_pinned_items_on_empty,
             show_pinned_on_empty: s.show_pinned_on_empty,
             show_history_on_empty: s.show_history_on_empty,
+            home_section_order: s.home_section_order.clone(),
+            pinned_items: s.pinned_items.clone(),
+            pinned_categories: s.pinned_categories.clone(),
+            pinned_sort_mode: s.pinned_sort_mode.clone(),
+            explorer_type_to_search: s.explorer_type_to_search,
             prefs_hint_seen: s.prefs_hint_seen,
             web_search: s.web_search.clone(),
         }
@@ -743,6 +794,7 @@ impl RemoteSearchSyncSnapshot {
             || self.exclude_system != next.exclude_system
             || self.exclude_git_and_modules != next.exclude_git_and_modules
             || self.custom_excluded_paths != next.custom_excluded_paths
+            || self.custom_excluded_file_patterns != next.custom_excluded_file_patterns
             || self.max_results != next.max_results
             || self.default_search_mode != next.default_search_mode
             || self.default_category != next.default_category
@@ -757,8 +809,12 @@ impl RemoteSearchSyncSnapshot {
     pub(super) fn needs_redraw(&self, next: &Self) -> bool {
         self.needs_requery(next)
             || self.icon_style != next.icon_style
+            || self.show_pinned_items_on_empty != next.show_pinned_items_on_empty
             || self.show_pinned_on_empty != next.show_pinned_on_empty
             || self.show_history_on_empty != next.show_history_on_empty
+            || self.home_section_order != next.home_section_order
+            || self.pinned_items != next.pinned_items
+            || self.explorer_type_to_search != next.explorer_type_to_search
             || self.prefs_hint_seen != next.prefs_hint_seen
             || self.web_search != next.web_search
     }
@@ -888,6 +944,18 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
             .filter(|x| !x.is_empty())
             .collect();
     }
+    if let Some(arr) = val
+        .get("customExcludedFilePatterns")
+        .or_else(|| val.pointer("/uiPreferences/customExcludedFilePatterns"))
+        .and_then(Value::as_array)
+    {
+        s.custom_excluded_file_patterns = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
     if let Some(v) = val.get("includeBookmarks").and_then(Value::as_bool) {
         s.include_bookmarks = v;
     }
@@ -971,11 +1039,34 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
         if let Some(v) = prefs.get("showInlineSnippets").and_then(Value::as_bool) {
             s.show_inline_snippets = v;
         }
+        if let Some(v) = prefs.get("showPinnedItemsOnEmpty").and_then(Value::as_bool) {
+            s.show_pinned_items_on_empty = v;
+        }
         if let Some(v) = prefs.get("showPinnedOnEmpty").and_then(Value::as_bool) {
             s.show_pinned_on_empty = v;
         }
         if let Some(v) = prefs.get("showHistoryOnEmpty").and_then(Value::as_bool) {
             s.show_history_on_empty = v;
+        }
+        if let Some(arr) = prefs.get("homeSectionOrder").and_then(Value::as_array) {
+            let raw: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
+            if !raw.is_empty() {
+                s.home_section_order = super::pinned_items::normalize_home_section_order(&raw);
+            }
+        }
+        if let Some(pi_val) = prefs.get("pinnedItems") {
+            s.pinned_items = super::pinned_items::parse_pinned_items_from_value(pi_val);
+        }
+        if let Some(pc_val) = prefs.get("pinnedCategories") {
+            s.pinned_categories =
+                super::pinned_categories::parse_pinned_categories_from_value(pc_val);
+        }
+        if let Some(sm) = prefs.get("pinnedSortMode").and_then(Value::as_str) {
+            s.pinned_sort_mode = super::pinned_categories::normalize_pinned_sort_mode(sm);
         }
         if let Some(v) = prefs.get("prefsHintSeen").and_then(Value::as_bool) {
             s.prefs_hint_seen = v;
@@ -1008,6 +1099,30 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
             if !raw.is_empty() {
                 s.category_order = normalize_category_order(&raw);
             }
+        }
+    }
+
+    if let Some(v) = val.get("explorerTypeToSearch").and_then(Value::as_bool) {
+        s.explorer_type_to_search = v;
+    }
+    if let Some(pi_val) = val.get("pinnedItems") {
+        s.pinned_items = super::pinned_items::parse_pinned_items_from_value(pi_val);
+    }
+    if let Some(pc_val) = val.get("pinnedCategories") {
+        s.pinned_categories =
+            super::pinned_categories::parse_pinned_categories_from_value(pc_val);
+    }
+    if let Some(sm) = val.get("pinnedSortMode").and_then(Value::as_str) {
+        s.pinned_sort_mode = super::pinned_categories::normalize_pinned_sort_mode(sm);
+    }
+    if let Some(arr) = val.get("homeSectionOrder").and_then(Value::as_array) {
+        let raw: Vec<String> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        if !raw.is_empty() {
+            s.home_section_order = super::pinned_items::normalize_home_section_order(&raw);
         }
     }
 
@@ -1052,6 +1167,12 @@ pub(super) fn compose_viewport_open_payload(
     for custom in &settings.custom_excluded_paths {
         if !custom.is_empty() && !excludes.iter().any(|e| e.eq_ignore_ascii_case(custom)) {
             excludes.push(custom.clone());
+        }
+    }
+    for rule in &settings.custom_excluded_file_patterns {
+        let encoded = encode_file_exclusion_for_service(rule);
+        if !encoded.is_empty() && !excludes.iter().any(|e| e.eq_ignore_ascii_case(&encoded)) {
+            excludes.push(encoded);
         }
     }
     let effective_match_path = settings.match_path || query_requests_path_match(backend_query);

@@ -91,6 +91,8 @@ struct ScrollCaptureOptions {
     // and permission failures deterministic; it is never created implicitly.
     std::filesystem::path stagingDirectory;
     int overlapPercent = 20;        // 兜底默认重叠区域百分比
+    bool manualBackgroundPolling = true; // 纵向手动模式下自动起 30Hz 后台抓帧线程紧跟用户滚轮/方向键（仅纯同步单步 memory 单测跳过）
+    bool forceManualPollForMemoryTest = false; // 仅供单元测试在 memory 后端上验证 Manual 后台抓帧线程
     RECT captureRect{};             // 截图区域（屏幕物理坐标）
     // 判断指定屏幕坐标是否位于悬浮控制台热区（解耦 UI 层，避免反向依赖与光标抢夺）
     std::function<bool(POINT)> isUiHotZone;

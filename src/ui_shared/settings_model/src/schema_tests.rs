@@ -1,0 +1,978 @@
+    use super::*;
+
+    /// 自动化契约守卫：确保 0 重复 ID、0 裸 config.set 猜键名、0 禁用营销字样、24 页完整覆盖
+    #[test]
+    fn schema_enforces_real_rpc_contracts_zero_geek_wording_and_24_pages() {
+        assert_eq!(PAGES.len(), 24);
+        assert!(find_page_by_id("workflows").is_some());
+        let todo_page = find_page_by_id("todo").unwrap();
+        assert!(!todo_page.sub_fallback_zh.contains("SQLite"));
+        assert!(!todo_page.sub_fallback_en.contains("SQLite"));
+        assert!(!todo_page.sub_fallback_zh.contains("WAL"));
+
+        let allowed_rpcs: HashSet<&str> = [
+            "autoStart.set",
+            "general.updateSettings",
+            "capture.updateSettings",
+            "recording.updateSettings",
+            "ocr.updateSettings",
+            "translate.updateSettings",
+            "clipboard.updateSettings",
+            "gesture.updateSettings",
+            "hotcorner.updateSettings",
+            "textExpander.updateSettings",
+            "windowManager.updateSettings",
+            "keyboardRemapper.updateSettings",
+            "search.saveSettings",
+            "dialog.updateConfig",
+            "system.updateShellMenuConfig",
+            "picasaViewer.updateSettings",
+            "keycast.updateSettings",
+            "spotlight.updateSettings",
+            "screenAnnotator.updateSettings",
+            "remote.updateSettings",
+            "hotkey.rebind",
+        ]
+        .into_iter()
+        .collect();
+
+        let mut seen = HashSet::new();
+        for def in SETTINGS_SCHEMA {
+            assert!(seen.insert(def.id), "duplicate setting id: {}", def.id);
+            assert!(find_page_by_id(def.page_id).is_some(), "unknown page {}", def.page_id);
+            assert!(
+                !def.fallback_zh.contains("极客") && !def.desc_fallback_zh.contains("极客"),
+                "forbidden wording in {}",
+                def.id
+            );
+            if !matches!(def.kind, ControlKind::ActionRow | ControlKind::InfoBanner) {
+                assert!(
+                    allowed_rpcs.contains(def.rpc_method),
+                    "setting {} uses unregistered or raw RPC '{}'",
+                    def.id,
+                    def.rpc_method
+                );
+                assert_ne!(def.rpc_method, "config.set", "raw config.set forbidden in {}", def.id);
+            }
+            assert!(
+                serde_json::from_str::<Value>(def.default_json).is_ok(),
+                "invalid default_json in {}",
+                def.id
+            );
+            // 校验 window_manager 所有非热键/非动作项严格带 settings. 前缀
+            if def.domain == "window_manager" {
+                assert!(
+                    def.field_path.starts_with("settings."),
+                    "window_manager setting {} must use 'settings.' prefix, got '{}'",
+                    def.id,
+                    def.field_path
+                );
+            }
+            // 校验 FloatStepper 范围合法且真实区间与百分位区间不相交
+            if def.kind == ControlKind::FloatStepper {
+                assert!(def.min_val < def.max_val && def.step_val > 0, "invalid FloatStepper bounds in {}", def.id);
+                let dft_f = default_value(def).as_f64().expect("FloatStepper default must be float");
+                let min_f = float_stepper_from_hundredths(def.min_val);
+                let max_f = float_stepper_from_hundredths(def.max_val);
+                assert!(
+                    dft_f >= min_f - 1e-6 && dft_f <= max_f + 1e-6,
+                    "FloatStepper default {} out of range [{}, {}] in {}",
+                    dft_f,
+                    min_f,
+                    max_f,
+                    def.id
+                );
+            }
+            if let Some(dep) = def.depends_on {
+                assert!(
+                    !dep.hint_zh.is_empty() && !dep.hint_en.is_empty(),
+                    "setting {} dependency must provide both hint_zh and hint_en",
+                    def.id
+                );
+                if !dep.parent_id.is_empty() {
+                    assert!(
+                        find_setting_by_id(dep.parent_id).is_some(),
+                        "setting {} depends on unknown parent '{}'",
+                        def.id,
+                        dep.parent_id
+                    );
+                }
+            }
+        }
+        assert!(SETTINGS_SCHEMA.len() >= 180, "expected full 24-page calibrated schema coverage");
+    }
+
+    #[test]
+    fn dependency_engine_hides_unmet_children_promotes_active_clusters_and_reveals_modified_advanced() {
+        let i18n = SettingsI18n::from_tag("zh-CN");
+        let mut domains = HashMap::new();
+
+        // 1. 默认 mp4_h264 下 GIF 选项被 Hide 隐藏，且不计入 hidden_advanced_count
+        let rec_filter = QueryFilter {
+            page_id: "capture",
+            sub_tab: "recording",
+            search_query: "",
+            modified_only: false,
+            view_mode: SettingsViewMode::Standard,
+            page_advanced_expanded: false,
+        };
+        let out_mp4 = query_settings(&domains, &i18n, &rec_filter);
+        assert!(!out_mp4.primary_items.iter().any(|d| d.id == "rec-gif-loop"));
+
+        // 2. 切换为 gif 后 GIF 选项立刻自动直显，同时音频项进入 Disabled 状态
+        domains.insert("recording".into(), json!({ "format": "gif" }));
+        let out_gif = query_settings(&domains, &i18n, &rec_filter);
+        assert!(out_gif.primary_items.iter().any(|d| d.id == "rec-gif-loop"));
+        let sys_audio = find_setting_by_id("rec-sys-audio").unwrap();
+        assert!(matches!(evaluate_dependency(&domains, sys_audio), DependencyEval::Disabled(_)));
+
+        // 3. 简洁模式下，修改某个高阶项后自动浮现到 primary_items
+        domains.insert("general".into(), json!({ "logLevel": "debug" }));
+        let gen_simple = QueryFilter {
+            page_id: "general",
+            sub_tab: "",
+            search_query: "",
+            modified_only: false,
+            view_mode: SettingsViewMode::Simple,
+            page_advanced_expanded: false,
+        };
+        let out_gen = query_settings(&domains, &i18n, &gen_simple);
+        assert!(out_gen.primary_items.iter().any(|d| d.id == "gen-log-level"));
+
+        // 4. 企业水印策略锁定检测
+        domains.insert("capture".into(), json!({ "watermarkPolicyForced": true }));
+        assert!(is_setting_locked(&domains, find_setting_by_id("stu-wm-cap").unwrap()));
+        assert!(is_setting_locked(&domains, find_setting_by_id("stu-wm-text").unwrap()));
+    }
+
+    #[test]
+    fn forbidden_fictional_fields_are_removed() {
+        assert!(find_setting_by_id("gen-beta").is_none());
+        assert!(find_setting_by_id("stu-zpreset").is_none());
+        assert!(find_setting_by_id("rm-bypass-fs").is_none());
+        assert!(find_setting_by_id("rm-bypass-rem").is_none());
+        assert!(find_setting_by_id("hc-tl").is_none());
+        assert!(find_setting_by_id("hc-tr").is_none());
+        assert!(find_setting_by_id("hc-bl").is_none());
+        assert!(find_setting_by_id("hc-br").is_none());
+        // 7 个重复模块总开关与冗余/双份输入框已统一清理
+        for removed in [
+            "dlg-enabled",
+            "clip-enabled",
+            "te-enabled",
+            "rm-enabled",
+            "kc-enabled",
+            "spot-enabled",
+            "rem-enabled",
+            "clip-excl-apps",
+            "srch-apps",
+            "srch-bm",
+        ] {
+            assert!(
+                find_setting_by_id(removed).is_none(),
+                "removed setting '{removed}' must not exist in SETTINGS_SCHEMA"
+            );
+            assert_eq!(plugin_id_for_master_toggle(removed), None);
+        }
+    }
+
+    #[test]
+    fn structured_sub_tabs_content_formats_and_search_alignment_match_ssot() {
+        // 1. 3 个重点页结构化双页签契约
+        assert_eq!(default_sub_tab("dialog_enhancer"), "behavior");
+        assert_eq!(default_sub_tab("clipboard"), "behavior");
+        assert_eq!(default_sub_tab("keyboard_remapper"), "rules");
+        let tabs_for = |pid: &str| -> Vec<&str> {
+            PAGE_TABS
+                .iter()
+                .filter(|t| t.page_id == pid)
+                .map(|t| t.id)
+                .collect()
+        };
+        assert_eq!(tabs_for("dialog_enhancer"), vec!["behavior", "lists"]);
+        assert_eq!(tabs_for("clipboard"), vec!["behavior", "privacy"]);
+        assert_eq!(tabs_for("keyboard_remapper"), vec!["rules", "filters"]);
+        // dialog_enhancer 全部项归入 behavior，clipboard 容量/媒体项归入 privacy
+        for def in SETTINGS_SCHEMA.iter().filter(|d| d.page_id == "dialog_enhancer") {
+            assert_eq!(def.tab_id, "behavior", "dialog_enhancer {} must be in behavior tab", def.id);
+        }
+        assert_eq!(find_setting_by_id("clip-max-items").unwrap().tab_id, "privacy");
+        assert_eq!(find_setting_by_id("clip-max-days").unwrap().tab_id, "privacy");
+        assert_eq!(find_setting_by_id("clip-hk-main").unwrap().tab_id, "behavior");
+        assert_eq!(
+            SETTINGS_SCHEMA.iter().filter(|d| d.page_id == "keyboard_remapper").count(),
+            0
+        );
+
+        // 2. 搜索页分类含 "system"，排序预设与搜索窗 1:1 对齐
+        let srch_cat = find_setting_by_id("srch-def-cat").unwrap();
+        assert!(srch_cat.choices.iter().any(|c| c.value == "system"));
+        let srch_rank = find_setting_by_id("srch-ranking").unwrap();
+        let rank_pairs: Vec<(&str, &str, &str)> = srch_rank
+            .choices
+            .iter()
+            .map(|c| (c.value, c.fallback_zh, c.fallback_en))
+            .collect();
+        assert_eq!(
+            rank_pairs,
+            vec![
+                ("balanced_frecency", "启动器优先", "Launcher First"),
+                ("files_first", "文件优先", "Files First"),
+                ("launcher_first", "书签与开发", "Bookmarks & Dev"),
+            ]
+        );
+
+        // 3. 153+ 内置全文检索格式单一事实源 0 重复且覆盖完整
+        let mut seen = HashSet::new();
+        for cat in SEARCH_CONTENT_FORMAT_CATEGORIES {
+            assert!(!cat.label_key.is_empty());
+            assert!(!cat.label_zh.is_empty());
+            assert!(!cat.label_en.is_empty());
+            for &ext in cat.extensions {
+                assert!(seen.insert(ext), "duplicate content format extension: {ext}");
+            }
+        }
+        assert_eq!(seen.len(), builtin_content_format_count());
+        assert!(seen.len() >= 153, "expected >=153 built-in formats, got {}", seen.len());
+        for must_have in ["ch", "pld", "prc", "fnc", "trg", "ofd", "wgsl", "json5", "xmind", "dwg", "cdr", "wps", "et", "dps"] {
+            assert!(seen.contains(must_have), "missing expected content format .{must_have}");
+        }
+    }
+
+    #[test]
+    fn query_settings_minimum_folding_benefit_guard_promotes_tiny_advanced_sets() {
+        let domains = HashMap::new();
+        let i18n = SettingsI18n::from_tag("zh-CN");
+
+        // search/service 在 Standard 下原本仅藏 1 项 (srch-keep-win)，护栏直接提升直显，隐藏数归 0
+        let svc_std = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "search",
+                sub_tab: "service",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+            },
+        );
+        assert_eq!(svc_std.hidden_advanced_count, 0);
+        assert!(svc_std.advanced_items.is_empty());
+        assert!(svc_std.primary_items.iter().any(|d| d.id == "srch-keep-win"));
+
+        // search/integration 在 Standard 下仅藏 1 项 (srch-ev-compat)，护栏提升直显
+        let int_std = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "search",
+                sub_tab: "integration",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+            },
+        );
+        assert_eq!(int_std.hidden_advanced_count, 0);
+        assert!(int_std.primary_items.iter().any(|d| d.id == "srch-ev-compat"));
+
+        // dialog_enhancer/behavior 在 Standard 下仅藏 2 项 (dlg-type-dlg, dlg-type-exp)，护栏提升直显
+        let dlg_std = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "dialog_enhancer",
+                sub_tab: "behavior",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+            },
+        );
+        assert_eq!(dlg_std.hidden_advanced_count, 0);
+        assert!(dlg_std.primary_items.iter().any(|d| d.id == "dlg-type-dlg"));
+        assert!(dlg_std.primary_items.iter().any(|d| d.id == "dlg-type-exp"));
+
+        // general 在 Standard 下待藏 5 项 (>= 3)，仍保持渐进折叠
+        let gen_std = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "general",
+                sub_tab: "",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+            },
+        );
+        assert!(gen_std.hidden_advanced_count >= 3);
+    }
+
+    #[test]
+    fn float_stepper_serializes_and_tracks_modified_accurately() {
+        let zoom_def = find_setting_by_id("spot-zoom-lvl").unwrap();
+        assert_eq!(zoom_def.kind, ControlKind::FloatStepper);
+
+        // 百分位整数 250 -> 2.5 浮点
+        let (m1, p1) = build_domain_update_rpc(zoom_def, json!(250)).unwrap();
+        assert_eq!(m1, "spotlight.updateSettings");
+        assert!((p1["zoomLevel"].as_f64().unwrap() - 2.5).abs() < 1e-6);
+
+        // 真实浮点 1.75 -> 1.75 浮点
+        let (_, p2) = build_domain_update_rpc(zoom_def, json!(1.75)).unwrap();
+        assert!((p2["zoomLevel"].as_f64().unwrap() - 1.75).abs() < 1e-6);
+
+        // 水印透明度：百分位 28 -> 0.28，真实浮点 0.16 -> 0.16
+        let wm_opa = find_setting_by_id("stu-wm-opa").unwrap();
+        assert_eq!(wm_opa.kind, ControlKind::FloatStepper);
+        let (_, p_opa) = build_domain_update_rpc(wm_opa, json!(28)).unwrap();
+        assert!((p_opa["watermarkOpacity"].as_f64().unwrap() - 0.28).abs() < 1e-6);
+
+        let mut domains = HashMap::new();
+        domains.insert("spotlight".to_string(), json!({ "zoomLevel": 2.0 }));
+        assert!(!is_modified(&domains, zoom_def));
+        domains.insert("spotlight".to_string(), json!({ "zoomLevel": 2.25 }));
+        assert!(is_modified(&domains, zoom_def));
+
+        let trail_w = find_setting_by_id("gst-trail-w").unwrap();
+        assert_eq!(trail_w.kind, ControlKind::FloatStepper);
+        let (_, p_tw) = build_domain_update_rpc(trail_w, json!(350)).unwrap();
+        assert!((p_tw["trailWidth"].as_f64().unwrap() - 3.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn choice_auto_serializes_integers_floats_and_strings_by_default_type() {
+        let wm_mode = find_setting_by_id("stu-wm-mode").unwrap();
+        let (m, p) = build_domain_update_rpc(wm_mode, json!("1")).unwrap();
+        assert_eq!(m, "capture.updateSettings");
+        assert_eq!(p, json!({ "watermarkMode": 1 }));
+
+        let stu_zmode = find_setting_by_id("stu-zmode").unwrap();
+        let (_, p) = build_domain_update_rpc(stu_zmode, json!("2")).unwrap();
+        assert_eq!(p, json!({ "studioZoomMode": 2 }));
+
+        let rec_cd = find_setting_by_id("rec-countdown").unwrap();
+        let (_, p) = build_domain_update_rpc(rec_cd, json!("5")).unwrap();
+        assert_eq!(p, json!({ "countdownSeconds": 5 }));
+
+        let gif_loop = find_setting_by_id("rec-gif-loop").unwrap();
+        let (_, p) = build_domain_update_rpc(gif_loop, json!("-1")).unwrap();
+        assert_eq!(p, json!({ "gifLoopCount": -1 }));
+
+        let log_days = find_setting_by_id("gen-log-days").unwrap();
+        let (_, p) = build_domain_update_rpc(log_days, json!("30")).unwrap();
+        assert_eq!(p, json!({ "logRetentionDays": 30 }));
+
+        let outline = find_setting_by_id("gst-trail-outline").unwrap();
+        let (_, p) = build_domain_update_rpc(outline, json!("2.5")).unwrap();
+        assert!((p["trailOutlineWidth"].as_f64().unwrap() - 2.5).abs() < 1e-6);
+
+        let picasa_zoom = find_setting_by_id("pic-zoom").unwrap();
+        let (_, p) = build_domain_update_rpc(picasa_zoom, json!("200")).unwrap();
+        assert_eq!(p, json!({ "defaultZoomMode": "200" }));
+    }
+
+    #[test]
+    fn rpc_builders_handle_hotkeys_autostart_window_manager_and_shell_menu_context() {
+        // 1. hotkey.rebind
+        let tr_sel = find_setting_by_id("tr-hk-quick").unwrap();
+        assert_eq!(tr_sel.hotkey_or_action, "Translate Selection");
+        let (m, p) = build_domain_update_rpc(tr_sel, json!("Alt+X")).unwrap();
+        assert_eq!(m, "hotkey.rebind");
+        assert_eq!(p, json!({ "name": "Translate Selection", "hotkey": "Alt+X" }));
+
+        let ws_hk = find_setting_by_id("wm-hk-ws-hub").unwrap();
+        assert_eq!(ws_hk.hotkey_or_action, "WindowKit: Open Workspace Hub");
+        let (m, p) = build_domain_update_rpc(ws_hk, json!("Alt+W")).unwrap();
+        assert_eq!(m, "hotkey.rebind");
+        assert_eq!(p, json!({ "name": "WindowKit: Open Workspace Hub", "hotkey": "Alt+W" }));
+
+        // 2. autoStart.set
+        let auto_start = find_setting_by_id("gen-autostart").unwrap();
+        let (m, p) = build_domain_update_rpc(auto_start, json!(true)).unwrap();
+        assert_eq!(m, "autoStart.set");
+        assert_eq!(p, json!({ "enabled": true }));
+
+        // 3. windowManager.updateSettings 嵌套 {"settings": {...}}
+        let snap_en = find_setting_by_id("wm-snap-en").unwrap();
+        let (m, p) = build_domain_update_rpc(snap_en, json!(true)).unwrap();
+        assert_eq!(m, "windowManager.updateSettings");
+        assert_eq!(p, json!({ "settings": { "features": { "snapZones": true } } }));
+
+        let ws_unrel = find_setting_by_id("wm-ws-unrel").unwrap();
+        let (m, p) = build_domain_update_rpc(ws_unrel, json!("minimize")).unwrap();
+        assert_eq!(m, "windowManager.updateSettings");
+        assert_eq!(p, json!({ "settings": { "workspaces": { "unrelatedAction": "minimize" } } }));
+
+        // 4. system.updateShellMenuConfig 上下文整包合并防覆写
+        let mut domains = HashMap::new();
+        domains.insert("file_locksmith".to_string(), json!({ "enabled": true, "shiftOnly": true }));
+        let fl_shift = find_setting_by_id("fl-shift").unwrap();
+        let (m, p) = build_domain_update_rpc_with_context(&domains, fl_shift, json!(false)).unwrap();
+        assert_eq!(m, "system.updateShellMenuConfig");
+        assert_eq!(p, json!({ "enabled": true, "shiftOnly": false }));
+
+        domains.insert("file_locksmith".to_string(), json!({ "enabled": false, "shiftOnly": false }));
+        let fl_en = find_setting_by_id("fl-ctx-en").unwrap();
+        let (m, p) = build_domain_update_rpc_with_context(&domains, fl_en, json!(true)).unwrap();
+        assert_eq!(m, "system.updateShellMenuConfig");
+        assert_eq!(p, json!({ "enabled": true, "shiftOnly": false }));
+    }
+
+    #[test]
+    fn calibrated_domain_contracts_match_cpp_backend() {
+        // Translate 语言代码对齐 zh-Hans / zh-Hant
+        let tr_target = find_setting_by_id("tr-target").unwrap();
+        assert_eq!(default_value(tr_target), json!("zh-Hans"));
+        assert!(tr_target.choices.iter().any(|c| c.value == "zh-Hans"));
+        assert!(tr_target.choices.iter().any(|c| c.value == "zh-Hant"));
+        assert!(!tr_target.choices.iter().any(|c| c.value == "zh-CN"));
+
+        // Clipboard 热键名与上限范围
+        assert_eq!(find_setting_by_id("clip-hk-qrec").unwrap().hotkey_or_action, "Toggle Paste Queue Recording");
+        assert_eq!(find_setting_by_id("clip-hk-qfill").unwrap().hotkey_or_action, "Paste Queue Auto-Fill Tab");
+        let clip_max = find_setting_by_id("clip-max-items").unwrap();
+        assert_eq!((clip_max.min_val, clip_max.max_val), (20, 5000));
+
+        // Search memoryMode / folder hotkey / maxResults
+        let srch_mem = find_setting_by_id("srch-mem-mode").unwrap();
+        assert_eq!(default_value(srch_mem), json!("idle_trim"));
+        let mem_vals: Vec<&str> = srch_mem.choices.iter().map(|c| c.value).collect();
+        assert_eq!(mem_vals, vec!["full_resident", "idle_trim", "idle_stop"]);
+        assert_eq!(find_setting_by_id("srch-hk-folder").unwrap().hotkey_or_action, "Search In Current Folder");
+        assert_eq!(default_value(find_setting_by_id("srch-max").unwrap()), json!(0));
+
+        // Dialog ribbonPosition 4 方位
+        let dlg_pos = find_setting_by_id("dlg-rib-pos").unwrap();
+        assert_eq!(default_value(dlg_pos), json!("top-right"));
+        let pos_vals: Vec<&str> = dlg_pos.choices.iter().map(|c| c.value).collect();
+        assert_eq!(pos_vals, vec!["top-right", "top-center", "bottom-right", "bottom-center"]);
+
+        // Picasa 8 档缩放 + 2 档窗口模式 + domain="picasa"
+        let pic_zoom = find_setting_by_id("pic-zoom").unwrap();
+        assert_eq!(pic_zoom.domain, "picasa");
+        assert_eq!(default_value(pic_zoom), json!("auto_dpi"));
+        assert_eq!(pic_zoom.choices.len(), 8);
+        let pic_win = find_setting_by_id("pic-win").unwrap();
+        assert_eq!(pic_win.domain, "picasa");
+        assert_eq!(default_value(pic_win), json!("overlay"));
+
+        // Keycast 范围与默认值
+        let kc_font = find_setting_by_id("kc-fontsize").unwrap();
+        assert_eq!((kc_font.min_val, kc_font.max_val), (12, 64));
+        assert_eq!(default_value(kc_font), json!(36));
+        assert_eq!(default_value(find_setting_by_id("kc-duration").unwrap()), json!(2500));
+        assert_eq!(default_value(find_setting_by_id("kc-opacity").unwrap()), json!(80));
+        assert_eq!(default_value(find_setting_by_id("kc-fn").unwrap()), json!(false));
+
+        // Spotlight 已去重（模式/波纹/轨迹由可视化工作台呈现），保留热键与域级联动校验
+        assert!(find_setting_by_id("spot-mode").is_none());
+        assert!(find_setting_by_id("spot-ripple-style").is_none());
+        assert!(find_setting_by_id("spot-trail-style").is_none());
+        assert_eq!(find_setting_by_id("spot-hk-trigger").unwrap().hotkey_or_action, "Toggle Spotlight");
+        assert!(find_setting_by_id("rm-caps-en").is_none());
+        assert!(find_setting_by_id("tr-free-primary").is_none());
+        assert!(find_setting_by_id("rec-act-start").is_none());
+        assert_eq!(find_setting_by_id("srch-mem-mode").unwrap().tab_id, "service");
+        let todo_open = find_setting_by_id("todo-hk-open").unwrap();
+        assert_eq!(todo_open.hotkey_or_action, "Open To Do");
+        assert!(todo_open.desc_fallback_zh.contains("Alt+Shift+D"));
+        assert!(!todo_open.desc_fallback_zh.contains("Alt+T"));
+        assert_eq!(
+            find_setting_by_id("cap-hk-quick-fullscreen").unwrap().hotkey_or_action,
+            "Quick Fullscreen Capture"
+        );
+        assert_eq!(
+            find_setting_by_id("cap-hk-quick-window").unwrap().hotkey_or_action,
+            "Quick Window Capture"
+        );
+
+        // General 语言 17 项 (auto + 16 语种) & 托盘 8 功能
+        assert_eq!(find_setting_by_id("gen-language").unwrap().choices.len(), 17);
+        assert_eq!(find_setting_by_id("gen-tray-feature").unwrap().choices.len(), 8);
+
+        // #247 贴图阴影开关 + #230 重启保留截图历史 + #246 剪贴板去重与粘贴置顶 + OCR Shift 静默复制提示
+        let pin_shadow = find_setting_by_id("cap-pin-shadow").expect("cap-pin-shadow must exist");
+        assert_eq!(pin_shadow.domain, "capture");
+        assert_eq!(pin_shadow.field_path, "pinShowShadow");
+        assert_eq!(pin_shadow.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(pin_shadow), json!(true));
+        let (m, p) = build_domain_update_rpc(pin_shadow, json!(false)).unwrap();
+        assert_eq!((m.as_str(), p), ("capture.updateSettings", json!({ "pinShowShadow": false })));
+
+        let persist_hist = find_setting_by_id("cap-persist-history").expect("cap-persist-history must exist");
+        assert_eq!(persist_hist.domain, "capture");
+        assert_eq!(persist_hist.field_path, "persistHistory");
+        assert_eq!(persist_hist.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(persist_hist), json!(true));
+
+        let restore_pins = find_setting_by_id("cap-restore-pins").expect("cap-restore-pins must exist");
+        assert_eq!((restore_pins.domain, restore_pins.field_path, restore_pins.rpc_method), ("capture", "restorePinsOnStartup", "capture.updateSettings"));
+        assert_eq!(default_value(restore_pins), json!(true));
+        let (m, p) = build_domain_update_rpc(restore_pins, json!(false)).unwrap();
+        assert_eq!((m.as_str(), p), ("capture.updateSettings", json!({ "restorePinsOnStartup": false })));
+        let en_i18n = SettingsI18n::from_tag("en");
+        assert_eq!(en_i18n.translate_zh(restore_pins.fallback_zh), restore_pins.fallback_en);
+        assert_eq!(en_i18n.translate_zh(restore_pins.desc_fallback_zh), restore_pins.desc_fallback_en);
+
+        let clip_dedup = find_setting_by_id("clip-dedup").expect("clip-dedup must exist");
+        assert_eq!(clip_dedup.domain, "clipboard");
+        assert_eq!(clip_dedup.field_path, "dedupEnabled");
+        assert_eq!(clip_dedup.rpc_method, "clipboard.updateSettings");
+        assert_eq!(default_value(clip_dedup), json!(true));
+
+        let clip_promote = find_setting_by_id("clip-promote-paste").expect("clip-promote-paste must exist");
+        assert_eq!(clip_promote.domain, "clipboard");
+        assert_eq!(clip_promote.field_path, "promoteOnPaste");
+        assert_eq!(clip_promote.rpc_method, "clipboard.updateSettings");
+        assert_eq!(default_value(clip_promote), json!(false));
+
+        // #259 OCR 默认换行处理 + PR #238 Alt 边缘吸附 + #217 屏幕实时画图热键/荧光笔不透明度
+        let ocr_lb = find_setting_by_id("ocr-line-break-mode").expect("ocr-line-break-mode must exist");
+        assert_eq!(ocr_lb.domain, "ocr");
+        assert_eq!(ocr_lb.field_path, "lineBreakMode");
+        assert_eq!(default_value(ocr_lb), json!("preserve"));
+        assert_eq!(ocr_lb.choices.len(), 3);
+
+        let wm_edges = find_setting_by_id("wm-altdrag-edges").expect("wm-altdrag-edges must exist");
+        assert_eq!(wm_edges.field_path, "settings.altDrag.snapToEdges");
+        assert_eq!(default_value(wm_edges), json!(true));
+
+        assert_eq!(
+            find_setting_by_id("spot-hk-annotator").unwrap().hotkey_or_action,
+            "Toggle Screen Annotator"
+        );
+        let hl_opa = find_setting_by_id("spot-annotator-hl-opacity").expect("spot-annotator-hl-opacity must exist");
+        assert_eq!(hl_opa.domain, "screenAnnotator");
+        assert_eq!(hl_opa.field_path, "highlighterOpacity");
+        assert_eq!(default_value(hl_opa), json!(0.36));
+
+        let ocr_pres = find_setting_by_id("ocr-pres").expect("ocr-pres must exist");
+        assert!(ocr_pres.desc_fallback_zh.contains("Shift"));
+    }
+
+    #[test]
+    fn view_mode_filters_detail_levels_without_touching_plugins() {
+        let domains = HashMap::new();
+        let i18n = SettingsI18n::from_tag("zh");
+        let simple = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "general",
+                sub_tab: "",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Simple,
+                page_advanced_expanded: false,
+            },
+        );
+        let standard = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "general",
+                sub_tab: "",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+            },
+        );
+        let advanced = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "general",
+                sub_tab: "",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Advanced,
+                page_advanced_expanded: false,
+            },
+        );
+        assert!(simple.primary_items.len() < standard.primary_items.len());
+        assert!(standard.primary_items.len() < advanced.primary_items.len());
+        assert_eq!(advanced.hidden_advanced_count, 0);
+        assert!(simple.hidden_advanced_count > 0);
+    }
+
+    #[test]
+    fn sidebar_hides_disabled_core_modules_strictly() {
+        let mut active = HashSet::new();
+        active.insert("capture".to_string());
+        let todo_page = find_page_by_id("todo").unwrap();
+        assert_eq!(todo_page.category, PageCategory::CoreTools);
+        assert_eq!(todo_page.requires_plugin, Some("todo"));
+
+        assert!(is_page_visible_in_sidebar(find_page_by_id("general").unwrap(), &active));
+        assert!(is_page_visible_in_sidebar(find_page_by_id("workflows").unwrap(), &active));
+        assert!(is_page_visible_in_sidebar(find_page_by_id("capture").unwrap(), &active));
+        assert!(!is_page_visible_in_sidebar(todo_page, &active));
+        assert!(!is_page_visible_in_sidebar(find_page_by_id("gesture").unwrap(), &active));
+        assert!(!is_page_visible_in_sidebar(find_page_by_id("spotlight").unwrap(), &active));
+
+        active.insert("todo".to_string());
+        assert!(is_page_visible_in_sidebar(todo_page, &active));
+    }
+
+    #[test]
+    fn is_modified_compares_numbers_and_booleans_accurately() {
+        let mut domains = HashMap::new();
+        let def_int = find_setting_by_id("clip-max-items").unwrap();
+        assert!(!is_modified(&domains, def_int));
+        domains.insert("clipboard".to_string(), json!({ "maxItems": 5000 }));
+        assert!(!is_modified(&domains, def_int));
+        domains.insert("clipboard".to_string(), json!({ "maxItems": 1000 }));
+        assert!(is_modified(&domains, def_int));
+        assert_eq!(count_modified_settings(&domains), 1);
+    }
+
+    #[test]
+    fn region_history_cycle_key_choices_match_cpp_capture_whitelist() {
+        let def = find_setting_by_id("cap-reg-key").expect("cap-reg-key must exist");
+        let vals: Vec<&str> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vals, vec!["R", "`", "F2", "F4", ""]);
+    }
+
+    #[test]
+    fn gesture_campaign2_schema_contracts_and_segmented_choice_limits() {
+        let hud_pos = find_setting_by_id("gst-hud-pos").expect("gst-hud-pos must exist");
+        assert_eq!(hud_pos.page_id, "gesture");
+        assert_eq!(hud_pos.tab_id, "appearance");
+        assert_eq!(hud_pos.domain, "gesture");
+        assert_eq!(hud_pos.field_path, "hudPosition");
+        assert_eq!(hud_pos.rpc_method, "gesture.updateSettings");
+        assert_eq!(default_value(hud_pos), json!("bottom"));
+        let hud_vals: Vec<&str> = hud_pos.choices.iter().map(|c| c.value).collect();
+        assert_eq!(hud_vals, vec!["bottom", "center", "cursor"]);
+        let (m, p) = build_domain_update_rpc(hud_pos, json!("cursor")).unwrap();
+        assert_eq!((m.as_str(), p), ("gesture.updateSettings", json!({ "hudPosition": "cursor" })));
+        // 核验短标签在中文与英文均满足居右 Segmented Control 阈值（<=4 项，单项 <=20，总宽 <=54）
+        for is_zh in [true, false] {
+            let mut max_u = 0usize;
+            let mut sum_u = 0usize;
+            for opt in hud_pos.choices {
+                let s = if is_zh { opt.fallback_zh } else { opt.fallback_en };
+                let u: usize = s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+                max_u = max_u.max(u);
+                sum_u += u;
+            }
+            assert!(max_u <= 20 && sum_u <= 54, "gst-hud-pos labels must stay inline segmented");
+        }
+
+        let rocker = find_setting_by_id("gst-rocker").expect("gst-rocker must exist");
+        assert_eq!(rocker.page_id, "gesture");
+        assert_eq!(rocker.tab_id, "algorithm");
+        assert_eq!(rocker.field_path, "enableRockerGestures");
+        assert_eq!(default_value(rocker), json!(true));
+        let (m, p) = build_domain_update_rpc(rocker, json!(true)).unwrap();
+        assert_eq!((m.as_str(), p), ("gesture.updateSettings", json!({ "enableRockerGestures": true })));
+
+        let bypass_mod = find_setting_by_id("gst-bypass-mod").expect("gst-bypass-mod must exist");
+        assert_eq!(bypass_mod.page_id, "gesture");
+        assert_eq!(bypass_mod.tab_id, "algorithm");
+        assert_eq!(bypass_mod.field_path, "bypassModifier");
+        assert_eq!(default_value(bypass_mod), json!("none"));
+        let mod_vals: Vec<&str> = bypass_mod.choices.iter().map(|c| c.value).collect();
+        assert_eq!(mod_vals, vec!["none", "alt", "shift", "ctrl"]);
+        let (m, p) = build_domain_update_rpc(bypass_mod, json!("alt")).unwrap();
+        assert_eq!((m.as_str(), p), ("gesture.updateSettings", json!({ "bypassModifier": "alt" })));
+    }
+
+    #[test]
+    fn capture_campaign3_schema_contracts_match_cpp_backend() {
+        let delay = find_setting_by_id("cap-delay-secs").expect("cap-delay-secs must exist");
+        assert_eq!(delay.page_id, "capture");
+        assert_eq!(delay.tab_id, "screenshot");
+        assert_eq!(delay.level, SettingLevel::Standard);
+        assert_eq!(delay.kind, ControlKind::IntStepper);
+        assert_eq!(delay.domain, "capture");
+        assert_eq!(delay.field_path, "captureDelaySeconds");
+        assert_eq!(delay.rpc_method, "capture.updateSettings");
+        assert_eq!((delay.min_val, delay.max_val, delay.step_val), (1, 10, 1));
+        assert_eq!(default_value(delay), json!(3));
+        let (m, p) = build_domain_update_rpc(delay, json!(5)).unwrap();
+        assert_eq!((m.as_str(), p), ("capture.updateSettings", json!({ "captureDelaySeconds": 5 })));
+
+        let tmpl = find_setting_by_id("cap-filename-tmpl").expect("cap-filename-tmpl must exist");
+        assert_eq!(tmpl.page_id, "capture");
+        assert_eq!(tmpl.tab_id, "screenshot");
+        assert_eq!(tmpl.level, SettingLevel::Standard);
+        assert_eq!(tmpl.kind, ControlKind::TextInput);
+        assert_eq!(tmpl.domain, "capture");
+        assert_eq!(tmpl.field_path, "filenameTemplate");
+        assert_eq!(tmpl.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(tmpl), json!("Tools3000_{datetime}"));
+        let (m, p) = build_domain_update_rpc(tmpl, json!("Shot_{date}_{app}_{seq}")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("capture.updateSettings", json!({ "filenameTemplate": "Shot_{date}_{app}_{seq}" }))
+        );
+
+        let hk_delayed = find_setting_by_id("cap-hk-delayed").expect("cap-hk-delayed must exist");
+        assert_eq!(hk_delayed.page_id, "capture");
+        assert_eq!(hk_delayed.tab_id, "screenshot");
+        assert_eq!(hk_delayed.kind, ControlKind::HotkeyRow);
+        assert_eq!(hk_delayed.hotkey_or_action, "Delayed Capture");
+        let (m, p) = build_domain_update_rpc(hk_delayed, json!("Ctrl+Shift+F1")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("hotkey.rebind", json!({ "name": "Delayed Capture", "hotkey": "Ctrl+Shift+F1" }))
+        );
+
+        let hk_undo = find_setting_by_id("cap-hk-pin-undo").expect("cap-hk-pin-undo must exist");
+        assert_eq!(hk_undo.page_id, "capture");
+        assert_eq!(hk_undo.tab_id, "pin_region");
+        assert_eq!(hk_undo.kind, ControlKind::HotkeyRow);
+        assert_eq!(hk_undo.hotkey_or_action, "Pin Undo Close");
+        let (m, p) = build_domain_update_rpc(hk_undo, json!("Shift+F3")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("hotkey.rebind", json!({ "name": "Pin Undo Close", "hotkey": "Shift+F3" }))
+        );
+    }
+
+    #[test]
+    fn translate_and_vlm_campaign4_schema_contracts_match_unified_spec() {
+        let provider = find_setting_by_id("tr-provider").expect("tr-provider must exist");
+        let pvals: Vec<&str> = provider.choices.iter().map(|c| c.value).collect();
+        assert_eq!(pvals, vec!["auto_free", "openai_compatible", "deepl", "claude"]);
+        assert_eq!(provider.domain, "translate");
+        assert_eq!(provider.rpc_method, "translate.updateSettings");
+
+        let claude_url = find_setting_by_id("tr-claude-url").expect("tr-claude-url must exist");
+        assert_eq!(claude_url.field_path, "claudeBaseUrl");
+        assert_eq!(default_value(claude_url), json!("https://api.anthropic.com/v1"));
+
+        let claude_model = find_setting_by_id("tr-claude-model").expect("tr-claude-model must exist");
+        assert_eq!(claude_model.field_path, "claudeModel");
+        assert_eq!(default_value(claude_model), json!("claude-3-5-haiku-latest"));
+
+        let claude_key = find_setting_by_id("tr-claude-key").expect("tr-claude-key must exist");
+        assert_eq!(claude_key.field_path, "claudeApiKey");
+
+        let preset = find_setting_by_id("tr-prompt-preset").expect("tr-prompt-preset must exist");
+        let presets: Vec<&str> = preset.choices.iter().map(|c| c.value).collect();
+        assert_eq!(presets, vec!["accurate", "academic", "natural", "code", "polish", "custom"]);
+        assert_eq!(default_value(preset), json!("accurate"));
+
+        let custom_prompt = find_setting_by_id("tr-custom-prompt").expect("tr-custom-prompt must exist");
+        assert_eq!(custom_prompt.field_path, "customSystemPrompt");
+
+        let glossary = find_setting_by_id("tr-glossary").expect("tr-glossary must exist");
+        assert_eq!(glossary.field_path, "glossaryText");
+
+        let sel_icon = find_setting_by_id("tr-sel-icon").expect("tr-sel-icon must exist");
+        assert_eq!(sel_icon.field_path, "selectionIconEnabled");
+        assert_eq!(default_value(sel_icon), json!(false));
+
+        let sel_bl = find_setting_by_id("tr-sel-blacklist").expect("tr-sel-blacklist must exist");
+        assert_eq!(sel_bl.field_path, "selectionIconBlacklist");
+
+        let triple_sp = find_setting_by_id("tr-triple-space").expect("tr-triple-space must exist");
+        assert_eq!(triple_sp.field_path, "tripleSpaceTranslateEnabled");
+        assert_eq!(default_value(triple_sp), json!(false));
+
+        let vlm_en = find_setting_by_id("ocr-vlm-enable").expect("ocr-vlm-enable must exist");
+        assert_eq!(vlm_en.page_id, "ocr");
+        assert_eq!(vlm_en.tab_id, "recognize");
+        assert_eq!(vlm_en.domain, "translate");
+        assert_eq!(vlm_en.field_path, "vlmOcrEnabled");
+        assert_eq!(vlm_en.rpc_method, "translate.updateSettings");
+        assert_eq!(default_value(vlm_en), json!(false));
+
+        let vlm_model = find_setting_by_id("ocr-vlm-model").expect("ocr-vlm-model must exist");
+        assert_eq!(vlm_model.domain, "translate");
+        assert_eq!(vlm_model.field_path, "vlmOcrModel");
+        assert_eq!(vlm_model.rpc_method, "translate.updateSettings");
+
+        let hk_open = find_setting_by_id("tr-hk-open-win").expect("tr-hk-open-win must exist");
+        assert_eq!(hk_open.kind, ControlKind::HotkeyRow);
+        assert_eq!(hk_open.hotkey_or_action, "Open Translator");
+        let (m, p) = build_domain_update_rpc(hk_open, json!("Alt+Shift+T")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("hotkey.rebind", json!({ "name": "Open Translator", "hotkey": "Alt+Shift+T" }))
+        );
+
+        // 验证依赖显隐：默认情况下 claude / custom prompt / blacklist / vlm model 自动隐藏
+        let mut domains = HashMap::new();
+        assert_eq!(evaluate_dependency(&domains, claude_url), DependencyEval::Hidden);
+        assert_eq!(evaluate_dependency(&domains, custom_prompt), DependencyEval::Hidden);
+        assert_eq!(evaluate_dependency(&domains, sel_bl), DependencyEval::Hidden);
+        assert_eq!(evaluate_dependency(&domains, vlm_model), DependencyEval::Hidden);
+
+        domains.insert(
+            "translate".to_string(),
+            json!({
+                "provider": "claude",
+                "promptPreset": "custom",
+                "selectionIconEnabled": true,
+                "vlmOcrEnabled": true
+            }),
+        );
+        assert_eq!(evaluate_dependency(&domains, claude_url), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, custom_prompt), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, sel_bl), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, vlm_model), DependencyEval::Met);
+    }
+
+    #[test]
+    fn count_modified_settings_for_page_isolates_page_and_sub_tab_accurately() {
+        let mut domains = HashMap::new();
+        // 仅修改通用设置中的日志级别，绝不能污染 todo / about / performance 等其他页面
+        domains.insert("general".to_string(), json!({ "logLevel": "debug" }));
+        assert!(count_modified_settings(&domains) >= 1);
+        assert_eq!(count_modified_settings_for_page(&domains, "general", ""), 1);
+        assert_eq!(count_modified_settings_for_page(&domains, "todo", ""), 0);
+        assert_eq!(count_modified_settings_for_page(&domains, "about", ""), 0);
+        assert_eq!(count_modified_settings_for_page(&domains, "performance", ""), 0);
+
+        // 验证多子页签页面（ocr: recognize vs translate）按子页签严格隔离计数
+        domains.insert("translate".to_string(), json!({ "provider": "claude" }));
+        assert_eq!(count_modified_settings_for_page(&domains, "ocr", "recognize"), 0);
+        assert!(count_modified_settings_for_page(&domains, "ocr", "translate") >= 1);
+    }
+
+    #[test]
+    fn snap_zones_scroll_wheel_switch_layout_schema_contract_and_i18n() {
+        let def = find_setting_by_id("wm-sz-wheel-layout")
+            .expect("wm-sz-wheel-layout must exist in schema");
+        assert_eq!(def.page_id, "window_manager");
+        assert_eq!(def.tab_id, "snap_zones");
+        assert_eq!(def.level, SettingLevel::Standard);
+        assert_eq!(def.kind, ControlKind::Toggle);
+        assert_eq!(def.domain, "window_manager");
+        assert_eq!(def.field_path, "settings.snapZones.scrollWheelSwitchLayout");
+        assert_eq!(def.rpc_method, "windowManager.updateSettings");
+        assert_eq!(default_value(def), json!(true));
+
+        let (method, payload) = build_domain_update_rpc(def, json!(false)).unwrap();
+        assert_eq!(method, "windowManager.updateSettings");
+        assert_eq!(
+            payload,
+            json!({ "settings": { "snapZones": { "scrollWheelSwitchLayout": false } } })
+        );
+
+        // 验证 16 语种词典精确反查（确保非中文语种绝不静默回退中文）
+        let en = SettingsI18n::from_tag("en");
+        assert_eq!(
+            en.translate_zh(def.fallback_zh),
+            "Scroll Wheel to Switch Layout While Dragging"
+        );
+        assert_eq!(
+            en.translate_zh(def.desc_fallback_zh),
+            "Scroll the mouse wheel while the snap overlay is active to cycle layouts on the current monitor"
+        );
+        let ja = SettingsI18n::from_tag("ja");
+        assert_ne!(ja.translate_zh(def.fallback_zh), def.fallback_zh);
+        let ar = SettingsI18n::from_tag("ar");
+        assert_ne!(ar.translate_zh(def.fallback_zh), def.fallback_zh);
+    }
+
+    #[test]
+    fn search_stop_service_on_exit_and_idle_stop_min_schema_contract() {
+        let stop_on_exit = find_setting_by_id("srch-stop-on-exit")
+            .expect("srch-stop-on-exit must exist in schema");
+        assert_eq!(stop_on_exit.page_id, "search");
+        assert_eq!(stop_on_exit.tab_id, "service");
+        assert_eq!(stop_on_exit.level, SettingLevel::Standard);
+        assert_eq!(stop_on_exit.kind, ControlKind::Toggle);
+        assert_eq!(stop_on_exit.domain, "search");
+        assert_eq!(stop_on_exit.field_path, "stopServiceOnExit");
+        assert_eq!(stop_on_exit.rpc_method, "search.saveSettings");
+        assert_eq!(default_value(stop_on_exit), json!(false));
+
+        let (method, payload) = build_domain_update_rpc(stop_on_exit, json!(true)).unwrap();
+        assert_eq!(method, "search.saveSettings");
+        assert_eq!(payload, json!({ "stopServiceOnExit": true }));
+
+        let stop_min = find_setting_by_id("srch-stop-min")
+            .expect("srch-stop-min must exist in schema");
+        assert_eq!(default_value(stop_min), json!(30));
+        assert_eq!(stop_min.min_val, 1);
+        assert_eq!(stop_min.max_val, 1440);
+
+        let en = SettingsI18n::from_tag("en");
+        assert_ne!(en.translate_zh(stop_on_exit.fallback_zh), stop_on_exit.fallback_zh);
+        assert_ne!(en.translate_zh(stop_on_exit.desc_fallback_zh), stop_on_exit.desc_fallback_zh);
+        assert_ne!(en.translate_zh(stop_min.desc_fallback_zh), stop_min.desc_fallback_zh);
+    }
+
+    #[test]
+    fn general_update_mirror_schema_contract_and_i18n() {
+        let def = find_setting_by_id("gen-update-mirror")
+            .expect("gen-update-mirror must exist in schema");
+        assert_eq!(def.page_id, "general");
+        assert_eq!(def.tab_id, "");
+        assert_eq!(def.level, SettingLevel::Standard);
+        assert_eq!(def.kind, ControlKind::Toggle);
+        assert_eq!(def.domain, "general");
+        assert_eq!(def.field_path, "updateMirrorEnabled");
+        assert_eq!(def.rpc_method, "general.updateSettings");
+        assert_eq!(default_value(def), json!(true));
+
+        let (method, payload) = build_domain_update_rpc(def, json!(false)).unwrap();
+        assert_eq!(method, "general.updateSettings");
+        assert_eq!(payload, json!({ "updateMirrorEnabled": false }));
+
+        let en = SettingsI18n::from_tag("en");
+        assert_eq!(
+            en.translate_zh(def.fallback_zh),
+            "Enable Official CDN Mirror for Updates"
+        );
+        assert_eq!(
+            en.translate_zh(def.desc_fallback_zh),
+            "Race Cloudflare R2 mirror against GitHub Releases for faster downloads, always verified against official SHA-256 checksums and code signatures"
+        );
+        let ja = SettingsI18n::from_tag("ja");
+        assert_ne!(ja.translate_zh(def.fallback_zh), def.fallback_zh);
+        let ar = SettingsI18n::from_tag("ar");
+        assert_ne!(ar.translate_zh(def.fallback_zh), def.fallback_zh);
+    }
+
+    #[test]
+    fn all_schema_settings_have_bidirectional_cpp_rpc_wiring() {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("repo root");
+        let main_cpp = std::fs::read_to_string(repo_root.join("src/main.cpp")).expect("src/main.cpp");
+        let clip_get_pos = main_cpp.find("\"clipboard.getSettings\"").expect("clipboard.getSettings");
+        let clip_upd_pos = main_cpp.find("\"clipboard.updateSettings\"").expect("clipboard.updateSettings");
+        let clip_upd_end = main_cpp[clip_upd_pos + 32..]
+            .find("registerHostHandler(")
+            .map(|o| clip_upd_pos + 32 + o)
+            .unwrap_or(main_cpp.len());
+        let clip_get_blk = &main_cpp[clip_get_pos..clip_upd_pos];
+        let clip_upd_blk = &main_cpp[clip_upd_pos..clip_upd_end];
+
+        for def in SETTINGS_SCHEMA {
+            if def.rpc_method == "clipboard.updateSettings" && !def.field_path.is_empty() {
+                let needle = format!("\"{}\"", def.field_path);
+                assert!(
+                    clip_get_blk.contains(&needle),
+                    "clipboard.getSettings missing schema field {}",
+                    def.field_path
+                );
+                assert!(
+                    clip_upd_blk.contains(&needle),
+                    "clipboard.updateSettings missing schema field {}",
+                    def.field_path
+                );
+            }
+            if let Some(dep) = def.depends_on {
+                if !dep.parent_id.is_empty() {
+                    assert!(
+                        find_setting_by_id(dep.parent_id).is_some(),
+                        "Setting {} references missing parent_id {}",
+                        def.id,
+                        dep.parent_id
+                    );
+                }
+            }
+        }
+    }

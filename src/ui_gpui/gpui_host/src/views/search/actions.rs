@@ -829,8 +829,13 @@ impl SearchAppView {
         self.settings.empty_query_show_all = true;
         self.local_empty_query_override = Some((true, Instant::now()));
         self.settings.show_inline_snippets = true;
+        self.settings.show_pinned_items_on_empty = true;
         self.settings.show_pinned_on_empty = false;
         self.settings.show_history_on_empty = false;
+        self.settings.home_section_order = DEFAULT_HOME_SECTIONS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
         self.settings.exclude_git_and_modules = true;
         self.settings.exclude_hidden = false;
         self.settings.exclude_system = false;
@@ -838,6 +843,7 @@ impl SearchAppView {
         self.settings.case_sensitive = false;
         self.settings.match_path = false;
         self.settings.auto_scope_active_folder = false;
+        self.settings.explorer_type_to_search = false;
         self.settings.hide_on_open = false;
         self.settings.enable_apps_and_commands = true;
         self.settings.include_bookmarks = true;
@@ -861,6 +867,7 @@ impl SearchAppView {
             "caseSensitive": false,
             "matchPath": false,
             "autoScopeActiveFolder": false,
+            "explorerTypeToSearch": false,
             "hideOnOpen": false,
             "enableAppsAndCommands": true,
             "includeBookmarks": true,
@@ -1064,6 +1071,7 @@ impl SearchAppView {
                     "path": hit.path,
                     "filepath": hit.path,
                     "resultType": hit.result_type,
+                    "launchArgs": hit.launch_args.clone().unwrap_or_default(),
                 }),
                 move |resp| {
                     let ok = resp
@@ -1833,6 +1841,26 @@ impl SearchAppView {
                 cx.notify();
                 return true;
             }
+            if self.pinned_item_editor_modal.is_some() {
+                self.pinned_item_editor_modal = None;
+                self.query_input.update(cx, |st, cx| st.focus(window, cx));
+                cx.notify();
+                return true;
+            }
+            if self.pinned_item_ctx_menu.is_some() {
+                self.pinned_item_ctx_menu = None;
+                cx.notify();
+                return true;
+            }
+            if self.home_section_drag.is_some() {
+                self.cancel_home_section_drag(cx);
+                return true;
+            }
+            if self.pinned_item_card_drag.is_some() {
+                self.pinned_item_card_drag = None;
+                cx.notify();
+                return true;
+            }
             if self.pinned_editor_modal.is_some() {
                 self.pinned_editor_modal = None;
                 self.query_input.update(cx, |st, cx| st.focus(window, cx));
@@ -2016,8 +2044,39 @@ impl SearchAppView {
             return true;
         }
 
+        // 2b. 空态快捷启动页 Alt+1~9 零鼠标秒启「常用固定」前 9 项
+        if alt
+            && !ctrl
+            && !shift
+            && !platform
+            && self.query.trim().is_empty()
+            && self.folder_scope.is_none()
+            && !self.settings.empty_query_show_all
+            && self.settings.show_pinned_items_on_empty
+            && key.len() == 1
+        {
+            if let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)) {
+                if (1..=9).contains(&digit) {
+                    let target_idx = (digit - 1) as usize;
+                    if let Some(item) = self
+                        .settings
+                        .pinned_items
+                        .iter()
+                        .filter(|p| p.show_on_home)
+                        .nth(target_idx)
+                        .cloned()
+                    {
+                        self.open_pinned_launch_item(&item, false, window, cx);
+                        return true;
+                    }
+                }
+            }
+        }
+
         // 右键菜单、列选择菜单、固定浮卡或抽屉打开时屏蔽后台列表热键穿透
         if self.context_menu.is_some()
+            || self.pinned_item_ctx_menu.is_some()
+            || self.pinned_item_editor_modal.is_some()
             || self.column_menu.is_some()
             || self.cat_context_menu.is_some()
             || self.pinned_popover_open

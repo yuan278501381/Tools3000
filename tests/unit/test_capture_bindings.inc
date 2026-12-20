@@ -101,3 +101,68 @@ TEST(CaptureBindingsTest, RebindingRefreshesDrawnKeysAccessibilityAndDispatch) {
     EXPECT_LE(bar.buttonRects[4].right,bar.buttonRects[5].left);
     EXPECT_LE(bar.buttonRects[5].right,bar.barWidth);
 }
+
+TEST(CaptureBindingsScopeArbiterTest, AllowsGlobalF3PinWithoutFalseConflictAndBlocksRealCollisions) {
+    using namespace tools3000::capture;
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("Tools3000ScopeArbiter_" + std::to_string(GetCurrentProcessId()));
+    const bool initialize = cfg.configFilePath().empty();
+    if (initialize) {
+        std::filesystem::create_directories(dir);
+        ASSERT_TRUE(cfg.initialize(dir));
+    }
+    const auto backupPin = cfg.get<std::string>("/capture/shortcutPin", CaptureActionShortcutDefaults::kPin);
+    const auto backupOcr = cfg.get<std::string>("/capture/shortcutOcr", CaptureActionShortcutDefaults::kOcr);
+    struct Restore {
+        bool shutdown;
+        std::filesystem::path dir;
+        std::string pin, ocr;
+        ~Restore() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            c.set("/capture/shortcutPin", pin);
+            c.set("/capture/shortcutOcr", ocr);
+            if (shutdown) {
+                c.shutdown();
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+            }
+        }
+    } guard{initialize, dir, backupPin, backupOcr};
+
+    auto& hk = tools3000::core::HotkeyManager::instance();
+    hk.registerHotkey("Pin Paste", {tools3000::core::ModKey::None, VK_F3}, []() {});
+    hk.setHotkeyScope("Pin Paste", "global");
+    hk.setHotkeyFeatureEnabled("Pin Paste", true);
+    hk.setHotkeyArmed("Pin Paste", true);
+
+    hk.registerHotkey("Record Pause", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'P'},
+                      []() {});
+    hk.setHotkeyScope("Record Pause", "recording");
+    hk.setHotkeyFeatureEnabled("Record Pause", true);
+    hk.setHotkeyArmed("Record Pause", true);
+
+    const auto* pinCmd = bindings::command("pin");
+    const auto* ocrCmd = bindings::command("ocr");
+    ASSERT_NE(pinCmd, nullptr);
+    ASSERT_NE(ocrCmd, nullptr);
+
+    // 1. 截屏模态下 F3 贴图绝不得被全局 Pin Paste (F3) 误报冲突
+    const auto f3 = parseCaptureActionShortcut("F3");
+    EXPECT_TRUE(bindings::assign(*pinCmd, f3, true).empty());
+    EXPECT_EQ(bindings::get("pin").canonical, "F3");
+
+    // 2. 同作用域 (CaptureModal) 内其他命令改为 F3 必须精确阻断
+    const auto dupErr = bindings::validate(*ocrCmd, f3, true, false);
+    EXPECT_FALSE(dupErr.empty());
+
+    // 3. 录屏常驻热键 (RecordingActive) 在截屏期不挂起，必须拦截
+    const auto recPause = parseCaptureActionShortcut("Ctrl+Shift+P");
+    const auto recErr = bindings::validate(*ocrCmd, recPause, true, false);
+    EXPECT_FALSE(recErr.empty());
+
+    // 4. 鼠标中键在截屏内动作支持通过统一仲裁器保存
+    const auto mid = parseCaptureActionShortcut("MouseMiddle");
+    EXPECT_TRUE(bindings::assign(*pinCmd, mid, true).empty());
+    EXPECT_EQ(bindings::get("pin").canonical, "MouseMiddle");
+}

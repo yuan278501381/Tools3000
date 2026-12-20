@@ -70,6 +70,8 @@ public:
     void setRawMoveCallback(MouseRawMoveCallback cb);
     /// 无焦点悬浮窗专属悬停滚轮拦截槽（仅 WM_MOUSEWHEEL / WM_MOUSEHWHEEL 触发，独立于手势暂停与全屏让位门控）
     void setOverlayWheelInterceptor(MouseHookRawCallback interceptor);
+    /// 屏幕触发角/贴边多模态交互拦截槽（仅离散点击与滚轮消息触发，WM_MOUSEMOVE 0 开销跳过，独立于手势暂停门控）
+    void setHotZoneInterceptor(MouseHookRawCallback interceptor);
     void setPreInterceptor(MouseHookRawCallback interceptor);
     void setInterceptor(MouseHookRawCallback interceptor);
 
@@ -109,6 +111,11 @@ private:
     std::atomic<MouseHookRawCallback*> m_overlayWheelInterceptor{nullptr};
     std::unique_ptr<MouseHookRawCallback> m_overlayWheelInterceptorHolder;
     std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredOverlayWheelInterceptors;
+
+    std::atomic<bool> m_hasHotZoneInterceptor{false};
+    std::atomic<MouseHookRawCallback*> m_hotZoneInterceptor{nullptr};
+    std::unique_ptr<MouseHookRawCallback> m_hotZoneInterceptorHolder;
+    std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredHotZoneInterceptors;
 
     std::atomic<bool> m_hasPreInterceptor{false};
     std::atomic<MouseHookRawCallback*> m_preInterceptor{nullptr};

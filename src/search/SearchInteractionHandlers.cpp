@@ -139,6 +139,9 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
 
     bridge.registerHandler("search.openFile", [](const json& params) -> json {
         const std::string path = extractSearchRequestPath(params);
+        const std::string launchArgs = params.is_object()
+            ? params.value("launchArgs", params.value("args", std::string{}))
+            : std::string{};
         std::string commandId;
         if (isSystemCommandRequest(params, path, commandId)) {
             return executeWhitelistedSystemCommandResponse(commandId, false);
@@ -154,11 +157,27 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
         if (isMissingLocalPathTarget(wpath)) {
             return makeFileNotFoundError();
         }
+        if (!launchArgs.empty()) {
+            const std::wstring wargs = tools3000::core::WinUtils::utf8ToWstring(launchArgs);
+            const std::wstring wdir = std::filesystem::path(wpath).parent_path().wstring();
+            SHELLEXECUTEINFOW sei{};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
+            sei.lpVerb = L"open";
+            sei.lpFile = wpath.c_str();
+            sei.lpParameters = wargs.c_str();
+            sei.lpDirectory = wdir.empty() ? nullptr : wdir.c_str();
+            sei.nShow = SW_SHOWNORMAL;
+            return {{"success", ShellExecuteExW(&sei) != FALSE}};
+        }
         return {{"success", tools3000::core::WinUtils::openFile(wpath)}};
     });
 
     bridge.registerHandler("search.openFileAsAdmin", [](const json& params) -> json {
         const std::string path = extractSearchRequestPath(params);
+        const std::string launchArgs = params.is_object()
+            ? params.value("launchArgs", params.value("args", std::string{}))
+            : std::string{};
         std::string commandId;
         if (isSystemCommandRequest(params, path, commandId)) {
             return executeWhitelistedSystemCommandResponse(commandId, true);
@@ -174,6 +193,19 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
         }
         if (isMissingLocalPathTarget(wpath)) {
             return makeFileNotFoundError();
+        }
+        if (!launchArgs.empty()) {
+            const std::wstring wargs = tools3000::core::WinUtils::utf8ToWstring(launchArgs);
+            const std::wstring wdir = std::filesystem::path(wpath).parent_path().wstring();
+            SHELLEXECUTEINFOW sei{};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
+            sei.lpVerb = L"runas";
+            sei.lpFile = wpath.c_str();
+            sei.lpParameters = wargs.c_str();
+            sei.lpDirectory = wdir.empty() ? nullptr : wdir.c_str();
+            sei.nShow = SW_SHOWNORMAL;
+            return {{"success", ShellExecuteExW(&sei) != FALSE}};
         }
         return {{"success", tools3000::core::WinUtils::openFileAsAdmin(wpath)}};
     });

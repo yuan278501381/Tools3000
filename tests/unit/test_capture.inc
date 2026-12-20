@@ -801,6 +801,10 @@ TEST(ShortcutHintTest, DpiMetricsAndAlignment) {
     EXPECT_GE(ShortcutHintStyle::BaseKeyFont, 13.0f);
     EXPECT_GE(ShortcutHintStyle::BaseLabelFont, 13.0f);
     EXPECT_GE(ShortcutHintStyle::BaseKeyHeight, ShortcutHintStyle::BaseKeyFont * 2.0f);
+    EXPECT_GE(ShortcutHintStyle::CompactKeyFont, 14.0f);
+    EXPECT_GE(ShortcutHintStyle::CompactLabelFont, 14.5f);
+    EXPECT_GE(ShortcutHintStyle::CompactKeyHeight, 26.0f);
+    EXPECT_GE(ShortcutHintStyle::CompactChipHeight, 26.0f);
 
     float previousFontPixels = 0.0f;
     for (const unsigned dpi : {96u, 120u, 144u, 192u, 240u, 288u, 384u, 480u}) {
@@ -1011,7 +1015,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     EXPECT_EQ(menu.command, ToolbarCommand::ToggleToolbarCustomizer);
     openToolbarCustomizerPopover(wrapped, menu.rect, compact, &wrapped.toolbarLayoutViewport, true);
     EXPECT_TRUE(wrapped.toolbarCustomizer.more);
-    EXPECT_EQ(wrapped.toolbarCustomizer.rows.size(), wrapped.toolbarOverflowCount + 6u);
+    EXPECT_EQ(wrapped.toolbarCustomizer.rows.size(), wrapped.toolbarOverflowCount + 7u);
     for (const auto id : {"scroll", "record"}) {
         const auto onBar = std::count_if(wrapped.toolbarButtons.begin(), wrapped.toolbarButtons.end(),
             [&](const auto& btn) { return resolveCaptureToolbarCustomId(btn) == id; });
@@ -1571,7 +1575,7 @@ TEST(PinWindowTest, LiveWindowKeyboardRotationFlipAndFoldIntegration) {
     RECT rcFolded{};
     ASSERT_TRUE(GetWindowRect(pinHwnd, &rcFolded));
     const SIZE expectedFold = tools3000::capture::PinFoldThumbnailPolicy::computeThumbWindowSize(
-        tools3000::core::dpi::scaleForWindow(pinHwnd));
+        tools3000::core::WinUtils::getUiScale(pinHwnd));
     EXPECT_EQ(rcFolded.right - rcFolded.left, expectedFold.cx);
     EXPECT_EQ(rcFolded.bottom - rcFolded.top, expectedFold.cy);
     SendMessageW(pinHwnd, WM_KEYDOWN, 'R', 0);
@@ -10839,8 +10843,7 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
         EXPECT_NE(edited.value("currentText", "").find("Deep vision models require"), std::string::npos);
 
         // V-01: 验证 WM_GETMINMAXINFO 严格消费并生效 BaseMinWidth / BaseMinHeight 最小尺寸约束
-        const UINT dpi = GetDpiForWindow(ocrHwnd);
-        const float scale = tools3000::core::dpi::scaleForDpi(dpi);
+        const float scale = tools3000::core::WinUtils::getUiScale(ocrHwnd);
         MINMAXINFO mmi{};
         SendMessageW(ocrHwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&mmi));
         EXPECT_EQ(mmi.ptMinTrackSize.x,
@@ -15765,11 +15768,15 @@ TEST(PinContextMenuTest, CognitiveLoadArchitectureAndDynamicStateBadges) {
     verifyCleanShortcuts(singleMenu.items, verifyCleanShortcuts);
 
     bool hasToggleAlwaysOnTopInSingle = false;
+    bool hasEditNoteInSingle = false;
     for (const auto& item : singleMenu.items) {
         if (item.isSelectable()) {
             ++selectableCount;
             if (item.command.action == PinMenuAction::ToggleAlwaysOnTop) {
                 hasToggleAlwaysOnTopInSingle = true;
+            }
+            if (item.command.action == PinMenuAction::EditNote) {
+                hasEditNoteInSingle = true;
             }
             if (item.label.find(L"批量") != std::wstring::npos) {
                 hasBatchManageInSingle = true;
@@ -15780,8 +15787,9 @@ TEST(PinContextMenuTest, CognitiveLoadArchitectureAndDynamicStateBadges) {
             }
         }
     }
-    EXPECT_EQ(selectableCount, 8u);
+    EXPECT_EQ(selectableCount, 9u);
     EXPECT_TRUE(hasToggleAlwaysOnTopInSingle);
+    EXPECT_TRUE(hasEditNoteInSingle);
     EXPECT_TRUE(hasBatchManageInSingle);
     EXPECT_TRUE(hasHideAllInSingle);
     EXPECT_FALSE(hasCloseOthersInSingle);
@@ -26178,21 +26186,21 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
         }
     } guard{hadOrder, hadHidden, savedOrder, savedHidden, tempDir};
 
-    // 1. 权威 23 项默认顺序与归一化纯函数不变量（矩形/椭圆/直线/聚光灯全提一级 + 历史 "shape" 无损展开）
+    // 1. 权威 24 项默认顺序与归一化纯函数不变量（含截图现场一键水印开关 + 历史 "shape" 无损展开）
     const auto& defOrder = defaultCaptureToolbarOrder();
-    ASSERT_EQ(defOrder.size(), 23u);
+    ASSERT_EQ(defOrder.size(), 24u);
     const std::vector<std::string> expectedDefault = {
         "rect", "ellipse", "line", "pen", "arrow", "text", "number",
         "magnifier", "mosaic", "spotlight", "inpaint", "eraser",
         "undo", "redo",
-        "ocr", "translate", "qrcode", "pin", "scroll", "record", "beauty",
+        "ocr", "translate", "qrcode", "pin", "scroll", "record", "beauty", "watermark",
         "copy", "save"
     };
     EXPECT_EQ(defOrder, expectedDefault);
 
     // 去重、过滤非法/锁定项、历史 "shape" 原地展开为 rect/ellipse/line、自动补齐遗漏项
     const auto normOrder = normalizeCaptureToolbarOrder({"copy", "cancel", "unknown_xyz", "pen", "copy", "confirm"});
-    ASSERT_EQ(normOrder.size(), 23u);
+    ASSERT_EQ(normOrder.size(), 24u);
     EXPECT_EQ(normOrder[0], "copy");
     EXPECT_EQ(normOrder[1], "pen");
     EXPECT_EQ(normOrder[2], "rect");
@@ -26201,7 +26209,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_EQ(normOrder.back(), "save");
 
     const auto legacyMigratedOrder = normalizeCaptureToolbarOrder({"arrow", "shape"});
-    ASSERT_EQ(legacyMigratedOrder.size(), 23u);
+    ASSERT_EQ(legacyMigratedOrder.size(), 24u);
     EXPECT_EQ(legacyMigratedOrder[0], "arrow");
     EXPECT_EQ(legacyMigratedOrder[1], "rect");
     EXPECT_EQ(legacyMigratedOrder[2], "ellipse");
@@ -26219,7 +26227,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_EQ(legacyHidden[2], "line");
     EXPECT_EQ(legacyHidden[3], "spotlight");
 
-    // 2. 显式全显示布局必须 100% 匹配 23 项 + 3 锁定尾钮 (Customize/Cancel/Confirm) = 26 项与 3 条分组分隔线
+    // 2. 显式全显示布局必须 100% 匹配 24 项 + 3 锁定尾钮 (Customize/Cancel/Confirm) = 27 项与 3 条分组分隔线
     cfg.remove(kCaptureToolbarOrderConfigKey);
     ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey, nlohmann::json::array()));
 
@@ -26230,7 +26238,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
     rebuildCaptureToolbar(state, selRect, surface);
 
-    ASSERT_EQ(state.toolbarButtons.size(), 26u);
+    ASSERT_EQ(state.toolbarButtons.size(), 27u);
     EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::SelectTool);
     EXPECT_EQ(state.toolbarButtons[0].tool, MarkupTool::Rectangle);
     EXPECT_FALSE(state.toolbarButtons[0].hasDropdown);
@@ -26245,16 +26253,18 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_FALSE(state.toolbarButtons[13].isSeparatorBefore);
     EXPECT_EQ(state.toolbarButtons[14].command, ToolbarCommand::ExtractText);
     EXPECT_TRUE(state.toolbarButtons[14].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[21].command, ToolbarCommand::Copy);
-    EXPECT_TRUE(state.toolbarButtons[21].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[22].command, ToolbarCommand::QuickSave);
-    EXPECT_FALSE(state.toolbarButtons[22].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[23].command, ToolbarCommand::ToggleToolbarCustomizer);
+    EXPECT_EQ(state.toolbarButtons[21].command, ToolbarCommand::ToggleCaptureWatermark);
+    EXPECT_FALSE(state.toolbarButtons[21].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[22].command, ToolbarCommand::Copy);
+    EXPECT_TRUE(state.toolbarButtons[22].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[23].command, ToolbarCommand::QuickSave);
     EXPECT_FALSE(state.toolbarButtons[23].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[24].command, ToolbarCommand::Cancel);
+    EXPECT_EQ(state.toolbarButtons[24].command, ToolbarCommand::ToggleToolbarCustomizer);
     EXPECT_FALSE(state.toolbarButtons[24].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[25].command, ToolbarCommand::Confirm);
+    EXPECT_EQ(state.toolbarButtons[25].command, ToolbarCommand::Cancel);
     EXPECT_FALSE(state.toolbarButtons[25].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[26].command, ToolbarCommand::Confirm);
+    EXPECT_FALSE(state.toolbarButtons[26].isSeparatorBefore);
 
     // 校验橡皮擦升级后的无障碍名称与 Tooltip 文案清晰直白
     const auto& eraserBtn = state.toolbarButtons[11];
@@ -26268,17 +26278,17 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
                         std::vector<std::string>{"undo", "redo", "copy", "save", "cancel", "confirm"}));
     // 故意不手动清 toolbarLayoutValid，验证 rebuildCaptureToolbar 自动检测配置变化热刷新
     rebuildCaptureToolbar(state, selRect, surface);
-    ASSERT_EQ(state.toolbarButtons.size(), 22u);
+    ASSERT_EQ(state.toolbarButtons.size(), 23u);
     EXPECT_FALSE(state.toolbarButtons.front().isSeparatorBefore);
     EXPECT_EQ(state.toolbarButtons[11].tool, MarkupTool::Eraser);
     EXPECT_EQ(state.toolbarButtons[12].command, ToolbarCommand::ExtractText);
     EXPECT_TRUE(state.toolbarButtons[12].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[19].command, ToolbarCommand::ToggleToolbarCustomizer);
-    EXPECT_TRUE(state.toolbarButtons[19].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[20].command, ToolbarCommand::Cancel);
-    EXPECT_FALSE(state.toolbarButtons[20].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[21].command, ToolbarCommand::Confirm);
+    EXPECT_EQ(state.toolbarButtons[20].command, ToolbarCommand::ToggleToolbarCustomizer);
+    EXPECT_TRUE(state.toolbarButtons[20].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[21].command, ToolbarCommand::Cancel);
     EXPECT_FALSE(state.toolbarButtons[21].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[22].command, ToolbarCommand::Confirm);
+    EXPECT_FALSE(state.toolbarButtons[22].isSeparatorBefore);
 
     // 4. 自定义重排 + 隐藏全部标注组（测试第 0 项不出现首部脏竖线 & 自定义排序严格生效）
     ASSERT_TRUE(cfg.set(kCaptureToolbarOrderConfigKey,
@@ -26286,7 +26296,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey,
                         std::vector<std::string>{"shape", "pen", "arrow", "text", "number", "magnifier",
                                                  "mosaic", "inpaint", "eraser", "undo", "redo",
-                                                 "translate", "qrcode", "scroll", "record", "beauty"}));
+                                                 "translate", "qrcode", "scroll", "record", "beauty", "watermark"}));
     rebuildCaptureToolbar(state, selRect, surface);
     ASSERT_EQ(state.toolbarButtons.size(), 7u);
     EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::QuickSave);
@@ -26304,7 +26314,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_EQ(state.toolbarButtons[6].command, ToolbarCommand::Confirm);
     EXPECT_FALSE(state.toolbarButtons[6].isSeparatorBefore);
 
-    // 5. 极限场景：隐藏全部 23 项可定制工具时，仍永久保留 Customize / Cancel / Confirm 且首项无竖线
+    // 5. 极限场景：隐藏全部 24 项可定制工具时，仍永久保留 Customize / Cancel / Confirm 且首项无竖线
     ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey, defOrder));
     rebuildCaptureToolbar(state, selRect, surface);
     ASSERT_EQ(state.toolbarButtons.size(), 3u);
@@ -26320,9 +26330,9 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     cfg.set(kCaptureToolbarHiddenConfigKey, nlohmann::json::array());
     rebuildCaptureToolbar(state, selRect, surface);
     const D2D1_RECT_F vp = D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f);
-    openToolbarCustomizerPopover(state, state.toolbarButtons[23].rect, surface, &vp);
+    openToolbarCustomizerPopover(state, state.toolbarButtons[24].rect, surface, &vp);
     ASSERT_TRUE(state.toolbarCustomizer.visible);
-    ASSERT_EQ(state.toolbarCustomizer.rows.size(), 23u);
+    ASSERT_EQ(state.toolbarCustomizer.rows.size(), 24u);
     EXPECT_GE(state.toolbarCustomizer.panelRect.left, 0.0f);
     EXPECT_LE(state.toolbarCustomizer.panelRect.right, 1920.0f);
 
@@ -28310,6 +28320,16 @@ TEST(CaptureOverlayFocusPolicyTest, Issue370ShellTransientClassificationAndSafeU
     EXPECT_TRUE(Policy::shouldScheduleFocusRetry(false, Policy::kMaxFocusRetryAttempts - 1));
     EXPECT_FALSE(Policy::shouldScheduleFocusRetry(false, Policy::kMaxFocusRetryAttempts));
     EXPECT_FALSE(Policy::shouldScheduleFocusRetry(true, 0));
+
+    // Issue #370 强化破带：鼠标在开始菜单内或前台为开始菜单时触发一次带保护窗的合成 Escape
+    EXPECT_TRUE(Policy::shouldDismissShellOverlayWithEscape(true, true, false, false));
+    EXPECT_TRUE(Policy::shouldDismissShellOverlayWithEscape(true, false, true, false));
+    EXPECT_FALSE(Policy::shouldDismissShellOverlayWithEscape(true, true, true, true));
+    EXPECT_FALSE(Policy::shouldDismissShellOverlayWithEscape(false, true, true, false));
+    EXPECT_FALSE(Policy::shouldDismissShellOverlayWithEscape(true, false, false, false));
+    EXPECT_TRUE(Policy::shouldSuppressSyntheticEscape(1000, 1200));
+    EXPECT_FALSE(Policy::shouldSuppressSyntheticEscape(1201, 1200));
+    EXPECT_FALSE(Policy::shouldSuppressSyntheticEscape(1000, 0));
 }
 
 TEST(PinFoldThumbnailPolicyTest, Issue368CornerCropAnchorTransparentFallbackAndSmallImageFit) {
@@ -28800,4 +28820,394 @@ TEST(FloatingGlassThemePaletteTest, FrostedGlassBackdropRefractionAndModernVisua
     DeleteObject(hBmp);
     DeleteDC(memDc);
     std::filesystem::remove_all(tempCfgDir, cfgEc);
+}
+
+TEST(CaptureModule4RegressionTest, Issue162SaveAsTemplateAndIssue377ScrollHoverAndCompactHints) {
+    using namespace tools3000::capture;
+
+    // 1. Issue #162: 另存为文件名模板默认携带时间戳防覆盖，且长截图自动带 _LongCapture 前缀
+    FilenameTemplateContext ctx{};
+    ctx.localTime.tm_year = 2026 - 1900;
+    ctx.localTime.tm_mon = 12 - 1;
+    ctx.localTime.tm_mday = 20;
+    ctx.localTime.tm_hour = 15;
+    ctx.localTime.tm_min = 55;
+    ctx.localTime.tm_sec = 27;
+    ctx.appName = "chrome.exe";
+    ctx.windowTitle = "GitHub: Issue #162";
+    ctx.sequenceNumber = 7;
+    ctx.defaultPrefix = "Tools3000_LongCapture";
+
+    EXPECT_EQ(
+        formatSaveAsCaptureFilename("Tools3000_{datetime}", "Tools3000_{datetime}", ctx, "png"),
+        "Tools3000_LongCapture_20261220_155527.png");
+    EXPECT_EQ(
+        formatSaveAsCaptureFilename("", "Shot_{date}_{app}_{seq}", ctx, "webp"),
+        "Shot_20261220_chrome_007.webp");
+    EXPECT_EQ(
+        formatSaveAsCaptureFilename("CON", "", ctx, "png"),
+        "CON_.png");
+
+    // 2. Issue #377-2a: 长截图按钮接入悬停方向选择子菜单策略
+    CaptureState st{};
+    st.mode = OverlayMode::Screenshot;
+    ToolbarButton scrollBtn{};
+    scrollBtn.command = ToolbarCommand::ScrollCapture;
+    EXPECT_TRUE(isHoverExpandableToolbarButton(scrollBtn, st));
+    st.dropdownMenu.type = DropdownType::ScrollCaptureMode;
+    EXPECT_TRUE(isHoverMenuCurrentlyOpenForButton(st, scrollBtn));
+
+    // 3. Issue #377-5: CaptureSelected Compact 提示去重，展示隐藏高阶快捷键 WASD / Ctrl+框外拖 / [ / ]
+    const auto compactItems = ShortcutHintOverlay::instance().getVisibleItemsForContext(
+        ShortcutHintContext::CaptureSelected, /*expanded=*/false);
+    ASSERT_GE(compactItems.size(), 4u);
+    bool hasWasd = false, hasRadius = false;
+    for (const auto& item : compactItems) {
+        if (item.key == L"WASD") hasWasd = true;
+        if (item.key == L"[ / ]") hasRadius = true;
+    }
+    EXPECT_TRUE(hasWasd);
+    EXPECT_TRUE(hasRadius);
+}
+
+TEST(PinFileNamingPolicyAndSessionNoteTest, SanitizationDragOutNamingSessionRoundtripAndMenuShortcut) {
+    using namespace tools3000::capture;
+
+    // 1. 备注归一化与 Windows 文件名清洗（非法字符、保留设备名、UTF-8 安全截断）
+    EXPECT_EQ(PinFileNamingPolicy::normalizePinNote("  发票清单\r\n  2026Q4  "), "发票清单 2026Q4");
+    EXPECT_EQ(PinFileNamingPolicy::sanitizeNoteForFilename("需求: 架构/设计*? <v2>.. "), "需求_ 架构_设计_ _v2");
+    EXPECT_EQ(PinFileNamingPolicy::sanitizeNoteForFilename("con"), "con_");
+    EXPECT_EQ(PinFileNamingPolicy::sanitizeNoteForFilename("LPT9"), "LPT9_");
+    EXPECT_EQ(PinFileNamingPolicy::buildPinExportFilename(
+        "报销单/2026", "Tools3000_{datetime}", "", "Tools3000", "png"), "报销单_2026.png");
+
+    // 2. 防覆写唯一路径顺延
+    const auto tmpDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000PinNoteTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+    const auto p1 = PinFileNamingPolicy::buildUniquePathInDirectory(tmpDir, L"合同封面", L".png");
+    EXPECT_EQ(p1.filename().wstring(), L"合同封面.png");
+    { std::ofstream f(p1, std::ios::binary); f << "x"; }
+    const auto p2 = PinFileNamingPolicy::buildUniquePathInDirectory(tmpDir, L"合同封面", L".png");
+    EXPECT_EQ(p2.filename().wstring(), L"合同封面 (2).png");
+
+    // 3. OLE 拖出临时文件按备注命名
+    cv::Mat sampleImg(24, 32, CV_8UC4, cv::Scalar(40, 120, 220, 255));
+    const std::wstring dragPath = PinOleDragDrop::writeTempPinDragFile(sampleImg, {}, "接口流程图:v1");
+    ASSERT_FALSE(dragPath.empty());
+    EXPECT_EQ(std::filesystem::path(dragPath).filename().wstring(), L"接口流程图_v1.png");
+    std::filesystem::remove_all(std::filesystem::path(dragPath).parent_path(), ec);
+
+    // 4. PinSessionStore 持久化并恢复 noteUtf8 + sourceClipboardItemId + imageContentHash
+    PinSessionSnapshot snap{};
+    PinSessionItem item{};
+    item.id = "pin_note_01";
+    item.kind = PinSessionItemKind::Image;
+    item.mediaFile = "pin_note_01_v1.png";
+    item.image = sampleImg.clone();
+    item.width = 32;
+    item.height = 24;
+    item.origWidth = 32;
+    item.origHeight = 24;
+    item.noteUtf8 = "首页原型图";
+    item.sourceClipboardItemId = 42u;
+    item.imageContentHash = "hash_abc_123";
+    snap.items.push_back(std::move(item));
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(tmpDir, snap, false));
+    const auto loaded = PinSessionStore::loadSessionFromDirectory(tmpDir, false);
+    ASSERT_TRUE(loaded.has_value());
+    ASSERT_EQ(loaded->items.size(), 1u);
+    EXPECT_EQ(loaded->items[0].noteUtf8, "首页原型图");
+    EXPECT_EQ(loaded->items[0].sourceClipboardItemId, 42u);
+    EXPECT_EQ(loaded->items[0].imageContentHash, "hash_abc_123");
+
+    // 5. 右键菜单包含 EditNote 且响应 F2 快捷键
+    PinContextMenuSnapshot menuSnap{};
+    menuSnap.noteUtf8 = "首页原型图";
+    const auto menuData = PinContextMenuBuilder::buildRootMenu(menuSnap);
+    bool hasEditNote = false;
+    for (const auto& mi : menuData.items) {
+        if (mi.command.action == PinMenuAction::EditNote) {
+            hasEditNote = true;
+            EXPECT_EQ(mi.shortcutText, L"F2");
+            EXPECT_FALSE(mi.statusBadge.empty());
+        }
+    }
+    EXPECT_TRUE(hasEditNote);
+    EXPECT_EQ(PinContextMenuBuilder::resolveDirectKeyShortcut(VK_F2, false, false, false, menuSnap).action,
+              PinMenuAction::EditNote);
+
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(CaptureSelectionReleaseActionTest, Issue348ImmediateCopyPinAndEscapeValves) {
+    using namespace tools3000::capture;
+
+    // 1. 默认 toolbar / 未知配置 -> 停留工具栏
+    EXPECT_EQ(resolveSelectionReleaseAction("toolbar", OverlayMode::Screenshot, false, false, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("unknown_value", OverlayMode::Screenshot, false, false, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+
+    // 2. 常规截屏支持立即复制与立即贴图
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::Screenshot, false, false, false, false, false),
+              SelectionReleaseAction::CopyAndExit);
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, false, false, false, false, false),
+              SelectionReleaseAction::PinImmediate);
+
+    // 3. Alt 临时停留工具栏逃生阀（优先级高于 copy/pin）
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::Screenshot, false, false, false, true, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, false, false, false, true, false),
+              SelectionReleaseAction::StayOnToolbar);
+
+    // 4. Ctrl 逃生阀直入拼图（不封死连截路径）
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, false, false, false, false, true),
+              SelectionReleaseAction::EnterCollage);
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::Screenshot, false, false, false, false, true),
+              SelectionReleaseAction::EnterCollage);
+
+    // 5. 录屏、OCR/翻译自定义回调、长截图编辑、贴图二次编辑严格豁免
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::RecordRegion, false, false, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, true, false, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("pin", OverlayMode::Screenshot, false, true, false, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction("copy", OverlayMode::Screenshot, false, false, true, false, false),
+              SelectionReleaseAction::StayOnToolbar);
+}
+
+TEST(MarkupFreehandHighlightAndHandlesTest, FreehandHighlightPathHitTestAndResize) {
+    using namespace tools3000::capture;
+
+    MarkupEngine engine;
+    cv::Mat base(240, 320, CV_8UC4, cv::Scalar(245, 245, 245, 255));
+    engine.setBaseImage(base);
+
+    std::vector<cv::Point> pts = {
+        cv::Point(30, 60),
+        cv::Point(110, 65),
+        cv::Point(190, 120),
+    };
+    auto* elem = engine.drawFreehandHighlight(pts, MarkupColor::Yellow(), 18.0f);
+    ASSERT_NE(elem, nullptr);
+    EXPECT_EQ(elem->tool, MarkupTool::Highlight);
+    EXPECT_GE(elem->penPoints.size(), 3u);
+    EXPECT_EQ(elem->penPoints.front(), cv::Point(30, 60));
+    EXPECT_EQ(elem->penPoints.back(), cv::Point(190, 120));
+
+    // 命中路径本身而非包围盒空白对角（证明不再是离谱大矩形命中）
+    EXPECT_EQ(engine.getElementAt(cv::Point(110, 65)), elem);
+    EXPECT_EQ(engine.getElementAt(cv::Point(35, 118)), nullptr);
+
+    // 渲染输出合法且不崩溃（含激活态路径贴合手柄）
+    elem->isActive = true;
+    cv::Mat out = base.clone();
+    engine.renderAll(out, /*includeActiveHandles=*/true);
+    EXPECT_EQ(out.cols, 320);
+    EXPECT_EQ(out.rows, 240);
+
+    // 通过策略注册表支持拖拽移动与等比缩放笔迹路径
+    const auto* handler = MarkupToolRegistry::instance().getHandler(MarkupTool::Highlight);
+    ASSERT_NE(handler, nullptr);
+    handler->resize(*elem, 10, 5, HitArea::Body);
+    EXPECT_EQ(elem->penPoints.front(), cv::Point(40, 65));
+    EXPECT_EQ(elem->penPoints.back(), cv::Point(200, 125));
+
+    handler->resize(*elem, 80, 60, HitArea::RB);
+    EXPECT_GT(elem->penPoints.back().x, 220);
+    EXPECT_GT(elem->penPoints.back().y, 145);
+}
+
+#include "capture/CollageLayoutEngine.h"
+
+TEST(CollageLayoutEngineTest, VerticalHorizontalGridFreeformRotationAndBackgrounds) {
+    using namespace tools3000::capture;
+
+    CollageTileItem t1{};
+    t1.image = cv::Mat(100, 200, CV_8UC4, cv::Scalar(40, 80, 220, 255));
+    CollageTileItem t2{};
+    t2.image = cv::Mat(160, 120, CV_8UC4, cv::Scalar(50, 190, 90, 255));
+    CollageTileItem t3{};
+    t3.image = cv::Mat(80, 80, CV_8UC4, cv::Scalar(220, 120, 40, 255));
+    std::vector<CollageTileItem> items = {t1, t2, t3};
+
+    // 1. 纵向等宽对齐：所有卡片缩放至相同宽度且上下无重叠
+    CollageStyleOptions vOpts{};
+    vOpts.mode = CollageLayoutMode::Vertical;
+    vOpts.uniformAlign = true;
+    vOpts.gapPx = 10;
+    vOpts.paddingPx = 16;
+    const auto vLayout = CollageLayoutEngine::computeLayout(items, vOpts);
+    ASSERT_EQ(vLayout.tileRects.size(), 3u);
+    EXPECT_EQ(vLayout.tileRects[0].width, vLayout.tileRects[1].width);
+    EXPECT_EQ(vLayout.tileRects[1].width, vLayout.tileRects[2].width);
+    EXPECT_EQ(vLayout.tileRects[1].y, vLayout.tileRects[0].br().y + 10);
+    EXPECT_EQ(vLayout.tileRects[2].y, vLayout.tileRects[1].br().y + 10);
+
+    // 2. 横向等高对齐
+    CollageStyleOptions hOpts = vOpts;
+    hOpts.mode = CollageLayoutMode::Horizontal;
+    const auto hLayout = CollageLayoutEngine::computeLayout(items, hOpts);
+    ASSERT_EQ(hLayout.tileRects.size(), 3u);
+    EXPECT_EQ(hLayout.tileRects[0].height, hLayout.tileRects[1].height);
+    EXPECT_EQ(hLayout.tileRects[1].height, hLayout.tileRects[2].height);
+    EXPECT_EQ(hLayout.tileRects[1].x, hLayout.tileRects[0].br().x + 10);
+
+    // 3. 2 列宫格 & 3 列宫格
+    CollageStyleOptions g2Opts = vOpts;
+    g2Opts.mode = CollageLayoutMode::Grid2;
+    const auto g2Layout = CollageLayoutEngine::computeLayout(items, g2Opts);
+    ASSERT_EQ(g2Layout.tileRects.size(), 3u);
+    EXPECT_GT(g2Layout.tileRects[1].x, g2Layout.tileRects[0].x);
+    EXPECT_GT(g2Layout.tileRects[2].y, g2Layout.tileRects[0].y);
+
+    // 4. 自由画布无重叠种子初始化 + 自定义位置合成
+    CollageLayoutEngine::seedFreeformFromCurrentLayout(items, g2Opts);
+    EXPECT_TRUE(items[0].freePosInitialized);
+    items[0].freeX = 40.0f;
+    items[0].freeY = 30.0f;
+    items[0].rotationQuarter = 1;  // 90° CW -> 宽变 100 高变 200
+    EXPECT_EQ(CollageLayoutEngine::rotatedSize(items[0]), cv::Size(100, 200));
+
+    CollageStyleOptions freeOpts = vOpts;
+    freeOpts.mode = CollageLayoutMode::Freeform;
+    freeOpts.background = CollageBackgroundStyle::Transparent;
+    const cv::Mat freeCanvas = CollageLayoutEngine::composeCollage(items, freeOpts);
+    ASSERT_FALSE(freeCanvas.empty());
+    EXPECT_EQ(freeCanvas.type(), CV_8UC4);
+    EXPECT_EQ(freeCanvas.at<cv::Vec4b>(0, 0)[3], 0);  // 透明背景边角 Alpha 为 0
+
+    // 5. 渐变背景 + 柔和阴影合成
+    CollageStyleOptions gradOpts = vOpts;
+    gradOpts.background = CollageBackgroundStyle::GradientSunset;
+    gradOpts.dropShadow = true;
+    const cv::Mat gradCanvas = CollageLayoutEngine::composeCollage(items, gradOpts);
+    ASSERT_FALSE(gradCanvas.empty());
+    EXPECT_EQ(gradCanvas.at<cv::Vec4b>(0, 0)[3], 255);
+
+    // 6. 自由画布 8px 智能磁吸对齐（吸附左边缘并生成垂直对齐参考线）
+    const std::vector<cv::Rect> rects = {cv::Rect(100, 100, 200, 120), cv::Rect(360, 260, 180, 120)};
+    const auto snapped = CollageLayoutEngine::snapFreeformPosition(
+        104.0f, 260.0f, 180.0f, 120.0f, /*movingIndex=*/1, rects,
+        /*freeShiftX=*/0, /*freeShiftY=*/0, /*downScale=*/1.0, /*gapPx=*/12, /*thresholdCanvasPx=*/8.0f);
+    EXPECT_NEAR(snapped.x, 100.0f, 0.5f);
+    EXPECT_FALSE(snapped.guides.empty());
+}
+
+#include "capture/PinNotePopup.h"
+#include "capture/PinNoteCaptionWindow.h"
+#include "capture/CaptureModelessPinHelper.h"
+
+TEST(PinNotePopupPlacementTest, FiveTierAvoidanceClearsWorkAreaAndFloatingBarWithoutOverlap) {
+    using namespace tools3000::capture;
+
+    const RECT work{0, 0, 1920, 1040};
+    const int popW = 300;
+    const int popH = 70;
+    const int gap = 10;
+
+    // 1. 贴图位于屏幕中央且无障碍：优先落在贴图正上方
+    const RECT midAnchor{600, 400, 960, 660};
+    const RECT rAbove = PinNotePopup::computeSmartPlacement(midAnchor, work, nullptr, popW, popH, gap);
+    EXPECT_LE(rAbove.bottom, midAnchor.top - gap + 1);
+    EXPECT_GE(rAbove.top, work.top);
+    EXPECT_EQ(rAbove.right - rAbove.left, popW);
+    EXPECT_EQ(rAbove.bottom - rAbove.top, popH);
+
+    // 2. 贴图紧贴屏幕顶部：上方放不下，自动退至贴图正下方
+    const RECT topAnchor{600, 12, 960, 280};
+    const RECT rBelow = PinNotePopup::computeSmartPlacement(topAnchor, work, nullptr, popW, popH, gap);
+    EXPECT_GE(rBelow.top, topAnchor.bottom + gap - 1);
+    EXPECT_LE(rBelow.bottom, work.bottom);
+
+    // 3. 贴图纵贯整个工作区高度（上下均无空间）：自动退至贴图右侧外沿
+    const RECT tallAnchor{500, 4, 860, 1036};
+    const RECT rRight = PinNotePopup::computeSmartPlacement(tallAnchor, work, nullptr, popW, popH, gap);
+    EXPECT_GE(rRight.left, tallAnchor.right + gap - 1);
+    EXPECT_LE(rRight.right, work.right);
+
+    // 4. 贴图正上方存在浮条障碍 avoidRect 时，必须自动避让（0 重叠）
+    const RECT avoidAbove{580, 310, 980, 396};
+    const RECT rAvoid = PinNotePopup::computeSmartPlacement(midAnchor, work, &avoidAbove, popW, popH, gap);
+    RECT inter{};
+    EXPECT_FALSE(IntersectRect(&inter, &rAvoid, &avoidAbove));
+    EXPECT_GE(rAvoid.top, midAnchor.bottom + gap - 1);
+}
+
+TEST(PinNoteCaptionPlacementTest, PlacesBelowPinAvoidsBottomBarAndFlipsAboveNearBottomEdge) {
+    using namespace tools3000::capture;
+
+    const RECT work{0, 0, 1920, 1040};
+    const int capW = 240;
+    const int capH = 30;
+
+    // 1. 标准居中贴图且无下方障碍：稳稳落在贴图正下方 6 DIP 且水平居中
+    const RECT midPin{600, 300, 960, 560};
+    const auto pBelow = PinNoteCaptionWindow::computeCaptionPlacement(midPin, work, nullptr, capW, capH, 1.0f);
+    EXPECT_TRUE(pBelow.placedBelow);
+    EXPECT_GE(pBelow.panelScreenRect.top, midPin.bottom + 5);
+    EXPECT_EQ(pBelow.panelScreenRect.right - pBelow.panelScreenRect.left, capW);
+    EXPECT_EQ(pBelow.panelScreenRect.bottom - pBelow.panelScreenRect.top, capH);
+
+    // 2. 贴图下方已有外置工具条停靠时：自动顺移至浮条下方，0 像素重叠
+    const RECT barBelow{580, 566, 980, 608};
+    const auto pAvoid = PinNoteCaptionWindow::computeCaptionPlacement(midPin, work, &barBelow, capW, capH, 1.0f);
+    RECT inter{};
+    EXPECT_FALSE(IntersectRect(&inter, &pAvoid.panelScreenRect, &barBelow));
+    EXPECT_GE(pAvoid.panelScreenRect.top, barBelow.bottom + 4);
+
+    // 3. 贴图紧贴任务栏底边：下方放不下，自动优雅翻转至贴图正上方
+    const RECT bottomPin{600, 780, 960, 1032};
+    const auto pFlip = PinNoteCaptionWindow::computeCaptionPlacement(bottomPin, work, nullptr, capW, capH, 1.0f);
+    EXPECT_FALSE(pFlip.placedBelow);
+    EXPECT_LE(pFlip.panelScreenRect.bottom, bottomPin.top - 5);
+    EXPECT_GE(pFlip.panelScreenRect.top, work.top);
+}
+
+TEST(CaptureModelessPinEditDirtyRectTest, DirtyRectUnionsPanelsPrevFrameAndOffsetMarkupBaseIsLossless) {
+    using namespace tools3000::capture;
+
+    CaptureState st{};
+    st.modelessPinEdit = true;
+    st.dpiScale = 1.0f;
+    st.dragStart = {200, 150};
+    st.dragEnd = {520, 390};
+    st.pinEditOrigin = {200, 150};
+    st.primaryToolbarRect = D2D1::RectF(180.0f, 404.0f, 760.0f, 444.0f);
+    st.stylePopover.type = StylePopoverType::TextColor;
+    st.stylePopover.popupRect = D2D1::RectF(420.0f, 452.0f, 680.0f, 560.0f);
+    const D2D1_RECT_F toastRc = D2D1::RectF(700.0f, 36.0f, 1180.0f, 76.0f);
+
+    RECT curBounds{};
+    const RECT prevDirty{50, 50, 180, 160};
+    const RECT dirty = modeless_pin_helper::computeLayeredDirtyRect(
+        st, 1920, 1080, prevDirty, /*hasPrevDirty=*/true, &toastRc, &curBounds);
+
+    // 1. 当前包围盒必须完整覆盖贴图选区、F1 主工具栏、样式微面板及顶部 Toast，绝不剪裁
+    EXPECT_LE(curBounds.left, 180);
+    EXPECT_GE(curBounds.right, 1180);
+    EXPECT_LE(curBounds.top, 36);
+    EXPECT_GE(curBounds.bottom, 560);
+
+    // 2. 提交脏矩形必须是上一帧与当前帧的并集，确保贴图平移或面板关闭后零残影
+    EXPECT_LE(dirty.left, 50);
+    EXPECT_LE(dirty.top, 36);
+    EXPECT_GE(dirty.right, 1180);
+    EXPECT_GE(dirty.bottom, 560);
+
+    // 3. 偏移底图提取 1:1 像素无损性：即使贴图已 Alt+拖移至 (200, 150)，局部裁剪坐标精确命中原图像素
+    cv::Mat pinImg(100, 120, CV_8UC3, cv::Scalar(10, 20, 30));
+    pinImg(cv::Rect(20, 10, 40, 30)).setTo(cv::Scalar(44, 128, 222));
+    const cv::Rect subTarget(220, 160, 40, 30);
+    const cv::Mat cropped = cropOffsetMarkupBase(pinImg, POINT{200, 150}, subTarget);
+    ASSERT_EQ(cropped.cols, 40);
+    ASSERT_EQ(cropped.rows, 30);
+    const cv::Vec3b px = cropped.at<cv::Vec3b>(5, 5);
+    EXPECT_EQ(px[0], 44);
+    EXPECT_EQ(px[1], 128);
+    EXPECT_EQ(px[2], 222);
 }

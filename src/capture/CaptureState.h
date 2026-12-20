@@ -105,6 +105,7 @@ enum class ToolbarCommand {
     ScanQrCode,              // 主动识别选区内二维码（Ctrl+Q 可自定义，弹出多码微晶结果浮窗）
     ToggleEffectBrushMode,   // 切换马赛克/模糊/智能消除绘制形态（0=矩形框, 1=自由涂抹画笔）
     ToggleToolbarCustomizer, // 打开/关闭截图工具栏现场就地自定义浮卡（永久锁定不可隐藏）
+    ToggleCaptureWatermark,  // 截屏现场一键开关全局截图水印 (#377-6)
     StartCollage,
 };
 
@@ -175,6 +176,7 @@ enum class DropdownType {
     TextFontFamily,      // 截图标注文字字体选择（精选置顶 + 底部懒加载更多系统字体）
     TextStylePanel,      // 截图标注文字样式与 6 套一键预设面板（粗斜下划线/对齐/描边粗细/圆角/线型/投影/曲线底线）
     ArrowAppearancePanel,// 箭头外观微面板（柔和投影 / 箭头外描边开关 + 描边粗细与颜色，默认全关）
+    ScrollCaptureMode,   // 长截图按钮悬停方向直选子菜单（纵向自动 / 纵向手动 / 横向 / 全向）(#377-2a)
 };
 
 /// 截图标注工具参数隔离族（彻底杜绝跨工具线宽与颜色串台污染）
@@ -656,6 +658,8 @@ inline std::string_view resolveCaptureToolbarCustomId(const ToolbarButton& btn) 
             return "record";
         case ToolbarCommand::ToggleBeautyShell:
             return "beauty";
+        case ToolbarCommand::ToggleCaptureWatermark:
+            return "watermark";
         case ToolbarCommand::Copy:
             return "copy";
         case ToolbarCommand::QuickSave:
@@ -760,6 +764,24 @@ public:
     std::wstring hierarchyBadgeText;
 
     cv::Mat frozenScreen;
+
+    // 贴图非模态二次标注态（透明分层窗，0 暗幕、不冻结桌面、透明区穿透交互，100% 复用 F1 工具栏与样式引擎）
+    bool modelessPinEdit = false;
+    POINT pinEditOrigin{0, 0};
+    cv::Mat pinEditBaseImage;
+    bool isDraggingModelessPin = false;
+    POINT modelessPinDragLast{0, 0};
+
+    bool isModelessPinEditMode() const noexcept { return modelessPinEdit; }
+    const cv::Mat& activeBaseImage() const noexcept {
+        return (modelessPinEdit && !pinEditBaseImage.empty()) ? pinEditBaseImage : frozenScreen;
+    }
+    POINT activeBaseOrigin() const noexcept {
+        return modelessPinEdit ? pinEditOrigin : POINT{0, 0};
+    }
+    bool hasActiveBaseImage() const noexcept {
+        return !activeBaseImage().empty();
+    }
 
     MarkupEngine markup;
     MarkupTool currentTool = MarkupTool::Rectangle;

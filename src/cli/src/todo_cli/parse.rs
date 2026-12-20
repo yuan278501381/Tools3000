@@ -8,7 +8,8 @@ use super::{
 };
 use crate::constants::{CLI_NAME, TODO_DEFAULT_LIST_LIMIT};
 use crate::todo_store::{
-    parse_repeat_days, RecurrenceRule, TaskStatusFilter, LIST_ALL, LIST_COMPLETED,
+    parse_repeat_days, LedgerKind, RecurrenceRule, TaskStatusFilter, WorkState, LIST_ALL,
+    LIST_COMPLETED,
 };
 
 /// 展开 `--flag=value` 形式为 `["--flag", "value"]`（仅针对已知长选项，避免误拆位置参数）
@@ -45,6 +46,13 @@ fn normalize_flag_equals(raw_args: &[String]) -> Vec<String> {
         "--tag-rm",
         "--format",
         "--output",
+        "--work-state",
+        "--kind",
+        "--actor",
+        "--summary",
+        "--detail",
+        "--artifact",
+        "--resolve",
     ];
     let mut out = Vec::with_capacity(raw_args.len());
     for arg in raw_args {
@@ -149,6 +157,7 @@ fn parse_task_list_query_args(
 ) -> Result<ParsedTodoCommand, String> {
     let mut view = LIST_ALL.to_string();
     let mut status_explicit: Option<TaskStatusFilter> = None;
+    let mut work_state: Option<WorkState> = None;
     let mut tag: Option<String> = None;
     let mut query: Option<String> = None;
     let mut limit = TODO_DEFAULT_LIST_LIMIT;
@@ -173,6 +182,11 @@ fn parse_task_list_query_args(
                         ))
                     }
                 });
+            }
+            "--work-state" => {
+                i += 1;
+                let val = rest.get(i).ok_or("missing value for --work-state")?;
+                work_state = Some(WorkState::parse_strict(val).map_err(|e| e.message())?);
             }
             "--tag" => {
                 i += 1;
@@ -222,6 +236,7 @@ fn parse_task_list_query_args(
         subcommand: TodoSubcommand::ListTasks {
             view,
             status,
+            work_state,
             tag,
             query,
             limit,
@@ -1250,6 +1265,116 @@ pub fn parse_todo_args(raw_args: &[String]) -> Result<ParsedTodoCommand, String>
                 data_dir,
                 json,
                 subcommand: TodoSubcommand::Step(action),
+            })
+        }
+        "report" => {
+            let mut id: Option<String> = None;
+            let mut step: Option<String> = None;
+            let mut kind_explicit: Option<LedgerKind> = None;
+            let mut actor: Option<String> = None;
+            let mut summary: Option<String> = None;
+            let mut detail: Option<String> = None;
+            let mut artifacts: Vec<String> = Vec::new();
+            let mut step_done = false;
+            let mut resolve: Option<String> = None;
+            let mut notify = false;
+            let mut trailing_summary: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--step" => {
+                        i += 1;
+                        step = Some(rest.get(i).ok_or("missing value for --step")?.clone());
+                    }
+                    "--kind" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --kind")?;
+                        kind_explicit =
+                            Some(LedgerKind::parse_strict(val).map_err(|e| e.message())?);
+                    }
+                    "--agent" | "--actor" => {
+                        i += 1;
+                        actor = Some(rest.get(i).ok_or("missing value for --agent")?.clone());
+                    }
+                    "--summary" => {
+                        i += 1;
+                        summary = Some(rest.get(i).ok_or("missing value for --summary")?.clone());
+                    }
+                    "--detail" => {
+                        i += 1;
+                        detail = Some(rest.get(i).ok_or("missing value for --detail")?.clone());
+                    }
+                    "--artifact" => {
+                        i += 1;
+                        artifacts
+                            .push(rest.get(i).ok_or("missing value for --artifact")?.clone());
+                    }
+                    "--step-done" => step_done = true,
+                    "--resolve" => {
+                        i += 1;
+                        resolve = Some(rest.get(i).ok_or("missing value for --resolve")?.clone());
+                    }
+                    "--notify" => notify = true,
+                    "--json" => json = true,
+                    "--data-dir" => {
+                        i += 1;
+                        data_dir = Some(
+                            rest.get(i)
+                                .ok_or("missing value for --data-dir")?
+                                .clone(),
+                        );
+                    }
+                    "-h" | "--help" => {
+                        return Ok(ParsedTodoCommand {
+                            data_dir,
+                            json,
+                            subcommand: TodoSubcommand::Help,
+                        })
+                    }
+                    flag if flag.starts_with('-') => {
+                        return Err(format!("unknown option for todo report: {}", flag));
+                    }
+                    pos => {
+                        if id.is_none() {
+                            id = Some(pos.to_string());
+                        } else {
+                            trailing_summary.push(pos.to_string());
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let id = id.ok_or(
+                "usage: todo report <task-id> [--step <N|step-id>] [--kind progress|error|pending|decision|review|note] [--agent <name>] --summary <text> [--detail <text>] [--artifact <path>]... [--step-done] [--resolve <entry-id>] [--notify] [--json]",
+            )?;
+            let final_summary = summary.unwrap_or_else(|| trailing_summary.join(" "));
+            let kind = kind_explicit.unwrap_or_else(|| {
+                if resolve.is_some() {
+                    LedgerKind::Decision
+                } else {
+                    LedgerKind::Progress
+                }
+            });
+            if final_summary.trim().is_empty() && resolve.is_none() {
+                return Err(
+                    "todo report requires --summary <text> (or --resolve <entry-id>)".into(),
+                );
+            }
+            Ok(ParsedTodoCommand {
+                data_dir,
+                json,
+                subcommand: TodoSubcommand::Report {
+                    id,
+                    step,
+                    kind,
+                    actor,
+                    summary: final_summary,
+                    detail,
+                    artifacts,
+                    step_done,
+                    resolve,
+                    notify,
+                },
             })
         }
         "delete" | "rm" => {

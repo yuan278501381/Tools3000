@@ -87,6 +87,7 @@ mod remote_boost;
 mod search;
 mod spotlight;
 mod trigger_corners;
+mod trigger_corners_model;
 mod window_manager;
 mod wm_layout_preview;
 mod wm_layout_support;

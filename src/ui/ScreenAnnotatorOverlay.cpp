@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/ScreenAnnotatorOverlay.h"
+#include "ui/CinemaZoomEngine.h"
 #include "ui/KeyboardPipeline.h"
 
 #include "core/config/ConfigManager.h"
@@ -393,6 +394,7 @@ void ScreenAnnotatorOverlay::enterDrawingOnUiThread() {
         cfg = m_settings;
         if (!cfg.enabled) return;
         if (wasInactive) {
+            m_zoomWasActiveBeforeAnnotator = CinemaZoomEngine::instance().isActive();
             m_activeTool = annotatorToolFromString(cfg.defaultTool);
             m_activeColorHex = cfg.defaultColor;
             m_activeStrokeWidth = cfg.defaultStrokeWidth;
@@ -539,7 +541,18 @@ void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
     if (m_canvasHwnd && IsWindow(m_canvasHwnd)) {
         KillTimer(m_canvasHwnd, kCanvasRenderTimerId);
         KillTimer(m_canvasHwnd, kTextCaretTimerId);
+        KillTimer(m_canvasHwnd, kZoomLaserFadeTimerId);
     }
+    CinemaZoomEngine::instance().setFollowCursorPaused(false);
+    m_zoomQuickDrawActive.store(false, std::memory_order_release);
+    {
+        std::lock_guard zLock(m_zoomLaserMutex);
+        m_zoomLaserStrokes.clear();
+    }
+    m_hasZoomLaserContent.store(false, std::memory_order_release);
+    const bool shouldDismissZoomOnExit =
+        !m_zoomWasActiveBeforeAnnotator && CinemaZoomEngine::instance().isActive();
+    m_zoomWasActiveBeforeAnnotator = false;
     m_canvasRenderPending = false;
     m_lastCanvasRenderTickMs = 0;
     m_isDrawingStroke = false;
@@ -579,6 +592,9 @@ void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
     m_dwriteFactory.Reset();
 
     if (wasActive) {
+        if (shouldDismissZoomOnExit) {
+            CinemaZoomEngine::instance().dismiss(false);
+        }
         tools3000::core::WinUtils::trimWorkingSet();
         LOG_INFO_L("屏幕实时画图已退出并释放全部显存表面与物理工作集",
                    "ScreenAnnotatorOverlay exited and released all GPU surfaces and working set");
@@ -1030,11 +1046,12 @@ void ScreenAnnotatorOverlay::renderCanvasContent(ID2D1RenderTarget* rt, ID2D1Fac
     if (m_isEditingText) {
         renderActiveTextEditor(rt, factory, m_canvasBrush.Get());
     }
+    renderZoomLaserStrokes(rt, factory, m_canvasBrush.Get());
     renderDrawingCursor(rt, m_canvasBrush.Get());
 }
 
 void ScreenAnnotatorOverlay::requestCanvasRender(bool immediate) {
-    if (!isActive() || !m_canvasHwnd || !IsWindow(m_canvasHwnd)) return;
+    if ((!isActive() && !hasActiveZoomLaserStrokes()) || !m_canvasHwnd || !IsWindow(m_canvasHwnd)) return;
     const uint64_t now = GetTickCount64();
     if (immediate || m_lastCanvasRenderTickMs == 0 || (now - m_lastCanvasRenderTickMs) >= kMinCanvasFrameIntervalMs) {
         if (m_canvasRenderPending) {
@@ -1052,7 +1069,7 @@ void ScreenAnnotatorOverlay::requestCanvasRender(bool immediate) {
 }
 
 void ScreenAnnotatorOverlay::renderCanvas() {
-    if (!isActive() || !m_canvasHwnd || !IsWindow(m_canvasHwnd) || !ensureCanvasSurface()) return;
+    if ((!isActive() && !hasActiveZoomLaserStrokes()) || !m_canvasHwnd || !IsWindow(m_canvasHwnd) || !ensureCanvasSurface()) return;
     const float w = static_cast<float>(m_canvasSurfaceW);
     const float h = static_cast<float>(m_canvasSurfaceH);
 
@@ -1180,8 +1197,22 @@ void ScreenAnnotatorOverlay::updateToolbarPlacement(bool resetToDefaultIfUnset) 
     RECT workArea{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     if (targetMon && GetMonitorInfoW(targetMon, &mi)) workArea = mi.rcWork;
 
+    // 电影放大活跃期：自动将工具栏锚定在当前放大的可见逻辑视口内，防止工具栏飞出放大视野外不可见
+    RECT zoomVisibleRect{};
+    float curZoom = 1.0f;
+    const bool hasZoomViewport = CinemaZoomEngine::instance().getCurrentVisibleViewport(zoomVisibleRect, curZoom);
+    if (hasZoomViewport) {
+        workArea = zoomVisibleRect;
+        const float zoomAdjustedScale = std::clamp(
+            m_toolbarDpiScale / std::sqrt((std::max)(1.0f, curZoom)),
+            0.72f,
+            m_toolbarDpiScale);
+        m_toolbarDpiScale = zoomAdjustedScale;
+        m_toolbarLayout = computeAnnotatorToolbarLayout(m_toolbarDpiScale);
+    }
+
     POINT targetPt{};
-    if (m_hasCustomToolbarPos) {
+    if (m_hasCustomToolbarPos && !hasZoomViewport) {
         targetPt = clampOriginToVirtualDesktop(m_customToolbarPos.x, m_customToolbarPos.y,
                                                m_toolbarLayout.windowWidth, m_toolbarLayout.windowHeight);
     } else {
@@ -1574,6 +1605,7 @@ void ScreenAnnotatorOverlay::beginInputStroke(float canvasX, float canvasY, floa
     }
 
     m_isDrawingStroke = true;
+    CinemaZoomEngine::instance().setFollowCursorPaused(true);
     SetCapture(m_canvasHwnd);
     renderCanvas();
 }
@@ -1609,6 +1641,7 @@ void ScreenAnnotatorOverlay::endInputStroke(bool commit) {
     const bool wasErasing = m_isErasingDrag;
     const bool wasDrawing = m_isDrawingStroke;
     m_isErasingDrag = m_isDrawingStroke = m_tempPenTailEraser = false;
+    CinemaZoomEngine::instance().setFollowCursorPaused(false);
     if (GetCapture() == m_canvasHwnd) ReleaseCapture();
 
     if (wasDrawing && commit && !m_activeStroke.points.empty()) {
@@ -1795,6 +1828,10 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
             }
             if (wParam == kTextCaretTimerId && m_isEditingText) {
                 renderCanvas();
+                return 0;
+            }
+            if (wParam == kZoomLaserFadeTimerId) {
+                tickZoomLaserFade();
                 return 0;
             }
             break;

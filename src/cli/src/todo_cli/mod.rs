@@ -16,7 +16,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-use crate::todo_store::{RecurrenceRule, TaskStatusFilter};
+use crate::todo_store::{LedgerKind, RecurrenceRule, TaskStatusFilter, WorkState};
 use exec::execute_todo_command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +105,7 @@ pub enum TodoSubcommand {
     ListTasks {
         view: String,
         status: TaskStatusFilter,
+        work_state: Option<WorkState>,
         tag: Option<String>,
         query: Option<String>,
         limit: usize,
@@ -161,6 +162,18 @@ pub enum TodoSubcommand {
         tags_rm: Vec<String>,
     },
     Step(StepAction),
+    Report {
+        id: String,
+        step: Option<String>,
+        kind: LedgerKind,
+        actor: Option<String>,
+        summary: String,
+        detail: Option<String>,
+        artifacts: Vec<String>,
+        step_done: bool,
+        resolve: Option<String>,
+        notify: bool,
+    },
     Delete {
         id: String,
     },

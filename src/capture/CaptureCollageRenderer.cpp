@@ -43,33 +43,97 @@ void CaptureRenderer::drawCollage(CaptureState& state) {
     const auto anchor = state.primaryToolbarRect;
     const auto vp = resolveCaptureViewportBounds(state, anchor, surface);
     auto badge = [&](const char* id, const wchar_t* fallback) {
-        auto key = bindings::label(id,state.toolbarLayoutChinese);
+        auto key = bindings::label(id, state.toolbarLayoutChinese);
         return key.empty() ? std::wstring(fallback) : key;
     };
-    const std::wstring labels[] = {(c.horizontal ? L"↔ " : L"↕ ")+badge("join.axis",L""),
-        badge("join.undo",L"↶"),badge("join.save",core::trWCstr(L"保存",L"Save")),L"Esc",
-        L"✓ "+badge("join.done",L""),L"···"};
-    int edges[7]={122};
-    for (int i=0;i<6;++i) edges[i+1]=edges[i]+(std::max)(i==5?38:60,16+int(labels[i].size())*8);
-    const float total = static_cast<float>(edges[6]+4);
-    const float unit = std::min(s, (vp.right - vp.left) / total), width = total*unit, height = 40*unit;
-    const float x = std::max(vp.left, std::min(anchor.left, vp.right - width)), y = std::max(vp.top, std::min(anchor.top, vp.bottom - height));
-    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x+width, y+height), 10*unit, 10*unit), m_infoBgBrush.Get());
+    const bool zh = state.toolbarLayoutChinese;
+    // 索引严格保留 0..5 语义兼容，6 = 完整拼图工作台 (Space)，7 = 直接贴图
+    std::array<std::wstring, 8> labels = {
+        (c.horizontal ? L"↔ " : L"↕ ") + badge("join.axis", L""),
+        badge("join.undo", L"↶"),
+        badge("join.save", core::trWCstrFor(zh, L"保存", L"Save")),
+        L"Esc",
+        L"✓ " + badge("join.done", L""),
+        L"···",
+        std::wstring(core::trWCstrFor(zh, L"工作台", L"Studio")) + L" (Space)",
+        std::wstring(core::trWCstrFor(zh, L"贴图", L"Pin")),
+    };
+    // 视觉展示顺序：方向 | 撤销 | 工作台(Space) | 贴图 | 保存 | Esc | 完成 | ···
+    constexpr std::array<int, 8> kOrder = {0, 1, 6, 7, 2, 3, 4, 5};
+    std::array<int, 9> edges{};
+    edges[0] = 122;
+    for (int slot = 0; slot < 8; ++slot) {
+        const int id = kOrder[slot];
+        const int minW = (id == 5) ? 38 : (id == 6 ? 94 : 58);
+        const int estW = 16 + static_cast<int>(labels[id].size()) * 8;
+        edges[slot + 1] = edges[slot] + (std::max)(minW, estW);
+    }
+    const float total = static_cast<float>(edges[8] + 6);
+    const float unit = (std::min)(s, (vp.right - vp.left) / total);
+    const float width = total * unit;
+    const float height = 42.0f * unit;
+    const float x = (std::max)(vp.left, (std::min)(anchor.left, vp.right - width));
+    const float y = (std::max)(vp.top, (std::min)(anchor.top, vp.bottom - height));
+
+    const auto palette = FloatingGlassBar::resolveThemePalette();
+    FloatingGlassBar::drawGlassPanel(
+        m_renderTarget.Get(),
+        D2D1::RectF(x, y, x + width, y + height),
+        11.0f * unit,
+        palette.isDark,
+        unit);
+
+    ComPtr<ID2D1SolidColorBrush> textBrush, accentBrush, onAccentBrush, hoverBrush, pressBrush, mutedBrush, divBrush;
+    m_renderTarget->CreateSolidColorBrush(palette.primaryText, textBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(palette.accent, accentBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(palette.onAccent, onAccentBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(palette.hoverBg, hoverBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(palette.pressBg, pressBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(palette.mutedText, mutedBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(palette.divider, divBrush.GetAddressOf());
+
     const auto size = c.outputSize(frame, c.horizontal);
     const auto status = c.rejected ? std::wstring(L"! 24 / 32 MP")
-        : c.regions.size() == 1 ? std::wstring(tools3000::core::trWCstr(L"拖选下一块", L"Drag next area"))
+        : c.regions.size() == 1 ? std::wstring(tools3000::core::trWCstrFor(zh, L"拖选下一块", L"Drag next area"))
         : std::to_wstring(size.width) + L" × " + std::to_wstring(size.height);
-    label(status, D2D1::RectF(x, y, x+122*unit, y+height), m_infoTextBrush.Get());
-    const auto palette = FloatingGlassBar::resolveThemePalette();
-    ComPtr<ID2D1SolidColorBrush> accent; m_renderTarget->CreateSolidColorBrush(palette.accentText, accent.GetAddressOf());
-    for (int i = 0; i < 6; ++i) {
-        const auto b = D2D1::RectF(x+edges[i]*unit, y+4*unit, x+edges[i+1]*unit, y+36*unit);
-        c.buttons[i] = cv::Rect(cv::Point(int(b.left), int(b.top)), cv::Point(int(b.right), int(b.bottom)));
-        if (accent && (c.hover == i || c.pressed == i || i == 4)) {
-            accent->SetOpacity(c.pressed == i ? 0.24f : c.hover == i ? 0.17f : 0.10f);
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 7*unit, 7*unit), accent.Get()); accent->SetOpacity(1);
+    label(status, D2D1::RectF(x + 6.0f * unit, y, x + 118.0f * unit, y + height),
+          textBrush ? textBrush.Get() : m_infoTextBrush.Get());
+    if (divBrush) {
+        m_renderTarget->DrawLine(
+            D2D1::Point2F(x + 120.0f * unit, y + 10.0f * unit),
+            D2D1::Point2F(x + 120.0f * unit, y + height - 10.0f * unit),
+            divBrush.Get(), (std::max)(1.0f, unit));
+    }
+
+    for (int slot = 0; slot < 8; ++slot) {
+        const int i = kOrder[slot];
+        const auto b = D2D1::RectF(
+            x + edges[slot] * unit + 2.0f * unit,
+            y + 5.0f * unit,
+            x + edges[slot + 1] * unit - 2.0f * unit,
+            y + height - 5.0f * unit);
+        c.buttons[i] = cv::Rect(cv::Point(static_cast<int>(b.left), static_cast<int>(b.top)),
+                                cv::Point(static_cast<int>(b.right), static_cast<int>(b.bottom)));
+        const bool disabled = (c.regions.size() < 2) && (i == 2 || i == 4 || i == 7);
+        if (i == 4 && accentBrush && !disabled) {
+            accentBrush->SetOpacity(c.pressed == i ? 0.96f : (c.hover == i ? 0.90f : 0.84f));
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 8.0f * unit, 8.0f * unit), accentBrush.Get());
+            accentBrush->SetOpacity(1.0f);
+        } else if (i == 6 && accentBrush) {
+            accentBrush->SetOpacity(c.pressed == i ? 0.24f : (c.hover == i ? 0.18f : 0.11f));
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 8.0f * unit, 8.0f * unit), accentBrush.Get());
+            accentBrush->SetOpacity(1.0f);
+        } else if (!disabled && (c.pressed == i || c.hover == i)) {
+            auto* bg = (c.pressed == i && pressBrush) ? pressBrush.Get() : hoverBrush.Get();
+            if (bg) {
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 8.0f * unit, 8.0f * unit), bg);
+            }
         }
-        label(labels[i], b, i == 4 && accent ? accent.Get() : m_infoTextBrush.Get());
+        ID2D1Brush* ink = textBrush ? textBrush.Get() : m_infoTextBrush.Get();
+        if (disabled && mutedBrush) ink = mutedBrush.Get();
+        else if (i == 4 && !disabled && onAccentBrush) ink = onAccentBrush.Get();
+        else if (i == 6 && accentBrush) ink = accentBrush.Get();
+        label(labels[i], b, ink);
     }
 }
 

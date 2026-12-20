@@ -210,7 +210,7 @@ float queryActiveMonitorScale() {
     POINT pt{};
     if (GetCursorPos(&pt)) {
         HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        return std::clamp(tools3000::core::dpi::scaleForMonitor(mon), 1.0f, 3.5f);
+        return std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(mon), 1.0f, 3.5f);
     }
     return 1.0f;
 }
@@ -1736,7 +1736,7 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
 
     HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
     RECT work = tools3000::core::dpi::workArea(mon);
-    const float monScale = tools3000::core::dpi::scaleForMonitor(mon);
+    const float monScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
 
     int minVx = GetSystemMetrics(SM_XVIRTUALSCREEN);
     int minVy = GetSystemMetrics(SM_YVIRTUALSCREEN);

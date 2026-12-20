@@ -11,7 +11,10 @@
 //   - 完整保留 TodoStore WAL 持久化、Markdown 导出及 Microsoft To Do 四格式双通道无损导入。
 // ─────────────────────────────────────────────────────────────────────────────
 
+pub mod ai_panel;
 pub mod detail_pane;
+pub mod layout_state;
+pub mod ledger_view;
 pub mod popovers;
 pub mod quick_add;
 pub mod reminder_popup;
@@ -24,7 +27,7 @@ use std::time::Duration;
 use chrono::{Datelike, Local, NaiveDate, Weekday};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{v_flex, TitleBar};
@@ -32,8 +35,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgba, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
     Focusable, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, UnderlineStyle, Window,
+    MouseDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, UnderlineStyle, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
@@ -43,9 +46,9 @@ use tools3000_todo_engine::import_export::{
 };
 use tools3000_todo_engine::{
     export_list_to_plain_text, export_list_to_printable_html, export_to_markdown,
-    normalize_line_breaks, now_unix_ms, today_iso_date, DueUrgency, QuickAddParams,
-    RecurrenceRule, TodoList, TodoSortBy, TodoStore, TodoTask, LIST_ALL, LIST_ASSIGNED,
-    LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    normalize_line_breaks, now_unix_ms, today_iso_date, DueUrgency, RecurrenceRule, TodoList,
+    TodoSortBy, TodoStore, TodoTask, LIST_ALL, LIST_ASSIGNED, LIST_ATTENTION, LIST_COMPLETED,
+    LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 
 use self::detail_pane::{
@@ -70,6 +73,10 @@ use crate::window_shell::{
     is_own_window_visible_and_unminimized, SavedWindowRect,
 };
 
+use self::layout_state::{
+    resolve_canvas_corner_radii_for_dir, should_use_drawer_nav, TodoLayoutWidths,
+    TodoPaneResizeDrag, TodoResizePane, DEFAULT_DETAIL_PANE_WIDTH_DIP, SIDEBAR_DRAWER_WIDTH_DIP,
+};
 use self::theme::{render_list_theme_backdrop, ResolvedListTheme};
 
 pub const TODO_WINDOW_TITLE: &str = "Tools3000 To Do";
@@ -77,51 +84,9 @@ const COMPACT_WIDTH_DIP: f32 = 368.0;
 const COMPACT_HEIGHT_DIP: f32 = 596.0;
 const COMPLETED_PAGE_STEP: usize = 60;
 const MAX_INLINE_TITLE_LINES: usize = 8;
-const CANVAS_CORNER_RADIUS: f32 = 8.0;
 const TASK_CARD_RADIUS: f32 = 5.0;
-const NARROW_DRAWER_BREAKPOINT_DIP: f32 = 720.0;
-const SIDEBAR_WIDTH_DIP: f32 = 236.0;
-const SIDEBAR_DRAWER_WIDTH_DIP: f32 = 252.0;
-const DETAIL_PANE_WIDTH_DIP: f32 = 336.0;
+const DETAIL_PANE_WIDTH_DIP: f32 = DEFAULT_DETAIL_PANE_WIDTH_DIP;
 const EXTERNAL_SYNC_POLL_INTERVAL_MS: u64 = 1200;
-
-/// 响应式导航抽屉判定（置顶微窗或窗口被拖窄至断点以下时自动收纳为左上角汉堡抽屉）
-fn should_use_drawer_nav(compact_topmost: bool, viewport_width_dip: f32) -> bool {
-    compact_topmost || (viewport_width_dip > 1.0 && viewport_width_dip < NARROW_DRAWER_BREAKPOINT_DIP)
-}
-
-/// 计算主任务画布四角独立圆角半径 (tl, tr, bl, br) — 彻底消除「上圆下尖」割裂感
-fn resolve_canvas_corner_radii(
-    use_drawer_nav: bool,
-    show_detail_docked: bool,
-) -> (f32, f32, f32, f32) {
-    if use_drawer_nav {
-        (0.0, 0.0, 0.0, 0.0)
-    } else if show_detail_docked {
-        (
-            CANVAS_CORNER_RADIUS,
-            CANVAS_CORNER_RADIUS,
-            CANVAS_CORNER_RADIUS,
-            CANVAS_CORNER_RADIUS,
-        )
-    } else {
-        (CANVAS_CORNER_RADIUS, 0.0, CANVAS_CORNER_RADIUS, 0.0)
-    }
-}
-
-/// 按当前 LTR/RTL 方向对称镜像主任务画布四角圆角（RTL 下侧栏翻至右侧，画布靠右侧栏圆角对称镜像）
-fn resolve_canvas_corner_radii_for_dir(
-    use_drawer_nav: bool,
-    show_detail_docked: bool,
-    rtl: bool,
-) -> (f32, f32, f32, f32) {
-    let (tl, tr, bl, br) = resolve_canvas_corner_radii(use_drawer_nav, show_detail_docked);
-    if rtl {
-        (tr, tl, br, bl)
-    } else {
-        (tl, tr, bl, br)
-    }
-}
 
 /// 多语言星期简写（周一..周日）
 pub(super) fn localized_weekday_short(w: Weekday) -> SharedString {
@@ -235,6 +200,8 @@ pub(super) enum AsyncTodoOutcome {
     AttachmentsPicked(String, Vec<String>),
     ClipboardAttachmentSaved(String, String, Vec<String>),
     ThemeImagePicked(String, String),
+    AiParseFinished(ai_panel::AiParseOutcome),
+    AiBreakdownFinished(ai_panel::AiBreakdownOutcome),
     ToastNotice(String),
     ToastError(String),
 }
@@ -294,9 +261,14 @@ pub struct TodoAppView {
     pub(super) show_completed: bool,
     pub(super) status_notice: Option<String>,
 
-    // 保持在顶部（画中画专注微窗）状态、覆盖式导航抽屉与几何记忆
+    // 保持在顶部（画中画专注微窗）状态、覆盖式导航抽屉、三栏弹性宽度与几何记忆
     pub(super) compact_topmost: bool,
     pub(super) sidebar_drawer_open: bool,
+    pub(super) layout_widths: TodoLayoutWidths,
+    pub(super) pane_resize_drag: Option<TodoPaneResizeDrag>,
+    pub(super) last_viewport_width: f32,
+    pub(super) sidebar_scroll_handle: ScrollHandle,
+    pub(super) detail_scroll_handle: ScrollHandle,
     saved_normal_rect: Arc<Mutex<Option<SavedWindowRect>>>,
 
     // 弹出面板 / 内联重命名 / 菜单状态
@@ -349,6 +321,8 @@ pub struct TodoAppView {
     pub(super) move_list_search_input: Entity<InputState>,
     pub(super) rem_date_input: Entity<InputState>,
     pub(super) rem_time_input: Entity<InputState>,
+    pub(super) ai_state: ai_panel::TodoAiState,
+    pub(super) ledger_state: ledger_view::TodoLedgerUiState,
     pub(super) detail_sync_dirty: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -432,8 +406,10 @@ impl TodoAppView {
             st.set_value(init_rem_time_str, window, cx);
             st
         });
-
+        let ledger_state = ledger_view::TodoLedgerUiState::new(window, cx);
         let mut subs = Vec::new();
+        subs.push(cx.observe(&new_task_input, |_, _, cx| cx.notify()));
+        ledger_state.attach_subscriptions(window, cx, &mut subs);
         subs.push(cx.subscribe_in(
             &search_input,
             window,
@@ -670,7 +646,7 @@ impl TodoAppView {
                 {
                     let raw = view.new_task_input.read(cx).value().trim().to_string();
                     if !raw.is_empty() {
-                        if view.add_new_task(&raw) {
+                        if view.add_new_task_smart(&raw, cx) {
                             view.new_task_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));
                         }
@@ -877,6 +853,11 @@ impl TodoAppView {
             status_notice: None,
             compact_topmost: false,
             sidebar_drawer_open: false,
+            layout_widths: TodoLayoutWidths::load_from_default_path(),
+            pane_resize_drag: None,
+            last_viewport_width: 1200.0,
+            sidebar_scroll_handle: ScrollHandle::new(),
+            detail_scroll_handle: ScrollHandle::new(),
             saved_normal_rect: Arc::new(Mutex::new(None)),
             active_popover: ActivePopover::None,
             more_menu_sort_expanded: false,
@@ -914,6 +895,8 @@ impl TodoAppView {
             move_list_search_input,
             rem_date_input,
             rem_time_input,
+            ai_state: ai_panel::TodoAiState::default(),
+            ledger_state,
             detail_sync_dirty,
             _subscriptions: subs,
         };
@@ -969,6 +952,7 @@ impl TodoAppView {
         self.move_list_search_input.update(cx, |s, cx| {
             s.set_placeholder(i18n::tr_zh("搜索目标清单..."), window, cx);
         });
+        self.ledger_state.refresh_placeholders(window, cx);
     }
 
     fn normalize_view_id(raw: Option<&str>) -> String {
@@ -980,6 +964,7 @@ impl TodoAppView {
             "important" => LIST_IMPORTANT.to_string(),
             "planned" => LIST_PLANNED.to_string(),
             "assigned" | "delegated" => LIST_ASSIGNED.to_string(),
+            "attention" | "alerts" | "blocked" => LIST_ATTENTION.to_string(),
             "all" => LIST_ALL.to_string(),
             "tasks" | "inbox" => LIST_TASKS.to_string(),
             "completed" => LIST_COMPLETED.to_string(),
@@ -1016,6 +1001,7 @@ impl TodoAppView {
             || self.move_list_search_input.focus_handle(cx).is_focused(window)
             || self.rem_date_input.focus_handle(cx).is_focused(window)
             || self.rem_time_input.focus_handle(cx).is_focused(window)
+            || self.ledger_state.is_focused(window, cx)
     }
 
     pub fn set_appearance(
@@ -1081,8 +1067,8 @@ impl TodoAppView {
         }
         let is_builtin = matches!(
             self.active_view.as_str(),
-            LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL | LIST_TASKS
-                | LIST_COMPLETED
+            LIST_MY_DAY | LIST_IMPORTANT | LIST_ATTENTION | LIST_PLANNED | LIST_ASSIGNED
+                | LIST_ALL | LIST_TASKS | LIST_COMPLETED
         );
         if !is_builtin
             && !self
@@ -1466,6 +1452,8 @@ impl TodoAppView {
                         Err(e) => self.report_store_error(&e),
                     }
                 }
+                AsyncTodoOutcome::AiParseFinished(out) => self.apply_ai_parse_outcome(out),
+                AsyncTodoOutcome::AiBreakdownFinished(out) => self.apply_ai_breakdown_outcome(out),
                 AsyncTodoOutcome::ToastNotice(msg) => {
                     self.status_notice = Some(msg);
                 }
@@ -1887,46 +1875,6 @@ impl TodoAppView {
         cx.notify();
     }
 
-    fn add_new_task(&mut self, title: &str) -> bool {
-        let normalized_title = title.replace("\r\n", "\n").replace('\r', "\n");
-        let list_id = match self.active_view.as_str() {
-            LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL
-            | LIST_COMPLETED => LIST_TASKS.to_string(),
-            other => other.to_string(),
-        };
-        let params = QuickAddParams {
-            title: normalized_title,
-            list_id,
-            in_my_day: self.active_view == LIST_MY_DAY,
-            important: self.active_view == LIST_IMPORTANT,
-            due_date: if self.active_view == LIST_PLANNED {
-                today_iso_date()
-            } else {
-                String::new()
-            },
-            assignee: if self.active_view == LIST_ASSIGNED {
-                i18n::tr_zh_str("待指派")
-            } else {
-                String::new()
-            },
-            ..Default::default()
-        };
-        match self.store.add_task(params) {
-            Ok(task) => {
-                let summary = task.title.lines().next().unwrap_or(&task.title);
-                self.status_notice = Some(i18n::tr_zh_fmt_str(
-                    "已创建任务「{{title}}」",
-                    &[("title", summary)],
-                ));
-                true
-            }
-            Err(e) => {
-                self.report_store_error(&e);
-                false
-            }
-        }
-    }
-
     fn select_task(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // 先释放旧输入框焦点，确保原详情框在旧任务 ID 上安全完成 Blur 落盘而不污染新任务
         if self.is_any_text_input_focused(window, cx) {
@@ -1957,6 +1905,7 @@ impl TodoAppView {
         match self.active_view.as_str() {
             LIST_MY_DAY => (i18n::tr_zh_str("我的一天"), "sun"),
             LIST_IMPORTANT => (i18n::tr_zh_str("重要"), "star"),
+            LIST_ATTENTION => (i18n::tr_zh_str("异常与待定"), "circle-alert"),
             LIST_PLANNED => (i18n::tr_zh_str("已计划"), "calendar"),
             LIST_ASSIGNED => (i18n::tr_zh_str("委派跟进"), "user-check"),
             LIST_ALL => (i18n::tr_zh_str("全部任务"), "layout-grid"),
@@ -1995,15 +1944,17 @@ impl TodoAppView {
 
     fn render_import_panel(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let card = elevated_card(pal)
+            .w_full()
+            .min_w_0()
             .flex_shrink_0()
-            .mx(px(18.0))
-            .mt(px(10.0))
-            .max_h(px(320.0))
-            .overflow_hidden()
+            .max_h(px(460.0))
+            .overflow_y_scrollbar()
             .p(px(14.0))
             .gap(px(10.0))
             .child(
                 h_dir()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
@@ -2057,19 +2008,28 @@ impl TodoAppView {
                             ),
                     )
                     .child(
-                        Button::new("close-import-panel")
-                            .ghost()
-                            .h(crate::typography::spx(BTN_H_COMPACT))
-                            .px(crate::typography::spx(7.0))
-                            .icon(t3k_btn_icon("x"))
+                        div()
+                            .id("close-import-panel")
+                            .size(px(28.0))
+                            .flex_shrink_0()
+                            .rounded(px(R_CONTROL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.import_panel_open = false;
                                 cx.notify();
-                            })),
+                            }))
+                            .child(lucide_svg("x", 14.0).text_color(pal.text_secondary)),
                     ),
             )
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
                     .p(px(11.0))
                     .rounded(px(R_CARD))
                     .bg(pal.surface_elevated)
@@ -2639,9 +2599,10 @@ impl TodoAppView {
     ) -> impl IntoElement {
         let rtl = is_rtl();
         let counts = self.store.smart_counts();
-        let smart_items: [(&str, SharedString, &str, usize); 7] = [
+        let smart_items: [(&str, SharedString, &str, usize); 8] = [
             (LIST_MY_DAY, i18n::tr_zh("我的一天"), "sun", counts.my_day),
             (LIST_IMPORTANT, i18n::tr_zh("重要"), "star", counts.important),
+            (LIST_ATTENTION, i18n::tr_zh("异常与待定"), "circle-alert", counts.attention),
             (LIST_PLANNED, i18n::tr_zh("已计划"), "calendar", counts.planned),
             (LIST_ASSIGNED, i18n::tr_zh("委派跟进"), "user-check", counts.assigned),
             (LIST_ALL, i18n::tr_zh("全部任务"), "layout-grid", counts.all_active),
@@ -2657,13 +2618,33 @@ impl TodoAppView {
             })
             .cloned()
             .collect();
+        enum SidebarTopNode {
+            Group(tools3000_todo_engine::TodoListGroup),
+            List(TodoList),
+        }
+        let eff_pos = |pos: &str, ts: i64| -> String {
+            if !pos.trim().is_empty() {
+                pos.to_string()
+            } else {
+                format!("{:020}", ts.max(0))
+            }
+        };
+        let mut top_nodes: Vec<(String, String, SidebarTopNode)> =
+            Vec::with_capacity(groups.len() + ungrouped_lists.len());
+        for g in groups {
+            let k = eff_pos(&g.position, g.created_at);
+            let id = g.id.clone();
+            top_nodes.push((k, id, SidebarTopNode::Group(g)));
+        }
+        for l in ungrouped_lists {
+            let k = eff_pos(&l.position, l.created_at);
+            let id = l.id.clone();
+            top_nodes.push((k, id, SidebarTopNode::List(l)));
+        }
+        top_nodes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
         v_flex()
-            .w(px(if as_drawer {
-                drawer_w
-            } else {
-                SIDEBAR_WIDTH_DIP
-            }))
+            .w(px(drawer_w))
             .h_full()
             .flex_shrink_0()
             .bg(if as_drawer {
@@ -2676,7 +2657,6 @@ impl TodoAppView {
                     .border_color(pal.overlay_border)
                     .shadow(floating_shadows(pal.dark))
             })
-            .px(px(10.0))
             .pt(px(if as_drawer { 8.0 } else { 6.0 }))
             .pb(px(10.0))
             .gap(px(8.0))
@@ -2686,6 +2666,7 @@ impl TodoAppView {
                     h_dir()
                         .w_full()
                         .h(px(30.0))
+                        .px(px(10.0))
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
@@ -2735,31 +2716,43 @@ impl TodoAppView {
             })
             // 搜索框
             .child(
-                h_dir()
-                    .h(px(30.0))
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(9.0))
-                    .rounded(px(R_CONTROL))
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .child(lucide_svg("search", 13.5).flex_shrink_0().text_color(pal.text_muted))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.search_input)
-                                .appearance(false)
-                                .cleanable(true),
+                div().w_full().px(px(10.0)).child(
+                    h_dir()
+                        .h(px(30.0))
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(9.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.surface_bg)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .child(lucide_svg("search", 13.5).flex_shrink_0().text_color(pal.text_muted))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.search_input)
+                                    .appearance(false)
+                                    .cleanable(true),
+                            ),
                         ),
-                    ),
+                ),
             )
-            // 智能视图 + 分组树 + 顶层自定义列表
+            // 智能视图 + 分组树 + 顶层自定义列表（独立 16px 末端滚动条走廊，彻底杜绝滚动条截断数字徽章）
             .child(
-                v_flex()
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .gap(px(2.0))
-                    .on_mouse_down(
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .id("todo-sidebar-scroll-body")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll_handle)
+                            .pl(px(if rtl { 16.0 } else { 10.0 }))
+                            .pr(px(if rtl { 10.0 } else { 16.0 }))
+                            .gap(px(2.0))
+                            .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
                             if this.is_any_text_input_focused(window, cx) {
@@ -2849,213 +2842,7 @@ impl TodoAppView {
                             })
                     }))
                     .child(div().my(px(6.0)).child(flat_divider(pal)))
-                    // 分组树（支持折叠/展开、原地命名、右键菜单与拖拽落点）
-                    .children(groups.into_iter().map(|group| {
-                        let gid = group.id.clone();
-                        let gid_toggle = group.id.clone();
-                        let gid_ctx = group.id.clone();
-                        let gname_ctx = group.name.clone();
-                        let gid_drop = group.id.clone();
-                        let gname_drop = group.name.clone();
-                        let gid_empty_drop = group.id.clone();
-                        let gname_empty_drop = group.name.clone();
-                        let is_renaming =
-                            self.renaming_group_id.as_deref() == Some(group.id.as_str());
-                        let members: Vec<TodoList> = all_lists
-                            .iter()
-                            .filter(|l| l.group_id == group.id)
-                            .cloned()
-                            .collect();
-                        let group_active_total: usize = members
-                            .iter()
-                            .map(|l| self.store.active_count_for_list(&l.id))
-                            .sum();
-                        let drop_bg = pal.accent_soft;
-                        let drop_border = pal.accent;
-
-                        v_flex()
-                            .w_full()
-                            .gap(px(2.0))
-                            .child(
-                                h_dir()
-                                    .id(SharedString::from(format!("grp-hdr-{gid}")))
-                                    .h(px(33.0))
-                                    .px(px(9.0))
-                                    .rounded(px(R_CONTROL))
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .bg(if pal.dark {
-                                        rgba(0xFFFFFF07)
-                                    } else {
-                                        rgba(0x0F172A05)
-                                    })
-                                    .border_1()
-                                    .border_color(gpui_kit::transparent_black())
-                                    .hover(|s| s.bg(pal.wash))
-                                    .drag_over::<DraggedListPayload>(move |s, _, _, _| {
-                                        s.bg(drop_bg).border_color(drop_border)
-                                    })
-                                    .on_drop(cx.listener(
-                                        move |this, payload: &DraggedListPayload, _, cx| {
-                                            match this.store.assign_list_to_group(&payload.list_id, &gid_drop) {
-                                                Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
-                                                    "已将「{{list}}」移入分组「{{group}}」",
-                                                    &[("list", payload.list_name.as_str()), ("group", gname_drop.as_str())],
-                                                )),
-                                                Err(e) => this.report_store_error(&e),
-                                            }
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            let ax: f32 = ev.position.x.into();
-                                            let ay: f32 = ev.position.y.into();
-                                            this.active_popover =
-                                                ActivePopover::SidebarGroupMenu {
-                                                    group_id: gid_ctx.clone(),
-                                                    group_name: gname_ctx.clone(),
-                                                    anchor: (ax, ay),
-                                                };
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.renaming_group_id.as_deref()
-                                            != Some(gid_toggle.as_str())
-                                        {
-                                            if let Err(e) = this.store.toggle_group_collapsed(&gid_toggle) {
-                                                this.report_store_error(&e);
-                                            }
-                                            this.release_input_focus(window, cx);
-                                        }
-                                    }))
-                                    .child(
-                                        h_dir()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(7.0))
-                                            .items_center()
-                                            .child(
-                                                lucide_svg("folder", 14.0)
-                                                    .flex_shrink_0()
-                                                    .text_color(pal.text_secondary),
-                                            )
-                                            .child(if is_renaming {
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .px(px(5.0))
-                                                    .py(px(1.5))
-                                                    .rounded(px(4.0))
-                                                    .bg(pal.surface_bg)
-                                                    .border_1()
-                                                    .border_color(pal.accent)
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, _, cx| cx.stop_propagation(),
-                                                    )
-                                                    .child(
-                                                        Input::new(&self.rename_group_input)
-                                                            .appearance(false),
-                                                    )
-                                                    .into_any_element()
-                                            } else {
-                                                let display_group_name = if group.name == "未命名的组" {
-                                                    i18n::tr_zh_str("未命名的组")
-                                                } else {
-                                                    group.name.clone()
-                                                };
-                                                truncated_text_with_tooltip(
-                                                    SharedString::from(format!("grp-lbl-{gid}")),
-                                                    display_group_name,
-                                                    crate::typography::TYPE_BODY,
-                                                    FontWeight::SEMIBOLD,
-                                                    pal.text_primary,
-                                                )
-                                                .flex_1()
-                                                .into_any_element()
-                                            }),
-                                    )
-                                    .child(
-                                        h_dir()
-                                            .gap(px(5.0))
-                                            .items_center()
-                                            .flex_shrink_0()
-                                            .when(group_active_total > 0, |r| {
-                                                r.child(Self::render_count_pill(
-                                                    group_active_total,
-                                                    false,
-                                                    pal,
-                                                ))
-                                            })
-                                            .child(
-                                                lucide_svg(
-                                                    if group.collapsed {
-                                                        "chevron-down"
-                                                    } else {
-                                                        "chevron-up"
-                                                    },
-                                                    13.0,
-                                                )
-                                                .text_color(pal.text_muted),
-                                            ),
-                                    ),
-                            )
-                            .when(!group.collapsed, |col| {
-                                col.child(
-                                    v_flex()
-                                        .when(!rtl, |d| d.ml(px(12.0)).pl(px(6.0)))
-                                        .when(rtl, |d| d.mr(px(12.0)).pr(px(6.0)))
-                                        .border_start_1()
-                                        .border_color(pal.border_hairline)
-                                        .gap(px(2.0))
-                                        .when(members.is_empty(), |empty_col| {
-                                            empty_col.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "grp-empty-{gid_empty_drop}"
-                                                    )))
-                                                    .w_full()
-                                                    .text_start_dir()
-                                                    .px(px(10.0))
-                                                    .py(px(7.0))
-                                                    .rounded(px(R_CONTROL))
-                                                    .border_1()
-                                                    .border_color(pal.border_hairline)
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .text_color(pal.text_muted)
-                                                    .drag_over::<DraggedListPayload>(
-                                                        move |s, _, _, _| {
-                                                            s.bg(drop_bg).border_color(drop_border)
-                                                        },
-                                                    )
-                                                    .on_drop(cx.listener(
-                                                        move |this, payload: &DraggedListPayload, _, cx| {
-                                                            match this.store.assign_list_to_group(&payload.list_id, &gid_empty_drop) {
-                                                                Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
-                                                                    "已将「{{list}}」移入分组「{{group}}」",
-                                                                    &[("list", payload.list_name.as_str()), ("group", gname_empty_drop.as_str())],
-                                                                )),
-                                                                Err(e) => this.report_store_error(&e),
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child(i18n::tr_zh("拖拽列表到此分组")),
-                                            )
-                                        })
-                                        .children(members.iter().map(|list| {
-                                            self.render_sidebar_list_item(list, true, pal, cx)
-                                        })),
-                                )
-                            })
-                    }))
-                    // 顶层未分组列表容器（同时充当「拖出分组回到顶层」的落点区）
+                    // 顶层清单与分组树按持久化顺序统一混排（新建组精确落位当前选中条目正下方，支持拖出分组回到顶层）
                     .child(
                         v_flex()
                             .id("sidebar-ungrouped-dropzone")
@@ -3078,15 +2865,236 @@ impl TodoAppView {
                                     cx.notify();
                                 },
                             ))
-                            .children(ungrouped_lists.iter().map(|list| {
-                                self.render_sidebar_list_item(list, false, pal, cx)
+                            .children(top_nodes.into_iter().map(|(_, _, node)| match node {
+                                SidebarTopNode::List(list) => {
+                                    self.render_sidebar_list_item(&list, false, pal, cx).into_any_element()
+                                }
+                                SidebarTopNode::Group(group) => {
+                                    let gid = group.id.clone();
+                                    let gid_toggle = group.id.clone();
+                                    let gid_ctx = group.id.clone();
+                                    let gname_ctx = group.name.clone();
+                                    let gid_drop = group.id.clone();
+                                    let gname_drop = group.name.clone();
+                                    let gid_empty_drop = group.id.clone();
+                                    let gname_empty_drop = group.name.clone();
+                                    let is_renaming =
+                                        self.renaming_group_id.as_deref() == Some(group.id.as_str());
+                                    let members: Vec<TodoList> = all_lists
+                                        .iter()
+                                        .filter(|l| l.group_id == group.id)
+                                        .cloned()
+                                        .collect();
+                                    let group_active_total: usize = members
+                                        .iter()
+                                        .map(|l| self.store.active_count_for_list(&l.id))
+                                        .sum();
+                                    let drop_bg = pal.accent_soft;
+                                    let drop_border = pal.accent;
+
+                                    v_flex()
+                                        .w_full()
+                                        .gap(px(2.0))
+                                        .child(
+                                            h_dir()
+                                                .id(SharedString::from(format!("grp-hdr-{gid}")))
+                                                .h(px(33.0))
+                                                .px(px(9.0))
+                                                .rounded(px(R_CONTROL))
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(6.0))
+                                                .cursor_pointer()
+                                                .bg(if pal.dark {
+                                                    rgba(0xFFFFFF07)
+                                                } else {
+                                                    rgba(0x0F172A05)
+                                                })
+                                                .border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(|s| s.bg(pal.wash))
+                                                .drag_over::<DraggedListPayload>(move |s, _, _, _| {
+                                                    s.bg(drop_bg).border_color(drop_border)
+                                                })
+                                                .on_drop(cx.listener(
+                                                    move |this, payload: &DraggedListPayload, _, cx| {
+                                                        match this.store.assign_list_to_group(&payload.list_id, &gid_drop) {
+                                                            Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
+                                                                "已将「{{list}}」移入分组「{{group}}」",
+                                                                &[("list", payload.list_name.as_str()), ("group", gname_drop.as_str())],
+                                                            )),
+                                                            Err(e) => this.report_store_error(&e),
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let ax: f32 = ev.position.x.into();
+                                                        let ay: f32 = ev.position.y.into();
+                                                        this.active_popover =
+                                                            ActivePopover::SidebarGroupMenu {
+                                                                group_id: gid_ctx.clone(),
+                                                                group_name: gname_ctx.clone(),
+                                                                anchor: (ax, ay),
+                                                            };
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    if this.renaming_group_id.as_deref()
+                                                        != Some(gid_toggle.as_str())
+                                                    {
+                                                        if let Err(e) = this.store.toggle_group_collapsed(&gid_toggle) {
+                                                            this.report_store_error(&e);
+                                                        }
+                                                        this.release_input_focus(window, cx);
+                                                    }
+                                                }))
+                                                .child(
+                                                    h_dir()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(7.0))
+                                                        .items_center()
+                                                        .child(
+                                                            lucide_svg("folder", 14.0)
+                                                                .flex_shrink_0()
+                                                                .text_color(pal.text_secondary),
+                                                        )
+                                                        .child(if is_renaming {
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .px(px(5.0))
+                                                                .py(px(1.5))
+                                                                .rounded(px(4.0))
+                                                                .bg(pal.surface_bg)
+                                                                .border_1()
+                                                                .border_color(pal.accent)
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| cx.stop_propagation(),
+                                                                )
+                                                                .child(
+                                                                    Input::new(&self.rename_group_input)
+                                                                        .appearance(false),
+                                                                )
+                                                                .into_any_element()
+                                                        } else {
+                                                            let display_group_name = if group.name == "未命名的组" {
+                                                                i18n::tr_zh_str("未命名的组")
+                                                            } else {
+                                                                group.name.clone()
+                                                            };
+                                                            truncated_text_with_tooltip(
+                                                                SharedString::from(format!("grp-lbl-{gid}")),
+                                                                display_group_name,
+                                                                crate::typography::TYPE_BODY,
+                                                                FontWeight::SEMIBOLD,
+                                                                pal.text_primary,
+                                                            )
+                                                            .flex_1()
+                                                            .into_any_element()
+                                                        }),
+                                                )
+                                                .child(
+                                                    h_dir()
+                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .flex_shrink_0()
+                                                        .when(group_active_total > 0, |r| {
+                                                            r.child(Self::render_count_pill(
+                                                                group_active_total,
+                                                                false,
+                                                                pal,
+                                                            ))
+                                                        })
+                                                        .child(
+                                                            lucide_svg(
+                                                                if group.collapsed {
+                                                                    "chevron-down"
+                                                                } else {
+                                                                    "chevron-up"
+                                                                },
+                                                                13.0,
+                                                            )
+                                                            .text_color(pal.text_muted),
+                                                        ),
+                                                ),
+                                        )
+                                        .when(!group.collapsed, |col| {
+                                            col.child(
+                                                v_flex()
+                                                    .when(!rtl, |d| d.ml(px(12.0)).pl(px(6.0)))
+                                                    .when(rtl, |d| d.mr(px(12.0)).pr(px(6.0)))
+                                                    .border_start_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .gap(px(2.0))
+                                                    .when(members.is_empty(), |empty_col| {
+                                                        empty_col.child(
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "grp-empty-{gid_empty_drop}"
+                                                                )))
+                                                                .w_full()
+                                                                .text_start_dir()
+                                                                .px(px(10.0))
+                                                                .py(px(7.0))
+                                                                .rounded(px(R_CONTROL))
+                                                                .border_1()
+                                                                .border_color(pal.border_hairline)
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .text_color(pal.text_muted)
+                                                                .drag_over::<DraggedListPayload>(
+                                                                    move |s, _, _, _| {
+                                                                        s.bg(drop_bg).border_color(drop_border)
+                                                                    },
+                                                                )
+                                                                .on_drop(cx.listener(
+                                                                    move |this, payload: &DraggedListPayload, _, cx| {
+                                                                        match this.store.assign_list_to_group(&payload.list_id, &gid_empty_drop) {
+                                                                            Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
+                                                                                "已将「{{list}}」移入分组「{{group}}」",
+                                                                                &[("list", payload.list_name.as_str()), ("group", gname_empty_drop.as_str())],
+                                                                            )),
+                                                                            Err(e) => this.report_store_error(&e),
+                                                                        }
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(i18n::tr_zh("拖拽列表到此分组")),
+                                                        )
+                                                    })
+                                                    .children(members.iter().map(|list| {
+                                                        self.render_sidebar_list_item(list, true, pal, cx)
+                                                    })),
+                                            )
+                                        })
+                                        .into_any_element()
+                                }
                             })),
-                    )
-                    .overflow_y_scrollbar(),
+                    ),
+                )
+                .child(
+                    div().absolute().inset_0().child(
+                        Scrollbar::vertical(&self.sidebar_scroll_handle)
+                            .id("todo-sidebar-scrollbar")
+                            .placement(if rtl {
+                                ScrollbarPlacement::BottomLeft
+                            } else {
+                                ScrollbarPlacement::BottomRight
+                            })
+                            .viewport_from_layout(),
+                    ),
+                ),
             )
-            // 底栏：1:1 对齐用户图 7「+ 新建列表」+ 右侧独立「新建组」按钮 + 导入入口
+            // 底栏：「+ 新建列表」+ 右侧独立「新建组」按钮（导入入口已统一收口至顶栏，杜绝重复冗余）
             .child(
                 v_flex()
+                    .px(px(10.0))
                     .gap(px(6.0))
                     .child(flat_divider(pal))
                     .child(
@@ -3134,7 +3142,8 @@ impl TodoAppView {
                                         Tooltip::new(i18n::tr_zh("新建组")).build(w, cx)
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        match this.store.create_group("") {
+                                        let anchor_id = this.active_view.clone();
+                                        match this.store.create_group_after("", Some(anchor_id.as_str())) {
                                             Ok(grp) => {
                                                 this.status_notice = Some(i18n::tr_zh_str(
                                                     "已新建分组，可直接输入组名",
@@ -3151,47 +3160,6 @@ impl TodoAppView {
                                         lucide_svg("folder-plus", 14.5)
                                             .text_color(pal.text_secondary),
                                     ),
-                            ),
-                    )
-                    .child(
-                        h_dir()
-                            .id("sidebar-ms-todo-import")
-                            .w_full()
-                            .h(crate::typography::spx(BTN_H_COMPACT))
-                            .px(crate::typography::spx(9.0))
-                            .rounded(px(R_CONTROL))
-                            .gap(px(6.0))
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(if self.import_panel_open {
-                                pal.control_active
-                            } else {
-                                pal.surface_bg
-                            })
-                            .border_1()
-                            .border_color(if self.import_panel_open {
-                                pal.border_strong
-                            } else {
-                                pal.border_subtle
-                            })
-                            .hover(|s| s.bg(pal.wash_strong))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_or_toggle_import_panel(cx);
-                            }))
-                            .child(
-                                lucide_svg("download", 13.0)
-                                    .flex_shrink_0()
-                                    .text_color(pal.text_secondary),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
-                                    .truncate()
-                                    .child(i18n::tr_zh("从 Microsoft To Do 导入")),
                             ),
                     ),
             )
@@ -3346,7 +3314,9 @@ impl TodoAppView {
             &task.recurrence_weekdays,
         );
 
-        let show_meta = due_urgency != DueUrgency::None
+        let work_badge = ledger_view::render_work_state_badge(task, pal);
+        let show_meta = work_badge.is_some()
+            || due_urgency != DueUrgency::None
             || rem_info.is_some()
             || has_assignee
             || steps_total > 0
@@ -3492,6 +3462,7 @@ impl TodoAppView {
                                         .gap(px(8.0))
                                         .flex_wrap()
                                         .items_center()
+                                        .children(work_badge)
                                         .when(
                                             task.in_my_day && self.active_view != LIST_MY_DAY,
                                             |row| {
@@ -3760,6 +3731,9 @@ impl Render for TodoAppView {
         let global_counts = self.store.smart_counts();
         let (view_title, view_icon) = self.current_view_meta();
         let vw: f32 = window.viewport_size().width.into();
+        if vw > 1.0 {
+            self.last_viewport_width = vw;
+        }
         let use_drawer_nav = should_use_drawer_nav(self.compact_topmost, vw);
         let selected_task = self
             .selected_task_id
@@ -3768,6 +3742,11 @@ impl Render for TodoAppView {
         let show_sidebar_drawer = use_drawer_nav && self.sidebar_drawer_open;
         let show_detail_docked = !use_drawer_nav && selected_task.is_some();
         let show_detail_overlay = use_drawer_nav && !show_sidebar_drawer && selected_task.is_some();
+        let (effective_sidebar_w, effective_detail_w) = self.layout_widths.resolve_effective_widths(
+            if vw > 1.0 { vw } else { self.last_viewport_width },
+            !use_drawer_nav,
+            show_detail_docked,
+        );
         let drawer_w = if vw > 1.0 {
             (vw - 44.0).clamp(220.0, SIDEBAR_DRAWER_WIDTH_DIP)
         } else {
@@ -4216,9 +4195,21 @@ impl Render for TodoAppView {
                                 hdr.child(flat_divider(pal))
                             }),
                     )
-                    // Microsoft To Do 导入内嵌面板
+                    // Microsoft To Do 导入内嵌面板（对称外边距包裹，杜绝右侧超宽与底部截断）
                     .when(self.import_panel_open, |col| {
-                        col.child(self.render_import_panel(pal, cx))
+                        col.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex_shrink_0()
+                                .px(px(16.0))
+                                .pt(px(10.0))
+                                .child(self.render_import_panel(pal, cx)),
+                        )
+                    })
+                    // #AI 智能批量解析确认面板
+                    .when(self.ai_state.parse_panel_open, |col| {
+                        col.child(self.render_ai_parse_panel(pal, cx))
                     })
                     // 任务列表滚动区（点击列表空白区域自动释放输入框焦点回根容器，保障快捷键立即可用）
                     .child(
@@ -4515,12 +4506,13 @@ impl Render for TodoAppView {
                             list_theme.task_card_border
                         };
                         col.child(
-                            div()
+                            v_flex()
                                 .w_full()
                                 .flex_shrink_0()
                                 .px(px(if use_drawer_nav { 12.0 } else { 18.0 }))
                                 .pt(px(6.0))
                                 .pb(px(if self.compact_topmost { 12.0 } else { 14.0 }))
+                                .children(self.render_bottom_nlp_preview(pal, cx))
                                 .child(
                                     h_dir()
                                         .w_full()
@@ -4576,7 +4568,7 @@ impl Render for TodoAppView {
                                                         });
                                                         cx.notify();
                                                     } else {
-                                                        if this.add_new_task(&trimmed) {
+                                                        if this.add_new_task_smart(&trimmed, cx) {
                                                             this.new_task_input.update(cx, |s, cx| {
                                                                 s.set_value("", window, cx);
                                                             });
@@ -4660,6 +4652,31 @@ impl Render for TodoAppView {
                                         .flex_shrink_0()
                                         .gap(px(6.0))
                                         .items_center()
+                                        .when(use_drawer_nav, |row| {
+                                            row.child(
+                                                titlebar_clickable(
+                                                    div()
+                                                        .id("todo-top-import-compact")
+                                                        .size(px(BTN_H_COMPACT))
+                                                        .rounded(px(R_CONTROL))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(pal.wash_strong)),
+                                                )
+                                                .tooltip(|w, cx| {
+                                                    Tooltip::new(i18n::tr_zh("导入待办")).build(w, cx)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_or_toggle_import_panel(cx);
+                                                }))
+                                                .child(
+                                                    lucide_svg("download", 13.5)
+                                                        .text_color(pal.text_secondary),
+                                                ),
+                                            )
+                                        })
                                         .when(!use_drawer_nav, |row| {
                                             row.child(
                                                 titlebar_clickable(
@@ -4799,7 +4816,14 @@ impl Render for TodoAppView {
                                         row.child(self.render_sidebar(
                                             pal,
                                             false,
-                                            SIDEBAR_WIDTH_DIP,
+                                            effective_sidebar_w,
+                                            cx,
+                                        ))
+                                        .child(self.render_pane_splitter(
+                                            "todo-splitter-sidebar",
+                                            TodoResizePane::Sidebar,
+                                            effective_sidebar_w,
+                                            pal,
                                             cx,
                                         ))
                                     })
@@ -4818,9 +4842,16 @@ impl Render for TodoAppView {
                                                     None
                                                 },
                                                 |row, task| {
-                                                    row.child(self.render_detail_pane(
+                                                    row.child(self.render_pane_splitter(
+                                                        "todo-splitter-detail",
+                                                        TodoResizePane::Detail,
+                                                        effective_detail_w,
+                                                        pal,
+                                                        cx,
+                                                    ))
+                                                    .child(self.render_detail_pane(
                                                         &task,
-                                                        DETAIL_PANE_WIDTH_DIP,
+                                                        effective_detail_w,
                                                         pal,
                                                         cx,
                                                     ))
@@ -4974,6 +5005,10 @@ impl Render for TodoAppView {
             )
             // 悬浮弹出层（提醒/迷你日历/重复/跟进人/移动清单/...菜单/侧栏右键菜单 — 始终高于抽屉层）
             .when_some(active_popover_layer, |root, overlay| root.child(overlay))
+            // 全屏透明拖拽防丢幕布（拖拽分割线期间捕获窗口内任意位移，松手原子持久化 todo_layout.json）
+            .when(self.pane_resize_drag.is_some(), |root| {
+                root.child(self.render_pane_resize_scrim(cx))
+            })
     }
 }
 
@@ -5004,33 +5039,5 @@ mod tests {
         assert_eq!(ranges2.len(), 2);
         assert_eq!(&mixed[ranges2[0].clone()], "http://127.0.0.1:8080/docs");
         assert_eq!(&mixed[ranges2[1].clone()], "https://example.com/a?b=1");
-    }
-
-    #[test]
-    fn drawer_nav_and_canvas_corner_radii_stay_symmetrical() {
-        assert!(!should_use_drawer_nav(false, 1120.0));
-        assert!(should_use_drawer_nav(false, 620.0));
-        assert!(should_use_drawer_nav(true, 1120.0));
-        assert!(should_use_drawer_nav(true, 368.0));
-
-        // 宽屏无详情：LTR 左上与左下对称 8px 圆角；RTL 右上与右下对称 8px 圆角
-        assert_eq!(resolve_canvas_corner_radii(false, false), (8.0, 0.0, 8.0, 0.0));
-        assert_eq!(
-            resolve_canvas_corner_radii_for_dir(false, false, true),
-            (0.0, 8.0, 0.0, 8.0)
-        );
-        // 宽屏开详情：四角完整对称 8px 圆角
-        assert_eq!(resolve_canvas_corner_radii(false, true), (8.0, 8.0, 8.0, 8.0));
-        assert_eq!(
-            resolve_canvas_corner_radii_for_dir(false, true, true),
-            (8.0, 8.0, 8.0, 8.0)
-        );
-        // 微窗/窄窗抽屉态：全幅零碎角贴合 Win11 硬件圆角
-        assert_eq!(resolve_canvas_corner_radii(true, false), (0.0, 0.0, 0.0, 0.0));
-        assert_eq!(resolve_canvas_corner_radii(true, true), (0.0, 0.0, 0.0, 0.0));
-        assert_eq!(
-            resolve_canvas_corner_radii_for_dir(true, false, true),
-            (0.0, 0.0, 0.0, 0.0)
-        );
     }
 }

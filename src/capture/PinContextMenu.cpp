@@ -1464,6 +1464,7 @@ PinMenuCommand PinContextMenu::runModalMenu(HWND ownerHwnd,
         m_selectedCommand.action != PinMenuAction::CloseAllPins &&
         m_selectedCommand.action != PinMenuAction::GroupCloseCurrent &&
         m_selectedCommand.action != PinMenuAction::GroupRenameCurrent &&
+        m_selectedCommand.action != PinMenuAction::EditNote &&
         m_selectedCommand.action != PinMenuAction::EditMarkup) {
         SetFocus(ownerHwnd);
     }

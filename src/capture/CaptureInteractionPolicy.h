@@ -244,6 +244,46 @@ inline DoubleClickIntent resolveDoubleClickIntent(
     return DoubleClickIntent::ConfirmSelectionAndCopy;
 }
 
+/// 首次框选或单击吸附选区完成（松手）后的即时动作裁决结果 (SSOT)
+enum class SelectionReleaseAction : uint8_t {
+    StayOnToolbar = 0, // 默认停留工具栏态
+    CopyAndExit = 1,   // 立即复制到剪贴板并退出（同步遵循自动保存开关）
+    PinImmediate = 2,  // 立即生成桌面贴图并退出
+    EnterCollage = 3,  // 按住 Ctrl 逃生阀：直接进入多区拼图态
+};
+
+/// 唯一权威裁决函数：根据配置、运行模式、逃生修饰键与业务隔离边界计算首次选区松手动作
+inline SelectionReleaseAction resolveSelectionReleaseAction(
+    std::string_view configuredAction,
+    OverlayMode mode,
+    bool hasCustomImageCallback,
+    bool isLongImageMode,
+    bool isEditingPinned,
+    bool altHeld,
+    bool ctrlHeld) noexcept {
+    // 严格豁免：录屏选区、快捷键 OCR/翻译回调、长图编辑、贴图二次编辑绝不触发即时退出
+    if (mode != OverlayMode::Screenshot ||
+        hasCustomImageCallback ||
+        isLongImageMode ||
+        isEditingPinned) {
+        return SelectionReleaseAction::StayOnToolbar;
+    }
+    const bool immediateCopy = (configuredAction == "copy");
+    const bool immediatePin = (configuredAction == "pin");
+    if (!immediateCopy && !immediatePin) {
+        return SelectionReleaseAction::StayOnToolbar;
+    }
+    // 逃生阀 1：按住 Alt 临时停留在工具栏精修
+    if (altHeld) {
+        return SelectionReleaseAction::StayOnToolbar;
+    }
+    // 逃生阀 2：按住 Ctrl 直接武装多区拼图（防封死连截路径）
+    if (ctrlHeld) {
+        return SelectionReleaseAction::EnterCollage;
+    }
+    return immediatePin ? SelectionReleaseAction::PinImmediate : SelectionReleaseAction::CopyAndExit;
+}
+
 /// 智能计算零遮挡引出式放大镜的最佳空白区透镜圆心（8 向净空评分，斜向黄金角度优先且确保透镜不超出选区边界）
 inline cv::Point computeSmartMagnifierCalloutCenter(
     cv::Point srcPt, int lensRadius, float zoomScale, int selW, int selH, float dpiScale) noexcept {

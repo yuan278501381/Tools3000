@@ -84,13 +84,29 @@ test('1. 版本无关指纹剥离自身版本号，但真实业务或三方依�
     const d3 = new FileHasher(tmp).computeFilesDigest([versionPath, cargoPath, srcPath]).digest;
     assert.notEqual(d3, d1, '第三方依赖变更必须触发测试指纹失效');
 
+    // 验证根 Workspace Cargo.toml [workspace.package] 版本无关规范化
+    const wsA = normalizeContentForFingerprint(
+      'Cargo.toml',
+      Buffer.from('[workspace]\nmembers = ["src/cli"]\n\n[workspace.package]\nversion = "1.7.11"\nedition = "2021"\n\n[workspace.dependencies]\nserde = "1.0"\n')
+    ).toString('utf8');
+    const wsB = normalizeContentForFingerprint(
+      'Cargo.toml',
+      Buffer.from('[workspace]\nmembers = ["src/cli"]\n\n[workspace.package]\nversion = "1.7.12"\nedition = "2021"\n\n[workspace.dependencies]\nserde = "1.0"\n')
+    ).toString('utf8');
+    const wsC = normalizeContentForFingerprint(
+      'Cargo.toml',
+      Buffer.from('[workspace]\nmembers = ["src/cli"]\n\n[workspace.package]\nversion = "1.7.12"\nedition = "2021"\n\n[workspace.dependencies]\nserde = "1.1"\n')
+    ).toString('utf8');
+    assert.equal(wsA, wsB, '根 Cargo.toml [workspace.package] 纯版本号变更不得导致缓存失效');
+    assert.notEqual(wsB, wsC, '根 Cargo.toml 第三方依赖变更必须立即导致缓存失效');
+
     // 验证 Cargo.lock 自有包版本规范化
     const lockA = normalizeContentForFingerprint(
-      'src/viewer/Cargo.lock',
+      'Cargo.lock',
       Buffer.from('[[package]]\nname = "tools3000_picasa_viewer"\nversion = "1.6.18"\n[[package]]\nname = "serde"\nversion = "1.0.1"\n')
     ).toString('utf8');
     const lockB = normalizeContentForFingerprint(
-      'src/viewer/Cargo.lock',
+      'Cargo.lock',
       Buffer.from('[[package]]\nname = "tools3000_picasa_viewer"\nversion = "1.6.19"\n[[package]]\nname = "serde"\nversion = "1.0.1"\n')
     ).toString('utf8');
     assert.equal(lockA, lockB);

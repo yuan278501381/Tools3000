@@ -17,6 +17,8 @@
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinNotePopup.h"
+#include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
@@ -325,6 +327,21 @@ void PinWindow::render() {
     auto size = m_renderTarget->GetSize();
     if (m_folded) {
         renderFoldedThumbnail(size, pal.isDark, pal.textPrimary);
+        if (m_isHovering && !m_noteUtf8.empty() && !m_isDragging) {
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            std::wstring noteW = tools3000::core::WinUtils::utf8ToWstring(m_noteUtf8);
+            if (noteW.size() > 22) noteW = noteW.substr(0, 22) + L"…";
+            externalBarReq.kind = PinFloatingBarKind::HoverToolbar;
+            externalBarReq.sticky = false;
+            externalBarReq.preferAbove = true;
+            PinFloatingBarItem noteChip{};
+            noteChip.commandId = kPinBtnNote;
+            noteChip.icon = CaptureIconId::ToolPen;
+            noteChip.hasIcon = true;
+            noteChip.label = std::move(noteW);
+            noteChip.tooltip = tools3000::core::trWCstrFor(isZh, L"点击编辑贴图备注 (F2)", L"Click to edit pin note (F2)");
+            externalBarReq.items.push_back(std::move(noteChip));
+        }
     } else {
         // 利用 Direct2D SetTransform 硬件矩阵直接缩放绘制源纹理（或二维瓦片），
         // 避免高倍放大 (5.0x) 时分配超限重采样位图，并按视口可见范围裁剪绘制超长截图瓦片
@@ -446,7 +463,7 @@ void PinWindow::render() {
         clearTextReplaceToolbarRects();
         if (m_ocrReady) {
             std::lock_guard<std::mutex> lock(m_ocrMutex);
-            m_dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
+            m_dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
             const float dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
             const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
 
@@ -1530,7 +1547,7 @@ void PinWindow::render() {
             }
         }
 
-        const float curDpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
+        const float curDpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
         // 统一净空策略：无论大/小贴图，顶部工具栏与分组快捷入口均物理剥离至外置无焦点微晶浮条
         // (PinFloatingBarWindow)，彻底杜绝压住图片首行文字与日常截屏污染；
         // 且外置浮条故意不加 WDA_EXCLUDEFROMCAPTURE，需要演示/反馈截图时拉大框选即可完整截下。
@@ -1538,6 +1555,7 @@ void PinWindow::render() {
         m_btnGroupBadgeRect = {};
         m_btnCardQuickCopyRect = {};
         m_btnCardSelectTextRect = {};
+
         if (externalBarReq.kind == PinFloatingBarKind::Hidden &&
             m_isHovering && m_hoverAlpha > 0.05f && !m_isSelectingText && !m_isDragging &&
             !m_cropMode && !m_resizeDrag.active() && m_editingTextReplaceIdx < 0) {
@@ -1577,6 +1595,24 @@ void PinWindow::render() {
                 PinFloatingBarItem div{};
                 div.isDivider = true;
                 externalBarReq.items.push_back(std::move(div));
+            }
+
+            // 0.5 自定义备注快捷按钮（永远保持纯图标紧凑对称，绝不把长备注文字塞进顶部工具条；备注内容独立展示于贴图正下方）
+            {
+                PinFloatingBarItem noteItem{};
+                noteItem.commandId = kPinBtnNote;
+                noteItem.icon = CaptureIconId::ToolPen;
+                noteItem.hasIcon = true;
+                if (!m_noteUtf8.empty()) {
+                    std::wstring notePreview = tools3000::core::WinUtils::utf8ToWstring(m_noteUtf8);
+                    if (notePreview.size() > 36) notePreview = notePreview.substr(0, 36) + L"…";
+                    noteItem.isActive = true;
+                    noteItem.tooltip = std::wstring(tools3000::core::trWCstrFor(isZh, L"编辑备注 (F2)", L"Edit Note (F2)")) +
+                                       L" · " + notePreview;
+                } else {
+                    noteItem.tooltip = tools3000::core::trWCstrFor(isZh, L"添加备注 (F2)", L"Add Note (F2)");
+                }
+                externalBarReq.items.push_back(std::move(noteItem));
             }
 
             auto pushTb = [&](int cmdId, CaptureIconId iconId, std::wstring tip,
@@ -2332,7 +2368,8 @@ void PinWindow::render() {
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
 
-    if (externalBarReq.kind != PinFloatingBarKind::Hidden && hasVisibleWinRc) {
+    const bool notePopupOwned = (m_hwnd && PinNotePopup::instance().isOwnedBy(m_hwnd));
+    if (externalBarReq.kind != PinFloatingBarKind::Hidden && hasVisibleWinRc && !notePopupOwned) {
         externalBarReq.ownerHwnd = m_hwnd;
         externalBarReq.pinScreenRect = currentWinRc;
         externalBarReq.dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
@@ -2379,6 +2416,33 @@ void PinWindow::render() {
         PinFloatingBarWindow::instance().showOrUpdate(externalBarReq);
     } else if (m_hwnd) {
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    }
+
+    // 贴图正下方独立微晶备注字幕胶囊（零遮挡图像、不撑胖顶部工具栏、点击原地编辑、截屏自动隐身）
+    if (m_hwnd && hasVisibleWinRc && !m_folded && !m_noteUtf8.empty() && !notePopupOwned && !m_cropMode) {
+        PinNoteCaptionRequest capReq{};
+        capReq.ownerHwnd = m_hwnd;
+        capReq.pinScreenRect = currentWinRc;
+        capReq.noteUtf8 = m_noteUtf8;
+        capReq.dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
+        capReq.isDarkTheme = pal.isDark;
+        if (PinFloatingBarWindow::instance().isVisibleFor(m_hwnd)) {
+            capReq.hasFloatingBarAvoid = true;
+            capReq.floatingBarScreenRect = PinFloatingBarWindow::instance().panelScreenRect();
+        }
+        std::weak_ptr<PinWindow> capWeakSelf;
+        try {
+            capWeakSelf = weak_from_this();
+        } catch (const std::bad_weak_ptr&) {
+        }
+        capReq.onClickEdit = [capWeakSelf]() {
+            if (auto p = capWeakSelf.lock(); p && p->isAlive()) {
+                p->openNoteEditor();
+            }
+        };
+        PinNoteCaptionWindow::instance().showOrUpdate(capReq);
+    } else if (m_hwnd) {
+        PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     }
 }
 

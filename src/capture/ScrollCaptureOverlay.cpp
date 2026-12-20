@@ -55,6 +55,15 @@ LRESULT CALLBACK scrollCaptureWheelHookProc(int nCode, WPARAM wParam, LPARAM lPa
     }
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
 }
+// 长截图方向键/翻页键无侵入观察钩子：0 锁、恒放行，按下方向键立即交棒手动抓帧 (#377-3)
+LRESULT CALLBACK scrollCaptureNavKeyHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && lParam != 0) {
+        const DWORD vk = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam)->vkCode;
+        if (vk == VK_DOWN || vk == VK_UP || vk == VK_LEFT || vk == VK_RIGHT || vk == VK_NEXT || vk == VK_PRIOR)
+            ScrollCapture::instance().notifyUserManualWheelInput();
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
 
 float scrollOverlayDpiScale(const RECT& rect) {
     POINT center{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2};
@@ -668,15 +677,12 @@ void ScrollCaptureOverlay::handleLoupeTargetDeviceLost() noexcept {
 }
 
 void ScrollCaptureOverlay::installTransientWheelHook() {
-    if (m_wheelHook) return;
-    m_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, scrollCaptureWheelHookProc, GetModuleHandleW(nullptr), 0);
+    if (!m_wheelHook) m_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, scrollCaptureWheelHookProc, GetModuleHandleW(nullptr), 0);
+    if (!m_navKeyHook) m_navKeyHook = SetWindowsHookExW(WH_KEYBOARD_LL, scrollCaptureNavKeyHookProc, GetModuleHandleW(nullptr), 0);
 }
-
 void ScrollCaptureOverlay::uninstallTransientWheelHook() noexcept {
-    if (m_wheelHook) {
-        UnhookWindowsHookEx(m_wheelHook);
-        m_wheelHook = nullptr;
-    }
+    if (m_wheelHook) { UnhookWindowsHookEx(m_wheelHook); m_wheelHook = nullptr; }
+    if (m_navKeyHook) { UnhookWindowsHookEx(m_navKeyHook); m_navKeyHook = nullptr; }
 }
 
 void ScrollCaptureOverlay::hide() {
@@ -2466,8 +2472,9 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
         statusText = m_isChinese ? L"已停滚 · 回车裁切/完成" : L"Stopped · Enter to trim";
     } else if (state == ScrollRuntimeState::PausedManual) {
         dotColor = D2D1::ColorF(0.24f, 0.75f, 0.98f, 1.0f);
-        if (ScrollCapture::instance().wasPausedByUserWheel()) {
-            statusText = m_isChinese ? L"手动滚动中 · 回车裁切/完成" : L"Manual scrolling · Enter to trim";
+        if (ScrollCapture::instance().wasPausedByUserWheel() ||
+            ScrollCapture::instance().mode() == ScrollMode::Manual) {
+            statusText = m_isChinese ? L"手动滚动/方向键抓帧中 · 回车完成" : L"Manual scroll/keys · Enter to finish";
         } else {
             statusText = m_isChinese ? L"已暂停 · 回车裁切/完成" : L"Paused · Enter to trim";
         }

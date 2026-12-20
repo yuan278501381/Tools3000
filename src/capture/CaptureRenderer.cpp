@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureRendererInternal.h"
+#include "capture/CaptureModelessPinHelper.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/MarkupCurveGeometry.h"
@@ -188,10 +189,11 @@ D2D1_SIZE_F CaptureRenderer::measureText(const std::wstring& text, IDWriteTextFo
     return D2D1::SizeF(static_cast<float>(text.size()) * 12.0f, 18.0f);
 }
 
-bool CaptureRenderer::initialize(HWND hwnd, CaptureState& state) {
+bool CaptureRenderer::initialize(HWND hwnd, CaptureState& state, bool useLayeredPerPixelAlpha) {
     releaseWindowResources();
     m_displayPalette.invalidate();
     m_hwnd = hwnd;
+    m_useLayeredDcTarget = useLayeredPerPixelAlpha;
     if (createRenderResources(state)) return true;
     releaseWindowResources();
     return false;
@@ -252,33 +254,60 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
 
     if (!updateDpiScale(state.dpiScale)) return false;
 
-    RECT rc;
+    RECT rc{};
     GetClientRect(m_hwnd, &rc);
+    const int clientW = (std::max)(1L, rc.right - rc.left);
+    const int clientH = (std::max)(1L, rc.bottom - rc.top);
 
-    auto rtProps = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
-    );
-    auto hwndProps = D2D1::HwndRenderTargetProperties(
-        m_hwnd, D2D1::SizeU(rc.right - rc.left, rc.bottom - rc.top),
-        D2D1_PRESENT_OPTIONS_IMMEDIATELY
-    );
+    m_renderTarget.Reset();
+    m_hwndRenderTarget.Reset();
+    m_dcRenderTarget.Reset();
 
-    hr = m_d2dFactory->CreateHwndRenderTarget(rtProps, hwndProps, m_renderTarget.GetAddressOf());
-    if (FAILED(hr)) {
-        // 虚拟机 SVGA / RDP / 超宽三联屏 (>8192px) 硬件纹理受限时自动降级为软件 Direct2D 渲染目标，保障截图 100% 可用
-        LOG_WARN("CaptureRenderer: hardware CreateHwndRenderTarget failed (hr=0x{:08X}), falling back to software D2D",
-                 static_cast<unsigned>(hr));
-        auto swProps = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    if (m_useLayeredDcTarget) {
+        const auto dcProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            0.0f, 0.0f,
+            D2D1_RENDER_TARGET_USAGE_NONE,
+            D2D1_FEATURE_LEVEL_DEFAULT);
+        hr = m_d2dFactory->CreateDCRenderTarget(&dcProps, m_dcRenderTarget.GetAddressOf());
+        if (FAILED(hr) || !m_dcRenderTarget) {
+            LOG_ERROR("CaptureRenderer: CreateDCRenderTarget failed (hr=0x{:08X})", static_cast<unsigned>(hr));
+            return false;
+        }
+        m_renderTarget = m_dcRenderTarget;
+        m_renderTarget->SetDpi(96.0f, 96.0f);
+        // 透明预乘表面强制灰度抗锯齿，杜绝 ClearType 次像素写入 0-alpha 破洞
+        m_renderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        if (!ensureLayeredSurface(clientW, clientH)) {
+            return false;
+        }
+    } else {
+        auto rtProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
         );
-        hr = m_d2dFactory->CreateHwndRenderTarget(swProps, hwndProps, m_renderTarget.GetAddressOf());
-        if (FAILED(hr)) return false;
+        auto hwndProps = D2D1::HwndRenderTargetProperties(
+            m_hwnd, D2D1::SizeU(static_cast<UINT32>(clientW), static_cast<UINT32>(clientH)),
+            D2D1_PRESENT_OPTIONS_IMMEDIATELY
+        );
+
+        hr = m_d2dFactory->CreateHwndRenderTarget(rtProps, hwndProps, m_hwndRenderTarget.GetAddressOf());
+        if (FAILED(hr)) {
+            // 虚拟机 SVGA / RDP / 超宽三联屏 (>8192px) 硬件纹理受限时自动降级为软件 Direct2D 渲染目标，保障截图 100% 可用
+            LOG_WARN("CaptureRenderer: hardware CreateHwndRenderTarget failed (hr=0x{:08X}), falling back to software D2D",
+                     static_cast<unsigned>(hr));
+            auto swProps = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+            );
+            hr = m_d2dFactory->CreateHwndRenderTarget(swProps, hwndProps, m_hwndRenderTarget.GetAddressOf());
+            if (FAILED(hr)) return false;
+        }
+        m_renderTarget = m_hwndRenderTarget;
+        // 禁用 D2D 的自动 DPI 缩放
+        m_renderTarget->SetDpi(96.0f, 96.0f);
     }
-    
-    // 禁用 D2D 的自动 DPI 缩放
-    m_renderTarget->SetDpi(96.0f, 96.0f);
 
     // 画笔（信息浮层文本统一对齐雪瓷白底高对比曜石黑令牌）
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.5f), m_dimBrush.GetAddressOf());
@@ -328,8 +357,251 @@ void CaptureRenderer::releaseWindowResources() {
     // 随后释放 m_d2dFactory 解绑隐式显卡驱动池，根治 4K 截图/长截图编辑后数百 MB 驱动表面池滞留
     tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
+    m_hwndRenderTarget.Reset();
+    m_dcRenderTarget.Reset();
+    releaseLayeredSurface();
+    m_useLayeredDcTarget = false;
+    m_layeredPresentPosted = false;
+    m_layeredHasPresentedOnce = false;
+    m_lastFloatingToastRect = {};
     m_d2dFactory.Reset();
     m_hwnd = nullptr;
+}
+
+bool CaptureRenderer::ensureLayeredSurface(int width, int height) noexcept {
+    if (width <= 0 || height <= 0) return false;
+    if (m_layeredDc && m_layeredDib && m_layeredBits && m_layeredW == width && m_layeredH == height) {
+        return true;
+    }
+    releaseLayeredSurface();
+
+    HDC screenDc = GetDC(nullptr);
+    m_layeredDc = CreateCompatibleDC(screenDc);
+    if (screenDc) ReleaseDC(nullptr, screenDc);
+    if (!m_layeredDc) return false;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height; // Top-Down 32bpp 预乘 DIB
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    m_layeredDib = CreateDIBSection(m_layeredDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!m_layeredDib || !bits) {
+        releaseLayeredSurface();
+        return false;
+    }
+    m_layeredOldBmp = SelectObject(m_layeredDc, m_layeredDib);
+    m_layeredBits = static_cast<uint8_t*>(bits);
+    m_layeredW = width;
+    m_layeredH = height;
+    m_hasLastLayeredDirty = false;
+    m_lastLayeredDirtyRect = {};
+    m_layeredHasPresentedOnce = false;
+    if (m_dcRenderTarget) {
+        RECT initBindRc{0, 0, width, height};
+        (void)m_dcRenderTarget->BindDC(m_layeredDc, &initBindRc);
+    }
+    return true;
+}
+
+void CaptureRenderer::releaseLayeredSurface() noexcept {
+    if (m_layeredDc) {
+        if (m_layeredOldBmp) {
+            SelectObject(m_layeredDc, m_layeredOldBmp);
+            m_layeredOldBmp = nullptr;
+        }
+        DeleteDC(m_layeredDc);
+        m_layeredDc = nullptr;
+    }
+    if (m_layeredDib) {
+        DeleteObject(m_layeredDib);
+        m_layeredDib = nullptr;
+    }
+    m_layeredBits = nullptr;
+    m_layeredW = 0;
+    m_layeredH = 0;
+    m_hasLastLayeredDirty = false;
+    m_lastLayeredDirtyRect = {};
+}
+
+RECT CaptureRenderer::computeLayeredDirtyRect(
+    const CaptureState& state,
+    int surfaceW,
+    int surfaceH,
+    const RECT& prevDirtyRect,
+    bool hasPrevDirty,
+    const D2D1_RECT_F* toastRect,
+    RECT* outCurrentBounds) noexcept {
+    return modeless_pin_helper::computeLayeredDirtyRect(
+        state, surfaceW, surfaceH, prevDirtyRect, hasPrevDirty, toastRect, outCurrentBounds);
+}
+
+bool CaptureRenderer::beginLayeredFrame(CaptureState& state) noexcept {
+    if (!m_hwnd || !m_dcRenderTarget) return false;
+    RECT rc{};
+    if (!GetClientRect(m_hwnd, &rc)) return false;
+    const int w = (std::max)(1L, rc.right - rc.left);
+    const int h = (std::max)(1L, rc.bottom - rc.top);
+    if (!ensureLayeredSurface(w, h)) return false;
+
+    // 仅清零上一帧实际绘制的脏矩形（避免 4K 全屏每帧 33MB memset），保持零残影与 >120FPS 性能
+    if (m_hasLastLayeredDirty && m_layeredBits) {
+        const int x0 = std::clamp<int>(m_lastLayeredDirtyRect.left, 0, m_layeredW);
+        const int y0 = std::clamp<int>(m_lastLayeredDirtyRect.top, 0, m_layeredH);
+        const int x1 = std::clamp<int>(m_lastLayeredDirtyRect.right, 0, m_layeredW);
+        const int y1 = std::clamp<int>(m_lastLayeredDirtyRect.bottom, 0, m_layeredH);
+        if (x1 > x0 && y1 > y0) {
+            const size_t rowBytes = static_cast<size_t>(x1 - x0) * 4u;
+            const size_t stride = static_cast<size_t>(m_layeredW) * 4u;
+            for (int y = y0; y < y1; ++y) {
+                std::memset(m_layeredBits + static_cast<size_t>(y) * stride + static_cast<size_t>(x0) * 4u, 0, rowBytes);
+            }
+        }
+    }
+
+    RECT bindRc{0, 0, m_layeredW, m_layeredH};
+    if (FAILED(m_dcRenderTarget->BindDC(m_layeredDc, &bindRc))) {
+        return false;
+    }
+    m_lastFloatingToastRect = {};
+    m_renderTarget->BeginDraw();
+    (void)state;
+    return true;
+}
+
+HRESULT CaptureRenderer::commitLayeredFrame(const CaptureState& state) noexcept {
+    if (!m_renderTarget) return E_FAIL;
+    const HRESULT hr = m_renderTarget->EndDraw();
+    if (FAILED(hr) || !m_hwnd || !m_layeredDc || m_layeredW <= 0 || m_layeredH <= 0) {
+        return hr;
+    }
+
+    RECT curBounds{};
+    RECT dirtyRc = computeLayeredDirtyRect(
+        state, m_layeredW, m_layeredH,
+        m_lastLayeredDirtyRect, m_hasLastLayeredDirty,
+        &m_lastFloatingToastRect, &curBounds);
+    m_lastLayeredDirtyRect = curBounds;
+    m_hasLastLayeredDirty = (curBounds.right > curBounds.left && curBounds.bottom > curBounds.top);
+
+    RECT winRc{};
+    if (!GetWindowRect(m_hwnd, &winRc)) {
+        return hr;
+    }
+    POINT ptDst{winRc.left, winRc.top};
+    POINT ptSrc{0, 0};
+    SIZE sz{m_layeredW, m_layeredH};
+    BLENDFUNCTION bf{};
+    bf.BlendOp = AC_SRC_OVER;
+    bf.SourceConstantAlpha = 255;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+
+    UPDATELAYEREDWINDOWINFO ulwi{};
+    ulwi.cbSize = sizeof(ulwi);
+    ulwi.hdcDst = nullptr;
+    ulwi.pptDst = &ptDst;
+    ulwi.psize = &sz;
+    ulwi.hdcSrc = m_layeredDc;
+    ulwi.pptSrc = &ptSrc;
+    ulwi.crKey = 0;
+    ulwi.pblend = &bf;
+    ulwi.dwFlags = ULW_ALPHA;
+    // 首帧必须整面提交以完成 DWM 表面绑定，后续帧仅提交 Union(prev, cur) 脏矩形实现极速刷新
+    if (m_layeredHasPresentedOnce && dirtyRc.right > dirtyRc.left && dirtyRc.bottom > dirtyRc.top) {
+        ulwi.prcDirty = &dirtyRc;
+    } else {
+        ulwi.prcDirty = nullptr;
+    }
+
+    if (UpdateLayeredWindowIndirect(m_hwnd, &ulwi)) {
+        m_layeredHasPresentedOnce = true;
+    } else {
+        // 兜底回退标准 UpdateLayeredWindow（兼容精简虚拟显示驱动）
+        if (UpdateLayeredWindow(m_hwnd, nullptr, &ptDst, &sz, m_layeredDc, &ptSrc, 0, &bf, ULW_ALPHA)) {
+            m_layeredHasPresentedOnce = true;
+        }
+    }
+    return hr;
+}
+
+void CaptureRenderer::drawModelessPinBackdrop(const D2D1_RECT_F& selRect, CaptureState& state) {
+    if (!m_renderTarget) return;
+    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+
+    // 1. 轻柔 360° 悬浮投影，让非模态编辑中的贴图在明/暗桌面背景上都具备精致层次感
+    if (!state.beautyShell.enabled) {
+        ComPtr<ID2D1SolidColorBrush> shBrush;
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.02f, 0.04f, 0.09f, 1.0f), shBrush.GetAddressOf());
+        if (shBrush) {
+            const float r = state.cornerRadius * scale;
+            const float maxSpread = 14.0f * scale;
+            const float maxDropY = 6.0f * scale;
+            constexpr int kSteps = 7;
+            for (int i = kSteps; i >= 1; --i) {
+                const float t = static_cast<float>(i) / static_cast<float>(kSteps);
+                const float spread = maxSpread * (t * t);
+                const float dropY = maxDropY * std::pow(t, 1.3f);
+                shBrush->SetOpacity((1.0f - t * 0.72f) * 0.055f);
+                const D2D1_ROUNDED_RECT sr = D2D1::RoundedRect(
+                    D2D1::RectF(
+                        selRect.left - spread,
+                        selRect.top + dropY - spread * 0.4f,
+                        selRect.right + spread,
+                        selRect.bottom + dropY + spread),
+                    r + spread,
+                    r + spread);
+                m_renderTarget->FillRoundedRectangle(sr, shBrush.Get());
+            }
+        }
+    }
+
+    // 2. 1:1 原始像素绘制贴图底图（按 pinEditOrigin 偏移裁剪，确保裁剪与整体平移绝对无损）
+    if (!state.beautyShell.enabled && hasScreenContent()) {
+        const float srcW = m_screenBitmap ? m_screenBitmap->GetSize().width : static_cast<float>(m_screenTilesW);
+        const float srcH = m_screenBitmap ? m_screenBitmap->GetSize().height : static_cast<float>(m_screenTilesH);
+        const float ox = static_cast<float>(state.pinEditOrigin.x);
+        const float oy = static_cast<float>(state.pinEditOrigin.y);
+        const float sL = std::clamp(selRect.left - ox, 0.0f, srcW);
+        const float sT = std::clamp(selRect.top - oy, 0.0f, srcH);
+        const float sR = std::clamp(selRect.right - ox, sL, srcW);
+        const float sB = std::clamp(selRect.bottom - oy, sT, srcH);
+        if (sR > sL && sB > sT) {
+            const D2D1_RECT_F srcR = D2D1::RectF(sL, sT, sR, sB);
+            const D2D1_RECT_F dstR = D2D1::RectF(ox + sL, oy + sT, ox + sR, oy + sB);
+            const float r = state.cornerRadius * scale;
+            bool pushedClip = false;
+            if (r > 0.5f && m_d2dFactory) {
+                ComPtr<ID2D1RoundedRectangleGeometry> geo;
+                if (SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(
+                        D2D1::RoundedRect(selRect, r, r), geo.GetAddressOf())) && geo) {
+                    if (!m_markupClipLayer) {
+                        m_renderTarget->CreateLayer(m_markupClipLayer.GetAddressOf());
+                    }
+                    if (m_markupClipLayer) {
+                        m_renderTarget->PushLayer(
+                            D2D1::LayerParameters(selRect, geo.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
+                            m_markupClipLayer.Get());
+                        pushedClip = true;
+                    }
+                }
+            }
+            if (m_screenBitmap) {
+                m_renderTarget->DrawBitmap(
+                    m_screenBitmap.Get(), dstR, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, srcR);
+            } else if (!m_screenTiles.empty()) {
+                drawTiledRegion(
+                    m_screenTiles, m_screenTilesW, m_screenTilesH,
+                    dstR, srcR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            }
+            if (pushedClip) {
+                m_renderTarget->PopLayer();
+            }
+        }
+    }
 }
 
 bool CaptureRenderer::beginElementDragSprite(CaptureState& state, uint32_t elementId) {
@@ -754,8 +1026,25 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
     cv::Mat bgra;
     D2D1_ALPHA_MODE alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
     if (image.channels() == 4) {
-        bgra = image;
-        alphaMode = D2D1_ALPHA_MODE_IGNORE;
+        if (m_useLayeredDcTarget) {
+            // 非模态贴图编辑：保留真实预乘透明通道（支持带圆角/透明底 PNG 贴图无黑角）
+            bgra = image.clone();
+            for (int y = 0; y < bgra.rows; ++y) {
+                uint8_t* p = bgra.ptr<uint8_t>(y);
+                for (int x = 0; x < bgra.cols; ++x, p += 4) {
+                    const uint32_t a = p[3];
+                    if (a < 255u) {
+                        p[0] = static_cast<uint8_t>((static_cast<uint32_t>(p[0]) * a + 127u) / 255u);
+                        p[1] = static_cast<uint8_t>((static_cast<uint32_t>(p[1]) * a + 127u) / 255u);
+                        p[2] = static_cast<uint8_t>((static_cast<uint32_t>(p[2]) * a + 127u) / 255u);
+                    }
+                }
+            }
+            alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+        } else {
+            bgra = image;
+            alphaMode = D2D1_ALPHA_MODE_IGNORE;
+        }
     } else if (image.channels() == 3) {
         cv::cvtColor(image, bgra, cv::COLOR_BGR2BGRA);
     } else if (image.channels() == 1) {
@@ -782,7 +1071,9 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
             m_screenTiles.clear();
             m_screenTilesW = bgra.cols;
             m_screenTilesH = bgra.rows;
-            rebuildBlurredBackdropBitmap(bgra);
+            if (!m_useLayeredDcTarget) {
+                rebuildBlurredBackdropBitmap(bgra);
+            }
             invalidate();
             return true;
         }
@@ -794,7 +1085,9 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
         return false;
     }
 
-    rebuildBlurredBackdropBitmap(bgra);
+    if (!m_useLayeredDcTarget) {
+        rebuildBlurredBackdropBitmap(bgra);
+    }
     invalidate();
     return true;
 }

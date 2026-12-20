@@ -89,6 +89,16 @@ public:
     bool isPassthrough() const noexcept { return mode() == AnnotatorMode::Passthrough; }
     size_t strokeCount() const noexcept;
 
+    // ── 电影放大联动与 Alt+左键瞬态激光画圈 (Issue #164) ────────────────────────
+    /// 鼠标钩子 1ns 热路径入口：放大活跃期按住 Alt+左键拖动瞬态画圈（正常左键 100% 穿透）
+    bool handleZoomQuickDrawMouseEvent(WPARAM wParam, POINT screenPt) noexcept;
+    /// 电影放大退出到 1.0x 时通知，自动清理临时激光画圈并按需回收画布
+    void onCinemaZoomSessionEnded() noexcept;
+    /// 纯策略：计算放大瞬态激光笔迹的透明度（驻留 holdMs 后在 fadeMs 内平滑淡出）
+    static float computeZoomLaserStrokeOpacity(uint64_t ageMs, uint64_t holdMs = 2500, uint64_t fadeMs = 350) noexcept;
+    /// 纯策略：根据当前放大倍率反向补偿线宽，避免 2x~4x 放大后线条显得笨重
+    static float computeZoomCompensatedStrokeWidth(float baseWidth, float zoomLevel) noexcept;
+
     /// 供测试或宿主读取内部窗口句柄
     HWND canvasHwndForTesting() const noexcept { return m_canvasHwnd; }
     HWND toolbarHwndForTesting() const noexcept { return m_toolbarHwnd; }
@@ -201,12 +211,30 @@ private:
     void performUndo();
     void performRedo();
 
+    // ── 放大态瞬态画圈内部实现 (ScreenAnnotatorZoomBridge.cpp) ─────────────────
+    struct ZoomLaserStroke {
+        AnnotatorStroke stroke{};
+        uint64_t finishedTickMs = 0;
+        bool drawing = false;
+    };
+    bool hasActiveZoomLaserStrokes() const noexcept;
+    void beginZoomQuickDrawOnUiThread(POINT screenPt);
+    void appendZoomQuickDrawPointOnUiThread(POINT screenPt);
+    void endZoomQuickDrawOnUiThread(bool commit);
+    void clearZoomLaserStrokesOnUiThread(bool releaseSurfaceIfInactive);
+    void tickZoomLaserFade();
+    void renderZoomLaserStrokes(ID2D1RenderTarget* rt, ID2D1Factory* factory, ID2D1SolidColorBrush* brush);
+
     // ── 静态窗口类名与常量 ──────────────────────────────────────────────────────
     static constexpr const wchar_t* kCanvasWindowClass = L"Tools3000_ScreenAnnotatorCanvas";
     static constexpr const wchar_t* kToolbarWindowClass = L"Tools3000_ScreenAnnotatorToolbar";
     static constexpr const wchar_t* kHelperOwnerClass = L"Tools3000_ScreenAnnotatorHelperOwner";
     static constexpr UINT_PTR kCanvasRenderTimerId = 0x5433;
     static constexpr UINT_PTR kTextCaretTimerId = 0x5434;
+    static constexpr UINT_PTR kZoomLaserFadeTimerId = 0x5435;
+    static constexpr UINT kZoomLaserFadeTickMs = 16;
+    static constexpr uint64_t kZoomLaserHoldMs = 2500;
+    static constexpr uint64_t kZoomLaserFadeMs = 350;
     static constexpr UINT kTextCaretBlinkIntervalMs = 530;
     static constexpr uint64_t kMinCanvasFrameIntervalMs = 8;  // ~120Hz 合帧上限，消除 1000Hz 鼠标在 4K 屏的重绘洪峰
 
@@ -322,6 +350,13 @@ private:
     GetPointerTypeFn m_getPointerType = nullptr;
     GetPointerPenInfoFn m_getPointerPenInfo = nullptr;
     bool m_pointerApiLoaded = false;
+
+    // ── 电影放大联动与瞬态激光画圈状态 (Issue #164) ─────────────────────────────
+    std::atomic<bool> m_zoomQuickDrawActive{false};
+    std::atomic<bool> m_hasZoomLaserContent{false};
+    bool m_zoomWasActiveBeforeAnnotator = false;
+    mutable std::mutex m_zoomLaserMutex;
+    std::vector<ZoomLaserStroke> m_zoomLaserStrokes;
 
     void ensurePointerApiLoaded() noexcept;
 };

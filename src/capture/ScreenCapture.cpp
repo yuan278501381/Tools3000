@@ -188,7 +188,7 @@ struct ScreenCapture::DelayedCaptureController {
         POINT cursor{};
         GetCursorPos(&cursor);
         HMONITOR hMon = tools3000::core::dpi::monitorAtPoint(cursor);
-        dpiScale = tools3000::core::dpi::scaleForMonitor(hMon);
+        dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(hMon);
         const RECT work = tools3000::core::dpi::workArea(hMon);
 
         winWidth = tools3000::core::dpi::scaleMetric(232, dpiScale);
@@ -920,6 +920,9 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
     }
     const bool isZh = useChineseCaptureToast();
     const auto action = static_cast<ScrollFinishAction>(finishActionCode);
+    // Issue #377-6: 长截图直出出口统一套用全局截图水印（贴图模式保留无水印底图，导出时由 PinWindow 统一套用防双水印）
+    const cv::Mat watermarkedImage = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(finalImage);
+    const cv::Mat& deliveredImage = watermarkedImage.empty() ? finalImage : watermarkedImage;
     const ScrollDeliveryIntent deliveryIntent =
         (action == ScrollFinishAction::Copy)      ? ScrollDeliveryIntent::Copy :
         (action == ScrollFinishAction::QuickSave) ? ScrollDeliveryIntent::QuickSave :
@@ -932,7 +935,7 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
     const bool shouldSave = delivery.shouldSaveAutomatically;
     std::vector<uint8_t> sharedPngBytes;
     if (shouldCopy || (shouldSave && m_activeOptions.format == ImageFormat::PNG)) {
-        sharedPngBytes = encodeImage(finalImage, ImageFormat::PNG, m_activeOptions.quality);
+        sharedPngBytes = encodeImage(deliveredImage, ImageFormat::PNG, m_activeOptions.quality);
     }
 
     std::string savedPath;
@@ -947,11 +950,11 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
     if (shouldCopy) {
         const std::wstring wideSavedPath = tools3000::core::WinUtils::utf8ToWstring(savedPath);
         const std::vector<uint8_t>* preEncoded = sharedPngBytes.empty() ? nullptr : &sharedPngBytes;
-        copied = copyToClipboard(finalImage, wideSavedPath, nullptr, 0, 0, preEncoded);
+        copied = copyToClipboard(deliveredImage, wideSavedPath, nullptr, 0, 0, preEncoded);
     }
 
     if (shouldSave && m_activeOptions.format != ImageFormat::PNG) {
-        auto encoded = encodeImage(finalImage, m_activeOptions.format, m_activeOptions.quality);
+        auto encoded = encodeImage(deliveredImage, m_activeOptions.format, m_activeOptions.quality);
         if (!encoded.empty()) {
             std::string path = m_activeOptions.savePath.empty()
                 ? generateSavePath(m_activeOptions.format)
@@ -960,11 +963,11 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
         }
     }
     CaptureRegion historyRegion{};
-    historyRegion.width = finalImage.cols;
-    historyRegion.height = finalImage.rows;
+    historyRegion.width = deliveredImage.cols;
+    historyRegion.height = deliveredImage.rows;
     if (delivery.shouldRecordHistory) {
         CaptureHistory::instance().push(
-            finalImage,
+            deliveredImage,
             historyRegion,
             savedPath,
             sharedPngBytes.empty() ? nullptr : &sharedPngBytes);
@@ -1013,7 +1016,7 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
     // 仅在显式另存为时弹出文件目录对话框；关闭自动保存后确认长截图不再擅自弹窗
     const bool promptSaveAs = (action == ScrollFinishAction::SaveAs);
     if (promptSaveAs) {
-        cv::Mat imgToSave = finalImage;
+        cv::Mat imgToSave = deliveredImage;
         const ImageFormat defFmt = m_activeOptions.format;
         const int quality = m_activeOptions.quality;
         const bool recordHistoryOnExplicitSave = m_activeOptions.recordHistory && !delivery.shouldRecordHistory;
@@ -1021,10 +1024,18 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
             const wchar_t* defExt = (defFmt == ImageFormat::JPEG) ? L"jpg"
                                   : (defFmt == ImageFormat::BMP)  ? L"bmp"
                                   : (defFmt == ImageFormat::WebP) ? L"webp" : L"png";
+            const char* defExtUtf8 = (defFmt == ImageFormat::JPEG) ? "jpg"
+                                   : (defFmt == ImageFormat::BMP)  ? "bmp"
+                                   : (defFmt == ImageFormat::WebP) ? "webp" : "png";
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            const std::string defNameUtf8 = formatSaveAsCaptureFilenameNow(
+                cfg.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}"),
+                cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}"),
+                "Tools3000_LongCapture", defExtUtf8);
             tools3000::core::FileDialogRequest req;
             req.mode = tools3000::core::FileDialogMode::SaveFile;
             req.defaultExtension = defExt;
-            req.defaultFileName = buildTimestampedCaptureFileName(L"Tools3000_LongCapture", defExt);
+            req.defaultFileName = tools3000::core::WinUtils::utf8ToWstring(defNameUtf8);
             req.initialDirectory = resolveConfiguredCaptureSaveDirectory();
             req.initialFilterIndex = (defFmt == ImageFormat::JPEG) ? 2u
                                    : (defFmt == ImageFormat::BMP)  ? 3u
