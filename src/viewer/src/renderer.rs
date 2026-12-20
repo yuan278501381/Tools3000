@@ -8,13 +8,14 @@ use crate::constants::{
     COLOR_BACKDROP_GLASS, COLOR_BACKDROP_LIGHT, COLOR_BACKDROP_SOLID_DARK, COLOR_BAR_BG,
     COLOR_PANEL_BG, COLOR_PANEL_BORDER, COLOR_PANEL_TOP_SHEEN, COLOR_TEXT_PRIMARY,
     COLOR_TEXT_SECONDARY, COLOR_WINDOWED_BG_DARK, COLOR_WINDOWED_BG_LIGHT,
-    COLOR_WINDOWED_BG_SOLID_DARK, FILMSTRIP_DIM_OPACITY, FONT_MONO_FAMILY, FONT_UI_FAMILY,
+    COLOR_WINDOWED_BG_SOLID_DARK, FILMSTRIP_DIM_OPACITY, FILMSTRIP_ITEM_GAP_DIP,
+    FONT_MONO_FAMILY, FONT_UI_FAMILY,
     MAX_THUMB_CACHE_ENTRIES, OPEN_START_SCALE_RATIO, PHOTO_SHADOW_AMBIENT_OFFSET_Y_DIP,
     PHOTO_SHADOW_AMBIENT_OPACITY, PHOTO_SHADOW_AMBIENT_SPREAD_DIP,
     PHOTO_SHADOW_CONTACT_OFFSET_Y_DIP, PHOTO_SHADOW_CONTACT_OPACITY,
     PHOTO_SHADOW_CONTACT_SPREAD_DIP, SLIDE_FAST_OFFSET_DIP, SLIDE_MICRO_OFFSET_DIP,
     THUMB_INITIAL_STAGGER_SEC, THUMB_ITEM_GROW_DURATION_SEC, THUMB_MAX_STAGGER_SEC,
-    THUMB_WAVE_START_DELAY_SEC,
+    THUMB_WAVE_START_DELAY_SEC, TOOLBAR_HEIGHT_DIP,
 };
 use crate::i18n::ViewerLanguage;
 use crate::panorama::{PanoramaCamera, PanoramaGpuRenderer};
@@ -41,7 +42,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Device, ID2D1DeviceContext,
-    ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush,
+    ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry,
     ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
     D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
@@ -51,9 +52,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_WRAP, D2D1_FACTORY_OPTIONS,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
     D2D1_INTERPOLATION_MODE_LINEAR, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND,
+    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
     D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
@@ -118,6 +119,14 @@ fn to_d2d_rect(r: RectF) -> D2D_RECT_F {
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+// 先按真实比例居中取景，再缩放至胶片格。只裁缩略图，不改变原图或主画布。
+fn thumbnail_source(width: f32, height: f32, slot: RectF) -> D2D_RECT_F {
+    let scale = (width / slot.width().max(0.01)).min(height / slot.height().max(0.01));
+    let dx = (width - slot.width() * scale).max(0.0) * 0.5;
+    let dy = (height - slot.height() * scale).max(0.0) * 0.5;
+    D2D_RECT_F { left: dx, top: dy, right: width - dx, bottom: height - dy }
 }
 
 fn p2(x: f32, y: f32) -> D2D_POINT_2F {
@@ -278,10 +287,13 @@ pub struct ViewerRenderer {
     shadow_9slice: ID2D1Bitmap1,
     bar_grad_brush: Option<ID2D1LinearGradientBrush>,
     refl_fade_brush: Option<ID2D1LinearGradientBrush>,
+    sphere_brush: Option<ID2D1LinearGradientBrush>,
+    cap_brush: Option<ID2D1LinearGradientBrush>,
+    wing_brush: Option<ID2D1LinearGradientBrush>,
+    key_brush: Option<ID2D1LinearGradientBrush>,
     geoms: StaticGeometries,
     stroke_round: ID2D1StrokeStyle,
     stroke_flat: ID2D1StrokeStyle,
-    stroke_miter: ID2D1StrokeStyle,
     fmt_ui: IDWriteTextFormat,
     fmt_ui_center: IDWriteTextFormat,
     fmt_status_bold: IDWriteTextFormat,
@@ -527,21 +539,6 @@ impl ViewerRenderer {
                 .map_err(|e| format!("CreateStrokeStyle flat 失败: {e}"))?
                 .into();
 
-            let stroke_miter: ID2D1StrokeStyle = d2d_factory
-                .CreateStrokeStyle(
-                    &D2D1_STROKE_STYLE_PROPERTIES1 {
-                        startCap: D2D1_CAP_STYLE_FLAT,
-                        endCap: D2D1_CAP_STYLE_FLAT,
-                        dashCap: D2D1_CAP_STYLE_FLAT,
-                        lineJoin: D2D1_LINE_JOIN_MITER,
-                        miterLimit: 6.0,
-                        ..Default::default()
-                    },
-                    None,
-                )
-                .map_err(|e| format!("CreateStrokeStyle miter 失败: {e}"))?
-                .into();
-
             let brush = d2d_ctx
                 .CreateSolidColorBrush(&color_f(COLOR_TEXT_PRIMARY), None)
                 .map_err(|e| format!("CreateSolidColorBrush 失败: {e}"))?;
@@ -554,11 +551,10 @@ impl ViewerRenderer {
             let bar_grad_brush = create_linear_gradient_brush(
                 &d2d_ctx,
                 p2(0.0, 0.0),
-                p2(0.0, 68.0),
+                p2(0.0, TOOLBAR_HEIGHT_DIP),
                 &[
-                    (0.0, [0.115, 0.120, 0.130, 0.82]),
-                    (0.68, [0.082, 0.086, 0.094, 0.87]),
-                    (1.0, [0.055, 0.058, 0.066, 0.92]),
+                    (0.0, [0.108, 0.117, 0.137, 0.90]),
+                    (1.0, [0.063, 0.071, 0.086, 0.97]),
                 ],
                 1.0,
             );
@@ -573,6 +569,33 @@ impl ViewerRenderer {
                 ],
                 1.0,
             );
+            // 玻璃和拉丝金属的渐变仅在设备初始化时创建，悬停时改变高光强度。
+            let material = |stops: &[(f32, [f32; 4])]| {
+                create_linear_gradient_brush(&d2d_ctx, p2(0.0, 0.0), p2(0.0, 1.0), stops, 1.0)
+            };
+            let sphere_brush = material(&[
+                (0.0, [0.82, 0.86, 0.91, 1.0]),
+                (0.35, [0.42, 0.47, 0.54, 1.0]),
+                (0.51, [0.19, 0.22, 0.27, 1.0]),
+                (0.78, [0.30, 0.35, 0.42, 1.0]),
+                (1.0, [0.70, 0.77, 0.84, 1.0]),
+            ]);
+            let cap_brush = material(&[
+                (0.0, [1.0, 1.0, 1.0, 0.87]),
+                (0.65, [0.96, 0.98, 1.0, 0.44]),
+                (1.0, [0.93, 0.96, 1.0, 0.16]),
+            ]);
+            let wing_brush = material(&[
+                (0.0, [0.98, 0.99, 1.0, 1.0]),
+                (0.47, [0.76, 0.80, 0.85, 1.0]),
+                (0.53, [0.51, 0.56, 0.62, 1.0]),
+                (1.0, [0.82, 0.86, 0.90, 1.0]),
+            ]);
+            let key_brush = material(&[
+                (0.0, [0.22, 0.24, 0.27, 0.98]),
+                (0.51, [0.105, 0.116, 0.14, 0.97]),
+                (1.0, [0.075, 0.085, 0.10, 0.98]),
+            ]);
             let geoms = build_static_geometries(&d2d_factory);
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
@@ -615,8 +638,8 @@ impl ViewerRenderer {
             let fmt_status_bold = create_text_format(
                 &dwrite,
                 ui_family,
-                13.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                13.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 true,
                 loc_tag,
                 is_rtl,
@@ -624,8 +647,8 @@ impl ViewerRenderer {
             let fmt_status_bold_ltr = create_text_format(
                 &dwrite,
                 ui_family,
-                13.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                13.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 true,
                 loc_tag,
                 false,
@@ -720,10 +743,13 @@ impl ViewerRenderer {
                 shadow_9slice,
                 bar_grad_brush,
                 refl_fade_brush,
+                sphere_brush,
+                cap_brush,
+                wing_brush,
+                key_brush,
                 geoms,
                 stroke_round,
                 stroke_flat,
-                stroke_miter,
                 fmt_ui,
                 fmt_ui_center,
                 fmt_status_bold,
@@ -980,7 +1006,7 @@ impl ViewerRenderer {
         self.pano_gpu_failed
     }
 
-    /// 零拷贝接管当前 GPU 主图纹理作为翻图平滑淡切或幻灯片 650ms 交叉叠化的离场旧图
+    /// 零拷贝接管当前 GPU 主图纹理作为离场旧图
     pub fn capture_outgoing_for_slide(&mut self, camera: &ViewportCamera, img: &SharedImage) {
         if let Some(bmp) = self.main_bitmap.take() {
             self.uploaded_key = None;
@@ -1043,58 +1069,6 @@ impl ViewerRenderer {
         self.thumb_born_at
             .values()
             .any(|t| now.duration_since(*t).as_secs_f32() < THUMB_ITEM_GROW_DURATION_SEC + 0.04)
-    }
-
-    unsafe fn make_linear_gradient(
-        &self,
-        start: D2D_POINT_2F,
-        end: D2D_POINT_2F,
-        stops: &[(f32, [f32; 4])],
-        alpha: f32,
-    ) -> Option<ID2D1LinearGradientBrush> {
-        create_linear_gradient_brush(&self.d2d_ctx, start, end, stops, alpha)
-    }
-
-    unsafe fn make_radial_gradient(
-        &self,
-        center: D2D_POINT_2F,
-        origin_offset: D2D_POINT_2F,
-        radius_x: f32,
-        radius_y: f32,
-        stops: &[(f32, [f32; 4])],
-        alpha: f32,
-    ) -> Option<ID2D1RadialGradientBrush> {
-        let d2d_stops: Vec<D2D1_GRADIENT_STOP> = stops
-            .iter()
-            .map(|(pos, col)| D2D1_GRADIENT_STOP {
-                position: *pos,
-                color: color_alpha(*col, alpha),
-            })
-            .collect();
-        let col = self
-            .d2d_ctx
-            .CreateGradientStopCollection(
-                &d2d_stops,
-                D2D1_COLOR_SPACE_SRGB,
-                D2D1_COLOR_SPACE_SRGB,
-                D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                D2D1_EXTEND_MODE_CLAMP,
-                D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-            )
-            .ok()?;
-        let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-            center,
-            gradientOriginOffset: origin_offset,
-            radiusX: radius_x,
-            radiusY: radius_y,
-        };
-        let bprops = D2D1_BRUSH_PROPERTIES {
-            opacity: 1.0,
-            transform: Matrix3x2::identity(),
-        };
-        self.d2d_ctx
-            .CreateRadialGradientBrush(&props, Some(&bprops), &col)
-            .ok()
     }
 
     unsafe fn build_arc_geometry(
@@ -1333,9 +1307,17 @@ impl ViewerRenderer {
         let hud_life_alpha = (open_backdrop * hud_close_fade).clamp(0.0, 1.0);
 
         // ─── 2. 切图微位移交叉淡化 vs 幻灯片 1050ms 光学双图层叠化 ──────────────
-        let slide_active =
-            !is_closing && params.slide_progress < 0.999 && params.slide_dir.abs() > 0.01;
-        let slide_eased = if params.slide_is_crossfade {
+        let slide_active = !is_closing
+            && params.slide_progress < 0.999
+            && params.slide_dir.abs() > 0.01
+            && self.outgoing_slide.is_some();
+        let slide_eased = if params.slide_is_crossfade
+            && params.image.is_none()
+            && params.error.is_none()
+            && self.outgoing_slide.is_some()
+        {
+            0.0
+        } else if params.slide_is_crossfade {
             smoothstep_s_curve(params.slide_progress)
         } else {
             ease_out_quart(params.slide_progress)
@@ -1444,7 +1426,8 @@ impl ViewerRenderer {
         let eff_dim = params
             .close_snapshot
             .map(|s| s.start_cinema_dim)
-            .unwrap_or(params.cinema_dim);
+            .unwrap_or(params.cinema_dim)
+            .clamp(0.0, 1.0);
 
         unsafe {
             self.d2d_ctx.BeginDraw();
@@ -1469,43 +1452,33 @@ impl ViewerRenderer {
                     || params.camera.is_camera_animating()
                     || (eff_dim > 0.001 && eff_dim < 0.999);
 
-            // ─── 进出幻灯片整屏双场景平滑交叉叠化（全程标准 SOURCE_OVER，彻底杜绝透明 PNG 过曝亮晕与棋盘格突变）───
-            let portal_dissolve_active =
-                !is_closing && !slide_active && eff_dim > 0.001 && eff_dim < 0.999;
-
-            if let Some(portal) = params.slideshow_portal.filter(|_| portal_dissolve_active) {
-                let (view_pose, ss_pose) = if params.is_slideshow {
-                    (
-                        portal,
-                        SlideshowPortalSnapshot {
-                            zoom: params.camera.zoom,
-                            pan_x: params.camera.pan_x,
-                            pan_y: params.camera.pan_y,
-                            rotation_deg: params.camera.visual_rotation_deg,
-                            flip_x: params.camera.visual_flip_x,
-                            flip_y: params.camera.visual_flip_y,
-                        },
-                    )
-                } else {
-                    (
-                        SlideshowPortalSnapshot {
-                            zoom: params.camera.zoom,
-                            pan_x: params.camera.pan_x,
-                            pan_y: params.camera.pan_y,
-                            rotation_deg: params.camera.visual_rotation_deg,
-                            flip_x: params.camera.visual_flip_x,
-                            flip_y: params.camera.visual_flip_y,
-                        },
-                        portal,
-                    )
+                // 原位图和全屏图的几何位置各自固定，只让全屏场景的权重变化。
+                let live = SlideshowPortalSnapshot {
+                    zoom: params.camera.zoom,
+                    pan_x: params.camera.pan_x,
+                    pan_y: params.camera.pan_y,
+                    rotation_deg: params.camera.visual_rotation_deg,
+                    flip_x: params.camera.visual_flip_x,
+                    flip_y: params.camera.visual_flip_y,
                 };
+                let portal = params.slideshow_portal.filter(|_| {
+                    !is_closing
+                        && !slide_active
+                        && ((params.image.is_some() && self.main_bitmap.is_some())
+                            || params.fallback_thumb_path
+                                .is_some_and(|path| self.thumb_bitmaps.contains_key(path)))
+                });
+                let (pose, cinema) = match portal {
+                    Some(start) if params.is_slideshow => (start, Some(live)),
+                    Some(start) => (live, Some(start)),
+                    None => (live, None),
+                };
+                // 过渡时底层保持完整亮度，不能先被暗幕衰减，再被顶层衰减一次。
+                let base_dim = if cinema.is_some() { 0.0 } else { eff_dim };
 
-                let dim_clamped = eff_dim.clamp(0.0, 1.0);
-                let checker_fade = (1.0 - dim_clamped).clamp(0.0, 1.0);
-
-                // 1) 底层常规看图场景（半透明雾灰底 + 原位图 + 关闭钮 + 前 220ms 柔和隐退底栏）
+                let bg_rgba = lerp_rgba(base_bg, [0.0, 0.0, 0.0, 1.0], base_dim);
                 self.brush
-                    .SetColor(&color_alpha(base_bg, backdrop_life_alpha));
+                    .SetColor(&color_alpha(bg_rgba, backdrop_life_alpha));
                 self.d2d_ctx.FillRectangle(
                     &D2D_RECT_F {
                         left: 0.0,
@@ -1516,109 +1489,112 @@ impl ViewerRenderer {
                     &self.brush,
                 );
 
-                if let (Some(img), Some(bmp)) = (params.image, self.main_bitmap.as_ref()) {
-                    let dip_per_px = params.camera.dip_per_image_pixel(view_pose.zoom);
-                    self.draw_image_surface(
-                        bmp,
-                        img.width as f32,
-                        img.height as f32,
-                        img.has_alpha,
-                        view_pose.rotation_deg,
-                        view_pose.flip_x,
-                        view_pose.flip_y,
-                        view_pose.zoom,
-                        dip_per_px,
-                        params.view_w * 0.5 + view_pose.pan_x,
-                        params.view_h * 0.5 + view_pose.pan_y,
-                        1.0,
-                        false,
-                        0.0,
-                        checker_fade,
-                        true,
-                        params.dpi,
-                    );
-                } else if let Some(tp) = params.fallback_thumb_path {
-                    if let Some(ut) = self.thumb_bitmaps.get(tp) {
-                        let bmp_sz = ut.bitmap.GetSize();
-                        let ow = ut.orig_w as f32;
-                        let ratio_w = ow / bmp_sz.width.max(1.0);
-                        let dip_per_orig = params.camera.dip_per_image_pixel(view_pose.zoom);
-                        self.draw_image_surface(
-                            &ut.bitmap,
-                            bmp_sz.width.max(1.0),
-                            bmp_sz.height.max(1.0),
-                            false,
-                            view_pose.rotation_deg,
-                            view_pose.flip_x,
-                            view_pose.flip_y,
-                            view_pose.zoom,
-                            dip_per_orig * ratio_w,
-                            params.view_w * 0.5 + view_pose.pan_x,
-                            params.view_h * 0.5 + view_pose.pan_y,
+                // 黑底上按权重加和预乘像素，透明 PNG 也无需再乘一次源 Alpha。
+                let use_additive_dissolve = slide_active
+                    && params.slide_is_crossfade
+                    && base_dim >= 0.999
+                    && self.main_bitmap.is_some()
+                    && params.image.is_some();
+                if use_additive_dissolve {
+                    self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+                }
+
+                // ─── 图层 2a：离场旧图
+                if slide_active {
+                    if let Some(out) = self.outgoing_slide.as_ref() {
+                        let (out_dx, out_scale, out_opacity) = if params.slide_is_crossfade {
+                            (0.0, 1.0, (1.0 - slide_eased) * img_life_alpha)
+                        } else {
+                            let dx = -params.slide_dir * slide_offset_span * slide_eased;
+                            let op = (1.0 - params.slide_progress.powi(2)) * img_life_alpha;
+                            (dx, 1.0, op)
+                        };
+                        if out_opacity > 0.008 {
+                            let out_dip_per_px = out.zoom / out.dpi_scale.max(0.5);
+                            self.draw_image_surface(
+                                &out.bitmap,
+                                out.img_w,
+                                out.img_h,
+                                out.has_alpha,
+                                out.rotation_deg,
+                                out.flip_x,
+                                out.flip_y,
+                                out.zoom * out_scale,
+                                out_dip_per_px * out_scale,
+                                params.view_w * 0.5 + out.pan_x + out_dx,
+                                params.view_h * 0.5 + out.pan_y,
+                                out_opacity,
+                                false,
+                                base_dim,
+                                (1.0 - base_dim).clamp(0.0, 1.0),
+                                prefer_fast_linear,
+                                params.dpi,
+                            );
+                        }
+                    }
+                }
+
+                // ─── 图层 2b：中央无框悬浮相片画布
+                let (in_dx, in_slide_scale, in_opacity) = if slide_active {
+                    if params.slide_is_crossfade {
+                        (0.0, 1.0, slide_eased * img_life_alpha)
+                    } else {
+                        (
+                            params.slide_dir * slide_offset_span * (1.0 - slide_eased),
                             1.0,
-                            false,
-                            0.0,
-                            0.0,
-                            true,
+                            slide_eased * img_life_alpha,
+                        )
+                    }
+                } else {
+                    (0.0, 1.0, img_life_alpha)
+                };
+
+                let (eff_zoom, raw_cx, raw_cy) = if let Some(snap) = params.close_snapshot {
+                    let z = snap.start_zoom + (snap.target_end_zoom - snap.start_zoom) * close_implode_k;
+                    let px = snap.start_pan_x * (1.0 - close_implode_k);
+                    let py = snap.start_pan_y * (1.0 - close_implode_k);
+                    (z, params.view_w * 0.5 + px, params.view_h * 0.5 + py)
+                } else {
+                    let z = pose.zoom * open_scale_mul * in_slide_scale;
+                    let cx = params.view_w * 0.5 + pose.pan_x + in_dx;
+                    let cy = params.view_h * 0.5 + pose.pan_y;
+                    (z, cx, cy)
+                };
+
+                if let (Some(img), Some(bmp)) = (params.image, self.main_bitmap.as_ref()) {
+                    if in_opacity > 0.008 {
+                        let dip_per_px = params.camera.dip_per_image_pixel(eff_zoom);
+                        let allow_exact_1to1 = portal.is_none()
+                            && !slide_active
+                            && !is_closing
+                            && !params.is_slideshow
+                            && !params.camera.is_camera_animating()
+                            && (open_scale_mul - 1.0).abs() < 0.001;
+                        self.draw_image_surface(
+                            bmp,
+                            img.width as f32,
+                            img.height as f32,
+                            img.has_alpha,
+                            pose.rotation_deg,
+                            pose.flip_x,
+                            pose.flip_y,
+                            eff_zoom,
+                            dip_per_px,
+                            raw_cx,
+                            raw_cy,
+                            in_opacity,
+                            allow_exact_1to1,
+                            base_dim,
+                            (1.0 - base_dim).clamp(0.0, 1.0),
+                            prefer_fast_linear,
                             params.dpi,
                         );
                     }
-                }
-
-                if !params.is_windowed {
-                    self.draw_overlay_drag_handle(params, hud_life_alpha);
-                    self.draw_corner_close_button(params, hud_life_alpha);
-                }
-
-                let bar_fade = (1.0 - (dim_clamped / 0.24).clamp(0.0, 1.0)).powf(1.4);
-                let bar_alpha = (hud_life_alpha * bar_fade).clamp(0.0, 1.0);
-                if bar_alpha > 0.015 {
-                    if !params.is_slideshow {
-                        self.draw_bottom_status_text(params, bar_alpha);
-                    }
-                    self.draw_anim_bar(params, bar_alpha);
-                    self.draw_toolbar_with_integrated_filmstrip(params, bar_alpha);
-                }
-
-                // 2) 顶层全屏影院暗幕与满屏图：严格保持 SOURCE_OVER 混合，消除透明 PNG 过曝亮晕与 Alpha 截断
-                self.brush.SetColor(&D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: dim_clamped,
-                });
-                self.d2d_ctx.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: 0.0,
-                        right: params.view_w,
-                        bottom: params.view_h,
-                    },
-                    &self.brush,
-                );
-
-                if let (Some(img), Some(bmp)) = (params.image, self.main_bitmap.as_ref()) {
-                    let dip_per_px = params.camera.dip_per_image_pixel(ss_pose.zoom);
-                    self.draw_image_surface(
-                        bmp,
-                        img.width as f32,
-                        img.height as f32,
-                        img.has_alpha,
-                        ss_pose.rotation_deg,
-                        ss_pose.flip_x,
-                        ss_pose.flip_y,
-                        ss_pose.zoom,
-                        dip_per_px,
-                        params.view_w * 0.5 + ss_pose.pan_x,
-                        params.view_h * 0.5 + ss_pose.pan_y,
-                        dim_clamped,
-                        false,
-                        1.0,
-                        0.0,
-                        true,
-                        params.dpi,
-                    );
                 } else if let Some(err) = effective_error {
+                    if use_additive_dissolve {
+                        self.d2d_ctx
+                            .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                    }
                     if hud_life_alpha > 0.02 {
                         let s = params.lang.strings();
                         let detail = s.format_decode_error(err);
@@ -1634,30 +1610,64 @@ impl ViewerRenderer {
                     }
                 } else if let Some(tp) = params.fallback_thumb_path {
                     if let Some(ut) = self.thumb_bitmaps.get(tp) {
-                        let bmp_sz = ut.bitmap.GetSize();
-                        let ow = ut.orig_w as f32;
-                        let ratio_w = ow / bmp_sz.width.max(1.0);
-                        let dip_per_orig = params.camera.dip_per_image_pixel(ss_pose.zoom);
-                        self.draw_image_surface(
-                            &ut.bitmap,
-                            bmp_sz.width.max(1.0),
-                            bmp_sz.height.max(1.0),
-                            false,
-                            ss_pose.rotation_deg,
-                            ss_pose.flip_x,
-                            ss_pose.flip_y,
-                            ss_pose.zoom,
-                            dip_per_orig * ratio_w,
-                            params.view_w * 0.5 + ss_pose.pan_x,
-                            params.view_h * 0.5 + ss_pose.pan_y,
-                            dim_clamped,
-                            false,
-                            1.0,
-                            0.0,
-                            true,
-                            params.dpi,
-                        );
+                        if in_opacity > 0.008 {
+                            let ow = ut.orig_w as f32;
+                            let oh = ut.orig_h as f32;
+                            let bmp_sz = ut.bitmap.GetSize();
+                            let ratio_w = ow / bmp_sz.width.max(1.0);
+                            // 若用户已在缩略图占位期缩放/平移，则直接按当前相机绘制，保证手动姿态 100% 保留
+                            let (z, cx, cy) = if portal.is_some() || !params.camera.is_fit_mode || params.close_snapshot.is_some() {
+                                (eff_zoom, raw_cx, raw_cy)
+                            } else {
+                                let fit_mode = params.camera.fit_layout_mode;
+                                let fit_z = params.camera.fit_zoom_for(
+                                    ow,
+                                    oh,
+                                    params.view_w,
+                                    params.view_h,
+                                    fit_mode,
+                                );
+                                let py = ViewportCamera::default_fit_pan_y(
+                                    ow,
+                                    oh,
+                                    params.camera.rotation,
+                                    fit_z,
+                                    params.view_h,
+                                    params.camera.dpi_scale,
+                                    fit_mode,
+                                );
+                                (
+                                    fit_z * open_scale_mul * in_slide_scale,
+                                    params.view_w * 0.5 + in_dx,
+                                    params.view_h * 0.5 + py * (1.0 - close_implode_k),
+                                )
+                            };
+                            let dip_per_orig_px = params.camera.dip_per_image_pixel(z);
+                            self.draw_image_surface(
+                                &ut.bitmap,
+                                bmp_sz.width.max(1.0),
+                                bmp_sz.height.max(1.0),
+                                false,
+                                pose.rotation_deg,
+                                pose.flip_x,
+                                pose.flip_y,
+                                z,
+                                dip_per_orig_px * ratio_w,
+                                cx,
+                                cy,
+                                in_opacity,
+                                false,
+                                base_dim,
+                                0.0,
+                                true,
+                                params.dpi,
+                            );
+                        }
                     } else if params.show_loading_box && hud_life_alpha > 0.02 {
+                        if use_additive_dissolve {
+                            self.d2d_ctx
+                                .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                        }
                         let s = params.lang.strings();
                         let msg = params.loading_name.unwrap_or(s.status_loading_default);
                         let spin_sec = params
@@ -1672,220 +1682,6 @@ impl ViewerRenderer {
                             false,
                             spin_sec,
                             hud_life_alpha,
-                        );
-                    }
-                } else if params.show_loading_box && hud_life_alpha > 0.02 {
-                    let s = params.lang.strings();
-                    let msg = params.loading_name.unwrap_or(s.status_loading_default);
-                    let spin_sec = params
-                        .now
-                        .duration_since(params.open_started_at)
-                        .as_secs_f32();
-                    self.draw_center_status(
-                        params.view_w,
-                        params.view_h,
-                        s.status_loading_title,
-                        msg,
-                        false,
-                        spin_sec,
-                        hud_life_alpha,
-                    );
-                }
-
-                return self.finish_and_present();
-            }
-
-            let bg_rgba = lerp_rgba(base_bg, [0.0, 0.0, 0.0, 1.0], eff_dim);
-            self.brush
-                .SetColor(&color_alpha(bg_rgba, backdrop_life_alpha));
-            self.d2d_ctx.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: params.view_w,
-                    bottom: params.view_h,
-                },
-                &self.brush,
-            );
-
-            // 幻灯片纯黑幕下仅对两张均不透明的图启用光学 ADD 叠化；任一图含透明通道统一走 SOURCE_OVER 防过曝
-            let in_has_alpha = params.image.map(|i| i.has_alpha).unwrap_or(false);
-            let out_has_alpha = self
-                .outgoing_slide
-                .as_ref()
-                .map(|o| o.has_alpha)
-                .unwrap_or(false);
-            let use_additive_dissolve = slide_active
-                && params.slide_is_crossfade
-                && eff_dim >= 0.99
-                && self.outgoing_slide.is_some()
-                && !in_has_alpha
-                && !out_has_alpha;
-            if use_additive_dissolve {
-                self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-            }
-
-            // ─── 图层 2a：离场旧图
-            if slide_active {
-                if let Some(out) = self.outgoing_slide.as_ref() {
-                    let (out_dx, out_scale, out_opacity) = if params.slide_is_crossfade {
-                        (0.0, 1.0, (1.0 - slide_eased) * img_life_alpha)
-                    } else {
-                        let dx = -params.slide_dir * slide_offset_span * slide_eased;
-                        let op = (1.0 - params.slide_progress).powf(1.85) * img_life_alpha;
-                        (dx, 1.0, op)
-                    };
-                    if out_opacity > 0.008 {
-                        let out_dip_per_px = out.zoom / out.dpi_scale.max(0.5);
-                        self.draw_image_surface(
-                            &out.bitmap,
-                            out.img_w,
-                            out.img_h,
-                            out.has_alpha,
-                            out.rotation_deg,
-                            out.flip_x,
-                            out.flip_y,
-                            out.zoom * out_scale,
-                            out_dip_per_px * out_scale,
-                            params.view_w * 0.5 + out.pan_x + out_dx,
-                            params.view_h * 0.5 + out.pan_y,
-                            out_opacity,
-                            false,
-                            eff_dim,
-                            (1.0 - eff_dim).clamp(0.0, 1.0),
-                            prefer_fast_linear,
-                            params.dpi,
-                        );
-                    }
-                }
-            }
-
-            // ─── 图层 2b：中央无框悬浮相片画布
-            let (in_dx, in_slide_scale, in_opacity) = if slide_active {
-                if params.slide_is_crossfade {
-                    (0.0, 1.0, slide_eased * img_life_alpha)
-                } else {
-                    (
-                        params.slide_dir * slide_offset_span * (1.0 - slide_eased),
-                        1.0,
-                        (0.28 + 0.72 * slide_eased) * img_life_alpha,
-                    )
-                }
-            } else {
-                (0.0, 1.0, img_life_alpha)
-            };
-
-            let (eff_zoom, raw_cx, raw_cy) = if let Some(snap) = params.close_snapshot {
-                let z = snap.start_zoom + (snap.target_end_zoom - snap.start_zoom) * close_implode_k;
-                let px = snap.start_pan_x * (1.0 - close_implode_k);
-                let py = snap.start_pan_y * (1.0 - close_implode_k);
-                (z, params.view_w * 0.5 + px, params.view_h * 0.5 + py)
-            } else {
-                let z = params.camera.zoom * open_scale_mul * in_slide_scale;
-                let cx = params.view_w * 0.5 + params.camera.pan_x + in_dx;
-                let cy = params.view_h * 0.5 + params.camera.pan_y;
-                (z, cx, cy)
-            };
-
-            if let (Some(img), Some(bmp)) = (params.image, self.main_bitmap.as_ref()) {
-                if in_opacity > 0.008 {
-                    let dip_per_px = params.camera.dip_per_image_pixel(eff_zoom);
-                    let allow_exact_1to1 = !slide_active
-                        && !is_closing
-                        && !params.is_slideshow
-                        && !params.camera.is_camera_animating()
-                        && (open_scale_mul - 1.0).abs() < 0.001;
-                    self.draw_image_surface(
-                        bmp,
-                        img.width as f32,
-                        img.height as f32,
-                        img.has_alpha,
-                        params.camera.visual_rotation_deg,
-                        params.camera.visual_flip_x,
-                        params.camera.visual_flip_y,
-                        eff_zoom,
-                        dip_per_px,
-                        raw_cx,
-                        raw_cy,
-                        in_opacity,
-                        allow_exact_1to1,
-                        eff_dim,
-                        (1.0 - eff_dim).clamp(0.0, 1.0),
-                        prefer_fast_linear,
-                        params.dpi,
-                    );
-                }
-            } else if let Some(err) = effective_error {
-                if use_additive_dissolve {
-                    self.d2d_ctx
-                        .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-                }
-                if hud_life_alpha > 0.02 {
-                    let s = params.lang.strings();
-                    let detail = s.format_decode_error(err);
-                    self.draw_center_status(
-                        params.view_w,
-                        params.view_h,
-                        s.status_cannot_open,
-                        &detail,
-                        true,
-                        0.0,
-                        hud_life_alpha,
-                    );
-                }
-            } else if let Some(tp) = params.fallback_thumb_path {
-                if let Some(ut) = self.thumb_bitmaps.get(tp) {
-                    if in_opacity > 0.008 {
-                        let ow = ut.orig_w as f32;
-                        let oh = ut.orig_h as f32;
-                        let bmp_sz = ut.bitmap.GetSize();
-                        let ratio_w = ow / bmp_sz.width.max(1.0);
-                        // 若用户已在缩略图占位期缩放/平移，则直接按当前相机绘制，保证手动姿态 100% 保留
-                        let (z, cx, cy) = if !params.camera.is_fit_mode || params.close_snapshot.is_some() {
-                            (eff_zoom, raw_cx, raw_cy)
-                        } else {
-                            let fit_mode = params.camera.fit_layout_mode;
-                            let fit_z = params.camera.fit_zoom_for(
-                                ow,
-                                oh,
-                                params.view_w,
-                                params.view_h,
-                                fit_mode,
-                            );
-                            let py = ViewportCamera::default_fit_pan_y(
-                                ow,
-                                oh,
-                                params.camera.rotation,
-                                fit_z,
-                                params.view_h,
-                                params.camera.dpi_scale,
-                                fit_mode,
-                            );
-                            (
-                                fit_z * open_scale_mul * in_slide_scale,
-                                params.view_w * 0.5 + in_dx,
-                                params.view_h * 0.5 + py * (1.0 - close_implode_k),
-                            )
-                        };
-                        let dip_per_orig_px = params.camera.dip_per_image_pixel(z);
-                        self.draw_image_surface(
-                            &ut.bitmap,
-                            bmp_sz.width.max(1.0),
-                            bmp_sz.height.max(1.0),
-                            false,
-                            params.camera.visual_rotation_deg,
-                            params.camera.visual_flip_x,
-                            params.camera.visual_flip_y,
-                            z,
-                            dip_per_orig_px * ratio_w,
-                            cx,
-                            cy,
-                            in_opacity,
-                            false,
-                            eff_dim,
-                            0.0,
-                            true,
-                            params.dpi,
                         );
                     }
                 } else if params.show_loading_box && hud_life_alpha > 0.02 {
@@ -1909,37 +1705,24 @@ impl ViewerRenderer {
                         hud_life_alpha,
                     );
                 }
-            } else if params.show_loading_box && hud_life_alpha > 0.02 {
-                if use_additive_dissolve {
-                    self.d2d_ctx
-                        .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-                }
-                let s = params.lang.strings();
-                let msg = params.loading_name.unwrap_or(s.status_loading_default);
-                let spin_sec = params
-                    .now
-                    .duration_since(params.open_started_at)
-                    .as_secs_f32();
-                self.draw_center_status(
-                    params.view_w,
-                    params.view_h,
-                    s.status_loading_title,
-                    msg,
-                    false,
-                    spin_sec,
-                    hud_life_alpha,
-                );
-            }
 
                 if use_additive_dissolve {
                     self.d2d_ctx
                         .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                }
+
+                if let Some(fullscreen) = cinema.filter(|_| eff_dim > 0.0) {
+                    self.draw_slideshow_layer(params, fullscreen, eff_dim);
                 }
             }
 
             // ─── 图层 3：Ctrl + 左键框选局部特写框、右下角缩放迷你导航框与 360° 右上角罗盘 HUD
-            let reg_cinema_fade =
-                (1.0 - smoothstep_s_curve((eff_dim / 0.36).clamp(0.0, 1.0))).clamp(0.0, 1.0);
+            // 单击播放即收起控件，不让底栏在两幅图之间下滑。
+            let reg_cinema_fade = if params.is_slideshow {
+                0.0
+            } else {
+                1.0 - smoothstep_s_curve(eff_dim / 0.36)
+            };
             let reg_hud_alpha = (hud_life_alpha * reg_cinema_fade).clamp(0.0, 1.0);
 
             if !params.panorama_mode {
@@ -2018,9 +1801,7 @@ impl ViewerRenderer {
                     self.d2d_ctx
                         .SetTransform(&Matrix3x2::translation(0.0, bottom_y_off));
                 }
-                if !params.is_slideshow {
-                    self.draw_bottom_status_text(params, reg_hud_alpha);
-                }
+                self.draw_bottom_status_text(params, reg_hud_alpha);
                 self.draw_anim_bar(params, reg_hud_alpha);
                 self.draw_toolbar_with_integrated_filmstrip(params, reg_hud_alpha);
                 if bottom_y_off.abs() > 0.05 {
@@ -2037,6 +1818,63 @@ impl ViewerRenderer {
 
             self.finish_and_present()
         }
+    }
+
+    /// 把黑底和全屏照片作为一个场景叠入。使用 D2D 的临时层，不复制照片，
+    /// 透明图片、画幅留黑和半透明桌面都只应用一次混合权重。
+    unsafe fn draw_slideshow_layer(
+        &self,
+        params: &RenderFrameParams<'_>,
+        pose: SlideshowPortalSnapshot,
+        opacity: f32,
+    ) {
+        let (bitmap, width, height, has_alpha) = match (params.image, self.main_bitmap.as_ref()) {
+            (Some(img), Some(bmp)) => (bmp, img.width, img.height, img.has_alpha),
+            _ => {
+                let Some(thumb) = params.fallback_thumb_path.and_then(|p| self.thumb_bitmaps.get(p))
+                else {
+                    return;
+                };
+                (&thumb.bitmap, thumb.orig_w, thumb.orig_h, false)
+            }
+        };
+        let bounds = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: params.view_w,
+            bottom: params.view_h,
+        };
+        self.d2d_ctx.PushLayer(
+            &D2D1_LAYER_PARAMETERS1 {
+                contentBounds: bounds,
+                maskTransform: Matrix3x2::identity(),
+                opacity,
+                ..Default::default()
+            },
+            None,
+        );
+        self.brush.SetColor(&color_f([0.0, 0.0, 0.0, 1.0]));
+        self.d2d_ctx.FillRectangle(&bounds, &self.brush);
+        self.draw_image_surface(
+            bitmap,
+            width as f32,
+            height as f32,
+            has_alpha,
+            pose.rotation_deg,
+            pose.flip_x,
+            pose.flip_y,
+            pose.zoom,
+            params.camera.dip_per_image_pixel(pose.zoom),
+            params.view_w * 0.5 + pose.pan_x,
+            params.view_h * 0.5 + pose.pan_y,
+            1.0,
+            false,
+            1.0,
+            0.0,
+            true,
+            params.dpi,
+        );
+        self.d2d_ctx.PopLayer();
     }
 
     unsafe fn finish_and_present(&self) -> Result<(), RenderError> {
@@ -2659,14 +2497,14 @@ impl ViewerRenderer {
             let zoom_pct = (params.camera.zoom * 100.0).round() as i32;
             if !params.camera.is_fit_mode {
                 if total > 1 {
-                    format!("{} ({} × {})  ·  {}%  ·  {} / {}", name, img.width, img.height, zoom_pct, idx, total)
+                    format!("{}   ·   {} × {}  ·  {}%  ·  {} / {}", name, img.width, img.height, zoom_pct, idx, total)
                 } else {
-                    format!("{} ({} × {})  ·  {}%", name, img.width, img.height, zoom_pct)
+                    format!("{}   ·   {} × {}  ·  {}%", name, img.width, img.height, zoom_pct)
                 }
             } else if total > 1 {
-                format!("{} ({} × {})  ·  {} / {}", name, img.width, img.height, idx, total)
+                format!("{}   ·   {} × {}  ·  {} / {}", name, img.width, img.height, idx, total)
             } else {
-                format!("{} ({} × {})", name, img.width, img.height)
+                format!("{}   ·   {} × {}", name, img.width, img.height)
             }
         } else if total > 1 {
             format!("{}  ·  {} / {}", name, idx, total)
@@ -2675,7 +2513,6 @@ impl ViewerRenderer {
         }
     }
 
-    /// 右上角标志性费茨定律关闭徽章（1:1 复刻原版 Picasa 深炭灰无白框扇形 + 20 阶解析高斯模糊外阴影）
     /// 浮层态顶部中央极简克制拖拽抓手：
     /// - 静止未悬停时仅呈现 44×4 DIP 半透明磨砂指示胶囊，绝不打扰经典桌面悬浮美学；
     /// - 鼠标悬停时舒展为清晰微晶玻璃抓手胶囊与 6 点矢量抓手，暗示可按住直接拖出为独立窗口。
@@ -2745,106 +2582,27 @@ impl ViewerRenderer {
 
     unsafe fn draw_corner_close_button(&self, params: &RenderFrameParams<'_>, alpha: f32) {
         let h = params.close_hover_anim.clamp(0.0, 1.0);
-        let r = params.layout.close_corner_radius + 3.0 * h;
+        let r = params.layout.close_corner_radius;
         let origin = p2(params.view_w, 0.0);
 
-        // 1. 真正像素级连续解析高斯外投影（ID2D1RadialGradientBrush 18 阶高斯核 exp(-u² * 4.5)，零台阶、零白边）
-        // 阴影圆心相对扇形略微向左下偏移 (-2.2, +2.6)，精准复刻原版立体悬浮落影感！
-        let shadow_spread = 28.0 + 6.0 * h;
-        let shadow_r = r + shadow_spread;
-        let shadow_center = p2(params.view_w - 2.2, 2.6);
-        let inner_stop = ((r - 2.0) / shadow_r).clamp(0.25, 0.90);
-        let shadow_rgb = lerp_rgba([0.0, 0.0, 0.0, 1.0], [0.22, 0.02, 0.03, 1.0], h * 0.55);
-        let peak_a = 0.62 + 0.14 * h;
-
-        let mut stops: Vec<(f32, [f32; 4])> = Vec::with_capacity(18);
-        stops.push((0.0, [shadow_rgb[0], shadow_rgb[1], shadow_rgb[2], peak_a]));
-        stops.push((
-            inner_stop,
-            [shadow_rgb[0], shadow_rgb[1], shadow_rgb[2], peak_a],
-        ));
-        const STEPS: usize = 16;
-        for i in 1..=STEPS {
-            let u = i as f32 / STEPS as f32;
-            let pos = inner_stop + (1.0 - inner_stop) * u;
-            // 高斯衰减核（兼顾近边深沉与远端丝滑消散至 0.0）
-            let g = (-4.6 * u * u).exp() * (1.0 - u * u * 0.15);
-            let a = if i == STEPS { 0.0 } else { (peak_a * g).max(0.0) };
-            stops.push((pos, [shadow_rgb[0], shadow_rgb[1], shadow_rgb[2], a]));
-        }
-        if let Some(grad) = self.make_radial_gradient(
-            shadow_center,
-            p2(0.0, 0.0),
-            shadow_r,
-            shadow_r,
-            &stops,
-            alpha,
-        ) {
-            self.d2d_ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: shadow_center,
-                    radiusX: shadow_r,
-                    radiusY: shadow_r,
-                },
-                &grad,
-            );
-        }
-
-        // 2. 主体原版纯净深炭灰四分之一圆扇形（彻底去掉刺眼白边，悬停丝滑过渡至深绯红）
-        let base_fill = lerp_rgba(
-            [0.225, 0.232, 0.245, 0.92],
-            [0.78, 0.19, 0.21, 0.96],
-            h,
-        );
-        self.brush.SetColor(&color_alpha(base_fill, alpha));
+        // 透明桌面上保留背景明暗，纯色幕布上加强对比。悬停只调整亮度，
+        // RGB 等量提升，合成后约增加 14 个灰阶，不改变扇形和 × 的位置。
+        let opacity = match params.backdrop {
+            BackdropMode::PicasaGlass => 0.40,
+            BackdropMode::SolidDark => 0.85,
+            BackdropMode::SoftLight => 0.68,
+        };
+        let gray = 0.12 + (14.0 / 255.0) * h / opacity;
+        self.brush.SetColor(&color_alpha([gray, gray, gray, opacity], alpha));
         self.d2d_ctx.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: origin,
-                radiusX: r,
-                radiusY: r,
-            },
+            &D2D1_ELLIPSE { point: origin, radiusX: r, radiusY: r },
             &self.brush,
         );
-
-        // 3. 极克制的深暗边缘过渡收口（无白色轮廓线，让扇形与高斯外阴影融为一体）
-        let edge_col = lerp_rgba([0.08, 0.085, 0.095, 0.45], [0.55, 0.10, 0.12, 0.55], h);
-        self.brush.SetColor(&color_alpha(edge_col, alpha));
-        self.d2d_ctx.DrawEllipse(
-            &D2D1_ELLIPSE {
-                point: origin,
-                radiusX: r - 0.4,
-                radiusY: r - 0.4,
-            },
-            &self.brush,
-            0.85,
-            None,
-        );
-
-        // 4. 扇区光学视觉重心处的抗锯齿清脆白色 `×` 号（跨度 9.8 × 9.8 DIP，带柔和投影）
-        let offset = 13.8 + 0.8 * h;
+        let offset = r * 0.375;
         let ccx = params.view_w - offset;
         let ccy = offset;
-        let cr = 4.9 + 0.35 * h;
-
-        self.brush
-            .SetColor(&color_alpha([0.0, 0.0, 0.0, 0.52], alpha));
-        self.d2d_ctx.DrawLine(
-            p2(ccx - cr, ccy - cr + 1.0),
-            p2(ccx + cr, ccy + cr + 1.0),
-            &self.brush,
-            2.1,
-            &self.stroke_round,
-        );
-        self.d2d_ctx.DrawLine(
-            p2(ccx + cr, ccy - cr + 1.0),
-            p2(ccx - cr, ccy + cr + 1.0),
-            &self.brush,
-            2.1,
-            &self.stroke_round,
-        );
-
-        let cross_col = lerp_rgba([0.94, 0.95, 0.97, 0.98], [1.0, 1.0, 1.0, 1.0], h);
-        self.brush.SetColor(&color_alpha(cross_col, alpha));
+        let cr = r * 0.125;
+        self.brush.SetColor(&color_alpha([1.0, 1.0, 1.0, 0.94 + 0.06 * h], alpha));
         self.d2d_ctx.DrawLine(
             p2(ccx - cr, ccy - cr),
             p2(ccx + cr, ccy + cr),
@@ -2868,7 +2626,7 @@ impl ViewerRenderer {
     ) {
         let bar = params.layout.toolbar_rect;
 
-        // 1. 底部通透冷炭水晶底栏：复用预烘焙渐变刷（0 帧内 COM 分配）
+        // 底栏渐变复用同一支画刷。
         if let Some(bar_grad) = self.bar_grad_brush.as_ref() {
             bar_grad.SetStartPoint(p2(bar.left, bar.top));
             bar_grad.SetEndPoint(p2(bar.left, bar.bottom));
@@ -2888,18 +2646,14 @@ impl ViewerRenderer {
             None,
         );
 
-        // 2. 背景层：无框缩略图胶片流（合并整条胶片带单次倒影渐变遮罩）
         self.draw_integrated_filmstrip(params, alpha);
 
-        // 3. 前景层：先画左右两侧功能按钮与双翼金属银箭，最后压顶绘制正中央立体水晶播放球
-        for btn in &params.layout.buttons {
-            if !btn.emphasized_circle {
-                self.draw_toolbar_button(btn, params, alpha);
-            }
-        }
-        for btn in &params.layout.buttons {
-            if btn.emphasized_circle {
-                self.draw_toolbar_button(btn, params, alpha);
+        // 银色双翼从球后伸出，最后绘制水晶球。
+        for circle in [false, true] {
+            for btn in &params.layout.buttons {
+                if btn.emphasized_circle == circle {
+                    self.draw_toolbar_button(btn, params, alpha);
+                }
             }
         }
     }
@@ -2912,26 +2666,23 @@ impl ViewerRenderer {
             return;
         };
         let strip_cx = strip_rc.center_x();
-        let half_w = (strip_rc.width() * 0.5).max(1.0);
         let bar_bottom = params.layout.toolbar_rect.bottom;
+        let half_w = (strip_rc.width() * 0.5).max(1.0);
         let since_open = params
             .now
             .duration_since(params.open_started_at)
             .as_secs_f32();
         let wave_elapsed = since_open - THUMB_WAVE_START_DELAY_SEC;
 
-        // 先绘制非当前缩略图与倒影，最后压顶绘制当前选中放大高亮缩略图；
-        // 每个 pass 的倒影区合并用预缓存的单支整条渐变刷一次覆写，彻底消除逐格 COM 渐变刷分配
         for pass_current in [false, true] {
             let mut band_left = f32::INFINITY;
             let mut band_right = f32::NEG_INFINITY;
             let mut band_top = f32::INFINITY;
-
             for item in &params.layout.filmstrip_items {
                 if item.is_current != pass_current {
                     continue;
                 }
-                let pitch = (item.rect.width() + 2.0).max(1.0);
+                let pitch = (item.rect.width() + FILMSTRIP_ITEM_GAP_DIP).max(1.0);
                 let slot_dist = (item.rect.center_x() - strip_cx).abs() / pitch;
 
                 let wave_delay = (slot_dist * THUMB_INITIAL_STAGGER_SEC).min(THUMB_MAX_STAGGER_SEC);
@@ -2949,7 +2700,8 @@ impl ViewerRenderer {
                     })
                     .unwrap_or(0.0);
 
-                let local_t = wave_t.min(born_t);
+                // 当前格始终留在原位，中心点、尺寸不参与两翼的弹跳。
+                let local_t = if item.is_current { 1.0 } else { wave_t.min(born_t) };
                 if local_t <= 0.01 {
                     continue;
                 }
@@ -2963,16 +2715,8 @@ impl ViewerRenderer {
                     .copied()
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0);
-                let emph_scale = if item.is_current {
-                    1.12
-                } else {
-                    1.0 + 0.07 * hover_k
-                };
-                let lift_y = if item.is_current {
-                    -2.5
-                } else {
-                    -3.2 * hover_k
-                };
+                let emph_scale = if item.is_current { 1.0 } else { 1.0 + 0.04 * hover_k };
+                let lift_y = if item.is_current { 0.0 } else { -2.0 * hover_k };
 
                 let grow_scale = (0.06 + 0.94 * grow_scale_eased).max(0.04) * emph_scale;
                 let cur_w = item.rect.width() * grow_scale;
@@ -2992,7 +2736,15 @@ impl ViewerRenderer {
                 } else {
                     1.0
                 };
-                let item_alpha = alpha * edge_fade * grow_alpha;
+                let center_fade = if item.is_current {
+                    1.0
+                } else {
+                    smoothstep_s_curve((slot_dist / 0.96).min(1.0))
+                };
+                let item_alpha = alpha * edge_fade * grow_alpha * center_fade;
+                if item_alpha < 0.005 {
+                    continue;
+                }
 
                 self.brush
                     .SetColor(&color_alpha([0.10, 0.104, 0.112, 0.74], item_alpha));
@@ -3003,30 +2755,10 @@ impl ViewerRenderer {
                     if let Some(ut) = self.thumb_bitmaps.get(path) {
                         let tbmp = &ut.bitmap;
                         let sz = tbmp.GetSize();
-                        let target_aspect = draw_rect.width() / draw_rect.height().max(1.0);
-                        let src_aspect = sz.width / sz.height.max(1.0);
-                        let src = if src_aspect > target_aspect {
-                            let cw = sz.height * target_aspect;
-                            let sx = (sz.width - cw) * 0.5;
-                            D2D_RECT_F {
-                                left: sx,
-                                top: 0.0,
-                                right: sx + cw,
-                                bottom: sz.height,
-                            }
-                        } else {
-                            let ch = sz.width / target_aspect.max(0.01);
-                            let sy = (sz.height - ch) * 0.5;
-                            D2D_RECT_F {
-                                left: 0.0,
-                                top: sy,
-                                right: sz.width,
-                                bottom: sy + ch,
-                            }
-                        };
+                        let src = thumbnail_source(sz.width, sz.height, draw_rect);
                         let dst = to_d2d_rect(draw_rect);
                         let bmp_bright = if item.is_current {
-                            0.96
+                            1.0
                         } else {
                             FILMSTRIP_DIM_OPACITY + (0.90 - FILMSTRIP_DIM_OPACITY) * hover_k
                         };
@@ -3061,13 +2793,13 @@ impl ViewerRenderer {
                                 M21: 0.0,
                                 M22: -1.0,
                                 M31: 0.0,
-                                M32: 2.0 * draw_rect.bottom,
+                                M32: refl_top + dst.bottom,
                             };
                             self.d2d_ctx.SetTransform(&(flip_y * prev_mat));
                             self.d2d_ctx.DrawBitmap(
                                 tbmp,
                                 Some(&dst),
-                                item_alpha * bmp_bright * 0.28,
+                                item_alpha * bmp_bright * 0.31,
                                 D2D1_INTERPOLATION_MODE_LINEAR,
                                 Some(&src),
                                 None,
@@ -3099,16 +2831,28 @@ impl ViewerRenderer {
                     }
                 }
 
-                if item.is_current {
-                    self.brush
-                        .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.88], item_alpha));
-                    self.d2d_ctx
-                        .DrawRectangle(&to_d2d_rect(draw_rect), &self.brush, 1.75, None);
-                } else if hover_k > 0.02 {
-                    self.brush
-                        .SetColor(&color_alpha([0.94, 0.96, 1.0, 0.65 * hover_k], item_alpha));
-                    self.d2d_ctx
-                        .DrawRectangle(&to_d2d_rect(draw_rect), &self.brush, 1.25, None);
+                if item.is_current || hover_k > 0.02 {
+                    let (pad, stroke, opacity) = if item.is_current {
+                        (0.0, 1.6, 0.98)
+                    } else {
+                        (0.0, 1.0, 0.66 * hover_k)
+                    };
+                    self.brush.SetColor(&color_alpha([1.0, 1.0, 1.0, opacity], item_alpha));
+                    self.d2d_ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: draw_rect.left - pad,
+                                top: draw_rect.top - pad,
+                                right: draw_rect.right + pad,
+                                bottom: draw_rect.bottom + pad,
+                            },
+                            radiusX: 3.0,
+                            radiusY: 3.0,
+                        },
+                        &self.brush,
+                        stroke,
+                        None,
+                    );
                 }
             }
 
@@ -3140,151 +2884,109 @@ impl ViewerRenderer {
         let cx = btn.rect.center_x();
         let cy = btn.rect.center_y();
 
-        // 1. 正中央 44 DIP 立体无黑框水晶播放球（悬停微弹发光，无内缩灰环）
         if btn.emphasized_circle {
-            let h = params.play_hover_anim.clamp(0.0, 1.0);
-            let r = btn.rect.width() * 0.5 * (1.0 + 0.055 * h);
-
-            // 1a. 柔和多层立体环境投影（自然浮压在左右双翼金属银箭之上）
-            for (exp, y_off, a) in [(4.2f32, 1.8f32, 0.24f32), (1.8, 0.9, 0.42)] {
-                self.brush
-                    .SetColor(&color_alpha([0.0, 0.0, 0.0, a], alpha));
+            let hover = params.play_hover_anim.clamp(0.0, 1.0);
+            let r = btn.rect.width() * 0.5 * (1.0 + 0.05 * hover);
+            let ball = D2D1_ELLIPSE { point: p2(cx, cy), radiusX: r, radiusY: r };
+            for (spread, a) in [(3.0, 0.20), (1.4, 0.48)] {
+                self.brush.SetColor(&color_alpha([0.0, 0.0, 0.0, a], alpha));
                 self.d2d_ctx.FillEllipse(
                     &D2D1_ELLIPSE {
-                        point: p2(cx, cy + y_off),
-                        radiusX: r + exp,
-                        radiusY: r + exp,
+                        point: p2(cx, cy + 1.0),
+                        radiusX: r + spread,
+                        radiusY: r + spread,
                     },
                     &self.brush,
                 );
             }
-
-            // 1b. 球体金属水晶双层渐变基底（顶部清透银白 -> 地平线深邃枪灰 -> 底沿柔和环境反光）
-            let lift = 0.09 * h;
-            let sphere_stops: [(f32, [f32; 4]); 6] = [
-                (0.00, [0.80 + lift, 0.82 + lift, 0.85 + lift, 0.99]),
-                (0.30, [0.62 + lift, 0.64 + lift, 0.67 + lift, 0.99]),
-                (0.45, [0.26 + lift, 0.28 + lift, 0.31 + lift, 0.99]),
-                (0.72, [0.33 + lift, 0.35 + lift, 0.39 + lift, 0.99]),
-                (0.90, [0.54 + lift, 0.56 + lift, 0.60 + lift, 0.99]),
-                (1.00, [0.74 + lift, 0.76 + lift, 0.80 + lift, 0.99]),
-            ];
-            if let Some(sgrad) = self.make_linear_gradient(
-                p2(cx, cy - r),
-                p2(cx, cy + r),
-                &sphere_stops,
-                alpha,
-            ) {
-                self.d2d_ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: p2(cx, cy),
-                        radiusX: r,
-                        radiusY: r,
-                    },
-                    &sgrad,
-                );
-            }
-
-            // 1c. 紧贴球顶的无断层柔弧水晶玻璃高光冠（复用预烘焙单位球冠几何体，0 帧内路径分配）
-            if let Some(cap) = self.geoms.crystal_cap_unit.as_ref() {
-                let cap_stops: [(f32, [f32; 4]); 3] = [
-                    (0.0, [1.0, 1.0, 1.0, 0.74 + 0.14 * h]),
-                    (0.58, [0.95, 0.97, 1.0, 0.44 + 0.12 * h]),
-                    (1.0, [0.90, 0.92, 0.96, 0.16 + 0.08 * h]),
-                ];
-                let cap_r = (r - 0.6).max(1.0);
-                if let Some(cgrad) = self.make_linear_gradient(
-                    p2(0.0, -1.0),
-                    p2(0.0, -2.0 / cap_r),
-                    &cap_stops,
-                    alpha,
-                ) {
-                    let mut prev_mat = Matrix3x2::identity();
-                    self.d2d_ctx.GetTransform(&mut prev_mat);
-                    let mat = matrix_scale(cap_r, cap_r) * Matrix3x2::translation(cx, cy) * prev_mat;
-                    self.d2d_ctx.SetTransform(&mat);
-                    self.d2d_ctx.FillGeometry(cap, &cgrad, None);
-                    self.d2d_ctx.SetTransform(&prev_mat);
-                }
-            }
-
-            // 1d. 球缘细腻银白微光边（告别生硬死黑框！）
-            self.brush
-                .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.46 + 0.24 * h], alpha));
-            self.d2d_ctx.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: p2(cx, cy),
-                    radiusX: r - 0.5,
-                    radiusY: r - 0.5,
-                },
-                &self.brush,
-                1.05,
-                None,
-            );
-
-            // 1e. 光学居中纯白立体播放三角 ▶
-            let tri_r = 8.2 * (1.0 + 0.04 * h);
-            self.brush
-                .SetColor(&color_alpha([0.0, 0.0, 0.0, 0.42], alpha));
-            self.draw_play_triangle(cx + 1.5, cy + 1.1, tri_r);
-            self.brush
-                .SetColor(&color_alpha([1.0, 1.0, 1.0, 1.0], alpha));
-            self.draw_play_triangle(cx + 1.5, cy, tri_r);
-            return;
-        }
-
-        // 2. 中央左右双翼拉丝金属导航大箭头
-        if matches!(btn.action, ToolbarAction::PrevImage | ToolbarAction::NextImage) {
-            let dir = if btn.action == ToolbarAction::NextImage {
-                1.0f32
+            if let Some(body) = &self.sphere_brush {
+                body.SetStartPoint(p2(cx, cy - r));
+                body.SetEndPoint(p2(cx, cy + r));
+                body.SetOpacity(alpha);
+                self.d2d_ctx.FillEllipse(&ball, body);
             } else {
-                -1.0f32
-            };
-            let pod_cx = params.layout.center_pod_rect.center_x();
-            self.draw_metallic_wing_arrow(pod_cx, cy, dir, is_hover, alpha);
+                self.brush.SetColor(&color_alpha([0.28, 0.32, 0.38, 1.0], alpha));
+                self.d2d_ctx.FillEllipse(&ball, &self.brush);
+            }
+            if let (Some(cap), Some(gloss)) = (&self.geoms.crystal_cap_unit, &self.cap_brush) {
+                gloss.SetStartPoint(p2(0.0, -1.0));
+                gloss.SetEndPoint(p2(0.0, -0.10));
+                gloss.SetOpacity(alpha * (0.82 + 0.18 * hover));
+                let mut prev = Matrix3x2::identity();
+                self.d2d_ctx.GetTransform(&mut prev);
+                let scale = r - 1.0;
+                self.d2d_ctx.SetTransform(
+                    &(matrix_scale(scale, scale) * Matrix3x2::translation(cx, cy) * prev),
+                );
+                self.d2d_ctx.FillGeometry(cap, gloss, None);
+                self.d2d_ctx.SetTransform(&prev);
+            }
+            self.brush.SetColor(&color_alpha([0.94, 0.97, 1.0, 0.66 + hover * 0.32], alpha));
+            self.d2d_ctx.DrawEllipse(&ball, &self.brush, 1.0, None);
+            self.brush.SetColor(&color_alpha([0.0, 0.0, 0.0, 0.50], alpha));
+            self.draw_play_triangle(cx + 1.0, cy + 1.2, r * 0.40);
+            self.brush.SetColor(&color_alpha([1.0; 4], alpha));
+            self.draw_play_triangle(cx + 1.0, cy, r * 0.40);
             return;
         }
 
-        // 3. 对称圆角玻璃金属功能按钮（+ / - / 1:1 / ↺ / ↻ / 水平翻转 / 垂直翻转）
-        let inset = 0.75f32;
-        let brr = D2D1_ROUNDED_RECT {
+        if matches!(btn.action, ToolbarAction::PrevImage | ToolbarAction::NextImage) {
+            let wing = if btn.action == ToolbarAction::PrevImage {
+                &self.geoms.wing_left
+            } else {
+                &self.geoms.wing_right
+            };
+            if let Some(geom) = wing {
+                let mut prev = Matrix3x2::identity();
+                self.d2d_ctx.GetTransform(&mut prev);
+                let x = params.layout.center_pod_rect.center_x();
+                self.d2d_ctx.SetTransform(&(Matrix3x2::translation(x, cy) * prev));
+                self.brush.SetColor(&color_alpha([0.02, 0.025, 0.03, 0.65], alpha));
+                self.d2d_ctx.DrawGeometry(geom, &self.brush, 2.0, &self.stroke_round);
+                if let Some(metal) = &self.wing_brush {
+                    metal.SetStartPoint(p2(0.0, -14.8));
+                    metal.SetEndPoint(p2(0.0, 14.8));
+                    metal.SetOpacity(alpha);
+                    self.d2d_ctx.FillGeometry(geom, metal, None);
+                }
+                if is_hover || self.wing_brush.is_none() {
+                    self.brush.SetColor(&color_alpha([1.0; 4], alpha * 0.65));
+                    self.d2d_ctx.FillGeometry(geom, &self.brush, None);
+                }
+                self.d2d_ctx.SetTransform(&prev);
+            }
+            return;
+        }
+
+        let key = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: btn.rect.left + inset,
-                top: btn.rect.top + inset,
-                right: btn.rect.right - inset,
-                bottom: btn.rect.bottom - inset,
+                left: btn.rect.left + 0.5,
+                top: btn.rect.top + 0.5,
+                right: btn.rect.right - 0.5,
+                bottom: btn.rect.bottom - 0.5,
             },
-            radiusX: 5.5,
-            radiusY: 5.5,
+            radiusX: 6.0,
+            radiusY: 6.0,
         };
-
-        let fill_col = if btn.active {
-            [0.21, 0.23, 0.27, 0.94]
-        } else if is_hover {
-            [0.17, 0.18, 0.21, 0.93]
+        if let Some(glass) = &self.key_brush {
+            glass.SetStartPoint(p2(cx, btn.rect.top));
+            glass.SetEndPoint(p2(cx, btn.rect.bottom));
+            glass.SetOpacity(alpha);
+            self.d2d_ctx.FillRoundedRectangle(&key, glass);
         } else {
-            [0.075, 0.078, 0.085, 0.88]
-        };
-        self.brush.SetColor(&color_alpha(fill_col, alpha));
-        self.d2d_ctx.FillRoundedRectangle(&brr, &self.brush);
-
-        let border_col = if btn.active {
-            [0.86, 0.89, 0.95, 0.92]
-        } else if is_hover {
-            [0.78, 0.80, 0.85, 0.88]
-        } else {
-            [0.48, 0.50, 0.53, 0.64]
-        };
-        self.brush.SetColor(&color_alpha(border_col, alpha));
-        self.d2d_ctx
-            .DrawRoundedRectangle(&brr, &self.brush, 1.65, None);
-
-        let icon_color = if btn.active || is_hover {
-            [0.99, 0.99, 1.0, 1.0]
-        } else {
-            [0.76, 0.78, 0.81, 0.98]
-        };
-        self.brush.SetColor(&color_alpha(icon_color, alpha));
+            self.brush.SetColor(&color_alpha(COLOR_PANEL_BG, alpha));
+            self.d2d_ctx.FillRoundedRectangle(&key, &self.brush);
+        }
+        if btn.active || is_hover {
+            let tint = if btn.active { [0.43, 0.69, 1.0, 0.32] } else { [1.0, 1.0, 1.0, 0.14] };
+            self.brush.SetColor(&color_alpha(tint, alpha));
+            self.d2d_ctx.FillRoundedRectangle(&key, &self.brush);
+        }
+        let edge = if is_hover || btn.active { 0.76 } else { 0.33 };
+        self.brush.SetColor(&color_alpha([0.86, 0.90, 0.96, edge], alpha));
+        self.d2d_ctx.DrawRoundedRectangle(&key, &self.brush, 1.0, None);
+        let icon = if is_hover || btn.active { [1.0; 4] } else { [0.85, 0.88, 0.92, 1.0] };
+        self.brush.SetColor(&color_alpha(icon, alpha));
         self.draw_vector_icon(btn.action, btn.rect, btn.active, params.anim_speed, alpha);
 
         // 自动识别到 360° 全景图时的克制微光提示圆点（提醒用户可一键切换全景沉浸模式）
@@ -3310,55 +3012,6 @@ impl ViewerRenderer {
                 &self.brush,
             );
         }
-    }
-
-    unsafe fn draw_metallic_wing_arrow(
-        &self,
-        pod_cx: f32,
-        cy: f32,
-        dir: f32,
-        is_hover: bool,
-        alpha: f32,
-    ) {
-        let geom = if dir >= 0.0 {
-            self.geoms.wing_right.as_ref()
-        } else {
-            self.geoms.wing_left.as_ref()
-        };
-        let Some(geom) = geom else {
-            return;
-        };
-
-        let lift = if is_hover { 0.13f32 } else { 0.0 };
-        let arrow_stops: [(f32, [f32; 4]); 5] = [
-            (0.00, [0.78 + lift, 0.80 + lift, 0.83 + lift, 0.96]),
-            (0.32, [0.55 + lift, 0.57 + lift, 0.60 + lift, 0.96]),
-            (0.55, [0.46 + lift, 0.48 + lift, 0.51 + lift, 0.96]),
-            (0.74, [0.52 + lift, 0.54 + lift, 0.57 + lift, 0.96]),
-            (1.00, [0.76 + lift, 0.78 + lift, 0.81 + lift, 0.96]),
-        ];
-        let mut prev_mat = Matrix3x2::identity();
-        self.d2d_ctx.GetTransform(&mut prev_mat);
-        self.d2d_ctx
-            .SetTransform(&(Matrix3x2::translation(pod_cx, cy) * prev_mat));
-        if let Some(agrad) = self.make_linear_gradient(
-            p2(0.0, -14.8),
-            p2(0.0, 14.8),
-            &arrow_stops,
-            alpha,
-        ) {
-            self.d2d_ctx.FillGeometry(geom, &agrad, None);
-        }
-
-        let edge_col = if is_hover {
-            [0.95, 0.97, 1.0, 0.45]
-        } else {
-            [0.16, 0.17, 0.19, 0.58]
-        };
-        self.brush.SetColor(&color_alpha(edge_col, alpha));
-        self.d2d_ctx
-            .DrawGeometry(geom, &self.brush, 1.0, &self.stroke_miter);
-        self.d2d_ctx.SetTransform(&prev_mat);
     }
 
     unsafe fn draw_anim_bar(&self, params: &RenderFrameParams<'_>, alpha: f32) {
@@ -3481,7 +3134,7 @@ impl ViewerRenderer {
             .SetTransform(&(Matrix3x2::translation(cx, cy) * prev_mat));
         if let Some(a) = arc {
             self.d2d_ctx
-                .DrawGeometry(a, &self.brush, 2.2, &self.stroke_flat);
+                .DrawGeometry(a, &self.brush, 1.7, &self.stroke_flat);
         }
         if let Some(h) = head {
             self.d2d_ctx.FillGeometry(h, &self.brush, None);
@@ -3581,48 +3234,15 @@ impl ViewerRenderer {
         let cy = rc.center_y();
         let sw = 1.85f32;
         match action {
-            ToolbarAction::ZoomOut => {
-                self.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - 3.0,
-                            top: cy - 0.95,
-                            right: cx + 3.0,
-                            bottom: cy + 1.15,
-                        },
-                        radiusX: 0.4,
-                        radiusY: 0.4,
-                    },
-                    &self.brush,
+            ToolbarAction::ZoomIn | ToolbarAction::ZoomOut => {
+                self.d2d_ctx.DrawLine(
+                    p2(cx - 5.5, cy), p2(cx + 5.5, cy), &self.brush, sw, &self.stroke_round,
                 );
-            }
-            ToolbarAction::ZoomIn => {
-                self.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - 4.0,
-                            top: cy - 1.0,
-                            right: cx + 4.0,
-                            bottom: cy + 1.0,
-                        },
-                        radiusX: 0.4,
-                        radiusY: 0.4,
-                    },
-                    &self.brush,
-                );
-                self.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - 1.0,
-                            top: cy - 4.0,
-                            right: cx + 1.0,
-                            bottom: cy + 4.0,
-                        },
-                        radiusX: 0.4,
-                        radiusY: 0.4,
-                    },
-                    &self.brush,
-                );
+                if action == ToolbarAction::ZoomIn {
+                    self.d2d_ctx.DrawLine(
+                        p2(cx, cy - 5.5), p2(cx, cy + 5.5), &self.brush, sw, &self.stroke_round,
+                    );
+                }
             }
             ToolbarAction::ToggleActualSize => {
                 let w = to_wide("1:1");
@@ -3652,7 +3272,7 @@ impl ViewerRenderer {
             }
             ToolbarAction::TogglePanorama => {
                 // 极简高精矢量经纬球面图标（外球环 + 中心经线椭圆 + 赤道纬线）
-                let r = 5.6f32;
+                let r = 6.9f32;
                 self.d2d_ctx.DrawEllipse(
                     &D2D1_ELLIPSE {
                         point: p2(cx, cy),
@@ -4554,8 +4174,8 @@ unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
     let wing_left = make_wing(-1.0);
     let wing_right = make_wing(1.0);
 
-    let r = 4.0f32;
-    let oy = 2.0f32;
+    let r = 5.5f32;
+    let oy = 1.5f32;
     let a0_ccw = 162.0f32.to_radians();
     let a0_cw = 18.0f32.to_radians();
     let a1 = 270.0f32.to_radians();
@@ -4681,7 +4301,19 @@ mod tests {
     }
 
     #[test]
-    fn opaque_image_renders_tight_gaussian_shadow_with_zero_white_border() {
+    fn filmstrip_crops_symmetrically_without_stretching_pixels() {
+        let slot = RectF::new(0.0, 0.0, 44.0, 51.0);
+        for (w, h) in [(9.0, 16.0), (16.0, 9.0), (3.0, 4.0), (1.0, 1.0), (6.0, 1.0)] {
+            let src = thumbnail_source(w, h, slot);
+            let ratio = (src.right - src.left) / (src.bottom - src.top);
+            assert!((ratio - slot.width() / slot.height()).abs() < 0.001);
+            assert!((src.left + src.right - w).abs() < 0.001);
+            assert!((src.top + src.bottom - h).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn overlay_shadow_and_slideshow_dissolve_preserve_image_brightness() {
         let view_w = 640u32;
         let view_h = 480u32;
         let mut renderer = ViewerRenderer::new_offscreen(view_w, view_h, 96.0, ViewerLanguage::ZhCN)
@@ -4715,7 +4347,7 @@ mod tests {
 
         let open_at = Instant::now();
         let pano_cam = PanoramaCamera::new();
-        let params = RenderFrameParams {
+        let mut params = RenderFrameParams {
             now: open_at + Duration::from_secs(2),
             open_started_at: open_at,
             lang: ViewerLanguage::ZhCN,
@@ -4784,6 +4416,83 @@ mod tests {
             shadow_luma < bg_luma,
             "图片外缘 2px 应存在柔和边缘阴影压暗，shadow_luma={shadow_luma} vs bg_luma={bg_luma}"
         );
+
+        // 靠近屏幕角落处只提亮，× 保持白色，圆弧外不受悬停影响。
+        let sample = |frame: &ImageFrame, dx: u32, y: u32| {
+            let i = ((y * view_w + view_w - 1 - dx) * 4) as usize;
+            [frame.bgra_premul[i], frame.bgra_premul[i + 1], frame.bgra_premul[i + 2]]
+        };
+        let idle = sample(&fb, 5, 5);
+        assert!(idle.iter().all(|&v| u32::from(v) < bg_luma));
+        assert!(sample(&fb, 14, 15).iter().all(|&v| v > 220));
+        for h in [0.5, 1.0] {
+            params.close_hover_anim = h;
+            renderer.render(&params).unwrap();
+            let hovered = renderer.readback_offscreen_frame().unwrap();
+            for (new, old) in sample(&hovered, 5, 5).into_iter().zip(idle) {
+                assert!((new as f32 - old as f32 - 14.0 * h).abs() <= 2.0);
+            }
+            assert_eq!(sample(&hovered, 41, 2), sample(&fb, 41, 2));
+        }
+        params.close_hover_anim = 0.0;
+
+        // 两个姿态覆盖同一块纯色区域。逐帧取样，检查进场首帧和中点没有亮度凹陷。
+        params.is_slideshow = true;
+        params.slideshow_portal = Some(SlideshowPortalSnapshot {
+            zoom: cam.zoom * 0.75, pan_x: cam.pan_x, pan_y: cam.pan_y,
+            rotation_deg: 0.0, flip_x: 1.0, flip_y: 1.0,
+        });
+        let center = ((mid_y * view_w + view_w / 2) * 4) as usize;
+        let render_at = |renderer: &mut ViewerRenderer, params: &mut RenderFrameParams<'_>, t| {
+            params.cinema_dim = t;
+            renderer.render(params).unwrap();
+            renderer.readback_offscreen_frame().unwrap()
+        };
+        let before = render_at(&mut renderer, &mut params, 0.0);
+        // 点击后底栏立即隐藏，直至放映结束。
+        let bottom = ((view_h - 15) * view_w * 4 + 32 * 4) as usize;
+        assert!(before.bgra_premul[bottom].abs_diff(bg_b) <= 2);
+        let after = render_at(&mut renderer, &mut params, 1.0);
+        // 这两个点都落在全屏图内、原图外。若误改为连续缩放，会先后被边缘扫过。
+        for offset in [82, 95] {
+            let pixel = center + offset * 4;
+            assert!(before.bgra_premul[pixel] < 120);
+            assert!(after.bgra_premul[pixel].abs_diff(180) <= 2);
+        }
+        for t in [0.25, 0.5, 0.75] {
+            let frame = render_at(&mut renderer, &mut params, t);
+            for offset in [0, 82, 95, 150] {
+                let pixel = center + offset * 4;
+                let expected = before.bgra_premul[pixel] as f32 * (1.0 - t)
+                    + after.bgra_premul[pixel] as f32 * t;
+                assert!(
+                    (frame.bgra_premul[pixel] as f32 - expected).abs() <= 2.0,
+                    "场景叠化异常 t={t} offset={offset}"
+                );
+            }
+        }
+        params.cinema_dim = 1.0;
+        params.slideshow_portal = None;
+        renderer.render(&params).unwrap();
+        let settled = renderer.readback_offscreen_frame().unwrap();
+        for offset in [0, 82, 95, 150] {
+            let pixel = center + offset * 4;
+            assert!(settled.bgra_premul[pixel].abs_diff(after.bgra_premul[pixel]) <= 2);
+        }
+        renderer.capture_outgoing_for_slide(&cam, &img);
+        params.slide_is_crossfade = true;
+        params.slide_dir = 1.0;
+        params.slide_progress = 0.5;
+        params.image = None;
+        renderer.render(&params).unwrap();
+        let waiting = renderer.readback_offscreen_frame().unwrap();
+        assert!(waiting.bgra_premul[center].abs_diff(180) <= 2);
+        let next = solid_opaque_image(200, 200, 40, 50, 230);
+        params.image = Some(&next);
+        renderer.render(&params).unwrap();
+        let blended = renderer.readback_offscreen_frame().unwrap();
+        assert!(blended.bgra_premul[center].abs_diff(110) <= 2);
+        assert!(blended.bgra_premul[center + 2].abs_diff(130) <= 2);
     }
 
     #[test]

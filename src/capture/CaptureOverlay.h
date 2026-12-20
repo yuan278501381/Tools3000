@@ -91,6 +91,8 @@ private:
     HWND m_prevForegroundHwnd = nullptr;
     bool m_prevForegroundWasFullscreen = false;
     int m_focusRetryCount = 0;
+    bool m_shellDismissEscapeSent = false;
+    uint64_t m_suppressSyntheticEscUntilTick = 0;
     HINSTANCE m_hInstance = nullptr;
 
     CaptureState m_state;

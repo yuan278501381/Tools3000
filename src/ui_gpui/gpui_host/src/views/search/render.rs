@@ -351,6 +351,7 @@ impl Render for SearchAppView {
                 this.handle_result_order_drag_move(ev, cx);
                 this.handle_home_section_drag_move(ev, cx);
                 this.handle_pinned_item_card_drag_move(ev, cx);
+                this.handle_pinned_category_drag_move(ev, cx);
                 this.handle_vscroll_drag_move(ev, cx);
                 this.handle_hscroll_drag_move(ev, cx);
             }))
@@ -363,6 +364,7 @@ impl Render for SearchAppView {
                     this.finish_result_order_drag(cx);
                     this.finish_home_section_drag(cx);
                     this.finish_pinned_item_card_drag(cx);
+                    this.finish_pinned_category_drag(cx);
                     this.finish_vscroll_drag(cx);
                     this.finish_hscroll_drag(cx);
                 }),
@@ -376,6 +378,7 @@ impl Render for SearchAppView {
                     this.finish_result_order_drag(cx);
                     this.finish_home_section_drag(cx);
                     this.finish_pinned_item_card_drag(cx);
+                    this.finish_pinned_category_drag(cx);
                     this.finish_vscroll_drag(cx);
                     this.finish_hscroll_drag(cx);
                 }),
@@ -1707,6 +1710,9 @@ impl Render for SearchAppView {
             .when_some(self.pinned_item_ctx_menu.clone(), |root, menu| {
                 root.child(self.render_pinned_item_context_menu(&menu, pal, cx))
             })
+            .when_some(self.pinned_category_ctx_menu.clone(), |root, menu| {
+                root.child(self.render_pinned_category_context_menu(&menu, pal, cx))
+            })
             .when_some(self.column_menu.clone(), |root, menu| {
                 root.child(self.render_column_menu_overlay(&menu, vp_h, pal, cx))
             })
@@ -1733,6 +1739,9 @@ impl Render for SearchAppView {
             })
             .when_some(self.pinned_item_editor_modal.clone(), |root, modal| {
                 root.child(self.render_pinned_item_editor_modal(&modal, pal, cx))
+            })
+            .when_some(self.pinned_category_modal.clone(), |root, modal| {
+                root.child(self.render_pinned_category_modal(&modal, pal, cx))
             })
             .when_some(self.column_manager_modal.clone(), |root, modal| {
                 root.child(self.render_column_manager_modal(&modal, pal, cx))

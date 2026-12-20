@@ -239,6 +239,7 @@ public:
     /// 获取全栈统一视觉 UI 缩放倍率（= 物理 DPI 缩放 * 用户界面缩放乘数，供全部原生 D2D 工具栏/菜单/HUD 消费）
     static float getUiScale(HWND hwnd = nullptr);
     static float getUiScaleForMonitor(HMONITOR monitor);
+    static float getUiScaleForDpi(unsigned dpi, HMONITOR monitor = nullptr);
     static float getUiScaleAtPoint(POINT screenPt);
 
     /// 零隐私防截策略 (Zero WDA_EXCLUDEFROMCAPTURE)：

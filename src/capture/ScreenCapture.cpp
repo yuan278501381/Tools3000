@@ -188,7 +188,7 @@ struct ScreenCapture::DelayedCaptureController {
         POINT cursor{};
         GetCursorPos(&cursor);
         HMONITOR hMon = tools3000::core::dpi::monitorAtPoint(cursor);
-        dpiScale = tools3000::core::dpi::scaleForMonitor(hMon);
+        dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(hMon);
         const RECT work = tools3000::core::dpi::workArea(hMon);
 
         winWidth = tools3000::core::dpi::scaleMetric(232, dpiScale);

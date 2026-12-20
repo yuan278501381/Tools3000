@@ -427,6 +427,7 @@ set(UI_OBJECT_SOURCES
     src/ui/SpotlightOverlayRenderer.cpp
     src/ui/ScreenAnnotatorOverlay.cpp
     src/ui/ScreenAnnotatorTextRenderer.cpp
+    src/ui/ScreenAnnotatorZoomBridge.cpp
     src/ui/QuickLookPreviewHost.cpp
     src/ui/TodoReminderService.cpp
     src/tray/TrayIcon.cpp
@@ -508,6 +509,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/CaptureRenderer.cpp
     src/capture/CaptureRendererHud.cpp
     src/capture/CaptureCollageRenderer.cpp
+    src/capture/CollageEditorWindow.cpp
     src/capture/CaptureRendererMarkup.cpp
     src/capture/CaptureRendererToolbar.cpp
     src/capture/PinGroupBarOverlay.cpp

@@ -32,7 +32,9 @@
 
 namespace tools3000::search {
 
-inline constexpr std::size_t kMaxPinnedLaunchItems = 48u;
+inline constexpr std::size_t kMaxPinnedLaunchItems = 200u;
+inline constexpr std::size_t kMaxPinnedCategories = 24u;
+inline constexpr std::size_t kMaxPinnedCategoryNameBytes = 48u;
 inline constexpr std::size_t kMaxPinnedKeywordsPerItem = 8u;
 inline constexpr std::size_t kMaxPinnedTitleBytes = 128u;
 inline constexpr std::size_t kMaxPinnedArgsBytes = 512u;
@@ -231,7 +233,73 @@ inline std::vector<std::string> normalizeHomeSectionOrder(const nlohmann::json& 
     return out;
 }
 
-/// 规整并去重 `/search/pinnedItems` 数组（上限 48 条），确保字段干净、跨端同构。
+inline std::string normalizePinnedSortMode(std::string_view raw) {
+    const std::string low = pinned_detail::toLowerAsciiCopy(pinned_detail::trimAsciiSv(raw));
+    return (low == "frequency") ? std::string("frequency") : std::string("manual");
+}
+
+inline std::string sanitizeCategoryColorHex(std::string_view raw) {
+    const std::string_view sv = pinned_detail::trimAsciiSv(raw);
+    if (sv.size() == 7 && sv[0] == '#') {
+        bool ok = true;
+        for (std::size_t i = 1; i < 7; ++i) {
+            if (!std::isxdigit(static_cast<unsigned char>(sv[i]))) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return std::string(sv);
+    }
+    return {};
+}
+
+/// 规整并去重 `/search/pinnedCategories` 自定义分类数组（上限 24 个）
+inline nlohmann::json sanitizePinnedCategoriesJson(
+    const nlohmann::json& raw,
+    std::size_t maxCategories = kMaxPinnedCategories) {
+    nlohmann::json out = nlohmann::json::array();
+    if (!raw.is_array() || maxCategories == 0) {
+        return out;
+    }
+    std::unordered_set<std::string> seenIds;
+    std::unordered_set<std::string> seenNames;
+    std::size_t seq = 1;
+    for (const auto& entry : raw) {
+        if (out.size() >= maxCategories) break;
+        if (!entry.is_object()) continue;
+        std::string name = entry.contains("name") && entry["name"].is_string()
+            ? std::string(pinned_detail::trimAsciiSv(entry["name"].get_ref<const std::string&>()))
+            : std::string{};
+        if (name.empty()) continue;
+        if (name.size() > kMaxPinnedCategoryNameBytes) {
+            name.resize(kMaxPinnedCategoryNameBytes);
+        }
+        const std::string nameKey = pinned_detail::toLowerAsciiCopy(name);
+        if (!seenNames.insert(nameKey).second) continue;
+
+        std::string id = entry.contains("id") && entry["id"].is_string()
+            ? std::string(pinned_detail::trimAsciiSv(entry["id"].get_ref<const std::string&>()))
+            : std::string{};
+        if (id.empty() || !seenIds.insert(id).second) {
+            do {
+                id = "pcat_" + std::to_string(seq++);
+            } while (!seenIds.insert(id).second);
+        }
+
+        const std::string color = entry.contains("color") && entry["color"].is_string()
+            ? sanitizeCategoryColorHex(entry["color"].get_ref<const std::string&>())
+            : std::string{};
+
+        out.push_back({
+            {"id", std::move(id)},
+            {"name", std::move(name)},
+            {"color", color},
+        });
+    }
+    return out;
+}
+
+/// 规整并去重 `/search/pinnedItems` 数组（上限 200 条），确保字段干净、跨端同构。
 inline nlohmann::json sanitizePinnedItemsJson(
     const nlohmann::json& raw,
     std::size_t maxItems = kMaxPinnedLaunchItems) {
@@ -304,6 +372,24 @@ inline nlohmann::json sanitizePinnedItemsJson(
         }
 
         const bool showOnHome = item.value("showOnHome", true);
+        std::string categoryId = item.contains("categoryId") && item["categoryId"].is_string()
+            ? std::string(pinned_detail::trimAsciiSv(item["categoryId"].get_ref<const std::string&>()))
+            : std::string{};
+        if (categoryId.size() > 64u) {
+            categoryId.resize(64u);
+        }
+        auto readNonNegativeU64 = [&](const char* field) -> uint64_t {
+            if (!item.contains(field)) return 0ULL;
+            const auto& v = item[field];
+            if (v.is_number_unsigned()) return v.get<uint64_t>();
+            if (v.is_number_integer()) {
+                const int64_t n = v.get<int64_t>();
+                return n > 0 ? static_cast<uint64_t>(n) : 0ULL;
+            }
+            return 0ULL;
+        };
+        const uint64_t launchCount = readNonNegativeU64("launchCount");
+        const uint64_t lastLaunchedAt = readNonNegativeU64("lastLaunchedAt");
 
         out.push_back({
             {"id", std::move(id)},
@@ -314,6 +400,9 @@ inline nlohmann::json sanitizePinnedItemsJson(
             {"keywords", std::move(keywords)},
             {"showOnHome", showOnHome},
             {"isDirectory", effectiveDir},
+            {"categoryId", std::move(categoryId)},
+            {"launchCount", launchCount},
+            {"lastLaunchedAt", lastLaunchedAt},
         });
     }
     return out;

@@ -20,6 +20,7 @@
 #include "capture/ScreenCapture.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/CaptureOverlay.h"
+#include "capture/CollageEditorWindow.h"
 #include "capture/CaptureVectorIcons.h"
 #include "capture/FloatingGlassBar.h"
 #include "capture/TextAnnotationHelper.h"
@@ -1007,6 +1008,46 @@ void PinWindow::toggleHideAll() {
     LOG_INFO("所有贴图已{}", show ? "显示" : "隐藏");
 }
 
+std::vector<cv::Mat> PinWindow::collectVisiblePinImages() {
+    std::vector<cv::Mat> result;
+    result.reserve((std::min)(s_instances.size(), static_cast<size_t>(24)));
+    for (const auto& pin : s_instances) {
+        if (result.size() >= 24) break;
+        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindow(pin->m_hwnd)) continue;
+        if (s_activeGroupFilter != PinGroupConstants::kFilterAllGroups &&
+            pin->m_groupId != s_activeGroupFilter) {
+            continue;
+        }
+        const cv::Mat& img = pin->sourceImage();
+        if (!img.empty() && img.cols >= 2 && img.rows >= 2) {
+            result.push_back(img.clone());
+        }
+    }
+    return result;
+}
+
+void PinWindow::openCollageFromVisiblePins() {
+    auto imgs = collectVisiblePinImages();
+    if (imgs.size() >= 2) {
+        const auto initMode = (imgs.size() >= 4) ? CollageLayoutMode::Grid2 : CollageLayoutMode::Vertical;
+        CollageEditorWindow::instance().openWithImages(std::move(imgs), initMode);
+    } else {
+        const bool isZh = tools3000::core::isUiLanguageChinese();
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(isZh, L"至少需要 2 张贴图才能合并拼图", L"At least 2 pins are required for collage")});
+    }
+}
+
+bool PinWindow::matchesUndoCloseHotkey(WPARAM vk, bool ctrl, bool alt, bool shift) {
+    const auto hk = tools3000::core::HotkeyManager::instance().getHotkeyDef("Pin Undo Close");
+    if (!hk.has_value() || hk->isEmpty() || hk->isDoubleTap() || hk->virtualKey != static_cast<UINT>(vk)) {
+        return false;
+    }
+    const auto curMods = static_cast<tools3000::core::ModKey>(
+        (ctrl ? MOD_CONTROL : 0) | (alt ? MOD_ALT : 0) | (shift ? MOD_SHIFT : 0));
+    return hk->modifiers == curMods;
+}
+
 void PinWindow::arrangeAll(int groupFilter) {
     if (s_instances.empty()) return;
     s_allHidden = false;
@@ -1044,7 +1085,7 @@ void PinWindow::arrangeAll(int groupFilter) {
         ? MonitorFromWindow(anchorHwnd, MONITOR_DEFAULTTOPRIMARY)
         : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     const RECT wa = tools3000::core::dpi::workArea(mon);
-    const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(mon), 1.0f, 4.0f);
+    const float monScale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(mon), 1.0f, 4.0f);
 
     std::vector<PinGridItemInput> layoutInputs;
     layoutInputs.reserve(targets.size());
@@ -1125,7 +1166,7 @@ void PinWindow::refreshAllVisualsAndGroupBar() {
         if (pin->m_folded) {
             RECT curRc{};
             GetWindowRect(pin->m_hwnd, &curRc);
-            const float dpiScale = tools3000::core::dpi::scaleForWindow(pin->m_hwnd);
+            const float dpiScale = tools3000::core::WinUtils::getUiScale(pin->m_hwnd);
             pin->m_dpiScale = dpiScale;
             const SIZE foldSz = pin->computeFoldCapsuleSize(dpiScale);
             SetWindowPos(pin->m_hwnd, nullptr, curRc.left, curRc.top, foldSz.cx, foldSz.cy,
@@ -1690,7 +1731,7 @@ void PinWindow::updateWindowCornerRegion() {
     const int curH = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
 
     if (m_folded) {
-        const float dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+        const float dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
         tools3000::core::WinUtils::applyUniversalRoundedCorners(
             m_hwnd, curW, curH, PinFoldThumbnailPolicy::computeThumbCornerRadiusPx(dpiScale));
         return;
@@ -1956,7 +1997,7 @@ void PinWindow::renderCurrentZoomStageFrame() {
     frame.scale = static_cast<float>(m_zoomCurScale);
     frame.opacity = m_opacity;
     frame.cardCornerRadius = m_cardCornerRadius;
-    frame.dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+    frame.dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
     m_dpiScale = frame.dpiScale;
     frame.focused = m_focused;
     frame.clickThrough = m_clickThrough;
@@ -2083,7 +2124,7 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
     firstFrame.scale = m_scale;
     firstFrame.opacity = m_opacity;
     firstFrame.cardCornerRadius = m_cardCornerRadius;
-    firstFrame.dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+    firstFrame.dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
     m_dpiScale = firstFrame.dpiScale;
     firstFrame.focused = m_focused;
     firstFrame.clickThrough = m_clickThrough;
@@ -2859,7 +2900,7 @@ POINT PinWindow::calculateMagneticSnap(HWND currentHwnd, POINT targetPos, int cu
     POINT res = targetPos;
     const HMONITOR monitor = MonitorFromPoint(targetPos, MONITOR_DEFAULTTONEAREST);
     const RECT work = tools3000::core::dpi::workArea(monitor);
-    const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
+    const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
     const int snapDist = tools3000::core::dpi::scaleMetric(12, scale);
 
     // 1. 吸附到当前显示器工作区四边
@@ -2998,7 +3039,7 @@ std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
     POINT pt{};
     GetCursorPos(&pt);
     HMONITOR curMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-    const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(curMon), 1.0f, 3.5f);
+    const float monScale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(curMon), 1.0f, 3.5f);
 
     cv::Mat img;
     float cardCornerRadius = 0.0f;
@@ -4027,7 +4068,7 @@ bool PinWindow::initWindow(HINSTANCE hInstance, int x, int y, int w, int h) {
     if (!m_usePerPixelAlpha) {
         SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
     }
-    m_dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+    m_dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
     applySharpWindowCorners();
     syncImeState(true);
     PinFloatingBarWindow::instance().setCursorRestRescueCallback(&PinWindow::notifyCursorRestOnHwnd);

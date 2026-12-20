@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Weekday};
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -27,7 +27,7 @@ use tools3000_todo_engine::{
 };
 
 use crate::assets_icons::lucide_svg;
-use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
+use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, BTN_H_STANDARD, R_CARD, R_CONTROL};
 
@@ -644,13 +644,24 @@ impl TodoAppView {
                     ),
             )
             .child(flat_divider(pal))
-            // 详情滚动主体
+            // 详情滚动主体（末端 16px 专属滚动走廊 + RTL 自动翻转，杜绝贴边裁切）
             .child(
-                v_flex()
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .p(px(12.0))
-                    .gap(px(10.0))
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .id("todo-detail-scroll-body")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.detail_scroll_handle)
+                            .pt(px(12.0))
+                            .pb(px(12.0))
+                            .pl(px(if is_rtl() { 16.0 } else { 12.0 }))
+                            .pr(px(if is_rtl() { 12.0 } else { 16.0 }))
+                            .gap(px(10.0))
                     // 0. 顶置未解决异常与待定告警卡（仅存在未解决 Error/Pending 时展示）
                     .children(self.render_detail_unresolved_alerts(task, pal, cx))
                     // 1. 任务主体与强关联子步骤融合主卡（标题 + 紧贴其下的步骤拆解与「+ 添加步骤」）+ 快捷标记
@@ -1578,8 +1589,20 @@ impl TodoAppView {
                             })
                     })
                     // 6. 人机协同「来龙去脉与记账本」时间线卡片
-                    .child(self.render_detail_ledger_card(task, pal, cx))
-                    .overflow_y_scrollbar(),
+                    .child(self.render_detail_ledger_card(task, pal, cx)),
+                )
+                .child(
+                    div().absolute().inset_0().child(
+                        Scrollbar::vertical(&self.detail_scroll_handle)
+                            .id("todo-detail-scrollbar")
+                            .placement(if is_rtl() {
+                                ScrollbarPlacement::BottomLeft
+                            } else {
+                                ScrollbarPlacement::BottomRight
+                            })
+                            .viewport_from_layout(),
+                    ),
+                ),
             )
             // 精致固定底栏（始终完整呈现「创建日期 + 星期几 + 精确时间」与「更新日期 + 星期几 + 精确时间」+ 安全删除图标按钮）
             .child(flat_divider(pal))

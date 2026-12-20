@@ -90,7 +90,7 @@ void PinNotePopup::show(HWND ownerPinHwnd,
     m_onCommit = std::move(onCommit);
     m_closing = false;
     m_isChinese = tools3000::core::isUiLanguageChinese();
-    m_dpiScale = ownerPinHwnd ? tools3000::core::dpi::scaleForWindow(ownerPinHwnd) : 1.0f;
+    m_dpiScale = ownerPinHwnd ? tools3000::core::WinUtils::getUiScale(ownerPinHwnd) : 1.0f;
     if (m_dpiScale < 0.75f) m_dpiScale = 1.0f;
     applyThemeResources(m_dpiScale);
 

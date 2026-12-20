@@ -473,6 +473,7 @@ export function discoverStaticGateUnits(projectRoot) {
     ],
     'check-logger.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-trim-workingset.mjs': () => [...cppSourceFiles],
+    'check-dpi-scale-ssot.mjs': () => [...cppSourceFiles],
     'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
   };

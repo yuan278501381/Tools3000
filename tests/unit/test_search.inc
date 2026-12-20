@@ -9830,6 +9830,51 @@ TEST(ExplorerTypeToSearchPolicyTest, GuardsNonListControlsAndMapsStarterCharacte
     EXPECT_FALSE(evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA, ctx).shouldTrigger);
 }
 
+#include "search/SearchPinnedItems.h"
+
+TEST(SearchPinnedItemsCategoriesAndSortTest, Limit200CategoriesDedupAndSortNormalization) {
+    using namespace tools3000::search;
+
+    EXPECT_EQ(kMaxPinnedLaunchItems, 200u);
+    EXPECT_EQ(kMaxPinnedCategories, 24u);
+    EXPECT_EQ(normalizePinnedSortMode("frequency"), "frequency");
+    EXPECT_EQ(normalizePinnedSortMode(" FREQUENCY "), "frequency");
+    EXPECT_EQ(normalizePinnedSortMode("manual"), "manual");
+    EXPECT_EQ(normalizePinnedSortMode("unknown"), "manual");
+
+    nlohmann::json rawCats = nlohmann::json::array({
+        {{"id", "dev"}, {"name", "开发工具"}, {"color", "#3B82F6"}},
+        {{"id", "dup_name"}, {"name", "开发工具"}, {"color", "#EF4444"}},
+        {{"id", ""}, {"name", "日常办公"}, {"color", "not-hex"}},
+        {{"id", "empty_name"}, {"name", "   "}, {"color", "#10B981"}},
+    });
+    const auto cleanCats = sanitizePinnedCategoriesJson(rawCats);
+    ASSERT_EQ(cleanCats.size(), 2u);
+    EXPECT_EQ(cleanCats[0]["id"], "dev");
+    EXPECT_EQ(cleanCats[0]["color"], "#3B82F6");
+    EXPECT_EQ(cleanCats[1]["name"], "日常办公");
+    EXPECT_FALSE(cleanCats[1]["id"].get<std::string>().empty());
+    EXPECT_EQ(cleanCats[1]["color"], "");
+
+    // 验证最多容纳 200 条常用固定项，且保留 categoryId 与 launchCount 字段
+    nlohmann::json rawItems = nlohmann::json::array();
+    for (int i = 0; i < 210; ++i) {
+        rawItems.push_back({
+            {"id", "pin_" + std::to_string(i)},
+            {"title", "Tool " + std::to_string(i)},
+            {"target", "C:\\Apps\\Tool" + std::to_string(i) + ".exe"},
+            {"categoryId", (i % 2 == 0) ? "dev" : ""},
+            {"launchCount", i * 3},
+            {"lastLaunchedAt", 1700000000 + i},
+        });
+    }
+    const auto cleanItems = sanitizePinnedItemsJson(rawItems);
+    ASSERT_EQ(cleanItems.size(), 200u);
+    EXPECT_EQ(cleanItems[0]["categoryId"], "dev");
+    EXPECT_EQ(cleanItems[2]["launchCount"], 6);
+    EXPECT_EQ(cleanItems[2]["lastLaunchedAt"], 1700000002);
+}
+
 
 
 

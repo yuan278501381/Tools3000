@@ -1908,7 +1908,7 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
             if (!mon) mon = tools3000::core::dpi::activeMonitor();
             const float scale = mon
                 ? tools3000::core::WinUtils::getUiScaleForMonitor(mon)
-                : tools3000::core::dpi::scaleForDpi(msg.value("dpi", 96u));
+                : tools3000::core::WinUtils::getUiScaleForDpi(msg.value("dpi", 96u));
             if (right - left >= 300 && bottom - top >= 240) {
                 auto s = mgr.getSettings();
                 const int dipW = std::clamp(

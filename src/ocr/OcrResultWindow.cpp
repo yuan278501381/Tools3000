@@ -2,6 +2,7 @@
 #include "core/i18n/UiI18n.h"
 
 #include "OcrEngine.h"
+#include "OcrResultGeometryPolicy.h"
 #include "OcrResultStyle.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -455,9 +456,34 @@ bool OcrResultWindow::ensureSurface(int width, int height) {
     return true;
 }
 
-void OcrResultWindow::updatePlacement() {
+void OcrResultWindow::updatePlacement(bool isModeSwitch) {
     if (!m_hwnd || m_updatingPlacement) return;
     tools3000::core::ScopedFlagGuard placementGuard(m_updatingPlacement);
+
+    const bool visibleNow = (IsWindowVisible(m_hwnd) != FALSE);
+    if (isModeSwitch && visibleNow) {
+        // 窗内切换「原位 / 对照 / 文本」Tab：原地锁定坐标与尺寸，绝不跳动/缩窗/飘向右上角；
+        // 仅切入「对照」双栏且当前宽度过窄 (< 680 DIP) 时就地温和微扩。
+        RECT curRc{};
+        if (GetWindowRect(m_hwnd, &curRc)) {
+            HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+            if (!mon) mon = tools3000::core::dpi::activeMonitor();
+            const RECT workArea = tools3000::core::dpi::workArea(mon);
+            const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+            const int margin = tools3000::core::dpi::scaleMetric(OcrResultStyle::BaseScreenMargin, scale);
+            const RECT nextRc = OcrResultGeometryPolicy::resolveTabSwitchRect(
+                curRc, workArea, scale, margin, effectiveViewMode() == OcrViewMode::Split);
+            if (nextRc.left != curRc.left || nextRc.top != curRc.top ||
+                nextRc.right != curRc.right || nextRc.bottom != curRc.bottom) {
+                SetWindowPos(m_hwnd, HWND_TOPMOST,
+                             nextRc.left, nextRc.top,
+                             nextRc.right - nextRc.left, nextRc.bottom - nextRc.top,
+                             SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+        }
+        rebuildTextLayout();
+        return;
+    }
 
     HMONITOR monitor = nullptr;
     if (m_hasAnchorRect && m_anchorRect.right > m_anchorRect.left && m_anchorRect.bottom > m_anchorRect.top) {
@@ -470,9 +496,9 @@ void OcrResultWindow::updatePlacement() {
     if (workArea.right <= workArea.left || workArea.bottom <= workArea.top) {
         return;
     }
-    const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(monitor);
-    const float scale = tools3000::core::dpi::scaleForDpi(dpi);
-    SIZE size = OcrResultStyle::windowSizeForDpi(dpi);
+    const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
+    const unsigned effectiveScaledDpi = static_cast<unsigned>(std::lround(scale * 96.0f));
+    SIZE adaptiveSize = OcrResultStyle::windowSizeForDpi(effectiveScaledDpi);
     const int margin = tools3000::core::dpi::scaleMetric(
         OcrResultStyle::BaseScreenMargin, scale);
     const int availableWidth = (std::max)(
@@ -490,60 +516,32 @@ void OcrResultWindow::updatePlacement() {
         const int maxH = (std::min)(availableHeight, tools3000::core::dpi::scaleMetric(760, scale));
         const int desiredW = static_cast<int>(std::ceil(static_cast<float>(m_sourceImageBgra.cols) + padX));
         const int desiredH = static_cast<int>(std::ceil(static_cast<float>(m_sourceImageBgra.rows) + padY));
-        size.cx = std::clamp(desiredW, (std::min)(minW, maxW), (std::max)(1, maxW));
-        size.cy = std::clamp(desiredH, (std::min)(minH, maxH), (std::max)(1, maxH));
+        adaptiveSize.cx = std::clamp(desiredW, (std::min)(minW, maxW), (std::max)(1, maxW));
+        adaptiveSize.cy = std::clamp(desiredH, (std::min)(minH, maxH), (std::max)(1, maxH));
     } else if (hasWorkbenchImage() && effMode == OcrViewMode::Split) {
         const int targetW = tools3000::core::dpi::scaleMetric(920, scale);
         const int targetH = tools3000::core::dpi::scaleMetric(580, scale);
-        size.cx = (std::min)(availableWidth, targetW);
-        size.cy = (std::min)(availableHeight, targetH);
+        adaptiveSize.cx = (std::min)(availableWidth, targetW);
+        adaptiveSize.cy = (std::min)(availableHeight, targetH);
     } else {
-        size.cx = (std::min)(size.cx, static_cast<LONG>(availableWidth));
-        size.cy = (std::min)(size.cy, static_cast<LONG>(availableHeight));
+        adaptiveSize.cx = (std::min)(adaptiveSize.cx, static_cast<LONG>(availableWidth));
+        adaptiveSize.cy = (std::min)(adaptiveSize.cy, static_cast<LONG>(availableHeight));
     }
 
-    int x = workArea.left + (workArea.right - workArea.left - size.cx) / 2;
-    int y = workArea.top + (workArea.bottom - workArea.top - size.cy) / 2;
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool rememberSize = cfg.get<bool>(OcrResultGeometryPolicy::kRememberSizeKey, true);
+    const int savedW = cfg.get<int>(OcrResultGeometryPolicy::kSavedWidthDipKey, 0);
+    const int savedH = cfg.get<int>(OcrResultGeometryPolicy::kSavedHeightDipKey, 0);
 
-    if (m_hasAnchorRect && m_anchorRect.right > m_anchorRect.left && m_anchorRect.bottom > m_anchorRect.top) {
-        if (hasWorkbenchImage() && effMode != OcrViewMode::Text) {
-            // 原位工作台默认以截图选区中心就地展开并严守工作区边界，贴近原位视觉心智
-            const int anchorCx = (m_anchorRect.left + m_anchorRect.right) / 2;
-            const int anchorCy = (m_anchorRect.top + m_anchorRect.bottom) / 2;
-            const int minX = workArea.left + margin;
-            const int maxX = (std::max)(minX, static_cast<int>(workArea.right - margin - size.cx));
-            const int minY = workArea.top + margin;
-            const int maxY = (std::max)(minY, static_cast<int>(workArea.bottom - margin - size.cy));
-            x = std::clamp(anchorCx - static_cast<int>(size.cx) / 2, minX, maxX);
-            y = std::clamp(anchorCy - static_cast<int>(size.cy) / 2, minY, maxY);
-        } else {
-            const int gap = tools3000::core::dpi::scaleMetric(14, scale);
-            const int rightSpace = workArea.right - margin - m_anchorRect.right;
-            const int leftSpace = m_anchorRect.left - (workArea.left + margin);
-            if (rightSpace >= size.cx + gap) {
-                x = m_anchorRect.right + gap;
-                y = std::clamp(static_cast<int>(m_anchorRect.top),
-                               static_cast<int>(workArea.top + margin),
-                               static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
-            } else if (leftSpace >= size.cx + gap) {
-                x = m_anchorRect.left - gap - size.cx;
-                y = std::clamp(static_cast<int>(m_anchorRect.top),
-                               static_cast<int>(workArea.top + margin),
-                               static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
-            } else {
-                // 原图较宽时停靠在右侧工作区边缘，最大限度露出左侧原图区域便于双栏对照
-                x = (std::max)(static_cast<int>(workArea.left + margin),
-                               static_cast<int>(workArea.right - margin - size.cx));
-                y = std::clamp(static_cast<int>(m_anchorRect.top + gap),
-                               static_cast<int>(workArea.top + margin),
-                               static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
-            }
-        }
-    }
+    const RECT targetRc = OcrResultGeometryPolicy::resolveInitialWindowRect(
+        workArea, scale, margin, m_hasAnchorRect, m_anchorRect,
+        rememberSize, savedW, savedH, adaptiveSize, !hasWorkbenchImage());
 
     const bool dpiChanged = std::abs(m_scale - scale) > 0.001f;
     m_scale = scale;
-    SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, size.cx, size.cy,
+    SetWindowPos(m_hwnd, HWND_TOPMOST,
+                 targetRc.left, targetRc.top,
+                 targetRc.right - targetRc.left, targetRc.bottom - targetRc.top,
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     if (dpiChanged) createTextResources(scale);
     rebuildTextLayout();
@@ -2585,6 +2583,35 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             }
             return DefWindowProcW(hwnd, message, wParam, lParam);
         }
+        case WM_ENTERSIZEMOVE: {
+            RECT wr{};
+            if (GetWindowRect(hwnd, &wr)) {
+                self->m_resizeStartW = static_cast<int>(wr.right - wr.left);
+                self->m_resizeStartH = static_cast<int>(wr.bottom - wr.top);
+            }
+            return 0;
+        }
+        case WM_EXITSIZEMOVE: {
+            if (!self->m_updatingPlacement && !IsZoomed(hwnd)) {
+                auto& cfg = tools3000::core::ConfigManager::instance();
+                if (cfg.get<bool>(OcrResultGeometryPolicy::kRememberSizeKey, true)) {
+                    RECT wr{};
+                    if (GetWindowRect(hwnd, &wr)) {
+                        const int curW = static_cast<int>(wr.right - wr.left);
+                        const int curH = static_cast<int>(wr.bottom - wr.top);
+                        int dipW = 0, dipH = 0;
+                        if (OcrResultGeometryPolicy::computeUserResizedDipSize(
+                                self->m_resizeStartW, self->m_resizeStartH,
+                                curW, curH, self->m_scale, dipW, dipH)) {
+                            cfg.mergePatch(
+                                {{"ocr", {{"resultWindowWidthDip", dipW}, {"resultWindowHeightDip", dipH}}}},
+                                "/ocr");
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
         case WM_SIZE: {
             if (!self->m_updatingPlacement && wParam != SIZE_MINIMIZED) {
                 self->rebuildTextLayout();
@@ -2670,6 +2697,22 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 !self->m_lines.empty()) {
                 const TextPosition hitPos = self->hitTestTextPosition(point);
                 self->selectAndCopyWordAt(hitPos);
+                return 0;
+            }
+            // 双击标题栏空白处：一键恢复按内容自适应窗口尺寸（清除已记忆尺寸）
+            const float headerH = OcrResultStyle::BaseHeaderHeight * self->m_scale;
+            if (point.y >= 0 && static_cast<float>(point.y) < headerH &&
+                self->hitTestActionPill(point) < 0 &&
+                !contains(self->m_btnViewTabRects[0], point) &&
+                !contains(self->m_btnViewTabRects[1], point) &&
+                !contains(self->m_btnViewTabRects[2], point) &&
+                !contains(self->m_btnCanvasStyleRect, point) &&
+                !contains(self->m_btnTranslateRect, point) &&
+                !contains(self->m_btnPinRect, point) &&
+                !contains(self->m_btnMergeRect, point) &&
+                !contains(self->m_btnTopCloseRect, point) &&
+                !contains(self->m_statusBadgeRect, point)) {
+                self->resetSavedWindowSizeToAdaptive();
                 return 0;
             }
             return 0;
@@ -3476,7 +3519,8 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
         case WM_DPICHANGED: {
             // 跨不同缩放率显示器拖拽时严格遵循系统 lParam 建议矩形，绝不重调 updatePlacement() 飞回屏幕中央
             const unsigned newDpi = HIWORD(wParam);
-            const float newScale = tools3000::core::dpi::scaleForDpi(newDpi);
+            const float newScale = tools3000::core::WinUtils::getUiScaleForDpi(
+                newDpi, MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
             const bool scaleChanged = std::abs(self->m_scale - newScale) > 0.001f;
             self->m_scale = newScale;
             if (scaleChanged) {

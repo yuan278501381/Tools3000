@@ -57,6 +57,10 @@ public:
     static ViewportOrigin computeZoomViewportOrigin(
         double focusX, double focusY, float zoomLevel,
         int primaryW, int primaryH, const RECT& clampBounds) noexcept;
+    /// 根据 Magnification 全屏变换原点与当前倍率计算当前物理屏幕可见矩形（供放大态画图工具栏锚定）
+    static RECT computeZoomVisibleViewportRect(
+        int originX, int originY, float zoomLevel,
+        int primaryW, int primaryH) noexcept;
     static std::pair<double, double> applyCursorDeadzone(
         double currentCenterX, double currentCenterY,
         double cursorX, double cursorY,
@@ -83,6 +87,13 @@ public:
 
     /// 活跃静止态光标移动极速唤醒（零锁原子检查，消除 12ms 起步迟滞）
     void notifyCursorMoved() noexcept;
+
+    /// 落笔绘画/画圈期间临时锁定镜头不跟焦，抬笔即恢复平滑跟焦（Issue #164）
+    void setFollowCursorPaused(bool paused) noexcept;
+    bool isFollowCursorPaused() const noexcept;
+
+    /// 获取当前放大状态下物理屏幕可见逻辑视口与实时倍率（非放大态返回 false）
+    bool getCurrentVisibleViewport(RECT& outRect, float& outZoom) const noexcept;
 
     /// 当前是否处于推近/放大/拉回动画中（单次原子读，钩子热路径安全）
     bool isActive() const noexcept;
@@ -128,7 +139,13 @@ private:
     std::atomic<bool> m_immediateReset{false};
     std::atomic<bool> m_isSettled{false};
     std::atomic<bool> m_cursorMovedWake{false};
+    std::atomic<bool> m_followCursorPaused{false};
     std::atomic<uint8_t> m_phase{static_cast<uint8_t>(Phase::Idle)};
+
+    mutable std::mutex m_viewportMutex;
+    RECT m_visibleViewport{};
+    float m_visibleZoom = 1.0f;
+    bool m_hasVisibleViewport = false;
 
     CinemaZoomConfig m_config{};
     float m_configuredBaseZoom = 2.0f;

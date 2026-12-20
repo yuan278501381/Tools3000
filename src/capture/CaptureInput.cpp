@@ -21,6 +21,8 @@
 #include "capture/CaptureDetectionMotion.h"
 #include "capture/CaptureSelectionGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
+#include "capture/CaptureColorFormatter.h"
+#include "capture/MarkupPathGeometry.h"
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
@@ -65,66 +67,7 @@ float getTargetAspectRatio(AspectRatioPreset preset) {
 }
 
 std::string formatColorText(ColorFormatType type, int r, int g, int b) {
-    float rf = r / 255.0f, gf = g / 255.0f, bf = b / 255.0f;
-    float maxVal = std::max({rf, gf, bf}), minVal = std::min({rf, gf, bf});
-    float delta = maxVal - minVal;
-
-    switch (type) {
-        case ColorFormatType::HEX:
-            return std::format("#{:02X}{:02X}{:02X}", r, g, b);
-        case ColorFormatType::RGB:
-            return std::format("rgb({}, {}, {})", r, g, b);
-        case ColorFormatType::RGBA:
-            return std::format("rgba({}, {}, {}, 1.0)", r, g, b);
-        case ColorFormatType::HEX_0x:
-            return std::format("0x{:02X}{:02X}{:02X}", r, g, b);
-        case ColorFormatType::HSL: {
-            float lf = (maxVal + minVal) * 0.5f;
-            float sf = 0.0f, hf = 0.0f;
-            if (delta > 1e-5f) {
-                sf = lf > 0.5f ? delta / (2.0f - maxVal - minVal) : delta / (maxVal + minVal);
-                if (maxVal == rf) hf = (gf - bf) / delta + (gf < bf ? 6.0f : 0.0f);
-                else if (maxVal == gf) hf = (bf - rf) / delta + 2.0f;
-                else hf = (rf - gf) / delta + 4.0f;
-                hf /= 6.0f;
-            }
-            int h = static_cast<int>(std::round(hf * 360.0f)) % 360;
-            int s = static_cast<int>(std::round(sf * 100.0f));
-            int l = static_cast<int>(std::round(lf * 100.0f));
-            return std::format("hsl({}, {}%, {}%)", h, s, l);
-        }
-        case ColorFormatType::HSV: {
-            float vf = maxVal;
-            float sf = maxVal > 1e-5f ? delta / maxVal : 0.0f;
-            float hf = 0.0f;
-            if (delta > 1e-5f) {
-                if (maxVal == rf) hf = (gf - bf) / delta + (gf < bf ? 6.0f : 0.0f);
-                else if (maxVal == gf) hf = (bf - rf) / delta + 2.0f;
-                else hf = (rf - gf) / delta + 4.0f;
-                hf /= 6.0f;
-            }
-            int h = static_cast<int>(std::round(hf * 360.0f)) % 360;
-            int s = static_cast<int>(std::round(sf * 100.0f));
-            int v = static_cast<int>(std::round(vf * 100.0f));
-            return std::format("hsv({}, {}%, {}%)", h, s, v);
-        }
-        case ColorFormatType::CMYK: {
-            float kf = 1.0f - std::max({rf, gf, bf});
-            int c = 0, m = 0, y = 0, k = static_cast<int>(std::round(kf * 100.0f));
-            if (kf < 1.0f - 1e-5f) {
-                c = static_cast<int>(std::round((1.0f - rf - kf) / (1.0f - kf) * 100.0f));
-                m = static_cast<int>(std::round((1.0f - gf - kf) / (1.0f - kf) * 100.0f));
-                y = static_cast<int>(std::round((1.0f - bf - kf) / (1.0f - kf) * 100.0f));
-            }
-            return std::format("cmyk({}%, {}%, {}%, {}%)", c, m, y, k);
-        }
-        case ColorFormatType::DEC: {
-            uint32_t decVal = ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
-            return std::format("{}", decVal);
-        }
-        default:
-            return std::format("#{:02X}{:02X}{:02X}", r, g, b);
-    }
+    return formatCapturedColorText(type, r, g, b);
 }
 
 
@@ -1525,6 +1468,11 @@ void CaptureInput::beginMarkup(POINT point) {
                 updateHoverCursor(point);
             }
         }
+        // 非 OCR 文字区域下，荧光笔模式自然进入自由笔触轨迹（类似真马克笔，杜绝硬塞大矩形框）
+        if (!m_state->isTextMarkupStreaming &&
+            m_state->currentTextMarkupMode == TextMarkupMode::Highlight) {
+            m_state->penPoints.push_back(local);
+        }
     }
     m_state->isMarking = true;
     m_state->state = OverlayState::Marking;
@@ -1538,18 +1486,15 @@ void CaptureInput::updateMarkup(POINT point) {
         (m_state->currentTool == MarkupTool::Mosaic ||
          m_state->currentTool == MarkupTool::Blur ||
          m_state->currentTool == MarkupTool::Inpaint);
-    if (m_state->currentTool == MarkupTool::Pen || isFreehandEffect) {
-        cv::Point local = toMarkupPoint(point);
-        if (m_state->penPoints.empty()) {
-            m_state->penPoints.push_back(local);
-        } else {
-            const int ddx = local.x - m_state->penPoints.back().x;
-            const int ddy = local.y - m_state->penPoints.back().y;
-            const int minStepSq = isFreehandEffect ? 4 : 1;
-            if (ddx * ddx + ddy * ddy >= minStepSq) {
-                m_state->penPoints.push_back(local);
-            }
-        }
+    const bool isFreehandHighlight =
+        m_state->currentTool == MarkupTool::Highlight &&
+        m_state->currentTextMarkupMode == TextMarkupMode::Highlight &&
+        !m_state->isTextMarkupStreaming;
+    if (m_state->currentTool == MarkupTool::Pen || isFreehandEffect || isFreehandHighlight) {
+        const bool snapAxis = isFreehandHighlight && ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        path_geom::appendFreehandSamplePoint(
+            m_state->penPoints, toMarkupPoint(point), snapAxis,
+            (isFreehandEffect || isFreehandHighlight) ? 4 : 1);
     } else if (m_state->isTextMarkupStreaming &&
                m_state->currentTool == MarkupTool::Highlight &&
                m_state->selectionOcrReady &&
@@ -1843,8 +1788,14 @@ void CaptureInput::finishMarkup(POINT point) {
         (m_state->currentTool == MarkupTool::Mosaic ||
          m_state->currentTool == MarkupTool::Blur ||
          m_state->currentTool == MarkupTool::Inpaint);
+    const bool isFreehandHighlight =
+        m_state->currentTool == MarkupTool::Highlight &&
+        m_state->currentTextMarkupMode == TextMarkupMode::Highlight &&
+        !m_state->isTextMarkupStreaming &&
+        !m_state->penPoints.empty();
     if (m_state->currentTool != MarkupTool::Pen &&
         !isFreehandEffect &&
+        !isFreehandHighlight &&
         m_state->currentTool != MarkupTool::Number &&
         m_state->currentTool != MarkupTool::Magnifier &&
         m_state->currentTool != MarkupTool::Text &&
@@ -2050,8 +2001,11 @@ void CaptureInput::finishMarkup(POINT point) {
                 elem->lineStyle = m_state->currentLineStyle;
                 elem->smoothCurve = m_state->currentSmoothCurve;
                 elem->dpiScale = currentDpiScale;
-                m_state->activeElement = elem;
-                elem->isActive = true;
+                // 自由画笔松手后直接落笔不强制弹选框，方便顺滑连画；如需编辑随时点击轨迹即可选中
+                if (m_state->activeElement) {
+                    m_state->activeElement->isActive = false;
+                    m_state->activeElement = nullptr;
+                }
             }
             break;
         }
@@ -2075,6 +2029,10 @@ void CaptureInput::finishMarkup(POINT point) {
             } else if (m_state->currentTextMarkupMode == TextMarkupMode::StraightUnderline) {
                 elem = m_state->markup.drawLine(
                     start, end, m_state->currentColor, static_cast<float>(m_state->currentStrokeWidth), LineStyle::Solid);
+            } else if (m_state->currentTextMarkupMode == TextMarkupMode::Highlight && !m_state->penPoints.empty()) {
+                const float freeHighlightW = (std::max)(14.0f, static_cast<float>(m_state->currentStrokeWidth) * 3.5f);
+                elem = m_state->markup.drawFreehandHighlight(
+                    m_state->penPoints, m_state->currentColor, freeHighlightW);
             } else {
                 elem = m_state->markup.drawHighlight(start, end, m_state->currentColor);
             }
@@ -2082,8 +2040,11 @@ void CaptureInput::finishMarkup(POINT point) {
             m_state->liveTextMarkupPreviewSpans.clear();
             if (elem) {
                 elem->dpiScale = currentDpiScale;
-                m_state->activeElement = elem;
-                elem->isActive = true;
+                // 荧光笔 / 划线松手不套外围矩形选中框，彻底消除突兀视觉干扰；点击后仍可选中微调
+                if (m_state->activeElement) {
+                    m_state->activeElement->isActive = false;
+                    m_state->activeElement = nullptr;
+                }
             }
             break;
         }
@@ -2110,9 +2071,12 @@ void CaptureInput::finishMarkup(POINT point) {
                 elem->dpiScale = currentDpiScale;
                 if (!elem->isFreehandMask) {
                     elem->thickness = static_cast<float>(m_state->currentStrokeWidth);
+                    m_state->activeElement = elem;
+                    elem->isActive = true;
+                } else if (m_state->activeElement) {
+                    m_state->activeElement->isActive = false;
+                    m_state->activeElement = nullptr;
                 }
-                m_state->activeElement = elem;
-                elem->isActive = true;
             }
             break;
         }
@@ -2127,9 +2091,12 @@ void CaptureInput::finishMarkup(POINT point) {
                 elem->dpiScale = currentDpiScale;
                 if (!elem->isFreehandMask) {
                     elem->thickness = static_cast<float>(m_state->currentStrokeWidth);
+                    m_state->activeElement = elem;
+                    elem->isActive = true;
+                } else if (m_state->activeElement) {
+                    m_state->activeElement->isActive = false;
+                    m_state->activeElement = nullptr;
                 }
-                m_state->activeElement = elem;
-                elem->isActive = true;
             }
             break;
         }
@@ -2145,8 +2112,10 @@ void CaptureInput::finishMarkup(POINT point) {
                 if (!elem->isFreehandMask) {
                     elem->thickness = static_cast<float>(m_state->currentStrokeWidth);
                 }
-                m_state->activeElement = elem;
-                elem->isActive = true;
+                if (m_state->activeElement) {
+                    m_state->activeElement->isActive = false;
+                    m_state->activeElement = nullptr;
+                }
             }
             break;
         }
@@ -3114,6 +3083,31 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void CaptureInput::syncDpiToCurrentSelectionMonitor(HWND hwnd, bool resetToolbarAnchor) {
+    RECT winRc{};
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    if (hwnd && IsWindow(hwnd) && GetWindowRect(hwnd, &winRc)) { vx = winRc.left; vy = winRc.top; }
+    RECT selScreen{
+        (std::min)(m_state->dragStart.x, m_state->dragEnd.x) + vx,
+        (std::min)(m_state->dragStart.y, m_state->dragEnd.y) + vy,
+        (std::max)(m_state->dragStart.x, m_state->dragEnd.x) + vx,
+        (std::max)(m_state->dragStart.y, m_state->dragEnd.y) + vy
+    };
+    if (selScreen.right <= selScreen.left) selScreen.right = selScreen.left + 1;
+    if (selScreen.bottom <= selScreen.top) selScreen.bottom = selScreen.top + 1;
+    if (HMONITOR selMon = MonitorFromRect(&selScreen, MONITOR_DEFAULTTONEAREST)) {
+        m_lastDpiMonitor = selMon;
+        const float newScale = tools3000::core::WinUtils::getUiScaleForMonitor(selMon);
+        if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
+            m_state->dpiScale = newScale;
+            if (!m_renderer->updateDpiScale(newScale)) {
+                LOG_WARN("截图覆盖层 DPI 文本资源更新失败: dpi={}", static_cast<UINT>(std::lround(newScale * 96.0f)));
+            }
+        }
+    }
+    if (resetToolbarAnchor) { m_state->hasLockedToolbarAnchor = false; m_state->toolbarLayoutValid = false; }
 }
 
 } // namespace tools3000::capture

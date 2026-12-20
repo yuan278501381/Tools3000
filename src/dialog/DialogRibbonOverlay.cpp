@@ -716,8 +716,8 @@ void DialogRibbonOverlay::toggleInlineSearchForDialog(
             m_targetDialogMode = mode;
             m_cachedFolderOwner = dialogHwnd;
             m_cachedDialogFolder = cachedFolder;
-            const float winScale = tools3000::core::dpi::scaleForWindow(dialogHwnd);
-            const float monScale = tools3000::core::dpi::scaleForMonitor(
+            const float winScale = tools3000::core::dpi::scaleForWindow(dialogHwnd); // dpi-ssot: host-dialog-dpi
+            const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
                 MonitorFromWindow(dialogHwnd, MONITOR_DEFAULTTONEAREST));
             m_dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
         }
@@ -746,8 +746,8 @@ void DialogRibbonOverlay::openInlineSearchForDialogWithInitialText(
         m_cachedFolderOwner = dialogHwnd;
         m_cachedDialogFolder = cachedFolder;
         m_pendingSearchInitialText = initialText;
-        const float winScale = tools3000::core::dpi::scaleForWindow(dialogHwnd);
-        const float monScale = tools3000::core::dpi::scaleForMonitor(
+        const float winScale = tools3000::core::dpi::scaleForWindow(dialogHwnd); // dpi-ssot: host-dialog-dpi
+        const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
             MonitorFromWindow(dialogHwnd, MONITOR_DEFAULTTONEAREST));
         m_dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
     }
@@ -774,8 +774,8 @@ void DialogRibbonOverlay::openInlineSearchForExplorerWithInitialText(
         m_cachedFolderOwner = explorerHwnd;
         m_cachedDialogFolder = currentFolder;
         m_pendingSearchInitialText = initialText;
-        const float winScale = tools3000::core::dpi::scaleForWindow(explorerHwnd);
-        const float monScale = tools3000::core::dpi::scaleForMonitor(
+        const float winScale = tools3000::core::dpi::scaleForWindow(explorerHwnd); // dpi-ssot: host-dialog-dpi
+        const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
             MonitorFromWindow(explorerHwnd, MONITOR_DEFAULTTONEAREST));
         m_dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
     }
@@ -992,8 +992,8 @@ bool DialogRibbonOverlay::doUpdatePosition() {
 
         const HMONITOR monitor = MonitorFromWindow(targetDialog, MONITOR_DEFAULTTONEAREST);
         const RECT monWorkArea = tools3000::core::dpi::workArea(monitor);
-        const float winScale = tools3000::core::dpi::scaleForWindow(targetDialog);
-        const float monScale = tools3000::core::dpi::scaleForMonitor(monitor);
+        const float winScale = tools3000::core::dpi::scaleForWindow(targetDialog); // dpi-ssot: host-dialog-dpi
+        const float monScale = tools3000::core::dpi::scaleForMonitor(monitor); // dpi-ssot: host-dialog-dpi
         const float newDpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
 
         const tools3000::core::UiLanguage curLang = tools3000::core::UiI18n::getEffectiveLanguage();

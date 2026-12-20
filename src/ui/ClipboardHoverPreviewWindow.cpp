@@ -348,9 +348,9 @@ void resolveMonitorAndScale(
     } else {
         outWorkArea = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     }
-    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u;
+    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u; // dpi-ssot: physical-coord
     if (outPhysicalDpiScale) {
-        *outPhysicalDpiScale = tools3000::core::dpi::scaleForDpi(dpi);
+        *outPhysicalDpiScale = tools3000::core::dpi::scaleForDpi(dpi); // dpi-ssot: physical-coord
     }
     outUiScale = mon
         ? tools3000::core::WinUtils::getUiScaleForMonitor(mon)
@@ -991,7 +991,7 @@ bool ClipboardHoverPreviewWindow::computeAdaptiveModeResizeRectForHwnd(
     if (mon && GetMonitorInfoW(mon, &mi)) {
         workArea = mi.rcWork;
     }
-    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u;
+    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u; // dpi-ssot: physical-coord
     outRect = ClipboardPopupPolicy::computeModeResizeRect(curRc, workArea, dpi, targetWidthDip);
     return true;
 }
@@ -1007,8 +1007,8 @@ void ClipboardHoverPreviewWindow::showForItemAtPopupDipY(
     RECT winRc{};
     GetWindowRect(anchorPopupHwnd, &winRc);
     HMONITOR mon = MonitorFromWindow(anchorPopupHwnd, MONITOR_DEFAULTTONEAREST);
-    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u;
-    const float scale = tools3000::core::dpi::scaleForDpi(dpi);
+    const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u; // dpi-ssot: physical-coord
+    const float scale = tools3000::core::dpi::scaleForDpi(dpi); // dpi-ssot: physical-coord (Slint logical DIP -> screen px)
     const int centerYScreen = winRc.top + static_cast<int>(std::lround(anchorYDip * scale));
     showForItem(anchorPopupHwnd, itemId, centerYScreen);
 }

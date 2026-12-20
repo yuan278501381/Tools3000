@@ -30,6 +30,12 @@ import worker, {
   verifyFeedbackPow,
   matchesImageMagicBytes,
   redactFeedbackTextServerFallback,
+  FEEDBACK_STATUS_MAX_IDS,
+  FEEDBACK_STATUS_CACHE_TTL_SEC,
+  parseFeedbackStatusIds,
+  summarizeFeedbackReplyBody,
+  pickLatestHumanReply,
+  handleFeedbackStatusGet,
 } from '../src/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1833,4 +1839,163 @@ test('GET /v1/public-stats exposes officialLatestVersion from D1 release_cache s
   assert.equal(resp.status, 200);
   const body = await resp.json();
   assert.equal(body.officialLatestVersion, '1.7.0');
+});
+
+test('parseFeedbackStatusIds, summarizeFeedbackReplyBody and pickLatestHumanReply sanitize cleanly', () => {
+  // 1. Strict positive-integer parsing, deduplication, ascending sort, max-20 cap
+  assert.deepEqual(parseFeedbackStatusIds('377, 371, 377, abc, -5, 0, 99999999, 12'), [12, 371, 377]);
+  assert.deepEqual(parseFeedbackStatusIds(''), []);
+  const many = Array.from({ length: 30 }, (_, idx) => String(100 + idx)).join(',');
+  assert.equal(parseFeedbackStatusIds(many).length, FEEDBACK_STATUS_MAX_IDS);
+
+  // 2. Markdown & Emoji sanitization + truncation
+  const summary = summarizeFeedbackReplyBody(
+    '<!-- note -->\n> quoted\n### 已修复\n请升级到 [v1.7.12](https://github.com/yuan278501381/Tools3000/releases) 查看 ![img](https://example.com/a.png)\n```cpp\nint x=1;\n```',
+    120
+  );
+  assert.ok(summary.includes('已修复'));
+  assert.ok(summary.includes('v1.7.12'));
+  assert.equal(summary.includes('https://example.com'), false);
+  assert.equal(summary.includes('<!--'), false);
+  assert.equal(/\p{Extended_Pictographic}/u.test(summary), false);
+
+  // 3. Skip bots, prefer latest maintainer reply over later community +1, fallback to human reply
+  const repliesWithMaintainer = [
+    {
+      user: { login: 'github-actions[bot]', type: 'Bot' },
+      author_association: 'NONE',
+      body: 'Thanks for reporting!',
+      created_at: '2026-12-20T01:00:00Z',
+    },
+    {
+      user: { login: 'yuan278501381', type: 'User' },
+      author_association: 'OWNER',
+      body: '已定位到焦点切换问题，将在 v1.7.12 修复。',
+      created_at: '2026-12-20T02:00:00Z',
+    },
+    {
+      user: { login: 'community-user', type: 'User' },
+      author_association: 'NONE',
+      body: '+1 期待更新',
+      created_at: '2026-12-20T03:00:00Z',
+    },
+  ];
+  const pickedMaintainer = pickLatestHumanReply(repliesWithMaintainer, 'yuan278501381');
+  assert.ok(pickedMaintainer);
+  assert.equal(pickedMaintainer.author, 'yuan278501381');
+  assert.equal(pickedMaintainer.isMaintainer, true);
+  assert.ok(pickedMaintainer.body.includes('v1.7.12'));
+
+  const repliesCommunityOnly = [
+    {
+      user: { login: 'github-actions[bot]', type: 'Bot' },
+      author_association: 'NONE',
+      body: 'Auto triage',
+      created_at: '2026-12-20T01:00:00Z',
+    },
+    {
+      user: { login: 'helper-dev', type: 'User' },
+      author_association: 'NONE',
+      body: '临时可以用 Alt+Esc 绕过',
+      created_at: '2026-12-20T02:00:00Z',
+    },
+  ];
+  const pickedHuman = pickLatestHumanReply(repliesCommunityOnly, 'yuan278501381');
+  assert.ok(pickedHuman);
+  assert.equal(pickedHuman.author, 'helper-dev');
+  assert.equal(pickedHuman.isMaintainer, false);
+
+  const botOnly = pickLatestHumanReply([repliesCommunityOnly[0]], 'yuan278501381');
+  assert.equal(botOnly, null);
+});
+
+test('GET /v1/feedback/status aggregates public issue states, skips PRs/404, fetches last comment page, and enforces Zero-PII', async () => {
+  const seenUrls = [];
+  const fakeFetch = async (url, init) => {
+    seenUrls.push({ url, auth: init?.headers?.Authorization || '' });
+    if (url.endsWith('/issues/375')) {
+      return new Response(JSON.stringify({
+        number: 375,
+        state: 'closed',
+        state_reason: 'completed',
+        title: '[Bug] 截图工具栏圆角异常',
+        html_url: 'https://github.com/yuan278501381/Tools3000/issues/375',
+        labels: [{ name: 'via-in-app' }, { name: 'bug' }],
+        comments: 35,
+        updated_at: '2026-12-20T08:00:00Z',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/issues/375/comments?per_page=30&page=2')) {
+      return new Response(JSON.stringify([
+        {
+          user: { login: 'yuan278501381', type: 'User' },
+          author_association: 'OWNER',
+          body: '已在 v1.7.12 修复并发布。',
+          created_at: '2026-12-20T07:55:00Z',
+        },
+      ]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/issues/371')) {
+      // Pull request should be excluded silently
+      return new Response(JSON.stringify({
+        number: 371,
+        state: 'closed',
+        title: 'PR should not appear',
+        pull_request: { url: 'https://api.github.com/repos/yuan278501381/Tools3000/pulls/371' },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/issues/9999')) {
+      return new Response('Not Found', { status: 404 });
+    }
+    return new Response('Unexpected', { status: 500 });
+  };
+
+  const req = new Request('https://api.tools3000.org/v1/feedback/status?ids=9999,375,371,375');
+  const resp = await handleFeedbackStatusGet(
+    req,
+    new URL(req.url),
+    { FEEDBACK_GITHUB_TOKEN: 'ghp_test_token' },
+    { waitUntil() {} },
+    fakeFetch
+  );
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get('x-tools3000-zero-pii'), 'true');
+  assert.equal(resp.headers.get('cache-control'), `public, max-age=${FEEDBACK_STATUS_CACHE_TTL_SEC}`);
+
+  const json = await resp.json();
+  assert.equal(json.ok, true);
+  assert.deepEqual(Object.keys(json.items), ['375']);
+  assert.equal(json.items['375'].state, 'closed');
+  assert.equal(json.items['375'].stateReason, 'completed');
+  assert.equal(json.items['375'].commentsCount, 35);
+  assert.equal(json.items['375'].latestReplyAuthor, 'yuan278501381');
+  assert.equal(json.items['375'].latestReplyIsMaintainer, true);
+  assert.ok(json.items['375'].latestReplyBody.includes('v1.7.12'));
+  assert.ok(seenUrls.some((c) => c.url.includes('/issues/375/comments?per_page=30&page=2') && c.auth === 'Bearer ghp_test_token'));
+
+  // Invalid ids -> 400
+  const badReq = new Request('https://api.tools3000.org/v1/feedback/status?ids=invalid,0,-1');
+  const badResp = await handleFeedbackStatusGet(badReq, new URL(badReq.url), {}, { waitUntil() {} }, fakeFetch);
+  assert.equal(badResp.status, 400);
+
+  // Upstream all rate-limited -> 503
+  const rlReq = new Request('https://api.tools3000.org/v1/feedback/status?ids=375');
+  const rlResp = await handleFeedbackStatusGet(
+    rlReq,
+    new URL(rlReq.url),
+    {},
+    { waitUntil() {} },
+    async () => new Response('rate limit', { status: 403 })
+  );
+  assert.equal(rlResp.status, 503);
+  const rlBody = await rlResp.json();
+  assert.equal(rlBody.error, 'github_upstream_rate_limited');
+
+  // Route method guard: POST /v1/feedback/status -> 405
+  const postResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback/status?ids=375', { method: 'POST' }),
+    {},
+    { waitUntil() {} }
+  );
+  assert.equal(postResp.status, 405);
 });

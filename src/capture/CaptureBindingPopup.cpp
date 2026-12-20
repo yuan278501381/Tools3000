@@ -130,6 +130,17 @@ struct Editor {
             listen(item(i));
         }
     }
+    void mouseKey(const char* canonicalName) {
+        if (!listening || !canonicalName || !*canonicalName) return;
+        if (listening->scope != Scope::Shot) {
+            status = zh ? L"仅截图界面动作支持鼠标键" : L"Mouse buttons only supported in screenshot actions";
+            return;
+        }
+        bool valid = false;
+        auto parsed = parseCaptureActionShortcut(canonicalName, &valid);
+        if (valid && parsed.isMouseButton()) save(*listening, parsed);
+        else status = zh ? L"不支持该鼠标按键" : L"Unsupported mouse button";
+    }
     void key(WPARAM vk) {
         if (vk==VK_ESCAPE) {
             if (listening) listen(nullptr);
@@ -479,6 +490,16 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         e->hover=hit; break;
     }
     case WM_LBUTTONDOWN: e->click(e->hitTest({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)})); break;
+    case WM_MBUTTONDOWN:
+        if (e->listening) { e->mouseKey("MouseMiddle"); break; }
+        return 0;
+    case WM_XBUTTONDOWN:
+        if (e->listening) {
+            const WORD xBtn = GET_XBUTTON_WPARAM(wp);
+            e->mouseKey(xBtn == XBUTTON2 ? "MouseX2" : "MouseX1");
+            break;
+        }
+        return 0;
     case WM_MOUSEWHEEL: e->click(GET_WHEEL_DELTA_WPARAM(wp)>0?Prev:Next); break;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (!(lp & (1LL<<30))) e->key(core::WindowImeGuard::resolveShortcutVirtualKey(hwnd,wp,lp,false));

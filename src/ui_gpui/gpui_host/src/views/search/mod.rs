@@ -53,6 +53,7 @@ mod calculator;
 mod file_exclusions;
 mod folder_scope;
 mod model;
+mod pinned_categories;
 mod pinned_items;
 mod query_guards;
 mod query_pipeline;
@@ -69,6 +70,9 @@ pub use model::{
 };
 pub(in self) use file_exclusions::{
     encode_file_exclusion_for_service, resolve_hit_file_exclusion_rule,
+};
+pub(in self) use pinned_categories::{
+    PinnedCategoryContextMenuState, PinnedCategoryDrag, PinnedCategoryModalState,
 };
 pub(in self) use pinned_items::{
     derive_pinned_title_from_target, infer_pinned_item_kind, normalize_home_section_order,
@@ -339,6 +343,10 @@ pub struct SearchAppView {
     pending_pitem_target_from_picker: Option<String>,
     home_section_drag: Option<HomeSectionDrag>,
     pinned_item_card_drag: Option<PinnedItemCardDrag>,
+    active_pinned_category_id: String,
+    pinned_category_drag: Option<PinnedCategoryDrag>,
+    pinned_category_ctx_menu: Option<PinnedCategoryContextMenuState>,
+    pinned_category_modal: Option<PinnedCategoryModalState>,
     context_menu: Option<ContextMenuState>,
     context_menu_active_idx: usize,
     inline_rename: Option<InlineRename>,
@@ -453,6 +461,7 @@ pub struct SearchAppView {
     pitem_target_input: Entity<InputState>,
     pitem_keywords_input: Entity<InputState>,
     pitem_args_input: Entity<InputState>,
+    pcat_name_input: Entity<InputState>,
     custom_fmt_input: Entity<InputState>,
     bm_folder_exclude_input: Entity<InputState>,
     excl_folder_input: Entity<InputState>,
@@ -568,6 +577,9 @@ impl SearchAppView {
         let pitem_args_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh_str("可选，例如 --incognito"))
         });
+        let pcat_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr_zh_str("例如：开发工具 / 常用办公"))
+        });
 
         let async_queue = Arc::new(Mutex::new(VecDeque::new()));
         let mut subs = Vec::new();
@@ -665,7 +677,10 @@ impl SearchAppView {
                 || this.cat_reorder_drag.is_some()
                 || this.result_order_drag.is_some()
                 || this.home_section_drag.is_some()
-                || this.pinned_item_card_drag.is_some();
+                || this.pinned_item_card_drag.is_some()
+                || this.pinned_category_drag.is_some()
+                || this.pinned_category_ctx_menu.is_some()
+                || this.pinned_category_modal.is_some();
             if had_active_drag {
                 this.vscroll_drag = None;
                 this.hscroll_drag = None;
@@ -675,6 +690,9 @@ impl SearchAppView {
                 this.result_order_drag = None;
                 this.home_section_drag = None;
                 this.pinned_item_card_drag = None;
+                this.pinned_category_drag = None;
+                this.pinned_category_ctx_menu = None;
+                this.pinned_category_modal = None;
                 this.viewport_page_throttle_pending = false;
                 cx.notify();
             }
@@ -898,6 +916,13 @@ impl SearchAppView {
             }));
         }
 
+        // 8c. 自定义分类弹窗回车直接保存
+        subs.push(cx.subscribe_in(&pcat_name_input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) && this.pinned_category_modal.is_some() {
+                this.save_pinned_category_modal(cx);
+            }
+        }));
+
         query_input.update(cx, |st, cx| {
             st.focus(window, cx);
         });
@@ -943,6 +968,10 @@ impl SearchAppView {
             pending_pitem_target_from_picker: None,
             home_section_drag: None,
             pinned_item_card_drag: None,
+            active_pinned_category_id: String::new(),
+            pinned_category_drag: None,
+            pinned_category_ctx_menu: None,
+            pinned_category_modal: None,
             context_menu: None,
             context_menu_active_idx: 0,
             inline_rename: None,
@@ -1039,6 +1068,7 @@ impl SearchAppView {
             pitem_target_input,
             pitem_keywords_input,
             pitem_args_input,
+            pcat_name_input,
             custom_fmt_input,
             bm_folder_exclude_input,
             excl_folder_input,
@@ -1147,6 +1177,9 @@ impl SearchAppView {
         self.pinned_item_card_drag = None;
         self.pinned_item_ctx_menu = None;
         self.pinned_item_editor_modal = None;
+        self.pinned_category_drag = None;
+        self.pinned_category_ctx_menu = None;
+        self.pinned_category_modal = None;
         self.cat_context_menu = None;
         self.history_dropdown_open = false;
         self.pinned_popover_open = false;
@@ -1311,6 +1344,9 @@ impl SearchAppView {
         self.pinned_item_card_drag = None;
         self.pinned_item_ctx_menu = None;
         self.pinned_item_editor_modal = None;
+        self.pinned_category_drag = None;
+        self.pinned_category_ctx_menu = None;
+        self.pinned_category_modal = None;
         self.cat_context_menu = None;
         self.vscroll_drag = None;
         self.hscroll_drag = None;

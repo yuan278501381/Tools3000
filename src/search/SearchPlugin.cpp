@@ -7,7 +7,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
-#include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/HotkeyConflictValidator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/utils/WinUtils.h"
 #include "search/ServiceStartupPolicy.h"
@@ -2733,6 +2733,10 @@ public:
             nlohmann::json pinnedItems = tools3000::search::annotatePinnedItemsMissingStatus(
                 tools3000::search::sanitizePinnedItemsJson(
                     cfg.get<nlohmann::json>("/search/pinnedItems", nlohmann::json::array())));
+            const nlohmann::json pinnedCategories = tools3000::search::sanitizePinnedCategoriesJson(
+                cfg.get<nlohmann::json>("/search/pinnedCategories", nlohmann::json::array()));
+            const std::string pinnedSortMode = tools3000::search::normalizePinnedSortMode(
+                cfg.get<std::string>("/search/pinnedSortMode", "manual"));
             const std::vector<std::string> homeSectionOrder = tools3000::search::normalizeHomeSectionOrder(
                 uiPreferences.contains("homeSectionOrder")
                     ? uiPreferences["homeSectionOrder"]
@@ -2753,6 +2757,8 @@ public:
             uiPreferences["excludeGitAndModules"] = excludeGitAndModules;
             uiPreferences["pinnedSearches"] = pinnedSearches;
             uiPreferences["pinnedItems"] = pinnedItems;
+            uiPreferences["pinnedCategories"] = pinnedCategories;
+            uiPreferences["pinnedSortMode"] = pinnedSortMode;
             uiPreferences["showPinnedItemsOnEmpty"] = showPinnedItemsOnEmpty;
             uiPreferences["homeSectionOrder"] = homeSectionOrder;
             uiPreferences["customExcludedPaths"] = customExcludedPaths;
@@ -2800,6 +2806,8 @@ public:
                 {"excludeGitAndModules", excludeGitAndModules},
                 {"pinnedSearches", std::move(pinnedSearches)},
                 {"pinnedItems", std::move(pinnedItems)},
+                {"pinnedCategories", pinnedCategories},
+                {"pinnedSortMode", pinnedSortMode},
                 {"homeSectionOrder", homeSectionOrder},
                 {"autoBypassFullscreen", autoBypassFullscreen},
                 {"hideOnBlur", hideOnBlur},
@@ -2921,36 +2929,13 @@ public:
             }
 
             if (hasPreviewShortcutField) {
-                if (!params["previewShortcut"].is_string()) {
-                    return {{"success", false}, {"error", "invalid_preview_shortcut"}};
+                const auto activeSearchHk = (hasHotkeyUpdate && parsedSearchHk.has_value())
+                    ? std::optional<tools3000::core::HotkeyDef>(*parsedSearchHk)
+                    : hotkeyMgr.getHotkeyDef("Toggle Search");
+                if (const auto err = tools3000::core::HotkeyConflictValidator::validateSearchPreviewShortcut(
+                        params["previewShortcut"], activeSearchHk, updatedPreviewShortcut)) {
+                    return *err;
                 }
-                updatedPreviewShortcut = params["previewShortcut"].get<std::string>();
-                while (!updatedPreviewShortcut.empty() &&
-                       std::isspace(static_cast<unsigned char>(updatedPreviewShortcut.front()))) {
-                    updatedPreviewShortcut.erase(updatedPreviewShortcut.begin());
-                }
-                while (!updatedPreviewShortcut.empty() &&
-                       std::isspace(static_cast<unsigned char>(updatedPreviewShortcut.back()))) {
-                    updatedPreviewShortcut.pop_back();
-                }
-                if (updatedPreviewShortcut.empty()) {
-                    return {{"success", false}, {"error", "invalid_preview_shortcut"}};
-                }
-                const auto parsedPreview = tools3000::core::HotkeyDef::fromString(updatedPreviewShortcut);
-                const bool isCtrlSpace = parsedPreview.has_value() &&
-                    parsedPreview->modifiers == tools3000::core::ModKey::Ctrl &&
-                    parsedPreview->virtualKey == VK_SPACE;
-                if (!parsedPreview || parsedPreview->isDoubleTap() || !parsedPreview->isSafe() ||
-                    isCtrlSpace ||
-                    tools3000::core::HotkeyManager::classifySafety(*parsedPreview) ==
-                        tools3000::core::HotkeySafetyLevel::HardBlocked) {
-                    return {
-                        {"success", false},
-                        {"error", "invalid_preview_shortcut"},
-                        {"hotkey", updatedPreviewShortcut}
-                    };
-                }
-                updatedPreviewShortcut = parsedPreview->toString();
                 searchPatch["previewShortcut"] = updatedPreviewShortcut;
                 searchPatch["previewShortcutCustomized"] = true;
                 hasPreviewShortcutUpdate = true;
@@ -3090,6 +3075,16 @@ public:
                 const auto cleanItems = tools3000::search::sanitizePinnedItemsJson(params["pinnedItems"]);
                 searchPatch["pinnedItems"] = cleanItems;
                 uiPrefPatch["pinnedItems"] = cleanItems;
+            }
+            if (params.contains("pinnedCategories") && params["pinnedCategories"].is_array()) {
+                const auto cleanCats = tools3000::search::sanitizePinnedCategoriesJson(params["pinnedCategories"]);
+                searchPatch["pinnedCategories"] = cleanCats;
+                uiPrefPatch["pinnedCategories"] = cleanCats;
+            }
+            if (params.contains("pinnedSortMode") && params["pinnedSortMode"].is_string()) {
+                const auto cleanSort = tools3000::search::normalizePinnedSortMode(params["pinnedSortMode"].get<std::string>());
+                searchPatch["pinnedSortMode"] = cleanSort;
+                uiPrefPatch["pinnedSortMode"] = cleanSort;
             }
             if (params.contains("homeSectionOrder") && params["homeSectionOrder"].is_array()) {
                 const auto cleanOrder = tools3000::search::normalizeHomeSectionOrder(params["homeSectionOrder"]);
@@ -3327,6 +3322,18 @@ public:
                     const auto cleanItems = tools3000::search::sanitizePinnedItemsJson(incomingUi["pinnedItems"]);
                     searchPatch["pinnedItems"] = cleanItems;
                     uiPrefPatch["pinnedItems"] = cleanItems;
+                }
+                if (!params.contains("pinnedCategories") &&
+                    incomingUi.contains("pinnedCategories") && incomingUi["pinnedCategories"].is_array()) {
+                    const auto cleanCats = tools3000::search::sanitizePinnedCategoriesJson(incomingUi["pinnedCategories"]);
+                    searchPatch["pinnedCategories"] = cleanCats;
+                    uiPrefPatch["pinnedCategories"] = cleanCats;
+                }
+                if (!params.contains("pinnedSortMode") &&
+                    incomingUi.contains("pinnedSortMode") && incomingUi["pinnedSortMode"].is_string()) {
+                    const auto cleanSort = tools3000::search::normalizePinnedSortMode(incomingUi["pinnedSortMode"].get<std::string>());
+                    searchPatch["pinnedSortMode"] = cleanSort;
+                    uiPrefPatch["pinnedSortMode"] = cleanSort;
                 }
                 if (!params.contains("homeSectionOrder") &&
                     incomingUi.contains("homeSectionOrder") && incomingUi["homeSectionOrder"].is_array()) {

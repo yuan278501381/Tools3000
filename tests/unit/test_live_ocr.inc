@@ -5705,3 +5705,55 @@ TEST(OcrProbeCacheTest, RoundTripSignatureMismatchAndInvalidate) {
     EXPECT_FALSE(fs::exists(cachePath, ec));
     EXPECT_FALSE(OcrProbeCache::loadIfMatches(sigA, cachePath).has_value());
 }
+
+#include "ocr/OcrResultGeometryPolicy.h"
+
+TEST(OcrResultGeometryPolicyTest, TabSwitchLocksPositionAndMemoryRestoresDipAcrossDpi) {
+    using namespace tools3000::ocr;
+
+    const RECT workArea{0, 0, 1920, 1040};
+    const RECT anchor{300, 220, 740, 520};
+
+    // 1. 首次弹出启用尺寸记忆：按 150% DPI 还原逻辑 DIP 尺寸并居中于选区（绝不飘向右上角）
+    const RECT remembered = OcrResultGeometryPolicy::resolveInitialWindowRect(
+        workArea, 1.5f, 24, true, anchor, true, 840, 560, SIZE{580, 400});
+    EXPECT_EQ(remembered.right - remembered.left, 1260);
+    EXPECT_EQ(remembered.bottom - remembered.top, 840);
+    EXPECT_LT(remembered.left, 400);  // 以选区中心展开，绝不是贴右边 workArea.right - w
+
+    // 2. 关闭记忆尺寸：回退使用自适应内容尺寸
+    const RECT adaptive = OcrResultGeometryPolicy::resolveInitialWindowRect(
+        workArea, 1.0f, 16, true, anchor, false, 840, 560, SIZE{620, 440});
+    EXPECT_EQ(adaptive.right - adaptive.left, 620);
+    EXPECT_EQ(adaptive.bottom - adaptive.top, 440);
+    EXPECT_EQ((adaptive.left + adaptive.right) / 2, (anchor.left + anchor.right) / 2);
+
+    // 3. 窗内切「原位 <-> 文本」：原地锁位 100% 纹丝不动（不跳位、不缩窗、不飘右上角）
+    const RECT curRect{260, 180, 1080, 740};
+    const RECT toText = OcrResultGeometryPolicy::resolveTabSwitchRect(curRect, workArea, 1.0f, 16, false);
+    EXPECT_EQ(toText.left, curRect.left);
+    EXPECT_EQ(toText.top, curRect.top);
+    EXPECT_EQ(toText.right, curRect.right);
+    EXPECT_EQ(toText.bottom, curRect.bottom);
+
+    // 4. 切入「对照」且当前过窄 (520px < 680 DIP)：原地微扩至 680px，top/height 保持不变
+    const RECT narrowRect{120, 200, 640, 620};
+    const RECT toSplit = OcrResultGeometryPolicy::resolveTabSwitchRect(narrowRect, workArea, 1.0f, 16, true);
+    EXPECT_EQ(toSplit.left, 120);
+    EXPECT_EQ(toSplit.top, 200);
+    EXPECT_EQ(toSplit.right - toSplit.left, 680);
+    EXPECT_EQ(toSplit.bottom - toSplit.top, 420);
+
+    // 5. WM_EXITSIZEMOVE 识别：纯移动位置不触发尺寸写入，真实拖拽改宽后按 DIP 归一化保存
+    int dipW = 0, dipH = 0;
+    EXPECT_FALSE(OcrResultGeometryPolicy::computeUserResizedDipSize(800, 600, 801, 599, 1.25f, dipW, dipH));
+    EXPECT_TRUE(OcrResultGeometryPolicy::computeUserResizedDipSize(800, 600, 1125, 750, 1.25f, dipW, dipH));
+    EXPECT_EQ(dipW, 900);
+    EXPECT_EQ(dipH, 600);
+
+    // 6. 无图纯文本侧边对照面板 (dockBesideAnchor=true)：右侧空间充足时吸附锚点右侧不遮挡贴图
+    const RECT pinAnchor{60, 80, 320, 320};
+    const RECT docked = OcrResultGeometryPolicy::resolveInitialWindowRect(
+        workArea, 1.0f, 16, true, pinAnchor, false, 0, 0, SIZE{520, 420}, true);
+    EXPECT_GE(docked.left, pinAnchor.right);
+}

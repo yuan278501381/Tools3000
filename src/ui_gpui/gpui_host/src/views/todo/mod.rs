@@ -13,6 +13,7 @@
 
 pub mod ai_panel;
 pub mod detail_pane;
+pub mod layout_state;
 pub mod ledger_view;
 pub mod popovers;
 pub mod quick_add;
@@ -26,7 +27,7 @@ use std::time::Duration;
 use chrono::{Datelike, Local, NaiveDate, Weekday};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{v_flex, TitleBar};
@@ -34,8 +35,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgba, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
     Focusable, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, UnderlineStyle, Window,
+    MouseDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, UnderlineStyle, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
@@ -72,6 +73,10 @@ use crate::window_shell::{
     is_own_window_visible_and_unminimized, SavedWindowRect,
 };
 
+use self::layout_state::{
+    resolve_canvas_corner_radii_for_dir, should_use_drawer_nav, TodoLayoutWidths,
+    TodoPaneResizeDrag, TodoResizePane, DEFAULT_DETAIL_PANE_WIDTH_DIP, SIDEBAR_DRAWER_WIDTH_DIP,
+};
 use self::theme::{render_list_theme_backdrop, ResolvedListTheme};
 
 pub const TODO_WINDOW_TITLE: &str = "Tools3000 To Do";
@@ -79,51 +84,9 @@ const COMPACT_WIDTH_DIP: f32 = 368.0;
 const COMPACT_HEIGHT_DIP: f32 = 596.0;
 const COMPLETED_PAGE_STEP: usize = 60;
 const MAX_INLINE_TITLE_LINES: usize = 8;
-const CANVAS_CORNER_RADIUS: f32 = 8.0;
 const TASK_CARD_RADIUS: f32 = 5.0;
-const NARROW_DRAWER_BREAKPOINT_DIP: f32 = 720.0;
-const SIDEBAR_WIDTH_DIP: f32 = 236.0;
-const SIDEBAR_DRAWER_WIDTH_DIP: f32 = 252.0;
-const DETAIL_PANE_WIDTH_DIP: f32 = 336.0;
+const DETAIL_PANE_WIDTH_DIP: f32 = DEFAULT_DETAIL_PANE_WIDTH_DIP;
 const EXTERNAL_SYNC_POLL_INTERVAL_MS: u64 = 1200;
-
-/// 响应式导航抽屉判定（置顶微窗或窗口被拖窄至断点以下时自动收纳为左上角汉堡抽屉）
-fn should_use_drawer_nav(compact_topmost: bool, viewport_width_dip: f32) -> bool {
-    compact_topmost || (viewport_width_dip > 1.0 && viewport_width_dip < NARROW_DRAWER_BREAKPOINT_DIP)
-}
-
-/// 计算主任务画布四角独立圆角半径 (tl, tr, bl, br) — 彻底消除「上圆下尖」割裂感
-fn resolve_canvas_corner_radii(
-    use_drawer_nav: bool,
-    show_detail_docked: bool,
-) -> (f32, f32, f32, f32) {
-    if use_drawer_nav {
-        (0.0, 0.0, 0.0, 0.0)
-    } else if show_detail_docked {
-        (
-            CANVAS_CORNER_RADIUS,
-            CANVAS_CORNER_RADIUS,
-            CANVAS_CORNER_RADIUS,
-            CANVAS_CORNER_RADIUS,
-        )
-    } else {
-        (CANVAS_CORNER_RADIUS, 0.0, CANVAS_CORNER_RADIUS, 0.0)
-    }
-}
-
-/// 按当前 LTR/RTL 方向对称镜像主任务画布四角圆角（RTL 下侧栏翻至右侧，画布靠右侧栏圆角对称镜像）
-fn resolve_canvas_corner_radii_for_dir(
-    use_drawer_nav: bool,
-    show_detail_docked: bool,
-    rtl: bool,
-) -> (f32, f32, f32, f32) {
-    let (tl, tr, bl, br) = resolve_canvas_corner_radii(use_drawer_nav, show_detail_docked);
-    if rtl {
-        (tr, tl, br, bl)
-    } else {
-        (tl, tr, bl, br)
-    }
-}
 
 /// 多语言星期简写（周一..周日）
 pub(super) fn localized_weekday_short(w: Weekday) -> SharedString {
@@ -298,9 +261,14 @@ pub struct TodoAppView {
     pub(super) show_completed: bool,
     pub(super) status_notice: Option<String>,
 
-    // 保持在顶部（画中画专注微窗）状态、覆盖式导航抽屉与几何记忆
+    // 保持在顶部（画中画专注微窗）状态、覆盖式导航抽屉、三栏弹性宽度与几何记忆
     pub(super) compact_topmost: bool,
     pub(super) sidebar_drawer_open: bool,
+    pub(super) layout_widths: TodoLayoutWidths,
+    pub(super) pane_resize_drag: Option<TodoPaneResizeDrag>,
+    pub(super) last_viewport_width: f32,
+    pub(super) sidebar_scroll_handle: ScrollHandle,
+    pub(super) detail_scroll_handle: ScrollHandle,
     saved_normal_rect: Arc<Mutex<Option<SavedWindowRect>>>,
 
     // 弹出面板 / 内联重命名 / 菜单状态
@@ -885,6 +853,11 @@ impl TodoAppView {
             status_notice: None,
             compact_topmost: false,
             sidebar_drawer_open: false,
+            layout_widths: TodoLayoutWidths::load_from_default_path(),
+            pane_resize_drag: None,
+            last_viewport_width: 1200.0,
+            sidebar_scroll_handle: ScrollHandle::new(),
+            detail_scroll_handle: ScrollHandle::new(),
             saved_normal_rect: Arc::new(Mutex::new(None)),
             active_popover: ActivePopover::None,
             more_menu_sort_expanded: false,
@@ -2636,11 +2609,7 @@ impl TodoAppView {
             .collect();
 
         v_flex()
-            .w(px(if as_drawer {
-                drawer_w
-            } else {
-                SIDEBAR_WIDTH_DIP
-            }))
+            .w(px(drawer_w))
             .h_full()
             .flex_shrink_0()
             .bg(if as_drawer {
@@ -2653,7 +2622,6 @@ impl TodoAppView {
                     .border_color(pal.overlay_border)
                     .shadow(floating_shadows(pal.dark))
             })
-            .px(px(10.0))
             .pt(px(if as_drawer { 8.0 } else { 6.0 }))
             .pb(px(10.0))
             .gap(px(8.0))
@@ -2663,6 +2631,7 @@ impl TodoAppView {
                     h_dir()
                         .w_full()
                         .h(px(30.0))
+                        .px(px(10.0))
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
@@ -2712,31 +2681,43 @@ impl TodoAppView {
             })
             // 搜索框
             .child(
-                h_dir()
-                    .h(px(30.0))
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(9.0))
-                    .rounded(px(R_CONTROL))
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .child(lucide_svg("search", 13.5).flex_shrink_0().text_color(pal.text_muted))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.search_input)
-                                .appearance(false)
-                                .cleanable(true),
+                div().w_full().px(px(10.0)).child(
+                    h_dir()
+                        .h(px(30.0))
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(9.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.surface_bg)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .child(lucide_svg("search", 13.5).flex_shrink_0().text_color(pal.text_muted))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.search_input)
+                                    .appearance(false)
+                                    .cleanable(true),
+                            ),
                         ),
-                    ),
+                ),
             )
-            // 智能视图 + 分组树 + 顶层自定义列表
+            // 智能视图 + 分组树 + 顶层自定义列表（独立 16px 末端滚动条走廊，彻底杜绝滚动条截断数字徽章）
             .child(
-                v_flex()
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .gap(px(2.0))
-                    .on_mouse_down(
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .id("todo-sidebar-scroll-body")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll_handle)
+                            .pl(px(if rtl { 16.0 } else { 10.0 }))
+                            .pr(px(if rtl { 10.0 } else { 16.0 }))
+                            .gap(px(2.0))
+                            .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
                             if this.is_any_text_input_focused(window, cx) {
@@ -3058,12 +3039,25 @@ impl TodoAppView {
                             .children(ungrouped_lists.iter().map(|list| {
                                 self.render_sidebar_list_item(list, false, pal, cx)
                             })),
-                    )
-                    .overflow_y_scrollbar(),
+                    ),
+                )
+                .child(
+                    div().absolute().inset_0().child(
+                        Scrollbar::vertical(&self.sidebar_scroll_handle)
+                            .id("todo-sidebar-scrollbar")
+                            .placement(if rtl {
+                                ScrollbarPlacement::BottomLeft
+                            } else {
+                                ScrollbarPlacement::BottomRight
+                            })
+                            .viewport_from_layout(),
+                    ),
+                ),
             )
-            // 底栏：1:1 对齐用户图 7「+ 新建列表」+ 右侧独立「新建组」按钮 + 导入入口
+            // 底栏：「+ 新建列表」+ 右侧独立「新建组」按钮（导入入口已统一收口至顶栏，杜绝重复冗余）
             .child(
                 v_flex()
+                    .px(px(10.0))
                     .gap(px(6.0))
                     .child(flat_divider(pal))
                     .child(
@@ -3128,47 +3122,6 @@ impl TodoAppView {
                                         lucide_svg("folder-plus", 14.5)
                                             .text_color(pal.text_secondary),
                                     ),
-                            ),
-                    )
-                    .child(
-                        h_dir()
-                            .id("sidebar-ms-todo-import")
-                            .w_full()
-                            .h(crate::typography::spx(BTN_H_COMPACT))
-                            .px(crate::typography::spx(9.0))
-                            .rounded(px(R_CONTROL))
-                            .gap(px(6.0))
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(if self.import_panel_open {
-                                pal.control_active
-                            } else {
-                                pal.surface_bg
-                            })
-                            .border_1()
-                            .border_color(if self.import_panel_open {
-                                pal.border_strong
-                            } else {
-                                pal.border_subtle
-                            })
-                            .hover(|s| s.bg(pal.wash_strong))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_or_toggle_import_panel(cx);
-                            }))
-                            .child(
-                                lucide_svg("download", 13.0)
-                                    .flex_shrink_0()
-                                    .text_color(pal.text_secondary),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
-                                    .truncate()
-                                    .child(i18n::tr_zh("从 Microsoft To Do 导入")),
                             ),
                     ),
             )
@@ -3740,6 +3693,9 @@ impl Render for TodoAppView {
         let global_counts = self.store.smart_counts();
         let (view_title, view_icon) = self.current_view_meta();
         let vw: f32 = window.viewport_size().width.into();
+        if vw > 1.0 {
+            self.last_viewport_width = vw;
+        }
         let use_drawer_nav = should_use_drawer_nav(self.compact_topmost, vw);
         let selected_task = self
             .selected_task_id
@@ -3748,6 +3704,11 @@ impl Render for TodoAppView {
         let show_sidebar_drawer = use_drawer_nav && self.sidebar_drawer_open;
         let show_detail_docked = !use_drawer_nav && selected_task.is_some();
         let show_detail_overlay = use_drawer_nav && !show_sidebar_drawer && selected_task.is_some();
+        let (effective_sidebar_w, effective_detail_w) = self.layout_widths.resolve_effective_widths(
+            if vw > 1.0 { vw } else { self.last_viewport_width },
+            !use_drawer_nav,
+            show_detail_docked,
+        );
         let drawer_w = if vw > 1.0 {
             (vw - 44.0).clamp(220.0, SIDEBAR_DRAWER_WIDTH_DIP)
         } else {
@@ -4645,6 +4606,31 @@ impl Render for TodoAppView {
                                         .flex_shrink_0()
                                         .gap(px(6.0))
                                         .items_center()
+                                        .when(use_drawer_nav, |row| {
+                                            row.child(
+                                                titlebar_clickable(
+                                                    div()
+                                                        .id("todo-top-import-compact")
+                                                        .size(px(BTN_H_COMPACT))
+                                                        .rounded(px(R_CONTROL))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(pal.wash_strong)),
+                                                )
+                                                .tooltip(|w, cx| {
+                                                    Tooltip::new(i18n::tr_zh("导入待办")).build(w, cx)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_or_toggle_import_panel(cx);
+                                                }))
+                                                .child(
+                                                    lucide_svg("download", 13.5)
+                                                        .text_color(pal.text_secondary),
+                                                ),
+                                            )
+                                        })
                                         .when(!use_drawer_nav, |row| {
                                             row.child(
                                                 titlebar_clickable(
@@ -4784,7 +4770,14 @@ impl Render for TodoAppView {
                                         row.child(self.render_sidebar(
                                             pal,
                                             false,
-                                            SIDEBAR_WIDTH_DIP,
+                                            effective_sidebar_w,
+                                            cx,
+                                        ))
+                                        .child(self.render_pane_splitter(
+                                            "todo-splitter-sidebar",
+                                            TodoResizePane::Sidebar,
+                                            effective_sidebar_w,
+                                            pal,
                                             cx,
                                         ))
                                     })
@@ -4803,9 +4796,16 @@ impl Render for TodoAppView {
                                                     None
                                                 },
                                                 |row, task| {
-                                                    row.child(self.render_detail_pane(
+                                                    row.child(self.render_pane_splitter(
+                                                        "todo-splitter-detail",
+                                                        TodoResizePane::Detail,
+                                                        effective_detail_w,
+                                                        pal,
+                                                        cx,
+                                                    ))
+                                                    .child(self.render_detail_pane(
                                                         &task,
-                                                        DETAIL_PANE_WIDTH_DIP,
+                                                        effective_detail_w,
                                                         pal,
                                                         cx,
                                                     ))
@@ -4959,6 +4959,10 @@ impl Render for TodoAppView {
             )
             // 悬浮弹出层（提醒/迷你日历/重复/跟进人/移动清单/...菜单/侧栏右键菜单 — 始终高于抽屉层）
             .when_some(active_popover_layer, |root, overlay| root.child(overlay))
+            // 全屏透明拖拽防丢幕布（拖拽分割线期间捕获窗口内任意位移，松手原子持久化 todo_layout.json）
+            .when(self.pane_resize_drag.is_some(), |root| {
+                root.child(self.render_pane_resize_scrim(cx))
+            })
     }
 }
 
@@ -4989,33 +4993,5 @@ mod tests {
         assert_eq!(ranges2.len(), 2);
         assert_eq!(&mixed[ranges2[0].clone()], "http://127.0.0.1:8080/docs");
         assert_eq!(&mixed[ranges2[1].clone()], "https://example.com/a?b=1");
-    }
-
-    #[test]
-    fn drawer_nav_and_canvas_corner_radii_stay_symmetrical() {
-        assert!(!should_use_drawer_nav(false, 1120.0));
-        assert!(should_use_drawer_nav(false, 620.0));
-        assert!(should_use_drawer_nav(true, 1120.0));
-        assert!(should_use_drawer_nav(true, 368.0));
-
-        // 宽屏无详情：LTR 左上与左下对称 8px 圆角；RTL 右上与右下对称 8px 圆角
-        assert_eq!(resolve_canvas_corner_radii(false, false), (8.0, 0.0, 8.0, 0.0));
-        assert_eq!(
-            resolve_canvas_corner_radii_for_dir(false, false, true),
-            (0.0, 8.0, 0.0, 8.0)
-        );
-        // 宽屏开详情：四角完整对称 8px 圆角
-        assert_eq!(resolve_canvas_corner_radii(false, true), (8.0, 8.0, 8.0, 8.0));
-        assert_eq!(
-            resolve_canvas_corner_radii_for_dir(false, true, true),
-            (8.0, 8.0, 8.0, 8.0)
-        );
-        // 微窗/窄窗抽屉态：全幅零碎角贴合 Win11 硬件圆角
-        assert_eq!(resolve_canvas_corner_radii(true, false), (0.0, 0.0, 0.0, 0.0));
-        assert_eq!(resolve_canvas_corner_radii(true, true), (0.0, 0.0, 0.0, 0.0));
-        assert_eq!(
-            resolve_canvas_corner_radii_for_dir(true, false, true),
-            (0.0, 0.0, 0.0, 0.0)
-        );
     }
 }

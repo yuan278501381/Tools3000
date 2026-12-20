@@ -26,6 +26,7 @@
 #include "capture/RecordingIndicator.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "capture/StudioPreviewWindow.h"
+#include "capture/CollageEditorWindow.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/PinWindow.h"
 #include "capture/PinContextMenu.h"
@@ -37,6 +38,7 @@
 #include "capture/CaptureHistory.h"
 #include "capture/OcrPresentationCoordinator.h"
 #include "capture/CaptureRegionHistory.h"
+#include "capture/CaptureBindings.h"
 #include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/CaptureToolbarConfig.h"
 #include "capture/TextReplaceEngine.h"
@@ -140,6 +142,12 @@ CaptureOptions configuredCaptureOptions() {
     options.showShortcutHints = config.get<bool>("/capture/showShortcutHints", true);
     options.autoBypassFullscreen = config.get<bool>("/capture/autoBypassFullscreen", true);
     options.filenameTemplate = config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}");
+    options.afterSelectionAction = config.get<std::string>("/capture/afterSelectionAction", "toolbar");
+    if (options.afterSelectionAction != "toolbar" &&
+        options.afterSelectionAction != "copy" &&
+        options.afterSelectionAction != "pin") {
+        options.afterSelectionAction = "toolbar";
+    }
     options.captureDelaySeconds = std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10);
     // 留空 savePath，交由 ScreenCapture::generateSavePath 在冻屏采集到真实来源应用与窗口标题后按 filenameTemplate 动态求值并读取 saveDirectory
     options.savePath.clear();
@@ -1742,6 +1750,18 @@ public:
                 (void)tools3000::capture::ScreenCapture::instance().captureWindow(fg, opts);
             });
         });
+        hotkeys.registerHotkey("Quick Pin Capture", configuredHotkey("Quick Pin Capture", {}), []() {
+            g_ocrPending.store(false);
+            auto opts = configuredCaptureOptionsForHotkey("Quick Pin Capture");
+            opts.afterSelectionAction = "pin";
+            tools3000::capture::ScreenCapture::instance().startCapture(opts);
+        });
+        hotkeys.registerHotkey("Quick Copy Capture", configuredHotkey("Quick Copy Capture", {}), []() {
+            g_ocrPending.store(false);
+            auto opts = configuredCaptureOptionsForHotkey("Quick Copy Capture");
+            opts.afterSelectionAction = "copy";
+            tools3000::capture::ScreenCapture::instance().startCapture(opts);
+        });
         hotkeys.registerHotkey("Record", configuredHotkey("Record", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'R'}), []() {
             toggleRecording(isModifierChordFullscreenAllowedForHotkey("Record"));
         });
@@ -1809,6 +1829,7 @@ public:
                     "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""))},
                 {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
                 {"saveAsFilenameTemplate", config.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}")},
+                {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
                 {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", true)},
                 {"captureDelaySeconds", std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10)},
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
@@ -2036,6 +2057,7 @@ public:
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
             // 上游新增：贴图窗口边框样式枚举
             static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only"};
+            static const std::unordered_set<std::string> afterSelectionActions = {"toolbar", "copy", "pin"};
             // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
@@ -2105,9 +2127,30 @@ public:
                         return {{"success", false}, {"error", "invalid capture shortcut"}};
                     }
                     bool shortcutValid = false;
-                    (void)normalizeCaptureActionShortcut(value.get_ref<const std::string&>(), shortcutValid);
+                    const auto parsedShortcut = parseCaptureActionShortcut(
+                        value.get_ref<const std::string&>(), &shortcutValid);
                     if (!shortcutValid) {
                         return {{"success", false}, {"error", "invalid capture shortcut: " + key}};
+                    }
+                    const std::string cfgPath = "/capture/" + key;
+                    if (const auto* cmd = bindings::commandByConfigPath(cfgPath)) {
+                        const bool zh = tools3000::core::isUiLanguageChinese();
+                        // 设置页统一经由 CaptureBindings::validate（背后由 ShortcutScopeArbiter 仲裁）：
+                        // 1. 允许设为与全局热键同键（如 F3 贴图，运行期物理隔离）；
+                        // 2. 拦截同作用域内部冲突与录屏常驻热键冲突，终结双入口分裂；
+                        // 3. 保留设置页对画布单键覆盖的温和提示政策（enforceReservedCanvasKeys = false）。
+                        const std::wstring conflictMsg = bindings::validate(
+                            *cmd, parsedShortcut, zh, /*enforceReservedCanvasKeys=*/false);
+                        if (!conflictMsg.empty()) {
+                            return {
+                                {"success", false},
+                                {"error", tools3000::core::WinUtils::wstringToUtf8(conflictMsg)},
+                                {"conflictType", "internal"},
+                                {"conflictWith", tools3000::core::WinUtils::wstringToUtf8(conflictMsg)},
+                                {"hotkeyKey", key},
+                                {"hotkey", parsedShortcut.canonical}
+                            };
+                        }
                     }
                 }
                 if (key == "pinDoubleClickAction" && (!value.is_string() || !pinDoubleClickActions.contains(value.get<std::string>())))
@@ -2118,6 +2161,8 @@ public:
                     return {{"success", false}, {"error", "invalid pinInteractionMode"}};
                 if (key == "pinBorderStyle" && (!value.is_string() || !pinBorderStyles.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinBorderStyle"}};
+                if (key == "afterSelectionAction" && (!value.is_string() || !afterSelectionActions.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid afterSelectionAction"}};
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
                     if (!value.is_array() || value.size() > 64) {
                         return {{"success", false}, {"error", "invalid " + key}};
@@ -2139,6 +2184,7 @@ public:
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
                     key != "pinInteractionMode" && key != "pinBorderStyle" &&
+                    key != "afterSelectionAction" &&
                     key != "toolbarOrder" && key != "toolbarHidden" &&
                     !captureActionShortcutKeys.contains(key) &&
                     !boolKeys.contains(key))
@@ -2630,6 +2676,7 @@ public:
                 {"lineBreakMode", loadOcrLineBreakMode(config)},
                 {"resultViewMode", config.get<std::string>("/ocr/resultViewMode", "inplace")},
                 {"inPlaceCanvasStyle", config.get<std::string>("/ocr/inPlaceCanvasStyle", "overlay")},
+                {"rememberResultWindowSize", config.get<bool>("/ocr/rememberResultWindowSize", true)},
                 {"customVlmEnabled", vlmOwn.enabled},
                 {"customVlmBaseUrl", vlmOwn.baseUrl},
                 {"customVlmModel", vlmOwn.model},
@@ -2656,7 +2703,8 @@ public:
             bool touchedCustomVlm = false;
             for (const auto& [key, value] : params.items()) {
                 if (key == "copyResult" || key == "showResultWindow" ||
-                    key == "liveTextOnPin" || key == "pinLiveTextOnCapture") {
+                    key == "liveTextOnPin" || key == "pinLiveTextOnCapture" ||
+                    key == "rememberResultWindowSize") {
                     if (!value.is_boolean())
                         return {{"success", false}, {"error", "invalid boolean OCR setting: " + key}};
                     normalized[key] = value;
@@ -4568,6 +4616,7 @@ public:
 
         auto& hotkeys = tools3000::core::HotkeyManager::instance();
         for (const char* name : {"Screenshot", "Repeat Last Capture", "Delayed Capture", "Quick Fullscreen Capture", "Quick Window Capture",
+                                 "Quick Pin Capture", "Quick Copy Capture",
                                  "Record", "Quick Fullscreen Record", "Record Pause", "Record Snapshot", "OCR", "Pin Toggle",
                                  "Pin Paste", "Pin Undo Close", "Pin Hide All", "Pin Arrange",
                                  "Mute System Audio", "Mute Microphone"}) {
@@ -4625,6 +4674,7 @@ public:
         RecordingIndicator::instance().onMicrophoneMute(nullptr);
         RecordingIndicator::instance().shutdown();
         StudioPreviewWindow::instance().shutdown();
+        CollageEditorWindow::instance().shutdown();
         ShortcutHintOverlay::instance().shutdown();
         tools3000::ocr::OcrResultWindow::instance().cleanup();
         tools3000::ocr::OcrEngine::instance().shutdown();

@@ -516,6 +516,11 @@ public:
     /// 整理贴图：以不重叠自适应网格平铺在所在显示器工作区，尊重单组过滤参数并恢复可见
     static void arrangeAll(int groupFilter = kArrangeUseActiveFilter);
 
+    /// 收集当前可见（并符合当前分组筛选）的所有贴图原图用于拼图工作台合并（最多 24 张）
+    static std::vector<cv::Mat> collectVisiblePinImages();
+    static void openCollageFromVisiblePins();
+    static bool matchesUndoCloseHotkey(WPARAM vk, bool ctrl, bool alt, bool shift);
+
     /// ── 贴图分组与按组查看全局编排 ───────────────────────────────────────
     static bool isAllHidden() noexcept { return s_allHidden; }
     static int activeGroupFilter() noexcept { return s_activeGroupFilter; }
