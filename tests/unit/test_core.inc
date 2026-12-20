@@ -9257,6 +9257,78 @@ TEST(WindowKitControllerTest, NormalizeLoadedSnapZonesRestoresBuiltinsAndCleansS
     EXPECT_NE(legacy["layouts"].dump().find("custom_keep"), std::string::npos);
 }
 
+TEST(WindowKitControllerTest, NormalizeMigratesLegacyDuplicateGridToUniform2x2) {
+    nlohmann::json sz = nlohmann::json::object();
+    sz["activeLayoutId"] = "template_grid";
+    sz["layouts"] = nlohmann::json::array({
+        {
+            {"id", "template_grid"},
+            {"name", "My Grid"},
+            {"type", "grid"},
+            {"builtin", true},
+            {"templateKind", "grid"},
+            {"zoneCount", 3},
+            {"showSpacing", false},
+            {"gap", 24},
+            {"highlightDistance", 32},
+            {"hotkeyDigit", 3},
+            {"rows", 1},
+            {"columns", 3},
+            {"rowPercents", {100}},
+            {"colPercents", {33.3, 33.4, 33.3}},
+            {"cellMap", {{0, 1, 2}}},
+            {"wheelSwitchEnabled", false}
+        }
+    });
+    WindowKitController::normalizeLoadedSnapZonesSettings(sz);
+    nlohmann::json migrated;
+    for (const auto& l : sz["layouts"]) {
+        if (l.value("id", std::string{}) == "template_grid") migrated = l;
+    }
+    ASSERT_FALSE(migrated.is_null());
+    EXPECT_EQ(migrated.value("zoneCount", 0), 4);
+    EXPECT_EQ(migrated.value("rows", 0), 2);
+    EXPECT_EQ(migrated.value("columns", 0), 2);
+    EXPECT_EQ(migrated.value("name", std::string{}), "Grid");
+    EXPECT_FALSE(migrated.value("showSpacing", true));
+    EXPECT_EQ(migrated.value("gap", 0), 24);
+    EXPECT_EQ(migrated.value("highlightDistance", 0), 32);
+    EXPECT_EQ(migrated.value("hotkeyDigit", 0), 3);
+    EXPECT_FALSE(migrated.value("wheelSwitchEnabled", true));
+    EXPECT_EQ(migrated["cellMap"], nlohmann::json({{0, 1}, {2, 3}}));
+
+    // 旧版曾被编辑转成 Canvas 的 3 列内置 Grid 同样升级为 2x2 四宫格并恢复标准内置名称
+    nlohmann::json canvasSz = nlohmann::json::object();
+    canvasSz["activeLayoutId"] = "template_grid";
+    canvasSz["layouts"] = nlohmann::json::array({
+        {
+            {"id", "template_grid"}, {"name", "Grid1"}, {"type", "canvas"}, {"builtin", true}, {"zoneCount", 3},
+            {"showSpacing", false}, {"gap", 12}, {"highlightDistance", 28}, {"hotkeyDigit", 4}, {"wheelSwitchEnabled", false},
+            {"zones", {
+                {{"id", 0}, {"x", 0.0}, {"y", 0.0}, {"w", 0.35}, {"h", 1.0}},
+                {{"id", 1}, {"x", 0.35}, {"y", 0.0}, {"w", 0.32}, {"h", 1.0}},
+                {{"id", 2}, {"x", 0.67}, {"y", 0.0}, {"w", 0.33}, {"h", 1.0}}
+            }}
+        }
+    });
+    WindowKitController::normalizeLoadedSnapZonesSettings(canvasSz);
+    nlohmann::json migratedCanvas;
+    for (const auto& l : canvasSz["layouts"]) {
+        if (l.value("id", std::string{}) == "template_grid") migratedCanvas = l;
+    }
+    ASSERT_FALSE(migratedCanvas.is_null());
+    EXPECT_EQ(migratedCanvas.value("type", std::string{}), "grid");
+    EXPECT_EQ(migratedCanvas.value("zoneCount", 0), 4);
+    EXPECT_EQ(migratedCanvas.value("rows", 0), 2);
+    EXPECT_EQ(migratedCanvas.value("columns", 0), 2);
+    EXPECT_EQ(migratedCanvas.value("name", std::string{}), "Grid");
+    EXPECT_FALSE(migratedCanvas.value("showSpacing", true));
+    EXPECT_EQ(migratedCanvas.value("gap", 0), 12);
+    EXPECT_EQ(migratedCanvas.value("highlightDistance", 0), 28);
+    EXPECT_EQ(migratedCanvas.value("hotkeyDigit", 0), 4);
+    EXPECT_FALSE(migratedCanvas.value("wheelSwitchEnabled", true));
+}
+
 TEST(WindowKitControllerTest, UpdateSettingsZoneGapPropagatesToSpacedLayouts) {
     auto& cfg = ConfigManager::instance();
     auto& ctrl = WindowKitController::instance();
