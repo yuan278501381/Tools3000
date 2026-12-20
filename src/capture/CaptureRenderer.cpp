@@ -298,6 +298,7 @@ void CaptureRenderer::releaseWindowResources() {
     m_borderBrush.Reset();
     m_dimBrush.Reset();
     m_screenBitmap.Reset();
+    m_blurredBackdropBitmap.Reset();
     m_screenTiles.clear();
     m_screenTilesW = 0;
     m_screenTilesH = 0;
@@ -696,8 +697,49 @@ void CaptureRenderer::drawTiledRegion(const std::vector<BitmapTile>& tiles,
     }
 }
 
+void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
+    m_blurredBackdropBitmap.Reset();
+    if (!m_renderTarget || bgra.empty() || bgra.cols < 4 || bgra.rows < 4 || bgra.channels() != 4) {
+        return;
+    }
+
+    // 降采样至长边 <= 960px（4K 仅 ~2MB 显存）再做分离高斯模糊（等效原图 ~36px 丝滑毛玻璃），
+    // 单次耗时约 1.5ms，换取全截屏浮层 60FPS 零延迟真实背景玻璃折射。
+    constexpr int kMaxBackdropDim = 960;
+    const int longEdge = (std::max)(bgra.cols, bgra.rows);
+    const double ratio = (longEdge > kMaxBackdropDim)
+        ? (static_cast<double>(kMaxBackdropDim) / static_cast<double>(longEdge))
+        : 1.0;
+    const int dstW = (std::max)(32, static_cast<int>(std::lround(bgra.cols * ratio)));
+    const int dstH = (std::max)(32, static_cast<int>(std::lround(bgra.rows * ratio)));
+
+    cv::Mat small;
+    if (dstW != bgra.cols || dstH != bgra.rows) {
+        cv::resize(bgra, small, cv::Size(dstW, dstH), 0, 0, cv::INTER_AREA);
+    } else {
+        small = bgra;
+    }
+
+    cv::Mat blurred;
+    const double sigma = std::clamp(static_cast<double>((std::max)(dstW, dstH)) * 0.010, 6.0, 10.5);
+    cv::GaussianBlur(small, blurred, cv::Size(0, 0), sigma, sigma, cv::BORDER_REPLICATE);
+    if (!blurred.isContinuous()) {
+        blurred = blurred.clone();
+    }
+
+    const auto props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+    m_renderTarget->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(blurred.cols), static_cast<UINT32>(blurred.rows)),
+        blurred.data,
+        static_cast<UINT32>(blurred.step[0]),
+        props,
+        m_blurredBackdropBitmap.GetAddressOf());
+}
+
 bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
     m_screenBitmap.Reset();
+    m_blurredBackdropBitmap.Reset();
     m_screenTiles.clear();
     m_screenTilesW = 0;
     m_screenTilesH = 0;
@@ -740,6 +782,7 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
             m_screenTiles.clear();
             m_screenTilesW = bgra.cols;
             m_screenTilesH = bgra.rows;
+            rebuildBlurredBackdropBitmap(bgra);
             invalidate();
             return true;
         }
@@ -751,6 +794,7 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
         return false;
     }
 
+    rebuildBlurredBackdropBitmap(bgra);
     invalidate();
     return true;
 }
@@ -1475,7 +1519,7 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
                       state.currentCursor.y >= pillRect.top && state.currentCursor.y <= pillRect.bottom);
     state.isSizeHudHovered = isHovered;
 
-    const float pillRadius = 10.0f * scale;
+    const float pillRadius = 11.0f * scale;
     auto pillRounded = D2D1::RoundedRect(pillRect, pillRadius, pillRadius);
 
     // 1. 统一复用动态明暗主题微晶浮岛底板（雪瓷白 / 黑曜石微晶玻璃 + 动态强调色）

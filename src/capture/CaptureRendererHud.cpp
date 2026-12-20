@@ -2036,6 +2036,16 @@ void CaptureRenderer::render(CaptureState& state) {
     m_renderTarget->BeginDraw();
     m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
 
+    const FloatingGlassBar::GlassBackdropContext glassBackdropCtx{
+        m_d2dFactory.Get(),
+        m_blurredBackdropBitmap.Get(),
+        m_renderTarget->GetSize(),
+    };
+    const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
+        (m_blurredBackdropBitmap && !state.historyMode && !state.isLongImageMode())
+            ? &glassBackdropCtx
+            : nullptr);
+
     if (state.isLongImageMode()) {
         renderLongImageStudio(state);
         recoverFromDeviceLoss(m_renderTarget->EndDraw());

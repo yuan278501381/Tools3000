@@ -6,6 +6,13 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-20] 截屏工具栏与自定义弹窗现代化重塑：双主题真毛玻璃（Porcelain Frost / Obsidian Frost）+ 柔化图标层级 + 微卡片自定义面板 (`feat/modern-frosted-capture-toolbar`)
+- **视觉痛点根因**：原 `FloatingGlassBar::drawGlassPanel` 虽名玻璃实为 `97.5%` 不透明纯色 `FillRoundedRectangle`（且 `CaptureToolbarCustomizer` 与 `drawStylePopover` 二次用 `paper.a = 1.f` 涂死），叠加 18:1 近纯黑常态图标、`11%` 不可见分组竖线及旧式黑影蓝框确认按钮，导致在暗幕截图里显得生硬老气。
+- **架构落地 (`FloatingGlassBar.{h,cpp}`, `CaptureDisplayPalette.cpp`, `CaptureRenderer.{h,cpp}`, `CaptureRendererHud.cpp`, `CaptureRendererToolbar.cpp`, `CaptureToolbarLayout.cpp`, `CaptureToolbarCustomizer.cpp`, `test_capture.inc`)**：
+  - *真毛玻璃实时折射基座*：`CaptureRenderer::updateScreenBitmap` 同步构建 `<= 960px`（4K ~2MB）OpenCV `INTER_AREA + GaussianBlur` 轻量模糊纹理 `m_blurredBackdropBitmap`（随 `releaseWindowResources` 释放）；`CaptureRenderer::render` 挂载 `FloatingGlassBar::ScopedGlassBackdrop`，让全截屏浮层在 `mica`/`mica_alt`/`acrylic` 材质下通过圆角几何遮罩 60FPS 零延迟折射真实背景光晕（`solid`/`warm` 严守 `alpha == 1.0f` 不透明契约），配合双层柔和物理投影 + 透光垂直渐变 + 顶部 1px 微晶玻璃高光内环 + 极细外轮廓。
+  - *现代色彩、图标与主按钮*：新增 `ThemePalette::iconDefault` / `iconHover`（纳入广色域映射），常态柔化石墨/月光银灰、悬停提纯；`drawButtonPill(isConfirm)` 摒弃黑影粗框升级为同色微辉光 + 垂直微光渐变 + 顶部高光内棱，并将 `contrastingInk` 阈值校准至 `0.32f` 使深色品牌蓝确认按钮呈现锐利纯白对勾；分组竖线提清至 `16.5%`、放宽 `sepWidth` 至 `11.5px`、主栏圆角升至 `12px`。
+  - *自定义面板微卡片化与防遮挡*：释放真毛玻璃底板、为三列分组构建现代微圆角卡片底槽、升级顶部立体分段胶囊与圆润品牌微晶勾选圆徽章（隐藏态空心淡环）、底栏「编辑快捷键」微晶次级按钮，并在自定义弹窗可见时暂隐右侧快捷竖条杜绝重叠打架。
+
 ### [2026-12-20] v1.7.10 专题：双层增量侧车 WAL 根治大库写放大 (`#372`)、Win11 开始菜单下截屏破锁 (`#370`)、贴图双击截图一角圆角缩略方砖 (`#368`)、搜索空态守卫 (`#318`) / 第 7 类快捷方式 / 设置改版与搜索+截屏首次发现圆点导引 (`feat/v1.7.10-search-wal-shortcuts-capture-fixes`)
 - **1. `#372` 搜索服务双层持久化（`EASYDB03` 只读 mmap 主库 + `EASYDL01` 增量侧车 WAL `Tools3000.db.delta`）根治 50~80 GB/日大库写放大 (`DeltaSidecar.h`, `MftParserDelta.cpp`, `PersistenceMetrics.h`, `ServiceMemoryPolicy.h`, `MftParser.{h,cpp}`, `MappedSnapshot.h`, `DatabaseManager.{h,cpp}`, `src/service/main.cpp`, `test_search.inc`)**：
   - *根因*：旧版每隔 5~20 分钟定时或关机均直接调用整库 `saveSnapshot()`，对 667 MB（360 万+ 条）大库每小时重复重写整份主库 3~4 次，导致单日写入高达 50~80 GB；
