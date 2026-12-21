@@ -2,6 +2,12 @@
 
 **[English](#english-release-highlights)** · **[简体中文说明](#本次重点更新与体验改进)** · **[Upgrade / 升级方式](#升级方式)**
 
+> [!IMPORTANT]
+> **旧版安装版升级提示 (`v1.7.4 ~ v1.7.12` -> `v1.7.13`) / One-Time Manual Upgrade Note for Existing Installer Users**
+>
+> - **中文**：由于本项目已全面切换为 **GitHub Actions 云端透明构建 + 官方 Ed25519 发布签名**，此前已安装 `v1.7.4 ~ v1.7.12` **标准安装版** 的用户在应用内升级时，旧客户端会因尚未内置新验签逻辑而提示「数字签名校验未通过」，这属于预期过渡现象，安装包本身安全可信（下方提供 SHA-256 与官方 SLSA 构建溯源验证）。请**本次手动下载下方 `Tools3000-v1.7.13-Setup.exe` 直接覆盖安装一次**（全部配置、热键、手势、剪贴板历史、待办与离线模型 100% 保留）。升至 `v1.7.13` 后，从下个版本起将永久恢复无感应用内一键升级。**绿色便携版 (`.zip`) 与 Scoop 用户不受影响**，可照常一键更新。
+> - **English**: Tools3000 has switched to transparent GitHub Actions cloud builds verified by official Ed25519 release manifest signatures (`SHA256SUMS.txt.sig`). Existing **installer (`Setup.exe`) users on `v1.7.4 - v1.7.12`** may see a signature verification error when updating in-app because older clients do not yet include the new Ed25519 verifier. Please download and run `Tools3000-v1.7.13-Setup.exe` below once to install over your existing copy (all settings, hotkeys, gestures, clipboard history, To Do items, and offline models are preserved). Starting from `v1.7.13`, automatic in-app updates work normally again. **Portable ZIP and Scoop users are not affected.**
+
 ---
 
 ## English Release Highlights
@@ -82,9 +88,8 @@ Welcome to **Tools3000 v1.7.13** (compared against **v1.7.12**). This major poli
 
 ## 升级方式
 
-- **应用内一键升级（安装版与绿色便携版均支持）**：打开 `设置 -> 洞察与关于 -> 关于 -> 检查更新` 一键下载并原地升级，完整保留全部配置、自定义快捷键、手势规则、剪贴板历史、待办事项、桌面贴图与离线模型；
-- **标准安装版手动覆盖**：下载下方 `Tools3000-v1.7.13-Setup.exe` 直接运行覆盖安装；
-- **绿色便携版手动覆盖**：下载 `Tools3000-v1.7.13-win-x64-portable.zip` 解压覆盖程序目录（保留 `data/` 目录配置与数据）；
+- **标准安装版（`v1.7.4 ~ v1.7.12` 升级本次必读）**：请手动下载下方 `Tools3000-v1.7.13-Setup.exe` 直接运行覆盖安装一次（完整保留全部配置、自定义快捷键、手势规则、剪贴板历史、待办事项、桌面贴图与离线模型）；升至 `v1.7.13` 后，后续版本即可通过 `设置 -> 洞察与关于 -> 关于 -> 检查更新` 恢复应用内一键升级；
+- **绿色便携版（应用内一键升级或手动覆盖均可）**：可在应用内一键升级，或下载下方 `Tools3000-v1.7.13-win-x64-portable.zip` 解压覆盖程序目录（保留 `data/` 目录配置与数据）；
 - **Scoop 用户**：在终端执行 `scoop update tools3000`。
 ---
 

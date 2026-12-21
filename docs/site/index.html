@@ -1042,6 +1042,11 @@
         </a>
       </div>
 
+      <p role="note" style="max-width:740px;margin:14px auto 0;padding:10px 14px;border-radius:10px;border:1px solid var(--border);background:var(--surface-soft, rgba(59,130,246,0.06));color:var(--text-secondary);font-size:0.85rem;font-weight:500;line-height:1.55;display:flex;align-items:flex-start;justify-content:center;gap:8px;text-align:left;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="flex-shrink:0;margin-top:3px;color:var(--accent);"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        <span data-i18n="upgradeBridgeTip">Upgrading Installer from v1.7.4 - v1.7.12? Please run the v1.7.13 installer once over your existing copy (all settings and data are preserved). Starting from v1.7.13, automatic in-app updates via official Ed25519 signatures work normally again. Portable ZIP and Scoop users are not affected.</span>
+      </p>
+
       <div class="mobile-banner" id="mobileBanner" role="note">
         <div class="mobile-banner__top">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -1484,6 +1489,7 @@
         heroTitle: '28 Granular Windows Power Tools.<br /><span class="grad">One ~7.6 MB Native Microkernel.</span>',
         heroSub: 'Replace scattered utilities without all-in-one bloat — toggle every module independently (disabled tools unload completely with zero background usage). Pick only what you need: instant file, full-text, app, bookmark & command search (+ 350 KB MCP), Ctrl+G dialog jump, Spacebar QuickLook, 15 markups, scrolling capture, 32-group desktop pins, 16-lang UI & 50-lang offline OCR + in-place/quick translate, auto-zoom studio, Double-Ctrl live zoom, Lua mouse gestures, SnapZones, Workspaces, persistent clipboard & <2 MB standalone photo viewer.',
         dlInstaller: 'Download Installer (v1.7.13)', dlPortable: 'Portable ZIP (No Install)', viewSource: 'Star on GitHub', copyBtn: 'Copy',
+        upgradeBridgeTip: 'Upgrading Installer from v1.7.4 - v1.7.12? Please run the v1.7.13 installer once over your existing copy (all settings and data are preserved). Starting from v1.7.13, automatic in-app updates via official Ed25519 signatures work normally again. Portable ZIP and Scoop users are not affected.',
         mobileTip: 'Browsing on a phone or tablet? Tools3000 runs natively on Windows 10/11 (x64 & ARM64). Copy the link to install on your PC later.',
         copyPcLink: 'Copy Link for PC', starForLater: 'Star on GitHub',
         stat1: 'Idle RAM (0 MB optional search sleep)', stat2: 'Million-file NTFS MFT + USN query', stat3: 'Zero-dependency Rust CLI & MCP server', stat4Val: '16 Langs', stat4: 'UI + 50-lang offline OCR & in-place translation', replacesPrefix: 'Replaces: ',
@@ -1528,6 +1534,7 @@
         heroTitle: '28 项高频 Windows 效率能力<br /><span class="grad">按需独立开关 · 仅 ~7.6 MB 原生内核</span>',
         heroSub: '告别十几个后台软件抢热键、吃内存：一站覆盖文件/正文/应用/书签秒搜、Ctrl+G 对话框快跳、空格预览、截图/标注/长图/32 色贴图分组、16 语种界面与 50 语离线 OCR 及原位/划词翻译、自动运镜录屏、双击 Ctrl 鼠标演示放大、鼠标手势与免费 Lua 脚本、磁吸分屏、工作区快照、历史剪贴板、独立 <2MB 图片查看器与加密云同步。每项均可独立关闭，零后台占用。',
         dlInstaller: '下载标准安装包 (v1.7.13)', dlPortable: '下载绿色便携包 (免安装)', viewSource: '前往 GitHub 点 Star', copyBtn: '复制命令',
+        upgradeBridgeTip: '旧安装版 (v1.7.4 ~ v1.7.12) 升级提示：本次请直接下载 v1.7.13 标准安装包覆盖安装一次（全部配置与数据 100% 保留），升至 v1.7.13 后即切换官方 Ed25519 验签，后续版本永久恢复应用内一键升级。便携版与 Scoop 用户不受影响。',
         mobileTip: '当前正在手机/平板上浏览：Tools3000 为 Windows 10/11 原生桌面软件（支持 x64 & ARM64），可先复制链接发到电脑，或在 GitHub 点 Star 收藏。',
         copyPcLink: '复制电脑访问链接', starForLater: 'GitHub 收藏',
         stat1: '日常待机内存（搜索支持闲置 0 MB 休眠）', stat2: '百万级文件 NTFS MFT 秒搜响应', stat3: '零依赖纯 Rust 命令行与 MCP 服务', stat4Val: '16 语种', stat4: '界面 16 语种 + 50 语离线识字与原位翻译', replacesPrefix: '常见替代：',
