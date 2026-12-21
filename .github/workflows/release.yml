@@ -1,18 +1,17 @@
 name: 'Tools3000 Cloud Release & SignPath Pipeline'
 
-# 统一云端可信发布流水线（单流程无缝兼容 GitHub SLSA + Ed25519 与未来 SignPath/Azure 正式证书）：
-# - github-attestation（默认，无正式签名证书阶段使用）：GitHub-Hosted Runner 公开源码透明构建 + 全量单测/静态门禁 +
-#   Ed25519 官方发布清单签名 (SHA256SUMS.txt.sig) + 官方 GitHub SLSA Build Provenance Attestation + 3 步草稿不可变 Release；
-# - bridge-self-sign（一次性过渡桥梁策略，仅用于帮助 v1.7.4~v1.7.11 存量旧版无感升至 Ed25519 新更新器，发完即删临时 Secret）：
-#   在完全相同的云端构建 + Ed25519 + SLSA 流水线上叠加过渡 PFX 签名并强断言与旧宿主同源指纹一致；
-# - release-signing（SignPath / Azure 正式代码签名证书就绪后一键切换，0 改动复用同一条流水线）：
-#   在完全相同的构建/测试/Ed25519/SLSA 溯源流水线上自动叠加两轮公网 CA 代码签名与 `-RequirePublicTrust` 强制验签；
-# - test-signing：仅用于 SignPath 测试证书端到端验收，硬性禁止发布到公网 GitHub Releases。
+# 统一云端可信并行发布流水线（4-Job 双机并行加速 + 无缝兼容 GitHub SLSA/Ed25519 与 SignPath/Azure 正式证书）：
+# - preflight: 版本契约 + 不可变 Tag 安全门禁 + 8 重静态规范门禁（~30s 极速 Fail-Fast）；
+# - build-cpp (云机 A, 与 build-rust 100% 并行): vcpkg 缓存 + C++20 核心/插件/服务编译 + 6 域独立 C++ 单测；
+# - build-rust (云机 B, 与 build-cpp 100% 并行): 统一唯一 Rust Workspace (ThinLTO + rust-lld) + 全仓 Rust 单测；
+# - package-and-release (汇聚云机 C): 合并 C++ 与 Rust 成品 -> 补跑依赖 ClipboardUi.dll 的 UI 域单测 (7/7 零漏测) ->
+#   版本强校验 -> 签名策略 -> Inno Setup & Portable ZIP -> Ed25519 SHA256SUMS.txt.sig -> SLSA Build Provenance ->
+#   回写 Release Notes/Scoop/Winget/Tag -> 3 步草稿不可变 Release 原子发布。
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release Version (e.g. 1.7.12, leave empty to read VERSION)'
+        description: 'Release Version (e.g. 1.7.14, leave empty to read VERSION)'
         required: false
         default: ''
         type: string
@@ -48,13 +47,208 @@ permissions:
   contents: read
 
 jobs:
-  build-and-verify:
-    name: Build, Verify & Release (${{ inputs.arch }} · ${{ inputs.signing_policy }})
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Job 1: Preflight — 版本解析、不可变安全门禁、签名策略路由与 8 重静态门禁 (~30s)
+  # ═══════════════════════════════════════════════════════════════════════════
+  preflight:
+    name: Preflight Gates (${{ inputs.arch }} · ${{ inputs.signing_policy }})
     runs-on: windows-latest
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
+    outputs:
+      release_tag: ${{ steps.resolve-version.outputs.release_tag }}
+      release_version: ${{ steps.resolve-version.outputs.release_version }}
+      target_arch: ${{ steps.resolve-version.outputs.target_arch }}
+      signing_policy_mode: ${{ steps.resolve-version.outputs.signing_policy_mode }}
+      setup_base_name: ${{ steps.resolve-version.outputs.setup_base_name }}
+      setup_filename: ${{ steps.resolve-version.outputs.setup_filename }}
+      portable_filename: ${{ steps.resolve-version.outputs.portable_filename }}
+      allow_upload: ${{ steps.release-gate.outputs.allow_upload }}
+      notes_file: ${{ steps.release-gate.outputs.notes_file }}
+      signing_provider: ${{ steps.signing-config.outputs.provider }}
+      signing_enabled: ${{ steps.signing-config.outputs.enabled }}
+      signpath_project_slug: ${{ steps.signing-config.outputs.signpath_project_slug }}
+      signpath_policy_slug: ${{ steps.signing-config.outputs.signpath_policy_slug }}
+
+    steps:
+      - name: Checkout Source Code (Shallow)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js Environment
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve Version, Target Architecture & Artifact Naming
+        id: resolve-version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_ARCH: ${{ inputs.arch }}
+          INPUT_SIGNING_POLICY: ${{ inputs.signing_policy }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $VersionFromFile = if (Test-Path "VERSION") { (Get-Content "VERSION" -Raw).Trim() } else { throw "Missing VERSION file" }
+          $TargetVer = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) { $env:INPUT_VERSION.Trim().TrimStart('v') } else { $VersionFromFile }
+          $Tag = "v$TargetVer"
+          $ArchVal = if ($env:INPUT_ARCH -eq "arm64") { "arm64" } else { "x64" }
+          $PolicyMode = switch ($env:INPUT_SIGNING_POLICY) {
+            "test-signing" { "test-signing" }
+            "release-signing" { "release-signing" }
+            "bridge-self-sign" { "bridge-self-sign" }
+            default { "github-attestation" }
+          }
+
+          pwsh -File .\scripts\verify-version.ps1 -Tag $Tag
+          if ($LASTEXITCODE -ne 0) { throw "verify-version.ps1 failed with exit code $LASTEXITCODE" }
+
+          $SetupBaseName = if ($ArchVal -eq "arm64") { "Tools3000-$Tag-Setup-arm64" } else { "Tools3000-$Tag-Setup" }
+          $SetupFilename = "$SetupBaseName.exe"
+          $PortableFilename = "Tools3000-$Tag-win-$ArchVal-portable.zip"
+
+          Write-Host "[OK] Verified Release: Tag=$Tag | Version=$TargetVer | Arch=$ArchVal | Policy=$PolicyMode" -ForegroundColor Green
+          Write-Host "[INFO] Planned artifacts: $SetupFilename, $PortableFilename"
+
+          "release_tag=$Tag" >> $env:GITHUB_OUTPUT
+          "release_version=$TargetVer" >> $env:GITHUB_OUTPUT
+          "target_arch=$ArchVal" >> $env:GITHUB_OUTPUT
+          "signing_policy_mode=$PolicyMode" >> $env:GITHUB_OUTPUT
+          "setup_base_name=$SetupBaseName" >> $env:GITHUB_OUTPUT
+          "setup_filename=$SetupFilename" >> $env:GITHUB_OUTPUT
+          "portable_filename=$PortableFilename" >> $env:GITHUB_OUTPUT
+
+      - name: Check Release Publishing, Immutable Tag & Test-Certificate Safety Gate
+        id: release-gate
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref }}
+          GITHUB_REPO_VAL: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.resolve-version.outputs.release_tag }}
+          SIGNING_POLICY_MODE: ${{ steps.resolve-version.outputs.signing_policy_mode }}
+          HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' || vars.SIGNPATH_ORGANIZATION_ID != '' }}
+          HAS_AZURE_OIDC: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
+          HAS_AZURE_SIGN: ${{ vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
+          HAS_ED25519_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY != '' }}
+          HAS_BRIDGE_PFX: ${{ secrets.BRIDGE_SIGN_PFX_BASE64 != '' && secrets.BRIDGE_SIGN_PFX_PASSWORD != '' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
+            throw "[ERROR] Refusing to publish a public GitHub Release using test-signing policy. Re-run with publish_release=false for test verification, or switch to release-signing once the production certificate is imported."
+          }
+          if ($env:GITHUB_REF_NAME_VAL -ne 'refs/heads/main') {
+            throw "[ERROR] Production GitHub Release must be triggered from refs/heads/main (current: $($env:GITHUB_REF_NAME_VAL))."
+          }
+          if ($env:HAS_ED25519_KEY -ne 'true') {
+            throw "[ERROR] Refusing to publish without RELEASE_ED25519_PRIVATE_KEY secret: in-app updater requires signed SHA256SUMS.txt.sig."
+          }
+          if ($env:SIGNING_POLICY_MODE -eq 'release-signing') {
+            $HasCloudSigner = (($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') -or ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true'))
+            if (-not $HasCloudSigner) {
+              throw "[ERROR] Refusing to publish under release-signing policy: no cloud signing provider (SignPath or Azure Trusted Signing) is configured."
+            }
+          } elseif ($env:SIGNING_POLICY_MODE -eq 'bridge-self-sign') {
+            if ($env:HAS_BRIDGE_PFX -ne 'true') {
+              throw "[ERROR] Refusing to publish under bridge-self-sign policy: missing BRIDGE_SIGN_PFX_BASE64 or BRIDGE_SIGN_PFX_PASSWORD secret."
+            }
+            Write-Host "[INFO] Trust mode = bridge-self-sign (one-time transition bridge PFX + Ed25519 manifest signature + SLSA Attestation)." -ForegroundColor Cyan
+          } elseif ($env:SIGNING_POLICY_MODE -eq 'github-attestation') {
+            Write-Host "[INFO] Trust mode = github-attestation (GitHub-Hosted transparent build + Ed25519 manifest signature + official SLSA Build Provenance Attestation)." -ForegroundColor Cyan
+          }
+          $NotesFile = "docs\RELEASE_NOTES_$($env:RELEASE_TAG).md"
+          if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {
+            throw "[ERROR] Missing bilingual user-facing release notes: $NotesFile. Commit it to main before publishing."
+          }
+          if ([string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $NotesFile -Raw))) {
+            throw "[ERROR] Release notes file is empty: $NotesFile"
+          }
+          # 仅拦截已发布的不可变正式版（draft=false）；允许已存在同 Tag 草稿以支持幂等断点续传
+          $ExistingJson = ""
+          $GhApiExit = 1
+          try {
+            $ExistingJson = (gh api "repos/$($env:GITHUB_REPO_VAL)/releases/tags/$($env:RELEASE_TAG)" 2>$null | Out-String)
+            $GhApiExit = $LASTEXITCODE
+          } catch {
+            $GhApiExit = 1
+          }
+          $global:LASTEXITCODE = 0
+          if ($GhApiExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($ExistingJson)) {
+            $Rel = $ExistingJson | ConvertFrom-Json
+            if ($Rel.draft -eq $false) {
+              throw "[ERROR] Immutable GitHub Release $($env:RELEASE_TAG) is already published (id=$($Rel.id)). Bump VERSION for a new release."
+            }
+          }
+          Write-Host "[OK] Release safety gate passed (branch=main, policy=$($env:SIGNING_POLICY_MODE), notes=$NotesFile)." -ForegroundColor Green
+          "allow_upload=true" >> $env:GITHUB_OUTPUT
+          "notes_file=$NotesFile" >> $env:GITHUB_OUTPUT
+          exit 0
+
+      - name: Resolve Cloud Code Signing Provider & SignPath Policy Slugs
+        id: signing-config
+        shell: pwsh
+        env:
+          SIGNING_POLICY_MODE: ${{ steps.resolve-version.outputs.signing_policy_mode }}
+          HAS_AZURE_OIDC: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
+          HAS_AZURE_SIGN: ${{ vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
+          HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' || vars.SIGNPATH_ORGANIZATION_ID != '' }}
+          CFG_SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          CFG_SIGNPATH_TEST_POLICY: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
+          CFG_SIGNPATH_RELEASE_POLICY: ${{ vars.SIGNPATH_RELEASE_POLICY_SLUG }}
+          HAS_BRIDGE_PFX: ${{ secrets.BRIDGE_SIGN_PFX_BASE64 != '' && secrets.BRIDGE_SIGN_PFX_PASSWORD != '' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Provider = "none"
+          if ($env:SIGNING_POLICY_MODE -eq 'github-attestation') {
+            $Provider = "none"
+          } elseif ($env:SIGNING_POLICY_MODE -eq 'bridge-self-sign') {
+            if ($env:HAS_BRIDGE_PFX -ne 'true') {
+              throw "[ERROR] bridge-self-sign selected but BRIDGE_SIGN_PFX_BASE64 / BRIDGE_SIGN_PFX_PASSWORD secrets are missing."
+            }
+            $Provider = "bridge-pfx"
+          } elseif ($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') {
+            $Provider = "signpath"
+          } elseif ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true') {
+            $Provider = "azure"
+          }
+
+          $ProjectSlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_PROJECT)) { $env:CFG_SIGNPATH_PROJECT.Trim() } else { "tools3000" }
+          if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
+            $PolicySlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_TEST_POLICY)) { $env:CFG_SIGNPATH_TEST_POLICY.Trim() } else { "test-signing" }
+          } else {
+            $PolicySlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_RELEASE_POLICY)) { $env:CFG_SIGNPATH_RELEASE_POLICY.Trim() } else { "release-signing" }
+          }
+
+          Write-Host "[SIGN] Resolved cloud signing provider: $Provider | Project=$ProjectSlug | Policy=$PolicySlug" -ForegroundColor Cyan
+          "provider=$Provider" >> $env:GITHUB_OUTPUT
+          "enabled=$(($Provider -ne 'none').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "signpath_project_slug=$ProjectSlug" >> $env:GITHUB_OUTPUT
+          "signpath_policy_slug=$PolicySlug" >> $env:GITHUB_OUTPUT
+
+      - name: Run 8 Static Quality Gates (i18n / Log / Architecture / DPI)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          node scripts/gates/run-static-gates.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Static quality gates failed with exit code $LASTEXITCODE" }
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Job 2: Build Native C++20 Core, Plugins, Service & 6-Domain Unit Tests (云机 A)
+  # ═══════════════════════════════════════════════════════════════════════════
+  build-cpp:
+    name: Build & Test C++ Core (${{ needs.preflight.outputs.target_arch }})
+    needs: preflight
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+      RELEASE_VERSION: ${{ needs.preflight.outputs.release_version }}
+      TARGET_ARCH: ${{ needs.preflight.outputs.target_arch }}
 
     steps:
       - name: Checkout Source Code
@@ -68,69 +262,36 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Setup Rust Stable Toolchain
+      # CMake 仅直接调用 rustc 编译 4 个零依赖单文件静态库 (~3s)，不拉取任何 Cargo 依赖或编译 GUI 栈
+      - name: Setup Rust Compiler for Zero-Dependency C++ Staticlibs
         uses: dtolnay/rust-toolchain@stable
 
       - name: Add Rust ARM64 Target When Needed
-        if: inputs.arch == 'arm64'
+        if: needs.preflight.outputs.target_arch == 'arm64'
         shell: pwsh
         run: |
           rustup target add aarch64-pc-windows-msvc
-          Write-Host "[OK] Rust ARM64 target installed."
-
-      - name: Cache Cargo Registry and Unified Rust Workspace
-        uses: Swatinem/rust-cache@v2
-
-      - name: Setup Inno Setup Compiler (6.4.1+ with Arabic.isl)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          choco upgrade innosetup --yes --no-progress
-          # Chocolatey 会在 PATH 中放置 ISCC.exe 垫片 (C:\ProgramData\chocolatey\bin\ISCC.exe)，其同级目录没有 Default.isl / Languages，
-          # 直接取 Get-Command 结果会把垫片目录误当安装目录而误报缺失 Arabic.isl。
-          # 因此优先使用真实安装目录，PATH 命中仅作兜底，且只接受同级存在 Default.isl 的真实 Inno Setup 安装。
-          $Candidates = @(
-            if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe" }
-            if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe" }
-            Get-Command "ISCC.exe" -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
-          )
-          $ISCC = $Candidates | Where-Object {
-            (Test-Path -LiteralPath $_ -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) "Default.isl") -PathType Leaf)
-          } | Select-Object -First 1
-          if (-not $ISCC) {
-            throw "[ERROR] No real Inno Setup installation found after choco upgrade innosetup (candidates: $($Candidates -join '; '))."
-          }
-          $InnoDir = Split-Path -Parent $ISCC
-          $ArabicIsl = Join-Path $InnoDir "Languages\Arabic.isl"
-          if (-not (Test-Path -LiteralPath $ArabicIsl -PathType Leaf)) {
-            throw "[ERROR] Inno Setup at $InnoDir is missing Languages\Arabic.isl (requires Inno Setup 6.4.1+)."
-          }
-          # 将已通过 Arabic.isl 校验的编译器路径透传给后续打包步骤，确保校验与实际编译使用同一个 ISCC.exe
-          "INNO_ISCC=$ISCC" >> $env:GITHUB_ENV
-          Write-Host "[OK] Inno Setup ready ($ISCC) with Arabic.isl verified."
+          Write-Host "[OK] Rust ARM64 target installed for staticlibs."
 
       - name: Setup MSVC & CMake Developer Command Prompt
         uses: ilammy/msvc-dev-cmd@v1
         with:
-          arch: ${{ inputs.arch == 'arm64' && 'x64_arm64' || 'x64' }}
+          arch: ${{ needs.preflight.outputs.target_arch == 'arm64' && 'x64_arm64' || 'x64' }}
 
       - name: Restore vcpkg Binary Artifacts Cache
         id: vcpkg-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/vcpkg-archives
-          key: vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-archives-${{ runner.os }}-${{ needs.preflight.outputs.target_arch }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-
+            vcpkg-archives-${{ runner.os }}-${{ needs.preflight.outputs.target_arch }}-
 
       - name: Prepare vcpkg Fixed Baseline & Populate Binary Cache
         shell: pwsh
-        env:
-          TARGET_ARCH_INPUT: ${{ inputs.arch }}
         run: |
           $ErrorActionPreference = "Stop"
-          $ArchVal = if ($env:TARGET_ARCH_INPUT -eq "arm64") { "arm64" } else { "x64" }
+          $ArchVal = $env:TARGET_ARCH
           $Triplet = "$ArchVal-windows"
           $VcpkgManifest = Get-Content -LiteralPath "vcpkg.json" -Raw | ConvertFrom-Json
           $VcpkgBaseline = [string]$VcpkgManifest.'builtin-baseline'
@@ -198,211 +359,333 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/vcpkg-archives
-          key: vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-archives-${{ runner.os }}-${{ needs.preflight.outputs.target_arch }}-${{ hashFiles('vcpkg.json') }}
 
-      - name: Resolve Version, Target Architecture & Artifact Naming
-        id: resolve-version
-        shell: pwsh
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-          INPUT_ARCH: ${{ inputs.arch }}
-          INPUT_SIGNING_POLICY: ${{ inputs.signing_policy }}
-        run: |
-          $VersionFromFile = if (Test-Path "VERSION") { (Get-Content "VERSION" -Raw).Trim() } else { throw "Missing VERSION file" }
-          $TargetVer = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) { $env:INPUT_VERSION.Trim().TrimStart('v') } else { $VersionFromFile }
-          $Tag = "v$TargetVer"
-          $ArchVal = if ($env:INPUT_ARCH -eq "arm64") { "arm64" } else { "x64" }
-          $PolicyMode = switch ($env:INPUT_SIGNING_POLICY) {
-            "test-signing" { "test-signing" }
-            "release-signing" { "release-signing" }
-            "bridge-self-sign" { "bridge-self-sign" }
-            default { "github-attestation" }
-          }
-
-          pwsh -File .\scripts\verify-version.ps1 -Tag $Tag
-
-          $SetupBaseName = if ($ArchVal -eq "arm64") { "Tools3000-$Tag-Setup-arm64" } else { "Tools3000-$Tag-Setup" }
-          $SetupFilename = "$SetupBaseName.exe"
-          $PortableFilename = "Tools3000-$Tag-win-$ArchVal-portable.zip"
-
-          Write-Host "[OK] Verified Release: Tag=$Tag | Version=$TargetVer | Arch=$ArchVal | Policy=$PolicyMode" -ForegroundColor Green
-          Write-Host "[INFO] Planned artifacts: $SetupFilename, $PortableFilename"
-
-          "RELEASE_TAG=$Tag" >> $env:GITHUB_ENV
-          "RELEASE_VERSION=$TargetVer" >> $env:GITHUB_ENV
-          "TARGET_ARCH=$ArchVal" >> $env:GITHUB_ENV
-          "SIGNING_POLICY_MODE=$PolicyMode" >> $env:GITHUB_ENV
-          "SETUP_BASE_NAME=$SetupBaseName" >> $env:GITHUB_ENV
-          "SETUP_FILENAME=$SetupFilename" >> $env:GITHUB_ENV
-          "PORTABLE_FILENAME=$PortableFilename" >> $env:GITHUB_ENV
-
-      - name: Check Release Publishing, Immutable Tag & Test-Certificate Safety Gate
-        id: release-gate
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_REF_NAME_VAL: ${{ github.ref }}
-          GITHUB_REPO_VAL: ${{ github.repository }}
-          HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
-          HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' || vars.SIGNPATH_ORGANIZATION_ID != '' }}
-          HAS_AZURE_OIDC: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
-          HAS_AZURE_SIGN: ${{ vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
-          HAS_ED25519_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY != '' }}
-          HAS_BRIDGE_PFX: ${{ secrets.BRIDGE_SIGN_PFX_BASE64 != '' && secrets.BRIDGE_SIGN_PFX_PASSWORD != '' }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
-            throw "[ERROR] Refusing to publish a public GitHub Release using test-signing policy. Re-run with publish_release=false for test verification, or switch to release-signing once the production certificate is imported."
-          }
-          if ($env:GITHUB_REF_NAME_VAL -ne 'refs/heads/main') {
-            throw "[ERROR] Production GitHub Release must be triggered from refs/heads/main (current: $($env:GITHUB_REF_NAME_VAL))."
-          }
-          if ($env:HAS_ED25519_KEY -ne 'true') {
-            throw "[ERROR] Refusing to publish without RELEASE_ED25519_PRIVATE_KEY secret: in-app updater requires signed SHA256SUMS.txt.sig."
-          }
-          if ($env:SIGNING_POLICY_MODE -eq 'release-signing') {
-            $HasCloudSigner = (($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') -or ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true'))
-            if (-not $HasCloudSigner) {
-              throw "[ERROR] Refusing to publish under release-signing policy: no cloud signing provider (SignPath or Azure Trusted Signing) is configured."
-            }
-          } elseif ($env:SIGNING_POLICY_MODE -eq 'bridge-self-sign') {
-            if ($env:HAS_BRIDGE_PFX -ne 'true') {
-              throw "[ERROR] Refusing to publish under bridge-self-sign policy: missing BRIDGE_SIGN_PFX_BASE64 or BRIDGE_SIGN_PFX_PASSWORD secret."
-            }
-            Write-Host "[INFO] Trust mode = bridge-self-sign (one-time transition bridge PFX + Ed25519 manifest signature + SLSA Attestation)." -ForegroundColor Cyan
-          } elseif ($env:SIGNING_POLICY_MODE -eq 'github-attestation') {
-            Write-Host "[INFO] Trust mode = github-attestation (GitHub-Hosted transparent build + Ed25519 manifest signature + official SLSA Build Provenance Attestation)." -ForegroundColor Cyan
-          }
-          $NotesFile = "docs\RELEASE_NOTES_$($env:RELEASE_TAG).md"
-          if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {
-            throw "[ERROR] Missing bilingual user-facing release notes: $NotesFile. Commit it to main before publishing."
-          }
-          if ([string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $NotesFile -Raw))) {
-            throw "[ERROR] Release notes file is empty: $NotesFile"
-          }
-          # 仅拦截已发布的不可变正式版（draft=false）；允许已存在同 Tag 草稿以支持幂等断点续传
-          $ExistingJson = ""
-          $GhApiExit = 1
-          try {
-            $ExistingJson = (gh api "repos/$($env:GITHUB_REPO_VAL)/releases/tags/$($env:RELEASE_TAG)" 2>$null | Out-String)
-            $GhApiExit = $LASTEXITCODE
-          } catch {
-            $GhApiExit = 1
-          }
-          # gh api 对尚未发布的 Tag 返回 404 会留下 $LASTEXITCODE=1，必须显式清零防止 pwsh 步末误判失败
-          $global:LASTEXITCODE = 0
-          if ($GhApiExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($ExistingJson)) {
-            $Rel = $ExistingJson | ConvertFrom-Json
-            if ($Rel.draft -eq $false) {
-              throw "[ERROR] Immutable GitHub Release $($env:RELEASE_TAG) is already published (id=$($Rel.id)). Bump VERSION for a new release."
-            }
-          }
-          Write-Host "[OK] Release safety gate passed (branch=main, policy=$($env:SIGNING_POLICY_MODE), notes=$NotesFile)." -ForegroundColor Green
-          "allow_upload=true" >> $env:GITHUB_OUTPUT
-          "notes_file=$NotesFile" >> $env:GITHUB_OUTPUT
-          exit 0
-
-      - name: Run 8 Static Quality Gates (i18n / Log / Architecture / DPI)
+      - name: Build Native C++ Core, Plugins & Service (Dedicated 4-Core Runner)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          node scripts/gates/run-static-gates.mjs
-          if ($LASTEXITCODE -ne 0) { throw "Static quality gates failed with exit code $LASTEXITCODE" }
-
-      - name: Build Native C++ Core, Rust GPUI & Tools, and Stage deploy_dist (Pre-Installer)
-        shell: pwsh
-        run: |
           $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP "vcpkg-archives"
           New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force | Out-Null
-          pwsh -File .\deploy.ps1 -Configuration Release -Arch $env:TARGET_ARCH -SkipTests -SkipInstaller
+          pwsh -File .\deploy.ps1 `
+            -Configuration Release `
+            -Arch $env:TARGET_ARCH `
+            -SkipRustBuild `
+            -SkipTests `
+            -SkipInstaller `
+            -SkipSymbolsArchive `
+            -SkipPreStaticGates
+          if ($LASTEXITCODE -ne 0) { throw "C++ deploy_dist build failed with exit code $LASTEXITCODE" }
 
-      - name: Verify Compiled Binary ProductVersion Gate
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          pwsh -File .\scripts\verify-version.ps1 -Tag $env:RELEASE_TAG -RequireBinary
-          if ($LASTEXITCODE -ne 0) { throw "Compiled binary ProductVersion verification failed with exit code $LASTEXITCODE" }
-
-      - name: Run Unified Rust Workspace Unit Tests (x64 Runner)
-        if: env.TARGET_ARCH == 'x64'
+      - name: Run C++ Native Unit Tests (6 Independent Domains, x64 Runner)
+        if: needs.preflight.outputs.target_arch == 'x64'
         timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $TestTargetDir = Join-Path $env:RUNNER_TEMP "cargo-test-target"
-          $env:CARGO_TARGET_DIR = $TestTargetDir
-          Write-Host "[INFO] Running unified Rust workspace unit tests (cargo test --workspace, isolated target=$TestTargetDir)..." -ForegroundColor Cyan
-          try {
-            cargo test --workspace
-            if ($LASTEXITCODE -ne 0) { throw "Unified Rust workspace unit tests failed (exit=$LASTEXITCODE)" }
-            Write-Host "[OK] Unified Rust workspace test suites passed." -ForegroundColor Green
-          } finally {
-            Remove-Item -LiteralPath $TestTargetDir -Recurse -Force -ErrorAction SilentlyContinue
-          }
+          Write-Host "[INFO] Running 6 independent C++ domains (core/gesture/search/dialog/capture/ocr; ui domain runs post-merge with live Tools3000_ClipboardUi.dll)..." -ForegroundColor Cyan
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-ParallelNativeTests.ps1 `
+            -Arch $env:TARGET_ARCH `
+            -Config Release `
+            -NoCache `
+            -ExcludeDomains @("ui")
+          if ($LASTEXITCODE -ne 0) { throw "Native C++ unit tests failed with exit code $LASTEXITCODE" }
 
-      - name: Run C++ Native Unit Tests (x64 Runner)
-        if: env.TARGET_ARCH == 'x64'
-        timeout-minutes: 15
+      - name: Stage C++ UI Unit Test Bundle for Post-Merge FFI Verification
+        if: needs.preflight.outputs.target_arch == 'x64'
         shell: pwsh
         run: |
-          Write-Host "[INFO] Running full multi-domain native C++ test suite (CI no-cache)..." -ForegroundColor Cyan
-          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-ParallelNativeTests.ps1 -Arch $env:TARGET_ARCH -Config Release -NoCache
-          if ($LASTEXITCODE -ne 0) { throw "Native unit tests failed with exit code $LASTEXITCODE" }
-
-      - name: Resolve Cloud Code Signing Provider & SignPath Policy Slugs
-        id: signing-config
-        shell: pwsh
-        env:
-          HAS_AZURE_OIDC: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
-          HAS_AZURE_SIGN: ${{ vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
-          HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
-          HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' || vars.SIGNPATH_ORGANIZATION_ID != '' }}
-          CFG_SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          CFG_SIGNPATH_TEST_POLICY: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
-          CFG_SIGNPATH_RELEASE_POLICY: ${{ vars.SIGNPATH_RELEASE_POLICY_SLUG }}
-          HAS_BRIDGE_PFX: ${{ secrets.BRIDGE_SIGN_PFX_BASE64 != '' && secrets.BRIDGE_SIGN_PFX_PASSWORD != '' }}
-        run: |
-          $Provider = "none"
-          if ($env:SIGNING_POLICY_MODE -eq 'github-attestation') {
-            # 无正式签名证书阶段：跳过 Authenticode 签名器，统一由 Ed25519 (SHA256SUMS.txt.sig) + SLSA Attestation 保障更新验真；
-            # 未来 SignPath 正式证书就绪后仅需切换 signing_policy=release-signing 即可走同一条流水线自动叠加公网 CA 签名。
-            $Provider = "none"
-          } elseif ($env:SIGNING_POLICY_MODE -eq 'bridge-self-sign') {
-            if ($env:HAS_BRIDGE_PFX -ne 'true') {
-              throw "[ERROR] bridge-self-sign selected but BRIDGE_SIGN_PFX_BASE64 / BRIDGE_SIGN_PFX_PASSWORD secrets are missing."
+          $ErrorActionPreference = "Stop"
+          $BundleDir = "Output\UiTestBundle"
+          if (Test-Path $BundleDir) { Remove-Item -Recurse -Force $BundleDir }
+          New-Item -ItemType Directory -Path $BundleDir -Force | Out-Null
+          $BinDir = "build\bin\Release"
+          foreach ($f in @("Tools3000Tests_Ui.exe", "gtest.dll")) {
+            $src = Join-Path $BinDir $f
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+              throw "[ERROR] Missing UI unit test artifact: $src"
             }
-            $Provider = "bridge-pfx"
-          } elseif ($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') {
-            $Provider = "signpath"
-          } elseif ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true') {
-            $Provider = "azure"
+            Copy-Item -LiteralPath $src -Destination (Join-Path $BundleDir $f) -Force
           }
+          Write-Host "[OK] Staged UI unit test bundle (Tools3000Tests_Ui.exe + gtest.dll) for post-merge Slint FFI verification." -ForegroundColor Green
 
-          $ProjectSlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_PROJECT)) { $env:CFG_SIGNPATH_PROJECT.Trim() } else { "tools3000" }
-          if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
-            $PolicySlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_TEST_POLICY)) { $env:CFG_SIGNPATH_TEST_POLICY.Trim() } else { "test-signing" }
+      - name: Upload C++ deploy_dist Skeleton Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3k-cpp-dist-${{ needs.preflight.outputs.target_arch }}
+          path: deploy_dist
+          retention-days: 1
+          compression-level: 1
+
+      - name: Upload C++ UI Unit Test Bundle Artifact
+        if: needs.preflight.outputs.target_arch == 'x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3k-cpp-ui-test-${{ needs.preflight.outputs.target_arch }}
+          path: Output\UiTestBundle
+          retention-days: 1
+          compression-level: 1
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Job 3: Build & Test Unified Rust Workspace (云机 B, 与 build-cpp 100% 并行)
+  # ═══════════════════════════════════════════════════════════════════════════
+  build-rust:
+    name: Build & Test Unified Rust Workspace (${{ needs.preflight.outputs.target_arch }})
+    needs: preflight
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+      RELEASE_VERSION: ${{ needs.preflight.outputs.release_version }}
+      TARGET_ARCH: ${{ needs.preflight.outputs.target_arch }}
+      # 正式云端构建显式开启 ThinLTO，兼顾本地极速增量开发与公网极致紧凑体积
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+
+    steps:
+      - name: Checkout Source Code (Shallow)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Rust Stable Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Rust ARM64 Target When Needed
+        if: needs.preflight.outputs.target_arch == 'arm64'
+        shell: pwsh
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          Write-Host "[OK] Rust ARM64 target installed."
+
+      - name: Setup MSVC SDK & Resource Compiler (rc.exe)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ needs.preflight.outputs.target_arch == 'arm64' && 'x64_arm64' || 'x64' }}
+
+      - name: Cache Cargo Registry and Unified Rust Workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "t3k-release-rust-lld-v1-${{ needs.preflight.outputs.target_arch }}"
+          cache-on-failure: false
+
+      - name: Build All 5 Rust Release Binaries (Unified Workspace · ThinLTO + rust-lld)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-RustViewerTrack.ps1 `
+            -ViewerProjectDir "$PWD\src\viewer" `
+            -CliProjectDir "$PWD\src\cli" `
+            -WindowKitProjectDir "$PWD\src\window_kit" `
+            -ClipboardUiProjectDir "$PWD\src\clipboard_ui" `
+            -Arch $env:TARGET_ARCH `
+            -CargoPath (Get-Command "cargo" -ErrorAction Stop).Source `
+            -SkipTests
+          if ($LASTEXITCODE -ne 0) { throw "Unified Rust workspace release build failed with exit code $LASTEXITCODE" }
+
+      - name: Stage & Version-Verify Rust Release Binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $OutDir = "Output\RustBins"
+          if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
+          New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+
+          $ReleaseDir = if ($env:TARGET_ARCH -eq 'arm64') {
+            "target\aarch64-pc-windows-msvc\release"
           } else {
-            $PolicySlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_RELEASE_POLICY)) { $env:CFG_SIGNPATH_RELEASE_POLICY.Trim() } else { "release-signing" }
+            "target\release"
+          }
+          $Bins = @(
+            "Tools3000_GpuiHost.exe",
+            "Tools3000_Picasa_Viewer.exe",
+            "Tools3000_WindowKit.exe",
+            "Tools3000_ClipboardUi.dll",
+            "tools3000-cli.exe"
+          )
+          foreach ($b in $Bins) {
+            $src = Join-Path $ReleaseDir $b
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+              throw "[ERROR] Missing built Rust release artifact: $src"
+            }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $OutDir $b) -Force
+            $szMb = [math]::Round((Get-Item -LiteralPath $src).Length / 1MB, 2)
+            Write-Host "[OK] Staged Rust binary: $b (${szMb} MB)" -ForegroundColor Green
           }
 
-          Write-Host "[SIGN] Resolved cloud signing provider: $Provider | Project=$ProjectSlug | Policy=$PolicySlug" -ForegroundColor Cyan
-          "provider=$Provider" >> $env:GITHUB_OUTPUT
-          "enabled=$(($Provider -ne 'none').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "signpath_project_slug=$ProjectSlug" >> $env:GITHUB_OUTPUT
-          "signpath_policy_slug=$PolicySlug" >> $env:GITHUB_OUTPUT
+          pwsh -File .\scripts\verify-version.ps1 -Tag $env:RELEASE_TAG -BinaryDir $OutDir -RequireBinary
+          if ($LASTEXITCODE -ne 0) { throw "Rust binary ProductVersion verification failed with exit code $LASTEXITCODE" }
+
+      # 独立 Rust 云机无 vcpkg 与 C++ 构建树占用，直接复用 workspace target/ 并纳入 rust-cache 跨次提速单测
+      - name: Run Unified Rust Workspace Unit Tests (x64 Runner)
+        if: needs.preflight.outputs.target_arch == 'x64'
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "[INFO] Running unified Rust workspace unit tests (cargo test --workspace, shared cache)..." -ForegroundColor Cyan
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { throw "Unified Rust workspace unit tests failed (exit=$LASTEXITCODE)" }
+          Write-Host "[OK] Unified Rust workspace test suites passed." -ForegroundColor Green
+
+      - name: Upload Rust Release Binaries Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3k-rust-bins-${{ needs.preflight.outputs.target_arch }}
+          path: Output\RustBins
+          retention-days: 1
+          compression-level: 1
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Job 4: Package, Sign, Attest & Publish Immutable Release (汇聚云机 C, ~2.5m)
+  # ═══════════════════════════════════════════════════════════════════════════
+  package-and-release:
+    name: Package, Sign & Publish (${{ needs.preflight.outputs.target_arch }} · ${{ needs.preflight.outputs.signing_policy_mode }})
+    needs: [preflight, build-cpp, build-rust]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+      RELEASE_VERSION: ${{ needs.preflight.outputs.release_version }}
+      TARGET_ARCH: ${{ needs.preflight.outputs.target_arch }}
+      SIGNING_POLICY_MODE: ${{ needs.preflight.outputs.signing_policy_mode }}
+      SETUP_BASE_NAME: ${{ needs.preflight.outputs.setup_base_name }}
+      SETUP_FILENAME: ${{ needs.preflight.outputs.setup_filename }}
+      PORTABLE_FILENAME: ${{ needs.preflight.outputs.portable_filename }}
+      NOTES_FILE: ${{ needs.preflight.outputs.notes_file }}
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js Environment
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Inno Setup Compiler (6.4.1+ with Arabic.isl)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          choco upgrade innosetup --yes --no-progress
+          $Candidates = @(
+            if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe" }
+            if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe" }
+            Get-Command "ISCC.exe" -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
+          )
+          $ISCC = $Candidates | Where-Object {
+            (Test-Path -LiteralPath $_ -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) "Default.isl") -PathType Leaf)
+          } | Select-Object -First 1
+          if (-not $ISCC) {
+            throw "[ERROR] No real Inno Setup installation found after choco upgrade innosetup (candidates: $($Candidates -join '; '))."
+          }
+          $InnoDir = Split-Path -Parent $ISCC
+          $ArabicIsl = Join-Path $InnoDir "Languages\Arabic.isl"
+          if (-not (Test-Path -LiteralPath $ArabicIsl -PathType Leaf)) {
+            throw "[ERROR] Inno Setup at $InnoDir is missing Languages\Arabic.isl (requires Inno Setup 6.4.1+)."
+          }
+          "INNO_ISCC=$ISCC" >> $env:GITHUB_ENV
+          Write-Host "[OK] Inno Setup ready ($ISCC) with Arabic.isl verified."
+
+      - name: Download C++ deploy_dist Skeleton
+        uses: actions/download-artifact@v4
+        with:
+          name: t3k-cpp-dist-${{ needs.preflight.outputs.target_arch }}
+          path: deploy_dist
+
+      - name: Download Rust Release Binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: t3k-rust-bins-${{ needs.preflight.outputs.target_arch }}
+          path: Output\RustBins
+
+      - name: Download C++ UI Unit Test Bundle
+        if: needs.preflight.outputs.target_arch == 'x64'
+        uses: actions/download-artifact@v4
+        with:
+          name: t3k-cpp-ui-test-${{ needs.preflight.outputs.target_arch }}
+          path: Output\UiTestBundle
+
+      - name: Merge C++ & Rust Artifacts into Unified deploy_dist & Verify Binary Versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $RustBins = @(
+            "Tools3000_GpuiHost.exe",
+            "Tools3000_Picasa_Viewer.exe",
+            "Tools3000_WindowKit.exe",
+            "Tools3000_ClipboardUi.dll",
+            "tools3000-cli.exe"
+          )
+          foreach ($b in $RustBins) {
+            $src = Join-Path "Output\RustBins" $b
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+              throw "[ERROR] Missing downloaded Rust artifact: $src"
+            }
+            Copy-Item -LiteralPath $src -Destination (Join-Path "deploy_dist" $b) -Force
+          }
+
+          foreach ($core in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll")) {
+            $p = Join-Path "deploy_dist" $core
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+              throw "[ERROR] Missing core C++ artifact in deploy_dist: $p"
+            }
+            $vi = (Get-Item -LiteralPath $p).VersionInfo
+            $semVer = "$($vi.ProductMajorPart).$($vi.ProductMinorPart).$($vi.ProductBuildPart)"
+            if ($semVer -ne $env:RELEASE_VERSION -and $vi.ProductVersion -ne $env:RELEASE_VERSION) {
+              throw "[ERROR] $core ProductVersion ($($vi.ProductVersion) / $semVer) != $($env:RELEASE_VERSION)"
+            }
+            Write-Host "[OK] $core ProductVersion verified: $($vi.ProductVersion)" -ForegroundColor Green
+          }
+
+          pwsh -File .\scripts\verify-version.ps1 -Tag $env:RELEASE_TAG -RequireBinary
+          if ($LASTEXITCODE -ne 0) { throw "Merged deploy_dist ProductVersion verification failed with exit code $LASTEXITCODE" }
+
+      - name: Run C++ UI & Slint ClipboardUi FFI Contract Unit Tests (7th Domain, x64 Runner)
+        if: needs.preflight.outputs.target_arch == 'x64'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $UiTestDir = Join-Path $env:RUNNER_TEMP "t3k-ui-test-sandbox"
+          $UiDataDir = Join-Path $env:RUNNER_TEMP "t3k-ui-test-data"
+          if (Test-Path $UiTestDir) { Remove-Item -Recurse -Force $UiTestDir }
+          if (Test-Path $UiDataDir) { Remove-Item -Recurse -Force $UiDataDir }
+          New-Item -ItemType Directory -Path $UiTestDir, $UiDataDir -Force | Out-Null
+          try {
+            Copy-Item -Path "deploy_dist\*" -Destination $UiTestDir -Recurse -Force
+            Copy-Item -Path "Output\UiTestBundle\*" -Destination $UiTestDir -Force
+            $env:TOOLS3000_DATA_ROOT = $UiDataDir
+            $env:TOOLS3000_TEST_MODE = "1"
+            Write-Host "[INFO] Running Tools3000Tests_Ui.exe against live merged Tools3000_ClipboardUi.dll..." -ForegroundColor Cyan
+            & (Join-Path $UiTestDir "Tools3000Tests_Ui.exe") --gtest_brief=1
+            if ($LASTEXITCODE -ne 0) { throw "Tools3000Tests_Ui.exe failed with exit code $LASTEXITCODE" }
+            Write-Host "[OK] C++ UI & Slint ClipboardUi FFI unit tests passed (7/7 C++ domains complete)." -ForegroundColor Green
+          } finally {
+            Remove-Item Env:TOOLS3000_DATA_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:TOOLS3000_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $UiTestDir -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $UiDataDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Azure OIDC Login for Trusted Signing (Zero Static Secrets)
-        if: steps.signing-config.outputs.provider == 'azure'
+        if: needs.preflight.outputs.signing_provider == 'azure'
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      # 第一轮签名 (Azure Trusted Signing): 对 deploy_dist 内所有未签 .exe/.dll 执行微软公网信任签名
+      # 第一轮签名 (Azure Trusted Signing)
       - name: First-Pass Inner Binary Signing via Azure Trusted Signing
-        if: steps.signing-config.outputs.provider == 'azure'
+        if: needs.preflight.outputs.signing_provider == 'azure'
         uses: azure/trusted-signing-action@v0.5
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -416,9 +699,9 @@ jobs:
           timestamp-digest: SHA256
           description: Tools3000
 
-      # 第一轮签名 (Bridge PFX): 一次性过渡桥梁自签，使 v1.7.4~v1.7.11 存量旧版同源验签平滑升级到 Ed25519 新更新器
+      # 第一轮签名 (Bridge PFX)
       - name: First-Pass Inner Binary Signing via Transition Bridge PFX
-        if: steps.signing-config.outputs.provider == 'bridge-pfx'
+        if: needs.preflight.outputs.signing_provider == 'bridge-pfx'
         shell: pwsh
         env:
           BRIDGE_SIGN_PFX_BASE64: ${{ secrets.BRIDGE_SIGN_PFX_BASE64 }}
@@ -447,12 +730,13 @@ jobs:
             Remove-Item -LiteralPath $PfxPath -Force -ErrorAction SilentlyContinue
           }
 
-      # 第一轮签名 (SignPath): 整理未签名 PE 二进制到目录，由 actions/upload-artifact 直接打成单层标准 ZIP（避免 ZIP 套 ZIP）
+      # 第一轮签名 (SignPath)
       - name: Stage Unsigned Inner Binaries for First-Pass SignPath Signing
         id: stage-unsigned-inner
-        if: steps.signing-config.outputs.provider == 'signpath'
+        if: needs.preflight.outputs.signing_provider == 'signpath'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $InnerStage = "Output\UnsignedInner"
           if (Test-Path $InnerStage) { Remove-Item -Recurse -Force $InnerStage }
           New-Item -ItemType Directory -Path "$InnerStage\plugins" -Force | Out-Null
@@ -495,7 +779,7 @@ jobs:
           "staged_count=$StagedCount" >> $env:GITHUB_OUTPUT
 
       - name: Upload Unsigned Inner Binaries Artifact for SignPath (Single-Layer ZIP)
-        if: steps.signing-config.outputs.provider == 'signpath'
+        if: needs.preflight.outputs.signing_provider == 'signpath'
         uses: actions/upload-artifact@v4
         id: upload-unsigned-inner
         with:
@@ -504,24 +788,25 @@ jobs:
           retention-days: 1
 
       - name: Submit First-Pass Inner Binary Signing Request to SignPath
-        if: steps.signing-config.outputs.provider == 'signpath'
+        if: needs.preflight.outputs.signing_provider == 'signpath'
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID || vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ steps.signing-config.outputs.signpath_project_slug }}
-          signing-policy-slug: ${{ steps.signing-config.outputs.signpath_policy_slug }}
+          project-slug: ${{ needs.preflight.outputs.signpath_project_slug }}
+          signing-policy-slug: ${{ needs.preflight.outputs.signpath_policy_slug }}
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_INNER }}
           github-artifact-id: ${{ steps.upload-unsigned-inner.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: 'Output\SignedInner'
 
       - name: Apply Signed Inner Binaries Back to deploy_dist
-        if: steps.signing-config.outputs.provider == 'signpath'
+        if: needs.preflight.outputs.signing_provider == 'signpath'
         shell: pwsh
         env:
           EXPECTED_COUNT: ${{ steps.stage-unsigned-inner.outputs.staged_count }}
         run: |
+          $ErrorActionPreference = "Stop"
           $SignedZip = Get-ChildItem "Output\SignedInner\*.zip" -Recurse | Select-Object -First 1
           $ExtractDir = "Output\SignedInner\extracted"
           if (Test-Path $ExtractDir) { Remove-Item -Recurse -Force $ExtractDir }
@@ -548,12 +833,12 @@ jobs:
           }
           Write-Host "[OK] Applied $AppliedCount first-pass signed binaries back into deploy_dist." -ForegroundColor Green
 
-      # 打包阶段：在 deploy_dist 完成内层签名后，构建便携 ZIP 与 Inno Setup 安装包
+      # 打包阶段：并行生成绿色便携包 (含 portable.flag) 与 Inno Setup 安装包
       - name: Build Portable Archive and Inno Setup Installer
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           if (-not (Test-Path "Output")) { New-Item -ItemType Directory -Path "Output" -Force | Out-Null }
-          $Tag = $env:RELEASE_TAG
           $Ver = $env:RELEASE_VERSION
           $ArchVal = $env:TARGET_ARCH
           $SetupBaseName = $env:SETUP_BASE_NAME
@@ -564,9 +849,14 @@ jobs:
             $_.Name -like "Tools3000-*.exe" -or $_.Name -like "Tools3000-*.zip"
           } | Remove-Item -Force -ErrorAction SilentlyContinue
 
-          Compress-Archive -Path "deploy_dist\*" -DestinationPath $PortablePath -CompressionLevel Optimal -Force
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-FastZipArchive.ps1 `
+            -DestinationPath $PortablePath `
+            -SourceDirectory "deploy_dist" `
+            -CompressionLevel "Optimal" `
+            -ExtraMarkerEntryName "portable.flag" `
+            -ExtraMarkerContent "Tools3000 Portable Edition"
+          if ($LASTEXITCODE -ne 0) { throw "Portable ZIP creation failed with exit code $LASTEXITCODE" }
 
-          # 复用 "Setup Inno Setup Compiler" 步骤解析并校验过的真实 ISCC.exe（优先真实安装目录，避开 Chocolatey 垫片）
           $ISCC = $env:INNO_ISCC
           if (-not $ISCC -or -not (Test-Path -LiteralPath $ISCC -PathType Leaf)) {
             throw "ISCC.exe not found (INNO_ISCC='$ISCC'); the 'Setup Inno Setup Compiler' step must resolve it first."
@@ -579,9 +869,9 @@ jobs:
           if (-not (Test-Path -LiteralPath $SetupPath)) { throw "Installer artifact not found at: $SetupPath" }
           Write-Host "[OK] Built portable archive ($PortablePath) and installer ($SetupPath)." -ForegroundColor Green
 
-      # 第二轮签名 (Azure Trusted Signing): 对生成的带版本号安装包进行外层签名
+      # 第二轮签名 (Azure Trusted Signing)
       - name: Second-Pass Outer Installer Signing via Azure Trusted Signing
-        if: steps.signing-config.outputs.provider == 'azure'
+        if: needs.preflight.outputs.signing_provider == 'azure'
         uses: azure/trusted-signing-action@v0.5
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -593,9 +883,9 @@ jobs:
           timestamp-digest: SHA256
           description: Tools3000 Installer
 
-      # 第二轮签名 (Bridge PFX): 一次性过渡桥梁外层安装包签名
+      # 第二轮签名 (Bridge PFX)
       - name: Second-Pass Outer Installer Signing via Transition Bridge PFX
-        if: steps.signing-config.outputs.provider == 'bridge-pfx'
+        if: needs.preflight.outputs.signing_provider == 'bridge-pfx'
         shell: pwsh
         env:
           BRIDGE_SIGN_PFX_BASE64: ${{ secrets.BRIDGE_SIGN_PFX_BASE64 }}
@@ -614,9 +904,9 @@ jobs:
             Remove-Item -LiteralPath $PfxPath -Force -ErrorAction SilentlyContinue
           }
 
-      # 第二轮签名 (SignPath): actions/upload-artifact 将安装包打成单层标准 ZIP 提交 SignPath 签名
+      # 第二轮签名 (SignPath)
       - name: Upload Unsigned Outer Installer for SignPath (Single-Layer ZIP)
-        if: steps.signing-config.outputs.provider == 'signpath'
+        if: needs.preflight.outputs.signing_provider == 'signpath'
         uses: actions/upload-artifact@v4
         id: upload-unsigned-installer
         with:
@@ -625,22 +915,23 @@ jobs:
           retention-days: 1
 
       - name: Submit Outer Installer Signing Request to SignPath
-        if: steps.signing-config.outputs.provider == 'signpath'
+        if: needs.preflight.outputs.signing_provider == 'signpath'
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID || vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ steps.signing-config.outputs.signpath_project_slug }}
-          signing-policy-slug: ${{ steps.signing-config.outputs.signpath_policy_slug }}
+          project-slug: ${{ needs.preflight.outputs.signpath_project_slug }}
+          signing-policy-slug: ${{ needs.preflight.outputs.signpath_policy_slug }}
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_OUTER }}
           github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: 'Output\SignedOuter'
 
       - name: Replace Outer Installer with Official Signed Artifact
-        if: steps.signing-config.outputs.provider == 'signpath'
+        if: needs.preflight.outputs.signing_provider == 'signpath'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $SignedFile = Get-ChildItem "Output\SignedOuter\*.exe" -Recurse | Select-Object -First 1
           if (-not $SignedFile) {
             $SignedZip = Get-ChildItem "Output\SignedOuter\*.zip" -Recurse | Select-Object -First 1
@@ -658,13 +949,11 @@ jobs:
             throw "SignPath outer signing request completed without producing a signed .exe installer!"
           }
 
-      # 签名强断言门禁：
-      # - release-signing: 强制微软公网 CA 信任根链 (-RequirePublicTrust) 与 RFC 3161 时间戳
-      # - test-signing: 验证测试证书签名已完整写入且无哈希篡改（测试自签名根不在 Runner 本机信任库中）
       - name: Verify Code Signatures & Timestamp Gate
-        if: steps.signing-config.outputs.enabled == 'true'
+        if: needs.preflight.outputs.signing_enabled == 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $VerifyPaths = [System.Collections.Generic.List[string]]@(
             "deploy_dist\Tools3000.exe",
             "deploy_dist\Tools3000_Service.exe",
@@ -728,7 +1017,6 @@ jobs:
             }
             $Item = Get-Item -LiteralPath $File
             $H = (Get-FileHash -LiteralPath $Item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            # 与本地 scripts/release.ps1 保持单一事实源双空格标准格式
             $ChecksumLines += "$H  $($Item.Name)"
             if ($Item.Name -eq $env:SETUP_FILENAME) { $SetupSha = $H }
             if ($Item.Name -eq $env:PORTABLE_FILENAME) { $PortableSha = $H }
@@ -758,9 +1046,8 @@ jobs:
           node scripts/sign-release-manifest.mjs verify --manifest Output\SHA256SUMS.txt --sig Output\SHA256SUMS.txt.sig --artifacts-dir Output
           if ($LASTEXITCODE -ne 0) { throw "Ed25519 manifest verification gate failed (exit=$LASTEXITCODE)" }
 
-      # 官方构建溯源证明：无论 github-attestation、bridge-self-sign 还是未来 release-signing（公网 CA 签名），统一签发不可伪造的 SLSA Build Provenance
       - name: Generate Official GitHub SLSA Build Provenance Attestation
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.preflight.outputs.allow_upload == 'true'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
@@ -782,14 +1069,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
-      # 正式发布收尾阶段：将 SignPath/Azure 公网签名后的精确 SHA-256 幂等回写至 Release Notes、Scoop 与 Winget，并创建不可变 Tag
       - name: Sync Release Notes Integrity Table, Package Manifests & Git Tag (Production Release)
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.preflight.outputs.allow_upload == 'true'
         shell: pwsh
         env:
           SETUP_SHA256: ${{ steps.checksums.outputs.setup_sha256 }}
           PORTABLE_SHA256: ${{ steps.checksums.outputs.portable_sha256 }}
-          NOTES_FILE: ${{ steps.release-gate.outputs.notes_file }}
         run: |
           $ErrorActionPreference = "Stop"
           . .\scripts\ReleasePromotion.ps1
@@ -869,11 +1154,10 @@ jobs:
           exit 0
 
       - name: Publish Immutable GitHub Release via 3-Step Draft Atomic Flow (Production Release)
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.preflight.outputs.allow_upload == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES_FILE: ${{ steps.release-gate.outputs.notes_file }}
         run: |
           $ErrorActionPreference = "Stop"
           $PublishArgs = @(

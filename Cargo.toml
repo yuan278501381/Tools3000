@@ -53,11 +53,15 @@ debug = "line-tables-only"
 debug = false
 
 # 全仓统一 Release 策略：
-# 统一 panic = "unwind" 以 100% 守护 Tools3000_ClipboardUi.dll 进程内 FFI catch_unwind 与 GPUI 契约，
-# 全部 13 个 crate 100% 共享同一份依赖编译缓存（Slint / windows-rs / serde / resvg 全局只编译 1 份）。
+# - 统一 panic = "unwind" 以 100% 守护 Tools3000_ClipboardUi.dll 进程内 FFI catch_unwind 与 GPUI 契约；
+# - 全部 13 个 crate 100% 共享仓库根唯一 target/release/ 缓存（绝不新增额外 profile 目录占磁盘）；
+# - 默认本地开发/试跑关闭 ThinLTO 并开启增量编译（GPUI 增量重编从 ~5min 直降至 ~20s）；
+# - 云端正式发版 (.github/workflows/release.yml) 与本地正式直发显式注入
+#   CARGO_PROFILE_RELEASE_LTO=thin + CARGO_PROFILE_RELEASE_INCREMENTAL=false，确保对外正式版保持极致紧凑体量。
 [profile.release]
 opt-level = "s"
-lto = "thin"
+lto = false
+incremental = true
 codegen-units = 16
 panic = "unwind"
 strip = "symbols"

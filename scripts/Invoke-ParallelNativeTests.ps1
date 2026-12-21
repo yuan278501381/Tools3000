@@ -17,7 +17,8 @@ param(
     [ValidateSet("Debug", "Release", "RelWithDebInfo", "MinSizeRel")]
     [string]$Config = "Release",
     [switch]$NoCache = $false,
-    [int]$MaxMinutes = 13
+    [int]$MaxMinutes = 13,
+    [string[]]$ExcludeDomains = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -441,6 +442,12 @@ if ((Test-Path -LiteralPath $CatTiaEngine -PathType Leaf) -and
     )
     if ($NoCache -or $env:CI -eq 'true' -or $env:GITHUB_ACTIONS -eq 'true') {
         $EngineArgs += "--no-cache"
+    }
+    if ($ExcludeDomains -and $ExcludeDomains.Count -gt 0) {
+        $excludeUnitIds = ($ExcludeDomains | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } | ForEach-Object { if ($_ -like "cpp:*") { $_ } else { "cpp:$_" } }) -join ","
+        if (-not [string]::IsNullOrWhiteSpace($excludeUnitIds)) {
+            $EngineArgs += @("--exclude-units", $excludeUnitIds)
+        }
     }
     Write-Host "[TEST] 启动 CAT-TIA 多领域 C++ 单元测试矩阵调度器 (Arch=$Arch, Config=$Config, NoCache=$NoCache, JobIsolated=True)..." -ForegroundColor Cyan
     $timeoutSec = [Math]::Max(60, $MaxMinutes * 60)

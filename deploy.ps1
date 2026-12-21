@@ -19,6 +19,9 @@ param (
     [switch]$Quick = $false,             # 极速增量开发模式
     [switch]$CleanBuild = $false,        # 强制全量冷建 (清理 build/、清空第三方 DLL 签名缓存)
     [switch]$SkipUI = $false,            # 保留兼容参数（原生 GPUI 宿主随 Rust 轨道自动编译）
+    [switch]$SkipRustBuild = $false,     # 跳过 Rust Workspace 独立产物轨道（专供云端并行 build-cpp Job 产出 C++ deploy_dist 骨架）
+    [switch]$SkipSymbolsArchive = $false,# 跳过耗时 40~50s 的 Symbols-PDB-Zip 归档（本地试跑/云端无需重压 280MB PDB ZIP；原始 .pdb 仍在 build/）
+    [switch]$SkipPreStaticGates = $false,# 调用方已先跑完 8 重静态门禁时跳过重复执行
     [switch]$SkipTests = $false,         # 跳过单元测试与端到端门禁
     [switch]$NoTestCache = $false,       # 强制忽略 CAT-TIA 测试通过凭证，执行全量冷复验
     [switch]$SkipInstaller = $false,     # 跳过 Inno Setup 安装包生成
@@ -110,6 +113,9 @@ $BuildDirectoryName = if ($Arch -eq "x64") { "build" } else { "build-$Arch" }
 if ($RequireSigning -and $SkipInstaller) {
     throw "-RequireSigning 不允许与 -SkipInstaller 同时使用：正式发布必须生成并签名安装包。"
 }
+if ($SkipRustBuild -and ($RequireSigning -or -not $SkipInstaller)) {
+    throw "-SkipRustBuild 仅允许与 -SkipInstaller 组合用于并行拆轨构建，严禁生成缺少 Rust 产物的残缺安装包。"
+}
 if ($Coverage -and $SkipTests) {
     throw "-Coverage 不允许与 -SkipTests 同时使用：覆盖率门禁必须执行测试。"
 }
@@ -183,17 +189,21 @@ if ($LASTEXITCODE -ne 0) {
 Write-Log "[OK] 离线更新日志分块 (resources/generated/changelogData.json) 已就绪。" "SUCCESS"
 
 $StaticGatesScript = Join-Path $ScriptDir "scripts\gates\run-static-gates.mjs"
-if (-not (Test-Path -LiteralPath $StaticGatesScript -PathType Leaf)) {
-    throw "缺少仓库级静态规范门禁入口: $StaticGatesScript"
+if ($SkipPreStaticGates) {
+    Write-Log "[INFO] 已指定 -SkipPreStaticGates，跳过重复的构建前静态门禁（由上游调用方完成）。" "INFO"
+} else {
+    if (-not (Test-Path -LiteralPath $StaticGatesScript -PathType Leaf)) {
+        throw "缺少仓库级静态规范门禁入口: $StaticGatesScript"
+    }
+    $StaticGatesSw = [System.Diagnostics.Stopwatch]::StartNew()
+    & node $StaticGatesScript
+    if ($LASTEXITCODE -ne 0) {
+        throw "仓库级 8 重静态规范门禁失败！退出码: $LASTEXITCODE"
+    }
+    $StaticGatesSw.Stop()
+    Record-PhaseTiming -PhaseName "Repository Static Quality Gates" -Seconds $StaticGatesSw.Elapsed.TotalSeconds
+    Write-Log ("仓库级静态规范门禁全部通过 ({0:N2}s)。" -f $StaticGatesSw.Elapsed.TotalSeconds) "SUCCESS"
 }
-$StaticGatesSw = [System.Diagnostics.Stopwatch]::StartNew()
-& node $StaticGatesScript
-if ($LASTEXITCODE -ne 0) {
-    throw "仓库级 6 重静态规范门禁失败！退出码: $LASTEXITCODE"
-}
-$StaticGatesSw.Stop()
-Record-PhaseTiming -PhaseName "Repository Static Quality Gates" -Seconds $StaticGatesSw.Elapsed.TotalSeconds
-Write-Log ("仓库级静态规范门禁全部通过 ({0:N2}s)。" -f $StaticGatesSw.Elapsed.TotalSeconds) "SUCCESS"
 
 # ------------------------------------------------------------------------------
 # 2. Vcpkg 依赖安装与二进制归档缓存 (Binary Cache Acceleration)
@@ -457,7 +467,9 @@ $ParallelBuildSw = [System.Diagnostics.Stopwatch]::StartNew()
 $RustTrackTask = $null
 
 try {
-    if ($CargoCmd) {
+    if ($SkipRustBuild) {
+        Write-Log "[PARALLEL] 已指定 -SkipRustBuild，本轨道专责 C++ 核心、插件与服务构建（Rust 5 件套由独立并行轨道汇合）。" "INFO"
+    } elseif ($CargoCmd) {
         $RustScript = Join-Path $ScriptDir "scripts\Build-RustViewerTrack.ps1"
         $RustArgs = @(
             "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $RustScript,
@@ -606,34 +618,40 @@ if (-not (Test-Path -LiteralPath $BuiltExeCheck)) {
     $BuiltExeCheck = Join-Path $BuildDir "bin\Tools3000.exe"
 }
 
-$BuiltViewerExe = ($ViewerBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
-if (-not $BuiltViewerExe) {
-    throw "找不到编译后的 $ViewerExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
-}
-Assert-PeMachineArchitecture -FilePath $BuiltViewerExe -ExpectedArch $Arch
+$BuiltViewerExe = $null
+$BuiltCliExe = $null
+$BuiltWindowKitExe = $null
+$BuiltClipboardUiDll = $null
+if (-not $SkipRustBuild) {
+    $BuiltViewerExe = ($ViewerBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
+    if (-not $BuiltViewerExe) {
+        throw "找不到编译后的 $ViewerExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
+    }
+    Assert-PeMachineArchitecture -FilePath $BuiltViewerExe -ExpectedArch $Arch
 
-$BuiltCliExe = ($CliBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
-if (-not $BuiltCliExe) {
-    throw "找不到编译后的 $CliExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
-}
-Assert-PeMachineArchitecture -FilePath $BuiltCliExe -ExpectedArch $Arch
+    $BuiltCliExe = ($CliBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
+    if (-not $BuiltCliExe) {
+        throw "找不到编译后的 $CliExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
+    }
+    Assert-PeMachineArchitecture -FilePath $BuiltCliExe -ExpectedArch $Arch
 
-$BuiltWindowKitExe = ($WindowKitBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
-if (-not $BuiltWindowKitExe) {
-    throw "找不到编译后的 $WindowKitExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
-}
-Assert-PeMachineArchitecture -FilePath $BuiltWindowKitExe -ExpectedArch $Arch
-if (Test-Path -LiteralPath $BuiltExeCheck) {
-    Copy-Item -LiteralPath $BuiltWindowKitExe -Destination (Join-Path (Split-Path -Parent $BuiltExeCheck) $WindowKitExeName) -Force
-}
+    $BuiltWindowKitExe = ($WindowKitBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
+    if (-not $BuiltWindowKitExe) {
+        throw "找不到编译后的 $WindowKitExeName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
+    }
+    Assert-PeMachineArchitecture -FilePath $BuiltWindowKitExe -ExpectedArch $Arch
+    if (Test-Path -LiteralPath $BuiltExeCheck) {
+        Copy-Item -LiteralPath $BuiltWindowKitExe -Destination (Join-Path (Split-Path -Parent $BuiltExeCheck) $WindowKitExeName) -Force
+    }
 
-$BuiltClipboardUiDll = ($ClipboardUiBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
-if (-not $BuiltClipboardUiDll) {
-    throw "找不到编译后的 $ClipboardUiDllName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
-}
-Assert-PeMachineArchitecture -FilePath $BuiltClipboardUiDll -ExpectedArch $Arch
-if (Test-Path -LiteralPath $BuiltExeCheck) {
-    Copy-Item -LiteralPath $BuiltClipboardUiDll -Destination (Join-Path (Split-Path -Parent $BuiltExeCheck) $ClipboardUiDllName) -Force
+    $BuiltClipboardUiDll = ($ClipboardUiBinCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
+    if (-not $BuiltClipboardUiDll) {
+        throw "找不到编译后的 $ClipboardUiDllName (架构: $Arch, 目录: $RootRustReleaseDir)。请安装 Rust 工具链 (cargo) 后重试。"
+    }
+    Assert-PeMachineArchitecture -FilePath $BuiltClipboardUiDll -ExpectedArch $Arch
+    if (Test-Path -LiteralPath $BuiltExeCheck) {
+        Copy-Item -LiteralPath $BuiltClipboardUiDll -Destination (Join-Path (Split-Path -Parent $BuiltExeCheck) $ClipboardUiDllName) -Force
+    }
 }
 
 # ------------------------------------------------------------------------------
@@ -752,24 +770,28 @@ if (Test-Path $StagingDir) {
 }
 New-Item -ItemType Directory -Path $StagingDir | Out-Null
 
-# 符号隔离归档 (后台 .NET ZipFile Fastest 并发归档，边际壁钟耗时 = 0s)
-if (-not (Test-Path $SymbolsDir)) {
-    New-Item -ItemType Directory -Path $SymbolsDir | Out-Null
-}
+# 符号隔离归档 (后台 .NET ZipFile Fastest 并发归档；指定 -SkipSymbolsArchive 时跳过以省去 ~45s 重压)
 $FastZipScript = Join-Path $ScriptDir "scripts\New-FastZipArchive.ps1"
-$SymbolsZip = Join-Path $SymbolsDir "Tools3000-Symbols-v$ProjectVersion.zip"
-$PdbFiles = @(Get-ChildItem -Path (Join-Path $BuildDir "bin") -Filter "*.pdb" -Recurse -ErrorAction SilentlyContinue)
 $PdbArchiveTask = $null
-if ($PdbFiles.Count -gt 0) {
-    Write-Log "[PARALLEL] 后台启动 $($PdbFiles.Count) 个调试符号 (*.pdb) 高速归档 -> $SymbolsZip..."
-    $pdbFilesJoined = ($PdbFiles | Select-Object -ExpandProperty FullName) -join ';'
-    $pdbZipArgs = @(
-        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $FastZipScript,
-        "-DestinationPath", $SymbolsZip,
-        "-CompressionLevel", "Fastest",
-        "-SourceFilesList", $pdbFilesJoined
-    )
-    $PdbArchiveTask = Start-BackgroundPwshTask -Name "Symbols-PDB-Zip" -Arguments $pdbZipArgs -WorkingDir $ScriptDir
+if (-not $SkipSymbolsArchive) {
+    if (-not (Test-Path $SymbolsDir)) {
+        New-Item -ItemType Directory -Path $SymbolsDir | Out-Null
+    }
+    $SymbolsZip = Join-Path $SymbolsDir "Tools3000-Symbols-v$ProjectVersion.zip"
+    $PdbFiles = @(Get-ChildItem -Path (Join-Path $BuildDir "bin") -Filter "*.pdb" -Recurse -ErrorAction SilentlyContinue)
+    if ($PdbFiles.Count -gt 0) {
+        Write-Log "[PARALLEL] 后台启动 $($PdbFiles.Count) 个调试符号 (*.pdb) 高速归档 -> $SymbolsZip..."
+        $pdbFilesJoined = ($PdbFiles | Select-Object -ExpandProperty FullName) -join ';'
+        $pdbZipArgs = @(
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $FastZipScript,
+            "-DestinationPath", $SymbolsZip,
+            "-CompressionLevel", "Fastest",
+            "-SourceFilesList", $pdbFilesJoined
+        )
+        $PdbArchiveTask = Start-BackgroundPwshTask -Name "Symbols-PDB-Zip" -Arguments $pdbZipArgs -WorkingDir $ScriptDir
+    }
+} else {
+    Write-Log "[INFO] 已指定 -SkipSymbolsArchive，跳过 280MB 调试符号 ZIP 压缩归档（原生 .pdb 保留于 $BuildDir\bin）。" "INFO"
 }
 
 # 二进制主文件
@@ -819,53 +841,55 @@ if (Test-Path $ExePath) {
         Write-Log "未找到插件构建目录: $PluginsDir" "WARN"
     }
 
-    $StagedViewerExe = Join-Path $StagingDir $ViewerExeName
-    Copy-Item -LiteralPath $BuiltViewerExe -Destination $StagedViewerExe -Force
-    Assert-PeMachineArchitecture -FilePath $StagedViewerExe -ExpectedArch $Arch
-    Write-Log "已复制并校验 Rust Picasa 图片查看器: $ViewerExeName"
-
-    $StagedCliExe = Join-Path $StagingDir $CliExeName
-    Copy-Item -LiteralPath $BuiltCliExe -Destination $StagedCliExe -Force
-    Assert-PeMachineArchitecture -FilePath $StagedCliExe -ExpectedArch $Arch
-    Write-Log "已复制并校验 Rust CLI / MCP 工具: $CliExeName"
-
-    $StagedWindowKitExe = Join-Path $StagingDir $WindowKitExeName
-    Copy-Item -LiteralPath $BuiltWindowKitExe -Destination $StagedWindowKitExe -Force
-    Assert-PeMachineArchitecture -FilePath $StagedWindowKitExe -ExpectedArch $Arch
-    Write-Log "已复制并校验 Rust 窗口管理引擎: $WindowKitExeName"
-
-    $StagedClipboardUiDll = Join-Path $StagingDir $ClipboardUiDllName
-    Copy-Item -LiteralPath $BuiltClipboardUiDll -Destination $StagedClipboardUiDll -Force
-    Assert-PeMachineArchitecture -FilePath $StagedClipboardUiDll -ExpectedArch $Arch
-    Write-Log "已复制并校验 Rust/Slint 剪贴板原生界面动态库: $ClipboardUiDllName"
-
     $GpuiHostExeName = "Tools3000_GpuiHost.exe"
-    $GpuiHostCandidates = @(
-        (Join-Path $RootRustReleaseDir $GpuiHostExeName),
-        (Join-Path $ScriptDir "target\$ViewerRustTarget\release\$GpuiHostExeName"),
-        (Join-Path $ScriptDir "target\release\$GpuiHostExeName"),
-        (Join-Path $ExeDir $GpuiHostExeName)
-    ) | Select-Object -Unique
-    # 严防历史产物逆向覆盖：在所有真实存在的候选产物中按 LastWriteTimeUtc 降序消费最新编译版本
-    $BuiltGpuiHostItem = $GpuiHostCandidates |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-        ForEach-Object { Get-Item -LiteralPath $_ } |
-        Sort-Object LastWriteTimeUtc -Descending |
-        Select-Object -First 1
-    $BuiltGpuiHostExe = if ($BuiltGpuiHostItem) { $BuiltGpuiHostItem.FullName } else { $null }
-    if (-not $BuiltGpuiHostExe) {
-        throw "找不到编译后的必需产物 $GpuiHostExeName (架构: $Arch, 目标: $ViewerRustTarget)。GPUI 0.3.0 原生宿主为唯一界面宿主，请确保 Rust 工具链已完成 src/ui_gpui/gpui_host 编译。"
-    }
-    $StagedGpuiHostExe = Join-Path $StagingDir $GpuiHostExeName
-    Copy-Item -LiteralPath $BuiltGpuiHostExe -Destination $StagedGpuiHostExe -Force
-    Assert-PeMachineArchitecture -FilePath $StagedGpuiHostExe -ExpectedArch $Arch
-    if (Test-Path -LiteralPath $BuiltExeCheck) {
-        $BuildDirGpuiTarget = Join-Path (Split-Path -Parent $BuiltExeCheck) $GpuiHostExeName
-        if (-not ([System.IO.Path]::GetFullPath($BuiltGpuiHostExe).Equals([System.IO.Path]::GetFullPath($BuildDirGpuiTarget), [System.StringComparison]::OrdinalIgnoreCase))) {
-            Copy-Item -LiteralPath $BuiltGpuiHostExe -Destination $BuildDirGpuiTarget -Force
+    if (-not $SkipRustBuild) {
+        $StagedViewerExe = Join-Path $StagingDir $ViewerExeName
+        Copy-Item -LiteralPath $BuiltViewerExe -Destination $StagedViewerExe -Force
+        Assert-PeMachineArchitecture -FilePath $StagedViewerExe -ExpectedArch $Arch
+        Write-Log "已复制并校验 Rust Picasa 图片查看器: $ViewerExeName"
+
+        $StagedCliExe = Join-Path $StagingDir $CliExeName
+        Copy-Item -LiteralPath $BuiltCliExe -Destination $StagedCliExe -Force
+        Assert-PeMachineArchitecture -FilePath $StagedCliExe -ExpectedArch $Arch
+        Write-Log "已复制并校验 Rust CLI / MCP 工具: $CliExeName"
+
+        $StagedWindowKitExe = Join-Path $StagingDir $WindowKitExeName
+        Copy-Item -LiteralPath $BuiltWindowKitExe -Destination $StagedWindowKitExe -Force
+        Assert-PeMachineArchitecture -FilePath $StagedWindowKitExe -ExpectedArch $Arch
+        Write-Log "已复制并校验 Rust 窗口管理引擎: $WindowKitExeName"
+
+        $StagedClipboardUiDll = Join-Path $StagingDir $ClipboardUiDllName
+        Copy-Item -LiteralPath $BuiltClipboardUiDll -Destination $StagedClipboardUiDll -Force
+        Assert-PeMachineArchitecture -FilePath $StagedClipboardUiDll -ExpectedArch $Arch
+        Write-Log "已复制并校验 Rust/Slint 剪贴板原生界面动态库: $ClipboardUiDllName"
+
+        $GpuiHostCandidates = @(
+            (Join-Path $RootRustReleaseDir $GpuiHostExeName),
+            (Join-Path $ScriptDir "target\$ViewerRustTarget\release\$GpuiHostExeName"),
+            (Join-Path $ScriptDir "target\release\$GpuiHostExeName"),
+            (Join-Path $ExeDir $GpuiHostExeName)
+        ) | Select-Object -Unique
+        # 严防历史产物逆向覆盖：在所有真实存在的候选产物中按 LastWriteTimeUtc 降序消费最新编译版本
+        $BuiltGpuiHostItem = $GpuiHostCandidates |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            ForEach-Object { Get-Item -LiteralPath $_ } |
+            Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -First 1
+        $BuiltGpuiHostExe = if ($BuiltGpuiHostItem) { $BuiltGpuiHostItem.FullName } else { $null }
+        if (-not $BuiltGpuiHostExe) {
+            throw "找不到编译后的必需产物 $GpuiHostExeName (架构: $Arch, 目标: $ViewerRustTarget)。GPUI 0.3.0 原生宿主为唯一界面宿主，请确保 Rust 工具链已完成 src/ui_gpui/gpui_host 编译。"
         }
+        $StagedGpuiHostExe = Join-Path $StagingDir $GpuiHostExeName
+        Copy-Item -LiteralPath $BuiltGpuiHostExe -Destination $StagedGpuiHostExe -Force
+        Assert-PeMachineArchitecture -FilePath $StagedGpuiHostExe -ExpectedArch $Arch
+        if (Test-Path -LiteralPath $BuiltExeCheck) {
+            $BuildDirGpuiTarget = Join-Path (Split-Path -Parent $BuiltExeCheck) $GpuiHostExeName
+            if (-not ([System.IO.Path]::GetFullPath($BuiltGpuiHostExe).Equals([System.IO.Path]::GetFullPath($BuildDirGpuiTarget), [System.StringComparison]::OrdinalIgnoreCase))) {
+                Copy-Item -LiteralPath $BuiltGpuiHostExe -Destination $BuildDirGpuiTarget -Force
+            }
+        }
+        Write-Log "已复制并校验 GPUI 0.3.0 原生多窗宿主: $GpuiHostExeName ($BuiltGpuiHostExe)"
     }
-    Write-Log "已复制并校验 GPUI 0.3.0 原生多窗宿主: $GpuiHostExeName ($BuiltGpuiHostExe)"
 
     # 基于全量自有 EXE + Core + Plugin_*.dll 的 PE 常规导入表与 /DELAYLOAD 延迟导入表递归可达闭包，
     # 100% 精准拉取生产真实依赖的第三方运行库（零漏缺、零死库冗余、同步加速签名/解压/安装）。
@@ -1004,8 +1028,9 @@ $WindowKitExeArtifact = "Tools3000_WindowKit.exe"
 $ClipboardUiDllArtifact = "Tools3000_ClipboardUi.dll"
 $GpuiHostExeArtifact = "Tools3000_GpuiHost.exe"
 
+$RustOwnedRequired = if ($SkipRustBuild) { @() } else { @($ViewerExeArtifact, $WindowKitExeArtifact, $GpuiHostExeArtifact, $ClipboardUiDllArtifact, $CliExeName) }
 $RequiredArtifacts = @(
-    $MainExeArtifact, $ServiceExeArtifact, $ViewerExeArtifact, $WindowKitExeArtifact, $GpuiHostExeArtifact, $ClipboardUiDllArtifact, $CliExeName, "Tools3000Core.dll",
+    $MainExeArtifact, $ServiceExeArtifact, "Tools3000Core.dll",
     "LICENSE", "LICENSE-EXCEPTION.md", "THIRD_PARTY_NOTICES.txt", "SBOM.spdx.json",
     "resources\fonts\noto-sans-sc-500.woff2",
     "resources\opencc\t3k_opencc.bin",
@@ -1015,7 +1040,7 @@ $RequiredArtifacts = @(
     "plugins\Plugin_Gesture.plugin.json", "plugins\Plugin_Capture.plugin.json",
     "plugins\Plugin_Keycast.plugin.json", "plugins\Plugin_Search.plugin.json",
     "plugins\Plugin_DialogEnhancer.plugin.json"
-) + $VcRuntimeNames
+) + $RustOwnedRequired + $VcRuntimeNames
 foreach ($Artifact in $RequiredArtifacts) {
     if (-not (Test-Path (Join-Path $StagingDir $Artifact))) {
         throw "发布产物不完整，缺少: $Artifact"
@@ -1056,13 +1081,16 @@ $SignSw = [System.Diagnostics.Stopwatch]::StartNew()
 $OwnedArtifacts = @(
     (Join-Path $StagingDir $MainExeArtifact),
     (Join-Path $StagingDir $ServiceExeArtifact),
-    (Join-Path $StagingDir $ViewerExeArtifact),
-    (Join-Path $StagingDir $WindowKitExeArtifact),
-    (Join-Path $StagingDir $GpuiHostExeArtifact),
-    (Join-Path $StagingDir $ClipboardUiDllArtifact),
-    (Join-Path $StagingDir $CliExeName),
     (Join-Path $StagingDir "Tools3000Core.dll")
-) + @(Get-ChildItem -LiteralPath (Join-Path $StagingDir "plugins") -Filter "Plugin_*.dll" -File |
+) + $(if ($SkipRustBuild) { @() } else {
+    @(
+        (Join-Path $StagingDir $ViewerExeArtifact),
+        (Join-Path $StagingDir $WindowKitExeArtifact),
+        (Join-Path $StagingDir $GpuiHostExeArtifact),
+        (Join-Path $StagingDir $ClipboardUiDllArtifact),
+        (Join-Path $StagingDir $CliExeName)
+    )
+}) + @(Get-ChildItem -LiteralPath (Join-Path $StagingDir "plugins") -Filter "Plugin_*.dll" -File |
     Select-Object -ExpandProperty FullName)
 
 $FirstPassSignTargets = [System.Collections.Generic.List[string]]::new()
@@ -1222,11 +1250,13 @@ if (Test-Path -LiteralPath $DeployPluginsDir) {
         ($_.Extension -ieq ".dll" -and $_.Name -notlike "Plugin_*.dll") -or $_.Extension -ieq ".pdb"
     } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
-Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $ViewerExeArtifact) -ExpectedArch $Arch
-Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $WindowKitExeArtifact) -ExpectedArch $Arch
-Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $GpuiHostExeArtifact) -ExpectedArch $Arch
-Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $ClipboardUiDllArtifact) -ExpectedArch $Arch
-Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $CliExeName) -ExpectedArch $Arch
+if (-not $SkipRustBuild) {
+    Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $ViewerExeArtifact) -ExpectedArch $Arch
+    Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $WindowKitExeArtifact) -ExpectedArch $Arch
+    Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $GpuiHostExeArtifact) -ExpectedArch $Arch
+    Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $ClipboardUiDllArtifact) -ExpectedArch $Arch
+    Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $CliExeName) -ExpectedArch $Arch
+}
 if ($RequireSigning -or $RequirePublicTrust) {
     & $SignScript -VerifyOnly -Required:$RequireSigning -RequirePublicTrust:$RequirePublicTrust -Paths @(
         (Join-Path $DeployDir $MainExeArtifact),

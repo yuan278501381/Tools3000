@@ -614,14 +614,30 @@ foreach ($ArtifactDirectory in @("Output", "deploy_dist", "release_assets")) {
     Remove-ProjectArtifactDirectorySafely -ProjectRoot $ScriptDir -RelativePath $ArtifactDirectory
 }
 
-$DeployArgs = @("-ExecutionPolicy", "Bypass", "-File", ".\deploy.ps1", "-RequireSigning")
+$DeployArgs = @("-ExecutionPolicy", "Bypass", "-File", ".\deploy.ps1", "-RequireSigning", "-SkipPreStaticGates")
+if ($StageOnly) {
+    # 本地预发试跑跳过耗时的 282MB Symbols PDB ZIP 重压缩（保留 build/ 原生 .pdb 随时可调试），加速 ~45s
+    $DeployArgs += "-SkipSymbolsArchive"
+}
 if ($CleanBuild) {
     $DeployArgs += "-CleanBuild"
 } elseif ($NoTestCache -and -not $StageAPrunedCache) {
     $DeployArgs += "-NoTestCache"
 }
-& pwsh @DeployArgs
-if ($LASTEXITCODE -ne 0) { throw "构建部署门禁失败，终止发版！" }
+$PrevCargoLto = $env:CARGO_PROFILE_RELEASE_LTO
+$PrevCargoInc = $env:CARGO_PROFILE_RELEASE_INCREMENTAL
+try {
+    if (-not $StageOnly) {
+        # 正式对外直发强制开启 ThinLTO，确保包体与优化对齐云端正式版；本地 -StageOnly 试跑沿用 Cargo.toml 极速增量配置
+        $env:CARGO_PROFILE_RELEASE_LTO = "thin"
+        $env:CARGO_PROFILE_RELEASE_INCREMENTAL = "false"
+    }
+    & pwsh @DeployArgs
+    if ($LASTEXITCODE -ne 0) { throw "构建部署门禁失败，终止发版！" }
+} finally {
+    if ($null -eq $PrevCargoLto) { Remove-Item Env:CARGO_PROFILE_RELEASE_LTO -ErrorAction SilentlyContinue } else { $env:CARGO_PROFILE_RELEASE_LTO = $PrevCargoLto }
+    if ($null -eq $PrevCargoInc) { Remove-Item Env:CARGO_PROFILE_RELEASE_INCREMENTAL -ErrorAction SilentlyContinue } else { $env:CARGO_PROFILE_RELEASE_INCREMENTAL = $PrevCargoInc }
+}
 
 $ExpectedSetupExe = "Output\Tools3000-v$TargetVersion-Setup.exe"
 $ExpectedPortableZip = "Output\Tools3000-v$TargetVersion-win-x64-portable.zip"

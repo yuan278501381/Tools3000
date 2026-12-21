@@ -1020,11 +1020,20 @@ TEST(LiveTextOcrTest, PinZeroDuplicateOcrReuseAndSideDockingViaPlugin) {
         return parsed.is_object() && parsed.contains("result") ? parsed["result"] : parsed;
     };
 
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string prevPlacementMode = cfg.get<std::string>("/ocr/resultWindowPlacementMode", "remember");
+    const bool prevRememberSize = cfg.get<bool>("/ocr/rememberResultWindowSize", true);
+
     struct PluginCleanupGuard {
         HMODULE mod = nullptr;
         tools3000::core::IPlugin* plugin = nullptr;
         std::filesystem::path png;
+        std::string savedPlacementMode;
+        bool savedRememberSize = true;
         ~PluginCleanupGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            c.set("/ocr/resultWindowPlacementMode", savedPlacementMode);
+            c.set("/ocr/rememberResultWindowSize", savedRememberSize);
             while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
                 SendMessageW(existing, WM_KEYDOWN, VK_DELETE, 0);
                 if (IsWindow(existing)) DestroyWindow(existing);
@@ -1034,9 +1043,11 @@ TEST(LiveTextOcrTest, PinZeroDuplicateOcrReuseAndSideDockingViaPlugin) {
             std::error_code ec;
             std::filesystem::remove(png, ec);
         }
-    } guard{hMod, capturePlugin, tempPng};
+    } guard{hMod, capturePlugin, tempPng, prevPlacementMode, prevRememberSize};
 
-    // 1. 验证 OcrResultWindow 锚点侧翼避让停靠（右侧空间充足时吸附在锚点右侧，绝不居中遮挡原图）
+    // 1. 验证 OcrResultWindow 在 near_anchor 策略下的锚点侧翼避让停靠（右侧空间充足时吸附在锚点右侧）
+    cfg.set("/ocr/resultWindowPlacementMode", std::string("near_anchor"));
+    cfg.set("/ocr/rememberResultWindowSize", false);
     HMONITOR mon = MonitorFromPoint(POINT{100, 100}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
