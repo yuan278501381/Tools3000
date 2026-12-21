@@ -18,6 +18,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -32,10 +33,23 @@ TOOLS3000CORE_API std::wstring extractDirectoryPathFromText(std::wstring_view ra
 /// 极速判断给定顶层窗口是否属于受支持的文件管理器（原生资源管理器或主流第三方管理器）
 TOOLS3000CORE_API bool isSupportedFileManagerWindow(HWND hwnd) noexcept;
 
+/// 前台切入文件管理器（如 Directory Opus）时的非阻塞后台预热入口（非目标窗口 <5us 返回）
+TOOLS3000CORE_API void prewarmActiveFolderForWindow(HWND fgHwnd) noexcept;
+
 /// 在有界超时内探测给定前台文件管理器窗口的当前活动文件夹路径 (UTF-8)；非文件管理器/超时/异常返回空串
 TOOLS3000CORE_API std::string detectActiveFolderForWindow(HWND fgHwnd, uint32_t timeoutMs = 80) noexcept;
 
-/// 进程退出时优雅关闭后台按需 STA 探测线程
+/// 面向搜索窗呼出的自适应目录探测：优先 0ms 命中预热缓存，未命中时按管理器类型分配合理有界超时与 UIA 兜底
+TOOLS3000CORE_API std::string detectActiveFolderForSearch(
+    HWND fgHwnd,
+    bool forceCurrentFolderScope = false) noexcept;
+
+/// 同步探测超时为空时的异步宽裕补推（仅针对 DOpus / 现代第三方管理器，受管线程优雅退出）
+TOOLS3000CORE_API void resolveActiveFolderAsyncFallback(
+    HWND fgHwnd,
+    std::function<void(std::string)> onResolved) noexcept;
+
+/// 进程退出时优雅关闭后台按需 STA 探测线程与 DOpus 预热线程
 TOOLS3000CORE_API void shutdownActiveFolderDetector() noexcept;
 
 }  // namespace tools3000::core

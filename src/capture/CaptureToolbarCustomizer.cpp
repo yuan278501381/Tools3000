@@ -10,6 +10,7 @@
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/FloatingGlassBar.h"
+#include "capture/WatermarkRenderer.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/i18n/UiI18n.h"
@@ -291,7 +292,7 @@ std::wstring captureToolbarToolDisplayName(std::string_view id, bool chinese) {
     if (id == "record") return tools3000::core::trWCstrFor(chinese, L"区域录屏", L"Record");
     if (id == "beauty") return tools3000::core::trWCstrFor(chinese, L"美化外壳", L"Beautify");
     if (id == "watermark") {
-        const bool wmOn = tools3000::core::ConfigManager::instance().get<bool>("/capture/watermark/enabled", false);
+        const bool wmOn = WatermarkRenderer::isGlobalCaptureWatermarkEnabled();
         return wmOn
             ? tools3000::core::trWCstrFor(chinese, L"截图水印 · 开", L"Watermark · On")
             : tools3000::core::trWCstrFor(chinese, L"截图水印", L"Watermark");

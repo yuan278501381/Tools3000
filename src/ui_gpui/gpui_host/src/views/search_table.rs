@@ -1583,6 +1583,37 @@ pub fn compute_reorder_target_slot(content_x: f32, col_edges: &[f32]) -> usize {
     col_count
 }
 
+/// 判断搜索结果条目是否支持双击「所在目录」列直接打开目录并定位高亮。
+/// 排除网址/书签、系统命令、计算器以及 UWP `shell:AppsFolder\` 等无实体磁盘路径的虚拟项。
+pub(super) fn can_reveal_hit_in_folder(hit: &SearchHit) -> bool {
+    if !matches!(hit.result_type.as_str(), "file" | "shortcut" | "app") {
+        return false;
+    }
+    let path = hit.path.trim();
+    if path.is_empty() {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.starts_with("shell:")
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ms-")
+    {
+        return false;
+    }
+    !hit.parent_dir.trim().is_empty() || hit.is_dir || path.contains('\\') || path.contains('/')
+}
+
+/// 判断「所在目录」列左键按下事件是否应拦截冒泡并触发目录定位高亮。
+/// 单击及按住 Ctrl/Shift 多选时返回 false，保持行级默认选中与多选逻辑 100% 不变。
+pub(super) fn should_reveal_on_path_cell_left_down(
+    click_count: usize,
+    ctrl: bool,
+    shift: bool,
+) -> bool {
+    click_count >= 2 && !ctrl && !shift
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // SearchAppView 表格控制、物理双轴隔离与 4 态贴边微晶滚动条渲染
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2499,6 +2530,13 @@ impl SearchAppView {
                             hit.parent_dir.clone()
                         };
                         let empty_dir = display_dir.is_empty();
+                        let can_reveal_dir = !empty_dir && can_reveal_hit_in_folder(hit);
+                        let path_group = SharedString::from(format!("sc-{idx}-path-grp"));
+                        let path_hover_fg = if selected {
+                            pal.accent_text
+                        } else {
+                            pal.text_primary
+                        };
                         let dir_tip = if !empty_dir && !is_localized_source {
                             ltr_isolate(&display_dir).to_string()
                         } else {
@@ -2522,6 +2560,11 @@ impl SearchAppView {
                             } else {
                                 pal.text_secondary
                             })
+                            .when(can_reveal_dir, |el| {
+                                el.group_hover(path_group.clone(), move |s| {
+                                    s.text_color(path_hover_fg)
+                                })
+                            })
                             .truncate()
                             .child(if empty_dir {
                                 div().child("—").into_any_element()
@@ -2536,6 +2579,33 @@ impl SearchAppView {
                             .min_w_0()
                             .px(px(9.0))
                             .items_center()
+                            .when(can_reveal_dir, |el| {
+                                el.group(path_group)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                            if should_reveal_on_path_cell_left_down(
+                                                ev.click_count,
+                                                ev.modifiers.control,
+                                                ev.modifiers.shift,
+                                            ) {
+                                                cx.stop_propagation();
+                                                window.focus(&this.results_focus, cx);
+                                                this.select_file_row(idx, false, false);
+                                                this.context_menu = None;
+                                                this.column_menu = None;
+                                                this.cat_context_menu = None;
+                                                if let Some(h) = this.hit_cloned(idx) {
+                                                    if can_reveal_hit_in_folder(&h) {
+                                                        this.open_hit(h, true, window, cx);
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
+                            })
                             .child(wrap_truncated_cell_tooltip(
                                 SharedString::from(format!("sc-{idx}-path")),
                                 if empty_dir { String::new() } else { dir_tip },
@@ -4924,5 +4994,43 @@ mod tests {
         assert_eq!(vp.get(0).map(|h| h.result_type.as_str()), Some("shortcut"));
         assert_eq!(vp.get(1).map(|h| h.name.as_str()), Some("notes.txt"));
         assert!(vp.get(2).is_none());
+    }
+
+    #[test]
+    fn path_column_double_click_reveal_policy_filters_virtual_items_and_preserves_selection() {
+        let file_hit = mock_hit("report.pdf", r"D:\Work\Reports", false, "file", 4096, 100, 100, "PDF", 1, false);
+        assert!(can_reveal_hit_in_folder(&file_hit));
+
+        let dir_hit = mock_hit("Reports", r"D:\Work", true, "file", 0, 100, 100, "DIR", 0, false);
+        assert!(can_reveal_hit_in_folder(&dir_hit));
+
+        let shortcut_hit = mock_hit("Code.lnk", r"C:\Users\Demo\Desktop", false, "shortcut", 1024, 100, 100, "LNK", 2, false);
+        assert!(can_reveal_hit_in_folder(&shortcut_hit));
+
+        let desktop_app = mock_hit("notepad.exe", r"C:\Windows\System32", false, "app", 2048, 100, 100, "EXE", 3, false);
+        assert!(can_reveal_hit_in_folder(&desktop_app));
+
+        let mut uwp_app = mock_hit("Calculator", "", false, "app", 0, 0, 0, "APP", 0, false);
+        uwp_app.path = r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into();
+        assert!(!can_reveal_hit_in_folder(&uwp_app));
+
+        let mut bookmark = mock_hit("GitHub", "https://github.com", false, "bookmark", 0, 0, 0, "URL", 0, false);
+        bookmark.path = "https://github.com".into();
+        assert!(!can_reveal_hit_in_folder(&bookmark));
+
+        let mut command = mock_hit("Display Settings", "ms-settings:display", false, "command", 0, 0, 0, "CMD", 0, false);
+        command.path = "ms-settings:display".into();
+        assert!(!can_reveal_hit_in_folder(&command));
+
+        let mut calc = mock_hit("= 42", "", false, "calculator", 0, 0, 0, "", 0, false);
+        calc.path = "42".into();
+        assert!(!can_reveal_hit_in_folder(&calc));
+
+        // 仅无修饰键双击触发目录定位，单击与 Ctrl/Shift 多选必须放行冒泡给行级
+        assert!(!should_reveal_on_path_cell_left_down(1, false, false));
+        assert!(should_reveal_on_path_cell_left_down(2, false, false));
+        assert!(should_reveal_on_path_cell_left_down(3, false, false));
+        assert!(!should_reveal_on_path_cell_left_down(2, true, false));
+        assert!(!should_reveal_on_path_cell_left_down(2, false, true));
     }
 }

@@ -2130,10 +2130,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
             const bool zh = tools3000::core::isUiLanguageChinese();
             const auto wmCfg = WatermarkRenderer::loadGlobalCaptureConfig();
             m_state->loupeToastUntil = GetTickCount() + 1500;
-            if (wmCfg.policyForced) { m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"水印已由企业策略强制锁定", L"Watermark locked by policy"); break; }
-            const bool nextOn = !wmCfg.enabled;
-            tools3000::core::ConfigManager::instance().set<bool>("/capture/watermark/enabled", nextOn);
-            m_state->loupeToastMessage = nextOn ? tools3000::core::trWCstrFor(zh, L"截图水印: 已开启", L"Capture Watermark: On") : tools3000::core::trWCstrFor(zh, L"截图水印: 已关闭", L"Capture Watermark: Off");
+            if (wmCfg.policyForced) { m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"水印已由企业策略强制锁定", L"Watermark locked by policy"); }
+            else { const bool nextOn = !wmCfg.enabled; WatermarkRenderer::setGlobalCaptureWatermarkEnabled(nextOn); m_state->loupeToastMessage = nextOn ? tools3000::core::trWCstrFor(zh, L"截图水印: 已开启", L"Capture Watermark: On") : tools3000::core::trWCstrFor(zh, L"截图水印: 已关闭", L"Capture Watermark: Off"); }
+            m_state->toolbarLayoutValid = false; if (m_hwnd) SetTimer(m_hwnd, RENDER_TIMER_ID, 16, nullptr); if (m_renderer) m_renderer->invalidate();
             break;
         }
 

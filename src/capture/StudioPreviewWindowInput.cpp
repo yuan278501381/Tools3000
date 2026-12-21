@@ -1967,7 +1967,8 @@ void StudioPreviewWindow::handleCharInput(wchar_t ch) {
 }
 
 void StudioPreviewWindow::handleKeyDown(WPARAM vk) {
-    if (m_preparingSession || m_exporting.load(std::memory_order_acquire)) return;
+    if (m_exporting.load(std::memory_order_acquire)) return;
+    if (m_preparingSession || m_renderTargetUnavailable || !m_renderTarget) { if (vk == VK_ESCAPE) requestCloseWithConfirm(); return; }
 
     const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -2388,6 +2389,7 @@ LRESULT CALLBACK StudioPreviewWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        case WM_DISPLAYCHANGE: self->handleDisplayChange(); return 0;
         case WM_SIZE: {
             if (wParam != SIZE_MINIMIZED) {
                 const int pw = LOWORD(lParam);
@@ -2397,9 +2399,7 @@ LRESULT CALLBACK StudioPreviewWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam
                     self->m_isMaximized = zoomed;
                     tools3000::core::ConfigManager::instance().set<bool>("/recording/studioWindowMaximized", zoomed);
                 }
-                if (self->m_renderTarget && pw > 0 && ph > 0) {
-                    self->m_renderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(pw), static_cast<UINT32>(ph)));
-                }
+                self->handleRenderTargetResize(pw, ph);
                 if (!zoomed && pw >= 640 && ph >= 480) {
                     const float s = (std::max)(1.0f, self->m_dpiScale);
                     self->m_logicalWidth = std::clamp(static_cast<int>(std::round(pw / s)), 1020, 3840);

@@ -13,6 +13,7 @@
 #include <exdisp.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <uiautomation.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -20,15 +21,35 @@
 #include <chrono>
 #include <condition_variable>
 #include <cwctype>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
 namespace tools3000::core {
 
 namespace {
+
+constexpr uint32_t kDefaultExplorerTimeoutMs = 80;
+constexpr uint32_t kForcedExplorerTimeoutMs = 120;
+constexpr uint32_t kDopusSearchTimeoutMs = 220;
+constexpr uint32_t kDopusForcedSearchTimeoutMs = 260;
+constexpr uint32_t kDopusPrewarmTimeoutMs = 260;
+constexpr uint64_t kDopusWarmCacheMaxAgeMs = 2500;
+constexpr uint32_t kDopusAsyncFallbackTimeoutMs = 450;
+constexpr uint32_t kUiaConnectionTimeoutMs = 70;
+constexpr int kMaxUiaScanElements = 32;
+
+bool equalsAsciiIgnoreCaseW(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::towlower(a[i]) != std::towlower(b[i])) return false;
+    }
+    return true;
+}
 
 enum class ManagerFamily : uint8_t {
     None = 0,
@@ -252,7 +273,7 @@ ManagerFamily classifyWindowFamily(HWND hwnd) noexcept {
     if (clsView == L"TTOTAL_CMD") {
         return ManagerFamily::TotalCommander;
     }
-    if (clsView == L"dopus.lister") {
+    if (equalsAsciiIgnoreCaseW(clsView, L"dopus.lister")) {
         return ManagerFamily::DirectoryOpus;
     }
     if (clsView == L"WinRarWindow") {
@@ -265,7 +286,7 @@ ManagerFamily classifyWindowFamily(HWND hwnd) noexcept {
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (proc == "winrar.exe" && clsView != L"#32770") return ManagerFamily::WinRar;
         if (proc == "totalcmd.exe" || proc == "totalcmd64.exe") return ManagerFamily::TotalCommander;
-        if (proc == "dopus.exe") return ManagerFamily::DirectoryOpus;
+        if (proc == "dopus.exe" && clsView != L"#32770") return ManagerFamily::DirectoryOpus;
         if (proc == "xyplorer.exe") return ManagerFamily::Xyplorer;
         if (proc == "q-dir.exe" || proc == "q-dir_x64.exe") return ManagerFamily::QDir;
         if (proc == "files.exe" || proc == "onecommander.exe" || proc == "onecommander.v3.exe") {
@@ -344,11 +365,325 @@ std::string queryExplorerFolderOnSta(HWND targetTopHwnd) {
     return {};
 }
 
+std::wstring extractValidDirFromUiaElement(IUIAutomationElement* elem) {
+    if (!elem) return {};
+
+    // 1. ValuePattern（DOpus 13 现代地址栏/编辑控件与 Files/OneCommander 地址栏）
+    ComPtr<IUIAutomationValuePattern> valPat;
+    if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
+        BSTR bstr = nullptr;
+        if (SUCCEEDED(valPat->get_CurrentValue(&bstr)) && bstr) {
+            std::wstring val(bstr);
+            SysFreeString(bstr);
+            const std::wstring dir = extractDirectoryPathFromText(val);
+            if (!dir.empty() && isDirectoryValidFast(dir)) {
+                return dir;
+            }
+        }
+    }
+
+    // 2. UIA Name（DOpus 13 面包屑/地址栏常将当前完整路径或 "Address: C:\..." 暴露于 Name）
+    BSTR nameBstr = nullptr;
+    if (SUCCEEDED(elem->get_CurrentName(&nameBstr)) && nameBstr) {
+        std::wstring name(nameBstr);
+        SysFreeString(nameBstr);
+        const std::wstring dir = extractDirectoryPathFromText(name);
+        if (!dir.empty() && isDirectoryValidFast(dir)) {
+            return dir;
+        }
+    }
+
+    // 3. MSAA LegacyIAccessible Value（兼容自绘 Win32 控件与旧皮肤）
+    ComPtr<IUIAutomationLegacyIAccessiblePattern> legacyPat;
+    if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId, IID_PPV_ARGS(&legacyPat))) && legacyPat) {
+        BSTR legacyVal = nullptr;
+        if (SUCCEEDED(legacyPat->get_CurrentValue(&legacyVal)) && legacyVal) {
+            std::wstring val(legacyVal);
+            SysFreeString(legacyVal);
+            const std::wstring dir = extractDirectoryPathFromText(val);
+            if (!dir.empty() && isDirectoryValidFast(dir)) {
+                return dir;
+            }
+        }
+    }
+    return {};
+}
+
+ComPtr<IUIAutomationCondition> createClassNameCondition(IUIAutomation* uia, const wchar_t* className) {
+    if (!uia || !className) return {};
+    BSTR bstr = SysAllocString(className);
+    if (!bstr) return {};
+    VARIANT var{};
+    VariantInit(&var);
+    var.vt = VT_BSTR;
+    var.bstrVal = bstr;
+    ComPtr<IUIAutomationCondition> cond;
+    (void)uia->CreatePropertyCondition(UIA_ClassNamePropertyId, var, &cond);
+    VariantClear(&var);
+    return cond;
+}
+
+ComPtr<IUIAutomationCondition> createControlTypeCondition(IUIAutomation* uia, CONTROLTYPEID controlType) {
+    if (!uia) return {};
+    VARIANT var{};
+    VariantInit(&var);
+    var.vt = VT_I4;
+    var.lVal = controlType;
+    ComPtr<IUIAutomationCondition> cond;
+    (void)uia->CreatePropertyCondition(UIA_ControlTypePropertyId, var, &cond);
+    return cond;
+}
+
+ComPtr<IUIAutomationCondition> combineOrCondition(
+    IUIAutomation* uia,
+    const ComPtr<IUIAutomationCondition>& acc,
+    const ComPtr<IUIAutomationCondition>& next) {
+    if (!next) return acc;
+    if (!acc) return next;
+    ComPtr<IUIAutomationCondition> merged;
+    if (SUCCEEDED(uia->CreateOrCondition(acc.Get(), next.Get(), &merged)) && merged) {
+        return merged;
+    }
+    return acc;
+}
+
+std::string queryFolderViaUiaOnSta(HWND targetTopHwnd, ManagerFamily family,
+                                   const std::vector<HWND>& hintChildHwnds) {
+    if (!targetTopHwnd || !IsWindow(targetTopHwnd)) return {};
+
+    ComPtr<IUIAutomation> uia;
+    HRESULT hr = CoCreateInstance(
+        __uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
+        __uuidof(IUIAutomation), reinterpret_cast<void**>(uia.GetAddressOf()));
+    if (FAILED(hr) || !uia) {
+        hr = CoCreateInstance(
+            __uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+            __uuidof(IUIAutomation), reinterpret_cast<void**>(uia.GetAddressOf()));
+    }
+    if (FAILED(hr) || !uia) return {};
+
+    ComPtr<IUIAutomation2> uia2;
+    if (SUCCEEDED(uia.As(&uia2)) && uia2) {
+        (void)uia2->put_ConnectionTimeout(kUiaConnectionTimeoutMs);
+        (void)uia2->put_TransactionTimeout(kUiaConnectionTimeoutMs);
+    }
+
+    // 快速通道（1~3ms）：直接针对 Win32 已定位的 DOpus 路径栏子控件句柄读取 UIA，免整树扫描
+    for (HWND childHwnd : hintChildHwnds) {
+        if (!childHwnd || !IsWindow(childHwnd)) continue;
+        ComPtr<IUIAutomationElement> elem;
+        if (SUCCEEDED(uia->ElementFromHandle(childHwnd, &elem)) && elem) {
+            const std::wstring dir = extractValidDirFromUiaElement(elem.Get());
+            if (!dir.empty()) {
+                return normalizeFolderScopePath(dir);
+            }
+        }
+    }
+
+    ComPtr<IUIAutomationElement> root;
+    if (FAILED(uia->ElementFromHandle(targetTopHwnd, &root)) || !root) {
+        return {};
+    }
+
+    ComPtr<IUIAutomationCondition> cond = createControlTypeCondition(uia.Get(), UIA_EditControlTypeId);
+    if (family == ManagerFamily::DirectoryOpus) {
+        cond = combineOrCondition(uia.Get(), cond, createControlTypeCondition(uia.Get(), UIA_ComboBoxControlTypeId));
+        cond = combineOrCondition(uia.Get(), cond, createClassNameCondition(uia.Get(), L"dopus.pathfield"));
+        cond = combineOrCondition(uia.Get(), cond, createClassNameCondition(uia.Get(), L"dopus.lister.pathfield"));
+        cond = combineOrCondition(uia.Get(), cond, createClassNameCondition(uia.Get(), L"dopus.breadcrumb"));
+        cond = combineOrCondition(uia.Get(), cond, createClassNameCondition(uia.Get(), L"dopus.lister.breadcrumb"));
+    }
+    if (!cond) return {};
+
+    ComPtr<IUIAutomationElementArray> matched;
+    if (FAILED(root->FindAll(TreeScope_Descendants, cond.Get(), &matched)) || !matched) {
+        return {};
+    }
+
+    int count = 0;
+    matched->get_Length(&count);
+    const int capped = (std::min)(count, family == ManagerFamily::DirectoryOpus ? kMaxUiaScanElements : 24);
+    std::wstring fallbackDir;
+    for (int i = 0; i < capped; ++i) {
+        ComPtr<IUIAutomationElement> elem;
+        if (FAILED(matched->GetElement(i, &elem)) || !elem) continue;
+
+        bool isPreferredDopus = false;
+        if (family == ManagerFamily::DirectoryOpus) {
+            BSTR clsBstr = nullptr;
+            if (SUCCEEDED(elem->get_CurrentClassName(&clsBstr)) && clsBstr) {
+                isPreferredDopus = isDirectoryOpusPathControlClass(std::wstring_view(clsBstr));
+                SysFreeString(clsBstr);
+            }
+        }
+
+        const std::wstring dir = extractValidDirFromUiaElement(elem.Get());
+        if (dir.empty()) continue;
+        if (isPreferredDopus || family != ManagerFamily::DirectoryOpus) {
+            return normalizeFolderScopePath(dir);
+        }
+        if (fallbackDir.empty()) {
+            fallbackDir = dir;
+        }
+    }
+    if (!fallbackDir.empty()) {
+        return normalizeFolderScopePath(fallbackDir);
+    }
+    return {};
+}
+
+class StaFolderProbeService {
+public:
+    enum class ProbeKind : uint8_t {
+        Explorer = 0,
+        UiaFallback = 1,
+    };
+
+    static StaFolderProbeService& instance() {
+        static StaFolderProbeService svc;
+        return svc;
+    }
+
+    std::string probeExplorerWithTimeout(HWND targetTopHwnd, uint32_t timeoutMs) noexcept {
+        return submitAndWait(ProbeKind::Explorer, targetTopHwnd, ManagerFamily::WindowsExplorer, {}, timeoutMs);
+    }
+
+    std::string probeUiaWithTimeout(HWND targetTopHwnd, ManagerFamily family,
+                                    const std::vector<HWND>& hintChildHwnds, uint32_t timeoutMs) noexcept {
+        return submitAndWait(ProbeKind::UiaFallback, targetTopHwnd, family, hintChildHwnds, timeoutMs);
+    }
+
+    void shutdown() noexcept {
+        std::thread toJoin;
+        {
+            std::lock_guard lock(m_mutex);
+            m_shuttingDown = true;
+            m_running = false;
+            m_hasPending = false;
+            m_wakeCv.notify_all();
+            m_doneCv.notify_all();
+            toJoin = std::move(m_worker);
+        }
+        if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
+            toJoin.join();
+        }
+    }
+
+    ~StaFolderProbeService() {
+        shutdown();
+    }
+
+private:
+    StaFolderProbeService() = default;
+
+    std::string submitAndWait(ProbeKind kind, HWND targetTopHwnd, ManagerFamily family,
+                              const std::vector<HWND>& hintChildHwnds, uint32_t timeoutMs) noexcept {
+        try {
+            std::unique_lock lock(m_mutex);
+            if (m_shuttingDown) return {};
+            ensureWorkerStartedLocked();
+            if (!m_running) return {};
+
+            const uint64_t reqId = ++m_nextRequestId;
+            m_pendingRequestId = reqId;
+            m_pendingKind = kind;
+            m_pendingHwnd = targetTopHwnd;
+            m_pendingFamily = family;
+            m_pendingHints = hintChildHwnds;
+            m_hasPending = true;
+            m_wakeCv.notify_one();
+
+            const auto deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds((std::max<uint32_t>)(timeoutMs, 10u));
+            const bool done = m_doneCv.wait_until(lock, deadline, [this, reqId]() {
+                return !m_running || m_completedRequestId >= reqId;
+            });
+            if (done && m_completedRequestId == reqId) {
+                return m_completedPath;
+            }
+            return {};
+        } catch (...) {
+            return {};
+        }
+    }
+
+    void ensureWorkerStartedLocked() {
+        if (m_running || m_shuttingDown) return;
+        m_running = true;
+        m_worker = std::thread(&StaFolderProbeService::workerLoop, this);
+    }
+
+    void workerLoop() {
+        ScopedStaCom comGuard;
+        while (true) {
+            uint64_t reqId = 0;
+            ProbeKind kind = ProbeKind::Explorer;
+            HWND targetHwnd = nullptr;
+            ManagerFamily family = ManagerFamily::None;
+            std::vector<HWND> hints;
+            {
+                std::unique_lock lock(m_mutex);
+                m_wakeCv.wait(lock, [this]() {
+                    return !m_running || m_hasPending;
+                });
+                if (!m_running) break;
+                reqId = m_pendingRequestId;
+                kind = m_pendingKind;
+                targetHwnd = m_pendingHwnd;
+                family = m_pendingFamily;
+                hints = std::move(m_pendingHints);
+                m_pendingHints.clear();
+                m_hasPending = false;
+            }
+
+            std::string resolved;
+            try {
+                if (kind == ProbeKind::Explorer) {
+                    resolved = queryExplorerFolderOnSta(targetHwnd);
+                } else {
+                    resolved = queryFolderViaUiaOnSta(targetHwnd, family, hints);
+                }
+            } catch (...) {
+                resolved.clear();
+            }
+
+            {
+                std::lock_guard lock(m_mutex);
+                m_completedRequestId = reqId;
+                m_completedPath = std::move(resolved);
+            }
+            m_doneCv.notify_all();
+        }
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_wakeCv;
+    std::condition_variable m_doneCv;
+    std::thread m_worker;
+    bool m_running = false;
+    bool m_shuttingDown = false;
+    bool m_hasPending = false;
+    uint64_t m_nextRequestId = 0;
+    uint64_t m_pendingRequestId = 0;
+    uint64_t m_completedRequestId = 0;
+    ProbeKind m_pendingKind = ProbeKind::Explorer;
+    HWND m_pendingHwnd = nullptr;
+    ManagerFamily m_pendingFamily = ManagerFamily::None;
+    std::vector<HWND> m_pendingHints;
+    std::string m_completedPath;
+};
+
+bool hasHorizontalOverlap(const RECT& a, const RECT& b) noexcept {
+    const LONG overlap = (std::min)(a.right, b.right) - (std::max)(a.left, b.left);
+    return overlap > 16;
+}
+
 std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family, uint32_t timeoutMs) {
     if (!topHwnd || !IsWindow(topHwnd)) return {};
 
     if (family == ManagerFamily::DirectoryOpus) {
-        const auto dopusSnap = queryDirectoryOpusPaths(topHwnd, (std::min<uint32_t>)(timeoutMs, 150u));
+        const uint32_t dopusBudgetMs = std::clamp(timeoutMs, 80u, 500u);
+        const auto dopusSnap = queryDirectoryOpusPaths(topHwnd, dopusBudgetMs);
         if (dopusSnap.valid && !dopusSnap.activeFolderW.empty() &&
             isDirectoryValidFast(dopusSnap.activeFolderW)) {
             return normalizeFolderScopePath(dopusSnap.activeFolderW);
@@ -361,15 +696,32 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family, uin
         if (!extracted.empty() && isDirectoryValidFast(extracted)) {
             return normalizeFolderScopePath(extracted);
         }
-        return {};
+        const uint32_t uiaBudgetMs = std::clamp(timeoutMs, 60u, 140u);
+        return StaFolderProbeService::instance().probeUiaWithTimeout(topHwnd, family, {}, uiaBudgetMs);
+    }
+
+    RECT focusRect{};
+    bool hasFocusRect = false;
+    if (family == ManagerFamily::DirectoryOpus) {
+        const DWORD tid = GetWindowThreadProcessId(topHwnd, nullptr);
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (tid != 0 && GetGUIThreadInfo(tid, &gti) && gti.hwndFocus && IsWindow(gti.hwndFocus)) {
+            hasFocusRect = GetWindowRect(gti.hwndFocus, &focusRect) != FALSE;
+        }
     }
 
     struct ScanCtx {
         ManagerFamily family;
+        bool hasFocusRect = false;
+        RECT focusRect{};
+        std::wstring focusedPreferred;
         std::wstring preferred;
         std::wstring fallback;
+        std::vector<HWND> focusedPathHints;
+        std::vector<HWND> otherPathHints;
     };
-    ScanCtx ctx{family, {}, {}};
+    ScanCtx ctx{family, hasFocusRect, focusRect, {}, {}, {}, {}, {}};
 
     EnumChildWindows(topHwnd, [](HWND child, LPARAM lParam) -> BOOL {
         auto* c = reinterpret_cast<ScanCtx*>(lParam);
@@ -406,24 +758,46 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family, uin
         }
         if (!isCandidate) return TRUE;
 
+        bool matchesFocusPane = false;
+        if (c->family == ManagerFamily::DirectoryOpus && isPreferred) {
+            RECT childRect{};
+            if (c->hasFocusRect && GetWindowRect(child, &childRect)) {
+                matchesFocusPane = hasHorizontalOverlap(c->focusRect, childRect);
+            }
+            if (matchesFocusPane) {
+                if (c->focusedPathHints.size() < 4) c->focusedPathHints.push_back(child);
+            } else {
+                if (c->otherPathHints.size() < 4) c->otherPathHints.push_back(child);
+            }
+        }
+
         const std::wstring raw = readWindowTextFast(child);
         const std::wstring extracted = extractDirectoryPathFromText(raw);
         const std::wstring resolvedDir = (c->family == ManagerFamily::WinRar)
             ? resolveValidDirectoryOrArchiveParent(extracted)
             : (isDirectoryValidFast(extracted) ? extracted : std::wstring{});
         if (!resolvedDir.empty()) {
-            if (isPreferred && c->preferred.empty()) {
-                c->preferred = resolvedDir;
-                return FALSE;
-            }
-            if (c->fallback.empty()) {
+            if (isPreferred) {
+                if (c->family == ManagerFamily::DirectoryOpus && matchesFocusPane && c->focusedPreferred.empty()) {
+                    c->focusedPreferred = resolvedDir;
+                    return FALSE;
+                }
+                if (c->preferred.empty()) {
+                    c->preferred = resolvedDir;
+                    if (c->family != ManagerFamily::DirectoryOpus || !c->hasFocusRect) {
+                        return FALSE;
+                    }
+                }
+            } else if (c->fallback.empty()) {
                 c->fallback = resolvedDir;
             }
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&ctx));
 
-    const std::wstring& chosen = !ctx.preferred.empty() ? ctx.preferred : ctx.fallback;
+    const std::wstring& chosen = !ctx.focusedPreferred.empty()
+        ? ctx.focusedPreferred
+        : (!ctx.preferred.empty() ? ctx.preferred : ctx.fallback);
     if (!chosen.empty()) {
         return normalizeFolderScopePath(chosen);
     }
@@ -436,40 +810,39 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family, uin
     if (!resolvedTitleDir.empty()) {
         return normalizeFolderScopePath(resolvedTitleDir);
     }
+
+    // Directory Opus 13 现代面包屑/地址栏有界 UIA 兜底（当 dopusrt.exe 不可用或超时且 WM_GETTEXT/标题无路径时）
+    if (family == ManagerFamily::DirectoryOpus) {
+        std::vector<HWND> hints;
+        hints.reserve(ctx.focusedPathHints.size() + ctx.otherPathHints.size());
+        hints.insert(hints.end(), ctx.focusedPathHints.begin(), ctx.focusedPathHints.end());
+        hints.insert(hints.end(), ctx.otherPathHints.begin(), ctx.otherPathHints.end());
+        const uint32_t uiaBudgetMs = std::clamp(timeoutMs / 2u, 60u, 140u);
+        return StaFolderProbeService::instance().probeUiaWithTimeout(topHwnd, family, hints, uiaBudgetMs);
+    }
     return {};
 }
 
-class ExplorerStaProbeService {
+class AsyncFallbackProbeService {
 public:
-    static ExplorerStaProbeService& instance() {
-        static ExplorerStaProbeService svc;
+    static AsyncFallbackProbeService& instance() {
+        static AsyncFallbackProbeService svc;
         return svc;
     }
 
-    std::string probeExplorerWithTimeout(HWND targetTopHwnd, uint32_t timeoutMs) noexcept {
+    void enqueue(HWND rootHwnd, ManagerFamily family, std::function<void(std::string)> onResolved) noexcept {
         try {
-            std::unique_lock lock(m_mutex);
-            if (m_shuttingDown) return {};
+            if (!rootHwnd || !IsWindow(rootHwnd) || !onResolved) return;
+            std::lock_guard lock(m_mutex);
+            if (m_shuttingDown) return;
             ensureWorkerStartedLocked();
-            if (!m_running) return {};
-
-            const uint64_t reqId = ++m_nextRequestId;
-            m_pendingRequestId = reqId;
-            m_pendingHwnd = targetTopHwnd;
+            if (!m_running) return;
+            m_pendingHwnd = rootHwnd;
+            m_pendingFamily = family;
+            m_pendingCallback = std::move(onResolved);
             m_hasPending = true;
             m_wakeCv.notify_one();
-
-            const auto deadline = std::chrono::steady_clock::now() +
-                std::chrono::milliseconds((std::max<uint32_t>)(timeoutMs, 10u));
-            const bool done = m_doneCv.wait_until(lock, deadline, [this, reqId]() {
-                return !m_running || m_completedRequestId >= reqId;
-            });
-            if (done && m_completedRequestId == reqId) {
-                return m_completedPath;
-            }
-            return {};
         } catch (...) {
-            return {};
         }
     }
 
@@ -480,8 +853,8 @@ public:
             m_shuttingDown = true;
             m_running = false;
             m_hasPending = false;
+            m_pendingCallback = nullptr;
             m_wakeCv.notify_all();
-            m_doneCv.notify_all();
             toJoin = std::move(m_worker);
         }
         if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
@@ -489,64 +862,97 @@ public:
         }
     }
 
-    ~ExplorerStaProbeService() {
+    ~AsyncFallbackProbeService() {
         shutdown();
     }
 
 private:
-    ExplorerStaProbeService() = default;
+    AsyncFallbackProbeService() = default;
 
     void ensureWorkerStartedLocked() {
         if (m_running || m_shuttingDown) return;
         m_running = true;
-        m_worker = std::thread(&ExplorerStaProbeService::workerLoop, this);
+        m_worker = std::thread(&AsyncFallbackProbeService::workerLoop, this);
     }
 
     void workerLoop() {
-        ScopedStaCom comGuard;
         while (true) {
-            uint64_t reqId = 0;
             HWND targetHwnd = nullptr;
+            ManagerFamily family = ManagerFamily::None;
+            std::function<void(std::string)> callback;
             {
                 std::unique_lock lock(m_mutex);
                 m_wakeCv.wait(lock, [this]() {
-                    return !m_running || m_hasPending;
+                    return !m_running || m_shuttingDown || m_hasPending;
                 });
-                if (!m_running) break;
-                reqId = m_pendingRequestId;
+                if (!m_running || m_shuttingDown) break;
                 targetHwnd = m_pendingHwnd;
+                family = m_pendingFamily;
+                callback = std::move(m_pendingCallback);
+                m_pendingCallback = nullptr;
                 m_hasPending = false;
             }
 
+            if (!targetHwnd || !IsWindow(targetHwnd) || !callback) continue;
             std::string resolved;
             try {
-                resolved = queryExplorerFolderOnSta(targetHwnd);
+                const uint32_t budgetMs = (family == ManagerFamily::DirectoryOpus)
+                    ? kDopusAsyncFallbackTimeoutMs : 220u;
+                resolved = queryThirdPartyManagerFolder(targetHwnd, family, budgetMs);
             } catch (...) {
                 resolved.clear();
             }
 
+            if (resolved.empty()) continue;
+            bool shuttingDownNow = false;
             {
                 std::lock_guard lock(m_mutex);
-                m_completedRequestId = reqId;
-                m_completedPath = std::move(resolved);
+                shuttingDownNow = m_shuttingDown || !m_running;
             }
-            m_doneCv.notify_all();
+            if (!shuttingDownNow) {
+                try {
+                    StatsManager::instance().recordFeatureUsage("use_fm_3p");
+                    callback(std::move(resolved));
+                } catch (...) {
+                }
+            }
         }
     }
 
     std::mutex m_mutex;
     std::condition_variable m_wakeCv;
-    std::condition_variable m_doneCv;
     std::thread m_worker;
     bool m_running = false;
     bool m_shuttingDown = false;
     bool m_hasPending = false;
-    uint64_t m_nextRequestId = 0;
-    uint64_t m_pendingRequestId = 0;
-    uint64_t m_completedRequestId = 0;
     HWND m_pendingHwnd = nullptr;
-    std::string m_completedPath;
+    ManagerFamily m_pendingFamily = ManagerFamily::None;
+    std::function<void(std::string)> m_pendingCallback;
 };
+
+void stripUnmatchedEnclosingDelimiters(std::wstring& candidate, wchar_t prevChar) {
+    auto trimPairedTail = [&](wchar_t openCh, wchar_t closeCh) {
+        if (prevChar != openCh) return;
+        while (!candidate.empty() && candidate.back() == closeCh) {
+            int balance = 0;
+            for (wchar_t c : candidate) {
+                if (c == openCh) ++balance;
+                else if (c == closeCh) --balance;
+            }
+            // 仅当闭合括号超出内部配对数（属于外层包裹括号）时才剥离，绝不误伤 Program Files (x86)
+            if (balance < 0) {
+                candidate.pop_back();
+                while (!candidate.empty() && std::iswspace(candidate.back())) {
+                    candidate.pop_back();
+                }
+            } else {
+                break;
+            }
+        }
+    };
+    trimPairedTail(L'(', L')');
+    trimPairedTail(L'[', L']');
+}
 
 }  // namespace
 
@@ -589,8 +995,10 @@ std::string normalizeFolderScopePath(std::wstring_view rawPath) {
     for (auto& ch : local) {
         if (ch == L'/') ch = L'\\';
     }
-    // 剥离 \\?\ 长路径前缀
-    if (local.size() > 4 && local.compare(0, 4, L"\\\\?\\") == 0) {
+    // 剥离 \\?\UNC\ 与 \\?\ 长路径前缀
+    if (local.size() > 8 && equalsAsciiIgnoreCaseW(std::wstring_view(local).substr(0, 8), L"\\\\?\\UNC\\")) {
+        local = L"\\\\" + local.substr(8);
+    } else if (local.size() > 4 && local.compare(0, 4, L"\\\\?\\") == 0) {
         local.erase(0, 4);
     }
     // 校验必须是合法盘符路径 (C:\...) 或 UNC 路径 (\\server\share)
@@ -630,30 +1038,39 @@ std::string normalizeFolderScopePath(std::wstring_view rawPath) {
 std::wstring extractDirectoryPathFromText(std::wstring_view rawText) {
     if (rawText.empty()) return {};
     std::wstring text(rawText);
-    // 常见第三方管理器地址栏后缀清理（如 Total Commander 的 `D:\Projects\*.*>`）
+
+    auto scanEnd = [&](size_t startPos) -> size_t {
+        size_t end = startPos;
+        while (end < text.size()) {
+            const wchar_t ch = text[end];
+            if (ch == L'*' || ch == L'?' || ch == L'>' || ch == L'<' || ch == L'|' || ch == L'"' ||
+                ch == L'\r' || ch == L'\n') {
+                break;
+            }
+            // 识别窗口标题常见应用后缀分隔符 (" - " / " — " / " – ")，保留目录名内部连字符 (如 my-app)
+            if (ch == L' ' && end + 2 < text.size() &&
+                (text[end + 1] == L'-' || text[end + 1] == L'\u2014' || text[end + 1] == L'\u2013') &&
+                text[end + 2] == L' ') {
+                break;
+            }
+            ++end;
+        }
+        return end;
+    };
+
+    // 1. 优先提取本地盘符路径（清理 Total Commander `D:\Projects\*.*>` 与 DOpus/Files 标题后缀/外层括号）
     for (size_t i = 0; i + 2 < text.size(); ++i) {
         if (std::iswalpha(text[i]) && text[i + 1] == L':' && (text[i + 2] == L'\\' || text[i + 2] == L'/')) {
             if (i > 0 && (std::iswalnum(text[i - 1]) || text[i - 1] == L'_')) {
                 continue;
             }
-            size_t end = i + 3;
-            while (end < text.size()) {
-                const wchar_t ch = text[end];
-                if (ch == L'*' || ch == L'?' || ch == L'>' || ch == L'<' || ch == L'|' || ch == L'"' ||
-                    ch == L'\r' || ch == L'\n') {
-                    break;
-                }
-                // 识别窗口标题常见应用后缀分隔符 (" - " / " — " / " – ")，保留目录名内部连字符 (如 my-app)
-                if (ch == L' ' && end + 2 < text.size() &&
-                    (text[end + 1] == L'-' || text[end + 1] == L'\u2014' || text[end + 1] == L'\u2013') &&
-                    text[end + 2] == L' ') {
-                    break;
-                }
-                ++end;
-            }
+            const size_t end = scanEnd(i + 3);
             std::wstring candidate = text.substr(i, end - i);
             while (!candidate.empty() && (std::iswspace(candidate.back()) || candidate.back() == L'-')) {
                 candidate.pop_back();
+            }
+            if (i > 0) {
+                stripUnmatchedEnclosingDelimiters(candidate, text[i - 1]);
             }
             for (auto& ch : candidate) {
                 if (ch == L'/') ch = L'\\';
@@ -662,6 +1079,34 @@ std::wstring extractDirectoryPathFromText(std::wstring_view rawText) {
                 candidate.pop_back();
             }
             if (candidate.size() >= 3) {
+                return candidate;
+            }
+        }
+    }
+
+    // 2. 支持 UNC 共享路径提取（如 `\\fileserver\share\docs - Directory Opus`）
+    for (size_t i = 0; i + 4 < text.size(); ++i) {
+        if (text[i] == L'\\' && text[i + 1] == L'\\' && text[i + 2] != L'\\' && text[i + 2] != L'?' &&
+            !std::iswspace(text[i + 2])) {
+            if (i > 0 && (text[i - 1] == L':' || text[i - 1] == L'\\' || std::iswalnum(text[i - 1]))) {
+                continue;
+            }
+            const size_t end = scanEnd(i + 2);
+            std::wstring candidate = text.substr(i, end - i);
+            while (!candidate.empty() && (std::iswspace(candidate.back()) || candidate.back() == L'-')) {
+                candidate.pop_back();
+            }
+            if (i > 0) {
+                stripUnmatchedEnclosingDelimiters(candidate, text[i - 1]);
+            }
+            for (auto& ch : candidate) {
+                if (ch == L'/') ch = L'\\';
+            }
+            while (candidate.size() > 2 && candidate.back() == L'\\') {
+                candidate.pop_back();
+            }
+            const size_t shareSlash = candidate.find(L'\\', 2);
+            if (shareSlash != std::wstring::npos && shareSlash + 1 < candidate.size()) {
                 return candidate;
             }
         }
@@ -676,6 +1121,13 @@ bool isSupportedFileManagerWindow(HWND hwnd) noexcept {
     return classifyWindowFamily(root) != ManagerFamily::None;
 }
 
+void prewarmActiveFolderForWindow(HWND fgHwnd) noexcept {
+    if (!fgHwnd || !IsWindow(fgHwnd)) return;
+    if (isDirectoryOpusWindow(fgHwnd)) {
+        prewarmDirectoryOpusPathsAsync(fgHwnd, kDopusPrewarmTimeoutMs);
+    }
+}
+
 std::string detectActiveFolderForWindow(HWND fgHwnd, uint32_t timeoutMs) noexcept {
     try {
         if (!fgHwnd || !IsWindow(fgHwnd)) return {};
@@ -687,7 +1139,7 @@ std::string detectActiveFolderForWindow(HWND fgHwnd, uint32_t timeoutMs) noexcep
             return {};
         }
         if (family == ManagerFamily::WindowsExplorer) {
-            return ExplorerStaProbeService::instance().probeExplorerWithTimeout(root, timeoutMs);
+            return StaFolderProbeService::instance().probeExplorerWithTimeout(root, timeoutMs);
         }
         std::string resolvedPath = queryThirdPartyManagerFolder(root, family, timeoutMs);
         if (!resolvedPath.empty() && family != ManagerFamily::WinRar) {
@@ -702,8 +1154,58 @@ std::string detectActiveFolderForWindow(HWND fgHwnd, uint32_t timeoutMs) noexcep
     }
 }
 
+std::string detectActiveFolderForSearch(HWND fgHwnd, bool forceCurrentFolderScope) noexcept {
+    try {
+        if (!fgHwnd || !IsWindow(fgHwnd)) return {};
+        HWND root = GetAncestor(fgHwnd, GA_ROOT);
+        if (!root || !IsWindow(root)) root = fgHwnd;
+
+        const ManagerFamily family = classifyWindowFamily(root);
+        if (family == ManagerFamily::None) {
+            return {};
+        }
+        if (family == ManagerFamily::DirectoryOpus) {
+            // 优先 0ms 命中前台切入预热缓存（含同窗标题指纹一致性校验）
+            const auto cached = tryGetCachedDirectoryOpusPaths(root, kDopusWarmCacheMaxAgeMs);
+            if (cached.valid && !cached.activeFolderW.empty() &&
+                isDirectoryValidFast(cached.activeFolderW)) {
+                StatsManager::instance().recordFeatureUsage("use_fm_3p");
+                return normalizeFolderScopePath(cached.activeFolderW);
+            }
+            const uint32_t budgetMs = forceCurrentFolderScope
+                ? kDopusForcedSearchTimeoutMs : kDopusSearchTimeoutMs;
+            return detectActiveFolderForWindow(root, budgetMs);
+        }
+
+        const uint32_t budgetMs = forceCurrentFolderScope
+            ? kForcedExplorerTimeoutMs : kDefaultExplorerTimeoutMs;
+        return detectActiveFolderForWindow(root, budgetMs);
+    } catch (const std::exception& ex) {
+        LOG_WARN("[ActiveFolderDetector] Search folder probe failed gracefully: {}", ex.what());
+        return {};
+    } catch (...) {
+        return {};
+    }
+}
+
+void resolveActiveFolderAsyncFallback(HWND fgHwnd, std::function<void(std::string)> onResolved) noexcept {
+    try {
+        if (!fgHwnd || !IsWindow(fgHwnd) || !onResolved) return;
+        HWND root = GetAncestor(fgHwnd, GA_ROOT);
+        if (!root || !IsWindow(root)) root = fgHwnd;
+        const ManagerFamily family = classifyWindowFamily(root);
+        if (family != ManagerFamily::DirectoryOpus && family != ManagerFamily::ModernThirdParty) {
+            return;
+        }
+        AsyncFallbackProbeService::instance().enqueue(root, family, std::move(onResolved));
+    } catch (...) {
+    }
+}
+
 void shutdownActiveFolderDetector() noexcept {
-    ExplorerStaProbeService::instance().shutdown();
+    shutdownDirectoryOpusHelper();
+    AsyncFallbackProbeService::instance().shutdown();
+    StaFolderProbeService::instance().shutdown();
 }
 
 }  // namespace tools3000::core

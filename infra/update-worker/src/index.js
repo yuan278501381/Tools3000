@@ -244,7 +244,20 @@ const DEFAULT_REPO = 'Tools3000';
 const DEFAULT_CACHE_TTL_SEC = 300;
 const PUBLIC_STATS_CACHE_TTL_SEC = 300;
 const RELEASE_CACHE_KEY = 'latest_release_v1';
+const PUBLIC_STATS_CACHE_URL = 'https://api.tools3000.org/__internal/public-stats-v3';
 const MAX_RELEASE_BODY_CHARS = 8192;
+
+function getReleaseCacheTtlSec(env) {
+  return Math.max(
+    60,
+    Number.parseInt((env && env.CACHE_TTL_SECONDS) || String(DEFAULT_CACHE_TTL_SEC), 10) || DEFAULT_CACHE_TTL_SEC
+  );
+}
+
+function getReleaseEdgeCacheUrls(owner, repo) {
+  const base = `https://api.tools3000.org/__internal/release-cache/${owner}/${repo}`;
+  return [base, `${base}/r2`];
+}
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -1509,18 +1522,24 @@ function applyMirrorOriginToSerializedPayload(payloadText, owner, repo, r2Public
   }
 }
 
-async function fetchLatestReleaseWithCache(env, ctx) {
-  const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
-  const repo = env.GITHUB_REPO || DEFAULT_REPO;
+export async function resolveLatestReleasePayload(env, ctx, options = {}) {
+  const { forceRefresh = false, fetchImpl = fetch } = options || {};
+  const owner = (env && env.GITHUB_OWNER) || DEFAULT_OWNER;
+  const repo = (env && env.GITHUB_REPO) || DEFAULT_REPO;
   const r2PublicOrigin = resolveTrustedR2PublicOrigin(env);
-  const ttlSec = Math.max(60, Number.parseInt(env.CACHE_TTL_SECONDS || String(DEFAULT_CACHE_TTL_SEC), 10) || DEFAULT_CACHE_TTL_SEC);
+  const ttlSec = getReleaseCacheTtlSec(env);
   const nowSec = Math.floor(Date.now() / 1000);
+  const waitUntil = (promise) => {
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(promise);
+    }
+  };
 
   // 1. Cloudflare Edge Cache（内存级零 D1 读取开销，按镜像开关隔离键）
   const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
   const cacheSuffix = r2PublicOrigin ? '/r2' : '';
   const cacheReq = new Request(`https://api.tools3000.org/__internal/release-cache/${owner}/${repo}${cacheSuffix}`);
-  if (edgeCache) {
+  if (!forceRefresh && edgeCache) {
     const hit = await edgeCache.match(cacheReq);
     if (hit) {
       return applyMirrorOriginToSerializedPayload(await hit.text(), owner, repo, r2PublicOrigin);
@@ -1529,7 +1548,7 @@ async function fetchLatestReleaseWithCache(env, ctx) {
 
   // 2. D1 持久缓存（跨边缘节点共享，防冷启反复打 GitHub）
   let d1Row = null;
-  if (env.STATS_DB) {
+  if (!forceRefresh && env && env.STATS_DB) {
     try {
       d1Row = await env.STATS_DB
         .prepare('SELECT payload, etag, updated_at FROM release_cache WHERE cache_key = ?1')
@@ -1539,7 +1558,7 @@ async function fetchLatestReleaseWithCache(env, ctx) {
         const adapted = applyMirrorOriginToSerializedPayload(d1Row.payload, owner, repo, r2PublicOrigin);
         if (edgeCache) {
           const ttlLeft = Math.max(30, ttlSec - (nowSec - Number(d1Row.updated_at || 0)));
-          ctx.waitUntil(
+          waitUntil(
             edgeCache.put(
               cacheReq,
               new Response(adapted, {
@@ -1555,26 +1574,26 @@ async function fetchLatestReleaseWithCache(env, ctx) {
     }
   }
 
-  // 3. 回源链路 A：GitHub Releases API（携带 If-None-Match 与可选 GITHUB_TOKEN）
+  // 3. 回源链路 A：GitHub Releases API（常规模式携带 If-None-Match；强刷模式跳过 ETag 直取最新）
   const headers = {
     'Accept': 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'User-Agent': 'Tools3000-Release-Gateway/1.0 (+https://tools3000.org)',
   };
-  if (d1Row?.etag) {
+  if (!forceRefresh && d1Row?.etag) {
     headers['If-None-Match'] = d1Row.etag;
   }
-  if (env.GITHUB_TOKEN) {
+  if (env && env.GITHUB_TOKEN) {
     headers['Authorization'] = `Bearer ${env.GITHUB_TOKEN}`;
   }
 
   const upstreamUrl = `https://api.github.com/repos/${owner}/${repo}/releases/latest`;
   let payloadText = null;
-  let newEtag = d1Row?.etag || '';
+  let newEtag = (!forceRefresh && d1Row?.etag) ? d1Row.etag : '';
 
   try {
-    const resp = await fetch(upstreamUrl, { headers });
-    if (resp.status === 304 && d1Row?.payload) {
+    const resp = await fetchImpl(upstreamUrl, { headers });
+    if (!forceRefresh && resp.status === 304 && d1Row?.payload) {
       payloadText = applyMirrorOriginToSerializedPayload(d1Row.payload, owner, repo, r2PublicOrigin);
     } else if (resp.status === 200) {
       const rawJson = await resp.json();
@@ -1592,7 +1611,7 @@ async function fetchLatestReleaseWithCache(env, ctx) {
   // 4. 回源链路 B（永久免 API 限流）：GitHub /releases/latest 302 Location + SHA256SUMS.txt 静态资产清单
   if (!payloadText) {
     try {
-      const webResp = await fetch(`https://github.com/${owner}/${repo}/releases/latest`, {
+      const webResp = await fetchImpl(`https://github.com/${owner}/${repo}/releases/latest`, {
         redirect: 'manual',
         headers: { 'User-Agent': 'Tools3000-Release-Gateway/1.0 (+https://tools3000.org)' },
       });
@@ -1601,7 +1620,7 @@ async function fetchLatestReleaseWithCache(env, ctx) {
       if (resolvedTag) {
         let sumsText = '';
         try {
-          const sumsResp = await fetch(
+          const sumsResp = await fetchImpl(
             `https://github.com/${owner}/${repo}/releases/download/${resolvedTag}/SHA256SUMS.txt`,
             { headers: { 'User-Agent': 'Tools3000-Release-Gateway/1.0 (+https://tools3000.org)' } }
           );
@@ -1626,7 +1645,7 @@ async function fetchLatestReleaseWithCache(env, ctx) {
   // 5. 回源链路 C（永久免 API 限流）：raw.githubusercontent.com Scoop 清单兜底
   if (!payloadText) {
     try {
-      const scoopResp = await fetch(
+      const scoopResp = await fetchImpl(
         `https://raw.githubusercontent.com/${owner}/${repo}/main/bucket/tools3000.json`,
         { headers: { 'User-Agent': 'Tools3000-Release-Gateway/1.0 (+https://tools3000.org)' } }
       );
@@ -1645,35 +1664,82 @@ async function fetchLatestReleaseWithCache(env, ctx) {
     }
   }
 
-  if (!payloadText && d1Row?.payload) {
+  if (!payloadText && !forceRefresh && d1Row?.payload) {
     return applyMirrorOriginToSerializedPayload(d1Row.payload, owner, repo, r2PublicOrigin);
   }
   if (!payloadText) {
     return null;
   }
 
-  if (env.STATS_DB) {
-    ctx.waitUntil(
-      env.STATS_DB
-        .prepare(
-          'INSERT INTO release_cache (cache_key, payload, etag, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, etag = excluded.etag, updated_at = excluded.updated_at'
-        )
-        .bind(RELEASE_CACHE_KEY, payloadText, newEtag, nowSec)
-        .run()
-        .catch(() => undefined)
-    );
+  if (env && env.STATS_DB) {
+    const upsertPromise = env.STATS_DB
+      .prepare(
+        'INSERT INTO release_cache (cache_key, payload, etag, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, etag = excluded.etag, updated_at = excluded.updated_at'
+      )
+      .bind(RELEASE_CACHE_KEY, payloadText, newEtag, nowSec)
+      .run();
+    if (forceRefresh) {
+      await upsertPromise;
+    } else {
+      waitUntil(upsertPromise.catch(() => undefined));
+    }
   }
   if (edgeCache) {
-    ctx.waitUntil(
-      edgeCache.put(
-        cacheReq,
-        new Response(payloadText, {
-          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': `public, max-age=${ttlSec}` },
-        })
-      )
-    );
+    if (forceRefresh) {
+      const purgeTargets = [
+        ...getReleaseEdgeCacheUrls(owner, repo),
+        PUBLIC_STATS_CACHE_URL,
+      ];
+      await Promise.all(
+        purgeTargets.map((targetUrl) => edgeCache.delete(new Request(targetUrl)).catch(() => false))
+      );
+    } else {
+      waitUntil(
+        edgeCache.put(
+          cacheReq,
+          new Response(payloadText, {
+            headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': `public, max-age=${ttlSec}` },
+          })
+        )
+      );
+    }
   }
   return payloadText;
+}
+
+async function fetchLatestReleaseWithCache(env, ctx) {
+  return await resolveLatestReleasePayload(env, ctx, { forceRefresh: false });
+}
+
+export async function handleAdminRefreshRelease(request, url, env, ctx, fetchImpl = fetch) {
+  const auth = isAuthorizedStatsRequest(request, url, env);
+  if (!auth.ok) {
+    return jsonResponse({ ok: false, error: auth.message }, auth.status);
+  }
+  let payloadText = null;
+  try {
+    payloadText = await resolveLatestReleasePayload(env, ctx, {
+      forceRefresh: true,
+      fetchImpl,
+    });
+  } catch {
+    return jsonResponse({ ok: false, error: 'storage_error' }, 503);
+  }
+  if (!payloadText) {
+    return jsonResponse({ ok: false, error: 'upstream_unavailable' }, 502);
+  }
+  let latestVersion = '';
+  try {
+    const parsed = JSON.parse(payloadText);
+    latestVersion = parsePlausibleSemVer(parsed && parsed.tag_name);
+  } catch {
+    latestVersion = '';
+  }
+  return jsonResponse({
+    ok: true,
+    latestVersion,
+    refreshedAtUtc: new Date().toISOString(),
+  }, 200);
 }
 
 function isAuthorizedStatsRequest(request, url, env) {
@@ -2868,21 +2934,27 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
 }
 
 /**
- * 从 D1 官方发布缓存读取权威最新正式版本号（去除前导 v），供公开统计看板锚定「最新版本占比」，
- * 彻底杜绝第三方自编译/伪造超前版本号（如 v1.7.7）劫持官方最新版本标签。
+ * 从 D1 官方发布缓存读取权威最新正式版本号（去除前导 v）及其 TTL 过期状态，
+ * 供公开统计看板锚定「最新版本占比」，并在无人访问 /v1/latest 导致缓存过期时顺带触发异步刷新。
  */
-async function readOfficialLatestVersionFromD1(db) {
-  if (!db) return '';
+async function readOfficialLatestReleaseFromD1(db, ttlSec = DEFAULT_CACHE_TTL_SEC, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!db) return { version: '', stale: false };
   try {
     const row = await db
-      .prepare('SELECT payload FROM release_cache WHERE cache_key = ?1')
+      .prepare('SELECT payload, updated_at FROM release_cache WHERE cache_key = ?1')
       .bind(RELEASE_CACHE_KEY)
       .first();
-    if (!row || typeof row.payload !== 'string') return '';
+    if (!row || typeof row.payload !== 'string') {
+      return { version: '', stale: true };
+    }
     const parsed = JSON.parse(row.payload);
-    return parsePlausibleSemVer(parsed && parsed.tag_name);
+    const version = parsePlausibleSemVer(parsed && parsed.tag_name);
+    const hasUpdatedAt = row.updated_at !== undefined && row.updated_at !== null;
+    const updatedAt = hasUpdatedAt ? Number(row.updated_at) : nowSec;
+    const stale = !version || (hasUpdatedAt && (!Number.isFinite(updatedAt) || (nowSec - updatedAt) >= ttlSec));
+    return { version, stale };
   } catch {
-    return '';
+    return { version: '', stale: false };
   }
 }
 
@@ -2931,17 +3003,38 @@ export default {
     }
 
     if (pathname === '/v1/feedback/status') {
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
+      if (pathname === '/v1/admin/refresh-release') {
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
+      }
+      return await handleAdminRefreshRelease(request, url, env, ctx);
+    }
+
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
       }
       return await handleFeedbackStatusGet(request, url, env, ctx);
     }
 
     if (pathname.startsWith('/v1/feedback/asset/')) {
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
+      if (pathname === '/v1/admin/refresh-release') {
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
+      }
+      return await handleAdminRefreshRelease(request, url, env, ctx);
+    }
+
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
       }
       return await handleFeedbackAssetGet(request, pathname, env, ctx);
+    }
+
+    if (pathname === '/v1/admin/refresh-release') {
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
+      }
+      return await handleAdminRefreshRelease(request, url, env, ctx);
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -3020,17 +3113,20 @@ export default {
         });
       }
       const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
-      const cacheReq = new Request('https://api.tools3000.org/__internal/public-stats-v3');
+      const cacheReq = new Request(PUBLIC_STATS_CACHE_URL);
       if (edgeCache) {
         const hit = await edgeCache.match(cacheReq);
         if (hit) {
           return hit;
         }
       }
-      const [{ results }, officialLatestVersion] = await Promise.all([
+      const releaseTtlSec = getReleaseCacheTtlSec(env);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const [{ results }, releaseState] = await Promise.all([
         env.STATS_DB.prepare('SELECT bucket_key, count FROM stat_counters').all(),
-        readOfficialLatestVersionFromD1(env.STATS_DB),
+        readOfficialLatestReleaseFromD1(env.STATS_DB, releaseTtlSec, nowSec),
       ]);
+      const officialLatestVersion = releaseState.version;
       const summary = {
         public: true,
         cacheTtlSeconds: PUBLIC_STATS_CACHE_TTL_SEC,
@@ -3050,6 +3146,24 @@ export default {
       if (edgeCache) {
         ctx.waitUntil(edgeCache.put(cacheReq, response.clone()).catch(() => undefined));
       }
+      if (releaseState.stale && ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(
+          resolveLatestReleasePayload(env, ctx)
+            .then((refreshedText) => {
+              if (!refreshedText || !edgeCache) return;
+              try {
+                const parsed = JSON.parse(refreshedText);
+                const nextVer = parsePlausibleSemVer(parsed && parsed.tag_name);
+                if (nextVer && nextVer !== officialLatestVersion) {
+                  return edgeCache.delete(cacheReq);
+                }
+              } catch {
+                // ignore parse error
+              }
+            })
+            .catch(() => undefined)
+        );
+      }
       return response;
     }
 
@@ -3061,10 +3175,16 @@ export default {
       if (!env.STATS_DB) {
         return jsonResponse({ error: 'STATS_DB binding unavailable' }, 503);
       }
-      const [{ results }, officialLatestVersion] = await Promise.all([
+      const releaseTtlSec = getReleaseCacheTtlSec(env);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const [{ results }, releaseState] = await Promise.all([
         env.STATS_DB.prepare('SELECT bucket_key, count FROM stat_counters').all(),
-        readOfficialLatestVersionFromD1(env.STATS_DB),
+        readOfficialLatestReleaseFromD1(env.STATS_DB, releaseTtlSec, nowSec),
       ]);
+      const officialLatestVersion = releaseState.version;
+      if (releaseState.stale && ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(resolveLatestReleasePayload(env, ctx).catch(() => undefined));
+      }
       const summary = {
         ...(officialLatestVersion ? { officialLatestVersion } : {}),
         ...aggregateStatsRows(results, new Date()),

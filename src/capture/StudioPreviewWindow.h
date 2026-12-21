@@ -233,6 +233,11 @@ private:
     void keepOriginalAndClose();
     void discardOriginalAndClose();
     void closeSessionAndCleanup();
+    void handleRenderTargetUnavailable(const char* stage, HRESULT hr);
+    void handleEndDrawResult(HRESULT hr, const char* stage);
+    void handleDisplayChange();
+    void handleRenderTargetResize(int physW, int physH);
+    void notifyRawRecordingPreservedToast(const std::string& savedPathUtf8) const;
     void joinExportWorkerIfDone(bool wait);
     void handleMouseDown(float lx, float ly, bool isDoubleClick = false);
     void handleRightMouseDown(float lx, float ly);
@@ -460,6 +465,11 @@ private:
     // Direct2D / DirectWrite 渲染资源与当前页 28 槽正方形背景缩略图缓存
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_renderTarget;
+    bool m_renderTargetUnavailable = false;
+    bool m_usingSoftwareRenderTarget = false;
+    bool m_preferSoftwareRenderTarget = false;
+    bool m_renderRecoveryExitPosted = false;
+    int m_consecutiveRenderFailures = 0;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_frameBitmap;
     std::array<Microsoft::WRL::ComPtr<ID2D1Bitmap>, kWallpaperSlotsPerPage> m_themeThumbBitmaps;
     UINT32 m_bitmapW = 0;

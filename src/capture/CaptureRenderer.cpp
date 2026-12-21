@@ -28,6 +28,7 @@
 #include "capture/MarkupBaseHelper.h"
 #include "capture/MarkupTransform2D.h"
 #include "capture/NumberBadgeFormatter.h"
+#include "capture/NumberBadgeMetrics.h"
 #include "ui/ToastStyle.h"
 #include <d2d1_1.h>
 #include <format>
@@ -167,6 +168,219 @@ std::vector<ColorFormatEntry> getAllColorFormats(int r, int g, int b) {
     });
 
     return list;
+}
+
+void drawNumberBadgePreviewD2D(
+    ID2D1RenderTarget* rt, ID2D1Factory* d2dFactory, ID2D1Brush* fallbackBrush,
+    IDWriteTextFormat* largeFmt, IDWriteTextFormat* mediumFmt,
+    IDWriteTextFormat* smallFmt, IDWriteTextFormat* infoFmt,
+    const CaptureState& state, float x1, float y1, float x2, float y2,
+    bool drawLeaderArrow, float alphaMultiplier) {
+    if (!rt) return;
+    const float baseDpi = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
+    const float sizeFactor = resolveNumberSizeScale(static_cast<float>(state.currentStrokeWidth), state.currentNumberSizeScale);
+    const float scale = baseDpi * sizeFactor;
+    const float radius = kNumberBadgeBaseRadiusPx * scale;
+    const float dist = drawLeaderArrow ? std::hypot(x2 - x1, y2 - y1) : 0.0f;
+    const float effAlpha = std::clamp(((state.currentColor.a > 0) ? (state.currentColor.a / 255.0f) : 1.0f) * alphaMultiplier, 0.0f, 1.0f);
+    if (effAlpha <= 0.001f) return;
+
+    const float lum = (0.299f * state.currentColor.r + 0.587f * state.currentColor.g + 0.114f * state.currentColor.b) / 255.0f;
+    const bool isBright = lum > 0.72f;
+    const bool hideLabel = state.currentNumberHideLabel;
+    const NumberBadgeRenderStyle style = resolveNumberBadgeRenderStyle(state.currentFillMode, hideLabel);
+
+    ComPtr<ID2D1SolidColorBrush> accentBrush, ringBrush, badgeTextBrush;
+    rt->CreateSolidColorBrush(
+        D2D1::ColorF(state.currentColor.r / 255.0f, state.currentColor.g / 255.0f, state.currentColor.b / 255.0f, effAlpha),
+        accentBrush.GetAddressOf());
+    if (style.fillInterior) {
+        if (style.drawSolidInnerRing) {
+            rt->CreateSolidColorBrush(
+                isBright ? D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.30f * effAlpha)
+                         : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.86f * effAlpha),
+                ringBrush.GetAddressOf());
+        }
+        rt->CreateSolidColorBrush(
+            isBright ? D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, effAlpha)
+                     : D2D1::ColorF(1.0f, 1.0f, 1.0f, effAlpha),
+            badgeTextBrush.GetAddressOf());
+    } else {
+        // 空心模式 100% 透明中空：严禁创建或填充内部白底/深底画刷，居中数字与外环同色
+        badgeTextBrush = accentBrush;
+    }
+
+    const int curNum = state.markup.currentNumber(state.currentNumberFormat);
+    const std::wstring numStr = hideLabel ? std::wstring() : formatNumberBadgeLabel(curNum, state.currentNumberFormat);
+    float halfW = radius;
+    if (!hideLabel && state.currentNumberShape == NumberBadgeShape::RoundedSquare && numStr.size() > 1) {
+        halfW = radius + static_cast<float>(numStr.size() - 1) * 4.8f * scale;
+    }
+
+    if (drawLeaderArrow && dist >= 10.0f * baseDpi) {
+        ID2D1Brush* arrowBrush = accentBrush ? static_cast<ID2D1Brush*>(accentBrush.Get()) : fallbackBrush;
+        if (arrowBrush) {
+            const double angle = std::atan2(y2 - y1, x2 - x1);
+            const float numStrokeW = (std::max)(2.0f, 2.2f * scale);
+            double headLen = (std::min)(dist * 0.45, (std::max)(11.0 * static_cast<double>(scale), 4.2 * numStrokeW));
+            const double cA = std::cos(angle), sA = std::sin(angle), nX = -sA, nY = cA, arrowHalfW = headLen * 0.45;
+            const D2D1_POINT_2F basePt = D2D1::Point2F(static_cast<float>(x2 - headLen * cA), static_cast<float>(y2 - headLen * sA));
+            const double startReach = (state.currentNumberShape == NumberBadgeShape::RoundedSquare)
+                ? std::hypot(halfW * cA, radius * sA) : static_cast<double>(radius);
+            rt->DrawLine(D2D1::Point2F(static_cast<float>(x1 + startReach * cA), static_cast<float>(y1 + startReach * sA)),
+                         basePt, arrowBrush, numStrokeW);
+            ComPtr<ID2D1PathGeometry> headGeo;
+            if (d2dFactory && SUCCEEDED(d2dFactory->CreatePathGeometry(headGeo.GetAddressOf())) && headGeo) {
+                ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(headGeo->Open(sink.GetAddressOf())) && sink) {
+                    sink->BeginFigure(D2D1::Point2F(x2, y2), D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine(D2D1::Point2F(static_cast<float>(basePt.x + arrowHalfW * nX), static_cast<float>(basePt.y + arrowHalfW * nY)));
+                    sink->AddLine(D2D1::Point2F(static_cast<float>(basePt.x - arrowHalfW * nX), static_cast<float>(basePt.y - arrowHalfW * nY)));
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink->Close();
+                    rt->FillGeometry(headGeo.Get(), arrowBrush);
+                }
+            }
+        }
+    }
+
+    if (accentBrush) {
+        const float hollowStrokeW = resolveNumberHollowStrokeWidth(scale, hideLabel);
+        if (state.currentNumberShape == NumberBadgeShape::RoundedSquare) {
+            const float boxRad = (std::max)(5.5f * scale, radius * 0.42f);
+            if (style.fillInterior) {
+                const auto sq = D2D1::RoundedRect(D2D1::RectF(x1 - halfW, y1 - radius, x1 + halfW, y1 + radius), boxRad, boxRad);
+                rt->FillRoundedRectangle(sq, accentBrush.Get());
+                if (style.drawSolidInnerRing && ringBrush) rt->DrawRoundedRectangle(sq, ringBrush.Get(), 1.2f * scale);
+            } else if (style.drawHollowOutline) {
+                const float inset = hollowStrokeW * 0.5f;
+                const float shw = (std::max)(0.5f, halfW - inset), sr = (std::max)(0.5f, radius - inset);
+                const float srad = (std::max)(1.0f, boxRad - inset);
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x1 - shw, y1 - sr, x1 + shw, y1 + sr), srad, srad),
+                                         accentBrush.Get(), hollowStrokeW);
+            }
+        } else if (style.fillInterior) {
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x1, y1), radius, radius), accentBrush.Get());
+            if (style.drawSolidInnerRing && ringBrush) {
+                const float innerR = (std::max)(0.5f, radius - 1.0f * scale);
+                rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x1, y1), innerR, innerR), ringBrush.Get(), 1.5f * scale);
+            }
+        } else if (style.drawHollowOutline) {
+            const float drawR = (std::max)(0.5f, radius - hollowStrokeW * 0.5f);
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x1, y1), drawR, drawR), accentBrush.Get(), hollowStrokeW);
+        }
+    }
+
+    if (!hideLabel && badgeTextBrush && !numStr.empty()) {
+        IDWriteTextFormat* badgeFmt = (numStr.size() >= 3) ? smallFmt : (numStr.size() == 2 ? mediumFmt : largeFmt);
+        if (!badgeFmt) badgeFmt = infoFmt;
+        if (badgeFmt) {
+            const float safeSize = (std::max)(kNumberBadgeMinScale, sizeFactor);
+            const float baseR = kNumberBadgeBaseRadiusPx * baseDpi;
+            const float baseHalfW = halfW / safeSize;
+            D2D1_MATRIX_3X2_F savedTx{};
+            rt->GetTransform(&savedTx);
+            if (std::abs(safeSize - 1.0f) > 0.005f) {
+                rt->SetTransform(D2D1::Matrix3x2F::Scale(safeSize, safeSize, D2D1::Point2F(x1, y1)) * savedTx);
+            }
+            TextFormatScope badgeScope(badgeFmt, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            rt->DrawTextW(numStr.c_str(), static_cast<UINT32>(numStr.size()), badgeFmt,
+                          D2D1::RectF(x1 - baseHalfW, y1 - baseR - 0.5f * baseDpi, x1 + baseHalfW, y1 + baseR - 0.5f * baseDpi),
+                          badgeTextBrush.Get());
+            if (std::abs(safeSize - 1.0f) > 0.005f) rt->SetTransform(savedTx);
+        }
+    }
+}
+
+void drawNumberGhostCursorPreviewD2D(
+    ID2D1RenderTarget* rt, ID2D1Factory* d2dFactory, ID2D1Brush* fallbackBrush,
+    IDWriteTextFormat* largeFmt, IDWriteTextFormat* mediumFmt,
+    IDWriteTextFormat* smallFmt, IDWriteTextFormat* infoFmt,
+    const D2D1_RECT_F& selectionRect, const CaptureState& state) {
+    if (!rt || !state.isMarkupToolActive || state.currentTool != MarkupTool::Number) return;
+
+    const auto ovState = state.state.load();
+    NumberGhostCursorContext ctx{};
+    ctx.isNumberToolActive = true;
+    ctx.isSelectionReady =
+        (ovState == OverlayState::Selected || ovState == OverlayState::Marking) &&
+        state.mode != OverlayMode::RecordRegion && !state.historyMode &&
+        (selectionRect.right - selectionRect.left >= 4.0f) && (selectionRect.bottom - selectionRect.top >= 4.0f);
+    ctx.isBusyInteracting =
+        state.dragging || state.isMarking || state.isManipulating ||
+        state.isAdjustingSelection || state.isAdjustingCornerRadius ||
+        state.isDraggingToolbar || state.isErasingStroke || state.isSelectingText ||
+        state.sizeInlineEdit.active || state.isDraggingModelessPin ||
+        state.pressedToolbarButton.active || state.collage.active() ||
+        (state.activeElement && state.activeElement->isEditing) ||
+        (state.isLongImageMode() && state.longCanvas.dragMode != CaptureState::LongCanvasDragMode::None);
+    ctx.hasOpenPopupOrMenu =
+        state.isSizeMenuOpen || state.dropdownMenu.type != DropdownType::None ||
+        state.stylePopover.type != StylePopoverType::None || state.sliderPopup.type != SliderPopupType::None ||
+        state.openSubmenu != SubmenuType::None || state.toolbarCustomizer.visible;
+    if (!ctx.isSelectionReady || ctx.isBusyInteracting || ctx.hasOpenPopupOrMenu) return;
+
+    const float scrX = static_cast<float>(state.currentCursor.x);
+    const float scrY = static_cast<float>(state.currentCursor.y);
+    const D2D1_POINT_2F docPt = state.screenToDoc(scrX, scrY);
+    const auto inScreenRect = [&](const D2D1_RECT_F& rc) noexcept {
+        return rc.right > rc.left && rc.bottom > rc.top &&
+               scrX >= rc.left && scrX <= rc.right && scrY >= rc.top && scrY <= rc.bottom;
+    };
+
+    ctx.isCursorInSelection =
+        docPt.x >= selectionRect.left && docPt.x <= selectionRect.right &&
+        docPt.y >= selectionRect.top && docPt.y <= selectionRect.bottom &&
+        (!state.isLongImageMode() || inScreenRect(state.longCanvas.stageRect));
+    ctx.isCursorOverUiChrome =
+        inScreenRect(state.primaryToolbarRect) || inScreenRect(state.secondaryToolbarRect) ||
+        inScreenRect(state.selectionSideRect) || inScreenRect(state.sizeHudRect) ||
+        (!state.detectedQrText.empty() && inScreenRect(state.qrChipRect)) ||
+        (state.qrResultPopup.visible && inScreenRect(state.qrResultPopup.panelRect)) ||
+        (state.isLongImageMode() && (inScreenRect(state.longCanvas.topHeaderRect) || inScreenRect(state.longCanvas.minimapPanelRect)));
+    if (!ctx.isCursorInSelection || ctx.isCursorOverUiChrome) return;
+
+    const D2D1_RECT_F scrSel = state.docRectToScreen(selectionRect);
+    const float dpiScale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float hw = 9.0f * dpiScale;
+    const float selW = scrSel.right - scrSel.left, selH = scrSel.bottom - scrSel.top;
+    bool overSelHandle = false;
+    if (state.isLongImageMode()) {
+        const float zoom = (std::max)(0.05f, state.longCanvas.zoom);
+        overSelHandle =
+            (CornerRadiusHelper::canShowHandles(selW, selH, dpiScale, 64.0f) &&
+             CornerRadiusHelper::hitTestHandlesForPixelRadius(
+                 scrSel.left, scrSel.top, scrSel.right, scrSel.bottom,
+                 state.effectiveCornerRadius() * zoom, scrX, scrY, dpiScale, 11.0f * dpiScale, false) >= 0) ||
+            (scrX >= scrSel.left - hw && scrX <= scrSel.right + hw &&
+             (std::abs(scrY - scrSel.top) <= 10.5f * dpiScale || std::abs(scrY - scrSel.bottom) <= 10.5f * dpiScale)) ||
+            (scrY >= scrSel.top - hw && scrY <= scrSel.bottom + hw &&
+             (std::abs(scrX - scrSel.left) <= 7.5f * dpiScale || std::abs(scrX - scrSel.right) <= 7.5f * dpiScale));
+    } else {
+        overSelHandle =
+            (CornerRadiusHelper::canShowHandles(selW, selH, dpiScale, 64.0f) &&
+             CornerRadiusHelper::hitTestHandles(
+                 scrSel.left, scrSel.top, scrSel.right, scrSel.bottom,
+                 state.effectiveCornerRadius(), scrX, scrY, dpiScale, 11.0f * dpiScale, false) >= 0) ||
+            isPointOnSelectionEightHandles(scrX, scrY, scrSel.left, scrSel.top, scrSel.right, scrSel.bottom, hw);
+    }
+    ctx.isCursorOverSelectionHandle = overSelHandle;
+    if (ctx.isCursorOverSelectionHandle) return;
+
+    const cv::Point localPt(static_cast<int>(std::lround(docPt.x - selectionRect.left)),
+                            static_cast<int>(std::lround(docPt.y - selectionRect.top)));
+    const float handleScale = state.resolveMarkupHandleScale();
+    ctx.isCursorOverMarkupElement =
+        (state.activeElement && state.activeElement->isActive &&
+         state.activeElement->hitTestEx(localPt, 5, handleScale) != HitArea::None) ||
+        (state.markup.elementCount() > 0 && state.markup.getElementAtEx(localPt, 5, handleScale).element != nullptr);
+    if (!shouldShowNumberGhostCursor(ctx)) return;
+
+    rt->PushAxisAlignedClip(selectionRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    drawNumberBadgePreviewD2D(
+        rt, d2dFactory, fallbackBrush, largeFmt, mediumFmt, smallFmt, infoFmt,
+        state, docPt.x, docPt.y, docPt.x, docPt.y, false, kNumberGhostCursorOpacity);
+    rt->PopAxisAlignedClip();
 }
 
 
