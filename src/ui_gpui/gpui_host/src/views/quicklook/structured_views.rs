@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use gpui_kit::{
     div, img, px, FontWeight, Image, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _,
 };
+use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -18,6 +19,7 @@ use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{R_CARD, R_CHIP, R_CONTROL};
+use crate::views::quicklook::scroll_view::ql_scroll_frame;
 use crate::views::quicklook::types::{
     format_duration_sec, ArchiveData, FolderChild, FontData, LnkInfo, MediaMeta, PeInfo,
     VideoProbeData,
@@ -38,6 +40,7 @@ pub fn render_folder_browser_view<FOpenChild, FSort>(
     direct_size: &str,
     sort_by: FolderSortBy,
     filter_query: &str,
+    scroll_handle: &ScrollHandle,
     pal: GpuiPalette,
     on_open_child: FOpenChild,
     on_sort: FSort,
@@ -173,13 +176,16 @@ where
                 ),
         )
         // 子项列表（点击任意子项直接钻取预览！）
-        .child(
+        .child(ql_scroll_frame(
+            "ql-dir-list-scrollbar",
+            scroll_handle,
+            ScrollbarAxis::Vertical,
+            pal,
             v_flex()
                 .id("ql-dir-list-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
+                .size_full()
                 .overflow_y_scroll()
+                .track_scroll(scroll_handle)
                 .children(items.into_iter().enumerate().map(|(i, item)| {
                     let path_open = item.path.clone();
                     let cb = on_open_child.clone();
@@ -256,7 +262,7 @@ where
                                 ),
                         )
                 })),
-        )
+        ))
 }
 
 /// 2. 压缩包结构化浏览器（统计 + 过滤 + 解压到同名目录 + 点击单条目免整包解压预览）
@@ -265,6 +271,7 @@ pub fn render_archive_browser_view<FExtractAll, FPreviewEntry>(
     archive_size: u64,
     filter_query: &str,
     extracting: bool,
+    scroll_handle: &ScrollHandle,
     pal: GpuiPalette,
     on_extract_all: FExtractAll,
     on_preview_entry: FPreviewEntry,
@@ -431,13 +438,17 @@ where
                 )
                 .into_any_element()
         } else {
-            v_flex()
-                .id("ql-arch-list-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .children(entries.into_iter().enumerate().map(|(i, e)| {
+            ql_scroll_frame(
+                "ql-arch-list-scrollbar",
+                scroll_handle,
+                ScrollbarAxis::Vertical,
+                pal,
+                v_flex()
+                    .id("ql-arch-list-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll_handle)
+                    .children(entries.into_iter().enumerate().map(|(i, e)| {
                     let clean = e.path.trim_end_matches('/');
                     let depth = clean.matches('/').count().min(6);
                     let file_name = clean.rsplit('/').next().unwrap_or(clean).to_string();
@@ -520,8 +531,9 @@ where
                                         .child(ltr_isolate(&e.modified)),
                                 ),
                         )
-                }))
-                .into_any_element()
+                    })),
+            )
+            .into_any_element()
         })
 }
 
@@ -530,6 +542,7 @@ pub fn render_font_preview_view<FSelectFace>(
     font: &FontData,
     active_face: usize,
     sample_text: &str,
+    scroll_handle: &ScrollHandle,
     pal: GpuiPalette,
     on_select_face: FSelectFace,
 ) -> impl IntoElement
@@ -558,13 +571,19 @@ where
         i18n::tr_zh_str("拉丁为主")
     };
 
-    v_flex()
-        .id("ql-font-scroll")
-        .size_full()
-        .p(px(22.0))
-        .gap(px(16.0))
-        .overflow_y_scroll()
-        // 头部元信息卡
+    ql_scroll_frame(
+        "ql-font-scrollbar",
+        scroll_handle,
+        ScrollbarAxis::Vertical,
+        pal,
+        v_flex()
+            .id("ql-font-scroll")
+            .size_full()
+            .p(px(22.0))
+            .gap(px(16.0))
+            .overflow_y_scroll()
+            .track_scroll(scroll_handle)
+            // 头部元信息卡
         .child(
             v_flex()
                 .p(px(16.0))
@@ -778,7 +797,8 @@ where
                             .child(font.copyright.clone()),
                     )
                 }),
-        )
+            ),
+    )
 }
 
 fn meta_kv(k: impl Into<SharedString>, v: &str, pal: GpuiPalette) -> impl IntoElement {
@@ -1111,6 +1131,7 @@ pub fn render_video_preview_view<FSelectFrame, FOpenDefault>(
     frame_images: &HashMap<usize, Arc<Image>>,
     selected_frame: usize,
     probing: bool,
+    scroll_handle: &ScrollHandle,
     pal: GpuiPalette,
     on_select_frame: FSelectFrame,
     on_open_default: FOpenDefault,
@@ -1141,13 +1162,19 @@ where
         (0, 0, 0.0, 0.0, "", "", 0)
     };
 
-    v_flex()
-        .id("ql-video-scroll")
-        .size_full()
-        .p(px(18.0))
-        .gap(px(14.0))
-        .overflow_y_scroll()
-        // 主预览帧舞台
+    ql_scroll_frame(
+        "ql-video-scrollbar",
+        scroll_handle,
+        ScrollbarAxis::Vertical,
+        pal,
+        v_flex()
+            .id("ql-video-scroll")
+            .size_full()
+            .p(px(18.0))
+            .gap(px(14.0))
+            .overflow_y_scroll()
+            .track_scroll(scroll_handle)
+            // 主预览帧舞台
         .child(
             div()
                 .w_full()
@@ -1287,7 +1314,8 @@ where
                             })),
                     ),
             )
-        })
+            }),
+    )
 }
 
 fn video_chip(text: impl Into<SharedString>, pal: GpuiPalette) -> impl IntoElement {
@@ -1317,6 +1345,7 @@ pub fn render_binary_inspector_view<FToggleHex, FOpenTarget, FOpenDefault, FUnlo
     hex_dump_formatted: &str,
     hex_dump_raw: &str,
     show_hex: bool,
+    scroll_handle: &ScrollHandle,
     pal: GpuiPalette,
     on_toggle_hex: FToggleHex,
     on_preview_lnk_target: FOpenTarget,
@@ -1335,14 +1364,20 @@ where
         hex_dump_raw
     };
 
-    v_flex()
-        .id("ql-binary-scroll")
-        .size_full()
-        .p(px(22.0))
-        .gap(px(14.0))
-        .overflow_y_scroll()
-        .items_center()
-        // 概览卡片
+    ql_scroll_frame(
+        "ql-binary-scrollbar",
+        scroll_handle,
+        ScrollbarAxis::Vertical,
+        pal,
+        v_flex()
+            .id("ql-binary-scroll")
+            .size_full()
+            .p(px(22.0))
+            .gap(px(14.0))
+            .overflow_y_scroll()
+            .track_scroll(scroll_handle)
+            .items_center()
+            // 概览卡片
         .child(
             v_flex()
                 .w_full()
@@ -1680,5 +1715,6 @@ where
                             .child(ln.to_string())
                     })),
             )
-        })
+            }),
+    )
 }

@@ -1255,8 +1255,20 @@ private:
     }
 
     static float estimateBadgeTextWidth(const std::wstring& text, float dpiScale) noexcept {
-        // 百分比文字仅含数字与 '%' (如 "125%"), 零热路径 IDWriteTextLayout 分配
-        return std::ceil(static_cast<float>(text.size()) * 7.8f * dpiScale + 6.0f * dpiScale);
+        // 零热路径 IDWriteTextLayout 分配：按 ASCII / 标点 / 宽字符精确累加宽度，保障「微调 101% · 808×606」零裁切
+        float units = 0.0f;
+        for (const wchar_t ch : text) {
+            if (ch == L' ') {
+                units += 4.2f;
+            } else if (ch == L'\x00B7' || ch == L'\x00D7') {
+                units += 7.5f;
+            } else if (ch > 0x7F) {
+                units += 12.6f;
+            } else {
+                units += 7.8f;
+            }
+        }
+        return std::ceil(units * dpiScale + 8.0f * dpiScale);
     }
 
     void updateHitRect(const PinZoomStageFrameParams& frame) noexcept {

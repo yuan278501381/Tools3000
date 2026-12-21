@@ -976,3 +976,26 @@
             }
         }
     }
+
+    #[test]
+    fn capture_pin_group_bar_mode_and_color_copy_auto_exit_schema_contracts() {
+        let bar_mode = find_setting_by_id("cap-pin-group-bar-mode")
+            .expect("cap-pin-group-bar-mode must exist");
+        assert_eq!(bar_mode.page_id, "capture");
+        assert_eq!(bar_mode.tab_id, "pin_region");
+        assert_eq!(bar_mode.domain, "capture");
+        assert_eq!(bar_mode.field_path, "pinGroupBarMode");
+        assert_eq!(bar_mode.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(bar_mode), json!("off"));
+        let vals: Vec<&str> = bar_mode.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vals, vec!["off", "auto_peek", "always"]);
+
+        let color_exit = find_setting_by_id("cap-copy-color-exit")
+            .expect("cap-copy-color-exit must exist");
+        assert_eq!(color_exit.page_id, "capture");
+        assert_eq!(color_exit.tab_id, "screenshot");
+        assert_eq!(color_exit.domain, "capture");
+        assert_eq!(color_exit.field_path, "copyColorAutoExit");
+        assert_eq!(color_exit.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(color_exit), json!(true));
+    }

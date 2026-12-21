@@ -264,6 +264,20 @@ public:
         std::string_view expectedSha256Hex,
         bool requireAuthenticodeForExe,
         std::string& outFailReason);
+    /// 新版单调信任棘轮校验（支持 Ed25519 发布清单签名 + 公信 CA 防降级 + 确定性熔断判定）
+    static bool verifyDownloadedAssetWithPolicy(
+        const std::filesystem::path& filePath,
+        std::string_view assetName,
+        std::string_view expectedSha256Hex,
+        bool requireSignature,
+        bool ed25519SigPresent,
+        bool ed25519SigValid,
+        std::string_view ed25519FailReason,
+        std::string& outFailReason,
+        std::string& outDetail,
+        bool& outTerminalFailure,
+        std::string* outTrustMode = nullptr,
+        const std::filesystem::path& referenceHostPath = {});
     static std::string parseReleaseTagFromRedirectLocation(std::string_view location);
     static std::string parseLatestVersionFromScoopManifest(std::string_view manifestJson);
     static std::string buildStandardReleaseAssetName(std::string_view version, bool portableMode, bool arm64);
@@ -306,6 +320,10 @@ private:
         int progress = 0;
         std::string downloadedFilePath;
         std::string error;
+        std::string verificationDetail;
+        bool manualUpgradeRecommended = false;
+        std::string blockedLatestVersion;
+        std::string blockedLatestReleaseUrl;
     };
 
     UpdateChecker() = default;
@@ -335,6 +353,10 @@ private:
     int m_autoDownloadFailures = 0;
     int64_t m_nextAutoDownloadRetryUnix = 0;
     std::string m_downloadRetryVersion;
+    std::string m_terminalFailVersion;
+    std::string m_terminalFailSha256;
+    std::string m_terminalFailError;
+    std::string m_terminalFailDetail;
     std::atomic<bool> m_busy{false};
     std::atomic<bool> m_downloading{false};
     std::atomic<bool> m_launchingInstaller{false};

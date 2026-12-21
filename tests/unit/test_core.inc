@@ -5,6 +5,8 @@
 #include "core/translate/TranslationService.h"
 #include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/translate/VlmVisionOcr.h"
+#include "core/update/Ed25519Verifier.h"
+#include "core/update/UpdateTrustPolicy.h"
 #include "ui/SelectionTranslateTrigger.h"
 
 TEST(WinUtilsTest, SpecialAndSystemWindows) {
@@ -15015,6 +15017,210 @@ TEST(UpdateCheckerTest, R2MirrorWhitelistCandidateRankingAndZeroTrustIntegrityVe
     EXPECT_FALSE(UpdateChecker::verifyDownloadedAssetIntegrity(
         fakeExe, "Tools3000-v1.8.0-Setup.exe", kHelloSha256, true, failReason));
     EXPECT_EQ(failReason, "signatureInvalid");
+}
+
+TEST(UpdateEd25519VerifierTest, Rfc8032VectorsCrossLanguageKeyAndManifestSigParser) {
+    using namespace tools3000::core;
+
+    auto decodeHex64 = [](std::string_view hex, std::array<uint8_t, 64>& out) -> bool {
+        if (hex.size() != 128) return false;
+        std::array<uint8_t, 32> hi{}, lo{};
+        if (!decodeHex32(hex.substr(0, 64), hi) || !decodeHex32(hex.substr(64, 64), lo)) {
+            return false;
+        }
+        std::copy(hi.begin(), hi.end(), out.begin());
+        std::copy(lo.begin(), lo.end(), out.begin() + 32);
+        return true;
+    };
+
+    // 1. RFC 8032 Section 7.1 TEST 1 (empty message)
+    std::array<uint8_t, 32> pk1{};
+    std::array<uint8_t, 64> sig1{};
+    ASSERT_TRUE(decodeHex32(
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", pk1));
+    ASSERT_TRUE(decodeHex64(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        sig1));
+    EXPECT_TRUE(verifyEd25519Signature(nullptr, 0, sig1.data(), pk1.data()));
+    auto badSig1 = sig1;
+    badSig1[0] ^= 0x01;
+    EXPECT_FALSE(verifyEd25519Signature(nullptr, 0, badSig1.data(), pk1.data()));
+
+    // 2. RFC 8032 Section 7.1 TEST 2 (1-byte message 0x72)
+    std::array<uint8_t, 32> pk2{};
+    std::array<uint8_t, 64> sig2{};
+    ASSERT_TRUE(decodeHex32(
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", pk2));
+    ASSERT_TRUE(decodeHex64(
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+        "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        sig2));
+    const uint8_t msg2[1] = {0x72};
+    EXPECT_TRUE(verifyEd25519Signature(msg2, sizeof(msg2), sig2.data(), pk2.data()));
+    const uint8_t msg2Bad[1] = {0x73};
+    EXPECT_FALSE(verifyEd25519Signature(msg2Bad, sizeof(msg2Bad), sig2.data(), pk2.data()));
+
+    // 3. RFC 8032 Section 7.1 TEST 3 (2-byte message 0xaf 0x82)
+    std::array<uint8_t, 32> pk3{};
+    std::array<uint8_t, 64> sig3{};
+    ASSERT_TRUE(decodeHex32(
+        "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", pk3));
+    ASSERT_TRUE(decodeHex64(
+        "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+        "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+        sig3));
+    const uint8_t msg3[2] = {0xaf, 0x82};
+    EXPECT_TRUE(verifyEd25519Signature(msg3, sizeof(msg3), sig3.data(), pk3.data()));
+
+    // 4. 跨语言验真：本仓 Node.js 签名脚本与 C++ 内置正式公钥 t3k-rel-2026 互验
+    const std::string manifestBody = "tools3000-ed25519-selftest-v1\n";
+    const std::string validSigDoc =
+        "tools3000-ed25519-v1 t3k-rel-2026 "
+        "90gsO9OSCnC1yb2FU88ywKLjOesxt8T8oMNqhJGUYG8XutC0hNYpSuJO6l52Tk54mzqZ6zioS0SPv0t0VJ3gAw==\n";
+    std::string usedKeyId;
+    std::string reason;
+    EXPECT_TRUE(verifyOfficialReleaseManifest(manifestBody, validSigDoc, usedKeyId, reason))
+        << reason;
+    EXPECT_EQ(usedKeyId, "t3k-rel-2026");
+
+    // 篡改 1 字节清单内容必被拦截
+    EXPECT_FALSE(verifyOfficialReleaseManifest(
+        manifestBody + " ", validSigDoc, usedKeyId, reason));
+    EXPECT_EQ(reason, "ed25519_invalid");
+
+    // 未知 key-id 与畸形签名文件边界
+    const std::string unknownKeyDoc =
+        "tools3000-ed25519-v1 unknown-key "
+        "90gsO9OSCnC1yb2FU88ywKLjOesxt8T8oMNqhJGUYG8XutC0hNYpSuJO6l52Tk54mzqZ6zioS0SPv0t0VJ3gAw==\n";
+    EXPECT_FALSE(verifyOfficialReleaseManifest(manifestBody, unknownKeyDoc, usedKeyId, reason));
+    EXPECT_EQ(reason, "ed25519_key_unknown");
+
+    ReleaseManifestSignature parsed{};
+    EXPECT_FALSE(parseReleaseManifestSignature("tools3000-ed25519-v2 t3k-rel-2026 AAAA", parsed, reason));
+    EXPECT_EQ(reason, "ed25519_scheme_unsupported");
+    EXPECT_FALSE(parseReleaseManifestSignature("bad_line_without_spaces", parsed, reason));
+    EXPECT_EQ(reason, "ed25519_sig_malformed");
+}
+
+TEST(UpdateTrustPolicyTest, MonotonicTrustRatchetAndTerminalFailureCircuitBreaker) {
+    using namespace tools3000::core;
+
+    // 1. 未来正式公信 CA 宿主：绝不允许降级回无签名/自签包（即便 Ed25519 签名有效）
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::PublicCaTrusted;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = true;
+        in.ed25519SigValid = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "host_trusted_downgrade_blocked");
+    }
+    // 2. 正式公信 CA 宿主 + 有效公信 CA 安装包 -> 放行
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::PublicCaTrusted;
+        in.targetAuthState = TargetAuthenticodeState::PublicCaTrusted;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_TRUE(res.allowed);
+        EXPECT_EQ(res.trustMode, "public_ca_only");
+    }
+    // 3. 无签名宿主（如 v1.7.12）+ 无签名包 + Ed25519 验真 -> 放行
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::Unsigned;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = true;
+        in.ed25519SigValid = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_TRUE(res.allowed);
+        EXPECT_EQ(res.trustMode, "ed25519_verified");
+    }
+    // 4. 无签名宿主 + 伪造/损坏 Ed25519 签名 -> 强拦截并熔断
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = true;
+        in.ed25519SigValid = false;
+        in.ed25519FailReason = "ed25519_invalid";
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "ed25519_invalid");
+    }
+    // 5. 无签名宿主 + 无 .sig 且无 Authenticode -> 拒绝并熔断
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = false;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "target_no_signature");
+    }
+    // 6. 旧自签宿主 + 同证书桥梁过渡包（v1.7.13）-> 放行
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::SelfSigned;
+        in.targetAuthState = TargetAuthenticodeState::SelfSignedMatchedHost;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_TRUE(res.allowed);
+        EXPECT_EQ(res.trustMode, "matched_host_signer");
+    }
+    // 7. 篡改的 Authenticode 签名块 -> 即便 Ed25519 有效也零容忍拒绝
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.targetAuthState = TargetAuthenticodeState::TamperedOrInvalid;
+        in.targetAuthReason = "target_bad_digest";
+        in.ed25519SigPresent = true;
+        in.ed25519SigValid = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "target_bad_digest");
+    }
+    // 8. 确定性失败熔断判定（区分策略/签名终态与瞬态网络故障）
+    EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "target_no_signature"));
+    EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "host_trusted_downgrade_blocked"));
+    EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "ed25519_invalid"));
+    EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "signer_mismatch"));
+    EXPECT_FALSE(isTerminalUpdateFailure("checksumMismatch", "sha256_mismatch"));
+    EXPECT_FALSE(isTerminalUpdateFailure("downloadFailed", ""));
+    EXPECT_FALSE(isTerminalUpdateFailure("", ""));
 }
 
 TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serialization) {

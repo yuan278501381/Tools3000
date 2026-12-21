@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Chú thích ghim không khóa. Dùng đầy đủ thanh công cụ chụp; Enter để xác nhận; Esc để hủy.",
   "Pin Note": "Ghi chú ghim",
   "Used automatically as export and drag filename": "Tự động dùng làm tên tệp khi lưu và kéo thả",
-  "Edit Note (F2)": "Sửa ghi chú (F2)"
+  "Edit Note (F2)": "Sửa ghi chú (F2)",
+  "Group Bar: Auto-Peek": "Thanh nhóm: Hiện theo nhu cầu",
+  "Hide Top Pin Group Bar": "Ẩn thanh nhóm ghim phía trên",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "Đã ẩn thanh nhóm ghim phía trên. Có thể bật lại trong Cài đặt > Chụp màn hình > Ghim",
+  "Top pin group bar set to Auto-Peek": "Đã chuyển thanh nhóm ghim sang chế độ hiện theo nhu cầu",
+  "Top pin group bar set to Always Visible": "Đã chuyển thanh nhóm ghim sang luôn hiển thị trên cùng",
+  "Auto-Peek (Group Action / Top Edge)": "Hiện theo nhu cầu (Đổi nhóm / Mép trên)",
+  "Always Visible": "Luôn hiển thị",
+  "Fine": "Tinh chỉnh"
 }

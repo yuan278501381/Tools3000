@@ -1419,6 +1419,26 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                                 m_renderer->markMarkupDirty();
                             }
                             m_state->toolbarLayoutValid = false;
+                        } else {
+                            // #392 纯取色态（尚未拉选区）按 C/Shift+C/K/I 复制色值后，若开启自动退出则弹系统 Toast 并收起截图层
+                            const bool autoExitEnabled =
+                                tools3000::core::ConfigManager::instance().get<bool>(
+                                    "/capture/copyColorAutoExit", true);
+                            if (CaptureShortcutPolicy::shouldAutoExitAfterColorCopy(
+                                    autoExitEnabled,
+                                    hasSelection,
+                                    m_state->mode == OverlayMode::Screenshot)) {
+                                tools3000::core::EventBus::instance().publish(
+                                    tools3000::core::ShowToastEvent{m_state->loupeToastMessage});
+                                m_state->dragging = false;
+                                m_state->isMarking = false;
+                                m_state->isManipulating = false;
+                                ShortcutHintOverlay::instance().hide();
+                                if (m_cancelCb) {
+                                    m_cancelCb();
+                                }
+                                return 0;
+                            }
                         }
                         SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
                         m_renderer->invalidate();

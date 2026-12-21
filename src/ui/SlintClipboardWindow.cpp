@@ -2087,13 +2087,22 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
     if (action == "hoverPreviewShow") {
         const auto s = mgr.getSettings();
         const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
-        if (!isVisible() || m_inSizeMove.load(std::memory_order_acquire) || m_inNativeDrag.load(std::memory_order_acquire) ||
-            !ClipboardPopupPolicy::shouldShowHoverPreview(s.hoverPreviewMode, s.showPreviewPane, s.minimalMode)) {
+        const uint64_t itemId = msg.value("id", static_cast<uint64_t>(0));
+        const double anchorYDip = msg.value("anchorYDip", 0.0);
+        const bool visible = isVisible();
+        const bool inSizeMove = m_inSizeMove.load(std::memory_order_acquire);
+        const bool inNativeDrag = m_inNativeDrag.load(std::memory_order_acquire);
+        const bool policyAllowed = ClipboardPopupPolicy::shouldShowHoverPreview(
+            s.hoverPreviewMode, s.showPreviewPane, s.minimalMode);
+        if (!visible || inSizeMove || inNativeDrag || !policyAllowed) {
+            LOG_DEBUG("SlintClipboardWindow: hoverPreviewShow suppressed id={} visible={} inSizeMove={} inNativeDrag={} policyAllowed={} mode={} showPreview={} minimal={}",
+                      itemId, visible, inSizeMove, inNativeDrag, policyAllowed,
+                      s.hoverPreviewMode, s.showPreviewPane, s.minimalMode);
             ClipboardHoverPreviewWindow::instance().hide();
             return;
         }
-        ClipboardHoverPreviewWindow::instance().showForItemAtPopupDipY(
-            hwnd, msg.value("id", static_cast<uint64_t>(0)), msg.value("anchorYDip", 0.0));
+        LOG_DEBUG("SlintClipboardWindow: hoverPreviewShow dispatch id={} anchorYDip={:.1f}", itemId, anchorYDip);
+        ClipboardHoverPreviewWindow::instance().showForItemAtPopupDipY(hwnd, itemId, anchorYDip);
         return;
     }
     if (action == "hoverPreviewHide") {

@@ -1597,6 +1597,14 @@ fn finish_local_hide_cleanup(win: &ClipboardPopupWindow) {
     });
 }
 
+fn overlay_blocks_hover_preview() -> bool {
+    clone_window()
+        .map(|w| crate::hover_preview::is_hover_preview_blocked_by_overlay(
+            w.get_ctx_menu_open(), w.get_group_picker_mode(), !w.get_editing_note_item_id().is_empty(),
+        ))
+        .unwrap_or(false)
+}
+
 fn cancel_hover_preview_now() {
     if with_state(|st| st.hover_preview.reset_and_take_was_open()).unwrap_or(false) {
         emit_host_action(crate::hover_preview::build_hover_hide_payload());
@@ -2379,59 +2387,39 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             start_single_shot_timer, HoverEnterDecision, HOVER_PREVIEW_HIDE_GRACE_MS,
             HOVER_PREVIEW_OPEN_DELAY_MS,
         };
-        if row_idx < 0 {
-            return;
-        }
+        if row_idx < 0 { return; }
         let idx = row_idx as usize;
         if hovered {
+            // 单层借用铁律：进入 with_state 前直接从 Slint 唯一事实源读取真实浮层遮挡态，杜绝旧 ctx_menu_row 锁死预览
+            let overlay_blocking = overlay_blocks_hover_preview();
             let decision = with_state(|st| {
                 let inner = st.list_model.inner.borrow();
-                let item = inner.items.get(idx);
-                st.hover_preview.plan_hover_enter(
-                    &st.settings,
-                    st.ctx_menu_row >= 0,
-                    inner.dragging_item_id != 0,
-                    item,
-                )
-            })
-            .unwrap_or(HoverEnterDecision::Ignore);
+                st.hover_preview.plan_hover_enter(&st.settings, overlay_blocking, inner.dragging_item_id != 0, inner.items.get(idx))
+            }).unwrap_or(HoverEnterDecision::Ignore);
             match decision {
                 HoverEnterDecision::Ignore => {}
                 HoverEnterDecision::HideExisting => emit_host_action(build_hover_hide_payload()),
-                HoverEnterDecision::ShowNow(id) => {
-                    emit_host_action(build_hover_show_payload(id, anchor_y_dip));
-                }
+                HoverEnterDecision::ShowNow(id) => emit_host_action(build_hover_show_payload(id, anchor_y_dip)),
                 HoverEnterDecision::ScheduleOpen(id) => {
                     let timer = start_single_shot_timer(HOVER_PREVIEW_OPEN_DELAY_MS, move || {
+                        let blocked = overlay_blocks_hover_preview();
                         let ok = with_state(|st| {
                             st.hover_preview.open_timer = None;
-                            if st.hover_preview.pending_id == id
-                                && st.ctx_menu_row < 0
-                                && hover_preview_allowed_for_settings(&st.settings)
-                                && RUNTIME_VISIBLE.load(Ordering::Acquire)
-                            {
+                            if st.hover_preview.pending_id == id && !blocked && hover_preview_allowed_for_settings(&st.settings) && RUNTIME_VISIBLE.load(Ordering::Acquire) {
                                 st.hover_preview.active_id = id;
                                 true
-                            } else {
-                                false
-                            }
-                        })
-                        .unwrap_or(false);
-                        if ok {
-                            emit_host_action(build_hover_show_payload(id, anchor_y_dip));
-                        }
+                            } else { false }
+                        }).unwrap_or(false);
+                        if ok { emit_host_action(build_hover_show_payload(id, anchor_y_dip)); }
                     });
-                    with_state(|st| {
-                        st.hover_preview.open_timer = Some(timer);
-                    });
+                    with_state(|st| { st.hover_preview.open_timer = Some(timer); });
                 }
             }
         } else {
             let arm_hide = with_state(|st| {
                 let id = st.list_model.inner.borrow().items.get(idx).map(|i| i.id).unwrap_or(0);
                 st.hover_preview.plan_hover_leave(id)
-            })
-            .unwrap_or(false);
+            }).unwrap_or(false);
             if arm_hide {
                 let timer = start_single_shot_timer(HOVER_PREVIEW_HIDE_GRACE_MS, move || {
                     let do_hide = with_state(|st| {
@@ -2439,18 +2427,11 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                         if st.hover_preview.pending_id == 0 && st.hover_preview.active_id != 0 {
                             st.hover_preview.active_id = 0;
                             true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                    if do_hide {
-                        emit_host_action(build_hover_hide_payload());
-                    }
+                        } else { false }
+                    }).unwrap_or(false);
+                    if do_hide { emit_host_action(build_hover_hide_payload()); }
                 });
-                with_state(|st| {
-                    st.hover_preview.hide_timer = Some(timer);
-                });
+                with_state(|st| { st.hover_preview.hide_timer = Some(timer); });
             }
         }
     });
@@ -2945,6 +2926,7 @@ fn open_note_editor_for_row(idx: usize) {
         st.list_model.inner.borrow().items.get(idx).map(|it| (it.id, it.note.clone()))
     }).flatten();
     let (Some((id, note)), Some(w)) = (target, clone_window()) else { return };
+    cancel_hover_preview_now();
     if let Some(hwnd) = extract_win32_hwnd(w.window()) {
         activate_window_for_typing(hwnd);
     }

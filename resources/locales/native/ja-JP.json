@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "モードレスピン注釈。キャプチャツールバーで注釈し、Enter で確定、Esc でキャンセルします。",
   "Pin Note": "ピンメモ",
   "Used automatically as export and drag filename": "保存やドラッグ書き出し時のファイル名に自動適用",
-  "Edit Note (F2)": "メモを編集 (F2)"
+  "Edit Note (F2)": "メモを編集 (F2)",
+  "Group Bar: Auto-Peek": "グループバー：オンデマンド表示",
+  "Hide Top Pin Group Bar": "上部のピングループバーを隠す",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "上部のピングループバーを非表示にしました。「設定 > キャプチャ > ピン留め」からいつでも再表示できます",
+  "Top pin group bar set to Auto-Peek": "上部のピングループバーをオンデマンド表示に設定しました",
+  "Top pin group bar set to Always Visible": "上部のピングループバーを常に表示に設定しました",
+  "Auto-Peek (Group Action / Top Edge)": "オンデマンド表示（切替または上端ホバー）",
+  "Always Visible": "常に最前面に表示",
+  "Fine": "微調整"
 }

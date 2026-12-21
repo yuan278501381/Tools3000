@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "貼圖非模態標註。使用完整截圖工具列標註；Enter 確認；Esc 取消。",
   "Pin Note": "貼圖備註",
   "Used automatically as export and drag filename": "另存為與拖出檔案將自動採用此備註命名",
-  "Edit Note (F2)": "編輯備註 (F2)"
+  "Edit Note (F2)": "編輯備註 (F2)",
+  "Group Bar: Auto-Peek": "頂部導覽列：按需浮現",
+  "Hide Top Pin Group Bar": "隱藏頂部貼圖分組列",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "已隱藏頂部貼圖分組列，可在「設定 > 截圖與錄影 > 貼圖」隨時開啟",
+  "Top pin group bar set to Auto-Peek": "頂部貼圖分組列已切換為按需浮現（切組或滑鼠觸頂時顯示）",
+  "Top pin group bar set to Always Visible": "頂部貼圖分組列已切換為始終置頂顯示",
+  "Auto-Peek (Group Action / Top Edge)": "按需浮現（切組或滑鼠觸頂）",
+  "Always Visible": "始終置頂顯示",
+  "Fine": "微調"
 }
