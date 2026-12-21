@@ -10548,7 +10548,8 @@
     "search_mount_tag": "目录挂载卷",
     "search_mount_scope_hint": "目录挂载卷随宿主盘符 {{letter}}: 纳入搜索范围；如需独立停用，请点击右侧「排除索引」",
     "search_mount_restored": "已恢复目录挂载卷 {{path}} 的底层索引",
-    "search_mount_excluded": "已排除目录挂载卷 {{path}} 的底层索引并释放句柄"
+    "search_mount_excluded": "已排除目录挂载卷 {{path}} 的底层索引并释放句柄",
+    "system_0664": "安装包已完整下载并保留，拉取官方签名文件时网络超时，请点击「重试下载」秒速补验（无需重新下载）。"
   },
   "workflows": {
     "hero_title": "超级面板与快捷动作",

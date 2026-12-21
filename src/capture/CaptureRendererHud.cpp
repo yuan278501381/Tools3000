@@ -2230,6 +2230,12 @@ void CaptureRenderer::render(CaptureState& state) {
         drawSizeMenu(state.sizeHudRect, state);
         drawQrResultPopup(selRect, state);
     } else {
+        // 防御纵深：非模态贴图编辑态始终为全透明穿透层，绝不允许在任何异常状态回落时铺绘 m_dimBrush 全屏/局部黑幕
+        if (state.modelessPinEdit) {
+            state.sizeHudRect = D2D1::RectF(0, 0, 0, 0);
+            recoverFromDeviceLoss(m_renderTarget->EndDraw());
+            return;
+        }
         // 空闲/选区前 — 全屏变暗 + 十字准星 + 窗口高亮
         auto size = m_renderTarget->GetSize();
         float scale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;

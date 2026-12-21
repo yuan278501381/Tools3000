@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Eingebundenes Volume",
     "search_mount_scope_hint": "Eingebundenes Volume folgt dem Suchbereich des Host-Laufwerks {{letter}}:; zum separaten Deaktivieren rechts auf Index ausschließen klicken",
     "search_mount_restored": "Low-Level-Indizierung für eingebundenes Volume {{path}} wiederhergestellt",
-    "search_mount_excluded": "Eingebundenes Volume {{path}} aus der Low-Level-Indizierung ausgeschlossen und Handles freigegeben"
+    "search_mount_excluded": "Eingebundenes Volume {{path}} aus der Low-Level-Indizierung ausgeschlossen und Handles freigegeben",
+    "system_0664": "Das Installationspaket wurde vollständig heruntergeladen und gespeichert, aber beim Abrufen der offiziellen Signatur trat ein Zeitlimit auf. Klicken Sie auf \"Erneut versuchen\", um es ohne erneuten Download sofort zu prüfen."
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

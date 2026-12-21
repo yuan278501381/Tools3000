@@ -35,6 +35,47 @@ enum class TargetAuthenticodeState {
     TamperedOrInvalid = 5,     // 签名摘要损坏 (BAD_DIGEST)、过期、吊销或显式拉黑
 };
 
+enum class ManifestFetchStatus : uint8_t {
+    Ok = 0,
+    NotFound = 1,       // HTTP 404 / 410：远端明确不存在该文件（如历史老版本无 .sig）
+    TransientError = 2, // 超时 / 断连 / 5xx / 限流：瞬态网络异常，绝不可误判为远端无签名
+};
+
+inline constexpr ManifestFetchStatus classifyManifestHttpFetch(
+    bool networkOk,
+    uint32_t httpStatus) noexcept {
+    if (networkOk && httpStatus == 200u) {
+        return ManifestFetchStatus::Ok;
+    }
+    if (httpStatus == 404u || httpStatus == 410u) {
+        return ManifestFetchStatus::NotFound;
+    }
+    return ManifestFetchStatus::TransientError;
+}
+
+/// 权威发布清单（SHA256SUMS.txt + 可选 SHA256SUMS.txt.sig）拉取与验签聚合状态 (SSOT)
+struct AuthoritativeManifestState {
+    std::string sumsBody;
+    std::string expectedSha256;
+    std::string sigBody;
+    bool ed25519SigPresent = false;
+    bool ed25519SigValid = false;
+    bool ed25519SigNotFound = false;            // 所有已探测源均明确返回 404/410
+    bool ed25519SigFetchTransientFailure = false; // 至少一个源在拉取 .sig 时遇到网络瞬态错误
+    std::string ed25519KeyId;
+    std::string ed25519FailReason;
+};
+
+/// 判断是否仍需拉取或补拉清单/签名：
+/// - 尚未拿到目标资产 SHA-256 时需要拉取；
+/// - 虽已拿到 SHA-256，但尚未拿到 .sig 且尚未确认远端明确 404 时，下载完成后必须允许二次补拉 .sig（#420）。
+inline bool needsManifestOrSignatureFetch(const AuthoritativeManifestState& state) noexcept {
+    if (state.expectedSha256.empty()) {
+        return true;
+    }
+    return !state.ed25519SigPresent && !state.ed25519SigNotFound;
+}
+
 struct UpdateTrustPolicyInput {
     bool isExe = false;
     bool requireSignature = true;  // 生产构建或镜像下载为 true；开发本地调试构建直连官方源为 false
@@ -42,6 +83,7 @@ struct UpdateTrustPolicyInput {
     bool sha256Matched = false;
     bool ed25519SigPresent = false;
     bool ed25519SigValid = false;
+    bool ed25519SigFetchTransientFailure = false; // 仅 .sig 拉取遇到网络超时/5xx（非 404）时为 true
     std::string ed25519FailReason;
     HostAuthenticodeTier hostTier = HostAuthenticodeTier::Unsigned;
     TargetAuthenticodeState targetAuthState = TargetAuthenticodeState::NotApplicable;
@@ -50,10 +92,11 @@ struct UpdateTrustPolicyInput {
 
 struct UpdateTrustDecision {
     bool allowed = false;
-    bool terminalFailure = false;  // true = 确定性策略/签名拒绝，同一 SHA-256 立即熔断禁止重下
-    std::string errorCode;         // "" | "checksumMismatch" | "signatureInvalid"
-    std::string detail;            // 细粒度诊断码（如 target_no_signature / host_trusted_downgrade_blocked / ed25519_invalid）
-    std::string trustMode;         // 放行依据（public_ca_and_ed25519 / ed25519_verified / public_ca_only / matched_host_signer / sha256_only）
+    bool terminalFailure = false;         // true = 确定性策略/签名拒绝，同一 SHA-256 立即熔断禁止重下
+    bool preserveDownloadedAsset = false; // true = SHA-256 完整且无篡改，仅因 .sig 瞬态超时待补验，保留 .part 免重下 50MB
+    std::string errorCode;                // "" | "checksumMismatch" | "signatureInvalid" | "signatureFetchFailed"
+    std::string detail;                   // 细粒度诊断码（如 target_no_signature / ed25519_sig_fetch_transient）
+    std::string trustMode;                // 放行依据（public_ca_and_ed25519 / ed25519_verified / public_ca_only / matched_host_signer / sha256_only）
 };
 
 /// 判断是否为确定性验签/策略拒绝（同一 version + sha256 换源重下必重复失败）
@@ -152,6 +195,17 @@ inline UpdateTrustDecision evaluateUpdateTrustPolicy(const UpdateTrustPolicyInpu
     if (in.targetAuthState == TargetAuthenticodeState::SelfSignedMatchedHost) {
         out.allowed = true;
         out.trustMode = "matched_host_signer";
+        return out;
+    }
+
+    // 7.5 #420：若并非远端缺失 .sig，而是拉取 .sig 遇到瞬态网络超时/5xx，绝不误判为确定性 target_no_signature 熔断；
+    //     严守零信任不放行安装，但当 SHA-256 已 100% 匹配时保留已下完的 .part 文件，下次重试 0 字节秒补 .sig 即可放行。
+    if (!in.ed25519SigPresent && in.ed25519SigFetchTransientFailure) {
+        out.allowed = false;
+        out.terminalFailure = false;
+        out.preserveDownloadedAsset = (in.sha256Checked && in.sha256Matched);
+        out.errorCode = "signatureFetchFailed";
+        out.detail = "ed25519_sig_fetch_transient";
         return out;
     }
 

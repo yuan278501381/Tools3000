@@ -662,81 +662,6 @@ ParsedUrl crackHttpsUrl(std::string_view urlUtf8) {
     return out;
 }
 
-bool fetchSmallHttpsText(
-    std::string_view url,
-    std::stop_token stopToken,
-    std::mutex& reqMutex,
-    void*& activeReqSlot,
-    std::string& outBody) {
-    if (!UpdateChecker::isTrustedReleaseDownloadUrl(url)) return false;
-    const ParsedUrl parsed = crackHttpsUrl(url);
-    if (!parsed.valid) return false;
-
-    HINTERNET session = WinHttpOpen(
-        L"Tools3000/1.0 (Update Checker)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) return false;
-    WinHttpSetTimeouts(session, RequestTimeoutMs, RequestTimeoutMs, RequestTimeoutMs, RequestTimeoutMs);
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
-
-    HINTERNET connection = WinHttpConnect(session, parsed.host.c_str(), parsed.port, 0);
-    HINTERNET request = nullptr;
-    bool registered = false;
-    bool ok = false;
-    if (connection && !stopToken.stop_requested()) {
-        request = WinHttpOpenRequest(
-            connection, L"GET", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-    }
-    if (request) {
-        {
-            std::lock_guard lock(reqMutex);
-            if (!stopToken.stop_requested()) {
-                activeReqSlot = request;
-                registered = true;
-            }
-        }
-        if (!stopToken.stop_requested() &&
-            WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(request, nullptr)) {
-            DWORD statusCode = 0;
-            DWORD statusSize = sizeof(statusCode);
-            WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
-            if (statusCode == 200) {
-                outBody.clear();
-                bool readOk = true;
-                while (!stopToken.stop_requested()) {
-                    DWORD avail = 0;
-                    if (!WinHttpQueryDataAvailable(request, &avail)) { readOk = false; break; }
-                    if (avail == 0) break;
-                    if (outBody.size() + avail > MaxResponseBytes) { readOk = false; break; }
-                    const size_t off = outBody.size();
-                    outBody.resize(off + avail);
-                    DWORD got = 0;
-                    if (!WinHttpReadData(request, outBody.data() + off, avail, &got)) { readOk = false; break; }
-                    outBody.resize(off + got);
-                    if (got == 0) break;
-                }
-                ok = readOk && !stopToken.stop_requested();
-            }
-        }
-    }
-    bool closedExternally = false;
-    {
-        std::lock_guard lock(reqMutex);
-        if (registered) {
-            if (activeReqSlot == request) activeReqSlot = nullptr;
-            else closedExternally = true;
-        }
-    }
-    if (request && !closedExternally) WinHttpCloseHandle(request);
-    if (connection) WinHttpCloseHandle(connection);
-    if (session) WinHttpCloseHandle(session);
-    return ok;
-}
-
 std::string resolveLatestVersionFromWebRedirect(
     std::stop_token stopToken,
     std::mutex& reqMutex,
@@ -917,23 +842,7 @@ void cleanupOldUpdateFiles(const std::filesystem::path& updatesDir, const std::w
 }
 
 bool isOfficialGitHubDownloadUrl(std::string_view url) noexcept {
-    try {
-        const std::string low = toLowerAscii(trimAscii(url));
-        if (low.rfind("https://", 0) != 0) return false;
-        if (low.rfind("https://github.com/yuan278501381/tools3000/", 0) == 0) {
-            return true;
-        }
-        const size_t hostStart = 8;
-        const size_t slash = low.find('/', hostStart);
-        const std::string_view host = (slash == std::string::npos)
-            ? std::string_view(low).substr(hostStart)
-            : std::string_view(low).substr(hostStart, slash - hostStart);
-        return host == "objects.githubusercontent.com" ||
-               host == "release-assets.githubusercontent.com" ||
-               host == "github-releases.githubusercontent.com";
-    } catch (...) {
-        return false;
-    }
+    return UpdateChecker::isOfficialGitHubDownloadUrl(url);
 }
 
 bool isSafeMirrorPathSegment(std::string_view seg) noexcept {
@@ -2391,7 +2300,20 @@ bool UpdateChecker::checkAsync(bool force) {
     }
 
     std::lock_guard lock(m_workerMutex);
-    if (m_stopping.load() || m_busy.exchange(true)) return false;
+    if (m_stopping.load()) return false;
+    if (force && m_inPostCheckInsights.load(std::memory_order_acquire) && m_worker.joinable()) {
+        // 用户手动点击「检查更新」时，若上轮仅在跑后置低优先级月度统计，立即打断让路，绝不阻塞主检查！
+        m_worker.request_stop();
+        {
+            std::lock_guard reqLock(m_requestMutex);
+            if (m_activeRequest) {
+                WinHttpCloseHandle(static_cast<HINTERNET>(m_activeRequest));
+                m_activeRequest = nullptr;
+            }
+        }
+        m_worker.join();
+    }
+    if (m_busy.exchange(true)) return false;
     if (m_worker.joinable()) m_worker.join();
     config.set("/update/lastAttemptUnix", now);
     config.set("/update/lastAttemptVersion", currentVersion());
@@ -3322,40 +3244,29 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 next.checksumUrl = picked.checksumUrl;
                 next.assetSize = picked.sizeBytes;
 
-                // 若本地 updates 缓存已存在同版安装包，必须通过 SHA-256 + 单调信任策略验真才标记 readyToInstall
+                // 若本地 updates 缓存已存在同版安装包，通过 SSOT 清单/双路 .sig 拉取 + 单调信任策略验真后标记 readyToInstall
                 if (!next.assetName.empty()) {
                     const auto cachedPath = getUpdatesDirectory() / WinUtils::utf8ToWstring(next.assetName);
                     std::error_code ec;
                     if (std::filesystem::exists(cachedPath, ec) &&
                         (next.assetSize == 0 || std::filesystem::file_size(cachedPath, ec) == next.assetSize)) {
-                        std::string expected;
-                        bool sigPresent = false;
-                        bool sigValid = false;
-                        std::string sigFailReason;
-                        if (!next.checksumUrl.empty() && isOfficialGitHubDownloadUrl(next.checksumUrl)) {
-                            std::string sumsBody;
-                            if (fetchSmallHttpsText(next.checksumUrl, stopToken, m_requestMutex, m_activeRequest, sumsBody)) {
-                                expected = extractExpectedSha256ForAsset(sumsBody, next.assetName);
-                                const std::string sigUrl = next.checksumUrl + ".sig";
-                                std::string sigBody;
-                                if (isOfficialGitHubDownloadUrl(sigUrl) &&
-                                    fetchSmallHttpsText(sigUrl, stopToken, m_requestMutex, m_activeRequest, sigBody) &&
-                                    !trimAscii(sigBody).empty()) {
-                                    sigPresent = true;
-                                    std::string matchedKeyId;
-                                    sigValid = verifyOfficialReleaseManifest(sumsBody, sigBody, matchedKeyId, sigFailReason);
-                                }
-                            }
-                        }
+                        const bool mirrorEnabledForCache =
+                            ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
+                        AuthoritativeManifestState manifest{};
+                        ensureAuthoritativeReleaseManifest(
+                            manifest, next.checksumUrl, next.latestVersion, next.assetName,
+                            mirrorEnabledForCache, /*preferMirrorFirst=*/mirrorEnabledForCache,
+                            stopToken, m_requestMutex, m_activeRequest);
                         std::string cacheFailReason;
                         std::string cacheDetail;
                         bool cacheTerminal = false;
                         const bool requireSig = isProductionPingBuild();
-                        if (!expected.empty() &&
+                        if (!manifest.expectedSha256.empty() &&
                             verifyDownloadedAssetWithPolicy(
-                                cachedPath, next.assetName, expected, requireSig,
-                                sigPresent, sigValid, sigFailReason,
-                                cacheFailReason, cacheDetail, cacheTerminal)) {
+                                cachedPath, next.assetName, manifest.expectedSha256, requireSig,
+                                manifest.ed25519SigPresent, manifest.ed25519SigValid, manifest.ed25519FailReason,
+                                cacheFailReason, cacheDetail, cacheTerminal, nullptr, {},
+                                manifest.ed25519SigFetchTransientFailure)) {
                             next.status = "readyToInstall";
                             next.downloadedBytes = std::filesystem::file_size(cachedPath, ec);
                             next.progress = 100;
@@ -3564,55 +3475,45 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                     "https://github.com/yuan278501381/Tools3000/releases/download/v" +
                     fallbackVersion + "/SHA256SUMS.txt";
                 if (!candidateAsset.empty() && isSafeAssetFileName(candidateAsset)) {
-                    std::string sumsBody;
-                    if (fetchSmallHttpsText(checksumUrl, stopToken, m_requestMutex,
-                                            m_activeRequest, sumsBody)) {
-                        const std::string expectedHash =
-                            extractExpectedSha256ForAsset(sumsBody, candidateAsset);
-                        const std::string candidateDownloadUrl =
-                            "https://github.com/yuan278501381/Tools3000/releases/download/v" +
-                            fallbackVersion + "/" + candidateAsset;
-                        if (!expectedHash.empty() &&
-                            isOfficialGitHubDownloadUrl(candidateDownloadUrl)) {
-                            next.assetName = candidateAsset;
-                            next.downloadUrl = candidateDownloadUrl;
-                            next.mirrorDownloadUrl = buildCandidateMirrorDownloadUrl(
-                                "v" + fallbackVersion, candidateAsset);
-                            next.checksumUrl = checksumUrl;
+                    const bool mirrorEnabledForFallback =
+                        ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
+                    AuthoritativeManifestState manifest{};
+                    ensureAuthoritativeReleaseManifest(
+                        manifest, checksumUrl, "v" + fallbackVersion, candidateAsset,
+                        mirrorEnabledForFallback, /*preferMirrorFirst=*/mirrorEnabledForFallback,
+                        stopToken, m_requestMutex, m_activeRequest);
+                    const std::string candidateDownloadUrl =
+                        "https://github.com/yuan278501381/Tools3000/releases/download/v" +
+                        fallbackVersion + "/" + candidateAsset;
+                    if (!manifest.expectedSha256.empty() &&
+                        isOfficialGitHubDownloadUrl(candidateDownloadUrl)) {
+                        next.assetName = candidateAsset;
+                        next.downloadUrl = candidateDownloadUrl;
+                        next.mirrorDownloadUrl = buildCandidateMirrorDownloadUrl(
+                            "v" + fallbackVersion, candidateAsset);
+                        next.checksumUrl = checksumUrl;
 
-                            // 若本地 updates/ 缓存已存在同版安装包并通过官方 SHA-256 + 信任策略校验，直接标记就绪
-                            const auto cachedPath =
-                                getUpdatesDirectory() / WinUtils::utf8ToWstring(next.assetName);
-                            std::error_code ec;
-                            if (std::filesystem::exists(cachedPath, ec)) {
-                                const uint64_t cachedSize = std::filesystem::file_size(cachedPath, ec);
-                                bool sigPresent = false;
-                                bool sigValid = false;
-                                std::string sigFailReason;
-                                const std::string sigUrl = checksumUrl + ".sig";
-                                std::string sigBody;
-                                if (isOfficialGitHubDownloadUrl(sigUrl) &&
-                                    fetchSmallHttpsText(sigUrl, stopToken, m_requestMutex, m_activeRequest, sigBody) &&
-                                    !trimAscii(sigBody).empty()) {
-                                    sigPresent = true;
-                                    std::string matchedKeyId;
-                                    sigValid = verifyOfficialReleaseManifest(sumsBody, sigBody, matchedKeyId, sigFailReason);
-                                }
-                                std::string cacheFailReason;
-                                std::string cacheDetail;
-                                bool cacheTerminal = false;
-                                if (!ec && cachedSize > 0 &&
-                                    verifyDownloadedAssetWithPolicy(
-                                        cachedPath, next.assetName, expectedHash, isProductionPingBuild(),
-                                        sigPresent, sigValid, sigFailReason,
-                                        cacheFailReason, cacheDetail, cacheTerminal)) {
-                                    next.status = "readyToInstall";
-                                    next.assetSize = cachedSize;
-                                    next.downloadedBytes = cachedSize;
-                                    next.progress = 100;
-                                    next.downloadedFilePath =
-                                        WinUtils::wstringToUtf8(cachedPath.wstring());
-                                }
+                        // 若本地 updates/ 缓存已存在同版安装包并通过官方/R2 双路 SHA-256 + Ed25519 信任策略校验，直接标记就绪
+                        const auto cachedPath =
+                            getUpdatesDirectory() / WinUtils::utf8ToWstring(next.assetName);
+                        std::error_code ec;
+                        if (std::filesystem::exists(cachedPath, ec)) {
+                            const uint64_t cachedSize = std::filesystem::file_size(cachedPath, ec);
+                            std::string cacheFailReason;
+                            std::string cacheDetail;
+                            bool cacheTerminal = false;
+                            if (!ec && cachedSize > 0 &&
+                                verifyDownloadedAssetWithPolicy(
+                                    cachedPath, next.assetName, manifest.expectedSha256, isProductionPingBuild(),
+                                    manifest.ed25519SigPresent, manifest.ed25519SigValid, manifest.ed25519FailReason,
+                                    cacheFailReason, cacheDetail, cacheTerminal, nullptr, {},
+                                    manifest.ed25519SigFetchTransientFailure)) {
+                                next.status = "readyToInstall";
+                                next.assetSize = cachedSize;
+                                next.downloadedBytes = cachedSize;
+                                next.progress = 100;
+                                next.downloadedFilePath =
+                                    WinUtils::wstringToUtf8(cachedPath.wstring());
                             }
                         }
                     }
@@ -3707,14 +3608,17 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
         }
     }
 
-    if (!stopToken.stop_requested()) {
-        sendDecoupledMonthlyInsights(stopToken, computeUtcCalendarBuckets(unixNow()));
-    }
-    m_busy = false;
-
+    // 先立即启动自动下载，绝不让低优先级的错峰月度匿名统计（最长 22s）阻塞下载或用户主动检查更新！
     if (shouldAutoDownload && !stopToken.stop_requested()) {
         (void)startDownloadInternal(/*isAutoTriggered=*/true, shadowSupersedeDownload);
     }
+
+    if (!stopToken.stop_requested()) {
+        m_inPostCheckInsights.store(true, std::memory_order_release);
+        sendDecoupledMonthlyInsights(stopToken, computeUtcCalendarBuckets(unixNow()));
+        m_inPostCheckInsights.store(false, std::memory_order_release);
+    }
+    m_busy = false;
 }
 
 void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTriggered, bool shadowSupersede) {
@@ -3756,90 +3660,19 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         mirrorDownloadUrl = buildCandidateMirrorDownloadUrl(targetVersion, assetName);
     }
 
-    // 权威清单校验：优先直连官方 GitHub 拉取 SHA256SUMS.txt + SHA256SUMS.txt.sig；
-    // 若直连官方失败且开启 R2 镜像，仅当镜像清单通过硬编码官方 Ed25519 公钥密码学验签后才予采信（零信任闭环）。
-    std::string authoritativeExpectedSha256;
-    std::string authoritativeSumsBody;
-    std::string authoritativeSigBody;
-    bool ed25519SigPresent = false;
-    bool ed25519SigValid = false;
-    std::string ed25519KeyId;
-    std::string ed25519FailReason;
-    bool checksumCheckedOnce = false;
-    const bool mirrorEnabledForChecksum = ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
+    // 权威清单校验：通过唯一 SSOT 函数双路拉取 SHA256SUMS.txt + SHA256SUMS.txt.sig；
+    // 若首次探测时 .sig 因瞬态抖动超时，下载完成后再次调用 ensureAuthoritativeChecksum 必会自动补拉 .sig（#420）。
+    AuthoritativeManifestState manifest{};
+    const bool mirrorEnabled = ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
+    bool preferMirrorManifestFirst = mirrorEnabled;
 
     auto ensureAuthoritativeChecksum = [&]() {
-        if (checksumCheckedOnce || stopToken.stop_requested()) {
-            return;
-        }
-        auto evaluateSigForBody = [&](const std::string& sums, const std::string& sig) -> bool {
-            if (trimAscii(sig).empty()) return false;
-            ed25519SigPresent = true;
-            ed25519SigValid = verifyOfficialReleaseManifest(sums, sig, ed25519KeyId, ed25519FailReason);
-            if (ed25519SigValid) {
-                LOG_INFO("UpdateChecker: Ed25519 release manifest signature verified (keyId={}, asset={})",
-                         ed25519KeyId, assetName);
-            } else {
-                LOG_WARN("UpdateChecker: Ed25519 release manifest signature rejected (asset={}, reason={})",
-                         assetName, ed25519FailReason);
-            }
-            return ed25519SigValid;
-        };
-
-        // 1. 首选官方 GitHub 下载 SHA256SUMS.txt 与可选 SHA256SUMS.txt.sig
-        if (!checksumUrl.empty() && isOfficialGitHubDownloadUrl(checksumUrl)) {
-            std::string sumsBody;
-            if (fetchSmallHttpsText(checksumUrl, stopToken, m_requestMutex, m_activeDownloadRequest, sumsBody)) {
-                const std::string extracted = extractExpectedSha256ForAsset(sumsBody, assetName);
-                if (!extracted.empty()) {
-                    authoritativeSumsBody = std::move(sumsBody);
-                    authoritativeExpectedSha256 = extracted;
-                    checksumCheckedOnce = true;
-
-                    const std::string officialSigUrl = checksumUrl + ".sig";
-                    std::string sigBody;
-                    if (isOfficialGitHubDownloadUrl(officialSigUrl) &&
-                        fetchSmallHttpsText(officialSigUrl, stopToken, m_requestMutex, m_activeDownloadRequest, sigBody) &&
-                        !trimAscii(sigBody).empty()) {
-                        authoritativeSigBody = std::move(sigBody);
-                        (void)evaluateSigForBody(authoritativeSumsBody, authoritativeSigBody);
-                    } else if (mirrorEnabledForChecksum && !targetVersion.empty()) {
-                        // 官方 .sig 拉取失败时，可从 R2 拉取 .sig 并用内置官方公钥验真
-                        const std::string mirrorSigUrl =
-                            buildCandidateMirrorDownloadUrl(targetVersion, "SHA256SUMS.txt.sig");
-                        if (isTrustedMirrorDownloadUrl(mirrorSigUrl) &&
-                            fetchSmallHttpsText(mirrorSigUrl, stopToken, m_requestMutex, m_activeDownloadRequest, sigBody) &&
-                            !trimAscii(sigBody).empty()) {
-                            authoritativeSigBody = std::move(sigBody);
-                            (void)evaluateSigForBody(authoritativeSumsBody, authoritativeSigBody);
-                        }
-                    }
-                    return;
-                }
-            }
-        }
-
-        // 2. 官方直连超时且启用 R2 镜像时：仅当镜像同时提供有效 Ed25519 签名的 SHA256SUMS.txt 才采信
-        if (mirrorEnabledForChecksum && !targetVersion.empty() && !stopToken.stop_requested()) {
-            const std::string mirrorSumsUrl = buildCandidateMirrorDownloadUrl(targetVersion, "SHA256SUMS.txt");
-            const std::string mirrorSigUrl = buildCandidateMirrorDownloadUrl(targetVersion, "SHA256SUMS.txt.sig");
-            std::string sumsBody;
-            std::string sigBody;
-            if (isTrustedMirrorDownloadUrl(mirrorSumsUrl) && isTrustedMirrorDownloadUrl(mirrorSigUrl) &&
-                fetchSmallHttpsText(mirrorSumsUrl, stopToken, m_requestMutex, m_activeDownloadRequest, sumsBody) &&
-                fetchSmallHttpsText(mirrorSigUrl, stopToken, m_requestMutex, m_activeDownloadRequest, sigBody)) {
-                const std::string extracted = extractExpectedSha256ForAsset(sumsBody, assetName);
-                if (!extracted.empty() && evaluateSigForBody(sumsBody, sigBody)) {
-                    authoritativeSumsBody = std::move(sumsBody);
-                    authoritativeSigBody = std::move(sigBody);
-                    authoritativeExpectedSha256 = extracted;
-                    checksumCheckedOnce = true;
-                }
-            }
-        }
+        ensureAuthoritativeReleaseManifest(
+            manifest, checksumUrl, targetVersion, assetName,
+            mirrorEnabled, preferMirrorManifestFirst,
+            stopToken, m_requestMutex, m_activeDownloadRequest);
     };
 
-    const bool mirrorEnabled = ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
     std::vector<DownloadSourceProbe> probes;
     if (mirrorEnabled &&
         isTrustedMirrorDownloadUrl(mirrorDownloadUrl) &&
@@ -3854,13 +3687,16 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             officialProbe = probeDownloadUrl(
                 officialDownloadUrl, /*isMirror=*/false, DownloadProbeTimeoutMs, stopToken);
         });
-        // Fetch the official checksum while both independent samples are in flight.
-        ensureAuthoritativeChecksum();
         mirrorProbeThread.join();
         officialProbeThread.join();
+        // 依据实测结果动态选择更快的清单源（R2 镜像经内置官方 Ed25519 公钥本地验真与官方等价，彻底消除被墙 GitHub 24s 头阻塞）
+        preferMirrorManifestFirst = mirrorProbe.ok &&
+            (!officialProbe.ok || mirrorProbe.bytesPerSecond >= officialProbe.bytesPerSecond);
+        ensureAuthoritativeChecksum();
         probes.push_back(std::move(mirrorProbe));
         probes.push_back(std::move(officialProbe));
     } else {
+        preferMirrorManifestFirst = false;
         ensureAuthoritativeChecksum();
     }
 
@@ -3886,13 +3722,13 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
     std::string verifiedTrustMode;
 
     // 预检熔断：若自动下载命中已记录的同版本 + 同 SHA-256 确定性验签失败，直接 0 流量熔断
-    if (isAutoTriggered && !authoritativeExpectedSha256.empty()) {
+    if (isAutoTriggered && !manifest.expectedSha256.empty()) {
         std::lock_guard stLock(m_stateMutex);
         if (!m_terminalFailVersion.empty() &&
             isSameVersionTag(targetVersion, m_terminalFailVersion) &&
-            m_terminalFailSha256 == authoritativeExpectedSha256) {
+            m_terminalFailSha256 == manifest.expectedSha256) {
             LOG_INFO("UpdateChecker: short-circuiting repeat download for terminal failure (version={}, sha256={}..., detail={})",
-                     targetVersion, authoritativeExpectedSha256.substr(0, 12), m_terminalFailDetail);
+                     targetVersion, manifest.expectedSha256.substr(0, 12), m_terminalFailDetail);
             hitTerminalFailure = true;
             errCode = m_terminalFailError.empty() ? "signatureInvalid" : m_terminalFailError;
             errDetail = m_terminalFailDetail;
@@ -3920,7 +3756,7 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         // The fallback queued after a slow transfer is for hard failures only.
         const auto* alternate = candIdx == 0 ? probeFor(1) : nullptr;
         const bool reusePartial = candIdx > 0 && download::canReusePartial(
-            preservePartForResume, !authoritativeExpectedSha256.empty(), expectedSize,
+            preservePartForResume, !manifest.expectedSha256.empty(), expectedSize,
             current ? current->contentLength : 0);
         if (candIdx > 0 && !reusePartial) {
             std::error_code rmEc;
@@ -3943,6 +3779,9 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         bool switchedForSpeed = false;
         bool mixedSources = false;
         uint64_t candidateExpectedSize = expectedSize;
+        if (candidateExpectedSize == 0 && current && current->contentLength > 0 && current->contentLength <= MaxInstallerBytes) {
+            candidateExpectedSize = current->contentLength;
+        }
         preservePartForResume = true;
         errCode = "downloadFailed";
 
@@ -4072,9 +3911,32 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                 failPhase = "contentLengthMismatch";
                             }
                         } else if (statusCode == 416) {
-                            std::error_code rmEc;
-                            std::filesystem::remove(partPath, rmEc);
-                            resumeOffset = 0;
+                            // 若 Range 起始偏移正好等于远端文件总长（Content-Range: bytes */<total>），说明本地 .part 已 100% 完整，绝不误删！
+                            bool alreadyComplete = false;
+                            wchar_t cr416Buf[128] = {};
+                            DWORD cr416Size = sizeof(cr416Buf);
+                            if (resumeOffset > 0 &&
+                                WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_RANGE,
+                                                    WINHTTP_HEADER_NAME_BY_INDEX, cr416Buf, &cr416Size, WINHTTP_NO_HEADER_INDEX)) {
+                                const std::string cr416 = WinUtils::wstringToUtf8(std::wstring(cr416Buf));
+                                const size_t slashPos = cr416.rfind('/');
+                                if (slashPos != std::string::npos && slashPos + 1 < cr416.size()) {
+                                    try {
+                                        const uint64_t total416 = std::stoull(trimAscii(cr416.substr(slashPos + 1)));
+                                        if (total416 == resumeOffset && total416 <= MaxInstallerBytes) {
+                                            candidateExpectedSize = total416;
+                                            streamOk = true;
+                                            alreadyComplete = true;
+                                        }
+                                    } catch (...) {
+                                    }
+                                }
+                            }
+                            if (!alreadyComplete) {
+                                std::error_code rmEc;
+                                std::filesystem::remove(partPath, rmEc);
+                                resumeOffset = 0;
+                            }
                         }
 
                         if (statusAcceptable) {
@@ -4207,7 +4069,7 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             const std::string lowAsset = toLowerAscii(assetName);
             const bool isZipAsset = lowAsset.ends_with(".zip");
             // 零信任铁律：从 R2 镜像下载的无签名 .zip 若缺失官方 SHA256SUMS.txt 哈希，绝不放行，自动回退官方 GitHub
-            if (candidate.isMirror && isZipAsset && authoritativeExpectedSha256.empty()) {
+            if (candidate.isMirror && isZipAsset && manifest.expectedSha256.empty()) {
                 LOG_WARN("UpdateChecker: mirror zip download lacks authoritative official SHA-256 ({}), cleaning partial file and falling back",
                          assetName);
                 std::error_code rmEc;
@@ -4220,25 +4082,36 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             std::string verifyFailReason;
             std::string verifyDetail;
             bool verifyTerminal = false;
+            bool verifyPreserveAsset = false;
             std::string trustMode;
             const bool requireSignature = candidate.isMirror || isProductionPingBuild();
             if (verifyDownloadedAssetWithPolicy(
-                    partPath, assetName, authoritativeExpectedSha256, requireSignature,
-                    ed25519SigPresent, ed25519SigValid, ed25519FailReason,
-                    verifyFailReason, verifyDetail, verifyTerminal, &trustMode)) {
+                    partPath, assetName, manifest.expectedSha256, requireSignature,
+                    manifest.ed25519SigPresent, manifest.ed25519SigValid, manifest.ed25519FailReason,
+                    verifyFailReason, verifyDetail, verifyTerminal, &trustMode, {},
+                    manifest.ed25519SigFetchTransientFailure, &verifyPreserveAsset)) {
                 ok = true;
                 verifiedSourceLabel = sourceTag;
                 verifiedTrustMode = trustMode;
                 break;
             }
 
+            errCode = verifyFailReason.empty() ? "checksumMismatch" : verifyFailReason;
+            errDetail = verifyDetail;
+            if (verifyPreserveAsset) {
+                // #420：SHA-256 已 100% 匹配，仅因拉取 .sig 遇到瞬态网络超时；保留 50MB .part 文件供下次 0 字节秒补 .sig 验签
+                LOG_WARN("UpdateChecker: integrity verification deferred due to transient .sig fetch failure (source={}, asset={}, reason={}, detail={}), preserving verified partial file",
+                         sourceTag, assetName, errCode, errDetail);
+                preservePartForResume = true;
+                hitTerminalFailure = false;
+                break;
+            }
+
             LOG_WARN("UpdateChecker: integrity verification failed (source={}, asset={}, reason={}, detail={}, terminal={}), cleaning partial file",
-                     sourceTag, assetName, verifyFailReason, verifyDetail, verifyTerminal);
+                     sourceTag, assetName, errCode, errDetail, verifyTerminal);
             std::error_code rmEc;
             std::filesystem::remove(partPath, rmEc);
             preservePartForResume = false;
-            errCode = verifyFailReason.empty() ? "checksumMismatch" : verifyFailReason;
-            errDetail = verifyDetail;
             if (verifyTerminal && isTerminalUpdateFailure(errCode, errDetail)) {
                 // 确定性策略/签名拒绝：同一 SHA-256 换任何下载源都必然再次失败，立即熔断零浪费带宽
                 hitTerminalFailure = true;
@@ -4302,14 +4175,21 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         } else {
             if (hitTerminalFailure) {
                 m_terminalFailVersion = targetVersion;
-                m_terminalFailSha256 = authoritativeExpectedSha256;
+                m_terminalFailSha256 = manifest.expectedSha256;
                 m_terminalFailError = errCode;
                 m_terminalFailDetail = errDetail;
             }
             if (!shadowSupersede) {
                 m_state.status = "available";
-                m_state.progress = 0;
-                m_state.downloadedBytes = 0;
+                if (preservePartForResume && errCode == "signatureFetchFailed") {
+                    std::error_code partSzEc;
+                    const uint64_t keptBytes = std::filesystem::file_size(partPath, partSzEc);
+                    m_state.downloadedBytes = (!partSzEc && keptBytes > 0) ? keptBytes : m_state.assetSize;
+                    m_state.progress = 99;
+                } else {
+                    m_state.progress = 0;
+                    m_state.downloadedBytes = 0;
+                }
                 m_state.error = errCode;
                 m_state.verificationDetail = errDetail;
                 m_state.manualUpgradeRecommended = hitTerminalFailure;

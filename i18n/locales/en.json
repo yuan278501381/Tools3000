@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Mounted Volume",
     "search_mount_scope_hint": "Mounted volume follows host drive {{letter}}: for search scope; click Exclude Index on the right to disable independently",
     "search_mount_restored": "Restored low-level indexing for mounted volume {{path}}",
-    "search_mount_excluded": "Excluded mounted volume {{path}} from low-level indexing and released handles"
+    "search_mount_excluded": "Excluded mounted volume {{path}} from low-level indexing and released handles",
+    "system_0664": "The installer has been downloaded and preserved, but fetching the official signature timed out. Click \"Retry Download\" to verify immediately without re-downloading."
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

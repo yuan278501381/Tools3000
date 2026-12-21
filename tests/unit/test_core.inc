@@ -15304,8 +15304,204 @@ TEST(UpdateTrustPolicyTest, MonotonicTrustRatchetAndTerminalFailureCircuitBreake
     EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "ed25519_invalid"));
     EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "signer_mismatch"));
     EXPECT_FALSE(isTerminalUpdateFailure("checksumMismatch", "sha256_mismatch"));
+    EXPECT_FALSE(isTerminalUpdateFailure("signatureFetchFailed", "ed25519_sig_fetch_transient"));
     EXPECT_FALSE(isTerminalUpdateFailure("downloadFailed", ""));
     EXPECT_FALSE(isTerminalUpdateFailure("", ""));
+}
+
+TEST(UpdateTrustPolicyTest, TransientSigFetchFailurePreservesSha256MatchedAssetAndAllowsRetry) {
+    using namespace tools3000::core;
+
+    // 1. HTTP 响应分类：严格区分 200 Ok / 404&410 NotFound / 超时或 5xx TransientError
+    EXPECT_EQ(classifyManifestHttpFetch(true, 200), ManifestFetchStatus::Ok);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 404), ManifestFetchStatus::NotFound);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 410), ManifestFetchStatus::NotFound);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 0), ManifestFetchStatus::TransientError);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 502), ManifestFetchStatus::TransientError);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 504), ManifestFetchStatus::TransientError);
+
+    // 2. #420 隐患 1 回归：已拿到 SHA256SUMS.txt 但首次 .sig 超时 -> 下载完成后必须允许二次补拉 .sig
+    AuthoritativeManifestState m{};
+    EXPECT_TRUE(needsManifestOrSignatureFetch(m));
+    m.sumsBody = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Tools3000-v1.7.14-Setup.exe\n";
+    m.expectedSha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    m.ed25519SigPresent = false;
+    m.ed25519SigNotFound = false;
+    m.ed25519SigFetchTransientFailure = true;
+    EXPECT_TRUE(needsManifestOrSignatureFetch(m));
+    // 明确收到 404 或成功拿到 .sig 后不再重复请求
+    m.ed25519SigNotFound = true;
+    EXPECT_FALSE(needsManifestOrSignatureFetch(m));
+    m.ed25519SigNotFound = false;
+    m.ed25519SigPresent = true;
+    EXPECT_FALSE(needsManifestOrSignatureFetch(m));
+
+    // 3. #420 隐患 3 回归：SHA-256 100% 匹配但 .sig 遇到瞬态网络超时 -> 绝不放行、绝不熔断、保留已下载文件
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::Unsigned;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = false;
+        in.ed25519SigFetchTransientFailure = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_FALSE(res.terminalFailure);
+        EXPECT_TRUE(res.preserveDownloadedAsset);
+        EXPECT_EQ(res.errorCode, "signatureFetchFailed");
+        EXPECT_EQ(res.detail, "ed25519_sig_fetch_transient");
+    }
+
+    // 4. 若未匹配 SHA-256（文件损坏）或未校验 SHA-256，即便 .sig 超时也绝不保留残损文件
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = false;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigFetchTransientFailure = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_FALSE(res.preserveDownloadedAsset);
+        EXPECT_EQ(res.errorCode, "checksumMismatch");
+    }
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = false;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigFetchTransientFailure = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_FALSE(res.terminalFailure);
+        EXPECT_FALSE(res.preserveDownloadedAsset);
+        EXPECT_EQ(res.errorCode, "signatureFetchFailed");
+    }
+
+    // 5. 公信 CA 宿主防降级棘轮与已篡改 PE 签名仍优先于 .sig 瞬态重试，保持零容忍强阻断
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::PublicCaTrusted;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigFetchTransientFailure = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_FALSE(res.preserveDownloadedAsset);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "host_trusted_downgrade_blocked");
+    }
+
+    // 6. 实文件端到端验真：使用真实无签名 PE（当前单测可执行文件）走完整 WinVerifyTrust -> Unsigned 路径，
+    //    校验 verifyDownloadedAssetWithPolicy 正确透传 ed25519SigFetchTransientFailure 并保留完整 .part；
+    //    同时验证非 PE 畸形伪装包仍被 WinVerifyTrust (target_subject_form_unknown) 零容忍拦截且不保留。
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000Tests_SigTransient_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    // 6a. 非 PE 畸形文件（"abc"）：即便 .sig 超时也必须被 PE 签名格式校验零容忍拦截
+    const auto malformedExe = tempDir / L"malformed.exe.part";
+    {
+        std::ofstream ofs(malformedExe, std::ios::binary | std::ios::trunc);
+        ofs << "abc";
+    }
+    {
+        std::string failReason;
+        std::string detail;
+        bool terminal = false;
+        bool preserve = true;
+        EXPECT_FALSE(UpdateChecker::verifyDownloadedAssetWithPolicy(
+            malformedExe,
+            "Tools3000-v1.7.14-Setup.exe",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            /*requireSignature=*/true,
+            /*ed25519SigPresent=*/false,
+            /*ed25519SigValid=*/false,
+            /*ed25519FailReason=*/"",
+            failReason,
+            detail,
+            terminal,
+            nullptr,
+            malformedExe,
+            /*ed25519SigFetchTransientFailure=*/true,
+            &preserve));
+        EXPECT_TRUE(terminal);
+        EXPECT_FALSE(preserve);
+        EXPECT_EQ(failReason, "signatureInvalid");
+    }
+
+    // 6b. 真实无签名 PE 文件 + SHA-256 精确匹配 + .sig 瞬态超时 -> 保留完整 .part 不熔断
+    wchar_t selfExeBuf[MAX_PATH]{};
+    ASSERT_GT(GetModuleFileNameW(nullptr, selfExeBuf, MAX_PATH), 0u);
+    const std::filesystem::path realUnsignedPe(selfExeBuf);
+    const auto realPeCopy = tempDir / L"Tools3000-v1.7.14-Setup.exe.part";
+    ASSERT_TRUE(std::filesystem::copy_file(realUnsignedPe, realPeCopy, std::filesystem::copy_options::overwrite_existing, ec));
+    auto computeFileSha256Hex = [](const std::filesystem::path& p) -> std::string {
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return {};
+        HCRYPTPROV prov = 0;
+        HCRYPTHASH hash = 0;
+        if (!CryptAcquireContextW(&prov, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return {};
+        std::string hex;
+        if (CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) {
+            std::array<char, 65536> buf{};
+            while (f) {
+                f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+                const auto n = f.gcount();
+                if (n > 0) CryptHashData(hash, reinterpret_cast<const BYTE*>(buf.data()), static_cast<DWORD>(n), 0);
+            }
+            BYTE digest[32]{};
+            DWORD len = sizeof(digest);
+            if (CryptGetHashParam(hash, HP_HASHVAL, digest, &len, 0) && len == 32) {
+                static constexpr char kHex[] = "0123456789abcdef";
+                hex.reserve(64);
+                for (BYTE b : digest) { hex.push_back(kHex[(b >> 4) & 0xF]); hex.push_back(kHex[b & 0xF]); }
+            }
+            CryptDestroyHash(hash);
+        }
+        CryptReleaseContext(prov, 0);
+        return hex;
+    };
+    const std::string realPeSha256 = computeFileSha256Hex(realPeCopy);
+    ASSERT_EQ(realPeSha256.size(), 64u);
+    {
+        std::string failReason;
+        std::string detail;
+        bool terminal = true;
+        bool preserve = false;
+        const bool allowed = UpdateChecker::verifyDownloadedAssetWithPolicy(
+            realPeCopy,
+            "Tools3000-v1.7.14-Setup.exe",
+            realPeSha256,
+            /*requireSignature=*/true,
+            /*ed25519SigPresent=*/false,
+            /*ed25519SigValid=*/false,
+            /*ed25519FailReason=*/"",
+            failReason,
+            detail,
+            terminal,
+            nullptr,
+            realPeCopy,
+            /*ed25519SigFetchTransientFailure=*/true,
+            &preserve);
+        EXPECT_FALSE(allowed);
+        EXPECT_FALSE(terminal);
+        EXPECT_TRUE(preserve);
+        EXPECT_EQ(failReason, "signatureFetchFailed");
+        EXPECT_EQ(detail, "ed25519_sig_fetch_transient");
+    }
+    std::filesystem::remove_all(tempDir, ec);
 }
 
 TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serialization) {

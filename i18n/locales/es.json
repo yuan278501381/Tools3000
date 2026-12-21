@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Volumen montado",
     "search_mount_scope_hint": "El volumen montado sigue el ámbito de búsqueda de la unidad host {{letter}}:; haz clic en Excluir índice a la derecha para desactivarlo por separado",
     "search_mount_restored": "Se restauró la indexación de bajo nivel para el volumen montado {{path}}",
-    "search_mount_excluded": "Se excluyó el volumen montado {{path}} de la indexación de bajo nivel y se liberaron los identificadores"
+    "search_mount_excluded": "Se excluyó el volumen montado {{path}} de la indexación de bajo nivel y se liberaron los identificadores",
+    "system_0664": "El instalador se descargó y conservó por completo, pero se agotó el tiempo al obtener la firma oficial. Haga clic en \"Reintentar descarga\" para verificar al instante sin volver a descargar."
   },
   "workflows": {
     "hero_title": "Super Panel y acciones rápidas",

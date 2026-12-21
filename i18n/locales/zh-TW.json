@@ -10548,7 +10548,8 @@
     "search_mount_tag": "目錄掛載磁碟區",
     "search_mount_scope_hint": "目錄掛載磁碟區隨宿主磁碟機代號 {{letter}}: 納入搜尋範圍；如需獨立停用，請點擊右側「排除索引」",
     "search_mount_restored": "已恢復目錄掛載磁碟區 {{path}} 的底層索引",
-    "search_mount_excluded": "已排除目錄掛載磁碟區 {{path}} 的底層索引並釋放控制代碼"
+    "search_mount_excluded": "已排除目錄掛載磁碟區 {{path}} 的底層索引並釋放控制代碼",
+    "system_0664": "安裝套件已完整下載並保留，擷取官方簽章檔案時網路逾時，請點選「重試下載」秒速補驗（無需重新下載）。"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",
