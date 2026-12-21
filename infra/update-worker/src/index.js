@@ -107,12 +107,12 @@ export const ALLOWED_PREF_REGION = new Set([
 export const ALLOWED_R2_PUBLIC_ORIGINS = new Set(['https://dl.tools3000.org']);
 export const DOWNLOAD_MIRROR_HOST = 'dl.tools3000.org';
 const MIRROR_TAG_RE = /^v\d{1,2}\.\d{1,3}\.\d{1,3}(?:-[A-Za-z0-9._-]{1,32})?$/;
-const MIRROR_ASSET_NAME_RE = /^(?:Tools3000-[A-Za-z0-9._-]{1,96}\.(?:exe|zip)|SHA256SUMS\.txt)$/;
+const MIRROR_ASSET_NAME_RE = /^(?:Tools3000-[A-Za-z0-9._-]{1,96}\.(?:exe|zip)|SHA256SUMS\.txt(?:\.sig)?)$/;
 const SAFE_RANGE_HEADER_RE = /^bytes=\d*-\d*(?:,\s*\d*-\d*)*$/;
 
 /**
  * 严格解析并白名单校验下载加速镜像路径：仅放行本仓库官方发布资产
- * `/releases/<tag>/<filename>`（.exe / .zip / SHA256SUMS.txt），彻底杜绝开放代理滥用。
+ * `/releases/<tag>/<filename>`（.exe / .zip / SHA256SUMS.txt / SHA256SUMS.txt.sig），彻底杜绝开放代理滥用。
  */
 export function parseDownloadMirrorRequest(pathname, owner = DEFAULT_OWNER, repo = DEFAULT_REPO) {
   if (typeof pathname !== 'string' || !pathname.startsWith('/releases/')) {
@@ -664,11 +664,12 @@ export function buildReleasePayloadFromChecksums(
     }
   }
 
-  // 兜底补齐标准安装包、便携包与官方 SHA256SUMS.txt 校验清单
+  // 兜底补齐标准安装包、便携包与官方 SHA256SUMS.txt / SHA256SUMS.txt.sig 校验清单
   const standardFallbackNames = [
     `Tools3000-${tag}-Setup.exe`,
     `Tools3000-${tag}-win-x64-portable.zip`,
     'SHA256SUMS.txt',
+    'SHA256SUMS.txt.sig',
   ];
   for (const name of standardFallbackNames) {
     if (!seen.has(name)) {
