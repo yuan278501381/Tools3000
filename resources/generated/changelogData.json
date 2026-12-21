@@ -1,13 +1,143 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 102,
+  "totalKnownReleases": 103,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.13",
+      "tag": "v1.7.13",
+      "kind": "patch",
+      "publishedAt": "2026-12-21T12:52:35+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.13**（以已正式发布的 **v1.7.12** 为对比基线）。本次版本重点根治应用内更新验签失败、贴图顶部悬浮条遮挡与剪贴板缩略图悬停预览失灵三大高频痛点，并带来贴图 `Alt + 滚轮` 1% 精准微调缩放、QuickLook 全场景常驻滚动条与长图阅读、以及截屏按 `C` 取色自动退出等流畅体验升级：",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "应用内更新官方 Ed25519 发布签名与诚实状态反馈",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 389,
+              "label": "#389，感谢 @fiveiiii"
+            },
+            "items": [
+              "**官方 Ed25519 发布清单验签 + 单调防降级信任棘轮**：升级校验升级为「官方 Ed25519 签名清单（`SHA256SUMS.txt.sig`）+ 目标文件 SHA-256」强校验与 OS Authenticode 正交双轨，彻底解决云端透明构建版本在应用内更新时报签名校验失败的问题，同时保证未来接入公网 CA 证书后永不降级。",
+              "**确定性失败熔断与透明提示**：同一版本遇到策略或签名拒绝后立即熔断，不再在后台反复重下浪费流量，也绝不静默退回旧缓存包；关于页将明确展示拦截原因与一键前往 GitHub 发布页手动下载入口。"
+            ]
+          },
+          {
+            "title": "桌面贴图 `Alt + 滚轮` 1% 细微缩放、100% 磁吸与顶部导览栏默认隐藏",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 390,
+              "label": "#390、#393，感谢 @hbzyb"
+            },
+            "items": [
+              "**`Alt + 滚轮` 1% 精准缩放与实时像素尺寸胶囊（`#393`）**：",
+              "普通滚轮收拢为规整 **10%** 步进，按住 **`Alt + 滚轮`** 或 **`Alt + '+' / '-'`** 进入 **±1%** 线性精准微调（自动对齐干净整数百分比，极小图自动保底每格至少变化 `±1px`，原生兼容高精度触控板）；",
+              "缩放双向跨越 **100%** 时自动磁吸回正至原始像素尺寸，再次滚动顺畅放行不卡滞；",
+              "**`Ctrl/Shift + Alt + 滚轮`** 同步支持 **±1%** 精细透明度调节（普通 `Ctrl/Shift + 滚轮` 保持 `±5%`）；",
+              "缩放悬浮胶囊实时展示精确百分比与当前像素尺寸（如 `110% · 880×660`、`微调 101% · 808×606`，窄贴图自动收拢防裁切）。",
+              "**窗口管理 `Alt + 滚轮` 自动避让贴图**：开启窗口管理「`Alt + 滚轮` 调窗口透明度」时，光标位于桌面贴图及硬件缩放舞台上方将自动放行，彻底杜绝半路截胡。",
+              "**贴图顶部悬浮分组栏默认关闭、按需三态切换（`#390`）**：新增 `设置 -> 截图与录屏 -> 顶部贴图分组导览栏` 三态模式（**隐藏（默认）** / **屏幕顶部触碰按需浮现** / **始终置顶**），并支持在导览栏右键一键隐藏，彻底解决顶部常驻悬浮窗遮挡浏览器标签页的问题。"
+            ]
+          },
+          {
+            "title": "QuickLook 全 14 类预览常驻微晶滚动条、键盘导航与长图阅读",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 391,
+              "label": "#391，感谢 @17351590701"
+            },
+            "items": [
+              "**14 类预览器全面常驻微晶滚动条**：代码、Markdown/Word、HTML、Excel/CSV（双轴）、PPT 侧栏与舞台、PDF（双轴）、DXF 图层、文件夹、压缩包、字体、视频、十六进制与长图预览在内容溢出时自动常驻微晶滚动条（未溢出自动隐身、悬停加粗、支持拖拽与 RTL 自动镜像）。",
+              "**完整键盘翻阅与长图阅读模式**：支持 `↑/↓/←/→`、`PageUp/PageDown`、`Home/End` 平滑翻滚与 `Ctrl+F` 搜索命中自动定位；纵向长图（高度 `>= 1200px` 且高宽比 `>= 2.2`）自动以适配宽度顶对齐滚动阅读，并可在标题栏一键切换「长图阅读 / 整图适应」。"
+            ]
+          },
+          {
+            "title": "截屏未框选态按 `C` 取色自动退出与历史剪贴板悬停预览修复",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 392,
+              "label": "#392，感谢 @fpj0404"
+            },
+            "items": [
+              "**纯取色态按 `C` 复制色值后自动退出（`#392`）**：进入截屏后未拉选区时按 `C` / `Shift+C` / `K` / `I` 复制当前像素色值，弹出提示后立即自动收起截屏遮罩，告别多余的 `Esc` 按键（已在 `设置 -> 截图与录屏` 提供开关，默认开启；已框选标注状态下按 `C` 吸取画笔色时仍保持留在画布）。",
+              "**根治历史剪贴板缩略图悬停预览偶发失灵**：修复右键打开并关闭条目菜单后，内部旧行号残留导致悬停放大预览永久被锁死（必须关窗重进才恢复）的问题，并确保列表置顶/新增/筛选原地刷新时悬停预览立即同步更新。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.13** (compared against **v1.7.12**). This maintenance and experience release focuses on reliable in-app updates with official Ed25519 release signatures, cleaner unobtrusive Desktop Pin management with 1% fine-grained scaling, full QuickLook scrollbars & long-image reading, faster color-picker auto-exit, and a rock-solid Clipboard History hover preview fix:",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "Reliable In-App Updates with Official Ed25519 Release Manifest Signatures & Honest Failure UI",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 389,
+              "label": "#389 · thanks @fiveiiii"
+            },
+            "items": [
+              "**Ed25519 Manifest Verification & Monotonic Trust Ratchet**: In-app upgrades now verify official signed `SHA256SUMS.txt.sig` manifests alongside target SHA-256 digests so open-source GitHub Actions transparent builds update smoothly without false Authenticode failures, while enforcing a monotonic trust ratchet that never downgrades future public-CA signed builds.",
+              "**Deterministic Circuit Breaker & Clear Feedback**: Stops repeated background download retries when an update package is rejected by verification policy, prevents silent fallback to stale cached packages, and clearly displays both the blocked version and a direct link to the GitHub Release page inside `Settings -> About`."
+            ]
+          },
+          {
+            "title": "Desktop Pin Fine Scaling (`Alt + Wheel`), 100% Magnetic Snap & Unobtrusive Group Bar",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 390,
+              "label": "#390 · #393 · thanks @hbzyb"
+            },
+            "items": [
+              "**Precision `Alt + Wheel` 1% Scaling & Real-Time Size HUD (`#393`)**: Refined normal wheel zoom to a clean 10% step, added **`Alt + Wheel`** and **`Alt + '+' / '-'`** for precise **±1%** scaling (with automatic ±1px minimum step on tiny pins and high-precision touchpad support), added automatic magnetic snapping when crossing **100%** original size, added **`Ctrl/Shift + Alt + Wheel`** for 1% fine opacity adjustment, and upgraded the live zoom HUD pill to display exact percentage & pixel dimensions (`110% · 880×660` / `Fine 101% · 808×606`, gracefully compacting on narrow pins).",
+              "**WindowKit Overlay Avoidance**: Updated WindowKit's global `Alt + Wheel` opacity hook to automatically yield over Tools3000 Desktop Pins and the hardware zoom stage so pin fine-scaling is never intercepted.",
+              "**Desktop Pin Top Group Bar Hidden by Default (`#390`)**: Replaced the always-visible top pin navigation bar with a tri-state setting (`Settings -> Capture & Recording -> Pin Group Bar`: **Off (Default)** / **Auto Peek at Top Edge** / **Always On Top**) plus a one-click hide/switch entry in the right-click menu so desktop browser tabs are never covered unexpectedly."
+            ]
+          },
+          {
+            "title": "QuickLook Persistent Scrollbars, Keyboard Navigation & Long-Image Reading",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 391,
+              "label": "#391 · thanks @17351590701"
+            },
+            "items": [
+              "**Always-Visible Glass Scrollbars Across All 14 Viewers**: Upgraded code, Markdown/Word, HTML, Excel/CSV, PPT slides & sidebar, PDF, DXF layers, folders, archives, fonts, video, Hex/binary, and image views to display sleek persistent scrollbars whenever content overflows (auto-hiding when not needed, supporting hover widening, drag scrolling, and RTL layout).",
+              "**Full Keyboard Scrolling & Long-Image Reading Mode**: Added smooth `Up/Down/Left/Right`, `PageUp/PageDown`, and `Home/End` scrolling plus `Ctrl+F` match auto-scroll; tall screenshots (`height >= 1200px` and aspect ratio `>= 2.2`) automatically open in top-aligned full-width scrollable reading mode with a toolbar toggle back to Fit-to-Window."
+            ]
+          },
+          {
+            "title": "One-Key Screenshot Color Copy Auto-Exit & Clipboard Hover Preview Fix",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 392,
+              "label": "#392 · thanks @fpj0404"
+            },
+            "items": [
+              "**Auto-Exit Capture After Copying Color (`#392`)**: Pressing `C` / `Shift+C` / `K` / `I` to copy a pixel color before drawing a selection box now copies the color, shows a confirmation toast, and automatically closes the screenshot overlay (configurable via `Settings -> Capture & Recording -> Auto-exit capture after copying color`, enabled by default; stays open when sampling brush color inside an active selection).",
+              "**Clipboard History Thumbnail Hover Preview Fix**: Fixed an issue where opening and closing a right-click context menu left hover preview permanently suppressed until closing and reopening the Clipboard window, and ensured hovering over reused virtual list slots immediately updates preview when list items refresh in place."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.12",
       "tag": "v1.7.12",
       "kind": "patch",
-      "publishedAt": "2026-12-21T00:25:42+08:00",
+      "publishedAt": "2026-12-20T21:45:42Z",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.12**（以已正式发布的 **v1.7.11** 为对比基线）。本次版本带来贴图原地非模态二次标注、长截图全 4 模式与 2D 全向拼接引擎、8 热区多屏屏幕触发角与贴边、原生 Direct2D 拼图工作台、独立翻译工作台逐引擎并发快显、搜索服务「两级惰性唤醒」与快捷启动台分类固定、待办双引擎 AI 协同与任务/步骤级记账本、免登录反馈应用内追踪与未读提示、96 DPI 低分屏中文字体锐度与 ClearType 次像素解锁、剪贴板防闪虚拟池与动态大视口预览、Picasa 看图器精调，以及社区贡献的窗口管理内置 2x2 四宫格升级：",
         "counts": {
@@ -25,7 +155,7 @@
               "label": "#155、#383、#348、#162、#370、#377"
             },
             "items": [
-              "**贴图原地非模态二次标注与智能避让备注框（`#155`，感谢 `@KittyBug`）**：点击桌面贴图进入二次标注时，直接在贴图本体上原地绘制，不再遮盖全屏暗幕，鼠标移出贴图区域即可照常操作桌面其它窗口，并支持 `Alt + 左键` 或选择工具随时平移贴图；编辑贴图备注时外部浮条自动双保险隐藏零遮挡、备注框智能四向避让屏幕边缘并确保立即自动获焦可直接打字。",
+              "**贴图非模态二次标注复用完整 F1 工具栏、现代微晶备注弹窗与正下方字幕胶囊（`#155`，感谢 `@KittyBug`）**：桌面贴图进入二次标注时直接 100% 复用 F1 截屏全套标注工具栏、样式微面板、字体选择与 `MarkupEngine`，底层采用逐像素透明分层画布、零全屏暗幕且不冻结桌面——鼠标点击外部区域可原生穿透照常操作其他任意窗口，按住 `Alt + 左键` 可随时拖移贴图；贴图备注输入弹窗重塑为 Direct2D 现代微晶玻璃风格（圆角焦点凹槽、键帽提示、一键清空与主色确认胶囊，打开时自动藏浮条零遮挡并即时获焦打字），已保存的备注优雅移至贴图正下方独立微晶字幕条展示，不再撑宽顶部工具栏。",
               "**长截图全 4 模式修复与 2D 全向拼接引擎重写（`#383`，感谢 `@DarkDance007`）**：根治关闭自动起滚后手动长截图 0 帧的缺陷；解除横向长截图与拼图 `Ctrl` 键的冲突（支持 `Alt + 点击` 横向长截图、`Shift + 点击` 2D 全向截图，并可在工具栏长截图按钮悬停下拉直选全部模式）；重写 2D 全向拼接引擎，原生免疫固定吸顶栏、悬浮按钮与鼠标光标干扰，大幅滚动丢帧后自动重锚续接。",
               "**原生 Direct2D 拼图工作台与 120FPS 丝滑磁吸拖拽**：截图时按住 `Ctrl` 连续采集多张画面后，提供现代毛玻璃拼图控制条并可一键进入独立 **拼图工作台**，支持纵向、横向与自定义网格排布、120FPS 直通画布拖拽卡片与 8px 磁吸对齐参考线、间距/留白/背景色调节及一键转入完整标注编辑或置顶贴图；多张桌面贴图亦支持直接合并进入拼图。",
               "**松手即时动作、开始菜单破带与截屏稳定性全面加固（`#348`、`#370`、`#162`、`#377`，感谢 `@chengzige7813`、`@sky9639`、`@holt22003`）**：截图设置新增 **「截图松手后立即贴图」** 与 **「截图松手后立即复制并退出」** 开关；修复 Windows 11 开始菜单展开态按快捷键截屏无选区框（`#370`）并加固 `F1` 连续呼出时鼠标拉选区状态机；根治画笔/荧光笔手绘结束后偶现多余矩形框的异常；新增自定义 **截图/长截图/贴图另存为文件名模板**；统一全仓高分屏 DPI 缩放使截屏底部 HUD 字号与 `?` 帮助面板保持清晰一致；重构作用域快捷键冲突仲裁矩阵（`ShortcutScopeArbiter`），解决截屏内局部动作快捷键（如 `F3`）被误判与全局快捷键冲突的问题。"
@@ -112,7 +242,7 @@
               "label": "#155 · #383 · #348 · #162 · #370 · #377"
             },
             "items": [
-              "**In-Place Non-Modal Pin Re-Annotation & Smart Note Popup (`#155`, thanks `@KittyBug`)**: Re-annotating a Desktop Pin now edits directly on the pin itself without dimming the rest of your screen—move the cursor outside the pin to keep using other windows freely, and pan the pin via `Alt + Left-Drag` or the Select tool. Editing a pin's custom note now auto-hides the floating bar, dodges screen edges in four directions with zero overlap, and reliably focuses immediately for instant typing.",
+              "**Modeless Pin Re-Annotation Reusing Full F1 Toolbar, Modern Note Dialog & Below-Pin Caption (`#155`, thanks `@KittyBug`)**: Re-annotating a Desktop Pin now reuses the complete F1 Capture annotation toolbar, style popovers, font picker, and `MarkupEngine` on a transparent per-pixel-alpha canvas with zero screen dim and zero desktop freeze—clicking outside the pin passes straight through to other windows freely, and `Alt + Left-Drag` pans the pin live. Redesigned the pin note editor with a Direct2D frosted-glass dialog (keycap hints, clear button, confirm pill, zero bar overlap, instant focus) and moved active pin notes into a dedicated frosted caption capsule cleanly anchored below the pin.",
               "**4-Mode Scrolling & 2D Omnidirectional Capture Engine (`#383`, thanks `@DarkDance007`)**: Fixed manual scrolling capture producing zero frames when auto-scroll was disabled; decoupled horizontal scrolling capture from the `Ctrl` collage modifier (`Alt + Click` for horizontal, `Shift + Click` for 2D omnidirectional, or pick directly from the toolbar hover menu); rebuilt the 2D pan-stitching engine to ignore sticky headers, floating buttons, and cursor overlays with automatic re-anchor recovery.",
               "**Native Direct2D Collage Workbench & 120FPS Smooth Dragging**: Holding `Ctrl` during capture opens a frosted-glass collage bar and dedicated **Collage Workbench** supporting vertical, horizontal, and custom-grid layouts with 120FPS direct-canvas card dragging, 8px magnetic alignment guides, gap/padding/background controls, and one-click handoff into full annotation editing; desktop pins can also be merged directly into a collage.",
               "**Instant Post-Capture Actions & Capture Stability (`#348`, `#370`, `#162`, `#377`, thanks `@chengzige7813`, `@sky9639`, `@holt22003`)**: Added optional post-drag immediate actions (**Pin Immediately** and **Copy & Exit Immediately**); fixed Windows 11 Start Menu focus blocking the capture overlay (`#370`) and hardened `F1` region-drag state recovery; eliminated the stray rectangular box after freehand highlighter/brush strokes; added configurable **Save Filename Templates**; aligned capture HUD text with system DPI scaling; unified shortcut conflict detection via a scoped `ShortcutScopeArbiter` so in-capture shortcuts (e.g. `F3`) no longer falsely collide with global hotkeys."
@@ -5554,102 +5684,6 @@
             "items": [
               "**Zero-Radius Beauty Shell Color Fidelity Fix** *(#52, thanks to `@NuomiSeek`)*: Fixed an issue where enabling Screenshot Beauty Shell with `0px` (sharp corners) or very small corner radius applied a semi-transparent shell-colored tint over the captured image. Exported, copied, and pinned screenshots now preserve 100% original pixel colors at every corner radius.",
               "**Minimalist Painter's Palette Custom Color Icon**: Replaced the ringed `+` custom color button with a crisp, immediately recognizable painter's palette icon featuring four jewel-tone color dots, aligned as a matching rounded square inside style popovers with a non-overlapping hover tooltip and cleanly separated on the right side of compact toolbars."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.9",
-      "tag": "v1.6.9",
-      "kind": "patch",
-      "publishedAt": "2026-12-03T00:39:59+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.9**（以已正式发布的 **v1.6.8** 为对比基线）。本版本聚焦截图标注人机交互重构、高分屏精度与丝滑流畅度打磨、多项社区实测痛点修复，以及零隐私公开统计透明度的全面升级。",
-        "counts": {
-          "feature": 1,
-          "improvement": 3,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "截图标注交互与视觉全面焕新",
-            "category": "improvement",
-            "items": [
-              "**独立大号属性色卡芯片与专属微面板**：矩形/椭圆与文字二级工具栏彻底取消「通道切换 + 远处共享色板 + 隐藏开关 + 工具栏跳动」，改为直观的大号独立属性色卡（清晰展示当前真色、透明棋盘格底衬，关闭态呈现醒目红斜杠，并光学放大了填充/背景图标）。悬停或点击即可展开专属微面板，顶部直接提供显式开关（矩形/椭圆内置防双关隐形自动保底），面板内一站式完成选色、线型、粗细、不透明度、圆角与曲线端点调节；",
-              "**高辨识度正圆全光谱彩虹色轮与颜色选框 `Esc` 一键退出**：自定义颜色入口由易被淹没的细边小方块升级为「正圆加粗 360° 全光谱彩虹色轮 + 居中自动反色 `+`」，在一排纯色色块中 0.2 秒即可辨认；点开 Windows 原生颜色选框后可靠置顶获焦，无论焦点停留在基本色块、彩虹画布、亮度条还是数值框，按 `Esc` 均可干净退出颜色选框且绝不误关当前截图；",
-              "**全量二级菜单与滑块面板支持悬停展开且零遮挡**：所有多项二级菜单以及线宽、字号、标注圆角、选区侧边圆角、马赛克/模糊粒度、聚光灯暗度等全部调节滑块面板，现均支持鼠标移过自动展开、跨按钮无缝切换、移出安全走廊优雅收起，拖拽滑块期间绝不误收起；功能描述提示与所有展开菜单之间严格保持零重叠。"
-            ]
-          },
-          {
-            "title": "120FPS 跟手文本拖拽与高分屏圆角手柄精准对齐",
-            "category": "improvement",
-            "items": [
-              "**编辑文字与矢量标注丝滑跟手拖拽**：拖拽文本及矩形/椭圆/箭头/线条/画笔/序号 7 大前景标注切换至硬件直通精灵渲染，彻底告别拖动文本框时的卡顿掉帧与误触发重新折行；编辑态文本框同步放宽了高分屏边框拖拽热区，并在顶边新增 3 点微晶拖拽胶囊；",
-              "**修复矩形圆角小圆圈手柄高分屏错位**：彻底解决在 125%~250%+ 高分屏及长图缩放模式下，鼠标移到矩形框/矩形聚光灯圆角图标上无法直接拖拽、必须退回顶角空白区才能触发的问题，同步恢复 1:1 跟手推拉与双击快捷切换圆角。"
-            ]
-          },
-          {
-            "title": "设置页 `Esc` 退出与多项社区反馈痛点修复",
-            "category": "improvement",
-            "items": [
-              "**设置窗口分层 `Esc` 退出**：在设置界面按下 `Esc` 可按层级依次收起下拉菜单/弹窗、退出可编辑文本框聚焦保护草稿、避让快捷键录制与输入法组字，并在常规态下优雅关闭设置窗口；",
-              "**修复搜索历史点击即清空与截图捕捉任务栏二次抽搐**（感谢 Linux.do `@up-zheng`）：修复文件搜索中点击历史图标误将本地搜索记录清空的问题；优化截图自动选区捕捉策略，滑入任务栏或跨顶层窗口时不再出现慢动作拖尾与「先框整条任务栏再缩回小图标」的二次跳动；",
-              "**修复 4K 高分屏贴图右键菜单弹出闪退与悬停误关**（#51，感谢 `@fxzou`）：彻底解决 175%~200%+ 高分屏下右键贴图呼出菜单瞬间闪退或鼠标划过贴图导致菜单意外关闭的问题。"
-            ]
-          },
-          {
-            "title": "零隐私公开统计升级与设置页一键直达",
-            "category": "feature",
-            "items": [
-              "**窗口管理 8 大细分子模块纳入零隐私统计**：在不增加请求数、零设备 ID、零 IP 存储的前提下，将窗口管理套件旗下的 `SnapZones`、`Workspaces`、`Alt+Tab 快速切窗`、`窗口置顶`、`透明度调节`、`Alt 随处拖移缩放`、`焦点高亮边框`、`多屏与新窗居中` 8 项独立开关纳入满 72 小时稳态统计（严格受总开关门控，并按新版目录样本独立计算分母，绝不被旧版本稀释）；同步上线日活实时版本分布与更严谨的 72 小时首次安装门控；",
-              "**设置页一键打开公开统计看板**：在 `设置 -> 系统总控 -> 通用设置 -> 隐私与数据透明` 的明文预览旁新增「查看公开统计看板」按钮，支持随时前往 tools3000.org/stats.html 查看实时聚合数据。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.9** (compared against **v1.6.8**). This major polish and UX release delivers a ground-up redesign of screenshot annotation color & style controls, buttery-smooth 120FPS text & vector dragging, hover-to-open menus and sliders with zero tooltip overlap, Escape-key polish across Settings and native color dialogs, high-DPI pin menu and capture detection fixes, and finer zero-PII public stats coverage for Window Manager sub-modules.",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 1,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Redesigned Screenshot Annotation Controls & High-Visibility Color Picker",
-            "category": "fix",
-            "items": [
-              "**Independent Color Swatch Chips & Dedicated Style Popovers**: Shapes (Rectangle/Ellipse) and Text toolbars now replace hidden channel switching and jumping `[none]` buttons with clear, large color chips (with checkerboard alpha preview and bold red slash when turned off). Hovering or clicking opens a dedicated popover with an explicit On/Off switch (plus anti-invisible protection for shapes), 2x5 vivid palette swatches, and one-stop line style, width, opacity, corner radius, and curve dot controls.",
-              "**High-Contrast Circular Spectrum Color Wheel (`+`) & Instant `Esc` Exit**: The custom color picker button is upgraded into a thick, circular full-spectrum color wheel with a centered auto-contrasting `+` symbol so it stands out immediately next to square preset swatches. Opening the native Windows color dialog now reliably stays on top with focus and closes cleanly on `Esc` from any sub-control without accidentally dismissing your active screenshot.",
-              "**Hover-to-Open Menus & All Slider Popups with Zero Tooltip Overlap**: All multi-option secondary menus and adjustment sliders (stroke width, font size, corner radius, mosaic/blur/brush size, spotlight dim, and selection side corner radius) now open automatically on hover, switch smoothly between adjacent items, stay alive while dragging a slider or moving across the bidirectional safe corridor, and guarantee zero physical overlap between tooltips and open popovers."
-            ]
-          },
-          {
-            "title": "Silky-Smooth 120FPS Text & Vector Dragging + High-DPI Corner Handle Fix",
-            "category": "improvement",
-            "items": [
-              "**Zero-Lag Text & Shape Dragging**: Dragging text boxes and foreground vector annotations now runs on a hardware-accelerated drag sprite path with zero full-canvas CPU re-rendering per mouse frame, eliminating sluggish dragging and accidental line re-wrapping while moving text. Editing text boxes now provide wider DPI-scaled drag borders and a dedicated top-edge grip capsule.",
-              "**High-DPI Rectangle Corner Handle Alignment**: Fixed corner-radius circle handles on rectangles and rectangular spotlights being misaligned from their hit targets on 125%–250%+ HiDPI displays and zoomed long-image captures, restoring crisp 1:1 dragging and double-click quick toggle."
-            ]
-          },
-          {
-            "title": "Settings `Esc` Exit, Search History, Taskbar Snap & 4K Pin Menu Fixes",
-            "category": "improvement",
-            "items": [
-              "**Layered `Esc` to Close Settings**: Pressing `Esc` in Settings now gracefully closes open popups/dropdowns, blurs active text inputs to protect drafts, respects hotkey recording and IME composition, and closes the Settings window cleanly.",
-              "**Search History Persistence & Instant Capture Detection** *(thanks to Linux.do `@up-zheng`)*: Fixed an issue where clicking Search History could clear saved queries, and eliminated double-jump/slow-motion spring lag when hovering capture auto-detection across the Windows taskbar or top-level window boundaries.",
-              "**4K High-DPI Pin Context Menu Stability** *(#51, thanks to `@fxzou`)*: Fixed pinned image right-click menus immediately dismissing on 175%–200%+ HiDPI displays or when moving the cursor over pinned images."
-            ]
-          },
-          {
-            "title": "Expanded Zero-PII Public Stats Transparency & Window Manager Sub-Module Metrics",
-            "category": "improvement",
-            "items": [
-              "**Window Manager Sub-Modules & Daily Live Versions**: Added the 8 built-in Window Manager sub-feature switches (SnapZones, Workspaces, Alt+Tab Quick Switch, Always on Top, Opacity, Alt-Drag, Focus Border, Multi-Monitor) to the 72h steady-state zero-PII catalog (`c=2`) with strict master-switch gating and isolated `c>=2` denominators (zero cross-version dilution), plus daily live version tracking and stricter 72h gating.",
-              "**One-Click Public Stats Link in Settings**: Added a **View Public Stats** button right next to the outgoing request preview inside `Settings -> General -> Privacy & Data Transparency`."
             ]
           }
         ]
