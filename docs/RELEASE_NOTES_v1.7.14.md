@@ -92,13 +92,18 @@ Welcome to **Tools3000 v1.7.14** (compared against **v1.7.13**). This major feat
 
 | 发布文件 | SHA-256 | 安全检测 |
 | :--- | :--- | :--- |
-| `Tools3000-v1.7.14-Setup.exe` | `ab71e1f137a021ac8e4648043e92a48c4359acd3ffe072d45ad528281e4521e7` | [VirusTotal 查验](https://www.virustotal.com/gui/file/ab71e1f137a021ac8e4648043e92a48c4359acd3ffe072d45ad528281e4521e7) |
-| `Tools3000-v1.7.14-win-x64-portable.zip` | `f2cfa6f6425cf3cb96e6c566e098e3dfc348c9a4bfca614088a02648fb566ff5` | [VirusTotal 查验](https://www.virustotal.com/gui/file/f2cfa6f6425cf3cb96e6c566e098e3dfc348c9a4bfca614088a02648fb566ff5) |
+| `Tools3000-v1.7.14-Setup.exe` | `0f8592ffbd38e0bc4e2fb8a5df2b1787a0b035b3d453d5fad315809bb8a48aaa` | [VirusTotal 查验](https://www.virustotal.com/gui/file/0f8592ffbd38e0bc4e2fb8a5df2b1787a0b035b3d453d5fad315809bb8a48aaa) |
+| `Tools3000-v1.7.14-win-x64-portable.zip` | `86a796656c3b80b1b5629210f66596516c3c31c0f68d0fd3de642ee1cddd36aa` | [VirusTotal 查验](https://www.virustotal.com/gui/file/86a796656c3b80b1b5629210f66596516c3c31c0f68d0fd3de642ee1cddd36aa) |
 
 下载后可在 PowerShell 中快速核对本地文件哈希：
 
 ```powershell
 Get-FileHash .\Tools3000-v1.7.14-Setup.exe -Algorithm SHA256
 ```
+本版本全部资产由 **GitHub Actions 官方托管云环境** 从公开源码零干预透明构建，并签发不可伪造的 **GitHub SLSA Build Provenance** 构建溯源证明，可通过 GitHub CLI 一键验真：
 
-> 如遇 Windows Defender SmartScreen 未知发布者提示，核对上述 SHA-256 与 VirusTotal 无误后点击「更多信息 -> 仍要运行」即可；安装包与便携包内均随附 `SBOM.spdx.json` 软件物料清单。
+```powershell
+gh attestation verify .\Tools3000-v1.7.14-Setup.exe -R yuan278501381/Tools3000
+```
+
+> **安全信任说明**：本版本由 GitHub Actions 云端透明构建并附带官方 SLSA 溯源证明（待 SignPath Foundation 正式代码签名证书启用后，同一条流水线将无缝叠加公网 CA 签名）。如首次运行遇 Windows Defender SmartScreen 未知发布者提示，请先通过上述 `gh attestation verify` 或 SHA-256 / VirusTotal 验真无误后点击「更多信息 -> 仍要运行」；安装包与便携包内均随附 `SBOM.spdx.json` 软件物料清单。

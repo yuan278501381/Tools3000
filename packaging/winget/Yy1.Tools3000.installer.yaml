@@ -10,7 +10,7 @@ InstallerType: inno
 Scope: machine
 UpgradeBehavior: install
 ElevationRequirement: elevationRequired
-ReleaseDate: 2026-12-22
+ReleaseDate: 2026-12-21
 AppsAndFeaturesEntries:
 - DisplayName: Tools3000
   Publisher: Yy1 (yuan278501381)
@@ -20,6 +20,6 @@ AppsAndFeaturesEntries:
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/yuan278501381/Tools3000/releases/download/v1.7.14/Tools3000-v1.7.14-Setup.exe
-  InstallerSha256: AB71E1F137A021AC8E4648043E92A48C4359ACD3FFE072D45AD528281E4521E7
+  InstallerSha256: 0F8592FFBD38E0BC4E2FB8A5DF2B1787A0B035B3D453D5FAD315809BB8A48AAA
 ManifestType: installer
 ManifestVersion: 1.10.0
