@@ -124,10 +124,14 @@ export component ClipListCard inherits Rectangle {
             || act-pin-ta.has-hover
             || act-del-ta.has-hover;
         property <bool> card-hovered: !root.is-scrolling && (card-ta.has-hover || self.inline-btn-hovered);
-        changed card-hovered => {
+        // 以 (悬停态 + 条目唯一 ID) 组合键驱动悬停预览通知：
+        // 除常规移入/移出跳变外，当虚拟滚动池同槽位因新增/置顶/筛选/删除原地换入不同条目且光标未移出时，
+        // 也能零遗漏立即重派悬停预览或清除旧浮窗。
+        property <string> hovered-item-key: self.card-hovered ? root.item.item-id : "";
+        changed hovered-item-key => {
             root.card-hover-changed(
                 root.item.index,
-                self.card-hovered,
+                self.hovered-item-key != "",
                 self.absolute-position.y + self.height / 2
             );
         }

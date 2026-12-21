@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Nicht-modales Pin-Kommentieren. Vollständige Aufnahme-Werkzeugleiste nutzen; Enter bestätigt, Esc bricht ab.",
   "Pin Note": "Pin-Notiz",
   "Used automatically as export and drag filename": "Wird automatisch als Dateiname beim Speichern und Ziehen verwendet",
-  "Edit Note (F2)": "Notiz bearbeiten (F2)"
+  "Edit Note (F2)": "Notiz bearbeiten (F2)",
+  "Group Bar: Auto-Peek": "Gruppenleiste: Bei Bedarf",
+  "Hide Top Pin Group Bar": "Obere Pin-Gruppenleiste ausblenden",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "Obere Pin-Gruppenleiste ausgeblendet. Jederzeit wieder aktivierbar unter Einstellungen > Aufnahme > Pin",
+  "Top pin group bar set to Auto-Peek": "Obere Pin-Gruppenleiste auf „Bei Bedarf“ umgestellt",
+  "Top pin group bar set to Always Visible": "Obere Pin-Gruppenleiste auf „Immer sichtbar“ umgestellt",
+  "Auto-Peek (Group Action / Top Edge)": "Bei Bedarf (Gruppenaktion / Oberer Rand)",
+  "Always Visible": "Immer sichtbar",
+  "Fine": "Fein"
 }

@@ -16,12 +16,15 @@ use std::sync::Arc;
 use gpui_kit::{
     canvas, div, img, px, rgb, Bounds, Hsla, Image, ImageFormat, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, PathBuilder, Pixels, Point, ScrollEvent, SharedString, Styled as _,
-    StyledImage as _, Window,
+    ParentElement as _, PathBuilder, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
+use gpui_kit::component::scroll::ScrollbarAxis;
+use gpui_kit::component::v_flex;
 
 use crate::i18n;
 use crate::theme_bridge::GpuiPalette;
+use crate::views::quicklook::scroll_view::{compute_tall_image_display_size, ql_scroll_frame};
 use crate::views::quicklook::types::{decode_base64_std, detect_gpui_image_format};
 
 #[inline]
@@ -363,4 +366,66 @@ where
                         .object_fit(ObjectFit::Contain),
                 ),
         )
+}
+
+/// #391 长图（纵横比 >= 2.2 的长截图/长海报）智能顶对齐滚动阅读舞台：
+/// 按视口宽度清晰展示全宽内容，右侧常驻可拖拽滚动条，滚轮自然上下浏览，Ctrl+滚轮缩放宽度。
+pub fn build_tall_image_scroll_view<FCtrlWheel>(
+    frame: &LoadedImageFrame,
+    scale: f32,
+    bg_mode: ImageBgMode,
+    stage_w: f32,
+    scroll_handle: &ScrollHandle,
+    pal: GpuiPalette,
+    on_ctrl_wheel: FCtrlWheel,
+) -> impl IntoElement
+where
+    FCtrlWheel: Fn(&ScrollEvent, &mut Window, &mut gpui_kit::App) + 'static,
+{
+    let (disp_w, disp_h) =
+        compute_tall_image_display_size(frame.width, frame.height, stage_w, scale);
+    let stage_bg = if bg_mode == ImageBgMode::Dark {
+        hex_rgb(0x111318)
+    } else if bg_mode == ImageBgMode::Light {
+        hex_rgb(0xF6F7FA)
+    } else {
+        pal.window_bg
+    };
+
+    ql_scroll_frame(
+        "ql-tall-image-scrollbar",
+        scroll_handle,
+        ScrollbarAxis::Both,
+        pal,
+        v_flex()
+            .id("ql-tall-image-scroll")
+            .size_full()
+            .overflow_scroll()
+            .track_scroll(scroll_handle)
+            .bg(stage_bg)
+            .py(px(18.0))
+            .px(px(20.0))
+            .items_center()
+            .on_scroll(on_ctrl_wheel)
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .w(px(disp_w))
+                    .h(px(disp_h))
+                    .rounded(px(6.0))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(pal.border_hairline)
+                    .shadow_md()
+                    .child(render_image_backdrop_canvas(bg_mode, pal))
+                    .child(
+                        img(frame.image.clone())
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+            ),
+    )
 }

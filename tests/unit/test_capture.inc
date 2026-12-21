@@ -11,6 +11,7 @@
 #include "capture/CaptureColorDialog.h"
 #include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/PinGroupManager.h"
+#include "capture/PinGroupBarOverlay.h"
 #include "capture/PinInputController.h"
 #include "capture/ScrollCaptureOverlay.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
@@ -12168,8 +12169,27 @@ TEST(PinGroupManagementTest, PaletteShortcutsAndEndToEndGroupFilterAutoGroupDiss
     tools3000::core::IPlugin* capturePlugin = createPlugin();
     ASSERT_NE(capturePlugin, nullptr);
 
-    // 清空临时配置中的 Screenshot / Pin Paste 覆盖项以验证出厂默认热键回退为 F1 / F3
+    // 若单测进程独立过滤运行尚未初始化配置目录，则挂载临时沙箱目录，保障 ConfigManager 真实可写落盘
     auto& cfg = tools3000::core::ConfigManager::instance();
+    std::filesystem::path sandboxCfgDir;
+    if (cfg.configFilePath().empty()) {
+        sandboxCfgDir = std::filesystem::temp_directory_path() /
+            (L"Tools3000_PinGroupCfgTest_" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code dirEc;
+        std::filesystem::create_directories(sandboxCfgDir, dirEc);
+        ASSERT_TRUE(cfg.initialize(sandboxCfgDir));
+    }
+    struct SandboxCfgDirGuard {
+        std::filesystem::path dir;
+        ~SandboxCfgDirGuard() {
+            if (!dir.empty()) {
+                std::error_code rmEc;
+                std::filesystem::remove_all(dir, rmEc);
+            }
+        }
+    } sandboxCfgGuard{sandboxCfgDir};
+
+    // 清空临时配置中的 Screenshot / Pin Paste 覆盖项以验证出厂默认热键回退为 F1 / F3
     const auto prevShot = cfg.get<std::string>("/hotkeys/Screenshot", "");
     const auto prevPinPaste = cfg.get<std::string>("/hotkeys/Pin Paste", "");
     cfg.remove("/hotkeys/Screenshot");
@@ -12244,9 +12264,33 @@ TEST(PinGroupManagementTest, PaletteShortcutsAndEndToEndGroupFilterAutoGroupDiss
     // 全部未分组且处于全部视图时，顶部导览栏保持静默隐藏
     EXPECT_FALSE(stateAfterSecond.value("groupBarVisible", true));
 
-    // 将第 2 张贴图归入第 1 组：顶部雪瓷白分组导览栏立即显现
-    const auto assigned1 = invokeRpc(955, "capture.pinGroupControl", {{"assignLatestGroup", 1}});
+    // #390 默认策略为隐藏 (off)：归组后桌面顶部不强制弹出置顶悬浮栏，避免遮挡浏览器标签页
+    const std::string savedGroupBarMode =
+        tools3000::core::ConfigManager::instance().get<std::string>("/capture/pinGroupBarMode", "");
+    struct RestoreGroupBarModeGuard {
+        std::string prev;
+        ~RestoreGroupBarModeGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            if (prev.empty()) c.remove("/capture/pinGroupBarMode");
+            else c.set("/capture/pinGroupBarMode", prev);
+        }
+    } groupBarModeGuard{savedGroupBarMode};
+    tools3000::core::ConfigManager::instance().remove("/capture/pinGroupBarMode");
+    const auto capSettings = invokeRpc(9540, "capture.getSettings", nlohmann::json::object());
+    EXPECT_EQ(capSettings.value("pinGroupBarMode", ""), "off");
+    EXPECT_TRUE(capSettings.value("copyColorAutoExit", false));
+    // 非法枚举值必须被 capture.updateSettings 拒绝
+    EXPECT_FALSE(invokeRpc(9541, "capture.updateSettings", {{"pinGroupBarMode", "bogus_mode"}}).value("success", true));
+
+    const auto assigned1Off = invokeRpc(955, "capture.pinGroupControl", {{"assignLatestGroup", 1}});
+    EXPECT_EQ(assigned1Off.value("latestGroupId", 0), 1);
+    EXPECT_FALSE(assigned1Off.value("groupBarVisible", true));
+    EXPECT_EQ(assigned1Off.value("groupBarMode", ""), "off");
+
+    // 显式切为始终置顶显示 (always) 后，顶部雪瓷白分组导览栏立即显现并完整保留原有分组控制契约
+    const auto assigned1 = invokeRpc(9552, "capture.pinGroupControl", {{"setGroupBarMode", "always"}});
     EXPECT_EQ(assigned1.value("latestGroupId", 0), 1);
+    EXPECT_EQ(assigned1.value("groupBarMode", ""), "always");
     EXPECT_TRUE(assigned1.value("groupBarVisible", false));
 
     // 一键编组剩余未分组贴图（第 1 张）：自动分配至空闲的第 2 组
@@ -12310,6 +12354,71 @@ TEST(PinGroupManagementTest, PaletteShortcutsAndEndToEndGroupFilterAutoGroupDiss
         }
     }
     EXPECT_FALSE(cleaned8.value("groupBarVisible", true));
+}
+
+TEST(PinGroupBarOverlayPolicyTest, TriStateVisibilityHotZoneAndColorCopyAutoExitContract) {
+    using namespace tools3000::capture;
+
+    // 1. #390 三态字符串解析与序列化（未知/空值 Fail-Safe 回退 Off）
+    EXPECT_EQ(PinGroupBarOverlay::parseDisplayMode("off"), PinGroupBarMode::Off);
+    EXPECT_EQ(PinGroupBarOverlay::parseDisplayMode("auto_peek"), PinGroupBarMode::AutoPeek);
+    EXPECT_EQ(PinGroupBarOverlay::parseDisplayMode("always"), PinGroupBarMode::Always);
+    EXPECT_EQ(PinGroupBarOverlay::parseDisplayMode(""), PinGroupBarMode::Off);
+    EXPECT_EQ(PinGroupBarOverlay::parseDisplayMode("legacy_invalid"), PinGroupBarMode::Off);
+    EXPECT_STREQ(PinGroupBarOverlay::displayModeToString(PinGroupBarMode::Off), "off");
+    EXPECT_STREQ(PinGroupBarOverlay::displayModeToString(PinGroupBarMode::AutoPeek), "auto_peek");
+    EXPECT_STREQ(PinGroupBarOverlay::displayModeToString(PinGroupBarMode::Always), "always");
+
+    // 2. #390 三态可见性裁决全矩阵
+    PinGroupBarVisibilityInput base{};
+    base.totalCount = 3;
+    base.hasAnyGrouped = true;
+
+    base.mode = PinGroupBarMode::Off;
+    base.peekActive = true;
+    base.cursorInTopHotZone = true;
+    EXPECT_FALSE(PinGroupBarOverlay::shouldDisplayBar(base));
+
+    base.mode = PinGroupBarMode::Always;
+    base.peekActive = false;
+    base.cursorInTopHotZone = false;
+    EXPECT_TRUE(PinGroupBarOverlay::shouldDisplayBar(base));
+    base.allHidden = true;
+    EXPECT_FALSE(PinGroupBarOverlay::shouldDisplayBar(base));
+    base.allHidden = false;
+
+    base.mode = PinGroupBarMode::AutoPeek;
+    EXPECT_FALSE(PinGroupBarOverlay::shouldDisplayBar(base));
+    base.peekActive = true;
+    EXPECT_TRUE(PinGroupBarOverlay::shouldDisplayBar(base));
+    base.peekActive = false;
+    base.cursorInTopHotZone = true;
+    EXPECT_TRUE(PinGroupBarOverlay::shouldDisplayBar(base));
+    base.cursorInTopHotZone = false;
+    base.cursorOverBar = true;
+    EXPECT_TRUE(PinGroupBarOverlay::shouldDisplayBar(base));
+    base.cursorOverBar = false;
+    base.transientInteractionActive = true;
+    EXPECT_TRUE(PinGroupBarOverlay::shouldDisplayBar(base));
+
+    // 无任何已分组贴图且处于全部视图时，任何模式都不显示
+    base.hasAnyGrouped = false;
+    base.activeFilter = PinGroupConstants::kFilterAllGroups;
+    base.mode = PinGroupBarMode::Always;
+    EXPECT_FALSE(PinGroupBarOverlay::shouldDisplayBar(base));
+
+    // 3. #390 屏幕顶部中央热区几何（1920x1040 工作区，避开左右两侧浏览器标签页与窗口关闭按钮）
+    const RECT work{0, 0, 1920, 1040};
+    EXPECT_TRUE(PinGroupBarOverlay::isCursorInTopPeekHotZone(POINT{960, 2}, work, 1.0f));
+    EXPECT_FALSE(PinGroupBarOverlay::isCursorInTopPeekHotZone(POINT{960, 40}, work, 1.0f));
+    EXPECT_FALSE(PinGroupBarOverlay::isCursorInTopPeekHotZone(POINT{120, 2}, work, 1.0f));
+    EXPECT_FALSE(PinGroupBarOverlay::isCursorInTopPeekHotZone(POINT{1880, 2}, work, 1.0f));
+
+    // 4. #392 截图按 C 复制色值后自动退出纯策略
+    EXPECT_TRUE(CaptureShortcutPolicy::shouldAutoExitAfterColorCopy(true, false, true));
+    EXPECT_FALSE(CaptureShortcutPolicy::shouldAutoExitAfterColorCopy(true, true, true));   // 已拉选区标注态按 C 吸取画笔色，不退出
+    EXPECT_FALSE(CaptureShortcutPolicy::shouldAutoExitAfterColorCopy(false, false, true)); // 用户关闭自动退出
+    EXPECT_FALSE(CaptureShortcutPolicy::shouldAutoExitAfterColorCopy(true, false, false)); // 录屏框选模式不误退
 }
 TEST(CaptureToolbarLayoutTest, DualContrastCornerRadiusStepperAndVectorIconContract) {
     using namespace tools3000::capture;
@@ -15253,8 +15362,8 @@ TEST(CaptureBatch2InteractionUpgradeTest, FourEdgeKeyboardResizeAndPinHudGridAnd
         EXPECT_FALSE(initState.value("lastRenderedPixelGrid", true));
         EXPECT_FALSE(initState.value("lastRenderedOcrBadge", true));
 
-        // 连续滚轮放大 12 档 (1.12^12 ~= 3.90x >= 3.0x)：验证 120Hz 对数空间指数阻尼无级平滑起手，
-        // 驱动动画定时器收敛至目标倍率后激活高倍像素网格线与百分比 HUD 胶囊
+        // 连续滚轮放大 12 档 (1.10^12 ~= 3.138x >= 3.0x)：验证 120Hz 对数空间指数阻尼无级平滑起手，
+        // 驱动动画定时器收敛至目标倍率后激活高倍像素网格线与百分比 HUD 胶囊 (#393)
         for (int step = 0; step < 12; ++step) {
             SendMessageW(pinHwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
         }
@@ -15267,16 +15376,16 @@ TEST(CaptureBatch2InteractionUpgradeTest, FourEdgeKeyboardResizeAndPinHudGridAnd
             Sleep(12);
             SendMessageW(pinHwnd, WM_TIMER, 4 /* PinWindow::kTimerIdZoomAnim */, 0);
             const auto probe = inspectPin(2054 + tick, nlohmann::json::object());
-            if (probe.value("scale", 0.0f) >= 3.8955f) {
+            if (probe.value("scale", 0.0f) >= 3.138f) {
                 break;
             }
         }
         const auto zoomState = inspectPin(2120, {{"forceRender", true}});
         ASSERT_TRUE(zoomState.value("success", false));
         EXPECT_GE(zoomState.value("scale", 0.0f), 3.0f);
-        EXPECT_NEAR(zoomState.value("scale", 0.0f), 3.896f, 0.02f);
+        EXPECT_NEAR(zoomState.value("scale", 0.0f), 3.1384f, 0.02f);
         EXPECT_TRUE(zoomState.value("lastRenderedPixelGrid", false));
-        EXPECT_EQ(zoomState.value("activeHudBadgeText", std::string{}), "390%");
+        EXPECT_EQ(zoomState.value("activeHudBadgeText", std::string{}), "314%");
 
         // Ctrl + 滚轮微调不透明度 (100% -> 95%)，激活不透明度百分比 HUD 胶囊
         SendMessageW(pinHwnd, WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, -WHEEL_DELTA), 0);
@@ -29210,4 +29319,99 @@ TEST(CaptureModelessPinEditDirtyRectTest, DirtyRectUnionsPanelsPrevFrameAndOffse
     EXPECT_EQ(px[0], 44);
     EXPECT_EQ(px[1], 128);
     EXPECT_EQ(px[2], 222);
+}
+
+TEST(PinZoomPolicyTest, FineAltWheelSnap100KeyboardFineZoomOpacityAndAdaptiveHud) {
+    using namespace tools3000::capture;
+
+    // 1. 普通滚轮：规整 10% 几何步进
+    const auto normalUp = PinZoomPolicy::computePinWheelZoomTarget(1.0, 120, false, 800, 600);
+    EXPECT_NEAR(normalUp.targetScale, 1.10, 1e-6);
+    EXPECT_FALSE(normalUp.fineMode);
+    EXPECT_FALSE(normalUp.snappedTo100);
+
+    const auto normalDown = PinZoomPolicy::computePinWheelZoomTarget(1.0, -120, false, 800, 600);
+    EXPECT_NEAR(normalDown.targetScale, 1.0 / 1.10, 1e-6);
+    EXPECT_FALSE(normalDown.snappedTo100);
+
+    // 2. Alt + 滚轮：精准 ±1% 细微缩放，非整分比自动对齐到干净整数百分比 (#393)
+    const auto fineUpFrom100 = PinZoomPolicy::computePinWheelZoomTarget(1.0, 120, true, 800, 600);
+    EXPECT_NEAR(fineUpFrom100.targetScale, 1.01, 1e-6);
+    EXPECT_TRUE(fineUpFrom100.fineMode);
+
+    const auto fineDownFrom100 = PinZoomPolicy::computePinWheelZoomTarget(1.0, -120, true, 800, 600);
+    EXPECT_NEAR(fineDownFrom100.targetScale, 0.99, 1e-6);
+
+    const auto fineAlignUp = PinZoomPolicy::computePinWheelZoomTarget(1.034, 120, true, 800, 600);
+    EXPECT_NEAR(fineAlignUp.targetScale, 1.04, 1e-6);
+    const auto fineAlignDown = PinZoomPolicy::computePinWheelZoomTarget(1.034, -120, true, 800, 600);
+    EXPECT_NEAR(fineAlignDown.targetScale, 1.03, 1e-6);
+
+    // 3. 极小图保底每满格至少变化 ±1px（如 40x30 图，1% 仅 0.4px -> 自动保底 1/40 = 2.5%）
+    const auto tinyFineUp = PinZoomPolicy::computePinWheelZoomTarget(1.0, 120, true, 40, 30);
+    EXPECT_NEAR(tinyFineUp.targetScale, 1.025, 1e-6);
+    EXPECT_GE(std::llround(40.0 * tinyFineUp.targetScale), 41);
+
+    // 4. 高精度触控板/无极滚轮亚刻度 (delta=60 = 0.5 格) 平滑响应
+    const auto subNotchFine = PinZoomPolicy::computePinWheelZoomTarget(1.0, 60, true, 800, 600);
+    EXPECT_NEAR(subNotchFine.targetScale, 1.005, 1e-6);
+
+    // 5. 双向跨越 100% 自动磁吸回正，已处于 100% 时下一次滚动绝不卡滞
+    const auto snapFromBelow = PinZoomPolicy::computePinWheelZoomTarget(0.95, 120, false, 800, 600);
+    EXPECT_NEAR(snapFromBelow.targetScale, 1.0, 1e-6);
+    EXPECT_TRUE(snapFromBelow.snappedTo100);
+
+    const auto snapFromAbove = PinZoomPolicy::computePinWheelZoomTarget(1.06, -120, false, 800, 600);
+    EXPECT_NEAR(snapFromAbove.targetScale, 1.0, 1e-6);
+    EXPECT_TRUE(snapFromAbove.snappedTo100);
+
+    const auto leave100Up = PinZoomPolicy::computePinWheelZoomTarget(1.0, 120, false, 800, 600);
+    EXPECT_GT(leave100Up.targetScale, 1.05);
+    EXPECT_FALSE(leave100Up.snappedTo100);
+
+    // 6. 键盘 Alt + '+'/'-' 解析为精细缩放，普通 '+'/'-' 为常规 10% 缩放
+    const auto keyAltPlus = PinInputController::resolveKeyDown(VK_OEM_PLUS, false, false, true);
+    EXPECT_EQ(keyAltPlus.action, PinShortcutAction::ZoomIn);
+    EXPECT_TRUE(keyAltPlus.fineZoom);
+
+    const auto keyAltMinus = PinInputController::resolveKeyDown(VK_OEM_MINUS, false, false, true);
+    EXPECT_EQ(keyAltMinus.action, PinShortcutAction::ZoomOut);
+    EXPECT_TRUE(keyAltMinus.fineZoom);
+
+    const auto keyPlainPlus = PinInputController::resolveKeyDown(VK_OEM_PLUS, false, false, false);
+    EXPECT_EQ(keyPlainPlus.action, PinShortcutAction::ZoomIn);
+    EXPECT_FALSE(keyPlainPlus.fineZoom);
+
+    const auto keyFineRes = PinZoomPolicy::computePinKeyZoomTarget(1.0, true, keyAltPlus.fineZoom, 800, 600);
+    EXPECT_NEAR(keyFineRes.targetScale, 1.01, 1e-6);
+    EXPECT_TRUE(keyFineRes.fineMode);
+
+    // 7. Ctrl/Shift + 滚轮 (5%) 与 Ctrl/Shift + Alt + 滚轮 (1%) 精细透明度
+    EXPECT_NEAR(PinZoomPolicy::computePinWheelOpacityTarget(0.80f, -120, false), 0.75f, 1e-4f);
+    EXPECT_NEAR(PinZoomPolicy::computePinWheelOpacityTarget(0.80f, -120, true), 0.79f, 1e-4f);
+    EXPECT_NEAR(PinZoomPolicy::computePinWheelOpacityTarget(0.10f, -120, true), 0.10f, 1e-4f);
+    EXPECT_NEAR(PinZoomPolicy::computePinWheelOpacityTarget(1.00f, 120, true), 1.00f, 1e-4f);
+
+    // 8. 自适应宽度 HUD 胶囊格式化：宽图带像素尺寸、窄图自动降级防裁切
+    EXPECT_EQ(
+        PinZoomPolicy::formatPinZoomHudText(1.10, 800, 600, false, 880.0f, 1.0f, L"微调"),
+        L"110% \u00B7 880\u00D7660");
+    EXPECT_EQ(
+        PinZoomPolicy::formatPinZoomHudText(1.01, 800, 600, true, 808.0f, 1.0f, L"微调"),
+        L"微调 101% \u00B7 808\u00D7606");
+    EXPECT_EQ(
+        PinZoomPolicy::formatPinZoomHudText(1.01, 800, 600, true, 808.0f, 1.0f, L"Fine"),
+        L"Fine 101% \u00B7 808\u00D7606");
+    EXPECT_EQ(
+        PinZoomPolicy::formatPinZoomHudText(1.01, 800, 600, true, 120.0f, 1.0f, L"微调"),
+        L"微调 101%");
+    EXPECT_EQ(
+        PinZoomPolicy::formatPinZoomHudText(1.01, 800, 600, true, 72.0f, 1.0f, L"微调"),
+        L"101%");
+    EXPECT_EQ(
+        PinZoomPolicy::formatPinOpacityHudText(0.84f, true, 300.0f, 1.0f, L"Fine"),
+        L"Fine 84%");
+    EXPECT_EQ(
+        PinZoomPolicy::formatPinOpacityHudText(0.85f, false, 300.0f, 1.0f, L"Fine"),
+        L"85%");
 }

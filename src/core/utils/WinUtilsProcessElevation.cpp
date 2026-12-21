@@ -1226,6 +1226,81 @@ WinUtils::AuthenticodeVerifyDiagnostics WinUtils::verifyTrustedOrMatchingAuthent
     return diag;
 }
 
+WinUtils::AuthenticodePolicyInspection WinUtils::inspectAuthenticodeForUpdatePolicy(
+    const std::filesystem::path& filePath,
+    const std::filesystem::path& referenceHostPath) {
+    AuthenticodePolicyInspection out{};
+
+    // 1. 探测当前运行宿主（或指定参考宿主）Authenticode 信任等级
+    const std::filesystem::path hostPath =
+        referenceHostPath.empty() ? currentModuleExecutablePath() : referenceHostPath;
+    std::string hostSignerSha256;
+    if (!hostPath.empty()) {
+        const LONG hostStatus = verifyAuthenticodeTrustStatus(hostPath);
+        out.hostStatus = hostStatus;
+        if (hostStatus == ERROR_SUCCESS) {
+            out.hostTier = 2;  // PublicCaTrusted
+            const auto hostInfo = inspectEmbeddedAuthenticode(hostPath, /*verifyPeDigest=*/false);
+            out.hostThumbPrefix = thumbPrefix8(hostInfo.signerSha256);
+        } else if (isUntrustedRootOnlyTrustStatus(hostStatus)) {
+            const auto hostInfo = inspectEmbeddedAuthenticode(hostPath, /*verifyPeDigest=*/true);
+            out.hostThumbPrefix = thumbPrefix8(hostInfo.signerSha256);
+            if (hostInfo.pkcs7SignatureValid && hostInfo.peDigestValid && hostInfo.signerSha256.size() == 64) {
+                out.hostTier = 1;  // SelfSigned
+                hostSignerSha256 = hostInfo.signerSha256;
+            }
+        }
+    }
+
+    // 2. 探测目标 .exe 文件 Authenticode 状态
+    const LONG targetStatus = verifyAuthenticodeTrustStatus(filePath);
+    out.targetStatus = targetStatus;
+    if (targetStatus == ERROR_SUCCESS) {
+        const auto targetInfo = inspectEmbeddedAuthenticode(filePath, /*verifyPeDigest=*/false);
+        out.targetThumbPrefix = thumbPrefix8(targetInfo.signerSha256);
+        out.targetState = 4;  // PublicCaTrusted
+        out.reason = "trusted_ca";
+        return out;
+    }
+
+    if (static_cast<DWORD>(targetStatus) == static_cast<DWORD>(TRUST_E_NOSIGNATURE)) {
+        out.targetState = 1;  // Unsigned
+        out.reason = "target_no_signature";
+        return out;
+    }
+
+    if (!isUntrustedRootOnlyTrustStatus(targetStatus)) {
+        const auto targetInfo = inspectEmbeddedAuthenticode(filePath, /*verifyPeDigest=*/false);
+        out.targetThumbPrefix = thumbPrefix8(targetInfo.signerSha256);
+        out.targetState = 5;  // TamperedOrInvalid (BAD_DIGEST / REVOKED / EXPIRED / EXPLICIT_DISTRUST)
+        out.reason = describeRejectedTrustStatus("target_", targetStatus);
+        return out;
+    }
+
+    // 根证书未被系统信任：独立复核 PKCS#7 与 PE 内容摘要完整性
+    const auto targetInfo = inspectEmbeddedAuthenticode(filePath, /*verifyPeDigest=*/true);
+    out.targetThumbPrefix = thumbPrefix8(targetInfo.signerSha256);
+    if (!targetInfo.pkcs7SignatureValid || !targetInfo.peDigestValid ||
+        targetInfo.signerSha256.size() != 64) {
+        out.targetState = 5;  // TamperedOrInvalid
+        out.reason = "target_" + (targetInfo.failReason.empty() ? std::string("signature_invalid") : targetInfo.failReason);
+        return out;
+    }
+
+    if (out.hostTier == 1 && !hostSignerSha256.empty() &&
+        constantTimeAsciiEqual(targetInfo.signerSha256, hostSignerSha256)) {
+        out.targetState = 2;  // SelfSignedMatchedHost
+        out.reason = "matched_host_signer";
+        return out;
+    }
+
+    out.targetState = 3;  // SelfSignedMismatch
+    out.reason = (out.hostTier == 2)
+        ? "host_trusted_downgrade_blocked"
+        : ((out.hostTier == 0) ? "host_no_signature" : "signer_mismatch");
+    return out;
+}
+
 bool WinUtils::hasTrustedOrMatchingAuthenticodeSignature(
     const std::filesystem::path& filePath,
     const std::filesystem::path& referenceHostPath) {

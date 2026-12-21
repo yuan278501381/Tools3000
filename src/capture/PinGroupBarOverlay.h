@@ -20,16 +20,110 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace tools3000::capture {
 
+/// 顶部贴图分组导览栏显示策略（#390 架构级防遮挡三态）
+enum class PinGroupBarMode : int {
+    Off = 0,       ///< 隐藏（默认）：零顶部常驻遮挡，仍可通过贴图右键菜单/快捷键管理分组
+    AutoPeek = 1,  ///< 按需浮现：切换/编组时短暂浮现，或鼠标触碰屏幕顶部中央热区时自动浮现
+    Always = 2     ///< 始终置顶：存在已分组贴图或按组过滤时持续置顶显示
+};
+
+/// 顶部贴图分组导览栏可见性纯策略输入（无 Win32 状态依赖，便于单测全矩阵覆盖）
+struct PinGroupBarVisibilityInput {
+    PinGroupBarMode mode = PinGroupBarMode::Off;
+    bool allHidden = false;
+    size_t totalCount = 0;
+    bool hasAnyGrouped = false;
+    int activeFilter = PinGroupConstants::kFilterAllGroups;
+    bool transientInteractionActive = false;
+    bool cursorOverBar = false;
+    bool cursorInTopHotZone = false;
+    bool peekActive = false;
+};
+
 class PinGroupBarOverlay {
 public:
     static PinGroupBarOverlay& instance();
+
+    /// 纯策略：解析配置字符串为导览栏显示模式（未知值回退 Off，保障默认零遮挡）
+    static PinGroupBarMode parseDisplayMode(std::string_view raw) noexcept {
+        if (raw == "always") {
+            return PinGroupBarMode::Always;
+        }
+        if (raw == "auto_peek") {
+            return PinGroupBarMode::AutoPeek;
+        }
+        return PinGroupBarMode::Off;
+    }
+
+    /// 纯策略：将显示模式序列化为配置字符串 ("off" | "auto_peek" | "always")
+    static const char* displayModeToString(PinGroupBarMode mode) noexcept {
+        switch (mode) {
+            case PinGroupBarMode::AutoPeek: return "auto_peek";
+            case PinGroupBarMode::Always: return "always";
+            case PinGroupBarMode::Off:
+            default: return "off";
+        }
+    }
+
+    /// 从 ConfigManager 读取当前配置的显示模式（默认 Off）
+    static PinGroupBarMode loadConfiguredDisplayMode();
+
+    /// 纯策略：判定当前状态组合下顶部导览栏是否应可见
+    static bool shouldDisplayBar(const PinGroupBarVisibilityInput& input) noexcept {
+        if (input.allHidden || input.totalCount == 0) {
+            return false;
+        }
+        const bool eligible = input.hasAnyGrouped ||
+                              input.activeFilter != PinGroupConstants::kFilterAllGroups;
+        if (!eligible) {
+            return false;
+        }
+        switch (input.mode) {
+            case PinGroupBarMode::Always:
+                return true;
+            case PinGroupBarMode::AutoPeek:
+                return input.transientInteractionActive ||
+                       input.cursorOverBar ||
+                       input.cursorInTopHotZone ||
+                       input.peekActive;
+            case PinGroupBarMode::Off:
+            default:
+                return false;
+        }
+    }
+
+    /// 纯策略：判定屏幕坐标是否命中显示器工作区顶部中央按需浮现热区
+    static bool isCursorInTopPeekHotZone(POINT screenPt, const RECT& workArea, float dpiScale) noexcept {
+        const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+        const LONG workW = workArea.right - workArea.left;
+        const LONG workH = workArea.bottom - workArea.top;
+        if (workW <= 0 || workH <= 0) {
+            return false;
+        }
+        const LONG zoneH = (std::max)(static_cast<LONG>(6), static_cast<LONG>(std::lround(10.0f * safeScale)));
+        if (screenPt.y < workArea.top || screenPt.y > workArea.top + zoneH) {
+            return false;
+        }
+        const LONG desiredW = static_cast<LONG>(std::lround(static_cast<float>(workW) * 0.42f));
+        const LONG minW = static_cast<LONG>(std::lround(280.0f * safeScale));
+        const LONG maxW = static_cast<LONG>(std::lround(640.0f * safeScale));
+        const LONG zoneW = (std::min)(workW, std::clamp(desiredW, minW, maxW));
+        const LONG zoneLeft = workArea.left + (workW - zoneW) / 2;
+        const LONG zoneRight = zoneLeft + zoneW;
+        return screenPt.x >= zoneLeft && screenPt.x <= zoneRight;
+    }
+
+    /// 触发按需浮现（仅在 AutoPeek 模式下短暂展开导览栏，默认 2600ms）
+    void triggerTransientPeek(uint32_t durationMs = 2600);
 
     /// 根据当前所有贴图的分组统计与激活过滤态同步更新或隐藏顶部导览栏
     void refresh(size_t totalCount,
@@ -102,6 +196,12 @@ private:
     void rebuildAndRender(int retryDepth = 0);
     void handleChipClick(const BarChip& chip);
     void handleGroupContextMenu(int groupId, POINT screenPt);
+    void handleBarContextMenu(POINT screenPt);
+    void applyDisplayModeFromUi(PinGroupBarMode mode);
+    void syncAutoPeekTimer(bool shouldRun) noexcept;
+    void handleAutoPeekTimerTick();
+    bool hasEligibleGroupData() const noexcept;
+    void hideBarPreservingState() noexcept;
 
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK editPopupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -128,6 +228,10 @@ private:
     std::array<size_t, PinGroupConstants::kMaxGroupId + 1> m_groupCounts{};
     std::array<bool, PinGroupConstants::kMaxGroupId + 1> m_createdGroups{};
     int m_activeFilter = PinGroupConstants::kFilterAllGroups;
+    bool m_allHidden = false;
+    PinGroupBarMode m_displayMode = PinGroupBarMode::Off;
+    ULONGLONG m_peekUntilTick = 0;
+    bool m_autoPeekTimerActive = false;
     int m_hoveredChipIndex = -1;
     std::vector<BarChip> m_chips;
 
