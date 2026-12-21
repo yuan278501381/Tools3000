@@ -146,7 +146,7 @@ class PinSessionStore {
 public:
     static constexpr int kSchemaVersion = 1;
     static constexpr size_t kMaxPersistedPins = 50;
-    static constexpr uint32_t kDebounceDelayMs = 600;
+    static constexpr uint32_t kDebounceDelayMs = 1800;
     static constexpr uint64_t kMaxMediaFileBytes = 64ULL * 1024ULL * 1024ULL; // 64 MiB
 
     static PinSessionStore& instance();

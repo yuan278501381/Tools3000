@@ -499,7 +499,9 @@ void PinWindow::render() {
                 if (!alreadySelected) {
                     const auto& hovBlk = m_ocrBlocks[static_cast<size_t>(m_hoveredBlockIndex)];
                     const auto& b = hovBlk.origBox;
-                    const bool explicitMode = m_textSelectionMode || ((GetKeyState(VK_MENU) & 0x8000) != 0);
+                    // 单纯按住 Alt 悬停贴图用于 Alt+滚轮精细缩放，仅在显式选字模式或已拖拽选字中才增强行高亮 (#393)
+                    const bool explicitMode =
+                        m_textSelectionMode || (m_isSelectingText && ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0));
 
                     if (hovBlk.alignedRowId >= 0) {
                         int rowMinX = b.x;

@@ -5626,3 +5626,60 @@
    - 全局快捷键 `"Convert Chinese Script"` 严格默认留空 `""` 绝不与 `Alt+Shift+X` 静默原位翻译冲突，允许用户自由绑定并随个人配置与 `.t3kpack v2` 持久化；同步接入 `BuiltinCommand::ConvertChineseScript` (#58)、`ActionPipelineEngine`（`zh_convert` / `preset.zh_convert_replace`）、Core RPC `translate.convertChineseScript`、`Alt+X` 浮窗简繁模式（拆至 `QuickTranslateZhConvertHelper` 严守 2500 行棘轮）、GPUI 独立翻译工作台与 `OcrResultWindow`。
 3. **IM 异步剪贴板防错贴统一底座 (`WinUtils::isLateClipboardProcessName`, `InPlaceTextReplacer`)**:
    - 统一识别微信 (`wechat.exe`/`weixin.exe`/`wechatappex.exe`)、企微 (`wxwork.exe`)、QQ/TIM、钉钉、飞书/Lark：选区抓取放宽至 600ms + 300ms 分步写入重试，`Ctrl+V` 后剪贴板保持时长按进程策略分流（IM 1000ms，常规 200ms），浮窗「替换原文」粘贴前强制 `selectionStillMatches` 复核防失焦重复插入。
+
+
+---
+
+## 2026-12-20 ~ 2026-12-21 `v1.7.9 ~ v1.7.13` 架构跃迁、云端透明发版体系与核心控制点（同步自会话 `b5023361`）
+
+> **当前基线**：截至 2026-12-21，`main` 位于 `0e6a00f4`（与 `origin/main` 同步），正式公网版本已发布至 **`v1.7.13`**（经由 `v1.7.9 -> v1.7.10 -> v1.7.11 -> v1.7.12 -> v1.7.13` 连续演进）。
+
+### 1. 云端透明构建、Ed25519 验签与 4 槽零 PII 隐私统计体系 (`v1.7.12 ~ v1.7.13`)
+1. **统一云端发版流水线 (`.github/workflows/release.yml`, `v1.7.12` 起启用)**：
+   - 支持 4 档策略无缝复用同一条流水线：`github-attestation`（默认：GitHub-Hosted Runner 透明构建 + 全量门禁 + 官方 Ed25519 发布清单签名 `SHA256SUMS.txt.sig` + GitHub SLSA Build Provenance + 3 步草稿不可变 Release）、`bridge-self-sign`（一次性过渡桥）、`release-signing`（SignPath / Azure 公网 CA 证书就绪后一键切换并叠加 `-RequirePublicTrust`）、`test-signing`（禁发公网）。
+   - **云发版暗坑**：`gh api` 返回 404 时可能残留退出码导致步骤误失败（`f6d1bbb1` 已修）；回写校验和与包管理器清单推送前需兼容构建期脏工作区（`4fab177f` 已修）。
+2. **官方 Ed25519 更新验签与单调防降级信任棘轮 (`#389`, `v1.7.13`)**：
+   - 应用内升级采用「官方 Ed25519 签名清单 `SHA256SUMS.txt.sig` + 目标 SHA-256」与 OS Authenticode 正交双轨，强制单调信任棘轮（未来公网 CA 签名永不降级），并具备确定性失败熔断（不反复重下、不静默回退旧缓存包）。
+   - **线上镜像白名单暗坑**：新增 `SHA256SUMS.txt.sig` 后必须同步放行 `infra/update-worker`（`dl.tools3000.org` 白名单与回源清单，已由 `e268adfa` 修复并补 `worker.test.mjs` 回归）。
+   - **存量旧安装版一次性过渡说明**：`v1.7.4 ~ v1.7.12` 标准安装版（`.exe`）用户因旧客户端未内置 Ed25519 验签，升至 `v1.7.13` 需手动下载 `Setup.exe` 覆盖安装一次（100% 保留配置，后续永久恢复应用内一键升级；便携版与 Scoop 不受影响）。已在 GitHub `v1.7.13` Release 顶部与 `docs/site/index.html` 置顶双语公告（`db4e46ee`）。
+3. **4 槽物理隔离零 PII 匿名改进统计 (`infra/update-worker/src/index.js`, `v1.7.13`)**：
+   - 严守零 IP 读取/存储、零日志、零 Cookie、零设备 ID；物理隔离为 4 个互不关联低熵槽：`/v1/latest`、`/v1/env`、`/v1/mod`（`c=5` 扩展至 40 项细分功能月活）、`/v1/pref`（偏好粗桶 + Top-20 Windows 区域粗桶），并在 `设置 -> 通用` 提供 2×2 实时透明预览。
+
+### 2. 文件搜索、增量侧车存储与无盘符挂载卷架构 (`v1.7.9 ~ v1.7.13`)
+1. **根治大库写放大 (`#372`, `v1.7.10`)**：搜索服务保持主快照 `Tools3000.db` 只读零拷贝映射，运行期仅将增量变更写入轻量侧车 `Tools3000.db.delta`（几十 KB ~ 几 MB，带双重校验防断电损坏）；整库整理周期按体积自适应拉长（`>=300 MB` 达 12 小时）并实时感知 NTFS USN 窗口防重启重扫。
+2. **两级惰性唤醒 + 严守 `DEMAND_START` (`v1.7.12`)**：空输入设为「快捷启动页」或关闭文件/文件夹检索类别时，呼出搜索 0ms 本地直出且不拉起 `Tools3000_Service.exe`；仅在切文件标签、输入文件语法或点击底栏「按需启动」胶囊时按需唤醒。
+3. **原生无盘符 NTFS 目录挂载卷索引 (`#401`, `v1.7.13`)**：搜索服务从 26 盘符位掩码升级为 `FindFirstVolumeW` + `GetVolumePathNamesForVolumeNameW`，通过 128-bit Volume GUID 持久化快照，自动索引仅挂载在空目录的本地固定卷（有盘符+挂载点共存时仅按盘符索引一次防重）。
+4. **快捷方式独立第 7 类、快捷启动台、排除扩展名与 `Win+S` 接管 (`#318`, `#342`, `#215`, `#181`, `#278`, `#396`)**：
+   - 修复空输入页冷启/重建回退全盘列表竞态（`#318`）；新增桌面 `.lnk`/`.url`/`.appref-ms` 独立分类、`常用固定项`（支持提权 UIPI 拖入与自定义分类排序）、排除指定文件/扩展名（`*.tmp`/`*.log` 等 7 预设）；
+   - 资源管理器直接打字直搜默认关闭以保护原生首字母定位（`#278`）；新增独立「接管 `Win+S`」开关（默认关闭，带 `Win` 修饰符热键走底层钩子抑制开始菜单误弹，`#396`）；修复「× 清空」无响应并去重 GPUI 通配 IPC 广播消除 8 倍冗余风暴。
+
+### 3. 截屏、录屏、贴图与视觉渲染体系 (`v1.7.9 ~ v1.7.13`)
+1. **截屏交付可靠性、焦点破带与双主题真毛玻璃 (`#370`, `#366`, `#376`, `#377`, `v1.7.9 ~ v1.7.11`)**：
+   - 截图确认走「剪贴板优先交付 + 线程常驻隐藏所有者窗口 + 立刻归还焦点 + 后台自愈重试」，根治「历史有图但 `Ctrl+V` 贴空」；
+   - 修复 Win11 开始菜单展开态抢焦与置顶失败（`#370`）；截屏/录屏/长截图/贴图/快捷键编辑弹窗全系升级为双主题真毛玻璃折射体系，文字标注默认采用「白字黑描边 · 高反差」；屏幕画布新增「文本备注」（`7`/`T` + 动态 IME 门控，`#376`）；序号隐藏数字改为纯色无边无阴影并下探至 `0.20x`（`NumberBadgeMetrics.h`, `#366`）。
+2. **贴图非模态二次标注、圆角折叠方砖、备注字幕条与 1% 精细缩放 (`#155`, `#368`, `#390`, `#393`, `v1.7.10 ~ v1.7.13`)**：
+   - 双击折叠升级为原地 `56x56 DIP` 圆角缩略图方砖并立即冷压大图释显存（`#368`）；二次标注改为透明分层非模态画布 100% 复用 F1 工具栏与 `MarkupEngine`（零全屏暗幕、外部点击穿透、`Alt+左键` 拖移，`#155`）；备注弹窗升级为 Direct2D 微晶风并将展示字幕移至贴图正下方；顶部贴图分组导览栏默认隐藏（`#390`）；新增 `Alt+滚轮` 1% 精准缩放（`#393`，**待复核实机手感，见下方未闭环项**）。
+3. **4 模式长截图/2D 全向拼接、原生拼图工作台与作用域快捷键仲裁 (`#383`, `#348`, `#162`, `v1.7.12`)**：
+   - 解除横向长截图与 `Ctrl` 拼图冲突（`Alt+点击` 横向、`Shift+点击` 2D 全向），重写 2D 拼接抗吸顶栏/悬浮按钮；新增原生 Direct2D 拼图工作台（120FPS 磁吸拖拽）；新增 `ShortcutScopeArbiter` 彻底隔离局部动作快捷键（如 `F3`）与全局热键的误报冲突；截屏未框选态按 `C` 取色默认自动退出（`#392`）。
+4. **录屏编码单候选熔断缓存与息屏防 `dwm.exe` 满载 (`#364`, `#367`, `v1.7.9`)**：
+   - `RecordEncoderPolicy.h` 统一候选与 DXGI 厂商剪枝，共享内存心跳槽对超时单候选持久化熔断 7 天；
+   - `gpui_host/src/power_monitor.rs` 与主进程 `main.cpp` 均订阅 `GUID_CONSOLE_DISPLAY_STATE`，息屏即刻挂起可见窗合成、销毁隐藏 SwapChain 或优雅退场，全内存策略杜绝息屏 `dwm.exe` 单核满载。
+5. **96 DPI 低分屏字体锐度与 ClearType 解锁 (`#379`, `v1.7.12`)**：
+   - 等效缩放 `<= 105%` 自动优先使用 TrueType Hinting 系统字体（`Microsoft YaHei UI` / `Microsoft JhengHei UI`），实底不透明材质切为 `WindowBackgroundAppearance::Opaque` 解锁 DirectWrite 3x ClearType 次像素抗锯齿。
+
+### 4. 剪贴板、OCR、翻译、触发角、文本扩展、QuickLook 与待办 (`v1.7.10 ~ v1.7.13`)
+1. **剪贴板双层去重、虚拟防闪池与 7 天回收站 (`#374`, `#400`)**：归一化指纹 + `650ms` 清洗工具连写合并（`#374`）；无闪虚拟插槽池 + `Alt+V` 后 `F2` 零延迟备注 + 视口自适应大图预览（修复右键后悬停锁死）；新增软删除回收站（7 天/100 条 + 5 秒底部 Undo 条 + `Ctrl+Z` 一键恢复，`#400`）。
+2. **OCR 首次内存削峰 (`v1.7.10`)**：DirectML 硬件探针持久化缓存 + 新会话编译后 2 秒主动释放 ~1 GB 瞬态堆内存；纯截图 0 OCR、贴图 1.2s 粘贴保护窗、异步写剪贴板校验序列号防覆盖新截图。
+3. **独立翻译工作台并发快显 & 8 热区触发角 (`#382`, `#385`, `#359`, `#360`, `#399`)**：修复自定义引擎编辑后被还原默认 3 家的缺陷并升级逐引擎并发流式上屏；触发角扩展为 4 角 + 4 边 × 6 交互 × 多屏三态（无焦点微光边条不抢全屏焦点），存盘改为整节原子替换根治删除默认规则重启复活（`#399`）。
+4. **文本扩展、QuickLook、待办与窗口管理 (`#395`, `#391`, `#287`, `#371`, `#164`)**：文本扩展同步吞 `Tab`/`Enter` 按下及配对松键分阶段投递（`#395`）；QuickLook 全 14 类预览补齐常驻微晶滚动条与长图顶对齐阅读（`#391`）；待办落地离线 NLP + 大模型双引擎与任务/步骤级 AI 协同记账本（`t3k todo report`，`#287`）、双分割线拉伸并修复微软 To Do `position DESC` 导入顺序；合入社区 PR `#371`（内置 `Grid` 升为 2×2）；电影放大镜支持 `Alt+左键` 瞬态画圈（`#164`）；新增免登录「我的反馈」应用内进度追踪。
+
+### 5. Issue `#393` 桌面贴图 `Alt+滚轮` 1% 精准缩放 6 层重构与分支清理（2026-12-21 `fix/pin-fine-zoom-ux`）
+- **实机根因与 6 层世界级修复**：
+  1. **零抢焦 + 跨进程异步物理修饰键**：移除 `PinWindow::handleMouseWheel` 入口 `focusWindowPreserveZOrder()`，改用 `PinZoomPolicy::queryAsyncPinWheelModifiers`（`GetAsyncKeyState(VK_MENU/VK_LMENU/VK_RMENU/VK_CONTROL/VK_SHIFT)`），彻底根治贴图非焦点悬停时 `GetKeyState(VK_MENU)` 恒为 0 导致 `Alt+滚轮` 退化为 10% 的问题；
+  2. **双保险 Alt 菜单/KeyTips 抑制**：`PinWindow` 消费 `Alt+滚轮` 时注入带 `"T3KB"` 签名的无害未分配虚键 `0xE8` 脉冲（被 `KeyboardHook` / 按键回显 100% 过滤）；`PinWindowInput.cpp` 补齐 `WM_SYSKEYUP(VK_MENU)` 吸收；`WindowKit` 低级鼠标钩子无论是否开启「Alt+滚轮调透明度」均对贴图等自有浮层上的 `Alt+滚轮` 武装 `HOOK_ALT_MENU_MASK_MOUSE_PENDING`；
+  3. **零闪烁双轨渲染 + 模块拆分**：将贴图缩放子系统独立拆分至 `src/capture/PinWindowZoom.cpp`（`PinWindow.cpp` 从 4073 行降至 3431 行，远低于 4080 棘轮）；`Alt+滚轮` 精细微调轨走零舞台直通原地 1 帧落位（不启停 `PinZoomStage`、不隐藏边框/阴影/备注条、无 100ms 阻尼发肉），配套 `PinWheelAccumulator`（触控板亚刻度满 60 吐出 ±120、超时/反向清零）与 `PinZoomAnchorSession`（400ms 浮点光标锚点防漂移）；普通 10% 滚轮保留 120Hz 硬件舞台并将 `PinZoomStage` 胶囊统一至 `FloatingGlassBar::resolveHudPalette()`（26px/22px 同源零闪切）；
+  4. **实机 E2E 捕获并根治 `float32` 102% 死锁暗坑**：`PinWindow::m_scale` 为 `float32`，在 `1.02f` 处 `1.02f * 100.0 = 101.99999809`，旧 `1e-6` 容差导致 `floor(scale * 100 + 1e-6) + 1 == 102` 永久原地死锁；升级为 `kFloatPctEps = 1e-3` 并固化 `10% -> 500% -> 10%` 全区间 980 步 `float32` 往返单测；
+  5. **辅助体验收口**：`PinWindowRender.cpp` 不再因单纯按住 `Alt` 悬停触发 OCR 强高亮；`PinSessionStore::kDebounceDelayMs` 从 `600ms` 提至 `1800ms` 消除微调刷盘；新增 CAT-TIA 自动发现实机桌面 E2E `scripts/test_pin_fine_zoom_e2e.ps1`；已修正 GitHub `#393` 历史评论 `7905968468` 中的 `NaN` 笔误；
+- **旧分支整理完成**：已执行 `git worktree prune` 并清理全部 10 个过期/已取代本地分支，仓库保持干净的 `main` + 当前短期专题分支 `fix/pin-fine-zoom-ux`。
+
+

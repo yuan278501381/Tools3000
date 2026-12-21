@@ -20,6 +20,7 @@
 #include "capture/PinMemoryGovernor.h"
 #include "capture/PinOcrTypes.h"
 #include "capture/PinSessionStore.h"
+#include "capture/PinZoomPolicy.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/MarkupEngine.h"
 #include "capture/InPlaceTranslateEngine.h"
@@ -666,6 +667,8 @@ private:
     uint64_t m_displayImageGeneration = 0;
     std::unique_ptr<PinZoomStage> m_zoomStage;
     std::unique_ptr<ScopedHighResTimerPeriod> m_zoomTimerPeriod;
+    PinZoomPolicy::PinWheelAccumulator m_wheelAccumulator{};
+    PinZoomPolicy::PinZoomAnchorSession m_directZoomAnchor{};
     int m_origWidth = 0;
     int m_origHeight = 0;
     bool m_isDragging = false;

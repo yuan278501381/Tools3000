@@ -29416,6 +29416,114 @@ TEST(PinZoomPolicyTest, FineAltWheelSnap100KeyboardFineZoomOpacityAndAdaptiveHud
         L"85%");
 }
 
+TEST(PinZoomPolicyTest, AsyncModifiersDirectFinePathAccumulatorAndZeroDriftAnchorSession) {
+    using namespace tools3000::capture;
+
+    // 1. 非焦点悬停态跨进程异步修饰键判定 (#393)：线程局部 GetKeyState=false 时由 asyncAlt 精准命中精细模式
+    const auto altOnly = PinZoomPolicy::resolvePinWheelModifiers(false, false, false, false, true);
+    EXPECT_FALSE(altOnly.ctrl);
+    EXPECT_FALSE(altOnly.shift);
+    EXPECT_TRUE(altOnly.alt);
+
+    const auto ctrlAlt = PinZoomPolicy::resolvePinWheelModifiers(true, false, false, false, true);
+    EXPECT_TRUE(ctrlAlt.ctrl);
+    EXPECT_FALSE(ctrlAlt.shift);
+    EXPECT_TRUE(ctrlAlt.alt);
+
+    const auto asyncShift = PinZoomPolicy::resolvePinWheelModifiers(false, false, false, true, false);
+    EXPECT_FALSE(asyncShift.ctrl);
+    EXPECT_TRUE(asyncShift.shift);
+    EXPECT_FALSE(asyncShift.alt);
+
+    // 2. 双轨渲染判定：精细微调走直通零舞台路径，普通粗滚保持硬件舞台
+    EXPECT_TRUE(PinZoomPolicy::shouldUseDirectFineZoomPath(true));
+    EXPECT_FALSE(PinZoomPolicy::shouldUseDirectFineZoomPath(false));
+
+    // 3. 精细模式跨越 100% 不粘滞，普通模式跨越 100% 保持磁吸回正
+    const auto finePass100 = PinZoomPolicy::computePinWheelZoomTarget(0.99, 240, true, 800, 600);
+    EXPECT_NEAR(finePass100.targetScale, 1.01, 1e-6);
+    EXPECT_FALSE(finePass100.snappedTo100);
+    const auto fineHit100 = PinZoomPolicy::computePinWheelZoomTarget(0.99, 120, true, 800, 600);
+    EXPECT_NEAR(fineHit100.targetScale, 1.00, 1e-6);
+    EXPECT_FALSE(fineHit100.snappedTo100);
+
+    // 4. 每窗亚刻度累积器：机械滚轮满格直通 + 触控板累积满 60 吐出 ±120 + 反向/超时/切换模式清零
+    PinZoomPolicy::PinWheelAccumulator acc{};
+    EXPECT_EQ(acc.consume(120, 1000, true), 120);
+    EXPECT_EQ(acc.consume(-120, 1020, true), -120);
+    EXPECT_EQ(acc.consume(20, 1100, true), 0);
+    EXPECT_EQ(acc.consume(20, 1120, true), 0);
+    EXPECT_EQ(acc.consume(20, 1140, true), 120);
+    // 反向立即清零旧残留，避免滞后反跳
+    EXPECT_EQ(acc.consume(40, 1200, true), 0);
+    EXPECT_EQ(acc.consume(-30, 1220, true), 0);
+    EXPECT_EQ(acc.consume(-30, 1240, true), -120);
+    // 超时 (>250ms) 清零残留
+    EXPECT_EQ(acc.consume(45, 1300, true), 0);
+    EXPECT_EQ(acc.consume(30, 1700, true), 0);
+    // 普通模式亚刻度直接透传供 120Hz 舞台平滑吸收
+    EXPECT_EQ(acc.consume(30, 1720, false), 30);
+
+    // 5. 直通微调 400ms 浮点光标锚点会话：连滚 30 格光标下像素零累积漂移
+    PinZoomPolicy::PinZoomAnchorSession anchorSess{};
+    const int origW = 800;
+    const int origH = 600;
+    PinZoomPolicy::PinDirectZoomRect winRc{200, 100, origW, origH};
+    const double cursorX = 467.0; // 非整除比例 relX = 267 / 800 = 0.33375
+    const double cursorY = 301.0; // 非整除比例 relY = 201 / 600 = 0.335
+    const double initialRelX = (cursorX - static_cast<double>(winRc.left)) / static_cast<double>(winRc.width);
+    const double initialRelY = (cursorY - static_cast<double>(winRc.top)) / static_cast<double>(winRc.height);
+    double curScale = 1.0;
+    uint64_t tick = 5000;
+    for (int step = 0; step < 30; ++step) {
+        tick += 40;
+        const auto res = PinZoomPolicy::computePinWheelZoomTarget(curScale, 120, true, origW, origH);
+        const auto anchor = anchorSess.resolve(winRc, cursorX, cursorY, true, tick);
+        EXPECT_EQ(anchor.reusedSession, step > 0);
+        curScale = res.targetScale;
+        const int newW = static_cast<int>(std::llround(static_cast<double>(origW) * curScale));
+        const int newH = static_cast<int>(std::llround(static_cast<double>(origH) * curScale));
+        const int newLeft = static_cast<int>(std::llround(anchor.anchorX)) -
+                            static_cast<int>(std::llround(static_cast<double>(newW) * anchor.relX));
+        const int newTop = static_cast<int>(std::llround(anchor.anchorY)) -
+                           static_cast<int>(std::llround(static_cast<double>(newH) * anchor.relY));
+        winRc = PinZoomPolicy::PinDirectZoomRect{newLeft, newTop, newW, newH};
+        anchorSess.recordAppliedRect(newLeft, newTop, newW, newH);
+    }
+    EXPECT_NEAR(curScale, 1.30, 1e-6);
+    const double mappedOrigX = (cursorX - static_cast<double>(winRc.left)) / curScale;
+    const double mappedOrigY = (cursorY - static_cast<double>(winRc.top)) / curScale;
+    EXPECT_NEAR(mappedOrigX, initialRelX * static_cast<double>(origW), 0.75);
+    EXPECT_NEAR(mappedOrigY, initialRelY * static_cast<double>(origH), 0.75);
+
+    // 外部拖拽移动窗口或光标位移 >2px 或停顿 >400ms 后自动重新锚定
+    PinZoomPolicy::PinDirectZoomRect draggedRc = winRc;
+    draggedRc.left += 50;
+    const auto afterDrag = anchorSess.resolve(draggedRc, cursorX, cursorY, true, tick + 40);
+    EXPECT_FALSE(afterDrag.reusedSession);
+    anchorSess.recordAppliedRect(draggedRc.left, draggedRc.top, draggedRc.width, draggedRc.height);
+    const auto afterTimeout = anchorSess.resolve(draggedRc, cursorX, cursorY, true, tick + 600);
+    EXPECT_FALSE(afterTimeout.reusedSession);
+
+    // 6. 防密集落盘防回退：PinSessionStore 缩放防抖窗口 >= 1500ms
+    EXPECT_GE(PinSessionStore::kDebounceDelayMs, 1500u);
+
+    // 7. 全区间 float32 往返防死锁防回退 (#393)：10% -> 500% -> 10% 共 980 步每格严格变化 ±1%（曾因 1.02f 精度在 102% 死锁）
+    float floatScale = 0.10f;
+    for (int pct = 10; pct < 500; ++pct) {
+        const auto up = PinZoomPolicy::computePinWheelZoomTarget(static_cast<double>(floatScale), 120, true, 800, 600);
+        ASSERT_EQ(static_cast<int>(std::llround(up.targetScale * 100.0)), pct + 1) << "up stuck at pct=" << pct;
+        floatScale = static_cast<float>(up.targetScale);
+    }
+    EXPECT_EQ(static_cast<int>(std::llround(static_cast<double>(floatScale) * 100.0)), 500);
+    for (int pct = 500; pct > 10; --pct) {
+        const auto dn = PinZoomPolicy::computePinWheelZoomTarget(static_cast<double>(floatScale), -120, true, 800, 600);
+        ASSERT_EQ(static_cast<int>(std::llround(dn.targetScale * 100.0)), pct - 1) << "down stuck at pct=" << pct;
+        floatScale = static_cast<float>(dn.targetScale);
+    }
+    EXPECT_EQ(static_cast<int>(std::llround(static_cast<double>(floatScale) * 100.0)), 10);
+}
+
 TEST(WatermarkRendererTest, DefaultAlignmentAndMinOpacityFloorConsistency) {
     using namespace tools3000::capture;
 

@@ -1304,7 +1304,7 @@ void PinSessionStore::scheduleSave() {
         }
     }
 
-    // 相对时间（负数，单位 100ns）：600ms 后触发，期间重复调用自动顺延合并
+    // 相对时间（负数，单位 100ns）：1800ms 后触发，期间重复缩放/移动自动顺延合并防密集刷盘
     const int64_t rel100ns = -static_cast<int64_t>(kDebounceDelayMs) * 10000LL;
     FILETIME dueTime{};
     dueTime.dwLowDateTime = static_cast<DWORD>(static_cast<uint64_t>(rel100ns) & 0xFFFFFFFFULL);
