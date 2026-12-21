@@ -1049,6 +1049,7 @@ pub struct SettingsAppView {
     pub(super) page_anim_seq: u64,
     pub(super) sidebar_user_collapsed: Option<bool>,
     pub(super) search_query: String,
+    pub(super) pending_clear_search_input: bool,
     pub(super) modified_only: bool,
     pub(super) advanced_expanded: bool,
     pub(super) elevated: bool,
@@ -1150,6 +1151,7 @@ pub struct SettingsAppView {
     pub(super) wf_new_input: &'static str,
     pub(super) wf_new_step: &'static str,
     pub(super) wf_new_output: &'static str,
+    pub(super) workflow_script_ui: pages_system::WorkflowScriptUiState,
 
     // ── 待办工作台 (直连 TodoStore WAL 引擎) ──
     pub(super) todo_counts: (usize, usize, usize, usize), // (my_day, important, planned, completed)
@@ -1186,6 +1188,7 @@ pub struct SettingsAppView {
     pub(super) gesture_add_scope_effect: i64,
     pub(super) gesture_pro_apps_expanded: bool,
     pub(super) gesture_sandbox: gesture_studio::GestureSandboxState,
+    pub(super) gesture_shapes_state: pages_control::GestureShapesState,
     pub(super) gesture_pause_ticker_seq: u64,
     pub(super) gesture_state_synced_ms: u64,
     pub(super) selected_hotcorner: &'static str,
@@ -1207,6 +1210,7 @@ pub struct SettingsAppView {
     pub(super) rm_new_prog_hide: bool,
     pub(super) rm_new_prog_admin: bool,
     pub(super) rm_add_profile_open: bool,
+    pub(super) remapper_macro_ui: pages_control::RemapperMacroUiState,
 
     // ── 全局搜索/对话框助手/远控/按键回显/统计/性能/关于 ──
     pub(super) search_service_status: Value,
@@ -1492,6 +1496,7 @@ impl SettingsAppView {
             page_anim_seq: 1,
             sidebar_user_collapsed: initial_sidebar_collapsed,
             search_query: String::new(),
+            pending_clear_search_input: false,
             modified_only: false,
             advanced_expanded: false,
             elevated: false,
@@ -1583,7 +1588,7 @@ impl SettingsAppView {
             wf_create_open: false,
             wf_new_input: "selected_text",
             wf_new_step: "clean_newlines",
-            wf_new_output: "copy_clipboard",
+            wf_new_output: "copy_clipboard", workflow_script_ui: pages_system::WorkflowScriptUiState::default(),
             todo_counts: (0, 0, 0, 0),
             todo_detected_ms_dbs: Vec::new(),
             todo_last_import_summary: None,
@@ -1613,7 +1618,7 @@ impl SettingsAppView {
             gesture_add_scope_open: false,
             gesture_add_scope_effect: 2,
             gesture_pro_apps_expanded: false,
-            gesture_sandbox: gesture_studio::GestureSandboxState::default(),
+            gesture_sandbox: gesture_studio::GestureSandboxState::default(), gesture_shapes_state: pages_control::GestureShapesState::default(),
             gesture_pause_ticker_seq: 0,
             gesture_state_synced_ms: 0,
             selected_hotcorner: "topRight",
@@ -1634,7 +1639,7 @@ impl SettingsAppView {
             rm_new_only_no_mod: false,
             rm_new_prog_hide: true,
             rm_new_prog_admin: false,
-            rm_add_profile_open: false,
+            rm_add_profile_open: false, remapper_macro_ui: pages_control::RemapperMacroUiState::default(),
             search_service_status: json!({}),
             search_drives: Vec::new(),
             search_cli_info: json!({}),
@@ -2097,6 +2102,7 @@ impl SettingsAppView {
         }
         self.main_scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.search_query.clear();
+        self.pending_clear_search_input = true;
         self.modified_only = false;
         self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
         self.reset_confirm_pending = false;
@@ -3477,9 +3483,8 @@ impl SettingsAppView {
                     let _ = self.handle_backup_sync_rpc_result(sync_tag, &v, cx);
                 }
                 "_workflows" => {
-                    if let Some(arr) = v.get("items").and_then(Value::as_array) {
-                        self.workflows_catalog = arr.clone();
-                    }
+                    if let Some(arr) = v.get("items").and_then(Value::as_array) { self.workflows_catalog = arr.clone(); }
+                    if let Some(ints) = v.get("detectedInterpreters").and_then(Value::as_array) { self.workflow_script_ui.detected_interpreters = ints.clone(); }
                 }
                 "_wf_dry_run" => {
                     self.ui_flags.insert("wf_dry_run_loading".into(), false);
@@ -6992,10 +6997,16 @@ impl Render for SettingsAppView {
         crate::theme_bridge::sync_window_rem_size(window);
         // 按当前激活页面与模态窗按需懒建输入控件，并自动淘汰非活跃页的输入实体与订阅
         self.ensure_inputs_for_active_context(window, cx);
-        // 双保险同步搜索框 IME 值
-        let live_search = self.search_input.read(cx).value().to_string();
-        if live_search != self.search_query {
-            self.search_query = live_search;
+        // 若导航刚触发了清空搜索（如全局搜索态下点击左侧菜单/IPC 跳页），先同步重置输入实体，避免旧文本反写覆盖
+        if self.pending_clear_search_input {
+            self.pending_clear_search_input = false;
+            self.search_query.clear();
+            self.search_input.update(cx, |st, cx| st.set_value(String::new(), window, cx));
+        } else {
+            let live_search = self.search_input.read(cx).value().to_string();
+            if live_search != self.search_query {
+                self.search_query = live_search;
+            }
         }
         self.drain_async_queues(window, cx);
         self.sync_toast_auto_dismiss(cx);

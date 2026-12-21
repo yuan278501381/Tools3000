@@ -200,13 +200,23 @@ bool GestureProfile::hasGesture(const std::string& gestureCode) const {
     return m_codeIndex.contains(normalizeCodeKey(gestureCode));
 }
 
+bool isShapeCodeKey(std::string_view upperCode) noexcept {
+    const size_t plusPos = upperCode.rfind('+');
+    const std::string_view bare =
+        (plusPos == std::string_view::npos) ? upperCode : upperCode.substr(plusPos + 1);
+    return bare.size() > 6 && bare.rfind("SHAPE:", 0) == 0;
+}
+
 std::vector<std::string> GestureProfile::detectConflicts(const std::string& gestureCode) const {
     std::vector<std::string> conflicts;
     const std::string targetKey = normalizeCodeKey(gestureCode);
+    if (isShapeCodeKey(targetKey)) {
+        return conflicts; // 自由形状编码 (SHAPE:*) 不参与方向段前缀冲突判定
+    }
     const auto target = splitPrefixAndSegments(gestureCode);
     for (const auto& m : m_mappings) {
         const std::string existingKey = normalizeCodeKey(m.gestureCode);
-        if (existingKey == targetKey) continue;
+        if (existingKey == targetKey || isShapeCodeKey(existingKey)) continue;
         const auto existing = splitPrefixAndSegments(m.gestureCode);
         if (existing.prefix != target.prefix || existing.suffix != target.suffix) continue;
         // 段级前缀冲突检测：仅当同触发前缀、同末端后缀且方向段序列严格互为前缀时才冲突（杜绝 D 与 DR-UR、U 与 U+LClick 误报）
@@ -481,6 +491,61 @@ GestureProfile GestureProfile::fromJson(const nlohmann::json& j) {
         }
     }
     return profile;
+}
+
+// ── 分层覆盖与全局继承单一事实源 ──────────────────────────────────────────────
+
+EffectiveMappingResult resolveEffectiveMapping(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& globalProfile,
+    const std::string& gestureCode) {
+    EffectiveMappingResult res;
+    if (gestureCode.empty()) {
+        return res;
+    }
+
+    const bool hasDistinctAppProfile = profile.has_value() && profile->name() != "default";
+    if (hasDistinctAppProfile) {
+        if (auto appMapping = profile->findMapping(gestureCode)) {
+            res.sourceProfileName = profile->name();
+            res.origin = appMapping->enabled
+                ? EffectiveMappingOrigin::AppOverride
+                : EffectiveMappingOrigin::AppDisabled;
+            res.mapping = std::move(appMapping);
+            return res;
+        }
+    }
+
+    const GestureProfile* globalPtr = nullptr;
+    if (profile.has_value() && profile->name() == "default") {
+        globalPtr = &(*profile);
+    } else if (globalProfile.has_value()) {
+        globalPtr = &(*globalProfile);
+    }
+
+    if (globalPtr) {
+        if (auto globalMapping = globalPtr->findMapping(gestureCode)) {
+            res.sourceProfileName = globalPtr->name();
+            res.origin = globalMapping->enabled
+                ? EffectiveMappingOrigin::GlobalInherited
+                : EffectiveMappingOrigin::GlobalDisabled;
+            res.mapping = std::move(globalMapping);
+            return res;
+        }
+    }
+
+    return res;
+}
+
+std::optional<GestureAction> resolveEffectiveAction(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& globalProfile,
+    const std::string& gestureCode) {
+    const auto resolved = resolveEffectiveMapping(profile, globalProfile, gestureCode);
+    if (!resolved.isActive()) {
+        return std::nullopt;
+    }
+    return resolved.mapping->action;
 }
 
 }  // namespace tools3000::gesture

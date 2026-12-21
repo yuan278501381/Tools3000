@@ -5682,4 +5682,22 @@
   5. **辅助体验收口**：`PinWindowRender.cpp` 不再因单纯按住 `Alt` 悬停触发 OCR 强高亮；`PinSessionStore::kDebounceDelayMs` 从 `600ms` 提至 `1800ms` 消除微调刷盘；新增 CAT-TIA 自动发现实机桌面 E2E `scripts/test_pin_fine_zoom_e2e.ps1`；已修正 GitHub `#393` 历史评论 `7905968468` 中的 `NaN` 笔误；
 - **旧分支整理完成**：已执行 `git worktree prune` 并清理全部 10 个过期/已取代本地分支，仓库保持干净的 `main` + 当前短期专题分支 `fix/pin-fine-zoom-ux`。
 
+### 6. 第一批与第二批全量特性交付、踩坑沉淀与实机桌面 E2E 体系（2026-12-21 `fix/pin-fine-zoom-ux`）
+1. **第一批实机交付（Commit `ecbe92ea`，实机桌面 E2E `scripts/test_batch1_e2e.ps1` 5/5 全绿）**：
+   - **`#405` 录屏演播室白屏死锁与 5.6GB 内存暴涨根治**：新建 `src/capture/StudioRenderRecoveryPolicy.h`，给 `StudioPreviewWindowRender/Export/Input` 补齐 `DXGI_ERROR_DEVICE_REMOVED/RESET` 自动重建与帧解码内存上限、关闭确认逃生门，实机演播室私有内存稳控在 ~170MB 且 0 白屏。
+   - **`#402` 截图水印 SSOT 与空心透明序号**：统一收敛 `/capture/watermarkEnabled` 单一事实源并自动清扫旧错键 `/capture/watermark/enabled`；空心序号绘制真正透明镂空（实机绿幕像素校验 `白底=0`）并补齐选区幽灵光标预览。
+   - **`#403` 浏览器多层 UI 元素自动吸附**：新建 `src/capture/ElementHierarchyPolicy.h` 重构 `WindowElementDetector.cpp`，支持滚轮按面积层级切换嵌套容器。
+   - **`#408` Directory Opus 前台文件夹内搜索 + `#291-④` 搜索结果双击「所在目录」列定位高亮文件**：打通 `DirectoryOpusHelper` + `ActiveFolderDetector` 文件夹作用域与 GPUI `search_table.rs` 路径列双击定位。
+   - **`tools3000.org/stats.html` 版本滞后治理**：同步更新 `infra/update-worker`、`docs/stats.html` 与 `scripts/release.ps1` 最新版本计算与高版本折叠保底逻辑。
+2. **第二批实机交付（实机桌面 E2E `scripts/test_batch2_e2e.ps1` 5/5 全绿，既有手势与第一批回归 E2E 全绿）**：
+   - **`#412` RustyFiles (`rustyfiles.exe`) 4 通道无阻塞活动目录探测**：新建 `src/core/utils/RustyFilesFolderHelper.h`（标题全路径 -> 跨进程 PEB `RUSTYFILES_CONFIG_DIR` / `%APPDATA%\rustyfiles` 增量缓存 JSONC/TOML + 多标签标题文件夹名消歧 -> 48 节点有界 UIA + 面包屑拼接 -> GlobalAtom 与 PEB CWD 兜底），统一复用在 `ActiveFolderDetector.cpp`（搜索自动锁定当前文件夹）与 `ExplorerTracker.cpp`（对话框助手 `Ctrl+G`/Ribbon/自动切换）。
+   - **`#291` 鼠标手势 3 项增强**：① `GestureProfile.cpp` `resolveEffectiveMapping` 落地应用配置集全局继承 + 优先覆写 + 显式禁用精准屏蔽（绝不回退全局）；② 新增 `BuiltinCommand::CaptureRegionOcrSilentCopy = 59`（`kMaxBuiltinCommand = 59`，`catalog.rs` 同步至 60 项），手势与热键一步触发静默 OCR 并复制；③ 新建 `src/gesture/GestureShapeLibrary.h` 与 GPUI `gesture_shapes.rs`，将 32 点 `$1` 形状引擎（6 类内置几何 `SHAPE:circle`/`square`/`triangle`/`check`/`z_shape`/`alpha` + `/gesture/customShapes` 自定义手绘录制）开放到设置页。
+   - **`#404` 动作流脚本化扩展（0 体积零硬打包）**：新增 5 项命名风格原子步骤（`to_camel_case` / `to_snake_case` / `to_pascal_case` / `to_kebab_case` / `to_constant_case`）、内联 Lua 5.5 沙箱步骤 (`lua_inline`) 与新建 `src/core/commands/ActionScriptRunner.h`（自动探测本机 `pwsh`/`powershell`/`node`/`python`/`ahk`，`CREATE_NO_WINDOW` 静默 UTF-8 管道 + Job Object 进程树超时强杀 + `TOOLS3000_INPUT_FILE/OUTPUT_FILE` 临时文件回退）。
+   - **`#384 + #115` KeyboardRemapper 键盘宏、多行模板与动作流联动**：Rust 引擎 (`rust_engine/src/lib.rs`) 新增 `Macro=6` 与 `Workflow=7` 目标类型；新建 `src/keyboard_remapper/KeyboardRemapperHelpers.h`（将 `KeyboardRemapper.cpp` 稳控在 ~2430 <= 2500 棘轮）支持 `{{date}}`/`{{time}}`/`{{datetime}}` 多行模板展开与剪贴板全格式无损快照恢复粘贴、多步键序宏回放（`text`/`delay`/`key`/`combo`）以及直接触发任意动作流。
+   - **设置页全局搜索态点击左侧导航无反应根因与修复**：`settings_view.rs` `navigate()` 原仅清空 `self.search_query` 而未同步清空 `self.search_input` 实体，下一帧 `render()` 同步 IME 输入时立即将旧关键词反写回 `search_query` 锁死在全局搜索视图；引入 `pending_clear_search_input: bool` 在 `render()` 入口优先清空输入实体彻底根治。
+3. **关键工程暗坑备忘**：
+   - **`ActionScriptRunner.h` 环境变量块 C++ 求值顺序 UB**：严禁写 `merged[key] = {std::move(key), std::move(val)}`（MSVC/C++ 中右侧参数先移动 `key` 为空串再求索引，会导致父进程 `SYSTEMROOT`/`PATH` 全部丢失并使 PowerShell 报 `0x8009001d`）；必须先拷贝 `mapKey` 再 `merged.insert_or_assign(...)`。
+   - **实机桌面 E2E 隔离与模态守卫铁律**：① 查找隔离 GPUI 窗口必须按 `ParentProcessId == $targetPid` 过滤，绝不误操作用户正式版；② 触发 `Tools3000_CaptureOverlay` 等全屏模态覆盖层后，必须等待其稳定获焦再发 `Esc` 并强制断言其彻底关闭，否则 `[CaptureModal]` 会持续挂起并屏蔽后续全部非录屏全局热键。
+
+
 

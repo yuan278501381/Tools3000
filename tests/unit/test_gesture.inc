@@ -3777,7 +3777,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 58);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 59);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3807,13 +3807,14 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::OpenTodo), 56);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleScreenAnnotator), 57);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ConvertChineseScript), 58);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopy), 59);
 
-    for (int idx = 0; idx <= 58; ++idx) {
+    for (int idx = 0; idx <= 59; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(59));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(60));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -4213,7 +4214,8 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(56));
     EXPECT_TRUE(isValidBuiltinCommandIndex(57));
     EXPECT_TRUE(isValidBuiltinCommandIndex(58));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(59));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(59));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(60));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -11177,4 +11179,409 @@ TEST(HotCornerConfigPersistenceTest, Issue399DeleteDefaultAndClearAllSurvivesDis
     EXPECT_FALSE(loadedShared.hasAnyAction());
     EXPECT_TRUE(loadedShared.get(HotZone::TopRight, HotZoneTrigger::Hover).empty());
     EXPECT_TRUE(loadedShared.get(HotZone::BottomRight, HotZoneTrigger::Hover).empty());
+}
+
+// -----------------------------------------------------------------------------
+// GitHub Issue #291 (Aitiy 借鉴三项增强)：分层继承覆盖 / 一步框选OCR并复制 / 32点自由形状库
+// -----------------------------------------------------------------------------
+
+TEST(GestureIssue291Test, AppProfileLayeredOverrideDisableBlockAndGlobalInheritance) {
+    using namespace tools3000::gesture;
+
+    GestureProfile globalProf("default");
+    {
+        GestureMapping mL{};
+        mL.gestureCode = "L";
+        mL.enabled = true;
+        mL.action.type = ActionType::SendKeys;
+        mL.action.name = "Global Back";
+        mL.action.keyStroke = KeyStroke::fromString("Alt+Left");
+        globalProf.addMapping(mL);
+
+        GestureMapping mR{};
+        mR.gestureCode = "R";
+        mR.enabled = true;
+        mR.action.type = ActionType::SendKeys;
+        mR.action.name = "Global Forward";
+        mR.action.keyStroke = KeyStroke::fromString("Alt+Right");
+        globalProf.addMapping(mR);
+
+        GestureMapping mDr{};
+        mDr.gestureCode = "D-R";
+        mDr.enabled = true;
+        mDr.action.type = ActionType::SendKeys;
+        mDr.action.name = "Global Close Tab";
+        mDr.action.keyStroke = KeyStroke::fromString("Ctrl+W");
+        globalProf.addMapping(mDr);
+
+        GestureMapping mCircle{};
+        mCircle.gestureCode = "SHAPE:circle";
+        mCircle.enabled = true;
+        mCircle.action.type = ActionType::BuiltinCommand;
+        mCircle.action.name = "Global Circle Refresh";
+        mCircle.action.builtinCmd = BuiltinCommand::TakeScreenshot;
+        globalProf.addMapping(mCircle);
+    }
+
+    GestureProfile appProf("app_issue291_demo");
+    {
+        // 1) 本应用覆写 D-R（启用）
+        GestureMapping ovDr{};
+        ovDr.gestureCode = "D-R";
+        ovDr.enabled = true;
+        ovDr.action.type = ActionType::SendKeys;
+        ovDr.action.name = "App Custom Paste";
+        ovDr.action.keyStroke = KeyStroke::fromString("Ctrl+V");
+        appProf.addMapping(ovDr);
+
+        // 2) 本应用显式禁用 R（enabled == false，必须阻断且绝不回退全局）
+        GestureMapping blockR{};
+        blockR.gestureCode = "R";
+        blockR.enabled = false;
+        blockR.action.type = ActionType::SendKeys;
+        blockR.action.name = "Blocked Forward";
+        blockR.action.keyStroke = KeyStroke::fromString("Alt+Right");
+        appProf.addMapping(blockR);
+
+        // 3) 本应用显式禁用 SHAPE:circle（阻断全局圆形形状继承）
+        GestureMapping blockCircle{};
+        blockCircle.gestureCode = "SHAPE:circle";
+        blockCircle.enabled = false;
+        blockCircle.action.type = ActionType::BuiltinCommand;
+        blockCircle.action.name = "Blocked Circle";
+        blockCircle.action.builtinCmd = BuiltinCommand::TakeScreenshot;
+        appProf.addMapping(blockCircle);
+    }
+
+    const std::optional<GestureProfile> appOpt = appProf;
+    const std::optional<GestureProfile> globalOpt = globalProf;
+
+    // 校验单一事实源 resolveEffectiveMapping / resolveEffectiveAction
+    const auto resOverride = resolveEffectiveMapping(appOpt, globalOpt, "D-R");
+    EXPECT_EQ(resOverride.origin, EffectiveMappingOrigin::AppOverride);
+    EXPECT_TRUE(resOverride.isActive());
+    EXPECT_EQ(resOverride.sourceProfileName, "app_issue291_demo");
+    const auto actOverride = resolveEffectiveAction(appOpt, globalOpt, "D-R");
+    ASSERT_TRUE(actOverride.has_value());
+    EXPECT_EQ(actOverride->name, "App Custom Paste");
+
+    const auto resBlocked = resolveEffectiveMapping(appOpt, globalOpt, "R");
+    EXPECT_EQ(resBlocked.origin, EffectiveMappingOrigin::AppDisabled);
+    EXPECT_FALSE(resBlocked.isActive());
+    EXPECT_TRUE(resBlocked.isExplicitlyBlockedByApp());
+    EXPECT_FALSE(resolveEffectiveAction(appOpt, globalOpt, "R").has_value());
+
+    const auto resInherited = resolveEffectiveMapping(appOpt, globalOpt, "L");
+    EXPECT_EQ(resInherited.origin, EffectiveMappingOrigin::GlobalInherited);
+    EXPECT_TRUE(resInherited.isActive());
+    EXPECT_EQ(resInherited.sourceProfileName, "default");
+    const auto actInherited = resolveEffectiveAction(appOpt, globalOpt, "L");
+    ASSERT_TRUE(actInherited.has_value());
+    EXPECT_EQ(actInherited->name, "Global Back");
+
+    const auto resMissing = resolveEffectiveMapping(appOpt, globalOpt, "U-L-U");
+    EXPECT_EQ(resMissing.origin, EffectiveMappingOrigin::None);
+    EXPECT_FALSE(resolveEffectiveAction(appOpt, globalOpt, "U-L-U").has_value());
+
+    // 校验应用显式禁用的 SHAPE:circle 彻底阻断全局模板继承
+    const auto compiledForApp = collectAndCompileNamedShapeTemplates(appOpt, globalOpt, "");
+    EXPECT_TRUE(compiledForApp.empty());
+    const auto compiledForGlobal = collectAndCompileNamedShapeTemplates(globalOpt, globalOpt, "");
+    EXPECT_EQ(compiledForGlobal.size(), 1u);
+
+    // 校验 GestureEngine::testRecognizeCode 同步遵循分层覆盖与禁用阻断契约
+    auto& engine = GestureEngine::instance();
+    const auto savedDefault = engine.getProfile("default");
+    struct RestoreProfilesGuard {
+        GestureEngine& eng;
+        std::optional<GestureProfile> prevDefault;
+        ~RestoreProfilesGuard() {
+            eng.removeProfile("app_issue291_demo");
+            if (prevDefault) eng.setProfile("default", *prevDefault);
+        }
+    } guard{engine, savedDefault};
+
+    engine.setProfile("default", globalProf);
+    engine.setProfile("app_issue291_demo", appProf);
+
+    const auto testOv = engine.testRecognizeCode("D-R", "app_issue291_demo");
+    EXPECT_TRUE(testOv.matched);
+    EXPECT_FALSE(testOv.isDisabled);
+    EXPECT_EQ(testOv.profileName, "app_issue291_demo");
+    EXPECT_EQ(testOv.actionName, "App Custom Paste");
+
+    const auto testBlocked = engine.testRecognizeCode("R", "app_issue291_demo");
+    EXPECT_FALSE(testBlocked.matched);
+    EXPECT_TRUE(testBlocked.isDisabled);
+    EXPECT_EQ(testBlocked.profileName, "app_issue291_demo");
+
+    const auto testInh = engine.testRecognizeCode("L", "app_issue291_demo");
+    EXPECT_TRUE(testInh.matched);
+    EXPECT_FALSE(testInh.isDisabled);
+    EXPECT_EQ(testInh.profileName, "default");
+    EXPECT_EQ(testInh.actionName, "Global Back");
+}
+
+TEST(GestureIssue291Test, CaptureRegionOcrSilentCopyRoundTripAndBuiltinDispatch) {
+    using namespace tools3000::gesture;
+
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopy), 59);
+    EXPECT_EQ(kMaxBuiltinCommand, BuiltinCommand::CaptureRegionOcrSilentCopy);
+    EXPECT_TRUE(isValidBuiltinCommandIndex(59));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(60));
+
+    // 字符串双向往返（枚举名 / 蛇形别名 / 数字串 / 大小写容错）
+    EXPECT_EQ(builtinCommandToString(BuiltinCommand::CaptureRegionOcrSilentCopy), "CaptureRegionOcrSilentCopy");
+    EXPECT_EQ(builtinCommandToString(BuiltinCommand::CaptureRegionOcr), "CaptureRegionOcr");
+
+    BuiltinCommand parsed = BuiltinCommand::CloseWindow;
+    EXPECT_TRUE(tryParseBuiltinCommandString("CaptureRegionOcrSilentCopy", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::CaptureRegionOcrSilentCopy);
+
+    EXPECT_TRUE(tryParseBuiltinCommandString("capture_region_ocr_silent_copy", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::CaptureRegionOcrSilentCopy);
+
+    EXPECT_TRUE(tryParseBuiltinCommandString("59", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::CaptureRegionOcrSilentCopy);
+
+    EXPECT_TRUE(tryParseBuiltinCommandString("CaptureRegionOcr", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::CaptureRegionOcr);
+
+    EXPECT_FALSE(tryParseBuiltinCommandString("NotACommand", parsed));
+    EXPECT_FALSE(tryParseBuiltinCommandString("999", parsed));
+
+    EXPECT_FALSE(builtinCommandDisplayName(BuiltinCommand::CaptureRegionOcrSilentCopy).empty());
+    EXPECT_FALSE(builtinCommandDisplayName(BuiltinCommand::CaptureRegionOcr).empty());
+
+    // GestureAction JSON 往返（同时兼容数字 59 与字符串名）
+    GestureAction act{};
+    act.type = ActionType::BuiltinCommand;
+    act.builtinCmd = BuiltinCommand::CaptureRegionOcrSilentCopy;
+    act.name = "One-Step Region OCR & Copy";
+    EXPECT_TRUE(act.isValid());
+
+    const auto j = act.toJson();
+    EXPECT_EQ(j["builtinCmd"].get<int>(), 59);
+    const auto restoredFromInt = GestureAction::fromJson(j);
+    EXPECT_EQ(restoredFromInt.type, ActionType::BuiltinCommand);
+    EXPECT_EQ(restoredFromInt.builtinCmd, BuiltinCommand::CaptureRegionOcrSilentCopy);
+
+    nlohmann::json jStr = {
+        {"type", "builtin"},
+        {"name", "OCR Silent Copy"},
+        {"builtinCmd", "CaptureRegionOcrSilentCopy"}
+    };
+    const auto restoredFromStr = GestureAction::fromJson(jStr);
+    EXPECT_EQ(restoredFromStr.type, ActionType::BuiltinCommand);
+    EXPECT_EQ(restoredFromStr.builtinCmd, BuiltinCommand::CaptureRegionOcrSilentCopy);
+
+    // BuiltinCommandBus 注册并执行分发验证
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+    int invokedCount = 0;
+    bus.registerHandler(BuiltinCommand::CaptureRegionOcrSilentCopy, [&]() { ++invokedCount; });
+    struct UnregGuard {
+        tools3000::core::BuiltinCommandBus& b;
+        ~UnregGuard() { b.unregisterHandler(BuiltinCommand::CaptureRegionOcrSilentCopy); }
+    } unreg{bus};
+
+    EXPECT_TRUE(restoredFromInt.execute(nullptr));
+    EXPECT_EQ(invokedCount, 1);
+}
+
+TEST(GestureIssue291Test, NamedShape32PointLibraryRecognitionRejectionAndPersistence) {
+    using namespace tools3000::gesture;
+
+    // 1. 内置 6 类几何形状完整性校验
+    const auto& builtins = getBuiltinGestureShapes();
+    ASSERT_EQ(builtins.size(), 6u);
+    for (const auto& spec : builtins) {
+        EXPECT_TRUE(isShapeGestureCode(spec.code));
+        EXPECT_EQ(extractShapeIdFromCode(spec.code), spec.id);
+        for (const auto& pt : spec.previewPoints) {
+            EXPECT_GE(pt.x, 0.05);
+            EXPECT_LE(pt.x, 0.95);
+            EXPECT_GE(pt.y, 0.05);
+            EXPECT_LE(pt.y, 0.95);
+        }
+    }
+    EXPECT_TRUE(isShapeGestureCode("Middle+SHAPE:circle"));
+    EXPECT_EQ(extractShapeIdFromCode("Middle+SHAPE:CIRCLE"), "circle");
+    EXPECT_FALSE(isShapeGestureCode("D-R"));
+
+    // 2. GestureProfile::detectConflicts 绝不对 SHAPE:* 误报前缀冲突
+    GestureProfile shapeProf("default");
+    {
+        GestureMapping mDir{};
+        mDir.gestureCode = "D";
+        mDir.action.type = ActionType::BuiltinCommand;
+        mDir.action.builtinCmd = BuiltinCommand::MinimizeWindow;
+        shapeProf.addMapping(mDir);
+
+        for (const auto& spec : builtins) {
+            GestureMapping m{};
+            m.gestureCode = spec.code;
+            m.enabled = true;
+            m.action.type = ActionType::BuiltinCommand;
+            m.action.name = spec.nameEn;
+            m.action.builtinCmd = BuiltinCommand::TakeScreenshot;
+            shapeProf.addMapping(m);
+        }
+    }
+    EXPECT_TRUE(shapeProf.detectConflicts("SHAPE:circle").empty());
+    EXPECT_TRUE(shapeProf.detectConflicts("D").empty());
+
+    const auto compiledAll = collectAndCompileNamedShapeTemplates(
+        std::optional<GestureProfile>(shapeProf), std::nullopt, "");
+    ASSERT_EQ(compiledAll.size(), 6u);
+
+    auto densifyPolyline = [](const std::vector<TrackPoint>& verts, int stepsPerSeg = 12) {
+        std::vector<TrackPoint> pts;
+        for (size_t i = 0; i + 1 < verts.size(); ++i) {
+            for (int k = 0; k < stepsPerSeg; ++k) {
+                const double t = static_cast<double>(k) / static_cast<double>(stepsPerSeg);
+                pts.push_back({
+                    static_cast<int>(std::lround(verts[i].x + (verts[i + 1].x - verts[i].x) * t)),
+                    static_cast<int>(std::lround(verts[i].y + (verts[i + 1].y - verts[i].y) * t))
+                });
+            }
+        }
+        pts.push_back(verts.back());
+        return pts;
+    };
+
+    // 3. 圆形（顺时针顶部起笔 & 逆时针左侧起笔）均高分命中 SHAPE:circle
+    std::vector<TrackPoint> circleCw;
+    std::vector<TrackPoint> circleCcwLeft;
+    for (int i = 0; i <= 48; ++i) {
+        const double frac = static_cast<double>(i) / 48.0;
+        const double aCw = -std::numbers::pi * 0.5 + 2.0 * std::numbers::pi * frac;
+        circleCw.push_back({
+            static_cast<int>(std::lround(400 + 110 * std::cos(aCw))),
+            static_cast<int>(std::lround(300 + 110 * std::sin(aCw)))
+        });
+        const double aCcw = std::numbers::pi - 2.0 * std::numbers::pi * frac;
+        circleCcwLeft.push_back({
+            static_cast<int>(std::lround(400 + 95 * std::cos(aCcw))),
+            static_cast<int>(std::lround(300 + 95 * std::sin(aCcw)))
+        });
+    }
+    const auto hitCircleCw = matchBestNamedShapeTemplate(circleCw, compiledAll, 72);
+    ASSERT_TRUE(hitCircleCw.has_value());
+    EXPECT_EQ(hitCircleCw->code, "SHAPE:circle");
+    EXPECT_GE(hitCircleCw->similarityPercent, 75);
+
+    const auto hitCircleCcw = matchBestNamedShapeTemplate(circleCcwLeft, compiledAll, 72);
+    ASSERT_TRUE(hitCircleCcw.has_value());
+    EXPECT_EQ(hitCircleCcw->code, "SHAPE:circle");
+
+    // 4. 方形 / 三角形 / 对勾 / Z字形 / 阿尔法环精准命中
+    const auto squarePts = densifyPolyline({{200, 200}, {420, 200}, {420, 420}, {200, 420}, {200, 200}});
+    const auto hitSquare = matchBestNamedShapeTemplate(squarePts, compiledAll, 72);
+    ASSERT_TRUE(hitSquare.has_value());
+    EXPECT_EQ(hitSquare->code, "SHAPE:square");
+
+    const auto triPts = densifyPolyline({{300, 120}, {440, 360}, {160, 360}, {300, 120}});
+    const auto hitTri = matchBestNamedShapeTemplate(triPts, compiledAll, 72);
+    ASSERT_TRUE(hitTri.has_value());
+    EXPECT_EQ(hitTri->code, "SHAPE:triangle");
+
+    const auto checkPts = densifyPolyline({{120, 260}, {200, 350}, {360, 140}});
+    const auto hitCheck = matchBestNamedShapeTemplate(checkPts, compiledAll, 72);
+    ASSERT_TRUE(hitCheck.has_value());
+    EXPECT_EQ(hitCheck->code, "SHAPE:check");
+
+    const auto zPts = densifyPolyline({{120, 140}, {340, 140}, {130, 340}, {340, 340}});
+    const auto hitZ = matchBestNamedShapeTemplate(zPts, compiledAll, 72);
+    ASSERT_TRUE(hitZ.has_value());
+    EXPECT_EQ(hitZ->code, "SHAPE:z_shape");
+
+    const auto alphaPts = densifyPolyline({
+        {372, 140}, {330, 188}, {288, 248}, {240, 308},
+        {198, 332}, {162, 314}, {144, 266}, {150, 206},
+        {174, 152}, {216, 134}, {258, 158}, {294, 212},
+        {330, 272}, {372, 326}
+    }, 4);
+    const auto hitAlpha = matchBestNamedShapeTemplate(alphaPts, compiledAll, 72);
+    ASSERT_TRUE(hitAlpha.has_value());
+    EXPECT_EQ(hitAlpha->code, "SHAPE:alpha");
+
+    // 5. 误触拒绝：笔直单线与微短抖动不得匹配任何自由形状
+    const auto straightLine = densifyPolyline({{100, 200}, {420, 200}}, 20);
+    EXPECT_FALSE(matchBestNamedShapeTemplate(straightLine, compiledAll, 72).has_value());
+    const auto tinyJitter = densifyPolyline({{100, 100}, {108, 105}, {104, 110}}, 2);
+    EXPECT_FALSE(matchBestNamedShapeTemplate(tinyJitter, compiledAll, 72).has_value());
+
+    // 6. 自定义手绘形状归一化、匹配与 JSON 持久化往返
+    const std::vector<ShapeSamplePoint> boltRaw = {
+        {260, 80}, {160, 220}, {240, 220}, {140, 380}
+    };
+    std::array<ShapeSamplePoint, kGestureShapeSampleCount> boltNorm{};
+    ASSERT_TRUE(normalizeRawPointsTo32(boltRaw, boltNorm));
+
+    CustomGestureShape customBolt{};
+    customBolt.id = "custom_bolt";
+    customBolt.name = "Lightning Bolt";
+    customBolt.points.assign(boltNorm.begin(), boltNorm.end());
+    customBolt.createdAt = 1761000000000LL;
+
+    const auto boltJson = customGestureShapeToJson(customBolt);
+    const auto boltRestored = customGestureShapeFromJson(boltJson);
+    ASSERT_TRUE(boltRestored.has_value());
+    EXPECT_EQ(boltRestored->id, "custom_bolt");
+    EXPECT_EQ(boltRestored->name, "Lightning Bolt");
+    EXPECT_EQ(boltRestored->points.size(), kGestureShapeSampleCount);
+
+    GestureProfile customProf("default");
+    GestureMapping mBolt{};
+    mBolt.gestureCode = "SHAPE:custom_bolt";
+    mBolt.enabled = true;
+    mBolt.action.type = ActionType::BuiltinCommand;
+    mBolt.action.name = "Bolt Action";
+    mBolt.action.builtinCmd = BuiltinCommand::CaptureRegionOcrSilentCopy;
+    customProf.addMapping(mBolt);
+
+    const std::vector<CustomGestureShape> customList = {*boltRestored};
+    const auto compiledCustom = collectAndCompileNamedShapeTemplates(
+        std::optional<GestureProfile>(customProf), std::nullopt, "", customList);
+    ASSERT_EQ(compiledCustom.size(), 1u);
+
+    const auto drawnBolt = densifyPolyline({{265, 85}, {162, 224}, {244, 222}, {142, 385}});
+    const auto hitBolt = matchBestNamedShapeTemplate(drawnBolt, compiledCustom, 72);
+    ASSERT_TRUE(hitBolt.has_value());
+    EXPECT_EQ(hitBolt->code, "SHAPE:custom_bolt");
+    EXPECT_GE(hitBolt->similarityPercent, 85);
+    EXPECT_FALSE(matchBestNamedShapeTemplate(straightLine, compiledCustom, 72).has_value());
+
+    // 7. GestureEngine 自定义形状磁盘持久化往返
+    auto& config = tools3000::core::ConfigManager::instance();
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000CustomShapePersist_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+    struct ScopedShapeCfgCleanup {
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir;
+        ~ScopedShapeCfgCleanup() {
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cfgCleanup{config, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+    auto& engine = GestureEngine::instance();
+    const auto savedShape = engine.saveCustomShape("Lightning Bolt", boltRaw, "custom_bolt", true);
+    ASSERT_TRUE(savedShape.has_value());
+    EXPECT_EQ(savedShape->id, "custom_bolt");
+    ASSERT_TRUE(config.flush());
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+    engine.loadFromConfig();
+    const auto reloadedShapes = engine.getCustomShapes();
+    ASSERT_TRUE(std::any_of(reloadedShapes.begin(), reloadedShapes.end(),
+                            [](const CustomGestureShape& s) { return s.id == "custom_bolt"; }));
+    EXPECT_TRUE(engine.deleteCustomShape("custom_bolt", true));
 }

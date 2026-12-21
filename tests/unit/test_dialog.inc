@@ -1,7 +1,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // test_dialog.inc — DIALOG 模块化单元测试集
 // ─────────────────────────────────────────────────────────────────────────────
+#include "core/utils/ActiveFolderDetector.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/RustyFilesFolderHelper.h"
 
 TEST(PathMemoryManagerTest, AppMemoryAndHistory) {
     auto& mgr = tools3000::dialog::PathMemoryManager::instance();
@@ -1415,6 +1417,370 @@ TEST(DirectoryOpusHelperTest, ParsesDopus13DualListerMultiTabXmlWithEntitiesBomA
 
     EXPECT_FALSE(parseDirectoryOpusPathsXml("", nullptr).valid);
     EXPECT_FALSE(parseDirectoryOpusPathsXml("<broken><path", nullptr).valid);
+}
+
+TEST(RustyFilesFolderHelperTest, TitleFullPathExtractionAndFolderHintParsing) {
+    using namespace tools3000::core;
+    using tools3000::dialog::FileManagerKind;
+    using tools3000::dialog::extractDirectoryFromFileManagerText;
+
+    // 1. 窗口标题完整路径提取（前后缀、括号路径、Program Files (x86)、UNC、file:/// URI、Unicode）
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"C:\\repo\\Tools3000 - RustyFiles", false),
+              L"C:\\repo\\Tools3000");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"RustyFiles - D:\\work\\demo", false),
+              L"D:\\work\\demo");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"RustyFiles \u2014 E:/my-app/sub-dir", false),
+              L"E:\\my-app\\sub-dir");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"Tools3000 (C:\\repo\\Tools3000) - RustyFiles", false),
+              L"C:\\repo\\Tools3000");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"(C:\\Program Files (x86)\\App) - RustyFiles", false),
+              L"C:\\Program Files (x86)\\App");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"[D:\\Work\\中文目录] | RustyFiles", false),
+              L"D:\\Work\\中文目录");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"\\\\fileserver\\share\\docs - RustyFiles", false),
+              L"\\\\fileserver\\share\\docs");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"(\\\\nas01\\share\\team) - RustyFiles", false),
+              L"\\\\nas01\\share\\team");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"file:///C:/repo/Tools3000 - RustyFiles", false),
+              L"C:\\repo\\Tools3000");
+    EXPECT_EQ(extractFullDirectoryPathFromTitleW(L"C:\\ - RustyFiles", false),
+              L"C:\\");
+    EXPECT_TRUE(extractFullDirectoryPathFromTitleW(L"Tools3000 - RustyFiles", false).empty());
+
+    // 2. DialogEventAndLayoutPolicy 文本清洗同步兼容 RustyFiles 标题后缀与括号包裹路径
+    EXPECT_EQ(extractDirectoryFromFileManagerText(
+                  FileManagerKind::ModernThirdParty, L"C:\\repo\\Tools3000 - RustyFiles"),
+              L"C:\\repo\\Tools3000");
+    EXPECT_EQ(extractDirectoryFromFileManagerText(
+                  FileManagerKind::ModernThirdParty, L"Tools3000 (D:\\work\\demo) \u2014 RustyFiles"),
+              L"D:\\work\\demo");
+    EXPECT_EQ(extractDirectoryFromFileManagerText(
+                  FileManagerKind::ModernThirdParty, L"(C:\\Program Files (x86)) - RustyFiles"),
+              L"C:\\Program Files (x86)");
+
+    // 3. 无完整路径标题的文件夹名消歧提示提取
+    EXPECT_EQ(extractFolderNameHintFromTitleW(L"Tools3000 - RustyFiles"), L"Tools3000");
+    EXPECT_EQ(extractFolderNameHintFromTitleW(L"Tools3000 \u2014 RustyFiles"), L"Tools3000");
+    EXPECT_EQ(extractFolderNameHintFromTitleW(L"RustyFiles - Documents"), L"Documents");
+    EXPECT_EQ(extractFolderNameHintFromTitleW(L"Documents"), L"Documents");
+    EXPECT_TRUE(extractFolderNameHintFromTitleW(L"RustyFiles").empty());
+    EXPECT_TRUE(extractFolderNameHintFromTitleW(L"  ").empty());
+    EXPECT_TRUE(doesFolderPathMatchTitleHintW(L"C:\\", L"Local Disk (C:)"));
+    EXPECT_TRUE(doesFolderPathMatchTitleHintW(L"C:\\repo\\Tools3000", L"tools3000"));
+}
+
+TEST(RustyFilesFolderHelperTest, JsonMultiTabTitleDisambiguationAndActivePaneFallback) {
+    using namespace tools3000::core;
+
+    const auto root = std::filesystem::temp_directory_path() /
+                      (L"tools3000-rf-json-" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const auto dirAlpha = root / L"Alpha";
+    const auto dirTools = root / L"Tools3000";
+    const auto dirDocs = root / L"Docs";
+    const auto dirEditor = root / L"FakeEditor";
+    const auto cfgDir = root / L"cfg";
+    ASSERT_TRUE(std::filesystem::create_directories(dirAlpha, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(dirTools, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(dirDocs, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(dirEditor, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(cfgDir, ec));
+
+    struct ScopedCleanup {
+        std::filesystem::path p;
+        ~ScopedCleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(p, e);
+            clearRustyFilesStateCacheForTest();
+        }
+    } cleanup{root};
+
+    clearRustyFilesStateCacheForTest();
+
+    auto escapeJson = [](const std::filesystem::path& p) {
+        const std::string utf8 = WinUtils::pathToUtf8(p);
+        std::string out;
+        out.reserve(utf8.size() + 16);
+        for (char c : utf8) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '"') out += "\\\"";
+            else out.push_back(c);
+        }
+        return out;
+    };
+
+    const std::string sessionJson =
+        "{\n"
+        "  \"editor\": \"" + escapeJson(dirEditor) + "\",\n"
+        "  \"active_pane\": 1,\n"
+        "  \"panes\": [\n"
+        "    { \"active_tab\": 0, \"tabs\": [ { \"path\": \"" + escapeJson(dirAlpha) + "\" } ] },\n"
+        "    {\n"
+        "      \"active_tab\": 1,\n"
+        "      \"tabs\": [\n"
+        "        { \"path\": \"" + escapeJson(dirDocs) + "\" },\n"
+        "        { \"path\": \"" + escapeJson(dirTools) + "\" },\n"
+        "        { \"path\": \"C:\\\\NonExistent_RustyFiles_Dir_99999\" }\n"
+        "      ]\n"
+        "    }\n"
+        "  ]\n"
+        "}\n";
+
+    {
+        std::ofstream ofs(cfgDir / L"session.json", std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        ofs << sessionJson;
+    }
+
+    const std::vector<std::wstring> searchDirs = {cfgDir.wstring()};
+
+    // 1. 标题含文件夹名 "Docs - RustyFiles"：即便 active_tab=1 指向 Tools3000，标题消歧仍精准命中 Docs
+    const auto snapDocs = queryRustyFilesSessionFromDirs(searchDirs, L"Docs - RustyFiles", true);
+    ASSERT_TRUE(snapDocs.valid);
+    EXPECT_EQ(snapDocs.activeFolderW, normalizeRustyFilesDirectoryW(dirDocs.wstring()));
+    EXPECT_EQ(snapDocs.allOpenFoldersW.size(), 3u);
+    EXPECT_EQ(snapDocs.allOpenFoldersW[0], normalizeRustyFilesDirectoryW(dirDocs.wstring()));
+
+    // 2. 标题不含文件夹名 ("RustyFiles")：回退到 active_pane=1 / active_tab=1 -> Tools3000，并命中 mtime/size 增量缓存
+    const uint64_t hitsBefore = getRustyFilesStateCacheHitCountForTest();
+    const auto snapActive = queryRustyFilesSessionFromDirs(searchDirs, L"RustyFiles", true);
+    ASSERT_TRUE(snapActive.valid);
+    EXPECT_EQ(snapActive.activeFolderW, normalizeRustyFilesDirectoryW(dirTools.wstring()));
+    EXPECT_GT(getRustyFilesStateCacheHitCountForTest(), hitsBefore);
+
+    // 3. 确认 editor 等非目录配置字段绝不被混入候选打开目录
+    const std::wstring editorNorm = normalizeRustyFilesDirectoryW(dirEditor.wstring());
+    for (const auto& openDir : snapActive.allOpenFoldersW) {
+        EXPECT_NE(openDir, editorNorm);
+    }
+}
+
+TEST(RustyFilesFolderHelperTest, TomlSettingsAndSessionExtractionWithLiteralAndMultilineSyntax) {
+    using namespace tools3000::core;
+
+    const auto root = std::filesystem::temp_directory_path() /
+                      (L"tools3000-rf-toml-" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const auto dirCSharp = root / L"C#Project";
+    const auto dirWork = root / L"WorkArea";
+    const auto cfgDir = root / L"cfg";
+    ASSERT_TRUE(std::filesystem::create_directories(dirCSharp, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(dirWork, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(cfgDir, ec));
+
+    struct ScopedCleanup {
+        std::filesystem::path p;
+        ~ScopedCleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(p, e);
+            clearRustyFilesStateCacheForTest();
+        }
+    } cleanup{root};
+
+    clearRustyFilesStateCacheForTest();
+
+    auto escapeTomlDouble = [](const std::filesystem::path& p) {
+        const std::string utf8 = WinUtils::pathToUtf8(p);
+        std::string out;
+        for (char c : utf8) {
+            if (c == '\\') out += "\\\\";
+            else out.push_back(c);
+        }
+        return out;
+    };
+
+    const std::string tomlBody =
+        "# RustyFiles settings.toml\n"
+        "[general]\n"
+        "terminal = 'C:\\Windows\\System32'\n"
+        "startup_dir = \"" + escapeTomlDouble(dirWork) + "\" # trailing comment\n"
+        "\n"
+        "[[tabs]]\n"
+        "path = \"" + escapeTomlDouble(dirWork) + "\"\n"
+        "active = false\n"
+        "\n"
+        "[[tabs]]\n"
+        "path = '" + WinUtils::pathToUtf8(dirCSharp) + "' # hash inside literal must survive\n"
+        "active = true\n";
+
+    {
+        std::ofstream ofs(cfgDir / L"settings.toml", std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        ofs << tomlBody;
+    }
+
+    const auto snap = queryRustyFilesSessionFromDirs({cfgDir.wstring()}, L"RustyFiles", true);
+    ASSERT_TRUE(snap.valid);
+    EXPECT_EQ(snap.activeFolderW, normalizeRustyFilesDirectoryW(dirCSharp.wstring()));
+    ASSERT_EQ(snap.allOpenFoldersW.size(), 2u);
+
+    // 标题指向 WorkArea 时消歧命中 dirWork
+    const auto snapByTitle = queryRustyFilesSessionFromDirs({cfgDir.wstring()}, L"WorkArea - RustyFiles", true);
+    ASSERT_TRUE(snapByTitle.valid);
+    EXPECT_EQ(snapByTitle.activeFolderW, normalizeRustyFilesDirectoryW(dirWork.wstring()));
+}
+
+TEST(RustyFilesFolderHelperTest, OpenProtocolActiveFolderTxtOverridesSessionAndGuardsOversizedFiles) {
+    using namespace tools3000::core;
+
+    const auto root = std::filesystem::temp_directory_path() /
+                      (L"tools3000-rf-proto-" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const auto dirProto = root / L"OpenProtoActive";
+    const auto dirSession = root / L"SessionFallback";
+    const auto cfgDir = root / L"cfg";
+    ASSERT_TRUE(std::filesystem::create_directories(dirProto, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(dirSession, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(cfgDir, ec));
+
+    struct ScopedCleanup {
+        std::filesystem::path p;
+        ~ScopedCleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(p, e);
+            clearRustyFilesStateCacheForTest();
+        }
+    } cleanup{root};
+
+    clearRustyFilesStateCacheForTest();
+
+    // 1. 写入超大 (>2MB) 伪会话文件，必须安全跳过绝不阻塞或污染结果
+    {
+        std::ofstream big(cfgDir / L"state.json", std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(big.good());
+        const std::string chunk(65536, ' ');
+        for (size_t written = 0; written <= kRustyFilesMaxSessionFileBytes + 4096u; written += chunk.size()) {
+            big.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        }
+    }
+
+    // 2. 同时写入 session.json 与开放协作协议文件 active_folder.txt，验证 active_folder.txt 最高优先
+    {
+        std::string sessUtf8 = WinUtils::pathToUtf8(dirSession);
+        std::string escaped;
+        for (char c : sessUtf8) {
+            if (c == '\\') escaped += "\\\\";
+            else escaped.push_back(c);
+        }
+        std::ofstream ofs(cfgDir / L"session.json", std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        ofs << "{\"active_path\": \"" << escaped << "\"}";
+    }
+    {
+        std::ofstream ofs(cfgDir / L"active_folder.txt", std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        ofs << "\xEF\xBB\xBF" << WinUtils::pathToUtf8(dirProto) << "\r\n";
+    }
+
+    const auto snap = queryRustyFilesSessionFromDirs({cfgDir.wstring()}, L"SessionFallback - RustyFiles", true);
+    ASSERT_TRUE(snap.valid);
+    EXPECT_EQ(snap.activeFolderW, normalizeRustyFilesDirectoryW(dirProto.wstring()));
+
+    // 3. 若 active_folder.txt 写入不存在的无效目录（不同长度确保缓存失效重读），自动安全回退到 session.json 的真实目录
+    {
+        std::ofstream ofs(cfgDir / L"active_folder.txt", std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        ofs << "Z:\\Definitely_Missing_RustyFiles_Folder_412_Invalid_Long_Sentinel_Path_00001\n";
+    }
+    const auto fallbackSnap = queryRustyFilesSessionFromDirs({cfgDir.wstring()}, L"RustyFiles", true);
+    ASSERT_TRUE(fallbackSnap.valid);
+    EXPECT_EQ(fallbackSnap.activeFolderW, normalizeRustyFilesDirectoryW(dirSession.wstring()));
+}
+
+TEST(RustyFilesFolderHelperTest, AssemblesBreadcrumbTokensWithoutPrematureRootTruncation) {
+    using namespace tools3000::core;
+
+    const std::unordered_set<std::wstring> mockFs = {
+        L"c:\\",
+        L"c:\\repo",
+        L"c:\\repo\\tools3000",
+        L"c:\\users",
+        L"c:\\users\\yuan2",
+        L"d:\\",
+        L"d:\\work",
+        L"d:\\work\\alpha",
+        L"\\\\nas01\\share",
+        L"\\\\nas01\\share\\team",
+    };
+    auto mockExists = [&](std::wstring_view p) -> bool {
+        std::wstring lower;
+        lower.reserve(p.size());
+        for (wchar_t ch : p) lower.push_back(static_cast<wchar_t>(std::towlower(ch)));
+        return mockFs.count(lower) > 0;
+    };
+
+    // 1. "Local Disk (C:)" + 分隔符 + 子目录片段拼接
+    EXPECT_EQ(assemblePathFromBreadcrumbTokens(
+                  {L"Back", L"Forward", L"Local Disk (C:)", L">", L"repo", L">", L"Tools3000", L"Search"},
+                  mockExists),
+              L"C:\\repo\\Tools3000");
+
+    // 2. 纯盘符 "C:" 与带尾斜杠根 "C:\\" 绝不能提前截断后续子目录片段
+    EXPECT_EQ(assemblePathFromBreadcrumbTokens({L"C:", L"Users", L"yuan2"}, mockExists),
+              L"C:\\Users\\yuan2");
+    EXPECT_EQ(assemblePathFromBreadcrumbTokens({L"C:\\", L"repo", L"Tools3000"}, mockExists),
+              L"C:\\repo\\Tools3000");
+
+    // 3. 双栏面包屑共存时结合标题文件夹名提示精准消歧
+    EXPECT_EQ(assemblePathFromBreadcrumbTokens(
+                  {L"Local Disk (C:)", L"repo", L"Tools3000", L"Data (D:)", L"work", L"alpha"},
+                  mockExists,
+                  L"alpha"),
+              L"D:\\work\\alpha");
+
+    // 4. 分段 UNC 根组装与无关 UI 噪声安全拒收
+    EXPECT_EQ(assemblePathFromBreadcrumbTokens({L"\\\\nas01", L"share", L"team"}, mockExists),
+              L"\\\\nas01\\share\\team");
+    EXPECT_TRUE(assemblePathFromBreadcrumbTokens(
+                    {L"File", L"Edit", L"View", L"10:30", L"https://example.com"},
+                    mockExists)
+                    .empty());
+}
+
+TEST(RustyFilesFolderHelperTest, Channel4WindowAtomPropertyCwdGuardAndManagerIntegration) {
+    using namespace tools3000::core;
+    using tools3000::dialog::FileManagerKind;
+    using tools3000::dialog::classifyFileManagerWindow;
+
+    // 1. 进程名识别与 #32770 弹窗排除
+    EXPECT_TRUE(isRustyFilesProcessNameW(L"rustyfiles.exe"));
+    EXPECT_TRUE(isRustyFilesProcessNameW(L"C:\\Apps\\RustyFiles\\RustyFiles.EXE"));
+    EXPECT_TRUE(isRustyFilesProcessNameUtf8("RUSTYFILES.EXE"));
+    EXPECT_FALSE(isRustyFilesProcessNameW(L"explorer.exe"));
+    EXPECT_EQ(classifyFileManagerWindow(L"GPUIWindow", L"RustyFiles.exe"), FileManagerKind::ModernThirdParty);
+    EXPECT_EQ(classifyFileManagerWindow(L"#32770", L"rustyfiles.exe"), FileManagerKind::None);
+
+    // 2. 通道 4：CWD 兜底必须拒收自身安装目录与 Windows 系统目录，放行真实用户工作目录
+    EXPECT_FALSE(shouldAcceptProcessCwdFallbackW(
+        L"C:\\Program Files\\RustyFiles", L"C:\\Program Files\\RustyFiles", L"C:\\Windows"));
+    EXPECT_FALSE(shouldAcceptProcessCwdFallbackW(
+        L"C:\\Windows\\System32", L"C:\\Apps\\RustyFiles", L"C:\\Windows"));
+    EXPECT_TRUE(shouldAcceptProcessCwdFallbackW(
+        L"D:\\Projects\\Tools3000", L"C:\\Apps\\RustyFiles", L"C:\\Windows"));
+
+    // 3. 通道 4：顶层窗口开放 GlobalAtom 属性端到端实测 + 非文件管理器窗安全边界
+    const std::wstring tempDir = normalizeRustyFilesDirectoryW(std::filesystem::temp_directory_path().wstring());
+    ASSERT_FALSE(tempDir.empty());
+    HWND mockWin = CreateWindowExW(
+        0, L"STATIC", L"Tools3000 - RustyFiles", WS_POPUP, 0, 0, 120, 80,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(mockWin, nullptr);
+
+    const ATOM atom = GlobalAddAtomW(tempDir.c_str());
+    ASSERT_NE(atom, 0);
+    SetPropW(mockWin, L"RustyFiles.ActiveFolderAtom", reinterpret_cast<HANDLE>(static_cast<uintptr_t>(atom)));
+    EXPECT_EQ(queryRustyFilesWindowPropertyPathW(mockWin, true), tempDir);
+    RemovePropW(mockWin, L"RustyFiles.ActiveFolderAtom");
+    GlobalDeleteAtom(atom);
+
+    // 当前测试进程并非 rustyfiles.exe，验证 ActiveFolderDetector 与 ExplorerTracker 均不误判
+    EXPECT_FALSE(isRustyFilesWindow(mockWin));
+    EXPECT_FALSE(isSupportedFileManagerWindow(mockWin));
+    EXPECT_EQ(tools3000::dialog::ExplorerTracker::detectFileManagerKind(mockWin), FileManagerKind::None);
+    DestroyWindow(mockWin);
 }
 
 // -----------------------------------------------------------------------------

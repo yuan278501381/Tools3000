@@ -111,6 +111,52 @@ private:
     void rebuildIndex();
 };
 
+/// 分层覆盖解析来源（Aitiy 级应用优先覆写 + 显式禁用阻断 + 全局无缝继承模型）
+enum class EffectiveMappingOrigin : uint8_t {
+    None = 0,          // 应用与全局均未定义该手势
+    AppOverride,       // 当前应用 Profile 显式定义且启用
+    AppDisabled,       // 当前应用 Profile 显式定义且禁用 (enabled == false)，彻底阻断不回退全局
+    GlobalInherited,   // 当前应用未定义（或当前即为全局 Profile），无缝继承全局 Profile 启用条目
+    GlobalDisabled,    // 仅全局 Profile 定义但已禁用
+};
+
+/// 单一事实源解析结果（供实时 HUD、最终执行、形状兜底与测试沙盒统一复用）
+struct EffectiveMappingResult {
+    EffectiveMappingOrigin origin = EffectiveMappingOrigin::None;
+    std::optional<GestureMapping> mapping;
+    std::string sourceProfileName;
+
+    bool isActive() const noexcept {
+        return (origin == EffectiveMappingOrigin::AppOverride ||
+                origin == EffectiveMappingOrigin::GlobalInherited) &&
+               mapping.has_value() && mapping->enabled;
+    }
+
+    bool isExplicitlyBlockedByApp() const noexcept {
+        return origin == EffectiveMappingOrigin::AppDisabled;
+    }
+
+    bool isDisabled() const noexcept {
+        return origin == EffectiveMappingOrigin::AppDisabled ||
+               origin == EffectiveMappingOrigin::GlobalDisabled;
+    }
+};
+
+/// 单一事实源：按 Aitiy 分层覆盖模型解析手势最终生效映射
+///   - 应用 Profile 显式定义且 enabled == true  -> AppOverride（执行本应用覆写动作）
+///   - 应用 Profile 显式定义且 enabled == false -> AppDisabled（阻断执行且绝不回退全局）
+///   - 应用 Profile 未定义该手势 -> 无缝继承 globalProfile("default") 中启用的同名手势
+EffectiveMappingResult resolveEffectiveMapping(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& globalProfile,
+    const std::string& gestureCode);
+
+/// 单一事实源便捷入口：返回最终生效的手势动作；应用显式禁用或未命中均返回 std::nullopt
+std::optional<GestureAction> resolveEffectiveAction(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& globalProfile,
+    const std::string& gestureCode);
+
 }  // namespace tools3000::gesture
 
 #endif  // TOOLS3000_GESTURE_GESTUREPROFILE_H

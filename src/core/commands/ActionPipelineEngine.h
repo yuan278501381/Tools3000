@@ -17,6 +17,7 @@
 #ifndef TOOLS3000_CORE_COMMANDS_ACTIONPIPELINEENGINE_H
 #define TOOLS3000_CORE_COMMANDS_ACTIONPIPELINEENGINE_H
 
+#include "core/commands/ActionScriptRunner.h"
 #include "core/utils/Export.h"
 
 #include <cstdint>
@@ -63,8 +64,10 @@ struct WorkflowDefinition {
     /// 输入源: "selected_text" | "selected_files" | "clipboard" | "region_capture" | "smart_auto"
     std::string inputSource = "selected_text";
     /// 有序处理步骤列表: "trim_text" | "clean_newlines" | "normalize_spaces" |
-    /// "to_uppercase" | "to_lowercase" | "url_encode" | "url_decode" |
-    /// "base64_encode" | "base64_decode" | "extract_urls" | "translate" | "lua:<name>"
+    /// "to_uppercase" | "to_lowercase" | "to_camel_case" | "to_snake_case" |
+    /// "to_pascal_case" | "to_kebab_case" | "to_constant_case" |
+    /// "url_encode" | "url_decode" | "base64_encode" | "base64_decode" |
+    /// "extract_urls" | "translate" | "lua_inline" | "external_script" | "lua:<name>"
     std::vector<std::string> steps;
     /// 输出动作: "replace_inplace" | "popup_translate" | "copy_clipboard" |
     /// "web_search" | "pin_clipboard" | "send_to_todo" | "toast"
@@ -73,6 +76,10 @@ struct WorkflowDefinition {
     std::string hotkey;
     std::vector<std::string> appWhitelist;
     std::vector<std::string> appBlacklist;
+    /// 内联 Lua 脚本代码（当 steps 包含 "lua_inline" 时执行）
+    std::string luaScript;
+    /// 外部解释器脚本规范（当 steps 包含 "external_script" 时执行）
+    ExternalScriptSpec externalScript;
 };
 
 struct RecommendedActionChip {
@@ -159,6 +166,11 @@ public:
 
     static std::string cleanPdfNewlines(std::string_view input);
     static std::string normalizeSpaces(std::string_view input);
+    static std::string toCamelCase(std::string_view input);
+    static std::string toSnakeCase(std::string_view input);
+    static std::string toPascalCase(std::string_view input);
+    static std::string toKebabCase(std::string_view input);
+    static std::string toConstantCase(std::string_view input);
     static std::string base64Encode(std::string_view input);
     static bool base64Decode(std::string_view input, std::string& outDecoded);
     static std::string urlDecodeUtf8(std::string_view input);

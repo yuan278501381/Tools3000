@@ -11722,11 +11722,12 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("56"), BuiltinCommand::OpenTodo);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("57"), BuiltinCommand::ToggleScreenAnnotator);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("58"), BuiltinCommand::ConvertChineseScript);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("59"), BuiltinCommand::CaptureRegionOcrSilentCopy);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("convert_chinese_script"), BuiltinCommand::ConvertChineseScript);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("59").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("60").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）
@@ -17625,6 +17626,357 @@ TEST(ActiveFolderDetectorTest, ExtractsUncPathsParenthesizedDirsAndDopusTitleFal
     EXPECT_EQ(normalizeFolderScopePath(L"\\\\?\\UNC\\fileserver\\share\\docs\\"),
               "\\\\fileserver\\share\\docs");
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #404 / #384 / #115：动作流脚本化与键盘宏/模板/动作流触发单元测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ActionPipelineScriptingTest, CaseTransformStepsHandleAcronymsMultiLineAndIndent) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. 连续大写缩写与多种命名风格精确切分
+    EXPECT_EQ(ActionPipelineEngine::toCamelCase("HTTPServerURL"), "httpServerUrl");
+    EXPECT_EQ(ActionPipelineEngine::toSnakeCase("HTTPServerURL"), "http_server_url");
+    EXPECT_EQ(ActionPipelineEngine::toPascalCase("HTTPServerURL"), "HttpServerUrl");
+    EXPECT_EQ(ActionPipelineEngine::toKebabCase("HTTPServerURL"), "http-server-url");
+    EXPECT_EQ(ActionPipelineEngine::toConstantCase("HTTPServerURL"), "HTTP_SERVER_URL");
+
+    EXPECT_EQ(ActionPipelineEngine::toSnakeCase("getHTTPResponseCode"), "get_http_response_code");
+    EXPECT_EQ(ActionPipelineEngine::toCamelCase("my_snake_case_var"), "mySnakeCaseVar");
+    EXPECT_EQ(ActionPipelineEngine::toPascalCase("kebab-case-item"), "KebabCaseItem");
+    EXPECT_EQ(ActionPipelineEngine::toKebabCase("CONSTANT_CASE_NAME"), "constant-case-name");
+    EXPECT_EQ(ActionPipelineEngine::toConstantCase("hello   world foo"), "HELLO_WORLD_FOO");
+    EXPECT_EQ(ActionPipelineEngine::toSnakeCase("UTF8Encoder"), "utf8_encoder");
+
+    // 2. 多行文本逐行转换，保留空行与行首缩进
+    const std::string multiLine = "  HTTPServerURL\r\n\r\n\tmy_var_name  ";
+    WorkflowDefinition wf;
+    wf.id = "workflow.case_multi";
+    wf.name = "命名转换";
+    wf.steps = {"to_snake_case"};
+    const auto snakeRes = engine.runTextSteps(wf, multiLine);
+    ASSERT_TRUE(snakeRes.success) << snakeRes.error;
+    EXPECT_EQ(snakeRes.output, "  http_server_url\n\n\tmy_var_name  ");
+
+    wf.steps = {"to_camel_case"};
+    const auto camelRes = engine.runTextSteps(wf, "http_server_url\nkebab-case-item");
+    ASSERT_TRUE(camelRes.success) << camelRes.error;
+    EXPECT_EQ(camelRes.output, "httpServerUrl\nkebabCaseItem");
+
+    wf.steps = {"to_pascal_case"};
+    const auto pascalRes = engine.runTextSteps(wf, "http_server_url");
+    ASSERT_TRUE(pascalRes.success) << pascalRes.error;
+    EXPECT_EQ(pascalRes.output, "HttpServerUrl");
+
+    wf.steps = {"to_kebab_case"};
+    const auto kebabRes = engine.runTextSteps(wf, "HTTPServerURL");
+    ASSERT_TRUE(kebabRes.success) << kebabRes.error;
+    EXPECT_EQ(kebabRes.output, "http-server-url");
+
+    wf.steps = {"to_constant_case"};
+    const auto constRes = engine.runTextSteps(wf, "HTTPServerURL");
+    ASSERT_TRUE(constRes.success) << constRes.error;
+    EXPECT_EQ(constRes.output, "HTTP_SERVER_URL");
+
+    // 3. buildCatalogJson 导出新步骤与本机解释器探测状态
+    const auto catalog = engine.buildCatalogJson();
+    ASSERT_TRUE(catalog.contains("steps") && catalog["steps"].is_array());
+    const auto stepsVec = catalog["steps"].get<std::vector<std::string>>();
+    for (const char* expected : {
+             "to_camel_case", "to_snake_case", "to_pascal_case", "to_kebab_case",
+             "to_constant_case", "lua_inline", "external_script"}) {
+        EXPECT_NE(std::find(stepsVec.begin(), stepsVec.end(), expected), stepsVec.end())
+            << "missing catalog step: " << expected;
+    }
+    ASSERT_TRUE(catalog.contains("detectedInterpreters") && catalog["detectedInterpreters"].is_array());
+    EXPECT_EQ(catalog["detectedInterpreters"].size(), 5u);
+}
+
+TEST(ActionPipelineScriptingTest, InlineLuaScriptExecutesTransformsContextAndHandlesErrors) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ExternalScriptSpec;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. 内联 Lua 脚本读取 input 与 ctx 并通过 return 返回转换结果
+    WorkflowDefinition wf;
+    wf.id = "workflow.lua_demo";
+    wf.name = "Lua 转换演示";
+    wf.inputSource = "selected_text";
+    wf.steps = {"trim_text", "to_snake_case", "lua_inline"};
+    wf.luaScript = R"(
+        assert(io == nil, "io must be sandboxed")
+        assert(os.execute == nil, "os.execute must be sandboxed")
+        return ctx.workflowId .. ":" .. ctx.inputSource .. ":" .. string.upper(input)
+    )";
+
+    const auto res = engine.runTextSteps(wf, "  HTTPServerURL  ");
+    ASSERT_TRUE(res.success) << res.error;
+    EXPECT_EQ(res.output, "workflow.lua_demo:selected_text:HTTP_SERVER_URL");
+    EXPECT_EQ(res.providerUsed, "lua");
+
+    // 2. 支持全局变量 output 与数值 return 转换
+    wf.steps = {"lua_inline"};
+    wf.luaScript = "output = '[' .. input .. ']'";
+    const auto outVarRes = engine.runTextSteps(wf, "hello");
+    ASSERT_TRUE(outVarRes.success) << outVarRes.error;
+    EXPECT_EQ(outVarRes.output, "[hello]");
+
+    wf.luaScript = "return #input";
+    const auto numRes = engine.runTextSteps(wf, "abcdef");
+    ASSERT_TRUE(numRes.success) << numRes.error;
+    EXPECT_EQ(numRes.output, "6");
+
+    // 3. 空脚本、语法错误与运行时异常均返回可读错误绝不崩溃
+    wf.luaScript = "   ";
+    const auto emptyRes = engine.runTextSteps(wf, "abc");
+    EXPECT_FALSE(emptyRes.success);
+    EXPECT_EQ(emptyRes.error, "lua_script_empty");
+
+    wf.luaScript = "return ((invalid syntax";
+    const auto synRes = engine.runTextSteps(wf, "abc");
+    EXPECT_FALSE(synRes.success);
+    EXPECT_NE(synRes.error.find("lua_syntax_error"), std::string::npos);
+
+    wf.luaScript = "error('boom_from_user_script')";
+    const auto rtRes = engine.runTextSteps(wf, "abc");
+    EXPECT_FALSE(rtRes.success);
+    EXPECT_NE(rtRes.error.find("boom_from_user_script"), std::string::npos);
+
+    // 4. WorkflowDefinition 序列化往返保留 luaScript 与 externalScript，且 100% 兼容旧 JSON
+    wf.luaScript = "return input";
+    wf.externalScript.interpreter = "pwsh";
+    wf.externalScript.scriptPath = "D:\\scripts\\demo.ps1";
+    wf.externalScript.scriptCode = "Write-Output 'ok'";
+    wf.externalScript.args = "-Verbose";
+    wf.externalScript.timeoutMs = 8000;
+
+    const auto j = ActionPipelineEngine::workflowToJson(wf);
+    const auto back = ActionPipelineEngine::workflowFromJson(j);
+    EXPECT_EQ(back.luaScript, "return input");
+    EXPECT_EQ(back.externalScript.interpreter, "pwsh");
+    EXPECT_EQ(back.externalScript.scriptPath, "D:\\scripts\\demo.ps1");
+    EXPECT_EQ(back.externalScript.scriptCode, "Write-Output 'ok'");
+    EXPECT_EQ(back.externalScript.args, "-Verbose");
+    EXPECT_EQ(back.externalScript.timeoutMs, 8000);
+
+    // 旧配置不含 luaScript / externalScript 字段时安全默认初始化
+    const nlohmann::json legacyObj = {
+        {"id", "workflow.legacy_clean"},
+        {"name", "旧版动作流"},
+        {"input", "selected_text"},
+        {"steps", {"trim_text"}},
+        {"output", "copy_clipboard"},
+    };
+    const auto legacyWf = ActionPipelineEngine::workflowFromJson(legacyObj);
+    EXPECT_TRUE(legacyWf.luaScript.empty());
+    EXPECT_EQ(legacyWf.externalScript.interpreter, "auto");
+    EXPECT_EQ(legacyWf.externalScript.timeoutMs, 5000);
+}
+
+TEST(ActionPipelineScriptingTest, ExternalScriptPipeUtf8EnvVarsAndTimeoutKill) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ExternalScriptSpec;
+    using tools3000::core::WorkflowDefinition;
+    using tools3000::core::detectInstalledInterpreters;
+    using tools3000::core::runExternalScriptWithPipe;
+
+    // 1. 校验 Windows 本机 PowerShell 解释器探测可用
+    const auto interps = detectInstalledInterpreters();
+    ASSERT_EQ(interps.size(), 5u);
+    bool hasPowerShell = false;
+    for (const auto& d : interps) {
+        if (d.id == "powershell" && d.available && !d.path.empty()) {
+            hasPowerShell = true;
+        }
+    }
+    ASSERT_TRUE(hasPowerShell) << "Windows PowerShell must be detected on Windows";
+
+    // 2. 真实 UTF-8 stdin -> stdout 管道 + 环境变量透传测试（经 ActionPipelineEngine）
+    WorkflowDefinition wf;
+    wf.id = "workflow.ext_pipe_utf8";
+    wf.name = "外部管道脚本测试";
+    wf.inputSource = "selected_text";
+    wf.steps = {"external_script"};
+    wf.externalScript.interpreter = "powershell";
+    wf.externalScript.timeoutMs = 8000;
+    wf.externalScript.scriptCode =
+        "$txt = [Console]::In.ReadToEnd()\n"
+        "[Console]::Out.Write(\"$($env:TOOLS3000_WORKFLOW_ID)|$($env:TOOLS3000_INPUT_SOURCE)|$txt\")\n";
+
+    const std::string utf8Sample = "Hello 世界 Tools3000\n第二行 UTF-8";
+    const auto pipeRes = ActionPipelineEngine::instance().runTextSteps(wf, utf8Sample);
+    ASSERT_TRUE(pipeRes.success) << pipeRes.error;
+    EXPECT_EQ(pipeRes.providerUsed, "powershell");
+    EXPECT_EQ(pipeRes.output, "workflow.ext_pipe_utf8|selected_text|" + utf8Sample);
+
+    // 3. 验证 TOOLS3000_INPUT_FILE / TOOLS3000_OUTPUT_FILE 回退通道（兼容 AHK 等无 stdout 脚本）
+    ExternalScriptSpec fileFallbackSpec;
+    fileFallbackSpec.interpreter = "powershell";
+    fileFallbackSpec.timeoutMs = 8000;
+    fileFallbackSpec.scriptCode =
+        "$raw = [System.IO.File]::ReadAllText($env:TOOLS3000_INPUT_FILE, [System.Text.Encoding]::UTF8)\n"
+        "[System.IO.File]::WriteAllText($env:TOOLS3000_OUTPUT_FILE, ('FILE:' + $raw), [System.Text.UTF8Encoding]::new($false))\n";
+    const auto fbRes = runExternalScriptWithPipe(fileFallbackSpec, "中文路径与内容");
+    ASSERT_TRUE(fbRes.success) << fbRes.error;
+    EXPECT_EQ(fbRes.stdoutUtf8, "FILE:中文路径与内容");
+
+    // 4. 验证超时强杀（Job Object + TerminateProcess 防僵尸进程）
+    ExternalScriptSpec timeoutSpec;
+    timeoutSpec.interpreter = "powershell";
+    timeoutSpec.timeoutMs = 700;
+    timeoutSpec.scriptCode = "Start-Sleep -Seconds 15; Write-Output 'never'";
+    const auto toRes = runExternalScriptWithPipe(timeoutSpec, "ping");
+    EXPECT_FALSE(toRes.success);
+    EXPECT_TRUE(toRes.timedOut);
+    EXPECT_EQ(toRes.error, "external_script_timeout");
+    EXPECT_LT(toRes.elapsedMs, 6000);
+
+    // 5. 空脚本与缺失自定义解释器边界校验
+    ExternalScriptSpec emptySpec;
+    const auto emptyRes = runExternalScriptWithPipe(emptySpec, "x");
+    EXPECT_FALSE(emptyRes.success);
+    EXPECT_EQ(emptyRes.error, "external_script_empty");
+
+    ExternalScriptSpec missingInterpSpec;
+    missingInterpSpec.interpreter = "custom";
+    missingInterpSpec.interpreterPath = "C:\\NonExistent\\Tools3000_NoSuchInterpreter.exe";
+    missingInterpSpec.scriptCode = "echo 1";
+    const auto missingRes = runExternalScriptWithPipe(missingInterpSpec, "x");
+    EXPECT_FALSE(missingRes.success);
+    EXPECT_EQ(missingRes.error, "interpreter_not_found:custom");
+}
+
+TEST(KeyboardRemapperMacroAndWorkflowTest, MacroParsingLimitsTemplateExpansionAndWorkflowRoundTrip) {
+    using tools3000::core::ConfigManager;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+    using tools3000::keyboard_remapper::kMaxMacroSteps;
+    using tools3000::keyboard_remapper::kMaxMacroTotalDelayMs;
+
+    // 1. 多步宏步骤解析、非法项过滤、32 步与 10000ms 总延迟上限护栏
+    nlohmann::json rawSteps = nlohmann::json::array({
+        {{"kind", "combo"}, {"value", "Ctrl+C"}},
+        {{"kind", "delay"}, {"delayMs", 60}},
+        {{"kind", "combo"}, {"value", "Ctrl+Alt+Delete"}},  // OS 保护键必须过滤
+        {{"kind", "combo"}, {"value", "Win+L"}},            // OS 保护键必须过滤
+        {{"kind", "key"}, {"value", "Tab"}},
+        {{"kind", "text"}, {"value", "Line 1\nLine 2 {{date}}"}},
+        {{"kind", "delay"}, {"delayMs", 99999}},            // 单步上限钳位 5000ms
+        {{"kind", "delay"}, {"delayMs", 6000}},             // 累计预算剩余 4940ms，总和严格 <= 10000ms
+        {{"kind", "delay"}, {"delayMs", 500}},              // 预算耗尽，跳过
+    });
+    const auto parsed = KeyboardRemapper::parseMacroStepsJson(rawSteps);
+    ASSERT_EQ(parsed.size(), 6u);
+    EXPECT_EQ(parsed[0].kind, "combo");
+    EXPECT_EQ(parsed[0].value, "Ctrl+C");
+    EXPECT_EQ(parsed[1].kind, "delay");
+    EXPECT_EQ(parsed[1].delayMs, 60u);
+    EXPECT_EQ(parsed[2].kind, "key");
+    EXPECT_EQ(parsed[2].value, "Tab");
+    EXPECT_EQ(parsed[3].kind, "text");
+    EXPECT_EQ(parsed[3].value, "Line 1\nLine 2 {{date}}");
+    EXPECT_EQ(parsed[4].kind, "delay");
+    EXPECT_EQ(parsed[4].delayMs, 5000u);
+    EXPECT_EQ(parsed[5].kind, "delay");
+    EXPECT_EQ(parsed[5].delayMs, 4940u);
+    EXPECT_EQ(parsed[1].delayMs + parsed[4].delayMs + parsed[5].delayMs, kMaxMacroTotalDelayMs);
+
+    const auto serialized = KeyboardRemapper::serializeMacroStepsJson(parsed);
+    ASSERT_TRUE(serialized.is_array());
+    EXPECT_EQ(serialized.size(), parsed.size());
+    const std::string summary = KeyboardRemapper::formatMacroStepsSummary(parsed);
+    EXPECT_NE(summary.find("Ctrl+C"), std::string::npos);
+    EXPECT_NE(summary.find("60ms"), std::string::npos);
+
+    // 32 步上限截断验证
+    nlohmann::json tooMany = nlohmann::json::array();
+    for (int i = 0; i < 40; ++i) {
+        tooMany.push_back({{"kind", "key"}, {"value", "Tab"}});
+    }
+    EXPECT_EQ(KeyboardRemapper::parseMacroStepsJson(tooMany).size(), kMaxMacroSteps);
+
+    // 2. 多行模板时间变量确定性展开与剪贴板路由阈值
+    SYSTEMTIME fixedSt{};
+    fixedSt.wYear = 2026;
+    fixedSt.wMonth = 12;
+    fixedSt.wDay = 21;
+    fixedSt.wHour = 9;
+    fixedSt.wMinute = 5;
+    fixedSt.wSecond = 7;
+
+    const std::string expanded = KeyboardRemapper::expandTextTemplateVariables(
+        "Date={{date}}\nTime={{ TIME }}\nFull={{datetime}}\nKeep={{unknown_var}}",
+        fixedSt);
+    EXPECT_EQ(expanded, "Date=2026-12-21\nTime=09:05:07\nFull=2026-12-21 09:05:07\nKeep={{unknown_var}}");
+
+    EXPECT_FALSE(KeyboardRemapper::shouldUseClipboardPasteForText(L"short single line"));
+    EXPECT_TRUE(KeyboardRemapper::shouldUseClipboardPasteForText(L"line1\nline2"));
+    EXPECT_TRUE(KeyboardRemapper::shouldUseClipboardPasteForText(
+        L"0123456789012345678901234567890123"));
+
+    // 3. KeyboardRemapper 配置归一化往返：macro 与 workflow 规则持久化及 availableWorkflows 暴露
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_rm_macro_wf_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec) || std::filesystem::is_directory(tempDir, ec));
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            KeyboardRemapper::instance().shutdown();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempDir, "config.json"));
+    auto& rm = KeyboardRemapper::instance();
+    rm.initialize();
+    const auto updated = rm.updateSettings({
+        {"enabled", false},
+        {"shortcutRules", nlohmann::json::array({
+            {
+                {"id", "sc-macro-1"},
+                {"trigger", "Ctrl+Alt+M"},
+                {"targetType", "macro"},
+                {"macroSteps", nlohmann::json::array({
+                    {{"kind", "combo"}, {"value", "Ctrl+C"}},
+                    {{"kind", "delay"}, {"delayMs", 50}},
+                    {{"kind", "combo"}, {"value", "Ctrl+V"}},
+                })},
+                {"label", "复制粘贴宏"},
+                {"enabled", true},
+            },
+            {
+                {"id", "sc-wf-1"},
+                {"trigger", "Ctrl+Alt+K"},
+                {"targetType", "workflow"},
+                {"workflowId", "preset.clean_copy"},
+                {"label", "净化复制动作流"},
+                {"enabled", true},
+            },
+        })},
+    });
+    ASSERT_TRUE(updated.value("success", false));
+
+    const auto loaded = rm.getSettingsJson();
+    ASSERT_TRUE(loaded.contains("availableWorkflows") && loaded["availableWorkflows"].is_array());
+    EXPECT_GE(loaded["availableWorkflows"].size(), 5u);
+    ASSERT_TRUE(loaded.contains("shortcutRules") && loaded["shortcutRules"].is_array());
+    ASSERT_EQ(loaded["shortcutRules"].size(), 2u);
+    EXPECT_EQ(loaded["shortcutRules"][0].value("targetType", ""), "macro");
+    ASSERT_TRUE(loaded["shortcutRules"][0].contains("macroSteps"));
+    EXPECT_EQ(loaded["shortcutRules"][0]["macroSteps"].size(), 3u);
+    EXPECT_EQ(loaded["shortcutRules"][1].value("targetType", ""), "workflow");
+    EXPECT_EQ(loaded["shortcutRules"][1].value("workflowId", ""), "preset.clean_copy");
+    EXPECT_EQ(loaded["shortcutRules"][1].value("targetValue", ""), "preset.clean_copy");
+}
+
 
 
 

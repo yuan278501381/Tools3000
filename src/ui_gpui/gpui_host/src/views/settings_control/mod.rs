@@ -81,8 +81,10 @@ mod gesture;
 mod gesture_editor;
 mod gesture_helpers;
 mod gesture_rules;
+mod gesture_shapes;
 mod keycast;
 mod keyboard_remapper;
+mod keyboard_remapper_macro;
 mod remote_boost;
 mod search;
 mod spotlight;
@@ -93,6 +95,8 @@ mod wm_layout_preview;
 mod wm_layout_support;
 
 pub(super) use wm_layout_support::friendly_snap_layout_name;
+pub(super) use gesture_shapes::GestureShapesState;
+pub(in crate::views::settings_view) use keyboard_remapper_macro::RemapperMacroUiState;
 
 pub(in self) use builtin_commands::{
     builtin_command_label, resolve_builtin_param_display, MAX_BUILTIN_COMMAND_ID,
@@ -587,9 +591,9 @@ mod control_page_tests {
             active_cmds.len(),
             "active builtin command count must match non-deprecated filtered commands"
         );
-        assert_eq!(active_cmds.len(), 57);
+        assert_eq!(active_cmds.len(), 58);
 
-        // 锁定屏幕、区域截图、切换虚拟桌面及新增 #51~#57 扩展命令必须使用语义图标而非硬编码闪电 zap
+        // 锁定屏幕、区域截图、切换虚拟桌面及新增 #51~#59 扩展命令必须使用语义图标而非硬编码闪电 zap
         assert_eq!(SettingsAppView::builtin_command_icon(8), "lock");
         assert_eq!(SettingsAppView::builtin_command_icon(10), "camera");
         assert_eq!(SettingsAppView::builtin_command_icon(24), "volume-x");
@@ -601,6 +605,7 @@ mod control_page_tests {
         assert_eq!(SettingsAppView::builtin_command_icon(56), "square-check");
         assert_eq!(SettingsAppView::builtin_command_icon(57), "pencil");
         assert_eq!(SettingsAppView::builtin_command_icon(58), "globe");
+        assert_eq!(SettingsAppView::builtin_command_icon(59), "scan-text");
 
         let mut distinct_icons = std::collections::HashSet::new();
         for cmd in &active_cmds {

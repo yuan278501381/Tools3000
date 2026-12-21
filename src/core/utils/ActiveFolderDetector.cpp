@@ -6,6 +6,7 @@
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/RustyFilesFolderHelper.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -40,6 +41,8 @@ constexpr uint32_t kDopusForcedSearchTimeoutMs = 260;
 constexpr uint32_t kDopusPrewarmTimeoutMs = 260;
 constexpr uint64_t kDopusWarmCacheMaxAgeMs = 2500;
 constexpr uint32_t kDopusAsyncFallbackTimeoutMs = 450;
+constexpr uint32_t kRustyFilesSearchTimeoutMs = 110;
+constexpr uint32_t kRustyFilesForcedSearchTimeoutMs = 160;
 constexpr uint32_t kUiaConnectionTimeoutMs = 70;
 constexpr int kMaxUiaScanElements = 32;
 
@@ -59,6 +62,7 @@ enum class ManagerFamily : uint8_t {
     Xyplorer,
     QDir,
     ModernThirdParty,
+    RustyFiles,
     WinRar,
 };
 
@@ -289,6 +293,9 @@ ManagerFamily classifyWindowFamily(HWND hwnd) noexcept {
         if (proc == "dopus.exe" && clsView != L"#32770") return ManagerFamily::DirectoryOpus;
         if (proc == "xyplorer.exe") return ManagerFamily::Xyplorer;
         if (proc == "q-dir.exe" || proc == "q-dir_x64.exe") return ManagerFamily::QDir;
+        if (isRustyFilesProcessNameUtf8(proc) && clsView != L"#32770") {
+            return ManagerFamily::RustyFiles;
+        }
         if (proc == "files.exe" || proc == "onecommander.exe" || proc == "onecommander.v3.exe") {
             return ManagerFamily::ModernThirdParty;
         }
@@ -450,6 +457,19 @@ ComPtr<IUIAutomationCondition> combineOrCondition(
 std::string queryFolderViaUiaOnSta(HWND targetTopHwnd, ManagerFamily family,
                                    const std::vector<HWND>& hintChildHwnds) {
     if (!targetTopHwnd || !IsWindow(targetTopHwnd)) return {};
+
+    // RustyFiles (GPUI AccessKit) 与现代第三方自绘管理器：走统一扩展有界 UIA（支持面包屑片段组装）
+    if (family == ManagerFamily::RustyFiles || family == ManagerFamily::ModernThirdParty) {
+        const std::wstring title = readWindowTextFast(targetTopHwnd);
+        const std::wstring titleHint = extractFolderNameHintFromTitleW(title);
+        const std::wstring dir = queryModernManagerFolderViaUiaBounded(
+            targetTopHwnd,
+            /*includeBreadcrumbControls=*/true,
+            kRustyFilesMaxUiaScanElements,
+            kUiaConnectionTimeoutMs,
+            titleHint);
+        return dir.empty() ? std::string{} : normalizeFolderScopePath(dir);
+    }
 
     ComPtr<IUIAutomation> uia;
     HRESULT hr = CoCreateInstance(
@@ -688,6 +708,36 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family, uin
             isDirectoryValidFast(dopusSnap.activeFolderW)) {
             return normalizeFolderScopePath(dopusSnap.activeFolderW);
         }
+    }
+
+    if (family == ManagerFamily::RustyFiles) {
+        // 通道 1：窗口标题完整路径（0 开销）
+        const std::wstring title = readWindowTextFast(topHwnd);
+        const std::wstring fromTitle = extractFullDirectoryPathFromTitleW(title, /*verifyExists=*/true);
+        if (!fromTitle.empty()) {
+            return normalizeFolderScopePath(fromTitle);
+        }
+
+        // 通道 2：会话/状态文件增量缓存读取 + 多标签标题文件夹名消歧
+        const auto sessionSnap = queryRustyFilesSessionForWindow(topHwnd, title);
+        if (sessionSnap.valid && !sessionSnap.activeFolderW.empty()) {
+            return normalizeFolderScopePath(sessionSnap.activeFolderW);
+        }
+
+        // 通道 3：扩展有界 UIA 探测（独立 STA 线程严格超时 + 面包屑片段组装）
+        const uint32_t uiaBudgetMs = std::clamp(timeoutMs, 60u, 150u);
+        const std::string fromUia = StaFolderProbeService::instance().probeUiaWithTimeout(
+            topHwnd, family, {}, uiaBudgetMs);
+        if (!fromUia.empty()) {
+            return fromUia;
+        }
+
+        // 通道 4：开放窗口 GlobalAtom 属性与目标进程非默认 CWD 兜底
+        const std::wstring fallbackDir = queryRustyFilesFallbackFolderForWindow(topHwnd);
+        if (!fallbackDir.empty()) {
+            return normalizeFolderScopePath(fallbackDir);
+        }
+        return {};
     }
 
     if (family == ManagerFamily::ModernThirdParty) {
@@ -1177,6 +1227,12 @@ std::string detectActiveFolderForSearch(HWND fgHwnd, bool forceCurrentFolderScop
             return detectActiveFolderForWindow(root, budgetMs);
         }
 
+        if (family == ManagerFamily::RustyFiles) {
+            const uint32_t budgetMs = forceCurrentFolderScope
+                ? kRustyFilesForcedSearchTimeoutMs : kRustyFilesSearchTimeoutMs;
+            return detectActiveFolderForWindow(root, budgetMs);
+        }
+
         const uint32_t budgetMs = forceCurrentFolderScope
             ? kForcedExplorerTimeoutMs : kDefaultExplorerTimeoutMs;
         return detectActiveFolderForWindow(root, budgetMs);
@@ -1194,7 +1250,9 @@ void resolveActiveFolderAsyncFallback(HWND fgHwnd, std::function<void(std::strin
         HWND root = GetAncestor(fgHwnd, GA_ROOT);
         if (!root || !IsWindow(root)) root = fgHwnd;
         const ManagerFamily family = classifyWindowFamily(root);
-        if (family != ManagerFamily::DirectoryOpus && family != ManagerFamily::ModernThirdParty) {
+        if (family != ManagerFamily::DirectoryOpus &&
+            family != ManagerFamily::ModernThirdParty &&
+            family != ManagerFamily::RustyFiles) {
             return;
         }
         AsyncFallbackProbeService::instance().enqueue(root, family, std::move(onResolved));

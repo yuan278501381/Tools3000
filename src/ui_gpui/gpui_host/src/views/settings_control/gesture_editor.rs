@@ -17,6 +17,7 @@ impl SettingsAppView {
         if !self.gesture_editor_open {
             return None;
         }
+        self.drain_gesture_shapes_async(window, cx);
 
         let gst_code_inp = self.get_or_create_input(
             "gst-edit-code",
@@ -222,7 +223,27 @@ impl SettingsAppView {
         let hk_recording_gst = self.inline_hotkey_target.as_deref() == Some("gst-hotkey");
 
         let cur_code_preview = gst_code_inp.read(cx).value().to_string();
-        let (prev_pfx, prev_track) = format_gesture_code_pretty(&cur_code_preview);
+        let (prev_pfx, prev_track) = self.format_gesture_code_pretty_with_shapes(&cur_code_preview);
+        let editor_stage_preview_el = self.render_gesture_code_or_shape_preview(
+            SharedString::from(format!("gst-ed-stage-{}", cur_code_preview)),
+            &cur_code_preview,
+            GesturePreviewOptions {
+                width: 192.0,
+                height: 100.0,
+                animate: true,
+                dimmed: false,
+                highlighted: is_screen_recording,
+                show_studio_grid: true,
+            },
+            pal,
+        );
+        let shape_library_section_el = self.render_gesture_shape_library_section(
+            &gst_code_inp,
+            &cur_code_preview,
+            pal,
+            window,
+            cx,
+        );
         let (cur_edge, cur_btn, cur_mods, cur_bare) = parse_gesture_code_parts(&cur_code_preview);
         let (cur_track, cur_suffix) = split_gesture_suffix(&cur_bare);
         let has_dir_track = is_direction_track_code(cur_track);
@@ -512,22 +533,7 @@ impl SettingsAppView {
                                                 .when(is_narrow, |d| d.flex_col())
                                                 .when(!is_narrow, |d| d.flex_row_dir().items_center())
                                                 .gap(px(14.0))
-                                                .child(render_gesture_stroke_preview(
-                                                    SharedString::from(format!(
-                                                        "gst-ed-stage-{}",
-                                                        cur_code_preview
-                                                    )),
-                                                    &cur_code_preview,
-                                                    GesturePreviewOptions {
-                                                        width: 192.0,
-                                                        height: 100.0,
-                                                        animate: true,
-                                                        dimmed: false,
-                                                        highlighted: is_screen_recording,
-                                                        show_studio_grid: true,
-                                                    },
-                                                    pal,
-                                                ))
+                                                .child(editor_stage_preview_el)
                                                 .child(
                                                     v_flex()
                                                         .flex_1()
@@ -1050,6 +1056,8 @@ impl SettingsAppView {
                                                 ),
                                         ),
                                 )
+                                // ── 几何 / 自由形状轨迹库（32 点 $1 引擎 + 手绘新形状画板） ──
+                                .child(shape_library_section_el)
                                 // ── 轨迹末端修饰键药丸条（紧跟手势区下方，默认展开一键点选，Issue #272） ──
                                 .child(
                                     v_flex()
@@ -2712,95 +2720,6 @@ impl SettingsAppView {
             );
         }
         cx.notify();
-    }
-
-    /// 导出指定手势配置集（.t3kgesture.json）
-    pub(super) fn trigger_gesture_export_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
-        if !is_ipc_connected() {
-            self.toast_text = Some((
-                i18n::t_or_str(
-                    "",
-                    "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以导出手势配置包",
-                    "Standalone preview mode. Open via Tools3000.exe to export gesture packs.",
-                ),
-                true,
-            ));
-            cx.notify();
-            return;
-        }
-        let dirty = self.async_dirty.clone();
-        call_rpc(
-            "settings",
-            "gesture.exportProfile",
-            json!({ "profileId": profile_id }),
-            move |v| {
-                push_control_async("gst_export_profile", v, &dirty);
-            },
-        );
-        self.notify_async_dirty();
-    }
-
-    /// 导入手势配置包（.t3kgesture.json，合并模式并自动刷新列表）
-    pub(super) fn trigger_gesture_import_profile(&mut self, cx: &mut Context<Self>) {
-        if !is_ipc_connected() {
-            self.toast_text = Some((
-                i18n::t_or_str(
-                    "",
-                    "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以导入手势配置包",
-                    "Standalone preview mode. Open via Tools3000.exe to import gesture packs.",
-                ),
-                true,
-            ));
-            cx.notify();
-            return;
-        }
-        let dirty = self.async_dirty.clone();
-        call_rpc(
-            "settings",
-            "gesture.importProfile",
-            json!({ "mode": "merge" }),
-            move |v| {
-                push_control_async("gst_import_profile", v, &dirty);
-            },
-        );
-        self.notify_async_dirty();
-    }
-
-    /// 按需启动轻量 1 秒倒计时刷新器（仅定时暂停态活跃，恢复或离页即停，零常驻空转）
-    pub(super) fn ensure_gesture_pause_countdown_ticker(&mut self, cx: &mut Context<Self>) {
-        if self.gesture_pause_ticker_seq > 0 {
-            return;
-        }
-        self.gesture_pause_ticker_seq = 1;
-        cx.spawn(async move |weak, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            let keep_going = weak
-                .update(cx, |this, cx| {
-                    if this.active_page != "gesture" {
-                        this.gesture_pause_ticker_seq = 0;
-                        return false;
-                    }
-                    let (_, rem_secs, _) = resolve_gesture_pause_status(
-                        this.domains.get("gesture"),
-                        this.gesture_state_synced_ms,
-                        now_epoch_ms(),
-                    );
-                    cx.notify();
-                    if rem_secs == 0 {
-                        this.gesture_pause_ticker_seq = 0;
-                        if is_ipc_connected() {
-                            this.fetch_rpc_into("gesture", "gesture.getState", json!({}), cx);
-                        }
-                        return false;
-                    }
-                    true
-                })
-                .unwrap_or(false);
-            if !keep_going {
-                break;
-            }
-        })
-        .detach();
     }
 
     /// 打开「编辑手势」居中弹窗并无损回填 5 类动作全部字段（供行尾编辑按钮与整行双击复用）

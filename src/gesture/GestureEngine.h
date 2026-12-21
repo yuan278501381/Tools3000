@@ -15,6 +15,7 @@
 #include "gesture/GestureRecognizer.h"
 #include "gesture/GestureAction.h"
 #include "gesture/GestureProfile.h"
+#include "gesture/GestureShapeLibrary.h"
 #include "gesture/ScopeRule.h"
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/GestureReinjectGuard.h"
@@ -272,6 +273,21 @@ public:
     /// 删除 Profile（用于持久化失败后的回滚）。
     bool removeProfile(const std::string& name);
 
+    // ── 自定义自由形状管理 (/gesture/customShapes) ────────────────────────
+
+    /// 获取全部已保存的用户自定义自由形状快照
+    std::vector<CustomGestureShape> getCustomShapes() const;
+
+    /// 保存或更新用户自定义自由形状（自动归一化为 32 点并可选持久化）
+    std::optional<CustomGestureShape> saveCustomShape(
+        const std::string& name,
+        const std::vector<ShapeSamplePoint>& rawPoints,
+        const std::string& idOverride = "",
+        bool persist = true);
+
+    /// 删除指定用户自定义自由形状并可选持久化
+    bool deleteCustomShape(const std::string& shapeId, bool persist = true);
+
     // ── 作用域规则 ───────────────────────────────────────────────────────
 
     ScopeRuleEngine& scopeRules() { return m_scopeRules; }
@@ -458,6 +474,7 @@ private:
     GestureRecognizer m_recognizer;
     ScopeRuleEngine m_scopeRules;
     std::unordered_map<std::string, GestureProfile> m_profiles;
+    std::vector<CustomGestureShape> m_customShapes;
     mutable std::shared_mutex m_profileMutex;
 
     // 状态
@@ -510,6 +527,8 @@ private:
     bool m_compiledHasBareFallback = false;
     std::vector<CompiledShapeTemplate> m_compiledPrimaryShapes;
     std::vector<CompiledShapeTemplate> m_compiledBareShapes;
+    std::vector<CompiledNamedShapeTemplate> m_compiledPrimaryNamedShapes;
+    std::vector<CompiledNamedShapeTemplate> m_compiledBareNamedShapes;
     bool m_profileResolvedLocally = false;
     bool m_wheelExecutedDuringTracking = false;    // 按住触发键期间是否执行过滚轮手势
     bool m_rockerExecutedDuringTracking = false;   // 按住右键期间是否执行过 RButton+LClick / RButton+MClick 摇杆手势
