@@ -12,6 +12,7 @@
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 #include "gesture/GestureEngine.h"
+#include "gesture/GestureShapeLibrary.h"
 #include "gesture/MouseHook.h"
 #include "gesture/BuiltinCommands.h"
 #include "gesture/HotCornerEngine.h"
@@ -82,6 +83,7 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
     }
 
     static const std::unordered_set<std::string> allowedKeys = {
+        "schemaInitialized",
         "enabled", "autoBypassFullscreen", "delay", "triggerDelay",
         "showZoneIndicator", "ignoreSharedEdges",
         "corners", "shared", "monitors",
@@ -93,6 +95,9 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
         if (!allowedKeys.contains(key)) {
             return {{"success", false}, {"error", "unsupported setting: " + key}};
         }
+    }
+    if (params.contains("schemaInitialized") && !params["schemaInitialized"].is_boolean()) {
+        return {{"success", false}, {"error", "schemaInitialized must be boolean"}};
     }
 
     auto& engine = HotCornerEngine::instance();
@@ -304,8 +309,9 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
     const json storageSection = hotcorner_codec::buildStorageSectionJson(
         shared, monitors, enabled, autoBypassFullscreen, triggerDelay, showZoneIndicator, ignoreSharedEdges);
 
-    // Issue #399: shared 与 monitors 属于动态键紧凑 Map（清空的热区/模态或回归 inherit 的显示器会省略对应键）；
-    // 必须使用整节原子替换 setJsonValue 而非 RFC 7396 mergePatch，避免已删除的默认配置在重启后幽灵复活。
+    // Issue #399 / #416: shared 与 monitors 属于动态键紧凑 Map（清空的热区/模态或回归 inherit 的显示器会省略对应键）；
+    // 必须使用整节原子替换 ConfigManager::set 而非 RFC 7396 mergePatch，并配合 schemaInitialized=true
+    // 彻底杜绝已删除默认配置或云同步剥离空对象后的幽灵复活。
     if (!tools3000::core::ConfigManager::instance().set<nlohmann::json>(
             "/gesture/hotCorners", storageSection)) {
         return {{"success", false}, {"error", "failed to persist hot-corner settings"}};
@@ -958,6 +964,73 @@ public:
             };
         });
 
+        mb.registerHandler("gesture.listShapes", [](const nlohmann::json&) -> nlohmann::json {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            nlohmann::json builtinArr = nlohmann::json::array();
+            nlohmann::json allArr = nlohmann::json::array();
+            for (const auto& spec : tools3000::gesture::getBuiltinGestureShapes()) {
+                nlohmann::json item = tools3000::gesture::builtinGestureShapeToJson(spec);
+                builtinArr.push_back(item);
+                allArr.push_back(std::move(item));
+            }
+            nlohmann::json customArr = nlohmann::json::array();
+            for (const auto& shape : engine.getCustomShapes()) {
+                nlohmann::json item = tools3000::gesture::customGestureShapeToJson(shape);
+                customArr.push_back(item);
+                allArr.push_back(std::move(item));
+            }
+            return {
+                {"success", true},
+                {"builtin", std::move(builtinArr)},
+                {"custom", std::move(customArr)},
+                {"shapes", std::move(allArr)}
+            };
+        });
+
+        mb.registerHandler("gesture.saveCustomShape", [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object() || !params.contains("name") || !params["name"].is_string() ||
+                !params.contains("points") || !params["points"].is_array()) {
+                return {{"success", false}, {"error", "name and points array are required"}};
+            }
+            const std::string name = params["name"].get<std::string>();
+            const std::string idOverride = (params.contains("id") && params["id"].is_string())
+                ? params["id"].get<std::string>()
+                : std::string{};
+            const auto rawPts = tools3000::gesture::parseRawShapePointsJson(params["points"]);
+            if (rawPts.size() < 4) {
+                return {{"success", false}, {"error", "at least 4 valid points are required"}};
+            }
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            const auto saved = engine.saveCustomShape(name, rawPts, idOverride, true);
+            if (!saved) {
+                return {{"success", false}, {"error", "failed to save custom shape"}};
+            }
+            const nlohmann::json shapeJson = tools3000::gesture::customGestureShapeToJson(*saved);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture.shapesChanged", shapeJson);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture:shapesChanged", shapeJson);
+            return {
+                {"success", true},
+                {"code", tools3000::gesture::formatShapeGestureCode(saved->id)},
+                {"shape", shapeJson}
+            };
+        });
+
+        mb.registerHandler("gesture.deleteCustomShape", [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object() || !params.contains("id") || !params["id"].is_string()) {
+                return {{"success", false}, {"error", "id is required"}};
+            }
+            const std::string rawId = params["id"].get<std::string>();
+            const std::string normId = tools3000::gesture::sanitizeCustomShapeId(rawId);
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            if (!engine.deleteCustomShape(normId, true)) {
+                return {{"success", false}, {"error", "custom shape not found or persist failed"}};
+            }
+            const nlohmann::json payload = {{"deletedId", normId}};
+            tools3000::core::MessageBridge::instance().pushEvent("gesture.shapesChanged", payload);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture:shapesChanged", payload);
+            return {{"success", true}, {"deletedId", normId}};
+        });
+
         mb.registerHandler("gesture.testRecognize", [](const nlohmann::json& params) -> nlohmann::json {
             auto& engine = tools3000::gesture::GestureEngine::instance();
             std::string code;
@@ -1151,11 +1224,14 @@ public:
                 "volumeFeedbackSound",
                 config.get<bool>("/general/volumeFeedbackSound", false));
             if (params.contains("volumeFeedbackSound")) {
+                // RFC 7396 语义安全（Issue #416 审计）：仅更新单个固定布尔标量，不涉及动态键 Map。
                 if (!config.mergePatch({{"general", {{"volumeFeedbackSound", volumeFeedbackSound}}}}, "/general")) {
                     return {{"success", false}, {"error", "failed to persist volumeFeedbackSound"}};
                 }
                 tools3000::core::BuiltinCommandBus::instance().setVolumeFeedbackSoundEnabled(volumeFeedbackSound);
             }
+            // RFC 7396 语义安全（Issue #416 审计）：patch 仅包含固定标量设置键，无动态键 Map，
+            // 并且刻意保留 /gesture 下的 hotCorners/profiles/customShapes/scopeRules 兄弟节点。
             if (!config.mergePatch({{"gesture", patch}}, "/gesture")) {
                 return {{"success", false}, {"error", "failed to persist gesture settings"}};
             }

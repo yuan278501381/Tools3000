@@ -206,7 +206,8 @@ void StudioPreviewWindow::render() {
     ComPtr<ID2D1SolidColorBrush> brush;
     m_renderTarget->CreateSolidColorBrush(colPrimary, brush.GetAddressOf());
     if (!brush) {
-        m_renderTarget->EndDraw();
+        const HRESULT hrEnd = m_renderTarget->EndDraw();
+        handleEndDrawResult(FAILED(hrEnd) ? hrEnd : E_OUTOFMEMORY, "create_brush");
         return;
     }
 
@@ -273,9 +274,7 @@ void StudioPreviewWindow::render() {
         m_renderTarget->DrawLine({0.0f, headerH}, {W, headerH}, brush.Get(), 1.0f);
 
         renderPreparingOverlay(W, H, dark, isZh, brush.Get());
-        if (m_renderTarget->EndDraw() == D2DERR_RECREATE_TARGET) {
-            discardDeviceResources();
-        }
+        handleEndDrawResult(m_renderTarget->EndDraw(), "preparing_overlay");
         return;
     }
 
@@ -1546,9 +1545,7 @@ void StudioPreviewWindow::render() {
         renderUnsavedCloseModalOverlay(W, H, dark, isZh, brush.Get());
     }
 
-    if (m_renderTarget->EndDraw() == D2DERR_RECREATE_TARGET) {
-        discardDeviceResources();
-    }
+    handleEndDrawResult(m_renderTarget->EndDraw(), "main_frame");
 }
 
 } // namespace tools3000::capture

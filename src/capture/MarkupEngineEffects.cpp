@@ -1041,67 +1041,61 @@ namespace {
             const float luminance = (0.299f * rVal + 0.587f * gVal + 0.114f * bVal) / 255.0f;
             const bool isBrightColor = luminance > 0.72f;
 
-            const bool drawChrome = tools3000::capture::shouldDrawNumberBadgeChrome(hideLabel);
+            const auto badgeStyle = tools3000::capture::resolveNumberBadgeRenderStyle(fill, hideLabel);
             const float hollowStrokeW = tools3000::capture::resolveNumberHollowStrokeWidth(scale, hideLabel);
 
             if (shape == tools3000::capture::NumberBadgeShape::RoundedSquare) {
                 const float r = (std::min)(6.5f * scale, boxH * 0.45f);
-                const float bx = cx - boxW * 0.5f;
-                const float by = cy - boxH * 0.5f;
+                auto buildSquarePath = [](Gdiplus::GraphicsPath& p, float x, float y, float w, float h, float rad) {
+                    const float cr = std::clamp(rad, 0.5f, (std::min)(w, h) * 0.48f);
+                    p.AddArc(x, y, cr * 2.0f, cr * 2.0f, 180.0f, 90.0f);
+                    p.AddArc(x + w - cr * 2.0f, y, cr * 2.0f, cr * 2.0f, 270.0f, 90.0f);
+                    p.AddArc(x + w - cr * 2.0f, y + h - cr * 2.0f, cr * 2.0f, cr * 2.0f, 0.0f, 90.0f);
+                    p.AddArc(x, y + h - cr * 2.0f, cr * 2.0f, cr * 2.0f, 90.0f, 90.0f);
+                    p.CloseFigure();
+                };
 
-                Gdiplus::GraphicsPath squarePath;
-                squarePath.AddArc(bx, by, r * 2.0f, r * 2.0f, 180.0f, 90.0f);
-                squarePath.AddArc(bx + boxW - r * 2.0f, by, r * 2.0f, r * 2.0f, 270.0f, 90.0f);
-                squarePath.AddArc(bx + boxW - r * 2.0f, by + boxH - r * 2.0f, r * 2.0f, r * 2.0f, 0.0f, 90.0f);
-                squarePath.AddArc(bx, by + boxH - r * 2.0f, r * 2.0f, r * 2.0f, 90.0f, 90.0f);
-                squarePath.CloseFigure();
-
-                if (fill) {
-                    if (drawChrome) {
+                if (badgeStyle.fillInterior) {
+                    Gdiplus::GraphicsPath squarePath;
+                    buildSquarePath(squarePath, cx - boxW * 0.5f, cy - boxH * 0.5f, boxW, boxH, r);
+                    if (badgeStyle.drawSolidShadow) {
                         Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(95, 0, 0, 0));
                         g.TranslateTransform(1.5f * scale, 2.5f * scale);
                         g.FillPath(&shadowBrush, &squarePath);
                         g.ResetTransform();
                     }
-
                     Gdiplus::SolidBrush fillBrush(Gdiplus::Color(255, rVal, gVal, bVal));
                     g.FillPath(&fillBrush, &squarePath);
-
-                    if (drawChrome) {
+                    if (badgeStyle.drawSolidInnerRing) {
                         Gdiplus::Pen ringPen(isBrightColor ? Gdiplus::Color(75, 15, 23, 42) : Gdiplus::Color(220, 255, 255, 255), 1.2f * scale);
                         g.DrawPath(&ringPen, &squarePath);
                     }
-                } else {
-                    if (drawChrome) {
-                        Gdiplus::SolidBrush bgBrush(isBrightColor ? Gdiplus::Color(220, 15, 23, 42) : Gdiplus::Color(235, 255, 255, 255));
-                        g.FillPath(&bgBrush, &squarePath);
-                    }
-
+                } else if (badgeStyle.drawHollowOutline) {
+                    // 空心模式 100% 透明中空：严禁填充内部白底/深底，仅绘纯矢量彩色外环
+                    const float inset = hollowStrokeW * 0.5f;
+                    const float sbw = (std::max)(2.0f, boxW - inset * 2.0f);
+                    const float sbh = (std::max)(2.0f, boxH - inset * 2.0f);
+                    Gdiplus::GraphicsPath hollowPath;
+                    buildSquarePath(hollowPath, cx - sbw * 0.5f, cy - sbh * 0.5f, sbw, sbh, (std::max)(1.0f, r - inset));
                     Gdiplus::Pen outlinePen(Gdiplus::Color(255, rVal, gVal, bVal), hollowStrokeW);
-                    g.DrawPath(&outlinePen, &squarePath);
+                    g.DrawPath(&outlinePen, &hollowPath);
                 }
             } else {
-                if (fill) {
-                    if (drawChrome) {
+                if (badgeStyle.fillInterior) {
+                    if (badgeStyle.drawSolidShadow) {
                         Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(95, 0, 0, 0));
                         g.FillEllipse(&shadowBrush, cx - radius + 1.5f * scale, cy - radius + 2.5f * scale, radius * 2.0f, radius * 2.0f);
                     }
-
                     Gdiplus::SolidBrush circleBrush(Gdiplus::Color(255, rVal, gVal, bVal));
                     g.FillEllipse(&circleBrush, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
-
-                    if (drawChrome) {
+                    if (badgeStyle.drawSolidInnerRing) {
                         Gdiplus::Pen ringPen(isBrightColor ? Gdiplus::Color(75, 15, 23, 42) : Gdiplus::Color(220, 255, 255, 255), 1.5f * scale);
                         g.DrawEllipse(&ringPen, cx - radius + 1.0f * scale, cy - radius + 1.0f * scale, (radius - 1.0f * scale) * 2.0f, (radius - 1.0f * scale) * 2.0f);
                     }
-                } else {
-                    if (drawChrome) {
-                        Gdiplus::SolidBrush bgBrush(isBrightColor ? Gdiplus::Color(220, 15, 23, 42) : Gdiplus::Color(235, 255, 255, 255));
-                        g.FillEllipse(&bgBrush, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
-                    }
-
+                } else if (badgeStyle.drawHollowOutline) {
+                    // 空心模式 100% 透明中空：严禁填充内部白底/深底，仅绘纯矢量彩色圆环
                     Gdiplus::Pen outlinePen(Gdiplus::Color(255, rVal, gVal, bVal), hollowStrokeW);
-                    const float inset = drawChrome ? 1.0f * scale : hollowStrokeW * 0.5f;
+                    const float inset = hollowStrokeW * 0.5f;
                     const float drawD = (std::max)(1.0f, (radius - inset) * 2.0f);
                     g.DrawEllipse(&outlinePen, cx - radius + inset, cy - radius + inset, drawD, drawD);
                 }

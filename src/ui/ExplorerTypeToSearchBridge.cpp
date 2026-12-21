@@ -7,6 +7,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/ActiveFolderDetector.h"
+#include "core/utils/DirectoryOpusHelper.h"
 #include "core/utils/WinUtils.h"
 #include "ui/NativeUiHostClient.h"
 
@@ -23,6 +24,49 @@ HWND resolveRootWindow(HWND hwnd) noexcept {
     }
     HWND root = GetAncestor(hwnd, GA_ROOT);
     return (root && IsWindow(root)) ? root : hwnd;
+}
+
+bool isDirectoryOpusHostWindowClass(std::wstring_view rootClassName) noexcept {
+    return tools3000::search_protocol::equalsIgnoreCaseAsciiWide(rootClassName, L"dopus.lister");
+}
+
+bool isDirectoryOpusNonListControlClass(std::wstring_view className) noexcept {
+    using tools3000::search_protocol::equalsIgnoreCaseAsciiWide;
+    using tools3000::search_protocol::startsWithIgnoreCaseAsciiWide;
+    return tools3000::search_protocol::isExplorerTextInputOrPopupClass(className) ||
+           tools3000::core::isDirectoryOpusPathControlClass(className) ||
+           equalsIgnoreCaseAsciiWide(className, L"dopus.tree") ||
+           equalsIgnoreCaseAsciiWide(className, L"dopus.viewpane") ||
+           equalsIgnoreCaseAsciiWide(className, L"dopus.metapane") ||
+           equalsIgnoreCaseAsciiWide(className, L"dopus.findfield") ||
+           equalsIgnoreCaseAsciiWide(className, L"dopus.searchfield") ||
+           equalsIgnoreCaseAsciiWide(className, L"dopus.fayt") ||
+           startsWithIgnoreCaseAsciiWide(className, L"dopus.inlinerename") ||
+           equalsIgnoreCaseAsciiWide(className, L"dopus.utilitypanel");
+}
+
+/// 严格白名单判定焦点位于 Directory Opus 文件列表区（`dopus.filedisplay`、无文本插入符、非菜单态），
+/// 100% 保护 DOpus 内联重命名 Edit、地址栏编辑态、FAYT 快速过滤框、搜索框与左侧目录树。
+bool isDirectoryOpusFileListFocus(
+    std::wstring_view focusClassName,
+    const std::wstring_view* ancestorClasses,
+    size_t ancestorCount,
+    bool hasActiveCaret,
+    bool inMenuMode) noexcept {
+    if (hasActiveCaret || inMenuMode) {
+        return false;
+    }
+    if (!tools3000::search_protocol::equalsIgnoreCaseAsciiWide(focusClassName, L"dopus.filedisplay")) {
+        return false;
+    }
+    if (ancestorClasses != nullptr) {
+        for (size_t i = 0; i < ancestorCount; ++i) {
+            if (isDirectoryOpusNonListControlClass(ancestorClasses[i])) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 } // namespace
 
@@ -186,9 +230,10 @@ bool ExplorerTypeToSearchBridge::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, 
     if (rootClsLen <= 0) {
         return false;
     }
-    const bool isExplorerHost = tools3000::search_protocol::isExplorerHostWindowClass(
-        std::wstring_view(rootClsBuf, static_cast<size_t>(rootClsLen)));
-    if (!isExplorerHost) {
+    const std::wstring_view rootClsView(rootClsBuf, static_cast<size_t>(rootClsLen));
+    const bool isExplorerHost = tools3000::search_protocol::isExplorerHostWindowClass(rootClsView);
+    const bool isDopusHost = !isExplorerHost && isDirectoryOpusHostWindowClass(rootClsView);
+    if (!isExplorerHost && !isDopusHost) {
         return false;
     }
 
@@ -222,6 +267,7 @@ bool ExplorerTypeToSearchBridge::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, 
         }
     }
 
+    const std::wstring_view focusClsView(focusClsBuf, static_cast<size_t>(focusLen));
     tools3000::search_protocol::ExplorerTypeToSearchContext ctx{};
     ctx.featureEnabled = true;
     ctx.settingEnabled = true;
@@ -232,10 +278,12 @@ bool ExplorerTypeToSearchBridge::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, 
     ctx.winDown = winDown;
     ctx.shiftDown = shiftDown;
     ctx.capsLockOn = capsLockOn;
-    ctx.isExplorerHostWindow = isExplorerHost;
-    ctx.isFileListFocus = tools3000::search_protocol::isExplorerFileListFocus(
-        std::wstring_view(focusClsBuf, static_cast<size_t>(focusLen)),
-        ancViews, ancCount, hasActiveCaret, inMenuMode);
+    ctx.isExplorerHostWindow = isExplorerHost || isDopusHost;
+    ctx.isFileListFocus = isExplorerHost
+        ? tools3000::search_protocol::isExplorerFileListFocus(
+              focusClsView, ancViews, ancCount, hasActiveCaret, inMenuMode)
+        : isDirectoryOpusFileListFocus(
+              focusClsView, ancViews, ancCount, hasActiveCaret, inMenuMode);
 
     const auto decision = tools3000::search_protocol::evaluateExplorerTypeToSearch(vk, ctx);
     if (!decision.shouldTrigger) {
@@ -286,9 +334,9 @@ void ExplorerTypeToSearchBridge::dispatchBurstAsync(HWND explorerRootHwnd) {
             return;
         }
 
-        // 在后台线程探测 Explorer 当前活动标签页路径（COM/IShellWindows，安全离钩）
+        // 在后台线程探测 Explorer / Directory Opus 当前活动目录（优先命中预热缓存，未命中给足有界预算）
         const std::string detectedFolder =
-            tools3000::core::detectActiveFolderForWindow(explorerRootHwnd, 80);
+            tools3000::core::detectActiveFolderForSearch(explorerRootHwnd, /*forceCurrentFolderScope=*/true);
 
         std::string burstQuery;
         {
@@ -316,6 +364,21 @@ void ExplorerTypeToSearchBridge::dispatchBurstAsync(HWND explorerRootHwnd) {
                 {"folderScope", detectedFolder},
                 {"syncFolderScope", true}
             });
+        if (detectedFolder.empty()) {
+            const DWORD hostPid = gpui.hostPid();
+            tools3000::core::resolveActiveFolderAsyncFallback(
+                explorerRootHwnd,
+                [hostPid](std::string lateFolder) {
+                    if (lateFolder.empty() || hostPid == 0) return;
+                    const HWND curFg = GetForegroundWindow();
+                    DWORD curFgPid = 0;
+                    if (curFg) GetWindowThreadProcessId(curFg, &curFgPid);
+                    if (curFgPid == hostPid) {
+                        (void)NativeUiHostClient::gpuiInstance().sendEvent(
+                            "search", "tools3000:setFolderScope", {{"folderScope", lateFolder}});
+                    }
+                });
+        }
 
         // 严格遵守 DEMAND_START：仅在用户显式在 Explorer 打字呼出搜索时按需唤醒索引服务
         tools3000::core::MessageBridge::instance().handleMessageAsync(

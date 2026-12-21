@@ -4,7 +4,8 @@
 //
 // 分层探测策略（零注册表依赖、零空闲开销、严格超时护栏）：
 //   1. 官方金标准：从运行中的 dopus.exe 同目录定位 dopusrt.exe，静默有界调用
-//      `dopusrt.exe /info <temp.xml>,paths`（带 350ms TTL 缓存与 RAII 临时文件清理），
+//      `dopusrt.exe /info <temp.xml>,paths`（支持前台切入异步预热、同窗标题指纹
+//      校验的 2500ms 温缓存与 Singleflight 并发合并，带 RAII 临时文件清理），
 //      精准识别双栏源窗格 (source) 与全部已打开标签页路径；
 //   2. 低延迟回退：统一维护 DOpus 13 (`dopus.pathfield`) 与 DOpus 12
 //      (`dopus.lister.pathfield` / `dopus.breadcrumb`) 子控件类名判定单一事实源。
@@ -35,15 +36,41 @@ struct DirectoryOpusSnapshot {
 /// 判定 Win32 子控件类名是否为 Directory Opus 12/13 地址栏或面包屑控件（大小写无关）
 TOOLS3000CORE_API bool isDirectoryOpusPathControlClass(std::wstring_view className) noexcept;
 
-/// 纯逻辑解析 `dopusrt.exe /info <file>,paths` 输出 XML（支持 UTF-8/UTF-16LE BOM 与 XML 实体解码）
+/// 极速判定给定窗口（自动归约至顶层窗口）是否为 Directory Opus 主文件管理窗口
+TOOLS3000CORE_API bool isDirectoryOpusWindow(HWND hwnd) noexcept;
+
+/// 纯逻辑解析 `dopusrt.exe /info <file>,paths` 输出 XML（支持 UTF-8/UTF-16LE/UTF-16BE BOM、本地代码页回退与全格式 HWND 匹配）
 TOOLS3000CORE_API DirectoryOpusSnapshot parseDirectoryOpusPathsXml(
     std::string_view rawBytes,
     HWND targetListerHwnd = nullptr);
 
-/// 有界查询指定 DOpus Lister 窗口的活动目录与全部打开标签页（非 DOpus 窗口 0 开销直接返回空）
+/// 0ms 非阻塞读取 DOpus 预热缓存（仅在 TTL 内且目标窗口标题指纹未变时命中，否则返回空快照）
+TOOLS3000CORE_API DirectoryOpusSnapshot tryGetCachedDirectoryOpusPaths(
+    HWND dopusListerHwnd,
+    uint64_t maxAgeMs = 2500) noexcept;
+
+/// 有界查询指定 DOpus Lister 窗口的活动目录与全部打开标签页（优先命中缓存或合并在途预热请求，非 DOpus 窗口 0 开销返回空）
 TOOLS3000CORE_API DirectoryOpusSnapshot queryDirectoryOpusPaths(
     HWND dopusListerHwnd,
-    uint32_t timeoutMs = 200) noexcept;
+    uint32_t timeoutMs = 220) noexcept;
+
+/// 非阻塞后台预热指定 DOpus 窗口的路径快照（供前台切换事件调用，绝不阻塞调用线程）
+TOOLS3000CORE_API void prewarmDirectoryOpusPathsAsync(
+    HWND dopusListerHwnd,
+    uint32_t timeoutMs = 260) noexcept;
+
+/// 进程退出时优雅关闭后台预热线程并瞬时中断在途导出
+TOOLS3000CORE_API void shutdownDirectoryOpusHelper() noexcept;
+
+/// 测试辅助：向缓存注入指定窗口与标题快照的 XML 载荷（仅用于防回退单元测试）
+TOOLS3000CORE_API void seedDirectoryOpusCacheForTest(
+    std::string_view rawXmlBytes,
+    HWND targetListerHwnd,
+    std::wstring_view titleSnapshot,
+    uint64_t ageOffsetMs = 0) noexcept;
+
+/// 测试辅助：清空 DOpus 内存缓存
+TOOLS3000CORE_API void clearDirectoryOpusCacheForTest() noexcept;
 
 }  // namespace tools3000::core
 

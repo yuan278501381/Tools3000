@@ -29,20 +29,24 @@ use crate::integration::{
     load_default_zoom_mode, load_saved_window_rect, move_to_recycle_bin, ocr_image_via_tools3000,
     open_viewer_settings_in_tools3000, open_with_system_dialog, pin_image_via_tools3000,
     reveal_in_explorer, save_default_window_mode, save_default_zoom_mode,
-    save_frame_as_png_dialog, save_window_rect, set_as_desktop_wallpaper, show_native_context_menu,
+    save_window_rect, set_as_desktop_wallpaper, show_native_context_menu,
     ContextMenuState, TOOLS3000_HOST_NOT_FOUND_ERR,
 };
 use crate::panorama::PanoramaCamera;
 use crate::physics::exp_smooth;
+use crate::print::{
+    build_print_job_request, export_current_frame_png_interactive, format_print_outcome_toast,
+    is_print_in_progress, resolve_frame_for_export, resolve_print_or_pin_shortcut, spawn_print_job,
+    PrintOutcome, WM_VIEWER_PRINT_DONE,
+};
 use crate::renderer::{RenderError, RenderFrameParams, ViewerRenderer};
 use crate::types::{
-    BackdropMode, CloseImplodeSnapshot, DecodeError, DecodedImage, DefaultWindowMode,
-    DefaultZoomMode, FitLayoutMode, ImageFrame, LifecyclePhase, RectF, SharedImage,
-    SlideshowPortalSnapshot, ToolbarAction, WindowMode,
+    BackdropMode, CloseImplodeSnapshot, DecodeError, DefaultWindowMode, DefaultZoomMode,
+    FitLayoutMode, LifecyclePhase, RectF, SharedImage, SlideshowPortalSnapshot, ToolbarAction,
+    WindowMode,
 };
 use crate::ui_layout::{HitTarget, LayoutInput, ViewerUiLayout};
 use crate::viewport::ViewportCamera;
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -66,7 +70,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_F11, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+    VK_F11, VK_F5, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
     VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
@@ -421,25 +425,6 @@ fn compute_detached_drag_outer_rect(
     clamp_rect_to_work_area(raw, work_area)
 }
 
-/// 获取剪贴板复制 / PNG 导出所需的当前帧完整像素；若静态图 CPU 像素已在 GPU 上传后释放，则从磁盘无缝按需重解单帧
-fn resolve_frame_for_export(
-    img: &DecodedImage,
-    frame_idx: usize,
-) -> Result<Cow<'_, ImageFrame>, DecodeError> {
-    let safe_idx = frame_idx.min(img.frames.len().saturating_sub(1));
-    if img.has_cpu_pixels(safe_idx) {
-        return Ok(Cow::Borrowed(&img.frames[safe_idx]));
-    }
-    let redecoded = crate::decode::decode_image_file(&img.path)?;
-    let re_idx = frame_idx.min(redecoded.frames.len().saturating_sub(1));
-    redecoded
-        .frames
-        .into_iter()
-        .nth(re_idx)
-        .ok_or(DecodeError::NoValidFrames { format: "IMAGE" })
-        .map(Cow::Owned)
-}
-
 pub struct ViewerApp {
     hwnd: HWND,
     lang: ViewerLanguage,
@@ -469,6 +454,7 @@ pub struct ViewerApp {
     siblings: Vec<PathBuf>,
     sibling_scan_gen: u64,
     pending_sibling_scan: Arc<Mutex<Option<PendingSiblingScan>>>,
+    pending_print_outcome: Arc<Mutex<Option<PrintOutcome>>>,
     current_index: usize,
     current_image: Option<SharedImage>,
     current_error: Option<DecodeError>,
@@ -616,6 +602,7 @@ impl ViewerApp {
             siblings,
             sibling_scan_gen: 0,
             pending_sibling_scan: Arc::new(Mutex::new(None)),
+            pending_print_outcome: Arc::new(Mutex::new(None)),
             current_index,
             current_image: None,
             current_error: None,
@@ -882,6 +869,18 @@ impl ViewerApp {
         self.request_thumbs_for_visible_filmstrip();
         self.ensure_anim_timer();
         self.render_now();
+    }
+
+    /// 在 UI 线程消费后台打印任务结果，反馈轻量状态提示并重绘
+    fn apply_async_print_outcome(&mut self) {
+        if self.is_closing() {
+            return;
+        }
+        let outcome = self.pending_print_outcome.lock().ok().and_then(|mut g| g.take());
+        if let Some(msg) = outcome.and_then(|o| format_print_outcome_toast(o, self.lang.strings())) {
+            self.show_toast(msg);
+            self.render_now();
+        }
     }
 
     /// 浮层态按住顶部拖拽抓手或图片外空白区拖拽时，无缝切换为独立小窗口并让标题栏贴合鼠标直接跟手拖走
@@ -2270,42 +2269,50 @@ impl ViewerApp {
                 if let (Some(img), Some(path)) =
                     (self.current_image.clone(), self.current_path().cloned())
                 {
-                    let safe_idx = self.frame_index.min(img.frames.len().saturating_sub(1));
-                    match resolve_frame_for_export(&img, safe_idx) {
-                        Ok(frame) => {
-                            self.modal_dialog_active = true;
-                            let res = save_frame_as_png_dialog(
-                                self.hwnd,
-                                frame.as_ref(),
-                                self.camera.rotation,
-                                self.camera.flip_x,
-                                self.camera.flip_y,
-                                &path,
-                                safe_idx,
-                                img.is_animated(),
-                                self.lang,
-                            );
-                            self.modal_dialog_active = false;
-                            match res {
-                                Ok(Some(saved)) => {
-                                    let name = saved
-                                        .file_name()
-                                        .map(|st| st.to_string_lossy().to_string())
-                                        .unwrap_or_default();
-                                    self.show_toast(format!("{}{name}", s.toast_saved_png_prefix));
-                                }
-                                Ok(None) => {}
-                                Err(e) => {
-                                    self.show_toast(format!("{}{e}", s.toast_save_png_failed_prefix))
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            self.show_toast(format!("{}{e}", s.toast_save_png_failed_prefix));
-                        }
+                    let msg = export_current_frame_png_interactive(
+                        self.hwnd,
+                        &img,
+                        &path,
+                        self.frame_index,
+                        self.camera.rotation,
+                        self.camera.flip_x,
+                        self.camera.flip_y,
+                        self.lang,
+                        |active| self.modal_dialog_active = active,
+                    );
+                    if let Some(toast) = msg {
+                        self.show_toast(toast);
                     }
                 }
                 self.last_tick = Instant::now();
+            }
+            ToolbarAction::PrintImage => {
+                self.touch_activity();
+                if self.is_slideshow() {
+                    self.stop_slideshow_gracefully();
+                }
+                let Some(path) = self.current_path().cloned() else {
+                    return;
+                };
+                if is_print_in_progress() {
+                    self.show_toast(s.toast_print_busy);
+                    self.render_now();
+                    return;
+                }
+                let req = build_print_job_request(
+                    path,
+                    self.camera.rotation,
+                    self.camera.flip_x,
+                    self.camera.flip_y,
+                    self.current_image.as_ref(),
+                    self.frame_index,
+                );
+                let msg = if spawn_print_job(req, self.hwnd, Arc::clone(&self.pending_print_outcome)) {
+                    s.toast_print_preparing
+                } else {
+                    s.toast_print_busy
+                };
+                self.show_toast(msg);
             }
             ToolbarAction::CopyImage => {
                 self.touch_activity();
@@ -3275,6 +3282,10 @@ impl ViewerApp {
                 self.apply_async_sibling_scan_result();
                 Some(LRESULT(0))
             }
+            WM_VIEWER_PRINT_DONE => {
+                self.apply_async_print_outcome();
+                Some(LRESULT(0))
+            }
             WM_ACTIVATE => {
                 let active_state = (wparam.0 & 0xFFFF) as u32;
                 if active_state != 0 {
@@ -4196,6 +4207,7 @@ impl ViewerApp {
                 }
                 let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
                 let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
+                let alt = unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
                 match vk {
                     // 严格两级 Esc 状态机：Slideshow -> Viewing -> Closing！
                     x if x == VK_ESCAPE.0 => {
@@ -4349,8 +4361,10 @@ impl ViewerApp {
                     }
                     x if x == VK_OEM_COMMA.0 => self.execute_action(ToolbarAction::AnimPrevFrame),
                     x if x == VK_OEM_PERIOD.0 => self.execute_action(ToolbarAction::AnimNextFrame),
-                    x if x == b'P' as u16 && !ctrl => {
-                        self.execute_action(ToolbarAction::PinToScreen)
+                    x if resolve_print_or_pin_shortcut(x, ctrl, shift, alt).is_some() => {
+                        if let Some(act) = resolve_print_or_pin_shortcut(x, ctrl, shift, alt) {
+                            self.execute_action(act);
+                        }
                     }
                     x if x == b'S' as u16 && ctrl => {
                         self.execute_action(ToolbarAction::SaveCurrentFramePng)
@@ -4634,7 +4648,7 @@ mod tests {
     use super::{
         compute_next_filmstrip_offset, compute_window_center_compensation_dip,
         compute_windowed_outer_rect, compute_zoom_badge_alpha, format_window_title,
-        next_index_after_delete, resolve_frame_for_export, should_auto_window_on_deactivate,
+        next_index_after_delete, should_auto_window_on_deactivate,
         should_restore_overlay_on_double_click, should_restore_overlay_on_titlebar_maximize,
         should_skip_navigation,
     };
@@ -4642,7 +4656,7 @@ mod tests {
         WINDOWED_MAX_WORKAREA_RATIO, WINDOWED_MIN_CLIENT_H_DIP, WINDOWED_MIN_CLIENT_W_DIP,
         ZOOM_BADGE_FADE_MS, ZOOM_BADGE_HOLD_MS,
     };
-    use crate::types::{ImageFrame, LifecyclePhase, RectF, ToolbarAction, WindowMode};
+    use crate::types::{LifecyclePhase, RectF, ToolbarAction, WindowMode};
     use crate::ui_layout::HitTarget;
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -4923,41 +4937,6 @@ mod tests {
             "image3.png - Tools3000 Picasa Viewer"
         );
         assert_eq!(format_window_title(None), "Tools3000 Picasa Viewer");
-    }
-
-    #[test]
-    fn resolve_frame_for_export_redecodes_from_disk_after_cpu_pixels_released() {
-        let dir = std::env::temp_dir().join("t3k_picasa_redecode_export_test");
-        let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join("tiny_export.png");
-        let src_frame = ImageFrame {
-            width: 4,
-            height: 4,
-            delay_ms: 0,
-            bgra_premul: vec![120, 80, 200, 255].repeat(16),
-        };
-        crate::integration::save_premul_bgra_as_png(&src_frame, &file).expect("保存测试 PNG");
-
-        let decoded = crate::decode::decode_image_file(&file).expect("首次解码成功");
-        assert!(decoded.has_cpu_pixels(0));
-        assert!(decoded.memory_bytes() == 4 * 4 * 4);
-
-        // 模拟静态图上传 GPU 后释放 CPU 像素缓冲
-        let gpu_only = decoded.clone_metadata_without_pixels();
-        assert!(!gpu_only.has_cpu_pixels(0));
-        assert_eq!(gpu_only.memory_bytes(), 0);
-        assert_eq!(gpu_only.width, 4);
-        assert_eq!(gpu_only.height, 4);
-
-        // 剪贴板复制 / PNG 导出无缝按需重解，像素 100% 一致
-        let resolved = resolve_frame_for_export(&gpu_only, 0).expect("按需重解成功");
-        assert_eq!(resolved.width, 4);
-        assert_eq!(resolved.height, 4);
-        assert_eq!(resolved.bgra_premul.len(), 64);
-        assert_eq!(&resolved.bgra_premul[0..4], &[120, 80, 200, 255]);
-
-        let _ = std::fs::remove_file(&file);
-        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]

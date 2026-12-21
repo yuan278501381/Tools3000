@@ -36,7 +36,8 @@ use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{
-    cached_mono_font_family, current_surface_material, hex_alpha, GpuiPalette, SurfaceMaterial,
+    apply_gpui_theme, cached_mono_font_family, current_surface_material, hex_alpha, GpuiPalette,
+    SurfaceMaterial,
 };
 use crate::typography::{
     TypographyExt, LH_CAPTION, TYPE_BODY, TYPE_CAPTION, TYPE_DISPLAY, TYPE_SUBHEAD,
@@ -48,8 +49,9 @@ use crate::ui_primitives::{
     R_CONTROL, R_OVERLAY, TITLEBAR_H,
 };
 use crate::window_shell::{
-    hide_own_window_by_title, is_own_window_visible, set_own_window_topmost,
-    sync_own_window_backdrop_by_title,
+    hide_own_window_by_title, is_own_window_visible, save_translator_window_placement,
+    set_own_window_topmost, sync_color_profile_for_window_title, sync_own_window_backdrop_by_title,
+    sync_ui_scale_for_window_title,
 };
 
 pub const TRANSLATOR_WINDOW_TITLE: &str = "Tools3000 翻译";
@@ -820,9 +822,32 @@ impl TranslatorAppView {
             }
         }));
 
-        // 4. 拦截关闭按钮：托管模式温和隐藏并停掉朗读（0ms 秒开复用 + 纳入内存空闲回收）；独立预览模式正常关闭退出
+        // 4. 跨屏拖动实时同步 ICC 色彩与高分屏 UI 缩放；失焦时冷路径持久化跨屏几何位置与尺寸
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            let color_changed = sync_color_profile_for_window_title(TRANSLATOR_WINDOW_TITLE);
+            let scale_changed = sync_ui_scale_for_window_title(TRANSLATOR_WINDOW_TITLE);
+            if color_changed || scale_changed {
+                apply_gpui_theme(this.dark, &this.accent, Some(window), cx);
+                cx.notify();
+            }
+        }));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                let color_changed = sync_color_profile_for_window_title(TRANSLATOR_WINDOW_TITLE);
+                let scale_changed = sync_ui_scale_for_window_title(TRANSLATOR_WINDOW_TITLE);
+                if color_changed || scale_changed {
+                    apply_gpui_theme(this.dark, &this.accent, Some(window), cx);
+                    cx.notify();
+                }
+            } else {
+                save_translator_window_placement(TRANSLATOR_WINDOW_TITLE);
+            }
+        }));
+
+        // 5. 拦截关闭按钮：托管模式先落盘跨屏位置再温和隐藏并停掉朗读（0ms 秒开复用 + 纳入内存空闲回收）；独立预览模式正常关闭退出
         let weak_close = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_window, cx| {
+            save_translator_window_placement(TRANSLATOR_WINDOW_TITLE);
             if !is_ipc_connected() {
                 return true;
             }
@@ -1022,6 +1047,7 @@ impl TranslatorAppView {
     }
 
     pub fn hide_self(&mut self, cx: &mut Context<Self>) {
+        save_translator_window_placement(TRANSLATOR_WINDOW_TITLE);
         self.lang_dropdown = None;
         if self.speaking_tag.is_some() {
             self.stop_tts(cx);

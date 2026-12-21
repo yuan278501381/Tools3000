@@ -1744,6 +1744,11 @@ fn should_intercept_opacity_wheel(
     alt_down && msg == WM_MOUSEWHEEL && opacity_wheel_enabled && !over_tools3000_overlay
 }
 
+#[inline]
+fn should_arm_alt_menu_mask_on_overlay_wheel(alt_down: bool, msg: u32, over_tools3000_overlay: bool) -> bool {
+    alt_down && msg == WM_MOUSEWHEEL && over_tools3000_overlay
+}
+
 unsafe fn is_tools3000_interactive_overlay_at(pt: windows::Win32::Foundation::POINT) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT};
     let raw = WindowFromPoint(pt);
@@ -1870,28 +1875,20 @@ unsafe extern "system" fn low_level_mouse_proc(
             }
 
             // 3. Alt+滚轮 调节鼠标下方窗口透明度（光标位于 Tools3000 贴图/缩放舞台/截屏等自有交互浮层上方时自动避让，
-            //    确保贴图 Alt+滚轮 1% 精细缩放与 Ctrl+Alt+滚轮精细透明度不被截胡，#393）
+            //    且同步武装 0xE8 菜单抑制掩码，防松开 Alt 时误触发外部前台窗口菜单栏或 WinUI3 KeyTips，#393）
             let opacity_wheel_enabled = HOOK_OPACITY_WHEEL_ENABLED.load(Ordering::Acquire);
-            if alt_down
-                && msg == WM_MOUSEWHEEL
-                && opacity_wheel_enabled
-                && should_intercept_opacity_wheel(
-                    alt_down,
-                    msg,
-                    opacity_wheel_enabled,
-                    is_tools3000_interactive_overlay_at(ms.pt),
-                )
-            {
-                crate::core::input_coherence::notify_alt_combo_consumed();
-                HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
-                let delta = ((ms.mouseData >> 16) & 0xFFFF) as i16 as isize;
-                let _ = PostMessageW(
-                    ctrl_hwnd,
-                    WM_WK_INTERNAL_OPACITY_WHEEL,
-                    WPARAM(0),
-                    LPARAM(delta),
-                );
-                return LRESULT(1);
+            if alt_down && msg == WM_MOUSEWHEEL {
+                let over_overlay = is_tools3000_interactive_overlay_at(ms.pt);
+                if should_arm_alt_menu_mask_on_overlay_wheel(alt_down, msg, over_overlay) {
+                    crate::core::input_coherence::notify_alt_combo_consumed();
+                    HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
+                } else if should_intercept_opacity_wheel(alt_down, msg, opacity_wheel_enabled, false) {
+                    crate::core::input_coherence::notify_alt_combo_consumed();
+                    HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
+                    let delta = ((ms.mouseData >> 16) & 0xFFFF) as i16 as isize;
+                    let _ = PostMessageW(ctrl_hwnd, WM_WK_INTERNAL_OPACITY_WHEEL, WPARAM(0), LPARAM(delta));
+                    return LRESULT(1);
+                }
             }
 
             // 3.5 SnapZones 拖拽吸附浮层激活时滚轮即时切换当前显示器分屏布局（未激活或可用非空布局 < 2 时 100% 透传原生滚轮）
@@ -6332,5 +6329,9 @@ mod tests {
         assert!(!should_intercept_opacity_wheel(false, WM_MOUSEWHEEL, true, false));
         assert!(!should_intercept_opacity_wheel(true, WM_LBUTTONDOWN, true, false));
         assert!(!should_intercept_opacity_wheel(true, WM_MOUSEWHEEL, false, false));
+        // 贴图等自有浮层上 Alt+滚轮即使关闭窗口透明度也必须武装 0xE8 菜单抑制掩码 (#393)
+        assert!(should_arm_alt_menu_mask_on_overlay_wheel(true, WM_MOUSEWHEEL, true));
+        assert!(!should_arm_alt_menu_mask_on_overlay_wheel(true, WM_MOUSEWHEEL, false));
+        assert!(!should_arm_alt_menu_mask_on_overlay_wheel(false, WM_MOUSEWHEEL, true));
     }
 }

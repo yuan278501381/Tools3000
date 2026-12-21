@@ -8,6 +8,7 @@
 #include "core/update/Ed25519Verifier.h"
 #include "core/update/PrefInsightPolicy.h"
 #include "core/update/UpdateTrustPolicy.h"
+#include "core/utils/DirectoryOpusHelper.h"
 #include "ui/SelectionTranslateTrigger.h"
 
 TEST(WinUtilsTest, SpecialAndSystemWindows) {
@@ -586,6 +587,81 @@ TEST(ConfigManagerCallbackLifecycleTest, NonZeroSentinelAndClearCallbacksBeforeP
     EXPECT_EQ(kbToken.use_count(), 3);
     kbHook.clearCallbacks();
     EXPECT_EQ(kbToken.use_count(), 1);
+}
+
+TEST(ConfigManagerCallbackLifecycleTest, RemoveOnChangeWaitsForInFlightCallbackAndAllowsReentrantRemoval) {
+    auto temp = std::filesystem::temp_directory_path() /
+        (L"Tools3000Tests_CallbackDrain_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(temp, ec);
+    std::filesystem::create_directories(temp, ec);
+
+    auto& config = tools3000::core::ConfigManager::instance();
+    const auto prevPath = config.configFilePath();
+    config.clearCallbacks();
+    ASSERT_TRUE(config.initialize(temp, "drain_test.json"));
+
+    struct TempConfigGuard {
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir;
+        std::filesystem::path prev;
+        ~TempConfigGuard() {
+            cfg.clearCallbacks();
+            cfg.shutdown();
+            std::error_code cleanEc;
+            std::filesystem::remove_all(dir, cleanEc);
+            if (!prev.empty()) {
+                cfg.initialize(prev.parent_path(), prev.filename().string());
+            }
+        }
+    } guard{config, temp, prevPath};
+
+    // 1. 跨线程并发退订屏障：removeOnChange 必须等待在途回调彻底退出后才返回，
+    //    杜绝后台 watchFileChanges 线程在插件 DLL FreeLibrary 后继续执行已卸载代码。
+    std::atomic<bool> callbackEntered{false};
+    std::atomic<bool> callbackFinished{false};
+    auto lifetimeGuard = std::make_shared<std::atomic<bool>>(true);
+
+    const size_t id = config.onChange([&callbackEntered, &callbackFinished, lifetimeGuard](const std::string&) {
+        callbackEntered.store(true, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        EXPECT_TRUE(lifetimeGuard->load(std::memory_order_acquire));
+        callbackFinished.store(true, std::memory_order_release);
+    });
+    ASSERT_NE(id, 0u);
+
+    std::thread notifier([&config]() {
+        EXPECT_TRUE(config.set("/test/callbackDrainProbe", 1));
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!callbackEntered.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_TRUE(callbackEntered.load(std::memory_order_acquire));
+
+    config.removeOnChange(id);
+    // removeOnChange 返回瞬间，在途回调必须已 100% 排空完成
+    EXPECT_TRUE(callbackFinished.load(std::memory_order_acquire));
+    lifetimeGuard->store(false, std::memory_order_release);
+    notifier.join();
+
+    // 2. 同线程回调内重入 removeOnChange 严禁自锁，且退出最外层通知后闭包安全释放
+    auto reentrantToken = std::make_shared<int>(123);
+    std::atomic<size_t> reentrantId{0};
+    const size_t rid = config.onChange([&config, &reentrantId, reentrantToken](const std::string&) {
+        const size_t self = reentrantId.load(std::memory_order_acquire);
+        if (self != 0) {
+            config.removeOnChange(self);
+        }
+    });
+    ASSERT_NE(rid, 0u);
+    reentrantId.store(rid, std::memory_order_release);
+    EXPECT_EQ(reentrantToken.use_count(), 2);
+
+    EXPECT_TRUE(config.set("/test/callbackReentrantProbe", 2));
+    EXPECT_EQ(reentrantToken.use_count(), 1);
 }
 
 // -----------------------------------------------------------------------------
@@ -11721,11 +11797,12 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("56"), BuiltinCommand::OpenTodo);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("57"), BuiltinCommand::ToggleScreenAnnotator);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("58"), BuiltinCommand::ConvertChineseScript);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("59"), BuiltinCommand::CaptureRegionOcrSilentCopy);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("convert_chinese_script"), BuiltinCommand::ConvertChineseScript);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("59").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("60").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）
@@ -15227,8 +15304,204 @@ TEST(UpdateTrustPolicyTest, MonotonicTrustRatchetAndTerminalFailureCircuitBreake
     EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "ed25519_invalid"));
     EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "signer_mismatch"));
     EXPECT_FALSE(isTerminalUpdateFailure("checksumMismatch", "sha256_mismatch"));
+    EXPECT_FALSE(isTerminalUpdateFailure("signatureFetchFailed", "ed25519_sig_fetch_transient"));
     EXPECT_FALSE(isTerminalUpdateFailure("downloadFailed", ""));
     EXPECT_FALSE(isTerminalUpdateFailure("", ""));
+}
+
+TEST(UpdateTrustPolicyTest, TransientSigFetchFailurePreservesSha256MatchedAssetAndAllowsRetry) {
+    using namespace tools3000::core;
+
+    // 1. HTTP 响应分类：严格区分 200 Ok / 404&410 NotFound / 超时或 5xx TransientError
+    EXPECT_EQ(classifyManifestHttpFetch(true, 200), ManifestFetchStatus::Ok);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 404), ManifestFetchStatus::NotFound);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 410), ManifestFetchStatus::NotFound);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 0), ManifestFetchStatus::TransientError);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 502), ManifestFetchStatus::TransientError);
+    EXPECT_EQ(classifyManifestHttpFetch(false, 504), ManifestFetchStatus::TransientError);
+
+    // 2. #420 隐患 1 回归：已拿到 SHA256SUMS.txt 但首次 .sig 超时 -> 下载完成后必须允许二次补拉 .sig
+    AuthoritativeManifestState m{};
+    EXPECT_TRUE(needsManifestOrSignatureFetch(m));
+    m.sumsBody = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Tools3000-v1.7.14-Setup.exe\n";
+    m.expectedSha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    m.ed25519SigPresent = false;
+    m.ed25519SigNotFound = false;
+    m.ed25519SigFetchTransientFailure = true;
+    EXPECT_TRUE(needsManifestOrSignatureFetch(m));
+    // 明确收到 404 或成功拿到 .sig 后不再重复请求
+    m.ed25519SigNotFound = true;
+    EXPECT_FALSE(needsManifestOrSignatureFetch(m));
+    m.ed25519SigNotFound = false;
+    m.ed25519SigPresent = true;
+    EXPECT_FALSE(needsManifestOrSignatureFetch(m));
+
+    // 3. #420 隐患 3 回归：SHA-256 100% 匹配但 .sig 遇到瞬态网络超时 -> 绝不放行、绝不熔断、保留已下载文件
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::Unsigned;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = false;
+        in.ed25519SigFetchTransientFailure = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_FALSE(res.terminalFailure);
+        EXPECT_TRUE(res.preserveDownloadedAsset);
+        EXPECT_EQ(res.errorCode, "signatureFetchFailed");
+        EXPECT_EQ(res.detail, "ed25519_sig_fetch_transient");
+    }
+
+    // 4. 若未匹配 SHA-256（文件损坏）或未校验 SHA-256，即便 .sig 超时也绝不保留残损文件
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = false;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigFetchTransientFailure = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_FALSE(res.preserveDownloadedAsset);
+        EXPECT_EQ(res.errorCode, "checksumMismatch");
+    }
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = false;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigFetchTransientFailure = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_FALSE(res.terminalFailure);
+        EXPECT_FALSE(res.preserveDownloadedAsset);
+        EXPECT_EQ(res.errorCode, "signatureFetchFailed");
+    }
+
+    // 5. 公信 CA 宿主防降级棘轮与已篡改 PE 签名仍优先于 .sig 瞬态重试，保持零容忍强阻断
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::PublicCaTrusted;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigFetchTransientFailure = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_FALSE(res.preserveDownloadedAsset);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "host_trusted_downgrade_blocked");
+    }
+
+    // 6. 实文件端到端验真：使用真实无签名 PE（当前单测可执行文件）走完整 WinVerifyTrust -> Unsigned 路径，
+    //    校验 verifyDownloadedAssetWithPolicy 正确透传 ed25519SigFetchTransientFailure 并保留完整 .part；
+    //    同时验证非 PE 畸形伪装包仍被 WinVerifyTrust (target_subject_form_unknown) 零容忍拦截且不保留。
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000Tests_SigTransient_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    // 6a. 非 PE 畸形文件（"abc"）：即便 .sig 超时也必须被 PE 签名格式校验零容忍拦截
+    const auto malformedExe = tempDir / L"malformed.exe.part";
+    {
+        std::ofstream ofs(malformedExe, std::ios::binary | std::ios::trunc);
+        ofs << "abc";
+    }
+    {
+        std::string failReason;
+        std::string detail;
+        bool terminal = false;
+        bool preserve = true;
+        EXPECT_FALSE(UpdateChecker::verifyDownloadedAssetWithPolicy(
+            malformedExe,
+            "Tools3000-v1.7.14-Setup.exe",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            /*requireSignature=*/true,
+            /*ed25519SigPresent=*/false,
+            /*ed25519SigValid=*/false,
+            /*ed25519FailReason=*/"",
+            failReason,
+            detail,
+            terminal,
+            nullptr,
+            malformedExe,
+            /*ed25519SigFetchTransientFailure=*/true,
+            &preserve));
+        EXPECT_TRUE(terminal);
+        EXPECT_FALSE(preserve);
+        EXPECT_EQ(failReason, "signatureInvalid");
+    }
+
+    // 6b. 真实无签名 PE 文件 + SHA-256 精确匹配 + .sig 瞬态超时 -> 保留完整 .part 不熔断
+    wchar_t selfExeBuf[MAX_PATH]{};
+    ASSERT_GT(GetModuleFileNameW(nullptr, selfExeBuf, MAX_PATH), 0u);
+    const std::filesystem::path realUnsignedPe(selfExeBuf);
+    const auto realPeCopy = tempDir / L"Tools3000-v1.7.14-Setup.exe.part";
+    ASSERT_TRUE(std::filesystem::copy_file(realUnsignedPe, realPeCopy, std::filesystem::copy_options::overwrite_existing, ec));
+    auto computeFileSha256Hex = [](const std::filesystem::path& p) -> std::string {
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return {};
+        HCRYPTPROV prov = 0;
+        HCRYPTHASH hash = 0;
+        if (!CryptAcquireContextW(&prov, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return {};
+        std::string hex;
+        if (CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) {
+            std::array<char, 65536> buf{};
+            while (f) {
+                f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+                const auto n = f.gcount();
+                if (n > 0) CryptHashData(hash, reinterpret_cast<const BYTE*>(buf.data()), static_cast<DWORD>(n), 0);
+            }
+            BYTE digest[32]{};
+            DWORD len = sizeof(digest);
+            if (CryptGetHashParam(hash, HP_HASHVAL, digest, &len, 0) && len == 32) {
+                static constexpr char kHex[] = "0123456789abcdef";
+                hex.reserve(64);
+                for (BYTE b : digest) { hex.push_back(kHex[(b >> 4) & 0xF]); hex.push_back(kHex[b & 0xF]); }
+            }
+            CryptDestroyHash(hash);
+        }
+        CryptReleaseContext(prov, 0);
+        return hex;
+    };
+    const std::string realPeSha256 = computeFileSha256Hex(realPeCopy);
+    ASSERT_EQ(realPeSha256.size(), 64u);
+    {
+        std::string failReason;
+        std::string detail;
+        bool terminal = true;
+        bool preserve = false;
+        const bool allowed = UpdateChecker::verifyDownloadedAssetWithPolicy(
+            realPeCopy,
+            "Tools3000-v1.7.14-Setup.exe",
+            realPeSha256,
+            /*requireSignature=*/true,
+            /*ed25519SigPresent=*/false,
+            /*ed25519SigValid=*/false,
+            /*ed25519FailReason=*/"",
+            failReason,
+            detail,
+            terminal,
+            nullptr,
+            realPeCopy,
+            /*ed25519SigFetchTransientFailure=*/true,
+            &preserve);
+        EXPECT_FALSE(allowed);
+        EXPECT_FALSE(terminal);
+        EXPECT_TRUE(preserve);
+        EXPECT_EQ(failReason, "signatureFetchFailed");
+        EXPECT_EQ(detail, "ed25519_sig_fetch_transient");
+    }
+    std::filesystem::remove_all(tempDir, ec);
 }
 
 TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serialization) {
@@ -17461,5 +17734,520 @@ TEST(KeyboardRemapperProgramRunModeTest, RunModeNormalizationAndJsonRoundTrip) {
         {{"path", "wt.exe"}, {"runMode", "ALWAYS_NEW"}});
     EXPECT_EQ(normAlwaysNew.value("runMode", ""), "always_new");
 }
+
+TEST(DirectoryOpusFolderSearchTest, ParsesDualPaneMultiTabAndAllHwndFormatsForDopus12And13) {
+    using namespace tools3000::core;
+
+    // 1. 双窗格右栏为 source (side="2")，左栏为 dest (side="1")，配合多标签与混合属性名、大写标签
+    const std::string dualPaneXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<results command=\"paths\" result=\"1\">\n"
+        "  <PATH lister=\"0x00020040\" lister_active=\"1\" tab_active=\"1\" type=\"dest\" side=\"1\">D:\\LeftDest</PATH>\n"
+        "  <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"0\" type=\"source\" side=\"2\">D:\\RightInactiveTab</path>\n"
+        "  <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"1\" type=\"source\" side=\"2\">\\\\?\\D:\\RightSourceActive\\</path>\n"
+        "  <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"0\" type=\"dest\" side=\"1\">\\\\?\\UNC\\fileserver\\share\\docs\\</path>\n"
+        "</results>\n";
+
+    HWND listerHex = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00020040));
+    const auto dualSnap = parseDirectoryOpusPathsXml(dualPaneXml, listerHex);
+    ASSERT_TRUE(dualSnap.valid);
+    EXPECT_EQ(dualSnap.activeFolderW, L"D:\\RightSourceActive");
+    ASSERT_EQ(dualSnap.allOpenFoldersW.size(), 4u);
+    EXPECT_EQ(dualSnap.allOpenFoldersW[0], L"D:\\RightSourceActive");
+    EXPECT_EQ(dualSnap.allOpenFoldersW[1], L"D:\\LeftDest");
+    EXPECT_EQ(dualSnap.allOpenFoldersW[2], L"D:\\RightInactiveTab");
+    EXPECT_EQ(dualSnap.allOpenFoldersW[3], L"\\\\fileserver\\share\\docs");
+
+    // 2. 全 HWND 格式匹配：无 0x 含字母 hex、零填充纯数字 hex（严禁按八进制误解析）、纯十进制与 64/32 位低 32 位匹配
+    const std::string hwndVariantsXml =
+        "<results>\n"
+        "  <path lister=\"3050a\" active_tab=\"1\" type=\"src\">C:\\AlphaHex</path>\n"
+        "  <path lister=\"00020040\" active_tab=\"1\" type=\"source\">C:\\ZeroPaddedHex</path>\n"
+        "  <path lister=\"197899\" active_tab=\"1\" type=\"source\">C:\\DecimalHwnd</path>\n"
+        "  <path lister=\"0xFFFFFFFF80040080\" active_tab=\"1\" side=\"left\">C:\\SignExtended64</path>\n"
+        "</results>\n";
+
+    const auto snapNoPrefixHex = parseDirectoryOpusPathsXml(
+        hwndVariantsXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x3050Au)));
+    ASSERT_TRUE(snapNoPrefixHex.valid);
+    EXPECT_EQ(snapNoPrefixHex.activeFolderW, L"C:\\AlphaHex");
+
+    const auto snapZeroPaddedHex = parseDirectoryOpusPathsXml(
+        hwndVariantsXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00020040u)));
+    ASSERT_TRUE(snapZeroPaddedHex.valid);
+    EXPECT_EQ(snapZeroPaddedHex.activeFolderW, L"C:\\ZeroPaddedHex");
+
+    const auto snapDecimal = parseDirectoryOpusPathsXml(
+        hwndVariantsXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(197899u)));
+    ASSERT_TRUE(snapDecimal.valid);
+    EXPECT_EQ(snapDecimal.activeFolderW, L"C:\\DecimalHwnd");
+
+    const auto snapSignExt = parseDirectoryOpusPathsXml(
+        hwndVariantsXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x80040080u)));
+    ASSERT_TRUE(snapSignExt.valid);
+    EXPECT_EQ(snapSignExt.activeFolderW, L"C:\\SignExtended64");
+
+    // 3. 目标 Lister 仅打开虚拟路径（coll://）时，activeFolderW 必须为空，绝不误搜后台另一 Lister 目录
+    const std::string virtualTargetXml =
+        "<results>\n"
+        "  <path lister=\"0x00050010\" active_lister=\"1\" active_tab=\"1\" type=\"source\">coll://Find Results</path>\n"
+        "  <path lister=\"0x00060020\" active_lister=\"0\" active_tab=\"1\" type=\"source\">E:\\BackgroundWindow</path>\n"
+        "</results>\n";
+    const auto virtualSnap = parseDirectoryOpusPathsXml(
+        virtualTargetXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00050010u)));
+    EXPECT_TRUE(virtualSnap.valid);
+    EXPECT_TRUE(virtualSnap.activeFolderW.empty());
+    ASSERT_EQ(virtualSnap.allOpenFoldersW.size(), 1u);
+    EXPECT_EQ(virtualSnap.allOpenFoldersW[0], L"E:\\BackgroundWindow");
+
+    // 4. UTF-16BE BOM 解码兼容
+    const std::wstring beText =
+        L"<results><path lister=\"0x77\" active_tab=\"1\" type=\"source\">C:\\Utf16BeDir</path></results>";
+    std::string beBytes;
+    beBytes.push_back(static_cast<char>(0xFE));
+    beBytes.push_back(static_cast<char>(0xFF));
+    for (wchar_t ch : beText) {
+        const uint16_t u = static_cast<uint16_t>(ch);
+        beBytes.push_back(static_cast<char>((u >> 8) & 0xFF));
+        beBytes.push_back(static_cast<char>(u & 0xFF));
+    }
+    const auto beSnap = parseDirectoryOpusPathsXml(
+        beBytes, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x77u)));
+    ASSERT_TRUE(beSnap.valid);
+    EXPECT_EQ(beSnap.activeFolderW, L"C:\\Utf16BeDir");
+}
+
+TEST(DirectoryOpusFolderSearchTest, PrewarmCacheHitsWithinTtlAndInvalidatesOnTitleChangeOrExpiry) {
+    using namespace tools3000::core;
+
+    struct CacheCleaner {
+        HWND hwnd = nullptr;
+        ~CacheCleaner() {
+            clearDirectoryOpusCacheForTest();
+            if (hwnd && IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+        }
+    } guard{};
+
+    clearDirectoryOpusCacheForTest();
+
+    // 空句柄与非法句柄安全边界（零崩溃）
+    EXPECT_FALSE(isDirectoryOpusWindow(nullptr));
+    EXPECT_FALSE(tryGetCachedDirectoryOpusPaths(nullptr, 2500).valid);
+    prewarmActiveFolderForWindow(nullptr);
+    EXPECT_TRUE(detectActiveFolderForSearch(nullptr, true).empty());
+    bool fallbackCalled = false;
+    resolveActiveFolderAsyncFallback(nullptr, [&](std::string) { fallbackCalled = true; });
+    EXPECT_FALSE(fallbackCalled);
+
+    guard.hwnd = CreateWindowExW(
+        0, L"STATIC", L"Tools3000 - Directory Opus", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(guard.hwnd, nullptr);
+
+    char hexBuf[32]{};
+    std::snprintf(hexBuf, sizeof(hexBuf), "0x%llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(guard.hwnd)));
+    const std::string xml =
+        std::string("<results><path lister=\"") + hexBuf +
+        "\" active_lister=\"1\" active_tab=\"1\" type=\"source\">C:\\Windows</path></results>";
+
+    // 1. 命中同窗热缓存（标题一致且在 TTL 内）
+    seedDirectoryOpusCacheForTest(xml, guard.hwnd, L"Tools3000 - Directory Opus", /*ageOffsetMs=*/100);
+    const auto hitSnap = tryGetCachedDirectoryOpusPaths(guard.hwnd, 2500);
+    ASSERT_TRUE(hitSnap.valid);
+    EXPECT_EQ(hitSnap.activeFolderW, L"C:\\Windows");
+
+    // 2. 同窗切换目录/标签导致标题变更 -> 缓存立即失效，绝不返回切换前的旧目录
+    SetWindowTextW(guard.hwnd, L"System32 - Directory Opus");
+    const auto invalidatedSnap = tryGetCachedDirectoryOpusPaths(guard.hwnd, 2500);
+    EXPECT_FALSE(invalidatedSnap.valid);
+
+    // 3. 超过 TTL 过期窗口 -> 缓存自动失效
+    seedDirectoryOpusCacheForTest(xml, guard.hwnd, L"System32 - Directory Opus", /*ageOffsetMs=*/3000);
+    const auto expiredSnap = tryGetCachedDirectoryOpusPaths(guard.hwnd, 2500);
+    EXPECT_FALSE(expiredSnap.valid);
+}
+
+TEST(ActiveFolderDetectorTest, ExtractsUncPathsParenthesizedDirsAndDopusTitleFallbacks) {
+    using tools3000::core::extractDirectoryPathFromText;
+    using tools3000::core::normalizeFolderScopePath;
+
+    // 1. UNC 路径与面包屑/标题前缀提取
+    EXPECT_EQ(extractDirectoryPathFromText(L"\\\\fileserver\\share\\docs - Directory Opus"),
+              L"\\\\fileserver\\share\\docs");
+    EXPECT_EQ(extractDirectoryPathFromText(L"Address: \\\\nas01\\media\\2026"),
+              L"\\\\nas01\\media\\2026");
+    EXPECT_EQ(extractDirectoryPathFromText(L"Address: D:\\Work\\Alpha"),
+              L"D:\\Work\\Alpha");
+    EXPECT_EQ(extractDirectoryPathFromText(L"\u5730\u5740: D:\\Work\\Beta"),
+              L"D:\\Work\\Beta");
+
+    // 2. 真实含括号目录名不被误截断，同时精准剥离外层包裹括号
+    EXPECT_EQ(extractDirectoryPathFromText(L"C:\\Program Files (x86)\\GPSoftware\\Directory Opus - Directory Opus"),
+              L"C:\\Program Files (x86)\\GPSoftware\\Directory Opus");
+    EXPECT_EQ(extractDirectoryPathFromText(L"Tools3000 (D:\\Projects\\Tools3000) - Directory Opus"),
+              L"D:\\Projects\\Tools3000");
+    EXPECT_EQ(extractDirectoryPathFromText(L"Tools3000 (C:\\Program Files (x86)) - Directory Opus"),
+              L"C:\\Program Files (x86)");
+    EXPECT_EQ(extractDirectoryPathFromText(L"[E:\\Work\\App] - Directory Opus"),
+              L"E:\\Work\\App");
+
+    // 3. \\?\UNC\ 长路径前缀规范化
+    EXPECT_EQ(normalizeFolderScopePath(L"\\\\?\\UNC\\fileserver\\share\\docs\\"),
+              "\\\\fileserver\\share\\docs");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #404 / #384 / #115：动作流脚本化与键盘宏/模板/动作流触发单元测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ActionPipelineScriptingTest, CaseTransformStepsHandleAcronymsMultiLineAndIndent) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. 连续大写缩写与多种命名风格精确切分
+    EXPECT_EQ(ActionPipelineEngine::toCamelCase("HTTPServerURL"), "httpServerUrl");
+    EXPECT_EQ(ActionPipelineEngine::toSnakeCase("HTTPServerURL"), "http_server_url");
+    EXPECT_EQ(ActionPipelineEngine::toPascalCase("HTTPServerURL"), "HttpServerUrl");
+    EXPECT_EQ(ActionPipelineEngine::toKebabCase("HTTPServerURL"), "http-server-url");
+    EXPECT_EQ(ActionPipelineEngine::toConstantCase("HTTPServerURL"), "HTTP_SERVER_URL");
+
+    EXPECT_EQ(ActionPipelineEngine::toSnakeCase("getHTTPResponseCode"), "get_http_response_code");
+    EXPECT_EQ(ActionPipelineEngine::toCamelCase("my_snake_case_var"), "mySnakeCaseVar");
+    EXPECT_EQ(ActionPipelineEngine::toPascalCase("kebab-case-item"), "KebabCaseItem");
+    EXPECT_EQ(ActionPipelineEngine::toKebabCase("CONSTANT_CASE_NAME"), "constant-case-name");
+    EXPECT_EQ(ActionPipelineEngine::toConstantCase("hello   world foo"), "HELLO_WORLD_FOO");
+    EXPECT_EQ(ActionPipelineEngine::toSnakeCase("UTF8Encoder"), "utf8_encoder");
+
+    // 2. 多行文本逐行转换，保留空行与行首缩进
+    const std::string multiLine = "  HTTPServerURL\r\n\r\n\tmy_var_name  ";
+    WorkflowDefinition wf;
+    wf.id = "workflow.case_multi";
+    wf.name = "命名转换";
+    wf.steps = {"to_snake_case"};
+    const auto snakeRes = engine.runTextSteps(wf, multiLine);
+    ASSERT_TRUE(snakeRes.success) << snakeRes.error;
+    EXPECT_EQ(snakeRes.output, "  http_server_url\n\n\tmy_var_name  ");
+
+    wf.steps = {"to_camel_case"};
+    const auto camelRes = engine.runTextSteps(wf, "http_server_url\nkebab-case-item");
+    ASSERT_TRUE(camelRes.success) << camelRes.error;
+    EXPECT_EQ(camelRes.output, "httpServerUrl\nkebabCaseItem");
+
+    wf.steps = {"to_pascal_case"};
+    const auto pascalRes = engine.runTextSteps(wf, "http_server_url");
+    ASSERT_TRUE(pascalRes.success) << pascalRes.error;
+    EXPECT_EQ(pascalRes.output, "HttpServerUrl");
+
+    wf.steps = {"to_kebab_case"};
+    const auto kebabRes = engine.runTextSteps(wf, "HTTPServerURL");
+    ASSERT_TRUE(kebabRes.success) << kebabRes.error;
+    EXPECT_EQ(kebabRes.output, "http-server-url");
+
+    wf.steps = {"to_constant_case"};
+    const auto constRes = engine.runTextSteps(wf, "HTTPServerURL");
+    ASSERT_TRUE(constRes.success) << constRes.error;
+    EXPECT_EQ(constRes.output, "HTTP_SERVER_URL");
+
+    // 3. buildCatalogJson 导出新步骤与本机解释器探测状态
+    const auto catalog = engine.buildCatalogJson();
+    ASSERT_TRUE(catalog.contains("steps") && catalog["steps"].is_array());
+    const auto stepsVec = catalog["steps"].get<std::vector<std::string>>();
+    for (const char* expected : {
+             "to_camel_case", "to_snake_case", "to_pascal_case", "to_kebab_case",
+             "to_constant_case", "lua_inline", "external_script"}) {
+        EXPECT_NE(std::find(stepsVec.begin(), stepsVec.end(), expected), stepsVec.end())
+            << "missing catalog step: " << expected;
+    }
+    ASSERT_TRUE(catalog.contains("detectedInterpreters") && catalog["detectedInterpreters"].is_array());
+    EXPECT_EQ(catalog["detectedInterpreters"].size(), 5u);
+}
+
+TEST(ActionPipelineScriptingTest, InlineLuaScriptExecutesTransformsContextAndHandlesErrors) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ExternalScriptSpec;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. 内联 Lua 脚本读取 input 与 ctx 并通过 return 返回转换结果
+    WorkflowDefinition wf;
+    wf.id = "workflow.lua_demo";
+    wf.name = "Lua 转换演示";
+    wf.inputSource = "selected_text";
+    wf.steps = {"trim_text", "to_snake_case", "lua_inline"};
+    wf.luaScript = R"(
+        assert(io == nil, "io must be sandboxed")
+        assert(os.execute == nil, "os.execute must be sandboxed")
+        return ctx.workflowId .. ":" .. ctx.inputSource .. ":" .. string.upper(input)
+    )";
+
+    const auto res = engine.runTextSteps(wf, "  HTTPServerURL  ");
+    ASSERT_TRUE(res.success) << res.error;
+    EXPECT_EQ(res.output, "workflow.lua_demo:selected_text:HTTP_SERVER_URL");
+    EXPECT_EQ(res.providerUsed, "lua");
+
+    // 2. 支持全局变量 output 与数值 return 转换
+    wf.steps = {"lua_inline"};
+    wf.luaScript = "output = '[' .. input .. ']'";
+    const auto outVarRes = engine.runTextSteps(wf, "hello");
+    ASSERT_TRUE(outVarRes.success) << outVarRes.error;
+    EXPECT_EQ(outVarRes.output, "[hello]");
+
+    wf.luaScript = "return #input";
+    const auto numRes = engine.runTextSteps(wf, "abcdef");
+    ASSERT_TRUE(numRes.success) << numRes.error;
+    EXPECT_EQ(numRes.output, "6");
+
+    // 3. 空脚本、语法错误与运行时异常均返回可读错误绝不崩溃
+    wf.luaScript = "   ";
+    const auto emptyRes = engine.runTextSteps(wf, "abc");
+    EXPECT_FALSE(emptyRes.success);
+    EXPECT_EQ(emptyRes.error, "lua_script_empty");
+
+    wf.luaScript = "return ((invalid syntax";
+    const auto synRes = engine.runTextSteps(wf, "abc");
+    EXPECT_FALSE(synRes.success);
+    EXPECT_NE(synRes.error.find("lua_syntax_error"), std::string::npos);
+
+    wf.luaScript = "error('boom_from_user_script')";
+    const auto rtRes = engine.runTextSteps(wf, "abc");
+    EXPECT_FALSE(rtRes.success);
+    EXPECT_NE(rtRes.error.find("boom_from_user_script"), std::string::npos);
+
+    // 4. WorkflowDefinition 序列化往返保留 luaScript 与 externalScript，且 100% 兼容旧 JSON
+    wf.luaScript = "return input";
+    wf.externalScript.interpreter = "pwsh";
+    wf.externalScript.scriptPath = "D:\\scripts\\demo.ps1";
+    wf.externalScript.scriptCode = "Write-Output 'ok'";
+    wf.externalScript.args = "-Verbose";
+    wf.externalScript.timeoutMs = 8000;
+
+    const auto j = ActionPipelineEngine::workflowToJson(wf);
+    const auto back = ActionPipelineEngine::workflowFromJson(j);
+    EXPECT_EQ(back.luaScript, "return input");
+    EXPECT_EQ(back.externalScript.interpreter, "pwsh");
+    EXPECT_EQ(back.externalScript.scriptPath, "D:\\scripts\\demo.ps1");
+    EXPECT_EQ(back.externalScript.scriptCode, "Write-Output 'ok'");
+    EXPECT_EQ(back.externalScript.args, "-Verbose");
+    EXPECT_EQ(back.externalScript.timeoutMs, 8000);
+
+    // 旧配置不含 luaScript / externalScript 字段时安全默认初始化
+    const nlohmann::json legacyObj = {
+        {"id", "workflow.legacy_clean"},
+        {"name", "旧版动作流"},
+        {"input", "selected_text"},
+        {"steps", {"trim_text"}},
+        {"output", "copy_clipboard"},
+    };
+    const auto legacyWf = ActionPipelineEngine::workflowFromJson(legacyObj);
+    EXPECT_TRUE(legacyWf.luaScript.empty());
+    EXPECT_EQ(legacyWf.externalScript.interpreter, "auto");
+    EXPECT_EQ(legacyWf.externalScript.timeoutMs, 5000);
+}
+
+TEST(ActionPipelineScriptingTest, ExternalScriptPipeUtf8EnvVarsAndTimeoutKill) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ExternalScriptSpec;
+    using tools3000::core::WorkflowDefinition;
+    using tools3000::core::detectInstalledInterpreters;
+    using tools3000::core::runExternalScriptWithPipe;
+
+    // 1. 校验 Windows 本机 PowerShell 解释器探测可用
+    const auto interps = detectInstalledInterpreters();
+    ASSERT_EQ(interps.size(), 5u);
+    bool hasPowerShell = false;
+    for (const auto& d : interps) {
+        if (d.id == "powershell" && d.available && !d.path.empty()) {
+            hasPowerShell = true;
+        }
+    }
+    ASSERT_TRUE(hasPowerShell) << "Windows PowerShell must be detected on Windows";
+
+    // 2. 真实 UTF-8 stdin -> stdout 管道 + 环境变量透传测试（经 ActionPipelineEngine）
+    WorkflowDefinition wf;
+    wf.id = "workflow.ext_pipe_utf8";
+    wf.name = "外部管道脚本测试";
+    wf.inputSource = "selected_text";
+    wf.steps = {"external_script"};
+    wf.externalScript.interpreter = "powershell";
+    wf.externalScript.timeoutMs = 8000;
+    wf.externalScript.scriptCode =
+        "$txt = [Console]::In.ReadToEnd()\n"
+        "[Console]::Out.Write(\"$($env:TOOLS3000_WORKFLOW_ID)|$($env:TOOLS3000_INPUT_SOURCE)|$txt\")\n";
+
+    const std::string utf8Sample = "Hello 世界 Tools3000\n第二行 UTF-8";
+    const auto pipeRes = ActionPipelineEngine::instance().runTextSteps(wf, utf8Sample);
+    ASSERT_TRUE(pipeRes.success) << pipeRes.error;
+    EXPECT_EQ(pipeRes.providerUsed, "powershell");
+    EXPECT_EQ(pipeRes.output, "workflow.ext_pipe_utf8|selected_text|" + utf8Sample);
+
+    // 3. 验证 TOOLS3000_INPUT_FILE / TOOLS3000_OUTPUT_FILE 回退通道（兼容 AHK 等无 stdout 脚本）
+    ExternalScriptSpec fileFallbackSpec;
+    fileFallbackSpec.interpreter = "powershell";
+    fileFallbackSpec.timeoutMs = 8000;
+    fileFallbackSpec.scriptCode =
+        "$raw = [System.IO.File]::ReadAllText($env:TOOLS3000_INPUT_FILE, [System.Text.Encoding]::UTF8)\n"
+        "[System.IO.File]::WriteAllText($env:TOOLS3000_OUTPUT_FILE, ('FILE:' + $raw), [System.Text.UTF8Encoding]::new($false))\n";
+    const auto fbRes = runExternalScriptWithPipe(fileFallbackSpec, "中文路径与内容");
+    ASSERT_TRUE(fbRes.success) << fbRes.error;
+    EXPECT_EQ(fbRes.stdoutUtf8, "FILE:中文路径与内容");
+
+    // 4. 验证超时强杀（Job Object + TerminateProcess 防僵尸进程）
+    ExternalScriptSpec timeoutSpec;
+    timeoutSpec.interpreter = "powershell";
+    timeoutSpec.timeoutMs = 700;
+    timeoutSpec.scriptCode = "Start-Sleep -Seconds 15; Write-Output 'never'";
+    const auto toRes = runExternalScriptWithPipe(timeoutSpec, "ping");
+    EXPECT_FALSE(toRes.success);
+    EXPECT_TRUE(toRes.timedOut);
+    EXPECT_EQ(toRes.error, "external_script_timeout");
+    EXPECT_LT(toRes.elapsedMs, 6000);
+
+    // 5. 空脚本与缺失自定义解释器边界校验
+    ExternalScriptSpec emptySpec;
+    const auto emptyRes = runExternalScriptWithPipe(emptySpec, "x");
+    EXPECT_FALSE(emptyRes.success);
+    EXPECT_EQ(emptyRes.error, "external_script_empty");
+
+    ExternalScriptSpec missingInterpSpec;
+    missingInterpSpec.interpreter = "custom";
+    missingInterpSpec.interpreterPath = "C:\\NonExistent\\Tools3000_NoSuchInterpreter.exe";
+    missingInterpSpec.scriptCode = "echo 1";
+    const auto missingRes = runExternalScriptWithPipe(missingInterpSpec, "x");
+    EXPECT_FALSE(missingRes.success);
+    EXPECT_EQ(missingRes.error, "interpreter_not_found:custom");
+}
+
+TEST(KeyboardRemapperMacroAndWorkflowTest, MacroParsingLimitsTemplateExpansionAndWorkflowRoundTrip) {
+    using tools3000::core::ConfigManager;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+    using tools3000::keyboard_remapper::kMaxMacroSteps;
+    using tools3000::keyboard_remapper::kMaxMacroTotalDelayMs;
+
+    // 1. 多步宏步骤解析、非法项过滤、32 步与 10000ms 总延迟上限护栏
+    nlohmann::json rawSteps = nlohmann::json::array({
+        {{"kind", "combo"}, {"value", "Ctrl+C"}},
+        {{"kind", "delay"}, {"delayMs", 60}},
+        {{"kind", "combo"}, {"value", "Ctrl+Alt+Delete"}},  // OS 保护键必须过滤
+        {{"kind", "combo"}, {"value", "Win+L"}},            // OS 保护键必须过滤
+        {{"kind", "key"}, {"value", "Tab"}},
+        {{"kind", "text"}, {"value", "Line 1\nLine 2 {{date}}"}},
+        {{"kind", "delay"}, {"delayMs", 99999}},            // 单步上限钳位 5000ms
+        {{"kind", "delay"}, {"delayMs", 6000}},             // 累计预算剩余 4940ms，总和严格 <= 10000ms
+        {{"kind", "delay"}, {"delayMs", 500}},              // 预算耗尽，跳过
+    });
+    const auto parsed = KeyboardRemapper::parseMacroStepsJson(rawSteps);
+    ASSERT_EQ(parsed.size(), 6u);
+    EXPECT_EQ(parsed[0].kind, "combo");
+    EXPECT_EQ(parsed[0].value, "Ctrl+C");
+    EXPECT_EQ(parsed[1].kind, "delay");
+    EXPECT_EQ(parsed[1].delayMs, 60u);
+    EXPECT_EQ(parsed[2].kind, "key");
+    EXPECT_EQ(parsed[2].value, "Tab");
+    EXPECT_EQ(parsed[3].kind, "text");
+    EXPECT_EQ(parsed[3].value, "Line 1\nLine 2 {{date}}");
+    EXPECT_EQ(parsed[4].kind, "delay");
+    EXPECT_EQ(parsed[4].delayMs, 5000u);
+    EXPECT_EQ(parsed[5].kind, "delay");
+    EXPECT_EQ(parsed[5].delayMs, 4940u);
+    EXPECT_EQ(parsed[1].delayMs + parsed[4].delayMs + parsed[5].delayMs, kMaxMacroTotalDelayMs);
+
+    const auto serialized = KeyboardRemapper::serializeMacroStepsJson(parsed);
+    ASSERT_TRUE(serialized.is_array());
+    EXPECT_EQ(serialized.size(), parsed.size());
+    const std::string summary = KeyboardRemapper::formatMacroStepsSummary(parsed);
+    EXPECT_NE(summary.find("Ctrl+C"), std::string::npos);
+    EXPECT_NE(summary.find("60ms"), std::string::npos);
+
+    // 32 步上限截断验证
+    nlohmann::json tooMany = nlohmann::json::array();
+    for (int i = 0; i < 40; ++i) {
+        tooMany.push_back({{"kind", "key"}, {"value", "Tab"}});
+    }
+    EXPECT_EQ(KeyboardRemapper::parseMacroStepsJson(tooMany).size(), kMaxMacroSteps);
+
+    // 2. 多行模板时间变量确定性展开与剪贴板路由阈值
+    SYSTEMTIME fixedSt{};
+    fixedSt.wYear = 2026;
+    fixedSt.wMonth = 12;
+    fixedSt.wDay = 21;
+    fixedSt.wHour = 9;
+    fixedSt.wMinute = 5;
+    fixedSt.wSecond = 7;
+
+    const std::string expanded = KeyboardRemapper::expandTextTemplateVariables(
+        "Date={{date}}\nTime={{ TIME }}\nFull={{datetime}}\nKeep={{unknown_var}}",
+        fixedSt);
+    EXPECT_EQ(expanded, "Date=2026-12-21\nTime=09:05:07\nFull=2026-12-21 09:05:07\nKeep={{unknown_var}}");
+
+    EXPECT_FALSE(KeyboardRemapper::shouldUseClipboardPasteForText(L"short single line"));
+    EXPECT_TRUE(KeyboardRemapper::shouldUseClipboardPasteForText(L"line1\nline2"));
+    EXPECT_TRUE(KeyboardRemapper::shouldUseClipboardPasteForText(
+        L"0123456789012345678901234567890123"));
+
+    // 3. KeyboardRemapper 配置归一化往返：macro 与 workflow 规则持久化及 availableWorkflows 暴露
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_rm_macro_wf_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec) || std::filesystem::is_directory(tempDir, ec));
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            KeyboardRemapper::instance().shutdown();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempDir, "config.json"));
+    auto& rm = KeyboardRemapper::instance();
+    rm.initialize();
+    const auto updated = rm.updateSettings({
+        {"enabled", false},
+        {"shortcutRules", nlohmann::json::array({
+            {
+                {"id", "sc-macro-1"},
+                {"trigger", "Ctrl+Alt+M"},
+                {"targetType", "macro"},
+                {"macroSteps", nlohmann::json::array({
+                    {{"kind", "combo"}, {"value", "Ctrl+C"}},
+                    {{"kind", "delay"}, {"delayMs", 50}},
+                    {{"kind", "combo"}, {"value", "Ctrl+V"}},
+                })},
+                {"label", "复制粘贴宏"},
+                {"enabled", true},
+            },
+            {
+                {"id", "sc-wf-1"},
+                {"trigger", "Ctrl+Alt+K"},
+                {"targetType", "workflow"},
+                {"workflowId", "preset.clean_copy"},
+                {"label", "净化复制动作流"},
+                {"enabled", true},
+            },
+        })},
+    });
+    ASSERT_TRUE(updated.value("success", false));
+
+    const auto loaded = rm.getSettingsJson();
+    ASSERT_TRUE(loaded.contains("availableWorkflows") && loaded["availableWorkflows"].is_array());
+    EXPECT_GE(loaded["availableWorkflows"].size(), 5u);
+    ASSERT_TRUE(loaded.contains("shortcutRules") && loaded["shortcutRules"].is_array());
+    ASSERT_EQ(loaded["shortcutRules"].size(), 2u);
+    EXPECT_EQ(loaded["shortcutRules"][0].value("targetType", ""), "macro");
+    ASSERT_TRUE(loaded["shortcutRules"][0].contains("macroSteps"));
+    EXPECT_EQ(loaded["shortcutRules"][0]["macroSteps"].size(), 3u);
+    EXPECT_EQ(loaded["shortcutRules"][1].value("targetType", ""), "workflow");
+    EXPECT_EQ(loaded["shortcutRules"][1].value("workflowId", ""), "preset.clean_copy");
+    EXPECT_EQ(loaded["shortcutRules"][1].value("targetValue", ""), "preset.clean_copy");
+}
+
+
 
 

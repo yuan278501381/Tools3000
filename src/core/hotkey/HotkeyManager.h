@@ -196,6 +196,7 @@ public:
     bool isFullscreenSuspended() const;
     void setFullscreenSuspendScope(FullscreenSuspendScope scope);
     FullscreenSuspendScope fullscreenSuspendScope() const noexcept;
+    static const char* fullscreenSuspendScopeToString(FullscreenSuspendScope scope) noexcept;
 
     /// 全屏免打扰豁免热键表管理（例如关闭 /capture/autoBypassFullscreen 时实时豁免全部截图/录屏/贴图热键）
     void setFullscreenExemptHotkeys(std::unordered_set<std::string> names);

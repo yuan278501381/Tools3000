@@ -64,6 +64,9 @@ mod hotkeys;
 mod performance;
 mod plugins;
 mod workflows;
+mod workflows_picker;
+mod workflows_script;
+pub(in crate::views::settings_view) use workflows_script::WorkflowScriptUiState;
 
 pub(in crate::views::settings_view) use hotkeys::{
     is_bare_single_key_hotkey, sided_space_hotkey_suggestion,

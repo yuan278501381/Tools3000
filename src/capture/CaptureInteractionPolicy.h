@@ -246,10 +246,12 @@ inline DoubleClickIntent resolveDoubleClickIntent(
 
 /// 首次框选或单击吸附选区完成（松手）后的即时动作裁决结果 (SSOT)
 enum class SelectionReleaseAction : uint8_t {
-    StayOnToolbar = 0, // 默认停留工具栏态
-    CopyAndExit = 1,   // 立即复制到剪贴板并退出（同步遵循自动保存开关）
-    PinImmediate = 2,  // 立即生成桌面贴图并退出
-    EnterCollage = 3,  // 按住 Ctrl 逃生阀：直接进入多区拼图态
+    StayOnToolbar = 0,       // 默认停留工具栏态
+    CopyAndExit = 1,         // 立即复制到剪贴板并退出（同步遵循自动保存开关）
+    PinImmediate = 2,        // 立即生成桌面贴图并退出
+    EnterCollage = 3,        // 按住 Ctrl 逃生阀：直接进入多区拼图态
+    OcrImmediate = 4,        // 立即执行 OCR 识字并退出
+    TranslateImmediate = 5,  // 立即执行选区原位翻译并退出
 };
 
 /// 唯一权威裁决函数：根据配置、运行模式、逃生修饰键与业务隔离边界计算首次选区松手动作
@@ -268,9 +270,16 @@ inline SelectionReleaseAction resolveSelectionReleaseAction(
         isEditingPinned) {
         return SelectionReleaseAction::StayOnToolbar;
     }
-    const bool immediateCopy = (configuredAction == "copy");
-    const bool immediatePin = (configuredAction == "pin");
-    if (!immediateCopy && !immediatePin) {
+    SelectionReleaseAction target = SelectionReleaseAction::StayOnToolbar;
+    if (configuredAction == "copy") {
+        target = SelectionReleaseAction::CopyAndExit;
+    } else if (configuredAction == "pin") {
+        target = SelectionReleaseAction::PinImmediate;
+    } else if (configuredAction == "ocr") {
+        target = SelectionReleaseAction::OcrImmediate;
+    } else if (configuredAction == "translate") {
+        target = SelectionReleaseAction::TranslateImmediate;
+    } else {
         return SelectionReleaseAction::StayOnToolbar;
     }
     // 逃生阀 1：按住 Alt 临时停留在工具栏精修
@@ -281,7 +290,27 @@ inline SelectionReleaseAction resolveSelectionReleaseAction(
     if (ctrlHeld) {
         return SelectionReleaseAction::EnterCollage;
     }
-    return immediatePin ? SelectionReleaseAction::PinImmediate : SelectionReleaseAction::CopyAndExit;
+    return target;
+}
+
+/// 选区已确立且无展开弹窗/激活图元/激活工具时，鼠标右键的唯一权威裁决 (SSOT)
+enum class SelectedRightClickAction : uint8_t {
+    ResetSelection = 0,  // 普通截图/录屏选区：清空选区回到 Selecting 态不解冻重选
+    KeepSelection = 1,   // 长图裁切精修模式：保持浏览裁切态，绝不清空长图或标注
+    CancelOverlay = 2,   // 贴图二次编辑模式（模态/非模态）：干净退出二次编辑并恢复原贴图，严禁切回 Selecting 触发黑幕
+};
+
+inline constexpr SelectedRightClickAction resolveSelectedRightClickAction(
+    bool isLongImageMode,
+    bool isEditingPinned,
+    bool isModelessPinEdit) noexcept {
+    if (isLongImageMode) {
+        return SelectedRightClickAction::KeepSelection;
+    }
+    if (isModelessPinEdit || isEditingPinned) {
+        return SelectedRightClickAction::CancelOverlay;
+    }
+    return SelectedRightClickAction::ResetSelection;
 }
 
 /// 智能计算零遮挡引出式放大镜的最佳空白区透镜圆心（8 向净空评分，斜向黄金角度优先且确保透镜不超出选区边界）

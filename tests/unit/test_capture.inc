@@ -35,6 +35,8 @@
 #include "capture/PinPasteCoordinator.h"
 #include "capture/RecordEncoderPolicy.h"
 #include "capture/NumberBadgeMetrics.h"
+#include "capture/StudioRenderRecoveryPolicy.h"
+#include "capture/ElementHierarchyPolicy.h"
 
 TEST(CaptureBackendTest, HdrDesktopRestoresFeishuSdrColorsAt240Nits) {
     // Reproduce Feishu's SDR palette on an HDR desktop without a live display.
@@ -29089,6 +29091,34 @@ TEST(CaptureSelectionReleaseActionTest, Issue348ImmediateCopyPinAndEscapeValves)
               SelectionReleaseAction::StayOnToolbar);
 }
 
+TEST(CaptureInteractionPolicyTest, SelectedRightClickInPinEditCancelsOverlayInsteadOfResettingToSelecting) {
+    using tools3000::capture::SelectedRightClickAction;
+    using tools3000::capture::resolveSelectedRightClickAction;
+
+    // 1. 普通截图选区态右键：清空选区回到 Selecting 态便于不解冻重选
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/false, /*isEditingPinned=*/false, /*isModelessPinEdit=*/false),
+        SelectedRightClickAction::ResetSelection);
+
+    // 2. 长图裁切精修态右键：保持浏览裁切态不清空长图或标注
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/true, /*isEditingPinned=*/false, /*isModelessPinEdit=*/false),
+        SelectedRightClickAction::KeepSelection);
+
+    // 3. 贴图非模态二次编辑态右键：干净退出二次编辑恢复原贴图，严禁切回 Selecting 导致全屏/局部黑框
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/false, /*isEditingPinned=*/true, /*isModelessPinEdit=*/true),
+        SelectedRightClickAction::CancelOverlay);
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/false, /*isEditingPinned=*/false, /*isModelessPinEdit=*/true),
+        SelectedRightClickAction::CancelOverlay);
+
+    // 4. 贴图模态二次编辑态右键：同样干净退出二次编辑还原贴图
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/false, /*isEditingPinned=*/true, /*isModelessPinEdit=*/false),
+        SelectedRightClickAction::CancelOverlay);
+}
+
 TEST(MarkupFreehandHighlightAndHandlesTest, FreehandHighlightPathHitTestAndResize) {
     using namespace tools3000::capture;
 
@@ -29416,6 +29446,114 @@ TEST(PinZoomPolicyTest, FineAltWheelSnap100KeyboardFineZoomOpacityAndAdaptiveHud
         L"85%");
 }
 
+TEST(PinZoomPolicyTest, AsyncModifiersDirectFinePathAccumulatorAndZeroDriftAnchorSession) {
+    using namespace tools3000::capture;
+
+    // 1. 非焦点悬停态跨进程异步修饰键判定 (#393)：线程局部 GetKeyState=false 时由 asyncAlt 精准命中精细模式
+    const auto altOnly = PinZoomPolicy::resolvePinWheelModifiers(false, false, false, false, true);
+    EXPECT_FALSE(altOnly.ctrl);
+    EXPECT_FALSE(altOnly.shift);
+    EXPECT_TRUE(altOnly.alt);
+
+    const auto ctrlAlt = PinZoomPolicy::resolvePinWheelModifiers(true, false, false, false, true);
+    EXPECT_TRUE(ctrlAlt.ctrl);
+    EXPECT_FALSE(ctrlAlt.shift);
+    EXPECT_TRUE(ctrlAlt.alt);
+
+    const auto asyncShift = PinZoomPolicy::resolvePinWheelModifiers(false, false, false, true, false);
+    EXPECT_FALSE(asyncShift.ctrl);
+    EXPECT_TRUE(asyncShift.shift);
+    EXPECT_FALSE(asyncShift.alt);
+
+    // 2. 双轨渲染判定：精细微调走直通零舞台路径，普通粗滚保持硬件舞台
+    EXPECT_TRUE(PinZoomPolicy::shouldUseDirectFineZoomPath(true));
+    EXPECT_FALSE(PinZoomPolicy::shouldUseDirectFineZoomPath(false));
+
+    // 3. 精细模式跨越 100% 不粘滞，普通模式跨越 100% 保持磁吸回正
+    const auto finePass100 = PinZoomPolicy::computePinWheelZoomTarget(0.99, 240, true, 800, 600);
+    EXPECT_NEAR(finePass100.targetScale, 1.01, 1e-6);
+    EXPECT_FALSE(finePass100.snappedTo100);
+    const auto fineHit100 = PinZoomPolicy::computePinWheelZoomTarget(0.99, 120, true, 800, 600);
+    EXPECT_NEAR(fineHit100.targetScale, 1.00, 1e-6);
+    EXPECT_FALSE(fineHit100.snappedTo100);
+
+    // 4. 每窗亚刻度累积器：机械滚轮满格直通 + 触控板累积满 60 吐出 ±120 + 反向/超时/切换模式清零
+    PinZoomPolicy::PinWheelAccumulator acc{};
+    EXPECT_EQ(acc.consume(120, 1000, true), 120);
+    EXPECT_EQ(acc.consume(-120, 1020, true), -120);
+    EXPECT_EQ(acc.consume(20, 1100, true), 0);
+    EXPECT_EQ(acc.consume(20, 1120, true), 0);
+    EXPECT_EQ(acc.consume(20, 1140, true), 120);
+    // 反向立即清零旧残留，避免滞后反跳
+    EXPECT_EQ(acc.consume(40, 1200, true), 0);
+    EXPECT_EQ(acc.consume(-30, 1220, true), 0);
+    EXPECT_EQ(acc.consume(-30, 1240, true), -120);
+    // 超时 (>250ms) 清零残留
+    EXPECT_EQ(acc.consume(45, 1300, true), 0);
+    EXPECT_EQ(acc.consume(30, 1700, true), 0);
+    // 普通模式亚刻度直接透传供 120Hz 舞台平滑吸收
+    EXPECT_EQ(acc.consume(30, 1720, false), 30);
+
+    // 5. 直通微调 400ms 浮点光标锚点会话：连滚 30 格光标下像素零累积漂移
+    PinZoomPolicy::PinZoomAnchorSession anchorSess{};
+    const int origW = 800;
+    const int origH = 600;
+    PinZoomPolicy::PinDirectZoomRect winRc{200, 100, origW, origH};
+    const double cursorX = 467.0; // 非整除比例 relX = 267 / 800 = 0.33375
+    const double cursorY = 301.0; // 非整除比例 relY = 201 / 600 = 0.335
+    const double initialRelX = (cursorX - static_cast<double>(winRc.left)) / static_cast<double>(winRc.width);
+    const double initialRelY = (cursorY - static_cast<double>(winRc.top)) / static_cast<double>(winRc.height);
+    double curScale = 1.0;
+    uint64_t tick = 5000;
+    for (int step = 0; step < 30; ++step) {
+        tick += 40;
+        const auto res = PinZoomPolicy::computePinWheelZoomTarget(curScale, 120, true, origW, origH);
+        const auto anchor = anchorSess.resolve(winRc, cursorX, cursorY, true, tick);
+        EXPECT_EQ(anchor.reusedSession, step > 0);
+        curScale = res.targetScale;
+        const int newW = static_cast<int>(std::llround(static_cast<double>(origW) * curScale));
+        const int newH = static_cast<int>(std::llround(static_cast<double>(origH) * curScale));
+        const int newLeft = static_cast<int>(std::llround(anchor.anchorX)) -
+                            static_cast<int>(std::llround(static_cast<double>(newW) * anchor.relX));
+        const int newTop = static_cast<int>(std::llround(anchor.anchorY)) -
+                           static_cast<int>(std::llround(static_cast<double>(newH) * anchor.relY));
+        winRc = PinZoomPolicy::PinDirectZoomRect{newLeft, newTop, newW, newH};
+        anchorSess.recordAppliedRect(newLeft, newTop, newW, newH);
+    }
+    EXPECT_NEAR(curScale, 1.30, 1e-6);
+    const double mappedOrigX = (cursorX - static_cast<double>(winRc.left)) / curScale;
+    const double mappedOrigY = (cursorY - static_cast<double>(winRc.top)) / curScale;
+    EXPECT_NEAR(mappedOrigX, initialRelX * static_cast<double>(origW), 0.75);
+    EXPECT_NEAR(mappedOrigY, initialRelY * static_cast<double>(origH), 0.75);
+
+    // 外部拖拽移动窗口或光标位移 >2px 或停顿 >400ms 后自动重新锚定
+    PinZoomPolicy::PinDirectZoomRect draggedRc = winRc;
+    draggedRc.left += 50;
+    const auto afterDrag = anchorSess.resolve(draggedRc, cursorX, cursorY, true, tick + 40);
+    EXPECT_FALSE(afterDrag.reusedSession);
+    anchorSess.recordAppliedRect(draggedRc.left, draggedRc.top, draggedRc.width, draggedRc.height);
+    const auto afterTimeout = anchorSess.resolve(draggedRc, cursorX, cursorY, true, tick + 600);
+    EXPECT_FALSE(afterTimeout.reusedSession);
+
+    // 6. 防密集落盘防回退：PinSessionStore 缩放防抖窗口 >= 1500ms
+    EXPECT_GE(PinSessionStore::kDebounceDelayMs, 1500u);
+
+    // 7. 全区间 float32 往返防死锁防回退 (#393)：10% -> 500% -> 10% 共 980 步每格严格变化 ±1%（曾因 1.02f 精度在 102% 死锁）
+    float floatScale = 0.10f;
+    for (int pct = 10; pct < 500; ++pct) {
+        const auto up = PinZoomPolicy::computePinWheelZoomTarget(static_cast<double>(floatScale), 120, true, 800, 600);
+        ASSERT_EQ(static_cast<int>(std::llround(up.targetScale * 100.0)), pct + 1) << "up stuck at pct=" << pct;
+        floatScale = static_cast<float>(up.targetScale);
+    }
+    EXPECT_EQ(static_cast<int>(std::llround(static_cast<double>(floatScale) * 100.0)), 500);
+    for (int pct = 500; pct > 10; --pct) {
+        const auto dn = PinZoomPolicy::computePinWheelZoomTarget(static_cast<double>(floatScale), -120, true, 800, 600);
+        ASSERT_EQ(static_cast<int>(std::llround(dn.targetScale * 100.0)), pct - 1) << "down stuck at pct=" << pct;
+        floatScale = static_cast<float>(dn.targetScale);
+    }
+    EXPECT_EQ(static_cast<int>(std::llround(static_cast<double>(floatScale) * 100.0)), 10);
+}
+
 TEST(WatermarkRendererTest, DefaultAlignmentAndMinOpacityFloorConsistency) {
     using namespace tools3000::capture;
 
@@ -29659,4 +29797,424 @@ TEST(PinWindowShadowAndPluginBridgeRegressionTest, GlobalShowShadowIdempotencyWa
     }
     EXPECT_EQ(falseCount, 1u);
     EXPECT_EQ(trueCount, 1u);
+}
+
+// -----------------------------------------------------------------------------
+// Issue #405: Studio 录屏演播室 D2D 三级容错、设备丢失熔断、关闭逃生门与竖屏画布回归测试
+// -----------------------------------------------------------------------------
+
+TEST(StudioRenderRecoveryPolicyTest, ThreeTierRenderTargetFallbackDecisions) {
+    using namespace tools3000::capture;
+
+    const auto okDefault = evaluateRenderTargetCreationFailure(
+        StudioRenderTargetBackend::DefaultHardware, S_OK);
+    EXPECT_FALSE(okDefault.trySoftwareFallback);
+    EXPECT_FALSE(okDefault.markUnavailable);
+
+    const auto hwFailed = evaluateRenderTargetCreationFailure(
+        StudioRenderTargetBackend::DefaultHardware, D2DERR_RECREATE_TARGET);
+    EXPECT_TRUE(hwFailed.trySoftwareFallback);
+    EXPECT_FALSE(hwFailed.markUnavailable);
+
+    const auto hwRemoved = evaluateRenderTargetCreationFailure(
+        StudioRenderTargetBackend::DefaultHardware, DXGI_ERROR_DEVICE_REMOVED);
+    EXPECT_TRUE(hwRemoved.trySoftwareFallback);
+    EXPECT_FALSE(hwRemoved.markUnavailable);
+
+    const auto swFailed = evaluateRenderTargetCreationFailure(
+        StudioRenderTargetBackend::SoftwareFallback, E_OUTOFMEMORY);
+    EXPECT_FALSE(swFailed.trySoftwareFallback);
+    EXPECT_TRUE(swFailed.markUnavailable);
+}
+
+TEST(StudioRenderRecoveryPolicyTest, ClassifiesDeviceLostAndRecoverableErrors) {
+    using namespace tools3000::capture;
+
+    EXPECT_FALSE(isDeviceLostRenderError(S_OK));
+    EXPECT_FALSE(isRecoverableRenderError(S_OK));
+
+    EXPECT_TRUE(isDeviceLostRenderError(D2DERR_RECREATE_TARGET));
+    EXPECT_TRUE(isDeviceLostRenderError(DXGI_ERROR_DEVICE_REMOVED));
+    EXPECT_TRUE(isDeviceLostRenderError(DXGI_ERROR_DEVICE_RESET));
+
+    EXPECT_TRUE(isRecoverableRenderError(D2DERR_RECREATE_TARGET));
+    EXPECT_TRUE(isRecoverableRenderError(DXGI_ERROR_DEVICE_REMOVED));
+    EXPECT_TRUE(isRecoverableRenderError(DXGI_ERROR_DEVICE_RESET));
+    EXPECT_TRUE(isRecoverableRenderError(E_OUTOFMEMORY));
+    EXPECT_TRUE(isRecoverableRenderError(E_FAIL));
+    EXPECT_FALSE(isDeviceLostRenderError(E_OUTOFMEMORY));
+}
+
+TEST(StudioRenderRecoveryPolicyTest, EndDrawFailureEscalationSoftwareSwitchAndCircuitBreaker) {
+    using namespace tools3000::capture;
+
+    const auto d1 = evaluateEndDrawFailure(DXGI_ERROR_DEVICE_REMOVED, 0);
+    EXPECT_FALSE(d1.succeeded);
+    EXPECT_TRUE(d1.deviceLost);
+    EXPECT_TRUE(d1.shouldDiscardAndRetry);
+    EXPECT_FALSE(d1.shouldAbortSession);
+    EXPECT_EQ(d1.nextConsecutiveFailures, 1);
+    EXPECT_FALSE(shouldPreferSoftwareAfterEndDrawFailure(d1.nextConsecutiveFailures, false));
+
+    const auto d2 = evaluateEndDrawFailure(DXGI_ERROR_DEVICE_RESET, d1.nextConsecutiveFailures);
+    EXPECT_FALSE(d2.succeeded);
+    EXPECT_TRUE(d2.deviceLost);
+    EXPECT_TRUE(d2.shouldDiscardAndRetry);
+    EXPECT_FALSE(d2.shouldAbortSession);
+    EXPECT_EQ(d2.nextConsecutiveFailures, 2);
+    EXPECT_TRUE(shouldPreferSoftwareAfterEndDrawFailure(d2.nextConsecutiveFailures, false));
+    EXPECT_FALSE(shouldPreferSoftwareAfterEndDrawFailure(d2.nextConsecutiveFailures, true));
+
+    const auto recovered = evaluateEndDrawFailure(S_OK, d2.nextConsecutiveFailures);
+    EXPECT_TRUE(recovered.succeeded);
+    EXPECT_FALSE(recovered.shouldDiscardAndRetry);
+    EXPECT_FALSE(recovered.shouldAbortSession);
+    EXPECT_EQ(recovered.nextConsecutiveFailures, 0);
+
+    const auto d3 = evaluateEndDrawFailure(D2DERR_RECREATE_TARGET, d2.nextConsecutiveFailures);
+    EXPECT_FALSE(d3.succeeded);
+    EXPECT_TRUE(d3.deviceLost);
+    EXPECT_FALSE(d3.shouldDiscardAndRetry);
+    EXPECT_TRUE(d3.shouldAbortSession);
+    EXPECT_EQ(d3.nextConsecutiveFailures, kStudioMaxConsecutiveRenderFailures);
+    EXPECT_TRUE(shouldAbortStudioOnRenderFailure(d3.nextConsecutiveFailures));
+}
+
+TEST(StudioRenderRecoveryPolicyTest, CloseConfirmEscapeHatchBypassesInvisibleModal) {
+    using namespace tools3000::capture;
+
+    EXPECT_FALSE(shouldBypassInCanvasCloseConfirm(true, false, false));
+    EXPECT_TRUE(shouldBypassInCanvasCloseConfirm(false, false, false));
+    EXPECT_TRUE(shouldBypassInCanvasCloseConfirm(true, true, false));
+    EXPECT_TRUE(shouldBypassInCanvasCloseConfirm(true, false, true));
+}
+
+TEST(StudioRenderRecoveryPolicyTest, PortraitPreviewCanvasSizeBoundedByLongEdge) {
+    using namespace tools3000::capture;
+
+    const auto portrait = computeSafePreviewCanvasSize(689, 1304, 860, 520, false);
+    EXPECT_EQ(portrait.width % 2, 0);
+    EXPECT_EQ(portrait.height % 2, 0);
+    EXPECT_LE(portrait.height, 1304);
+    EXPECT_LT(portrait.width, 960);
+    EXPECT_GE(portrait.height, 960);
+
+    const auto ultraTall = computeSafePreviewCanvasSize(240, 1440, 860, 520, false);
+    EXPECT_EQ(ultraTall.width % 2, 0);
+    EXPECT_EQ(ultraTall.height % 2, 0);
+    EXPECT_LE(ultraTall.height, 1440);
+    EXPECT_GE(ultraTall.width, 64);
+
+    const auto uhdFull = computeSafePreviewCanvasSize(3840, 2160, 2400, 1400, false);
+    EXPECT_LE((std::max)(uhdFull.width, uhdFull.height), kStudioPreviewMaxLongEdgePx);
+    EXPECT_EQ(uhdFull.width % 2, 0);
+    EXPECT_EQ(uhdFull.height % 2, 0);
+
+    const auto uhdFast = computeSafePreviewCanvasSize(3840, 2160, 2400, 1400, true);
+    EXPECT_LE((std::max)(uhdFast.width, uhdFast.height), kStudioPreviewFastMaxLongEdgePx);
+    EXPECT_EQ(uhdFast.width % 2, 0);
+    EXPECT_EQ(uhdFast.height % 2, 0);
+}
+
+// -----------------------------------------------------------------------------
+// Issue #403: 浏览器中层容器保留、显著几何跃迁去重与对数跨度滚轮阶梯回归测试
+// -----------------------------------------------------------------------------
+
+TEST(WindowElementDetectorTest, Issue403RetainsBorderlessMidLevelWebContainersAndVerticalScrollColumns) {
+    using namespace tools3000::capture;
+
+    const RECT topLocal{0, 0, 1920, 1032};
+
+    const auto borderlessCard = evaluateUiaPathNodePolicy(
+        UiaPathNodePolicyInput{RECT{180, 260, 500, 440}, uia_control_type::kGroup, false, false},
+        0, 0, topLocal);
+    EXPECT_TRUE(borderlessCard.keep);
+    EXPECT_TRUE(borderlessCard.isContainerFallback);
+    EXPECT_EQ(borderlessCard.localRect.left, 180);
+    EXPECT_EQ(borderlessCard.localRect.right, 500);
+
+    const auto borderedCard = evaluateUiaPathNodePolicy(
+        UiaPathNodePolicyInput{RECT{180, 260, 500, 440}, uia_control_type::kGroup, false, true},
+        0, 0, topLocal);
+    const auto buttonLeaf = evaluateUiaPathNodePolicy(
+        UiaPathNodePolicyInput{RECT{210, 304, 310, 338}, uia_control_type::kButton, true, true},
+        0, 0, topLocal);
+    const auto textLeaf = evaluateUiaPathNodePolicy(
+        UiaPathNodePolicyInput{RECT{220, 310, 290, 330}, uia_control_type::kText, true, false},
+        0, 0, topLocal);
+    EXPECT_TRUE(borderedCard.keep);
+    EXPECT_GT(borderedCard.zPriority, borderlessCard.zPriority);
+    EXPECT_TRUE(buttonLeaf.keep);
+    EXPECT_FALSE(buttonLeaf.isContainerFallback);
+    EXPECT_TRUE(textLeaf.keep);
+    EXPECT_FALSE(textLeaf.isContainerFallback);
+    EXPECT_GT(buttonLeaf.zPriority, textLeaf.zPriority);
+    EXPECT_GT(textLeaf.zPriority, borderedCard.zPriority);
+
+    const auto longScrollMain = evaluateUiaPathNodePolicy(
+        UiaPathNodePolicyInput{RECT{200, -1500, 1000, 2500}, uia_control_type::kPane, false, false},
+        0, 0, topLocal);
+    EXPECT_TRUE(longScrollMain.keep);
+    EXPECT_EQ(longScrollMain.localRect.left, 200);
+    EXPECT_EQ(longScrollMain.localRect.right, 1000);
+    EXPECT_EQ(longScrollMain.localRect.top, 0);
+    EXPECT_EQ(longScrollMain.localRect.bottom, 1032);
+
+    const auto infiniteCanvas = evaluateUiaPathNodePolicy(
+        UiaPathNodePolicyInput{RECT{-4000, -4000, 6000, 6000}, uia_control_type::kPane, false, false},
+        0, 0, topLocal);
+    EXPECT_FALSE(infiniteCanvas.keep);
+}
+
+TEST(WindowElementDetectorTest, Issue403GeometricStepDedupCollapsesWrapperDivsAndKeepsBrowserLadder) {
+    using namespace tools3000::capture;
+
+    std::vector<DetectedElementCandidate> raw;
+    raw.push_back({RECT{220, 310, 290, 330}, L"Text", 4.0f, DetectedCandidateKind::UiaElement, 69, false});
+    raw.push_back({RECT{210, 304, 310, 338}, L"Button: Submit", 4.0f, DetectedCandidateKind::UiaElement, 74, false});
+    raw.push_back({RECT{208, 302, 312, 340}, L"BtnWrap1", 4.0f, DetectedCandidateKind::UiaElement, 60, true});
+    raw.push_back({RECT{207, 301, 313, 340}, L"BtnWrap2", 4.0f, DetectedCandidateKind::UiaElement, 60, true});
+    raw.push_back({RECT{180, 260, 500, 440}, L"CardInner", 6.0f, DetectedCandidateKind::UiaElement, 60, true});
+    raw.push_back({RECT{177, 258, 503, 443}, L"CardBordered", 6.0f, DetectedCandidateKind::UiaElement, 64, true});
+    raw.push_back({RECT{175, 257, 502, 443}, L"CardOuterWrap", 6.0f, DetectedCandidateKind::UiaElement, 60, true});
+    raw.push_back({RECT{160, 88, 1120, 1020}, L"MainColumn", 6.0f, DetectedCandidateKind::UiaElement, 60, true});
+    raw.push_back({RECT{0, 56, 1920, 1032}, L"DocumentViewport", 6.0f, DetectedCandidateKind::UiaElement, 63, true});
+    raw.push_back({RECT{0, 0, 1920, 1032}, L"ChromeWindow", 0.0f, DetectedCandidateKind::WindowFrame, 20, true});
+    raw.push_back({RECT{0, 0, 1920, 1080}, L"Display", 0.0f, DetectedCandidateKind::MonitorDisplay, 10, true});
+
+    const auto ladder = normalizeElementHierarchyWithPolicy(std::move(raw), 1920, 1080, 10);
+    ASSERT_EQ(ladder.size(), 7u);
+    EXPECT_EQ(ladder[0].description, L"Text");
+    EXPECT_EQ(ladder[1].description, L"Button: Submit");
+    EXPECT_FALSE(ladder[1].isContainerFallback);
+    EXPECT_EQ(ladder[2].description, L"CardBordered");
+    EXPECT_EQ(ladder[3].description, L"MainColumn");
+    EXPECT_EQ(ladder[4].description, L"DocumentViewport");
+    EXPECT_EQ(ladder[5].description, L"ChromeWindow");
+    EXPECT_EQ(ladder[6].description, L"Display");
+
+    for (std::size_t i = 1; i < ladder.size(); ++i) {
+        EXPECT_GT(hierarchyRectArea(ladder[i].rect), hierarchyRectArea(ladder[i - 1].rect));
+    }
+}
+
+TEST(WindowElementDetectorTest, Issue403LogAreaCapSpansMidLevelCardsInsteadOfClusteringTinyNodes) {
+    using namespace tools3000::capture;
+
+    std::vector<DetectedElementCandidate> raw;
+    for (int i = 0; i < 8; ++i) {
+        const LONG w = 20 + i * 10;
+        const LONG h = 20 + i * 8;
+        raw.push_back({RECT{100, 100, 100 + w, 100 + h}, L"Tiny_" + std::to_wstring(i), 4.0f,
+                       DetectedCandidateKind::UiaElement, 65, false});
+    }
+    raw.push_back({RECT{100, 100, 340, 260}, L"MidCard", 6.0f, DetectedCandidateKind::UiaElement, 62, true});
+    raw.push_back({RECT{100, 80, 720, 580}, L"MidColumn", 6.0f, DetectedCandidateKind::UiaElement, 61, true});
+    raw.push_back({RECT{20, 60, 1600, 960}, L"Client", 0.0f, DetectedCandidateKind::WindowClient, 30, true});
+    raw.push_back({RECT{10, 10, 1610, 970}, L"Window", 8.0f, DetectedCandidateKind::WindowFrame, 20, true});
+    raw.push_back({RECT{0, 0, 1920, 1080}, L"Display", 0.0f, DetectedCandidateKind::MonitorDisplay, 10, true});
+
+    const auto trimmed = normalizeElementHierarchyWithPolicy(std::move(raw), 1920, 1080, 7);
+    ASSERT_EQ(trimmed.size(), 7u);
+    EXPECT_EQ(trimmed.front().description, L"Tiny_0");
+    EXPECT_EQ(trimmed.back().kind, DetectedCandidateKind::MonitorDisplay);
+
+    bool hasCard = false, hasColumn = false, hasClient = false, hasWindow = false;
+    for (const auto& c : trimmed) {
+        if (c.description == L"MidCard") hasCard = true;
+        if (c.description == L"MidColumn") hasColumn = true;
+        if (c.kind == DetectedCandidateKind::WindowClient) hasClient = true;
+        if (c.kind == DetectedCandidateKind::WindowFrame) hasWindow = true;
+    }
+    EXPECT_TRUE(hasCard);
+    EXPECT_TRUE(hasColumn);
+    EXPECT_TRUE(hasClient);
+    EXPECT_TRUE(hasWindow);
+}
+
+TEST(WindowElementDetectorTest, Issue403BrowserContentChildClassDirectSufficiencyAndMsaaRoleMapping) {
+    using namespace tools3000::capture;
+
+    EXPECT_TRUE(isPreferredBrowserContentChildClass(L"Chrome_RenderWidgetHostHWND"));
+    EXPECT_TRUE(isPreferredBrowserContentChildClass(L"Internet Explorer_Server"));
+    EXPECT_TRUE(isPreferredBrowserContentChildClass(L"MozillaCompositorWindowClass"));
+    EXPECT_FALSE(isPreferredBrowserContentChildClass(L"Intermediate D3D Window"));
+    EXPECT_FALSE(isPreferredBrowserContentChildClass(L"Chrome_WidgetWin_1"));
+
+    const int64_t topArea = 1920LL * 1032LL;
+    EXPECT_TRUE(isDirectProbeResultSufficient(DirectProbeSummary{true, 100 * 36, 5}, topArea));
+    EXPECT_TRUE(isDirectProbeResultSufficient(DirectProbeSummary{false, 320 * 240, 3}, topArea));
+    EXPECT_FALSE(isDirectProbeResultSufficient(DirectProbeSummary{false, 1900 * 980, 1}, topArea));
+    EXPECT_FALSE(isDirectProbeResultSufficient(DirectProbeSummary{false, 1900 * 980, 2}, topArea));
+
+    EXPECT_EQ(mapMsaaRoleIdToUiaControlType(0x2B), uia_control_type::kButton);
+    EXPECT_EQ(mapMsaaRoleIdToUiaControlType(0x1E), uia_control_type::kHyperlink);
+    EXPECT_EQ(mapMsaaRoleIdToUiaControlType(0x29), uia_control_type::kText);
+    EXPECT_EQ(mapMsaaRoleIdToUiaControlType(0x28), uia_control_type::kImage);
+    EXPECT_EQ(mapMsaaRoleIdToUiaControlType(0x0F), uia_control_type::kDocument);
+    EXPECT_EQ(mapMsaaRoleIdToUiaControlType(0x14), uia_control_type::kGroup);
+}
+
+// -----------------------------------------------------------------------------
+// Issue #402: 水印配置键 SSOT 往返、真透明空心序号与选区内序号幽灵光标回归测试
+// -----------------------------------------------------------------------------
+
+TEST(WatermarkRendererTest, Issue402CanonicalToggleRoundTripAndLegacyKeyCleanup) {
+    using namespace tools3000::capture;
+
+    const auto prevCfgPath = tools3000::core::ConfigManager::instance().configFilePath();
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_Issue402WatermarkToggleTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    struct RestoreConfigGuard {
+        std::filesystem::path prevPath;
+        std::filesystem::path tmpDir;
+        ~RestoreConfigGuard() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            if (!prevPath.empty()) {
+                tools3000::core::ConfigManager::instance().initialize(
+                    prevPath.parent_path(), prevPath.filename().string());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmpDir, rmEc);
+        }
+    } restoreGuard{prevCfgPath, tempCfgDir};
+
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tempCfgDir));
+    auto& cm = tools3000::core::ConfigManager::instance();
+
+    EXPECT_STREQ(kCaptureWatermarkEnabledConfigPath, "/capture/watermarkEnabled");
+    EXPECT_STREQ(kLegacyCaptureWatermarkEnabledConfigPath, "/capture/watermark/enabled");
+    if (WatermarkRenderer::loadGlobalCaptureConfig().policyForced) {
+        GTEST_SKIP() << "Enterprise HKLM ForceWatermark policy active on host";
+    }
+    EXPECT_FALSE(WatermarkRenderer::isGlobalCaptureWatermarkEnabled());
+    EXPECT_FALSE(WatermarkRenderer::loadGlobalCaptureConfig().enabled);
+
+    cv::Mat cleanCanvas(360, 480, CV_8UC3, cv::Scalar(240, 244, 248));
+    ASSERT_TRUE(WatermarkRenderer::setGlobalCaptureWatermarkEnabled(true));
+    EXPECT_TRUE(WatermarkRenderer::isGlobalCaptureWatermarkEnabled());
+    EXPECT_TRUE(WatermarkRenderer::loadGlobalCaptureConfig().enabled);
+    EXPECT_TRUE(cm.get<bool>(kCaptureWatermarkEnabledConfigPath, false));
+    EXPECT_FALSE(cm.has(kLegacyCaptureWatermarkEnabledConfigPath));
+    const cv::Mat watermarked = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cleanCanvas);
+    EXPECT_NE(watermarked.data, cleanCanvas.data);
+    EXPECT_GT(cv::norm(watermarked, cleanCanvas, cv::NORM_L1), 100.0);
+
+    ASSERT_TRUE(WatermarkRenderer::setGlobalCaptureWatermarkEnabled(false));
+    EXPECT_FALSE(WatermarkRenderer::isGlobalCaptureWatermarkEnabled());
+    EXPECT_FALSE(WatermarkRenderer::loadGlobalCaptureConfig().enabled);
+    EXPECT_FALSE(cm.get<bool>(kCaptureWatermarkEnabledConfigPath, true));
+    const cv::Mat cleanOut = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cleanCanvas);
+    EXPECT_EQ(cleanOut.data, cleanCanvas.data);
+
+    ASSERT_TRUE(WatermarkRenderer::setGlobalCaptureWatermarkEnabled(true));
+    EXPECT_TRUE(WatermarkRenderer::isGlobalCaptureWatermarkEnabled());
+
+    ASSERT_TRUE(cm.remove(kCaptureWatermarkEnabledConfigPath));
+    ASSERT_TRUE(cm.set<bool>(kLegacyCaptureWatermarkEnabledConfigPath, true));
+    EXPECT_TRUE(WatermarkRenderer::isGlobalCaptureWatermarkEnabled());
+    EXPECT_TRUE(cm.get<bool>(kCaptureWatermarkEnabledConfigPath, false));
+    EXPECT_FALSE(cm.has(kLegacyCaptureWatermarkEnabledConfigPath));
+
+    ASSERT_TRUE(WatermarkRenderer::setGlobalCaptureWatermarkEnabled(false));
+    ASSERT_TRUE(cm.set<bool>(kLegacyCaptureWatermarkEnabledConfigPath, true));
+    EXPECT_FALSE(WatermarkRenderer::isGlobalCaptureWatermarkEnabled());
+    EXPECT_FALSE(WatermarkRenderer::loadGlobalCaptureConfig().enabled);
+    EXPECT_FALSE(cm.has(kLegacyCaptureWatermarkEnabledConfigPath));
+}
+
+TEST(NumberBadgeMetricsTest, Issue402TrulyTransparentHollowPolicyAndBakedPixels) {
+    using namespace tools3000::capture;
+
+    const auto solidNum = resolveNumberBadgeRenderStyle(true, false);
+    EXPECT_TRUE(solidNum.fillInterior);
+    EXPECT_FALSE(solidNum.fillHollowBackdrop);
+    EXPECT_TRUE(solidNum.drawSolidShadow);
+    EXPECT_TRUE(solidNum.drawSolidInnerRing);
+    EXPECT_FALSE(solidNum.drawHollowOutline);
+
+    const auto hollowNum = resolveNumberBadgeRenderStyle(false, false);
+    EXPECT_FALSE(hollowNum.fillInterior);
+    EXPECT_FALSE(hollowNum.fillHollowBackdrop);
+    EXPECT_FALSE(hollowNum.drawSolidShadow);
+    EXPECT_FALSE(hollowNum.drawSolidInnerRing);
+    EXPECT_TRUE(hollowNum.drawHollowOutline);
+
+    const auto pureSolidDot = resolveNumberBadgeRenderStyle(true, true);
+    EXPECT_TRUE(pureSolidDot.fillInterior);
+    EXPECT_FALSE(pureSolidDot.drawSolidShadow);
+    EXPECT_FALSE(pureSolidDot.drawSolidInnerRing);
+    EXPECT_FALSE(pureSolidDot.drawHollowOutline);
+
+    const auto pureHollowRing = resolveNumberBadgeRenderStyle(false, true);
+    EXPECT_FALSE(pureHollowRing.fillInterior);
+    EXPECT_FALSE(pureHollowRing.fillHollowBackdrop);
+    EXPECT_FALSE(pureHollowRing.drawSolidShadow);
+    EXPECT_FALSE(pureHollowRing.drawSolidInnerRing);
+    EXPECT_TRUE(pureHollowRing.drawHollowOutline);
+
+    const cv::Vec3b kBgBgr(32, 210, 64);
+    cv::Mat base(120, 120, CV_8UC3, cv::Scalar(kBgBgr[0], kBgBgr[1], kBgBgr[2]));
+
+    auto verifyHollowInteriorTransparent = [&](NumberBadgeShape shape) {
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* elem = engine.drawNumberMark(
+            cv::Point(60, 60), MarkupColor::Red(), 1.0f, shape, NumberFormat::Arabic, false);
+        ASSERT_NE(elem, nullptr);
+        elem->fill = false;
+        elem->numberSizeScale = 1.5f;
+        const cv::Mat baked = engine.getCompositeImage(false, false);
+        ASSERT_EQ(baked.size(), base.size());
+        EXPECT_EQ(baked.at<cv::Vec3b>(60, 48), kBgBgr);
+        EXPECT_EQ(baked.at<cv::Vec3b>(60, 72), kBgBgr);
+        const cv::Vec3b ringPx = baked.at<cv::Vec3b>(60, 81);
+        EXPECT_GT(ringPx[2], 160);
+    };
+    verifyHollowInteriorTransparent(NumberBadgeShape::Circle);
+    verifyHollowInteriorTransparent(NumberBadgeShape::RoundedSquare);
+
+    MarkupEngine solidEngine;
+    solidEngine.setBaseImage(base);
+    auto* solidElem = solidEngine.drawNumberMark(
+        cv::Point(60, 60), MarkupColor::Red(), 1.0f, NumberBadgeShape::Circle, NumberFormat::Arabic, false);
+    ASSERT_NE(solidElem, nullptr);
+    solidElem->fill = true;
+    solidElem->numberSizeScale = 1.5f;
+    const cv::Mat solidBaked = solidEngine.getCompositeImage(false, false);
+    const cv::Vec3b solidInner = solidBaked.at<cv::Vec3b>(60, 48);
+    EXPECT_GT(solidInner[2], 200);
+    EXPECT_LT(solidInner[1], 100);
+}
+
+TEST(NumberBadgeMetricsTest, Issue402GhostCursorVisibilityAndEightHandleExclusion) {
+    using namespace tools3000::capture;
+
+    EXPECT_NEAR(kNumberGhostCursorOpacity, 0.72f, 1e-5f);
+
+    NumberGhostCursorContext valid{};
+    valid.isNumberToolActive = true;
+    valid.isSelectionReady = true;
+    valid.isCursorInSelection = true;
+    EXPECT_TRUE(shouldShowNumberGhostCursor(valid));
+
+    { auto c = valid; c.isNumberToolActive = false; EXPECT_FALSE(shouldShowNumberGhostCursor(c)); }
+    { auto c = valid; c.isSelectionReady = false; EXPECT_FALSE(shouldShowNumberGhostCursor(c)); }
+    { auto c = valid; c.isBusyInteracting = true; EXPECT_FALSE(shouldShowNumberGhostCursor(c)); }
+    { auto c = valid; c.hasOpenPopupOrMenu = true; EXPECT_FALSE(shouldShowNumberGhostCursor(c)); }
+    { auto c = valid; c.isCursorInSelection = false; EXPECT_FALSE(shouldShowNumberGhostCursor(c)); }
+    { auto c = valid; c.isCursorOverUiChrome = true; EXPECT_FALSE(shouldShowNumberGhostCursor(c)); }
+    { auto c = valid; c.isCursorOverSelectionHandle = true; EXPECT_FALSE(shouldShowNumberGhostCursor(c)); }
+    { auto c = valid; c.isCursorOverMarkupElement = true; EXPECT_FALSE(shouldShowNumberGhostCursor(c)); }
+
+    EXPECT_TRUE(isPointOnSelectionEightHandles(100.0f, 100.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
+    EXPECT_TRUE(isPointOnSelectionEightHandles(300.0f, 104.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
+    EXPECT_TRUE(isPointOnSelectionEightHandles(496.0f, 250.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
+    EXPECT_TRUE(isPointOnSelectionEightHandles(500.0f, 400.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
+    EXPECT_FALSE(isPointOnSelectionEightHandles(300.0f, 250.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
+    EXPECT_FALSE(isPointOnSelectionEightHandles(200.0f, 102.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
 }

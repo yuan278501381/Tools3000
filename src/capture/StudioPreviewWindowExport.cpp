@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/StudioPreviewWindowInternal.h"
+#include "capture/StudioRenderRecoveryPolicy.h"
 #include "capture/PinGifDecoder.h"
 #include "capture/StudioExportWorker.h"
 #include "core/i18n/UiI18n.h"
@@ -1399,6 +1400,22 @@ void StudioPreviewWindow::requestCloseWithConfirm() {
     if (m_exporting.load(std::memory_order_acquire)) return;
     if (!m_sessionExportedPathsLower.empty()) {
         finishExportedSessionAndClose();
+        return;
+    }
+    if (shouldBypassInCanvasCloseConfirm(
+            m_renderTarget != nullptr, m_renderTargetUnavailable, m_preparingSession)) {
+        LOG_WARN("StudioPreviewWindow: bypassing in-canvas close confirm (hasRt={}, unavailable={}, preparing={}), closing safely",
+                 m_renderTarget != nullptr, m_renderTargetUnavailable, m_preparingSession);
+        if (m_preparingSession && m_rawVideoPath.empty()) {
+            dismissPreparingOverlay();
+        } else {
+            const std::string preservedPath = m_rawVideoPath;
+            const bool notifyPath = m_renderTargetUnavailable || (m_renderTarget == nullptr);
+            keepOriginalAndClose();
+            if (notifyPath) {
+                notifyRawRecordingPreservedToast(preservedPath);
+            }
+        }
         return;
     }
     m_playing = false;

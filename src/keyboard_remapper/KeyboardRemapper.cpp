@@ -3,7 +3,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "keyboard_remapper/KeyboardRemapper.h"
+#include "keyboard_remapper/KeyboardRemapperHelpers.h"
 
+#include "core/commands/ActionPipelineEngine.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
@@ -17,6 +19,8 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <filesystem>
 #include <string_view>
@@ -40,6 +44,8 @@ constexpr uint8_t kActionTapToggleCaps = 5;
 constexpr uint8_t kActionTapEscape = 6;
 constexpr uint8_t kActionLaunchProgramIndex = 7;
 constexpr uint8_t kActionExecCommandIndex = 8;
+constexpr uint8_t kActionExecMacroIndex = 9;
+constexpr uint8_t kActionExecWorkflowIndex = 10;
 
 static_assert(tools3000::core::KeyboardHook::kModMaskCtrl == tools3000::keyboard_remapper::REMAP_MOD_CTRL,
               "KeyboardHook and KeyboardRemapper Ctrl bit mask mismatch");
@@ -89,6 +95,19 @@ constexpr uint8_t kTargetTypeText = 2;
 constexpr uint8_t kTargetTypeProgram = 3;
 constexpr uint8_t kTargetTypeDisabled = 4;
 constexpr uint8_t kTargetTypeCommand = 5;
+constexpr uint8_t kTargetTypeMacro = 6;
+constexpr uint8_t kTargetTypeWorkflow = 7;
+
+constexpr uint32_t kMacroInterStepDelayMs = 12;
+constexpr uint32_t kClipboardRestoreWaitMs = 90;
+constexpr uint32_t kInterruptibleSleepSliceMs = 10;
+
+using tools3000::keyboard_remapper::detail::RemapperClipboardSlot;
+using tools3000::keyboard_remapper::detail::captureClipboardSnapshot;
+using tools3000::keyboard_remapper::detail::writeUtf16ToClipboardWithRetry;
+using tools3000::keyboard_remapper::detail::restoreClipboardSnapshot;
+using tools3000::keyboard_remapper::detail::normalizeNewlinesToLfW;
+using tools3000::keyboard_remapper::detail::normalizeNewlinesToCrLfW;
 
 constexpr uint32_t kMaxConsecutiveHookErrors = 5;
 constexpr size_t kMaxQueuedTasks = 64;
@@ -305,7 +324,9 @@ nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPr
             targetType != "text" &&
             targetType != "program" &&
             targetType != "disabled" &&
-            targetType != "builtin") {
+            targetType != "builtin" &&
+            targetType != "macro" &&
+            targetType != "workflow") {
             targetType = "key";
         }
 
@@ -331,6 +352,8 @@ nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPr
         }
 
         nlohmann::json programObj;
+        nlohmann::json macroStepsJson;
+        std::string workflowId;
         if (targetType == "program") {
             programObj = normalizeProgramJson(
                 item.contains("program") ? item["program"] : nlohmann::json::object(),
@@ -346,6 +369,28 @@ nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPr
             const auto cmdOpt = tools3000::keyboard_remapper::KeyboardRemapper::parseBuiltinCommandValue(targetValue);
             if (!cmdOpt) continue;
             targetValue = std::to_string(static_cast<int>(*cmdOpt));
+        } else if (targetType == "macro") {
+            nlohmann::json rawSteps = item.contains("macroSteps") ? item["macroSteps"] : nlohmann::json::array();
+            if ((!rawSteps.is_array() || rawSteps.empty()) && !targetValue.empty() && targetValue.front() == '[') {
+                try {
+                    rawSteps = nlohmann::json::parse(targetValue);
+                } catch (...) {
+                    rawSteps = nlohmann::json::array();
+                }
+            }
+            const auto steps = tools3000::keyboard_remapper::KeyboardRemapper::parseMacroStepsJson(rawSteps);
+            if (steps.empty()) continue;
+            macroStepsJson = tools3000::keyboard_remapper::KeyboardRemapper::serializeMacroStepsJson(steps);
+            targetValue = tools3000::keyboard_remapper::KeyboardRemapper::formatMacroStepsSummary(steps);
+        } else if (targetType == "workflow") {
+            if (item.contains("workflowId") && item["workflowId"].is_string()) {
+                workflowId = trimAscii(item["workflowId"].get<std::string>());
+            }
+            if (workflowId.empty()) {
+                workflowId = trimAscii(targetValue);
+            }
+            if (workflowId.empty()) continue;
+            targetValue = workflowId;
         } else {
             if (targetValue.empty()) continue;
         }
@@ -367,6 +412,10 @@ nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPr
             normalized["program"] = std::move(programObj);
         } else if (targetType == "builtin" && !commandParam.empty()) {
             normalized["commandParam"] = commandParam;
+        } else if (targetType == "macro") {
+            normalized["macroSteps"] = std::move(macroStepsJson);
+        } else if (targetType == "workflow") {
+            normalized["workflowId"] = workflowId;
         }
         if (item.contains("onlyWithoutModifiers") &&
             item["onlyWithoutModifiers"].is_boolean() &&
@@ -509,145 +558,11 @@ nlohmann::json KeyboardRemapper::buildDefaultSettingsJson() {
 }
 
 uint32_t KeyboardRemapper::parseKeyNameToVk(const std::string& keyName) {
-    const std::string s = toLowerAscii(trimAscii(keyName));
-    if (s.empty()) return 0;
-
-    if (s.size() == 1) {
-        const unsigned char ch = static_cast<unsigned char>(s[0]);
-        if (ch >= 'a' && ch <= 'z') return static_cast<uint32_t>('A' + (ch - 'a'));
-        if (ch >= '0' && ch <= '9') return static_cast<uint32_t>(ch);
-        switch (ch) {
-            case ';': return VK_OEM_1;
-            case '=': return VK_OEM_PLUS;
-            case ',': return VK_OEM_COMMA;
-            case '-': return VK_OEM_MINUS;
-            case '.': return VK_OEM_PERIOD;
-            case '/': return VK_OEM_2;
-            case '`': return VK_OEM_3;
-            case '[': return VK_OEM_4;
-            case '\\': return VK_OEM_5;
-            case ']': return VK_OEM_6;
-            case '\'': return VK_OEM_7;
-            default: return 0;
-        }
-    }
-
-    if (s == "up" || s == "arrowup") return VK_UP;
-    if (s == "down" || s == "arrowdown") return VK_DOWN;
-    if (s == "left" || s == "arrowleft") return VK_LEFT;
-    if (s == "right" || s == "arrowright") return VK_RIGHT;
-    if (s == "home") return VK_HOME;
-    if (s == "end") return VK_END;
-    if (s == "pageup" || s == "pgup" || s == "prior") return VK_PRIOR;
-    if (s == "pagedown" || s == "pgdn" || s == "next") return VK_NEXT;
-    if (s == "backspace" || s == "back" || s == "bs") return VK_BACK;
-    if (s == "delete" || s == "del") return VK_DELETE;
-    if (s == "insert" || s == "ins") return VK_INSERT;
-    if (s == "enter" || s == "return") return VK_RETURN;
-    if (s == "escape" || s == "esc") return VK_ESCAPE;
-    if (s == "tab") return VK_TAB;
-    if (s == "space" || s == "spacebar") return VK_SPACE;
-    if (s == "capslock" || s == "caps") return VK_CAPITAL;
-    if (s == "printscreen" || s == "prtsc" || s == "snapshot") return VK_SNAPSHOT;
-    if (s == "scrolllock" || s == "scroll") return VK_SCROLL;
-    if (s == "numlock") return VK_NUMLOCK;
-    if (s == "pause") return VK_PAUSE;
-    if (s == "apps" || s == "menu") return VK_APPS;
-    if (s == "lctrl" || s == "leftctrl" || s == "lcontrol") return VK_LCONTROL;
-    if (s == "rctrl" || s == "rightctrl" || s == "rcontrol") return VK_RCONTROL;
-    if (s == "ctrl" || s == "control") return VK_LCONTROL;
-    if (s == "lalt" || s == "leftalt" || s == "lmenu") return VK_LMENU;
-    if (s == "ralt" || s == "rightalt" || s == "rmenu") return VK_RMENU;
-    if (s == "alt") return VK_LMENU;
-    if (s == "lshift" || s == "leftshift") return VK_LSHIFT;
-    if (s == "rshift" || s == "rightshift") return VK_RSHIFT;
-    if (s == "shift") return VK_LSHIFT;
-    if (s == "lwin" || s == "leftwin" || s == "win") return VK_LWIN;
-    if (s == "rwin" || s == "rightwin") return VK_RWIN;
-    if (s == "semicolon") return VK_OEM_1;
-    if (s == "equal" || s == "plus") return VK_OEM_PLUS;
-    if (s == "comma") return VK_OEM_COMMA;
-    if (s == "minus") return VK_OEM_MINUS;
-    if (s == "period" || s == "dot") return VK_OEM_PERIOD;
-    if (s == "slash") return VK_OEM_2;
-    if (s == "backquote" || s == "grave" || s == "tilde") return VK_OEM_3;
-    if (s == "bracketleft") return VK_OEM_4;
-    if (s == "backslash") return VK_OEM_5;
-    if (s == "bracketright") return VK_OEM_6;
-    if (s == "quote" || s == "apostrophe") return VK_OEM_7;
-    if (s == "volumeup") return VK_VOLUME_UP;
-    if (s == "volumedown") return VK_VOLUME_DOWN;
-    if (s == "volumemute") return VK_VOLUME_MUTE;
-    if (s == "mediaplaypause") return VK_MEDIA_PLAY_PAUSE;
-    if (s == "medianext") return VK_MEDIA_NEXT_TRACK;
-    if (s == "mediaprev") return VK_MEDIA_PREV_TRACK;
-    if (s == "browserback") return VK_BROWSER_BACK;
-    if (s == "browserforward") return VK_BROWSER_FORWARD;
-    if (s == "numadd" || s == "numpadadd") return VK_ADD;
-    if (s == "numsub" || s == "numpadsubtract") return VK_SUBTRACT;
-    if (s == "nummul" || s == "numpadmultiply") return VK_MULTIPLY;
-    if (s == "numdiv" || s == "numpaddivide") return VK_DIVIDE;
-    if (s == "numdec" || s == "numpaddecimal") return VK_DECIMAL;
-
-    if (s.rfind("numpad", 0) == 0 && s.size() == 7 && s[6] >= '0' && s[6] <= '9') {
-        return static_cast<uint32_t>(VK_NUMPAD0 + (s[6] - '0'));
-    }
-    if (s.rfind("num", 0) == 0 && s.size() == 4 && s[3] >= '0' && s[3] <= '9') {
-        return static_cast<uint32_t>(VK_NUMPAD0 + (s[3] - '0'));
-    }
-
-    if (s.size() >= 2 && s[0] == 'f') {
-        try {
-            const int fn = std::stoi(s.substr(1));
-            if (fn >= 1 && fn <= 24) {
-                return static_cast<uint32_t>(VK_F1 + (fn - 1));
-            }
-        } catch (...) {
-        }
-    }
-
-    if (s.rfind("0x", 0) == 0) {
-        try {
-            const unsigned long v = std::stoul(s.substr(2), nullptr, 16);
-            if (v > 0 && v < 256) return static_cast<uint32_t>(v);
-        } catch (...) {
-        }
-    }
-
-    return 0;
+    return detail::parseKeyNameToVkImpl(keyName);
 }
 
 bool KeyboardRemapper::parseComboString(const std::string& comboStr, uint8_t& outMods, uint32_t& outVk) {
-    outMods = 0;
-    outVk = 0;
-    if (comboStr.empty()) return false;
-
-    size_t pos = 0;
-    while (pos <= comboStr.size()) {
-        const size_t plus = comboStr.find('+', pos);
-        std::string token;
-        if (plus == std::string::npos) {
-            token = trimAscii(std::string_view(comboStr).substr(pos));
-            pos = comboStr.size() + 1;
-        } else {
-            token = trimAscii(std::string_view(comboStr).substr(pos, plus - pos));
-            pos = plus + 1;
-        }
-        if (token.empty()) continue;
-        const std::string lower = toLowerAscii(token);
-        if (lower == "ctrl" || lower == "control") {
-            outMods |= REMAP_MOD_CTRL;
-        } else if (lower == "alt" || lower == "menu") {
-            outMods |= REMAP_MOD_ALT;
-        } else if (lower == "shift") {
-            outMods |= REMAP_MOD_SHIFT;
-        } else if (lower == "win" || lower == "meta" || lower == "super") {
-            outMods |= REMAP_MOD_WIN;
-        } else {
-            outVk = parseKeyNameToVk(token);
-        }
-    }
-    return outVk != 0;
+    return detail::parseComboStringImpl(comboStr, outMods, outVk);
 }
 
 bool KeyboardRemapper::isOsProtectedCombo(uint8_t mods, uint32_t vk) noexcept {
@@ -840,6 +755,9 @@ void KeyboardRemapper::saveToConfigLocked() const {
     nlohmann::json patch = nlohmann::json::object();
     patch["keyboardRemapper"] = m_settings;
     patch["plugins"]["keyboard_remapper"]["enabled"] = m_settings.value("enabled", false);
+    // RFC 7396 语义安全（Issue #416 审计）：m_settings 中全部可变集合（excludedApps / passthroughShortcuts /
+    // keyRules / shortcutRules / capsLayer.rules / appProfiles）均为 JSON 数组（整数组替换），capsLayer 为固定
+    // 4 键 Schema 对象且双键 enabled 同步提交，无“省略键表示删除”的动态 Map。
     cfg.mergePatch(patch, "/keyboardRemapper");
 }
 
@@ -858,6 +776,8 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
     t3k_remap_clear_rules(m_engine);
     m_programTable.clear();
     m_commandTable.clear();
+    m_macroTable.clear();
+    m_workflowTable.clear();
     bool hasPlainEscWindowCmd = false;
     bool excludesSelfProcess = false;
 
@@ -958,6 +878,25 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
                 t3k_remap_add_rule(
                     m_engine, ruleKind, appPtr, appLen,
                     triggerMods, triggerVk, kTargetTypeProgram, 0, 0, progIdx);
+            } else if (targetType == "macro") {
+                const auto steps = parseMacroStepsJson(
+                    item.contains("macroSteps") ? item["macroSteps"] : nlohmann::json::array());
+                if (steps.empty()) continue;
+                MacroSequenceSpec seqSpec;
+                seqSpec.steps = steps;
+                const uint32_t macroIdx = static_cast<uint32_t>(m_macroTable.size());
+                m_macroTable.push_back(std::move(seqSpec));
+                t3k_remap_add_rule(
+                    m_engine, ruleKind, appPtr, appLen,
+                    triggerMods, triggerVk, kTargetTypeMacro, 0, 0, macroIdx);
+            } else if (targetType == "workflow") {
+                std::string wfId = trimAscii(item.value("workflowId", targetStr));
+                if (wfId.empty()) continue;
+                const uint32_t wfIdx = static_cast<uint32_t>(m_workflowTable.size());
+                m_workflowTable.push_back(std::move(wfId));
+                t3k_remap_add_rule(
+                    m_engine, ruleKind, appPtr, appLen,
+                    triggerMods, triggerVk, kTargetTypeWorkflow, 0, 0, wfIdx);
             } else if (targetType == "text") {
                 if (targetStr.empty()) continue;
                 const uint32_t textIdx = t3k_remap_add_text(
@@ -1098,6 +1037,8 @@ void KeyboardRemapper::shutdown() {
         }
         m_programTable.clear();
         m_commandTable.clear();
+        m_macroTable.clear();
+        m_workflowTable.clear();
     }
     m_hasPlainEscWindowCmd.store(false, std::memory_order_release);
     m_excludesSelfProcess.store(false, std::memory_order_release);
@@ -1155,6 +1096,16 @@ nlohmann::json KeyboardRemapper::getSettingsJson() const {
         ? m_settings
         : buildDefaultSettingsJson();
     out["circuitBreakerTripped"] = m_circuitBreakerTripped.load(std::memory_order_acquire);
+    nlohmann::json wfList = nlohmann::json::array();
+    for (const auto& wf : tools3000::core::ActionPipelineEngine::instance().listAllWorkflows()) {
+        wfList.push_back({
+            {"id", wf.id},
+            {"name", wf.name},
+            {"enabled", wf.enabled},
+            {"builtinPreset", wf.builtinPreset},
+        });
+    }
+    out["availableWorkflows"] = std::move(wfList);
     return out;
 }
 
@@ -1302,6 +1253,56 @@ nlohmann::json KeyboardRemapper::browseProgram(HWND ownerHwnd) const {
         {"cancelled", false},
         {"path", tools3000::core::WinUtils::wstringToUtf8(res.selectedPath.wstring())}
     };
+}
+
+nlohmann::json KeyboardRemapper::testRunMacro(const nlohmann::json& macroStepsJson) {
+    const auto steps = parseMacroStepsJson(macroStepsJson);
+    if (steps.empty()) {
+        return {{"success", false}, {"error", "empty_macro_steps"}};
+    }
+    if (!m_workerRunning.load(std::memory_order_acquire)) {
+        startInjectorWorkerLocked();
+    }
+    AsyncInjectionTask task;
+    task.kind = kActionExecMacroIndex;
+    task.generation = m_resetGeneration.load(std::memory_order_acquire);
+    task.macro.steps = steps;
+    enqueueAsyncTask(std::move(task));
+    return {
+        {"success", true},
+        {"stepCount", steps.size()},
+        {"summary", formatMacroStepsSummary(steps)},
+    };
+}
+
+std::vector<MacroStepSpec> KeyboardRemapper::parseMacroStepsJson(const nlohmann::json& rawSteps) {
+    return detail::parseMacroStepsJsonImpl(rawSteps);
+}
+
+nlohmann::json KeyboardRemapper::serializeMacroStepsJson(const std::vector<MacroStepSpec>& steps) {
+    return detail::serializeMacroStepsJsonImpl(steps);
+}
+
+std::string KeyboardRemapper::formatMacroStepsSummary(const std::vector<MacroStepSpec>& steps) {
+    return detail::formatMacroStepsSummaryImpl(steps);
+}
+
+std::string KeyboardRemapper::expandTextTemplateVariables(
+    std::string_view rawTemplate,
+    std::optional<SYSTEMTIME> overrideLocalTime) {
+    return detail::expandTextTemplateVariablesImpl(rawTemplate, overrideLocalTime);
+}
+
+bool KeyboardRemapper::shouldUseClipboardPasteForText(std::wstring_view wtext) noexcept {
+    if (wtext.size() > kClipboardPasteThresholdChars) {
+        return true;
+    }
+    for (wchar_t wc : wtext) {
+        if (wc == L'\n' || wc == L'\r') {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::string KeyboardRemapper::normalizeProgramRunMode(const std::string& raw) {
@@ -1762,6 +1763,142 @@ void KeyboardRemapper::sendSingleKeyImmediate(uint32_t vk, bool isKeyUp) noexcep
     SendInput(1, &in, sizeof(INPUT));
 }
 
+bool KeyboardRemapper::sleepInterruptible(uint32_t ms, uint64_t expectedGen) const noexcept {
+    uint32_t remaining = ms;
+    while (remaining > 0) {
+        if (!m_workerRunning.load(std::memory_order_acquire) ||
+            m_resetGeneration.load(std::memory_order_acquire) != expectedGen) {
+            return false;
+        }
+        const uint32_t slice = (std::min)(remaining, kInterruptibleSleepSliceMs);
+        Sleep(slice);
+        remaining -= slice;
+    }
+    return m_workerRunning.load(std::memory_order_acquire) &&
+           m_resetGeneration.load(std::memory_order_acquire) == expectedGen;
+}
+
+void KeyboardRemapper::sendExpandedTextNoThrow(const std::string& rawUtf8, uint64_t expectedGen) const noexcept {
+    try {
+        if (rawUtf8.empty()) return;
+        const std::string expanded = expandTextTemplateVariables(rawUtf8);
+        const std::wstring wRaw = tools3000::core::WinUtils::utf8ToWstring(expanded);
+        if (wRaw.empty()) return;
+        const std::wstring wLf = normalizeNewlinesToLfW(wRaw);
+
+        // 多行或超长模板优先走无损剪贴板快照保存 -> 写入 -> Ctrl+V -> 还原，高速稳定且原生兼容回车换行
+        if (shouldUseClipboardPasteForText(wLf)) {
+            std::vector<RemapperClipboardSlot> savedSlots;
+            const bool hadSnapshot = captureClipboardSnapshot(savedSlots);
+            const std::wstring wCrLf = normalizeNewlinesToCrLfW(wLf);
+            if (writeUtf16ToClipboardWithRetry(wCrLf)) {
+                const DWORD seqAfterWrite = GetClipboardSequenceNumber();
+                std::vector<INPUT> pasteSeq;
+                pasteSeq.reserve(4);
+                pasteSeq.push_back(makeKeyboardInput(VK_LCONTROL, false));
+                pasteSeq.push_back(makeKeyboardInput('V', false));
+                pasteSeq.push_back(makeKeyboardInput('V', true));
+                pasteSeq.push_back(makeKeyboardInput(VK_LCONTROL, true));
+                SendInput(static_cast<UINT>(pasteSeq.size()), pasteSeq.data(), sizeof(INPUT));
+
+                // 等待目标窗口异步读取剪贴板后，仅在剪贴板未被外部改写时无损还原原内容
+                (void)sleepInterruptible(kClipboardRestoreWaitMs, expectedGen);
+                if (hadSnapshot && GetClipboardSequenceNumber() == seqAfterWrite) {
+                    restoreClipboardSnapshot(savedSlots);
+                }
+                return;
+            }
+        }
+
+        // 短单行文本或剪贴板锁死回退：零剪贴板污染 Unicode SendInput（换行转 VK_RETURN）
+        std::vector<INPUT> seq;
+        seq.reserve(wLf.size() * 2);
+        for (wchar_t wc : wLf) {
+            if (wc == L'\n') {
+                seq.push_back(makeKeyboardInput(VK_RETURN, false));
+                seq.push_back(makeKeyboardInput(VK_RETURN, true));
+                continue;
+            }
+            INPUT down{};
+            down.type = INPUT_KEYBOARD;
+            down.ki.wScan = static_cast<WORD>(wc);
+            down.ki.dwFlags = KEYEVENTF_UNICODE;
+            down.ki.dwExtraInfo = kRemapperInjectedTag;
+            INPUT up = down;
+            up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            seq.push_back(down);
+            seq.push_back(up);
+        }
+        if (!seq.empty()) {
+            SendInput(static_cast<UINT>(seq.size()), seq.data(), sizeof(INPUT));
+        }
+    } catch (...) {
+    }
+}
+
+void KeyboardRemapper::executeMacroSequenceNoThrow(
+    const MacroSequenceSpec& macro,
+    uint64_t expectedGen) const noexcept {
+    try {
+        const size_t stepCount = (std::min)(macro.steps.size(), kMaxMacroSteps);
+        for (size_t i = 0; i < stepCount; ++i) {
+            if (!m_workerRunning.load(std::memory_order_acquire) ||
+                m_resetGeneration.load(std::memory_order_acquire) != expectedGen) {
+                return;
+            }
+            const auto& step = macro.steps[i];
+            if (step.kind == "delay") {
+                const uint32_t ms = (std::min)(
+                    (std::max)(step.delayMs, kMinMacroDelayMs),
+                    kMaxMacroStepDelayMs);
+                if (!sleepInterruptible(ms, expectedGen)) {
+                    return;
+                }
+                continue;
+            }
+            if (step.kind == "key") {
+                const uint32_t vk = parseKeyNameToVk(step.value);
+                if (vk != 0) {
+                    std::array<INPUT, 2> seq{
+                        makeKeyboardInput(vk, false),
+                        makeKeyboardInput(vk, true),
+                    };
+                    SendInput(static_cast<UINT>(seq.size()), seq.data(), sizeof(INPUT));
+                }
+            } else if (step.kind == "combo") {
+                uint8_t mods = 0;
+                uint32_t vk = 0;
+                if (parseComboString(step.value, mods, vk) && !isOsProtectedCombo(mods, vk)) {
+                    std::vector<uint32_t> modVks;
+                    if (mods & REMAP_MOD_CTRL) modVks.push_back(VK_LCONTROL);
+                    if (mods & REMAP_MOD_ALT) modVks.push_back(VK_LMENU);
+                    if (mods & REMAP_MOD_SHIFT) modVks.push_back(VK_LSHIFT);
+                    if (mods & REMAP_MOD_WIN) modVks.push_back(VK_LWIN);
+
+                    std::vector<INPUT> seq;
+                    seq.reserve(modVks.size() * 2 + 2);
+                    for (uint32_t mv : modVks) seq.push_back(makeKeyboardInput(mv, false));
+                    seq.push_back(makeKeyboardInput(vk, false));
+                    seq.push_back(makeKeyboardInput(vk, true));
+                    for (auto it = modVks.rbegin(); it != modVks.rend(); ++it) {
+                        seq.push_back(makeKeyboardInput(*it, true));
+                    }
+                    SendInput(static_cast<UINT>(seq.size()), seq.data(), sizeof(INPUT));
+                }
+            } else if (step.kind == "text") {
+                sendExpandedTextNoThrow(step.value, expectedGen);
+            }
+
+            if (i + 1 < stepCount && macro.steps[i + 1].kind != "delay") {
+                if (!sleepInterruptible(kMacroInterStepDelayMs, expectedGen)) {
+                    return;
+                }
+            }
+        }
+    } catch (...) {
+    }
+}
+
 void KeyboardRemapper::enqueueAsyncTask(AsyncInjectionTask task) {
     {
         std::lock_guard lock(m_taskMutex);
@@ -1933,6 +2070,77 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
             return;
         }
 
+        if (task.kind == kActionExecMacroIndex) {
+            emitModifierSuppressionPulses(task.sourceMods);
+            uint8_t releaseBits = 0;
+            if (task.sourceMods != 0) {
+                const uint8_t rawReleaseBits = resolvePhysicalModBitsToRelease(
+                    task.sourceMods,
+                    kh.physicalModifierBits(),
+                    queryAsyncPhysicalModBits());
+                releaseBits = static_cast<uint8_t>(
+                    rawReleaseBits & static_cast<uint8_t>(~m_strippedTracker.activePhysBits()));
+                if (releaseBits != 0) {
+                    const uint8_t relModMask = tools3000::core::KeyboardHook::collapsePhysicalModBits(releaseBits);
+                    kh.notifyModifiersSoftReleased(relModMask);
+                    const std::vector<uint32_t> releaseVks = expandPhysicalModBitsToVks(releaseBits);
+                    std::vector<INPUT> relSeq;
+                    relSeq.reserve(releaseVks.size());
+                    for (uint32_t mv : releaseVks) {
+                        relSeq.push_back(makeKeyboardInput(mv, true));
+                    }
+                    if (!relSeq.empty()) {
+                        SendInput(static_cast<UINT>(relSeq.size()), relSeq.data(), sizeof(INPUT));
+                    }
+                }
+            }
+
+            executeMacroSequenceNoThrow(task.macro, task.generation);
+
+            if (releaseBits != 0) {
+                restoreReleasedModifiersIfPhysicallyHeld(releaseBits);
+            }
+            return;
+        }
+
+        if (task.kind == kActionExecWorkflowIndex) {
+            emitModifierSuppressionPulses(task.sourceMods);
+            uint8_t releaseBits = 0;
+            if (task.sourceMods != 0) {
+                const uint8_t rawReleaseBits = resolvePhysicalModBitsToRelease(
+                    task.sourceMods,
+                    kh.physicalModifierBits(),
+                    queryAsyncPhysicalModBits());
+                releaseBits = static_cast<uint8_t>(
+                    rawReleaseBits & static_cast<uint8_t>(~m_strippedTracker.activePhysBits()));
+                if (releaseBits != 0) {
+                    const uint8_t relModMask = tools3000::core::KeyboardHook::collapsePhysicalModBits(releaseBits);
+                    kh.notifyModifiersSoftReleased(relModMask);
+                    const std::vector<uint32_t> releaseVks = expandPhysicalModBitsToVks(releaseBits);
+                    std::vector<INPUT> relSeq;
+                    relSeq.reserve(releaseVks.size());
+                    for (uint32_t mv : releaseVks) {
+                        relSeq.push_back(makeKeyboardInput(mv, true));
+                    }
+                    if (!relSeq.empty()) {
+                        SendInput(static_cast<UINT>(relSeq.size()), relSeq.data(), sizeof(INPUT));
+                    }
+                }
+            }
+
+            tools3000::core::CommandExecutionContext ctx;
+            ctx.targetWindow = task.targetWindow;
+            ctx.param = task.workflowId;
+            ctx.preferForegroundWindow = true;
+            tools3000::core::BuiltinCommandBus::instance().execute(
+                tools3000::core::BuiltinCommand::ExecuteWorkflow, ctx);
+
+            if (releaseBits != 0) {
+                restoreReleasedModifiersIfPhysicallyHeld(releaseBits);
+            }
+            return;
+        }
+
         std::vector<INPUT> seq;
         uint8_t postRestoreBits = 0;
         if (task.kind == kActionTapToggleCaps) {
@@ -1989,8 +2197,8 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
                 seq.push_back(makeKeyboardInput(*it, true));
             }
             postRestoreBits = releaseBits;
-        } else if (task.kind == kActionSendTextIndex && !task.textW.empty()) {
-            // 若触发附带源修饰键，精准采集左右物理修饰键先软弹起再注入 Unicode，发完后按物理真态补回
+        } else if (task.kind == kActionSendTextIndex && (!task.textUtf8.empty() || !task.textW.empty())) {
+            // 若触发附带源修饰键，精准采集左右物理修饰键先软弹起再注入展开后的多行模板文本，发完后按物理真态补回
             const uint8_t toRelease = task.sourceMods;
             if (toRelease != 0) {
                 emitModifierSuppressionPulses(toRelease);
@@ -2005,22 +2213,18 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
                 kh.notifyModifiersSoftReleased(tools3000::core::KeyboardHook::collapsePhysicalModBits(releaseBits));
             }
             const std::vector<uint32_t> releasedModVks = expandPhysicalModBitsToVks(releaseBits);
-
-            seq.reserve(task.textW.size() * 2 + releasedModVks.size());
-            for (uint32_t mv : releasedModVks) {
-                seq.push_back(makeKeyboardInput(mv, true));
+            if (!releasedModVks.empty()) {
+                std::vector<INPUT> relSeq;
+                relSeq.reserve(releasedModVks.size());
+                for (uint32_t mv : releasedModVks) {
+                    relSeq.push_back(makeKeyboardInput(mv, true));
+                }
+                SendInput(static_cast<UINT>(relSeq.size()), relSeq.data(), sizeof(INPUT));
             }
-            for (wchar_t wc : task.textW) {
-                INPUT down{};
-                down.type = INPUT_KEYBOARD;
-                down.ki.wScan = static_cast<WORD>(wc);
-                down.ki.dwFlags = KEYEVENTF_UNICODE;
-                down.ki.dwExtraInfo = kRemapperInjectedTag;
-                INPUT up = down;
-                up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-                seq.push_back(down);
-                seq.push_back(up);
-            }
+            const std::string rawText = !task.textUtf8.empty()
+                ? task.textUtf8
+                : tools3000::core::WinUtils::wstringToUtf8(task.textW);
+            sendExpandedTextNoThrow(rawText, task.generation);
             postRestoreBits = releaseBits;
         }
 
@@ -2152,8 +2356,7 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
                     t.flags = act.flags;
                     t.triggerVk = data.vkCode;
                     t.generation = taskGen;
-                    t.textW = tools3000::core::WinUtils::utf8ToWstring(
-                        std::string(reinterpret_cast<const char*>(ptr), len));
+                    t.textUtf8.assign(reinterpret_cast<const char*>(ptr), len);
                     deferredTasks.push_back(std::move(t));
                 }
             } else if (act.kind == kActionLaunchProgramIndex) {
@@ -2176,6 +2379,29 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
                     t.triggerVk = data.vkCode;
                     t.generation = taskGen;
                     t.builtinCommand = m_commandTable[act.payload_index];
+                    t.targetWindow = GetForegroundWindow();
+                    deferredTasks.push_back(std::move(t));
+                }
+            } else if (act.kind == kActionExecMacroIndex) {
+                if (act.payload_index < m_macroTable.size()) {
+                    AsyncInjectionTask t;
+                    t.kind = kActionExecMacroIndex;
+                    t.sourceMods = act.source_mods;
+                    t.flags = act.flags;
+                    t.triggerVk = data.vkCode;
+                    t.generation = taskGen;
+                    t.macro = m_macroTable[act.payload_index];
+                    deferredTasks.push_back(std::move(t));
+                }
+            } else if (act.kind == kActionExecWorkflowIndex) {
+                if (act.payload_index < m_workflowTable.size()) {
+                    AsyncInjectionTask t;
+                    t.kind = kActionExecWorkflowIndex;
+                    t.sourceMods = act.source_mods;
+                    t.flags = act.flags;
+                    t.triggerVk = data.vkCode;
+                    t.generation = taskGen;
+                    t.workflowId = m_workflowTable[act.payload_index];
                     t.targetWindow = GetForegroundWindow();
                     deferredTasks.push_back(std::move(t));
                 }

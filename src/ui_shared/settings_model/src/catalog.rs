@@ -63,7 +63,9 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "Quick Window Capture", label_zh: "静默窗口截图", label_en: "Quick Window Capture", domain: HotkeyDomainId::Core, rank: 13, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Quick Pin Capture", label_zh: "快速框选并立即贴图", label_en: "Quick Region Pin Capture", domain: HotkeyDomainId::Core, rank: 14, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Quick Copy Capture", label_zh: "快速框选并立即复制", label_en: "Quick Region Copy Capture", domain: HotkeyDomainId::Core, rank: 15, supports_app_exclusion: true },
-    HotkeyCatalogEntry { raw_name: "Delayed Capture", label_zh: "延时截图（倒计时截右键菜单）", label_en: "Delayed Capture (Countdown)", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Quick OCR Capture", label_zh: "快速框选并立即识字 (OCR)", label_en: "Quick Region OCR Capture", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Quick Translate Capture", label_zh: "快速框选并立即翻译", label_en: "Quick Region Translate Capture", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Delayed Capture", label_zh: "延时截图（倒计时截右键菜单）", label_en: "Delayed Capture (Countdown)", domain: HotkeyDomainId::Core, rank: 18, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Toggle Clipboard", label_zh: "呼出历史剪贴板", label_en: "Toggle Clipboard History", domain: HotkeyDomainId::Core, rank: 15, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Toggle Search", label_zh: "全局快速搜索", label_en: "Toggle Instant Search", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Search In Current Folder", label_zh: "在当前文件夹中搜索", label_en: "Search In Current Folder", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: false },
@@ -181,6 +183,8 @@ pub const CAPTURE_DEFAULT_HOTKEYS: &[(&str, &str)] = &[
     ("Quick Window Capture", ""),
     ("Quick Pin Capture", ""),
     ("Quick Copy Capture", ""),
+    ("Quick OCR Capture", ""),
+    ("Quick Translate Capture", ""),
     ("Delayed Capture", ""),
     ("Pin Paste", "F3"),
     ("Pin Undo Close", "Shift+F3"),
@@ -308,6 +312,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCmdSpec] = &[
     BuiltinCmdSpec { index: 56, group: BuiltinCmdGroup::Tools, label_zh: "打开待办清单", label_en: "Open To Do", keywords: "todo task list daiban qingdan", deprecated: false },
     BuiltinCmdSpec { index: 57, group: BuiltinCmdGroup::Tools, label_zh: "屏幕实时画图与标注", label_en: "Screen Drawing & Live Annotation", keywords: "screen draw annotator whiteboard huatu biaozhu huaban", deprecated: false },
     BuiltinCmdSpec { index: 58, group: BuiltinCmdGroup::Tools, label_zh: "离线简繁互转", label_en: "Convert Chinese Script", keywords: "chinese simplified traditional opencc jianfan fantizi jiantizi", deprecated: false },
+    BuiltinCmdSpec { index: 59, group: BuiltinCmdGroup::Tools, label_zh: "一步框选 OCR 并复制", label_en: "One-Step Region OCR & Copy", keywords: "ocr copy clipboard silent capture region shizi fuzhi yibukuangxuan jianqieban", deprecated: false },
 ];
 
 pub const TR_ZH_CONVERT_PROFILE_CHOICES: &[crate::schema::ChoiceOption] = &[
@@ -1115,8 +1120,8 @@ mod tests {
     }
 
     #[test]
-    fn builtin_commands_cover_all_59_indices_in_order() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 59);
+    fn builtin_commands_cover_all_60_indices_in_order() {
+        assert_eq!(BUILTIN_COMMANDS.len(), 60);
         for (i, c) in BUILTIN_COMMANDS.iter().enumerate() {
             assert_eq!(c.index, i);
         }

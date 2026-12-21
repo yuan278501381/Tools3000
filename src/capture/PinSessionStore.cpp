@@ -988,6 +988,9 @@ bool PinSessionStore::saveSessionToDirectory(const std::filesystem::path& sessio
             {"gifPlaying", srcItem.gifPlaying},
             {"cardCornerRadius", (std::max)(0.0f, srcItem.cardCornerRadius)}
         };
+        if (srcItem.borderEnabled.has_value()) {
+            itemJson["borderEnabled"] = *srcItem.borderEnabled;
+        }
         if (!srcItem.textContentUtf8.empty()) {
             itemJson["textContent"] = tools3000::core::WinUtils::sanitizeUtf8(srcItem.textContentUtf8);
         }
@@ -1148,6 +1151,9 @@ std::optional<PinSessionSnapshot> PinSessionStore::loadSessionFromDirectory(
         item.clickThrough = entry.value("clickThrough", false);
         item.alwaysOnTop = entry.value("alwaysOnTop", true);
         item.shadowEnabled = entry.value("shadowEnabled", true);
+        if (entry.contains("borderEnabled") && entry["borderEnabled"].is_boolean()) {
+            item.borderEnabled = entry["borderEnabled"].get<bool>();
+        }
         item.inverted = entry.value("inverted", false);
         item.grayscale = entry.value("grayscale", false);
         item.gifPlaying = entry.value("gifPlaying", true);
@@ -1304,7 +1310,7 @@ void PinSessionStore::scheduleSave() {
         }
     }
 
-    // 相对时间（负数，单位 100ns）：600ms 后触发，期间重复调用自动顺延合并
+    // 相对时间（负数，单位 100ns）：1800ms 后触发，期间重复缩放/移动自动顺延合并防密集刷盘
     const int64_t rel100ns = -static_cast<int64_t>(kDebounceDelayMs) * 10000LL;
     FILETIME dueTime{};
     dueTime.dwLowDateTime = static_cast<DWORD>(static_cast<uint64_t>(rel100ns) & 0xFFFFFFFFULL);

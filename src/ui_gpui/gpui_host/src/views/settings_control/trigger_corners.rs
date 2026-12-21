@@ -11,6 +11,7 @@ use super::trigger_corners_model::{
     HOT_ZONES, SHARED_MONITOR_SCOPE, UI_KEY_MONITOR_SCOPE, UI_KEY_TRIGGER, UI_KEY_ZONE,
     WHEEL_PAIR_PRESETS,
 };
+use super::trigger_corners_stage::StageSlotInputs;
 
 /// 屏幕触发角高频自定义组合键快捷预设
 pub(super) const HOTCORNER_QUICK_HOTKEYS: &[(&str, &str)] = &[
@@ -374,7 +375,7 @@ impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
     // 3. 屏幕触发角与贴边可视化工作台 (hotcorner — #359 & #360)
     //    - 支持多显示器三态作用域（全部共用 / 单屏继承 / 单屏独立 / 单屏禁用 + 从共用复制）
-    //    - 3x3 阳极氧化铝合金显示器 8 热区舞台（4 角 + 4 边）
+    //    - 现代真实比例空间显示器 8 热区舞台（4 贴角发光折角 + 4 贴边修长光条 + 中央 HUD）
     //    - 6 大交互模态（悬停 / 左键 / 右键 / 中键 / 上滚 / 下滚）+ 3 组滚轮成对一键预设
     //    - 5 模动作编辑器（内置功能 / 模拟快捷键 / 启动应用 / 终端命令 / Lua 脚本）
     //    - 0 行改动 settings_view.rs，全部 UI 选态寄存于 self.ui_strings
@@ -655,152 +656,12 @@ impl SettingsAppView {
             None
         };
 
-        // 8 热区舞台卡片构造器
-        let render_zone_tile = |zkey: &'static str, cx: &mut Context<Self>| {
-            let zspec = find_zone_spec(zkey);
-            let active = sel_zone == zkey;
-            let (cnt, first_opt) = summarize_zone_bindings(&domains_snap, &sel_scope, zkey);
-            let summary = if let Some((ftrig, fparsed)) = first_opt {
-                let act_lbl = format_hotcorner_action_label(&domains_snap, &fparsed);
-                if cnt > 1 {
-                    let t_lbl = i18n::t_or_str("", ftrig.label_zh, ftrig.label_en);
-                    format!("{t_lbl}: {act_lbl} (+{})", cnt - 1)
-                } else {
-                    let t_lbl = i18n::t_or_str("", ftrig.label_zh, ftrig.label_en);
-                    format!("{t_lbl}: {act_lbl}")
-                }
-            } else {
-                i18n::t_or_str("", "未设置", "Unbound")
-            };
-            let z_title = i18n::t_or_str("", zspec.label_zh, zspec.label_en);
-            let configured = cnt > 0;
-
-            let scope_click = sel_scope.clone();
-            let domains_click = domains_snap.clone();
-            let param_c = hc_param_inp.clone();
-            let run_p_c = hc_run_path_inp.clone();
-            let run_a_c = hc_run_args_inp.clone();
-            let sh_c = hc_shell_inp.clone();
-            let lua_c = hc_lua_area.clone();
-
-            v_flex()
-                .id(SharedString::from(format!("hc-zone-{zkey}")))
-                .flex_1()
-                .min_w_0()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(R_CONTROL))
-                .cursor_pointer()
-                .bg(if active { pal.accent_soft } else { pal.surface_bg })
-                .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
-                .when(!active, |el| {
-                    el.border_1()
-                        .border_color(if configured {
-                            pal.border_strong
-                        } else {
-                            pal.border_subtle
-                        })
-                        .hover(move |s| s.border_color(pal.accent_border))
-                })
-                .gap(px(2.0))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.ui_strings.insert(UI_KEY_ZONE.into(), zkey.to_string());
-                    if matches!(zkey, "topLeft" | "topRight" | "bottomLeft" | "bottomRight") {
-                        this.selected_hotcorner = zkey;
-                    }
-                    // 优先落到当前热区首个已绑定模态，若全空则保留当前模态（边热区默认优先左键/滚轮，角热区默认悬停）
-                    let (_, first_b) = summarize_zone_bindings(&domains_click, &scope_click, zkey);
-                    let next_trig = first_b
-                        .map(|(t, _)| t.key)
-                        .unwrap_or_else(|| if zspec.is_corner { "hover" } else { "leftClick" });
-                    this.ui_strings
-                        .insert(UI_KEY_TRIGGER.into(), next_trig.to_string());
-                    let parsed =
-                        parse_hotzone_action(&domains_click, &scope_click, zkey, next_trig);
-                    let next_slot = format!("{scope_click}:{zkey}:{next_trig}");
-                    this.ui_strings
-                        .insert(format!("hc_mode:{next_slot}"), parsed.mode_key().to_string());
-                    this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
-                        .update(cx, |s, cx| s.set_value(parsed.hotkey.clone(), window, cx));
-                    let b_p = if parsed.kind == HotCornerActionKind::Builtin {
-                        parsed.param.clone()
-                    } else {
-                        String::new()
-                    };
-                    let r_a = if parsed.kind == HotCornerActionKind::Run {
-                        parsed.param.clone()
-                    } else {
-                        String::new()
-                    };
-                    param_c.update(cx, |s, cx| s.set_value(b_p.clone(), window, cx));
-                    run_p_c.update(cx, |s, cx| s.set_value(parsed.program_path.clone(), window, cx));
-                    run_a_c.update(cx, |s, cx| s.set_value(r_a.clone(), window, cx));
-                    sh_c.update(cx, |s, cx| s.set_value(parsed.shell_cmd.clone(), window, cx));
-                    lua_c.update(cx, |s, cx| s.set_value(parsed.lua_script.clone(), window, cx));
-                    this.text_input_last_backend
-                        .insert(format!("hc-cmd-param:{next_slot}"), b_p);
-                    this.text_input_last_backend
-                        .insert(format!("hc-run-path:{next_slot}"), parsed.program_path);
-                    this.text_input_last_backend
-                        .insert(format!("hc-run-args:{next_slot}"), r_a);
-                    this.text_input_last_backend
-                        .insert(format!("hc-shell-cmd:{next_slot}"), parsed.shell_cmd);
-                    this.text_input_last_backend
-                        .insert(format!("hc-lua-script:{next_slot}"), parsed.lua_script);
-                    cx.notify();
-                }))
-                .child(
-                    h_dir()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if active { pal.accent_text } else { pal.text_secondary })
-                                .child(z_title),
-                        )
-                        .child(if configured {
-                            div()
-                                .px(px(5.0))
-                                .py(px(0.5))
-                                .rounded(px(99.0))
-                                .bg(if active { pal.accent } else { pal.success })
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .tabular_nums()
-                                .text_color(gpui_kit::white())
-                                .child(cnt.to_string())
-                                .into_any_element()
-                        } else {
-                            div()
-                                .size(px(6.0))
-                                .flex_shrink_0()
-                                .rounded(px(99.0))
-                                .bg(if active { pal.accent } else { pal.border_strong })
-                                .into_any_element()
-                        }),
-                )
-                .child(
-                    truncated_text_with_tooltip(
-                        SharedString::from(format!("hc-zone-lbl-{zkey}")),
-                        summary,
-                        crate::typography::TYPE_CAPTION,
-                        FontWeight::MEDIUM,
-                        if configured {
-                            pal.text_primary
-                        } else {
-                            pal.text_muted
-                        },
-                    )
-                    .w_full(),
-                )
+        let stage_inputs = StageSlotInputs {
+            param: hc_param_inp.clone(),
+            run_path: hc_run_path_inp.clone(),
+            run_args: hc_run_args_inp.clone(),
+            shell: hc_shell_inp.clone(),
+            lua: hc_lua_area.clone(),
         };
 
         let hc_mode_tabs: [(&'static str, String); 5] = [
@@ -812,11 +673,6 @@ impl SettingsAppView {
         ];
 
         let cur_monitor_info = detected_monitors.iter().find(|m| m.id == sel_scope).cloned();
-        let (pw, ph) = cur_monitor_info
-            .as_ref()
-            .filter(|m| m.width > 0 && m.height > 0)
-            .map(|m| (m.width as u32, m.height as u32))
-            .unwrap_or_else(crate::window_shell::primary_monitor_physical_resolution);
 
         elevated_card(pal)
             .p(px(16.0))
@@ -908,7 +764,7 @@ impl SettingsAppView {
                                             );
                                             cx.notify();
                                         }))
-                                        .child(lucide_svg("monitors", 12.5).text_color(if shared_active {
+                                        .child(lucide_svg("layers", 12.5).text_color(if shared_active {
                                             pal.accent_text
                                         } else {
                                             pal.text_muted
@@ -1100,95 +956,20 @@ impl SettingsAppView {
                     pal,
                 ))
             })
-            // ── 3x3 阳极氧化铝合金显示器 8 热区可视化舞台 ──
-            .child({
-                let (mon_w, mon_h) = compute_monitor_mockup_size(
-                    pw,
-                    ph,
-                    if is_narrow { 380.0 } else { 520.0 },
-                    306.0,
-                );
-                let aspect = format_monitor_aspect_badge(pw, ph);
-                let scope_caption = if let Some(ref m) = cur_monitor_info {
-                    format!("{} · {}×{} ({})", m.display_name, pw, ph, aspect)
-                } else {
-                    i18n::tr_zh_fmt_str(
-                        "主显示器比例 · {{pw}}×{{ph}} ({{aspect}})",
-                        &[
-                            ("pw", &pw.to_string()),
-                            ("ph", &ph.to_string()),
-                            ("aspect", &aspect),
-                        ],
-                    )
-                };
-                let screen_body = v_flex()
-                    .w_full()
-                    .h_full()
-                    .min_w_0()
-                    .p(px(10.0))
-                    .gap(px(8.0))
-                    .justify_between()
-                    // 上排：左上角 | 上边缘 | 右上角
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(8.0))
-                            .child(render_zone_tile("topLeft", cx))
-                            .child(render_zone_tile("topEdge", cx))
-                            .child(render_zone_tile("topRight", cx)),
-                    )
-                    // 中排：左边缘 | 中央当前热区状态卡 | 右边缘
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(8.0))
-                            .items_center()
-                            .child(render_zone_tile("leftEdge", cx))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(3.0))
-                                    .px(px(6.0))
-                                    .child(lucide_svg("monitor-up", 15.0).text_color(pal.accent_text))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(format!("{sel_zone_title} · {sel_trig_title}")),
-                                    )
-                                    .child(
-                                        truncated_text_with_tooltip(
-                                            "hc-stage-center-summary",
-                                            sel_current_lbl.clone(),
-                                            crate::typography::TYPE_CAPTION,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .max_w(px(150.0)),
-                                    ),
-                            )
-                            .child(render_zone_tile("rightEdge", cx)),
-                    )
-                    // 下排：左下角 | 下边缘 | 右下角
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(8.0))
-                            .child(render_zone_tile("bottomLeft", cx))
-                            .child(render_zone_tile("bottomEdge", cx))
-                            .child(render_zone_tile("bottomRight", cx)),
-                    );
-                aluminum_monitor_mockup(mon_w, mon_h, Some(scope_caption), screen_body, pal)
-                    .when(hc_disabled || mon_is_disabled, |el| el.opacity(0.58))
-            })
+            // ── 现代真实比例空间显示器 8 热区可视化舞台 ──
+            .child(self.render_hotcorner_spatial_stage(
+                pal,
+                is_narrow,
+                hc_disabled,
+                mon_is_disabled,
+                &sel_scope,
+                sel_zone,
+                sel_trig,
+                &detected_monitors,
+                cur_monitor_info.as_ref(),
+                stage_inputs,
+                cx,
+            ))
             .child(flat_divider(pal))
             // ── 6 大交互模态切换条 + 选中热区动作配置区 ──
             .child(

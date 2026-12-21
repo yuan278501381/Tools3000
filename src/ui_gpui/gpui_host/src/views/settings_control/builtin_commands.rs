@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_control/builtin_commands.rs — 58 项内置命令目录映射与交互式命令选择器
+// settings_control/builtin_commands.rs — 60 项内置命令目录映射与交互式命令选择器
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
@@ -8,11 +8,58 @@ use super::*;
 // 1. 通用工具函数（零 Emoji、路径归一化、时间格式化、对比度计算、命令反查）
 // ═════════════════════════════════════════════════════════════════════════════
 
-/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=57，共 58 项）
-pub(super) const MAX_BUILTIN_COMMAND_ID: i64 = 57;
+/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=59，共 60 项）
+pub(super) const MAX_BUILTIN_COMMAND_ID: i64 = 59;
 
-/// 全量 BuiltinCommand 多语言名称统一入口（100% 查 catalog::BUILTIN_COMMANDS 单一事实源）
+/// #59 一步框选 OCR 并静默复制到剪贴板补充规格（兼容 settings_model/catalog.rs 尚未同步前的平滑展示，同步后自动去重）
+const EXTRA_BUILTIN_CMD_OCR_SILENT_COPY: tools3000_settings_model::BuiltinCmdSpec =
+    tools3000_settings_model::BuiltinCmdSpec {
+        index: 59,
+        group: BuiltinCmdGroup::Tools,
+        label_zh: "",
+        label_en: "One-Step Region OCR & Copy",
+        keywords: "ocr copy clipboard silent capture region shizi fuzhi yibukuangxuan jianqieban",
+        deprecated: false,
+    };
+
+/// 判定内置命令是否归属「截图与识字」专属高频语义分组
+fn is_capture_ocr_builtin_command(index: usize) -> bool {
+    matches!(index, 10 | 11 | 18 | 53 | 59 | 54 | 57)
+}
+
+/// 匹配附加内置命令 #59（避免与已同步的 catalog::BUILTIN_COMMANDS 重复）
+fn matches_extra_ocr_silent_copy(query: &str, group_str: &str) -> bool {
+    if BUILTIN_COMMANDS.len() > EXTRA_BUILTIN_CMD_OCR_SILENT_COPY.index {
+        return false;
+    }
+    let group_ok = matches!(group_str, "all" | "capture_ocr" | "tools");
+    if !group_ok {
+        return false;
+    }
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    EXTRA_BUILTIN_CMD_OCR_SILENT_COPY
+        .label_zh
+        .to_ascii_lowercase()
+        .contains(&q)
+        || EXTRA_BUILTIN_CMD_OCR_SILENT_COPY
+            .label_en
+            .to_ascii_lowercase()
+            .contains(&q)
+        || EXTRA_BUILTIN_CMD_OCR_SILENT_COPY.keywords.contains(&q)
+        || q == "59"
+}
+
+/// 全量 BuiltinCommand 多语言名称统一入口（覆盖 #53 一步框选 OCR 识字 与 #59 一步框选 OCR 并复制）
 pub(super) fn builtin_command_label(idx: i64) -> String {
+    if idx == 53 {
+        return i18n::tr_zh_str("一步框选 OCR 识字");
+    }
+    if idx == 59 {
+        return i18n::tr_zh_str("一步框选 OCR 并复制");
+    }
     if idx >= 0 && (idx as usize) < BUILTIN_COMMANDS.len() {
         return i18n::t_or_str(
             "",
@@ -94,9 +141,10 @@ pub(super) fn resolve_builtin_param_display(
 impl SettingsAppView {
     /// 通用 57 项内置命令选择器（5 分类 + 实时中英/拼音搜索 + #39 布局 / #40 工作区 / #55 动作流联动）
     #[allow(clippy::too_many_arguments)]
-    /// 返回当前实际可用的非废弃内置命令总数（过滤已下线历史编号，永不虚标）
+    /// 返回当前实际可用的非废弃内置命令总数（过滤已下线历史编号，自动计入 #59 一步框选 OCR 并复制）
     pub(super) fn active_builtin_command_count() -> usize {
         BUILTIN_COMMANDS.iter().filter(|c| !c.deprecated).count()
+            + usize::from(BUILTIN_COMMANDS.len() <= EXTRA_BUILTIN_CMD_OCR_SILENT_COPY.index)
     }
 
     /// 按内置命令所属分组映射官方 Lucide 矢量图标名
@@ -140,7 +188,7 @@ impl SettingsAppView {
             50 => "shield",
             51 | 54 | 58 => "globe",
             52 => "sparkles",
-            53 => "scan-text",
+            53 | 59 => "scan-text",
             55 => "play",
             56 => "square-check",
             57 => "pencil",
@@ -187,11 +235,22 @@ impl SettingsAppView {
             "system" => Some(BuiltinCmdGroup::System),
             _ => None,
         };
-        let filtered = filter_builtin_commands(&query, group_opt);
+        let mut filtered = filter_builtin_commands(&query, group_opt);
+        if cur_group_str == "capture_ocr" {
+            filtered.retain(|c| is_capture_ocr_builtin_command(c.index));
+        }
+        if matches_extra_ocr_silent_copy(&query, &cur_group_str) {
+            if let Some(pos) = filtered.iter().position(|c| c.index == 53) {
+                filtered.insert(pos + 1, &EXTRA_BUILTIN_CMD_OCR_SILENT_COPY);
+            } else {
+                filtered.push(&EXTRA_BUILTIN_CMD_OCR_SILENT_COPY);
+            }
+        }
 
         let all_bcmd_label = i18n::tr_zh_fmt_str("全部 ({{count}})", &[("count", &total_active.to_string())]);
-        let group_tabs: [(&'static str, String); 6] = [
+        let group_tabs: [(&'static str, String); 7] = [
             ("all", all_bcmd_label),
+            ("capture_ocr", i18n::tr_zh_str("截图与识字")),
             ("window", i18n::tr_zh_str("窗口与标签")),
             ("window_kit", i18n::tr_zh_str("窗口管理")),
             ("tools", i18n::tr_zh_str("效率工具")),
@@ -280,57 +339,83 @@ impl SettingsAppView {
         let open_flag_key = format!("{prefix}_bcmd_picker_open");
         let is_picker_open = self.ui_flags.get(&open_flag_key).copied().unwrap_or(false)
             || !query.trim().is_empty();
-        let selected_spec = if selected_idx >= 0 {
+        let selected_spec = if selected_idx == EXTRA_BUILTIN_CMD_OCR_SILENT_COPY.index as i64 {
+            BUILTIN_COMMANDS
+                .get(selected_idx as usize)
+                .or(Some(&EXTRA_BUILTIN_CMD_OCR_SILENT_COPY))
+        } else if selected_idx >= 0 {
             BUILTIN_COMMANDS.get(selected_idx as usize)
         } else {
             None
         };
-        let selected_cmd_label: Option<String> = selected_spec
-            .map(|c| i18n::t_or_str("", c.label_zh, c.label_en))
-            .or_else(|| {
-                if selected_idx >= 0 {
-                    let lbl_zh = catalog_builtin_command_label(selected_idx as usize, true);
-                    if lbl_zh.is_empty() {
-                        None
+        let selected_cmd_label: Option<String> = if selected_idx == 53 || selected_idx == 59 {
+            Some(builtin_command_label(selected_idx))
+        } else {
+            selected_spec
+                .map(|c| i18n::t_or_str("", c.label_zh, c.label_en))
+                .or_else(|| {
+                    if selected_idx >= 0 {
+                        let lbl_zh = catalog_builtin_command_label(selected_idx as usize, true);
+                        if lbl_zh.is_empty() {
+                            None
+                        } else {
+                            let lbl_en = catalog_builtin_command_label(selected_idx as usize, false);
+                            Some(i18n::t_or_str("", lbl_zh, lbl_en))
+                        }
                     } else {
-                        let lbl_en = catalog_builtin_command_label(selected_idx as usize, false);
-                        Some(i18n::t_or_str("", lbl_zh, lbl_en))
+                        None
                     }
-                } else {
-                    None
-                }
-            });
+                })
+        };
         let selected_icon = if selected_idx >= 0 {
             Self::builtin_command_icon(selected_idx as usize)
         } else {
             "sparkles"
         };
-        let selected_group_label = selected_spec
-            .map(|c| i18n::t_or_str("", c.group.label(true), c.group.label(false)))
-            .unwrap_or_else(|| i18n::tr_zh_str("内置系统与效率能力"));
+        let selected_group_label = if selected_idx >= 0 && is_capture_ocr_builtin_command(selected_idx as usize) {
+            i18n::tr_zh_str("截图与识字")
+        } else {
+            selected_spec
+                .map(|c| i18n::t_or_str("", c.group.label(true), c.group.label(false)))
+                .unwrap_or_else(|| i18n::tr_zh_str("内置系统与效率能力"))
+        };
         let open_key_btn = open_flag_key.clone();
         let close_key_grid = open_flag_key.clone();
 
-        // 构造分组视图：看「全部」且未输入关键词时按 5 大分类分组呈现，清晰易扫读；
+        // 构造分组视图：看「全部」且未输入关键词时按「截图与识字」+ 5 大分类分组呈现，清晰易扫读；
         // 选单分类或搜索时直接呈现紧凑结果矩阵
-        let show_grouped_headers = group_opt.is_none() && query.trim().is_empty();
+        let show_grouped_headers = cur_group_str == "all" && query.trim().is_empty();
         let grouped_sections: Vec<(String, &'static str, Vec<&'static tools3000_settings_model::BuiltinCmdSpec>)> =
             if show_grouped_headers {
-                BUILTIN_CMD_GROUP_ORDER
+                let mut sections: Vec<(String, &'static str, Vec<&'static tools3000_settings_model::BuiltinCmdSpec>)> =
+                    Vec::new();
+                let capture_ocr_items: Vec<_> = filtered
                     .iter()
-                    .filter_map(|g| {
-                        let items: Vec<_> = filtered.iter().copied().filter(|c| c.group == *g).collect();
-                        if items.is_empty() {
-                            None
-                        } else {
-                            Some((
-                                i18n::t_or_str("", g.label(true), g.label(false)),
-                                Self::builtin_command_group_icon(*g),
-                                items,
-                            ))
-                        }
-                    })
-                    .collect()
+                    .copied()
+                    .filter(|c| is_capture_ocr_builtin_command(c.index))
+                    .collect();
+                if !capture_ocr_items.is_empty() {
+                    sections.push((
+                        i18n::tr_zh_str("截图与识字"),
+                        "scan-text",
+                        capture_ocr_items,
+                    ));
+                }
+                for g in BUILTIN_CMD_GROUP_ORDER {
+                    let items: Vec<_> = filtered
+                        .iter()
+                        .copied()
+                        .filter(|c| c.group == *g && !is_capture_ocr_builtin_command(c.index))
+                        .collect();
+                    if !items.is_empty() {
+                        sections.push((
+                            i18n::t_or_str("", g.label(true), g.label(false)),
+                            Self::builtin_command_group_icon(*g),
+                            items,
+                        ));
+                    }
+                }
+                sections
             } else {
                 vec![(String::new(), "", filtered.clone())]
             };
@@ -347,7 +432,11 @@ impl SettingsAppView {
                               s_clear: gpui_kit::Entity<gpui_kit::component::input::InputState>,
                               cx: &mut Context<Self>| {
             let cid = cmd.index;
-            let clbl = i18n::t_or_str("", cmd.label_zh, cmd.label_en);
+            let clbl = if cid == 53 || cid == 59 {
+                builtin_command_label(cid as i64)
+            } else {
+                i18n::t_or_str("", cmd.label_zh, cmd.label_en)
+            };
             let clbl_clk = clbl.clone();
             let cicon = Self::builtin_command_icon(cid);
             let active = selected_idx == cid as i64;

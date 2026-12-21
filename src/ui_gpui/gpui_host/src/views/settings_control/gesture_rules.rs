@@ -14,13 +14,15 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // 预先初始化本页输入控件（供新建/编辑手势与添加应用规则复用）
+        // 预先初始化本页输入控件并按需拉取 32 点自由形状轨迹库
+        self.ensure_gesture_shapes_loaded(cx);
         let gst_search_inp = self.get_or_create_input(
             "gst-search-query",
             &i18n::tr_zh_str("搜索手势方向、动作名称或快捷键..."),
             window,
             cx,
         );
+        self.ensure_gesture_editor_inputs(window, cx);
         let gst_code_inp = self.get_or_create_input(
             "gst-edit-code",
             &i18n::tr_zh_str("手势编码（如 D-R / Middle+L / LeftEdge+WheelUp）"),
@@ -39,29 +41,6 @@ impl SettingsAppView {
                 self.gesture_editor_open = true;
             }
         }
-        let _ = self.get_or_create_input("gst-edit-name", &i18n::tr_zh_str("动作显示名称（如 关闭标签页 / 区域截图）"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-desc", &i18n::tr_zh_str("动作说明备注（可选）"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-keystroke", &i18n::tr_zh_str("组合键（如 Alt+Left / Ctrl+W / Win+Tab）"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-builtin-cmd", &i18n::tr_zh_str("输入内置命令编号（0-56），或点击下方常用命令选择"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-builtin-param", &i18n::t_or_str("", "可选命令参数（分屏布局 / 工作区 / 动作流 ID）", "Optional param (layout / workspace / workflow ID)"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-prog-path", &i18n::tr_zh_str("程序路径或命令（如 notepad.exe / C:\\...）"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-prog-args", &i18n::tr_zh_str("启动参数（可选）"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-match-cmdline", &i18n::tr_zh_str("可选命令行 / Profile 匹配关键字"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-match-title", &i18n::tr_zh_str("可选窗口标题匹配关键字"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-shell-workdir", &i18n::tr_zh_str("自定义工作目录（如 D:\\Projects，支持 {{dir}}）"), window, cx);
-        let _ = self.get_or_create_textarea("gst-edit-shell-cmd-area", &i18n::tr_zh_str("多行 Shell 命令（支持 {{dir}} / {{file}} / {{title}} / {{exe}} / {{clipboard}}）"), 3, 8, window, cx);
-        let _ = self.get_or_create_textarea(
-            "gst-edit-lua-area",
-            &i18n::t_or_str(
-                "gesture.lua.placeholder",
-                "-- Lua 本地自动化脚本示例（兼容旧版 easy.* / tools3000.*）\nt3k.toast(\"Hello from Tools3000!\")",
-                "-- Lua local automation script example (compatible with legacy easy.* / tools3000.*)\nt3k.toast(\"Hello from Tools3000!\")",
-            ),
-            4,
-            12,
-            window,
-            cx,
-        );
 
         let gst_scope_proc_inp = self.get_or_create_input(
             "gst-scope-proc",
@@ -279,35 +258,13 @@ impl SettingsAppView {
             .count();
         let edge_triggers_open = *self.ui_flags.get("gst_edge_triggers_open").unwrap_or(&false);
 
-        let search_q = self.gesture_search_query.trim().to_ascii_lowercase();
-        let filter_cat = self.gesture_filter_cat;
-        let filtered_mappings: Vec<(usize, Value)> = mappings
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| {
-                let code = m.get("gestureCode").and_then(Value::as_str).unwrap_or("");
-                if !gesture_mapping_matches_category(code, filter_cat) {
-                    return false;
-                }
-                if search_q.is_empty() {
-                    return true;
-                }
-                let action = m.get("action").unwrap_or(&Value::Null);
-                let (aname, abdg, adet) = format_gesture_action_summary(action, &self.domains);
-                let adesc = localize_gesture_preset_text(
-                    action.get("description").and_then(Value::as_str).unwrap_or(""),
-                );
-                let (pfx, track) = format_gesture_code_pretty(code);
-                code.to_ascii_lowercase().contains(&search_q)
-                    || pfx.to_ascii_lowercase().contains(&search_q)
-                    || track.to_ascii_lowercase().contains(&search_q)
-                    || aname.to_ascii_lowercase().contains(&search_q)
-                    || abdg.to_ascii_lowercase().contains(&search_q)
-                    || adet.to_ascii_lowercase().contains(&search_q)
-                    || adesc.to_ascii_lowercase().contains(&search_q)
-            })
-            .map(|(i, m)| (i, m.clone()))
-            .collect();
+        let super::gesture_shapes::GestureRulesTableView {
+            global_mappings,
+            inherit_filter,
+            inherit_summary,
+            filtered_mappings,
+            inherited_filtered,
+        } = self.prepare_gesture_rules_table_view(&active_profile_name, &mappings);
 
         let running_procs = unique_running_processes(&self.open_windows);
         let rules_all = self.gesture_scope_rules.clone();
@@ -329,9 +286,10 @@ impl SettingsAppView {
         let desktop_cnt = profile_count_of(&self.gesture_profiles, "special_desktop");
         let taskbar_cnt = profile_count_of(&self.gesture_profiles, "special_taskbar");
 
-        let cat_specs: [(&'static str, String); 8] = [
+        let cat_specs: [(&'static str, String); 9] = [
             ("all", i18n::tr_zh_str("全部")),
             ("right", i18n::tr_zh_str("右键")),
+            ("shape", i18n::tr_zh_str("自由形状")),
             ("rocker", i18n::t_or_str("gesture.category.rocker", "摇杆", "Rocker")),
             ("suffix", i18n::t_or_str("gesture.category.suffix", "末端组合", "Suffix Combo")),
             ("middle", i18n::tr_zh_str("中键")),
@@ -2137,11 +2095,26 @@ impl SettingsAppView {
                 let col_ops_w = crate::typography::spx(104.0);
                 let col_right_combined_w = crate::typography::spx(152.0);
 
+                let app_inherit_toolbar_el =
+                    self.render_app_inheritance_toolbar(&active_profile_name, inherit_summary, pal, cx);
+                let inherited_section_el = self.render_inherited_global_rules_section(
+                    &active_profile_name,
+                    &mappings,
+                    &active_trigger_states,
+                    &inherited_filtered,
+                    &inherit_filter,
+                    pal,
+                    cx,
+                );
+                let has_inherited_rows = inherited_section_el.is_some();
+
                 let rules_table_card = elevated_card(pal)
                     .min_w_0()
                     .overflow_hidden()
                     .p(px(15.0))
                     .gap(px(10.0))
+                    // 应用专属规则的分层继承概览与来源筛选栏
+                    .children(app_inherit_toolbar_el)
                     // 工具栏：分类筛选 + 搜索框 + （应用规则模式下的录制按钮）
                     .child(
                         div()
@@ -2655,14 +2628,14 @@ impl SettingsAppView {
                                 }),
                         )
                     })
-                    // 手势映射列表行
-                    .child(if filtered_mappings.is_empty() {
+                    // 手势映射列表行（含本应用覆写/禁用行 + 继承自全局分组）
+                    .child(if filtered_mappings.is_empty() && !has_inherited_rows {
                         div()
                             .py(px(20.0))
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .text_center()
-                            .child(if total_mappings == 0 {
+                            .child(if total_mappings == 0 && active_profile_name == "default" {
                                 i18n::tr_zh_str("当前目标暂无手势规则；点击「录制新手势」即可直接在屏幕上绘制添加")
                             } else {
                                 i18n::tr_zh_str("当前筛选条件下没有匹配的手势规则")
@@ -2684,9 +2657,14 @@ impl SettingsAppView {
                                         .and_then(Value::as_str)
                                         .unwrap_or(""),
                                 );
-                                let (pfx, pretty_track) = format_gesture_code_pretty(&code);
+                                let (pfx, pretty_track) = self.format_gesture_code_pretty_with_shapes(&code);
                                 let track_badge = compact_gesture_badge(&pfx, &pretty_track);
                                 let row_is_rocker = is_rocker_gesture_code(&code);
+                                let inh_state = super::gesture_shapes::classify_app_mapping_inheritance(
+                                    &active_profile_name,
+                                    &m,
+                                    &global_mappings,
+                                );
 
                                 let prof_sw = active_profile_name.clone();
                                 let maps_sw = mappings.clone();
@@ -2862,6 +2840,14 @@ impl SettingsAppView {
                                             })),
                                         )
                                     })
+                                    .children(self.render_rule_restore_inherit_button(
+                                        orig_idx,
+                                        inh_state,
+                                        active_profile_name.clone(),
+                                        mappings.clone(),
+                                        active_trigger_states.clone(),
+                                        cx,
+                                    ))
                                     .child(
                                         icon_button(
                                             SharedString::from(format!("gst-m-ed-{orig_idx}")),
@@ -2926,6 +2912,7 @@ impl SettingsAppView {
                                             .text_color(if enabled { pal.text_primary } else { pal.text_muted })
                                             .child(aname),
                                     )
+                                    .children(super::gesture_shapes::render_inheritance_state_badge(inh_state, pal))
                                     .when(instant, |r| r.child(calm_dot_badge(i18n::tr_zh_str("即时"), pal.warning, pal)))
                                     .when(silent, |r| r.child(micro_tag(i18n::tr_zh_str("静默"), false, pal)));
 
@@ -2975,7 +2962,7 @@ impl SettingsAppView {
                                             .when(!use_narrow_card, |d| d.w(col_track_w).flex_shrink_0().overflow_hidden())
                                             .gap(px(7.0))
                                             .items_center()
-                                            .child(render_gesture_stroke_preview(
+                                            .child(self.render_gesture_code_or_shape_preview(
                                                 SharedString::from(format!(
                                                     "gst-row-anim-{active_profile_name}-{orig_idx}-{code}"
                                                 )),
@@ -3098,6 +3085,7 @@ impl SettingsAppView {
                                         }
                                     })
                             }))
+                            .children(inherited_section_el)
                             .into_any_element()
                     });
 

@@ -1027,13 +1027,15 @@ std::string localizeKnownPresetGestureName(const std::string& rawName) {
         {"调高屏幕亮度", "Brightness Up"},
         {"调低屏幕亮度", "Brightness Down"},
     }};
-    static constexpr std::array<PresetNamePair, 6> kPresetNamesExtra = {{
+    static constexpr std::array<PresetNamePair, 8> kPresetNamesExtra = {{
         {"调高当前应用音量", "Active App Volume Up"},
         {"调低当前应用音量", "Active App Volume Down"},
         {"静音当前应用", "Mute Active App"},
         {"刷新桌面", "Refresh Desktop"},
         {"打开此电脑", "Open File Explorer"},
         {"全局秒搜", "Instant Search"},
+        {"一步框选 OCR 识字", "One-Step Region OCR"},
+        {"一步框选 OCR 并复制", "One-Step Region OCR & Copy"},
     }};
     for (const auto& item : kPresetNames) {
         if (rawName == item.zh || rawName == item.en) {
@@ -1065,6 +1067,157 @@ std::string gestureActionHudPreviewLabel(const GestureAction& action) {
         return localizeGestureActionText("已禁用", "已停用", "Disabled");
     }
     return action.name;
+}
+
+namespace {
+
+struct BuiltinCommandStringEntry {
+    BuiltinCommand cmd;
+    std::string_view canonical;
+    std::string_view snakeAlias;
+};
+
+constexpr std::array<BuiltinCommandStringEntry, 60> kBuiltinCommandStringTable = {{
+    {BuiltinCommand::CloseWindow, "CloseWindow", "close_window"},
+    {BuiltinCommand::CloseTab, "CloseTab", "close_tab"},
+    {BuiltinCommand::MaximizeWindow, "MaximizeWindow", "maximize_window"},
+    {BuiltinCommand::MinimizeWindow, "MinimizeWindow", "minimize_window"},
+    {BuiltinCommand::RestoreWindow, "RestoreWindow", "restore_window"},
+    {BuiltinCommand::ShowDesktop, "ShowDesktop", "show_desktop"},
+    {BuiltinCommand::SwitchDesktop, "SwitchDesktop", "switch_desktop"},
+    {BuiltinCommand::TaskView, "TaskView", "task_view"},
+    {BuiltinCommand::LockScreen, "LockScreen", "lock_screen"},
+    {BuiltinCommand::PauseGestures, "PauseGestures", "pause_gestures"},
+    {BuiltinCommand::TakeScreenshot, "TakeScreenshot", "take_screenshot"},
+    {BuiltinCommand::StartRecording, "StartRecording", "start_recording"},
+    {BuiltinCommand::RestoreClosedTab, "RestoreClosedTab", "restore_closed_tab"},
+    {BuiltinCommand::ToggleTopmost, "ToggleTopmost", "toggle_topmost"},
+    {BuiltinCommand::ToggleWindowTransparency, "ToggleWindowTransparency", "toggle_window_transparency"},
+    {BuiltinCommand::WebSearch, "WebSearch", "web_search"},
+    {BuiltinCommand::ToggleSearch, "ToggleSearch", "toggle_search"},
+    {BuiltinCommand::ShowRadialMenu, "ShowRadialMenu", "show_radial_menu"},
+    {BuiltinCommand::PasteAsPin, "PasteAsPin", "paste_as_pin"},
+    {BuiltinCommand::MediaNext, "MediaNext", "media_next"},
+    {BuiltinCommand::MediaPrev, "MediaPrev", "media_prev"},
+    {BuiltinCommand::MediaPlayPause, "MediaPlayPause", "media_play_pause"},
+    {BuiltinCommand::VolumeUp, "VolumeUp", "volume_up"},
+    {BuiltinCommand::VolumeDown, "VolumeDown", "volume_down"},
+    {BuiltinCommand::VolumeMute, "VolumeMute", "volume_mute"},
+    {BuiltinCommand::PrevVirtualDesktop, "PrevVirtualDesktop", "prev_virtual_desktop"},
+    {BuiltinCommand::NextVirtualDesktop, "NextVirtualDesktop", "next_virtual_desktop"},
+    {BuiltinCommand::DeleteKey, "DeleteKey", "delete_key"},
+    {BuiltinCommand::BackspaceKey, "BackspaceKey", "backspace_key"},
+    {BuiltinCommand::BrightnessUp, "BrightnessUp", "brightness_up"},
+    {BuiltinCommand::BrightnessDown, "BrightnessDown", "brightness_down"},
+    {BuiltinCommand::QuickTranslate, "QuickTranslate", "quick_translate"},
+    {BuiltinCommand::WindowKitNextZone, "WindowKitNextZone", "windowkit_next_zone"},
+    {BuiltinCommand::WindowKitPrevZone, "WindowKitPrevZone", "windowkit_prev_zone"},
+    {BuiltinCommand::WindowKitRestoreZone, "WindowKitRestoreZone", "windowkit_restore_zone"},
+    {BuiltinCommand::WindowKitMoveNextMonitor, "WindowKitMoveNextMonitor", "windowkit_move_next_monitor"},
+    {BuiltinCommand::WindowKitMinimizeToTray, "WindowKitMinimizeToTray", "windowkit_minimize_to_tray"},
+    {BuiltinCommand::WindowKitQuickSwitch, "WindowKitQuickSwitch", "windowkit_quick_switch"},
+    {BuiltinCommand::WindowKitOpenLayoutEditor, "WindowKitOpenLayoutEditor", "windowkit_open_layout_editor"},
+    {BuiltinCommand::WindowKitApplyLayout, "WindowKitApplyLayout", "windowkit_apply_layout"},
+    {BuiltinCommand::WindowKitLaunchWorkspace, "WindowKitLaunchWorkspace", "windowkit_launch_workspace"},
+    {BuiltinCommand::WindowKitStartWorkspaceCapture, "WindowKitStartWorkspaceCapture", "windowkit_start_workspace_capture"},
+    {BuiltinCommand::WindowKitRestoreAllTray, "WindowKitRestoreAllTray", "windowkit_restore_all_tray"},
+    {BuiltinCommand::WindowKitRescueOffscreen, "WindowKitRescueOffscreen", "windowkit_rescue_offscreen"},
+    {BuiltinCommand::AppVolumeUp, "AppVolumeUp", "app_volume_up"},
+    {BuiltinCommand::AppVolumeDown, "AppVolumeDown", "app_volume_down"},
+    {BuiltinCommand::AppVolumeMute, "AppVolumeMute", "app_volume_mute"},
+    {BuiltinCommand::ShowStartMenu, "ShowStartMenu", "show_start_menu"},
+    {BuiltinCommand::ScrollToTop, "ScrollToTop", "scroll_to_top"},
+    {BuiltinCommand::ScrollToBottom, "ScrollToBottom", "scroll_to_bottom"},
+    {BuiltinCommand::DisableGesturesForCurrentApp, "DisableGesturesForCurrentApp", "disable_gestures_for_current_app"},
+    {BuiltinCommand::TranslateInPlaceReplace, "TranslateInPlaceReplace", "translate_in_place_replace"},
+    {BuiltinCommand::OpenSuperPanel, "OpenSuperPanel", "open_super_panel"},
+    {BuiltinCommand::CaptureRegionOcr, "CaptureRegionOcr", "capture_region_ocr"},
+    {BuiltinCommand::CaptureRegionTranslate, "CaptureRegionTranslate", "capture_region_translate"},
+    {BuiltinCommand::ExecuteWorkflow, "ExecuteWorkflow", "execute_workflow"},
+    {BuiltinCommand::OpenTodo, "OpenTodo", "open_todo"},
+    {BuiltinCommand::ToggleScreenAnnotator, "ToggleScreenAnnotator", "toggle_screen_annotator"},
+    {BuiltinCommand::ConvertChineseScript, "ConvertChineseScript", "convert_chinese_script"},
+    {BuiltinCommand::CaptureRegionOcrSilentCopy, "CaptureRegionOcrSilentCopy", "capture_region_ocr_silent_copy"},
+}};
+
+bool equalsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+std::string builtinCommandToString(BuiltinCommand cmd) {
+    for (const auto& entry : kBuiltinCommandStringTable) {
+        if (entry.cmd == cmd) {
+            return std::string(entry.canonical);
+        }
+    }
+    return std::to_string(static_cast<int>(cmd));
+}
+
+bool tryParseBuiltinCommandString(std::string_view raw, BuiltinCommand& outCmd) noexcept {
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) {
+        raw.remove_prefix(1);
+    }
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) {
+        raw.remove_suffix(1);
+    }
+    if (raw.empty()) {
+        return false;
+    }
+
+    // 兼容纯数字编码字符串（如 "59" / "53"）
+    bool allDigits = true;
+    int numericVal = 0;
+    for (unsigned char ch : raw) {
+        if (!std::isdigit(ch)) {
+            allDigits = false;
+            break;
+        }
+        if (numericVal <= 10000) {
+            numericVal = numericVal * 10 + (ch - '0');
+        }
+    }
+    if (allDigits) {
+        if (isValidBuiltinCommandIndex(numericVal)) {
+            outCmd = static_cast<BuiltinCommand>(numericVal);
+            return true;
+        }
+        return false;
+    }
+
+    for (const auto& entry : kBuiltinCommandStringTable) {
+        if (equalsIgnoreCaseAscii(raw, entry.canonical) ||
+            equalsIgnoreCaseAscii(raw, entry.snakeAlias)) {
+            outCmd = entry.cmd;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string builtinCommandDisplayName(BuiltinCommand cmd) {
+    switch (cmd) {
+        case BuiltinCommand::CaptureRegionOcr:
+            return localizeGestureActionText("一步框选 OCR 识字", "一步框選 OCR 識字", "One-Step Region OCR");
+        case BuiltinCommand::CaptureRegionOcrSilentCopy:
+            return localizeGestureActionText("一步框选 OCR 并复制", "一步框選 OCR 並複製", "One-Step Region OCR & Copy");
+        case BuiltinCommand::CaptureRegionTranslate:
+            return localizeGestureActionText("框选区域一步原位译图", "框選區域一步原位譯圖", "Region OCR & Translate");
+        case BuiltinCommand::TakeScreenshot:
+            return localizeGestureActionText("区域截图", "區域截圖", "Take Screenshot");
+        case BuiltinCommand::StartRecording:
+            return localizeGestureActionText("屏幕录制", "螢幕錄製", "Screen Record");
+        default:
+            return builtinCommandToString(cmd);
+    }
 }
 
 // ── GestureAction::execute ───────────────────────────────────────────────────
@@ -1388,8 +1541,16 @@ GestureAction GestureAction::fromJson(const nlohmann::json& j) {
             break;
         case ActionType::BuiltinCommand: {
             int rawCmd = 0;
-            if (j.contains("builtinCmd") && j["builtinCmd"].is_number_integer()) {
-                rawCmd = j["builtinCmd"].get<int>();
+            if (j.contains("builtinCmd")) {
+                const auto& cmdField = j["builtinCmd"];
+                if (cmdField.is_number_integer()) {
+                    rawCmd = cmdField.get<int>();
+                } else if (cmdField.is_string()) {
+                    BuiltinCommand parsedCmd = BuiltinCommand::CloseWindow;
+                    if (tryParseBuiltinCommandString(cmdField.get<std::string>(), parsedCmd)) {
+                        rawCmd = static_cast<int>(parsedCmd);
+                    }
+                }
             }
             rawCmd = std::clamp(
                 rawCmd,

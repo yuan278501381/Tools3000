@@ -392,8 +392,13 @@ try {
         throw "[4/5] 录屏选区覆盖层未能唤起！"
     }
 
+    # 同步屏障：先用 WM_NULL 等待 CaptureOverlay::show() 彻底返回消息循环，
+    # 随后用 PostMessageW 按严格 FIFO 在 WM_LBUTTONUP 之后投递工具栏调用，
+    # 彻底杜绝 Win32 SendMessageW 抢跑越过尚未出队的 PostMessageW(WM_LBUTTONUP) 竞态。
+    [void][NativeKeycastHarness]::SendMessageW($capOv, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 60
     [NativeKeycastHarness]::DragClientMouse($capOv, 300, 220, 780, 540)
-    [void][NativeKeycastHarness]::SendMessageW($capOv, [NativeKeycastHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
+    [void][NativeKeycastHarness]::PostMessageW($capOv, [NativeKeycastHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
     $recReady = $false
     for ($wi = 0; $wi -lt 120; $wi++) {
         $readyLog = Get-LogContentSafe $HarnessLogFile

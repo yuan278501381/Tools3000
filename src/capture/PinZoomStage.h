@@ -77,6 +77,7 @@ struct PinZoomStageFrameParams {
     float dpiScale = 1.0f;
     bool focused = true;
     bool clickThrough = false;
+    bool showBorder = true;
     bool showShadow = true;
     int groupId = 0;
     HWND ownerHwnd = nullptr;
@@ -641,7 +642,8 @@ public:
 
         auto drawPinBorder = [&](float borderAlphaMul) {
             if (!m_sharedBrush) return;
-            if (frame.focused) {
+            if (!frame.showBorder && !frame.clickThrough) return;
+            if (frame.focused && frame.showBorder) {
                 const auto themeRgb = FloatingGlassBar::effectiveAccentRGB();
                 D2D1_COLOR_F focusCol = (frame.groupId >= PinGroupConstants::kMinGroupId)
                     ? PinGroupPalette::accentColor(frame.groupId, 0.96f)
@@ -720,15 +722,17 @@ public:
             drawPinBorder(opacity);
         }
 
-        // 3. 底部居中轻量化黑曜石百分比微晶胶囊（与原 PinWindowRender 风格与定位 1:1 衔接）
+        // 3. 底部居中微晶 HUD 胶囊（与原 PinWindowRender 复用同一 FloatingGlassBar::resolveHudPalette、
+        //    26px 高度、22px 边距与配色令牌，消除舞台退场交接时的明暗/尺寸跳变，#393）
         if (!frame.badgeText.empty() && drawW >= 44.0f && drawH >= 24.0f &&
             ensureBadgeTextFormat(dpiScale) && m_badgeTextFormat && m_sharedBrush) {
+            const auto hudPal = FloatingGlassBar::resolveHudPalette();
             const float textW = estimateBadgeTextWidth(frame.badgeText, dpiScale);
-            const float pillH = (std::min)(drawH - 4.0f, 24.0f * dpiScale);
+            const float pillH = (std::min)(drawH - 4.0f, 26.0f * dpiScale);
             const float pillW = std::clamp(
-                textW + 20.0f * dpiScale,
-                42.0f * dpiScale,
-                (std::max)(42.0f * dpiScale, drawW - 8.0f));
+                textW + 22.0f * dpiScale,
+                44.0f * dpiScale,
+                (std::max)(44.0f * dpiScale, drawW - 8.0f));
             const float pillLeft = localLeft + (drawW - pillW) * 0.5f;
             const float preferCenterY = localBottom - 20.0f * dpiScale;
             const float pillTop = std::clamp(
@@ -739,19 +743,26 @@ public:
                 pillLeft, pillTop, pillLeft + pillW, pillTop + pillH);
             const float pillR = pillH * 0.5f;
 
-            // 外轮廓暗环 + 黑曜石底色 + 微晶内高光环 + 清晰百分比文字（全部复用单支画笔，0 分配）
-            m_sharedBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.52f * opacity));
+            // 外轮廓微影 + 同源 HUD 底色 + 微晶边界描边 + 同源主文字色（全部复用单支画笔，0 分配）
+            const D2D1_COLOR_F shadowCol = hudPal.isDark
+                ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.44f * opacity)
+                : D2D1::ColorF(10.0f / 255.0f, 18.0f / 255.0f, 34.0f / 255.0f, 0.22f * opacity);
+            m_sharedBrush->SetColor(shadowCol);
             m_d2dContext->FillRoundedRectangle(
                 D2D1::RoundedRect(
                     D2D1::RectF(pillRect.left - 0.6f, pillRect.top + 0.6f,
-                                pillRect.right + 0.6f, pillRect.bottom + 1.6f),
+                                pillRect.right + 0.6f, pillRect.bottom + 1.8f),
                     pillR + 0.6f, pillR + 0.6f),
                 m_sharedBrush.Get());
 
-            m_sharedBrush->SetColor(D2D1::ColorF(18.0f / 255.0f, 20.0f / 255.0f, 26.0f / 255.0f, 0.94f * opacity));
+            auto bgCol = hudPal.panelBg;
+            bgCol.a = (std::min)(1.0f, bgCol.a * opacity);
+            m_sharedBrush->SetColor(bgCol);
             m_d2dContext->FillRoundedRectangle(D2D1::RoundedRect(pillRect, pillR, pillR), m_sharedBrush.Get());
 
-            m_sharedBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f * opacity));
+            auto borderCol = hudPal.panelBorder;
+            borderCol.a = (std::min)(1.0f, borderCol.a * opacity);
+            m_sharedBrush->SetColor(borderCol);
             m_d2dContext->DrawRoundedRectangle(
                 D2D1::RoundedRect(
                     D2D1::RectF(pillRect.left + 0.5f, pillRect.top + 0.5f,
@@ -759,7 +770,9 @@ public:
                     (std::max)(1.0f, pillR - 0.5f), (std::max)(1.0f, pillR - 0.5f)),
                 m_sharedBrush.Get(), 1.0f);
 
-            m_sharedBrush->SetColor(D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 0.98f * opacity));
+            auto txtCol = hudPal.textPrimary;
+            txtCol.a = (std::min)(1.0f, txtCol.a * opacity);
+            m_sharedBrush->SetColor(txtCol);
             m_d2dContext->DrawTextW(
                 frame.badgeText.c_str(),
                 static_cast<UINT32>(frame.badgeText.size()),

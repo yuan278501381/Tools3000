@@ -36,10 +36,20 @@ enum class FullscreenPolicyMode {
     Off = 3          ///< 关闭自动避让：全屏时不自动停用任何功能
 };
 
+/// 全屏/游戏场景分类结构化诊断快照（全链路可观测排障与回归单测单一事实源，仅保留脱敏进程文件名）
+struct FullscreenSceneDiagnostics {
+    FullscreenScene scene = FullscreenScene::None;
+    bool isFullscreen = false;
+    const char* reason = "none"; ///< 规则命中标识（纯 ASCII 静态字面量，如 explicit_game_proc / game_library_path / launcher_or_utility）
+    std::string processName;     ///< 仅可执行文件名（已脱敏，不含目录全路径）
+    std::string className;       ///< 窗口类名 (UTF-8)
+};
+
 class TOOLS3000CORE_API WinUtils {
 public:
     using FullscreenScene = tools3000::core::FullscreenScene;
     using FullscreenPolicyMode = tools3000::core::FullscreenPolicyMode;
+    using FullscreenSceneDiagnostics = tools3000::core::FullscreenSceneDiagnostics;
 
     /// 获取当前可执行文件完整路径（动态扩容支持超 MAX_PATH 长路径）
     static std::filesystem::path getExePath();
@@ -336,14 +346,30 @@ public:
                                           std::wstring_view className,
                                           std::wstring_view exePath = L"") noexcept;
 
+    /// 将全屏场景枚举序列化为可读 ASCII 字符串（用于可观测日志与排障）
+    static const char* fullscreenSceneToString(FullscreenScene scene) noexcept;
+
     /// 智能识别全屏窗口所属场景分类（纯函数，支持单元测试无窗口直接验证）
     static FullscreenScene classifyFullscreenScene(bool isFullscreen,
                                                    std::wstring_view processName,
                                                    std::wstring_view className,
                                                    std::wstring_view exePath = L"") noexcept;
 
+    /// 智能识别全屏窗口所属场景并返回结构化命中原因（纯函数，脱敏仅保留文件名，支持离线单测）
+    static FullscreenSceneDiagnostics diagnoseFullscreenScene(bool isFullscreen,
+                                                              std::wstring_view processName,
+                                                              std::wstring_view className,
+                                                              std::wstring_view exePath = L"");
+
     /// 智能识别指定窗口句柄所属场景分类（综合全屏几何检测、进程名、窗口类名、安装路径及已知电竞游戏前台活动态）
     static FullscreenScene classifyWindowScene(HWND hwnd);
+
+    /// 智能识别指定窗口句柄所属场景并返回结构化命中原因（供 [FullscreenHotkey] 可观测日志与排障使用）
+    static FullscreenSceneDiagnostics diagnoseWindowScene(HWND hwnd);
+
+    /// 获取最近一次由 classifyWindowScene / diagnoseWindowScene 缓存的轻量诊断快照（零重复 Win32 探测开销）
+    static FullscreenSceneDiagnostics getLastWindowSceneDiagnostics(HWND expectedHwnd = nullptr,
+                                                                    uint64_t maxAgeMs = 500);
 
     /// 判定在指定场景与策略模式下是否应当挂起/临时卸载全局热键（如让出 Dota 2 的 F1 选英雄键）
     static bool shouldSuspendHotkeysForScene(FullscreenScene scene, FullscreenPolicyMode mode) noexcept;

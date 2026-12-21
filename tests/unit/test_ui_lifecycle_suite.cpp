@@ -21,6 +21,7 @@
 #include "ui/QuickTranslateZhConvertHelper.h"
 #include "ui/InPlaceTextReplacer.h"
 #include "ui/NativeSuperPanelHost.h"
+#include "ui/QuickRegionMarqueeOverlay.h"
 #include "ui/NativeUiHostClient.h"
 #include "ui/UiEnginePolicy.h"
 #include "ui/TodoReminderService.h"
@@ -100,4 +101,537 @@ TEST(UiThreadJoinTest, PumpsCrossThreadSentMessagesDuringShutdown) {
     tools3000::core::joinWorkerWhilePumpingSentMessages(worker);
     EXPECT_TRUE(sendCompleted.load(std::memory_order_acquire));
     DestroyWindow(window);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 动作流 2.0 强类型积木、持久化往返与轻量透明直框状态机防回退单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(WorkflowV2TypedStepsTest, TextAndDevStepsTransformDeterministically) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& engine = ActionPipelineEngine::instance();
+
+    auto runSingle = [&](const std::string& step, const std::string& input,
+                         const std::string& pattern = {}, const std::string& replacement = {}) {
+        WorkflowDefinition wf;
+        wf.id = "workflow.test_v2";
+        wf.name = "V2 Test";
+        wf.steps = {step};
+        wf.stepPattern = pattern;
+        wf.stepReplacement = replacement;
+        return engine.runTextSteps(wf, input);
+    };
+
+    // 1. json_format & json_minify
+    {
+        const auto fmt = runSingle("json_format", R"({"b":2,"a":[1,true]})");
+        ASSERT_TRUE(fmt.success) << fmt.error;
+        EXPECT_NE(fmt.output.find("\n  "), std::string::npos);
+
+        const auto minRes = runSingle("json_minify", fmt.output);
+        ASSERT_TRUE(minRes.success) << minRes.error;
+        EXPECT_EQ(minRes.output, R"({"a":[1,true],"b":2})");
+
+        const auto badFmt = runSingle("json_format", "{not valid json");
+        EXPECT_FALSE(badFmt.success);
+        EXPECT_EQ(badFmt.error, "invalid_json");
+
+        const auto badMin = runSingle("json_minify", "");
+        EXPECT_FALSE(badMin.success);
+        EXPECT_EQ(badMin.error, "invalid_json");
+    }
+
+    // 2. dedupe_lines & sort_lines
+    {
+        const auto dedup = runSingle("dedupe_lines", "beta\r\nalpha\r\nbeta\r\ngamma\r\nalpha");
+        ASSERT_TRUE(dedup.success) << dedup.error;
+        EXPECT_EQ(dedup.output, "beta\nalpha\ngamma");
+
+        const auto sorted = runSingle("sort_lines", "cherry\r\napple\r\nbanana\r\n");
+        ASSERT_TRUE(sorted.success) << sorted.error;
+        EXPECT_EQ(sorted.output, "apple\nbanana\ncherry");
+    }
+
+    // 3. strip_markdown (含 HTML 标签、实体与代码标识符下划线保护)
+    {
+        const std::string md =
+            "# Title Heading\n"
+            "> Quoted **bold** and *italic* with `my_var_name` and [Docs](https://example.com)\n"
+            "- [x] Task item &amp; <span>HTML &lt;tag&gt;</span>\n"
+            "---\n"
+            "```cpp\n"
+            "int x = 1;\n"
+            "```\n";
+        const auto stripped = runSingle("strip_markdown", md);
+        ASSERT_TRUE(stripped.success) << stripped.error;
+        EXPECT_NE(stripped.output.find("Title Heading"), std::string::npos);
+        EXPECT_NE(stripped.output.find("Quoted bold and italic with my_var_name and Docs"), std::string::npos);
+        EXPECT_NE(stripped.output.find("Task item & HTML <tag>"), std::string::npos);
+        EXPECT_NE(stripped.output.find("int x = 1;"), std::string::npos);
+        EXPECT_EQ(stripped.output.find("**"), std::string::npos);
+        EXPECT_EQ(stripped.output.find("<span>"), std::string::npos);
+        EXPECT_EQ(stripped.output.find("```"), std::string::npos);
+    }
+
+    // 4. timestamp_convert (10 位秒级 & 13 位毫秒级双向往返)
+    {
+        const auto toDate10 = runSingle("timestamp_convert", "1700000000");
+        ASSERT_TRUE(toDate10.success) << toDate10.error;
+        ASSERT_EQ(toDate10.output.size(), 19u);
+        const auto back10 = runSingle("timestamp_convert", toDate10.output);
+        ASSERT_TRUE(back10.success) << back10.error;
+        EXPECT_EQ(back10.output, "1700000000");
+
+        const auto toDate13 = runSingle("timestamp_convert", "1700000000456");
+        ASSERT_TRUE(toDate13.success) << toDate13.error;
+        EXPECT_NE(toDate13.output.find(".456"), std::string::npos);
+        const auto back13 = runSingle("timestamp_convert", toDate13.output);
+        ASSERT_TRUE(back13.success) << back13.error;
+        EXPECT_EQ(back13.output, "1700000000456");
+
+        const auto badTs = runSingle("timestamp_convert", "not_a_timestamp");
+        EXPECT_FALSE(badTs.success);
+        EXPECT_EQ(badTs.error, "invalid_timestamp");
+    }
+
+    // 5. word_count
+    {
+        const auto wc = runSingle("word_count", "hello world\n你好世界");
+        ASSERT_TRUE(wc.success) << wc.error;
+        EXPECT_NE(wc.output.find("Words: 6"), std::string::npos);
+        EXPECT_NE(wc.output.find("Lines: 2"), std::string::npos);
+    }
+
+    // 6. normalize_punctuation (中英文双语自适应 + 小数/时间保护)
+    {
+        const auto zhNorm = runSingle("normalize_punctuation", "你好, 世界! 版本 3.14 在 12:30 发布(测试).");
+        ASSERT_TRUE(zhNorm.success) << zhNorm.error;
+        EXPECT_NE(zhNorm.output.find("你好，世界！"), std::string::npos);
+        EXPECT_NE(zhNorm.output.find("3.14"), std::string::npos);
+        EXPECT_NE(zhNorm.output.find("12:30"), std::string::npos);
+        EXPECT_NE(zhNorm.output.find("（测试）。"), std::string::npos);
+
+        const auto enNorm = runSingle("normalize_punctuation", "Hello，world！This   is（test）。");
+        ASSERT_TRUE(enNorm.success) << enNorm.error;
+        EXPECT_EQ(enNorm.output, "Hello, world! This is(test).");
+    }
+
+    // 7. regex_replace (捕获组替换 + 异常安全捕获)
+    {
+        const auto okRe = runSingle("regex_replace", "order-123, order-456", R"(order-(\d+))", "ID#$1");
+        ASSERT_TRUE(okRe.success) << okRe.error;
+        EXPECT_EQ(okRe.output, "ID#123, ID#456");
+
+        const auto emptyRe = runSingle("regex_replace", "abc", "", "x");
+        EXPECT_FALSE(emptyRe.success);
+        EXPECT_EQ(emptyRe.error, "regex_pattern_empty");
+
+        const auto invalidRe = runSingle("regex_replace", "abc", "[unclosed", "x");
+        EXPECT_FALSE(invalidRe.success);
+        EXPECT_NE(invalidRe.error.find("regex_error"), std::string::npos);
+    }
+
+    // 8. wrap_template (自定义模板与默认代码块)
+    {
+        const auto defaultWrap = runSingle("wrap_template", "print(42)");
+        ASSERT_TRUE(defaultWrap.success) << defaultWrap.error;
+        EXPECT_EQ(defaultWrap.output, "```\nprint(42)\n```");
+
+        const auto customWrap = runSingle("wrap_template", "Tools3000", "", "[{{text}}] => {{text}}");
+        ASSERT_TRUE(customWrap.success) << customWrap.error;
+        EXPECT_EQ(customWrap.output, "[Tools3000] => Tools3000");
+    }
+}
+
+TEST(WorkflowV2TypedStepsTest, FileStepsExtractNormalizeAndHashWithNistVectors) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+    using tools3000::core::WinUtils;
+
+    std::error_code ec;
+    const auto tmpDir = std::filesystem::temp_directory_path(ec) /
+                        (L"t3k_wf_v2_file_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+                         std::to_wstring(GetTickCount64()));
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+    struct ScopedDirCleanup {
+        std::filesystem::path dir;
+        ~ScopedDirCleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(dir, e);
+        }
+    } cleanup{tmpDir};
+
+    const auto fileAbc = tmpDir / L"sample_abc.txt";
+    const auto fileEmpty = tmpDir / L"empty.bin";
+    {
+        std::ofstream ofs(fileAbc, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.is_open());
+        ofs.write("abc", 3);
+    }
+    {
+        std::ofstream ofs(fileEmpty, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.is_open());
+    }
+
+    const std::string pathAbcUtf8 = WinUtils::pathToUtf8(fileAbc);
+    const std::string pathEmptyUtf8 = WinUtils::pathToUtf8(fileEmpty);
+    const std::string multiPaths = "\"" + pathAbcUtf8 + "\"\r\n\r\n" + pathEmptyUtf8;
+
+    auto& engine = ActionPipelineEngine::instance();
+    WorkflowDefinition wf;
+    wf.id = "workflow.file_v2";
+    wf.name = "File V2";
+    wf.inputSource = "selected_files";
+
+    // file_extract_paths
+    wf.steps = {"file_extract_paths"};
+    const auto pathsRes = engine.runTextSteps(wf, multiPaths);
+    ASSERT_TRUE(pathsRes.success) << pathsRes.error;
+    EXPECT_EQ(pathsRes.output, pathAbcUtf8 + "\n" + pathEmptyUtf8);
+
+    // file_extract_names
+    wf.steps = {"file_extract_names"};
+    const auto namesRes = engine.runTextSteps(wf, multiPaths);
+    ASSERT_TRUE(namesRes.success) << namesRes.error;
+    EXPECT_EQ(namesRes.output, "sample_abc.txt\nempty.bin");
+
+    // file_sha256 (NIST FIPS 180-4 向量: "abc" 与 "")
+    wf.steps = {"file_sha256"};
+    const auto shaSingle = engine.runTextSteps(wf, pathAbcUtf8);
+    ASSERT_TRUE(shaSingle.success) << shaSingle.error;
+    EXPECT_EQ(shaSingle.output, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    const auto shaMulti = engine.runTextSteps(wf, multiPaths);
+    ASSERT_TRUE(shaMulti.success) << shaMulti.error;
+    EXPECT_EQ(
+        shaMulti.output,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  sample_abc.txt\n"
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  empty.bin");
+
+    // file_md5 (RFC 1321 向量: "abc" 与 "")
+    wf.steps = {"file_md5"};
+    const auto md5Single = engine.runTextSteps(wf, pathAbcUtf8);
+    ASSERT_TRUE(md5Single.success) << md5Single.error;
+    EXPECT_EQ(md5Single.output, "900150983cd24fb0d6963f7d28e17f72");
+
+    const auto md5Multi = engine.runTextSteps(wf, multiPaths);
+    ASSERT_TRUE(md5Multi.success) << md5Multi.error;
+    EXPECT_EQ(
+        md5Multi.output,
+        "900150983cd24fb0d6963f7d28e17f72  sample_abc.txt\n"
+        "d41d8cd98f00b204e9800998ecf8427e  empty.bin");
+
+    // 不存在路径返回明确错误码
+    const auto missingRes = engine.runTextSteps(wf, WinUtils::pathToUtf8(tmpDir / L"does_not_exist.dat"));
+    EXPECT_FALSE(missingRes.success);
+    EXPECT_EQ(missingRes.error, "file_not_found_or_unreadable");
+}
+
+TEST(WorkflowV2TypedStepsTest, JsonRoundTripPersistenceAndCapabilitiesCatalog) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. normalizeMouseDragTrigger 规范化与非法值拒绝
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("  Alt + Right "), "alt+right");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("CTRL+RIGHT"), "ctrl+right");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("shift+right"), "shift+right");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("Alt+Ctrl+Left"), "ctrl+alt+left");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("X1"), "x1");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("mouse5"), "x2");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger(""), "");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("left"), "");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("right"), "");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("win+right"), "");
+
+    // 2. WorkflowDefinition 2.0 JSON 序列化往返 + 旧版 JSON 100% 向后兼容
+    WorkflowDefinition wf;
+    wf.id = "workflow.v2_roundtrip_test";
+    wf.name = "V2 Region Flow";
+    wf.description = "Region OCR -> regex -> wrap";
+    wf.inputSource = "region_capture";
+    wf.steps = {"ocr_extract", "clean_newlines", "regex_replace", "wrap_template"};
+    wf.outputAction = "open_translator";
+    wf.targetLang = "en";
+    wf.mouseDragTrigger = "Alt+Right";
+    wf.stepPattern = R"(\s+)";
+    wf.stepReplacement = "```text\n{{text}}\n```";
+
+    const auto serialized = ActionPipelineEngine::workflowToJson(wf);
+    EXPECT_EQ(serialized.value("mouseDragTrigger", ""), "alt+right");
+    EXPECT_EQ(serialized.value("stepPattern", ""), R"(\s+)");
+    EXPECT_EQ(serialized.value("stepReplacement", ""), "```text\n{{text}}\n```");
+
+    const auto restored = ActionPipelineEngine::workflowFromJson(serialized);
+    EXPECT_EQ(restored.id, wf.id);
+    EXPECT_EQ(restored.steps, wf.steps);
+    EXPECT_EQ(restored.outputAction, "open_translator");
+    EXPECT_EQ(restored.mouseDragTrigger, "alt+right");
+    EXPECT_EQ(restored.stepPattern, wf.stepPattern);
+    EXPECT_EQ(restored.stepReplacement, wf.stepReplacement);
+
+    const nlohmann::json legacyObj = {
+        {"id", "workflow.legacy_v1"},
+        {"name", "Legacy V1"},
+        {"input", "selected_text"},
+        {"steps", {"trim_text"}},
+        {"output", "copy_clipboard"},
+    };
+    const auto legacyRestored = ActionPipelineEngine::workflowFromJson(legacyObj);
+    EXPECT_EQ(legacyRestored.mouseDragTrigger, "");
+    EXPECT_EQ(legacyRestored.stepPattern, "");
+    EXPECT_EQ(legacyRestored.stepReplacement, "");
+
+    // 3. saveUserWorkflow 整节持久化落盘与重读往返（使用隔离临时配置目录，验证字段更新与清空不留残留）
+    {
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        const auto prevCfgPath = cfg.configFilePath();
+        std::error_code ec;
+        const auto cfgTmpDir = std::filesystem::temp_directory_path(ec) /
+                               (L"t3k_wf_v2_cfg_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+                                std::to_wstring(GetTickCount64()));
+        std::filesystem::remove_all(cfgTmpDir, ec);
+        std::filesystem::create_directories(cfgTmpDir, ec);
+        ASSERT_TRUE(cfg.initialize(cfgTmpDir));
+        struct ScopedConfigRestore {
+            std::filesystem::path prevPath;
+            std::filesystem::path tmpDir;
+            ~ScopedConfigRestore() {
+                if (!prevPath.empty()) {
+                    (void)tools3000::core::ConfigManager::instance().initialize(prevPath.parent_path());
+                } else {
+                    tools3000::core::ConfigManager::instance().shutdown();
+                }
+                std::error_code rmEc;
+                std::filesystem::remove_all(tmpDir, rmEc);
+            }
+        } cfgGuard{prevCfgPath, cfgTmpDir};
+
+        std::string err;
+        ASSERT_TRUE(engine.saveUserWorkflow(wf, err)) << err;
+        ASSERT_TRUE(cfg.flush());
+        ASSERT_TRUE(cfg.initialize(cfgTmpDir));
+        WorkflowDefinition loaded;
+        ASSERT_TRUE(engine.findWorkflowById(wf.id, loaded));
+        EXPECT_EQ(loaded.mouseDragTrigger, "alt+right");
+        EXPECT_EQ(loaded.stepPattern, R"(\s+)");
+        EXPECT_EQ(loaded.stepReplacement, "```text\n{{text}}\n```");
+
+        wf.mouseDragTrigger.clear();
+        wf.stepPattern.clear();
+        wf.stepReplacement.clear();
+        ASSERT_TRUE(engine.saveUserWorkflow(wf, err)) << err;
+        ASSERT_TRUE(cfg.flush());
+        ASSERT_TRUE(cfg.initialize(cfgTmpDir));
+        ASSERT_TRUE(engine.findWorkflowById(wf.id, loaded));
+        EXPECT_TRUE(loaded.mouseDragTrigger.empty());
+        EXPECT_TRUE(loaded.stepPattern.empty());
+        EXPECT_TRUE(loaded.stepReplacement.empty());
+        EXPECT_TRUE(engine.deleteUserWorkflow(wf.id));
+        EXPECT_FALSE(engine.findWorkflowById(wf.id, loaded));
+    }
+
+    // 4. getCapabilitiesJson 返回完整强类型清单与 mouseDragTriggers
+    const auto caps = engine.getCapabilitiesJson();
+    ASSERT_TRUE(caps.is_object());
+    ASSERT_TRUE(caps.contains("steps") && caps["steps"].is_array());
+    ASSERT_TRUE(caps.contains("outputs") && caps["outputs"].is_array());
+    ASSERT_TRUE(caps.contains("mouseDragTriggers") && caps["mouseDragTriggers"].is_array());
+
+    auto hasStepWithTypes = [&](const char* id, const char* inType, const char* outType) {
+        for (const auto& s : caps["steps"]) {
+            if (s.value("id", "") == id &&
+                s.value("inputType", "") == inType &&
+                s.value("outputType", "") == outType) {
+                return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_TRUE(hasStepWithTypes("json_format", "text", "text"));
+    EXPECT_TRUE(hasStepWithTypes("regex_replace", "text", "text"));
+    EXPECT_TRUE(hasStepWithTypes("file_sha256", "files", "text"));
+    EXPECT_TRUE(hasStepWithTypes("file_md5", "files", "text"));
+    EXPECT_TRUE(hasStepWithTypes("ocr_extract", "image", "text"));
+    EXPECT_TRUE(hasStepWithTypes("ocr_vlm", "image", "text"));
+    EXPECT_TRUE(hasStepWithTypes("image_translate", "image", "image"));
+    EXPECT_TRUE(hasStepWithTypes("qr_decode", "image", "text"));
+    EXPECT_TRUE(hasStepWithTypes("image_copy", "image", "image"));
+    EXPECT_TRUE(hasStepWithTypes("image_save", "image", "image"));
+
+    auto hasOutput = [&](const char* id) {
+        for (const auto& o : caps["outputs"]) {
+            if (o.value("id", "") == id) return true;
+        }
+        return false;
+    };
+    EXPECT_TRUE(hasOutput("save_file"));
+    EXPECT_TRUE(hasOutput("open_translator"));
+    EXPECT_TRUE(hasOutput("silent"));
+
+    const auto triggers = caps["mouseDragTriggers"].get<std::vector<std::string>>();
+    EXPECT_EQ(triggers.size(), 7u);
+    for (const char* t : {"", "alt+right", "ctrl+right", "shift+right", "ctrl+alt+left", "x1", "x2"}) {
+        EXPECT_NE(std::find(triggers.begin(), triggers.end(), t), triggers.end());
+    }
+}
+
+TEST(RegionDragTriggerMachineTest, ParseMouseDragTriggerCoversAllValidAndRejectsInvalid) {
+    using tools3000::ui::MouseDragButton;
+    using tools3000::ui::ParsedMouseDragTrigger;
+    using tools3000::ui::parseMouseDragTrigger;
+
+    EXPECT_EQ(parseMouseDragTrigger("alt+right"), (ParsedMouseDragTrigger{false, true, false, MouseDragButton::Right}));
+    EXPECT_EQ(parseMouseDragTrigger("  ALT + RIGHT "), (ParsedMouseDragTrigger{false, true, false, MouseDragButton::Right}));
+    EXPECT_EQ(parseMouseDragTrigger("ctrl+right"), (ParsedMouseDragTrigger{true, false, false, MouseDragButton::Right}));
+    EXPECT_EQ(parseMouseDragTrigger("shift+right"), (ParsedMouseDragTrigger{false, false, true, MouseDragButton::Right}));
+    EXPECT_EQ(parseMouseDragTrigger("ctrl+alt+left"), (ParsedMouseDragTrigger{true, true, false, MouseDragButton::Left}));
+    EXPECT_EQ(parseMouseDragTrigger("alt+ctrl+left"), (ParsedMouseDragTrigger{true, true, false, MouseDragButton::Left}));
+    EXPECT_EQ(parseMouseDragTrigger("x1"), (ParsedMouseDragTrigger{false, false, false, MouseDragButton::X1}));
+    EXPECT_EQ(parseMouseDragTrigger("x2"), (ParsedMouseDragTrigger{false, false, false, MouseDragButton::X2}));
+
+    for (const char* invalid : {"", "none", "left", "right", "alt+left", "ctrl+left", "win+right", "middle", "foo+bar"}) {
+        EXPECT_FALSE(parseMouseDragTrigger(invalid).isValid()) << "should reject: " << invalid;
+    }
+}
+
+TEST(RegionDragTriggerMachineTest, DeadzonePassthroughDragActivationEscCancelAndExactCommitRect) {
+    using tools3000::ui::MouseDragButton;
+    using tools3000::ui::RegionDragAction;
+    using tools3000::ui::RegionDragModifierSnapshot;
+    using tools3000::ui::RegionDragRule;
+    using tools3000::ui::RegionDragState;
+    using tools3000::ui::RegionDragTriggerMachine;
+    using tools3000::ui::parseMouseDragTrigger;
+
+    RegionDragTriggerMachine machine;
+    RegionDragRule ruleAltRight{};
+    ruleAltRight.workflowId = "preset.capture_translate";
+    ruleAltRight.displayName = "Region Translate";
+    ruleAltRight.triggerSpec = "alt+right";
+    ruleAltRight.parsed = parseMouseDragTrigger("alt+right");
+
+    RegionDragRule ruleX1{};
+    ruleX1.workflowId = "preset.capture_ocr_copy";
+    ruleX1.displayName = "Region OCR";
+    ruleX1.triggerSpec = "x1";
+    ruleX1.parsed = parseMouseDragTrigger("x1");
+
+    machine.setRules({ruleAltRight, ruleX1});
+    ASSERT_TRUE(machine.hasRules());
+    EXPECT_EQ(machine.state(), RegionDragState::Idle);
+
+    // 1. 普通右键无修饰键不拦截（保持 Idle）
+    {
+        const auto res = machine.onMouseEvent(WM_RBUTTONDOWN, POINT{100, 100}, 0, {false, false, false}, 1.0f);
+        EXPECT_EQ(res.action, RegionDragAction::None);
+        EXPECT_FALSE(res.consumeEvent);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 2. Alt+右键按下进入 Armed，位移 < 12px 松手返回 PassthroughClick 不误触
+    {
+        const RegionDragModifierSnapshot altOnly{false, true, false};
+        const auto down = machine.onMouseEvent(WM_RBUTTONDOWN, POINT{200, 200}, 0, altOnly, 1.0f);
+        EXPECT_EQ(down.action, RegionDragAction::ConsumedSilent);
+        EXPECT_TRUE(down.consumeEvent);
+        EXPECT_EQ(machine.state(), RegionDragState::Armed);
+
+        // 位移 (8, 7) => dist = 10.63px < 12px
+        const auto moveSmall = machine.onMouseEvent(WM_MOUSEMOVE, POINT{208, 207}, 0, altOnly, 1.0f);
+        EXPECT_EQ(moveSmall.action, RegionDragAction::None);
+        EXPECT_EQ(machine.state(), RegionDragState::Armed);
+
+        const auto upSmall = machine.onMouseEvent(WM_RBUTTONUP, POINT{208, 207}, 0, altOnly, 1.0f);
+        EXPECT_EQ(upSmall.action, RegionDragAction::PassthroughClick);
+        EXPECT_EQ(upSmall.passthroughButton, MouseDragButton::Right);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 3. 200% 高 DPI 下死区缩放为 24px：20px 仍透传，24px 激活拖拽
+    {
+        const RegionDragModifierSnapshot altOnly{false, true, false};
+        (void)machine.onMouseEvent(WM_RBUTTONDOWN, POINT{100, 100}, 0, altOnly, 2.0f);
+        const auto move20 = machine.onMouseEvent(WM_MOUSEMOVE, POINT{120, 100}, 0, altOnly, 2.0f);
+        EXPECT_EQ(move20.action, RegionDragAction::None);
+        EXPECT_EQ(machine.state(), RegionDragState::Armed);
+
+        const auto move24 = machine.onMouseEvent(WM_MOUSEMOVE, POINT{124, 100}, 0, altOnly, 2.0f);
+        EXPECT_EQ(move24.action, RegionDragAction::StartVisual);
+        EXPECT_EQ(machine.state(), RegionDragState::Dragging);
+
+        // 按 Esc 立即取消并复位 Idle
+        const auto cancelled = machine.onCancelKey();
+        EXPECT_EQ(cancelled.action, RegionDragAction::CancelVisual);
+        EXPECT_TRUE(cancelled.consumeEvent);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 4. 拖拽 >= 12px 反向向左上拉框松手，产出精确规范化 RECT 与绑定 workflowId
+    {
+        const RegionDragModifierSnapshot altOnly{false, true, false};
+        (void)machine.onMouseEvent(WM_RBUTTONDOWN, POINT{500, 420}, 0, altOnly, 1.0f);
+        const auto start = machine.onMouseEvent(WM_MOUSEMOVE, POINT{480, 400}, 0, altOnly, 1.0f);
+        EXPECT_EQ(start.action, RegionDragAction::StartVisual);
+        EXPECT_EQ(start.workflowId, "preset.capture_translate");
+        EXPECT_EQ(machine.state(), RegionDragState::Dragging);
+
+        const auto upd = machine.onMouseEvent(WM_MOUSEMOVE, POINT{180, 160}, 0, altOnly, 1.0f);
+        EXPECT_EQ(upd.action, RegionDragAction::UpdateVisual);
+        EXPECT_EQ(upd.regionRect.left, 180);
+        EXPECT_EQ(upd.regionRect.top, 160);
+        EXPECT_EQ(upd.regionRect.right, 500);
+        EXPECT_EQ(upd.regionRect.bottom, 420);
+
+        const auto commit = machine.onMouseEvent(WM_RBUTTONUP, POINT{180, 160}, 0, altOnly, 1.0f);
+        EXPECT_EQ(commit.action, RegionDragAction::CommitRegion);
+        EXPECT_TRUE(commit.consumeEvent);
+        EXPECT_EQ(commit.workflowId, "preset.capture_translate");
+        EXPECT_EQ(commit.regionRect.left, 180);
+        EXPECT_EQ(commit.regionRect.top, 160);
+        EXPECT_EQ(commit.regionRect.right, 500);
+        EXPECT_EQ(commit.regionRect.bottom, 420);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 5. X1 侧键拖拽命中对应 workflowId；拖框中按左键立即取消
+    {
+        const DWORD x1Data = static_cast<DWORD>(XBUTTON1) << 16;
+        const RegionDragModifierSnapshot noMods{false, false, false};
+        const auto down = machine.onMouseEvent(WM_XBUTTONDOWN, POINT{50, 60}, x1Data, noMods, 1.0f);
+        EXPECT_EQ(down.action, RegionDragAction::ConsumedSilent);
+        const auto start = machine.onMouseEvent(WM_MOUSEMOVE, POINT{150, 180}, 0, noMods, 1.0f);
+        EXPECT_EQ(start.action, RegionDragAction::StartVisual);
+        EXPECT_EQ(start.workflowId, "preset.capture_ocr_copy");
+
+        const auto cancelByOtherBtn = machine.onMouseEvent(WM_LBUTTONDOWN, POINT{150, 180}, 0, noMods, 1.0f);
+        EXPECT_EQ(cancelByOtherBtn.action, RegionDragAction::CancelVisual);
+        EXPECT_TRUE(cancelByOtherBtn.consumeEvent);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 6. 验证 MouseHook::setRegionDragInterceptor 槽位零开销挂接与测试注入直通
+    {
+        int hits = 0;
+        auto& hook = tools3000::core::MouseHook::instance();
+        hook.setPaused(false);
+        hook.setFullscreenSuspended(false);
+        hook.setRegionDragInterceptor([&hits](int, WPARAM wParam, const MSLLHOOKSTRUCT&) -> bool {
+            if (wParam == WM_RBUTTONDOWN) {
+                ++hits;
+                return true;
+            }
+            return false;
+        });
+        MSLLHOOKSTRUCT ev{};
+        ev.pt = POINT{10, 20};
+        EXPECT_TRUE(hook.injectRawEventForTesting(HC_ACTION, WM_RBUTTONDOWN, ev));
+        EXPECT_EQ(hits, 1);
+        hook.setRegionDragInterceptor(nullptr);
+        EXPECT_FALSE(hook.injectRawEventForTesting(HC_ACTION, WM_RBUTTONDOWN, ev));
+        EXPECT_EQ(hits, 1);
+    }
 }

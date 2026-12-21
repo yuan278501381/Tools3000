@@ -499,7 +499,9 @@ void PinWindow::render() {
                 if (!alreadySelected) {
                     const auto& hovBlk = m_ocrBlocks[static_cast<size_t>(m_hoveredBlockIndex)];
                     const auto& b = hovBlk.origBox;
-                    const bool explicitMode = m_textSelectionMode || ((GetKeyState(VK_MENU) & 0x8000) != 0);
+                    // 单纯按住 Alt 悬停贴图用于 Alt+滚轮精细缩放，仅在显式选字模式或已拖拽选字中才增强行高亮 (#393)
+                    const bool explicitMode =
+                        m_textSelectionMode || (m_isSelectingText && ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0));
 
                     if (hovBlk.alignedRowId >= 0) {
                         int rowMinX = b.x;
@@ -1706,10 +1708,12 @@ void PinWindow::render() {
         //   且 Z-Order 严格锚定在 ownerHwnd 紧下方，数学保证永不盖住右键菜单与外置工具栏）：
         //     * SoftGlow（默认方案 A）：静止态 360° 悬浮柔影 + 1px 淡主题/分组微光细边，聚焦/悬停点亮主题外发光；
         //     * VividGlow：静止态即带清晰柔和主题/分组外发光环，聚焦时进一步提亮加宽；
-        //     * ShadowOnly：全态零彩色边，仅呈现干净 360° 物理悬浮柔影。
-        const bool showPinBorder = isPinBorderEnabled();
-        const bool showPinShadow = m_showShadow;
+        //     * ShadowOnly：全态严格 0px 描边与 0px 外发光，仅呈现干净 360° 物理悬浮柔影；
+        //     * None（或单张关闭 m_showBorder）：0px 描边与 0px 外发光，若同时关闭阴影则隐藏外置光环实现 1:1 纯像素无缝拼贴 (#417)。
         const PinBorderStyle borderStyle = pinBorderStyle();
+        const bool showPinBorder = m_showBorder && (borderStyle != PinBorderStyle::None);
+        const bool showPinShadow = m_showShadow;
+        const bool hasBorderStrokeEffect = showPinBorder && (borderStyle != PinBorderStyle::ShadowOnly);
         const float scaledCardR = (m_cardCornerRadius > 0.5f)
             ? std::clamp(m_cardCornerRadius * m_scale, 3.0f, (std::max)(3.0f, (std::min)(size.width, size.height) * 0.5f))
             : 0.0f;
@@ -1717,7 +1721,8 @@ void PinWindow::render() {
         const bool hasGroup = (m_groupId >= PinGroupConstants::kMinGroupId);
         const bool isActiveHighlight = (m_focused || m_isHovering);
         const bool allowBorderChrome = !m_usePerPixelAlpha || isActiveHighlight || m_clickThrough;
-        if (allowBorderChrome && !m_zoomStageActive && !m_folded && (m_clickThrough || showPinBorder || showPinShadow)) {
+        if (allowBorderChrome && !m_zoomStageActive && !m_folded &&
+            (m_clickThrough || hasBorderStrokeEffect || showPinShadow)) {
             wantBorderChrome = true;
             borderChromeReq.dpiScale = curDpiScale;
             borderChromeReq.cornerRadiusPx = scaledCardR;
@@ -1729,7 +1734,7 @@ void PinWindow::render() {
                 ? PinGroupPalette::accentColor(m_groupId, 1.0f)
                 : D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 1.0f);
 
-            if (m_clickThrough && (!showPinBorder || !m_focused)) {
+            if (m_clickThrough && (!hasBorderStrokeEffect || !m_focused)) {
                 borderChromeReq.color = D2D1::ColorF(0.0f, 0.85f, 1.0f, 0.84f);
                 borderChromeReq.strokeWidthPx = 1.8f * curDpiScale;
                 borderChromeReq.glowPx = 6.0f * curDpiScale;
@@ -1737,7 +1742,7 @@ void PinWindow::render() {
                 borderChromeReq.shadowRadiusPx = 8.0f * curDpiScale;
                 borderChromeReq.shadowIntensity = pal.isDark ? 0.34f : 0.22f;
             } else if (!showPinBorder && showPinShadow) {
-                // #247: 边框关闭但独立阴影开启 -> 仅呈现纯净外扩投影，无边框描边与外发光
+                // #247 / #417: 边框关闭（或风格为 None）但独立阴影开启 -> 彻底 0px 描边与 0px 外发光，仅呈现纯净外扩投影
                 borderChromeReq.color = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
                 borderChromeReq.strokeWidthPx = 0.0f;
                 borderChromeReq.glowPx = 0.0f;
@@ -1747,10 +1752,9 @@ void PinWindow::render() {
                     ? (isActiveHighlight ? 0.48f : 0.42f)
                     : (isActiveHighlight ? 0.32f : 0.27f);
             } else if (borderStyle == PinBorderStyle::ShadowOnly) {
-                borderChromeReq.color = pal.isDark
-                    ? D2D1::ColorF(0.88f, 0.92f, 0.98f, isActiveHighlight ? 0.30f : 0.18f)
-                    : D2D1::ColorF(0.10f, 0.14f, 0.22f, isActiveHighlight ? 0.26f : 0.16f);
-                borderChromeReq.strokeWidthPx = 1.0f * curDpiScale;
+                // #417: ShadowOnly 严格 0px 描边、0px 外发光，仅呈现 360° 悬浮光学柔影
+                borderChromeReq.color = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+                borderChromeReq.strokeWidthPx = 0.0f;
                 borderChromeReq.glowPx = 0.0f;
                 borderChromeReq.glowIntensity = 0.0f;
                 borderChromeReq.shadowRadiusPx = (isActiveHighlight ? 11.0f : 9.5f) * curDpiScale;

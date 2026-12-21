@@ -89,6 +89,7 @@ enum class PinShortcutAction {
     ToggleFold,
     ToggleClickThrough,
     ToggleAlwaysOnTop,
+    ToggleBorderlessPure,
     PasteHistoryOrClipboard,
     SelectAllText,
     CopyAllText,

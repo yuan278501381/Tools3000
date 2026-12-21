@@ -19,6 +19,7 @@ pub(crate) fn format_update_error_message_with_detail(
         };
     }
     match err {
+        "signatureFetchFailed" => i18n::tr_zh_str("安装包已完整下载并保留，拉取官方签名文件时网络超时，请点击「重试下载」秒速补验（无需重新下载）。"),
         "checksumMismatch" => i18n::tr_zh_str("安装包 SHA-256 完整性校验未通过，出于安全已自动丢弃临时文件，请点击重试下载或前往 GitHub 手动获取。"),
         "downloadFailed" => i18n::tr_zh_str("安装包下载中断或网络超时，请检查网络连接后点击「重试下载」。"),
         "rateLimited" => i18n::tr_zh_str("GitHub 发布接口短时间请求频率受限，请稍候片刻再检查更新。"),
@@ -27,6 +28,7 @@ pub(crate) fn format_update_error_message_with_detail(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn format_update_error_message(upd_error_raw: &str) -> String {
     format_update_error_message_with_detail(upd_error_raw, "")
 }
@@ -1168,5 +1170,12 @@ mod tests {
 
         let chk_bad = format_update_error_message_with_detail("checksumMismatch", "");
         assert!(chk_bad.contains("SHA-256"));
+
+        let sig_fetch = format_update_error_message_with_detail(
+            "signatureFetchFailed",
+            "ed25519_sig_fetch_transient",
+        );
+        assert!(sig_fetch.contains("重试下载"));
+        assert!(!sig_fetch.contains("signatureFetchFailed"));
     }
 }

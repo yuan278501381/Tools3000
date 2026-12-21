@@ -846,7 +846,8 @@ std::optional<PooledPipeConnection> openFreshPipeConnection(
 // 辅助数据会在搜索窗 WebView 预热完成的瞬间被前端拉一遍，若允许它们拉起服务，
 // 用户从没按过搜索热键也会在开机时凭空多出几百 MB 的索引进程。
 std::optional<std::string> querySearchService(const std::string& query, DWORD& error,
-                                              bool autoStart = true, DWORD timeoutMs = 120000) {
+                                              bool autoStart = true, DWORD timeoutMs = 120000,
+                                              bool allowExternalDemandStart = false) {
     error = ERROR_SUCCESS;
     if (g_searchPipe.empty()) {
         error = ERROR_ACCESS_DENIED;
@@ -859,7 +860,7 @@ std::optional<std::string> querySearchService(const std::string& query, DWORD& e
         return std::nullopt;
     }
 
-    const bool mayStart = autoStart && g_searchWindowExplicitlyShown.load();
+    const bool mayStart = autoStart && (allowExternalDemandStart || g_searchWindowExplicitlyShown.load());
     const auto requestHeader = frame::encodeFrameHeader(static_cast<uint32_t>(query.size()));
 
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -1597,59 +1598,123 @@ tools3000::search::EverythingIpcQueryReply handleExternalEverythingQuery(
     tools3000::search::EverythingIpcQueryReply reply{};
     if (g_searchPluginShuttingDown.load(std::memory_order_acquire)) return reply;
 
-    const std::string utf8Query = tools3000::core::WinUtils::wstringToUtf8(query.searchString);
-    if (utf8Query.empty()) return reply;
-
     using namespace tools3000::search::EverythingIpcConstants;
+    const std::string rawUtf8 = tools3000::core::WinUtils::wstringToUtf8(query.searchString);
+    std::string translatedQuery;
+    bool matchPath = false;
+    bool caseSensitive = false;
+    tools3000::search::EverythingIpcBridge::translateExternalQuery(
+        query, translatedQuery, matchPath, caseSensitive);
+    if (translatedQuery.empty()) {
+        translatedQuery = "*";
+    }
+
     const uint32_t maxWant = (query.maxResults == 0 || query.maxResults == 0xFFFFFFFFu)
         ? 500u
         : (std::min)(query.maxResults, 2000u);
-    const uint32_t fetchLimit = (std::min)(query.offset + maxWant, 2500u);
-
-    std::string finalQuery = utf8Query;
-    if ((query.searchFlags & kFlagRegex) != 0 &&
-        finalQuery.rfind("regex:", 0) != 0 && finalQuery.rfind("r:", 0) != 0) {
-        finalQuery = "regex:" + finalQuery;
-    }
+    const uint32_t fetchLimit = static_cast<uint32_t>(
+        (std::min<uint64_t>)(static_cast<uint64_t>(query.offset) + maxWant, 2500ull));
 
     nlohmann::json req = {
-        {"query", finalQuery},
+        {"query", translatedQuery},
         {"limit", fetchLimit},
-        {"caseSensitive", (query.searchFlags & kFlagMatchCase) != 0},
-        {"matchPath", (query.searchFlags & kFlagMatchPath) != 0},
+        {"caseSensitive", caseSensitive},
+        {"matchPath", matchPath},
         {"pinyinEnabled", false}
     };
+    const std::string reqPayload = req.dump();
 
-    DWORD pipeErr = ERROR_SUCCESS;
-    auto resp = querySearchService(req.dump(), pipeErr, /*autoStart=*/true, 8000);
-    if (!resp || resp->empty()) return reply;
+    constexpr ULONGLONG kColdIndexWaitBudgetMs = 3500ull;
+    constexpr DWORD kColdIndexPollIntervalMs = 150u;
+    ULONGLONG retryDeadline = 0;
+    uint32_t attempts = 0;
+    DWORD lastPipeErr = ERROR_SUCCESS;
+    nlohmann::json finalParsed;
+    bool hasParsed = false;
 
-    try {
-        const auto parsed = nlohmann::json::parse(*resp);
-        const auto it = parsed.find("results");
-        if (it == parsed.end() || !it->is_array()) return reply;
-        reply.items.reserve(it->size());
-        for (const auto& entry : *it) {
-            if (!entry.is_object()) continue;
-            tools3000::search::EverythingIpcResultItem item{};
-            const std::string pathUtf8 = entry.value("path", std::string{});
-            const std::string nameUtf8 = entry.value("name", std::string{});
-            item.fullPath = tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
-            item.fileName = tools3000::core::WinUtils::utf8ToWstring(nameUtf8);
-            tools3000::search::EverythingIpcBridge::splitFullPath(item.fullPath, item.path, item.fileName);
-            item.isDirectory = entry.value("isDirectory", false);
-            item.fileSize = entry.value("size", uint64_t{0});
-            item.dateCreated = entry.value("creationTime", uint64_t{0});
-            item.dateModified = entry.value("lastWriteTime", uint64_t{0});
-            item.dateAccessed = entry.value("lastAccessTime", uint64_t{0});
-            item.fileAttributes = entry.value("attributes", uint32_t{0});
-            if (item.isDirectory) ++reply.totalFolders;
-            else ++reply.totalFiles;
-            reply.items.push_back(std::move(item));
+    while (!g_searchPluginShuttingDown.load(std::memory_order_acquire)) {
+        ++attempts;
+        DWORD pipeErr = ERROR_SUCCESS;
+        auto resp = querySearchService(
+            reqPayload, pipeErr, /*autoStart=*/true, /*timeoutMs=*/8000, /*allowExternalDemandStart=*/true);
+        lastPipeErr = pipeErr;
+
+        if (!resp || resp->empty()) {
+            const bool transientColdPipe = (pipeErr == ERROR_TIMEOUT || pipeErr == ERROR_PIPE_BUSY);
+            if (!transientColdPipe) break;
+            const ULONGLONG now = GetTickCount64();
+            if (retryDeadline == 0) retryDeadline = now + kColdIndexWaitBudgetMs;
+            if (now >= retryDeadline) break;
+            Sleep(static_cast<DWORD>((std::min<ULONGLONG>)(kColdIndexPollIntervalMs, retryDeadline - now)));
+            continue;
         }
-        reply.totalItems = static_cast<uint32_t>(reply.items.size());
-    } catch (...) {
+
+        if (!g_memoryPolicySynced.load(std::memory_order_acquire)) {
+            (void)pushMemoryPolicyToRunningService(false);
+        }
+
+        try {
+            finalParsed = nlohmann::json::parse(*resp);
+            hasParsed = true;
+        } catch (...) {
+            LOG_WARN("EverythingIpc: failed to parse search service JSON response (bytes={})", resp->size());
+            break;
+        }
+
+        const auto resIt = finalParsed.find("results");
+        const bool hasResults = (resIt != finalParsed.end() && resIt->is_array() && !resIt->empty());
+        if (hasResults) break;
+
+        // 冷启动首次唤醒：若服务正处于初始化/加载/增量建索引中，在 3500ms 预算内轮询直至就绪
+        const bool stillIndexing =
+            finalParsed.value("initializing", false) ||
+            finalParsed.value("indexing", false) ||
+            finalParsed.value("loading", false) ||
+            finalParsed.value("partialIndex", false) ||
+            (finalParsed.contains("ready") && !finalParsed.value("ready", true)) ||
+            (finalParsed.contains("available") && !finalParsed.value("available", true) &&
+             finalParsed.value("error", std::string{}) == "search service initializing") ||
+            (finalParsed.contains("totalIndexedFiles") && finalParsed.value("totalIndexedFiles", uint64_t{0}) == 0u);
+        if (!stillIndexing) break;
+
+        const ULONGLONG now = GetTickCount64();
+        if (retryDeadline == 0) retryDeadline = now + kColdIndexWaitBudgetMs;
+        if (now >= retryDeadline) break;
+        Sleep(static_cast<DWORD>((std::min<ULONGLONG>)(kColdIndexPollIntervalMs, retryDeadline - now)));
     }
+
+    if (hasParsed) {
+        const auto it = finalParsed.find("results");
+        if (it != finalParsed.end() && it->is_array()) {
+            reply.items.reserve(it->size());
+            for (const auto& entry : *it) {
+                if (!entry.is_object()) continue;
+                tools3000::search::EverythingIpcResultItem item{};
+                const std::string pathUtf8 = entry.value("path", std::string{});
+                const std::string nameUtf8 = entry.value("name", std::string{});
+                item.fullPath = tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
+                item.fileName = tools3000::core::WinUtils::utf8ToWstring(nameUtf8);
+                tools3000::search::EverythingIpcBridge::splitFullPath(item.fullPath, item.path, item.fileName);
+                item.isDirectory = entry.value("isDirectory", false);
+                item.fileSize = entry.value("size", uint64_t{0});
+                item.dateCreated = entry.value("creationTime", uint64_t{0});
+                item.dateModified = entry.value("lastWriteTime", uint64_t{0});
+                item.dateAccessed = entry.value("lastAccessTime", uint64_t{0});
+                item.fileAttributes = entry.value("attributes", uint32_t{0});
+                if (item.isDirectory) ++reply.totalFolders;
+                else ++reply.totalFiles;
+                reply.items.push_back(std::move(item));
+            }
+            reply.totalItems = static_cast<uint32_t>(reply.items.size());
+        }
+    } else if (lastPipeErr != ERROR_SUCCESS) {
+        LOG_WARN("EverythingIpc: search pipe unavailable ver={} flags=0x{:X} raw='{}' translated='{}' err={} attempts={}",
+                 query.isVersion2 ? 2 : 1, query.searchFlags, rawUtf8, translatedQuery, lastPipeErr, attempts);
+    }
+
+    LOG_DEBUG("EverythingIpc: query ver={} flags=0x{:X} reqFlags=0x{:X} raw='{}' translated='{}' matchPath={} case={} items={} attempts={}",
+              query.isVersion2 ? 2 : 1, query.searchFlags, query.requestFlags,
+              rawUtf8, translatedQuery, matchPath, caseSensitive, reply.items.size(), attempts);
     return reply;
 }
 
@@ -1657,12 +1722,22 @@ void syncEverythingIpcBridgeFromConfig() {
     auto& cfg = tools3000::core::ConfigManager::instance();
     const bool enabled = cfg.get<bool>("/search/everythingIpcCompat", false);
     if (enabled) {
+        std::wstring testClassOverride;
+        wchar_t e2eFlag[8]{};
+        if (GetEnvironmentVariableW(L"TOOLS3000_E2E", e2eFlag, 8) > 0 && e2eFlag[0] == L'1') {
+            wchar_t clsBuf[128]{};
+            const DWORD n = GetEnvironmentVariableW(L"TOOLS3000_EVERYTHING_IPC_CLASS_OVERRIDE", clsBuf, 128);
+            if (n > 0 && n < 128) {
+                testClassOverride.assign(clsBuf, n);
+            }
+        }
         tools3000::search::EverythingIpcBridge::instance().start(
             handleExternalEverythingQuery,
             []() {
                 const auto scm = queryScmInstallStateReadOnly();
                 return scm.installed || tools3000::core::WinUtils::isCurrentProcessElevated();
-            });
+            },
+            testClassOverride.empty() ? nullptr : testClassOverride.c_str());
     } else {
         tools3000::search::EverythingIpcBridge::instance().stop();
     }

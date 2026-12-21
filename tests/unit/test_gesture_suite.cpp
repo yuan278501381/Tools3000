@@ -15,6 +15,7 @@
 #include "gesture/BuiltinCommands.h"
 #include "gesture/MonitorBrightnessController.h"
 #include "gesture/HotCornerEngine.h"
+#include "gesture/HotCornerConfigCodec.h"
 #include "gesture/ScopeRule.h"
 #include "gesture/MouseHook.h"
 #include "gesture/GestureEngine.h"
@@ -49,6 +50,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 using namespace tools3000::gesture;
@@ -824,4 +826,330 @@ TEST(GestureScreenRecordTest, OverlayBannerLifecycleAndZeroDeadlockReentrantCall
     engine.setPaused(prevPaused);
     engine.setEnabled(prevEnabled, false);
     engine.syncTriggerMask();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #416 — 配置持久化 schemaInitialized 守卫与动态 Map / 集合冷重启往返单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(HotCornerConfigPersistenceTest, Issue416SchemaInitializedPreventsGhostDefaultResurrectionAfterCloudStrip) {
+    using namespace tools3000::gesture;
+    auto& config = tools3000::core::ConfigManager::instance();
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000HotCornerIssue416_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    struct ScopedCleanup {
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir;
+        ~ScopedCleanup() {
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{config, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+
+    auto reloadFromDisk = [&](HotZoneProfile& outShared,
+                              std::unordered_map<std::string, MonitorHotZoneOverride>& outMonitors,
+                              bool& outEnabled) {
+        config.shutdown();
+        ASSERT_TRUE(config.initialize(tempRoot));
+        const auto sec = config.get<nlohmann::json>("/gesture/hotCorners", nlohmann::json::object());
+        bool bypass = true;
+        int delay = 300;
+        bool showInd = true;
+        bool ignoreEdges = true;
+        hotcorner_codec::loadHotCornerSectionFromJson(
+            sec, outShared, outMonitors, outEnabled, bypass, delay, showInd, ignoreEdges);
+    };
+
+    // 1. 全新空对象 {} 首次初始化仍提供默认右上角截图/右下角搜索，保证开箱默认行为不退化
+    {
+        HotZoneProfile freshShared{};
+        std::unordered_map<std::string, MonitorHotZoneOverride> freshMonitors;
+        bool enabled = false;
+        bool bypass = true;
+        int delay = 300;
+        bool showInd = true;
+        bool ignoreEdges = true;
+        hotcorner_codec::loadHotCornerSectionFromJson(
+            nlohmann::json::object(), freshShared, freshMonitors, enabled, bypass, delay, showInd, ignoreEdges);
+        EXPECT_EQ(freshShared.get(HotZone::TopRight, HotZoneTrigger::Hover).action, "capture");
+        EXPECT_EQ(freshShared.get(HotZone::BottomRight, HotZoneTrigger::Hover).action, "search");
+    }
+
+    // 2. 配置右上角截图 -> 清空并保存 -> 验证磁盘包含显式 schemaInitialized=true
+    HotZoneProfile configured{};
+    configured.set(HotZone::TopRight, HotZoneTrigger::Hover, HotCornerConfig{"capture", ""});
+    std::unordered_map<std::string, MonitorHotZoneOverride> emptyMonitors;
+    const auto savedWithAction = hotcorner_codec::buildStorageSectionJson(
+        configured, emptyMonitors, true, true, 300, true, true);
+    ASSERT_TRUE(savedWithAction.contains("schemaInitialized"));
+    ASSERT_TRUE(savedWithAction["schemaInitialized"].is_boolean());
+    EXPECT_TRUE(savedWithAction["schemaInitialized"].get<bool>());
+    ASSERT_TRUE(config.set<nlohmann::json>("/gesture/hotCorners", savedWithAction));
+    ASSERT_TRUE(config.flush());
+
+    HotZoneProfile cleared{};
+    const auto savedCleared = hotcorner_codec::buildStorageSectionJson(
+        cleared, emptyMonitors, true, true, 300, true, true);
+    EXPECT_TRUE(savedCleared.value("schemaInitialized", false));
+    ASSERT_TRUE(config.set<nlohmann::json>("/gesture/hotCorners", savedCleared));
+    ASSERT_TRUE(config.flush());
+
+    // 3. 模拟云同步/外部清洗工具剥离磁盘 config.json 中所有空对象 shared:{} / monitors:{} 及空字符串，
+    //    仅保留 schemaInitialized: true 与标量开关，随后执行冷重启重载
+    config.shutdown();
+    const auto cfgPath = tempRoot / L"config.json";
+    {
+        std::ifstream ifs(cfgPath, std::ios::binary);
+        ASSERT_TRUE(ifs.is_open());
+        nlohmann::json diskDoc = nlohmann::json::parse(ifs);
+        ASSERT_TRUE(diskDoc.contains("gesture"));
+        ASSERT_TRUE(diskDoc["gesture"].contains("hotCorners"));
+        auto& hc = diskDoc["gesture"]["hotCorners"];
+        ASSERT_TRUE(hc.value("schemaInitialized", false));
+        hc.erase("shared");
+        hc.erase("monitors");
+        hc.erase("topLeft");
+        hc.erase("topRight");
+        hc.erase("bottomLeft");
+        hc.erase("bottomRight");
+        hc.erase("topLeftParam");
+        hc.erase("topRightParam");
+        hc.erase("bottomLeftParam");
+        hc.erase("bottomRightParam");
+        std::ofstream ofs(cfgPath, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.is_open());
+        ofs << diskDoc.dump(2);
+    }
+
+    HotZoneProfile reloadedShared{};
+    std::unordered_map<std::string, MonitorHotZoneOverride> reloadedMonitors;
+    bool reloadedEnabled = false;
+    reloadFromDisk(reloadedShared, reloadedMonitors, reloadedEnabled);
+    EXPECT_TRUE(reloadedEnabled);
+    EXPECT_FALSE(reloadedShared.hasAnyAction());
+    EXPECT_TRUE(reloadedShared.get(HotZone::TopRight, HotZoneTrigger::Hover).empty());
+    EXPECT_TRUE(reloadedShared.get(HotZone::BottomRight, HotZoneTrigger::Hover).empty());
+    EXPECT_TRUE(reloadedMonitors.empty());
+
+    // 4. 仅存在 monitors 而空 shared 被剥离（即使无 schemaInitialized）同样绝不复活默认截图
+    {
+        const nlohmann::json monitorsOnly = {
+            {"enabled", true},
+            {"monitors", {
+                {"MON_SECONDARY", {
+                    {"mode", "disabled"}
+                }}
+            }}
+        };
+        HotZoneProfile monShared{};
+        std::unordered_map<std::string, MonitorHotZoneOverride> monOverrides;
+        bool enabled = false;
+        bool bypass = true;
+        int delay = 300;
+        bool showInd = true;
+        bool ignoreEdges = true;
+        hotcorner_codec::loadHotCornerSectionFromJson(
+            monitorsOnly, monShared, monOverrides, enabled, bypass, delay, showInd, ignoreEdges);
+        EXPECT_FALSE(monShared.hasAnyAction());
+        EXPECT_TRUE(monShared.get(HotZone::TopRight, HotZoneTrigger::Hover).empty());
+        ASSERT_EQ(monOverrides.size(), 1u);
+        EXPECT_EQ(monOverrides.at("MON_SECONDARY").mode, MonitorScopeMode::Disabled);
+    }
+}
+
+TEST(HotCornerConfigPersistenceTest, Issue416MonitorOverrideDeleteAndColdReloadDoesNotResurrect) {
+    using namespace tools3000::gesture;
+    auto& config = tools3000::core::ConfigManager::instance();
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000HotCornerMon416_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    struct ScopedCleanup {
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir;
+        ~ScopedCleanup() {
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{config, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+
+    HotZoneProfile shared{};
+    shared.set(HotZone::TopLeft, HotZoneTrigger::LeftClick, HotCornerConfig{"search", ""});
+
+    std::unordered_map<std::string, MonitorHotZoneOverride> monitors;
+    MonitorHotZoneOverride monA{};
+    monA.mode = MonitorScopeMode::Custom;
+    monA.profile.set(HotZone::TopRight, HotZoneTrigger::Hover, HotCornerConfig{"capture", ""});
+    monitors["DISPLAY_A"] = monA;
+
+    MonitorHotZoneOverride monB{};
+    monB.mode = MonitorScopeMode::Disabled;
+    monitors["DISPLAY_B"] = monB;
+
+    ASSERT_TRUE(config.set<nlohmann::json>(
+        "/gesture/hotCorners",
+        hotcorner_codec::buildStorageSectionJson(shared, monitors, true, true, 300, true, true)));
+    ASSERT_TRUE(config.flush());
+
+    // 删除 DISPLAY_A 覆写（回归 inherit），保留 DISPLAY_B 覆写，整节保存并冷重载
+    monitors.erase("DISPLAY_A");
+    ASSERT_TRUE(config.set<nlohmann::json>(
+        "/gesture/hotCorners",
+        hotcorner_codec::buildStorageSectionJson(shared, monitors, true, true, 300, true, true)));
+    ASSERT_TRUE(config.flush());
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+    const auto reloadedSec = config.get<nlohmann::json>("/gesture/hotCorners", nlohmann::json::object());
+
+    HotZoneProfile outShared{};
+    std::unordered_map<std::string, MonitorHotZoneOverride> outMonitors;
+    bool enabled = false;
+    bool bypass = true;
+    int delay = 300;
+    bool showInd = true;
+    bool ignoreEdges = true;
+    hotcorner_codec::loadHotCornerSectionFromJson(
+        reloadedSec, outShared, outMonitors, enabled, bypass, delay, showInd, ignoreEdges);
+
+    EXPECT_TRUE(enabled);
+    EXPECT_EQ(outShared.get(HotZone::TopLeft, HotZoneTrigger::LeftClick).action, "search");
+    EXPECT_TRUE(outShared.get(HotZone::TopRight, HotZoneTrigger::Hover).empty());
+    EXPECT_EQ(outMonitors.find("DISPLAY_A"), outMonitors.end());
+    ASSERT_NE(outMonitors.find("DISPLAY_B"), outMonitors.end());
+    EXPECT_EQ(outMonitors.at("DISPLAY_B").mode, MonitorScopeMode::Disabled);
+}
+
+TEST(GestureConfigPersistenceTest, Issue416GestureProfilesTriggerStatesAndScopeRulesRoundTripColdReload) {
+    using namespace tools3000::gesture;
+    auto& config = tools3000::core::ConfigManager::instance();
+    auto& engine = GestureEngine::instance();
+
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+    const bool prevEnabled = engine.isEnabled();
+    const std::string prevTrigger = engine.triggerButton();
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000GestureRoundTrip416_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    struct ScopedCleanup {
+        tools3000::core::ConfigManager& cfg;
+        GestureEngine& eng;
+        std::vector<GestureProfile> savedProfiles;
+        std::vector<ScopeRule> savedRules;
+        bool savedEnabled;
+        std::string savedTrigger;
+        std::filesystem::path dir;
+        ~ScopedCleanup() {
+            cfg.shutdown();
+            for (const auto& cur : eng.getProfiles()) {
+                if (cur.name() != "default" && cur.name() != "browser" &&
+                    cur.name() != "special_desktop" && cur.name() != "special_taskbar") {
+                    eng.removeProfile(cur.name());
+                }
+            }
+            for (const auto& prof : savedProfiles) {
+                eng.setProfile(prof.name(), prof);
+            }
+            eng.scopeRules().clearRules();
+            eng.scopeRules().addRules(savedRules);
+            eng.setEnabled(savedEnabled, false);
+            eng.setTriggerButton(savedTrigger);
+            eng.syncTriggerMask();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{config, engine, prevProfiles, prevRules, prevEnabled, prevTrigger, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+
+    // 先写入兄弟节点 /gesture/hotCorners，验证 GestureEngine::saveToConfig 的 mergePatch 绝不破坏兄弟节
+    HotZoneProfile emptyShared{};
+    std::unordered_map<std::string, MonitorHotZoneOverride> emptyMonitors;
+    ASSERT_TRUE(config.set<nlohmann::json>(
+        "/gesture/hotCorners",
+        hotcorner_codec::buildStorageSectionJson(emptyShared, emptyMonitors, true, true, 300, true, true)));
+
+    // 1. 添加自定义 Profile、triggerStates 覆写与 ScopeRule，保存并冷重载
+    GestureProfile customProf("issue416_custom_app");
+    customProf.setTriggerState("middle", TriggerModeState::Disabled);
+    GestureMapping m{};
+    m.gestureCode = "L";
+    m.enabled = true;
+    m.action.type = ActionType::BuiltinCommand;
+    m.action.builtinCmd = BuiltinCommand::VolumeUp;
+    m.action.name = "Issue416 Test";
+    customProf.addMapping(m);
+    engine.setProfile("issue416_custom_app", customProf);
+
+    auto defProf = engine.getProfile("default").value_or(GestureProfile::createDefaultGlobal());
+    defProf.setTriggerState("x1", TriggerModeState::Disabled);
+    engine.setProfile("default", defProf);
+
+    ScopeRule rule{};
+    rule.id = "rule-issue416";
+    rule.name = "Issue416 App";
+    rule.enabled = true;
+    rule.processName = "issue416_demo.exe";
+    rule.effect = RuleEffect::UseProfile;
+    rule.profileName = "issue416_custom_app";
+    engine.scopeRules().clearRules();
+    engine.scopeRules().addRule(rule);
+
+    ASSERT_TRUE(engine.saveToConfig());
+    ASSERT_TRUE(config.flush());
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+    engine.loadFromConfig();
+    ASSERT_TRUE(engine.getProfile("issue416_custom_app").has_value());
+    EXPECT_EQ(engine.getProfile("issue416_custom_app")->getTriggerState("middle"), TriggerModeState::Disabled);
+    ASSERT_TRUE(engine.getProfile("default").has_value());
+    EXPECT_EQ(engine.getProfile("default")->getTriggerState("x1"), TriggerModeState::Disabled);
+    ASSERT_EQ(engine.scopeRules().getRules().size(), 1u);
+
+    // 2. 删除自定义 Profile、恢复 default 的 triggerState、清空 ScopeRules -> 落盘 -> 冷重启验证绝不复活
+    ASSERT_TRUE(engine.removeProfile("issue416_custom_app"));
+    auto defCleared = engine.getProfile("default").value();
+    defCleared.setTriggerState("x1", TriggerModeState::Default);
+    engine.setProfile("default", defCleared);
+    engine.scopeRules().clearRules();
+
+    ASSERT_TRUE(engine.saveToConfig());
+    ASSERT_TRUE(config.flush());
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+    engine.loadFromConfig();
+
+    EXPECT_FALSE(engine.getProfile("issue416_custom_app").has_value());
+    ASSERT_TRUE(engine.getProfile("default").has_value());
+    EXPECT_EQ(engine.getProfile("default")->getTriggerState("x1"), TriggerModeState::Default);
+    EXPECT_TRUE(engine.scopeRules().getRules().empty());
+
+    // 确认同级兄弟节点 /gesture/hotCorners 未被 saveToConfig 误清且保持 schemaInitialized=true
+    const auto hcSec = config.get<nlohmann::json>("/gesture/hotCorners", nlohmann::json::object());
+    EXPECT_TRUE(hcSec.value("schemaInitialized", false));
+    EXPECT_TRUE(hcSec.value("enabled", false));
 }

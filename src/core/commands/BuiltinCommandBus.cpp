@@ -841,6 +841,7 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
             case BuiltinCommand::TranslateInPlaceReplace:
             case BuiltinCommand::OpenSuperPanel:
             case BuiltinCommand::CaptureRegionOcr:
+            case BuiltinCommand::CaptureRegionOcrSilentCopy:
             case BuiltinCommand::CaptureRegionTranslate:
             case BuiltinCommand::ExecuteWorkflow:
             case BuiltinCommand::OpenTodo:
