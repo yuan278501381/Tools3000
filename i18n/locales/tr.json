@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Bağlı Birim",
     "search_mount_scope_hint": "Bağlı birim arama kapsamı için ana sürücü {{letter}}: ayarını izler; bağımsız devre dışı bırakmak için sağdaki Dizinden Hariç Tut düğmesine tıklayın",
     "search_mount_restored": "Bağlı birim {{path}} için alt düzey dizinleme geri yüklendi",
-    "search_mount_excluded": "Bağlı birim {{path}} alt düzey dizinlemeden hariç tutuldu ve tanıtıcılar serbest bırakıldı"
+    "search_mount_excluded": "Bağlı birim {{path}} alt düzey dizinlemeden hariç tutuldu ve tanıtıcılar serbest bırakıldı",
+    "system_0664": "Yükleyici tamamen indirildi ve korundu, ancak resmi imza dosyası alınırken zaman aşımı oluştu. Yeniden indirmeden anında doğrulamak için \"İndirmeyi Yeniden Dene\" düğmesine tıklayın."
   },
   "workflows": {
     "hero_title": "Süper Panel ve Hızlı Eylemler",

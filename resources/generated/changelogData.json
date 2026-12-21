@@ -7,167 +7,183 @@
       "version": "1.7.14",
       "tag": "v1.7.14",
       "kind": "patch",
-      "publishedAt": "2026-12-21T20:25:29+08:00",
+      "publishedAt": "2026-12-21T23:57:00+08:00",
       "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.7.14**（以已正式发布的 **v1.7.13** 为对比基线）。本次版本重点根治了录屏演播室白屏与内存异常、截图水印与多层吸附、贴图 1% 精细缩放细节，并大幅增强了 Directory Opus / RustyFiles 深度联动、鼠标手势、动作流脚本化与键盘映射宏能力：",
+        "summary": "欢迎升级至 **Tools3000 v1.7.14**（以已正式发布的 **v1.7.13** 为对比基线）。本次版本带来**动作流 2.0 与透明实时直框触发**、**应用内更新 `.sig` 超时保包与双路验签加固**、**触发角现代等比空间舞台**、**Picasa 看图器原生打印**、**PS 级贴图纯净无边框模式**与 **Directory Opus 13.22 Everything IPC 完整兼容**等重磅能力，并集中根治了贴图二次编辑右键黑框、录屏演播室、结果窗位置偏移、设置页跳行、游戏热键误屏蔽与触发角配置持久化等一系列高频实机痛点：",
         "counts": {
-          "feature": 0,
-          "improvement": 5,
-          "fix": 1,
-          "total": 6
-        },
-        "sections": [
-          {
-            "title": "录屏演播室白屏死锁与异常内存暴涨根治",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 405,
-              "label": "#405，感谢 @TsaiQuinn"
-            },
-            "items": [
-              "**DXGI 设备丢失自愈与内存上限护栏**：为录屏演播室补齐 `DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET` 自动重建链路并严控帧解码缓存上限，彻底根治录屏结束后偶发白屏无响应与数 GB 内存飙升问题。",
-              "**关闭确认逃生门加固**：完善演播室关闭弹窗与 `Esc` 退出链路，确保随时可无损保存底片或安全退出不卡死。"
-            ]
-          },
-          {
-            "title": "截图水印开关、空心透明序号、浏览器多层 UI 吸附与贴图 1% 精细缩放打磨",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 402,
-              "label": "#402、#403、#393，感谢 @DarkDance007、@its-lis、@hbzyb"
-            },
-            "items": [
-              "**水印单一事实源与真正镂空空心序号（`#402`）**：统一收敛 `/capture/watermarkEnabled` 开关并自动清扫历史错键残留；修复空心序号内部误绘实心白底的问题，还原真正透明镂空效果，并在选区绘制阶段补齐幽灵光标预览。",
-              "**浏览器与多层嵌套容器 UI 自动吸附重构（`#403`）**：重构层级窗口元素探测策略，在浏览器与现代多层桌面应用中精准吸附内层控件，并支持滚轮平滑按层级向上切换父容器。",
-              "**桌面贴图 `Alt + 滚轮` 1% 零抢焦精细缩放（`#393`）**：彻底去除非焦点悬停缩放时的焦点抢夺，改用跨进程异步物理修饰键读取与原地单帧直通渲染，修复 `float32` 精度在 `102%` 处的步进卡死并确保 WindowKit 透明度钩子精准避让贴图。"
-            ]
-          },
-          {
-            "title": "Directory Opus 与 RustyFiles 活动目录探测及搜索路径双击定位",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 408,
-              "label": "#408、#412、#291，感谢 @EyoungShieh1992、@Zhou-YuanHang 及应用内反馈用户"
-            },
-            "items": [
-              "**Directory Opus 文件夹内搜索（`#408`）**：当 Directory Opus（`dopus.lister`）处于前台时按下搜索快捷键，自动精准锁定当前激活面板目录作为搜索作用域。",
-              "**RustyFiles 4 通道无阻塞活动目录探测（`#412`）**：全面打通 RustyFiles（Rust/GPUI）在文件对话框助手（`Ctrl + G`、自动切换、快速工具条）与文件夹内搜索中的目录识别（标题全路径 -> `RUSTYFILES_CONFIG_DIR` / AppData 增量缓存 `session`/`toml` 与多标签标题消歧 -> 有界 UIA 面包屑拼接 -> GlobalAtom / CWD 兜底）。",
-              "**搜索结果双击「所在目录」列直达并高亮文件（`#291`）**：在全局搜索结果列表中双击「所在目录」列，将直接打开资源管理器对应文件夹并自动定位高亮选中该目标文件。"
-            ]
-          },
-          {
-            "title": "鼠标手势三项强力进化：全局继承覆写、一步静默 OCR 与 `$1` 自由形状轨迹库",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 291,
-              "label": "#291，感谢应用内反馈用户"
-            },
-            "items": [
-              "**应用规则自动继承全局 + 优先覆写 + 精准屏蔽**：为特定应用配置手势时默认自动继承全部全局手势，支持按单条手势覆写为应用专属动作，或显式禁用某条全局手势且绝不回退执行全局动作；设置页同步展示继承/覆写/屏蔽状态徽章。",
-              "**内置命令新增「一步框选 OCR 并复制」（`#59`）**：手势、触发角与键盘映射的内置命令选择器中直接提供「一步框选 OCR 并复制」，一次框选即可静默识别并自动写入剪贴板。",
-              "**开放 32 点 `$1` 几何与自定义手绘自由形状库**：设置页新增自由形状轨迹管理与手绘画板，内置圆形、方形、三角形、对勾、Z 形、Alpha 等 6 类几何模板，并支持手绘录制和绑定专属自由形状手势。"
-            ]
-          },
-          {
-            "title": "动作流零体积脚本化与键盘映射多步宏/模板增强",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 404,
-              "label": "#404、#384、#115，感谢 @EyoungShieh1992、@studentluo、@flyerhe-max"
-            },
-            "items": [
-              "**动作流命名转换、内联 Lua 5.5 沙箱与 UTF-8 静默外部脚本管道（`#404`）**：新增 `camelCase` / `snake_case` / `PascalCase` / `kebab-case` / `CONSTANT_CASE` 五项标识符命名转换步骤、内置 Lua 5.5 在线脚本编辑器，以及 0 安装包体积膨胀的 UTF-8 静默外部脚本管道（自动探测复用本机已安装的 `pwsh` / `powershell` / `node` / `python` / `ahk`，无黑框闪屏，配齐 Job Object 进程树超时强杀与临时文件回退）。",
-              "**键盘映射多行模板无损粘贴、多步键序宏与联动动作流（`#384`、`#115`）**：键盘映射支持包含 `{{date}}` / `{{time}}` / `{{datetime}}` 变量的多行文本模板（自动保存并无损恢复用户原有剪贴板）、多步按键/文本/延时组合宏回放，以及一键直接绑定触发任意动作流。"
-            ]
-          },
-          {
-            "title": "设置页全局搜索导航体验修复与统计页版本同步",
-            "category": "improvement",
-            "items": [
-              "**修复设置页全局搜索态点击左侧导航无反应**：彻底解决在设置中心全局搜索状态下点击左侧任意菜单项时、输入框旧关键词在下一帧反写导致右侧停留在搜索结果的交互问题；现在点击左侧菜单会自动清空搜索框并立即切换至目标页面。",
-              "**官网公开统计页版本分布校准**：优化版本聚合与展示策略，确保新发布版本及时准确呈现在 `tools3000.org/stats.html`。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.7.14** (compared against **v1.7.13**). This release focuses on real-world stability and power-user productivity across Screen Recording Studio, Screenshot & Pin workflows, File Manager deep integration (Directory Opus & RustyFiles), Mouse Gestures, Action Workflows scripting, and Keyboard Remapper macros:",
-        "counts": {
-          "feature": 0,
-          "improvement": 6,
+          "feature": 2,
+          "improvement": 4,
           "fix": 0,
           "total": 6
         },
         "sections": [
           {
-            "title": "Screen Recording Studio White-Screen Deadlock & Memory Spike Fix",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 405,
-              "label": "#405 · thanks @TsaiQuinn"
-            },
-            "items": [
-              "**D3D11/DXGI Device Loss Recovery & Safe Memory Ceiling**: Added automatic swap-chain and D3D11/D2D1 resource rebuild on `DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET` and capped studio frame-decoder memory allocation, eliminating white-screen hangs and multi-gigabyte memory spikes after stopping recordings.",
-              "**Reliable Close Confirmation Escape Path**: Hardened Studio preview closing and Esc handling so recordings can always be safely saved or dismissed without freezing the window."
-            ]
-          },
-          {
-            "title": "Screenshot Watermark SSOT, True Hollow Number Badges, Multi-Layer UI Snapping & Pin 1% Zoom Polish",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 402,
-              "label": "#402 · #403 · #393 · thanks @DarkDance007 · @its-lis · @hbzyb"
-            },
-            "items": [
-              "**Watermark Toggle & Hollow Number Badge Fix (`#402`)**: Unified `/capture/watermarkEnabled` as the single source of truth (automatically cleaning up legacy mis-keyed settings), rendered hollow number badges with true transparent cutouts instead of opaque white backgrounds, and added a live ghost cursor preview inside screenshot selections.",
-              "**Browser & Nested UI Element Auto-Snapping (`#403`)**: Rebuilt hierarchical window element detection so browsers and multi-layer desktop apps snap reliably to inner controls and smoothly climb parent containers via mouse wheel.",
-              "**Zero-Focus-Steal Pin `Alt + Wheel` 1% Fine Zoom (`#393`)**: Refactored Desktop Pin 1% fine scaling to read physical modifier keys asynchronously without stealing foreground focus, eliminated the `float32` 102% step-lock bug across the full `10%–500%` range, and kept WindowKit `Alt + Wheel` opacity hooks cleanly out of the way."
-            ]
-          },
-          {
-            "title": "Directory Opus & RustyFiles Active Folder Detection + Search Path Double-Click",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 408,
-              "label": "#408 · #412 · #291 · thanks @EyoungShieh1992 · @Zhou-YuanHang & in-app feedback"
-            },
-            "items": [
-              "**Directory Opus In-Folder Search (`#408`)**: Pressing `Alt + Space` while Directory Opus (`dopus.lister`) is in the foreground now accurately locks search scope to the active lister folder.",
-              "**RustyFiles 4-Channel Non-Blocking Folder Detection (`#412`)**: Added native support for RustyFiles (Rust/GPUI) across both Dialog Enhancer (`Ctrl + G`, auto-switch, quick ribbon) and in-folder Search via 4-channel resolution (window title path -> `RUSTYFILES_CONFIG_DIR` / AppData incremental session/TOML cache with multi-tab title disambiguation -> bounded UIA breadcrumb assembly -> GlobalAtom/CWD fallback).",
-              "**Double-Click Search \"Folder\" Column to Reveal & Highlight (`#291`)**: Double-clicking the Folder/Path column in Search results now opens File Explorer directly to the parent directory with the target file selected and highlighted."
-            ]
-          },
-          {
-            "title": "Mouse Gestures Power Pack: Global Inheritance, One-Step Silent OCR & `$1` Freeform Shapes",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 291,
-              "label": "#291 · thanks in-app feedback"
-            },
-            "items": [
-              "**Global Inheritance + Per-App Override & Explicit Block**: App-specific gesture profiles now automatically inherit all global gestures by default, prioritize app-specific overrides, and honor explicit per-gesture disables without falling back to global actions, with visual inheritance badges in Settings.",
-              "**One-Step Region OCR & Copy (`#59`)**: Exposed `One-Step Region OCR & Copy` directly in the built-in command picker (for Mouse Gestures, Hot Corners, and Keyboard Remapper) to select a region and copy recognized text silently to the clipboard in a single motion.",
-              "**`$1` Geometric & Custom Freeform Shape Library**: Opened the 32-point `$1` shape recognizer to the Settings UI with 6 built-in geometric presets (`Circle`, `Square`, `Triangle`, `Check`, `Z`, `Alpha`) plus an interactive drawing pad to record and bind your own custom shapes."
-            ]
-          },
-          {
-            "title": "Zero-Bloat Action Workflow Scripting & Keyboard Remapper Macros",
+            "title": "动作流 2.0 强类型编排器、轻量透明直框与快速框选即 OCR / 即翻译",
             "category": "improvement",
             "attribution": {
               "issueNumber": 404,
-              "label": "#404 · #384 · #115 · thanks @EyoungShieh1992 · @studentluo · @flyerhe-max"
+              "label": "#404，感谢 @EyoungShieh1992"
             },
             "items": [
-              "**Case Converters, Inline Lua 5.5 & Silent External Script Pipeline (`#404`)**: Added 5 identifier case transform steps (`camelCase`, `snake_case`, `PascalCase`, `kebab-case`, `CONSTANT_CASE`), an inline Lua 5.5 sandbox step editor, and a silent (`CREATE_NO_WINDOW`) UTF-8 external script pipeline that automatically discovers locally installed `pwsh`, `powershell`, `node`, `python`, or `ahk` without bundling third-party runtimes—complete with Job Object timeout protection and temp-file fallback.",
-              "**Multiline Templates, Multi-Step Key Macros & Direct Workflow Binding (`#384`, `#115`)**: Upgraded Keyboard Remapper to support multiline text templates (`{{date}}`, `{{time}}`, `{{datetime}}`) pasted via lossless clipboard snapshot restoration, multi-step macro sequences (`text`, `delay`, `key`, `combo`), and direct shortcut binding to any Action Workflow."
+              "**动作流 2.0 可视化编排**：彻底告别冗长药丸墙，新增顶部 6 套一键模板配方、单行紧凑步骤条、支持实时中英/拼音搜索与 6 大分类页签的渐进式选择器、自动 `Text`/`Image`/`Files`/`Any` 数据流类型推导与兼容输出过滤、30+ 文本/视觉/文件处理积木（含 JSON 格式化/压缩、行去重、按行排序、去除 Markdown、5 种标识符命名转换、内联 Lua 5.5 沙箱与 0 体积 UTF-8 静默外部脚本管道），并在动作流卡片新增「设手势触发」一键直达。",
+              "**方案 B 轻量透明实时直框触发**：支持为动作流绑定「修饰键 + 鼠标左键直接框选」，复用统一底层鼠标钩子（12 DIP 死区透传不干扰正常点击）、无全屏暗罩闪动，通过 `WDA_EXCLUDEFROMCAPTURE` 透明选框 + 选区角标实时提示，松手即直通多步 OCR / 翻译 / 复制流水线。",
+              "**截图对称新增快速框选即 OCR / 即翻译**：新增 `快速框选并立即识字 (OCR)` 与 `快速框选并立即翻译` 独立热键（默认留空，方便自由将 `F1` 换绑到最顺手的入口；松手按住 `Alt` 可临时停留在工具栏），并同步扩充框选松手默认动作选项。"
             ]
           },
           {
-            "title": "Settings Global Search Navigation Fix & Live Stats Alignment",
+            "title": "应用内更新 `.sig` 超时保包与 R2 镜像双路验签加固",
             "category": "improvement",
+            "attribution": {
+              "issueNumber": 420,
+              "label": "#420，感谢 @Jesswjj"
+            },
             "items": [
-              "**Instant Sidebar Exit from Settings Global Search**: Fixed a bug where clicking any left-sidebar category while in Settings global search mode failed to leave search results because the search input entity wrote its stale query back on the next frame; clicking a sidebar item now clears the search box and navigates immediately.",
-              "**Public Stats Page Version Alignment**: Improved version distribution aggregation so newly released versions are reflected accurately on `tools3000.org/stats.html`."
+              "**根治 `.sig` 瞬时超时误判删包**：将 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig` 拉取收口为单一事实源双路辅助器，首次探测 `.sig` 超时后，安装包下载完成必自动重试补拉 `.sig`，并在本地缓存包校验（主通道与兜底通道）全线补齐 `dl.tools3000.org` R2 镜像 `.sig` 回退与内置 Ed25519 公钥零信任验真。",
+              "**50 MB 完整包零重传保包**：严格区分远端明确 `HTTP 404` 无签名与网络超时/5xx 瞬态抖动；当已下载的 `.part` 文件 SHA-256 100% 匹配且仅 `.sig` 拉取超时时，保留完整文件（含 HTTP 416 断点完成自识别）且不触发永久熔断，重试时 0 字节重传秒补 100 字节 `.sig` 即刻验签就绪。"
+            ]
+          },
+          {
+            "title": "触发角现代等比空间舞台重绘与配置持久化根治",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 416,
+              "label": "#416，感谢 @yami1772"
+            },
+            "items": [
+              "**现代等比空间热区舞台 UI**：废除旧版 3x3 九宫格大方块卡片，重绘为按用户真实显示器物理比例（16:9 / 16:10 / 21:9 / 9:16 竖屏）自适应的现代纤窄边框显示器，四角采用 L 形发光折角热区、四边采用贴边微晶胶囊光条、多屏拼缝共享边可视化呈现，中央 65%+ 留白悬浮微晶焦点 HUD。",
+              "**触发角清空冷重启零复活（`#416`）**：为 `HotCornerConfigCodec` 引入显式 `schemaInitialized` 语义并全仓排雷配置持久化路径，彻底根治清空默认触发角后冷重启复活为默认动作的问题。"
+            ]
+          },
+          {
+            "title": "Directory Opus 13.22 Everything 1.4 IPC 完整兼容与第三方文件管理器统一适配",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 418,
+              "label": "#418、#408、#412，感谢 @zhzhm2000、@EyoungShieh1992、@Zhou-YuanHang"
+            },
+            "items": [
+              "**Directory Opus 13.22 Everything IPC 兼容桥 4 重根治（`#418`）**：",
+              "完整支持 Everything 1.4 外部语法 `<...>` 递归分组与多修饰符堆叠（`nopath:`、`nocase:`、`wildcards:`、`infolder:`、`nosubfolders:`、`startwith:path:` 等）；",
+              "保障 `matchPath=false` 时显式 `path:` 子句仍精准匹配全路径；",
+              "修复未手动开启主搜索窗时外部 `WM_COPYDATA` 被静默拒查的隐藏缺陷，按需唤醒 `DEMAND_START` 搜索服务并在冷启动索引就绪前优雅重试避免空回包；",
+              "补齐 `WM_USER` `409..415` 与 `419` 能力探测只读响应（严守 `DEMAND_START` 零提前唤醒）与结构化诊断日志。",
+              "**统一文件管理器探测注册表与 RustyFiles 深度支持（`#408`、`#412`）**：将 Directory Opus（`dopus.lister`）与 RustyFiles（Rust/GPUI，`session.json` / `settings.toml` / 窗口标题 / 有界 UIA / 目录句柄多级兜底）收敛至统一 `FileManagerAdapterRegistry`，全面打通文件对话框助手（`Ctrl + G`）与文件夹内搜索；搜索结果双击「所在目录」列直接打开资源管理器并高亮选中目标文件（`#291`）。"
+            ]
+          },
+          {
+            "title": "PS 级贴图纯净无边框模式、双击关闭直达、二次编辑防黑框与 1% 精细缩放",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 417,
+              "label": "#417、#413、#393，感谢 @its-lis、@hbzyb"
+            },
+            "items": [
+              "**贴图无边框纯像素拼贴模式（`#417`）**：全局边框风格新增 `none`（无边框），彻底清除 `ShadowOnly` 残留的 1px 描边；支持单张贴图独立切换边框/阴影状态并跨会话恢复，右键新增「显示边框 / 纯净无边框（无边无影）」且支持按 `B` 键毫秒级速切，精准满足贴图对图与轻量代替 PS 拼贴工作流。",
+              "**贴图双击动作可发现性与二次编辑右键防黑框（`#413`）**：右键菜单「多贴图批量管理」直出「双击贴图动作」三选子菜单（进入标注编辑 / 折叠缩略 / 直接关闭），首次双击进编辑弹出一次性非打扰轻提示；彻底根治贴图双击进入二次标注编辑态后按右键错误退回 `Selecting` 态导致闪现全屏或局部黑框的问题（右键逐级取消工具后干净退出二次编辑并还原贴图）。",
+              "**贴图 `Alt + 滚轮` 1% 零抢焦精细缩放（`#393`）**：支持 `10%–500%` 丝滑 1% 微调，零焦点抢夺且完整避让 WindowKit `Alt + 滚轮` 调透明度钩子。"
+            ]
+          },
+          {
+            "title": "Picasa 看图器原生打印、结果窗跨屏居中记忆、设置页零跳行与游戏热键校准",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 414,
+              "label": "#414、#415、#405、#402、#403、#291、#384、#115，感谢 @ShineLinQ、@TsaiQuinn、@DarkDance007、@studentluo、@flyerhe-max"
+            },
+            "items": [
+              "**Picasa 极速看图器原生打印工作流（`#414`）**：新增 `Ctrl + P`、右键菜单与对称矢量工具栏打印入口（全 16 语种），自动将旋转态及 WebP/AVIF/HEIC/TIFF/RAW 等现代格式物化为高质量 PNG 呼起 Windows 原生照片打印向导，并内置 Win32 GDI `PrintDlgW` 兜底。",
+              "**OCR / 翻译结果窗与独立翻译窗位置偏移根治（感谢 `@ShineLinQ`）**：结果窗默认切换为 `remember` 策略（首次弹出稳居当前显示器正中，手动拖拽后按跨屏相对位置记忆；同时可选始终居中或贴近锚点，双击标题栏一键复位尺寸与位置），同步为独立翻译工作台（`Alt + Shift + T`）补齐居中首发与跨屏几何记忆。",
+              "**全仓 20+ 设置页零跳行与搜索侧栏瞬时退出**：锁定设置项严格保持原始单调顺序并加入本会话原地保活机制，点击切换任何开关/选项绝不再从鼠标下跨桶跳行或蒸发；修复全局搜索状态下点击左侧导航无响应问题。",
+              "**游戏热键误屏蔽校准（`#415`）**：收紧 `\\wegame\\` 等过宽顶层目录误判、扩充游戏启动器与 CEF 内嵌窗口白名单，并补齐 `[FullscreenHotkey]` 结构化命中原因日志便于排查。",
+              "**录屏演播室、截图打磨、鼠标手势、键盘映射宏与配置热加载并发加固（`#405`、`#402`、`#403`、`#291`、`#384`、`#115`）**：根治录屏演播室 DXGI 白屏死锁与异常内存暴涨；统一 `/capture/watermarkEnabled` 与真正透明镂空空心序号、重构浏览器多层 UI 吸附；鼠标手势升级全局继承/覆盖/精准屏蔽、一步框选 OCR 并复制（`#59`）与 32 点 `$1` 自由形状手绘画板；键盘映射升级多行变量模板无损粘贴、多步按键宏与一键联动动作流；为配置后台热加载补齐在途回调排空屏障与单线程 D2D 隔离守卫；校准官网统计页 `tools3000.org/stats.html` 版本分布。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.14** (compared against **v1.7.13**). This major feature & reliability release brings **Action Workflows 2.0** with lightweight transparent region-drag triggers, a **modern proportional Hot-Corner Spatial Stage**, **Picasa Viewer native printing**, **PS-grade borderless Pin mode**, **Directory Opus 13.22 Everything 1.4 IPC full compatibility**, and **resilient in-app updater `.sig` verification**, plus comprehensive fixes across Screen Recording Studio, Pin secondary annotation, OCR/Translation placement, Settings stability, Game Hotkey detection, and Config Persistence:",
+        "counts": {
+          "feature": 1,
+          "improvement": 5,
+          "fix": 0,
+          "total": 6
+        },
+        "sections": [
+          {
+            "title": "Action Workflows 2.0, Lightweight Transparent Region-Drag Triggers & Quick Region OCR/Translate",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 404,
+              "label": "#404 · thanks @EyoungShieh1992"
+            },
+            "items": [
+              "**Typed Visual Workflow Builder 2.0**: Replaced the sprawling pill wall with 6 one-click workflow recipes, a compact single-row step ribbon, a progressive searchable/categorized step picker (6 categories + instant Chinese/English/Pinyin search), automatic `Text`/`Image`/`Files`/`Any` data-flow type inference & output filtering, 30+ text/vision/file processing steps (`json_format`, `dedupe_lines`, `sort_lines`, `strip_markdown`, case converters, inline Lua 5.5, silent UTF-8 external scripts), and one-click \"Bind Mouse Gesture\" shortcuts on workflow cards.",
+              "**Lightweight Transparent Region-Drag Triggers (Zero Dark-Backdrop Flicker)**: Bind modifier + mouse drag to draw a crisp `WDA_EXCLUDEFROMCAPTURE` transparent selection frame directly over live apps (reusing the unified `MouseHook` with a 12 DIP deadzone) and pipe the selected region straight into multi-step OCR, Translate, or Copy workflows.",
+              "**Quick Region OCR & Quick Region Translate Hotkeys**: Added dedicated `Quick OCR Capture` and `Quick Translate Capture` hotkeys (unbound by default so you can freely remap `F1` or any key; hold `Alt` on release to pause at the toolbar) alongside expanded `afterSelectionAction` choices."
+            ]
+          },
+          {
+            "title": "In-App Updater `.sig` Timeout Resilience & R2 Dual-Path Verification",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 420,
+              "label": "#420 · thanks @Jesswjj"
+            },
+            "items": [
+              "**No More False `target_no_signature` Deletion Loops**: Separated `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` fetch state in a unified SSOT helper so a transient `.sig` timeout during initial probing is retried automatically after the installer finishes downloading, with full R2 mirror `.sig` fallback across both download and cached-package checks.",
+              "**Preserve Verified 50 MB Partial Installers**: Distinguished HTTP 404 (genuinely absent `.sig`) from transient network/5xx timeouts; when the downloaded `.part` file matches SHA-256 100% and only `.sig` timed out, Tools3000 preserves the completed `.part` file (including HTTP 416 resume completion) without triggering a terminal circuit-breaker, enabling instant zero-redownload signature verification on retry."
+            ]
+          },
+          {
+            "title": "Modern Proportional Hot-Corner Spatial Stage & Config Persistence Hardening",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 416,
+              "label": "#416 · thanks @yami1772"
+            },
+            "items": [
+              "**Proportional Spatial Monitor Stage**: Replaced the old 3x3 card grid with an adaptive true-aspect monitor bezel (16:9 / 16:10 / 21:9 / 9:16 portrait), glowing L-shaped corner zones, slim glass edge capsules, multi-monitor shared-edge visualization, and a centered glass focus HUD.",
+              "**Zero-Resurrection Persistence Fix (`#416`)**: Introduced explicit `schemaInitialized` tracking in `HotCornerConfigCodec` and audited full-repo config persistence so intentionally cleared Hot Corners and dynamic maps never resurrect as default actions across cold restarts."
+            ]
+          },
+          {
+            "title": "Directory Opus 13.22 Everything 1.4 IPC Full Compatibility & File Manager Registry",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 418,
+              "label": "#418 · #408 · #412 · thanks @zhzhm2000 · @EyoungShieh1992 · @Zhou-YuanHang"
+            },
+            "items": [
+              "**Directory Opus 13.22 Everything IPC Compatibility Fix (`#418`)**: Fixed empty search results when Directory Opus queries Tools3000's Everything 1.4 IPC bridge by adding recursive `<...>` grouping & multi-modifier stacking (`nopath:`, `nocase:`, `wildcards:`, `infolder:`, `nosubfolders:`, `startwith:path:`, etc.), preserving full-path matching for explicit `path:` clauses, allowing external `WM_COPYDATA` queries to wake the `DEMAND_START` search service and wait cleanly for cold-start index readiness, and answering `WM_USER` capability probes (`409..415` & `419`) without prematurely waking the service.",
+              "**Unified File Manager Adapter Registry & RustyFiles Support (`#408`, `#412`)**: Consolidated third-party file manager folder detection into `FileManagerAdapterRegistry` SSOT covering Directory Opus (`dopus.lister`) and RustyFiles (`session.json` / `settings.toml` / title / bounded UIA / handle fallback) for both Dialog Enhancer (`Ctrl + G`) and in-folder Search, plus double-clicking the Search \"Folder\" column to reveal & highlight files in Explorer (`#291`)."
+            ]
+          },
+          {
+            "title": "PS-Grade Borderless Pin Mode, Double-Click Close Discoverability, Secondary Edit Fix & 1% Fine Zoom",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 417,
+              "label": "#417 · #413 · #393 · thanks @its-lis · @hbzyb"
+            },
+            "items": [
+              "**Pure Borderless Pin Mode (`#417`)**: Added global `none` border style, eliminated the stray 1px stroke in `ShadowOnly`, added per-pin border/shadow toggles with session persistence, right-click \"Show Border / Pure Borderless\" entries, and instant `B` key toggling for pixel-accurate Photoshop-style compositing.",
+              "**Double-Click Pin Action Discoverability & Right-Click Black-Box Fix (`#413`)**: Surfaced the 3-way \"Double-Click Action\" submenu (`Edit Markup` / `Fold` / `Close Pin`) directly in the Pin context menu, added a one-time non-intrusive hint on first double-click into edit mode, and fixed right-clicking during Pin secondary annotation mode resetting into `Selecting` state and flashing a fullscreen or partial dark overlay box.",
+              "**Zero-Focus-Steal `Alt + Wheel` 1% Fine Zoom (`#393`)**: Smooth 1% scaling across `10%–500%` without stealing foreground focus or colliding with WindowKit `Alt + Wheel` opacity hooks."
+            ]
+          },
+          {
+            "title": "Picasa Viewer Native Printing, OCR/Translation Center & Cross-Monitor Memory, Anti-Jump Settings & Game Hotkey Precision",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 414,
+              "label": "#414 · #415 · #405 · #402 · #403 · #291 · #384 · #115 · thanks @ShineLinQ · @TsaiQuinn · @DarkDance007 · @studentluo · @flyerhe-max"
+            },
+            "items": [
+              "**Picasa Viewer Native Printing (`#414`)**: Added `Ctrl + P`, context-menu Print, and a symmetric vector toolbar icon across all 16 languages—materializing rotated states and modern formats (WebP/AVIF/HEIC/TIFF/RAW) cleanly into the native Windows Photo Printing Wizard with Win32 GDI `PrintDlgW` fallback.",
+              "**OCR/Translate & Standalone Translator Placement Fix (thanks `@ShineLinQ`)**: Eliminated horizontal drift by defaulting OCR/Translate result windows to `remember` (active-monitor center on first open + cross-monitor relative drag memory, with `center` and `near_anchor` options and titlebar double-click reset), and added matching cross-monitor geometry memory for the standalone `Alt + Shift + T` Translator window.",
+              "**Zero-Jump Settings Experience & Instant Sidebar Exit**: Locked Settings rows to monotonic schema order with per-session sticky retention so toggling any option never jumps out from under your cursor, and fixed clicking sidebar items while in global search mode.",
+              "**Game Hotkey False-Positive Fix (`#415`)**: Narrowed overly broad directory matching (e.g., `\\wegame\\`), expanded launcher/CEF allowlists, and added structured `[FullscreenHotkey]` diagnostic logging.",
+              "**Screen Recording Studio, Screenshot Polish, Mouse Gestures, Keyboard Macros & Background Config Hot-Reload Safety (`#405`, `#402`, `#403`, `#291`, `#384`, `#115`)**: Fixed Studio DXGI white-screen deadlock & memory spikes; unified `/capture/watermarkEnabled` with true hollow number badges & nested browser UI snapping; shipped Mouse Gesture global inheritance/override/blocking, One-Step Region OCR & Copy (`#59`), and the 32-point `$1` freeform shape library; upgraded Keyboard Remapper with multiline templates, multi-step macros, and direct workflow bindings; added in-flight callback drain barriers for `ConfigManager` hot-reloads; aligned `tools3000.org/stats.html` version distribution."
             ]
           }
         ]

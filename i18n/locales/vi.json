@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Ổ gắn thư mục",
     "search_mount_scope_hint": "Ổ gắn thư mục tuân theo phạm vi tìm kiếm của ổ chủ {{letter}}:; nhấp Loại trừ chỉ mục ở bên phải để tắt riêng",
     "search_mount_restored": "Đã khôi phục lập chỉ mục cấp thấp cho ổ gắn thư mục {{path}}",
-    "search_mount_excluded": "Đã loại trừ ổ gắn thư mục {{path}} khỏi lập chỉ mục cấp thấp và giải phóng handle"
+    "search_mount_excluded": "Đã loại trừ ổ gắn thư mục {{path}} khỏi lập chỉ mục cấp thấp và giải phóng handle",
+    "system_0664": "Gói cài đặt đã được tải xong và giữ lại, nhưng việc tải tệp chữ ký chính thức bị quá thời gian. Nhấn \"Thử tải lại\" để xác minh ngay mà không cần tải lại."
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

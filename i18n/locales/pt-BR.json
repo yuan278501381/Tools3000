@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Volume montado",
     "search_mount_scope_hint": "O volume montado segue o escopo de pesquisa da unidade host {{letter}}:; clique em Excluir índice à direita para desativar separadamente",
     "search_mount_restored": "Indexação de baixo nível restaurada para o volume montado {{path}}",
-    "search_mount_excluded": "Volume montado {{path}} excluído da indexação de baixo nível e identificadores liberados"
+    "search_mount_excluded": "Volume montado {{path}} excluído da indexação de baixo nível e identificadores liberados",
+    "system_0664": "O instalador foi baixado e preservado completamente, mas o tempo limite expirou ao buscar a assinatura oficial. Clique em \"Tentar novamente\" para verificar na hora sem baixar de novo."
   },
   "workflows": {
     "hero_title": "Super Painel e ações rápidas",

@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Volume monté",
     "search_mount_scope_hint": "Le volume monté suit la portée de recherche du lecteur hôte {{letter}}: ; cliquez sur Exclure l'index à droite pour le désactiver séparément",
     "search_mount_restored": "Indexation bas niveau rétablie pour le volume monté {{path}}",
-    "search_mount_excluded": "Volume monté {{path}} exclu de l'indexation bas niveau et handles libérés"
+    "search_mount_excluded": "Volume monté {{path}} exclu de l'indexation bas niveau et handles libérés",
+    "system_0664": "Le programme d’installation a été téléchargé et conservé, mais la récupération de la signature officielle a expiré. Cliquez sur « Réessayer » pour vérifier immédiatement sans retélécharger."
   },
   "workflows": {
     "hero_title": "Super Panneau et actions rapides",

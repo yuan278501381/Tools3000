@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Volume montato",
     "search_mount_scope_hint": "Il volume montato segue l'ambito di ricerca dell'unità host {{letter}}:; fai clic su Escludi indice a destra per disattivarlo separatamente",
     "search_mount_restored": "Indicizzazione di basso livello ripristinata per il volume montato {{path}}",
-    "search_mount_excluded": "Volume montato {{path}} escluso dall'indicizzazione di basso livello e handle rilasciati"
+    "search_mount_excluded": "Volume montato {{path}} escluso dall'indicizzazione di basso livello e handle rilasciati",
+    "system_0664": "Il programma di installazione è stato scaricato e conservato, ma il recupero della firma ufficiale è scaduto. Fai clic su \"Riprova download\" per verificare subito senza riscaricare."
   },
   "workflows": {
     "hero_title": "Super Pannello e azioni rapide",

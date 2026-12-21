@@ -803,6 +803,8 @@ void ConfigManager::notifyChange(const std::string& key) {
             fn(key);
         } catch (const std::exception& e) {
             LOG_WARN("配置变更回调执行异常: callbackId={}, error={}", callbackId, e.what());
+        } catch (...) {
+            LOG_WARN("ConfigManager: unknown exception in onChange callback, id={}", callbackId);
         }
     }
 }

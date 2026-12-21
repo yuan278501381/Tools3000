@@ -1,14 +1,14 @@
 ﻿# -----------------------------------------------------------------------------
-# test_v1_7_14_e2e.ps1 — v1.7.14 全新领域能力与 PR #375 独立看板实机桌面 E2E 门禁
+# test_v1_7_14_e2e.ps1 — v1.7.14 全新领域能力实机桌面 E2E 门禁
 # -----------------------------------------------------------------------------
-# @t3k-e2e-id: v1-7-14-kanban-everything-hotcorner-pin-workflow-viewer
+# @t3k-e2e-id: v1-7-14-everything-hotcorner-pin-workflow-viewer
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 48
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Gesture, Plugin_Search, ui
-# @t3k-e2e-paths: src/search/EverythingIpcBridge.cpp, src/search/SearchPlugin.cpp, src/service/SearchExpression.cpp, src/gesture/HotCornerConfigCodec.h, src/capture/PinBorderChromeWindow.cpp, src/capture/PinWindow.cpp, src/core/commands/ActionPipelineEngine.cpp, src/ui_gpui/gpui_host/src/kanban_host.rs, src/ui_gpui/gpui_host/src/window_placement.rs, src/ui_gpui/gpui_host/src/views/todo/kanban_window.rs, src/viewer/src/print.rs, scripts/test_v1_7_14_e2e.ps1
+# @t3k-e2e-paths: src/search/EverythingIpcBridge.cpp, src/search/SearchPlugin.cpp, src/service/SearchExpression.cpp, src/gesture/HotCornerConfigCodec.h, src/capture/PinBorderChromeWindow.cpp, src/capture/PinWindow.cpp, src/capture/CaptureInputMouse.cpp, src/core/commands/ActionPipelineEngine.cpp, src/core/update/UpdateChecker.cpp, src/ui_gpui/gpui_host/src/window_placement.rs, src/viewer/src/print.rs, scripts/test_v1_7_14_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
-# @t3k-e2e-desc: 实机验证 #416 触发角清空冷重启不复活、#418 Directory Opus Everything 1.4 IPC 兼容桥 (WM_USER 零唤醒 + WM_COPYDATA 查询)、PR #375 独立看板工作台与跨屏位置记忆、独立翻译窗居中记忆、动作流 2.0 新积木与 #417 无边框贴图 B 键速切、#414 Picasa 看图器与设置中心渲染
+# @t3k-e2e-desc: 实机验证 #416 触发角清空冷重启不复活、#418 Directory Opus Everything 1.4 IPC 兼容桥 (WM_USER 零唤醒 + WM_COPYDATA 查询)、独立翻译窗居中记忆、动作流 2.0 新积木与 #417 无边框贴图 B 键速切、#414 Picasa 看图器与设置中心渲染
 # -----------------------------------------------------------------------------
 param(
     [string]$ExePath = ""
@@ -18,7 +18,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 Write-Host "===============================================================================" -ForegroundColor Cyan
-Write-Host " Tools3000 v1.7.14 全新领域能力 + PR #375 看板工作台 实机桌面 E2E 门禁 " -ForegroundColor Cyan
+Write-Host " Tools3000 v1.7.14 全新领域能力 实机桌面 E2E 门禁 " -ForegroundColor Cyan
 Write-Host "===============================================================================" -ForegroundColor Cyan
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -597,11 +597,10 @@ $tmpBmp.Save($ViewerSamplePng, [System.Drawing.Imaging.ImageFormat]::Png)
 $tmpBmp.Dispose()
 
 $TargetDrive = ([System.IO.Path]::GetPathRoot($ProbeDir)).Substring(0, 1).ToUpperInvariant()
-$freeHks = Get-FreeHotkeys 5
-$hkKanban     = $freeHks[0].Text
-$hkTranslator = $freeHks[1].Text
-$hkWfDedupe   = $freeHks[2].Text
-$hkPinPaste   = $freeHks[3].Text
+$freeHks = Get-FreeHotkeys 4
+$hkTranslator = $freeHks[0].Text
+$hkWfDedupe   = $freeHks[1].Text
+$hkPinPaste   = $freeHks[2].Text
 
 $HarnessCfgPath = Join-Path $HarnessCfgDir "config.json"
 $HarnessLogFile = Join-Path $HarnessLogDir "tools3000.log"
@@ -667,7 +666,6 @@ $cfgObj = @{
         }
     }
     hotkeys = @{
-        "Open Kanban" = $hkKanban
         "Open Translator" = $hkTranslator
         "Pin Paste" = $hkPinPaste
     }
@@ -696,11 +694,11 @@ $viewerProc = $null
 
 try {
     # =========================================================================
-    # [1/6] #416 触发角清空冷重启防复活实机闭环
+    # [1/5] #416 触发角清空冷重启防复活实机闭环
     # =========================================================================
-    Write-Host "`n── [1/6] #416 触发角清空冷重启不复活实机验证 ──" -ForegroundColor Cyan
+    Write-Host "`n── [1/5] #416 触发角清空冷重启不复活实机验证 ──" -ForegroundColor Cyan
     $proc = Start-IsolatedTools3000 $HarnessLocal $HarnessRoaming $HarnessData $PipeToken $TargetDrive $EverythingClass
-    [void](Get-RegisteredHotkeyId -LogPath $HarnessLogFile -HotkeyName "Open Kanban" -TimeoutMs 20000)
+    [void](Get-RegisteredHotkeyId -LogPath $HarnessLogFile -HotkeyName "Open Translator" -TimeoutMs 20000)
     Start-Sleep -Milliseconds 500
     Stop-IsolatedTools3000 -Proc $proc -PipeToken $PipeToken
     $proc = $null
@@ -708,32 +706,31 @@ try {
 
     $cfgAfterRestart = Get-Content -LiteralPath $HarnessCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $hc = $cfgAfterRestart.gesture.hotCorners
-    if (-not $hc.schemaInitialized) { throw "[1/6] 冷重启后 hotCorners.schemaInitialized 丢失！" }
+    if (-not $hc.schemaInitialized) { throw "[1/5] 冷重启后 hotCorners.schemaInitialized 丢失！" }
     foreach ($slot in @("topLeft", "topRight", "bottomLeft", "bottomRight")) {
         $legacyVal = [string]$hc.$slot
         if (-not [string]::IsNullOrWhiteSpace($legacyVal)) {
-            throw "[1/6] 触发角 $slot 复活为 '$legacyVal'！"
+            throw "[1/5] 触发角 $slot 复活为 '$legacyVal'！"
         }
         $hoverType = [string]$hc.shared.$slot.hover.actionType
         if ($hoverType -and $hoverType -ne "none") {
-            throw "[1/6] 触发角 shared.$slot.hover 复活为 '$hoverType'！"
+            throw "[1/5] 触发角 shared.$slot.hover 复活为 '$hoverType'！"
         }
     }
-    Write-Host "[OK] [1/6] 触发角全清空配置经真实进程冷重启后保持为空，零复活！" -ForegroundColor Green
+    Write-Host "[OK] [1/5] 触发角全清空配置经真实进程冷重启后保持为空，零复活！" -ForegroundColor Green
 
-    # 启动主测试隔离实例（复用后续 [2/6]..[6/6]）
+    # 启动主测试隔离实例（复用后续 [2/5]..[5/5]）
     $proc = Start-IsolatedTools3000 $HarnessLocal $HarnessRoaming $HarnessData $PipeToken $TargetDrive $EverythingClass
     $targetPid = [uint32]$proc.Id
-    [void](Get-RegisteredHotkeyId -LogPath $HarnessLogFile -HotkeyName "Open Kanban" -TimeoutMs 20000)
-    [void](Get-RegisteredHotkeyId -LogPath $HarnessLogFile -HotkeyName "Open Translator" -TimeoutMs 10000)
+    [void](Get-RegisteredHotkeyId -LogPath $HarnessLogFile -HotkeyName "Open Translator" -TimeoutMs 20000)
     [void](Get-RegisteredHotkeyId -LogPath $HarnessLogFile -HotkeyName "Pin Paste" -TimeoutMs 10000)
     [void](Get-RegisteredHotkeyId -LogPath $HarnessLogFile -HotkeyName "Workflow: wf_v1714_dedupe_sort" -TimeoutMs 10000)
     Start-Sleep -Milliseconds 500
 
     # =========================================================================
-    # [2/6] #418 Directory Opus 13.22 Everything 1.4 IPC 兼容桥真机闭环
+    # [2/5] #418 Directory Opus 13.22 Everything 1.4 IPC 兼容桥真机闭环
     # =========================================================================
-    Write-Host "`n── [2/6] #418 Everything 1.4 IPC 兼容桥 (DEMAND_START + WM_USER + DOpus WM_COPYDATA) ──" -ForegroundColor Cyan
+    Write-Host "`n── [2/5] #418 Everything 1.4 IPC 兼容桥 (DEMAND_START + WM_USER + DOpus WM_COPYDATA) ──" -ForegroundColor Cyan
     $bridgeHwnd = [IntPtr]::Zero
     $swBr = [System.Diagnostics.Stopwatch]::StartNew()
     while ($swBr.ElapsedMilliseconds -lt 8000) {
@@ -809,66 +806,15 @@ try {
     if ($hits3 | Where-Object { $_.EndsWith($FileNested, [StringComparison]::OrdinalIgnoreCase) }) {
         throw "[2/6] infolder: 错误包含了孙目录文件 $FileNested！"
     }
-    Write-Host "[OK] [2/6] #418 Everything 1.4 IPC 兼容桥 (DEMAND_START + WM_USER + DOpus 3 组查询) 全链路通过！" -ForegroundColor Green
+    Write-Host "[OK] [2/5] #418 Everything 1.4 IPC 兼容桥 (DEMAND_START + WM_USER + DOpus 3 组查询) 全链路通过！" -ForegroundColor Green
 
     # =========================================================================
-    # [3/6] PR #375 独立看板工作台 (OpenKanban = 60) + 跨屏位置记忆实机闭环
+    # [3/5] @ShineLinQ 独立翻译工作台首次居中与跨屏位置记忆实机闭环
     # =========================================================================
-    Write-Host "`n── [3/6] PR #375 独立看板工作台实机呼出、渲染与跨屏几何记忆校验 ──" -ForegroundColor Cyan
-    Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Open Kanban"
-    $kanbanHwnd = Find-ChildGpuiWindowByTitle -ParentPid $targetPid -TitleExact "Tools3000 Kanban" -TimeoutMs 15000
-    if ($kanbanHwnd -eq [IntPtr]::Zero) {
-        throw "[3/6] 触发 Open Kanban 热键后未检测到 Tools3000 Kanban 独立窗口！"
-    }
-    Start-Sleep -Milliseconds 600
-    $kRc1 = New-Object V1714E2E+RECT
-    [void][V1714E2E]::GetWindowRect($kanbanHwnd, [ref]$kRc1)
-    $kW = $kRc1.Right - $kRc1.Left
-    $kH = $kRc1.Bottom - $kRc1.Top
-    $kDiversity = Measure-WindowColorDiversity $kanbanHwnd
-    Write-Host "[INFO] 独立看板窗口首显尺寸=${kW}x${kH} at ($($kRc1.Left),$($kRc1.Top)), 渲染色桶数=$kDiversity" -ForegroundColor Gray
-    if ($kW -lt 700 -or $kH -lt 480) { throw "[3/6] 独立看板窗口尺寸异常: ${kW}x${kH}" }
-    if ($kDiversity -lt 3) { throw "[3/6] 独立看板窗口疑似纯色白屏/黑屏 (diversity=$kDiversity)！" }
-
-    [void][V1714E2E]::PostMessageW($kanbanHwnd, [V1714E2E]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
-    $kanbanPlacementPath = Join-Path $HarnessLocal "Tools3000\kanban_window_placement.json"
-    $swKp = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($swKp.ElapsedMilliseconds -lt 6000) {
-        if ((Test-Path -LiteralPath $kanbanPlacementPath) -and (-not [V1714E2E]::IsWindowVisible($kanbanHwnd))) { break }
-        Start-Sleep -Milliseconds 100
-    }
-    if (-not (Test-Path -LiteralPath $kanbanPlacementPath)) {
-        throw "[3/6] 关闭独立看板后未落盘 kanban_window_placement.json ($kanbanPlacementPath)！"
-    }
-    $kpJson = Get-Content -LiteralPath $kanbanPlacementPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (-not $kpJson.hasAbsPos -or $kpJson.widthDip -lt 720) {
-        throw "[3/6] kanban_window_placement.json 内容异常: $($kpJson | ConvertTo-Json -Compress)"
-    }
-
-    # 再次呼出看板校验原地复原无偏移
-    Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Open Kanban"
-    $kanbanHwnd2 = Find-ChildGpuiWindowByTitle -ParentPid $targetPid -TitleExact "Tools3000 Kanban" -TimeoutMs 12000
-    if ($kanbanHwnd2 -eq [IntPtr]::Zero) { throw "[3/6] 二次呼出独立看板窗口失败！" }
-    Start-Sleep -Milliseconds 450
-    $kRc2 = New-Object V1714E2E+RECT
-    [void][V1714E2E]::GetWindowRect($kanbanHwnd2, [ref]$kRc2)
-    $dx = [Math]::Abs($kRc2.Left - $kRc1.Left)
-    $dy = [Math]::Abs($kRc2.Top - $kRc1.Top)
-    Write-Host "[INFO] 独立看板复显位置=($($kRc2.Left),$($kRc2.Top)), 偏差=(dx=$dx, dy=$dy)" -ForegroundColor Gray
-    [void][V1714E2E]::PostMessageW($kanbanHwnd2, [V1714E2E]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 300
-    if ($dx -gt 16 -or $dy -gt 16) {
-        throw "[3/6] 独立看板复显位置漂移过大 (dx=$dx, dy=$dy)！"
-    }
-    Write-Host "[OK] [3/6] PR #375 独立看板工作台呼出、渲染与位置记忆实机闭环通过！" -ForegroundColor Green
-
-    # =========================================================================
-    # [4/6] @ShineLinQ 独立翻译工作台首次居中与跨屏位置记忆实机闭环
-    # =========================================================================
-    Write-Host "`n── [4/6] 独立翻译工作台 (Tools3000 翻译) 居中首发与几何记忆验证 ──" -ForegroundColor Cyan
+    Write-Host "`n── [3/5] 独立翻译工作台 (Tools3000 翻译) 居中首发与几何记忆验证 ──" -ForegroundColor Cyan
     Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Open Translator"
     $trHwnd = Find-ChildGpuiWindowByTitle -ParentPid $targetPid -TitleExact "Tools3000 翻译" -TimeoutMs 12000
-    if ($trHwnd -eq [IntPtr]::Zero) { throw "[4/6] 触发 Open Translator 热键后未出现独立翻译窗口！" }
+    if ($trHwnd -eq [IntPtr]::Zero) { throw "[3/5] 触发 Open Translator 热键后未出现独立翻译窗口！" }
     Start-Sleep -Milliseconds 450
     $trRc = New-Object V1714E2E+RECT
     [void][V1714E2E]::GetWindowRect($trHwnd, [ref]$trRc)
@@ -884,14 +830,14 @@ try {
         if ((Test-Path -LiteralPath $trPlacementPath) -and (-not [V1714E2E]::IsWindowVisible($trHwnd))) { break }
         Start-Sleep -Milliseconds 100
     }
-    if ($xBiasRatio -gt 0.12) { throw "[4/6] 独立翻译窗首次弹出水平偏离工作区中心超过 12% ($xBiasRatio)！" }
-    if (-not (Test-Path -LiteralPath $trPlacementPath)) { throw "[4/6] 关闭独立翻译窗后未落盘 translator_window_placement.json！" }
-    Write-Host "[OK] [4/6] 独立翻译窗居中首发与位置记忆实机闭环通过！" -ForegroundColor Green
+    if ($xBiasRatio -gt 0.12) { throw "[3/5] 独立翻译窗首次弹出水平偏离工作区中心超过 12% ($xBiasRatio)！" }
+    if (-not (Test-Path -LiteralPath $trPlacementPath)) { throw "[3/5] 关闭独立翻译窗后未落盘 translator_window_placement.json！" }
+    Write-Host "[OK] [3/5] 独立翻译窗居中首发与位置记忆实机闭环通过！" -ForegroundColor Green
 
     # =========================================================================
-    # [5/6] 动作流 2.0 新积木 (dedupe_lines -> sort_lines) + #417 无边框贴图 & B 键速切
+    # [4/5] 动作流 2.0 新积木 (dedupe_lines -> sort_lines) + #417 无边框贴图 & B 键速切
     # =========================================================================
-    Write-Host "`n── [5/6] 动作流 2.0 多步新积木与 #417 贴图无边框模式 B 键速切实机验证 ──" -ForegroundColor Cyan
+    Write-Host "`n── [4/5] 动作流 2.0 多步新积木与 #417 贴图无边框模式 B 键速切实机验证 ──" -ForegroundColor Cyan
     [void][V1714E2E]::SetClipboardText("zeta`nalpha`nzeta`nbeta")
     Start-Sleep -Milliseconds 120
     Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Workflow: wf_v1714_dedupe_sort"
@@ -903,7 +849,7 @@ try {
         Start-Sleep -Milliseconds 80
     }
     if ($wfResult -ne "alpha`nbeta`nzeta") {
-        throw "[5/6] 动作流 2.0 (dedupe_lines -> sort_lines) 输出异常: '$wfResult'"
+        throw "[4/5] 动作流 2.0 (dedupe_lines -> sort_lines) 输出异常: '$wfResult'"
     }
 
     # #417 贴图无边框实机验证
@@ -917,25 +863,25 @@ try {
         if ($pinHwnd -ne [IntPtr]::Zero) { break }
         Start-Sleep -Milliseconds 80
     }
-    if ($pinHwnd -eq [IntPtr]::Zero) { throw "[5/6] Pin Paste 未在桌面生成可见贴图窗口！" }
+    if ($pinHwnd -eq [IntPtr]::Zero) { throw "[4/5] Pin Paste 未在桌面生成可见贴图窗口！" }
     Start-Sleep -Milliseconds 250
     [void][V1714E2E]::SetForegroundWindow($pinHwnd)
     Start-Sleep -Milliseconds 120
     # 发送物理 B 键速切纯无边框模式两次并校验窗口持续健康存活
     [V1714E2E]::SendVirtualKey(0x42) # 'B'
     Start-Sleep -Milliseconds 220
-    if (-not [V1714E2E]::IsWindowVisible($pinHwnd)) { throw "[5/6] 按 B 键切换无边框模式后贴图窗口意外消失！" }
+    if (-not [V1714E2E]::IsWindowVisible($pinHwnd)) { throw "[4/5] 按 B 键切换无边框模式后贴图窗口意外消失！" }
     [V1714E2E]::SendVirtualKey(0x42) # 'B'
     Start-Sleep -Milliseconds 220
-    if (-not [V1714E2E]::IsWindowVisible($pinHwnd)) { throw "[5/6] 二次按 B 键恢复后贴图窗口意外消失！" }
+    if (-not [V1714E2E]::IsWindowVisible($pinHwnd)) { throw "[4/5] 二次按 B 键恢复后贴图窗口意外消失！" }
     [void][V1714E2E]::PostMessageW($pinHwnd, [V1714E2E]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 250
-    Write-Host "[OK] [5/6] 动作流 2.0 新积木流水线与 #417 贴图无边框 B 键速切实机闭环通过！" -ForegroundColor Green
+    Write-Host "[OK] [4/5] 动作流 2.0 新积木流水线与 #417 贴图无边框 B 键速切实机闭环通过！" -ForegroundColor Green
 
     # =========================================================================
-    # [6/6] #414 Picasa 看图器与设置中心无崩溃渲染巡检
+    # [5/5] #414 Picasa 看图器与设置中心无崩溃渲染巡检
     # =========================================================================
-    Write-Host "`n── [6/6] #414 Picasa 看图器实机启动与设置中心渲染巡检 ──" -ForegroundColor Cyan
+    Write-Host "`n── [5/5] #414 Picasa 看图器实机启动与设置中心渲染巡检 ──" -ForegroundColor Cyan
     $viewerExe = Join-Path $ExeDir "Tools3000_Picasa_Viewer.exe"
     if (Test-Path -LiteralPath $viewerExe) {
         $vpsi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -947,12 +893,12 @@ try {
         $viewerHwnd = [IntPtr]::Zero
         $swV = [System.Diagnostics.Stopwatch]::StartNew()
         while ($swV.ElapsedMilliseconds -lt 8000) {
-            if ($viewerProc.HasExited) { throw "[6/6] Picasa 看图器启动后立即崩溃退出 (code=$($viewerProc.ExitCode))！" }
+            if ($viewerProc.HasExited) { throw "[5/5] Picasa 看图器启动后立即崩溃退出 (code=$($viewerProc.ExitCode))！" }
             $viewerHwnd = [V1714E2E]::FindVisibleWindowByTitleContainsForPid("", [uint32]$viewerProc.Id)
             if ($viewerHwnd -ne [IntPtr]::Zero) { break }
             Start-Sleep -Milliseconds 100
         }
-        if ($viewerHwnd -eq [IntPtr]::Zero) { throw "[6/6] Picasa 看图器未能出现可见窗口！" }
+        if ($viewerHwnd -eq [IntPtr]::Zero) { throw "[5/5] Picasa 看图器未能出现可见窗口！" }
         Start-Sleep -Milliseconds 350
         [void][V1714E2E]::PostMessageW($viewerHwnd, [V1714E2E]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
         $viewerProc.WaitForExit(4000) | Out-Null
@@ -978,17 +924,17 @@ try {
         if ($settingsHwnd -ne [IntPtr]::Zero) { break }
         Start-Sleep -Milliseconds 100
     }
-    if ($settingsHwnd -eq [IntPtr]::Zero) { throw "[6/6] 呼出设置中心窗口失败！" }
+    if ($settingsHwnd -eq [IntPtr]::Zero) { throw "[5/5] 呼出设置中心窗口失败！" }
     Start-Sleep -Milliseconds 500
     $sDiversity = Measure-WindowColorDiversity $settingsHwnd
     Write-Host "[INFO] 设置中心渲染色桶数=$sDiversity" -ForegroundColor Gray
     [void][V1714E2E]::PostMessageW($settingsHwnd, [V1714E2E]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 250
-    if ($sDiversity -lt 3) { throw "[6/6] 设置中心疑似纯色白屏/黑屏 (diversity=$sDiversity)！" }
-    Write-Host "[OK] [6/6] Picasa 看图器与设置中心实机渲染巡检通过！" -ForegroundColor Green
+    if ($sDiversity -lt 3) { throw "[5/5] 设置中心疑似纯色白屏/黑屏 (diversity=$sDiversity)！" }
+    Write-Host "[OK] [5/5] Picasa 看图器与设置中心实机渲染巡检通过！" -ForegroundColor Green
 
     Write-Host "`n===============================================================================" -ForegroundColor Green
-    Write-Host " [PASS] v1.7.14 全新领域能力 + PR #375 独立看板实机桌面 E2E 6/6 全部通过！" -ForegroundColor Green
+    Write-Host " [PASS] v1.7.14 全新领域能力实机桌面 E2E 5/5 全部通过！" -ForegroundColor Green
     Write-Host "===============================================================================" -ForegroundColor Green
     exit 0
 }

@@ -3146,10 +3146,12 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
 
-            // 1. 正在拖拽选区中：右键取消本次拖拽
+            // 1. 正在拖拽选区中：右键取消本次拖拽（贴图二次编辑态绝不退回 Selecting 态）
             if (m_state->dragging) {
                 m_state->dragging = false;
-                m_state->state = OverlayState::Selecting;
+                if (!m_state->modelessPinEdit && !CaptureOverlay::instance().isEditingPinned()) {
+                    m_state->state = OverlayState::Selecting;
+                }
                 m_renderer->invalidate();
                 syncShortcutHintContext();
                 return 0;
@@ -3191,9 +3193,20 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
 
-            // 4. 处于选区态（Selected/Marking）：长图模式下右键保持在浏览裁切态（绝不清空长图或标注），普通截图下重置选区
+            // 4. 处于选区态（Selected/Marking）：按模式 SSOT 裁决（长图保持、贴图二次编辑干净退出还原贴图防黑框、普通截图重置选区）
             if ((int)m_state->state.load() == (int)OverlayState::Selected || (int)m_state->state.load() == (int)OverlayState::Marking) {
-                if (m_state->isLongImageMode()) {
+                const auto rightAction = resolveSelectedRightClickAction(
+                    m_state->isLongImageMode(),
+                    CaptureOverlay::instance().isEditingPinned(),
+                    m_state->modelessPinEdit);
+                if (rightAction == SelectedRightClickAction::KeepSelection) {
+                    return 0;
+                }
+                if (rightAction == SelectedRightClickAction::CancelOverlay) {
+                    ShortcutHintOverlay::instance().hide();
+                    if (m_cancelCb) {
+                        m_cancelCb();
+                    }
                     return 0;
                 }
                 cancelPendingCoarseDetection(hwnd);

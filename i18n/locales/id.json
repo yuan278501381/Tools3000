@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Volume Terpasang",
     "search_mount_scope_hint": "Volume terpasang mengikuti cakupan pencarian drive host {{letter}}:; klik Kecualikan Indeks di sebelah kanan untuk menonaktifkan secara terpisah",
     "search_mount_restored": "Indeksasi tingkat rendah dipulihkan untuk volume terpasang {{path}}",
-    "search_mount_excluded": "Volume terpasang {{path}} dikecualikan dari indeksasi tingkat rendah dan handle dilepaskan"
+    "search_mount_excluded": "Volume terpasang {{path}} dikecualikan dari indeksasi tingkat rendah dan handle dilepaskan",
+    "system_0664": "Pemasang telah selesai diunduh dan disimpan, tetapi pengambilan file tanda tangan resmi kehabisan waktu. Klik \"Coba Unduh Lagi\" untuk memverifikasi langsung tanpa mengunduh ulang."
   },
   "workflows": {
     "hero_title": "Super Panel & Aksi Cepat",

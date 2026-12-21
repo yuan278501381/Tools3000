@@ -29091,6 +29091,34 @@ TEST(CaptureSelectionReleaseActionTest, Issue348ImmediateCopyPinAndEscapeValves)
               SelectionReleaseAction::StayOnToolbar);
 }
 
+TEST(CaptureInteractionPolicyTest, SelectedRightClickInPinEditCancelsOverlayInsteadOfResettingToSelecting) {
+    using tools3000::capture::SelectedRightClickAction;
+    using tools3000::capture::resolveSelectedRightClickAction;
+
+    // 1. 普通截图选区态右键：清空选区回到 Selecting 态便于不解冻重选
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/false, /*isEditingPinned=*/false, /*isModelessPinEdit=*/false),
+        SelectedRightClickAction::ResetSelection);
+
+    // 2. 长图裁切精修态右键：保持浏览裁切态不清空长图或标注
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/true, /*isEditingPinned=*/false, /*isModelessPinEdit=*/false),
+        SelectedRightClickAction::KeepSelection);
+
+    // 3. 贴图非模态二次编辑态右键：干净退出二次编辑恢复原贴图，严禁切回 Selecting 导致全屏/局部黑框
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/false, /*isEditingPinned=*/true, /*isModelessPinEdit=*/true),
+        SelectedRightClickAction::CancelOverlay);
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/false, /*isEditingPinned=*/false, /*isModelessPinEdit=*/true),
+        SelectedRightClickAction::CancelOverlay);
+
+    // 4. 贴图模态二次编辑态右键：同样干净退出二次编辑还原贴图
+    EXPECT_EQ(
+        resolveSelectedRightClickAction(/*isLongImageMode=*/false, /*isEditingPinned=*/true, /*isModelessPinEdit=*/false),
+        SelectedRightClickAction::CancelOverlay);
+}
+
 TEST(MarkupFreehandHighlightAndHandlesTest, FreehandHighlightPathHitTestAndResize) {
     using namespace tools3000::capture;
 

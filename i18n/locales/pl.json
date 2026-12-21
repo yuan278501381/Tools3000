@@ -10548,7 +10548,8 @@
     "search_mount_tag": "Wolumin zamontowany",
     "search_mount_scope_hint": "Wolumin zamontowany podlega zakresowi wyszukiwania dysku hosta {{letter}}:; kliknij Wyklucz indeks po prawej, aby wyłączyć go osobno",
     "search_mount_restored": "Przywrócono niskopoziomowe indeksowanie woluminu zamontowanego {{path}}",
-    "search_mount_excluded": "Wykluczono wolumin zamontowany {{path}} z niskopoziomowego indeksowania i zwolniono uchwyty"
+    "search_mount_excluded": "Wykluczono wolumin zamontowany {{path}} z niskopoziomowego indeksowania i zwolniono uchwyty",
+    "system_0664": "Instalator został w pełni pobrany i zachowany, ale upłynął limit czasu pobierania oficjalnego podpisu. Kliknij „Ponów pobieranie”, aby zweryfikować natychmiast bez ponownego pobierania."
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

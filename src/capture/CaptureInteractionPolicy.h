@@ -293,6 +293,26 @@ inline SelectionReleaseAction resolveSelectionReleaseAction(
     return target;
 }
 
+/// 选区已确立且无展开弹窗/激活图元/激活工具时，鼠标右键的唯一权威裁决 (SSOT)
+enum class SelectedRightClickAction : uint8_t {
+    ResetSelection = 0,  // 普通截图/录屏选区：清空选区回到 Selecting 态不解冻重选
+    KeepSelection = 1,   // 长图裁切精修模式：保持浏览裁切态，绝不清空长图或标注
+    CancelOverlay = 2,   // 贴图二次编辑模式（模态/非模态）：干净退出二次编辑并恢复原贴图，严禁切回 Selecting 触发黑幕
+};
+
+inline constexpr SelectedRightClickAction resolveSelectedRightClickAction(
+    bool isLongImageMode,
+    bool isEditingPinned,
+    bool isModelessPinEdit) noexcept {
+    if (isLongImageMode) {
+        return SelectedRightClickAction::KeepSelection;
+    }
+    if (isModelessPinEdit || isEditingPinned) {
+        return SelectedRightClickAction::CancelOverlay;
+    }
+    return SelectedRightClickAction::ResetSelection;
+}
+
 /// 智能计算零遮挡引出式放大镜的最佳空白区透镜圆心（8 向净空评分，斜向黄金角度优先且确保透镜不超出选区边界）
 inline cv::Point computeSmartMagnifierCalloutCenter(
     cv::Point srcPt, int lensRadius, float zoomScale, int selW, int selH, float dpiScale) noexcept {
