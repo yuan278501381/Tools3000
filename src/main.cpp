@@ -2056,13 +2056,7 @@ void initializeSubsystems(HWND hwnd) {
                 }
             }
         });
-        cmdBus.registerHandler(BuiltinCommand::OpenKanban, []() {
-            if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) return;
-            if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
-                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-                if (gpui.ensureConnected(4000)) { gpui.grantForegroundToHost(); (void)gpui.sendCommand("kanban", "show", nlohmann::json::object()); }
-            }
-        });
+        tools3000::ui::registerKanbanCommandHandler();
         cmdBus.registerHandler(BuiltinCommand::ToggleScreenAnnotator, []() {
             tools3000::ui::ScreenAnnotatorOverlay::instance().toggle();
         });
@@ -2603,14 +2597,7 @@ void initializeSubsystems(HWND hwnd) {
         tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
     });
 
-    // 独立看板工作台全局热键（默认空键零冲突，绑定后一键呼出独立宽屏看板窗口）
-    const auto openKanbanText = tools3000::core::ConfigManager::instance().get<std::string>("/hotkeys/Open Kanban", "");
-    const auto openKanbanHotkey = openKanbanText.empty() ? tools3000::core::HotkeyDef{}
-        : tools3000::core::HotkeyDef::fromString(openKanbanText).value_or(tools3000::core::HotkeyDef{});
-    tools3000::core::HotkeyManager::instance().registerHotkey("Open Kanban", openKanbanHotkey, []() {
-        if (tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true))
-            tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenKanban);
-    });
+    tools3000::ui::registerKanbanHotkey();
 
     // 待办快速添加全局热键（默认空键零冲突，用户绑定后立刻生效，直接呼出待办并聚焦快速添加）
     const auto quickAddTodoText = tools3000::core::ConfigManager::instance().get<std::string>(
@@ -3757,10 +3744,7 @@ void initializeSubsystems(HWND hwnd) {
             }
             tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
         } else if (action == "kanban") {
-            if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true))
-                return {{"success", false}, {"error", "todo_module_disabled"}};
-            tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenKanban);
-            return {{"success", true}};
+            return tools3000::ui::handleKanbanTrayAction();
         } else if (action == "clipboard") {
             tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
         } else if (action == "screenshot") {

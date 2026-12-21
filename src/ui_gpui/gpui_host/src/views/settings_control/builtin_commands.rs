@@ -144,6 +144,7 @@ impl SettingsAppView {
             55 => "play",
             56 => "square-check",
             57 => "pencil",
+            59 => "columns-3",
             other => BUILTIN_COMMANDS
                 .get(other)
                 .map(|c| Self::builtin_command_group_icon(c.group))

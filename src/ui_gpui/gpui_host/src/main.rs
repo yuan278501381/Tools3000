@@ -55,7 +55,7 @@ use crate::views::quicklook::{QuickLookAppView, QUICKLOOK_WINDOW_TITLE};
 use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
 use crate::views::superpanel_view::{SuperPanelView, SUPERPANEL_WINDOW_TITLE};
-use crate::kanban_host::{open_or_focus_kanban, reload_todo_and_kanban};
+use crate::kanban_host::reload_todo_and_kanban;
 use crate::views::todo::kanban_window::KanbanAppView;
 use crate::views::todo::quick_add::{
     place_and_focus_quick_add_centered, predict_quick_add_origin_dip, TodoQuickAddView,
@@ -377,8 +377,7 @@ impl OpenWindows {
             self.todo = None;
             any_closed = true;
         }
-        if self.kanban.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.kanban = None;
+        if crate::kanban_host::clear_closed_kanban(self, closed_id) {
             any_closed = true;
         }
         if self.todo_quick_add.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
@@ -2090,14 +2089,7 @@ fn main() {
                     );
                 }
                 "kanban" => {
-                    open_or_focus_kanban(
-                        wins.clone(),
-                        initial_todo_view,
-                        None,
-                        initial_dark,
-                        initial_accent.clone(),
-                        cx,
-                    );
+                    crate::kanban_host::open_kanban_standalone(wins.clone(), initial_todo_view, initial_dark, initial_accent.clone(), cx);
                 }
                 "reminder" => {
                     show_todo_reminder_window(
@@ -2296,12 +2288,8 @@ fn main() {
                             }
                             HostUiCommand::ShowKanban { board_id, task_id } => {
                                 let w = wins.clone();
-                                w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
-                                let dk = cur_dark;
-                                let _ = cx.update(|cx| {
-                                    open_or_focus_kanban(w, board_id, task_id, dk, a, cx);
-                                });
+                                let _ = cx.update(|cx| crate::kanban_host::open_kanban_command(w, board_id, task_id, cur_dark, a, cx));
                             }
                             HostUiCommand::ShowTodoQuickAdd { view } => {
                                 let w = wins.clone();
@@ -2618,15 +2606,7 @@ fn main() {
                                             });
                                         });
                                     }
-                                    if let Some((h, v)) = kanban_slot {
-                                        let _ = h.update(cx, |_, win, cx| {
-                                            crate::theme_bridge::sync_window_rem_size(win);
-                                            v.update(cx, |view, cx| {
-                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
-                                                if need_notify { cx.notify(); }
-                                            });
-                                        });
-                                    }
+                                    crate::kanban_host::sync_kanban_appearance(&kanban_slot, dk, ac.clone(), cur_mat, need_notify, cx);
                                     if let Some((h, v)) = todo_qa_slot {
                                         let _ = h.update(cx, |_, win, cx| {
                                             crate::theme_bridge::sync_window_rem_size(win);
@@ -2697,9 +2677,7 @@ fn main() {
                                     if let Some((h, v)) = slots.todo.clone() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
-                                    if let Some((h, v)) = slots.kanban.clone() {
-                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
-                                    }
+                                    crate::kanban_host::notify_kanban(&slots.kanban, cx);
                                     if let Some((h, v)) = slots.todo_quick_add.clone() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }

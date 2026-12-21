@@ -8,6 +8,8 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/commands/BuiltinCommandBus.h"
+#include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 
@@ -1191,6 +1193,44 @@ void NativeUiHostClient::scheduleCrashRecovery(uint64_t failedSessionId) {
     if (prevRecovery.joinable() && prevRecovery.get_id() != std::this_thread::get_id()) {
         prevRecovery.join();
     }
+}
+
+void registerKanbanCommandHandler() {
+    auto& cmdBus = tools3000::core::BuiltinCommandBus::instance();
+    cmdBus.registerHandler(tools3000::core::BuiltinCommand::OpenKanban, []() {
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+            return;
+        }
+        if (!NativeUiHostClient::isGpuiHostAvailable()) return;
+        auto& gpui = NativeUiHostClient::gpuiInstance();
+        if (gpui.ensureConnected(4000)) {
+            gpui.grantForegroundToHost();
+            (void)gpui.sendCommand("kanban", "show", nlohmann::json::object());
+        }
+    });
+}
+
+void registerKanbanHotkey() {
+    const auto text = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/hotkeys/Open Kanban", "");
+    const auto hotkey = text.empty()
+        ? tools3000::core::HotkeyDef{}
+        : tools3000::core::HotkeyDef::fromString(text).value_or(tools3000::core::HotkeyDef{});
+    tools3000::core::HotkeyManager::instance().registerHotkey("Open Kanban", hotkey, []() {
+        if (tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+            tools3000::core::BuiltinCommandBus::instance().execute(
+                tools3000::core::BuiltinCommand::OpenKanban);
+        }
+    });
+}
+
+json handleKanbanTrayAction() {
+    if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+        return {{"success", false}, {"error", "todo_module_disabled"}};
+    }
+    tools3000::core::BuiltinCommandBus::instance().execute(
+        tools3000::core::BuiltinCommand::OpenKanban);
+    return {{"success", true}};
 }
 
 }  // namespace tools3000::ui

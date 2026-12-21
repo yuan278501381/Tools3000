@@ -176,6 +176,15 @@ private:
     HungHostRecoveryPolicy m_hungRecoveryPolicy;
 };
 
+/// 注册打开看板工作台的内置命令处理器。
+void registerKanbanCommandHandler();
+
+/// 注册「Open Kanban」全局热键。
+void registerKanbanHotkey();
+
+/// 处理托盘菜单触发的打开看板工作台动作。
+json handleKanbanTrayAction();
+
 }  // namespace tools3000::ui
 
 #endif  // TOOLS3000_UI_NATIVEUIHOSTCLIENT_H

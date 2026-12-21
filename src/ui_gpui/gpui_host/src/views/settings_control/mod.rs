@@ -586,7 +586,7 @@ mod control_page_tests {
             active_cmds.len(),
             "active builtin command count must match non-deprecated filtered commands"
         );
-        assert_eq!(active_cmds.len(), 57);
+        assert_eq!(active_cmds.len(), 58);
 
         // 锁定屏幕、区域截图、切换虚拟桌面及新增 #51~#57 扩展命令必须使用语义图标而非硬编码闪电 zap
         assert_eq!(SettingsAppView::builtin_command_icon(8), "lock");
@@ -600,6 +600,7 @@ mod control_page_tests {
         assert_eq!(SettingsAppView::builtin_command_icon(56), "square-check");
         assert_eq!(SettingsAppView::builtin_command_icon(57), "pencil");
         assert_eq!(SettingsAppView::builtin_command_icon(58), "globe");
+        assert_eq!(SettingsAppView::builtin_command_icon(59), "columns-3");
 
         let mut distinct_icons = std::collections::HashSet::new();
         for cmd in &active_cmds {
