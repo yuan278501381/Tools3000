@@ -159,6 +159,7 @@ test('sanitizeReleasePayload strips untrusted URLs and path-traversal asset name
   assert.equal(fromSums.gateway, 'tools3000-api');
   assert.ok(fromSums.assets.some((a) => a.name === 'Tools3000-v1.5.8-Setup.exe'));
   assert.ok(fromSums.assets.some((a) => a.name === 'SHA256SUMS.txt'));
+  assert.ok(fromSums.assets.some((a) => a.name === 'SHA256SUMS.txt.sig'));
 });
 
 test('timingSafeEqualStr and stats dashboard rendering behave securely and without emojis', () => {
@@ -1726,7 +1727,18 @@ test('parseDownloadMirrorRequest strictly whitelists official release assets and
   assert.equal(sums.isBinary, false);
   assert.equal(sums.contentType, 'text/plain; charset=utf-8');
 
+  const sumsSig = parseDownloadMirrorRequest('/releases/v1.7.13/SHA256SUMS.txt.sig');
+  assert.ok(sumsSig);
+  assert.equal(sumsSig.isBinary, false);
+  assert.equal(sumsSig.contentType, 'text/plain; charset=utf-8');
+  assert.equal(
+    sumsSig.upstreamUrl,
+    'https://github.com/yuan278501381/Tools3000/releases/download/v1.7.13/SHA256SUMS.txt.sig'
+  );
+
   // Strict open-proxy / traversal / foreign-asset rejection
+  assert.equal(parseDownloadMirrorRequest('/releases/v1.7.13/SHA256SUMS.txt.sig2'), null);
+  assert.equal(parseDownloadMirrorRequest('/releases/v1.7.13/Other.sig'), null);
   assert.equal(parseDownloadMirrorRequest('/releases/../v1.7.0/Tools3000-v1.7.0-Setup.exe'), null);
   assert.equal(parseDownloadMirrorRequest('/releases/v1.7.0/../../etc/passwd'), null);
   assert.equal(parseDownloadMirrorRequest('/releases/v1.7.0/OtherApp.exe'), null);
