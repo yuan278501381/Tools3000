@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 #include <optional>
 #include <atomic>
@@ -155,14 +156,28 @@ private:
     bool flushPendingDirty();
     bool hasPendingDirty() const noexcept;
 
+    struct CallbackEntry {
+        size_t id = 0;
+        ConfigChangeCallback callback;
+        std::mutex stateMutex;
+        std::condition_variable idle;
+        std::vector<DWORD> activeThreadIds;
+        size_t activeCalls = 0;
+        bool accepting = true;
+        bool clearCallbackOnIdle = false;
+    };
+
+    void retireCallback(const std::shared_ptr<CallbackEntry>& entry);
+
     json m_config;
     std::filesystem::path m_configFilePath;
     mutable std::shared_mutex m_mutex;
     mutable std::mutex m_ioMutex;
     mutable std::mutex m_callbackMutex;
 
-    // 变更通知
-    std::vector<std::pair<size_t, ConfigChangeCallback>> m_callbacks;
+    // 变更通知（按独立条目跟踪在途回调，退订时排空屏障对齐 EventBus::unsubscribeAndWait，
+    // 彻底杜绝后台 watchFileChanges 线程与插件 DLL shutdown/FreeLibrary 竞态触发 UAF）
+    std::vector<std::shared_ptr<CallbackEntry>> m_callbacks;
     std::atomic<size_t> m_nextCallbackId{1};
 
     // 200ms 有界窗口异步脏合并刷盘

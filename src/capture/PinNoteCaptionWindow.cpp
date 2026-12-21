@@ -188,8 +188,15 @@ bool PinNoteCaptionWindow::ensureEntryWindow(Entry& entry) {
         wc.hInstance = hInst;
         wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
         wc.lpszClassName = kPinNoteCaptionClass;
-        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-            return false;
+        if (!RegisterClassExW(&wc)) {
+            if (GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+                UnregisterClassW(kPinNoteCaptionClass, hInst);
+                if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
         }
         s_classRegistered = true;
     }
@@ -484,6 +491,10 @@ void PinNoteCaptionWindow::shutdown() noexcept {
     m_d2dFactory.Reset();
     m_cachedFontScale = 0.0f;
     m_cachedLangId = -1;
+    if (s_classRegistered) {
+        UnregisterClassW(kPinNoteCaptionClass, GetModuleHandleW(nullptr));
+        s_classRegistered = false;
+    }
 }
 
 bool PinNoteCaptionWindow::isVisibleFor(HWND ownerHwnd) const noexcept {

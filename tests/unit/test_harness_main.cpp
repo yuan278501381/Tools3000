@@ -31,6 +31,59 @@ std::vector<ShutdownHook>& hookRegistry() {
     return hooks;
 }
 
+std::wstring buildSymbolSearchPath() {
+    wchar_t exeDir[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, exeDir, MAX_PATH) == 0) {
+        return {};
+    }
+    std::wstring dir(exeDir);
+    const size_t slash = dir.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return {};
+    }
+    dir.resize(slash);
+    std::wstring searchPath = dir;
+    searchPath += L";";
+    searchPath += dir + L"\\plugins";
+    const size_t parentSlash = dir.find_last_of(L"\\/");
+    if (parentSlash != std::wstring::npos) {
+        const std::wstring parentDir = dir.substr(0, parentSlash);
+        const std::wstring cfgName = dir.substr(parentSlash + 1);
+        searchPath += L";" + parentDir + L"\\plugins\\" + cfgName;
+        searchPath += L";" + parentDir + L"\\plugins";
+    }
+    return searchPath;
+}
+
+std::string formatModuleOffset(DWORD64 addr) {
+    HMODULE hMod = nullptr;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(addr)),
+            &hMod) && hMod) {
+        wchar_t modPath[MAX_PATH]{};
+        const DWORD len = GetModuleFileNameW(hMod, modPath, MAX_PATH);
+        const wchar_t* baseName = modPath;
+        if (len > 0) {
+            for (DWORD i = len; i > 0; --i) {
+                if (modPath[i - 1] == L'\\' || modPath[i - 1] == L'/') {
+                    baseName = modPath + i;
+                    break;
+                }
+            }
+        }
+        char narrow[MAX_PATH]{};
+        WideCharToMultiByte(CP_UTF8, 0, baseName, -1, narrow, static_cast<int>(sizeof(narrow)), nullptr, nullptr);
+        const DWORD64 rva = addr - reinterpret_cast<DWORD64>(hMod);
+        char out[320]{};
+        std::snprintf(out, sizeof(out), "%s+0x%llX", narrow[0] ? narrow : "<mod>", static_cast<unsigned long long>(rva));
+        return out;
+    }
+    char out[64]{};
+    std::snprintf(out, sizeof(out), "0x%016llX", static_cast<unsigned long long>(addr));
+    return out;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 活体多线程符号化调用栈诊断器 (World-Class Hang / Deadlock Stack Dumper)
 //
@@ -119,35 +172,6 @@ private:
         return 0ULL;
     }
 
-    static std::string formatModuleOffset(DWORD64 addr) {
-        HMODULE hMod = nullptr;
-        if (GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(addr)),
-                &hMod) && hMod) {
-            wchar_t modPath[MAX_PATH]{};
-            const DWORD len = GetModuleFileNameW(hMod, modPath, MAX_PATH);
-            const wchar_t* baseName = modPath;
-            if (len > 0) {
-                for (DWORD i = len; i > 0; --i) {
-                    if (modPath[i - 1] == L'\\' || modPath[i - 1] == L'/') {
-                        baseName = modPath + i;
-                        break;
-                    }
-                }
-            }
-            char narrow[MAX_PATH]{};
-            WideCharToMultiByte(CP_UTF8, 0, baseName, -1, narrow, static_cast<int>(sizeof(narrow)), nullptr, nullptr);
-            const DWORD64 rva = addr - reinterpret_cast<DWORD64>(hMod);
-            char out[320]{};
-            std::snprintf(out, sizeof(out), "%s+0x%llX", narrow[0] ? narrow : "<mod>", static_cast<unsigned long long>(rva));
-            return out;
-        }
-        char out[64]{};
-        std::snprintf(out, sizeof(out), "0x%016llX", static_cast<unsigned long long>(addr));
-        return out;
-    }
-
     void dumpAllThreads(const char* reason) {
         std::lock_guard<std::mutex> dumpLock(m_dumpMutex);
 
@@ -195,16 +219,8 @@ private:
         bool symReady = false;
         if (pSymSetOptions && pSymInitW && pStackWalk64 && pSymFuncTable && pSymModBase) {
             pSymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
-            wchar_t exeDir[MAX_PATH]{};
-            if (GetModuleFileNameW(nullptr, exeDir, MAX_PATH) > 0) {
-                for (size_t i = std::wcslen(exeDir); i > 0; --i) {
-                    if (exeDir[i - 1] == L'\\' || exeDir[i - 1] == L'/') {
-                        exeDir[i - 1] = L'\0';
-                        break;
-                    }
-                }
-            }
-            symReady = (pSymInitW(hProc, exeDir[0] ? exeDir : nullptr, TRUE) != FALSE);
+            const std::wstring symSearchPath = buildSymbolSearchPath();
+            symReady = (pSymInitW(hProc, symSearchPath.empty() ? nullptr : symSearchPath.c_str(), TRUE) != FALSE);
         }
 
         HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -408,6 +424,74 @@ private:
     LiveStackDumpGuard& m_guard;
 };
 
+LONG WINAPI crashStackDumpFilter(EXCEPTION_POINTERS* ep) {
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    const void* addr = ep->ExceptionRecord->ExceptionAddress;
+    std::fprintf(stderr, "\n[CRASH] Unhandled SEH exception code=0x%08lX addr=%p tid=%lu\n",
+                 static_cast<unsigned long>(code), addr,
+                 static_cast<unsigned long>(GetCurrentThreadId()));
+
+    HMODULE hDbg = LoadLibraryW(L"dbghelp.dll");
+    using SymInitFn = BOOL(WINAPI*)(HANDLE, PCWSTR, BOOL);
+    using SymSetOptFn = DWORD(WINAPI*)(DWORD);
+    using StackWalkFn = BOOL(WINAPI*)(DWORD, HANDLE, HANDLE, LPSTACKFRAME64, PVOID,
+                                      PREAD_PROCESS_MEMORY_ROUTINE64, PFUNCTION_TABLE_ACCESS_ROUTINE64,
+                                      PGET_MODULE_BASE_ROUTINE64, PTRANSLATE_ADDRESS_ROUTINE64);
+    using SymFromAddrFn = BOOL(WINAPI*)(HANDLE, DWORD64, PDWORD64, PSYMBOL_INFO);
+    using SymGetLineFn = BOOL(WINAPI*)(HANDLE, DWORD64, PDWORD, PIMAGEHLP_LINE64);
+    if (hDbg) {
+        auto pSetOpt = reinterpret_cast<SymSetOptFn>(GetProcAddress(hDbg, "SymSetOptions"));
+        auto pInit = reinterpret_cast<SymInitFn>(GetProcAddress(hDbg, "SymInitializeW"));
+        auto pWalk = reinterpret_cast<StackWalkFn>(GetProcAddress(hDbg, "StackWalk64"));
+        auto pFuncTbl = reinterpret_cast<PFUNCTION_TABLE_ACCESS_ROUTINE64>(GetProcAddress(hDbg, "SymFunctionTableAccess64"));
+        auto pModBase = reinterpret_cast<PGET_MODULE_BASE_ROUTINE64>(GetProcAddress(hDbg, "SymGetModuleBase64"));
+        auto pFromAddr = reinterpret_cast<SymFromAddrFn>(GetProcAddress(hDbg, "SymFromAddr"));
+        auto pGetLine = reinterpret_cast<SymGetLineFn>(GetProcAddress(hDbg, "SymGetLineFromAddr64"));
+        if (pSetOpt && pInit && pWalk && pFuncTbl && pModBase) {
+            HANDLE hProc = GetCurrentProcess();
+            pSetOpt(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+            const std::wstring symSearchPath = buildSymbolSearchPath();
+            pInit(hProc, symSearchPath.empty() ? nullptr : symSearchPath.c_str(), TRUE);
+            CONTEXT ctx = *ep->ContextRecord;
+            STACKFRAME64 sf{};
+#if defined(_M_ARM64)
+            const DWORD machine = IMAGE_FILE_MACHINE_ARM64;
+            sf.AddrPC.Offset = ctx.Pc; sf.AddrFrame.Offset = ctx.Fp; sf.AddrStack.Offset = ctx.Sp;
+#else
+            const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+            sf.AddrPC.Offset = ctx.Rip; sf.AddrFrame.Offset = ctx.Rbp; sf.AddrStack.Offset = ctx.Rsp;
+#endif
+            sf.AddrPC.Mode = sf.AddrFrame.Mode = sf.AddrStack.Mode = AddrModeFlat;
+            for (int f = 0; f < 32; ++f) {
+                if (!pWalk(machine, hProc, GetCurrentThread(), &sf, &ctx, nullptr, pFuncTbl, pModBase, nullptr) ||
+                    sf.AddrPC.Offset == 0) break;
+                const std::string modOff = formatModuleOffset(sf.AddrPC.Offset);
+                char symBuf[sizeof(SYMBOL_INFO) + 256]{};
+                auto* sym = reinterpret_cast<SYMBOL_INFO*>(symBuf);
+                sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+                sym->MaxNameLen = 255;
+                DWORD64 disp = 0;
+                const char* name = (pFromAddr && pFromAddr(hProc, sf.AddrPC.Offset, &disp, sym)) ? sym->Name : "<unknown>";
+                IMAGEHLP_LINE64 ln{};
+                ln.SizeOfStruct = sizeof(ln);
+                DWORD lineDisp = 0;
+                if (pGetLine && pGetLine(hProc, sf.AddrPC.Offset, &lineDisp, &ln)) {
+                    std::fprintf(stderr, "  #%02d %s %s (%s:%lu)\n", f,
+                                 modOff.c_str(), name, ln.FileName, ln.LineNumber);
+                } else {
+                    std::fprintf(stderr, "  #%02d %s %s\n", f,
+                                 modOff.c_str(), name);
+                }
+            }
+        }
+    }
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 } // namespace
 
 void registerShutdownHook(ShutdownHook hook) noexcept {
@@ -446,6 +530,7 @@ int main(int argc, char** argv) {
     // 禁用无头 Windows / CI 环境下的隐形系统错误框与 CRT 中止弹窗（WER / 严重错误框），
     // 防止单测进程发生未处理异常或 abort 时被不可见弹窗无限期挂起
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    SetUnhandledExceptionFilter(tools3000::test_harness::crashStackDumpFilter);
 #ifdef _MSC_VER
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif

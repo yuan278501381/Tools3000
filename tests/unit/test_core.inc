@@ -589,6 +589,81 @@ TEST(ConfigManagerCallbackLifecycleTest, NonZeroSentinelAndClearCallbacksBeforeP
     EXPECT_EQ(kbToken.use_count(), 1);
 }
 
+TEST(ConfigManagerCallbackLifecycleTest, RemoveOnChangeWaitsForInFlightCallbackAndAllowsReentrantRemoval) {
+    auto temp = std::filesystem::temp_directory_path() /
+        (L"Tools3000Tests_CallbackDrain_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(temp, ec);
+    std::filesystem::create_directories(temp, ec);
+
+    auto& config = tools3000::core::ConfigManager::instance();
+    const auto prevPath = config.configFilePath();
+    config.clearCallbacks();
+    ASSERT_TRUE(config.initialize(temp, "drain_test.json"));
+
+    struct TempConfigGuard {
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir;
+        std::filesystem::path prev;
+        ~TempConfigGuard() {
+            cfg.clearCallbacks();
+            cfg.shutdown();
+            std::error_code cleanEc;
+            std::filesystem::remove_all(dir, cleanEc);
+            if (!prev.empty()) {
+                cfg.initialize(prev.parent_path(), prev.filename().string());
+            }
+        }
+    } guard{config, temp, prevPath};
+
+    // 1. 跨线程并发退订屏障：removeOnChange 必须等待在途回调彻底退出后才返回，
+    //    杜绝后台 watchFileChanges 线程在插件 DLL FreeLibrary 后继续执行已卸载代码。
+    std::atomic<bool> callbackEntered{false};
+    std::atomic<bool> callbackFinished{false};
+    auto lifetimeGuard = std::make_shared<std::atomic<bool>>(true);
+
+    const size_t id = config.onChange([&callbackEntered, &callbackFinished, lifetimeGuard](const std::string&) {
+        callbackEntered.store(true, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        EXPECT_TRUE(lifetimeGuard->load(std::memory_order_acquire));
+        callbackFinished.store(true, std::memory_order_release);
+    });
+    ASSERT_NE(id, 0u);
+
+    std::thread notifier([&config]() {
+        EXPECT_TRUE(config.set("/test/callbackDrainProbe", 1));
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!callbackEntered.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_TRUE(callbackEntered.load(std::memory_order_acquire));
+
+    config.removeOnChange(id);
+    // removeOnChange 返回瞬间，在途回调必须已 100% 排空完成
+    EXPECT_TRUE(callbackFinished.load(std::memory_order_acquire));
+    lifetimeGuard->store(false, std::memory_order_release);
+    notifier.join();
+
+    // 2. 同线程回调内重入 removeOnChange 严禁自锁，且退出最外层通知后闭包安全释放
+    auto reentrantToken = std::make_shared<int>(123);
+    std::atomic<size_t> reentrantId{0};
+    const size_t rid = config.onChange([&config, &reentrantId, reentrantToken](const std::string&) {
+        const size_t self = reentrantId.load(std::memory_order_acquire);
+        if (self != 0) {
+            config.removeOnChange(self);
+        }
+    });
+    ASSERT_NE(rid, 0u);
+    reentrantId.store(rid, std::memory_order_release);
+    EXPECT_EQ(reentrantToken.use_count(), 2);
+
+    EXPECT_TRUE(config.set("/test/callbackReentrantProbe", 2));
+    EXPECT_EQ(reentrantToken.use_count(), 1);
+}
+
 // -----------------------------------------------------------------------------
 // 9. 进程间通信消息桥接测试套件
 // -----------------------------------------------------------------------------
