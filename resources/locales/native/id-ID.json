@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Anotasi pin non-modal. Gunakan bilah alat tangkapan lengkap; Enter konfirmasi, Esc batal.",
   "Pin Note": "Catatan Pin",
   "Used automatically as export and drag filename": "Otomatis dipakai sebagai nama berkas saat ekspor dan seret",
-  "Edit Note (F2)": "Edit Catatan (F2)"
+  "Edit Note (F2)": "Edit Catatan (F2)",
+  "Group Bar: Auto-Peek": "Bilah Grup: Muncul Otomatis",
+  "Hide Top Pin Group Bar": "Sembunyikan Bilah Grup Pin Atas",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "Bilah grup pin atas disembunyikan. Aktifkan kembali kapan saja di Pengaturan > Tangkapan > Pin",
+  "Top pin group bar set to Auto-Peek": "Bilah grup pin atas diatur ke Muncul Otomatis",
+  "Top pin group bar set to Always Visible": "Bilah grup pin atas diatur ke Selalu Tampil",
+  "Auto-Peek (Group Action / Top Edge)": "Muncul Otomatis (Aksi Grup / Tepi Atas)",
+  "Always Visible": "Selalu Tampil",
+  "Fine": "Halus"
 }

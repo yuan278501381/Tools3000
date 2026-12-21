@@ -603,6 +603,8 @@ impl Render for TodoQuickAddView {
             ],
         );
 
+        let shell_inner_r =
+            crate::typography::spx(if win11_hw_chrome { 8.0 } else { R_OVERLAY - 1.0 });
         let panel = v_flex()
             .id("todo-quick-add-shell")
             .size_full()
@@ -626,6 +628,7 @@ impl Render for TodoQuickAddView {
                     .items_center()
                     .justify_between()
                     .bg(pal.titlebar_bg)
+                    .rounded_t(shell_inner_r)
                     .child(
                         h_dir()
                             .flex_1()
@@ -800,6 +803,7 @@ impl Render for TodoQuickAddView {
                     .items_center()
                     .justify_between()
                     .bg(pal.surface_elevated)
+                    .rounded_b(shell_inner_r)
                     .child(
                         h_dir()
                             .flex_1()

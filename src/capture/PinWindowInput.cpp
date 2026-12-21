@@ -18,6 +18,7 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
+#include "capture/PinZoomPolicy.h"
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/TextAnnotationHelper.h"
@@ -1316,6 +1317,10 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             break;
         }
 
+        case WM_SYSCHAR:
+            // 吸收 Alt + '+' / '-' / 0..9 组合产生的 WM_SYSCHAR，避免系统蜂鸣提示音 (#393)
+            return 0;
+
         case WM_SYSKEYDOWN:
         case WM_KEYDOWN: {
             if (!self) break;
@@ -1420,9 +1425,12 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->setOpacity(PinInteractionConstants::kMaxPinOpacity);
                     return 0;
                 case PinShortcutAction::ZoomIn:
-                case PinShortcutAction::ZoomOut:
-                    self->setScale(self->m_scale * decision.scaleFactor);
+                case PinShortcutAction::ZoomOut: {
+                    const auto zr = PinZoomPolicy::computePinKeyZoomTarget(
+                        self->m_scale, decision.action == PinShortcutAction::ZoomIn, decision.fineZoom, self->m_origWidth, self->m_origHeight);
+                    self->setScale(static_cast<float>(zr.targetScale), zr.fineMode);
                     return 0;
+                }
                 case PinShortcutAction::Nudge: {
                     RECT rc{};
                     if (GetWindowRect(hwnd, &rc)) {

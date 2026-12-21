@@ -41,6 +41,16 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+constexpr float kMinWatermarkOpacity = 0.04f;
+constexpr float kMaxWatermarkOpacity = 1.00f;
+constexpr float kMinWatermarkScale = 0.35f;
+constexpr float kMaxWatermarkScale = 2.80f;
+constexpr float kDefaultTiledWatermarkOpacity = 0.14f;
+constexpr float kDefaultCaptureBadgeOpacity = 0.85f;
+constexpr float kDefaultStudioBadgeOpacity = 0.88f;
+constexpr const char* kDefaultCaptureWatermarkText = "{user} · {host} · {date} {time}";
+constexpr const char* kDefaultStudioWatermarkText = "{user} · {date} {time}";
+
 struct CachedLogoEntry {
     std::filesystem::file_time_type mtime{};
     uintmax_t fileSize = 0;
@@ -527,8 +537,8 @@ bool WatermarkRenderer::applyInPlace(
     const int ch = targetBgrOrBgra.channels();
     if (W < 16 || H < 16 || (ch != 3 && ch != 4)) return false;
 
-    const float safeScale = std::clamp(config.scale, 0.35f, 2.80f);
-    const float safeOpacity = std::clamp(config.opacity, 0.04f, 1.0f);
+    const float safeScale = std::clamp(config.scale, kMinWatermarkScale, kMaxWatermarkScale);
+    const float safeOpacity = std::clamp(config.opacity, kMinWatermarkOpacity, kMaxWatermarkOpacity);
     const float refSide = std::clamp(std::sqrt(static_cast<float>(W) * static_cast<float>(H)), 240.0f, 3840.0f);
 
     if (config.mode == WatermarkMode::ImageLogo) {
@@ -754,11 +764,14 @@ WatermarkConfig WatermarkRenderer::loadGlobalCaptureConfig() {
     cfg.enabled = cm.get<bool>("/capture/watermarkEnabled", false);
     cfg.mode = static_cast<WatermarkMode>(std::clamp(cm.get<int>("/capture/watermarkMode", 2), 0, 2));
     cfg.imagePathUtf8 = cm.get<std::string>("/capture/watermarkImagePath", "");
-    cfg.textTemplate = cm.get<std::string>("/capture/watermarkText", "{user} · {host} · {date} {time}");
+    cfg.textTemplate = cm.get<std::string>("/capture/watermarkText", kDefaultCaptureWatermarkText);
     cfg.anchor = static_cast<WatermarkAnchor>(std::clamp(cm.get<int>("/capture/watermarkAnchor", 3), 0, 5));
-    cfg.scale = std::clamp(static_cast<float>(cm.get<double>("/capture/watermarkScale", 1.0)), 0.35f, 2.80f);
-    const float defaultOp = (cfg.mode == WatermarkMode::TiledTraceability) ? 0.14f : 0.85f;
-    cfg.opacity = std::clamp(static_cast<float>(cm.get<double>("/capture/watermarkOpacity", defaultOp)), 0.04f, 1.0f);
+    cfg.scale = std::clamp(static_cast<float>(cm.get<double>("/capture/watermarkScale", 1.0)), kMinWatermarkScale, kMaxWatermarkScale);
+    const float defaultOp = (cfg.mode == WatermarkMode::TiledTraceability)
+        ? kDefaultTiledWatermarkOpacity
+        : kDefaultCaptureBadgeOpacity;
+    cfg.opacity = std::clamp(static_cast<float>(cm.get<double>("/capture/watermarkOpacity", defaultOp)),
+                             kMinWatermarkOpacity, kMaxWatermarkOpacity);
     applyRegistryEnterprisePolicyOverride(cfg);
     return cfg;
 }
@@ -779,13 +792,16 @@ WatermarkConfig WatermarkRenderer::loadStudioWatermarkConfig() {
     cfg.enabled = cm.get<bool>("/recording/studioWatermark/enabled", false);
     cfg.mode = static_cast<WatermarkMode>(std::clamp(cm.get<int>("/recording/studioWatermark/mode", 0), 0, 2));
     cfg.imagePathUtf8 = cm.get<std::string>("/recording/studioWatermark/imagePath", "");
-    cfg.textTemplate = cm.get<std::string>("/recording/studioWatermark/text", "{user} · {date} {time}");
+    cfg.textTemplate = cm.get<std::string>("/recording/studioWatermark/text", kDefaultStudioWatermarkText);
     cfg.anchor = static_cast<WatermarkAnchor>(std::clamp(cm.get<int>("/recording/studioWatermark/anchor", 3), 0, 5));
     cfg.customNormX = std::clamp(static_cast<float>(cm.get<double>("/recording/studioWatermark/normX", 0.88)), 0.02f, 0.98f);
     cfg.customNormY = std::clamp(static_cast<float>(cm.get<double>("/recording/studioWatermark/normY", 0.90)), 0.02f, 0.98f);
-    cfg.scale = std::clamp(static_cast<float>(cm.get<double>("/recording/studioWatermark/scale", 1.0)), 0.35f, 2.80f);
-    const float defaultOp = (cfg.mode == WatermarkMode::TiledTraceability) ? 0.14f : 0.88f;
-    cfg.opacity = std::clamp(static_cast<float>(cm.get<double>("/recording/studioWatermark/opacity", defaultOp)), 0.04f, 1.0f);
+    cfg.scale = std::clamp(static_cast<float>(cm.get<double>("/recording/studioWatermark/scale", 1.0)), kMinWatermarkScale, kMaxWatermarkScale);
+    const float defaultOp = (cfg.mode == WatermarkMode::TiledTraceability)
+        ? kDefaultTiledWatermarkOpacity
+        : kDefaultStudioBadgeOpacity;
+    cfg.opacity = std::clamp(static_cast<float>(cm.get<double>("/recording/studioWatermark/opacity", defaultOp)),
+                             kMinWatermarkOpacity, kMaxWatermarkOpacity);
     applyRegistryEnterprisePolicyOverride(cfg);
     return cfg;
 }
@@ -799,8 +815,10 @@ void WatermarkRenderer::saveStudioWatermarkConfig(const WatermarkConfig& config)
     cm.set<int>("/recording/studioWatermark/anchor", static_cast<int>(config.anchor));
     cm.set<double>("/recording/studioWatermark/normX", static_cast<double>(config.customNormX));
     cm.set<double>("/recording/studioWatermark/normY", static_cast<double>(config.customNormY));
-    cm.set<double>("/recording/studioWatermark/scale", static_cast<double>(config.scale));
-    cm.set<double>("/recording/studioWatermark/opacity", static_cast<double>(config.opacity));
+    cm.set<double>("/recording/studioWatermark/scale",
+                   static_cast<double>(std::clamp(config.scale, kMinWatermarkScale, kMaxWatermarkScale)));
+    cm.set<double>("/recording/studioWatermark/opacity",
+                   static_cast<double>(std::clamp(config.opacity, kMinWatermarkOpacity, kMaxWatermarkOpacity)));
 }
 
 std::vector<std::string> WatermarkRenderer::loadStudioRecentLogoPaths() {

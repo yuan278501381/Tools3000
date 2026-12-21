@@ -1053,12 +1053,12 @@ bool ClipboardManager::loadStoreOnCurrentThread(bool useBackgroundIo) {
         (void)tools3000::core::WinUtils::prefetchFileToOsCache(dataDir / L"app_meta.json", 4ULL * 1024ULL * 1024ULL);
 
         const std::string dataDirUtf8 = tools3000::core::WinUtils::wstringToUtf8(dataDir.wstring());
-        t3k_clip_set_dedup_enabled(getSettings().dedupEnabled ? 1 : 0);
+        applyTrashPolicyFromSettings(getSettings().trashRetentionDays); t3k_clip_set_dedup_enabled(getSettings().dedupEnabled ? 1 : 0);
         ok = (t3k_clip_init(dataDirUtf8.c_str()) != 0);
         if (!ok) {
             LOG_ERROR("ClipboardManager: Rust persistent store init failed for {}", dataDirUtf8);
         } else {
-            t3k_clip_set_dedup_enabled(getSettings().dedupEnabled ? 1 : 0);
+            applyTrashPolicyFromSettings(getSettings().trashRetentionDays); t3k_clip_set_dedup_enabled(getSettings().dedupEnabled ? 1 : 0);
             std::lock_guard<std::mutex> lock(m_appMetaMutex);
             loadAppMetadataCacheLocked();
         }
@@ -1121,7 +1121,7 @@ bool ClipboardManager::initialize(
         cfg.get<int>("/clipboard/maxItems", kDefaultClipboardMaxItems),
         kMinClipboardMaxItems,
         kMaxClipboardMaxItems);
-    loaded.maxDays = std::clamp(cfg.get<int>("/clipboard/maxDays", 30), 0, 3650);
+    loaded.maxDays = std::clamp(cfg.get<int>("/clipboard/maxDays", 30), 0, 3650); syncTrashSettingsOnLoad(loaded);
     loaded.maxImageMb = std::clamp(cfg.get<int>("/clipboard/maxImageMb", 16), 1, 64);
     loaded.autoPaste = cfg.get<bool>("/clipboard/autoPaste", true);
     loaded.plainTextByDefault = cfg.get<bool>("/clipboard/plainTextByDefault", false);
@@ -1174,7 +1174,7 @@ bool ClipboardManager::initialize(
         m_blobsDir = m_dataDir / L"blobs";
     }
     m_pasteQueueHijackCtrlVFast.store(loaded.pasteQueueHijackCtrlV, std::memory_order_release);
-    t3k_clip_set_dedup_enabled(loaded.dedupEnabled ? 1 : 0);
+    t3k_clip_set_dedup_enabled(loaded.dedupEnabled ? 1 : 0); applyTrashPolicyFromSettings(loaded.trashRetentionDays);
     m_pasteQueue.setStateObserver([this](const PasteQueueSnapshot& snap) {
         handlePasteQueueSnapshotChanged(snap);
     });
@@ -1394,7 +1394,7 @@ std::string ClipboardManager::normalizeListDensity(std::string_view raw) {
 bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     ClipboardSettings clamped = next;
     clamped.maxItems = std::clamp(clamped.maxItems, kMinClipboardMaxItems, kMaxClipboardMaxItems);
-    clamped.maxDays = std::clamp(clamped.maxDays, 0, 3650);
+    clamped.maxDays = std::clamp(clamped.maxDays, 0, 3650); clamped.trashRetentionDays = std::clamp(clamped.trashRetentionDays, 0, kMaxClipboardTrashRetentionDays);
     clamped.maxImageMb = std::clamp(clamped.maxImageMb, 1, 64);
     clamped.listDensity = normalizeListDensity(clamped.listDensity);
     clamped.hoverPreviewMode = normalizeHoverPreviewMode(clamped.hoverPreviewMode);
@@ -1423,7 +1423,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
         {"clipboard", {
             {"enabled", clamped.enabled},
             {"maxItems", clamped.maxItems},
-            {"maxDays", clamped.maxDays},
+            {"maxDays", clamped.maxDays}, {"trashRetentionDays", clamped.trashRetentionDays},
             {"maxImageMb", clamped.maxImageMb},
             {"autoPaste", clamped.autoPaste},
             {"plainTextByDefault", clamped.plainTextByDefault},
@@ -1467,7 +1467,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
         ensureListenerRegistered(en);
     });
 
-    t3k_clip_set_dedup_enabled(clamped.dedupEnabled ? 1 : 0);
+    t3k_clip_set_dedup_enabled(clamped.dedupEnabled ? 1 : 0); applyTrashPolicyFromSettings(clamped.trashRetentionDays);
     if (m_initialized.load(std::memory_order_acquire) && m_storeReady.load(std::memory_order_acquire) &&
         m_storeInitOk.load(std::memory_order_acquire)) {
         (void)t3k_clip_prune(static_cast<uint32_t>(clamped.maxItems), static_cast<uint32_t>(clamped.maxDays));
@@ -1475,7 +1475,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     tools3000::core::MessageBridge::instance().pushEvent(
         "clipboard:settingsChanged",
         {
-            {"autoPaste", clamped.autoPaste},
+            {"autoPaste", clamped.autoPaste}, {"trashRetentionDays", clamped.trashRetentionDays},
             {"plainTextByDefault", clamped.plainTextByDefault},
             {"dedupEnabled", clamped.dedupEnabled},
             {"promoteOnPaste", clamped.promoteOnPaste},

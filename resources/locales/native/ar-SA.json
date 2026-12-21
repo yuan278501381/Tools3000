@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "تعليق تثبيت غير مقيد. استخدم شريط أدوات الالتقاط الكامل؛ Enter للتأكيد وEsc للإلغاء.",
   "Pin Note": "ملاحظة التثبيت",
   "Used automatically as export and drag filename": "يستخدم تلقائيا كاسم ملف عند الحفظ والسحب",
-  "Edit Note (F2)": "تعديل الملاحظة (F2)"
+  "Edit Note (F2)": "تعديل الملاحظة (F2)",
+  "Group Bar: Auto-Peek": "شريط المجموعات: ظهور عند الحاجة",
+  "Hide Top Pin Group Bar": "إخفاء شريط مجموعات التثبيت العلوي",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "تم إخفاء شريط مجموعات التثبيت العلوي. يمكنك إعادة تفعيله من الإعدادات > الالتقاط > التثبيت",
+  "Top pin group bar set to Auto-Peek": "تم ضبط شريط مجموعات التثبيت العلوي على الظهور عند الحاجة",
+  "Top pin group bar set to Always Visible": "تم ضبط شريط مجموعات التثبيت العلوي على الظهور الدائم",
+  "Auto-Peek (Group Action / Top Edge)": "ظهور عند الحاجة (تبديل المجموعة / الحافة العلوية)",
+  "Always Visible": "ظاهر دائمًا",
+  "Fine": "دقيق"
 }

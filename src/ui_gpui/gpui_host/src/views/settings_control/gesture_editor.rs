@@ -2193,13 +2193,14 @@ impl SettingsAppView {
                                 ),
                         )
                         )
-                        // ── 固定底栏：清爽保存说明 + 取消 & 保存按钮 ──
+                        // ── 固定底栏：清爽保存说明 + 取消 & 保存按钮（圆角贴合外层 R_OVERLAY 内壁） ──
                         .child(
                             h_dir()
                                 .flex_shrink_0()
                                 .px(px(18.0))
                                 .py(px(12.0))
                                 .bg(pal.surface_bg)
+                                .rounded_b(px(R_OVERLAY - 1.0))
                                 .border_t_1()
                                 .border_color(pal.divider)
                                 .items_center()

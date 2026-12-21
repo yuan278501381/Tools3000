@@ -121,6 +121,7 @@ struct PinShortcutDecision {
     float opacityValue = PinInteractionConstants::kMaxPinOpacity;
     float opacityDelta = 0.0f;
     float scaleFactor = PinInteractionConstants::kDefaultPinScale;
+    bool fineZoom = false;
     int nudgeDx = 0;
     int nudgeDy = 0;
 };

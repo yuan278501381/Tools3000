@@ -21,6 +21,7 @@
 #include "capture/CaptureInteractionPolicy.h"
 #include "core/logger/Logger.h"
 #include "core/stats/PerformanceMonitor.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
@@ -918,6 +919,7 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
         releaseScrollCaptureWorkingSet();
         return;
     }
+    tools3000::core::StatsManager::instance().recordFeatureUsage("use_scroll");
     const bool isZh = useChineseCaptureToast();
     const auto action = static_cast<ScrollFinishAction>(finishActionCode);
     // Issue #377-6: 长截图直出出口统一套用全局截图水印（贴图模式保留无水印底图，导出时由 PinWindow 统一套用防双水印）

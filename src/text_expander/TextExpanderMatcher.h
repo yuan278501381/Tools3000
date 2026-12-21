@@ -1046,6 +1046,20 @@ public:
         }
     }
 
+    /// 纯算法：判定 Delimiter 触发字符是否应在底层钩子同步消费（仅 Tab / Enter，Space 放行防误吞 IME 选词）
+    static constexpr bool shouldConsumeDelimiterChar(wchar_t delimiterChar) noexcept {
+        return delimiterChar == L'\t' || delimiterChar == L'\n' || delimiterChar == L'\r';
+    }
+
+    /// 纯算法：根据分隔键是否已在底层钩子被同步消费，计算需向目标应用发送的有效退格次数
+    /// （被同步消费时 Tab / Enter 从未落入目标应用，退格数仅保留触发词本身步数，不再多删 1 格）
+    static constexpr size_t computeEffectiveEraseCount(const MatchResult& match, bool delimiterConsumed) noexcept {
+        if (delimiterConsumed && match.triggeredByDelimiter) {
+            return match.eraseCount > 0 ? (match.eraseCount - 1) : 0;
+        }
+        return match.eraseCount;
+    }
+
     /// 判断模板中是否引用了剪贴板类宏或内置函数（{{clipboard}} / {{clipboard_trim}} / {{upper:clipboard}} / {{lower:clipboard}} 等）
     static bool templateUsesClipboard(std::wstring_view replacement) noexcept {
         return replacement.find(L"{{clipboard}}") != std::wstring_view::npos ||

@@ -97,6 +97,7 @@ export component ClipListCard inherits Rectangle {
     in property <bool> single-click-paste: false;
     in property <bool> editing-active: false;
     in property <bool> is-scrolling: false;
+    in property <bool> trash-mode: false;
 
     callback card-pointer-down(int);
     callback card-clicked(int);
@@ -122,12 +123,18 @@ export component ClipListCard inherits Rectangle {
             || act-copy-ta.has-hover
             || act-pin-img-ta.has-hover
             || act-pin-ta.has-hover
-            || act-del-ta.has-hover;
+            || act-del-ta.has-hover
+            || act-restore-ta.has-hover
+            || act-purge-ta.has-hover;
         property <bool> card-hovered: !root.is-scrolling && (card-ta.has-hover || self.inline-btn-hovered);
-        changed card-hovered => {
+        // 以 (悬停态 + 条目唯一 ID) 组合键驱动悬停预览通知：
+        // 除常规移入/移出跳变外，当虚拟滚动池同槽位因新增/置顶/筛选/删除原地换入不同条目且光标未移出时，
+        // 也能零遗漏立即重派悬停预览或清除旧浮窗。
+        property <string> hovered-item-key: self.card-hovered ? root.item.item-id : "";
+        changed hovered-item-key => {
             root.card-hover-changed(
                 root.item.index,
-                self.card-hovered,
+                self.hovered-item-key != "",
                 self.absolute-position.y + self.height / 2
             );
         }
@@ -205,7 +212,7 @@ export component ClipListCard inherits Rectangle {
             }
 
             moved => {
-                if (self.pressed && !self.drag-fired && !root.multi-select-active && !root.editing-active) {
+                if (self.pressed && !self.drag-fired && !root.multi-select-active && !root.editing-active && !root.trash-mode) {
                     let dx = (self.mouse-x - self.press-x) / 1px;
                     let dy = (self.mouse-y - self.press-y) / 1px;
                     if (dx * dx + dy * dy >= 49) {
@@ -451,7 +458,7 @@ export component ClipListCard inherits Rectangle {
                         icon-color: ThemeTokens.accent;
                     }
 
-                    if !card-box.show-inline-actions : VectorIcon {
+                    if !card-box.show-inline-actions && !root.trash-mode : VectorIcon {
                         y: (parent.height - self.height) / 2;
                         icon-source: LucideIcons.grip-vertical;
                         icon-size: round(14.0 * ThemeTokens.ui-scale) * 1px;
@@ -583,8 +590,8 @@ export component ClipListCard inherits Rectangle {
                     text: root.item.meta-right;
                     font-family: ThemeTokens.mono-font-family;
                     font-size: ThemeTokens.font-caption;
-                    font-weight: 500;
-                    color: ThemeTokens.text-secondary;
+                    font-weight: root.trash-mode ? 600 : 500;
+                    color: root.trash-mode ? ThemeTokens.warning : ThemeTokens.text-secondary;
                     vertical-alignment: center;
                 }
             }
@@ -761,7 +768,7 @@ export component ClipListCard inherits Rectangle {
                         text: root.item.copy-count-label;
                     }
 
-                    VectorIcon {
+                    if !root.trash-mode : VectorIcon {
                         y: (parent.height - self.height) / 2;
                         icon-source: LucideIcons.grip-vertical;
                         icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
@@ -907,8 +914,8 @@ export component ClipListCard inherits Rectangle {
                         text: root.item.meta-right;
                         font-family: ThemeTokens.mono-font-family;
                         font-size: ThemeTokens.font-caption;
-                        font-weight: 500;
-                        color: ThemeTokens.text-secondary;
+                        font-weight: root.trash-mode ? 600 : 500;
+                        color: root.trash-mode ? ThemeTokens.warning : ThemeTokens.text-secondary;
                         vertical-alignment: center;
                     }
                 }
@@ -1085,8 +1092,8 @@ export component ClipListCard inherits Rectangle {
                     text: root.item.meta-right;
                     font-family: ThemeTokens.mono-font-family;
                     font-size: ThemeTokens.font-caption;
-                    font-weight: 500;
-                    color: ThemeTokens.text-secondary;
+                    font-weight: root.trash-mode ? 600 : 500;
+                    color: root.trash-mode ? ThemeTokens.warning : ThemeTokens.text-secondary;
                     vertical-alignment: center;
                 }
             }
@@ -1132,10 +1139,76 @@ export component ClipListCard inherits Rectangle {
                 spacing: 2px;
                 alignment: center;
 
+                // 回收站专属动作 1：无损还原
+                Rectangle {
+                    visible: root.trash-mode;
+                    width: root.trash-mode ? round(24.0 * ThemeTokens.ui-scale) * 1px : 0px;
+                    height: round(20.0 * ThemeTokens.ui-scale) * 1px;
+                    clip: true;
+                    border-radius: 5px;
+                    background: act-restore-ta.has-hover ? ThemeTokens.accent-soft-bg : transparent;
+                    VectorIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-source: LucideIcons.rotate-ccw;
+                        icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
+                        icon-color: act-restore-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-secondary;
+                    }
+                    act-restore-ta := TouchArea {
+                        enabled: card-box.show-inline-actions && root.trash-mode;
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            root.hover-tooltip(
+                                self.has-hover ? I18nStrings.trash-restore-btn : "",
+                                self.absolute-position.x + self.width / 2,
+                                self.absolute-position.y + self.height + 6px
+                            );
+                        }
+                        clicked => {
+                            root.hover-tooltip("", 0px, 0px);
+                            root.card-inline-action(root.item.index, "restore");
+                        }
+                    }
+                }
+
+                // 回收站专属动作 2：彻底删除
+                Rectangle {
+                    visible: root.trash-mode;
+                    width: root.trash-mode ? round(24.0 * ThemeTokens.ui-scale) * 1px : 0px;
+                    height: round(20.0 * ThemeTokens.ui-scale) * 1px;
+                    clip: true;
+                    border-radius: 5px;
+                    background: act-purge-ta.has-hover ? ThemeTokens.danger-soft-bg : transparent;
+                    VectorIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-source: LucideIcons.trash;
+                        icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
+                        icon-color: act-purge-ta.has-hover ? ThemeTokens.danger : ThemeTokens.text-secondary;
+                    }
+                    act-purge-ta := TouchArea {
+                        enabled: card-box.show-inline-actions && root.trash-mode;
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            root.hover-tooltip(
+                                self.has-hover ? I18nStrings.trash-purge-btn : "",
+                                self.absolute-position.x + self.width / 2,
+                                self.absolute-position.y + self.height + 6px
+                            );
+                        }
+                        clicked => {
+                            root.hover-tooltip("", 0px, 0px);
+                            root.card-inline-action(root.item.index, "purge");
+                        }
+                    }
+                }
+
                 // 1. 仅复制
                 Rectangle {
-                    width: round(22.0 * ThemeTokens.ui-scale) * 1px;
+                    visible: !root.trash-mode;
+                    width: !root.trash-mode ? round(22.0 * ThemeTokens.ui-scale) * 1px : 0px;
                     height: round(20.0 * ThemeTokens.ui-scale) * 1px;
+                    clip: true;
                     border-radius: 5px;
                     background: act-copy-ta.has-hover ? ThemeTokens.pill-hover : transparent;
                     VectorIcon {
@@ -1146,7 +1219,7 @@ export component ClipListCard inherits Rectangle {
                         icon-color: act-copy-ta.has-hover ? ThemeTokens.text-primary : ThemeTokens.text-secondary;
                     }
                     act-copy-ta := TouchArea {
-                        enabled: card-box.show-inline-actions;
+                        enabled: card-box.show-inline-actions && !root.trash-mode;
                         mouse-cursor: pointer;
                         changed has-hover => {
                             root.hover-tooltip(
@@ -1164,9 +1237,9 @@ export component ClipListCard inherits Rectangle {
 
                 // 2. 贴图到桌面（图片 / 文本 / 色值全类型支持）
                 Rectangle {
-                    property <bool> can-pin-screen: root.item.kind == "image"
+                    property <bool> can-pin-screen: !root.trash-mode && (root.item.kind == "image"
                         || root.item.kind == "text"
-                        || root.item.kind == "color";
+                        || root.item.kind == "color");
                     visible: self.can-pin-screen;
                     width: self.can-pin-screen ? round(22.0 * ThemeTokens.ui-scale) * 1px : 0px;
                     height: round(20.0 * ThemeTokens.ui-scale) * 1px;
@@ -1182,6 +1255,7 @@ export component ClipListCard inherits Rectangle {
                     }
                     act-pin-img-ta := TouchArea {
                         enabled: card-box.show-inline-actions
+                            && !root.trash-mode
                             && (root.item.kind == "image" || root.item.kind == "text" || root.item.kind == "color");
                         mouse-cursor: pointer;
                         changed has-hover => {
@@ -1200,8 +1274,10 @@ export component ClipListCard inherits Rectangle {
 
                 // 3. 置顶 / 取消置顶
                 Rectangle {
-                    width: round(22.0 * ThemeTokens.ui-scale) * 1px;
+                    visible: !root.trash-mode;
+                    width: !root.trash-mode ? round(22.0 * ThemeTokens.ui-scale) * 1px : 0px;
                     height: round(20.0 * ThemeTokens.ui-scale) * 1px;
+                    clip: true;
                     border-radius: 5px;
                     background: root.item.pinned
                         ? ThemeTokens.accent-soft-bg
@@ -1216,7 +1292,7 @@ export component ClipListCard inherits Rectangle {
                             : (act-pin-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-secondary);
                     }
                     act-pin-ta := TouchArea {
-                        enabled: card-box.show-inline-actions;
+                        enabled: card-box.show-inline-actions && !root.trash-mode;
                         mouse-cursor: pointer;
                         changed has-hover => {
                             root.hover-tooltip(
@@ -1234,8 +1310,10 @@ export component ClipListCard inherits Rectangle {
 
                 // 4. 删除
                 Rectangle {
-                    width: round(22.0 * ThemeTokens.ui-scale) * 1px;
+                    visible: !root.trash-mode;
+                    width: !root.trash-mode ? round(22.0 * ThemeTokens.ui-scale) * 1px : 0px;
                     height: round(20.0 * ThemeTokens.ui-scale) * 1px;
+                    clip: true;
                     border-radius: 5px;
                     background: act-del-ta.has-hover ? ThemeTokens.danger-soft-bg : transparent;
                     VectorIcon {
@@ -1246,7 +1324,7 @@ export component ClipListCard inherits Rectangle {
                         icon-color: act-del-ta.has-hover ? ThemeTokens.danger : ThemeTokens.text-secondary;
                     }
                     act-del-ta := TouchArea {
-                        enabled: card-box.show-inline-actions;
+                        enabled: card-box.show-inline-actions && !root.trash-mode;
                         mouse-cursor: pointer;
                         changed has-hover => {
                             root.hover-tooltip(
@@ -1275,6 +1353,7 @@ export component ClipListPane inherits Rectangle {
     in property <bool> single-click-paste: false;
     in property <bool> editing-active: false;
     in property <bool> is-scrolling: false;
+    in property <bool> trash-mode: false;
 
     callback card-pointer-down(int);
     callback card-clicked(int);
@@ -1364,7 +1443,7 @@ export component ClipListPane inherits Rectangle {
             x: 24px;
             width: parent.width - 48px;
             height: 100%;
-            text: I18nStrings.empty-hint;
+            text: root.trash-mode ? I18nStrings.trash-empty-hint : I18nStrings.empty-hint;
             font-size: ThemeTokens.font-body;
             font-weight: 500;
             color: ThemeTokens.text-secondary;
@@ -1402,6 +1481,7 @@ export component ClipListPane inherits Rectangle {
             single-click-paste: root.single-click-paste;
             editing-active: root.editing-active;
             is-scrolling: root.is-scrolling;
+            trash-mode: root.trash-mode;
             card-pointer-down(i) => { root.card-pointer-down(i); }
             card-clicked(i) => { root.card-clicked(i); }
             card-double-clicked(i) => { root.card-double-clicked(i); }

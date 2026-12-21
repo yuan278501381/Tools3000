@@ -11097,3 +11097,84 @@ TEST(HotCornerEightZonesAndEdgesTest, Issue359And360GeometrySharedBoundaryTriSta
     engine.setAutoBypassFullscreen(prevBypass);
     engine.setEnabled(prevEnabled);
 }
+
+TEST(HotCornerConfigPersistenceTest, Issue399DeleteDefaultAndClearAllSurvivesDiskReload) {
+    using namespace tools3000::gesture;
+    auto& config = tools3000::core::ConfigManager::instance();
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000HotCornerPersist_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    struct ScopedCleanup {
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir;
+        ~ScopedCleanup() {
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{config, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+
+    auto saveSection = [&](const HotZoneProfile& shared,
+                           const std::unordered_map<std::string, MonitorHotZoneOverride>& monitors,
+                           bool enabled) {
+        const auto storage = hotcorner_codec::buildStorageSectionJson(
+            shared, monitors, enabled, true, 300, true, true);
+        ASSERT_TRUE(config.set<nlohmann::json>("/gesture/hotCorners", storage));
+        ASSERT_TRUE(config.flush());
+    };
+    auto reloadSection = [&](HotZoneProfile& outShared,
+                             std::unordered_map<std::string, MonitorHotZoneOverride>& outMonitors) {
+        config.shutdown();
+        ASSERT_TRUE(config.initialize(tempRoot));
+        const auto sec = config.get<nlohmann::json>("/gesture/hotCorners", nlohmann::json::object());
+        bool enabled = false;
+        bool bypass = true;
+        int delay = 300;
+        bool showInd = true;
+        bool ignoreEdges = true;
+        hotcorner_codec::loadHotCornerSectionFromJson(
+            sec, outShared, outMonitors, enabled, bypass, delay, showInd, ignoreEdges);
+    };
+
+    // 1. 写入初始默认右上/右下 + 多显示器独立覆写
+    HotZoneProfile initialShared{};
+    initialShared.set(HotZone::TopRight, HotZoneTrigger::Hover, HotCornerConfig{"capture", ""});
+    initialShared.set(HotZone::BottomRight, HotZoneTrigger::Hover, HotCornerConfig{"search", ""});
+    std::unordered_map<std::string, MonitorHotZoneOverride> initialMonitors;
+    MonitorHotZoneOverride ovR{};
+    ovR.mode = MonitorScopeMode::Custom;
+    ovR.profile.set(HotZone::RightEdge, HotZoneTrigger::LeftClick, HotCornerConfig{"builtin:16", ""});
+    initialMonitors["MON_R"] = ovR;
+    saveSection(initialShared, initialMonitors, true);
+
+    // 2. 删除默认右上/右下并改为左上/左下，同时把 MON_R 切回继承共用（从 monitors 移除）
+    HotZoneProfile updatedShared{};
+    updatedShared.set(HotZone::TopLeft, HotZoneTrigger::LeftClick, HotCornerConfig{"capture", ""});
+    updatedShared.set(HotZone::BottomLeft, HotZoneTrigger::Hover, HotCornerConfig{"search", ""});
+    std::unordered_map<std::string, MonitorHotZoneOverride> emptyMonitors;
+    saveSection(updatedShared, emptyMonitors, true);
+
+    HotZoneProfile loadedShared{};
+    std::unordered_map<std::string, MonitorHotZoneOverride> loadedMonitors;
+    reloadSection(loadedShared, loadedMonitors);
+    EXPECT_TRUE(loadedShared.get(HotZone::TopRight, HotZoneTrigger::Hover).empty());
+    EXPECT_TRUE(loadedShared.get(HotZone::BottomRight, HotZoneTrigger::Hover).empty());
+    EXPECT_EQ(loadedShared.get(HotZone::TopLeft, HotZoneTrigger::LeftClick).action, "capture");
+    EXPECT_EQ(loadedShared.get(HotZone::BottomLeft, HotZoneTrigger::Hover).action, "search");
+    EXPECT_TRUE(loadedMonitors.empty());
+
+    // 3. 全部 8 热区彻底清空后冷重载：必须保持全空，绝不复活默认右上/右下
+    HotZoneProfile clearedShared{};
+    saveSection(clearedShared, emptyMonitors, true);
+    reloadSection(loadedShared, loadedMonitors);
+    EXPECT_FALSE(loadedShared.hasAnyAction());
+    EXPECT_TRUE(loadedShared.get(HotZone::TopRight, HotZoneTrigger::Hover).empty());
+    EXPECT_TRUE(loadedShared.get(HotZone::BottomRight, HotZoneTrigger::Hover).empty());
+}

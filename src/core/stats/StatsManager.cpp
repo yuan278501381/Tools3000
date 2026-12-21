@@ -18,7 +18,7 @@ namespace {
 constexpr const char* kFeatureUsageHistoryKey = "_featureUsage";
 constexpr size_t kMaxRetainedFeatureUsageMonths = 24;
 
-constexpr std::array<std::string_view, 8> kWhitelistedFeatureUsageCodes = {
+constexpr std::array<std::string_view, 17> kWhitelistedFeatureUsageCodes = {
     "use_cap",
     "use_rec",
     "use_ocr",
@@ -27,6 +27,15 @@ constexpr std::array<std::string_view, 8> kWhitelistedFeatureUsageCodes = {
     "use_fm_3p",
     "use_draw",
     "use_wf",
+    "use_pin",
+    "use_scroll",
+    "use_collage",
+    "use_sch_ft",
+    "use_sch_pin",
+    "use_hc",
+    "use_tr_win",
+    "use_cli_mcp",
+    "use_clp_trash",
 };
 
 bool isValidMonthKeyFormat(std::string_view monthKey) noexcept {

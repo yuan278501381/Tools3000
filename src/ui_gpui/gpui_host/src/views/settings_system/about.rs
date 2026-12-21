@@ -4,15 +4,31 @@
 
 use super::*;
 
-pub(crate) fn format_update_error_message(upd_error_raw: &str) -> String {
-    match upd_error_raw.trim() {
+pub(crate) fn format_update_error_message_with_detail(
+    upd_error_raw: &str,
+    detail_raw: &str,
+) -> String {
+    let err = upd_error_raw.trim();
+    let detail = detail_raw.trim();
+    if err == "signatureInvalid" {
+        return match detail {
+            "target_no_signature" => i18n::tr_zh_str("新版本安装包暂未携带可校验签名（已自动停止重复下载），请点击「前往发布页手动下载」覆盖安装一次，个人配置将完整保留。"),
+            "host_trusted_downgrade_blocked" => i18n::tr_zh_str("安全策略已拦截：当前版本受公信证书保护，禁止自动降级安装未签名包（已停止重复下载）。"),
+            "ed25519_invalid" | "ed25519_key_unknown" => i18n::tr_zh_str("官方发布签名校验未通过（已自动停止重复下载），请前往 GitHub 官方发布页核实后手动下载。"),
+            _ => i18n::tr_zh_str("安装包数字签名校验未通过（常见于旧版跨证书升级），请点击右侧「打开发布页」手动下载覆盖安装一次，所有个人配置将完整保留。"),
+        };
+    }
+    match err {
         "checksumMismatch" => i18n::tr_zh_str("安装包 SHA-256 完整性校验未通过，出于安全已自动丢弃临时文件，请点击重试下载或前往 GitHub 手动获取。"),
-        "signatureInvalid" => i18n::tr_zh_str("安装包数字签名校验未通过（常见于旧版跨证书升级），请点击右侧「打开发布页」手动下载覆盖安装一次，所有个人配置将完整保留。"),
         "downloadFailed" => i18n::tr_zh_str("安装包下载中断或网络超时，请检查网络连接后点击「重试下载」。"),
         "rateLimited" => i18n::tr_zh_str("GitHub 发布接口短时间请求频率受限，请稍候片刻再检查更新。"),
         other if !other.is_empty() => i18n::tr_zh_fmt_str("更新过程发生异常：{{other}}", &[("other", &format!("{}", other))]),
         _ => String::new(),
     }
+}
+
+pub(crate) fn format_update_error_message(upd_error_raw: &str) -> String {
+    format_update_error_message_with_detail(upd_error_raw, "")
 }
 
 impl SettingsAppView {
@@ -103,6 +119,34 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
+        let upd_verify_detail = self
+            .update_state
+            .get("verificationDetail")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let manual_upgrade_recommended = self
+            .update_state
+            .get("manualUpgradeRecommended")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || upd_error_raw == "signatureInvalid";
+        let blocked_latest_ver = self
+            .update_state
+            .get("blockedLatestVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .to_string();
+        let blocked_latest_url = self
+            .update_state
+            .get("blockedLatestReleaseUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&release_url)
+            .to_string();
 
         let dismissed_flag = self
             .update_state
@@ -133,7 +177,7 @@ impl SettingsAppView {
         let is_up_to_date = upd_status_raw.eq_ignore_ascii_case("upToDate") && !is_dismissed;
         let is_unavailable = upd_status_raw.eq_ignore_ascii_case("unavailable");
 
-        let upd_error_zh = format_update_error_message(upd_error_raw);
+        let upd_error_zh = format_update_error_message_with_detail(upd_error_raw, upd_verify_detail);
 
         let show_upd_strip = is_ready
             || is_downloading
@@ -161,7 +205,9 @@ impl SettingsAppView {
 
         let stack_open = self.ui_flags.get("about_stack_open").copied().unwrap_or(false);
         let rel_url_top = release_url.clone();
+        let rel_url_manual = release_url.clone();
         let rel_url_strip = release_url.clone();
+        let rel_url_blocked = blocked_latest_url.clone();
 
         // 主卡右侧垂直居中智能主动作按钮（完整承接更新状态机）
         let primary_update_cta = if is_ready {
@@ -200,7 +246,23 @@ impl SettingsAppView {
                 .disabled(true)
                 .loading(true)
                 .loading_icon(t3k_btn_icon("loader-circle"))
-        } else if is_available {
+        } else if is_error && manual_upgrade_recommended {
+            std_button(
+                "about-open-rel-manual",
+                i18n::tr_zh_str("前往发布页手动下载"),
+                BTN_H_STANDARD,
+            )
+            .primary()
+            .icon(t3k_btn_icon("external-link"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.invoke_host_action(
+                    "system.openUrl",
+                    json!({ "url": rel_url_manual }),
+                    i18n::tr_zh_str("已在浏览器打开 GitHub Release 发布页"),
+                    cx,
+                );
+            }))
+        } else if is_available && !is_error {
             std_button(
                 "about-dl-upd",
                 if is_portable {
@@ -424,12 +486,22 @@ impl SettingsAppView {
                                             upd_error_zh.clone()
                                         };
                                         ("circle-alert", pal.danger, pal.danger, err)
+                                    } else if is_ready && !blocked_latest_ver.is_empty() {
+                                        (
+                                            "triangle-alert",
+                                            pal.warning,
+                                            pal.text_secondary,
+                                            i18n::tr_zh_fmt_str(
+                                                "当前已就绪可安装 v{{staged}}；检测到更新的 v{{latest}} 因签名策略变更已停止自动下载，建议直接手动覆盖安装 v{{latest}}。",
+                                                &[("staged", &latest_ver_clean), ("latest", &blocked_latest_ver)],
+                                            ),
+                                        )
                                     } else if is_ready {
                                         (
                                             "check-circle-2",
                                             pal.success,
                                             pal.text_secondary,
-                                            i18n::tr_zh_fmt_str("新版本 v{{latest_ver}} 已下载并通过 SHA-256 哈希验真，点击「立即安装并重启」无缝就地升级。", &[("latest_ver", &latest_ver_clean)]),
+                                            i18n::tr_zh_fmt_str("新版本 v{{latest_ver}} 已下载并通过签名与 SHA-256 验真，点击「立即重启安装」无缝就地升级。", &[("latest_ver", &latest_ver_clean)]),
                                         )
                                     } else if is_dismissed {
                                         let txt = if dismissed_ver.is_empty() {
@@ -553,7 +625,27 @@ impl SettingsAppView {
                                                             )
                                                         })
                                                     })
-                                                    .when(is_available, |r| {
+                                                    .when(is_ready && !blocked_latest_ver.is_empty(), |r| {
+                                                        let url_b = rel_url_blocked.clone();
+                                                        r.child(
+                                                            std_button(
+                                                                "about-open-blocked-latest",
+                                                                i18n::tr_zh_fmt_str("手动下载 v{{latest}}", &[("latest", &blocked_latest_ver)]),
+                                                                BTN_H_COMPACT,
+                                                            )
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("external-link"))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.invoke_host_action(
+                                                                    "system.openUrl",
+                                                                    json!({ "url": url_b }),
+                                                                    i18n::tr_zh_str("已在浏览器打开 GitHub Release 发布页"),
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                        )
+                                                    })
+                                                    .when(is_available && !is_error, |r| {
                                                         r.child(
                                                             std_button("about-dismiss-upd", i18n::tr_zh_str("忽略此版本"), BTN_H_COMPACT)
                                                                 .ghost()
@@ -1045,7 +1137,7 @@ impl SettingsAppView {
 
 #[cfg(test)]
 mod tests {
-    use super::format_update_error_message;
+    use super::{format_update_error_message, format_update_error_message_with_detail};
 
     #[test]
     fn format_update_error_message_maps_signature_invalid_without_raw_code() {
@@ -1056,5 +1148,25 @@ mod tests {
 
         assert!(format_update_error_message("").is_empty());
         assert!(format_update_error_message("customError42").contains("customError42"));
+    }
+
+    #[test]
+    fn format_update_error_message_with_detail_surfaces_specific_verification_guidance() {
+        let ca_block = format_update_error_message_with_detail(
+            "signatureInvalid",
+            "host_trusted_downgrade_blocked",
+        );
+        assert!(ca_block.contains("公信证书"));
+        assert!(!ca_block.contains("host_trusted_downgrade_blocked"));
+
+        let ed_bad = format_update_error_message_with_detail("signatureInvalid", "ed25519_invalid");
+        assert!(ed_bad.contains("官方发布签名"));
+
+        let no_sig =
+            format_update_error_message_with_detail("signatureInvalid", "target_no_signature");
+        assert!(no_sig.contains("前往发布页手动下载"));
+
+        let chk_bad = format_update_error_message_with_detail("checksumMismatch", "");
+        assert!(chk_bad.contains("SHA-256"));
     }
 }

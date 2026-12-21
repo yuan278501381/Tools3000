@@ -14,9 +14,10 @@ use std::sync::Arc;
 
 use gpui_kit::{
     div, img, px, FontWeight, Image, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _,
 };
+use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -24,6 +25,7 @@ use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, icon_chevron_back, icon_chevron_forward, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, GpuiPalette};
 use crate::ui_primitives::{R_CARD, R_CHIP, R_CONTROL};
+use crate::views::quicklook::scroll_view::{ql_scroll_frame, ql_scroll_overlay_box};
 use crate::views::quicklook::types::{
     decode_data_uri_to_gpui_image, excel_col_name, PresentationData, SpreadsheetSheet,
 };
@@ -35,6 +37,7 @@ pub fn render_spreadsheet_table_view<FSelectSheet, FCopyCell>(
     total_sheet_count: usize,
     is_csv: bool,
     filter_query: &str,
+    scroll_handle: &ScrollHandle,
     pal: GpuiPalette,
     on_select_sheet: FSelectSheet,
     on_copy_cell: FCopyCell,
@@ -139,13 +142,19 @@ where
                 114.0
             };
 
-            v_flex()
-                .id("ql-sheet-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_scroll()
-                .child(
+            ql_scroll_frame(
+                "ql-sheet-scrollbar",
+                scroll_handle,
+                ScrollbarAxis::Both,
+                pal,
+                v_flex()
+                    .id("ql-sheet-scroll")
+                    .size_full()
+                    .overflow_scroll()
+                    .track_scroll(scroll_handle)
+                    .pb(px(12.0))
+                    .pr(px(12.0))
+                    .child(
                     v_flex()
                         .min_w_full()
                         // 表头行
@@ -266,8 +275,9 @@ where
                                     )),
                             )
                         }),
-                )
-                .into_any_element()
+                    ),
+            )
+            .into_any_element()
         } else {
             div()
                 .flex_1()
@@ -288,6 +298,8 @@ pub fn render_presentation_view<FSelectSlide, FToggleNotes>(
     pres: &PresentationData,
     active_slide: usize,
     show_notes: bool,
+    sidebar_scroll: &ScrollHandle,
+    stage_scroll: &ScrollHandle,
     pal: GpuiPalette,
     on_select_slide: FSelectSlide,
     on_toggle_notes: FToggleNotes,
@@ -302,18 +314,26 @@ where
         .overflow_hidden()
         // 幻灯片缩略导航栏（LTR 靠左 / RTL 靠右）
         .child(
-            v_flex()
-                .id("ql-ppt-sidebar")
+            div()
                 .w(px(208.0))
                 .h_full()
                 .flex_shrink_0()
-                .p(px(10.0))
-                .gap(px(7.0))
                 .bg(pal.surface_elevated)
                 .border_end_1()
                 .border_color(pal.border_hairline)
-                .overflow_y_scroll()
-                .children(pres.slides.iter().enumerate().map(|(i, sl)| {
+                .child(ql_scroll_overlay_box(
+                    "ql-ppt-sidebar-scrollbar",
+                    sidebar_scroll,
+                    ScrollbarAxis::Vertical,
+                    pal,
+                    v_flex()
+                        .id("ql-ppt-sidebar")
+                        .size_full()
+                        .p(px(10.0))
+                        .gap(px(7.0))
+                        .overflow_y_scroll()
+                        .track_scroll(sidebar_scroll)
+                        .children(pres.slides.iter().enumerate().map(|(i, sl)| {
                     let active = i == active_slide;
                     let cb = on_select_slide.clone();
                     let title = if sl.title.trim().is_empty() {
@@ -364,7 +384,9 @@ where
                                 .truncate()
                                 .child(title),
                         )
-                })),
+                        }))
+                        .into_any_element(),
+                )),
         )
         // 幻灯片主舞台 + 翻页条 + 备注
         .child(
@@ -374,15 +396,19 @@ where
                 .h_full()
                 .overflow_hidden()
                 .child(if let Some(slide) = cur {
-                    v_flex()
-                        .id("ql-ppt-stage-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .p(px(20.0))
-                        .overflow_y_scroll()
-                        .items_center()
-                        .child(
+                    ql_scroll_frame(
+                        "ql-ppt-stage-scrollbar",
+                        stage_scroll,
+                        ScrollbarAxis::Vertical,
+                        pal,
+                        v_flex()
+                            .id("ql-ppt-stage-scroll")
+                            .size_full()
+                            .p(px(20.0))
+                            .overflow_y_scroll()
+                            .track_scroll(stage_scroll)
+                            .items_center()
+                            .child(
                             v_flex()
                                 .w_full()
                                 .max_w(px(760.0))
@@ -516,8 +542,9 @@ where
                                             .child(slide.notes.clone()),
                                     ),
                             )
-                        })
-                        .into_any_element()
+                        }),
+                    )
+                    .into_any_element()
                 } else {
                     div()
                         .flex_1()
@@ -678,6 +705,7 @@ pub fn render_pdf_pages_view<FGoPage, FOpenDefault>(
     password_protected: bool,
     page_cache: &HashMap<u32, Arc<Image>>,
     loading_pages: &HashSet<u32>,
+    scroll_handle: &ScrollHandle,
     pal: GpuiPalette,
     on_go_page: FGoPage,
     on_open_default: FOpenDefault,
@@ -912,15 +940,18 @@ where
                 ),
         )
         // 中央高清渲染舞台
-        .child(
+        .child(ql_scroll_frame(
+            "ql-pdf-page-scrollbar",
+            scroll_handle,
+            ScrollbarAxis::Both,
+            pal,
             v_flex()
                 .id("ql-pdf-page-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
+                .size_full()
                 .p(px(18.0))
                 .items_center()
                 .overflow_scroll()
+                .track_scroll(scroll_handle)
                 .child(if let Some(arc) = page_cache.get(&cur_idx) {
                     v_flex()
                         .items_center()
@@ -987,6 +1018,6 @@ where
                         ))
                         .into_any_element()
                 }),
-        )
+        ))
         .into_any_element()
 }

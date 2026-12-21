@@ -1192,7 +1192,7 @@ impl SettingsAppView {
                                     ),
                             ),
                     )
-                    // 紧贴底部的 4 格关键自动回收阈值键值微条（绝不截断双档文案）
+                    // 紧贴底部的 4 格关键自动回收阈值键值微条（绝不截断双档文案，圆角贴合外层 R_CARD 内壁）
                     .child(
                         v_flex()
                             .w_full()
@@ -1200,6 +1200,7 @@ impl SettingsAppView {
                             .border_t_1()
                             .border_color(pal.divider)
                             .bg(pal.surface_elevated)
+                            .rounded_b(px(R_CARD - 1.0))
                             .child(
                                 h_dir()
                                     .w_full()
@@ -1433,6 +1434,7 @@ impl SettingsAppView {
                             .px(px(16.0))
                             .py(px(9.5))
                             .bg(pal.surface_elevated)
+                            .rounded_t(px(R_CARD - 1.0))
                             .border_b_1()
                             .border_color(pal.divider)
                             .items_center()

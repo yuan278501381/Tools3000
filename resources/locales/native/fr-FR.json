@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Annotation non modale de l’épingle. Utilisez la barre complète de capture ; Entrée pour valider ; Échap pour annuler.",
   "Pin Note": "Note de l’épingle",
   "Used automatically as export and drag filename": "Utilisé automatiquement comme nom de fichier à l’export et au glisser-déposer",
-  "Edit Note (F2)": "Modifier la note (F2)"
+  "Edit Note (F2)": "Modifier la note (F2)",
+  "Group Bar: Auto-Peek": "Barre des groupes : à la demande",
+  "Hide Top Pin Group Bar": "Masquer la barre supérieure des groupes",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "Barre supérieure des groupes masquée. Réactivez-la dans Paramètres > Capture > Épingles",
+  "Top pin group bar set to Auto-Peek": "Barre supérieure des groupes définie sur « À la demande »",
+  "Top pin group bar set to Always Visible": "Barre supérieure des groupes définie sur « Toujours visible »",
+  "Auto-Peek (Group Action / Top Edge)": "À la demande (Changement de groupe / Bord supérieur)",
+  "Always Visible": "Toujours visible",
+  "Fine": "Fin"
 }

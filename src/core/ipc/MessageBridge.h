@@ -110,6 +110,9 @@ public:
     /// 向前端推送事件
     void pushEvent(const std::string& eventName, const json& data = {});
 
+    /// 广播完整外观与语言快照事件（含 theme/dark/resolvedLanguage/activeCustomPackId/isRtl 等，供系统切主题等场景防语言回退）
+    void broadcastAppearanceChanged(bool notifyWindowKit = true);
+
     // ── 预置处理器注册 ──────────────────────────────────────────────────
 
     /// 注册所有内置处理器（配置、手势、截图等）

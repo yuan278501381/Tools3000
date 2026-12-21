@@ -6,6 +6,29 @@ use super::*;
 
 pub(super) const MAX_CUSTOM_EXCLUDED_PATHS: usize = 48;
 
+fn normalize_exclude_vol_key(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    let b = s.as_bytes();
+    if b.is_empty() { return None; }
+    if b[0].is_ascii_alphabetic() && (b.len() == 1 || (b.len() == 2 && matches!(b[1], b':' | b'\\' | b'/')) || (b.len() == 3 && b[1] == b':' && matches!(b[2], b'\\' | b'/'))) {
+        return Some((b[0] as char).to_ascii_uppercase().to_string());
+    }
+    if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
+        if s[4..].as_bytes().get(..7).is_some_and(|h| h.eq_ignore_ascii_case(b"Volume{")) { return None; }
+        s = &s[4..];
+    }
+    let sb = s.as_bytes();
+    if sb.len() < 2 || !sb[0].is_ascii_alphabetic() || sb[1] != b':' || (sb.len() > 2 && !matches!(sb[2], b'\\' | b'/')) { return None; }
+    let mut norm = format!("{}:", (sb[0] as char).to_ascii_uppercase());
+    let mut prev = false;
+    for ch in s[2..].chars() {
+        let c = if ch == '/' { '\\' } else { ch };
+        if c == '\\' { if !prev { norm.push('\\'); prev = true; } } else { norm.push(c); prev = false; }
+    }
+    while norm.len() > 3 && norm.ends_with('\\') { norm.pop(); }
+    Some(if norm.len() <= 3 { (sb[0] as char).to_ascii_uppercase().to_string() } else { norm.to_lowercase() })
+}
+
 
 impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
@@ -181,17 +204,16 @@ impl SettingsAppView {
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                let all_drive_letters: Vec<String> = self
-                    .search_drives
-                    .iter()
-                    .filter_map(|d| {
-                        d.get("letter")
-                            .and_then(Value::as_str)
-                            .or_else(|| d.get("path").and_then(Value::as_str))
-                            .and_then(|s| s.chars().next())
-                            .map(|c| c.to_ascii_uppercase().to_string())
-                    })
-                    .collect();
+                let mut all_drive_letters: Vec<String> = Vec::new();
+                for d in &self.search_drives {
+                    if d.get("isMountPoint").and_then(Value::as_bool).unwrap_or(false) { continue; }
+                    if let Some(ch) = d.get("letter").and_then(Value::as_str).filter(|s| !s.is_empty())
+                        .or_else(|| d.get("path").and_then(Value::as_str)).and_then(|s| s.chars().next())
+                    {
+                        let l = ch.to_ascii_uppercase().to_string();
+                        if !all_drive_letters.iter().any(|x| x.eq_ignore_ascii_case(&l)) { all_drive_letters.push(l); }
+                    }
+                }
                 let enabled_drive_set: Vec<String> = if enabled_drives_raw.is_empty() {
                     all_drive_letters.clone()
                 } else {
@@ -205,7 +227,7 @@ impl SettingsAppView {
                     .and_then(|v| v.get("indexExcludeDrives"))
                     .or_else(|| st.get("excludedDrives"))
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(|s| s.trim().trim_end_matches([':', '\\']).to_ascii_uppercase()).filter(|s| !s.is_empty()).collect())
+                    .map(|a| a.iter().filter_map(Value::as_str).filter_map(normalize_exclude_vol_key).collect())
                     .unwrap_or_default();
                 let vol_stats_slice: &[Value] = st.get("volumes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
 
@@ -603,7 +625,7 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_fmt_str("索引驱动器范围 ({{count}} / {{count_2}} 已勾选)", &[("count", &format!("{}", enabled_drive_set.len())), ("count_2", &format!("{}", self.search_drives.len()))])),
+                                                    .child(i18n::tr_zh_fmt_str("索引驱动器范围 ({{count}} / {{count_2}} 已勾选)", &[("count", &format!("{}", enabled_drive_set.len())), ("count_2", &format!("{}", all_drive_letters.len()))])),
                                             )
                                             .child(
                                                 div()
@@ -676,31 +698,29 @@ impl SettingsAppView {
                             } else {
                                 v_flex()
                                     .children(self.search_drives.iter().enumerate().map(|(di, d)| {
+                                        let is_mount_point = d.get("isMountPoint").and_then(Value::as_bool).unwrap_or(false);
                                         let path = d.get("path").and_then(Value::as_str).unwrap_or("C:\\");
-                                        let letter = d
-                                            .get("letter")
-                                            .and_then(Value::as_str)
-                                            .and_then(|s| s.chars().next())
-                                            .or_else(|| path.chars().next())
-                                            .unwrap_or('C')
-                                            .to_ascii_uppercase()
-                                            .to_string();
+                                        let display_path = d.get("displayPath").and_then(Value::as_str).filter(|s| !s.is_empty())
+                                            .unwrap_or_else(|| if is_mount_point { path.trim_end_matches(['\\', '/']) } else { path });
+                                        let letter = (if is_mount_point { d.get("hostDriveLetter") } else { d.get("letter") })
+                                            .and_then(Value::as_str).and_then(|s| s.chars().next())
+                                            .or_else(|| path.chars().next()).unwrap_or('C').to_ascii_uppercase().to_string();
+                                        let volume_key = d.get("volumeKey").and_then(Value::as_str).and_then(normalize_exclude_vol_key)
+                                            .or_else(|| if is_mount_point { normalize_exclude_vol_key(display_path) } else { None })
+                                            .unwrap_or_else(|| letter.clone());
                                         let fs = d.get("fileSystem").and_then(Value::as_str).unwrap_or("NTFS");
                                         let label = d.get("volumeLabel").and_then(Value::as_str).unwrap_or("");
                                         let total_b = d.get("totalBytes").and_then(Value::as_u64).unwrap_or(0);
                                         let free_b = d.get("freeBytes").and_then(Value::as_u64).unwrap_or(0);
-                                        let used_ratio = if total_b > 0 {
-                                            ((total_b.saturating_sub(free_b)) as f32 / total_b as f32).clamp(0.0, 1.0)
-                                        } else {
-                                            0.0
-                                        };
-                                        let checked = enabled_drive_set
-                                            .iter()
-                                            .any(|e| e.eq_ignore_ascii_case(&letter));
+                                        let used_ratio = if total_b > 0 { ((total_b.saturating_sub(free_b)) as f32 / total_b as f32).clamp(0.0, 1.0) } else { 0.0 };
+                                        let checked = enabled_drive_set.iter().any(|e| e.eq_ignore_ascii_case(&letter));
                                         let vol_info = vol_stats_slice.iter().find(|v| {
-                                            v.get("drive").and_then(Value::as_str).map(|s| s.eq_ignore_ascii_case(&letter)).unwrap_or(false)
+                                            v.get("volumeKey").and_then(Value::as_str).filter(|s| !s.is_empty())
+                                                .or_else(|| v.get("drive").and_then(Value::as_str))
+                                                .and_then(normalize_exclude_vol_key)
+                                                .is_some_and(|k| k.eq_ignore_ascii_case(&volume_key))
                                         });
-                                        let is_index_excluded = excluded_index_drives.iter().any(|e| e.eq_ignore_ascii_case(&letter))
+                                        let is_index_excluded = excluded_index_drives.iter().any(|e| e.eq_ignore_ascii_case(&volume_key))
                                             || vol_info.and_then(|v| v.get("excluded")).and_then(Value::as_bool).unwrap_or(false);
                                         let scan_status_text: Option<String> = if !is_index_excluded && running {
                                             vol_info.and_then(|v| {
@@ -724,7 +744,8 @@ impl SettingsAppView {
                                             None
                                         };
                                         let letter_clk = letter.clone();
-                                        let letter_idx_clk = letter.clone();
+                                        let vol_key_clk = volume_key.clone();
+                                        let disp_idx_clk = display_path.to_string();
                                         let set_clk = enabled_drive_set.clone();
                                         let all_clk = all_drive_letters.clone();
                                         let excl_clk = excluded_index_drives.clone();
@@ -749,6 +770,11 @@ impl SettingsAppView {
                                                     .items_center()
                                                     .cursor_pointer()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if is_mount_point {
+                                                            this.toast_text = Some((i18n::tr_zh_fmt_str("目录挂载卷随宿主盘符 {{letter}}: 纳入搜索范围；如需独立停用，请点击右侧「排除索引」", &[("letter", &letter_clk)]), false));
+                                                            cx.notify();
+                                                            return;
+                                                        }
                                                         let mut next = set_clk.clone();
                                                         if checked {
                                                             if next.len() <= 1 {
@@ -787,10 +813,11 @@ impl SettingsAppView {
                                                             .bg(if checked { pal.accent } else { pal.surface_bg })
                                                             .border_1()
                                                             .border_color(if checked { pal.accent } else { pal.border_strong })
+                                                            .when(is_mount_point, |b| b.opacity(0.65))
                                                             .when(checked, |b| b.child(lucide_svg("check", 12.0).text_color(pal.on_accent))),
                                                     )
                                                     .child(
-                                                        lucide_svg("hard-drive", 15.0)
+                                                        lucide_svg(if is_mount_point { "folder-symlink" } else { "hard-drive" }, 15.0)
                                                             .flex_shrink_0()
                                                             .text_color(if is_index_excluded { pal.warning } else if checked { pal.accent_text } else { pal.text_muted }),
                                                     )
@@ -809,7 +836,7 @@ impl SettingsAppView {
                                                                     .child(
                                                                         truncated_text_with_tooltip(
                                                                             SharedString::from(format!("srch-drv-lbl-{di}")),
-                                                                            if label.is_empty() { path.to_string() } else { format!("{path} ({label})") },
+                                                                            if label.is_empty() { ltr_isolate(display_path).to_string() } else { format!("{} ({label})", ltr_isolate(display_path)) },
                                                                             12.8,
                                                                             FontWeight::SEMIBOLD,
                                                                             if checked && !is_index_excluded { pal.text_primary } else { pal.text_muted },
@@ -817,6 +844,7 @@ impl SettingsAppView {
                                                                         .max_w(px(300.0)),
                                                                     )
                                                                     .child(micro_tag(fs, fs.eq_ignore_ascii_case("NTFS"), pal))
+                                                                    .when(is_mount_point, |r| r.child(micro_tag(i18n::tr_zh_str("目录挂载卷"), true, pal)))
                                                                     .when(is_index_excluded, |r| r.child(micro_tag(i18n::tr_zh_str("已排除索引"), false, pal)))
                                                                     .when_some(scan_status_text, |r, txt| {
                                                                         r.child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).tabular_nums().text_color(pal.accent_text).child(txt))
@@ -875,24 +903,20 @@ impl SettingsAppView {
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             let mut next_excl = excl_clk.clone();
                                                             if is_index_excluded {
-                                                                next_excl.retain(|x| !x.eq_ignore_ascii_case(&letter_idx_clk));
-                                                            } else if !next_excl.iter().any(|x| x.eq_ignore_ascii_case(&letter_idx_clk)) {
-                                                                next_excl.push(letter_idx_clk.clone());
+                                                                next_excl.retain(|x| !x.eq_ignore_ascii_case(&vol_key_clk));
+                                                            } else if !next_excl.iter().any(|x| x.eq_ignore_ascii_case(&vol_key_clk)) {
+                                                                next_excl.push(vol_key_clk.clone());
                                                             }
-                                                            next_excl.sort();
+                                                            next_excl.sort_by_key(|k| (k.len() != 1, k.to_lowercase()));
                                                             let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
                                                             write_dotted_value(dom, "indexExcludeDrives", json!(next_excl));
-                                                            this.invoke_host_action_and_refresh(
-                                                                "search.setIndexExcludeDrives",
-                                                                json!({ "indexExcludeDrives": next_excl }),
-                                                                if is_index_excluded {
-                                                                    i18n::tr_zh_fmt_str("已恢复驱动器 {{letter}}: 的底层索引", &[("letter", &letter_idx_clk)])
-                                                                } else {
-                                                                    i18n::tr_zh_fmt_str("已排除驱动器 {{letter}}: 的底层索引并释放句柄", &[("letter", &letter_idx_clk)])
-                                                                },
-                                                                "search",
-                                                                cx,
-                                                            );
+                                                            let toast = match (is_mount_point, is_index_excluded) {
+                                                                (true, true) => i18n::tr_zh_fmt_str("已恢复目录挂载卷 {{path}} 的底层索引", &[("path", &disp_idx_clk)]),
+                                                                (true, false) => i18n::tr_zh_fmt_str("已排除目录挂载卷 {{path}} 的底层索引并释放句柄", &[("path", &disp_idx_clk)]),
+                                                                (false, true) => i18n::tr_zh_fmt_str("已恢复驱动器 {{letter}}: 的底层索引", &[("letter", &vol_key_clk)]),
+                                                                (false, false) => i18n::tr_zh_fmt_str("已排除驱动器 {{letter}}: 的底层索引并释放句柄", &[("letter", &vol_key_clk)]),
+                                                            };
+                                                            this.invoke_host_action_and_refresh("search.setIndexExcludeDrives", json!({ "indexExcludeDrives": next_excl }), toast, "search", cx);
                                                         })),
                                                     ),
                                             )

@@ -2192,7 +2192,7 @@ TEST(KeyboardHookDedicatedThreadTest, InstallUninstallObserverAndRemapperIdleFas
     EXPECT_TRUE(kb.isInstalled());
     EXPECT_TRUE(kb.install()); // 幂等
 
-    kb.setTextExpanderObserver([](const KBDLLHOOKSTRUCT&, WPARAM) {});
+    kb.setTextExpanderObserver([](const KBDLLHOOKSTRUCT&, WPARAM) { return false; });
     kb.setTextExpanderObserver(nullptr);
     kb.uninstall();
     EXPECT_FALSE(kb.isInstalled());

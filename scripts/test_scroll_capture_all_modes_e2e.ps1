@@ -60,12 +60,21 @@ public sealed class ScrollTargetCanvasForm : Form {
     public int OffsetY = 0;
     private readonly Bitmap _doc;
 
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST（避免后台进程 Form.Show 触发 Foreground Lock 剥离置顶）
+            return cp;
+        }
+    }
+
     public ScrollTargetCanvasForm() {
         DoubleBuffered = true;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         Bounds = new Rectangle(180, 120, 620, 440);
-        TopMost = true;
         Text = "Tools3000_ScrollTargetCanvas";
 
         // 构造 1600x1600 高纹理 2D 网格文档（含唯一编号色块与文字行，绝无重复纯白区）
@@ -181,6 +190,26 @@ public static class ScrollE2ENative {
     [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point pt);
+    [DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+
+    public static void EnsureTopMostNoActivate(IntPtr hwnd, int x, int y, int w, int h) {
+        ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
+        SetWindowPos(hwnd, (IntPtr)(-1), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+
+    public static void DragScreenRectOnOverlay(IntPtr overlayHwnd, int sx1, int sy1, int sx2, int sy2, int steps) {
+        RECT r;
+        int ox = 0, oy = 0;
+        if (GetWindowRect(overlayHwnd, out r)) {
+            ox = r.Left;
+            oy = r.Top;
+        }
+        DragClientMouse(overlayHwnd, sx1 - ox, sy1 - oy, sx2 - ox, sy2 - oy, steps);
+    }
 
     public const uint WM_MOUSEMOVE = 0x0200;
     public const uint WM_LBUTTONDOWN = 0x0201;
@@ -361,9 +390,15 @@ function Invoke-ScrollModeSession {
     [System.IO.File]::WriteAllText((Join-Path $cfgDir "config.json"), $cfg, [System.Text.UTF8Encoding]::new($false))
 
     $canvasForm.ResetScroll()
-    $canvasForm.TopMost = $true
-    $canvasForm.BringToFront()
-    # 真实左键点击靶窗中心以取得系统前台焦点并确保不被普通桌面窗口遮挡（TopMost 截图/长截图覆盖层后起自然置顶于靶窗之上）
+    # 后台控制台/自动化宿主进程调用 WinForms BringToFront/TopMost 易触发 Windows Foreground Lock 导致被普通前台窗口压住；
+    # 必须通过 SW_SHOWNOACTIVATE + SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE | SWP_SHOWWINDOW) 稳定置顶并做 WindowFromPoint 实测断言
+    [ScrollE2ENative]::EnsureTopMostNoActivate($canvasForm.Handle, $canvasForm.Left, $canvasForm.Top, $canvasForm.Width, $canvasForm.Height)
+    Pump-Sleep 80
+    $probePt = [System.Drawing.Point]::new($canvasForm.Left + 280, $canvasForm.Top + 200)
+    $hitHwnd = [ScrollE2ENative]::WindowFromPoint($probePt)
+    if ($hitHwnd -ne $canvasForm.Handle) {
+        throw "[$ModeLabel] 靶窗未处于屏幕最顶层 (WindowFromPoint=$hitHwnd, 期望=$($canvasForm.Handle))，中止以防误拍桌面背景窗口。"
+    }
     [void][ScrollE2ENative]::SetCursorPos($canvasForm.Left + 280, $canvasForm.Top + 200)
     Pump-Sleep 60
     [ScrollE2ENative]::SendRealLeftClick()
@@ -400,12 +435,12 @@ function Invoke-ScrollModeSession {
         if ($overlay -eq [IntPtr]::Zero) { throw "[$ModeLabel] 截图覆盖层未弹出。" }
         Pump-Sleep 140
 
-        # 框选靶窗中央 520x340（完整包含顶部固定吸顶栏和右下角固定悬浮按钮）
+        # 框选靶窗中央 520x340（完整包含顶部固定吸顶栏和右下角固定悬浮按钮；按 overlay 真实屏幕原点做客户端坐标换算以兼容负坐标副屏）
         $x1 = $canvasForm.Left + 40
         $y1 = $canvasForm.Top + 10
         $x2 = $canvasForm.Left + 560
         $y2 = $canvasForm.Top + 350
-        [ScrollE2ENative]::DragClientMouse($overlay, $x1, $y1, $x2, $y2, 10)
+        [ScrollE2ENative]::DragScreenRectOnOverlay($overlay, $x1, $y1, $x2, $y2, 10)
 
         # 启动长截图：
         # - HoverMenuItemIndex >= 0: 真实悬停工具栏长截图按钮展开下拉菜单并点击指定模式项（0=纵向自动,1=纵向手动,2=横向,3=全向）
@@ -499,7 +534,9 @@ function Invoke-ScrollModeSession {
         $bmp.Dispose()
         Write-Host "[INFO] [$ModeLabel] 产出实拍长图尺寸: ${wOut}x${hOut} ($($png.Length) bytes)" -ForegroundColor Gray
         if ($wOut -lt $MinExpectedWidth -or $hOut -lt $MinExpectedHeight) {
-            throw "[$ModeLabel] 拼接尺寸未达标！期望 >= ${MinExpectedWidth}x${MinExpectedHeight}，实际 ${wOut}x${hOut}"
+            $tail = Get-LogTextSafe $logFile
+            if ($tail.Length -gt 1200) { $tail = $tail.Substring($tail.Length - 1200) }
+            throw "[$ModeLabel] 拼接尺寸未达标！期望 >= ${MinExpectedWidth}x${MinExpectedHeight}，实际 ${wOut}x${hOut}`n日志尾部:`n$tail"
         }
         Write-Host "[OK] [$ModeLabel] 实机拼接验证通过 (${wOut}x${hOut})！" -ForegroundColor Green
     } finally {

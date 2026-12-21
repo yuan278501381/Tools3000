@@ -51,6 +51,7 @@ struct ClipboardUiDllApi {
     IsVisibleFn isVisible = nullptr;
     SetJsonFn setAppearance = nullptr;
     SetItemsFn setItemsSnapshot = nullptr;
+    SetItemsFn setTrashSnapshot = nullptr;
     SetJsonFn upsertAppMeta = nullptr;
     SetJsonFn setGroups = nullptr;
     SetItemDetailFn setItemDetail = nullptr;
@@ -64,6 +65,7 @@ struct ClipboardUiDllApi {
     SetJsonFn dispatchNavKey = nullptr;
     VoidFn notifyDragEnded = nullptr;
     SetJsonFn showToast = nullptr;
+    SetJsonFn showUndoToast = nullptr;
     GetDiagFn getDiagnosticsJson = nullptr;
     FreeStrFn freeString = nullptr;
 
@@ -93,6 +95,7 @@ struct ClipboardUiDllApi {
         isVisible = reinterpret_cast<IsVisibleFn>(resolve("t3k_clip_ui_is_visible"));
         setAppearance = reinterpret_cast<SetJsonFn>(resolve("t3k_clip_ui_set_appearance"));
         setItemsSnapshot = reinterpret_cast<SetItemsFn>(resolve("t3k_clip_ui_set_items_snapshot"));
+        setTrashSnapshot = reinterpret_cast<SetItemsFn>(resolve("t3k_clip_ui_set_trash_snapshot"));
         upsertAppMeta = reinterpret_cast<SetJsonFn>(resolve("t3k_clip_ui_upsert_app_meta"));
         setGroups = reinterpret_cast<SetJsonFn>(resolve("t3k_clip_ui_set_groups"));
         setItemDetail = reinterpret_cast<SetItemDetailFn>(resolve("t3k_clip_ui_set_item_detail"));
@@ -106,6 +109,7 @@ struct ClipboardUiDllApi {
         dispatchNavKey = reinterpret_cast<SetJsonFn>(resolve("t3k_clip_ui_dispatch_nav_key"));
         notifyDragEnded = reinterpret_cast<VoidFn>(resolve("t3k_clip_ui_notify_drag_ended"));
         showToast = reinterpret_cast<SetJsonFn>(resolve("t3k_clip_ui_show_toast"));
+        showUndoToast = reinterpret_cast<SetJsonFn>(resolve("t3k_clip_ui_show_undo_toast"));
         getDiagnosticsJson = reinterpret_cast<GetDiagFn>(resolve("t3k_clip_ui_get_diagnostics_json"));
         freeString = reinterpret_cast<FreeStrFn>(resolve("t3k_clip_ui_free_string"));
 

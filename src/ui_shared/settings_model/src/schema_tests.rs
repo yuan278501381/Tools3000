@@ -294,7 +294,7 @@
         assert!(dlg_std.primary_items.iter().any(|d| d.id == "dlg-type-dlg"));
         assert!(dlg_std.primary_items.iter().any(|d| d.id == "dlg-type-exp"));
 
-        // general 在 Standard 下待藏 5 项 (>= 3)，仍保持渐进折叠
+        // general 在 Standard 下待藏 4 项 (>= 3)，仍保持渐进折叠
         let gen_std = query_settings(
             &domains,
             &i18n,
@@ -739,7 +739,8 @@
     fn translate_and_vlm_campaign4_schema_contracts_match_unified_spec() {
         let provider = find_setting_by_id("tr-provider").expect("tr-provider must exist");
         let pvals: Vec<&str> = provider.choices.iter().map(|c| c.value).collect();
-        assert_eq!(pvals, vec!["auto_free", "openai_compatible", "deepl", "claude"]);
+        assert_eq!(pvals, vec!["free_auto", "openai", "deepl", "claude"]);
+        assert_eq!(default_value(provider), json!("openai"));
         assert_eq!(provider.domain, "translate");
         assert_eq!(provider.rpc_method, "translate.updateSettings");
 
@@ -776,18 +777,9 @@
         assert_eq!(triple_sp.field_path, "tripleSpaceTranslateEnabled");
         assert_eq!(default_value(triple_sp), json!(false));
 
-        let vlm_en = find_setting_by_id("ocr-vlm-enable").expect("ocr-vlm-enable must exist");
-        assert_eq!(vlm_en.page_id, "ocr");
-        assert_eq!(vlm_en.tab_id, "recognize");
-        assert_eq!(vlm_en.domain, "translate");
-        assert_eq!(vlm_en.field_path, "vlmOcrEnabled");
-        assert_eq!(vlm_en.rpc_method, "translate.updateSettings");
-        assert_eq!(default_value(vlm_en), json!(false));
-
-        let vlm_model = find_setting_by_id("ocr-vlm-model").expect("ocr-vlm-model must exist");
-        assert_eq!(vlm_model.domain, "translate");
-        assert_eq!(vlm_model.field_path, "vlmOcrModel");
-        assert_eq!(vlm_model.rpc_method, "translate.updateSettings");
+        // 旧双轨死开关 ocr-vlm-enable / ocr-vlm-model 已物理移除（统一收敛至 ocr.customVlmEnabled/Model）
+        assert!(find_setting_by_id("ocr-vlm-enable").is_none());
+        assert!(find_setting_by_id("ocr-vlm-model").is_none());
 
         let hk_open = find_setting_by_id("tr-hk-open-win").expect("tr-hk-open-win must exist");
         assert_eq!(hk_open.kind, ControlKind::HotkeyRow);
@@ -798,26 +790,23 @@
             ("hotkey.rebind", json!({ "name": "Open Translator", "hotkey": "Alt+Shift+T" }))
         );
 
-        // 验证依赖显隐：默认情况下 claude / custom prompt / blacklist / vlm model 自动隐藏
+        // 验证依赖显隐：默认情况下 claude / custom prompt / blacklist 自动隐藏
         let mut domains = HashMap::new();
         assert_eq!(evaluate_dependency(&domains, claude_url), DependencyEval::Hidden);
         assert_eq!(evaluate_dependency(&domains, custom_prompt), DependencyEval::Hidden);
         assert_eq!(evaluate_dependency(&domains, sel_bl), DependencyEval::Hidden);
-        assert_eq!(evaluate_dependency(&domains, vlm_model), DependencyEval::Hidden);
 
         domains.insert(
             "translate".to_string(),
             json!({
                 "provider": "claude",
                 "promptPreset": "custom",
-                "selectionIconEnabled": true,
-                "vlmOcrEnabled": true
+                "selectionIconEnabled": true
             }),
         );
         assert_eq!(evaluate_dependency(&domains, claude_url), DependencyEval::Met);
         assert_eq!(evaluate_dependency(&domains, custom_prompt), DependencyEval::Met);
         assert_eq!(evaluate_dependency(&domains, sel_bl), DependencyEval::Met);
-        assert_eq!(evaluate_dependency(&domains, vlm_model), DependencyEval::Met);
     }
 
     #[test]
@@ -975,4 +964,118 @@
                 }
             }
         }
+    }
+
+    #[test]
+    fn capture_pin_group_bar_mode_and_color_copy_auto_exit_schema_contracts() {
+        let bar_mode = find_setting_by_id("cap-pin-group-bar-mode")
+            .expect("cap-pin-group-bar-mode must exist");
+        assert_eq!(bar_mode.page_id, "capture");
+        assert_eq!(bar_mode.tab_id, "pin_region");
+        assert_eq!(bar_mode.domain, "capture");
+        assert_eq!(bar_mode.field_path, "pinGroupBarMode");
+        assert_eq!(bar_mode.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(bar_mode), json!("off"));
+        let vals: Vec<&str> = bar_mode.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vals, vec!["off", "auto_peek", "always"]);
+
+        let color_exit = find_setting_by_id("cap-copy-color-exit")
+            .expect("cap-copy-color-exit must exist");
+        assert_eq!(color_exit.page_id, "capture");
+        assert_eq!(color_exit.tab_id, "screenshot");
+        assert_eq!(color_exit.domain, "capture");
+        assert_eq!(color_exit.field_path, "copyColorAutoExit");
+        assert_eq!(color_exit.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(color_exit), json!(true));
+    }
+
+    #[test]
+    fn settings_alignment_p0_p1_p2_and_win_s_takeover_contracts() {
+        // [P0-1] gen-tray-feature 依赖真实选项值 trigger_feature
+        let tray_feat = find_setting_by_id("gen-tray-feature").expect("gen-tray-feature must exist");
+        let mut domains = HashMap::new();
+        assert_eq!(evaluate_dependency(&domains, tray_feat), DependencyEval::Hidden);
+        domains.insert("general".into(), json!({ "trayLeftClickAction": "trigger_feature" }));
+        assert_eq!(evaluate_dependency(&domains, tray_feat), DependencyEval::Met);
+
+        // [P0-2] & [P0-3] 僵尸死开关与旧双轨 VLM 项已物理移除
+        for dead in ["gen-min-tray", "gen-auto-rel-mem", "ocr-vlm-enable", "ocr-vlm-model"] {
+            assert!(find_setting_by_id(dead).is_none(), "dead setting '{dead}' must be removed");
+        }
+
+        // [P1-1] WindowKit 开启子功能联动顶层 enabled: true（不再写入嵌套 settings.enabled）
+        let snap_en = find_setting_by_id("wm-snap-en").expect("wm-snap-en must exist");
+        let (m, p) = build_domain_update_rpc_with_context(&domains, snap_en, json!(true)).unwrap();
+        assert_eq!(m, "windowManager.updateSettings");
+        assert_eq!(p["enabled"], json!(true));
+        assert!(p.pointer("/settings/enabled").is_none());
+        assert_eq!(p.pointer("/settings/features/snapZones"), Some(&json!(true)));
+
+        // [P1-4] ocr-win-lang 在 ppocr_v4 时隐藏，在 auto / windows 时可见
+        let ocr_lang = find_setting_by_id("ocr-win-lang").expect("ocr-win-lang must exist");
+        domains.insert("ocr".into(), json!({ "engine": "ppocr_v4" }));
+        assert_eq!(evaluate_dependency(&domains, ocr_lang), DependencyEval::Hidden);
+        domains.insert("ocr".into(), json!({ "engine": "windows" }));
+        assert_eq!(evaluate_dependency(&domains, ocr_lang), DependencyEval::Met);
+
+        // [P2-1] & [P2-2] 水印默认值、0.04 下限与演播室 6 项策略锁对齐
+        let cap_opa = find_setting_by_id("stu-wm-opa").expect("stu-wm-opa must exist");
+        assert!((default_value(cap_opa).as_f64().unwrap() - 0.14).abs() < 1e-6);
+        assert_eq!(cap_opa.min_val, 4);
+
+        let rec_text = find_setting_by_id("stu-wm-rec-text").expect("stu-wm-rec-text must exist");
+        assert_eq!(default_value(rec_text), json!("{user} · {date} {time}"));
+
+        let rec_opa = find_setting_by_id("stu-wm-rec-opa").expect("stu-wm-rec-opa must exist");
+        assert_eq!(rec_opa.min_val, 4);
+
+        domains.insert("recording".into(), json!({ "studioWatermarkPolicyForced": true }));
+        for id in [
+            "stu-wm-rec",
+            "stu-wm-rec-mode",
+            "stu-wm-rec-anchor",
+            "stu-wm-rec-text",
+            "stu-wm-rec-scale",
+            "stu-wm-rec-opa",
+        ] {
+            let def = find_setting_by_id(id).expect("studio watermark def must exist");
+            assert_eq!(def.locked_by_flag, Some("studioWatermarkPolicyForced"));
+            assert!(is_setting_locked(&domains, def));
+        }
+
+        // [P2-3] 划词浮标进程黑名单默认值对齐后端 TranslationTypes.h
+        let sel_bl = find_setting_by_id("tr-sel-blacklist").expect("tr-sel-blacklist must exist");
+        assert_eq!(
+            default_value(sel_bl),
+            json!("Code.exe,devenv.exe,WindowsTerminal.exe,cmd.exe,powershell.exe,pwsh.exe")
+        );
+
+        // [#396] 搜索主热键提示 Win+S + 独立 takeoverWinS 开关契约
+        let srch_hk = find_setting_by_id("srch-hk-main").expect("srch-hk-main must exist");
+        assert!(srch_hk.desc_fallback_zh.contains("Win+S"));
+        assert!(srch_hk.desc_fallback_en.contains("Win+S"));
+
+        let takeover = find_setting_by_id("srch-takeover-wins").expect("srch-takeover-wins must exist");
+        assert_eq!(takeover.page_id, "search");
+        assert_eq!(takeover.tab_id, "general");
+        assert_eq!(takeover.level, SettingLevel::Standard);
+        assert_eq!(takeover.kind, ControlKind::Toggle);
+        assert_eq!(takeover.domain, "search");
+        assert_eq!(takeover.field_path, "takeoverWinS");
+        assert_eq!(takeover.rpc_method, "search.saveSettings");
+        assert_eq!(default_value(takeover), json!(false));
+        let (tm, tp) = build_domain_update_rpc(takeover, json!(true)).unwrap();
+        assert_eq!((tm.as_str(), tp), ("search.saveSettings", json!({ "takeoverWinS": true })));
+
+        // [#400] 剪贴板回收站保留天数开关契约
+        let trash_days = find_setting_by_id("clip-trash-days").expect("clip-trash-days must exist");
+        assert_eq!(trash_days.page_id, "clipboard");
+        assert_eq!(trash_days.tab_id, "privacy");
+        assert_eq!(trash_days.domain, "clipboard");
+        assert_eq!(trash_days.field_path, "trashRetentionDays");
+        assert_eq!(trash_days.rpc_method, "clipboard.updateSettings");
+        assert_eq!(default_value(trash_days), json!(7));
+        assert_eq!((trash_days.min_val, trash_days.max_val), (0, 30));
+        let (cm, cp) = build_domain_update_rpc(trash_days, json!(14)).unwrap();
+        assert_eq!((cm.as_str(), cp), ("clipboard.updateSettings", json!({ "trashRetentionDays": 14 })));
     }

@@ -931,6 +931,16 @@ public:
         return CaptureEscapeStep::CancelOverlay;
     }
 
+    /// #392 纯策略：截图取色 (C / Shift+C / K / I) 成功后是否自动退出截图覆盖层。
+    /// 仅在开启自动退出设置、尚未拉选区（纯取色态）且处于普通截图模式时返回 true；
+    /// 已框选标注态按 C 属于同步吸取画笔颜色，必须保持留在画布防误删标注。
+    static constexpr bool shouldAutoExitAfterColorCopy(
+        bool copyColorAutoExitEnabled,
+        bool hasSelection,
+        bool isScreenshotMode) noexcept {
+        return copyColorAutoExitEnabled && !hasSelection && isScreenshotMode;
+    }
+
 private:
     static constexpr void fillDirectionDelta(WPARAM vk, int step, int& dx, int& dy) noexcept {
         dx = 0;

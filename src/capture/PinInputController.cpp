@@ -147,6 +147,20 @@ PinShortcutDecision PinInputController::resolveKeyDown(WPARAM wParam,
         return decision;
     }
     if (alt) {
+        if (!ctrl) {
+            if (wParam == VK_OEM_PLUS || wParam == VK_ADD || wParam == '=') {
+                decision.action = PinShortcutAction::ZoomIn;
+                decision.scaleFactor = 1.01f;
+                decision.fineZoom = true;
+                return decision;
+            }
+            if (wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT || wParam == '-') {
+                decision.action = PinShortcutAction::ZoomOut;
+                decision.scaleFactor = 0.99f;
+                decision.fineZoom = true;
+                return decision;
+            }
+        }
         if (!ctrl && !shift) {
             if (wParam == '0' || wParam == VK_NUMPAD0) {
                 decision.action = PinShortcutAction::ShowAllGroups;
