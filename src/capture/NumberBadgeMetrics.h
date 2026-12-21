@@ -56,9 +56,74 @@ inline float stepNumberSizeScale(float currentScale, int delta) noexcept {
     return kNumberBadgeSizePresets[nextIdx];
 }
 
-/// 隐藏序号文字（仅显示徽章圆点/方点）时默认关闭阴影、白边/深边与空心白底
+/// 隐藏序号文字（仅显示徽章圆点/方点）时默认关闭阴影、白边/深边
 inline bool shouldDrawNumberBadgeChrome(bool hideLabel) noexcept {
     return !hideLabel;
+}
+
+/// 序号徽章实心/透明空心与隐藏文字样式策略单一事实源 (SSOT，供 D2D 实时预览与 GDI+ 烘焙导出共用)
+struct NumberBadgeRenderStyle {
+    bool fillInterior = true;        // 实心模式填充主色；空心模式恒为 false（100% 透明中空）
+    bool fillHollowBackdrop = false; // 空心模式严禁填充任何内部白底/深底（恒为 false，直接透出底图）
+    bool drawSolidShadow = true;     // 仅实心且显示编号时绘制柔和投影；纯圆点与空心均关闭
+    bool drawSolidInnerRing = true;  // 仅实心且显示编号时绘制精致内高光环；纯圆点与空心均关闭
+    bool drawHollowOutline = false;  // 空心模式绘制纯矢量彩色外环
+};
+
+/// 解析序号徽章渲染策略：保证空心模式 100% 透明中空，同时完整保留 hideLabel 纯圆点/纯圆环基线
+[[nodiscard]] inline constexpr NumberBadgeRenderStyle resolveNumberBadgeRenderStyle(
+    bool fillBadge, bool hideLabel) noexcept {
+    const bool drawChrome = !hideLabel;
+    NumberBadgeRenderStyle style{};
+    style.fillInterior = fillBadge;
+    style.fillHollowBackdrop = false;
+    style.drawSolidShadow = fillBadge && drawChrome;
+    style.drawSolidInnerRing = fillBadge && drawChrome;
+    style.drawHollowOutline = !fillBadge;
+    return style;
+}
+
+/// 选区内序号工具「下一序号幽灵光标预览」默认半透明度
+inline constexpr float kNumberGhostCursorOpacity = 0.72f;
+
+/// 序号工具幽灵光标预览可见性判定上下文（纯值结构，零 Win32/D2D 依赖，供渲染与防回退单测共用）
+struct NumberGhostCursorContext {
+    bool isNumberToolActive = false;
+    bool isSelectionReady = false;
+    bool isBusyInteracting = false;
+    bool hasOpenPopupOrMenu = false;
+    bool isCursorInSelection = false;
+    bool isCursorOverUiChrome = false;
+    bool isCursorOverSelectionHandle = false;
+    bool isCursorOverMarkupElement = false;
+};
+
+/// 判断当前光标位置是否应显示「下一序号幽灵预览」
+[[nodiscard]] inline constexpr bool shouldShowNumberGhostCursor(
+    const NumberGhostCursorContext& ctx) noexcept {
+    return ctx.isNumberToolActive &&
+           ctx.isSelectionReady &&
+           !ctx.isBusyInteracting &&
+           !ctx.hasOpenPopupOrMenu &&
+           ctx.isCursorInSelection &&
+           !ctx.isCursorOverUiChrome &&
+           !ctx.isCursorOverSelectionHandle &&
+           !ctx.isCursorOverMarkupElement;
+}
+
+/// 纯几何判定：光标是否命中选区 8 向缩放控点（与 CaptureInput::hitTestSelectionBox 1:1 对齐）
+[[nodiscard]] inline bool isPointOnSelectionEightHandles(
+    float px, float py, float left, float top, float right, float bottom, float halfExtent) noexcept {
+    const float cx = (left + right) * 0.5f;
+    const float cy = (top + bottom) * 0.5f;
+    const float xs[8] = {left, cx, right, right, right, cx, left, left};
+    const float ys[8] = {top, top, top, cy, bottom, bottom, bottom, cy};
+    for (int i = 0; i < 8; ++i) {
+        if (std::abs(px - xs[i]) <= halfExtent && std::abs(py - ys[i]) <= halfExtent) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// 空心描边自适应线宽：避免 0.20x 小圆点下固定 2.2px 粗环堵死成实心

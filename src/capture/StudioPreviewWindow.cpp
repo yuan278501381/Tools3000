@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/StudioPreviewWindowInternal.h"
+#include "capture/StudioRenderRecoveryPolicy.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "../resource.h"
@@ -906,6 +907,11 @@ bool StudioPreviewWindow::showPreparingOverlay(double recordedDurationSec) {
     }
 
     m_preparingSession = true;
+    m_renderTargetUnavailable = false;
+    m_usingSoftwareRenderTarget = false;
+    m_preferSoftwareRenderTarget = false;
+    m_renderRecoveryExitPosted = false;
+    m_consecutiveRenderFailures = 0;
     m_prepareStartTick = GetTickCount64();
     m_prepareRecordedDurSec = (std::max)(0.0, recordedDurationSec);
     m_playing = false;
@@ -947,7 +953,17 @@ bool StudioPreviewWindow::showPreparingOverlay(double recordedDurationSec) {
     // 等待过渡层在支持环境下开启硬件级防截隐身（RDP / 旧版 Server 自动回退 WDA_NONE 保可见），并预先提交首帧 D2D 缓冲后再亮出窗口
     tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_hwnd, true);
     SetWindowPos(m_hwnd, nullptr, normX, normY, initWinW, initWinH, SWP_NOZORDER | SWP_NOACTIVATE);
-    render();
+    for (int attempt = 0; attempt < kStudioMaxConsecutiveRenderFailures && !m_renderTargetUnavailable; ++attempt) {
+        if (!ensureRenderResources()) break;
+        render();
+        if (m_renderTarget && !m_renderTargetUnavailable) break;
+    }
+    if (m_renderTargetUnavailable || !m_renderTarget) {
+        LOG_WARN("StudioPreviewWindow: skipping preparing overlay because initial render target could not be stabilized");
+        m_preparingSession = false;
+        closeSessionAndCleanup();
+        return false;
+    }
     SetWindowPos(m_hwnd, HWND_TOPMOST, normX, normY, fitted.cx, fitted.cy,
                  m_isMaximized ? SWP_NOACTIVATE : SWP_SHOWWINDOW);
     if (m_isMaximized) {
@@ -1037,6 +1053,11 @@ bool StudioPreviewWindow::showSession(
     }
 
     m_preparingSession = false;
+    m_renderTargetUnavailable = false;
+    m_usingSoftwareRenderTarget = false;
+    m_preferSoftwareRenderTarget = false;
+    m_renderRecoveryExitPosted = false;
+    m_consecutiveRenderFailures = 0;
     m_rawVideoPath = rawVideoPathUtf8;
     m_masterVideoPath = rawVideoPathUtf8;
     m_masterIsIsolatedTemp = false;
@@ -1182,6 +1203,15 @@ bool StudioPreviewWindow::showSession(
     rebakeTimelinePreview();
     syncPreviewAudioState(true);
 
+    auto renderInitialFrameWithRecovery = [&]() -> bool {
+        for (int attempt = 0; attempt < kStudioMaxConsecutiveRenderFailures && !m_renderTargetUnavailable; ++attempt) {
+            if (!ensureRenderResources()) break;
+            render();
+            if (m_renderTarget && !m_renderTargetUnavailable) return true;
+        }
+        return false;
+    };
+
     if (wasAlreadyShowingPrepare) {
         RECT cli{};
         GetClientRect(m_hwnd, &cli);
@@ -1190,7 +1220,12 @@ bool StudioPreviewWindow::showSession(
         m_stageViewportPhysW = (std::max)(640, curWinW - tools3000::core::dpi::scaleMetric(400, m_dpiScale));
         m_stageViewportPhysH = (std::max)(360, curWinH - tools3000::core::dpi::scaleMetric(256, m_dpiScale));
         updateCurrentComposedBitmap();
-        render();
+        if (!renderInitialFrameWithRecovery()) {
+            const std::string preservedRawPath = m_rawVideoPath;
+            keepOriginalAndClose();
+            notifyRawRecordingPreservedToast(preservedRawPath);
+            return false;
+        }
     } else {
         auto& cm = tools3000::core::ConfigManager::instance();
         m_logicalWidth = std::clamp(cm.get<int>("/recording/studioWindowWidth", 1260), 1020, 3840);
@@ -1217,7 +1252,12 @@ bool StudioPreviewWindow::showSession(
 
         updateCurrentComposedBitmap();
         SetWindowPos(m_hwnd, nullptr, normX, normY, initWinW, initWinH, SWP_NOZORDER | SWP_NOACTIVATE);
-        render();
+        if (!renderInitialFrameWithRecovery()) {
+            const std::string preservedRawPath = m_rawVideoPath;
+            keepOriginalAndClose();
+            notifyRawRecordingPreservedToast(preservedRawPath);
+            return false;
+        }
 
         if (IsIconic(m_hwnd)) {
             ShowWindow(m_hwnd, SW_RESTORE);
@@ -1299,7 +1339,7 @@ const cv::Mat& StudioPreviewWindow::decodeProxyFrameAt(size_t index) {
 }
 
 void StudioPreviewWindow::updateCurrentComposedBitmap() {
-    if (m_previewDeckJpeg.empty()) return;
+    if (m_renderTargetUnavailable || m_previewDeckJpeg.empty()) return;
 
     const double srcSec = currentDisplayedSourceSec();
     const double norm = (m_durationSec > 1e-4)
@@ -1376,20 +1416,18 @@ void StudioPreviewWindow::updateCurrentComposedBitmap() {
         : decodeProxyFrameAt(deckIdx);
     if (srcFrame.empty()) return;
 
-    // 交互滑块/标注/水印连续拖拽期间采用 1360px 瞬态高速画布保障 120FPS 丝滑跟手，松手瞬间自动升格全清视网膜画布
+    // 交互滑块/标注/水印连续拖拽期间采用 1360px 瞬态高速画布保障 120FPS 丝滑跟手，松手瞬间自动升格全清视网膜画布；
+    // 通过 computeSafePreviewCanvasSize 统一按长边封顶，彻底消除竖屏（如 689x1304）画布高度无上限放大引发的帧缓冲/阴影内存膨胀
     const int refOrigW = (std::max)(1, m_origWidth > 0 ? m_origWidth : srcFrame.cols);
     const int refOrigH = (std::max)(1, m_origHeight > 0 ? m_origHeight : srcFrame.rows);
-    const double srcAspect = static_cast<double>(refOrigW) / static_cast<double>(refOrigH);
-    const int vpFitW = (std::max)(
-        960,
-        (std::min)(
-            m_stageViewportPhysW,
-            static_cast<int>(std::round(static_cast<double>(m_stageViewportPhysH) * srcAspect))));
-    const int maxCanvasW = (fastTimeScrub || interactiveControlDrag)
-        ? 1360
-        : std::clamp((std::max)(refOrigW, m_stageViewportPhysW), 1280, 3200);
-    const int desiredBaseW = std::clamp(vpFitW, 960, maxCanvasW) & ~1;
-    const int desiredBaseH = (std::max)(360, static_cast<int>(std::round(desiredBaseW / srcAspect)) & ~1);
+    const StudioPreviewCanvasDimensions baseDim = computeSafePreviewCanvasSize(
+        refOrigW,
+        refOrigH,
+        m_stageViewportPhysW,
+        m_stageViewportPhysH,
+        fastTimeScrub || interactiveControlDrag);
+    const int desiredBaseW = baseDim.width;
+    const int desiredBaseH = baseDim.height;
     const cv::Size targetSz = (m_config.aspectRatio == StudioAspectRatio::Original)
         ? cv::Size(desiredBaseW, desiredBaseH)
         : StudioVideoCompositor::resolveOutputCanvasSize(desiredBaseW, desiredBaseH, m_config.aspectRatio);
@@ -1547,17 +1585,26 @@ bool StudioPreviewWindow::mapSourceNormToStagePoint(float normX, float normY, fl
 }
 
 bool StudioPreviewWindow::ensureRenderResources() {
-    if (!m_hwnd || !IsWindow(m_hwnd)) return false;
+    if (!m_hwnd || !IsWindow(m_hwnd) || m_renderTargetUnavailable) return false;
 
     if (!m_d2dFactory) {
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) {
+        const HRESULT hrFactory = D2D1CreateFactory(
+            D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
+        if (FAILED(hrFactory)) {
+            LOG_ERROR("StudioPreviewWindow: D2D1CreateFactory failed (hr=0x{:08X})",
+                      static_cast<uint32_t>(hrFactory));
+            handleRenderTargetUnavailable("create_d2d_factory", hrFactory);
             return false;
         }
     }
     if (!m_dwriteFactory) {
-        if (FAILED(DWriteCreateFactory(
-                DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                reinterpret_cast<IUnknown**>(m_dwriteFactory.GetAddressOf())))) {
+        const HRESULT hrDWrite = DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(m_dwriteFactory.GetAddressOf()));
+        if (FAILED(hrDWrite)) {
+            LOG_ERROR("StudioPreviewWindow: DWriteCreateFactory failed (hr=0x{:08X})",
+                      static_cast<uint32_t>(hrDWrite));
+            handleRenderTargetUnavailable("create_dwrite_factory", hrDWrite);
             return false;
         }
     }
@@ -1628,14 +1675,57 @@ bool StudioPreviewWindow::ensureRenderResources() {
         GetClientRect(m_hwnd, &rc);
         const UINT physW = static_cast<UINT>((std::max)(1L, rc.right - rc.left));
         const UINT physH = static_cast<UINT>((std::max)(1L, rc.bottom - rc.top));
-        D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties();
-        rtProps.dpiX = 96.0f * m_dpiScale;
-        rtProps.dpiY = 96.0f * m_dpiScale;
-        if (FAILED(m_d2dFactory->CreateHwndRenderTarget(
+        const D2D1_SIZE_U targetSize = D2D1::SizeU(physW, physH);
+
+        auto tryCreateTarget = [&](StudioRenderTargetBackend backend) -> HRESULT {
+            D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+                backend == StudioRenderTargetBackend::SoftwareFallback
+                    ? D2D1_RENDER_TARGET_TYPE_SOFTWARE
+                    : D2D1_RENDER_TARGET_TYPE_DEFAULT);
+            rtProps.dpiX = 96.0f * m_dpiScale;
+            rtProps.dpiY = 96.0f * m_dpiScale;
+            return m_d2dFactory->CreateHwndRenderTarget(
                 rtProps,
-                D2D1::HwndRenderTargetProperties(m_hwnd, D2D1::SizeU(physW, physH)),
-                m_renderTarget.GetAddressOf()))) {
+                D2D1::HwndRenderTargetProperties(m_hwnd, targetSize, D2D1_PRESENT_OPTIONS_NONE),
+                m_renderTarget.GetAddressOf());
+        };
+
+        HRESULT hr = S_OK;
+        bool createdWithSoftware = false;
+        if (!m_preferSoftwareRenderTarget) {
+            hr = tryCreateTarget(StudioRenderTargetBackend::DefaultHardware);
+            if (FAILED(hr)) {
+                const auto plan = evaluateRenderTargetCreationFailure(
+                    StudioRenderTargetBackend::DefaultHardware, hr);
+                LOG_WARN("StudioPreviewWindow: default HwndRenderTarget creation failed (hr=0x{:08X}, size={}x{}), retrying with software renderer",
+                         static_cast<uint32_t>(hr), physW, physH);
+                m_renderTarget.Reset();
+                if (plan.trySoftwareFallback) {
+                    hr = tryCreateTarget(StudioRenderTargetBackend::SoftwareFallback);
+                    createdWithSoftware = SUCCEEDED(hr);
+                }
+            }
+        } else {
+            hr = tryCreateTarget(StudioRenderTargetBackend::SoftwareFallback);
+            createdWithSoftware = SUCCEEDED(hr);
+        }
+
+        if (FAILED(hr) || !m_renderTarget) {
+            const auto finalPlan = evaluateRenderTargetCreationFailure(
+                StudioRenderTargetBackend::SoftwareFallback, FAILED(hr) ? hr : E_FAIL);
+            LOG_ERROR("StudioPreviewWindow: software HwndRenderTarget fallback failed (hr=0x{:08X}, size={}x{}); marking render target unavailable",
+                      static_cast<uint32_t>(hr), physW, physH);
+            m_renderTarget.Reset();
+            if (finalPlan.markUnavailable) {
+                handleRenderTargetUnavailable("create_render_target", FAILED(hr) ? hr : E_FAIL);
+            }
             return false;
+        }
+
+        m_usingSoftwareRenderTarget = createdWithSoftware;
+        if (createdWithSoftware) {
+            LOG_INFO("StudioPreviewWindow: initialized software HwndRenderTarget fallback (size={}x{})",
+                     physW, physH);
         }
         m_renderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
         m_wallpaperThumbsDirty = true;
@@ -1784,14 +1874,117 @@ void StudioPreviewWindow::discardDeviceResources() {
     m_bitmapH = 0;
     tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
+    m_usingSoftwareRenderTarget = false;
     m_composedDirty = true;
     m_wallpaperThumbsDirty = true;
     m_recentLogoThumbsDirty = true;
     m_filmstripDirty = true;
 }
 
+void StudioPreviewWindow::notifyRawRecordingPreservedToast(const std::string& savedPathUtf8) const {
+    if (savedPathUtf8.empty()) return;
+    const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
+    std::wstring msg = tools3000::core::trWCstrFor(isZh, L"录屏已保存", L"Recording saved");
+    msg += L": ";
+    msg += tools3000::core::WinUtils::utf8ToWstring(savedPathUtf8);
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{std::move(msg)});
+}
+
+void StudioPreviewWindow::handleRenderTargetUnavailable(const char* stage, HRESULT hr) {
+    m_renderTargetUnavailable = true;
+    m_playing = false;
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kPlaybackTimerId);
+    }
+    LOG_ERROR("StudioPreviewWindow: render target unavailable at {} (hr=0x{:08X}), initiating safe exit",
+              stage ? stage : "unknown", static_cast<uint32_t>(hr));
+
+    // 若窗口尚未展示（例如 showSession / showPreparingOverlay 亮窗前同步失败），交由调用方同步善后，不重复投递
+    if (!m_hwnd || !IsWindow(m_hwnd) || !IsWindowVisible(m_hwnd)) {
+        return;
+    }
+    if (m_renderRecoveryExitPosted) {
+        return;
+    }
+    m_renderRecoveryExitPosted = true;
+
+    const bool posted = tools3000::core::MainThreadDispatcher::instance().postDeferred([this]() {
+        if (!m_renderRecoveryExitPosted) return;
+        m_renderRecoveryExitPosted = false;
+        if (m_exporting.load(std::memory_order_acquire)) {
+            if (m_hwnd && IsWindow(m_hwnd)) {
+                ShowWindow(m_hwnd, SW_HIDE);
+            }
+            return;
+        }
+        if (m_preparingSession && m_rawVideoPath.empty()) {
+            dismissPreparingOverlay();
+            return;
+        }
+        const std::string preservedPath = m_rawVideoPath;
+        if (!m_sessionExportedPathsLower.empty()) {
+            finishExportedSessionAndClose();
+        } else {
+            keepOriginalAndClose();
+            notifyRawRecordingPreservedToast(preservedPath);
+        }
+    });
+    if (!posted && m_hwnd && IsWindow(m_hwnd)) {
+        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+    }
+}
+
+void StudioPreviewWindow::handleEndDrawResult(HRESULT hr, const char* stage) {
+    const StudioEndDrawDecision dec = evaluateEndDrawFailure(hr, m_consecutiveRenderFailures);
+    m_consecutiveRenderFailures = dec.nextConsecutiveFailures;
+    if (dec.succeeded) {
+        return;
+    }
+
+    const bool wasSoftware = m_usingSoftwareRenderTarget;
+    LOG_WARN("StudioPreviewWindow: EndDraw failed at {} (hr=0x{:08X}, deviceLost={}, software={}, consecutiveFailures={})",
+             stage ? stage : "unknown",
+             static_cast<uint32_t>(hr),
+             dec.deviceLost,
+             wasSoftware,
+             dec.nextConsecutiveFailures);
+    discardDeviceResources();
+
+    if (dec.shouldAbortSession) {
+        handleRenderTargetUnavailable(stage, hr);
+        return;
+    }
+    if (shouldPreferSoftwareAfterEndDrawFailure(dec.nextConsecutiveFailures, wasSoftware)) {
+        m_preferSoftwareRenderTarget = true;
+        LOG_WARN("StudioPreviewWindow: switching to software HwndRenderTarget after repeated EndDraw failures");
+    }
+    if (dec.shouldDiscardAndRetry && m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void StudioPreviewWindow::handleDisplayChange() {
+    if (m_renderTargetUnavailable) return;
+    LOG_INFO("StudioPreviewWindow: WM_DISPLAYCHANGE received, discarding D2D device resources for recreation");
+    discardDeviceResources();
+    if (m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void StudioPreviewWindow::handleRenderTargetResize(int physW, int physH) {
+    if (!m_renderTarget || physW <= 0 || physH <= 0) return;
+    const HRESULT hr = m_renderTarget->Resize(
+        D2D1::SizeU(static_cast<UINT32>(physW), static_cast<UINT32>(physH)));
+    if (isRecoverableRenderError(hr)) {
+        LOG_WARN("StudioPreviewWindow: HwndRenderTarget::Resize failed (hr=0x{:08X}, size={}x{}), discarding device resources",
+                 static_cast<uint32_t>(hr), physW, physH);
+        discardDeviceResources();
+    }
+}
+
 void StudioPreviewWindow::onPlaybackTick() {
-    if (!isVisible()) return;
+    if (!isVisible() || m_renderTargetUnavailable) return;
 
     if (m_preparingSession) {
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -1933,6 +2126,11 @@ void StudioPreviewWindow::closeSessionAndCleanup() {
     }
     m_playing = false;
     m_preparingSession = false;
+    m_renderTargetUnavailable = false;
+    m_usingSoftwareRenderTarget = false;
+    m_preferSoftwareRenderTarget = false;
+    m_renderRecoveryExitPosted = false;
+    m_consecutiveRenderFailures = 0;
     m_hoverSkimming = false;
     m_pendingSkimCompose = false;
     m_trackingMouseLeave = false;

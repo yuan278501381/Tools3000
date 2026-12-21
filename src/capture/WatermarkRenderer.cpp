@@ -50,6 +50,46 @@ constexpr float kDefaultCaptureBadgeOpacity = 0.85f;
 constexpr float kDefaultStudioBadgeOpacity = 0.88f;
 constexpr const char* kDefaultCaptureWatermarkText = "{user} · {host} · {date} {time}";
 constexpr const char* kDefaultStudioWatermarkText = "{user} · {date} {time}";
+constexpr const char* kLegacyCaptureWatermarkGroupPath = "/capture/watermark";
+
+void cleanupLegacyCaptureWatermarkEnabledKey(tools3000::core::ConfigManager& cm) {
+    if (!cm.has(kLegacyCaptureWatermarkEnabledConfigPath)) return;
+    cm.remove(kLegacyCaptureWatermarkEnabledConfigPath);
+    const auto leftover = cm.get<nlohmann::json>(kLegacyCaptureWatermarkGroupPath, nlohmann::json{});
+    if (leftover.is_object() && leftover.empty()) {
+        cm.remove(kLegacyCaptureWatermarkGroupPath);
+    }
+}
+
+bool readNormalizedCaptureWatermarkEnabled(tools3000::core::ConfigManager& cm) {
+    if (cm.has(kCaptureWatermarkEnabledConfigPath)) {
+        const bool canonicalOn = cm.get<bool>(kCaptureWatermarkEnabledConfigPath, false);
+        cleanupLegacyCaptureWatermarkEnabledKey(cm);
+        return canonicalOn;
+    }
+    if (cm.has(kLegacyCaptureWatermarkEnabledConfigPath)) {
+        const bool legacyOn = cm.get<bool>(kLegacyCaptureWatermarkEnabledConfigPath, false);
+        cm.set<bool>(kCaptureWatermarkEnabledConfigPath, legacyOn);
+        cleanupLegacyCaptureWatermarkEnabledKey(cm);
+        return legacyOn;
+    }
+    return false;
+}
+
+bool isRegistryEnterpriseWatermarkForced() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Policies\\Tools3000", 0, KEY_READ, &hKey) != ERROR_SUCCESS || !hKey) {
+        return false;
+    }
+    DWORD forceVal = 0;
+    DWORD cbData = sizeof(forceVal);
+    DWORD regType = 0;
+    const bool forced =
+        (RegQueryValueExW(hKey, L"ForceWatermark", nullptr, &regType, reinterpret_cast<LPBYTE>(&forceVal), &cbData) == ERROR_SUCCESS) &&
+        regType == REG_DWORD && forceVal != 0;
+    RegCloseKey(hKey);
+    return forced;
+}
 
 struct CachedLogoEntry {
     std::filesystem::file_time_type mtime{};
@@ -758,10 +798,29 @@ bool WatermarkRenderer::applyInPlace(
     return true;
 }
 
+bool WatermarkRenderer::isGlobalCaptureWatermarkEnabled() {
+    auto& cm = tools3000::core::ConfigManager::instance();
+    if (isRegistryEnterpriseWatermarkForced()) {
+        cleanupLegacyCaptureWatermarkEnabledKey(cm);
+        return true;
+    }
+    return readNormalizedCaptureWatermarkEnabled(cm);
+}
+
+bool WatermarkRenderer::setGlobalCaptureWatermarkEnabled(bool enabled) {
+    if (!enabled && isRegistryEnterpriseWatermarkForced()) {
+        return false;
+    }
+    auto& cm = tools3000::core::ConfigManager::instance();
+    const bool ok = cm.set<bool>(kCaptureWatermarkEnabledConfigPath, enabled);
+    cleanupLegacyCaptureWatermarkEnabledKey(cm);
+    return ok;
+}
+
 WatermarkConfig WatermarkRenderer::loadGlobalCaptureConfig() {
     auto& cm = tools3000::core::ConfigManager::instance();
     WatermarkConfig cfg{};
-    cfg.enabled = cm.get<bool>("/capture/watermarkEnabled", false);
+    cfg.enabled = readNormalizedCaptureWatermarkEnabled(cm);
     cfg.mode = static_cast<WatermarkMode>(std::clamp(cm.get<int>("/capture/watermarkMode", 2), 0, 2));
     cfg.imagePathUtf8 = cm.get<std::string>("/capture/watermarkImagePath", "");
     cfg.textTemplate = cm.get<std::string>("/capture/watermarkText", kDefaultCaptureWatermarkText);

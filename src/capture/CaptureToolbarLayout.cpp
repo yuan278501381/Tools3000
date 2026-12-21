@@ -8,6 +8,7 @@
 #include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/CaptureToolbarConfig.h"
 #include "capture/ShortcutHintOverlay.h"
+#include "capture/WatermarkRenderer.h"
 
 #include "core/config/ConfigManager.h"
 #include "core/utils/DpiUtils.h"
@@ -188,7 +189,7 @@ bool makePrimaryButtonSpecForId(std::string_view id,
         return true;
     }
     if (id == "watermark") {
-        const bool wmOn = tools3000::core::ConfigManager::instance().get<bool>("/capture/watermark/enabled", false);
+        const bool wmOn = WatermarkRenderer::isGlobalCaptureWatermarkEnabled();
         out = {ToolbarCommand::ToggleCaptureWatermark, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
                LineStyle::Solid, ArrowStyle::Standard, wmOn, false, false, sepBefore};
         return true;

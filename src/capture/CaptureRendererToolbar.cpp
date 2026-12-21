@@ -31,6 +31,7 @@
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/NumberBadgeFormatter.h"
+#include "capture/WatermarkRenderer.h"
 #include "ui/ToastStyle.h"
 #include <d2d1_1.h>
 #include <format>
@@ -277,7 +278,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                 isActiveTool = state.beautyShell.enabled;
             }
             if (button.command == ToolbarCommand::ToggleCaptureWatermark) {
-                isActiveTool = tools3000::core::ConfigManager::instance().get<bool>("/capture/watermark/enabled", false);
+                isActiveTool = WatermarkRenderer::isGlobalCaptureWatermarkEnabled();
             }
             if (button.command == ToolbarCommand::ScrollCapture &&
                 state.dropdownMenu.type == DropdownType::ScrollCaptureMode) {

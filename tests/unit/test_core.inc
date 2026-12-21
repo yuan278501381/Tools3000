@@ -8,6 +8,7 @@
 #include "core/update/Ed25519Verifier.h"
 #include "core/update/PrefInsightPolicy.h"
 #include "core/update/UpdateTrustPolicy.h"
+#include "core/utils/DirectoryOpusHelper.h"
 #include "ui/SelectionTranslateTrigger.h"
 
 TEST(WinUtilsTest, SpecialAndSystemWindows) {
@@ -17461,5 +17462,169 @@ TEST(KeyboardRemapperProgramRunModeTest, RunModeNormalizationAndJsonRoundTrip) {
         {{"path", "wt.exe"}, {"runMode", "ALWAYS_NEW"}});
     EXPECT_EQ(normAlwaysNew.value("runMode", ""), "always_new");
 }
+
+TEST(DirectoryOpusFolderSearchTest, ParsesDualPaneMultiTabAndAllHwndFormatsForDopus12And13) {
+    using namespace tools3000::core;
+
+    // 1. 双窗格右栏为 source (side="2")，左栏为 dest (side="1")，配合多标签与混合属性名、大写标签
+    const std::string dualPaneXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<results command=\"paths\" result=\"1\">\n"
+        "  <PATH lister=\"0x00020040\" lister_active=\"1\" tab_active=\"1\" type=\"dest\" side=\"1\">D:\\LeftDest</PATH>\n"
+        "  <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"0\" type=\"source\" side=\"2\">D:\\RightInactiveTab</path>\n"
+        "  <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"1\" type=\"source\" side=\"2\">\\\\?\\D:\\RightSourceActive\\</path>\n"
+        "  <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"0\" type=\"dest\" side=\"1\">\\\\?\\UNC\\fileserver\\share\\docs\\</path>\n"
+        "</results>\n";
+
+    HWND listerHex = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00020040));
+    const auto dualSnap = parseDirectoryOpusPathsXml(dualPaneXml, listerHex);
+    ASSERT_TRUE(dualSnap.valid);
+    EXPECT_EQ(dualSnap.activeFolderW, L"D:\\RightSourceActive");
+    ASSERT_EQ(dualSnap.allOpenFoldersW.size(), 4u);
+    EXPECT_EQ(dualSnap.allOpenFoldersW[0], L"D:\\RightSourceActive");
+    EXPECT_EQ(dualSnap.allOpenFoldersW[1], L"D:\\LeftDest");
+    EXPECT_EQ(dualSnap.allOpenFoldersW[2], L"D:\\RightInactiveTab");
+    EXPECT_EQ(dualSnap.allOpenFoldersW[3], L"\\\\fileserver\\share\\docs");
+
+    // 2. 全 HWND 格式匹配：无 0x 含字母 hex、零填充纯数字 hex（严禁按八进制误解析）、纯十进制与 64/32 位低 32 位匹配
+    const std::string hwndVariantsXml =
+        "<results>\n"
+        "  <path lister=\"3050a\" active_tab=\"1\" type=\"src\">C:\\AlphaHex</path>\n"
+        "  <path lister=\"00020040\" active_tab=\"1\" type=\"source\">C:\\ZeroPaddedHex</path>\n"
+        "  <path lister=\"197899\" active_tab=\"1\" type=\"source\">C:\\DecimalHwnd</path>\n"
+        "  <path lister=\"0xFFFFFFFF80040080\" active_tab=\"1\" side=\"left\">C:\\SignExtended64</path>\n"
+        "</results>\n";
+
+    const auto snapNoPrefixHex = parseDirectoryOpusPathsXml(
+        hwndVariantsXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x3050Au)));
+    ASSERT_TRUE(snapNoPrefixHex.valid);
+    EXPECT_EQ(snapNoPrefixHex.activeFolderW, L"C:\\AlphaHex");
+
+    const auto snapZeroPaddedHex = parseDirectoryOpusPathsXml(
+        hwndVariantsXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00020040u)));
+    ASSERT_TRUE(snapZeroPaddedHex.valid);
+    EXPECT_EQ(snapZeroPaddedHex.activeFolderW, L"C:\\ZeroPaddedHex");
+
+    const auto snapDecimal = parseDirectoryOpusPathsXml(
+        hwndVariantsXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(197899u)));
+    ASSERT_TRUE(snapDecimal.valid);
+    EXPECT_EQ(snapDecimal.activeFolderW, L"C:\\DecimalHwnd");
+
+    const auto snapSignExt = parseDirectoryOpusPathsXml(
+        hwndVariantsXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x80040080u)));
+    ASSERT_TRUE(snapSignExt.valid);
+    EXPECT_EQ(snapSignExt.activeFolderW, L"C:\\SignExtended64");
+
+    // 3. 目标 Lister 仅打开虚拟路径（coll://）时，activeFolderW 必须为空，绝不误搜后台另一 Lister 目录
+    const std::string virtualTargetXml =
+        "<results>\n"
+        "  <path lister=\"0x00050010\" active_lister=\"1\" active_tab=\"1\" type=\"source\">coll://Find Results</path>\n"
+        "  <path lister=\"0x00060020\" active_lister=\"0\" active_tab=\"1\" type=\"source\">E:\\BackgroundWindow</path>\n"
+        "</results>\n";
+    const auto virtualSnap = parseDirectoryOpusPathsXml(
+        virtualTargetXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00050010u)));
+    EXPECT_TRUE(virtualSnap.valid);
+    EXPECT_TRUE(virtualSnap.activeFolderW.empty());
+    ASSERT_EQ(virtualSnap.allOpenFoldersW.size(), 1u);
+    EXPECT_EQ(virtualSnap.allOpenFoldersW[0], L"E:\\BackgroundWindow");
+
+    // 4. UTF-16BE BOM 解码兼容
+    const std::wstring beText =
+        L"<results><path lister=\"0x77\" active_tab=\"1\" type=\"source\">C:\\Utf16BeDir</path></results>";
+    std::string beBytes;
+    beBytes.push_back(static_cast<char>(0xFE));
+    beBytes.push_back(static_cast<char>(0xFF));
+    for (wchar_t ch : beText) {
+        const uint16_t u = static_cast<uint16_t>(ch);
+        beBytes.push_back(static_cast<char>((u >> 8) & 0xFF));
+        beBytes.push_back(static_cast<char>(u & 0xFF));
+    }
+    const auto beSnap = parseDirectoryOpusPathsXml(
+        beBytes, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x77u)));
+    ASSERT_TRUE(beSnap.valid);
+    EXPECT_EQ(beSnap.activeFolderW, L"C:\\Utf16BeDir");
+}
+
+TEST(DirectoryOpusFolderSearchTest, PrewarmCacheHitsWithinTtlAndInvalidatesOnTitleChangeOrExpiry) {
+    using namespace tools3000::core;
+
+    struct CacheCleaner {
+        HWND hwnd = nullptr;
+        ~CacheCleaner() {
+            clearDirectoryOpusCacheForTest();
+            if (hwnd && IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+        }
+    } guard{};
+
+    clearDirectoryOpusCacheForTest();
+
+    // 空句柄与非法句柄安全边界（零崩溃）
+    EXPECT_FALSE(isDirectoryOpusWindow(nullptr));
+    EXPECT_FALSE(tryGetCachedDirectoryOpusPaths(nullptr, 2500).valid);
+    prewarmActiveFolderForWindow(nullptr);
+    EXPECT_TRUE(detectActiveFolderForSearch(nullptr, true).empty());
+    bool fallbackCalled = false;
+    resolveActiveFolderAsyncFallback(nullptr, [&](std::string) { fallbackCalled = true; });
+    EXPECT_FALSE(fallbackCalled);
+
+    guard.hwnd = CreateWindowExW(
+        0, L"STATIC", L"Tools3000 - Directory Opus", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(guard.hwnd, nullptr);
+
+    char hexBuf[32]{};
+    std::snprintf(hexBuf, sizeof(hexBuf), "0x%llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(guard.hwnd)));
+    const std::string xml =
+        std::string("<results><path lister=\"") + hexBuf +
+        "\" active_lister=\"1\" active_tab=\"1\" type=\"source\">C:\\Windows</path></results>";
+
+    // 1. 命中同窗热缓存（标题一致且在 TTL 内）
+    seedDirectoryOpusCacheForTest(xml, guard.hwnd, L"Tools3000 - Directory Opus", /*ageOffsetMs=*/100);
+    const auto hitSnap = tryGetCachedDirectoryOpusPaths(guard.hwnd, 2500);
+    ASSERT_TRUE(hitSnap.valid);
+    EXPECT_EQ(hitSnap.activeFolderW, L"C:\\Windows");
+
+    // 2. 同窗切换目录/标签导致标题变更 -> 缓存立即失效，绝不返回切换前的旧目录
+    SetWindowTextW(guard.hwnd, L"System32 - Directory Opus");
+    const auto invalidatedSnap = tryGetCachedDirectoryOpusPaths(guard.hwnd, 2500);
+    EXPECT_FALSE(invalidatedSnap.valid);
+
+    // 3. 超过 TTL 过期窗口 -> 缓存自动失效
+    seedDirectoryOpusCacheForTest(xml, guard.hwnd, L"System32 - Directory Opus", /*ageOffsetMs=*/3000);
+    const auto expiredSnap = tryGetCachedDirectoryOpusPaths(guard.hwnd, 2500);
+    EXPECT_FALSE(expiredSnap.valid);
+}
+
+TEST(ActiveFolderDetectorTest, ExtractsUncPathsParenthesizedDirsAndDopusTitleFallbacks) {
+    using tools3000::core::extractDirectoryPathFromText;
+    using tools3000::core::normalizeFolderScopePath;
+
+    // 1. UNC 路径与面包屑/标题前缀提取
+    EXPECT_EQ(extractDirectoryPathFromText(L"\\\\fileserver\\share\\docs - Directory Opus"),
+              L"\\\\fileserver\\share\\docs");
+    EXPECT_EQ(extractDirectoryPathFromText(L"Address: \\\\nas01\\media\\2026"),
+              L"\\\\nas01\\media\\2026");
+    EXPECT_EQ(extractDirectoryPathFromText(L"Address: D:\\Work\\Alpha"),
+              L"D:\\Work\\Alpha");
+    EXPECT_EQ(extractDirectoryPathFromText(L"\u5730\u5740: D:\\Work\\Beta"),
+              L"D:\\Work\\Beta");
+
+    // 2. 真实含括号目录名不被误截断，同时精准剥离外层包裹括号
+    EXPECT_EQ(extractDirectoryPathFromText(L"C:\\Program Files (x86)\\GPSoftware\\Directory Opus - Directory Opus"),
+              L"C:\\Program Files (x86)\\GPSoftware\\Directory Opus");
+    EXPECT_EQ(extractDirectoryPathFromText(L"Tools3000 (D:\\Projects\\Tools3000) - Directory Opus"),
+              L"D:\\Projects\\Tools3000");
+    EXPECT_EQ(extractDirectoryPathFromText(L"Tools3000 (C:\\Program Files (x86)) - Directory Opus"),
+              L"C:\\Program Files (x86)");
+    EXPECT_EQ(extractDirectoryPathFromText(L"[E:\\Work\\App] - Directory Opus"),
+              L"E:\\Work\\App");
+
+    // 3. \\?\UNC\ 长路径前缀规范化
+    EXPECT_EQ(normalizeFolderScopePath(L"\\\\?\\UNC\\fileserver\\share\\docs\\"),
+              "\\\\fileserver\\share\\docs");
+}
+
 
 

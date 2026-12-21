@@ -43,6 +43,8 @@ import worker, {
   summarizeFeedbackReplyBody,
   pickLatestHumanReply,
   handleFeedbackStatusGet,
+  resolveLatestReleasePayload,
+  handleAdminRefreshRelease,
 } from '../src/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2336,4 +2338,279 @@ test('Slot 4 (/v1/pref) enforces strict whitelists, ignores cross-slot fields, w
   assert.ok(dashHtml.includes('中国大陆 (cn)'));
   assert.equal(dashHtml.includes('NaN'), false);
   assert.equal(/\p{Extended_Pictographic}/u.test(dashHtml), false);
+});
+
+test('POST /v1/admin/refresh-release enforces auth, refreshes D1 release_cache, purges edge caches, and reflects immediately in /v1/public-stats', async () => {
+  // 1. Method guard (GET -> 405) & auth guard (missing STATS_TOKEN -> 503, wrong token -> 401)
+  const getMethodResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/admin/refresh-release', { method: 'GET' }),
+    { STATS_TOKEN: 'admin-secret' },
+    { waitUntil() {} }
+  );
+  assert.equal(getMethodResp.status, 405);
+
+  const missingSecretResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/admin/refresh-release', { method: 'POST' }),
+    {},
+    { waitUntil() {} }
+  );
+  assert.equal(missingSecretResp.status, 503);
+
+  const wrongTokenResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/admin/refresh-release', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer wrong-token' },
+    }),
+    { STATS_TOKEN: 'admin-secret' },
+    { waitUntil() {} }
+  );
+  assert.equal(wrongTokenResp.status, 401);
+
+  // 2. Authorized POST force-refreshes D1 release_cache, purges release + public-stats-v3 edge caches,
+  //    and subsequent GET /v1/public-stats immediately exposes the new officialLatestVersion
+  const releaseStore = new Map([
+    [
+      'latest_release_v1',
+      {
+        payload: JSON.stringify({ tag_name: 'v1.7.15', name: 'Tools3000 v1.7.15', assets: [] }),
+        etag: '"old-etag"',
+        updated_at: Math.floor(Date.now() / 1000) - 30,
+      },
+    ],
+  ]);
+  const mockDb = {
+    prepare(sql) {
+      return {
+        async all() {
+          return {
+            results: [
+              { bucket_key: 'ver_day:2026-12-21:1.7.15', count: 120 },
+              { bucket_key: 'ver_day:2026-12-21:1.7.16', count: 2 },
+            ],
+          };
+        },
+        bind(...args) {
+          return {
+            async first() {
+              if (sql.includes('FROM release_cache')) {
+                return releaseStore.get(args[0]) || null;
+              }
+              return null;
+            },
+            async run() {
+              if (sql.includes('INSERT INTO release_cache')) {
+                const [cacheKey, payload, etag, updatedAt] = args;
+                releaseStore.set(cacheKey, { payload, etag, updated_at: updatedAt });
+              }
+              return { success: true };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const edgeEntries = new Map([
+    ['https://api.tools3000.org/__internal/release-cache/yuan278501381/Tools3000', new Response('stale-release')],
+    ['https://api.tools3000.org/__internal/release-cache/yuan278501381/Tools3000/r2', new Response('stale-release-r2')],
+    [
+      'https://api.tools3000.org/__internal/public-stats-v3',
+      new Response(JSON.stringify({ public: true, officialLatestVersion: '1.7.15' }), {
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      }),
+    ],
+  ]);
+  const deletedEdgeUrls = [];
+  const fakeCaches = {
+    default: {
+      async match(req) {
+        const hit = edgeEntries.get(req.url);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req, resp) {
+        edgeEntries.set(req.url, resp.clone());
+      },
+      async delete(req) {
+        deletedEdgeUrls.push(req.url);
+        return edgeEntries.delete(req.url);
+      },
+    },
+  };
+
+  const seenFetchHeaders = [];
+  const origFetch = globalThis.fetch;
+  const origCaches = globalThis.caches;
+  globalThis.caches = fakeCaches;
+  globalThis.fetch = async (url, init) => {
+    seenFetchHeaders.push({ url, headers: init?.headers || {} });
+    if (String(url).includes('/repos/yuan278501381/Tools3000/releases/latest')) {
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v1.7.16',
+          name: 'Tools3000 v1.7.16',
+          html_url: 'https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.16',
+          body: 'Release notes',
+          published_at: '2026-12-21T10:00:00Z',
+          assets: [
+            {
+              name: 'Tools3000-v1.7.16-Setup.exe',
+              size: 18000000,
+              browser_download_url:
+                'https://github.com/yuan278501381/Tools3000/releases/download/v1.7.16/Tools3000-v1.7.16-Setup.exe',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json', etag: '"etag-1716"' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  try {
+    const env = {
+      STATS_DB: mockDb,
+      STATS_TOKEN: 'admin-secret',
+      R2_PUBLIC_ORIGIN: 'https://dl.tools3000.org',
+    };
+    const refreshResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/admin/refresh-release', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer admin-secret' },
+      }),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(refreshResp.status, 200);
+    const refreshBody = await refreshResp.json();
+    assert.equal(refreshBody.ok, true);
+    assert.equal(refreshBody.latestVersion, '1.7.16');
+    assert.match(refreshBody.refreshedAtUtc, /^\d{4}-\d{2}-\d{2}T/);
+
+    // Force-refresh must bypass If-None-Match so GitHub returns full latest metadata
+    assert.equal(seenFetchHeaders[0].headers['If-None-Match'], undefined);
+    // Both release edge caches and public-stats-v3 must be purged immediately
+    assert.ok(deletedEdgeUrls.includes('https://api.tools3000.org/__internal/release-cache/yuan278501381/Tools3000'));
+    assert.ok(deletedEdgeUrls.includes('https://api.tools3000.org/__internal/release-cache/yuan278501381/Tools3000/r2'));
+    assert.ok(deletedEdgeUrls.includes('https://api.tools3000.org/__internal/public-stats-v3'));
+
+    // Subsequent GET /v1/public-stats sees 1.7.16 immediately instead of stale 1.7.15
+    const pendingStats = [];
+    const statsResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/public-stats'),
+      env,
+      { waitUntil(p) { pendingStats.push(p); } }
+    );
+    assert.equal(statsResp.status, 200);
+    const statsBody = await statsResp.json();
+    assert.equal(statsBody.officialLatestVersion, '1.7.16');
+    await Promise.all(pendingStats);
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.caches = origCaches;
+  }
+});
+
+test('GET /v1/public-stats triggers background release_cache refresh via ctx.waitUntil when D1 updated_at exceeds ttlSec', async () => {
+  const staleUpdatedAt = Math.floor(Date.now() / 1000) - 900;
+  const releaseStore = new Map([
+    [
+      'latest_release_v1',
+      {
+        payload: JSON.stringify({ tag_name: 'v1.7.15', name: 'Tools3000 v1.7.15', assets: [] }),
+        etag: '"etag-1715"',
+        updated_at: staleUpdatedAt,
+      },
+    ],
+  ]);
+  const mockDb = {
+    prepare(sql) {
+      return {
+        async all() {
+          return {
+            results: [
+              { bucket_key: 'ver_day:2026-12-21:1.7.15', count: 50 },
+              { bucket_key: 'ver_day:2026-12-21:1.7.16', count: 3 },
+            ],
+          };
+        },
+        bind(...args) {
+          return {
+            async first() {
+              if (sql.includes('FROM release_cache')) {
+                return releaseStore.get(args[0]) || null;
+              }
+              return null;
+            },
+            async run() {
+              if (sql.includes('INSERT INTO release_cache')) {
+                const [cacheKey, payload, etag, updatedAt] = args;
+                releaseStore.set(cacheKey, { payload, etag, updated_at: updatedAt });
+              }
+              return { success: true };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  let upstreamCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    upstreamCalls += 1;
+    if (String(url).includes('/repos/yuan278501381/Tools3000/releases/latest')) {
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v1.7.16',
+          name: 'Tools3000 v1.7.16',
+          html_url: 'https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.16',
+          body: '',
+          published_at: '2026-12-21T10:00:00Z',
+          assets: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json', etag: '"etag-1716"' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  try {
+    const pending = [];
+    const ctx = { waitUntil(p) { pending.push(p); } };
+    const env = { STATS_DB: mockDb, CACHE_TTL_SECONDS: '300' };
+
+    const firstResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/public-stats'),
+      env,
+      ctx
+    );
+    assert.equal(firstResp.status, 200);
+    const firstBody = await firstResp.json();
+    assert.equal(firstBody.officialLatestVersion, '1.7.15');
+    assert.ok(pending.length >= 1);
+
+    // Wait for background refresh scheduled via ctx.waitUntil to finish writing D1
+    await Promise.all(pending);
+    assert.ok(upstreamCalls >= 1);
+    const updatedRow = releaseStore.get('latest_release_v1');
+    assert.ok(updatedRow);
+    assert.equal(JSON.parse(updatedRow.payload).tag_name, 'v1.7.16');
+    assert.ok(updatedRow.updated_at > staleUpdatedAt);
+
+    // Next /v1/public-stats read returns fresh 1.7.16 without re-hitting upstream
+    const callsBeforeSecond = upstreamCalls;
+    const secondPending = [];
+    const secondResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/public-stats'),
+      env,
+      { waitUntil(p) { secondPending.push(p); } }
+    );
+    assert.equal(secondResp.status, 200);
+    const secondBody = await secondResp.json();
+    assert.equal(secondBody.officialLatestVersion, '1.7.16');
+    await Promise.all(secondPending);
+    assert.equal(upstreamCalls, callsBeforeSecond);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

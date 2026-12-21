@@ -16,6 +16,11 @@
 
 namespace tools3000::capture {
 
+/// 全局静态截图水印启用开关唯一配置键 (SSOT)
+inline constexpr const char* kCaptureWatermarkEnabledConfigPath = "/capture/watermarkEnabled";
+/// 历史错写旧键（仅用于单向兼容读取与自动清理，严禁新写入）
+inline constexpr const char* kLegacyCaptureWatermarkEnabledConfigPath = "/capture/watermark/enabled";
+
 enum class WatermarkMode : int {
     ImageLogo         = 0, // 透明通道图片 Logo 角标 (PNG / WebP / JPG / BMP)
     CornerText        = 1, // 单点品牌/版权文字角标
@@ -66,6 +71,12 @@ public:
         int canvasHeight,
         const WatermarkConfig& config,
         cv::Rect& outBoundsPx);
+
+    /// 读取全局静态截图水印是否启用（单一事实源，自动单向清理历史错键并叠加 HKLM 组策略强制锁）
+    static bool isGlobalCaptureWatermarkEnabled();
+
+    /// 写入全局静态截图水印启用状态（同步清理历史错键；受 HKLM 组策略强制锁定时拒绝关闭并返回 false）
+    static bool setGlobalCaptureWatermarkEnabled(bool enabled);
 
     /// 读取全局静态截图企业/品牌水印配置（自动叠加 HKLM 组策略强制锁）
     static WatermarkConfig loadGlobalCaptureConfig();
