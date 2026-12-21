@@ -527,6 +527,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindowTranslate.cpp
     src/capture/PinWindowNote.cpp
     src/capture/PinWindowInlineAnnotate.cpp
+    src/capture/PinWindowZoom.cpp
     src/capture/PluginEntry.cpp
     src/capture/PluginTranslateBridge.cpp
     src/capture/ScreenCapture.cpp

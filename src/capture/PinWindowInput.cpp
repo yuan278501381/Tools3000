@@ -1320,6 +1320,9 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_SYSCHAR:
             // 吸收 Alt + '+' / '-' / 0..9 组合产生的 WM_SYSCHAR，避免系统蜂鸣提示音 (#393)
             return 0;
+        case WM_SYSKEYUP:
+            if (wParam == VK_MENU || wParam == VK_LMENU || wParam == VK_RMENU) return 0;
+            break;
 
         case WM_SYSKEYDOWN:
         case WM_KEYDOWN: {
