@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 use crate::protocol::{
     AppMetaDto, AppearancePayload, ClipboardItemDto, GroupsSnapshotDto, NavKeyPayload,
-    QuerySnapshotDto, QueueStateDto, SettingsPayload, ShowPayload, WindowStatePayload,
+    QuerySnapshotDto, QueueStateDto, SettingsPayload, ShowPayload, TrashSnapshotDto,
+    UndoToastPayload, WindowStatePayload,
 };
 use crate::ui_runtime::{self, ActionCallbackFn, NativeDragExecFn};
 
@@ -145,6 +146,16 @@ pub extern "C" fn t3k_clip_ui_set_items_snapshot(items_json_utf8: *const c_char,
 }
 
 #[no_mangle]
+pub extern "C" fn t3k_clip_ui_set_trash_snapshot(trash_json_utf8: *const c_char, request_seq: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let raw = cstr_to_str(trash_json_utf8);
+        if let Ok(snapshot) = serde_json::from_str::<TrashSnapshotDto>(raw) {
+            crate::trash_ops::set_trash_snapshot(snapshot, request_seq);
+        }
+    }));
+}
+
+#[no_mangle]
 pub extern "C" fn t3k_clip_ui_upsert_app_meta(app_meta_json_utf8: *const c_char) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let raw = cstr_to_str(app_meta_json_utf8);
@@ -257,6 +268,18 @@ pub extern "C" fn t3k_clip_ui_show_toast(message_utf8: *const c_char) {
         let msg = cstr_to_str(message_utf8).to_string();
         if !msg.is_empty() {
             ui_runtime::show_toast(msg);
+        }
+    }));
+}
+
+#[no_mangle]
+pub extern "C" fn t3k_clip_ui_show_undo_toast(payload_json_utf8: *const c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let raw = cstr_to_str(payload_json_utf8);
+        if let Ok(payload) = serde_json::from_str::<UndoToastPayload>(raw) {
+            if !payload.ids.is_empty() {
+                crate::trash_ops::show_undo_toast_from_host(payload);
+            }
         }
     }));
 }

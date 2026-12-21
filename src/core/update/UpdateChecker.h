@@ -59,7 +59,9 @@ struct EnvInsightSnapshot {
 };
 
 /// 槽 3（/v1/mod）内置模块目录修订号单一事实源（随新增模块/子模块/子功能递增，供服务端分母精准统计零稀释）
-inline constexpr int kBuiltinModuleCatalogRev = 4;
+inline constexpr int kBuiltinModuleCatalogRev = 5;
+
+struct PrefInsightSnapshot;
 
 /// 更新包下载源并发探测结果（用于双源竞速选源与单元测试）
 struct DownloadSourceProbe {
@@ -194,6 +196,9 @@ public:
         const ModInsightSnapshot& mod,
         bool allowAnonymousPing,
         bool catalogUpgradeOnly = false);
+    static std::string buildGatewayPrefRequest(
+        const PrefInsightSnapshot& pref,
+        bool allowAnonymousPing);
     /// 检测当前进程是否处于自动化测试、E2E 沙盒或 CI 环境（用于抑制自动外联与匿名计数污染）
     static bool isAutomatedTestEnvironment() noexcept;
     /// 自动检查更新冷却策略单一事实源：

@@ -40,7 +40,7 @@ struct WatermarkConfig {
     float customNormX = 0.88f; // [0.02 .. 0.98]
     float customNormY = 0.90f; // [0.02 .. 0.98]
     float scale = 1.00f;       // [0.35 .. 2.80], 1.0 = 100% 标准比例
-    float opacity = 0.16f;     // [0.04 .. 1.00]
+    float opacity = 0.14f;     // [0.04 .. 1.00]
     float marginRatio = 0.026f;
     bool policyForced = false; // 由 HKLM\Software\Policies\Tools3000 强制开启并锁定
 };

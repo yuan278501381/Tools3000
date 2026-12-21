@@ -45,6 +45,7 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/DpiUtils.h"
@@ -96,6 +97,7 @@ std::atomic<uint32_t> s_globalActiveOcrWorkers{0};
 namespace {
 std::atomic<uint64_t> s_nextPinInstanceId{1};
 std::atomic<uint64_t> s_hotPixelBudgetOverrideBytes{0};
+std::atomic<bool> s_globalShowShadow{true};
 
 uint64_t effectiveHotPixelBudgetBytes() noexcept {
     const uint64_t overrideVal = s_hotPixelBudgetOverrideBytes.load(std::memory_order_acquire);
@@ -506,6 +508,7 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
         }
     }
     LOG_INFO("贴图窗口已创建: {}x{} @ ({},{}), 总数={}", image.cols, image.rows, x, y, s_instances.size());
+    tools3000::core::StatsManager::instance().recordFeatureUsage("use_pin");
 
     return pin;
 }
@@ -754,6 +757,12 @@ bool PinWindow::globalShowShadow() {
 }
 
 void PinWindow::setGlobalShowShadow(bool show) {
+    const bool prevShadow = s_globalShowShadow.load(std::memory_order_acquire);
+    const bool anyPinDiffers = std::any_of(s_instances.begin(), s_instances.end(), [show](const auto& pin) {
+        return pin && pin->isAlive() && pin->m_showShadow != show;
+    });
+    if (prevShadow == show && globalShowShadow() == show && !anyPinDiffers) return;
+    s_globalShowShadow.store(show, std::memory_order_release);
     tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowShadow", show);
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive()) continue;

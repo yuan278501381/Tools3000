@@ -343,7 +343,7 @@ impl Render for TodoReminderView {
                                 },
                             ),
                     )
-                    // 底部 4+1 动作条（支持长语种弹性换行防重叠）
+                    // 底部 4+1 动作条（支持长语种弹性换行防重叠，圆角贴合外层 14px 卡片内壁）
                     .child(
                         h_dir()
                             .px(crate::typography::spx(12.0))
@@ -352,6 +352,7 @@ impl Render for TodoReminderView {
                             .flex_wrap()
                             .items_center()
                             .bg(footer_bg)
+                            .rounded_b(crate::typography::spx(13.0))
                             .border_t_1()
                             .border_color(pal.border_hairline)
                             .child(

@@ -7,6 +7,7 @@ pub mod ffi;
 pub mod model;
 pub mod storage;
 pub mod store;
+pub mod trash;
 #[cfg(test)]
 mod note_tests;
 
@@ -38,4 +39,10 @@ pub use ffi::{
 #[no_mangle]
 pub extern "C" fn t3k_clip_set_dedup_enabled(enabled: i32) {
     store::set_global_dedup_enabled(enabled != 0);
+}
+
+/// 动态配置剪贴板回收站策略（保留天数 0..=30，0=关闭回收站；最大条数默认 100；支持在 `t3k_clip_init` 前后任意时机调用）。
+#[no_mangle]
+pub extern "C" fn t3k_clip_set_trash_policy(retention_days: u32, max_items: u32) {
+    store::set_global_trash_policy(retention_days, max_items as usize);
 }

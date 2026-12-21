@@ -1217,7 +1217,7 @@ impl SearchAppView {
                             Some(
                                 excluded_drives_slice
                                     .iter()
-                                    .map(|d| format!("{d}:"))
+                                    .map(|d| if d.len() == 1 && d.as_bytes()[0].is_ascii_alphabetic() { format!("{d}:") } else { d.clone() })
                                     .collect::<Vec<_>>()
                                     .join(", "),
                             )

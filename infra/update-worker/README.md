@@ -7,12 +7,12 @@
 1. **彻底消除 GitHub API 403 限流**：边缘缓存 `api.github.com/repos/yuan278501381/Tools3000/releases/latest`（5 分钟双层缓存 + ETag `If-None-Match` + 陈旧缓存容灾），国内与共享代理用户检查更新毫秒级稳定响应。
 2. **真·零隐私全渠道活跃统计**：覆盖 GitHub Releases、Winget、Scoop、镜像站与绿色便携包等全部渠道，帮助独立开发者了解大致日活 / 周活 / 月活与架构/语种分布。
 
-## 零隐私契约（三槽物理脱钩 · 可抓包逐字节审计）
+## 零隐私契约（四槽物理脱钩 · 可抓包逐字节审计）
 
 - **不读取、不记录、不存储用户 IP**（源码中零 `CF-Connecting-IP` / `X-Forwarded-For` 访问，`wrangler.toml` 显式关闭 `observability` 默认日志）。
 - **不生成、不发送任何设备 ID / UUID / 机器指纹 / Cookie / 用户名**。
 - **不采集任何交互内容或行为轨迹**（绝不采集文件名、剪贴板、OCR 文本、按键、使用时长、单模块点击次数、外部插件/脚本或具体硬件型号）。
-- **三槽物理脱钩（Anti-Fingerprinting）**：更新计数、环境粗桶、稳态模块开启态拆分为 3 个独立轻量 GET 请求且剥离跨槽关联键，服务端收到后当场拆散为独立单维整数计数器并丢弃原报文，无法在服务端拼回任何单机画像。
+- **四槽物理脱钩（Anti-Fingerprinting）**：更新计数、环境粗桶、稳态模块开启态与核心默认偏好/粗粒度区域拆分为 4 个独立轻量 GET 请求且剥离跨槽关联键，服务端收到后当场拆散为独立单维整数计数器并丢弃原报文，无法在服务端拼回任何单机画像。
 
 ### 槽 1：更新检查与活跃计数（`GET /v1/latest`）
 
@@ -51,18 +51,40 @@ GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
 
 ### 槽 3：每月 1 次稳态模块与引擎桶（`GET /v1/mod` · 安装满 72 小时才触发）
 
-剥离版本与所有硬件信息；仅在客户端首次使用满 **72 小时**后每月最多发送 1 次，避免首日默认配置污染：
+剥离版本、所有硬件信息与偏好设置；仅在客户端首次使用满 **72 小时**后每月最多发送 1 次，避免首日默认配置污染：
 
 ```http
-GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te,use_cap,use_ocr&ocr=winml_gpu&idx=500k_2m&c=4
+# 常规月度稳态上报
+GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,td,te,use_cap,use_ocr,use_pin,use_sch_ft&ocr=winml_gpu&idx=500k_2m&c=5
+
+# 可选同月目录修订增量补报（当月已报旧目录后升级到新目录修订时触发，仅计新目录分母与新增项）
+GET https://api.tools3000.org/v1/mod?f=use_pin,use_sch_ft&ocr=winml_gpu&idx=500k_2m&c=5&cu=1
 ```
 
 | 参数 | 含义 | 允许白名单 |
 | :--- | :--- | :--- |
-| `f` | 当前已开启的内置主模块、窗口子模块与当月真实触发过的子功能短码（逗号分隔去重） | 核心 15 项（含 `td`）+ 窗口 8 子模块（`wm_*`）+ 子功能真实月活 6 项（`use_cap`, `use_rec`, `use_ocr`, `use_tr`, `use_pq`, `use_fm_3p`） |
+| `f` | 当前已开启的内置主模块、窗口子模块与当月真实触发过的子功能短码（逗号分隔去重；子功能仅布尔态，无频次、无路径、无内容、无时间戳） | 核心 15 项（含 `td`）+ 窗口 8 子模块（`wm_*`，`c>=2`）+ 子功能真实月活一期 8 项（`c>=4`：`use_cap`, `use_rec`, `use_ocr`, `use_tr`, `use_pq`, `use_fm_3p`, `use_draw`, `use_wf`）+ 子功能真实月活二期 9 项（`c>=5`：`use_pin`, `use_scroll`, `use_collage`, `use_sch_ft`, `use_sch_pin`, `use_hc`, `use_tr_win`, `use_cli_mcp`, `use_clp_trash`） |
 | `ocr` | 离线 OCR 最近实际运行的推理后端（绝不主动加载模型） | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
 | `idx` | 搜索快照索引条数粗桶（只读头部，绝不唤醒搜索服务） | `off`, `lt500k`, `500k_2m`, `gt2m` |
-| `c` | 内置模块目录修订代号（用于新增功能分母隔离，非版本号） | 整数 `1`..`99`（当前 `c=4`） |
+| `c` | 内置模块目录修订代号（用于新增功能分母隔离，非版本号） | 整数 `1`..`99`（当前 `c=5`） |
+| `cu` | 可选同月目录修订增量补报标记（仅递增 `mod_cat` 与 `since == c` 新增项，绝不重计主样本与旧项） | `0` 或 `1`（为 `1` 时要求 `c >= 2`，常规月报省略） |
+
+### 槽 4：每月 1 次核心默认偏好与粗粒度区域桶（`GET /v1/pref` · 安装满 72 小时才触发）
+
+与槽 1、槽 2、槽 3 彻底物理隔离（剥离版本、系统、语言、所有硬件信息与模块列表）；同样严格受 **72 小时**安装稳态门控，每月最多发送 1 次，由同一匿名开关（`/general/anonymousUpdatePing`）一键彻底停发：
+
+```http
+GET https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&sw=0&tm=free&sm=trim&rg=cn
+```
+
+| 参数 | 含义 | 允许白名单 |
+| :--- | :--- | :--- |
+| `sh` | 搜索空态默认启动页 | `files`, `launcher` |
+| `cp` | 截图框选后默认动作 | `toolbar`, `pin`, `copy` |
+| `sw` | 是否接管系统 `Win+S` 快捷键 | `0`, `1` |
+| `tm` | 翻译引擎路由模式 | `free`, `byok`, `local` |
+| `sm` | 搜索后台服务内存策略 | `full`, `trim`, `stop` |
+| `rg` | Windows 系统地区粗桶（仅读取系统区域设置并映射 Top-20 白名单 + `other`，绝不读 IP 定位） | `cn`, `us`, `tw`, `hk`, `jp`, `kr`, `de`, `fr`, `gb`, `ru`, `br`, `es`, `it`, `pl`, `tr`, `vn`, `id`, `in`, `ca`, `au`, `other` |
 
 ## 本地测试
 
@@ -150,7 +172,8 @@ Cloudflare R2 对公开自定义域（`dl.tools3000.org`）出站流量永久 **
 - `GET /v1/health`：公开健康检查（返回 `zero_pii: true`）。
 - `GET /v1/latest`：更新检查缓存接口与活跃聚合计数（与 GitHub Release JSON 兼容，仅透传官方信任下载链接）。
 - `GET /v1/env`：每月 1 次静态环境粗桶聚合接口（当场拆散为独立单维计数，0 原报文留存）。
-- `GET /v1/mod`：满 72h 稳态内置模块启用态与引擎粗桶聚合接口（当场拆散为独立单维计数）。
+- `GET /v1/mod`：满 72h 稳态内置模块启用态、子功能月活（`c=5`）与引擎粗桶聚合接口（当场拆散为独立单维计数）。
+- `GET /v1/pref`：满 72h 稳态核心默认偏好与 Windows Top-20 粗粒度区域聚合接口（当场拆散为独立单维计数，0 IP、0 原报文留存）。
 - `POST /v1/feedback`：应用内免登录反馈一键直提接口（SHA-256 PoW + D1 防重放 + 全局零 IP 限流 + 多图魔术字节校验与 512 KiB D1 分片托管 + 兜底脱敏 + 自动建单并回传 `#IssueNumber`）。
 - `GET /v1/feedback/asset/:id`：脱敏反馈截图只读二进制分发接口（严格 32 位十六进制 ID、90 天 TTL、`nosniff` + `CSP: default-src 'none'`）。
 - `GET /v1/public-stats`：面向官网公开统计页（`https://tools3000.org/stats.html`）的免 Token 只读聚合 JSON 接口，启用 CORS 与 5 分钟边缘缓存保护 D1 免费额度。

@@ -1,10 +1,12 @@
 #pragma once
 #include "FileIndexStore.h"
 #include "SearchExpression.h"
+#include "../common/VolumeMountPolicy.h"
 #include "content/IContentExtractor.h"
 #include "db/RunHistoryManager.h"
 #include <windows.h>
 #include <winioctl.h>
+#include <array>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -139,6 +141,7 @@ public:
     ~MftParser();
 
     bool Initialize(char driveLetter);
+    bool Initialize(const tools3000::common::volume_mount::VolumeDescriptor& desc);
     void EnumerateFiles();
     void requestStop() noexcept {
         m_StopRequested.store(true, std::memory_order_release);
@@ -373,6 +376,31 @@ public:
     }
 
     char getDriveLetter() const { return m_DriveLetter; }
+    char getHostDriveLetter() const noexcept { return m_HostDriveLetter != 0 ? m_HostDriveLetter : m_DriveLetter; }
+    bool isMountPointVolume() const noexcept { return m_DriveLetter == 0 && !m_RootPath.empty(); }
+    const std::wstring& getRootPath() const noexcept { return m_RootPath; }
+    const std::wstring& getVolumeGuid() const noexcept { return m_VolumeGuid; }
+    const std::string& getVolumeKey() const noexcept { return m_VolumeKey; }
+    bool hasVolumeGuidBytes() const noexcept { return m_HasVolumeGuidBytes; }
+    const std::array<uint8_t, 16>& getVolumeGuidBytes() const noexcept { return m_VolumeGuidBytes; }
+    std::wstring getRootPrefixNoTrailingSlash() const {
+        if (!m_RootPath.empty()) {
+            std::wstring p = m_RootPath;
+            while (p.size() > 2 && p.back() == L'\\') p.pop_back();
+            return p;
+        }
+        return {static_cast<wchar_t>(getHostDriveLetter()), L':'};
+    }
+    uint64_t computeRootClauseMask(const SearchExpression& expr) const {
+        const auto segs = tools3000::common::volume_mount::splitMountRootSegments(m_RootPath);
+        if (segs.empty()) {
+            const wchar_t driveW = static_cast<wchar_t>(getHostDriveLetter());
+            return (driveW != 0) ? expr.computeDirectorySegmentMask(std::wstring_view(&driveW, 1)) : 0ULL;
+        }
+        uint64_t mask = 0ULL;
+        for (const auto& seg : segs) mask |= expr.computeDirectorySegmentMask(seg);
+        return mask;
+    }
     UINT getDriveType() const { return m_DriveType; }
     bool isRotationalDisk() const noexcept { return m_IsRotationalDisk; }
     bool isFallbackDirectoryWalk() const noexcept { return m_IsFallbackDirectoryWalk; }
@@ -401,6 +429,13 @@ public:
 
 private:
     char m_DriveLetter = 0;
+    char m_HostDriveLetter = 0;
+    std::wstring m_RootPath;
+    std::wstring m_DevicePath;
+    std::wstring m_VolumeGuid;
+    std::string m_VolumeKey;
+    std::array<uint8_t, 16> m_VolumeGuidBytes{};
+    bool m_HasVolumeGuidBytes = false;
     UINT m_DriveType = DRIVE_UNKNOWN;
     mutable std::shared_mutex m_VolumeHandleMutex;
     HANDLE m_hVolume = INVALID_HANDLE_VALUE;

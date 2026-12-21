@@ -70,6 +70,10 @@ fn default_hover_preview_mode() -> String {
     "single_only".to_string()
 }
 
+fn default_trash_retention_days() -> u32 {
+    7
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SettingsPayload {
@@ -92,6 +96,8 @@ pub struct SettingsPayload {
     pub paste_queue_record_hotkey: String,
     pub paste_queue_hijack_ctrl_v: bool,
     pub pin_paste_hotkey: String,
+    #[serde(default = "default_trash_retention_days")]
+    pub trash_retention_days: u32,
 }
 
 impl Default for SettingsPayload {
@@ -114,6 +120,7 @@ impl Default for SettingsPayload {
             paste_queue_record_hotkey: String::new(),
             paste_queue_hijack_ctrl_v: false,
             pin_paste_hotkey: String::new(),
+            trash_retention_days: 7,
         }
     }
 }
@@ -140,6 +147,7 @@ pub struct ClipboardItemDto {
     pub updated_at: u64,
     pub pinned: bool,
     pub copy_count: u32,
+    pub deleted_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -149,7 +157,26 @@ pub struct QuerySnapshotDto {
     pub matched: u64,
     pub pinned_count: u64,
     pub hidden_pinned_count: u64,
+    pub trash_count: u64,
     pub items: Vec<ClipboardItemDto>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrashSnapshotDto {
+    pub total: u64,
+    pub matched: u64,
+    pub trash_count: u64,
+    pub retention_days: u32,
+    pub max_items: u64,
+    pub items: Vec<ClipboardItemDto>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UndoToastPayload {
+    pub ids: Vec<u64>,
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

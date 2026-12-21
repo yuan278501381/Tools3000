@@ -1,6 +1,7 @@
 #include "core/update/UpdateChecker.h"
 #include "core/update/DownloadPolicy.h"
 #include "core/update/Ed25519Verifier.h"
+#include "core/update/PrefInsightPolicy.h"
 #include "core/update/UpdateTrustPolicy.h"
 
 #include "core/config/ConfigManager.h"
@@ -51,6 +52,7 @@ constexpr wchar_t GatewayInsightsUserAgent[] = L"Tools3000-Insights/1";
 constexpr int GatewayTimeoutMs = 5500;
 constexpr int EnvSlotStaggerDelayMs = 900;
 constexpr int ModSlotStaggerDelayMs = 1800;
+constexpr int PrefSlotStaggerDelayMs = 2700;
 constexpr wchar_t ApiHost[] = L"api.github.com";
 constexpr wchar_t LatestReleasePath[] =
     L"/repos/yuan278501381/Tools3000/releases/latest";
@@ -86,6 +88,7 @@ constexpr const char* LastPingMonthConfigKey = "/update/lastPingMonth";
 constexpr const char* LastEnvPingMonthConfigKey = "/update/lastEnvPingMonth";
 constexpr const char* LastModPingMonthConfigKey = "/update/lastModPingMonth";
 constexpr const char* LastModPingCatalogRevConfigKey = "/update/lastModPingCatalogRev";
+constexpr const char* LastPrefInsightMonthConfigKey = "/update/lastPrefInsightMonth";
 constexpr const char* OcrLastActiveBackendConfigKey = "/ocr/lastActiveBackend";
 constexpr const char* SearchLastKnownTotalRecordsConfigKey = "/search/lastKnownTotalRecords";
 
@@ -1574,16 +1577,11 @@ struct FeatureUsageInsightSpec {
     const char* shortcode;
 };
 
-// 单一事实源：细粒度子功能真实月活短码白名单（catalogRev >= 4；与 StatsManager 白名单和 Worker MODULE_CATALOG 强一致）
-constexpr std::array<FeatureUsageInsightSpec, 8> kFeatureUsageInsightSpecs = {{
-    {"use_cap"},
-    {"use_draw"},
-    {"use_fm_3p"},
-    {"use_ocr"},
-    {"use_pq"},
-    {"use_rec"},
-    {"use_tr"},
-    {"use_wf"},
+// 单一事实源：细粒度子功能真实月活短码白名单（c=4 8 项 + c=5 9 项，与 StatsManager 和 Worker MODULE_CATALOG 强一致）
+constexpr std::array<FeatureUsageInsightSpec, 17> kFeatureUsageInsightSpecs = {{
+    {"use_cap"}, {"use_cli_mcp"}, {"use_clp_trash"}, {"use_collage"}, {"use_draw"}, {"use_fm_3p"},
+    {"use_hc"}, {"use_ocr"}, {"use_pin"}, {"use_pq"}, {"use_rec"}, {"use_sch_ft"},
+    {"use_sch_pin"}, {"use_scroll"}, {"use_tr"}, {"use_tr_win"}, {"use_wf"},
 }};
 
 bool isWindowManagerSubmoduleEnabled(const ConfigManager& cfg, std::string_view featureKey) {
@@ -1663,17 +1661,18 @@ ModInsightSnapshot collectLocalModSnapshot() {
     const auto& cfg = ConfigManager::instance();
     ModInsightSnapshot snap{};
     snap.enabledModuleCodes = collectEnabledBuiltinModuleCodes(cfg);
-    // 合入当月真实触发过的细粒度子功能白名单短码（零路径/零内容/零时间戳，仅含白名单布尔月活）
+    // 合入当月真实触发过的细粒度子功能白名单短码与稳态布尔特性（零路径/零内容/零时间戳）
     const std::string curMonth = UpdateChecker::computeUtcCalendarBuckets(unixNow()).month;
     const auto usedFeatures = StatsManager::instance().getMonthlyUsedFeatures(curMonth);
     if (!usedFeatures.empty()) {
         snap.enabledModuleCodes.insert(
             snap.enabledModuleCodes.end(), usedFeatures.begin(), usedFeatures.end());
-        std::sort(snap.enabledModuleCodes.begin(), snap.enabledModuleCodes.end());
-        snap.enabledModuleCodes.erase(
-            std::unique(snap.enabledModuleCodes.begin(), snap.enabledModuleCodes.end()),
-            snap.enabledModuleCodes.end());
     }
+    appendSteadyStateSlot3FeatureCodes(cfg, snap.enabledModuleCodes);
+    std::sort(snap.enabledModuleCodes.begin(), snap.enabledModuleCodes.end());
+    snap.enabledModuleCodes.erase(
+        std::unique(snap.enabledModuleCodes.begin(), snap.enabledModuleCodes.end()),
+        snap.enabledModuleCodes.end());
     snap.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
     const std::string storedOcr = UpdateChecker::normalizeOcrBackendBucket(
         cfg.get<std::string>(OcrLastActiveBackendConfigKey, "none"));
@@ -4951,6 +4950,12 @@ std::string UpdateChecker::buildGatewayModRequest(
     return req;
 }
 
+std::string UpdateChecker::buildGatewayPrefRequest(
+    const PrefInsightSnapshot& pref,
+    bool allowAnonymousPing) {
+    return buildPrefInsightPath(pref, allowAnonymousPing);
+}
+
 void UpdateChecker::sendDecoupledMonthlyInsights(
     std::stop_token stopToken,
     const UtcCalendarBuckets& todayBuckets) {
@@ -4971,6 +4976,7 @@ void UpdateChecker::sendDecoupledMonthlyInsights(
     const int64_t firstSeen = cfg.get<int64_t>(FirstSeenUnixConfigKey, 0);
     const std::string lastModMonth = cfg.get<std::string>(LastModPingMonthConfigKey, "");
     const int lastModCatalogRev = cfg.get<int>(LastModPingCatalogRevConfigKey, 0);
+    const std::string lastPrefMonth = cfg.get<std::string>(LastPrefInsightMonthConfigKey, "");
     const bool steadyReached = isSteadyStateReached(now, firstSeen);
     const bool needFullMod = steadyReached && (lastModMonth != todayBuckets.month);
     const bool needCatalogUpgradeMod = steadyReached && !needFullMod &&
@@ -4978,8 +4984,9 @@ void UpdateChecker::sendDecoupledMonthlyInsights(
         (lastModCatalogRev < BuiltinModuleCatalogRev) &&
         (BuiltinModuleCatalogRev >= 2);
     const bool needMod = needFullMod || needCatalogUpgradeMod;
+    const bool needPref = steadyReached && (lastPrefMonth != todayBuckets.month);
 
-    if (!needEnv && !needMod) {
+    if (!needEnv && !needMod && !needPref) {
         return;
     }
 
@@ -5035,6 +5042,24 @@ void UpdateChecker::sendDecoupledMonthlyInsights(
             }
         }
     }
+
+    if (needPref && !stopToken.stop_requested()) {
+        if (!sleepInterruptibleMs(PrefSlotStaggerDelayMs, stopToken)) return;
+        const std::string prefPath = buildGatewayPrefRequest(
+            collectLocalPrefInsightSnapshot(cfg), /*allowAnonymousPing=*/true);
+        if (!prefPath.empty() && !stopToken.stop_requested()) {
+            const auto res = fetchHttpsJsonGet(
+                GatewayHost, WinUtils::utf8ToWstring(prefPath), GatewayRequestHeaders, GatewayTimeoutMs,
+                stopToken, m_requestMutex, m_activeRequest, GatewayInsightsUserAgent);
+            if (res.statusCode == 200 && res.error.empty() && !stopToken.stop_requested()) {
+                const std::string commitMonth = (res.hasServerBuckets && !res.serverBuckets.month.empty())
+                    ? res.serverBuckets.month : todayBuckets.month;
+                cfg.set(LastPrefInsightMonthConfigKey, commitMonth);
+                (void)cfg.flush();
+                LOG_INFO("UpdateChecker: sent decoupled monthly steady-state pref bucket to gateway");
+            }
+        }
+    }
 }
 
 std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
@@ -5051,6 +5076,7 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const std::string lastEnvMonth = cfg.get<std::string>(LastEnvPingMonthConfigKey, "");
     const std::string lastModMonth = cfg.get<std::string>(LastModPingMonthConfigKey, "");
     const int lastModCatalogRev = cfg.get<int>(LastModPingCatalogRevConfigKey, 0);
+    const std::string lastPrefMonth = cfg.get<std::string>(LastPrefInsightMonthConfigKey, "");
     const int64_t firstSeen = cfg.get<int64_t>(FirstSeenUnixConfigKey, 0);
     const int64_t effectiveFirstSeen = (firstSeen > 0)
         ? firstSeen
@@ -5093,6 +5119,10 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const std::string modPath = buildGatewayModRequest(
         modSnap, checkUpdatesEnabled && anonymousPingEnabled, modCatalogUpgradePending);
     const std::string modUrl = modPath.empty() ? std::string{} : (std::string(GatewayOrigin) + modPath);
+
+    const auto prefSnap = collectLocalPrefInsightSnapshot(cfg);
+    const std::string prefPath = buildGatewayPrefRequest(prefSnap, checkUpdatesEnabled && anonymousPingEnabled);
+    const std::string prefUrl = prefPath.empty() ? std::string{} : (std::string(GatewayOrigin) + prefPath);
 
     const json payload = {
         {"checkUpdatesEnabled", checkUpdatesEnabled},
@@ -5139,6 +5169,10 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
                     {"idx", modSnap.indexScale},
                 }},
             }},
+            {"pref", buildPrefPreviewSlotJson(
+                prefSnap, checkUpdatesEnabled && anonymousPingEnabled, prefUrl,
+                !todayBuckets.month.empty() && lastPrefMonth == todayBuckets.month,
+                !effectiveSteadyReady, remainingHours)},
         }},
     };
     return payload.dump(-1, ' ', false, json::error_handler_t::replace);

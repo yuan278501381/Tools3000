@@ -1,6 +1,6 @@
 # Privacy & Network Transparency Policy
 
-**Effective Date:** December 6, 2026
+**Effective Date:** December 21, 2026
 
 **Tools3000** is an open-source, local-first Windows productivity suite licensed under GPL-3.0. We follow a **radical transparency** standard: every local storage path and every outbound network request is documented verbatim below — and can also be inspected live inside **`Settings -> System -> General -> Privacy & Data Transparency`** — so you can verify our behavior with Wireshark, Fiddler, or directly from source code.
 
@@ -20,11 +20,11 @@
 
 ---
 
-## 2. Transparent Update Cache Gateway & Three Physically Decoupled Low-Entropy Slots
+## 2. Transparent Update Cache Gateway & Four Physically Decoupled Low-Entropy Slots
 
 To prevent anonymous GitHub API rate limiting (`403` at 60 requests/hour on shared/NAT networks), automatic update checks query our open-source Cloudflare Worker cache gateway ([`infra/update-worker/`](../infra/update-worker/)) by default, falling back to official GitHub Releases if unreachable.
 
-To help the maintainer understand real active users, SSD vs. HDD storage prevalence (for NTFS indexing scheduling), multi-monitor/HiDPI adoption, and which built-in modules are actually kept enabled — **without ever creating a cross-dimensional device fingerprint** — Tools3000 uses **three physically decoupled, low-entropy GET slots** governed by a single opt-out switch (`/general/anonymousUpdatePing`, enabled by default). You can inspect the exact verbatim URLs for your machine at any time in **`Settings -> System -> General -> Inspect exact outgoing requests this month`**.
+To help the maintainer understand real active users, SSD vs. HDD storage prevalence (for NTFS indexing scheduling), multi-monitor/HiDPI adoption, which built-in modules and sub-features are actually kept enabled or triggered, and which default preferences & coarse Windows regions users prefer — **without ever creating a cross-dimensional device fingerprint** — Tools3000 uses **four physically decoupled, low-entropy GET slots** governed by a single opt-out switch (`/general/anonymousUpdatePing`, enabled by default). You can inspect the exact verbatim URLs for your machine at any time in **`Settings -> System -> General -> Inspect exact outgoing requests this month`**.
 
 ### Slot 1: Update Check & Version Count (`GET /v1/latest`)
 
@@ -52,7 +52,7 @@ GET https://api.tools3000.org/v1/latest?v=1.6.29&a=x64&o=w11&l=en&p=setup&d=0&w=
 
 ### Slot 2: Monthly Coarse Static Environment (`GET /v1/env`, at most once per UTC month)
 
-Physically decoupled from Slot 1 and Slot 3 — strips app version, OS, language, architecture, and module toggles — and uses a generic versionless `Tools3000-Insights/1` user agent:
+Physically decoupled from Slots 1, 3, and 4 — strips app version, OS, language, architecture, module toggles, and preference flags — and uses a generic versionless `Tools3000-Insights/1` user agent:
 
 ```http
 GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
@@ -69,29 +69,46 @@ GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
 
 ### Slot 3: Monthly Steady-State Built-in Modules & Engine Tiers (`GET /v1/mod`, once per UTC month after 72h)
 
-Physically decoupled from Slot 1 and Slot 2 — strips app version and all hardware/OS/language fields — and is **strictly gated by a 72-hour steady-state delay** on fresh installations so first-day defaults do not skew real adoption:
+Physically decoupled from Slots 1, 2, and 4 — strips app version, all hardware/OS/language fields, and preference flags — and is **strictly gated by a 72-hour steady-state delay** on fresh installations so first-day defaults do not skew real adoption:
 
 ```http
 # Regular monthly steady-state report (72h+ install)
-GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,td,te,use_cap,use_ocr,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=4
+GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,td,te,use_cap,use_ocr,use_pin,use_sch_ft,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=5
 
 # Optional same-month catalog-revision delta (only when upgrading to a newer catalog rev after reporting an older catalog earlier this month)
-GET https://api.tools3000.org/v1/mod?f=use_cap,use_ocr&ocr=winml_gpu&idx=500k_2m&c=4&cu=1
+GET https://api.tools3000.org/v1/mod?f=use_pin,use_sch_ft&ocr=winml_gpu&idx=500k_2m&c=5&cu=1
 ```
 
 | Parameter | Meaning | Strict Allowlist |
 | :--- | :--- | :--- |
-| `f` | Sorted, deduplicated shortcodes of currently enabled built-in modules, master-gated Window Manager sub-modules, and boolean monthly-used built-in sub-features (zero counts, zero paths, zero timestamps, zero content) | Core 15: `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql`, `td` (`c>=3`)<br>Window Manager 8 (`c>=2`, master-gated): `wm_sz` (SnapZones), `wm_ws` (Workspaces), `wm_qs` (Alt+Tab Quick Switch), `wm_top` (Always on Top), `wm_op` (Opacity), `wm_drag` (Alt-Drag), `wm_fb` (Focus Border), `wm_mm` (Multi-Monitor)<br>Sub-Feature Monthly Activity 8 (`c>=4`, boolean monthly trigger only): `use_cap` (Screenshot & Pin), `use_rec` (Screen Recording), `use_ocr` (OCR), `use_tr` (In-Place & Capture Translate), `use_pq` (Paste Queue), `use_fm_3p` (3rd-Party File Manager Integration), `use_draw` (Screen Drawing & Annotation), `use_wf` (Workflows & Super Panel) |
+| `f` | Sorted, deduplicated shortcodes of currently enabled built-in modules, master-gated Window Manager sub-modules, and boolean monthly-used built-in sub-features (zero counts, zero frequencies, zero paths, zero timestamps, zero content) | Core 15: `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql`, `td` (`c>=3`)<br>Window Manager 8 (`c>=2`, master-gated): `wm_sz` (SnapZones), `wm_ws` (Workspaces), `wm_qs` (Alt+Tab Quick Switch), `wm_top` (Always on Top), `wm_op` (Opacity), `wm_drag` (Alt-Drag), `wm_fb` (Focus Border), `wm_mm` (Multi-Monitor)<br>Sub-Feature Monthly Activity — Wave 1 (`c>=4`, 8 codes, boolean monthly trigger only): `use_cap` (Screenshot & Pin), `use_rec` (Screen Recording), `use_ocr` (OCR), `use_tr` (In-Place & Capture Translate), `use_pq` (Paste Queue), `use_fm_3p` (3rd-Party File Manager Integration), `use_draw` (Screen Drawing & Annotation), `use_wf` (Workflows & Super Panel)<br>Sub-Feature Monthly Activity — Wave 2 (`c>=5`, 9 codes, boolean monthly trigger only): `use_pin` (Desktop Pin (F3)), `use_scroll` (Scrolling & 2D Pan Capture), `use_collage` (Collage Workbench), `use_sch_ft` (Full-Text Content Search), `use_sch_pin` (Search Quick-Launch Pins), `use_hc` (Hot Corners & Edges), `use_tr_win` (Standalone Multi-Engine Translator), `use_cli_mcp` (External CLI & AI MCP Pipe), `use_clp_trash` (Clipboard Trash Restore) |
 | `ocr` | Last active offline OCR backend (read from local config; never loads ONNX models) | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
 | `idx` | Coarse search index record bucket (read-only header peek on `Tools3000.db`; never starts `Tools3000_Service.exe`) | `off`, `lt500k`, `500k_2m`, `gt2m` |
-| `c` | Built-in module catalog schema revision (so newly added modules/sub-modules/sub-features compute adoption rates strictly over installs whose catalog includes them, with zero cross-version dilution) | Integer `1`..`99` (currently `4`; not an app version) |
+| `c` | Built-in module catalog schema revision (so newly added modules/sub-modules/sub-features compute adoption rates strictly over installs whose catalog includes them, with zero cross-version dilution) | Integer `1`..`99` (currently `5`; not an app version) |
 | `cu` | Optional same-month catalog-revision upgrade delta flag (when set to `1` with `c >= 2`, increments **only** `mod_cat` and newly added `since == c` entries without re-incrementing `mod_sample`, `ocr`, `idx`, or existing core modules) | `1` or `0` (requires `c >= 2` when `1`; omitted on regular monthly reports) |
+
+### Slot 4: Monthly Steady-State Core Default Preferences & Coarse Region (`GET /v1/pref`, once per UTC month after 72h)
+
+Physically decoupled from Slots 1, 2, and 3 — strips app version, OS/CPU/language, all hardware metrics, and module lists — and uses the generic versionless `Tools3000-Insights/1` user agent. Like Slot 3, Slot 4 is **strictly gated by the 72-hour steady-state threshold**, fires **at most once per UTC month**, and is immediately disabled (0 traffic) by the exact same opt-out toggle (`/general/anonymousUpdatePing`):
+
+```http
+GET https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&sw=0&tm=free&sm=trim&rg=cn
+```
+
+| Parameter | Meaning | Strict Allowlist |
+| :--- | :--- | :--- |
+| `sh` | Search empty-state home view preference | `files`, `launcher` |
+| `cp` | Default post-selection capture action | `toolbar`, `pin`, `copy` |
+| `sw` | Whether system `Win+S` shortcut takeover is enabled | `0`, `1` |
+| `tm` | Translation engine routing mode (never sends API keys, URLs, or text) | `free`, `byok`, `local` |
+| `sm` | Search background service memory policy | `full`, `trim`, `stop` |
+| `rg` | Coarse Windows OS region bucket mapped from local Windows regional settings into a Top-20 allowlist plus `other` (**never** inferred from IP geolocation) | `cn`, `us`, `tw`, `hk`, `jp`, `kr`, `de`, `fr`, `gb`, `ru`, `br`, `es`, `it`, `pl`, `tr`, `vn`, `id`, `in`, `ca`, `au`, `other` |
 
 ### Server-Side Decomposition & How to Disable Completely
 
-- **Immediate Single-Dimension Decomposition (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only single-dimension `(bucket_key, count)` integer totals** (e.g. `dau:2026-12-01 -> 42`, `ver_day:2026-12-01:1.6.14 -> 30`, `disk:2026-12:mix -> 18`, `mod:2026-12:wm -> 25`). Same-UTC-day upgrades (`vu=1&pv=...`) only perform a saturating `-1` (floor `0`) on the old `ver_day` integer bucket and `+1` on the new `ver_day` bucket without ever storing a `pv -> v` pair; same-month catalog deltas (`cu=1`) only add to the new `mod_cat` denominator and newly introduced sub-module counters without touching `mod_sample`. Raw requests, combined dimensions, IP addresses, headers, per-user timestamps, and device identifiers are **never written to disk or logs**.
+- **Immediate Single-Dimension Decomposition (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only single-dimension `(bucket_key, count)` integer totals** (e.g. `dau:2026-12-01 -> 42`, `ver_day:2026-12-01:1.6.14 -> 30`, `disk:2026-12:mix -> 18`, `mod:2026-12:wm -> 25`, `pref_sh:2026-12:files -> 20`, `pref_rg:2026-12:cn -> 15`). Same-UTC-day upgrades (`vu=1&pv=...`) only perform a saturating `-1` (floor `0`) on the old `ver_day` integer bucket and `+1` on the new `ver_day` bucket without ever storing a `pv -> v` pair; same-month catalog deltas (`cu=1`) only add to the new `mod_cat` denominator and newly introduced sub-module/sub-feature counters without touching `mod_sample`. Raw requests, combined dimensions, IP addresses, headers, per-user timestamps, and device identifiers are **never written to disk or logs**.
 - **Publicly Published Results**: Every aggregate counter collected by the gateway is published openly on **[tools3000.org/stats.html](https://tools3000.org/stats.html)** (backed by the public read-only JSON endpoint `GET https://api.tools3000.org/v1/public-stats`), so every user sees the exact same totals the maintainer sees.
-- **1-Click Opt-Out of All Aggregate Counters**: Turn off **`Settings -> System -> General -> Anonymous update count & coarse environment/module tiers`** (`/general/anonymousUpdatePing = false`). Slot 2 (`/v1/env`) and Slot 3 (`/v1/mod`) immediately stop sending any requests (0 traffic), and Slot 1 becomes a completely parameter-free request:
+- **1-Click Opt-Out of All Aggregate Counters**: Turn off **`Settings -> System -> General -> Anonymous update count & coarse environment/module tiers`** (`/general/anonymousUpdatePing = false`). Slots 2 (`/v1/env`), 3 (`/v1/mod`), and 4 (`/v1/pref`) immediately stop sending any requests (0 traffic), and Slot 1 becomes a completely parameter-free request:
   ```http
   GET https://api.tools3000.org/v1/latest
   ```
