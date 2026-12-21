@@ -1409,19 +1409,29 @@ public:
         auto& mb = tools3000::core::MessageBridge::instance();
         auto& bus = tools3000::core::EventBus::instance();
 
-        auto runOnUiThread = [](tools3000::core::MainThreadDispatcher::Task task) {
+        const DWORD initThreadId = GetCurrentThreadId();
+        auto runOnUiThread = [initThreadId](tools3000::core::MainThreadDispatcher::Task task) {
+            if (!task) return;
             auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
             if (dispatcher.isInitialized()) {
                 dispatcher.post(std::move(task));
-            } else if (task) {
+            } else if (GetCurrentThreadId() == initThreadId) {
                 task();
+            } else {
+                LOG_DEBUG("CapturePlugin: skipped off-UI-thread callback while MainThreadDispatcher is uninitialized");
             }
         };
 
-        auto callOnUiThread = [](std::function<nlohmann::json()> task) -> nlohmann::json {
+        auto callOnUiThread = [initThreadId](std::function<nlohmann::json()> task) -> nlohmann::json {
             if (!task) return {{"success", false}, {"error", "empty UI task"}};
             auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
-            if (!dispatcher.isInitialized() || dispatcher.isOwnerThread()) {
+            if (!dispatcher.isInitialized()) {
+                if (GetCurrentThreadId() == initThreadId) {
+                    return task();
+                }
+                return {{"success", false}, {"error", "UI dispatcher unavailable"}};
+            }
+            if (dispatcher.isOwnerThread()) {
                 return task();
             }
             auto promise = std::make_shared<std::promise<nlohmann::json>>();
@@ -1496,8 +1506,9 @@ public:
                 const bool syncShadow = (key == "*" || key == "/capture/pinShowShadow");
                 const bool syncBorder = (key == "*" || key == "/capture/pinShowBorder");
                 const bool syncBorderStyle = (key == "*" || key == "/capture/pinBorderStyle");
-                if (key == "*" || key.starts_with("/capture/pinGroups")) PinGroupPalette::reloadFromConfig();
-                runOnUiThread([syncShadow, syncBorder, syncBorderStyle]() {
+                const bool reloadGroups = (key == "*" || key.starts_with("/capture/pinGroups"));
+                runOnUiThread([reloadGroups, syncShadow, syncBorder, syncBorderStyle]() {
+                    if (reloadGroups) PinGroupPalette::reloadFromConfig();
                     PinWindow::syncGlobalVisualsFromConfig(syncShadow, syncBorder, syncBorderStyle);
                 });
             }
