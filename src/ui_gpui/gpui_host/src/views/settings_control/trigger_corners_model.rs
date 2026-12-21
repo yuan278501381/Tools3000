@@ -23,6 +23,7 @@ pub(super) const SHARED_MONITOR_SCOPE: &str = "__shared__";
 pub(super) const UI_KEY_MONITOR_SCOPE: &str = "hc_monitor_scope";
 pub(super) const UI_KEY_ZONE: &str = "hc_zone";
 pub(super) const UI_KEY_TRIGGER: &str = "hc_trigger";
+pub(super) const UI_KEY_HOVER_ZONE: &str = "hc_hover_zone";
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct HotZoneSpec {
@@ -52,10 +53,10 @@ pub(super) struct HotTriggerSpec {
 }
 
 pub(super) const HOT_TRIGGERS: &[HotTriggerSpec] = &[
-    HotTriggerSpec { key: "hover", label_zh: "悬停", label_en: "Hover", icon: "mouse-pointer-2" },
+    HotTriggerSpec { key: "hover", label_zh: "悬停", label_en: "Hover", icon: "navigation" },
     HotTriggerSpec { key: "leftClick", label_zh: "左键", label_en: "Left Click", icon: "mouse-pointer-click" },
     HotTriggerSpec { key: "rightClick", label_zh: "右键", label_en: "Right Click", icon: "mouse" },
-    HotTriggerSpec { key: "middleClick", label_zh: "中键", label_en: "Middle Click", icon: "circle-dot" },
+    HotTriggerSpec { key: "middleClick", label_zh: "中键", label_en: "Middle Click", icon: "disc" },
     HotTriggerSpec { key: "wheelUp", label_zh: "上滚", label_en: "Wheel Up", icon: "arrow-up" },
     HotTriggerSpec { key: "wheelDown", label_zh: "下滚", label_en: "Wheel Down", icon: "arrow-down" },
 ];
@@ -107,6 +108,8 @@ pub(super) struct DetectedMonitorItem {
     pub(super) display_name: String,
     pub(super) index: usize,
     pub(super) is_primary: bool,
+    pub(super) left: i64,
+    pub(super) top: i64,
     pub(super) width: i64,
     pub(super) height: i64,
 }
@@ -180,6 +183,8 @@ pub(super) fn parse_detected_monitors(domains: &HashMap<String, Value>) -> Vec<D
             display_name,
             index: obj.get("index").and_then(Value::as_u64).unwrap_or((idx + 1) as u64) as usize,
             is_primary: obj.get("isPrimary").and_then(Value::as_bool).unwrap_or(false),
+            left: obj.get("left").and_then(Value::as_i64).unwrap_or(0),
+            top: obj.get("top").and_then(Value::as_i64).unwrap_or(0),
             width: obj.get("width").and_then(Value::as_i64).unwrap_or(0),
             height: obj.get("height").and_then(Value::as_i64).unwrap_or(0),
         });
@@ -387,23 +392,165 @@ pub(super) fn parse_hotzone_action(
     ParsedHotCornerAction::none()
 }
 
-/// 统计某热区在当前作用域下已绑定动作的模态总数与首个非空动作（供 3x3 舞台卡片摘要展示）
+/// 读取是否启用多屏共享边避让（默认 true，与 C++ HotCornerEngine 对齐）
+pub(super) fn resolve_ignore_shared_edges(domains: &HashMap<String, Value>) -> bool {
+    domains
+        .get("hotcorner")
+        .and_then(|d| d.get("ignoreSharedEdges"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// 某块物理显示器上 8 个热区的共享拼缝避让状态掩码（与 C++ `isSharedMonitorBoundary` 几何对齐）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SharedBoundaryMask {
+    pub(super) top_left: bool,
+    pub(super) top_edge: bool,
+    pub(super) top_right: bool,
+    pub(super) left_edge: bool,
+    pub(super) right_edge: bool,
+    pub(super) bottom_left: bool,
+    pub(super) bottom_edge: bool,
+    pub(super) bottom_right: bool,
+}
+
+impl SharedBoundaryMask {
+    pub(super) fn is_blocked(&self, zone_key: &str) -> bool {
+        match zone_key {
+            "topLeft" => self.top_left,
+            "topEdge" => self.top_edge,
+            "topRight" => self.top_right,
+            "leftEdge" => self.left_edge,
+            "rightEdge" => self.right_edge,
+            "bottomLeft" => self.bottom_left,
+            "bottomEdge" => self.bottom_edge,
+            "bottomRight" => self.bottom_right,
+            _ => false,
+        }
+    }
+
+    pub(super) fn any_blocked(&self) -> bool {
+        self.top_left
+            || self.top_edge
+            || self.top_right
+            || self.left_edge
+            || self.right_edge
+            || self.bottom_left
+            || self.bottom_edge
+            || self.bottom_right
+    }
+}
+
+/// 基于真实桌面虚拟坐标判定目标显示器哪些边/角位于相邻屏拼缝上（仅当 `ignore_shared_edges == true` 且多屏坐标不重叠时生效）
+pub(super) fn detect_shared_boundary_zones(
+    target: &DetectedMonitorItem,
+    all_monitors: &[DetectedMonitorItem],
+    ignore_shared_edges: bool,
+) -> SharedBoundaryMask {
+    if !ignore_shared_edges || all_monitors.len() <= 1 || target.width <= 8 || target.height <= 8 {
+        return SharedBoundaryMask::default();
+    }
+
+    let left = target.left;
+    let top = target.top;
+    let right = target.left + target.width;
+    let bottom = target.top + target.height;
+    let cx = left + target.width / 2;
+    let cy = top + target.height / 2;
+
+    // 过滤出有效且非自身、非同起点重叠占位（如旧测试未传 left/top 全为 0）的邻居显示器
+    let neighbors: Vec<&DetectedMonitorItem> = all_monitors
+        .iter()
+        .filter(|other| {
+            if other.width <= 8 || other.height <= 8 {
+                return false;
+            }
+            if other.id == target.id && other.left == left && other.top == top {
+                return false;
+            }
+            let o_right = other.left + other.width;
+            let o_bottom = other.top + other.height;
+            let inter_w = right.min(o_right) - left.max(other.left);
+            let inter_h = bottom.min(o_bottom) - top.max(other.top);
+            // 物理拼接的显示器内部不应大面积重叠；若完全重叠说明缺乏有效拓扑坐标
+            !(inter_w > 16 && inter_h > 16)
+        })
+        .collect();
+
+    if neighbors.is_empty() {
+        return SharedBoundaryMask::default();
+    }
+
+    let probe_hits_neighbor = |px_i: i64, py_i: i64| -> bool {
+        neighbors.iter().any(|other| {
+            px_i >= other.left
+                && px_i < other.left + other.width
+                && py_i >= other.top
+                && py_i < other.top + other.height
+        })
+    };
+
+    const PROBE_OFFSET: i64 = 4;
+
+    // 边缘除中点外同步探测 30% / 70% 采样点，精准覆盖错位上下/左右拼接屏
+    let qx1 = left + target.width * 3 / 10;
+    let qx2 = left + target.width * 7 / 10;
+    let qy1 = top + target.height * 3 / 10;
+    let qy2 = top + target.height * 7 / 10;
+
+    SharedBoundaryMask {
+        top_left: probe_hits_neighbor(left - PROBE_OFFSET, top + 1)
+            || probe_hits_neighbor(left + 1, top - PROBE_OFFSET)
+            || probe_hits_neighbor(left - PROBE_OFFSET, top - PROBE_OFFSET),
+        top_right: probe_hits_neighbor(right + PROBE_OFFSET - 1, top + 1)
+            || probe_hits_neighbor(right - 2, top - PROBE_OFFSET)
+            || probe_hits_neighbor(right + PROBE_OFFSET - 1, top - PROBE_OFFSET),
+        bottom_left: probe_hits_neighbor(left - PROBE_OFFSET, bottom - 2)
+            || probe_hits_neighbor(left + 1, bottom + PROBE_OFFSET - 1)
+            || probe_hits_neighbor(left - PROBE_OFFSET, bottom + PROBE_OFFSET - 1),
+        bottom_right: probe_hits_neighbor(right + PROBE_OFFSET - 1, bottom - 2)
+            || probe_hits_neighbor(right - 2, bottom + PROBE_OFFSET - 1)
+            || probe_hits_neighbor(right + PROBE_OFFSET - 1, bottom + PROBE_OFFSET - 1),
+        top_edge: probe_hits_neighbor(cx, top - PROBE_OFFSET)
+            || probe_hits_neighbor(qx1, top - PROBE_OFFSET)
+            || probe_hits_neighbor(qx2, top - PROBE_OFFSET),
+        bottom_edge: probe_hits_neighbor(cx, bottom + PROBE_OFFSET - 1)
+            || probe_hits_neighbor(qx1, bottom + PROBE_OFFSET - 1)
+            || probe_hits_neighbor(qx2, bottom + PROBE_OFFSET - 1),
+        left_edge: probe_hits_neighbor(left - PROBE_OFFSET, cy)
+            || probe_hits_neighbor(left - PROBE_OFFSET, qy1)
+            || probe_hits_neighbor(left - PROBE_OFFSET, qy2),
+        right_edge: probe_hits_neighbor(right + PROBE_OFFSET - 1, cy)
+            || probe_hits_neighbor(right + PROBE_OFFSET - 1, qy1)
+            || probe_hits_neighbor(right + PROBE_OFFSET - 1, qy2),
+    }
+}
+
+/// 收集某热区在当前作用域下全部已绑定的交互模态与动作（按 `HOT_TRIGGERS` 稳定顺序）
+pub(super) fn collect_zone_bindings(
+    domains: &HashMap<String, Value>,
+    scope_monitor_id: &str,
+    zone_key: &str,
+) -> Vec<(&'static HotTriggerSpec, ParsedHotCornerAction)> {
+    let mut out = Vec::new();
+    for trig in HOT_TRIGGERS {
+        let parsed = parse_hotzone_action(domains, scope_monitor_id, zone_key, trig.key);
+        if parsed.kind != HotCornerActionKind::None {
+            out.push((trig, parsed));
+        }
+    }
+    out
+}
+
+/// 统计某热区在当前作用域下已绑定动作的模态总数与首个非空动作
 pub(super) fn summarize_zone_bindings(
     domains: &HashMap<String, Value>,
     scope_monitor_id: &str,
     zone_key: &str,
 ) -> (usize, Option<(&'static HotTriggerSpec, ParsedHotCornerAction)>) {
-    let mut count = 0usize;
-    let mut first: Option<(&'static HotTriggerSpec, ParsedHotCornerAction)> = None;
-    for trig in HOT_TRIGGERS {
-        let parsed = parse_hotzone_action(domains, scope_monitor_id, zone_key, trig.key);
-        if parsed.kind != HotCornerActionKind::None {
-            count += 1;
-            if first.is_none() {
-                first = Some((trig, parsed));
-            }
-        }
-    }
+    let all = collect_zone_bindings(domains, scope_monitor_id, zone_key);
+    let count = all.len();
+    let first = all.into_iter().next();
     (count, first)
 }
 
@@ -699,5 +846,61 @@ mod tests {
         assert_eq!(ov["monitorOverride"]["monitorId"], "m2");
         assert_eq!(ov["monitorOverride"]["mode"], "custom");
         assert_eq!(ov["monitorOverride"]["copyFromShared"], true);
+    }
+
+    #[test]
+    fn shared_boundary_detection_identifies_seams_and_respects_toggle() {
+        let left_mon = DetectedMonitorItem {
+            id: "DISPLAY1".into(),
+            display_name: "显示器 1".into(),
+            index: 1,
+            is_primary: true,
+            left: 0,
+            top: 0,
+            width: 2560,
+            height: 1440,
+        };
+        let right_mon = DetectedMonitorItem {
+            id: "DISPLAY2".into(),
+            display_name: "显示器 2".into(),
+            index: 2,
+            is_primary: false,
+            left: 2560,
+            top: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let both = vec![left_mon.clone(), right_mon.clone()];
+
+        // 左屏右侧与右屏拼接：右边缘与右上角被视为拼缝避让，左/上/下边缘自由
+        let mask_l = detect_shared_boundary_zones(&left_mon, &both, true);
+        assert!(mask_l.right_edge);
+        assert!(mask_l.top_right);
+        assert!(!mask_l.left_edge);
+        assert!(!mask_l.top_edge);
+        assert!(!mask_l.bottom_edge);
+        assert!(!mask_l.top_left);
+
+        // 右屏左侧与左屏拼接：左边缘与左上/左下角避让，右侧完全自由
+        let mask_r = detect_shared_boundary_zones(&right_mon, &both, true);
+        assert!(mask_r.left_edge);
+        assert!(mask_r.top_left);
+        assert!(mask_r.bottom_left);
+        assert!(!mask_r.right_edge);
+        assert!(!mask_r.top_right);
+
+        // 关闭 ignoreSharedEdges 时全为 false
+        let mask_off = detect_shared_boundary_zones(&left_mon, &both, false);
+        assert!(!mask_off.any_blocked());
+
+        // 单屏绝不误报
+        let mask_single = detect_shared_boundary_zones(&left_mon, std::slice::from_ref(&left_mon), true);
+        assert!(!mask_single.any_blocked());
+
+        // 未提供真实拓扑坐标（双屏均在 0,0 重叠）不误报
+        let overlap_b = DetectedMonitorItem { left: 0, top: 0, ..right_mon };
+        let overlap_pair = [left_mon.clone(), overlap_b];
+        let mask_overlap = detect_shared_boundary_zones(&left_mon, &overlap_pair, true);
+        assert!(!mask_overlap.any_blocked());
     }
 }

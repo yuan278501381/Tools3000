@@ -2671,19 +2671,40 @@
       const panelKey = options.panelKey || '';
       const isCollapsible = maxCollapsed > 0 && list.length > maxCollapsed;
       const isExpanded = panelKey ? Boolean(expandedPanels[panelKey]) : true;
-      const visibleItems = (isCollapsible && !isExpanded) ? list.slice(0, maxCollapsed) : list;
-      const hiddenItems = (isCollapsible && !isExpanded) ? list.slice(maxCollapsed) : [];
+      let visibleItems = list;
+      let hiddenItems = [];
+      if (isCollapsible && !isExpanded) {
+        const pinIdx = typeof options.pinPredicate === 'function'
+          ? list.findIndex((it) => Boolean(options.pinPredicate(it)))
+          : -1;
+        if (pinIdx >= maxCollapsed) {
+          // 刚发布的权威最新正式版暂未挤进前排时，保底保留在默认可见列表末尾，
+          // 并与 hiddenItems 严格构成不交划分，确保「其余版本」计数零重复、零漏计。
+          const keepHead = Math.max(0, maxCollapsed - 1);
+          visibleItems = [...list.slice(0, keepHead), list[pinIdx]];
+          hiddenItems = [
+            ...list.slice(keepHead, pinIdx),
+            ...list.slice(pinIdx + 1),
+          ];
+        } else {
+          visibleItems = list.slice(0, maxCollapsed);
+          hiddenItems = list.slice(maxCollapsed);
+        }
+      }
 
       const segHtml = options.showSegmentedBar === false
         ? ''
         : renderSegmentedBarHtml(list, total, options.shortSegLabel || resolveDisplay, options.maxSegSlices || 6);
 
+      const maxSegSlices = options.maxSegSlices || 6;
       const rowsHtml = visibleItems.map((it, idx) => {
         const count = Number(it.count) || 0;
         const pctNum = (count / total) * 100;
         const pct = fmtPct(pctNum, 1);
         const display = resolveDisplay(it.label);
-        const dotColor = idx < (options.maxSegSlices || 6) ? SEG_PALETTE[idx % SEG_PALETTE.length] : 'var(--seg-other)';
+        const origIdx = list.indexOf(it);
+        const colorIdx = origIdx >= 0 ? origIdx : idx;
+        const dotColor = colorIdx < maxSegSlices ? SEG_PALETTE[colorIdx % SEG_PALETTE.length] : 'var(--seg-other)';
         const extraBadge = typeof options.renderBadge === 'function' ? options.renderBadge(it, idx) : '';
         return `<div class="bd-row">
           <div class="bd-head">
@@ -2837,6 +2858,9 @@
         othersLabelFmt: dict.verOthersRowFmt,
         expandLabelFmt: dict.expandAllVerFmt,
         maxSegSlices: 5,
+        pinPredicate: hasOfficialVer
+          ? (it) => String(it.label || '').trim().replace(/^v/i, '') === officialVerClean
+          : null,
         renderBadge: (it) => {
           const clean = String(it.label || '').trim().replace(/^v/i, '');
           if (clean === targetLatest) {

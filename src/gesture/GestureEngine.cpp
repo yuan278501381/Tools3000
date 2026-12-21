@@ -40,25 +40,16 @@ namespace tools3000::gesture {
 
 namespace {
 
-// 统一 Profile 查表正交语义（与形状匹配、斜向感知、边缘点击完全自洽）：
-//   1. 活跃 Profile 中 enabled == true 的规则（含 ActionType::None）直接命中并彻底遮蔽 default 全局同编码；
-//   2. 活跃 Profile 中 enabled == false 仅代表临时停用本条覆写，跳过并恢复继承 default 全局配置。
+// 统一 Profile 查表单一事实源（Aitiy 分层覆盖模型）：
+//   1. 应用 Profile 显式定义且 enabled == true  -> 执行本应用覆写动作（含 ActionType::None）；
+//   2. 应用 Profile 显式定义且 enabled == false -> 阻断执行且绝不回退到全局 Profile；
+//   3. 应用 Profile 未定义该手势 -> 自动无缝继承执行全局 Profile ("default") 中启用的同名手势。
 std::optional<GestureMapping> lookupProfileMapping(
     const std::optional<GestureProfile>& profile,
     const std::optional<GestureProfile>& fallback,
     const std::string& code) {
-    if (code.empty()) return std::nullopt;
-    if (profile) {
-        if (auto mapping = profile->findMapping(code); mapping && mapping->enabled) {
-            return mapping;
-        }
-    }
-    if (fallback && (!profile || profile->name() != "default")) {
-        if (auto mapping = fallback->findMapping(code); mapping && mapping->enabled) {
-            return mapping;
-        }
-    }
-    return std::nullopt;
+    const auto resolved = resolveEffectiveMapping(profile, fallback, code);
+    return resolved.isActive() ? resolved.mapping : std::nullopt;
 }
 
 std::optional<GestureMapping> lookupGestureMapping(
@@ -66,20 +57,27 @@ std::optional<GestureMapping> lookupGestureMapping(
     const std::optional<GestureProfile>& fallback,
     const std::string& fullCode,
     const std::string& bareCode,
-    bool allowBareFallback = false) {
-    if (fullCode == bareCode) {
-        return lookupProfileMapping(profile, fallback, bareCode);
-    }
-    if (auto mapping = lookupProfileMapping(profile, fallback, fullCode)) {
-        return mapping;
-    }
-    // 严格隔离触发键/修饰键/屏幕边缘前缀：未命中完整编码时默认返回空，
-    // 彻底杜绝中键/侧键/左键/Ctrl/Alt/Shift 未绑定时串台触发右键裸手势；
-    // 仅在显式单键替代模式 (allowBareFallback == true) 下回退裸编码。
-    if (!allowBareFallback) {
+    bool allowBareFallback = false,
+    bool* outBlockedByApp = nullptr) {
+    if (outBlockedByApp) *outBlockedByApp = false;
+    auto probe = [&](const std::string& code) -> std::optional<GestureMapping> {
+        const auto res = resolveEffectiveMapping(profile, fallback, code);
+        if (res.isActive()) return res.mapping;
+        if (res.isExplicitlyBlockedByApp() && outBlockedByApp) *outBlockedByApp = true;
         return std::nullopt;
-    }
-    return lookupProfileMapping(profile, fallback, bareCode);
+    };
+    if (fullCode == bareCode) return probe(bareCode);
+    if (auto mapping = probe(fullCode)) return mapping;
+    if ((outBlockedByApp && *outBlockedByApp) || !allowBareFallback) return std::nullopt;
+    return probe(bareCode);
+}
+
+bool isScreenCaptureBuiltinCommand(BuiltinCommand cmd) noexcept {
+    return cmd == BuiltinCommand::TakeScreenshot ||
+           cmd == BuiltinCommand::StartRecording ||
+           cmd == BuiltinCommand::CaptureRegionOcr ||
+           cmd == BuiltinCommand::CaptureRegionOcrSilentCopy ||
+           cmd == BuiltinCommand::CaptureRegionTranslate;
 }
 
 std::string toUpperAscii(std::string_view text) {
@@ -110,51 +108,7 @@ std::vector<ShapeMatchCandidate> collectShapeMatchCandidates(
     const std::optional<GestureProfile>& profile,
     const std::optional<GestureProfile>& fallback,
     const std::string& requiredPrefix) {
-    std::vector<ShapeMatchCandidate> out;
-    std::unordered_set<std::string> seenCodes;
-    const std::string reqPrefixUpper = toUpperAscii(requiredPrefix);
-
-    auto scanProfile = [&](const GestureProfile& prof) {
-        for (const auto& mapping : prof.getMappings()) {
-            // 正交语义：enabled == false 仅停用本条覆写，不占位阻断 fallback 继承；
-            // enabled == true（含 ActionType::None 显式屏蔽）参与候选并占位遮蔽 fallback，
-            // 同时避免被屏蔽手势因缺席候选集而被形状容错误兜底成其他相似手势。
-            if (!mapping.enabled) {
-                continue;
-            }
-            const std::string codeUpper = toUpperAscii(mapping.gestureCode);
-            if (!seenCodes.insert(codeUpper).second) {
-                continue;
-            }
-            std::string_view withoutSuffix;
-            if (!extractStrokeSuffixFromCode(codeUpper, withoutSuffix).empty()) {
-                continue; // 带轨迹末端修饰后缀的映射绝不参与普通松手形状兜底
-            }
-            const size_t plusPos = codeUpper.rfind('+');
-            const std::string prefixUpper =
-                (plusPos == std::string::npos) ? std::string{} : codeUpper.substr(0, plusPos + 1);
-            const std::string bareUpper =
-                (plusPos == std::string::npos) ? codeUpper : codeUpper.substr(plusPos + 1);
-            if (bareUpper.empty() || bareUpper == "WHEELUP" || bareUpper == "WHEELDOWN" || bareUpper == "CLICK") {
-                continue;
-            }
-            if (prefixUpper != reqPrefixUpper) {
-                continue;
-            }
-            if (codeToDirections(bareUpper).empty()) {
-                continue;
-            }
-            out.push_back(ShapeMatchCandidate{mapping.gestureCode, bareUpper});
-        }
-    };
-
-    if (profile) {
-        scanProfile(*profile);
-    }
-    if (fallback && (!profile || profile->name() != "default")) {
-        scanProfile(*fallback);
-    }
-    return out;
+    return collectDirectionShapeMatchCandidates(profile, fallback, requiredPrefix);
 }
 
 ProfileRecognitionHints computeProfileRecognitionHints(
@@ -162,48 +116,7 @@ ProfileRecognitionHints computeProfileRecognitionHints(
     const std::optional<GestureProfile>& fallback,
     const std::string& requiredPrefix,
     bool allowBareFallback = false) {
-    ProfileRecognitionHints hints{};
-    std::unordered_set<std::string> seenCodes;
-    const std::string reqPrefixUpper = toUpperAscii(requiredPrefix);
-
-    auto scanProfile = [&](const GestureProfile& prof) {
-        for (const auto& mapping : prof.getMappings()) {
-            // 正交语义：enabled == false 仅停用本条覆写，不占位阻断 fallback 斜向感知继承；
-            // enabled == true（含 ActionType::None 显式屏蔽）保留斜向扇区识别并占位遮蔽 fallback。
-            if (!mapping.enabled) {
-                continue;
-            }
-            const std::string codeUpper = toUpperAscii(mapping.gestureCode);
-            if (!seenCodes.insert(codeUpper).second) {
-                continue;
-            }
-            std::string_view withoutSuffix;
-            (void)extractStrokeSuffixFromCode(codeUpper, withoutSuffix);
-            const std::string baseUpper(withoutSuffix);
-            const size_t plusPos = baseUpper.rfind('+');
-            const std::string prefixUpper =
-                (plusPos == std::string::npos) ? std::string{} : baseUpper.substr(0, plusPos + 1);
-            const std::string bareUpper =
-                (plusPos == std::string::npos) ? baseUpper : baseUpper.substr(plusPos + 1);
-            if (bareUpper.empty() || bareUpper == "WHEELUP" || bareUpper == "WHEELDOWN" || bareUpper == "CLICK") {
-                continue;
-            }
-            if (prefixUpper != reqPrefixUpper && !(allowBareFallback && prefixUpper.empty())) {
-                continue;
-            }
-            for (Direction d : codeToDirections(bareUpper)) {
-                hints.activeDiagonalMask |= ProfileRecognitionHints::bitForDiagonal(d);
-            }
-        }
-    };
-
-    if (profile) {
-        scanProfile(*profile);
-    }
-    if (fallback && (!profile || profile->name() != "default")) {
-        scanProfile(*fallback);
-    }
-    return hints;
+    return computeEffectiveProfileRecognitionHints(profile, fallback, requiredPrefix, allowBareFallback);
 }
 
 ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
@@ -219,20 +132,68 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
     double dpiScale = 1.0,
     const std::vector<CompiledShapeTemplate>* compiledPrimaryTemplates = nullptr,
     const std::vector<CompiledShapeTemplate>* compiledBareTemplates = nullptr,
-    bool allowBareFallback = false) {
+    bool allowBareFallback = false,
+    const std::vector<CompiledNamedShapeTemplate>* compiledPrimaryNamed = nullptr,
+    const std::vector<CompiledNamedShapeTemplate>* compiledBareNamed = nullptr,
+    const std::vector<CustomGestureShape>* customShapes = nullptr) {
     ResolvedGestureMatch resolved;
+    bool blockedByApp = false;
     if (!bareCode.empty()) {
-        resolved.mapping = lookupGestureMapping(profile, fallback, fullCode, bareCode, allowBareFallback);
+        resolved.mapping = lookupGestureMapping(
+            profile, fallback, fullCode, bareCode, allowBareFallback, &blockedByApp);
         if (resolved.mapping) {
             resolved.matchedCode = resolved.mapping->gestureCode;
+            return resolved;
+        }
+        // 应用显式禁用了该精确手势时立即阻断，既不回退全局，也不允许被形状兜底误触发其他规则
+        if (blockedByApp) {
             return resolved;
         }
     }
 
     const double s = std::clamp(std::isfinite(dpiScale) ? dpiScale : 1.0, 1.0, 4.0);
 
-    // 第 2 级：高速连划起笔微惯性回拉裁噪（如连续关标签时复位未刹住产生极短 L + 长 D + R -> D-R）；
-    // 仅在完整编码未命中时触发，绝不干扰已绑定的完整三段手势（如正 C L-D-R）。
+    // 第 1.5 级：32 点 $1 自由形状轨迹库 (SHAPE:*) 优先匹配（精确方向未绑定时立即命中，支持实时 HUD 同源）
+    if (rawPoints.size() >= 4) {
+        const int namedThreshold = (shapeThresholdPercent >= 100)
+            ? kDefaultNamedShapeMatchThreshold
+            : std::clamp(shapeThresholdPercent - 3, 68, 85);
+        auto tryNamedTemplates = [&](const std::vector<CompiledNamedShapeTemplate>& templates) -> bool {
+            if (templates.empty()) return false;
+            ShapeMatchDiagnostics diag{};
+            const auto best = matchBestNamedShapeTemplate(
+                rawPoints, templates, namedThreshold, minSegDist, &diag, s);
+            if (diag.top1Percent > resolved.shapeDiag.top1Percent) resolved.shapeDiag = diag;
+            if (!best) return false;
+            if (auto mapping = lookupProfileMapping(profile, fallback, best->code)) {
+                resolved.mapping = std::move(mapping);
+                resolved.matchedCode = best->code;
+                resolved.isShapeFallback = true;
+                resolved.shapeSimilarity = best->similarityPercent;
+                resolved.shapeDiag = diag;
+                return true;
+            }
+            return false;
+        };
+        static const std::vector<CustomGestureShape> kEmptyCustomShapes;
+        const auto& customRef = customShapes ? *customShapes : kEmptyCustomShapes;
+        if (compiledPrimaryNamed) {
+            if (tryNamedTemplates(*compiledPrimaryNamed)) return resolved;
+        } else {
+            const auto dynNamed = collectAndCompileNamedShapeTemplates(profile, fallback, requiredPrefix, customRef);
+            if (tryNamedTemplates(dynNamed)) return resolved;
+        }
+        if (allowBareFallback) {
+            if (compiledBareNamed) {
+                if (tryNamedTemplates(*compiledBareNamed)) return resolved;
+            } else {
+                const auto dynBare = collectAndCompileNamedShapeTemplates(profile, fallback, "", customRef);
+                if (tryNamedTemplates(dynBare)) return resolved;
+            }
+        }
+    }
+
+    // 第 2 级：高速连划起笔微惯性回拉裁噪
     if (simplifiedSegments && simplifiedSegments->size() >= 3) {
         const auto& seg0 = (*simplifiedSegments)[0];
         const auto& seg1 = (*simplifiedSegments)[1];
@@ -260,18 +221,14 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
         }
     }
 
-    if (shapeThresholdPercent >= 100 || rawPoints.size() < 2) {
-        return resolved;
-    }
+    if (shapeThresholdPercent >= 100 || rawPoints.size() < 2) return resolved;
 
     auto tryCompiled = [&](const std::vector<CompiledShapeTemplate>& templates) -> bool {
         if (templates.empty()) return false;
         ShapeMatchDiagnostics diag{};
         const auto best = matchBestCompiledGestureShape(
             rawPoints, templates, shapeThresholdPercent, minSegDist, &diag, s);
-        if (diag.top1Percent > resolved.shapeDiag.top1Percent) {
-            resolved.shapeDiag = diag;
-        }
+        if (diag.top1Percent > resolved.shapeDiag.top1Percent) resolved.shapeDiag = diag;
         if (!best) return false;
         if (auto mapping = lookupProfileMapping(profile, fallback, best->code)) {
             resolved.mapping = std::move(mapping);
@@ -289,9 +246,7 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
         if (candidates.empty()) return false;
         ShapeMatchDiagnostics diag{};
         const auto best = matchBestGestureShape(rawPoints, candidates, shapeThresholdPercent, minSegDist, &diag, s);
-        if (diag.top1Percent > resolved.shapeDiag.top1Percent) {
-            resolved.shapeDiag = diag;
-        }
+        if (diag.top1Percent > resolved.shapeDiag.top1Percent) resolved.shapeDiag = diag;
         if (!best) return false;
         if (auto mapping = lookupProfileMapping(profile, fallback, best->code)) {
             resolved.mapping = std::move(mapping);
@@ -305,20 +260,14 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
     };
 
     if (compiledPrimaryTemplates) {
-        if (tryCompiled(*compiledPrimaryTemplates)) {
-            return resolved;
-        }
+        if (tryCompiled(*compiledPrimaryTemplates)) return resolved;
     } else if (tryPrefix(requiredPrefix)) {
         return resolved;
     }
 
-    // 仅在显式单键替代模式 (allowBareFallback == true) 下才允许裸方向形状模板兜底，杜绝中键/侧键/左键跨键串台
     if (allowBareFallback) {
-        if (compiledBareTemplates) {
-            tryCompiled(*compiledBareTemplates);
-        } else {
-            tryPrefix("");
-        }
+        if (compiledBareTemplates) tryCompiled(*compiledBareTemplates);
+        else tryPrefix("");
     }
     return resolved;
 }
@@ -492,8 +441,7 @@ std::optional<GestureMapping> lookupExactEdgeClickMapping(
     const std::optional<GestureProfile>& profile,
     const std::optional<GestureProfile>& fallback,
     const std::string& fullCode) {
-    // 与 lookupProfileMapping 保持 100% 一致的正交继承语义：
-    // enabled == true（含 ActionType::None）遮蔽全局；enabled == false 恢复继承 default。
+    // 统一走 Aitiy 分层覆盖单一事实源：应用显式启用覆写、应用显式禁用阻断不回退、未定义继承全局。
     return lookupProfileMapping(profile, fallback, fullCode);
 }
 
@@ -1422,6 +1370,8 @@ void GestureEngine::clearTrackingSessionFieldsLocked() {
     m_compiledHasBareFallback = false;
     m_compiledPrimaryShapes.clear();
     m_compiledBareShapes.clear();
+    m_compiledPrimaryNamedShapes.clear();
+    m_compiledBareNamedShapes.clear();
     m_profileResolvedLocally = false;
     m_gestureStartWindow = nullptr;
     m_previousForeground = nullptr;
@@ -2178,54 +2128,99 @@ GestureEngine::TestRecognizeResult GestureEngine::testRecognizeCode(
     const std::string& code,
     const std::string& profileId) const {
     TestRecognizeResult res;
-    if (code.empty()) {
-        return res;
-    }
+    if (code.empty()) return res;
     const std::string resolvedProfileId =
         (profileId.empty() || profileId == "global") ? std::string("default") : profileId;
     const auto active = getProfile(resolvedProfileId);
     const auto fallback = getProfile("default");
+    const auto eff = resolveEffectiveMapping(active, fallback, code);
+    if (!eff.mapping) return res;
 
-    auto fillFromMapping = [&](const GestureMapping& mapping, const std::string& profName) {
-        res.profileName = profName;
-        res.actionName = gestureActionDisplayName(mapping.action);
-        res.actionType = static_cast<int>(mapping.action.type);
-        if (!mapping.enabled) {
-            res.matched = false;
-            res.isDisabled = true;
-        } else if (mapping.action.type == ActionType::None) {
-            res.matched = true;
-            res.isDisabled = true;
-        } else {
-            res.matched = true;
-            res.isDisabled = false;
-        }
-    };
-
-    if (active) {
-        if (const auto m = active->findMapping(code)) {
-            if (m->enabled) {
-                fillFromMapping(*m, active->name());
-                return res;
-            }
-            // 正交语义：专属 Profile 中 enabled == false 时允许继续回退继承 default 全局配置
-            if (active->name() != "default" && fallback) {
-                if (const auto fb = fallback->findMapping(code); fb && fb->enabled) {
-                    fillFromMapping(*fb, fallback->name());
-                    return res;
-                }
-            }
-            fillFromMapping(*m, active->name());
-            return res;
-        }
-    }
-    if (fallback && (!active || active->name() != "default")) {
-        if (const auto fb = fallback->findMapping(code)) {
-            fillFromMapping(*fb, fallback->name());
-            return res;
-        }
+    res.profileName = eff.sourceProfileName;
+    res.actionName = gestureActionDisplayName(eff.mapping->action);
+    res.actionType = static_cast<int>(eff.mapping->action.type);
+    if (eff.isDisabled()) {
+        res.matched = false;
+        res.isDisabled = true;
+    } else if (eff.mapping->action.type == ActionType::None) {
+        res.matched = true;
+        res.isDisabled = true;
+    } else {
+        res.matched = true;
+        res.isDisabled = false;
     }
     return res;
+}
+
+std::vector<CustomGestureShape> GestureEngine::getCustomShapes() const {
+    std::shared_lock lock(m_profileMutex);
+    return m_customShapes;
+}
+
+std::optional<CustomGestureShape> GestureEngine::saveCustomShape(
+    const std::string& name,
+    const std::vector<ShapeSamplePoint>& rawPoints,
+    const std::string& idOverride,
+    bool persist) {
+    auto norm32 = normalizeRawPointsTo32Vector(rawPoints);
+    if (norm32.size() != kGestureShapeSampleCount) return std::nullopt;
+
+    std::string trimmedName = name;
+    while (!trimmedName.empty() && std::isspace(static_cast<unsigned char>(trimmedName.front()))) trimmedName.erase(trimmedName.begin());
+    while (!trimmedName.empty() && std::isspace(static_cast<unsigned char>(trimmedName.back()))) trimmedName.pop_back();
+    if (trimmedName.empty()) return std::nullopt;
+    if (trimmedName.size() > 64) trimmedName.resize(64);
+
+    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    std::string id = sanitizeCustomShapeId(idOverride);
+    if (id.empty()) {
+        id = "custom_" + std::to_string(nowMs);
+    }
+
+    CustomGestureShape shape{id, trimmedName, std::move(norm32), nowMs};
+    std::vector<CustomGestureShape> previous;
+    {
+        std::unique_lock lock(m_profileMutex);
+        previous = m_customShapes;
+        auto it = std::find_if(m_customShapes.begin(), m_customShapes.end(),
+                               [&](const CustomGestureShape& item) { return item.id == shape.id; });
+        if (it != m_customShapes.end()) {
+            *it = shape;
+        } else {
+            if (m_customShapes.size() >= kMaxCustomGestureShapes) return std::nullopt;
+            m_customShapes.push_back(shape);
+        }
+    }
+    if (persist && !saveToConfig()) {
+        std::unique_lock lock(m_profileMutex);
+        m_customShapes = std::move(previous);
+        return std::nullopt;
+    }
+    LOG_INFO("Saved custom gesture shape: id={}, name={}", shape.id, shape.name);
+    return shape;
+}
+
+bool GestureEngine::deleteCustomShape(const std::string& shapeId, bool persist) {
+    const std::string normId = sanitizeCustomShapeId(shapeId);
+    if (normId.empty()) return false;
+    std::vector<CustomGestureShape> previous;
+    bool removed = false;
+    {
+        std::unique_lock lock(m_profileMutex);
+        previous = m_customShapes;
+        const auto oldSize = m_customShapes.size();
+        std::erase_if(m_customShapes, [&](const CustomGestureShape& item) { return item.id == normId; });
+        removed = (m_customShapes.size() != oldSize);
+    }
+    if (!removed) return false;
+    if (persist && !saveToConfig()) {
+        std::unique_lock lock(m_profileMutex);
+        m_customShapes = std::move(previous);
+        return false;
+    }
+    LOG_INFO("Deleted custom gesture shape: id={}", normId);
+    return true;
 }
 
 void GestureEngine::setProfile(const std::string& name, const GestureProfile& profile) {
@@ -2989,7 +2984,7 @@ bool GestureEngine::handleStrokeSuffixLocked(const MouseEvent& event) {
          action.builtinCmd == BuiltinCommand::AppVolumeUp || action.builtinCmd == BuiltinCommand::AppVolumeDown ||
          action.builtinCmd == BuiltinCommand::AppVolumeMute || action.builtinCmd == BuiltinCommand::DisableGesturesForCurrentApp);
     const bool isScreenCaptureCmd = action.type == ActionType::BuiltinCommand &&
-        (action.builtinCmd == BuiltinCommand::TakeScreenshot || action.builtinCmd == BuiltinCommand::StartRecording);
+        isScreenCaptureBuiltinCommand(action.builtinCmd);
     if (hasOverlayVisuals()) {
         auto& trail = GestureTrailOverlay::instance();
         if (isScreenCaptureCmd) {
@@ -3454,15 +3449,21 @@ void GestureEngine::syncRecognizerHintsAndShapeCacheLocked(
         computeProfileRecognitionHints(activeProfile, fallbackProfile, requiredPrefix, allowBareFallback);
     m_recognizer.updateProfileHints(hints);
 
+    const auto customShapesSnap = getCustomShapes();
     m_compiledShapePrefix = requiredPrefix;
     m_compiledPrimaryShapes = compileGestureShapeTemplates(
         collectShapeMatchCandidates(activeProfile, fallbackProfile, requiredPrefix));
+    m_compiledPrimaryNamedShapes = collectAndCompileNamedShapeTemplates(
+        activeProfile, fallbackProfile, requiredPrefix, customShapesSnap);
     m_compiledHasBareFallback = allowBareFallback;
     if (m_compiledHasBareFallback) {
         m_compiledBareShapes = compileGestureShapeTemplates(
             collectShapeMatchCandidates(activeProfile, fallbackProfile, ""));
+        m_compiledBareNamedShapes = collectAndCompileNamedShapeTemplates(
+            activeProfile, fallbackProfile, "", customShapesSnap);
     } else {
         m_compiledBareShapes.clear();
+        m_compiledBareNamedShapes.clear();
     }
     m_compiledShapeReady = true;
 }
@@ -3783,8 +3784,11 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
     } else {
         std::string bareCode = m_cachedLiveEval.code;
         const int shapeThreshold = m_shapeMatchThreshold.load(std::memory_order_relaxed);
+        const bool hasNamedShapeTemplates = m_compiledShapeReady &&
+            (!m_compiledPrimaryNamedShapes.empty() ||
+             (m_compiledHasBareFallback && !m_compiledBareNamedShapes.empty()));
         const bool shouldReevaluateShape =
-            needEval && shapeThreshold < 100 && m_recognizer.points().size() >= 2;
+            needEval && (shapeThreshold < 100 || hasNamedShapeTemplates) && m_recognizer.points().size() >= 2;
         if (bareCode != m_lastLiveCode || shouldReevaluateShape || profileJustResolved) {
             const bool codeChanged = (bareCode != m_lastLiveCode);
             m_lastLiveCode = bareCode;
@@ -3794,18 +3798,15 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
 
             std::string liveLabel;
             ResolvedGestureMatch resolved;
-            if (!dirs.empty() || (shapeThreshold < 100 && m_recognizer.points().size() >= 2)) {
+            if (!dirs.empty() || ((shapeThreshold < 100 || hasNamedShapeTemplates) && m_recognizer.points().size() >= 2)) {
                 const std::string requiredPrefix = formatFullGestureCode(
                     m_gestureEdgeZone, m_gestureModifiers, m_activeTriggerDown, "");
                 const std::string fullCode = requiredPrefix + bareCode;
-                const auto* primaryTemplates =
-                    (m_compiledShapeReady && m_compiledShapePrefix == requiredPrefix)
-                        ? &m_compiledPrimaryShapes
-                        : nullptr;
-                const auto* bareTemplates =
-                    (primaryTemplates && m_compiledHasBareFallback)
-                        ? &m_compiledBareShapes
-                        : nullptr;
+                const bool cacheAligned = (m_compiledShapeReady && m_compiledShapePrefix == requiredPrefix);
+                const auto* primaryTemplates = cacheAligned ? &m_compiledPrimaryShapes : nullptr;
+                const auto* bareTemplates = (cacheAligned && m_compiledHasBareFallback) ? &m_compiledBareShapes : nullptr;
+                const auto* primaryNamed = cacheAligned ? &m_compiledPrimaryNamedShapes : nullptr;
+                const auto* bareNamed = (cacheAligned && m_compiledHasBareFallback) ? &m_compiledBareNamedShapes : nullptr;
                 const bool liveBareFallback = shouldAllowBareRightFallback(
                     m_activeProfile, m_fallbackProfile, requiredPrefix);
                 resolved = resolveGestureMappingWithShapeFallback(
@@ -3816,7 +3817,9 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                     m_trackingDpiScale,
                     primaryTemplates,
                     bareTemplates,
-                    liveBareFallback);
+                    liveBareFallback,
+                    primaryNamed,
+                    bareNamed);
 
                 // B5.3: 仅精确方向命中允许触发 instantExecute（禁止对形状模糊兜底、首段裁噪或 ActionType::None 中途抢跑执行）
                 if (resolved.mapping && !resolved.isShapeFallback && !resolved.isLeadingInertiaTrim &&
@@ -3869,7 +3872,9 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                         m_trackingDpiScale,
                         &m_compiledPrimaryShapes,
                         m_compiledHasBareFallback ? &m_compiledBareShapes : nullptr,
-                        refreshedBareFallback);
+                        refreshedBareFallback,
+                        &m_compiledPrimaryNamedShapes,
+                        m_compiledHasBareFallback ? &m_compiledBareNamedShapes : nullptr);
                 }
 
                 if (resolved.mapping) {
@@ -3924,8 +3929,7 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                          bareCode, resolved.mapping->action.name);
                 const bool isInstantScreenCaptureCmd =
                     resolved.mapping->action.type == ActionType::BuiltinCommand &&
-                    (resolved.mapping->action.builtinCmd == BuiltinCommand::TakeScreenshot ||
-                     resolved.mapping->action.builtinCmd == BuiltinCommand::StartRecording);
+                    isScreenCaptureBuiltinCommand(resolved.mapping->action.builtinCmd);
                 if (showOverlay && m_trailOverlayActivated) {
                     if (isInstantScreenCaptureCmd) {
                         trail.hideImmediateAndSync(80);
@@ -4073,6 +4077,8 @@ void GestureEngine::endTracking(const MouseEvent& event) {
     const bool compiledHasBareSnap = m_compiledHasBareFallback;
     std::vector<CompiledShapeTemplate> compiledPrimarySnap = std::move(m_compiledPrimaryShapes);
     std::vector<CompiledShapeTemplate> compiledBareSnap = std::move(m_compiledBareShapes);
+    std::vector<CompiledNamedShapeTemplate> compiledPrimaryNamedSnap = std::move(m_compiledPrimaryNamedShapes);
+    std::vector<CompiledNamedShapeTemplate> compiledBareNamedSnap = std::move(m_compiledBareNamedShapes);
 
     clearTrackingSessionFields();
 
@@ -4124,8 +4130,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
 
                     const bool isScreenCaptureClickCmd =
                         action.type == ActionType::BuiltinCommand &&
-                        (action.builtinCmd == BuiltinCommand::TakeScreenshot ||
-                         action.builtinCmd == BuiltinCommand::StartRecording);
+                        isScreenCaptureBuiltinCommand(action.builtinCmd);
 
                     if (hasOverlayVisuals()) {
                         auto& trail = GestureTrailOverlay::instance();
@@ -4175,9 +4180,11 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         return;
     }
 
+    const bool hasCompiledNamedShapes = hasCompiledSnap &&
+        (!compiledPrimaryNamedSnap.empty() || (compiledHasBareSnap && !compiledBareNamedSnap.empty()));
     const bool allowShapeOnlyFallback =
         !hasValidResult && exceededThreshold && !scribbleCanceled &&
-        shapeThreshold < 100 && rawPointsSnap.size() >= 2;
+        (shapeThreshold < 100 || hasCompiledNamedShapes) && rawPointsSnap.size() >= 2;
 
     if (!hasValidResult && !allowShapeOnlyFallback) {
         m_state = GestureState::Idle;
@@ -4214,6 +4221,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
     }
 
     const bool finalBareFallback = shouldAllowBareRightFallback(profile, fallback, requiredPrefix);
+    const auto customShapesSnap = getCustomShapes();
     const ResolvedGestureMatch resolved = resolveGestureMappingWithShapeFallback(
         profile, fallback, fullCode, bareCode, requiredPrefix,
         hasValidResult ? result->rawPoints : rawPointsSnap,
@@ -4222,7 +4230,10 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         trackingDpiScaleSnap,
         hasCompiledSnap ? &compiledPrimarySnap : nullptr,
         (hasCompiledSnap && compiledHasBareSnap) ? &compiledBareSnap : nullptr,
-        finalBareFallback);
+        finalBareFallback,
+        hasCompiledSnap ? &compiledPrimaryNamedSnap : nullptr,
+        (hasCompiledSnap && compiledHasBareSnap) ? &compiledBareNamedSnap : nullptr,
+        &customShapesSnap);
 
     if (resolved.mapping) {
         const GestureAction& action = resolved.mapping->action;
@@ -4263,8 +4274,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
 
         const bool isScreenCaptureCmd =
             action.type == ActionType::BuiltinCommand &&
-            (action.builtinCmd == BuiltinCommand::TakeScreenshot ||
-             action.builtinCmd == BuiltinCommand::StartRecording);
+            isScreenCaptureBuiltinCommand(action.builtinCmd);
 
         // B5.4: silentToast 为真或命令自带原生实时 OSD（如亮度/当前应用音量）时静默淡出轨迹；
         // 对截图/录屏类命令，必须跳过淡出动画并执行同步清屏 + DwmFlush 屏障，彻底根绝轨迹残影被截入底图。
@@ -4965,11 +4975,17 @@ void GestureEngine::loadFromConfig() {
             }
         }
     }
-    if (!config.get<bool>("/gesture/edgeBrightnessPresetV1Migrated", false)) {
+    auto persistMigratedProfiles = [&]() {
+        if (!hadSavedProfiles) return;
+        nlohmann::json updatedProfiles = nlohmann::json::array();
+        for (const auto& [_, prof] : loadedProfiles) updatedProfiles.push_back(prof.toJson());
+        config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
+    };
+    auto injectDefaultPresets = [&](std::initializer_list<const char*> codes) -> bool {
         bool injected = false;
         if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
             const GestureProfile freshDefault = GestureProfile::createDefaultGlobal();
-            for (const char* code : {"LeftEdge+WheelUp", "LeftEdge+WheelDown"}) {
+            for (const char* code : codes) {
                 if (!itDef->second.hasGesture(code)) {
                     if (auto preset = freshDefault.findMapping(code)) {
                         preset->enabled = true;
@@ -4979,65 +4995,23 @@ void GestureEngine::loadFromConfig() {
                 }
             }
         }
+        return injected;
+    };
+    if (!config.get<bool>("/gesture/edgeBrightnessPresetV1Migrated", false)) {
+        const bool injected = injectDefaultPresets({"LeftEdge+WheelUp", "LeftEdge+WheelDown"});
         config.set<bool>("/gesture/edgeBrightnessPresetV1Migrated", true);
-        if (injected && hadSavedProfiles) {
-            nlohmann::json updatedProfiles = nlohmann::json::array();
-            for (const auto& [_, prof] : loadedProfiles) {
-                updatedProfiles.push_back(prof.toJson());
-            }
-            config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
-        }
+        if (injected) persistMigratedProfiles();
     }
-    // 一次性无损补入右边缘当前应用音量预置（默认开启即用，尊重老用户已有自定义且删除后绝不复活）
     if (!config.get<bool>("/gesture/edgeAppVolumePresetV1Migrated", false)) {
-        bool injectedAppVol = false;
-        if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
-            const GestureProfile freshDefault = GestureProfile::createDefaultGlobal();
-            for (const char* code : {"RightEdge+WheelUp", "RightEdge+WheelDown", "RightEdge+L"}) {
-                if (!itDef->second.hasGesture(code)) {
-                    if (auto preset = freshDefault.findMapping(code)) {
-                        preset->enabled = true;
-                        itDef->second.addMapping(*preset);
-                        injectedAppVol = true;
-                    }
-                }
-            }
-        }
+        const bool injected = injectDefaultPresets({"RightEdge+WheelUp", "RightEdge+WheelDown", "RightEdge+L"});
         config.set<bool>("/gesture/edgeAppVolumePresetV1Migrated", true);
-        if (injectedAppVol && hadSavedProfiles) {
-            nlohmann::json updatedProfiles = nlohmann::json::array();
-            for (const auto& [_, prof] : loadedProfiles) {
-                updatedProfiles.push_back(prof.toJson());
-            }
-            config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
-        }
+        if (injected) persistMigratedProfiles();
     }
-    // 一次性无损补入 3 条常用双键摇杆预置（默认开启即用，尊重老用户已有自定义且删除后绝不复活）
     if (!config.get<bool>("/gesture/rockerPresetsV1Migrated", false)) {
-        bool injectedRocker = false;
-        if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
-            const GestureProfile freshDefault = GestureProfile::createDefaultGlobal();
-            for (const char* code : {kRockerCodeRightLeft, kRockerCodeLeftRight, kRockerCodeRightMiddle}) {
-                if (!itDef->second.hasGesture(code)) {
-                    if (auto preset = freshDefault.findMapping(code)) {
-                        preset->enabled = true;
-                        itDef->second.addMapping(*preset);
-                        injectedRocker = true;
-                    }
-                }
-            }
-        }
+        const bool injected = injectDefaultPresets({kRockerCodeRightLeft, kRockerCodeLeftRight, kRockerCodeRightMiddle});
         config.set<bool>("/gesture/rockerPresetsV1Migrated", true);
-        if (injectedRocker && hadSavedProfiles) {
-            nlohmann::json updatedProfiles = nlohmann::json::array();
-            for (const auto& [_, prof] : loadedProfiles) {
-                updatedProfiles.push_back(prof.toJson());
-            }
-            config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
-        }
+        if (injected) persistMigratedProfiles();
     }
-    // 一次性平滑迁移：老版本默认未对 special_taskbar 禁用右键触发，导致 Win10/11 任务栏程序控制菜单无法右键弹出；
-    // 仅在 special_taskbar 未显式设为 Enabled 时自动设为 Disabled，100% 尊重用户后续在设置页的手动启用。
     if (!config.get<bool>("/gesture/taskbarRightClickPassthroughV1Migrated", false)) {
         bool migratedTaskbar = false;
         if (auto itTaskbar = loadedProfiles.find("special_taskbar"); itTaskbar != loadedProfiles.end()) {
@@ -5047,62 +5021,23 @@ void GestureEngine::loadFromConfig() {
             }
         }
         config.set<bool>("/gesture/taskbarRightClickPassthroughV1Migrated", true);
-        if (migratedTaskbar && hadSavedProfiles) {
-            nlohmann::json updatedProfiles = nlohmann::json::array();
-            for (const auto& [_, prof] : loadedProfiles) {
-                updatedProfiles.push_back(prof.toJson());
-            }
-            config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
-        }
+        if (migratedTaskbar) persistMigratedProfiles();
     }
-    // 一次性无损补入默认划词翻译手势 (L-R-D 象形 T -> BuiltinCommand::QuickTranslate)：
-    // 仅在老用户默认全局 Profile 尚未占用 "L-R-D" 时注入，100% 尊重已有自定义映射。
     if (!config.get<bool>("/gesture/quickTranslateDefaultV1Migrated", false)) {
-        bool injectedTranslate = false;
-        if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
-            if (!itDef->second.hasGesture("L-R-D")) {
-                const GestureProfile freshDefault = GestureProfile::createDefaultGlobal();
-                if (auto preset = freshDefault.findMapping("L-R-D")) {
-                    itDef->second.addMapping(*preset);
-                    injectedTranslate = true;
-                }
-            }
-        }
+        const bool injected = injectDefaultPresets({"L-R-D"});
         config.set<bool>("/gesture/quickTranslateDefaultV1Migrated", true);
-        if (injectedTranslate && hadSavedProfiles) {
-            nlohmann::json updatedProfiles = nlohmann::json::array();
-            for (const auto& [_, prof] : loadedProfiles) {
-                updatedProfiles.push_back(prof.toJson());
-            }
-            config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
-        }
+        if (injected) persistMigratedProfiles();
     }
-    // 一次性无损补入 16 条 v1.7.0 黄金进阶手势预置（WG 末端组合 / 左中摇杆 / 顶底边滚轮 / 中键十字媒体，
-    // 全部默认开启即用），并将首屏代表手势顺滑提至前排让老用户升级后第一眼即可发现，用户删除后绝不复活。
     if (!config.get<bool>("/gesture/goldenPresetsV170Migrated", false)) {
-        bool migratedGolden = false;
-        if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
-            const GestureProfile freshDefault = GestureProfile::createDefaultGlobal();
-            static constexpr const char* kGoldenCodes[] = {
-                "U+WheelUp", "U+WheelDown", "U+MClick",
-                "L+LClick", "R+LClick", "U+LClick", "D+LClick",
-                "R+WheelUp", "R+WheelDown",
-                "LButton+MClick",
-                "BottomEdge+WheelUp", "BottomEdge+WheelDown",
-                "TopEdge+WheelUp", "TopEdge+WheelDown",
-                "Middle+U", "Middle+D"
-            };
-            for (const char* code : kGoldenCodes) {
-                if (!itDef->second.hasGesture(code)) {
-                    if (auto preset = freshDefault.findMapping(code)) {
-                        preset->enabled = true;
-                        itDef->second.addMapping(*preset);
-                        migratedGolden = true;
-                    }
-                }
-            }
-            if (hadSavedProfiles && migratedGolden) {
-                // 首屏黄金橱窗排序：保留基础 4 条置顶，紧跟代表性 WG 末端组合 / 4 摇杆 / 顶底边滚轮 / 中键媒体
+        const bool migratedGolden = injectDefaultPresets({
+            "U+WheelUp", "U+WheelDown", "U+MClick",
+            "L+LClick", "R+LClick", "U+LClick", "D+LClick",
+            "R+WheelUp", "R+WheelDown", "LButton+MClick",
+            "BottomEdge+WheelUp", "BottomEdge+WheelDown",
+            "TopEdge+WheelUp", "TopEdge+WheelDown", "Middle+U", "Middle+D"
+        });
+        if (hadSavedProfiles && migratedGolden) {
+            if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
                 itDef->second.reorderMappings({
                     "L", "R", "WheelUp", "WheelDown",
                     "U+WheelUp", "U+WheelDown", "L+LClick", "R+LClick",
@@ -5114,16 +5049,28 @@ void GestureEngine::loadFromConfig() {
             }
         }
         config.set<bool>("/gesture/goldenPresetsV170Migrated", true);
-        if (migratedGolden && hadSavedProfiles) {
-            nlohmann::json updatedProfiles = nlohmann::json::array();
-            for (const auto& [_, prof] : loadedProfiles) updatedProfiles.push_back(prof.toJson());
-            config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
+        if (migratedGolden) persistMigratedProfiles();
+    }
+
+    // 加载用户自定义自由形状 (/gesture/customShapes)
+    std::vector<CustomGestureShape> loadedShapes;
+    auto customShapesJson = config.get<nlohmann::json>("/gesture/customShapes");
+    if (customShapesJson.is_array()) {
+        std::unordered_set<std::string> seenIds;
+        for (const auto& item : customShapesJson) {
+            if (loadedShapes.size() >= kMaxCustomGestureShapes) break;
+            if (auto parsed = customGestureShapeFromJson(item)) {
+                if (seenIds.insert(parsed->id).second) {
+                    loadedShapes.push_back(std::move(*parsed));
+                }
+            }
         }
     }
     const auto loadedCount = loadedProfiles.size();
     {
         std::unique_lock lock(m_profileMutex);
         m_profiles = std::move(loadedProfiles);
+        m_customShapes = std::move(loadedShapes);
     }
     syncTriggerMask();
     LOG_INFO("从配置加载手势配置集, 数量={}", loadedCount);
@@ -5147,13 +5094,20 @@ bool GestureEngine::saveToConfig() {
     auto& config = tools3000::core::ConfigManager::instance();
     const auto recCfg = recognizerConfig();
 
-    // 保存 Profile
+    // 保存 Profile 与自定义自由形状
     auto profiles = getProfiles();
     nlohmann::json profilesJson = nlohmann::json::array();
     for (const auto& profile : profiles) profilesJson.push_back(profile.toJson());
+    auto customShapes = getCustomShapes();
+    nlohmann::json customShapesJson = nlohmann::json::array();
+    for (const auto& shape : customShapes) customShapesJson.push_back(customGestureShapeToJson(shape));
+    // RFC 7396 语义安全（Issue #416 审计）：profiles / customShapes / scopeRules 均为 JSON 数组
+    // （RFC 7396 对数组执行整数组原子替换，删除配置集/触发态键/作用域规则不会幽灵复活），其余全部为固定标量，
+    // 外层 mergePatch 仅用于保留 /gesture/hotCorners 等同级兄弟节。
     const bool saved = config.mergePatch({
         {"gesture", {
             {"profiles", profilesJson},
+            {"customShapes", customShapesJson},
             {"scopeRules", m_scopeRules.toJson()},
             {"paused", false},
             {"enabled", m_enabled.load(std::memory_order_acquire)},

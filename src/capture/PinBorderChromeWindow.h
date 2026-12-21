@@ -44,10 +44,42 @@ enum class PinBorderStyle : int {
     VividGlow = 1,
     /// 纯立体阴影：全态零彩色边，仅呈现干净的 360° 悬浮光学柔影，极简耐看
     ShadowOnly = 2,
+    /// 纯净无边框：0px 描边、0px 外发光，适合多贴图无缝拼接与纯像素对齐（Issue #417）
+    None = 3,
 };
 
 [[nodiscard]] PinBorderStyle parsePinBorderStyle(std::string_view raw) noexcept;
 [[nodiscard]] const char* pinBorderStyleToString(PinBorderStyle style) noexcept;
+
+/// 单张贴图边框与阴影显示状态对（供纯净无边框一键切换与单元测试共用 SSOT）
+struct PinBorderVisualFlags {
+    bool showBorder = true;
+    bool showShadow = true;
+
+    [[nodiscard]] constexpr bool isBorderlessPure(
+        PinBorderStyle globalStyle = PinBorderStyle::SoftGlow) const noexcept {
+        const bool effectiveBorder = showBorder && (globalStyle != PinBorderStyle::None);
+        return !effectiveBorder && !showShadow;
+    }
+};
+
+/// 计算按 B 键或点击「纯净无边框（无边无影）」后的目标状态：
+/// - 若当前仍有边框或阴影 -> 一键同时关边+关影进入纯净无边框；
+/// - 若已纯无边无影 -> 一键恢复全局默认边+影（若全局默认本身亦双关，则至少恢复柔影/边框确保双向可感知）。
+[[nodiscard]] constexpr PinBorderVisualFlags togglePinBorderlessPureState(
+    PinBorderVisualFlags current,
+    PinBorderStyle globalStyle,
+    bool defaultBorder,
+    bool defaultShadow) noexcept {
+    if (!current.isBorderlessPure(globalStyle)) {
+        return PinBorderVisualFlags{false, false};
+    }
+    const bool effDefBorder = defaultBorder && (globalStyle != PinBorderStyle::None);
+    if (effDefBorder || defaultShadow) {
+        return PinBorderVisualFlags{effDefBorder, defaultShadow};
+    }
+    return PinBorderVisualFlags{globalStyle != PinBorderStyle::None, true};
+}
 
 struct PinBorderChromeRequest {
     HWND ownerHwnd = nullptr;

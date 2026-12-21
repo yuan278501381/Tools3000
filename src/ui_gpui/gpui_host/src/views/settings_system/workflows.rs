@@ -31,10 +31,14 @@ fn wf_safe_icon_name(raw: &str) -> &'static str {
         "file-text" => "file-text",
         "folder" => "folder",
         "code" => "code",
+        "code-2" => "code-2",
         "link" => "link",
         "search" => "search",
         "pin" => "pin",
         "type" => "type",
+        "download" => "download",
+        "terminal" => "terminal",
+        "crosshair" => "crosshair",
         _ => "zap",
     }
 }
@@ -138,6 +142,9 @@ fn wf_scene_tag_meta(scene_tag: &str) -> (&'static str, String) {
 
 /// 为不同文本动作流生成最贴切的逼真默认试跑样本（支持 `\n` 转义直观展示与编辑）
 fn wf_default_sample_for_steps(steps: &[String]) -> &'static str {
+    if let Some(script_sample) = super::workflows_script::wf_script_default_sample(steps) {
+        return script_sample;
+    }
     if steps.iter().any(|s| s == "extract_urls") {
         "Release notes: https://github.com/yuan278501381/tools3000 and docs https://tools3000.dev/guide"
     } else if steps.iter().any(|s| s == "base64_decode") {
@@ -179,6 +186,9 @@ fn wf_expand_sample_escapes(raw: &str) -> String {
 
 /// 动作流沙盒试跑错误码的人话友好映射
 fn wf_friendly_dry_run_error(err: &str) -> String {
+    if let Some(msg) = super::workflows_script::wf_script_friendly_error(err) {
+        return msg;
+    }
     match err.trim() {
         "no_urls_found" => i18n::t_or_str(
             "workflows.sandbox_err_no_urls",
@@ -256,6 +266,41 @@ fn wf_offline_dry_run_preview(steps: &[String], input: &str) -> Result<String, S
             }
             "to_uppercase" => cur = cur.to_ascii_uppercase(),
             "to_lowercase" => cur = cur.to_ascii_lowercase(),
+            "dedupe_lines" => {
+                let mut seen = HashSet::new();
+                let norm = cur.replace("\r\n", "\n").replace('\r', "\n");
+                let lines: Vec<&str> = norm
+                    .split('\n')
+                    .filter(|l| seen.insert((*l).to_string()))
+                    .collect();
+                cur = lines.join("\n");
+            }
+            "sort_lines" => {
+                let norm = cur.replace("\r\n", "\n").replace('\r', "\n");
+                let mut lines: Vec<&str> = norm.split('\n').collect();
+                lines.sort();
+                cur = lines.join("\n");
+            }
+            "json_format" => {
+                let parsed: Value = serde_json::from_str(&cur).map_err(|_| {
+                    i18n::t_or_str(
+                        "workflows.sandbox_err_invalid_json",
+                        "示例文本不是有效的 JSON 格式",
+                        "Sample text is not valid JSON",
+                    )
+                })?;
+                cur = serde_json::to_string_pretty(&parsed).unwrap_or(cur);
+            }
+            "json_minify" => {
+                let parsed: Value = serde_json::from_str(&cur).map_err(|_| {
+                    i18n::t_or_str(
+                        "workflows.sandbox_err_invalid_json",
+                        "示例文本不是有效的 JSON 格式",
+                        "Sample text is not valid JSON",
+                    )
+                })?;
+                cur = serde_json::to_string(&parsed).unwrap_or(cur);
+            }
             "extract_urls" => {
                 let urls: Vec<&str> = cur
                     .split_whitespace()
@@ -274,7 +319,11 @@ fn wf_offline_dry_run_preview(steps: &[String], input: &str) -> Result<String, S
                     "Translation steps require running inside Tools3000.exe",
                 ));
             }
-            _ => {}
+            other => {
+                if let Some(res) = super::workflows_script::wf_offline_script_or_case_step(other, &cur) {
+                    cur = res?;
+                }
+            }
         }
     }
     Ok(cur)
@@ -351,35 +400,19 @@ fn fallback_builtin_workflows() -> Vec<Value> {
     ]
 }
 
-fn workflow_token_zh(tok: &str) -> String {
+pub(super) fn workflow_token_zh(tok: &str) -> String {
+    if let Some(lbl) = super::workflows_picker::workflow_token_label(tok) {
+        return lbl;
+    }
+    if let Some(lbl) = super::workflows_script::wf_script_token_label(tok) {
+        return lbl;
+    }
     match tok {
         "selected_text" => i18n::t_or_str("workflows.tok_selected_text", "选中文字", "Selected Text"),
         "selected_files" => i18n::t_or_str("workflows.tok_selected_files", "选中文件", "Selected Files"),
         "clipboard" => i18n::t_or_str("workflows.tok_clipboard", "剪贴板", "Clipboard"),
         "region_capture" => i18n::t_or_str("workflows.tok_region_capture", "框选屏幕", "Screen Region"),
         "smart_auto" => i18n::t_or_str("workflows.tok_smart_auto", "智能识别", "Smart Auto"),
-        "trim_text" => i18n::t_or_str("workflows.tok_trim_text", "去首尾空格", "Trim Spaces"),
-        "clean_newlines" => i18n::t_or_str("workflows.tok_clean_newlines", "去乱换行", "Clean Wraps"),
-        "normalize_spaces" => i18n::t_or_str("workflows.tok_normalize_spaces", "合并多余空格", "Normalize Spaces"),
-        "to_uppercase" => i18n::t_or_str("workflows.tok_to_uppercase", "转大写", "UPPERCASE"),
-        "to_lowercase" => i18n::t_or_str("workflows.tok_to_lowercase", "转小写", "lowercase"),
-        "url_encode" => i18n::t_or_str("workflows.tok_url_encode", "URL 编码", "URL Encode"),
-        "url_decode" => i18n::t_or_str("workflows.tok_url_decode", "URL 解码", "URL Decode"),
-        "base64_encode" => i18n::t_or_str("workflows.tok_base64_encode", "Base64 编码", "Base64 Encode"),
-        "base64_decode" => i18n::t_or_str("workflows.tok_base64_decode", "Base64 解码", "Base64 Decode"),
-        "extract_urls" => i18n::t_or_str("workflows.tok_extract_urls", "提取网址", "Extract URLs"),
-        "ocr" => i18n::t_or_str("workflows.tok_ocr", "离线识字", "Offline OCR"),
-        "zh_convert" => i18n::t_or_str("workflows.tok_zh_convert", "简繁互转", "Simp/Trad"),
-        "zh_to_traditional" => i18n::t_or_str("workflows.tok_zh_to_trad", "简体转繁", "To Traditional"),
-        "zh_to_simplified" => i18n::t_or_str("workflows.tok_zh_to_simp", "繁体转简", "To Simplified"),
-        "translate" => i18n::t_or_str("workflows.tok_translate", "智能翻译", "Translate"),
-        "replace_inplace" => i18n::t_or_str("workflows.tok_replace_inplace", "原位替换", "Replace In-Place"),
-        "popup_translate" => i18n::t_or_str("workflows.tok_popup_translate", "弹出译文卡", "Translate Popup"),
-        "copy_clipboard" => i18n::t_or_str("workflows.tok_copy_clipboard", "写入剪贴板", "Copy to Clipboard"),
-        "web_search" => i18n::t_or_str("workflows.tok_web_search", "网页搜索", "Web Search"),
-        "pin_clipboard" => i18n::t_or_str("workflows.tok_pin_clipboard", "桌面贴图", "Pin to Screen"),
-        "send_to_todo" => i18n::t_or_str("workflows.tok_send_to_todo", "加入待办", "Add to To Do"),
-        "toast" => i18n::t_or_str("workflows.tok_toast", "轻提示展示", "Show Toast"),
         _ => i18n::t_or_str("workflows.tok_custom_step", "自定义步骤", "Custom Step"),
     }
 }
@@ -466,13 +499,42 @@ impl SettingsAppView {
         &mut self,
         pal: GpuiPalette,
         is_narrow: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let items: Vec<Value> = if !self.workflows_catalog.is_empty() {
             self.workflows_catalog.clone()
         } else {
             fallback_builtin_workflows()
+        };
+
+        // 动作流新建 / 编辑 / 复制改写草稿态（需先于借用 self.domains 的闭包构建 composer_body_el，消除可变/不可变借用冲突）
+        let editing_id = self.ui_strings.get("wf_editing_id").cloned().unwrap_or_default();
+        let is_editing = !editing_id.is_empty();
+        let is_duplicating = self.ui_flags.get("wf_duplicating_preset").copied().unwrap_or(false);
+        let draft_input = self
+            .ui_strings
+            .get("wf_draft_input")
+            .cloned()
+            .unwrap_or_else(|| self.wf_new_input.to_string());
+        let draft_output = self
+            .ui_strings
+            .get("wf_draft_output")
+            .cloned()
+            .unwrap_or_else(|| self.wf_new_output.to_string());
+        let draft_steps: Vec<String> = self.read_workflow_draft_steps();
+        let composer_body_el = if self.wf_create_open {
+            Some(self.render_workflow_composer_body(
+                &draft_input,
+                &draft_steps,
+                &draft_output,
+                pal,
+                is_narrow,
+                window,
+                cx,
+            ))
+        } else {
+            None
         };
 
         // 从真实热键状态读取指定全局热键及其冲突状态（杜绝任何硬编码假快捷键）
@@ -513,75 +575,6 @@ impl SettingsAppView {
 
         let (super_panel_hk, super_panel_conflict) = read_real_hotkey("Super Panel");
         let super_panel_rec = self.recording_hotkey.as_deref() == Some("Super Panel");
-
-        let input_opts: [(&'static str, String); 5] = [
-            ("selected_text", workflow_token_zh("selected_text")),
-            ("selected_files", workflow_token_zh("selected_files")),
-            ("clipboard", workflow_token_zh("clipboard")),
-            ("region_capture", workflow_token_zh("region_capture")),
-            ("smart_auto", workflow_token_zh("smart_auto")),
-        ];
-        let step_opts: [(&'static str, String); 15] = [
-            ("clean_newlines", workflow_token_zh("clean_newlines")),
-            ("trim_text", workflow_token_zh("trim_text")),
-            ("normalize_spaces", workflow_token_zh("normalize_spaces")),
-            ("zh_convert", workflow_token_zh("zh_convert")),
-            ("zh_to_traditional", workflow_token_zh("zh_to_traditional")),
-            ("zh_to_simplified", workflow_token_zh("zh_to_simplified")),
-            ("translate", workflow_token_zh("translate")),
-            ("ocr", workflow_token_zh("ocr")),
-            ("extract_urls", workflow_token_zh("extract_urls")),
-            ("to_uppercase", workflow_token_zh("to_uppercase")),
-            ("to_lowercase", workflow_token_zh("to_lowercase")),
-            ("url_encode", workflow_token_zh("url_encode")),
-            ("url_decode", workflow_token_zh("url_decode")),
-            ("base64_encode", workflow_token_zh("base64_encode")),
-            ("base64_decode", workflow_token_zh("base64_decode")),
-        ];
-        let out_opts: [(&'static str, String); 7] = [
-            ("copy_clipboard", workflow_token_zh("copy_clipboard")),
-            ("replace_inplace", workflow_token_zh("replace_inplace")),
-            ("popup_translate", workflow_token_zh("popup_translate")),
-            ("send_to_todo", workflow_token_zh("send_to_todo")),
-            ("web_search", workflow_token_zh("web_search")),
-            ("pin_clipboard", workflow_token_zh("pin_clipboard")),
-            ("toast", workflow_token_zh("toast")),
-        ];
-
-        // 动作流新建 / 编辑 / 复制改写草稿态
-        let editing_id = self
-            .ui_strings
-            .get("wf_editing_id")
-            .cloned()
-            .unwrap_or_default();
-        let is_editing = !editing_id.is_empty();
-        let is_duplicating = self
-            .ui_flags
-            .get("wf_duplicating_preset")
-            .copied()
-            .unwrap_or(false);
-        let draft_input = self
-            .ui_strings
-            .get("wf_draft_input")
-            .cloned()
-            .unwrap_or_else(|| self.wf_new_input.to_string());
-        let draft_output = self
-            .ui_strings
-            .get("wf_draft_output")
-            .cloned()
-            .unwrap_or_else(|| self.wf_new_output.to_string());
-        let draft_steps: Vec<String> = self
-            .ui_values
-            .get("wf_draft_steps")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| vec![self.wf_new_step.to_string()]);
 
         let mut draft_preview_chips: Vec<(String, u32)> = vec![(workflow_token_zh(&draft_input), pal.accent_hex)];
         for st in &draft_steps {
@@ -766,6 +759,9 @@ impl SettingsAppView {
                                                         .update(cx, |s, cx| s.set_value("", window, cx));
                                                     this.lazy_input(super::LazyInputSlot::WfDesc)
                                                         .update(cx, |s, cx| s.set_value("", window, cx));
+                                                    this.load_workflow_script_draft(None, window, cx);
+                                                    this.load_workflow_extended_draft(None, window, cx);
+                                                    this.reconcile_workflow_draft_output();
                                                     this.wf_create_open = true;
                                                     this.scroll_main_to_top();
                                                 }
@@ -1299,14 +1295,12 @@ impl SettingsAppView {
                         ),
                 )
             })
-            // 3. 新建 / 编辑 / 复制改写动作流表单
+            // 3. 新建 / 编辑 / 复制改写动作流表单（强类型编排 × 渐进式分组选择器，彻底消灭 20+ 药丸墙）
             .when(self.wf_create_open, |col| {
                 let draft_steps_for_save = draft_steps.clone();
                 let draft_input_for_save = draft_input.clone();
                 let draft_output_for_save = draft_output.clone();
                 let editing_id_for_save = editing_id.clone();
-                let steps_len = draft_steps.len();
-                let steps_len_s = steps_len.to_string();
 
                 col.child(
                     elevated_card(pal)
@@ -1372,346 +1366,7 @@ impl SettingsAppView {
                                 .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::WfName)).cleanable(true)))
                                 .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::WfDesc)).cleanable(true))),
                         )
-                        .child(
-                            v_flex()
-                                .gap(px(10.0))
-                                .child(
-                                    h_dir()
-                                        .gap(px(8.0))
-                                        .flex_wrap()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .min_w(px(74.0))
-                                                .flex_shrink_0()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_muted)
-                                                .child(i18n::t_or(
-                                                    "workflows.form_input_label",
-                                                    "1. 触发场景",
-                                                    "1. Trigger Context",
-                                                )),
-                                        )
-                                        .child(
-                                            h_dir().gap(px(5.0)).flex_wrap().children(input_opts.iter().map(
-                                                |(val, lbl)| {
-                                                    let val = *val;
-                                                    let active = draft_input == val;
-                                                    let v_s = val.to_string();
-                                                    selectable_chip(
-                                                        SharedString::from(format!("wf-in-{val}")),
-                                                        lbl.clone(),
-                                                        active,
-                                                        pal,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.wf_new_input = val;
-                                                        this.ui_strings.insert("wf_draft_input".into(), v_s.clone());
-                                                        cx.notify();
-                                                    }))
-                                                },
-                                            )),
-                                        ),
-                                )
-                                // 多顺序处理步骤编排器
-                                .child(
-                                    v_flex()
-                                        .gap(px(8.0))
-                                        .child(
-                                            h_dir()
-                                                .items_center()
-                                                .justify_between()
-                                                .flex_wrap()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    h_dir()
-                                                        .gap(px(8.0))
-                                                        .items_center()
-                                                        .flex_wrap()
-                                                        .child(
-                                                            div()
-                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(pal.text_muted)
-                                                                .child(wf_tf(
-                                                                    "workflows.form_steps_label",
-                                                                    "2. 处理步骤（共 {{count}} 步）",
-                                                                    "2. Processing Steps ({{count}})",
-                                                                    &[("count", steps_len_s.as_str())],
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_muted)
-                                                                .child(i18n::t_or(
-                                                                    "workflows.form_steps_hint",
-                                                                    "按顺序依次执行，支持自由增删与调整先后",
-                                                                    "Runs top to bottom; add, remove, or reorder freely",
-                                                                )),
-                                                        ),
-                                                )
-                                                .child(
-                                                    std_button(
-                                                        "wf-add-step-btn",
-                                                        i18n::t_or("workflows.form_add_step", "添加步骤", "Add Step"),
-                                                        BTN_H_COMPACT,
-                                                    )
-                                                    .outline()
-                                                    .flex_shrink_0()
-                                                    .disabled(steps_len >= 8)
-                                                    .icon(t3k_btn_icon("plus"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let mut steps: Vec<String> = this
-                                                            .ui_values
-                                                            .get("wf_draft_steps")
-                                                            .and_then(Value::as_array)
-                                                            .map(|arr| {
-                                                                arr.iter()
-                                                                    .filter_map(Value::as_str)
-                                                                    .map(String::from)
-                                                                    .collect()
-                                                            })
-                                                            .unwrap_or_else(|| vec![this.wf_new_step.to_string()]);
-                                                        if steps.len() < 8 {
-                                                            let next_tok = ["trim_text", "clean_newlines", "normalize_spaces", "translate"]
-                                                                .iter()
-                                                                .find(|cand| !steps.iter().any(|s| s == *cand))
-                                                                .copied()
-                                                                .unwrap_or("trim_text");
-                                                            steps.push(next_tok.to_string());
-                                                            this.ui_values.insert("wf_draft_steps".into(), json!(steps));
-                                                            cx.notify();
-                                                        }
-                                                    })),
-                                                ),
-                                        )
-                                        .children(draft_steps.iter().enumerate().map(|(s_idx, cur_step)| {
-                                            let cur_step_owned = cur_step.clone();
-                                            let can_remove = steps_len > 1;
-                                            let can_up = s_idx > 0;
-                                            let can_down = s_idx + 1 < steps_len;
-                                            let idx_str = (s_idx + 1).to_string();
-                                            v_flex()
-                                                .p(px(10.0))
-                                                .rounded(px(R_CONTROL))
-                                                .bg(pal.surface_elevated)
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .gap(px(6.0))
-                                                .child(
-                                                    h_dir()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap(px(8.0))
-                                                        .child(
-                                                            h_dir()
-                                                                .gap(px(6.0))
-                                                                .items_center()
-                                                                .child(status_pill(
-                                                                    pal.accent,
-                                                                    wf_tf(
-                                                                        "workflows.form_step_n",
-                                                                        "步骤 {{index}}",
-                                                                        "Step {{index}}",
-                                                                        &[("index", idx_str.as_str())],
-                                                                    ),
-                                                                    pal,
-                                                                ))
-                                                                .child(
-                                                                    div()
-                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                                        .text_color(pal.text_primary)
-                                                                        .child(workflow_token_zh(&cur_step_owned)),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            h_dir()
-                                                                .flex_shrink_0()
-                                                                .gap(px(4.0))
-                                                                .items_center()
-                                                                .when(can_up, |r| {
-                                                                    r.child(
-                                                                        std_button(
-                                                                            SharedString::from(format!("wf-st-up-{s_idx}")),
-                                                                            i18n::tr_zh_str("上移"),
-                                                                            BTN_H_COMPACT,
-                                                                        )
-                                                                        .ghost()
-                                                                        .icon(t3k_btn_icon("arrow-up"))
-                                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                                            let mut steps: Vec<String> = this
-                                                                                .ui_values
-                                                                                .get("wf_draft_steps")
-                                                                                .and_then(Value::as_array)
-                                                                                .map(|arr| {
-                                                                                    arr.iter()
-                                                                                        .filter_map(Value::as_str)
-                                                                                        .map(String::from)
-                                                                                        .collect()
-                                                                                })
-                                                                                .unwrap_or_else(|| {
-                                                                                    vec![this.wf_new_step.to_string()]
-                                                                                });
-                                                                            if s_idx > 0 && s_idx < steps.len() {
-                                                                                steps.swap(s_idx - 1, s_idx);
-                                                                                this.ui_values.insert(
-                                                                                    "wf_draft_steps".into(),
-                                                                                    json!(steps),
-                                                                                );
-                                                                                cx.notify();
-                                                                            }
-                                                                        })),
-                                                                    )
-                                                                })
-                                                                .when(can_down, |r| {
-                                                                    r.child(
-                                                                        std_button(
-                                                                            SharedString::from(format!("wf-st-dn-{s_idx}")),
-                                                                            i18n::tr_zh_str("下移"),
-                                                                            BTN_H_COMPACT,
-                                                                        )
-                                                                        .ghost()
-                                                                        .icon(t3k_btn_icon("arrow-down"))
-                                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                                            let mut steps: Vec<String> = this
-                                                                                .ui_values
-                                                                                .get("wf_draft_steps")
-                                                                                .and_then(Value::as_array)
-                                                                                .map(|arr| {
-                                                                                    arr.iter()
-                                                                                        .filter_map(Value::as_str)
-                                                                                        .map(String::from)
-                                                                                        .collect()
-                                                                                })
-                                                                                .unwrap_or_else(|| {
-                                                                                    vec![this.wf_new_step.to_string()]
-                                                                                });
-                                                                            if s_idx + 1 < steps.len() {
-                                                                                steps.swap(s_idx, s_idx + 1);
-                                                                                this.ui_values.insert(
-                                                                                    "wf_draft_steps".into(),
-                                                                                    json!(steps),
-                                                                                );
-                                                                                cx.notify();
-                                                                            }
-                                                                        })),
-                                                                    )
-                                                                })
-                                                                .when(can_remove, |r| {
-                                                                    r.child(
-                                                                        sys_flat_trash_button(
-                                                                            SharedString::from(format!("wf-st-rm-{s_idx}")),
-                                                                            i18n::tr_zh_str("移除此步骤"),
-                                                                            pal,
-                                                                        )
-                                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                                            let mut steps: Vec<String> = this
-                                                                                .ui_values
-                                                                                .get("wf_draft_steps")
-                                                                                .and_then(Value::as_array)
-                                                                                .map(|arr| {
-                                                                                    arr.iter()
-                                                                                        .filter_map(Value::as_str)
-                                                                                        .map(String::from)
-                                                                                        .collect()
-                                                                                })
-                                                                                .unwrap_or_else(|| {
-                                                                                    vec![this.wf_new_step.to_string()]
-                                                                                });
-                                                                            if steps.len() > 1 && s_idx < steps.len() {
-                                                                                steps.remove(s_idx);
-                                                                                this.ui_values.insert(
-                                                                                    "wf_draft_steps".into(),
-                                                                                    json!(steps),
-                                                                                );
-                                                                                cx.notify();
-                                                                            }
-                                                                        })),
-                                                                    )
-                                                                }),
-                                                        ),
-                                                )
-                                                .child(
-                                                    h_dir().gap(px(5.0)).flex_wrap().children(step_opts.iter().map(
-                                                        |(val, lbl)| {
-                                                            let val = *val;
-                                                            let active = cur_step_owned == val;
-                                                            let v_s = val.to_string();
-                                                            selectable_chip(
-                                                                SharedString::from(format!("wf-st-{s_idx}-{val}")),
-                                                                lbl.clone(),
-                                                                active,
-                                                                pal,
-                                                            )
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                let mut steps: Vec<String> = this
-                                                                    .ui_values
-                                                                    .get("wf_draft_steps")
-                                                                    .and_then(Value::as_array)
-                                                                    .map(|arr| {
-                                                                        arr.iter()
-                                                                            .filter_map(Value::as_str)
-                                                                            .map(String::from)
-                                                                            .collect()
-                                                                    })
-                                                                    .unwrap_or_else(|| {
-                                                                        vec![this.wf_new_step.to_string()]
-                                                                    });
-                                                                if s_idx < steps.len() {
-                                                                    steps[s_idx] = v_s.clone();
-                                                                }
-                                                                if s_idx == 0 {
-                                                                    this.wf_new_step = val;
-                                                                }
-                                                                this.ui_values
-                                                                    .insert("wf_draft_steps".into(), json!(steps));
-                                                                cx.notify();
-                                                            }))
-                                                        },
-                                                    )),
-                                                )
-                                        })),
-                                )
-                                .child(
-                                    h_dir()
-                                        .gap(px(6.0))
-                                        .flex_wrap()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .min_w(px(74.0))
-                                                .flex_shrink_0()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_muted)
-                                                .child(i18n::t_or(
-                                                    "workflows.form_output_label",
-                                                    "3. 完成输出",
-                                                    "3. Output Action",
-                                                )),
-                                        )
-                                        .children(out_opts.iter().map(|(val, lbl)| {
-                                            let val = *val;
-                                            let active = draft_output == val;
-                                            let v_s = val.to_string();
-                                            selectable_chip(
-                                                SharedString::from(format!("wf-out-{val}")),
-                                                lbl.clone(),
-                                                active,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.wf_new_output = val;
-                                                this.ui_strings.insert("wf_draft_output".into(), v_s.clone());
-                                                cx.notify();
-                                            }))
-                                        })),
-                                ),
-                        )
+                        .when_some(composer_body_el, |card, body| card.child(body))
                         .child(
                             h_dir()
                                 .justify_end()
@@ -1728,6 +1383,8 @@ impl SettingsAppView {
                                                 .update(cx, |s, cx| s.set_value("", window, cx));
                                             this.lazy_input(super::LazyInputSlot::WfDesc)
                                                 .update(cx, |s, cx| s.set_value("", window, cx));
+                                            this.load_workflow_script_draft(None, window, cx);
+                                            this.load_workflow_extended_draft(None, window, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -1793,6 +1450,10 @@ impl SettingsAppView {
                                             .and_then(|w| w.get("hotkey").and_then(Value::as_str))
                                             .unwrap_or("")
                                             .to_string();
+                                        let (lua_script, external_script) =
+                                            this.collect_workflow_script_payload(cx);
+                                        let (mouse_drag_trigger, step_pattern, step_replacement, draft_icon) =
+                                            this.collect_workflow_extended_payload(&draft_input_for_save, cx);
                                         let payload = json!({
                                             "id": wf_id,
                                             "name": name,
@@ -1802,12 +1463,19 @@ impl SettingsAppView {
                                             "input": draft_input_for_save,
                                             "steps": draft_steps_for_save,
                                             "output": draft_output_for_save,
-                                            "icon": "zap"
+                                            "icon": draft_icon,
+                                            "mouseDragTrigger": mouse_drag_trigger,
+                                            "stepPattern": step_pattern,
+                                            "stepReplacement": step_replacement,
+                                            "luaScript": lua_script,
+                                            "externalScript": external_script,
                                         });
                                         this.lazy_input(super::LazyInputSlot::WfName)
                                             .update(cx, |s, cx| s.set_value("", window, cx));
                                         this.lazy_input(super::LazyInputSlot::WfDesc)
                                             .update(cx, |s, cx| s.set_value("", window, cx));
+                                        this.load_workflow_script_draft(None, window, cx);
+                                        this.load_workflow_extended_draft(None, window, cx);
                                         this.ui_strings.remove("wf_editing_id");
                                         this.ui_flags.insert("wf_duplicating_preset".into(), false);
                                         this.ui_values
@@ -1920,7 +1588,31 @@ impl SettingsAppView {
 
                         let linked_hk_name = wf_linked_global_hotkey(&id);
                         let is_capture_flow =
-                            inp_tok == "region_capture" || all_steps.iter().any(|s| s == "ocr");
+                            super::workflows_picker::is_capture_workflow(&inp_tok, &all_steps);
+                        let mouse_drag_trigger = wf
+                            .get("mouseDragTrigger")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let mouse_drag_badge: Option<String> = if inp_tok == "region_capture" {
+                            super::workflows_picker::find_mouse_drag_option(&mouse_drag_trigger)
+                                .map(|opt| {
+                                    let b = opt.badge.resolve();
+                                    let tmpl = i18n::t_or_str(
+                                        "workflows.card_drag_trigger_badge",
+                                        "透明直框 · {{trigger}}",
+                                        "Transparent Drag · {{trigger}}",
+                                    );
+                                    tools3000_settings_model::i18n::format_interpolated(
+                                        &tmpl,
+                                        &[("trigger", b.as_str())],
+                                        is_rtl(),
+                                    )
+                                })
+                        } else {
+                            None
+                        };
                         let is_sandbox_active = sandbox_wf_id == id;
 
                         // 行内专属热键状态（内置单源预设对齐全局热键一览，其余走 workflow:<id>）
@@ -2029,6 +1721,8 @@ impl SettingsAppView {
                         let steps_run = all_steps.clone();
                         let out_run = out_tok.clone();
                         let wf_for_toggle = wf.clone();
+                        let wf_for_edit = wf.clone();
+                        let wf_for_dup = wf.clone();
                         let hk_for_toggle = row_hk.clone();
                         let id_del = id.clone();
                         let name_del = name.clone();
@@ -2037,11 +1731,7 @@ impl SettingsAppView {
                         let desc_edit = desc.clone();
                         let inp_edit = inp_tok.clone();
                         let out_edit = out_tok.clone();
-                        let steps_edit = if all_steps.is_empty() {
-                            vec!["clean_newlines".to_string()]
-                        } else {
-                            all_steps.clone()
-                        };
+                        let steps_edit = all_steps.clone();
                         let name_dup = name.clone();
                         let desc_dup = desc.clone();
                         let inp_dup = inp_tok.clone();
@@ -2118,6 +1808,34 @@ impl SettingsAppView {
                                                             .child(scene_label),
                                                     ),
                                             )
+                                            // 领域九·第二步：修饰键 + 鼠标透明直框触发徽标（仅在框选流启用直框时展现）
+                                            .when_some(mouse_drag_badge, |row, drag_lbl| {
+                                                row.child(
+                                                    h_dir()
+                                                        .flex_shrink_0()
+                                                        .gap(px(4.0))
+                                                        .items_center()
+                                                        .px(px(7.5))
+                                                        .py(px(2.0))
+                                                        .rounded(px(R_CHIP))
+                                                        .bg(pal.surface_elevated)
+                                                        .border_1()
+                                                        .border_color(pal.accent_border)
+                                                        .child(
+                                                            lucide_svg("crosshair", 11.5)
+                                                                .text_color(pal.accent_text),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(
+                                                                    crate::typography::TYPE_CAPTION,
+                                                                ))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(pal.text_primary)
+                                                                .child(drag_lbl),
+                                                        ),
+                                                )
+                                            })
                                             .child(
                                                 div()
                                                     .flex_shrink_0()
@@ -2374,6 +2092,25 @@ impl SettingsAppView {
                                             btn.outline()
                                         }
                                     })
+                                    // 鼠标手势直达绑定按钮（底层复用 ExecuteWorkflow = 55 SSOT）
+                                    .child(
+                                        std_button(
+                                            SharedString::from(format!("wf-bind-gesture-{idx}")),
+                                            i18n::t_or("workflows.btn_bind_gesture", "设手势触发", "Gesture"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .ghost()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("mouse-pointer-click"))
+                                        .tooltip(i18n::t_or(
+                                            "workflows.btn_bind_gesture_tooltip",
+                                            "前往「鼠标手势」为该动作流绑定手势轨迹触发（复用统一动作流执行指令）",
+                                            "Open Mouse Gestures to bind a gesture trail to trigger this workflow",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.navigate("gesture", None, cx);
+                                        })),
+                                    )
                                     // 内置预设：复制改写；自定义动作流：编辑 + 删除
                                     .when(is_builtin, |r| {
                                         r.child(
@@ -2385,102 +2122,60 @@ impl SettingsAppView {
                                             .outline()
                                             .flex_shrink_0()
                                             .icon(t3k_btn_icon("copy"))
-                                            .tooltip(i18n::t_or(
-                                                "workflows.btn_duplicate_tooltip",
-                                                "复制为自定义动作流以自由修改步骤",
-                                                "Duplicate as a custom workflow to freely customize steps",
-                                            ))
+                                            .tooltip(i18n::t_or("workflows.btn_duplicate_tooltip", "复制为自定义动作流以自由修改步骤", "Duplicate as a custom workflow to freely customize steps"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                let copy_suffix = i18n::t_or_str(
-                                                    "workflows.duplicate_copy_suffix",
-                                                    "副本",
-                                                    "Copy",
-                                                );
+                                                let copy_suffix = i18n::t_or_str("workflows.duplicate_copy_suffix", "副本", "Copy");
                                                 let copy_name = format!("{name_dup} {copy_suffix}");
                                                 this.ui_strings.remove("wf_editing_id");
                                                 this.ui_flags.insert("wf_duplicating_preset".into(), true);
                                                 this.ui_strings.insert("wf_draft_input".into(), inp_dup.clone());
                                                 this.ui_strings.insert("wf_draft_output".into(), out_dup.clone());
                                                 this.ui_values.insert("wf_draft_steps".into(), json!(steps_dup));
-                                                this.lazy_input(super::LazyInputSlot::WfName)
-                                                    .update(cx, |s, cx| s.set_value(copy_name, window, cx));
+                                                this.lazy_input(super::LazyInputSlot::WfName).update(cx, |s, cx| s.set_value(copy_name, window, cx));
                                                 let de = desc_dup.clone();
-                                                this.lazy_input(super::LazyInputSlot::WfDesc)
-                                                    .update(cx, |s, cx| s.set_value(de, window, cx));
+                                                this.lazy_input(super::LazyInputSlot::WfDesc).update(cx, |s, cx| s.set_value(de, window, cx));
+                                                this.load_workflow_script_draft(Some(&wf_for_dup), window, cx);
+                                                this.load_workflow_extended_draft(Some(&wf_for_dup), window, cx);
+                                                this.reconcile_workflow_draft_output();
                                                 this.wf_create_open = true;
                                                 this.scroll_main_to_top();
-                                                this.toast_text = Some((
-                                                    wf_tf(
-                                                        "workflows.duplicate_loaded_toast",
-                                                        "已基于「{{name}}」创建副本草稿，可自由增删步骤后保存",
-                                                        "Duplicated \"{{name}}\" into the editor. Customize steps and save.",
-                                                        &[("name", name_dup.as_str())],
-                                                    ),
-                                                    false,
-                                                ));
+                                                this.toast_text = Some((wf_tf("workflows.duplicate_loaded_toast", "已基于「{{name}}」创建副本草稿，可自由增删步骤后保存", "Duplicated \"{{name}}\" into the editor. Customize steps and save.", &[("name", name_dup.as_str())]), false));
                                                 cx.notify();
                                             })),
                                         )
                                     })
                                     .when(!is_builtin, |r| {
                                         r.child(
-                                            std_button(
-                                                SharedString::from(format!("wf-edit-{idx}")),
-                                                i18n::tr_zh_str("编辑"),
-                                                BTN_H_COMPACT,
-                                            )
-                                            .outline()
-                                            .flex_shrink_0()
-                                            .icon(t3k_btn_icon("pencil"))
+                                            std_button(SharedString::from(format!("wf-edit-{idx}")), i18n::tr_zh_str("编辑"), BTN_H_COMPACT)
+                                            .outline().flex_shrink_0().icon(t3k_btn_icon("pencil"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.ui_strings.insert("wf_editing_id".into(), id_edit.clone());
                                                 this.ui_flags.insert("wf_duplicating_preset".into(), false);
                                                 this.ui_strings.insert("wf_draft_input".into(), inp_edit.clone());
                                                 this.ui_strings.insert("wf_draft_output".into(), out_edit.clone());
                                                 this.ui_values.insert("wf_draft_steps".into(), json!(steps_edit));
-                                                let ne = name_edit.clone();
-                                                let de = desc_edit.clone();
-                                                this.lazy_input(super::LazyInputSlot::WfName)
-                                                    .update(cx, |s, cx| s.set_value(ne, window, cx));
-                                                this.lazy_input(super::LazyInputSlot::WfDesc)
-                                                    .update(cx, |s, cx| s.set_value(de, window, cx));
+                                                let ne = name_edit.clone(); let de = desc_edit.clone();
+                                                this.lazy_input(super::LazyInputSlot::WfName).update(cx, |s, cx| s.set_value(ne, window, cx));
+                                                this.lazy_input(super::LazyInputSlot::WfDesc).update(cx, |s, cx| s.set_value(de, window, cx));
+                                                this.load_workflow_script_draft(Some(&wf_for_edit), window, cx);
+                                                this.load_workflow_extended_draft(Some(&wf_for_edit), window, cx);
+                                                this.reconcile_workflow_draft_output();
                                                 this.wf_create_open = true;
                                                 this.scroll_main_to_top();
-                                                this.toast_text = Some((
-                                                    i18n::tr_zh_fmt_str(
-                                                        "已载入动作流「{{name_edit}}」，修改后点击「保存修改」生效",
-                                                        &[("name_edit", name_edit.as_str())],
-                                                    ),
-                                                    false,
-                                                ));
+                                                this.toast_text = Some((i18n::tr_zh_fmt_str("已载入动作流「{{name_edit}}」，修改后点击「保存修改」生效", &[("name_edit", name_edit.as_str())]), false));
                                                 cx.notify();
                                             })),
                                         )
                                     })
                                     .when(!is_builtin, |r| {
                                         r.child(
-                                            sys_flat_trash_button(
-                                                SharedString::from(format!("wf-del-{idx}")),
-                                                i18n::tr_zh_str("删除自定义动作流"),
-                                                pal,
-                                            )
+                                            sys_flat_trash_button(SharedString::from(format!("wf-del-{idx}")), i18n::tr_zh_str("删除自定义动作流"), pal)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_confirm_modal(
                                                     i18n::tr_zh_str("确认删除自定义动作流"),
-                                                    i18n::tr_zh_fmt_str(
-                                                        "确定要永久删除自定义动作流「{{name_del}}」吗？删除后将立即从上下文超级面板中移除，无法撤销。",
-                                                        &[("name_del", name_del.as_str())],
-                                                    ),
-                                                    i18n::tr_zh_str("确认删除"),
-                                                    true,
-                                                    "workflow.delete",
-                                                    json!({ "id": id_del }),
-                                                    i18n::tr_zh_fmt_str(
-                                                        "已删除自定义动作流「{{name_del}}」",
-                                                        &[("name_del", name_del.as_str())],
-                                                    ),
-                                                    "workflows",
-                                                    cx,
+                                                    i18n::tr_zh_fmt_str("确定要永久删除自定义动作流「{{name_del}}」吗？删除后将立即从上下文超级面板中移除，无法撤销。", &[("name_del", name_del.as_str())]),
+                                                    i18n::tr_zh_str("确认删除"), true, "workflow.delete", json!({ "id": id_del }),
+                                                    i18n::tr_zh_fmt_str("已删除自定义动作流「{{name_del}}」", &[("name_del", name_del.as_str())]), "workflows", cx,
                                                 );
                                             })),
                                         )

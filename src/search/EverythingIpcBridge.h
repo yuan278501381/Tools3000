@@ -42,6 +42,22 @@ namespace EverythingIpcConstants {
     inline constexpr WPARAM kCmdIsDbBusy = 402;
     inline constexpr WPARAM kCmdIsAdmin = 403;
     inline constexpr WPARAM kCmdIsAppData = 404;
+    inline constexpr WPARAM kCmdIsFastSort = 409;
+    inline constexpr WPARAM kCmdIsFastPathSort = 410;
+    inline constexpr WPARAM kCmdIsFastSizeSort = 411;
+    inline constexpr WPARAM kCmdIsFastExtensionSort = 412;
+    inline constexpr WPARAM kCmdIsFastDateCreatedSort = 413;
+    inline constexpr WPARAM kCmdIsFastDateModifiedSort = 414;
+    inline constexpr WPARAM kCmdIsFastDateAccessedSort = 415;
+    inline constexpr WPARAM kCmdIsFileInfoIndexed = 419;
+
+    // EVERYTHING_IPC_FILE_INFO_* (配合 kCmdIsFileInfoIndexed 的 lParam)
+    inline constexpr LPARAM kFileInfoFileSize = 1;
+    inline constexpr LPARAM kFileInfoFolderSize = 2;
+    inline constexpr LPARAM kFileInfoDateCreated = 3;
+    inline constexpr LPARAM kFileInfoDateModified = 4;
+    inline constexpr LPARAM kFileInfoDateAccessed = 5;
+    inline constexpr LPARAM kFileInfoAttributes = 6;
 
     // 兼容声明的 Everything 1.4 协议版本号
     inline constexpr LRESULT kCompatMajorVersion = 1;
@@ -96,9 +112,11 @@ namespace EverythingIpcConstants {
     inline constexpr uint32_t kSortDateCreatedDesc = 12;
     inline constexpr uint32_t kSortDateModifiedAsc = 13;
     inline constexpr uint32_t kSortDateModifiedDesc = 14;
+    inline constexpr uint32_t kSortDateAccessedAsc = 15;
+    inline constexpr uint32_t kSortDateAccessedDesc = 16;
 
     inline constexpr uint32_t kMaxSafeResultsPerQuery = 10000u;
-    inline constexpr UINT kReplyTimeoutMs = 5000u;
+    inline constexpr UINT kReplyTimeoutMs = 10000u;
 } // namespace EverythingIpcConstants
 
 struct EverythingIpcQuery {
@@ -176,6 +194,13 @@ public:
                                                        const EverythingIpcQueryReply& reply);
     static void sortResultItems(std::vector<EverythingIpcResultItem>& items, uint32_t sortType);
     static void splitFullPath(const std::wstring& fullPath, std::wstring& outPath, std::wstring& outFileName);
+
+    /// 将外部 Everything 1.4 IPC 查询（含 Directory Opus / Total Commander / Listary 等
+    /// 客户端发送的 `<...>` 分组、多修饰符堆叠与 searchFlags）归一化为 Tools3000 查询表达式
+    static void translateExternalQuery(const EverythingIpcQuery& query,
+                                       std::string& outQuery,
+                                       bool& outMatchPath,
+                                       bool& outCaseSensitive);
 
 private:
     void messageLoopThread(std::wstring windowClassName);

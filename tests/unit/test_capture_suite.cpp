@@ -75,6 +75,7 @@ extern "C" {
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/HotkeyPolicy.h"
+#include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/plugin/PluginManifest.h"
 #include "core/plugin/PluginManager.h"
@@ -131,3 +132,346 @@ static void check_toolbar_inside_surface(const tools3000::capture::CaptureState&
 #include "test_capture_collage.inc"
 #include "test_scroll_pan.inc"
 #include "test_capture.inc"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #417 (无边框纯像素拼贴) / Issue #413 (双击动作可发现性) / OCR 弹窗定位 IPC 单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(PinBorderlessPureModeTest, ParseAndSerializeNoneBorderStyleAndPureToggleStateMachine) {
+    using namespace tools3000::capture;
+
+    // 1. PinBorderStyle::None 双向解析与序列化（含 borderless 别名与大小写/空白容错）
+    EXPECT_EQ(parsePinBorderStyle("none"), PinBorderStyle::None);
+    EXPECT_EQ(parsePinBorderStyle("borderless"), PinBorderStyle::None);
+    EXPECT_EQ(parsePinBorderStyle("  NONE  "), PinBorderStyle::None);
+    EXPECT_EQ(parsePinBorderStyle("Borderless"), PinBorderStyle::None);
+    EXPECT_STREQ(pinBorderStyleToString(PinBorderStyle::None), "none");
+
+    // 2. Per-Pin 纯净无边框状态机：常规有边有影 -> 一键双关 -> 一键恢复全局默认
+    const PinBorderVisualFlags initial{true, true};
+    EXPECT_FALSE(initial.isBorderlessPure(PinBorderStyle::SoftGlow));
+
+    const PinBorderVisualFlags pure = togglePinBorderlessPureState(
+        initial, PinBorderStyle::SoftGlow, /*defaultBorder=*/true, /*defaultShadow=*/true);
+    EXPECT_FALSE(pure.showBorder);
+    EXPECT_FALSE(pure.showShadow);
+    EXPECT_TRUE(pure.isBorderlessPure(PinBorderStyle::SoftGlow));
+
+    const PinBorderVisualFlags restored = togglePinBorderlessPureState(
+        pure, PinBorderStyle::SoftGlow, /*defaultBorder=*/true, /*defaultShadow=*/true);
+    EXPECT_TRUE(restored.showBorder);
+    EXPECT_TRUE(restored.showShadow);
+    EXPECT_FALSE(restored.isBorderlessPure(PinBorderStyle::SoftGlow));
+
+    // 3. 仅有阴影（无边框）-> 一键双关进入纯净无边框 -> 恢复为全局默认阴影
+    const PinBorderVisualFlags shadowOnly{false, true};
+    EXPECT_FALSE(shadowOnly.isBorderlessPure(PinBorderStyle::None));
+    const PinBorderVisualFlags pureFromShadow = togglePinBorderlessPureState(
+        shadowOnly, PinBorderStyle::None, /*defaultBorder=*/false, /*defaultShadow=*/true);
+    EXPECT_FALSE(pureFromShadow.showBorder);
+    EXPECT_FALSE(pureFromShadow.showShadow);
+    EXPECT_TRUE(pureFromShadow.isBorderlessPure(PinBorderStyle::None));
+
+    const PinBorderVisualFlags restoredShadow = togglePinBorderlessPureState(
+        pureFromShadow, PinBorderStyle::None, /*defaultBorder=*/false, /*defaultShadow=*/true);
+    EXPECT_FALSE(restoredShadow.showBorder);
+    EXPECT_TRUE(restoredShadow.showShadow);
+    EXPECT_FALSE(restoredShadow.isBorderlessPure(PinBorderStyle::None));
+
+    // 4. 全局默认本身双关时，退出纯净无边框仍应恢复可感知视觉状态而非无响应死锁
+    const PinBorderVisualFlags fallbackOn = togglePinBorderlessPureState(
+        PinBorderVisualFlags{false, false}, PinBorderStyle::SoftGlow, false, false);
+    EXPECT_TRUE(fallbackOn.showBorder);
+    EXPECT_TRUE(fallbackOn.showShadow);
+
+    const PinBorderVisualFlags fallbackNoneStyle = togglePinBorderlessPureState(
+        PinBorderVisualFlags{false, false}, PinBorderStyle::None, false, false);
+    EXPECT_FALSE(fallbackNoneStyle.showBorder);
+    EXPECT_TRUE(fallbackNoneStyle.showShadow);
+}
+
+TEST(PinBorderlessPureModeTest, SessionStoreRoundTripPreservesBorderEnabledAndLegacyFallback) {
+    using namespace tools3000::capture;
+
+    const auto tmpDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_PinBorderSessionTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+    struct DirCleanup {
+        std::filesystem::path dir;
+        ~DirCleanup() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{tmpDir};
+
+    cv::Mat sampleImg(24, 32, CV_8UC4, cv::Scalar(40, 120, 220, 255));
+
+    PinSessionSnapshot snap{};
+    snap.schemaVersion = PinSessionStore::kSchemaVersion;
+
+    PinSessionItem pureItem{};
+    pureItem.id = "pin_pure_1";
+    pureItem.kind = PinSessionItemKind::Image;
+    pureItem.image = sampleImg.clone();
+    pureItem.origWidth = 32;
+    pureItem.origHeight = 24;
+    pureItem.width = 32;
+    pureItem.height = 24;
+    pureItem.shadowEnabled = false;
+    pureItem.borderEnabled = false;
+    snap.items.push_back(std::move(pureItem));
+
+    PinSessionItem borderedItem{};
+    borderedItem.id = "pin_border_2";
+    borderedItem.kind = PinSessionItemKind::Image;
+    borderedItem.image = sampleImg.clone();
+    borderedItem.origWidth = 32;
+    borderedItem.origHeight = 24;
+    borderedItem.width = 32;
+    borderedItem.height = 24;
+    borderedItem.shadowEnabled = false;
+    borderedItem.borderEnabled = true;
+    snap.items.push_back(std::move(borderedItem));
+
+    PinSessionItem legacyItem{};
+    legacyItem.id = "pin_legacy_3";
+    legacyItem.kind = PinSessionItemKind::Image;
+    legacyItem.image = sampleImg.clone();
+    legacyItem.origWidth = 32;
+    legacyItem.origHeight = 24;
+    legacyItem.width = 32;
+    legacyItem.height = 24;
+    legacyItem.shadowEnabled = true;
+    // borderEnabled 故意保持 std::nullopt，模拟旧版本会话文件缺失该字段
+    snap.items.push_back(std::move(legacyItem));
+
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(tmpDir, snap, /*allowMediaReuse=*/false));
+
+    const auto loadedOpt = PinSessionStore::loadSessionFromDirectory(tmpDir, /*decodeMedia=*/true);
+    ASSERT_TRUE(loadedOpt.has_value());
+    ASSERT_EQ(loadedOpt->items.size(), 3u);
+
+    EXPECT_EQ(loadedOpt->items[0].id, "pin_pure_1");
+    EXPECT_FALSE(loadedOpt->items[0].shadowEnabled);
+    ASSERT_TRUE(loadedOpt->items[0].borderEnabled.has_value());
+    EXPECT_FALSE(*loadedOpt->items[0].borderEnabled);
+
+    EXPECT_EQ(loadedOpt->items[1].id, "pin_border_2");
+    EXPECT_FALSE(loadedOpt->items[1].shadowEnabled);
+    ASSERT_TRUE(loadedOpt->items[1].borderEnabled.has_value());
+    EXPECT_TRUE(*loadedOpt->items[1].borderEnabled);
+
+    EXPECT_EQ(loadedOpt->items[2].id, "pin_legacy_3");
+    EXPECT_TRUE(loadedOpt->items[2].shadowEnabled);
+    EXPECT_FALSE(loadedOpt->items[2].borderEnabled.has_value());
+}
+
+TEST(PinBorderlessAndDoubleClickMenuTest, KeyBShortcutGuardAndContextMenuBorderDoubleClickActions) {
+    using namespace tools3000::capture;
+
+    // 1. 聚焦贴图按 B 键映射到 ToggleBorderlessPure；带修饰键或文本选字上下文时自动屏蔽
+    EXPECT_EQ(PinInputController::resolveKeyDown('B', false, false, false, false).action,
+              PinShortcutAction::ToggleBorderlessPure);
+    EXPECT_EQ(PinInputController::resolveKeyDown('B', true, false, false, false).action,
+              PinShortcutAction::None);
+    EXPECT_EQ(PinInputController::resolveKeyDown('B', false, true, false, false).action,
+              PinShortcutAction::None);
+    EXPECT_EQ(PinInputController::resolveKeyDown('B', false, false, true, false).action,
+              PinShortcutAction::None);
+    EXPECT_EQ(PinInputController::resolveKeyDown('B', false, false, false, /*hasActiveTextContext=*/true).action,
+              PinShortcutAction::None);
+
+    // 2. 贴图右键菜单：显示边框 / 显示阴影 / 纯净无边框（B）与双击贴图动作三选子菜单
+    PinContextMenuSnapshot snap{};
+    snap.isChinese = true;
+    snap.totalPinCount = 1;
+    snap.showBorder = false;
+    snap.showShadow = false;
+    snap.doubleClickAction = "close";
+
+    EXPECT_EQ(PinContextMenuBuilder::resolveDirectKeyShortcut('B', false, false, false, snap).action,
+              PinMenuAction::ToggleBorderlessPure);
+    EXPECT_EQ(PinContextMenuBuilder::resolveDirectKeyShortcut('B', false, true, false, snap).action,
+              PinMenuAction::None);
+
+    const PinContextMenuData zhMenu = PinContextMenuBuilder::buildRootMenu(snap);
+    bool foundBorderToggle = false;
+    bool foundShadowToggle = false;
+    bool foundPureToggle = false;
+    bool foundDoubleClickSubmenu = false;
+
+    for (const auto& item : zhMenu.items) {
+        if (item.label == L"旋转翻转与滤镜") {
+            EXPECT_NE(item.statusBadge.find(L"无边框"), std::wstring::npos);
+            for (const auto& sub : item.submenu) {
+                if (sub.command.action == PinMenuAction::ToggleBorder) {
+                    foundBorderToggle = true;
+                    EXPECT_FALSE(sub.isChecked);
+                } else if (sub.command.action == PinMenuAction::ToggleShadow) {
+                    foundShadowToggle = true;
+                    EXPECT_FALSE(sub.isChecked);
+                } else if (sub.command.action == PinMenuAction::ToggleBorderlessPure) {
+                    foundPureToggle = true;
+                    EXPECT_TRUE(sub.isChecked);
+                    EXPECT_EQ(sub.shortcutText, L"B");
+                }
+            }
+        }
+        if (item.label == L"多贴图批量管理") {
+            for (const auto& sub : item.submenu) {
+                if (sub.label == L"双击贴图动作") {
+                    foundDoubleClickSubmenu = true;
+                    EXPECT_EQ(sub.statusBadge, L"关闭");
+                    ASSERT_EQ(sub.submenu.size(), 3u);
+                    EXPECT_EQ(sub.submenu[0].command, (PinMenuCommand{PinMenuAction::SetDoubleClickAction, PinDoubleClickActionParam::kEdit}));
+                    EXPECT_FALSE(sub.submenu[0].isChecked);
+                    EXPECT_EQ(sub.submenu[1].command, (PinMenuCommand{PinMenuAction::SetDoubleClickAction, PinDoubleClickActionParam::kFold}));
+                    EXPECT_FALSE(sub.submenu[1].isChecked);
+                    EXPECT_EQ(sub.submenu[2].command, (PinMenuCommand{PinMenuAction::SetDoubleClickAction, PinDoubleClickActionParam::kClose}));
+                    EXPECT_TRUE(sub.submenu[2].isChecked);
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(foundBorderToggle);
+    EXPECT_TRUE(foundShadowToggle);
+    EXPECT_TRUE(foundPureToggle);
+    EXPECT_TRUE(foundDoubleClickSubmenu);
+
+    // 3. PinDoubleClickActionParam 编解码与 buildDoubleClickActionMenu 同构校验
+    EXPECT_STREQ(PinDoubleClickActionParam::toConfigString(PinDoubleClickActionParam::kEdit), "edit");
+    EXPECT_STREQ(PinDoubleClickActionParam::toConfigString(PinDoubleClickActionParam::kFold), "fold");
+    EXPECT_STREQ(PinDoubleClickActionParam::toConfigString(PinDoubleClickActionParam::kClose), "close");
+    EXPECT_EQ(PinDoubleClickActionParam::fromConfigString("edit"), PinDoubleClickActionParam::kEdit);
+    EXPECT_EQ(PinDoubleClickActionParam::fromConfigString("fold"), PinDoubleClickActionParam::kFold);
+    EXPECT_EQ(PinDoubleClickActionParam::fromConfigString("close"), PinDoubleClickActionParam::kClose);
+    EXPECT_EQ(PinDoubleClickActionParam::fromConfigString("unknown"), PinDoubleClickActionParam::kEdit);
+
+    snap.doubleClickAction = "fold";
+    EXPECT_EQ(PinContextMenuBuilder::resolveDoubleClickActionShortLabel(snap), L"折叠");
+    const auto dblStandalone = PinContextMenuBuilder::buildDoubleClickActionMenu(snap);
+    ASSERT_EQ(dblStandalone.items.size(), 3u);
+    EXPECT_TRUE(dblStandalone.items[1].isChecked);
+
+    // 4. 英文模式零 CJK 污染校验（覆盖新增所有子菜单项与状态徽章，同步切换 UiI18n 生效语种至 en-US）
+    struct LangOverrideGuard {
+        LangOverrideGuard() { tools3000::core::UiI18n::setLanguageOverrideForTest("en-US"); }
+        ~LangOverrideGuard() { tools3000::core::UiI18n::setLanguageOverrideForTest(""); }
+    } langGuard;
+    PinContextMenuSnapshot enSnap = snap;
+    enSnap.isChinese = false;
+    enSnap.doubleClickAction = "close";
+    const PinContextMenuData enMenu = PinContextMenuBuilder::buildRootMenu(enSnap);
+    auto verifyNoCjkRecursive = [](const std::vector<PinMenuItem>& items, auto& selfRef) -> void {
+        for (const auto& it : items) {
+            for (wchar_t ch : it.label) {
+                EXPECT_FALSE(ch >= 0x4E00 && ch <= 0x9FFF) << "Unexpected CJK in English menu label";
+            }
+            for (wchar_t ch : it.statusBadge) {
+                EXPECT_FALSE(ch >= 0x4E00 && ch <= 0x9FFF) << "Unexpected CJK in English statusBadge";
+            }
+            if (!it.submenu.empty()) {
+                selfRef(it.submenu, selfRef);
+            }
+        }
+    };
+    verifyNoCjkRecursive(enMenu.items, verifyNoCjkRecursive);
+    EXPECT_EQ(PinContextMenuBuilder::resolveDoubleClickActionShortLabel(enSnap), L"Close");
+}
+
+TEST(CaptureAndOcrPluginBridgeTest, PinBorderStyleNoneAndOcrPlacementModeIpcRoundTrip) {
+    using namespace tools3000::capture;
+
+    const auto prevCfgPath = tools3000::core::ConfigManager::instance().configFilePath();
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000_PinBorderAndOcrPlacementTest_" + std::to_wstring(GetCurrentProcessId()));
+    const auto tempCfgDir = tempRoot / L"cfg";
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    struct EnvRestoreGuard {
+        std::filesystem::path prevCfg;
+        std::filesystem::path rootDir;
+        ~EnvRestoreGuard() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            if (!prevCfg.empty()) {
+                tools3000::core::ConfigManager::instance().initialize(
+                    prevCfg.parent_path(), prevCfg.filename().string());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(rootDir, rmEc);
+        }
+    } envGuard{prevCfgPath, tempRoot};
+
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tempCfgDir));
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    struct PluginCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        ~PluginCleanupGuard() {
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } pluginGuard{hMod, capturePlugin};
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    auto invokeRpc = [&](int id, const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {{"id", id}, {"method", method}, {"params", params}};
+        const std::string raw = bridge.handleMessage(req.dump());
+        const auto parsed = nlohmann::json::parse(raw, nullptr, false);
+        return parsed.is_object() && parsed.contains("result") ? parsed["result"] : parsed;
+    };
+
+    // 1. 洁净初始化不脏写 pinShowBorder
+    EXPECT_FALSE(tools3000::core::ConfigManager::instance().has("/capture/pinShowBorder"));
+
+    // 2. capture.updateSettings 支持 pinBorderStyle="none" 且拒绝未知枚举值
+    EXPECT_TRUE(invokeRpc(9901, "capture.updateSettings", {{"pinBorderStyle", "none"}}).value("success", false));
+    EXPECT_EQ(invokeRpc(9902, "capture.getSettings", nlohmann::json::object()).value("pinBorderStyle", ""), "none");
+    EXPECT_FALSE(invokeRpc(9903, "capture.updateSettings", {{"pinBorderStyle", "neon_invalid"}}).value("success", true));
+
+    // 3. capture.updateSettings 实时切换 pinDoubleClickAction ("close" / "fold" / "edit")
+    EXPECT_TRUE(invokeRpc(9904, "capture.updateSettings", {{"pinDoubleClickAction", "close"}}).value("success", false));
+    EXPECT_EQ(invokeRpc(9905, "capture.getSettings", nlohmann::json::object()).value("pinDoubleClickAction", ""), "close");
+    EXPECT_TRUE(invokeRpc(9906, "capture.updateSettings", {{"pinDoubleClickAction", "fold"}}).value("success", false));
+    EXPECT_EQ(invokeRpc(9907, "capture.getSettings", nlohmann::json::object()).value("pinDoubleClickAction", ""), "fold");
+
+    // 4. ocr.getSettings / ocr.updateSettings 读写 resultWindowPlacementMode
+    const auto ocrDef = invokeRpc(9910, "ocr.getSettings", nlohmann::json::object());
+    EXPECT_EQ(ocrDef.value("resultWindowPlacementMode", ""), "remember");
+
+    EXPECT_TRUE(invokeRpc(9911, "ocr.updateSettings", {{"resultWindowPlacementMode", "center"}}).value("success", false));
+    EXPECT_EQ(invokeRpc(9912, "ocr.getSettings", nlohmann::json::object()).value("resultWindowPlacementMode", ""), "center");
+
+    EXPECT_TRUE(invokeRpc(9913, "ocr.updateSettings", {{"resultWindowPlacementMode", "near_anchor"}}).value("success", false));
+    EXPECT_EQ(invokeRpc(9914, "ocr.getSettings", nlohmann::json::object()).value("resultWindowPlacementMode", ""), "near_anchor");
+
+    EXPECT_FALSE(invokeRpc(9915, "ocr.updateSettings", {{"resultWindowPlacementMode", "floating_invalid"}}).value("success", true));
+    EXPECT_EQ(invokeRpc(9916, "ocr.getSettings", nlohmann::json::object()).value("resultWindowPlacementMode", ""), "near_anchor");
+}

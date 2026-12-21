@@ -679,19 +679,57 @@ size_t ConfigManager::onChange(ConfigChangeCallback callback) {
     if (id == 0) {
         id = m_nextCallbackId.fetch_add(1);
     }
+    auto entry = std::make_shared<CallbackEntry>();
+    entry->id = id;
+    entry->callback = std::move(callback);
     std::lock_guard lock(m_callbackMutex);
-    m_callbacks.emplace_back(id, std::move(callback));
+    m_callbacks.push_back(std::move(entry));
     return id;
+}
+
+void ConfigManager::retireCallback(const std::shared_ptr<CallbackEntry>& entry) {
+    if (!entry) return;
+
+    ConfigChangeCallback releasedCallback;
+    const DWORD currentTid = GetCurrentThreadId();
+
+    std::unique_lock lock(entry->stateMutex);
+    entry->accepting = false;
+
+    const size_t selfCalls = static_cast<size_t>(std::count(
+        entry->activeThreadIds.begin(),
+        entry->activeThreadIds.end(),
+        currentTid));
+
+    using namespace std::chrono_literals;
+    const bool finished = entry->idle.wait_for(lock, 2000ms, [&entry, selfCalls]() {
+        return entry->activeCalls <= selfCalls;
+    });
+    if (!finished) {
+        // 超时仍有外部在途调用：严禁置空 entry->callback，保留闭包存活以防止 UB/UAF
+        LOG_WARN("ConfigManager: removeOnChange timed out waiting for in-flight callback, id={}", entry->id);
+        return;
+    }
+
+    if (entry->activeCalls == 0) {
+        releasedCallback = std::move(entry->callback);
+        entry->clearCallbackOnIdle = false;
+        lock.unlock();
+        return;
+    }
+
+    // 同线程回调内部自退订：不自等死锁，交由最外层 notifyChange 退出时安全释放闭包
+    entry->clearCallbackOnIdle = true;
 }
 
 void ConfigManager::removeOnChange(size_t callbackId) {
     if (callbackId == 0) return;
-    std::vector<std::pair<size_t, ConfigChangeCallback>> removed;
+    std::vector<std::shared_ptr<CallbackEntry>> removed;
     {
         std::lock_guard lock(m_callbackMutex);
         auto it = m_callbacks.begin();
         while (it != m_callbacks.end()) {
-            if (it->first == callbackId) {
+            if (*it && (*it)->id == callbackId) {
                 removed.push_back(std::move(*it));
                 it = m_callbacks.erase(it);
             } else {
@@ -699,27 +737,74 @@ void ConfigManager::removeOnChange(size_t callbackId) {
             }
         }
     }
+    for (const auto& entry : removed) {
+        retireCallback(entry);
+    }
 }
 
 void ConfigManager::clearCallbacks() {
-    std::vector<std::pair<size_t, ConfigChangeCallback>> callbacks;
+    std::vector<std::shared_ptr<CallbackEntry>> callbacks;
     {
         std::lock_guard lock(m_callbackMutex);
         callbacks.swap(m_callbacks);
     }
+    for (const auto& entry : callbacks) {
+        retireCallback(entry);
+    }
 }
 
 void ConfigManager::notifyChange(const std::string& key) {
-    std::vector<std::pair<size_t, ConfigChangeCallback>> callbacks;
+    std::vector<std::shared_ptr<CallbackEntry>> callbacks;
     {
         std::lock_guard lock(m_callbackMutex);
         callbacks = m_callbacks;
     }
-    for (const auto& [id, callback] : callbacks) {
+    const DWORD currentTid = GetCurrentThreadId();
+    for (const auto& entry : callbacks) {
+        if (!entry) continue;
+        ConfigChangeCallback fn;
+        size_t callbackId = 0;
+        {
+            std::lock_guard lock(entry->stateMutex);
+            if (entry->accepting && entry->callback) {
+                ++entry->activeCalls;
+                entry->activeThreadIds.push_back(currentTid);
+                fn = entry->callback;
+                callbackId = entry->id;
+            }
+        }
+        if (!fn) continue;
+
+        struct ActiveCallScope {
+            CallbackEntry* target;
+            DWORD threadId;
+            ~ActiveCallScope() {
+                ConfigChangeCallback deferredRelease;
+                {
+                    std::lock_guard lock(target->stateMutex);
+                    auto it = std::find(target->activeThreadIds.begin(),
+                                        target->activeThreadIds.end(),
+                                        threadId);
+                    if (it != target->activeThreadIds.end()) {
+                        target->activeThreadIds.erase(it);
+                    }
+                    if (--target->activeCalls == 0) {
+                        if (!target->accepting && target->clearCallbackOnIdle) {
+                            deferredRelease = std::move(target->callback);
+                            target->clearCallbackOnIdle = false;
+                        }
+                        target->idle.notify_all();
+                    }
+                }
+            }
+        } activeGuard{entry.get(), currentTid};
+
         try {
-            callback(key);
+            fn(key);
         } catch (const std::exception& e) {
-            LOG_WARN("配置变更回调执行异常: callbackId={}, error={}", id, e.what());
+            LOG_WARN("配置变更回调执行异常: callbackId={}, error={}", callbackId, e.what());
+        } catch (...) {
+            LOG_WARN("ConfigManager: unknown exception in onChange callback, id={}", callbackId);
         }
     }
 }

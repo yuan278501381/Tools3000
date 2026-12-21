@@ -390,6 +390,33 @@ pub(super) fn is_rocker_gesture_code(code: &str) -> bool {
     matches!(bare.as_str(), "LCLICK" | "RCLICK" | "MCLICK")
 }
 
+/// 判断手势编码是否为 32 点自由/几何形状编码（如 `SHAPE:circle` / `Middle+SHAPE:custom_1`）
+pub(super) fn is_shape_gesture_code(code: &str) -> bool {
+    let (_, _, _, bare) = parse_gesture_code_parts(code);
+    bare.len() > 6 && bare.starts_with("SHAPE:")
+}
+
+/// 提取规范化小写自由形状 ID（如 `SHAPE:circle` -> `Some("circle")`）
+pub(super) fn extract_shape_id(code: &str) -> Option<String> {
+    let (_, _, _, bare) = parse_gesture_code_parts(code);
+    bare.strip_prefix("SHAPE:")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// 将内置几何形状 ID 映射为本地化显示名称（自定义形状返回 None 供外层回查名称）
+pub(super) fn builtin_shape_display_name(shape_id: &str) -> Option<String> {
+    match shape_id.trim().to_ascii_lowercase().as_str() {
+        "circle" => Some(i18n::tr_zh_str("圆形")),
+        "square" => Some(i18n::tr_zh_str("方形")),
+        "triangle" => Some(i18n::tr_zh_str("三角形")),
+        "check" => Some(i18n::tr_zh_str("对勾")),
+        "z_shape" => Some(i18n::tr_zh_str("Z 字形")),
+        "alpha" => Some(i18n::tr_zh_str("阿尔法环")),
+        _ => None,
+    }
+}
+
 /// 将方向段编码（如 `D-R`）格式化为可视化箭头串（如 `↓ →`）
 fn format_direction_track_arrows(track_upper: &str) -> String {
     track_upper
@@ -465,6 +492,8 @@ pub(super) fn format_gesture_code_pretty(code: &str) -> (String, String) {
     let (track_part, suffix_opt) = split_gesture_suffix(&bare);
     let track = if bare.is_empty() {
         i18n::tr_zh_str("未设置")
+    } else if let Some(shape_id) = extract_shape_id(code) {
+        builtin_shape_display_name(&shape_id).unwrap_or_else(|| i18n::tr_zh_str("自由形状"))
     } else if bare == "WHEELUP" {
         i18n::tr_zh_str("滚轮上")
     } else if bare == "WHEELDOWN" {
@@ -484,7 +513,7 @@ pub(super) fn format_gesture_code_pretty(code: &str) -> (String, String) {
     (prefix_parts.join(" + "), track)
 }
 
-/// 判断手势编码是否命中分类筛选 ("all" | "right" | "rocker" | "suffix" | "middle" | "xbutton" | "edge" | "wheel")
+/// 判断手势编码是否命中分类筛选 ("all" | "right" | "shape" | "rocker" | "suffix" | "middle" | "xbutton" | "edge" | "wheel")
 pub(super) fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
     if cat == "all" {
         return true;
@@ -492,6 +521,7 @@ pub(super) fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
     let (edge, btn, _mods, bare) = parse_gesture_code_parts(code);
     let (_track, suffix_opt) = split_gesture_suffix(&bare);
     match cat {
+        "shape" => is_shape_gesture_code(code),
         "rocker" => is_rocker_gesture_code(code),
         "suffix" => suffix_opt.is_some(),
         "wheel" => {
@@ -508,6 +538,7 @@ pub(super) fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
                 && bare != "WHEELUP"
                 && bare != "WHEELDOWN"
                 && !is_rocker_gesture_code(code)
+                && !is_shape_gesture_code(code)
         }
         _ => true,
     }
@@ -1001,14 +1032,18 @@ pub(super) fn rebuild_gesture_code(
             }
         }
     }
-    let bare_pretty = match bare_up {
-        "WHEELUP" => "WheelUp".to_string(),
-        "WHEELDOWN" => "WheelDown".to_string(),
-        "CLICK" => "Click".to_string(),
-        "LCLICK" => "LClick".to_string(),
-        "RCLICK" => "RClick".to_string(),
-        "MCLICK" => "MClick".to_string(),
-        other => other.to_string(),
+    let bare_pretty = if let Some(sid) = bare_up.strip_prefix("SHAPE:") {
+        format!("SHAPE:{}", sid.trim().to_ascii_lowercase())
+    } else {
+        match bare_up {
+            "WHEELUP" => "WheelUp".to_string(),
+            "WHEELDOWN" => "WheelDown".to_string(),
+            "CLICK" => "Click".to_string(),
+            "LCLICK" => "LClick".to_string(),
+            "RCLICK" => "RClick".to_string(),
+            "MCLICK" => "MClick".to_string(),
+            other => other.to_string(),
+        }
     };
     out.push_str(&bare_pretty);
     if let Some(suf) = suffix {
@@ -1034,6 +1069,7 @@ pub(super) fn append_gesture_direction(current: &str, token: &str) -> Result<Str
         ));
     }
     if track_part.is_empty()
+        || track_part.starts_with("SHAPE:")
         || matches!(
             track_part,
             "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
@@ -1063,7 +1099,7 @@ pub(super) fn append_gesture_direction(current: &str, token: &str) -> Result<Str
 /// 手势编辑器：退格删除最后一段方向（保留前缀；轨迹仍有剩余方向时保留后缀，清空方向时一并清后缀）
 pub(super) fn pop_gesture_direction(current: &str) -> String {
     let (edge, btn, mods, bare_up) = parse_gesture_code_parts(current);
-    if bare_up.is_empty() {
+    if bare_up.is_empty() || bare_up.starts_with("SHAPE:") {
         return rebuild_gesture_code(edge, btn, &mods, "", None);
     }
     let (track_part, suffix_opt) = split_gesture_suffix(&bare_up);
@@ -1300,12 +1336,23 @@ pub(super) fn lookup_local_gesture_match(
         {
             if let Some(maps) = prof.get("mappings").and_then(Value::as_array) {
                 if let Some(hit) = maps.iter().find(|m| {
-                    m.get("enabled").and_then(Value::as_bool).unwrap_or(true)
-                        && m.get("gestureCode")
-                            .and_then(Value::as_str)
-                            .map(|c| c.eq_ignore_ascii_case(code))
-                            .unwrap_or(false)
+                    m.get("gestureCode")
+                        .and_then(Value::as_str)
+                        .map(|c| c.eq_ignore_ascii_case(code))
+                        .unwrap_or(false)
                 }) {
+                    let is_enabled = hit.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                    if !is_enabled {
+                        // Aitiy 分层覆盖契约：应用 Profile 显式禁用了该手势时立即阻断，绝不回退全局
+                        return GestureSandboxResult {
+                            code: code.to_string(),
+                            matched: false,
+                            action_name: String::new(),
+                            action_detail: String::new(),
+                            profile_name: pname.to_string(),
+                            backend_verified: false,
+                        };
+                    }
                     let action = hit.get("action").unwrap_or(&Value::Null);
                     let (aname, abdg, adet) = format_gesture_action_summary(action, domains);
                     let detail = if adet.is_empty() { abdg } else { adet };

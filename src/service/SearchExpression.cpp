@@ -654,58 +654,200 @@ void populateClausePinyinPattern(SearchClause& clause) {
     }
 }
 
+bool eqNoCaseW(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (fastTowLower(a[i]) != fastTowLower(b[i])) return false;
+    }
+    return true;
+}
+
+bool isAngleSpecialOpW(std::wstring_view pfx, bool& outIsCmp) noexcept {
+    while (!pfx.empty() && pfx.front() == L'!') pfx.remove_prefix(1);
+    if (pfx.empty()) return false;
+    const size_t prev = pfx.find_last_of(L":\xFF1A", pfx.size() - 2);
+    std::wstring seg((prev == std::wstring_view::npos) ? pfx : pfx.substr(prev + 1));
+    if (!seg.empty() && seg.back() == L'\xFF1A') seg.back() = L':';
+    if (eqNoCaseW(seg, L"regex:") || eqNoCaseW(seg, L"r:")) { outIsCmp = false; return true; }
+    static constexpr std::wstring_view kCmpOps[] = {
+        L"size:", L"大小:", L"dm:", L"datemodified:", L"date:", L"modified:",
+        L"日期:", L"修改日期:", L"dc:", L"datecreated:", L"创建日期:", L"len:", L"depth:", L"parents:"
+    };
+    for (std::wstring_view op : kCmpOps) {
+        if (eqNoCaseW(seg, op)) { outIsCmp = true; return true; }
+    }
+    return false;
+}
+
+size_t findMatchingAngleW(std::wstring_view s, size_t openPos) noexcept {
+    int depth = 1;
+    bool inQ = false;
+    for (size_t i = openPos + 1; i < s.size(); ++i) {
+        const wchar_t ch = s[i];
+        if (ch == L'"') { inQ = !inQ; continue; }
+        if (inQ) continue;
+        if (ch == L'<' || ch == L'>') {
+            size_t sc = (i > 0 && (s[i - 1] == L'<' || s[i - 1] == L'>')) ? (i - 1) : i;
+            if (sc > 0 && (s[sc - 1] == L':' || s[sc - 1] == L'\xFF1A')) {
+                size_t ts = sc - 1;
+                while (ts > 0 && !std::iswspace(s[ts - 1]) && s[ts - 1] != L'|' && s[ts - 1] != L'<' && s[ts - 1] != L'>') --ts;
+                bool isCmp = false;
+                if (isAngleSpecialOpW(s.substr(ts, sc - ts), isCmp) && isCmp) continue;
+            }
+        }
+        if (ch == L'<') ++depth;
+        else if (ch == L'>' && --depth == 0) return i;
+    }
+    return std::wstring_view::npos;
+}
+
+std::wstring distributeAnglePrefixW(std::wstring_view prefix, std::wstring_view inner) {
+    std::vector<std::wstring_view> parts;
+    for (size_t i = 0; i < inner.size();) {
+        while (i < inner.size() && std::iswspace(inner[i])) ++i;
+        if (i >= inner.size()) break;
+        if (inner[i] == L'|') { parts.emplace_back(L"|"); ++i; continue; }
+        const size_t st = i;
+        bool inQ = false;
+        while (i < inner.size() && (inQ || (!std::iswspace(inner[i]) && inner[i] != L'|'))) {
+            if (inner[i] == L'"') inQ = !inQ;
+            ++i;
+        }
+        if (i > st) parts.push_back(inner.substr(st, i - st));
+    }
+    const bool pureNeg = (prefix == L"!");
+    const bool deMorgan = pureNeg && std::any_of(parts.begin(), parts.end(), [](std::wstring_view p) {
+        return p == L"|" || eqNoCaseW(p, L"OR");
+    });
+    std::wstring out;
+    for (std::wstring_view p : parts) {
+        if (p == L"|" || eqNoCaseW(p, L"OR")) {
+            if (!deMorgan) { if (!out.empty() && out.back() != L' ') out.push_back(L' '); out.append(L"| "); }
+            continue;
+        }
+        if (!out.empty() && out.back() != L' ') out.push_back(L' ');
+        out.append(prefix);
+        out.append(p);
+    }
+    return out;
+}
+
+std::wstring expandEverythingAngleGroups(std::wstring_view input, int depth = 0) {
+    if (depth >= 8 || input.find(L'<') == std::wstring_view::npos) return std::wstring(input);
+    std::wstring out;
+    out.reserve(input.size());
+    auto emitExpanded = [&](size_t openPos, std::wstring_view pfx, size_t& cursor) -> bool {
+        const size_t closePos = findMatchingAngleW(input, openPos);
+        if (closePos == std::wstring_view::npos) return false;
+        const std::wstring inner = expandEverythingAngleGroups(input.substr(openPos + 1, closePos - openPos - 1), depth + 1);
+        const std::wstring body = pfx.empty() ? inner : distributeAnglePrefixW(pfx, inner);
+        if (!body.empty()) {
+            if (!out.empty() && out.back() != L' ') out.push_back(L' ');
+            out.append(body);
+        }
+        cursor = closePos + 1;
+        if (cursor < input.size() && !std::iswspace(input[cursor]) && input[cursor] != L'|') out.push_back(L' ');
+        return true;
+    };
+    for (size_t i = 0; i < input.size();) {
+        if (std::iswspace(input[i])) {
+            if (!out.empty() && out.back() != L' ') out.push_back(L' ');
+            while (i < input.size() && std::iswspace(input[i])) ++i;
+            continue;
+        }
+        if (input[i] == L'|') {
+            if (!out.empty() && out.back() != L' ') out.push_back(L' ');
+            out.append(L"| "); ++i; continue;
+        }
+        if (input[i] == L'"') {
+            const size_t st = i++;
+            while (i < input.size() && input[i] != L'"') ++i;
+            if (i < input.size()) ++i;
+            out.append(input.substr(st, i - st));
+            if (i < input.size() && input[i] == L'<') out.push_back(L' ');
+            continue;
+        }
+        if (input[i] == L'<') {
+            if (!emitExpanded(i, {}, i)) out.push_back(input[i++]);
+            continue;
+        }
+        const size_t ts = i;
+        bool inQ = false, handled = false;
+        while (i < input.size()) {
+            const wchar_t ch = input[i];
+            if (ch == L'"') {
+                inQ = !inQ;
+                ++i;
+                if (!inQ && i < input.size() && input[i] == L'<') {
+                    out.append(input.substr(ts, i - ts)); out.push_back(L' '); handled = true; break;
+                }
+                continue;
+            }
+            if (!inQ) {
+                if (std::iswspace(ch) || ch == L'|') break;
+                if (ch == L':' || ch == L'\xFF1A') {
+                    const std::wstring_view pfx = input.substr(ts, i - ts + 1);
+                    bool isCmp = false;
+                    if (isAngleSpecialOpW(pfx, isCmp)) {
+                        ++i;
+                        while (i < input.size() && (inQ || !std::iswspace(input[i]))) {
+                            if (input[i] == L'"') inQ = !inQ;
+                            ++i;
+                        }
+                        break;
+                    }
+                    if (i + 1 < input.size() && input[i + 1] == L'<' && emitExpanded(i + 1, pfx, i)) {
+                        handled = true; break;
+                    }
+                }
+                if (ch == L'<' && i == ts + 1 && input[ts] == L'!' && emitExpanded(i, L"!", i)) {
+                    handled = true; break;
+                }
+            }
+            ++i;
+        }
+        if (!handled && i > ts) out.append(input.substr(ts, i - ts));
+    }
+    while (!out.empty() && std::iswspace(out.back())) out.pop_back();
+    return out;
+}
+
 SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOptions& options) {
     SearchClause clause;
     std::wstring token = rawTok.text;
     if (token.empty()) return clause;
 
+    auto finalizeLit = [&](std::wstring& t, bool doPinyin, bool noWild = false) {
+        t = normalizePathSeparators(t);
+        clause.rawPattern = t;
+        clause.pattern = SearchExpression::normalize(t);
+        clause.hasWildcard = !noWild &&
+            (clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos);
+        if (doPinyin) populateClausePinyinPattern(clause);
+    };
+
     if (rawTok.quotedLiteral) {
         if (isDrivePathStart(token) || isUncPathStart(token)) {
             clause.filterType = SearchFilterType::Path;
-            token = normalizePathSeparators(token);
-            clause.rawPattern = token;
-            clause.pattern = SearchExpression::normalize(token);
-            clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos ||
-                                 clause.pattern.find(L'?') != std::wstring::npos;
-            populateClausePinyinPattern(clause);
-            return clause;
         }
-        if (token.find(L'/') != std::wstring::npos || token.find(L'\\') != std::wstring::npos) {
-            token = normalizePathSeparators(token);
-        }
-        clause.rawPattern = token;
-        clause.pattern = SearchExpression::normalize(token);
-        clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos ||
-                             clause.pattern.find(L'?') != std::wstring::npos;
-        populateClausePinyinPattern(clause);
+        finalizeLit(token, true);
         return clause;
     }
 
-    if (!rawTok.quotedLiteral) {
-        normalizeFullwidthOperatorColon(token);
-    }
+    normalizeFullwidthOperatorColon(token);
 
     if (token.front() == L'!' && token.size() > 1) {
         clause.isNegated = true;
         token.erase(0, 1);
         if (token.size() >= 2 && token.front() == L'"' && token.back() == L'"') {
             stripOuterQuotes(token);
-            token = normalizePathSeparators(token);
-            clause.rawPattern = token;
-            clause.pattern = SearchExpression::normalize(token);
-            clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos ||
-                                 clause.pattern.find(L'?') != std::wstring::npos;
-            populateClausePinyinPattern(clause);
+            finalizeLit(token, true);
             return clause;
         }
     }
 
-    auto startsWithNoCase = [](const std::wstring& str, const std::wstring& prefix) -> bool {
-        if (str.size() < prefix.size()) return false;
-        for (size_t i = 0; i < prefix.size(); ++i) {
-            if (std::towlower(str[i]) != std::towlower(prefix[i])) return false;
-        }
-        return true;
+    auto startsWithNoCase = [](const std::wstring& str, std::wstring_view prefix) noexcept -> bool {
+        return startsWithAsciiOrExactNoCase(str, prefix);
     };
 
     if (token.size() >= 2 && std::iswalpha(token[0]) && token[1] == L':') {
@@ -716,10 +858,7 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         } else if (token[2] == L'\\' || token[2] == L'/') {
             clause.filterType = SearchFilterType::Path;
             stripOuterQuotes(token);
-            token = normalizePathSeparators(token);
-            clause.rawPattern = token;
-            clause.pattern = SearchExpression::normalize(token);
-            clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos;
+            finalizeLit(token, false);
             return clause;
         }
     }
@@ -727,26 +866,52 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
     if (isUncPathStart(token)) {
         clause.filterType = SearchFilterType::Path;
         stripOuterQuotes(token);
-        token = normalizePathSeparators(token);
-        clause.rawPattern = token;
-        clause.pattern = SearchExpression::normalize(token);
-        clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos;
+        finalizeLit(token, false);
         return clause;
     }
 
-    if (startsWithNoCase(token, L"file:") || startsWithNoCase(token, L"文件:")) {
-        clause.filterType = SearchFilterType::FileOnly;
-        token = token.substr(startsWithNoCase(token, L"file:") ? 5 : 3);
-        stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"folder:") || startsWithNoCase(token, L"dir:") ||
-               startsWithNoCase(token, L"文件夹:") || startsWithNoCase(token, L"目录:")) {
-        clause.filterType = SearchFilterType::FolderOnly;
-        if (startsWithNoCase(token, L"folder:")) token = token.substr(7);
-        else if (startsWithNoCase(token, L"dir:")) token = token.substr(4);
-        else if (startsWithNoCase(token, L"文件夹:")) token = token.substr(4);
-        else token = token.substr(3);
-        stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"ext:") || startsWithNoCase(token, L"后缀:")) {
+    // Everything 1.4 多修饰符循环剥离（支持 nopath:/nocase:/nowfn:/noww:/wildcards:/nowildcards:/
+    // nodiacritics:/noascii:/utf8:/noregex:/infolder:/nosubfolders:/child:/startwith:path: 等任意堆叠）
+    enum class ModPath { Default, ForcePath, ForceNoPath };
+    enum class ModGran { Default, Exact, WholeWord, StartsWith, EndsWith };
+    enum class ModScope { Default, FileOnly, FolderOnly, Parent, Child };
+    ModPath modPath = ModPath::Default;
+    ModGran modGran = ModGran::Default;
+    ModScope modScope = ModScope::Default;
+    bool modForceCase = false, modNoWildcards = false, modStrippedAny = false;
+
+    auto consumeMod = [&](std::wstring_view pfx) -> bool {
+        if (!startsWithNoCase(token, pfx)) return false;
+        token.erase(0, pfx.size());
+        normalizeFullwidthOperatorColon(token);
+        modStrippedAny = true;
+        return true;
+    };
+
+    for (int guard = 0; guard < 16 && !token.empty(); ++guard) {
+        if (token.front() == L'"' || isDrivePathStart(token) || isUncPathStart(token) ||
+            (token.size() == 2 && std::iswalpha(token[0]) && token[1] == L':')) break;
+        if (consumeMod(L"path:") || consumeMod(L"路径:")) { modPath = ModPath::ForcePath; continue; }
+        if (consumeMod(L"nopath:")) { modPath = ModPath::ForceNoPath; continue; }
+        if (consumeMod(L"case:") || consumeMod(L"cs:")) { modForceCase = true; continue; }
+        if (consumeMod(L"nocase:")) { modForceCase = false; continue; }
+        if (consumeMod(L"wildcards:")) { modNoWildcards = false; continue; }
+        if (consumeMod(L"nowildcards:")) { modNoWildcards = true; continue; }
+        if (consumeMod(L"exact:") || consumeMod(L"wfn:") || consumeMod(L"wholefilename:")) { modGran = ModGran::Exact; continue; }
+        if (consumeMod(L"nowfn:") || consumeMod(L"nowholefilename:")) { modGran = ModGran::Default; continue; }
+        if (consumeMod(L"ww:") || consumeMod(L"wholeword:")) { modGran = ModGran::WholeWord; continue; }
+        if (consumeMod(L"noww:") || consumeMod(L"nowholeword:")) { modGran = ModGran::Default; continue; }
+        if (consumeMod(L"startwith:") || consumeMod(L"startswith:")) { modGran = ModGran::StartsWith; continue; }
+        if (consumeMod(L"endwith:") || consumeMod(L"endswith:")) { modGran = ModGran::EndsWith; continue; }
+        if (consumeMod(L"infolder:") || consumeMod(L"nosubfolders:") || consumeMod(L"parent:") || consumeMod(L"p:")) { modScope = ModScope::Parent; continue; }
+        if (consumeMod(L"child:")) { modScope = ModScope::Child; continue; }
+        if (consumeMod(L"file:") || consumeMod(L"files:") || consumeMod(L"文件:")) { modScope = ModScope::FileOnly; continue; }
+        if (consumeMod(L"folder:") || consumeMod(L"folders:") || consumeMod(L"dir:") || consumeMod(L"文件夹:") || consumeMod(L"目录:")) { modScope = ModScope::FolderOnly; continue; }
+        if (consumeMod(L"diacritics:") || consumeMod(L"nodiacritics:") || consumeMod(L"ascii:") || consumeMod(L"noascii:") || consumeMod(L"utf8:") || consumeMod(L"noregex:")) continue;
+        break;
+    }
+
+    if (startsWithNoCase(token, L"ext:") || startsWithNoCase(token, L"后缀:")) {
         clause.filterType = SearchFilterType::Extension;
         std::wstring exts = token.substr(startsWithNoCase(token, L"ext:") ? 4 : 3);
         stripOuterQuotes(exts);
@@ -769,21 +934,6 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
             clause.extList.emplace_back(macroSpec->extensions[mi]);
         }
         return clause;
-    } else if (startsWithNoCase(token, L"path:") || startsWithNoCase(token, L"路径:")) {
-        clause.filterType = SearchFilterType::Path;
-        token = token.substr(startsWithNoCase(token, L"path:") ? 5 : 3);
-        stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"parent:") || startsWithNoCase(token, L"p:")) {
-        clause.filterType = SearchFilterType::Parent;
-        std::wstring sub = token.substr((token[0] == L'p' || token[0] == L'P') && token[1] == L':' ? 2 : 7);
-        stripOuterQuotes(sub);
-        token = normalizePathSeparators(sub);
-        while (!token.empty() && token.back() == L'\\') {
-            token.pop_back();
-        }
-        if (token.size() == 2 && std::iswalpha(token[0]) && token[1] == L':') {
-            clause.parentDriveRootOnly = true;
-        }
     } else if (startsWithNoCase(token, L"regex:") || startsWithNoCase(token, L"r:")) {
         clause.filterType = SearchFilterType::Regex;
         token = token.substr((token[0] == L'r' || token[0] == L'R') && token[1] == L':' ? 2 : 6);
@@ -802,7 +952,7 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
             T3kRegexHandle* rawHandle = t3k_rs_regex_compile(
                 reinterpret_cast<const uint16_t*>(token.data()),
                 token.size(),
-                options.caseSensitive ? 1u : 0u,
+                (options.caseSensitive || modForceCase) ? 1u : 0u,
                 &compileStatus);
             if (rawHandle != nullptr) {
                 clause.linearRegex = std::shared_ptr<T3kRegexHandle>(
@@ -820,7 +970,7 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
                 clause.regexInvalid = true;
             } else {
                 try {
-                    const auto regexFlags = options.caseSensitive
+                    const auto regexFlags = (options.caseSensitive || modForceCase)
                         ? std::regex::optimize
                         : (std::regex::icase | std::regex::optimize);
                     clause.regexObj = std::wregex(token, regexFlags);
@@ -832,25 +982,6 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         }
         clause.rawPattern = token;
         return clause;
-    } else if (startsWithNoCase(token, L"exact:") || startsWithNoCase(token, L"wfn:") ||
-               startsWithNoCase(token, L"wholefilename:")) {
-        clause.filterType = SearchFilterType::Exact;
-        const size_t colonPos = token.find(L':');
-        token = (colonPos != std::wstring::npos) ? token.substr(colonPos + 1) : std::wstring();
-        stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"ww:") || startsWithNoCase(token, L"wholeword:")) {
-        clause.filterType = SearchFilterType::WholeWord;
-        const size_t colonPos = token.find(L':');
-        token = (colonPos != std::wstring::npos) ? token.substr(colonPos + 1) : std::wstring();
-        stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"startwith:")) {
-        clause.filterType = SearchFilterType::StartsWith;
-        token = token.substr(10);
-        stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"endwith:")) {
-        clause.filterType = SearchFilterType::EndsWith;
-        token = token.substr(8);
-        stripOuterQuotes(token);
     } else if (startsWithNoCase(token, L"empty:")) {
         clause.filterType = SearchFilterType::Empty;
         token = token.substr(6);
@@ -878,16 +1009,8 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         stripOuterQuotes(token);
         clause.rawPattern = token;
         clause.pattern = SearchExpression::normalize(token);
-        clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos;
-        return clause;
-    } else if (startsWithNoCase(token, L"case:") || startsWithNoCase(token, L"cs:")) {
-        clause.filterType = SearchFilterType::CaseSensitive;
-        std::wstring sub = token.substr((token[0] == L'c' || token[0] == L'C') && (token[1] == L's' || token[1] == L'S') ? 3 : 5);
-        stripOuterQuotes(sub);
-        token = normalizePathSeparators(sub);
-        clause.rawPattern = token;
-        clause.pattern = SearchExpression::normalize(token);
-        clause.hasWildcard = token.find(L'*') != std::wstring::npos || token.find(L'?') != std::wstring::npos;
+        clause.hasWildcard = !modNoWildcards &&
+            (clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos);
         return clause;
     } else if (startsWithNoCase(token, L"pinyin:") || startsWithNoCase(token, L"py:")) {
         clause.filterType = SearchFilterType::PinyinOnly;
@@ -979,53 +1102,72 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
             s = s.substr(1);
         } else {
             const std::wstring cleanPreset = SearchExpression::normalize(s);
-            if (cleanPreset == L"empty") {
-                clause.sizeOp = SearchClause::SizeOp::Equal;
-                clause.sizeBytes = 0ULL;
-                return clause;
-            }
-            if (cleanPreset == L"tiny") {
-                clause.sizeOp = SearchClause::SizeOp::Range;
-                clause.sizeBytes = 1ULL;
-                clause.sizeMaxBytes = 10ULL * 1024ULL;
-                return clause;
-            }
-            if (cleanPreset == L"small") {
-                clause.sizeOp = SearchClause::SizeOp::Range;
-                clause.sizeBytes = 10ULL * 1024ULL;
-                clause.sizeMaxBytes = 100ULL * 1024ULL;
-                return clause;
-            }
-            if (cleanPreset == L"medium") {
-                clause.sizeOp = SearchClause::SizeOp::Range;
-                clause.sizeBytes = 100ULL * 1024ULL;
-                clause.sizeMaxBytes = 16ULL * 1024ULL * 1024ULL;
-                return clause;
-            }
-            if (cleanPreset == L"large") {
-                clause.sizeOp = SearchClause::SizeOp::Range;
-                clause.sizeBytes = 16ULL * 1024ULL * 1024ULL;
-                clause.sizeMaxBytes = 128ULL * 1024ULL * 1024ULL;
-                return clause;
-            }
-            if (cleanPreset == L"huge" || cleanPreset == L"gigantic") {
-                clause.sizeOp = SearchClause::SizeOp::GreaterEqual;
-                clause.sizeBytes = 128ULL * 1024ULL * 1024ULL;
-                return clause;
+            static constexpr struct { std::wstring_view k; SearchClause::SizeOp op; uint64_t lo; uint64_t hi; } kSizePresets[] = {
+                {L"empty", SearchClause::SizeOp::Equal, 0ULL, UINT64_MAX},
+                {L"tiny", SearchClause::SizeOp::Range, 1ULL, 10ULL * 1024ULL},
+                {L"small", SearchClause::SizeOp::Range, 10ULL * 1024ULL, 100ULL * 1024ULL},
+                {L"medium", SearchClause::SizeOp::Range, 100ULL * 1024ULL, 16ULL * 1024ULL * 1024ULL},
+                {L"large", SearchClause::SizeOp::Range, 16ULL * 1024ULL * 1024ULL, 128ULL * 1024ULL * 1024ULL},
+                {L"huge", SearchClause::SizeOp::GreaterEqual, 128ULL * 1024ULL * 1024ULL, UINT64_MAX},
+                {L"gigantic", SearchClause::SizeOp::GreaterEqual, 128ULL * 1024ULL * 1024ULL, UINT64_MAX},
+            };
+            for (const auto& pr : kSizePresets) {
+                if (cleanPreset == pr.k) {
+                    clause.sizeOp = pr.op; clause.sizeBytes = pr.lo; clause.sizeMaxBytes = pr.hi;
+                    return clause;
+                }
             }
             clause.sizeOp = SearchClause::SizeOp::Equal;
         }
 
         clause.sizeBytes = parseSizeValue(s);
         return clause;
+    } else if (modStrippedAny) {
+        stripOuterQuotes(token);
+        token = normalizePathSeparators(token);
+        if (modScope == ModScope::Parent) {
+            clause.filterType = SearchFilterType::Parent;
+            while (!token.empty() && token.back() == L'\\') token.pop_back();
+            if (token.size() == 2 && std::iswalpha(token[0]) && token[1] == L':') clause.parentDriveRootOnly = true;
+        } else if (modScope == ModScope::Child) {
+            if (clause.isNegated && token.empty()) { clause.isNegated = false; clause.filterType = SearchFilterType::Empty; }
+            else { clause.filterType = SearchFilterType::FolderOnly; }
+            return clause;
+        } else if (modPath == ModPath::ForcePath) {
+            clause.filterType = SearchFilterType::Path;
+            if (modGran == ModGran::StartsWith && !token.empty() && token.back() != L'*') token.push_back(L'*');
+            else if (modGran == ModGran::EndsWith && !token.empty() && token.front() != L'*') token.insert(token.begin(), L'*');
+        } else if (modGran == ModGran::Exact) { clause.filterType = SearchFilterType::Exact; }
+        else if (modGran == ModGran::WholeWord) { clause.filterType = SearchFilterType::WholeWord; }
+        else if (modGran == ModGran::StartsWith) { clause.filterType = SearchFilterType::StartsWith; }
+        else if (modGran == ModGran::EndsWith) { clause.filterType = SearchFilterType::EndsWith; }
+        else if (modScope == ModScope::FileOnly) { clause.filterType = SearchFilterType::FileOnly; }
+        else if (modScope == ModScope::FolderOnly) { clause.filterType = SearchFilterType::FolderOnly; }
+        else if (modPath == ModPath::ForceNoPath) {
+            if (modForceCase && !options.matchPath && token.find_first_of(L"*?") == std::wstring::npos) {
+                clause.filterType = SearchFilterType::CaseSensitive;
+                finalizeLit(token, false, true);
+                return clause;
+            }
+            clause.filterType = SearchFilterType::Exact;
+            if (!modNoWildcards && !token.empty() && token.find_first_of(L"*?") == std::wstring::npos) {
+                token = L"*" + token + L"*";
+            }
+        } else if (modForceCase) {
+            clause.filterType = SearchFilterType::CaseSensitive;
+            finalizeLit(token, false, modNoWildcards);
+            return clause;
+        } else if (isDrivePathStart(token) || isUncPathStart(token)) {
+            clause.filterType = SearchFilterType::Path;
+        } else if (token.size() == 2 && std::iswalpha(token[0]) && token[1] == L':') {
+            clause.filterType = SearchFilterType::Drive;
+            clause.driveLetter = static_cast<wchar_t>(std::towupper(token[0]));
+            return clause;
+        }
     }
 
     stripOuterQuotes(token);
-    token = normalizePathSeparators(token);
-    clause.rawPattern = token;
-    clause.pattern = SearchExpression::normalize(token);
-    clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos;
-    populateClausePinyinPattern(clause);
+    finalizeLit(token, true, modNoWildcards);
     return clause;
 }
 
@@ -1599,7 +1741,7 @@ void SearchExpression::recomputePathRequirement(const SearchParseOptions& option
 }
 
 SearchExpression SearchExpression::parse(const std::wstring& query, const SearchParseOptions& options) {
-    std::wstring workingQuery = expandEnvStrings(query);
+    std::wstring workingQuery = expandEverythingAngleGroups(expandEnvStrings(query));
     SearchExpression expr;
     expr.m_rawQuery = query;
     expr.m_normalizedQuery = normalize(workingQuery);
@@ -1623,6 +1765,18 @@ SearchExpression SearchExpression::parse(const std::wstring& query, const Search
                 }
                 return true;
             };
+            static constexpr std::wstring_view kSkipMods[] = {
+                L"nocase:", L"case:", L"cs:", L"nopath:", L"path:", L"wildcards:", L"nowildcards:",
+                L"diacritics:", L"nodiacritics:", L"ascii:", L"noascii:", L"utf8:", L"noregex:",
+                L"file:", L"files:", L"folder:", L"folders:", L"dir:"
+            };
+            for (int g = 0; g < 8; ++g) {
+                bool stripped = false;
+                for (std::wstring_view m : kSkipMods) {
+                    if (startsWithI(sv, m)) { sv.remove_prefix(m.size()); stripped = true; break; }
+                }
+                if (!stripped) break;
+            }
             return startsWithI(sv, L"ext:") || startsWithI(sv, L"regex:") || startsWithI(sv, L"r:");
         };
 
@@ -1687,6 +1841,30 @@ SearchExpression SearchExpression::parse(const std::wstring& query, const Search
                     continue;
                 }
             }
+            // 拆分非取反的 `file:`/`folder:` 与内嵌修饰符堆叠（如 `file:nopath:*open*` -> `file:` + `nopath:*open*`）
+            if (!tok.quotedLiteral && !tok.text.empty() && tok.text.front() != L'!') {
+                static constexpr std::wstring_view kHeads[] = {L"file:", L"files:", L"folder:", L"folders:", L"dir:"};
+                static constexpr std::wstring_view kMods[] = {
+                    L"nopath:", L"path:", L"ww:", L"wholeword:", L"exact:", L"wfn:", L"wholefilename:",
+                    L"startwith:", L"startswith:", L"endwith:", L"endswith:", L"case:", L"cs:",
+                    L"nocase:", L"wildcards:", L"nowildcards:"
+                };
+                bool splitDone = false;
+                for (std::wstring_view head : kHeads) {
+                    if (startsWithAsciiOrExactNoCase(tok.text, head) && tok.text.size() > head.size()) {
+                        const std::wstring_view rest = std::wstring_view(tok.text).substr(head.size());
+                        if (std::any_of(std::begin(kMods), std::end(kMods), [&](std::wstring_view m) {
+                                return startsWithAsciiOrExactNoCase(rest, m);
+                            })) {
+                            splitMacroTokens.push_back(RawQueryToken{(head[0] == L'f' && head[1] == L'i') ? L"file:" : L"folder:", false});
+                            splitMacroTokens.push_back(RawQueryToken{std::wstring(rest), false});
+                            splitDone = true;
+                        }
+                        break;
+                    }
+                }
+                if (splitDone) continue;
+            }
             splitMacroTokens.push_back(std::move(tok));
         }
         rawTokens = std::move(splitMacroTokens);
@@ -1721,6 +1899,9 @@ SearchExpression SearchExpression::parse(const std::wstring& query, const Search
         }
 
         SearchClause clause = parseSingleToken(rawTok, options);
+        if (clause.filterType == SearchFilterType::None && clause.pattern.empty() && !clause.isNegated) {
+            continue;
+        }
         if (clause.filterType == SearchFilterType::Content) {
             inContentMode = true;
             expr.m_hasContentFilter = true;

@@ -245,6 +245,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
     s_lastFingerprint = cur;
     if (hwndChanged) {
         tools3000::text_expander::TextExpanderManager::instance().notifyForegroundChanged();
+        if (fg) tools3000::core::prewarmActiveFolderForWindow(fg);
     }
 
     auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
@@ -2035,6 +2036,11 @@ void initializeSubsystems(HWND hwnd) {
         cmdBus.registerHandler(BuiltinCommand::CaptureRegionOcr, []() {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerOcrEvent{});
         });
+        cmdBus.registerHandler(BuiltinCommand::CaptureRegionOcrSilentCopy, []() {
+            auto& bridge = tools3000::core::MessageBridge::instance();
+            if (bridge.hasHandler("capture.triggerOcr")) (void)bridge.invokeHandler("capture.triggerOcr", nlohmann::json{{"presentation", "silent_copy"}});
+            else tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerOcrEvent{});
+        });
         cmdBus.registerHandler(BuiltinCommand::CaptureRegionTranslate, []() {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerCaptureTranslateEvent{});
         });
@@ -2150,6 +2156,7 @@ void initializeSubsystems(HWND hwnd) {
                  (prevFg == liveGpuiSearchHwnd || IsChild(liveGpuiSearchHwnd, prevFg)));
 
             static std::atomic<uint64_t> s_lastGpuiToggleDispatchMs{0};
+            static std::atomic<uint64_t> s_searchScopeEpoch{0};
             const uint64_t nowMs = GetTickCount64();
             const uint64_t prevDispatchMs = s_lastGpuiToggleDispatchMs.load(std::memory_order_acquire);
             const bool rapidToggleWhileOpening =
@@ -2160,26 +2167,26 @@ void initializeSubsystems(HWND hwnd) {
                 // GPUI 搜索窗已在前台获焦或正处于冷启/首帧加载窗口期：
                 // 零阻塞直发干净 toggle（不探测活动目录、不阻塞 search.windowShown），实现秒开秒关！
                 s_lastGpuiToggleDispatchMs.store(0, std::memory_order_release);
+                s_searchScopeEpoch.fetch_add(1, std::memory_order_acq_rel);
                 if (gpui.ensureConnected(4000)) {
                     gpui.sendCommand("search", "toggle", {{"initialQuery", ""}});
                 }
                 return;
             }
-            std::string detectedFolder;
-            if ((forceCurrentFolderScope || autoScopeEnabled) && !isGpuiSearchSelf) {
-                detectedFolder = tools3000::core::detectActiveFolderForWindow(prevFg, 80);
-            }
+            const bool wantScope = (forceCurrentFolderScope || autoScopeEnabled) && !isGpuiSearchSelf;
+            std::string detectedFolder = wantScope ? tools3000::core::detectActiveFolderForSearch(prevFg, forceCurrentFolderScope) : std::string{};
             if (gpui.ensureConnected(4000)) {
+                const uint64_t scopeEpoch = s_searchScopeEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
                 gpui.grantForegroundToHost();
                 s_lastGpuiToggleDispatchMs.store(nowMs, std::memory_order_release);
-                gpui.sendCommand(
-                    "search",
-                    forceCurrentFolderScope ? "show" : "toggle",
-                    {
-                        {"initialQuery", ""},
-                        {"folderScope", detectedFolder},
-                        {"syncFolderScope", true}
+                gpui.sendCommand("search", forceCurrentFolderScope ? "show" : "toggle", {{"initialQuery", ""}, {"folderScope", detectedFolder}, {"syncFolderScope", true}});
+                if (wantScope && detectedFolder.empty()) {
+                    tools3000::core::resolveActiveFolderAsyncFallback(prevFg, [scopeEpoch](std::string lateFolder) {
+                        if (lateFolder.empty() || s_searchScopeEpoch.load(std::memory_order_acquire) != scopeEpoch) return;
+                        if (HWND sh = findGpuiSearchWindow(); sh && IsWindowVisible(sh))
+                            (void)tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent("search", "tools3000:setFolderScope", {{"folderScope", lateFolder}});
                     });
+                }
                 // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务，
                 // 且置后异步执行，绝不阻塞窗口呼出与快速二次关闭热键！
                 tools3000::core::MessageBridge::instance().handleMessageAsync(

@@ -50,6 +50,36 @@ inline constexpr std::wstring_view extractBaseName(std::wstring_view pathOrName)
     return (pos == std::wstring_view::npos) ? pathOrName : pathOrName.substr(pos + 1);
 }
 
+inline constexpr size_t findIgnoreCaseNormalizedPath(std::wstring_view path,
+                                                     std::wstring_view needle) noexcept {
+    if (needle.empty() || path.size() < needle.size()) {
+        return std::wstring_view::npos;
+    }
+    const size_t limit = path.size() - needle.size();
+    for (size_t i = 0; i <= limit; ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            wchar_t pc = asciiLowerWide(path[i + j]);
+            if (pc == L'/') pc = L'\\';
+            wchar_t nc = asciiLowerWide(needle[j]);
+            if (nc == L'/') nc = L'\\';
+            if (pc != nc) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return i;
+        }
+    }
+    return std::wstring_view::npos;
+}
+
+inline constexpr bool containsIgnoreCaseNormalizedPath(std::wstring_view path,
+                                                       std::wstring_view needle) noexcept {
+    return findIgnoreCaseNormalizedPath(path, needle) != std::wstring_view::npos;
+}
+
 /// 判断模块名是否属于高置信度「游戏专属运行时 DLL」。
 /// 注意：严禁纳入 d3d11/d3d12/dxgi/d2d1/opengl32/vulkan-1 等普通桌面硬件加速库。
 inline constexpr bool isDedicatedGameRuntimeModuleName(std::wstring_view modulePathOrName) noexcept {
@@ -239,6 +269,277 @@ inline constexpr bool isClassicOrIndieGameProcessName(std::wstring_view processP
             return true;
         }
     }
+    return false;
+}
+
+/// 精确枚举的已知游戏平台启动器、商城、内嵌浏览器、更新/下载器与非游戏辅助工具进程（SSOT）。
+/// 绝不可被误判为真实游戏本体（无论是否位于平台安装目录下或加载手柄/图形辅助 DLL）。
+inline constexpr bool isExplicitPlatformLauncherOrUtilityProcessName(std::wstring_view processPathOrName) noexcept {
+    const std::wstring_view procFile = extractBaseName(processPathOrName);
+    if (procFile.empty()) return false;
+
+    static constexpr std::wstring_view kLaunchersAndUtilities[] = {
+        // Steam
+        L"steam.exe", L"steamwebhelper.exe", L"steamservice.exe", L"steamclient.exe",
+        L"gameoverlayui.exe", L"steamerrorreporter.exe",
+        // Epic Games
+        L"epicgameslauncher.exe", L"epicwebhelper.exe", L"unrealcefsubp.exe",
+        L"eosoverlayrenderer-win64-shipping.exe", L"eosoverlayrenderer-win32-shipping.exe",
+        // WeGame / Tencent / TGP 生态客户端与辅助组件
+        L"wegame.exe", L"wegame_client.exe", L"wegame_helper.exe", L"wegame_browser.exe",
+        L"wegameui.exe", L"rail.exe", L"tgp_daemon.exe", L"tgp_browser.exe",
+        L"tgp_gamead.exe", L"qbclient.exe", L"crossproxy.exe", L"tencentdl.exe",
+        L"tenio_dl.exe", L"tenio_dl_proxy.exe", L"tphelper.exe", L"tcls.exe",
+        L"zfgamebrowser.exe",
+        // Battle.net / Blizzard
+        L"battle.net.exe", L"battle.net helper.exe", L"bnethelper.exe",
+        L"agent.exe", L"blizzarderror.exe",
+        // GOG Galaxy
+        L"galaxyclient.exe", L"galaxyclienthelper.exe", L"goggalaxy.exe",
+        L"galaxycommunication.exe",
+        // EA / Origin
+        L"eaapp.exe", L"eadesktop.exe", L"eabackgroundservice.exe",
+        L"eaconnect_microsoft.exe", L"ealocalhostsvc.exe",
+        L"origin.exe", L"originwebhelperservice.exe",
+        // Ubisoft
+        L"upc.exe", L"ubisoftconnect.exe", L"uplay.exe",
+        L"uplaywebcore.exe", L"ubisoftgamelauncher.exe",
+        // Riot / League Client (非游戏对局本体)
+        L"riotclientservices.exe", L"riotclientux.exe", L"riotclientuxrender.exe",
+        L"riotclientcrashhandler.exe",
+        L"leagueclient.exe", L"leagueclientux.exe", L"leagueclientuxrender.exe",
+        // Xbox / Microsoft Gaming
+        L"xboxpcapp.exe", L"xboxapp.exe", L"gamingservices.exe",
+        L"gamingservicesnet.exe", L"gamebar.exe", L"gamebarftserver.exe",
+        // HoYoPlay / 通用启动器 / 语音 / 超频 / 壁纸 / 录屏工具
+        L"hyp.exe", L"launcher.exe",
+        L"wallpaper32.exe", L"wallpaper64.exe", L"ui32.exe", L"webwallpaper32.exe",
+        L"losslessscaling.exe", L"obs64.exe", L"obs32.exe",
+        L"discord.exe", L"kook.exe", L"yy.exe", L"teamspeak3.exe",
+        L"msi afterburner.exe", L"rtss.exe",
+        L"playnite.desktopapp.exe", L"playnite.fullscreenapp.exe"
+    };
+
+    for (const auto& util : kLaunchersAndUtilities) {
+        if (eqIgnoreCaseAscii(procFile, util)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 显式已知竞技/3D/经典单机游戏本体进程识别（SSOT，严格排除已知平台/Overlay 非游戏进程）。
+inline constexpr bool isExplicitGameProcessName(std::wstring_view processPathOrName) noexcept {
+    const std::wstring_view procFile = extractBaseName(processPathOrName);
+    if (procFile.empty()) return false;
+
+    if (isExplicitPlatformLauncherOrUtilityProcessName(procFile)) {
+        return false;
+    }
+
+    static constexpr std::wstring_view kExplicitGames[] = {
+        L"dota2.exe", L"cs2.exe", L"csgo.exe", L"hl2.exe", L"deadlock.exe", L"project8.exe",
+        L"league of legends.exe", L"lol.exe", L"valorant.exe", L"valorant-win64-shipping.exe",
+        L"overwatch.exe", L"wow.exe", L"wowclassic.exe", L"diablo iv.exe", L"diablo iii64.exe",
+        L"hearthstone.exe", L"sc2_x64.exe", L"sc2.exe", L"war3.exe",
+        L"r5apex.exe", L"tslgame.exe", L"pubg.exe", L"narakabladepoint.exe", L"naraka.exe",
+        L"crossfire.exe", L"crossfire_x64.exe", L"dnf.exe",
+        L"jx3clientx64.exe", L"ffxiv_dx11.exe", L"ffxiv.exe", L"gw2-64.exe", L"lostark.exe",
+        L"client.bin", L"aion.bin", L"game.bin",
+        L"genshinimpact.exe", L"yuanshen.exe", L"starrail.exe", L"zenlesszonezero.exe", L"bh3.exe",
+        L"b1-win64-shipping.exe", L"eldenring.exe", L"sekiro.exe", L"darksoulsiii.exe", L"armoredcore6.exe",
+        L"cyberpunk2077.exe", L"witcher3.exe", L"bg3.exe", L"bg3_dx11.exe",
+        L"rdr2.exe", L"gtav.exe", L"gta5.exe", L"playgtav.exe",
+        L"monsterhunterworld.exe", L"monsterhunterrise.exe", L"monsterhunterwilds.exe",
+        L"re4.exe", L"re8.exe", L"streetfighter6.exe",
+        L"pathofexile_x64.exe", L"pathofexile.exe", L"pathofexilesteam.exe", L"pathofexile2.exe",
+        L"destiny2.exe", L"warframe.x64.exe", L"helldivers2.exe",
+        L"palworld-win64-shipping.exe", L"client-win64-shipping.exe", L"deltaforceclient-win64-shipping.exe",
+        L"fc24.exe", L"fc25.exe", L"nba2k24.exe", L"nba2k25.exe",
+        L"forzahorizon5.exe", L"forzahorizon4.exe", L"flightsimulator.exe",
+        L"minecraft.windows.exe", L"terraria.exe", L"stardew valley.exe",
+        L"factorio.exe", L"rimworldwin64.exe", L"dontstarve_steam_x64.exe",
+        L"hollow_knight.exe", L"hades.exe", L"hades2.exe", L"celeste.exe",
+        L"balatro.exe", L"slaythespire.exe", L"deadbydaylight-win64-shipping.exe",
+        L"rainbowsix.exe", L"rainbowsix_vulkan.exe", L"bf2042.exe", L"bfv.exe", L"bf1.exe",
+        L"cod.exe", L"ModernWarfare.exe", L"BlackOpsColdWar.exe"
+    };
+
+    for (const auto& game : kExplicitGames) {
+        if (eqIgnoreCaseAscii(procFile, game)) {
+            return true;
+        }
+    }
+    if (endsWithIgnoreCaseAscii(procFile, L"-win64-shipping.exe") ||
+        endsWithIgnoreCaseAscii(procFile, L"-win32-shipping.exe")) {
+        return true;
+    }
+    return isClassicOrIndieGameProcessName(procFile);
+}
+
+/// 典型启动器 / 内嵌浏览器 / 更新器 / 崩溃上报器后缀模式识别（严格排除已注册的真实游戏本体）。
+inline constexpr bool isLauncherOrHelperSuffixProcessName(std::wstring_view processPathOrName) noexcept {
+    const std::wstring_view procFile = extractBaseName(processPathOrName);
+    if (procFile.empty() || isExplicitGameProcessName(procFile)) {
+        return false;
+    }
+
+    static constexpr std::wstring_view kHelperSuffixes[] = {
+        L"webhelper.exe",
+        L"cefsubp.exe",
+        L"cefsubprocess.exe",
+        L"cefprocess.exe",
+        L"browser.exe",
+        L"updater.exe",
+        L"launcher.exe",
+        L"crashhandler.exe",
+        L"crashreporter.exe",
+        L"bugreporter.exe",
+        L"uxrender.exe",
+        L"uxrenderer.exe",
+        L"downloader.exe"
+    };
+
+    for (const auto& suffix : kHelperSuffixes) {
+        if (endsWithIgnoreCaseAscii(procFile, suffix)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 判断进程是否属于非游戏平台启动器 / 商城 / CEF 辅助进程（SSOT，支持离线单测）。
+/// - includeHelperSuffixes=true（默认，用于常规/窗口化/非 D3D 独占全屏）：同时启用显式清单与辅助进程后缀模式；
+/// - includeHelperSuffixes=false（用于内核 QUNS_RUNNING_D3D_FULL_SCREEN 独占全屏兜底）：仅拦精确显式清单。
+inline constexpr bool isNonGameLauncherOrUtilityProcessName(std::wstring_view processPathOrName,
+                                                            bool includeHelperSuffixes = true) noexcept {
+    if (isExplicitPlatformLauncherOrUtilityProcessName(processPathOrName)) {
+        return true;
+    }
+    return includeHelperSuffixes && isLauncherOrHelperSuffixProcessName(processPathOrName);
+}
+
+/// 判断路径是否位于已知平台启动器/商城自身安装目录（严格排除真实游戏本体库子目录，如 \WeGame\rail_apps\）。
+inline constexpr bool isNonGameLauncherDirectoryPath(std::wstring_view exePath) noexcept {
+    if (exePath.empty()) return false;
+
+    static constexpr std::wstring_view kLauncherDirMarkers[] = {
+        L"\\epic games\\launcher\\",
+        L"\\epic games\\directxredist\\",
+        L"\\epic games\\epic online services\\",
+        L"\\riot client\\",
+        L"\\leagueclient\\",
+        L"\\tencent games\\wegame\\",
+        L"\\tencent games\\tgp\\",
+        L"\\tencent games\\launcher\\",
+        L"\\tencent games\\cross\\",
+        L"\\tencent games\\downloader\\",
+        L"\\tencent games\\tenio\\",
+        L"\\tencent games\\tcls\\",
+        L"\\tencent games\\tp\\",
+        L"\\tencent games\\ace\\",
+        L"\\tencent games\\anti-cheat\\",
+        L"\\battle.net\\cache\\",
+        L"\\steamapps\\common\\steamworks shared\\",
+        L"\\steamapps\\common\\wallpaper_engine\\",
+        L"\\tcls\\"
+    };
+
+    for (const auto& marker : kLauncherDirMarkers) {
+        if (containsIgnoreCaseNormalizedPath(exePath, marker)) {
+            return true;
+        }
+    }
+
+    // WeGame 客户端安装目录（如 C:\Program Files (x86)\WeGame\...）属于平台启动器目录，
+    // 但其内部游戏本体库子路径 \WeGame\rail_apps\ 与独立游戏库 \WeGameApps\ 不属于启动器目录。
+    if (containsIgnoreCaseNormalizedPath(exePath, L"\\wegame\\") &&
+        !containsIgnoreCaseNormalizedPath(exePath, L"\\wegame\\rail_apps\\")) {
+        return true;
+    }
+
+    return false;
+}
+
+/// 判断可执行文件路径是否位于严格的游戏本体库子目录（SSOT，支持离线单测）。
+/// 严禁宽泛匹配顶层平台父目录（如 \WeGame\、\Riot Games\、\Epic Games\Launcher\、\Tencent Games\WeGame\）。
+inline constexpr bool isGameLibraryExecutablePath(std::wstring_view exePath) noexcept {
+    if (exePath.empty()) return false;
+
+    if (isNonGameLauncherDirectoryPath(exePath)) {
+        return false;
+    }
+
+    static constexpr std::wstring_view kNonGameSubpathExclusions[] = {
+        L"\\redist\\",
+        L"\\_commonredist\\",
+        L"\\vcredist\\",
+        L"\\directx\\",
+        L"\\easyanticheat\\",
+        L"\\battleye\\",
+        L"\\crashreporter\\"
+    };
+    for (const auto& excluded : kNonGameSubpathExclusions) {
+        if (containsIgnoreCaseNormalizedPath(exePath, excluded)) {
+            return false;
+        }
+    }
+
+    static constexpr std::wstring_view kStrictGameLibraryMarkers[] = {
+        L"\\steamapps\\common\\",
+        L"\\wegameapps\\",
+        L"\\wegame\\rail_apps\\",
+        L"\\league of legends\\game\\",
+        L"\\英雄联盟\\game\\",
+        L"\\valorant\\live\\shootergame\\binaries\\",
+        L"\\gog galaxy\\games\\",
+        L"\\xboxgames\\",
+        L"\\ea games\\",
+        L"\\origin games\\",
+        L"\\ubisoft game launcher\\games\\",
+        L"\\battle.net\\games\\"
+    };
+    for (const auto& marker : kStrictGameLibraryMarkers) {
+        const size_t pos = findIgnoreCaseNormalizedPath(exePath, marker);
+        if (pos != std::wstring_view::npos && (pos + marker.size()) < exePath.size()) {
+            return true;
+        }
+    }
+
+    // Epic Games 游戏本体直接安装于 \Epic Games\<GameTitle>\...（上面已严格排除 \Epic Games\Launcher\ 等非游戏子目录，
+    // 且要求必须位于至少一层游戏标题子目录内，排除直接放在 \Epic Games\ 根目录的杂项程序）。
+    constexpr std::wstring_view kEpicGamesMarker = L"\\epic games\\";
+    if (const size_t epicPos = findIgnoreCaseNormalizedPath(exePath, kEpicGamesMarker);
+        epicPos != std::wstring_view::npos) {
+        const std::wstring_view tail = exePath.substr(epicPos + kEpicGamesMarker.size());
+        const size_t subSlash = tail.find_first_of(L"\\/");
+        if (subSlash != std::wstring_view::npos && (subSlash + 1) < tail.size()) {
+            return true;
+        }
+    }
+
+    // Tencent Games 直装传统端游（如 \Tencent Games\<GameTitle>\Bin\...）：
+    // 上面已严格排除 \Tencent Games\WeGame\ / \TGP\ / \Launcher\ / \TCLS\ 等平台子目录，
+    // 此处进一步要求必须包含明确的游戏二进制子目录层级，绝不把顶层父目录通配为游戏。
+    constexpr std::wstring_view kTencentGamesMarker = L"\\tencent games\\";
+    if (const size_t tencentPos = findIgnoreCaseNormalizedPath(exePath, kTencentGamesMarker);
+        tencentPos != std::wstring_view::npos) {
+        const std::wstring_view tail = exePath.substr(tencentPos + kTencentGamesMarker.size());
+        static constexpr std::wstring_view kTencentGameBinSubdirs[] = {
+            L"\\bin\\",
+            L"\\binaries\\",
+            L"\\game\\",
+            L"\\win64\\",
+            L"\\win32\\",
+            L"\\x64\\"
+        };
+        for (const auto& sub : kTencentGameBinSubdirs) {
+            if (containsIgnoreCaseNormalizedPath(tail, sub)) {
+                return true;
+            }
+        }
+    }
+
     return false;
 }
 

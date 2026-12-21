@@ -11,6 +11,8 @@
 #include "core/logger/Logger.h"
 #include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/FileManagerAdapterRegistry.h"
+#include "core/utils/RustyFilesFolderHelper.h"
 #include "core/utils/WindowContextResolver.h"
 #include "core/utils/WinUtils.h"
 #include <algorithm>
@@ -270,75 +272,75 @@ std::string extractWin32ThirdPartyManagerFolder(HWND topHwnd, FileManagerKind ki
     return "";
 }
 
-/// 仅在按下跳转快捷键且最近激活窗口是现代第三方管理器（Files / OneCommander / DoubleCmd / FreeCommander）时按需跑一次有界 UIA 读取
+/// 仅在按下跳转快捷键且最近激活窗口是现代第三方管理器（Files / RustyFiles / OneCommander / DoubleCmd / FreeCommander）时按需跑一次扩展有界 UIA 读取
 std::string extractModernThirdPartyManagerFolderViaUia(HWND topHwnd, FileManagerKind kind) {
     if (!topHwnd || !IsWindow(topHwnd)) return "";
-    // 先尝试 0 开销标题栏匹配
+    // 先尝试 0 开销标题栏完整路径匹配
     const std::wstring title = readWindowTextBounded(topHwnd);
-    const std::wstring fromTitle = extractDirectoryFromFileManagerText(kind, title);
+    std::wstring fromTitle = extractDirectoryFromFileManagerText(kind, title);
+    if (fromTitle.empty() || !isDirectoryPathValidFast(fromTitle)) {
+        fromTitle = tools3000::core::extractFullDirectoryPathFromTitleW(title, /*verifyExists=*/true);
+    }
     if (!fromTitle.empty() && isDirectoryPathValidFast(fromTitle)) {
         return tools3000::core::WinUtils::wstringToUtf8(fromTitle);
     }
 
-    ComPtr<IUIAutomation> uia;
-    if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) || !uia) {
-        return "";
-    }
-    ComPtr<IUIAutomationElement> root;
-    if (FAILED(uia->ElementFromHandle(topHwnd, &root)) || !root) {
-        return "";
-    }
-    VARIANT varEdit;
-    VariantInit(&varEdit);
-    varEdit.vt = VT_I4;
-    varEdit.lVal = UIA_EditControlTypeId;
-    ComPtr<IUIAutomationCondition> editCond;
-    if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, varEdit, &editCond)) || !editCond) {
-        return "";
-    }
-    ComPtr<IUIAutomationElementArray> edits;
-    if (FAILED(root->FindAll(TreeScope_Descendants, editCond.Get(), &edits)) || !edits) {
-        return "";
-    }
-    int count = 0;
-    edits->get_Length(&count);
-    const int capped = (std::min)(count, 24);
-    for (int i = 0; i < capped; ++i) {
-        ComPtr<IUIAutomationElement> elem;
-        if (FAILED(edits->GetElement(i, &elem)) || !elem) continue;
-
-        ComPtr<IUIAutomationValuePattern> valPat;
-        if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
-            BSTR bstr = nullptr;
-            if (SUCCEEDED(valPat->get_CurrentValue(&bstr)) && bstr) {
-                std::wstring val(bstr);
-                SysFreeString(bstr);
-                const std::wstring dir = extractDirectoryFromFileManagerText(kind, val);
-                if (!dir.empty() && isDirectoryPathValidFast(dir)) {
-                    return tools3000::core::WinUtils::wstringToUtf8(dir);
-                }
-            }
-        }
-        BSTR nameBstr = nullptr;
-        if (SUCCEEDED(elem->get_CurrentName(&nameBstr)) && nameBstr) {
-            std::wstring name(nameBstr);
-            SysFreeString(nameBstr);
-            const std::wstring dir = extractDirectoryFromFileManagerText(kind, name);
-            if (!dir.empty() && isDirectoryPathValidFast(dir)) {
-                return tools3000::core::WinUtils::wstringToUtf8(dir);
-            }
-        }
+    const bool includeBreadcrumbs = (kind == FileManagerKind::ModernThirdParty);
+    const std::wstring titleHint = tools3000::core::extractFolderNameHintFromTitleW(title);
+    const std::wstring uiaDir = tools3000::core::queryModernManagerFolderViaUiaBounded(
+        topHwnd,
+        includeBreadcrumbs,
+        tools3000::core::kRustyFilesMaxUiaScanElements,
+        tools3000::core::kRustyFilesUiaTimeoutMs,
+        titleHint);
+    if (!uiaDir.empty() && isDirectoryPathValidFast(uiaDir)) {
+        return tools3000::core::WinUtils::wstringToUtf8(uiaDir);
     }
     return "";
 }
 
-std::vector<std::pair<HWND, FileManagerKind>> enumerateThirdPartyManagerWindows() {
-    std::vector<std::pair<HWND, FileManagerKind>> out;
+FileManagerKind toDialogFileManagerKind(tools3000::core::FileManagerKind coreKind) noexcept {
+    using CoreKind = tools3000::core::FileManagerKind;
+    switch (coreKind) {
+        case CoreKind::WindowsExplorer:
+            return FileManagerKind::WindowsExplorer;
+        case CoreKind::TotalCommander:
+            return FileManagerKind::TotalCommander;
+        case CoreKind::DirectoryOpus:
+            return FileManagerKind::DirectoryOpus;
+        case CoreKind::Xyplorer:
+            return FileManagerKind::Xyplorer;
+        case CoreKind::QDir:
+            return FileManagerKind::QDir;
+        case CoreKind::Arke:
+            return FileManagerKind::Arke;
+        case CoreKind::OneCommander:
+            return FileManagerKind::OneCommander;
+        case CoreKind::WinRar:
+            return FileManagerKind::WinRar;
+        case CoreKind::FilesApp:
+        case CoreKind::FreeCommander:
+        case CoreKind::DoubleCommander:
+        case CoreKind::Tablacus:
+        case CoreKind::MultiCommander:
+        case CoreKind::ExplorerPlusPlus:
+        case CoreKind::FilePilot:
+        case CoreKind::RustyFiles:
+            return FileManagerKind::ModernThirdParty;
+        case CoreKind::None:
+        default:
+            return FileManagerKind::None;
+    }
+}
+
+std::vector<std::pair<HWND, tools3000::core::FileManagerKind>> enumerateThirdPartyManagerWindows() {
+    std::vector<std::pair<HWND, tools3000::core::FileManagerKind>> out;
     for (HWND w = GetTopWindow(nullptr); w != nullptr; w = GetWindow(w, GW_HWNDNEXT)) {
         if (!IsWindowVisible(w)) continue;
-        const FileManagerKind kind = ExplorerTracker::detectFileManagerKind(w);
-        if (kind != FileManagerKind::None && kind != FileManagerKind::WindowsExplorer) {
-            out.emplace_back(w, kind);
+        const auto coreKind = ExplorerTracker::detectCoreFileManagerKind(w);
+        if (coreKind != tools3000::core::FileManagerKind::None &&
+            coreKind != tools3000::core::FileManagerKind::WindowsExplorer) {
+            out.emplace_back(w, coreKind);
             if (out.size() >= 12) break;
         }
     }
@@ -428,24 +430,27 @@ void ExplorerTracker::requestRefresh() {
     m_wakeCv.notify_one();
 }
 
-FileManagerKind ExplorerTracker::detectFileManagerKind(HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) return FileManagerKind::None;
+tools3000::core::FileManagerKind ExplorerTracker::detectCoreFileManagerKind(HWND hwnd) {
+    using tools3000::core::FileManagerAdapterRegistry;
+    using CoreKind = tools3000::core::FileManagerKind;
+    if (!hwnd || !IsWindow(hwnd)) return CoreKind::None;
     wchar_t className[96]{};
     const int clsLen = GetClassNameW(hwnd, className, static_cast<int>(std::size(className)));
     const std::wstring_view clsView = (clsLen > 0) ? std::wstring_view(className, static_cast<size_t>(clsLen)) : std::wstring_view{};
-    if (clsView == L"CabinetWClass" || clsView == L"ExploreWClass") {
-        return FileManagerKind::WindowsExplorer;
+
+    // 快路径：零进程名查询直接匹配高置信度专属窗口类名
+    const CoreKind byClass = FileManagerAdapterRegistry::identifyFileManager(std::string_view{}, clsView);
+    if (byClass != CoreKind::None) {
+        return byClass;
     }
-    if (clsView == L"TTOTAL_CMD") {
-        return FileManagerKind::TotalCommander;
-    }
-    if (clsView == L"dopus.lister") {
-        return FileManagerKind::DirectoryOpus;
-    }
+
     const std::string procUtf8 = tools3000::core::WinUtils::getProcessNameFromWindow(hwnd);
-    if (procUtf8.empty()) return FileManagerKind::None;
-    const std::wstring procW = tools3000::core::WinUtils::utf8ToWstring(procUtf8);
-    return classifyFileManagerWindow(clsView, procW);
+    if (procUtf8.empty()) return CoreKind::None;
+    return FileManagerAdapterRegistry::identifyFileManager(procUtf8, clsView);
+}
+
+FileManagerKind ExplorerTracker::detectFileManagerKind(HWND hwnd) {
+    return toDialogFileManagerKind(detectCoreFileManagerKind(hwnd));
 }
 
 void ExplorerTracker::notifyFileManagerActivated(HWND hwnd) {
@@ -585,11 +590,12 @@ void ExplorerTracker::refreshSnapshotOnStaThread(bool includeOnDemandUiaManagers
         }
     }
 
-    // 扫描已打开的主流第三方文件管理器（Arke / OneCommander / Total Commander / Directory Opus / XYplorer / Q-Dir / Files 等）
+    // 扫描已打开的主流第三方文件管理器（统一消费 FileManagerAdapterRegistry SSOT 策略路由）
     const auto thirdPartyWindows = enumerateThirdPartyManagerWindows();
-    for (const auto& [topHwnd, kind] : thirdPartyWindows) {
+    for (const auto& [topHwnd, coreKind] : thirdPartyWindows) {
         if (!m_running.load(std::memory_order_acquire)) break;
-        if (kind == FileManagerKind::Arke) {
+        const FileManagerKind kind = toDialogFileManagerKind(coreKind);
+        if (coreKind == tools3000::core::FileManagerKind::Arke) {
             const auto arkeSnap = tools3000::core::ArkeIntegrationClient::queryWindowState(
                 topHwnd, /*includeSelection=*/false);
             if (arkeSnap.valid) {
@@ -609,7 +615,7 @@ void ExplorerTracker::refreshSnapshotOnStaThread(bool includeOnDemandUiaManagers
             continue;
         }
         std::string path;
-        if (kind == FileManagerKind::DirectoryOpus) {
+        if (coreKind == tools3000::core::FileManagerKind::DirectoryOpus) {
             if (includeOnDemandUiaManagers) {
                 const auto dopusSnap = tools3000::core::queryDirectoryOpusPaths(topHwnd, 200);
                 if (dopusSnap.valid) {
@@ -629,7 +635,7 @@ void ExplorerTracker::refreshSnapshotOnStaThread(bool includeOnDemandUiaManagers
             if (path.empty() && includeOnDemandUiaManagers) {
                 path = extractModernThirdPartyManagerFolderViaUia(topHwnd, kind);
             }
-        } else if (kind == FileManagerKind::OneCommander) {
+        } else if (coreKind == tools3000::core::FileManagerKind::OneCommander) {
             if (includeOnDemandUiaManagers) {
                 const std::wstring ocDir = tools3000::core::queryOneCommanderCurrentPathW(topHwnd);
                 if (!ocDir.empty() && isDirectoryPathValidFast(ocDir)) {
@@ -642,6 +648,37 @@ void ExplorerTracker::refreshSnapshotOnStaThread(bool includeOnDemandUiaManagers
                 const std::wstring fromTitle = extractDirectoryFromFileManagerText(kind, title);
                 if (!fromTitle.empty() && isDirectoryPathValidFast(fromTitle)) {
                     path = tools3000::core::WinUtils::wstringToUtf8(fromTitle);
+                }
+            }
+        } else if (coreKind == tools3000::core::FileManagerKind::RustyFiles) {
+            const std::wstring title = readWindowTextBounded(topHwnd);
+            // 通道 1：标题完整路径 / 盘符相对路径 / UNC / ~/
+            const std::wstring fromTitle = tools3000::core::extractFullDirectoryPathFromTitleW(
+                title, /*verifyExists=*/true);
+            if (!fromTitle.empty()) {
+                path = tools3000::core::WinUtils::wstringToUtf8(fromTitle);
+            }
+            // 通道 2：会话/状态文件（含 settings.toml / bookmarks / recent）增量缓存读取 + 多标签标题消歧
+            const auto rfSnap = tools3000::core::queryRustyFilesSessionForWindow(topHwnd, title);
+            if (rfSnap.valid) {
+                if (path.empty() && !rfSnap.activeFolderW.empty()) {
+                    path = tools3000::core::WinUtils::wstringToUtf8(rfSnap.activeFolderW);
+                }
+                for (const auto& tabDirW : rfSnap.allOpenFoldersW) {
+                    if (isDirectoryPathValidFast(tabDirW)) {
+                        recordPath(nullptr, tools3000::core::WinUtils::wstringToUtf8(tabDirW));
+                    }
+                }
+            }
+            // 通道 3：按需扩展有界 UIA + 面包屑片段组装（Ctrl+G / Auto-Switch 实时请求）
+            if (path.empty() && includeOnDemandUiaManagers) {
+                path = extractModernThirdPartyManagerFolderViaUia(topHwnd, kind);
+            }
+            // 通道 4 & 5 (L3)：开放窗口 GlobalAtom 属性 -> 非默认 CWD -> 受控进程目录句柄只读兜底
+            if (path.empty()) {
+                const std::wstring fallbackDir = tools3000::core::queryRustyFilesFallbackFolderForWindow(topHwnd, title);
+                if (!fallbackDir.empty() && isDirectoryPathValidFast(fallbackDir)) {
+                    path = tools3000::core::WinUtils::wstringToUtf8(fallbackDir);
                 }
             }
         } else if (kind == FileManagerKind::ModernThirdParty) {

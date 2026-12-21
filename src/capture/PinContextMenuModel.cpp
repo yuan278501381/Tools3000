@@ -288,6 +288,36 @@ std::vector<PinMenuItem> buildTranslateTargetSubmenuItems(const PinContextMenuSn
     return sub;
 }
 
+std::vector<PinMenuItem> buildDoubleClickActionSubmenuItems(const PinContextMenuSnapshot& snap) {
+    const bool zh = snap.isChinese;
+    const int curAction = PinDoubleClickActionParam::fromConfigString(snap.doubleClickAction);
+    std::vector<PinMenuItem> sub;
+    sub.reserve(3);
+
+    PinMenuItem editItem;
+    editItem.icon = CaptureIconId::ToolPen;
+    editItem.isChecked = (curAction == PinDoubleClickActionParam::kEdit);
+    editItem.label = tools3000::core::trWCstrFor(zh, L"进入标注编辑", L"Edit Markup");
+    editItem.command = {PinMenuAction::SetDoubleClickAction, PinDoubleClickActionParam::kEdit};
+    sub.push_back(std::move(editItem));
+
+    PinMenuItem foldItem;
+    foldItem.icon = CaptureIconId::ActionFold;
+    foldItem.isChecked = (curAction == PinDoubleClickActionParam::kFold);
+    foldItem.label = tools3000::core::trWCstrFor(zh, L"折叠/展开缩略", L"Fold / Expand");
+    foldItem.command = {PinMenuAction::SetDoubleClickAction, PinDoubleClickActionParam::kFold};
+    sub.push_back(std::move(foldItem));
+
+    PinMenuItem closeItem;
+    closeItem.icon = CaptureIconId::ActionCancel;
+    closeItem.isChecked = (curAction == PinDoubleClickActionParam::kClose);
+    closeItem.label = tools3000::core::trWCstrFor(zh, L"直接关闭贴图", L"Close Pin Directly");
+    closeItem.command = {PinMenuAction::SetDoubleClickAction, PinDoubleClickActionParam::kClose};
+    sub.push_back(std::move(closeItem));
+
+    return sub;
+}
+
 } // namespace
 
 std::wstring PinContextMenuBuilder::resolveOcrScriptShortLabel(const PinContextMenuSnapshot& snap) {
@@ -316,6 +346,20 @@ std::wstring PinContextMenuBuilder::resolveTranslateTargetShortLabel(const PinCo
         return tools3000::core::trWCstrFor(zh, activeOpt->zhShort, activeOpt->enShort);
     }
     return tools3000::core::trWCstrFor(zh, L"自动", L"Auto");
+}
+
+std::wstring PinContextMenuBuilder::resolveDoubleClickActionShortLabel(const PinContextMenuSnapshot& snap) {
+    const bool zh = snap.isChinese;
+    const int curAction = PinDoubleClickActionParam::fromConfigString(snap.doubleClickAction);
+    switch (curAction) {
+        case PinDoubleClickActionParam::kFold:
+            return tools3000::core::trWCstrFor(zh, L"折叠", L"Fold");
+        case PinDoubleClickActionParam::kClose:
+            return tools3000::core::trWCstrFor(zh, L"关闭", L"Close");
+        case PinDoubleClickActionParam::kEdit:
+        default:
+            return tools3000::core::trWCstrFor(zh, L"标注", L"Edit");
+    }
 }
 
 PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnapshot& snap) {
@@ -609,6 +653,10 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
             if (!badge.empty()) badge += L" · ";
             badge += tools3000::core::trWCstrFor(zh, L"反色", L"Inv");
         }
+        if (!snap.showBorder && !snap.showShadow) {
+            if (!badge.empty()) badge += L" · ";
+            badge += tools3000::core::trWCstrFor(zh, L"无边框", L"Borderless");
+        }
         transformParent.statusBadge = std::move(badge);
 
         if (!snap.isFolded) {
@@ -693,12 +741,28 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
 
         transformParent.submenu.push_back(makeSeparator());
 
+        PinMenuItem borderItem;
+        borderItem.icon = CaptureIconId::PropBorderFrame;
+        borderItem.isChecked = snap.showBorder;
+        borderItem.label = tools3000::core::trWCstrFor(zh, L"显示边框", L"Show Border");
+        borderItem.command = {PinMenuAction::ToggleBorder, 0};
+        transformParent.submenu.push_back(std::move(borderItem));
+
         PinMenuItem shadowItem;
         shadowItem.icon = CaptureIconId::PropDropShadow;
         shadowItem.isChecked = snap.showShadow;
         shadowItem.label = tools3000::core::trWCstrFor(zh, L"显示阴影", L"Show Shadow");
         shadowItem.command = {PinMenuAction::ToggleShadow, 0};
         transformParent.submenu.push_back(std::move(shadowItem));
+
+        PinMenuItem pureBorderlessItem;
+        pureBorderlessItem.icon = CaptureIconId::PropNoColor;
+        pureBorderlessItem.isChecked = (!snap.showBorder && !snap.showShadow);
+        pureBorderlessItem.label = tools3000::core::trWCstrFor(
+            zh, L"纯净无边框（无边无影）", L"Pure Borderless (No Border & Shadow)");
+        pureBorderlessItem.shortcutText = L"B";
+        pureBorderlessItem.command = {PinMenuAction::ToggleBorderlessPure, 0};
+        transformParent.submenu.push_back(std::move(pureBorderlessItem));
 
         data.items.push_back(std::move(transformParent));
     }
@@ -766,6 +830,17 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
 
         multiParent.submenu.push_back(makeSeparator());
 
+        {
+            PinMenuItem dblItem;
+            dblItem.icon = CaptureIconId::ActionCustomizeToolbar;
+            dblItem.label = tools3000::core::trWCstrFor(zh, L"双击贴图动作", L"Double-Click Action");
+            dblItem.statusBadge = resolveDoubleClickActionShortLabel(snap);
+            dblItem.submenu = buildDoubleClickActionSubmenuItems(snap);
+            multiParent.submenu.push_back(std::move(dblItem));
+        }
+
+        multiParent.submenu.push_back(makeSeparator());
+
         if (snap.totalPinCount >= 2) {
             PinMenuItem closeOthers;
             closeOthers.icon = CaptureIconId::ActionCancel;
@@ -827,6 +902,15 @@ PinContextMenuData PinContextMenuBuilder::buildTranslateTargetMenu(const PinCont
     return data;
 }
 
+PinContextMenuData PinContextMenuBuilder::buildDoubleClickActionMenu(const PinContextMenuSnapshot& snap) {
+    PinContextMenuData data;
+    data.hasHeaderBar = false;
+    data.hasOpacitySlider = false;
+    data.initialOpacity = snap.opacity;
+    data.items = buildDoubleClickActionSubmenuItems(snap);
+    return data;
+}
+
 PinMenuCommand PinContextMenuBuilder::resolveDirectKeyShortcut(WPARAM vk,
                                                                bool ctrl,
                                                                bool shift,
@@ -868,6 +952,8 @@ PinMenuCommand PinContextMenuBuilder::resolveDirectKeyShortcut(WPARAM vk,
             case 'T':
             case VK_F4: return {PinMenuAction::ToggleClickThrough, 0};
             case 'P': return !shift ? PinMenuCommand{PinMenuAction::ToggleAlwaysOnTop, 0}
+                                    : PinMenuCommand{};
+            case 'B': return !shift ? PinMenuCommand{PinMenuAction::ToggleBorderlessPure, 0}
                                     : PinMenuCommand{};
             case 'I': return {PinMenuAction::ToggleInvert, 0};
             case 'G': return {PinMenuAction::ToggleGrayscale, 0};

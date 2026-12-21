@@ -341,6 +341,7 @@ private:
     void uploadWorkbenchBitmaps();
     void releaseWorkbenchBitmaps();
     void updatePlacement(bool isModeSwitch = false);
+    void persistWindowGeometryDelta(int startX, int startY, int startW, int startH);
     void resetSavedWindowSizeToAdaptive();
     enum class WorkbenchActionId : uint8_t {
         HistoryMenu = 0,
@@ -624,6 +625,8 @@ private:
     bool m_copiedWord = false;
     bool m_trackingMouse = false;
     bool m_updatingPlacement = false;
+    int m_moveStartX = 0;
+    int m_moveStartY = 0;
     int m_resizeStartW = 0;
     int m_resizeStartH = 0;
     bool m_hasAnchorRect = false;

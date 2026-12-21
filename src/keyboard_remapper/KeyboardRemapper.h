@@ -53,6 +53,13 @@ inline constexpr uint8_t REMAP_MOD_WIN = 0x08;
 inline constexpr uint8_t REMAP_ACTION_FLAG_STRIP_SOURCE_MODS = 0x01;
 inline constexpr uint8_t REMAP_ACTION_FLAG_IS_REPEAT = 0x02;
 
+/// 多步键盘宏与模板直输安全上限常量
+inline constexpr size_t kMaxMacroSteps = 32;
+inline constexpr uint32_t kMinMacroDelayMs = 1;
+inline constexpr uint32_t kMaxMacroStepDelayMs = 5000;
+inline constexpr uint32_t kMaxMacroTotalDelayMs = 10000;
+inline constexpr size_t kClipboardPasteThresholdChars = 32;
+
 /// 外部程序启动规范
 struct ProgramLaunchSpec {
     std::string path;
@@ -75,6 +82,18 @@ struct ProgramLaunchResult {
 struct BuiltinCommandSpec {
     tools3000::core::BuiltinCommand command = tools3000::core::BuiltinCommand::MinimizeWindow;
     std::string param;
+};
+
+/// 多步键序宏单步规范
+struct MacroStepSpec {
+    std::string kind = "combo";  // "combo" | "key" | "text" | "delay"
+    std::string value;           // combo 如 "Ctrl+C", key 如 "Tab", text 文本内容
+    uint32_t delayMs = 20;       // [1, 5000]（仅 delay 步生效，总延迟上限 10000ms）
+};
+
+/// 多步键序宏完整序列规范
+struct MacroSequenceSpec {
+    std::vector<MacroStepSpec> steps;
 };
 
 class KeyboardRemapper {
@@ -120,11 +139,27 @@ public:
     /// 弹出短命隔离文件对话框选择可执行程序（供 IPC keyboardRemapper.browseProgram）
     nlohmann::json browseProgram(HWND ownerHwnd = nullptr) const;
 
+    /// 校验并在工作线程试跑多步宏序列（供测试与诊断验证）
+    nlohmann::json testRunMacro(const nlohmann::json& macroStepsJson);
+
     /// 外部程序启动模式三态归一化 ("activate_or_run" | "toggle_or_run" | "always_new")
     static std::string normalizeProgramRunMode(const std::string& raw);
     /// 外部程序配置 JSON 归一化与结构体解析（供持久化序列化、反序列化与单元测试共享单一事实源）
     static nlohmann::json normalizeProgramSpecJson(const nlohmann::json& rawProg, const std::string& fallbackPath = {});
     static ProgramLaunchSpec parseProgramSpecJson(const nlohmann::json& rawProg, const std::string& fallbackPath = {});
+
+    /// 多步键序宏纯函数解析、序列化与摘要格式化（供持久化与离线单元测试 100% 覆盖）
+    static std::vector<MacroStepSpec> parseMacroStepsJson(const nlohmann::json& rawSteps);
+    static nlohmann::json serializeMacroStepsJson(const std::vector<MacroStepSpec>& steps);
+    static std::string formatMacroStepsSummary(const std::vector<MacroStepSpec>& steps);
+
+    /// 展开多行文本模板动态变量 ({{date}} / {{time}} / {{datetime}})，支持注入固定时间离线单测
+    static std::string expandTextTemplateVariables(
+        std::string_view rawTemplate,
+        std::optional<SYSTEMTIME> overrideLocalTime = std::nullopt);
+
+    /// 判断文本直输是否应优先走无损剪贴板原子粘贴（含换行或超过 32 字符）
+    static bool shouldUseClipboardPasteForText(std::wstring_view wtext) noexcept;
 
     /// 静默安全拉起外部程序核心实现（供后台工作线程与单元测试共用）
     static ProgramLaunchResult launchProgramSpec(const ProgramLaunchSpec& spec) noexcept;
@@ -182,7 +217,7 @@ private:
     KeyboardRemapper& operator=(const KeyboardRemapper&) = delete;
 
     struct AsyncInjectionTask {
-        uint8_t kind = 0;  // 1=KeyDown(strip), 2=KeyUp(strip), 3=SendCombo, 4=SendText, 5=TapToggleCaps, 6=TapEscape, 7=LaunchProgram, 8=ExecCommand
+        uint8_t kind = 0;  // 1=KeyDown(strip), 2=KeyUp(strip), 3=SendCombo, 4=SendText, 5=TapToggleCaps, 6=TapEscape, 7=LaunchProgram, 8=ExecCommand, 9=ExecMacro, 10=ExecWorkflow
         uint8_t targetMods = 0;
         uint8_t sourceMods = 0;
         uint8_t flags = 0;
@@ -190,8 +225,11 @@ private:
         uint32_t triggerVk = 0;
         uint64_t generation = 0;
         std::wstring textW;
+        std::string textUtf8;
         ProgramLaunchSpec program;
         BuiltinCommandSpec builtinCommand;
+        MacroSequenceSpec macro;
+        std::string workflowId;
         void* targetWindow = nullptr;
     };
 
@@ -207,6 +245,9 @@ private:
     bool isTriggerVkWatchedFast(uint32_t vk) const noexcept;
     void executeAsyncTask(const AsyncInjectionTask& task) noexcept;
     void restoreReleasedModifiersIfPhysicallyHeld(uint8_t releasedPhysBits) noexcept;
+    bool sleepInterruptible(uint32_t ms, uint64_t expectedGen) const noexcept;
+    void sendExpandedTextNoThrow(const std::string& rawUtf8, uint64_t expectedGen) const noexcept;
+    void executeMacroSequenceNoThrow(const MacroSequenceSpec& macro, uint64_t expectedGen) const noexcept;
 
     static bool isExtendedVirtualKey(uint32_t vk) noexcept;
     static INPUT makeKeyboardInput(uint32_t vk, bool isKeyUp) noexcept;
@@ -224,6 +265,8 @@ private:
     RemapperEngine* m_engine = nullptr;
     std::vector<ProgramLaunchSpec> m_programTable;
     std::vector<BuiltinCommandSpec> m_commandTable;
+    std::vector<MacroSequenceSpec> m_macroTable;
+    std::vector<std::string> m_workflowTable;
 
     mutable std::mutex m_fgMutex;
     std::string m_cachedFgExeLower;

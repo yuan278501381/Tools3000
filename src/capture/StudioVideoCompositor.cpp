@@ -323,6 +323,19 @@ cv::Mat decodeWallpaperFileCached(const std::filesystem::path& filePath) {
     cv::Mat decoded = cv::imdecode(buf, cv::IMREAD_COLOR);
     if (decoded.empty()) return {};
 
+    // 防止 8K/超大分辨率自定义壁纸原图直接常驻 8 槽全局缓存导致数百 MB 内存滞留
+    constexpr int kMaxCachedWallpaperLongEdge = 3840;
+    const int longEdge = (std::max)(decoded.cols, decoded.rows);
+    if (longEdge > kMaxCachedWallpaperLongEdge) {
+        const double scale = static_cast<double>(kMaxCachedWallpaperLongEdge) / static_cast<double>(longEdge);
+        cv::Mat downscaled;
+        cv::resize(decoded, downscaled,
+                   cv::Size((std::max)(1, static_cast<int>(std::llround(decoded.cols * scale))),
+                            (std::max)(1, static_cast<int>(std::llround(decoded.rows * scale)))),
+                   0.0, 0.0, cv::INTER_AREA);
+        decoded = std::move(downscaled);
+    }
+
     {
         std::lock_guard<std::mutex> lk(wallMtx);
         slots[nextSlot] = {key, decoded};

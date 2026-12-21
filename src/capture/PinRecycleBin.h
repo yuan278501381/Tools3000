@@ -46,6 +46,8 @@ struct ClosedPinSnapshot {
     float cardCornerRadius = 0.0f;
     bool inverted = false;
     bool grayscale = false;
+    bool showShadow = true;
+    bool showBorder = true;
     int groupId = 0;
 
     /// 估算该快照占用的堆内存与对象字节数（用于有界回收栈容量核算）

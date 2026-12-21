@@ -20,6 +20,7 @@
 #include "capture/PinMemoryGovernor.h"
 #include "capture/PinOcrTypes.h"
 #include "capture/PinSessionStore.h"
+#include "capture/PinZoomPolicy.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/MarkupEngine.h"
 #include "capture/InPlaceTranslateEngine.h"
@@ -458,6 +459,22 @@ public:
     void setShowShadow(bool show);
     bool showShadow() const;
 
+    /// 贴图边框独立开关与一键「纯净无边框」（#417）：支持全局同步、单张切换与会话持久化
+    static void setGlobalShowBorder(bool show);
+    static void syncGlobalBorderStyle();
+    static void syncGlobalVisualsFromConfig(bool syncShadow, bool syncBorder, bool syncBorderStyle);
+    static bool defaultShowBorderForNewPin() noexcept;
+    void setShowBorder(bool show);
+    bool showBorder() const noexcept { return m_showBorder; }
+    bool isBorderlessPureMode() const noexcept;
+    bool toggleBorderlessPureMode(bool showFeedback = true);
+    void toggleSingleBorderWithFeedback();
+    bool shouldHideBorderChromeOnBlur() const noexcept;
+
+    /// 贴图双击动作快捷切换与首次双击进入标注的一次性可发现轻提示（#413）
+    static void applyDoubleClickActionPreference(int actionParam);
+    static void notifyFirstDoubleClickEditHintIfNeeded(DoubleClickAction configuredAction);
+
     /// 单张贴图独立置顶开关（#204）：默认置顶，关闭后降入普通桌面窗口层级（电子相框/常驻参考图），
     /// 外置光边、阴影、悬浮工具栏与缩放舞台同步切至普通帯，互不干扰其他置顶贴图。
     void setAlwaysOnTop(bool alwaysOnTop);
@@ -666,6 +683,8 @@ private:
     uint64_t m_displayImageGeneration = 0;
     std::unique_ptr<PinZoomStage> m_zoomStage;
     std::unique_ptr<ScopedHighResTimerPeriod> m_zoomTimerPeriod;
+    PinZoomPolicy::PinWheelAccumulator m_wheelAccumulator{};
+    PinZoomPolicy::PinZoomAnchorSession m_directZoomAnchor{};
     int m_origWidth = 0;
     int m_origHeight = 0;
     bool m_isDragging = false;
@@ -707,6 +726,7 @@ private:
     bool m_clickThrough = false;
     bool m_alwaysOnTop = true;
     bool m_showShadow = true;
+    bool m_showBorder = true;
     bool m_suppressZOrderRaise = false;
     bool m_focused = false;  // 选中态（键盘焦点）：显示高亮边框，可按 Esc 隐藏
     int m_historyBrowseIndex = 0;  // 获焦状态下时光机翻页游标 (0=最新, 1=上一张...)
@@ -1047,6 +1067,7 @@ inline PinSessionSnapshot PinWindow::captureSessionSnapshotForStore(StoreT& stor
         item.clickThrough = pin->m_clickThrough;
         item.alwaysOnTop = pin->m_alwaysOnTop;
         item.shadowEnabled = pin->m_showShadow;
+        item.borderEnabled = pin->m_showBorder;
         item.inverted = pin->m_inverted;
         item.grayscale = pin->m_grayscale;
         item.gifPlaying = pin->m_gifPlaying;
@@ -1132,6 +1153,9 @@ inline size_t PinWindow::applyRestoredSessionFromStore(StoreT& store, PinSession
         pin->m_sessionContentRevision = (item.contentRevision == 0) ? 1u : item.contentRevision;
         pin->m_groupId = PinGroupPalette::normalizeGroupId(item.groupId);
         pin->m_showShadow = item.shadowEnabled;
+        if (item.borderEnabled.has_value()) {
+            pin->m_showBorder = *item.borderEnabled;
+        }
         pin->m_opacity = std::clamp(item.opacity, 0.1f, 1.0f);
         if (!item.ocrScriptMode.empty()) {
             pin->m_ocrScriptModeOverride = item.ocrScriptMode;

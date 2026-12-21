@@ -39,6 +39,9 @@ public:
     /// 退出前优雅销毁
     void destroy();
 
+    /// 刷新轻量透明直框鼠标拖拽触发规则（无绑定规则时自动卸载 MouseHook 槽位，0 额外开销）
+    void refreshRegionDragTriggers();
+
     bool isVisible() const noexcept { return m_visible.load(std::memory_order_acquire); }
     HWND getHwnd() const noexcept { return m_hwnd.load(std::memory_order_acquire); }
 
@@ -61,11 +64,16 @@ private:
     void executeWorkflowWithContext(
         const tools3000::core::WorkflowDefinition& wf,
         const tools3000::core::DetectedContextSnapshot& ctx);
+    void handleRegionDragCommit(
+        const std::string& workflowId,
+        const RECT& regionRect,
+        const std::string& tempBmpPath);
 
     std::atomic<bool> m_subscribed{false};
     std::atomic<bool> m_visible{false};
     std::atomic<HWND> m_hwnd{nullptr};
     uint64_t m_themeSubId = 0;
+    size_t m_configChangeId = 0;
 
     mutable std::mutex m_ctxMutex;
     tools3000::core::DetectedContextSnapshot m_lastContext;

@@ -772,31 +772,6 @@ inline bool equalsIgnoreCaseAscii(std::string_view a, std::string_view b) noexce
     return true;
 }
 
-inline bool endsWithIgnoreCaseAscii(std::wstring_view str, std::wstring_view suffix) noexcept {
-    if (str.size() < suffix.size()) return false;
-    return equalsIgnoreCaseAscii(str.substr(str.size() - suffix.size()), suffix);
-}
-
-inline bool containsIgnoreCaseNormalizedPath(std::wstring_view path, std::wstring_view needle) noexcept {
-    if (needle.empty() || path.size() < needle.size()) return false;
-    const size_t limit = path.size() - needle.size();
-    for (size_t i = 0; i <= limit; ++i) {
-        bool match = true;
-        for (size_t j = 0; j < needle.size(); ++j) {
-            wchar_t pc = asciiLowerWide(path[i + j]);
-            if (pc == L'/') pc = L'\\';
-            wchar_t nc = asciiLowerWide(needle[j]);
-            if (nc == L'/') nc = L'\\';
-            if (pc != nc) {
-                match = false;
-                break;
-            }
-        }
-        if (match) return true;
-    }
-    return false;
-}
-
 inline std::wstring_view extractFileNameView(std::wstring_view pathOrName) noexcept {
     size_t pos = pathOrName.find_last_of(L"\\/");
     return (pos == std::wstring_view::npos) ? pathOrName : pathOrName.substr(pos + 1);
@@ -895,68 +870,14 @@ inline bool isRemoteDesktopOrVmProcessOrClass(std::wstring_view processName,
     return false;
 }
 
-inline bool isNonGameLauncherOrUtilityProcessName(std::wstring_view procFile) noexcept {
+inline bool isNonGameLauncherOrUtilityProcessName(std::wstring_view procFile,
+                                                  bool includeHelperSuffixes = true) noexcept {
     if (isWebBrowserProcessName(procFile) ||
         isElectronOrIdeProductivityProcessName(procFile) ||
         isRemoteDesktopOrVmProcessOrClass(procFile, L"")) {
         return true;
     }
-    static constexpr std::wstring_view kLaunchersAndUtilities[] = {
-        L"steam.exe", L"steamwebhelper.exe", L"steamservice.exe", L"gameoverlayui.exe",
-        L"epicgameslauncher.exe", L"epicwebhelper.exe", L"unrealcefsubp.exe",
-        L"wegame.exe", L"tgp_daemon.exe", L"tgp_browser.exe",
-        L"battle.net.exe", L"agent.exe", L"galaxyclient.exe", L"galaxyclienthelper.exe",
-        L"eaapp.exe", L"eadesktop.exe", L"eabackgroundservice.exe",
-        L"upc.exe", L"ubisoftconnect.exe", L"uplaywebcore.exe",
-        L"riotclientservices.exe", L"riotclientux.exe", L"riotclientuxrender.exe",
-        L"leagueclient.exe", L"leagueclientux.exe", L"leagueclientuxrender.exe",
-        L"wallpaper32.exe", L"wallpaper64.exe", L"ui32.exe", L"webwallpaper32.exe",
-        L"losslessscaling.exe", L"obs64.exe", L"obs32.exe",
-        L"discord.exe", L"kook.exe", L"yy.exe", L"teamspeak3.exe",
-        L"msi afterburner.exe", L"rtss.exe", L"playnite.desktopapp.exe", L"playnite.fullscreenapp.exe"
-    };
-    for (const auto& util : kLaunchersAndUtilities) {
-        if (equalsIgnoreCaseAscii(procFile, util)) return true;
-    }
-    return false;
-}
-
-inline bool isExplicitCompetitiveOr3DGameProcessName(std::wstring_view procFile) noexcept {
-    static constexpr std::wstring_view kExplicitGames[] = {
-        L"dota2.exe", L"cs2.exe", L"csgo.exe", L"hl2.exe", L"deadlock.exe", L"project8.exe",
-        L"league of legends.exe", L"lol.exe", L"valorant.exe", L"valorant-win64-shipping.exe",
-        L"overwatch.exe", L"wow.exe", L"wowclassic.exe", L"diablo iv.exe", L"diablo iii64.exe",
-        L"hearthstone.exe", L"sc2_x64.exe", L"sc2.exe", L"war3.exe",
-        L"r5apex.exe", L"tslgame.exe", L"pubg.exe", L"narakabladepoint.exe", L"naraka.exe",
-        L"crossfire.exe", L"crossfire_x64.exe", L"dnf.exe",
-        L"jx3clientx64.exe", L"ffxiv_dx11.exe", L"ffxiv.exe", L"gw2-64.exe", L"lostark.exe",
-        L"client.bin", L"aion.bin", L"game.bin",
-        L"genshinimpact.exe", L"yuanshen.exe", L"starrail.exe", L"zenlesszonezero.exe", L"bh3.exe",
-        L"b1-win64-shipping.exe", L"eldenring.exe", L"sekiro.exe", L"darksoulsiii.exe", L"armoredcore6.exe",
-        L"cyberpunk2077.exe", L"witcher3.exe", L"bg3.exe", L"bg3_dx11.exe",
-        L"rdr2.exe", L"gtav.exe", L"gta5.exe", L"playgtav.exe",
-        L"monsterhunterworld.exe", L"monsterhunterrise.exe", L"monsterhunterwilds.exe",
-        L"re4.exe", L"re8.exe", L"streetfighter6.exe",
-        L"pathofexile_x64.exe", L"pathofexile.exe", L"pathofexilesteam.exe", L"pathofexile2.exe",
-        L"destiny2.exe", L"warframe.x64.exe", L"helldivers2.exe",
-        L"palworld-win64-shipping.exe", L"client-win64-shipping.exe", L"deltaforceclient-win64-shipping.exe",
-        L"fc24.exe", L"fc25.exe", L"nba2k24.exe", L"nba2k25.exe",
-        L"forzahorizon5.exe", L"forzahorizon4.exe", L"flightsimulator.exe",
-        L"minecraft.windows.exe", L"terraria.exe", L"stardew valley.exe",
-        L"factorio.exe", L"rimworldwin64.exe", L"dontstarve_steam_x64.exe",
-        L"hollow_knight.exe", L"hades.exe", L"hades2.exe", L"celeste.exe",
-        L"balatro.exe", L"slaythespire.exe", L"deadbydaylight-win64-shipping.exe",
-        L"rainbowsix.exe", L"rainbowsix_vulkan.exe", L"bf2042.exe", L"bfv.exe", L"bf1.exe",
-        L"cod.exe", L"ModernWarfare.exe", L"BlackOpsColdWar.exe"
-    };
-    for (const auto& game : kExplicitGames) {
-        if (equalsIgnoreCaseAscii(procFile, game)) return true;
-    }
-    if (endsWithIgnoreCaseAscii(procFile, L"-win64-shipping.exe") ||
-        endsWithIgnoreCaseAscii(procFile, L"-win32-shipping.exe")) {
-        return true;
-    }
-    return game_policy::isClassicOrIndieGameProcessName(procFile);
+    return game_policy::isNonGameLauncherOrUtilityProcessName(procFile, includeHelperSuffixes);
 }
 
 inline bool isKnownGameEngineWindowClass(std::wstring_view cls) noexcept {
@@ -1052,79 +973,297 @@ inline bool isForegroundWindowWithCursorClipped(HWND hwnd) noexcept {
     return game_policy::isCursorClippedInsideWindow(clipRc, deskRc, winRc);
 }
 
-inline bool isGameLibraryExecutablePath(std::wstring_view exePath) noexcept {
-    if (exePath.empty()) return false;
-    static constexpr std::wstring_view kGameLibraryMarkers[] = {
-        L"\\steamapps\\common\\",
-        L"\\epic games\\",
-        L"\\wegameapps\\",
-        L"\\wegame\\",
-        L"\\tencent games\\",
-        L"\\league of legends\\game\\",
-        L"\\英雄联盟\\game\\",
-        L"\\riot games\\",
-        L"\\gog galaxy\\games\\",
-        L"\\xboxgames\\",
-        L"\\ea games\\",
-        L"\\origin games\\",
-        L"\\ubisoft game launcher\\games\\",
-        L"\\battle.net\\games\\"
-    };
-    for (const auto& marker : kGameLibraryMarkers) {
-        if (containsIgnoreCaseNormalizedPath(exePath, marker)) {
-            return true;
-        }
-    }
-    return false;
-}
+struct GameMatchResult {
+    bool isGame = false;
+    const char* reason = "none";
+};
 
-/// 统一运行时游戏判定 SSOT（同时覆盖全屏兜底与窗口化游戏，严守非生产力/浏览器/播放器/远控护栏）
-inline bool isRuntimeDetectedGameWindow(HWND hwnd,
-                                        std::wstring_view procFile,
-                                        std::wstring_view className,
-                                        std::wstring_view procPath,
-                                        DWORD pid,
-                                        bool isFullscreen) noexcept {
+struct SceneMatchResult {
+    FullscreenScene scene = FullscreenScene::None;
+    const char* reason = "none";
+};
+
+/// 静态已知游戏特征匹配 SSOT（返回布尔结果及纯 ASCII 诊断命中原因，绝不误判平台启动器/商城/CEF 辅助进程）
+inline GameMatchResult matchKnownGameProcessOrClassWithReason(std::wstring_view processName,
+                                                              std::wstring_view className,
+                                                              std::wstring_view exePath) noexcept {
     if (isTools3000UiClassName(className) ||
         className == L"Progman" || className == L"WorkerW" ||
         className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
         className == L"CabinetWClass" || className == L"ExploreWClass") {
-        return false;
+        return {false, "system_shell"};
     }
-    if (WinUtils::isPresentationProcessOrClass(procFile, className) ||
-        WinUtils::isMediaPlayerProcessOrClass(procFile, className) ||
-        isRemoteDesktopOrVmProcessOrClass(procFile, className) ||
-        WinUtils::isProductivityToolkitClassName(className) ||
-        (!procFile.empty() && isNonGameLauncherOrUtilityProcessName(procFile))) {
-        return false;
+
+    if (WinUtils::isPresentationProcessOrClass(processName, className)) {
+        return {false, "presentation"};
+    }
+
+    if (WinUtils::isMediaPlayerProcessOrClass(processName, className) ||
+        isRemoteDesktopOrVmProcessOrClass(processName, className)) {
+        return {false, "media_or_remote"};
+    }
+
+    const std::wstring_view procFile = extractFileNameView(
+        !processName.empty() ? processName : exePath);
+
+    if (!procFile.empty()) {
+        // 先拦截显式枚举的非游戏进程（浏览器/IDE/远控/平台启动器/Overlay），避免 *-win64-shipping.exe 误命中
+        if (isNonGameLauncherOrUtilityProcessName(procFile, /*includeHelperSuffixes=*/false)) {
+            return {false, "launcher_or_utility"};
+        }
+        if (game_policy::isExplicitGameProcessName(procFile)) {
+            return {true, "explicit_game_proc"};
+        }
+        if (game_policy::isLauncherOrHelperSuffixProcessName(procFile)) {
+            return {false, "launcher_or_utility"};
+        }
+    }
+
+    if (game_policy::isNonGameLauncherDirectoryPath(exePath)) {
+        return {false, "launcher_directory"};
+    }
+
+    if (isKnownGameEngineWindowClass(className)) {
+        return {true, "game_window_class"};
+    }
+
+    if (game_policy::isGameLibraryExecutablePath(exePath)) {
+        return {true, "game_library_path"};
+    }
+
+    return {false, "none"};
+}
+
+/// 统一运行时游戏判定 SSOT（同时覆盖全屏兜底与窗口化游戏，严守非生产力/浏览器/播放器/远控/平台启动器护栏）
+inline GameMatchResult detectRuntimeGameWindowWithReason(HWND hwnd,
+                                                         std::wstring_view procFile,
+                                                         std::wstring_view className,
+                                                         std::wstring_view procPath,
+                                                         DWORD pid,
+                                                         bool isFullscreen) noexcept {
+    if (isTools3000UiClassName(className) ||
+        className == L"Progman" || className == L"WorkerW" ||
+        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
+        className == L"CabinetWClass" || className == L"ExploreWClass") {
+        return {false, "system_shell"};
+    }
+    if (WinUtils::isPresentationProcessOrClass(procFile, className)) {
+        return {false, "presentation"};
+    }
+    if (WinUtils::isMediaPlayerProcessOrClass(procFile, className) ||
+        isRemoteDesktopOrVmProcessOrClass(procFile, className)) {
+        return {false, "media_or_remote"};
+    }
+    if (WinUtils::isProductivityToolkitClassName(className)) {
+        return {false, "productivity_class"};
+    }
+    if (!procFile.empty() && isNonGameLauncherOrUtilityProcessName(procFile, /*includeHelperSuffixes=*/true)) {
+        return {false, "launcher_or_utility"};
+    }
+
+    const bool isExplicitGame = !procFile.empty() && game_policy::isExplicitGameProcessName(procFile);
+    if (!isExplicitGame && game_policy::isNonGameLauncherDirectoryPath(procPath)) {
+        return {false, "launcher_directory"};
     }
 
     if (!isFullscreen) {
         RECT rcClient{};
-        if (!GetClientRect(hwnd, &rcClient)) return false;
+        if (!GetClientRect(hwnd, &rcClient)) {
+            return {false, "none"};
+        }
         const int w = rcClient.right - rcClient.left;
         const int h = rcClient.bottom - rcClient.top;
         if (w < 640 || h < 480) {
-            return false;
+            return {false, "window_too_small"};
         }
     }
 
-    if (!procFile.empty() && isExplicitCompetitiveOr3DGameProcessName(procFile)) {
-        return true;
+    if (isExplicitGame) {
+        return {true, "explicit_game_proc"};
     }
-    if (isGameLibraryExecutablePath(procPath)) {
-        return true;
+    if (game_policy::isGameLibraryExecutablePath(procPath)) {
+        return {true, "game_library_path"};
     }
     if (game_policy::isDedicatedWindowedGameClassName(className)) {
-        return true;
+        return {true, "game_window_class"};
     }
     if (hasDedicatedGameRuntimeModulesForPid(pid)) {
-        return true;
+        return {true, "game_runtime_module"};
     }
     if (isForegroundWindowWithCursorClipped(hwnd)) {
-        return true;
+        return {true, "cursor_clipped"};
     }
-    return false;
+    return {false, "none"};
+}
+
+/// 纯函数全屏场景分类 SSOT（同时返回场景枚举与命中规则名）
+inline SceneMatchResult classifyFullscreenSceneWithReason(bool isFullscreen,
+                                                          std::wstring_view processName,
+                                                          std::wstring_view className,
+                                                          std::wstring_view exePath) noexcept {
+    if (!isFullscreen) {
+        return {FullscreenScene::None, "not_fullscreen"};
+    }
+
+    // 1. Tools3000 自身界面、桌面背景、任务栏与资源管理器全屏：归为生产力场景，绝不屏蔽热键与截图
+    if (isTools3000UiClassName(className) ||
+        className == L"Progman" || className == L"WorkerW" ||
+        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
+        className == L"CabinetWClass" || className == L"ExploreWClass") {
+        return {FullscreenScene::Productivity, "system_shell"};
+    }
+
+    const std::wstring_view procFile = extractFileNameView(
+        !processName.empty() ? processName : exePath);
+
+    // 1.5. 幻灯片 / PPT 全屏演示软件（PowerPoint / WPS 演示 / LibreOffice Impress 等）：
+    //      按键回显、鼠标聚光灯、截图、录屏与全局快捷键在 PPT 演示时属于刚需，绝不可被全屏免打扰屏蔽，
+    //      仅默认避让鼠标手势以保护 PPT 放映原生右键翻页/激光笔菜单。
+    if (WinUtils::isPresentationProcessOrClass(procFile, className)) {
+        return {FullscreenScene::Presentation, "presentation"};
+    }
+
+    // 2. 专用影音播放器与远程桌面/虚拟机全屏会话
+    //    (PotPlayer / VLC / MPV / Bilibili / MSTSC / ToDesk / 向日葵 / VMware 等)
+    if (WinUtils::isMediaPlayerProcessOrClass(procFile, className) ||
+        isRemoteDesktopOrVmProcessOrClass(procFile, className)) {
+        return {FullscreenScene::MediaOrBrowser, "media_or_remote"};
+    }
+
+    // 3. 已知游戏进程、游戏引擎窗口类名 (SDL_app / Valve001 / UnityWndClass / UnrealWindow) 或严格游戏库目录
+    const GameMatchResult gameMatch = matchKnownGameProcessOrClassWithReason(procFile, className, exePath);
+    if (gameMatch.isGame) {
+        return {FullscreenScene::Game, gameMatch.reason};
+    }
+
+    // 4. 生产力 IDE / 办公协作客户端 (VS Code / Cursor / Visual Studio / JetBrains / 微信 / 飞书 / scrcpy 等)
+    if (!procFile.empty() && isElectronOrIdeProductivityProcessName(procFile)) {
+        return {FullscreenScene::Productivity, "productivity_app"};
+    }
+
+    // 5. 网页浏览器全屏 (Chrome / Edge / Firefox / Brave 等观看网页全屏电影或 F11 全屏浏览)
+    if ((!procFile.empty() && isWebBrowserProcessName(procFile)) ||
+        (procFile.empty() && isWebBrowserClassName(className))) {
+        return {FullscreenScene::MediaOrBrowser, "web_browser"};
+    }
+
+    // 6. 明确的非游戏平台启动器 / 商城 / CEF 辅助进程或其专属安装目录
+    if (!procFile.empty() && game_policy::isNonGameLauncherOrUtilityProcessName(procFile, /*includeHelperSuffixes=*/true)) {
+        return {FullscreenScene::Productivity, "launcher_or_utility"};
+    }
+    if (game_policy::isNonGameLauncherDirectoryPath(exePath)) {
+        return {FullscreenScene::Productivity, "launcher_directory"};
+    }
+
+    // 7. 其它生产力工具类框架窗口 (Qt / CEF / UWP ApplicationFrameWindow 等)
+    if (WinUtils::isProductivityToolkitClassName(className)) {
+        return {FullscreenScene::Productivity, "productivity_class"};
+    }
+
+    // 8. 精准收敛原则（对齐 shouldSuspendWindowKitForContext）：
+    //    未知进程/未知类名的普通无边框最大化或全屏桌面软件（如 PhotoCraft、自绘设计/效率软件）
+    //    不再一刀切兜底归类为 Game，避免粗暴卸载剪贴板与全部全局热键；
+    //    仅在真实句柄态命中已知游戏、游戏引擎或内核 QUNS_RUNNING_D3D_FULL_SCREEN 时才归为 Game。
+    return {FullscreenScene::Productivity, "unknown_fullscreen_app"};
+}
+
+struct LastWindowSceneCache {
+    std::mutex mutex;
+    HWND hwnd = nullptr;
+    ULONGLONG tickMs = 0;
+    FullscreenSceneDiagnostics diagnostics{};
+};
+
+LastWindowSceneCache& lastWindowSceneCache() {
+    static LastWindowSceneCache s_cache;
+    return s_cache;
+}
+
+FullscreenSceneDiagnostics diagnoseWindowSceneInternal(HWND hwnd, bool updateLastCache) {
+    FullscreenSceneDiagnostics diag{};
+    if (!hwnd || !IsWindow(hwnd)) {
+        return diag;
+    }
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root) hwnd = root;
+
+    if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow() ||
+        !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return diag;
+    }
+
+    const std::wstring className = WinUtils::getWindowClassName(hwnd);
+    diag.className = WinUtils::wstringToUtf8(className);
+    if (className == L"Progman" || className == L"WorkerW" ||
+        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
+        isTools3000UiClassName(className)) {
+        diag.reason = "system_shell";
+        return diag;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    const std::wstring procPath = WinUtils::processPathFromPid(pid);
+    const std::wstring procName = !procPath.empty()
+        ? WinUtils::extractProcessFileNameFromPath(procPath)
+        : WinUtils::processNameFromPid(pid);
+    const std::wstring_view procFile = extractFileNameView(
+        !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
+    diag.processName = WinUtils::wstringToUtf8(std::wstring(procFile));
+
+    if (WinUtils::isWindowFullscreen(hwnd)) {
+        diag.isFullscreen = true;
+        const SceneMatchResult matched = classifyFullscreenSceneWithReason(true, procName, className, procPath);
+        diag.scene = matched.scene;
+        diag.reason = matched.reason;
+
+        if (diag.scene == FullscreenScene::Productivity) {
+            const bool isExplicitGame = !procFile.empty() && game_policy::isExplicitGameProcessName(procFile);
+            const bool knownStrictNonGame =
+                isTools3000UiClassName(className) ||
+                WinUtils::isProductivityToolkitClassName(className) ||
+                (!procFile.empty() && isNonGameLauncherOrUtilityProcessName(procFile, /*includeHelperSuffixes=*/false)) ||
+                (!isExplicitGame && game_policy::isNonGameLauncherDirectoryPath(procPath));
+            if (!knownStrictNonGame) {
+                QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
+                if (SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
+                    quns == QUNS_RUNNING_D3D_FULL_SCREEN) {
+                    diag.scene = FullscreenScene::Game;
+                    diag.reason = "d3d_exclusive_fullscreen";
+                } else {
+                    const GameMatchResult runtimeMatch =
+                        detectRuntimeGameWindowWithReason(hwnd, procFile, className, procPath, pid, true);
+                    if (runtimeMatch.isGame) {
+                        diag.scene = FullscreenScene::Game;
+                        diag.reason = runtimeMatch.reason;
+                    }
+                }
+            }
+        }
+    } else {
+        // 针对明确已知的大型/经典游戏进程、严格游戏库目录、专属游戏引擎窗口类、
+        // 进程已加载游戏专属运行时模块（ddraw/dinput/xinput/mss32/bink/steam_api/unityplayer 等）或光标被窗口囚禁的窗口化游戏，
+        // 只要客户区尺寸 >= 640x480 即识别为 Game 场景：自动 0ms 避让鼠标手势，并由 HotkeyManager 按 BareSingleKeysOnly
+        // 仅挂起非豁免裸单键/双击修饰键（保留全部带修饰键组合热键及用户/策略豁免热键）。
+        const GameMatchResult runtimeMatch =
+            detectRuntimeGameWindowWithReason(hwnd, procFile, className, procPath, pid, false);
+        if (runtimeMatch.isGame) {
+            diag.scene = FullscreenScene::Game;
+            diag.reason = runtimeMatch.reason;
+        } else {
+            diag.scene = FullscreenScene::None;
+            diag.reason = runtimeMatch.reason;
+        }
+    }
+
+    if (updateLastCache) {
+        auto& cache = lastWindowSceneCache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.hwnd = hwnd;
+        cache.tickMs = GetTickCount64();
+        cache.diagnostics = diag;
+    }
+    return diag;
 }
 
 } // namespace
@@ -1291,160 +1430,74 @@ bool WinUtils::isPresentationProcessOrClass(std::wstring_view processName,
     return false;
 }
 
+const char* WinUtils::fullscreenSceneToString(FullscreenScene scene) noexcept {
+    switch (scene) {
+        case FullscreenScene::Productivity:   return "Productivity";
+        case FullscreenScene::MediaOrBrowser: return "MediaOrBrowser";
+        case FullscreenScene::Game:           return "Game";
+        case FullscreenScene::Presentation:   return "Presentation";
+        case FullscreenScene::None:
+        default:                              return "None";
+    }
+}
+
 bool WinUtils::isKnownGameProcessOrClass(std::wstring_view processName,
                                          std::wstring_view className,
                                          std::wstring_view exePath) noexcept {
-    if (isTools3000UiClassName(className) ||
-        className == L"Progman" || className == L"WorkerW" ||
-        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
-        className == L"CabinetWClass" || className == L"ExploreWClass") {
-        return false;
-    }
-
-    if (isMediaPlayerProcessOrClass(processName, className) ||
-        isRemoteDesktopOrVmProcessOrClass(processName, className)) {
-        return false;
-    }
-
-    const std::wstring_view procFile = extractFileNameView(
-        !processName.empty() ? processName : exePath);
-
-    if (!procFile.empty()) {
-        if (isExplicitCompetitiveOr3DGameProcessName(procFile)) {
-            return true;
-        }
-        if (isNonGameLauncherOrUtilityProcessName(procFile)) {
-            return false;
-        }
-    }
-
-    if (isKnownGameEngineWindowClass(className)) {
-        return true;
-    }
-
-    if (isGameLibraryExecutablePath(exePath)) {
-        return true;
-    }
-
-    return false;
+    return matchKnownGameProcessOrClassWithReason(processName, className, exePath).isGame;
 }
 
 FullscreenScene WinUtils::classifyFullscreenScene(bool isFullscreen,
                                                   std::wstring_view processName,
                                                   std::wstring_view className,
                                                   std::wstring_view exePath) noexcept {
-    if (!isFullscreen) {
-        return FullscreenScene::None;
-    }
+    return classifyFullscreenSceneWithReason(isFullscreen, processName, className, exePath).scene;
+}
 
-    // 1. Tools3000 自身界面、桌面背景、任务栏与资源管理器全屏：归为生产力场景，绝不屏蔽热键与截图
-    if (isTools3000UiClassName(className) ||
-        className == L"Progman" || className == L"WorkerW" ||
-        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
-        className == L"CabinetWClass" || className == L"ExploreWClass") {
-        return FullscreenScene::Productivity;
-    }
-
+FullscreenSceneDiagnostics WinUtils::diagnoseFullscreenScene(bool isFullscreen,
+                                                             std::wstring_view processName,
+                                                             std::wstring_view className,
+                                                             std::wstring_view exePath) {
+    const SceneMatchResult matched = classifyFullscreenSceneWithReason(isFullscreen, processName, className, exePath);
     const std::wstring_view procFile = extractFileNameView(
         !processName.empty() ? processName : exePath);
 
-    // 1.5. 幻灯片 / PPT 全屏演示软件（PowerPoint / WPS 演示 / LibreOffice Impress 等）：
-    //      按键回显、鼠标聚光灯、截图、录屏与全局快捷键在 PPT 演示时属于刚需，绝不可被全屏免打扰屏蔽，
-    //      仅默认避让鼠标手势以保护 PPT 放映原生右键翻页/激光笔菜单。
-    if (isPresentationProcessOrClass(procFile, className)) {
-        return FullscreenScene::Presentation;
-    }
-
-    // 2. 专用影音播放器与远程桌面/虚拟机全屏会话
-    //    (PotPlayer / VLC / MPV / Bilibili / MSTSC / ToDesk / 向日葵 / VMware 等)
-    if (isMediaPlayerProcessOrClass(procFile, className) ||
-        isRemoteDesktopOrVmProcessOrClass(procFile, className)) {
-        return FullscreenScene::MediaOrBrowser;
-    }
-
-    // 3. 已知游戏进程、游戏引擎窗口类名 (SDL_app / Valve001 / UnityWndClass / UnrealWindow) 或 Steam/Epic 游戏库目录
-    if (isKnownGameProcessOrClass(procFile, className, exePath)) {
-        return FullscreenScene::Game;
-    }
-
-    // 4. 生产力 IDE / 办公协作客户端 (VS Code / Cursor / Visual Studio / JetBrains / 微信 / 飞书 / scrcpy 等)
-    if (!procFile.empty() && isElectronOrIdeProductivityProcessName(procFile)) {
-        return FullscreenScene::Productivity;
-    }
-
-    // 5. 网页浏览器全屏 (Chrome / Edge / Firefox / Brave 等观看网页全屏电影或 F11 全屏浏览)
-    if ((!procFile.empty() && isWebBrowserProcessName(procFile)) ||
-        (procFile.empty() && isWebBrowserClassName(className))) {
-        return FullscreenScene::MediaOrBrowser;
-    }
-
-    // 6. 其它生产力工具类框架窗口 (Qt / CEF / UWP ApplicationFrameWindow 等)
-    if (isProductivityToolkitClassName(className)) {
-        return FullscreenScene::Productivity;
-    }
-
-    // 7. 精准收敛原则（对齐 shouldSuspendWindowKitForContext）：
-    //    未知进程/未知类名的普通无边框最大化或全屏桌面软件（如 PhotoCraft、自绘设计/效率软件）
-    //    不再一刀切兜底归类为 Game，避免粗暴卸载剪贴板与全部全局热键；
-    //    仅在真实句柄态命中已知游戏、游戏引擎或内核 QUNS_RUNNING_D3D_FULL_SCREEN 时才归为 Game。
-    return FullscreenScene::Productivity;
+    FullscreenSceneDiagnostics diag{};
+    diag.scene = matched.scene;
+    diag.isFullscreen = isFullscreen;
+    diag.reason = matched.reason;
+    diag.processName = wstringToUtf8(std::wstring(procFile));
+    diag.className = wstringToUtf8(std::wstring(className));
+    return diag;
 }
 
 FullscreenScene WinUtils::classifyWindowScene(HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) return FullscreenScene::None;
-    HWND root = GetAncestor(hwnd, GA_ROOT);
-    if (root) hwnd = root;
+    return diagnoseWindowSceneInternal(hwnd, /*updateLastCache=*/true).scene;
+}
 
-    if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow() ||
-        !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
-        return FullscreenScene::None;
+FullscreenSceneDiagnostics WinUtils::diagnoseWindowScene(HWND hwnd) {
+    return diagnoseWindowSceneInternal(hwnd, /*updateLastCache=*/true);
+}
+
+FullscreenSceneDiagnostics WinUtils::getLastWindowSceneDiagnostics(HWND expectedHwnd,
+                                                                   uint64_t maxAgeMs) {
+    auto& cache = lastWindowSceneCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (!cache.hwnd || cache.tickMs == 0) {
+        return {};
     }
-
-    const std::wstring className = getWindowClassName(hwnd);
-    if (className == L"Progman" || className == L"WorkerW" ||
-        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
-        isTools3000UiClassName(className)) {
-        return FullscreenScene::None;
-    }
-
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    const std::wstring procPath = processPathFromPid(pid);
-    const std::wstring procName = !procPath.empty()
-        ? extractProcessFileNameFromPath(procPath)
-        : processNameFromPid(pid);
-
-    if (isWindowFullscreen(hwnd)) {
-        const FullscreenScene scene = classifyFullscreenScene(true, procName, className, procPath);
-        if (scene == FullscreenScene::Productivity) {
-            const std::wstring_view procFile = extractFileNameView(
-                !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
-            const bool knownNonGame =
-                isTools3000UiClassName(className) ||
-                isProductivityToolkitClassName(className) ||
-                (!procFile.empty() && isNonGameLauncherOrUtilityProcessName(procFile));
-            if (!knownNonGame) {
-                QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
-                if ((SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
-                     quns == QUNS_RUNNING_D3D_FULL_SCREEN) ||
-                    isRuntimeDetectedGameWindow(hwnd, procFile, className, procPath, pid, true)) {
-                    return FullscreenScene::Game;
-                }
-            }
+    if (expectedHwnd != nullptr) {
+        HWND root = GetAncestor(expectedHwnd, GA_ROOT);
+        if (root) expectedHwnd = root;
+        if (cache.hwnd != expectedHwnd) {
+            return {};
         }
-        return scene;
     }
-
-    // 针对明确已知的大型/经典游戏进程、游戏库目录、专属游戏引擎窗口类、
-    // 进程已加载游戏专属运行时模块（ddraw/dinput/xinput/mss32/bink/steam_api/unityplayer 等）或光标被窗口囚禁的窗口化游戏，
-    // 只要客户区尺寸 >= 640x480 即识别为 Game 场景，自动 0ms 避让鼠标手势并让出冲突热键（窗口化下截图 F1 仍保留可用）。
-    const std::wstring_view procFile = extractFileNameView(
-        !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
-    if (isRuntimeDetectedGameWindow(hwnd, procFile, className, procPath, pid, false)) {
-        return FullscreenScene::Game;
+    const ULONGLONG now = GetTickCount64();
+    if (now < cache.tickMs || (now - cache.tickMs) > maxAgeMs) {
+        return {};
     }
-
-    return FullscreenScene::None;
+    return cache.diagnostics;
 }
 
 bool WinUtils::shouldSuspendHotkeysForScene(FullscreenScene scene, FullscreenPolicyMode mode) noexcept {
@@ -1593,13 +1646,13 @@ bool WinUtils::shouldSuspendWindowKitForWindow(HWND hwnd, FullscreenPolicyMode m
         }
         const std::wstring_view procFileFs = extractFileNameView(
             !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
-        return isRuntimeDetectedGameWindow(hwnd, procFileFs, className, procPath, pid, true);
+        return detectRuntimeGameWindowWithReason(hwnd, procFileFs, className, procPath, pid, true).isGame;
     }
 
-    // 窗口化运行的明确游戏（共享 isRuntimeDetectedGameWindow 单一事实源，客户区 >= 640x480）同样静默 WindowKit
+    // 窗口化运行的明确游戏（共享 detectRuntimeGameWindowWithReason 单一事实源，客户区 >= 640x480）同样静默 WindowKit
     const std::wstring_view procFile = extractFileNameView(
         !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
-    return isRuntimeDetectedGameWindow(hwnd, procFile, className, procPath, pid, false);
+    return detectRuntimeGameWindowWithReason(hwnd, procFile, className, procPath, pid, false).isGame;
 }
 
 bool WinUtils::shouldSuspendGesturesForWindow(HWND hwnd, FullscreenPolicyMode mode) {

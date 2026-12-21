@@ -389,6 +389,9 @@ try {
     }
     $capRc = New-Object PinNoteE2E+RECT
     [void][PinNoteE2E]::GetWindowRect($captionHwnd, [ref]$capRc)
+    [void][PinNoteE2E]::GetWindowRect($pinHwnd, [ref]$pinRc)
+    $cx = [int](($pinRc.Left + $pinRc.Right) / 2)
+    $cy = [int](($pinRc.Top + $pinRc.Bottom) / 2)
     Write-Host "[INFO] 下方字幕胶囊位置: ($($capRc.Left), $($capRc.Top)) - ($($capRc.Right), $($capRc.Bottom)) vs 贴图底边=$($pinRc.Bottom)" -ForegroundColor Gray
     # 贴图在屏幕中央时字幕胶囊必须严格显示在贴图下方（而非顶在工具栏上）
     if (($capRc.Top + $capRc.Bottom) / 2 -lt $pinRc.Bottom) {

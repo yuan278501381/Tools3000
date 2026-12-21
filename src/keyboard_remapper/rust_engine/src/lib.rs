@@ -57,6 +57,8 @@ pub enum RemapActionKind {
     TapEscape = 6,
     LaunchProgramIndex = 7,
     ExecCommandIndex = 8,
+    ExecMacroIndex = 9,
+    ExecWorkflowIndex = 10,
 }
 
 /// FFI 规则目标类型编码
@@ -69,6 +71,8 @@ pub enum RuleTargetType {
     Program = 3,
     Disabled = 4,
     Command = 5,
+    Macro = 6,
+    Workflow = 7,
 }
 
 #[repr(C)]
@@ -110,6 +114,8 @@ pub enum RemapTarget {
     Program(u32),
     Disabled,
     Command { index: u32, repeatable: bool },
+    Macro(u32),
+    Workflow(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -512,6 +518,42 @@ impl RemapperEngine {
                     payload_index: index,
                 });
             }
+            RemapTarget::Macro(macro_idx) => {
+                // 多步键序宏严格一次性防重触发：长按自动连发一律吞没，并通知 C++ 软剥离源修饰键防串键
+                let strip = strip_source_mods && source_mods != 0;
+                self.active_held_keys
+                    .insert(trigger_vk, HeldBehavior::OneShotConsumed);
+                out.push(RemapOutputAction {
+                    kind: RemapActionKind::ExecMacroIndex as u8,
+                    target_mods: 0,
+                    source_mods,
+                    flags: if strip {
+                        REMAP_ACTION_FLAG_STRIP_SOURCE_MODS
+                    } else {
+                        0
+                    },
+                    vk: 0,
+                    payload_index: macro_idx,
+                });
+            }
+            RemapTarget::Workflow(workflow_idx) => {
+                // 动作流触发严格一次性防重触发：长按自动连发一律吞没，并携带源修饰键信息供后台剥离
+                let strip = strip_source_mods && source_mods != 0;
+                self.active_held_keys
+                    .insert(trigger_vk, HeldBehavior::OneShotConsumed);
+                out.push(RemapOutputAction {
+                    kind: RemapActionKind::ExecWorkflowIndex as u8,
+                    target_mods: 0,
+                    source_mods,
+                    flags: if strip {
+                        REMAP_ACTION_FLAG_STRIP_SOURCE_MODS
+                    } else {
+                        0
+                    },
+                    vk: 0,
+                    payload_index: workflow_idx,
+                });
+            }
         }
     }
 
@@ -779,6 +821,8 @@ fn target_from_ffi(target_type: u8, target_mods: u8, target_vk: u32, payload_ind
             index: payload_index,
             repeatable: (target_mods & 0x01) != 0,
         }),
+        6 => Some(RemapTarget::Macro(payload_index)),
+        7 => Some(RemapTarget::Workflow(payload_index)),
         _ => None,
     }
 }
@@ -1612,5 +1656,195 @@ mod tests {
         assert!(acts.is_empty());
         assert!(eng.process_key(VK_CAPITAL, false, 0, "notepad.exe", &mut acts));
         assert!(!eng.has_active_state());
+    }
+
+    #[test]
+    fn macro_and_workflow_oneshot_guard_strip_flag_and_per_app_override() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        eng.set_caps_options(true, CapsTapAction::ToggleCaps, true);
+
+        // 全局规则：F1 -> Macro(0)，Ctrl+Alt+M -> Macro(1)，Caps+W -> Workflow(2)
+        eng.add_key_rule("", VK_F1, RemapTarget::Macro(0));
+        eng.add_shortcut_rule(
+            "",
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            'M' as u32,
+            RemapTarget::Macro(1),
+        );
+        eng.add_caps_rule("", 'W' as u32, RemapTarget::Workflow(2));
+
+        // 分应用覆写：在 code.exe 中 Ctrl+Alt+M 改为直接触发 Workflow(9)
+        eng.add_shortcut_rule(
+            "code.exe",
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            'M' as u32,
+            RemapTarget::Workflow(9),
+        );
+
+        let mut acts = Vec::new();
+
+        // 1. 单键 F1 触发 Macro(0)，长按连发必须吞没，绝不重复触发宏风暴
+        assert!(eng.process_key(VK_F1, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::ExecMacroIndex as u8);
+        assert_eq!(acts[0].payload_index, 0);
+        assert_eq!(acts[0].flags, 0);
+        for _ in 0..4 {
+            assert!(eng.process_key(VK_F1, true, 0, "notepad.exe", &mut acts));
+            assert!(acts.is_empty());
+        }
+        assert!(eng.process_key(VK_F1, false, 0, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+
+        // 带修饰键的 Ctrl+F1 不应误触发单键 Macro 规则
+        assert!(!eng.process_key(VK_F1, true, REMAP_MOD_CTRL, "notepad.exe", &mut acts));
+
+        // 2. 全局快捷键 Ctrl+Alt+M -> Macro(1) 且携带源修饰键与软剥离标志
+        assert!(eng.process_key(
+            'M' as u32,
+            true,
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            "notepad.exe",
+            &mut acts
+        ));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::ExecMacroIndex as u8);
+        assert_eq!(acts[0].payload_index, 1);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL | REMAP_MOD_ALT);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+        // 长按连发防重触发
+        assert!(eng.process_key(
+            'M' as u32,
+            true,
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            "notepad.exe",
+            &mut acts
+        ));
+        assert!(acts.is_empty());
+        assert!(eng.process_key('M' as u32, false, 0, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+
+        // 3. code.exe 分应用覆写：Ctrl+Alt+M -> Workflow(9) + STRIP 标志 + 防连发
+        assert!(eng.process_key(
+            'M' as u32,
+            true,
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            "CODE.EXE",
+            &mut acts
+        ));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::ExecWorkflowIndex as u8);
+        assert_eq!(acts[0].payload_index, 9);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL | REMAP_MOD_ALT);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+        assert!(eng.process_key(
+            'M' as u32,
+            true,
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            "CODE.EXE",
+            &mut acts
+        ));
+        assert!(acts.is_empty());
+        assert!(eng.process_key('M' as u32, false, 0, "CODE.EXE", &mut acts));
+        assert!(acts.is_empty());
+
+        // 4. Caps 引导层 Caps+W -> Workflow(2)，长按连发同样严格一次性防重触发
+        assert!(eng.process_key(VK_CAPITAL, true, 0, "notepad.exe", &mut acts));
+        assert!(eng.process_key('W' as u32, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::ExecWorkflowIndex as u8);
+        assert_eq!(acts[0].payload_index, 2);
+        assert!(eng.process_key('W' as u32, true, 0, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key('W' as u32, false, 0, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key(VK_CAPITAL, false, 0, "notepad.exe", &mut acts));
+        assert!(!eng.has_active_state());
+    }
+
+    #[test]
+    fn ffi_add_rule_supports_macro_and_workflow_targets() {
+        let eng_ptr = t3k_remap_create();
+        unsafe {
+            t3k_remap_set_enabled(eng_ptr, 1);
+            // F1 -> Macro(4)
+            t3k_remap_add_rule(
+                eng_ptr,
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                VK_F1,
+                RuleTargetType::Macro as u8,
+                0,
+                0,
+                4,
+            );
+            // Alt+W -> Workflow(11)
+            t3k_remap_add_rule(
+                eng_ptr,
+                1,
+                std::ptr::null(),
+                0,
+                REMAP_MOD_ALT,
+                'W' as u32,
+                RuleTargetType::Workflow as u8,
+                0,
+                0,
+                11,
+            );
+
+            let fg = b"notepad.exe";
+            let mut out = [RemapOutputAction::default(); 4];
+            let mut count = 0usize;
+
+            let c1 = t3k_remap_process_key(
+                eng_ptr,
+                VK_F1,
+                1,
+                0,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(c1, 1);
+            assert_eq!(count, 1);
+            assert_eq!(out[0].kind, RemapActionKind::ExecMacroIndex as u8);
+            assert_eq!(out[0].payload_index, 4);
+            let _ = t3k_remap_process_key(
+                eng_ptr,
+                VK_F1,
+                0,
+                0,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+
+            let c2 = t3k_remap_process_key(
+                eng_ptr,
+                'W' as u32,
+                1,
+                REMAP_MOD_ALT,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(c2, 1);
+            assert_eq!(count, 1);
+            assert_eq!(out[0].kind, RemapActionKind::ExecWorkflowIndex as u8);
+            assert_eq!(out[0].payload_index, 11);
+            assert_eq!(out[0].source_mods, REMAP_MOD_ALT);
+            assert_eq!(out[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+
+            t3k_remap_destroy(eng_ptr);
+        }
     }
 }

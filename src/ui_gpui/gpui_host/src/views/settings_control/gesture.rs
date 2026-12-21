@@ -144,6 +144,7 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.drain_control_async_queue(window, cx);
+        self.drain_gesture_shapes_async(window, cx);
 
         // ── Tab `appearance`: 专属实时轨迹视觉预览画布 + 9 方向交互式教学指南 ──
         if self.active_sub_tab == "appearance" {
@@ -1117,5 +1118,94 @@ impl SettingsAppView {
         }
 
         self.render_gesture_rules_master_detail(pal, is_narrow, window, cx)
+    }
+
+    /// 导出指定手势配置集（.t3kgesture.json）
+    pub(super) fn trigger_gesture_export_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            self.toast_text = Some((
+                i18n::t_or_str(
+                    "",
+                    "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以导出手势配置包",
+                    "Standalone preview mode. Open via Tools3000.exe to export gesture packs.",
+                ),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let dirty = self.async_dirty.clone();
+        call_rpc(
+            "settings",
+            "gesture.exportProfile",
+            json!({ "profileId": profile_id }),
+            move |v| {
+                push_control_async("gst_export_profile", v, &dirty);
+            },
+        );
+        self.notify_async_dirty();
+    }
+
+    /// 导入手势配置包（.t3kgesture.json，合并模式并自动刷新列表）
+    pub(super) fn trigger_gesture_import_profile(&mut self, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            self.toast_text = Some((
+                i18n::t_or_str(
+                    "",
+                    "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以导入手势配置包",
+                    "Standalone preview mode. Open via Tools3000.exe to import gesture packs.",
+                ),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let dirty = self.async_dirty.clone();
+        call_rpc(
+            "settings",
+            "gesture.importProfile",
+            json!({ "mode": "merge" }),
+            move |v| {
+                push_control_async("gst_import_profile", v, &dirty);
+            },
+        );
+        self.notify_async_dirty();
+    }
+
+    /// 按需启动轻量 1 秒倒计时刷新器（仅定时暂停态活跃，恢复或离页即停，零常驻空转）
+    pub(super) fn ensure_gesture_pause_countdown_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.gesture_pause_ticker_seq > 0 {
+            return;
+        }
+        self.gesture_pause_ticker_seq = 1;
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let keep_going = weak
+                .update(cx, |this, cx| {
+                    if this.active_page != "gesture" {
+                        this.gesture_pause_ticker_seq = 0;
+                        return false;
+                    }
+                    let (_, rem_secs, _) = resolve_gesture_pause_status(
+                        this.domains.get("gesture"),
+                        this.gesture_state_synced_ms,
+                        now_epoch_ms(),
+                    );
+                    cx.notify();
+                    if rem_secs == 0 {
+                        this.gesture_pause_ticker_seq = 0;
+                        if is_ipc_connected() {
+                            this.fetch_rpc_into("gesture", "gesture.getState", json!({}), cx);
+                        }
+                        return false;
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !keep_going {
+                break;
+            }
+        })
+        .detach();
     }
 }

@@ -7,7 +7,6 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
-#include "core/text/ChineseScriptConverter.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DWriteLayoutUtils.h"
@@ -462,80 +461,55 @@ void OcrResultWindow::updatePlacement(bool isModeSwitch) {
 
     const bool visibleNow = (IsWindowVisible(m_hwnd) != FALSE);
     if (isModeSwitch && visibleNow) {
-        // 窗内切换「原位 / 对照 / 文本」Tab：原地锁定坐标与尺寸，绝不跳动/缩窗/飘向右上角；
-        // 仅切入「对照」双栏且当前宽度过窄 (< 680 DIP) 时就地温和微扩。
-        RECT curRc{};
-        if (GetWindowRect(m_hwnd, &curRc)) {
-            HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
-            if (!mon) mon = tools3000::core::dpi::activeMonitor();
-            const RECT workArea = tools3000::core::dpi::workArea(mon);
-            const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
-            const int margin = tools3000::core::dpi::scaleMetric(OcrResultStyle::BaseScreenMargin, scale);
-            const RECT nextRc = OcrResultGeometryPolicy::resolveTabSwitchRect(
-                curRc, workArea, scale, margin, effectiveViewMode() == OcrViewMode::Split);
-            if (nextRc.left != curRc.left || nextRc.top != curRc.top ||
-                nextRc.right != curRc.right || nextRc.bottom != curRc.bottom) {
-                SetWindowPos(m_hwnd, HWND_TOPMOST,
-                             nextRc.left, nextRc.top,
-                             nextRc.right - nextRc.left, nextRc.bottom - nextRc.top,
-                             SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-            }
-        }
+        HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+        if (!mon) mon = tools3000::core::dpi::activeMonitor();
+        const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+        OcrResultGeometryPolicy::applyTabSwitchWindowRectIfNeeded(
+            m_hwnd,
+            tools3000::core::dpi::workArea(mon),
+            scale,
+            tools3000::core::dpi::scaleMetric(OcrResultStyle::BaseScreenMargin, scale),
+            effectiveViewMode() == OcrViewMode::Split);
         rebuildTextLayout();
         return;
     }
 
-    HMONITOR monitor = nullptr;
-    if (m_hasAnchorRect && m_anchorRect.right > m_anchorRect.left && m_anchorRect.bottom > m_anchorRect.top) {
-        monitor = MonitorFromRect(&m_anchorRect, MONITOR_DEFAULTTONEAREST);
-    }
-    if (!monitor) {
-        monitor = tools3000::core::dpi::activeMonitor();
-    }
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const OcrResultPlacementMode placementMode = OcrResultGeometryPolicy::parsePlacementMode(
+        cfg.get<std::string>(OcrResultGeometryPolicy::kPlacementModeKey, "remember"));
+    const bool savedPosValid = cfg.get<bool>(OcrResultGeometryPolicy::kSavedPosValidKey, false);
+    const double savedPosXRatio = cfg.get<double>(OcrResultGeometryPolicy::kSavedPosXRatioKey, 0.5);
+    const double savedPosYRatio = cfg.get<double>(OcrResultGeometryPolicy::kSavedPosYRatioKey, 0.5);
+    const std::string savedMonitor = cfg.get<std::string>(OcrResultGeometryPolicy::kSavedMonitorKey, "");
+
+    HMONITOR monitor = OcrResultGeometryPolicy::resolveTargetMonitor(
+        placementMode, savedPosValid, savedMonitor,
+        m_hasAnchorRect, m_anchorRect, tools3000::core::dpi::activeMonitor());
     const RECT workArea = tools3000::core::dpi::workArea(monitor);
     if (workArea.right <= workArea.left || workArea.bottom <= workArea.top) {
         return;
     }
     const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
     const unsigned effectiveScaledDpi = static_cast<unsigned>(std::lround(scale * 96.0f));
-    SIZE adaptiveSize = OcrResultStyle::windowSizeForDpi(effectiveScaledDpi);
-    const int margin = tools3000::core::dpi::scaleMetric(
-        OcrResultStyle::BaseScreenMargin, scale);
-    const int availableWidth = (std::max)(
-        1, static_cast<int>(workArea.right - workArea.left) - margin * 2);
-    const int availableHeight = (std::max)(
-        1, static_cast<int>(workArea.bottom - workArea.top) - margin * 2);
+    const int margin = tools3000::core::dpi::scaleMetric(OcrResultStyle::BaseScreenMargin, scale);
+    const int availableWidth = (std::max)(1, static_cast<int>(workArea.right - workArea.left) - margin * 2);
+    const int availableHeight = (std::max)(1, static_cast<int>(workArea.bottom - workArea.top) - margin * 2);
 
     const OcrViewMode effMode = effectiveViewMode();
-    if (hasWorkbenchImage() && effMode == OcrViewMode::InPlace) {
-        const float padX = (OcrResultStyle::BasePadding * 2.0f + 20.0f) * scale;
-        const float padY = (OcrResultStyle::BaseHeaderHeight + OcrResultStyle::BaseFooterHeight + 20.0f) * scale;
-        const int minW = tools3000::core::dpi::scaleMetric(580, scale);
-        const int minH = tools3000::core::dpi::scaleMetric(400, scale);
-        const int maxW = (std::min)(availableWidth, tools3000::core::dpi::scaleMetric(1080, scale));
-        const int maxH = (std::min)(availableHeight, tools3000::core::dpi::scaleMetric(760, scale));
-        const int desiredW = static_cast<int>(std::ceil(static_cast<float>(m_sourceImageBgra.cols) + padX));
-        const int desiredH = static_cast<int>(std::ceil(static_cast<float>(m_sourceImageBgra.rows) + padY));
-        adaptiveSize.cx = std::clamp(desiredW, (std::min)(minW, maxW), (std::max)(1, maxW));
-        adaptiveSize.cy = std::clamp(desiredH, (std::min)(minH, maxH), (std::max)(1, maxH));
-    } else if (hasWorkbenchImage() && effMode == OcrViewMode::Split) {
-        const int targetW = tools3000::core::dpi::scaleMetric(920, scale);
-        const int targetH = tools3000::core::dpi::scaleMetric(580, scale);
-        adaptiveSize.cx = (std::min)(availableWidth, targetW);
-        adaptiveSize.cy = (std::min)(availableHeight, targetH);
-    } else {
-        adaptiveSize.cx = (std::min)(adaptiveSize.cx, static_cast<LONG>(availableWidth));
-        adaptiveSize.cy = (std::min)(adaptiveSize.cy, static_cast<LONG>(availableHeight));
-    }
+    const SIZE adaptiveSize = OcrResultGeometryPolicy::computeAdaptiveWindowSize(
+        hasWorkbenchImage(), effMode == OcrViewMode::InPlace, effMode == OcrViewMode::Split,
+        m_sourceImageBgra.cols, m_sourceImageBgra.rows, scale,
+        OcrResultStyle::BasePadding, OcrResultStyle::BaseHeaderHeight, OcrResultStyle::BaseFooterHeight,
+        availableWidth, availableHeight, OcrResultStyle::windowSizeForDpi(effectiveScaledDpi));
 
-    auto& cfg = tools3000::core::ConfigManager::instance();
     const bool rememberSize = cfg.get<bool>(OcrResultGeometryPolicy::kRememberSizeKey, true);
     const int savedW = cfg.get<int>(OcrResultGeometryPolicy::kSavedWidthDipKey, 0);
     const int savedH = cfg.get<int>(OcrResultGeometryPolicy::kSavedHeightDipKey, 0);
 
     const RECT targetRc = OcrResultGeometryPolicy::resolveInitialWindowRect(
         workArea, scale, margin, m_hasAnchorRect, m_anchorRect,
-        rememberSize, savedW, savedH, adaptiveSize, !hasWorkbenchImage());
+        rememberSize, savedW, savedH, adaptiveSize, !hasWorkbenchImage(),
+        placementMode, savedPosValid, savedPosXRatio, savedPosYRatio);
 
     const bool dpiChanged = std::abs(m_scale - scale) > 0.001f;
     m_scale = scale;
@@ -659,27 +633,6 @@ bool OcrResultWindow::restoreOriginalText() {
     clearSelection();
     rebuildTextLayout();
     setTransientNotice(tools3000::core::trWCstrFor(zh, L"已还原原文", L"Restored original"), 1800ULL);
-    return true;
-}
-
-bool OcrResultWindow::applyChineseScriptConvert() {
-    if (m_document.textUtf8().empty()) return false;
-    const bool zh = tools3000::core::isUiLanguageChinese();
-    const auto profileStr = tools3000::core::ConfigManager::instance().get<std::string>(
-        "/translate/zhConvertProfile", "standard");
-    const auto profile = tools3000::core::text::ChineseScriptConverter::parseProfile(profileStr);
-    const auto outcome = m_document.convertChineseScript(profile);
-    if (!outcome.changed) {
-        setTransientNotice(tools3000::core::trWCstrFor(zh, L"文本无需简繁转换", L"No script conversion needed"), 1800ULL);
-        return false;
-    }
-    clearSelection();
-    rebuildTextLayout();
-    setTransientNotice(
-        outcome.toTraditional
-            ? tools3000::core::trWCstrFor(zh, L"已转换为繁体中文", L"Converted to Traditional Chinese")
-            : tools3000::core::trWCstrFor(zh, L"已转换为简体中文", L"Converted to Simplified Chinese"),
-        1800ULL);
     return true;
 }
 
@@ -2583,33 +2536,29 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             }
             return DefWindowProcW(hwnd, message, wParam, lParam);
         }
+        case WM_NCLBUTTONDBLCLK: {
+            if (wParam == HTCAPTION) {
+                self->resetSavedWindowSizeToAdaptive();
+                return 0;
+            }
+            return DefWindowProcW(hwnd, message, wParam, lParam);
+        }
         case WM_ENTERSIZEMOVE: {
             RECT wr{};
             if (GetWindowRect(hwnd, &wr)) {
+                self->m_moveStartX = static_cast<int>(wr.left);
+                self->m_moveStartY = static_cast<int>(wr.top);
                 self->m_resizeStartW = static_cast<int>(wr.right - wr.left);
                 self->m_resizeStartH = static_cast<int>(wr.bottom - wr.top);
             }
             return 0;
         }
         case WM_EXITSIZEMOVE: {
-            if (!self->m_updatingPlacement && !IsZoomed(hwnd)) {
-                auto& cfg = tools3000::core::ConfigManager::instance();
-                if (cfg.get<bool>(OcrResultGeometryPolicy::kRememberSizeKey, true)) {
-                    RECT wr{};
-                    if (GetWindowRect(hwnd, &wr)) {
-                        const int curW = static_cast<int>(wr.right - wr.left);
-                        const int curH = static_cast<int>(wr.bottom - wr.top);
-                        int dipW = 0, dipH = 0;
-                        if (OcrResultGeometryPolicy::computeUserResizedDipSize(
-                                self->m_resizeStartW, self->m_resizeStartH,
-                                curW, curH, self->m_scale, dipW, dipH)) {
-                            cfg.mergePatch(
-                                {{"ocr", {{"resultWindowWidthDip", dipW}, {"resultWindowHeightDip", dipH}}}},
-                                "/ocr");
-                        }
-                    }
-                }
-            }
+            self->persistWindowGeometryDelta(
+                self->m_moveStartX,
+                self->m_moveStartY,
+                self->m_resizeStartW,
+                self->m_resizeStartH);
             return 0;
         }
         case WM_SIZE: {
@@ -3141,6 +3090,14 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             const float clickSlop = 8.0f * self->m_scale;
 
             if (wasDraggingWindow) {
+                RECT wr{};
+                if (GetWindowRect(hwnd, &wr)) {
+                    self->persistWindowGeometryDelta(
+                        static_cast<int>(self->m_windowStartPos.x),
+                        static_cast<int>(self->m_windowStartPos.y),
+                        static_cast<int>(wr.right - wr.left),
+                        static_cast<int>(wr.bottom - wr.top));
+                }
                 self->updateHover(point);
                 return 0;
             }

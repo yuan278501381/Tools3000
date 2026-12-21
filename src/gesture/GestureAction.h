@@ -93,6 +93,15 @@ std::string gestureActionDisplayName(const GestureAction& action);
 /// 解析绘制期实时 HUD 预览标签：优先使用非空规则名称，ActionType::None 名称为空时默认显示 "已禁用" / "Disabled"
 std::string gestureActionHudPreviewLabel(const GestureAction& action);
 
+/// 将内置命令枚举转换为规范稳定字符串标识（支持 JSON 与脚本双向往返）
+std::string builtinCommandToString(BuiltinCommand cmd);
+
+/// 将枚举名、蛇形别名或数字字符串解析为内置命令枚举
+bool tryParseBuiltinCommandString(std::string_view raw, BuiltinCommand& outCmd) noexcept;
+
+/// 返回内置命令的本地化人类可读名称（含一步框选 OCR 识字 / 一步框选 OCR 并复制）
+std::string builtinCommandDisplayName(BuiltinCommand cmd);
+
 /// 强制确保系统全局修饰键（Win, Ctrl, Alt, Shift）完全释放，杜绝修饰键粘滞导致鼠标无法点击
 /// forceAll = false 时仅释放通过 GetAsyncKeyState 处于逻辑按下态的修饰键；forceAll = true 时无条件补发全部 KEYUP
 void ensureAllModifiersReleased(bool forceAll = false) noexcept;

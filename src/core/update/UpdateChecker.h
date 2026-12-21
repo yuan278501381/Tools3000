@@ -254,6 +254,7 @@ public:
         std::string_view previousVersion,
         std::string_view currentVersion);
     static bool isTrustedReleaseDownloadUrl(std::string_view url) noexcept;
+    static bool isOfficialGitHubDownloadUrl(std::string_view url) noexcept;
     static bool isTrustedMirrorDownloadUrl(std::string_view url) noexcept;
     static std::string buildCandidateMirrorDownloadUrl(
         std::string_view releaseTag,
@@ -269,7 +270,7 @@ public:
         std::string_view expectedSha256Hex,
         bool requireAuthenticodeForExe,
         std::string& outFailReason);
-    /// 新版单调信任棘轮校验（支持 Ed25519 发布清单签名 + 公信 CA 防降级 + 确定性熔断判定）
+    /// 新版单调信任棘轮校验（支持 Ed25519 发布清单签名 + 公信 CA 防降级 + 确定性熔断判定 + .sig 瞬态超时保包）
     static bool verifyDownloadedAssetWithPolicy(
         const std::filesystem::path& filePath,
         std::string_view assetName,
@@ -282,7 +283,9 @@ public:
         std::string& outDetail,
         bool& outTerminalFailure,
         std::string* outTrustMode = nullptr,
-        const std::filesystem::path& referenceHostPath = {});
+        const std::filesystem::path& referenceHostPath = {},
+        bool ed25519SigFetchTransientFailure = false,
+        bool* outPreserveDownloadedAsset = nullptr);
     static std::string parseReleaseTagFromRedirectLocation(std::string_view location);
     static std::string parseLatestVersionFromScoopManifest(std::string_view manifestJson);
     static std::string buildStandardReleaseAssetName(std::string_view version, bool portableMode, bool arm64);
@@ -336,6 +339,24 @@ private:
     UpdateChecker(const UpdateChecker&) = delete;
     UpdateChecker& operator=(const UpdateChecker&) = delete;
 
+    static bool fetchSmallHttpsText(
+        std::string_view url,
+        std::stop_token stopToken,
+        std::mutex& reqMutex,
+        void*& activeReqSlot,
+        std::string& outBody,
+        DWORD* outHttpStatus = nullptr,
+        int timeoutMs = 8000);
+    static void ensureAuthoritativeReleaseManifest(
+        struct AuthoritativeManifestState& state,
+        std::string_view officialChecksumUrl,
+        std::string_view targetVersion,
+        std::string_view assetName,
+        bool mirrorEnabled,
+        bool preferMirrorFirst,
+        std::stop_token stopToken,
+        std::mutex& reqMutex,
+        void*& activeReqSlot);
     void workerMain(std::stop_token stopToken, bool autoDownloadIfAvailable, bool isForcedCheck);
     void sendDecoupledMonthlyInsights(std::stop_token stopToken, const UtcCalendarBuckets& todayBuckets);
     void downloadWorkerMain(std::stop_token stopToken, bool isAutoTriggered, bool shadowSupersede);
@@ -363,6 +384,7 @@ private:
     std::string m_terminalFailError;
     std::string m_terminalFailDetail;
     std::atomic<bool> m_busy{false};
+    std::atomic<bool> m_inPostCheckInsights{false};
     std::atomic<bool> m_downloading{false};
     std::atomic<bool> m_launchingInstaller{false};
     std::atomic<bool> m_stopping{false};

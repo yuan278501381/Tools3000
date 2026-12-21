@@ -1,0 +1,559 @@
+#pragma once
+// ─────────────────────────────────────────────────────────────────────────────
+// ElementHierarchyPolicy.h — 截图 UI 元素探测层级策略与显著几何跃迁去重引擎 (SSOT)
+//
+// 职责 (零 COM/Win32 运行时依赖，100% 确定性纯算法，可直接离线高覆盖单测):
+//   1. 规范化 UIA 控件语义分级（交互叶控件 / 文本 / 结构语义容器 / 通用网页容器）；
+//   2. 彻底根治无名无硬边框中层网页容器被误杀的问题：保留全部合法中层语义区块，
+//      仅过滤双轴极端溢出虚拟画布，将边框与命名降级为重合仲裁加分而非一刀切删除；
+//   3. 显著几何跃迁去重算法：合并面积增长 < 12% 且宽高扩展均 < 8px 的套娃包装 div，
+//      同时保留 >= 20px 的真实条带差（浏览器顶栏、任务栏）与关键窗口结构锚点；
+//   4. 对数面积空间最远点优选裁剪：在 6~10 级上限内形成均匀可读的滚轮缩放阶梯。
+// ─────────────────────────────────────────────────────────────────────────────
+
+#ifndef TOOLS3000_CAPTURE_ELEMENTHIERARCHYPOLICY_H
+#define TOOLS3000_CAPTURE_ELEMENTHIERARCHYPOLICY_H
+
+#include "capture/WindowElementDetector.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+namespace tools3000::capture {
+
+namespace uia_control_type {
+inline constexpr long kButton = 50000;
+inline constexpr long kCalendar = 50001;
+inline constexpr long kCheckBox = 50002;
+inline constexpr long kComboBox = 50003;
+inline constexpr long kEdit = 50004;
+inline constexpr long kHyperlink = 50005;
+inline constexpr long kImage = 50006;
+inline constexpr long kListItem = 50007;
+inline constexpr long kList = 50008;
+inline constexpr long kMenu = 50009;
+inline constexpr long kMenuBar = 50010;
+inline constexpr long kMenuItem = 50011;
+inline constexpr long kProgressBar = 50012;
+inline constexpr long kRadioButton = 50013;
+inline constexpr long kScrollBar = 50014;
+inline constexpr long kSlider = 50015;
+inline constexpr long kSpinner = 50016;
+inline constexpr long kStatusBar = 50017;
+inline constexpr long kTab = 50018;
+inline constexpr long kTabItem = 50019;
+inline constexpr long kText = 50020;
+inline constexpr long kToolBar = 50021;
+inline constexpr long kToolTip = 50022;
+inline constexpr long kTree = 50023;
+inline constexpr long kTreeItem = 50024;
+inline constexpr long kCustom = 50025;
+inline constexpr long kGroup = 50026;
+inline constexpr long kThumb = 50027;
+inline constexpr long kDataGrid = 50028;
+inline constexpr long kDataItem = 50029;
+inline constexpr long kDocument = 50030;
+inline constexpr long kSplitButton = 50031;
+inline constexpr long kWindow = 50032;
+inline constexpr long kPane = 50033;
+inline constexpr long kHeader = 50034;
+inline constexpr long kHeaderItem = 50035;
+inline constexpr long kTable = 50036;
+inline constexpr long kTitleBar = 50037;
+inline constexpr long kSeparator = 50038;
+inline constexpr long kSemanticZoom = 50039;
+inline constexpr long kAppBar = 50040;
+} // namespace uia_control_type
+
+// 几何过滤与显著跃迁去重核心常量（单一事实源）
+inline constexpr int kHierarchyMinCandidateEdgePx = 10;
+inline constexpr int kHierarchyNearSameEdgeTolPx = 3;
+inline constexpr double kHierarchySignificantAreaGrowthRatio = 1.12;
+inline constexpr int kHierarchySignificantEdgeExpandPx = 8;
+inline constexpr double kHierarchyOverlapIouForStepDedup = 0.80;
+inline constexpr double kHierarchyStrongMergeIou = 0.94;
+inline constexpr int kHierarchyDistinctBarEdgeDeltaPx = 20;
+inline constexpr int kHierarchyDualAxisClipMinVisiblePct = 35;
+inline constexpr std::size_t kHierarchyDefaultMaxLayers = 10;
+
+[[nodiscard]] inline int hierarchyRectWidth(const RECT& r) noexcept {
+    return (r.right > r.left) ? static_cast<int>(r.right - r.left) : 0;
+}
+
+[[nodiscard]] inline int hierarchyRectHeight(const RECT& r) noexcept {
+    return (r.bottom > r.top) ? static_cast<int>(r.bottom - r.top) : 0;
+}
+
+[[nodiscard]] inline int64_t hierarchyRectArea(const RECT& r) noexcept {
+    return static_cast<int64_t>(hierarchyRectWidth(r)) *
+           static_cast<int64_t>(hierarchyRectHeight(r));
+}
+
+[[nodiscard]] inline RECT hierarchyClampRect(const RECT& rc, int maxW, int maxH) noexcept {
+    RECT out{};
+    out.left = std::clamp<LONG>(rc.left, 0, maxW);
+    out.top = std::clamp<LONG>(rc.top, 0, maxH);
+    out.right = std::clamp<LONG>(rc.right, 0, maxW);
+    out.bottom = std::clamp<LONG>(rc.bottom, 0, maxH);
+    return out;
+}
+
+[[nodiscard]] inline RECT hierarchyIntersectRect(const RECT& a, const RECT& b) noexcept {
+    RECT out{};
+    out.left = (std::max)(a.left, b.left);
+    out.top = (std::max)(a.top, b.top);
+    out.right = (std::min)(a.right, b.right);
+    out.bottom = (std::min)(a.bottom, b.bottom);
+    return out;
+}
+
+[[nodiscard]] inline int hierarchyMaxEdgeDelta(const RECT& a, const RECT& b) noexcept {
+    const int dl = std::abs(static_cast<int>(a.left - b.left));
+    const int dt = std::abs(static_cast<int>(a.top - b.top));
+    const int dr = std::abs(static_cast<int>(a.right - b.right));
+    const int db = std::abs(static_cast<int>(a.bottom - b.bottom));
+    return (std::max)((std::max)(dl, dt), (std::max)(dr, db));
+}
+
+[[nodiscard]] inline double hierarchyComputeIoU(const RECT& a, const RECT& b) noexcept {
+    const int64_t areaA = hierarchyRectArea(a);
+    const int64_t areaB = hierarchyRectArea(b);
+    if (areaA <= 0 || areaB <= 0) return 0.0;
+
+    const RECT inter = hierarchyIntersectRect(a, b);
+    const int64_t interArea = hierarchyRectArea(inter);
+    if (interArea <= 0) return 0.0;
+
+    const int64_t unionArea = areaA + areaB - interArea;
+    if (unionArea <= 0) return 0.0;
+    return static_cast<double>(interArea) / static_cast<double>(unionArea);
+}
+
+[[nodiscard]] inline int defaultPriorityForCandidateKind(DetectedCandidateKind kind) noexcept {
+    switch (kind) {
+        case DetectedCandidateKind::UiaElement:     return 60;
+        case DetectedCandidateKind::Win32Child:     return 50;
+        case DetectedCandidateKind::VisionRegion:   return 40;
+        case DetectedCandidateKind::WindowClient:   return 30;
+        case DetectedCandidateKind::WindowFrame:    return 20;
+        case DetectedCandidateKind::MonitorDisplay: return 10;
+        case DetectedCandidateKind::VirtualDesktop: return 5;
+        default:                                    return 0;
+    }
+}
+
+[[nodiscard]] inline bool isStructuralWindowAnchorKind(DetectedCandidateKind kind) noexcept {
+    return kind == DetectedCandidateKind::WindowClient ||
+           kind == DetectedCandidateKind::WindowFrame ||
+           kind == DetectedCandidateKind::MonitorDisplay ||
+           kind == DetectedCandidateKind::VirtualDesktop;
+}
+
+[[nodiscard]] inline bool isInteractiveLeafUiaControlType(long ctrlType) noexcept {
+    return ctrlType == uia_control_type::kButton ||
+           ctrlType == uia_control_type::kSplitButton ||
+           ctrlType == uia_control_type::kHyperlink ||
+           ctrlType == uia_control_type::kCheckBox ||
+           ctrlType == uia_control_type::kRadioButton ||
+           ctrlType == uia_control_type::kEdit ||
+           ctrlType == uia_control_type::kComboBox ||
+           ctrlType == uia_control_type::kTabItem ||
+           ctrlType == uia_control_type::kListItem ||
+           ctrlType == uia_control_type::kTreeItem ||
+           ctrlType == uia_control_type::kMenuItem ||
+           ctrlType == uia_control_type::kImage ||
+           ctrlType == uia_control_type::kDataItem ||
+           ctrlType == uia_control_type::kSlider ||
+           ctrlType == uia_control_type::kHeaderItem;
+}
+
+[[nodiscard]] inline bool isConcreteLeafUiaControlType(long ctrlType) noexcept {
+    return isInteractiveLeafUiaControlType(ctrlType) ||
+           ctrlType == uia_control_type::kText;
+}
+
+[[nodiscard]] inline bool isSemanticStructuralContainerControlType(long ctrlType) noexcept {
+    return ctrlType == uia_control_type::kList ||
+           ctrlType == uia_control_type::kTable ||
+           ctrlType == uia_control_type::kDataGrid ||
+           ctrlType == uia_control_type::kTree ||
+           ctrlType == uia_control_type::kTab ||
+           ctrlType == uia_control_type::kToolBar ||
+           ctrlType == uia_control_type::kMenuBar ||
+           ctrlType == uia_control_type::kMenu ||
+           ctrlType == uia_control_type::kHeader ||
+           ctrlType == uia_control_type::kStatusBar ||
+           ctrlType == uia_control_type::kTitleBar ||
+           ctrlType == uia_control_type::kAppBar;
+}
+
+[[nodiscard]] inline bool isGenericContainerUiaControlType(long ctrlType) noexcept {
+    return ctrlType == uia_control_type::kGroup ||
+           ctrlType == uia_control_type::kPane ||
+           ctrlType == uia_control_type::kCustom ||
+           ctrlType == uia_control_type::kDocument;
+}
+
+/// 识别可直接切入网页/文档内容树的原生渲染子窗口类名（跳过 6~8 层浏览器外框）
+[[nodiscard]] inline bool isPreferredBrowserContentChildClass(std::wstring_view className) noexcept {
+    return className == L"Chrome_RenderWidgetHostHWND" ||
+           className == L"Internet Explorer_Server" ||
+           className == L"MozillaCompositorWindowClass";
+}
+
+/// 点是否在矩形及给定像素容差范围内
+[[nodiscard]] inline bool isPointNearHierarchyRect(const RECT& rc, POINT pt, LONG tolPx) noexcept {
+    return pt.x >= rc.left - tolPx && pt.x <= rc.right + tolPx &&
+           pt.y >= rc.top - tolPx && pt.y <= rc.bottom + tolPx;
+}
+
+/// 按控件类型与最短边计算自适应逻辑圆角半径
+[[nodiscard]] inline float resolveUiaControlCornerRadius(const RECT& rc, long ctrlType) noexcept {
+    if (ctrlType == uia_control_type::kWindow) return 8.0f;
+    const int minEdge = (std::min)(hierarchyRectWidth(rc), hierarchyRectHeight(rc));
+    if (minEdge <= 48) return 4.0f;
+    if (minEdge <= 160) return 5.0f;
+    return 6.0f;
+}
+
+/// 将标准 Win32 MSAA ROLE_SYSTEM_* 角色数值映射为等价 UIA ControlType ID（纯算法无 oleacc 依赖）
+[[nodiscard]] inline long mapMsaaRoleIdToUiaControlType(long role) noexcept {
+    switch (role) {
+        case 0x2B: // ROLE_SYSTEM_PUSHBUTTON
+        case 0x38: // ROLE_SYSTEM_BUTTONDROPDOWN
+        case 0x39: // ROLE_SYSTEM_BUTTONMENU
+        case 0x3A: // ROLE_SYSTEM_BUTTONDROPDOWNGRID
+        case 0x40: // ROLE_SYSTEM_OUTLINEBUTTON
+            return uia_control_type::kButton;
+        case 0x3E: return uia_control_type::kSplitButton; // ROLE_SYSTEM_SPLITBUTTON
+        case 0x1E: return uia_control_type::kHyperlink;   // ROLE_SYSTEM_LINK
+        case 0x2C: return uia_control_type::kCheckBox;    // ROLE_SYSTEM_CHECKBUTTON
+        case 0x2D: return uia_control_type::kRadioButton; // ROLE_SYSTEM_RADIOBUTTON
+        case 0x2A: return uia_control_type::kEdit;        // ROLE_SYSTEM_TEXT
+        case 0x29: return uia_control_type::kText;        // ROLE_SYSTEM_STATICTEXT
+        case 0x2E: // ROLE_SYSTEM_COMBOBOX
+        case 0x2F: return uia_control_type::kComboBox;    // ROLE_SYSTEM_DROPLIST
+        case 0x28: return uia_control_type::kImage;       // ROLE_SYSTEM_GRAPHIC
+        case 0x21: return uia_control_type::kList;        // ROLE_SYSTEM_LIST
+        case 0x22: return uia_control_type::kListItem;    // ROLE_SYSTEM_LISTITEM
+        case 0x23: return uia_control_type::kTree;        // ROLE_SYSTEM_OUTLINE
+        case 0x24: return uia_control_type::kTreeItem;    // ROLE_SYSTEM_OUTLINEITEM
+        case 0x3C: return uia_control_type::kTab;         // ROLE_SYSTEM_PAGETABLIST
+        case 0x25: return uia_control_type::kTabItem;     // ROLE_SYSTEM_PAGETAB
+        case 0x0C: return uia_control_type::kMenuItem;    // ROLE_SYSTEM_MENUITEM
+        case 0x0B: return uia_control_type::kMenu;        // ROLE_SYSTEM_MENUPOPUP
+        case 0x02: return uia_control_type::kMenuBar;     // ROLE_SYSTEM_MENUBAR
+        case 0x16: return uia_control_type::kToolBar;     // ROLE_SYSTEM_TOOLBAR
+        case 0x17: return uia_control_type::kStatusBar;   // ROLE_SYSTEM_STATUSBAR
+        case 0x01: return uia_control_type::kTitleBar;    // ROLE_SYSTEM_TITLEBAR
+        case 0x18: return uia_control_type::kTable;       // ROLE_SYSTEM_TABLE
+        case 0x1D: return uia_control_type::kDataItem;    // ROLE_SYSTEM_CELL
+        case 0x33: return uia_control_type::kSlider;      // ROLE_SYSTEM_SLIDER
+        case 0x0F: return uia_control_type::kDocument;    // ROLE_SYSTEM_DOCUMENT
+        case 0x14: return uia_control_type::kGroup;       // ROLE_SYSTEM_GROUPING
+        case 0x09: return uia_control_type::kWindow;      // ROLE_SYSTEM_WINDOW
+        default:   return uia_control_type::kPane;
+    }
+}
+
+/// 评估单条 UIA 父链节点的保留策略、局部裁剪矩形与语义权重。
+/// 核心原则：不再因无 aria-label 且无硬边框而误杀网页中层语义容器（卡片/栏目/正文/侧栏），
+/// 仅剔除无效极小碎片与双轴极端溢出无限画布容器，由后续显著几何跃迁去重合并重合包装 div。
+struct UiaPathNodePolicyInput {
+    RECT screenRect{};
+    long controlType = 0;
+    bool hasName = false;
+    bool hasVisualBorder = false;
+};
+
+struct UiaPathNodePolicyDecision {
+    bool keep = false;
+    RECT localRect{};
+    int zPriority = 0;
+    bool isContainerFallback = false;
+};
+
+[[nodiscard]] inline UiaPathNodePolicyDecision evaluateUiaPathNodePolicy(
+    const UiaPathNodePolicyInput& input,
+    int virtualOriginX,
+    int virtualOriginY,
+    const RECT& topLocalBounds) noexcept {
+    UiaPathNodePolicyDecision out{};
+    const int rawW = hierarchyRectWidth(input.screenRect);
+    const int rawH = hierarchyRectHeight(input.screenRect);
+    if (rawW <= kHierarchyMinCandidateEdgePx || rawH <= kHierarchyMinCandidateEdgePx) {
+        return out;
+    }
+
+    const RECT rawLocal{
+        input.screenRect.left - virtualOriginX,
+        input.screenRect.top - virtualOriginY,
+        input.screenRect.right - virtualOriginX,
+        input.screenRect.bottom - virtualOriginY
+    };
+    const RECT local = hierarchyIntersectRect(rawLocal, topLocalBounds);
+    const int localW = hierarchyRectWidth(local);
+    const int localH = hierarchyRectHeight(local);
+    if (localW <= kHierarchyMinCandidateEdgePx || localH <= kHierarchyMinCandidateEdgePx) {
+        return out;
+    }
+
+    const bool genericContainer = isGenericContainerUiaControlType(input.controlType);
+    // 仅剔除双轴同时严重溢出的虚拟无限画布容器（如地图/巨型白板）；
+    // 单轴垂直滚动的长网页正文栏/侧边栏/文章流在裁剪到视口后是高价值中层区域，必须完整保留。
+    if (genericContainer) {
+        const bool severeHorizontalClip =
+            static_cast<int64_t>(localW) * 100 < static_cast<int64_t>(rawW) * kHierarchyDualAxisClipMinVisiblePct;
+        const bool severeVerticalClip =
+            static_cast<int64_t>(localH) * 100 < static_cast<int64_t>(rawH) * kHierarchyDualAxisClipMinVisiblePct;
+        if (severeHorizontalClip && severeVerticalClip) {
+            return out;
+        }
+    }
+
+    const int basePriority = defaultPriorityForCandidateKind(DetectedCandidateKind::UiaElement);
+    int bonus = 0;
+    bool containerFallback = false;
+
+    if (isInteractiveLeafUiaControlType(input.controlType)) {
+        bonus = 14;
+        containerFallback = false;
+    } else if (input.controlType == uia_control_type::kText) {
+        bonus = 9;
+        containerFallback = false;
+    } else if (isSemanticStructuralContainerControlType(input.controlType)) {
+        bonus = 6 + (input.hasName ? 2 : 0);
+        containerFallback = true;
+    } else if (genericContainer) {
+        // 无名无边框网页容器依然保留进入滚轮层级；若具名或有可见视觉边界，在重合去重时优胜。
+        bonus = (input.hasVisualBorder ? 4 : 0) + (input.hasName ? 3 : 0);
+        containerFallback = true;
+    } else {
+        bonus = input.hasName ? 3 : 0;
+        containerFallback = (input.controlType == uia_control_type::kWindow);
+    }
+
+    out.keep = true;
+    out.localRect = local;
+    out.zPriority = basePriority + bonus;
+    out.isContainerFallback = containerFallback;
+    return out;
+}
+
+/// 判定两个按面积排序后的候选是否属于「无显著几何跃迁的冗余重合层」。
+/// 规则：
+///   1. 四边偏差均 <= 3px -> 合并；
+///   2. 顶层结构锚点之间（如 WindowClient vs WindowFrame / WindowFrame vs MonitorDisplay）：
+///      仅当 IoU >= 0.94 且最大单边差 < 20px 时合并（保留任务栏/浏览器顶栏差）；
+///   3. 含控件/容器层级：
+///      - IoU >= 0.80 且面积增长 < 12% 且宽高增幅均 < 8px -> 合并冗余套娃包装 div；
+///      - 或 IoU >= 0.94 且最大单边差 < 20px -> 合并超高重合层（不误吞 48px 任务栏/56px 顶栏）。
+[[nodiscard]] inline bool shouldMergeRedundantHierarchyLayer(
+    const DetectedElementCandidate& a,
+    const DetectedElementCandidate& b) noexcept {
+    const int maxEdgeDelta = hierarchyMaxEdgeDelta(a.rect, b.rect);
+    if (maxEdgeDelta <= kHierarchyNearSameEdgeTolPx) {
+        return true;
+    }
+
+    const double iou = hierarchyComputeIoU(a.rect, b.rect);
+    if (iou < kHierarchyOverlapIouForStepDedup) {
+        return false;
+    }
+
+    const bool distinctStructuralAnchors =
+        isStructuralWindowAnchorKind(a.kind) &&
+        isStructuralWindowAnchorKind(b.kind) &&
+        a.kind != b.kind;
+    if (distinctStructuralAnchors) {
+        return iou >= kHierarchyStrongMergeIou && maxEdgeDelta < kHierarchyDistinctBarEdgeDeltaPx;
+    }
+
+    if (iou >= kHierarchyStrongMergeIou && maxEdgeDelta < kHierarchyDistinctBarEdgeDeltaPx) {
+        return true;
+    }
+
+    const int64_t areaA = hierarchyRectArea(a.rect);
+    const int64_t areaB = hierarchyRectArea(b.rect);
+    const int64_t minArea = (std::min)(areaA, areaB);
+    const int64_t maxArea = (std::max)(areaA, areaB);
+    if (minArea <= 0) return false;
+
+    const double areaRatio = static_cast<double>(maxArea) / static_cast<double>(minArea);
+    const int dw = std::abs(hierarchyRectWidth(b.rect) - hierarchyRectWidth(a.rect));
+    const int dh = std::abs(hierarchyRectHeight(b.rect) - hierarchyRectHeight(a.rect));
+
+    return areaRatio < kHierarchySignificantAreaGrowthRatio &&
+           dw < kHierarchySignificantEdgeExpandPx &&
+           dh < kHierarchySignificantEdgeExpandPx;
+}
+
+/// 判定在一次重合合并中，cand 是否应替换已保留项 kept
+[[nodiscard]] inline bool shouldReplaceMergedCandidate(
+    const DetectedElementCandidate& kept,
+    const DetectedElementCandidate& cand) noexcept {
+    if (cand.zPriority != kept.zPriority) {
+        return cand.zPriority > kept.zPriority;
+    }
+    if (cand.isContainerFallback != kept.isContainerFallback) {
+        return !cand.isContainerFallback;
+    }
+    return false;
+}
+
+/// 纯函数：确定性层级归一化、裁剪、严格面积升序、显著几何跃迁去重与对数面积跨度优选
+[[nodiscard]] inline std::vector<DetectedElementCandidate> normalizeElementHierarchyWithPolicy(
+    std::vector<DetectedElementCandidate> rawCandidates,
+    int screenWidth,
+    int screenHeight,
+    std::size_t maxLayers = kHierarchyDefaultMaxLayers) {
+    std::vector<DetectedElementCandidate> cleaned;
+    cleaned.reserve(rawCandidates.size());
+
+    for (auto& item : rawCandidates) {
+        if (screenWidth > 0 && screenHeight > 0) {
+            item.rect = hierarchyClampRect(item.rect, screenWidth, screenHeight);
+        }
+        if (hierarchyRectWidth(item.rect) <= kHierarchyMinCandidateEdgePx ||
+            hierarchyRectHeight(item.rect) <= kHierarchyMinCandidateEdgePx) {
+            continue;
+        }
+        if (item.zPriority == 0) {
+            item.zPriority = defaultPriorityForCandidateKind(item.kind);
+        }
+        cleaned.push_back(std::move(item));
+    }
+
+    if (cleaned.empty()) return {};
+
+    // 按面积严格升序排列；面积相同按语义权重降序排列（确保交互叶控件/语义容器胜出）
+    std::stable_sort(cleaned.begin(), cleaned.end(),
+                     [](const DetectedElementCandidate& a, const DetectedElementCandidate& b) {
+                         const int64_t aa = hierarchyRectArea(a.rect);
+                         const int64_t ab = hierarchyRectArea(b.rect);
+                         if (aa != ab) return aa < ab;
+                         if (a.zPriority != b.zPriority) return a.zPriority > b.zPriority;
+                         return !a.isContainerFallback && b.isContainerFallback;
+                     });
+
+    // 显著几何跃迁去重：合并近重合与无显著跃迁的套娃包装 div，保留语义权重更高者
+    std::vector<DetectedElementCandidate> deduped;
+    deduped.reserve(cleaned.size());
+    for (auto& cand : cleaned) {
+        bool merged = false;
+        for (auto& kept : deduped) {
+            if (shouldMergeRedundantHierarchyLayer(kept, cand)) {
+                if (shouldReplaceMergedCandidate(kept, cand)) {
+                    kept = std::move(cand);
+                }
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            deduped.push_back(std::move(cand));
+        }
+    }
+
+    // 合并替换后再次确保严格按面积升序
+    std::stable_sort(deduped.begin(), deduped.end(),
+                     [](const DetectedElementCandidate& a, const DetectedElementCandidate& b) {
+                         const int64_t aa = hierarchyRectArea(a.rect);
+                         const int64_t ab = hierarchyRectArea(b.rect);
+                         if (aa != ab) return aa < ab;
+                         return a.zPriority > b.zPriority;
+                     });
+
+    // 超出 maxLayers 时：强制保留首/尾及窗口结构锚点，其余按对数面积最远点贪心采样，
+    // 保障滚轮每一格都在面积量级上有清晰可读的阶梯变化。
+    if (maxLayers >= 3 && deduped.size() > maxLayers) {
+        const std::size_t n = deduped.size();
+        std::vector<bool> keep(n, false);
+        keep.front() = true;
+        keep.back() = true;
+        std::size_t keptCount = 2;
+
+        for (std::size_t i = 1; i + 1 < n && keptCount < maxLayers; ++i) {
+            const auto k = deduped[i].kind;
+            if (k == DetectedCandidateKind::WindowClient ||
+                k == DetectedCandidateKind::WindowFrame ||
+                k == DetectedCandidateKind::MonitorDisplay) {
+                keep[i] = true;
+                ++keptCount;
+            }
+        }
+
+        if (keptCount < maxLayers) {
+            std::vector<double> logAreas(n, 0.0);
+            for (std::size_t i = 0; i < n; ++i) {
+                logAreas[i] = std::log(static_cast<double>((std::max<int64_t>)(1, hierarchyRectArea(deduped[i].rect))));
+            }
+
+            while (keptCount < maxLayers) {
+                std::size_t bestIdx = n;
+                double bestMinDist = -1.0;
+                int bestPriority = -1;
+
+                for (std::size_t i = 1; i + 1 < n; ++i) {
+                    if (keep[i]) continue;
+                    double minDist = 1e18;
+                    for (std::size_t j = 0; j < n; ++j) {
+                        if (!keep[j]) continue;
+                        const double d = std::abs(logAreas[i] - logAreas[j]);
+                        if (d < minDist) minDist = d;
+                    }
+                    const bool betterDist = (minDist > bestMinDist + 1e-6);
+                    const bool tieBetterPrio =
+                        (std::abs(minDist - bestMinDist) <= 1e-6) &&
+                        (deduped[i].zPriority > bestPriority);
+                    if (bestIdx == n || betterDist || tieBetterPrio) {
+                        bestIdx = i;
+                        bestMinDist = minDist;
+                        bestPriority = deduped[i].zPriority;
+                    }
+                }
+                if (bestIdx == n) break;
+                keep[bestIdx] = true;
+                ++keptCount;
+            }
+        }
+
+        std::vector<DetectedElementCandidate> trimmed;
+        trimmed.reserve(maxLayers);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (keep[i]) {
+                trimmed.push_back(std::move(deduped[i]));
+            }
+        }
+        return trimmed;
+    }
+
+    return deduped;
+}
+
+/// 判定直达点命中 + 反向父链回溯产出的节点链是否已足够精细（无需再执行耗时较长的自顶向下 DFS）
+struct DirectProbeSummary {
+    bool hasLeafControl = false;
+    int64_t smallestArea = 0;
+    std::size_t validNodeCount = 0;
+};
+
+[[nodiscard]] inline bool isDirectProbeResultSufficient(
+    const DirectProbeSummary& summary,
+    int64_t topWindowArea) noexcept {
+    if (summary.validNodeCount == 0 || summary.smallestArea <= 0 || topWindowArea <= 0) {
+        return false;
+    }
+    const double areaFraction = static_cast<double>(summary.smallestArea) / static_cast<double>(topWindowArea);
+    if (summary.hasLeafControl && areaFraction < 0.85) {
+        return true;
+    }
+    return summary.validNodeCount >= 2 && areaFraction < 0.55;
+}
+
+} // namespace tools3000::capture
+
+#endif // TOOLS3000_CAPTURE_ELEMENTHIERARCHYPOLICY_H

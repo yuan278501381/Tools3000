@@ -506,8 +506,15 @@ void PinNotePopup::show(HWND ownerPinHwnd,
         wc.hInstance = hInst;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kPinNotePopupClass;
-        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-            return;
+        if (!RegisterClassExW(&wc)) {
+            if (GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+                UnregisterClassW(kPinNotePopupClass, hInst);
+                if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+                    return;
+                }
+            } else {
+                return;
+            }
         }
         s_classRegistered = true;
     }
@@ -674,6 +681,10 @@ void PinNotePopup::shutdown() noexcept {
     m_d2dFactory.Reset();
     if (m_font) { DeleteObject(m_font); m_font = nullptr; }
     if (m_editBgBrush) { DeleteObject(m_editBgBrush); m_editBgBrush = nullptr; }
+    if (s_classRegistered) {
+        UnregisterClassW(kPinNotePopupClass, GetModuleHandleW(nullptr));
+        s_classRegistered = false;
+    }
 }
 
 LRESULT CALLBACK PinNotePopup::hostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
