@@ -1500,6 +1500,7 @@
   "Click to show or hide · Drag to reorder": "Kliknij, aby pokazać lub ukryć · Przeciągnij, aby zmienić kolejność",
   "More tools": "Więcej narzędzi",
   "Customize Toolbar": "Dostosuj pasek",
+  "Customize Toolbar & Shortcuts": "Pasek i skróty",
   "Drop to hide": "Upuść, aby ukryć",
   "Ellipse": "Elipsa",
   "Eraser": "Gumka",
@@ -1691,5 +1692,7 @@
   "Done · Copy & Save": "Zakończ, skopiuj i zapisz",
   "Done & Save": "Zakończ i zapisz",
   "Done & Copy": "Zakończ i skopiuj",
-  "Done & Close": "Zakończ i zamknij"
+  "Done & Close": "Zakończ i zamknij",
+  "Type note...": "Wpisz notatkę...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Enter nowa linia · Ctrl+Enter gotowe · Kółko rozmiar"
 }

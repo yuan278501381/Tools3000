@@ -1500,6 +1500,7 @@
   "Click to show or hide · Drag to reorder": "クリックで表示切替 · ドラッグで並べ替え",
   "More tools": "その他のツール",
   "Customize Toolbar": "ツールバーをカスタマイズ",
+  "Customize Toolbar & Shortcuts": "ツールバーとショートカット",
   "Drop to hide": "離して非表示",
   "Ellipse": "楕円",
   "Eraser": "消しゴム",
@@ -1691,5 +1692,7 @@
   "Done · Copy & Save": "完了してコピーと保存",
   "Done & Save": "完了して保存",
   "Done & Copy": "完了してコピー",
-  "Done & Close": "完了して閉じる"
+  "Done & Close": "完了して閉じる",
+  "Type note...": "テキスト注釈を入力...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Enter 改行 · Ctrl+Enter 確定 · スクロールでサイズ調整"
 }

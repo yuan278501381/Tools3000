@@ -1500,6 +1500,7 @@
   "Click to show or hide · Drag to reorder": "Fai clic per mostrare o nascondere · Trascina per riordinare",
   "More tools": "Altri strumenti",
   "Customize Toolbar": "Personalizza barra",
+  "Customize Toolbar & Shortcuts": "Barra e scorciatoie",
   "Drop to hide": "Rilascia per nascondere",
   "Ellipse": "Ellisse",
   "Eraser": "Gomma",
@@ -1691,5 +1692,7 @@
   "Done · Copy & Save": "Termina, copia e salva",
   "Done & Save": "Termina e salva",
   "Done & Copy": "Termina e copia",
-  "Done & Close": "Termina e chiudi"
+  "Done & Close": "Termina e chiudi",
+  "Type note...": "Inserisci nota...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Invio a capo · Ctrl+Invio fine · Rotellina dimensione"
 }

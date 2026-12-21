@@ -7,6 +7,7 @@
 #include "ocr/DeepOcrEngineInternal.h"
 #include "ocr/DeepOcrTileDetector.h"
 #include "ocr/OcrWorkerClient.h"
+#include "ocr/OcrProbeCache.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
@@ -119,6 +120,7 @@ struct DeepOcrEngine::WinMlContext {
     };
     ExtRecSlot extRec;
 
+    std::atomic<uint64_t>* compileEpochPtr = nullptr;
     bool usingDirectMLGpu = false;
     bool supportsBatchEval = false;
     winrt::hstring detInName;
@@ -327,8 +329,10 @@ struct DeepOcrEngine::WinMlContext {
                     }
                 }
                 waml::LearningModelSessionOptions opts;
-                opts.CloseModelOnSessionCreation(false);
+                opts.CloseModelOnSessionCreation(!usingDirectMLGpu);
                 detBucketSessions[idx] = waml::LearningModelSession(detModel, device, opts);
+                if (!usingDirectMLGpu) detModel = nullptr;
+                if (compileEpochPtr) compileEpochPtr->fetch_add(1, std::memory_order_acq_rel);
             } catch (const winrt::hresult_error& e) {
                 LOG_WARN("DeepOcrEngine: ensureDetSession({}) WinRT error hr=0x{:08X}",
                          idx, static_cast<uint32_t>(e.code().value));
@@ -355,9 +359,11 @@ struct DeepOcrEngine::WinMlContext {
                         cpuDevice = waml::LearningModelDevice(waml::LearningModelDeviceKind::Cpu);
                     }
                     waml::LearningModelSessionOptions opts;
-                    opts.CloseModelOnSessionCreation(false);
+                    opts.CloseModelOnSessionCreation(!usingDirectMLGpu);
                     cpuFallbackRecSession = waml::LearningModelSession(
                         recModel, (usingDirectMLGpu && device) ? device : cpuDevice, opts);
+                    if (!usingDirectMLGpu) recModel = nullptr;
+                    if (compileEpochPtr) compileEpochPtr->fetch_add(1, std::memory_order_acq_rel);
                 } catch (const winrt::hresult_error& e) {
                     LOG_WARN("DeepOcrEngine: ensureRecSession(fallback) WinRT error hr=0x{:08X}",
                              static_cast<uint32_t>(e.code().value));
@@ -403,6 +409,7 @@ struct DeepOcrEngine::WinMlContext {
                 waml::LearningModelSessionOptions opts;
                 opts.CloseModelOnSessionCreation(false);
                 recBucketSessions[idx] = waml::LearningModelSession(recModel, device, opts);
+                if (compileEpochPtr) compileEpochPtr->fetch_add(1, std::memory_order_acq_rel);
             } catch (const winrt::hresult_error& e) {
                 LOG_WARN("DeepOcrEngine: ensureRecSession({}) WinRT error hr=0x{:08X}",
                          idx, static_cast<uint32_t>(e.code().value));
@@ -442,6 +449,7 @@ struct DeepOcrEngine::WinMlContext {
                 try {
                     serverRecSession = waml::LearningModelSession(serverRecModel, device, opts);
                     serverSessionOnGpu = true;
+                    if (compileEpochPtr) compileEpochPtr->fetch_add(1, std::memory_order_acq_rel);
                 } catch (...) {
                     allowServerGpu = false;
                     serverSessionOnGpu = false;
@@ -454,6 +462,7 @@ struct DeepOcrEngine::WinMlContext {
                         cpuDevice = waml::LearningModelDevice(waml::LearningModelDeviceKind::Cpu);
                     }
                     serverRecSession = waml::LearningModelSession(serverRecModel, cpuDevice, opts);
+                    if (compileEpochPtr) compileEpochPtr->fetch_add(1, std::memory_order_acq_rel);
                 }
             } else {
                 if (!cpuDevice) {
@@ -461,6 +470,7 @@ struct DeepOcrEngine::WinMlContext {
                 }
                 serverRecSession = waml::LearningModelSession(serverRecModel, cpuDevice, opts);
                 serverSessionOnGpu = false;
+                if (compileEpochPtr) compileEpochPtr->fetch_add(1, std::memory_order_acq_rel);
             }
             serverRecModel = nullptr;
             return &serverRecSession;
@@ -949,6 +959,7 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
 
             notifyHeartbeat("model_files_loading");
             auto ctx = std::make_unique<WinMlContext>();
+            ctx->compileEpochPtr = &m_sessionCompileEpoch;
             ctx->detModel = waml::LearningModel::LoadFromFilePath(winmlDetPath.wstring());
             ctx->clsModel = waml::LearningModel::LoadFromFilePath(winmlClsPath.wstring());
             ctx->recModel = waml::LearningModel::LoadFromFilePath(winmlRecPath.wstring());
@@ -985,10 +996,12 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                     // 优先自建独占高性能 D3D11 设备绑定至 WinML，严格过滤 WARP (VendorId=0x1414)、软件适配器、
                     // 虚拟化显卡以及低算力核显环境，避免在弱/软件 GPU 上白等数十秒编译着色器后超时被杀。
                     bool foundEligibleHardwareGpu = false;
+                    std::string gpuProbeCacheSignature;
                     try {
                         Microsoft::WRL::ComPtr<IDXGIFactory1> dxgiFactory;
                         if (SUCCEEDED(::CreateDXGIFactory1(IID_PPV_ARGS(&dxgiFactory))) && dxgiFactory) {
                             Microsoft::WRL::ComPtr<IDXGIAdapter1> bestAdapter;
+                            DXGI_ADAPTER_DESC1 bestDesc{};
                             SIZE_T bestVram = 0;
                             SIZE_T bestSharedMem = 0;
                             UINT bestVendorId = 0;
@@ -1027,12 +1040,24 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                                     bestVram = desc.DedicatedVideoMemory;
                                     bestSharedMem = desc.SharedSystemMemory;
                                     bestVendorId = desc.VendorId;
+                                    bestDesc = desc;
                                     bestAdapter = ad;
                                 }
                             }
                             if (bestAdapter) {
                                 foundEligibleHardwareGpu = true;
                                 selectedDedicatedVram = bestVram;
+                                LARGE_INTEGER umdVer{};
+                                (void)bestAdapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umdVer);
+                                const auto [detSz, detMt] = OcrProbeCache::queryFileStamp(detPath);
+                                const auto [recSz, recMt] = OcrProbeCache::queryFileStamp(mobileRecPath);
+                                gpuProbeCacheSignature = OcrProbeCache::buildSignature(OcrGpuProbeSignatureInput{
+                                    bestDesc.VendorId, bestDesc.DeviceId,
+                                    bestDesc.AdapterLuid.LowPart, bestDesc.AdapterLuid.HighPart,
+                                    umdVer.QuadPart, static_cast<uint64_t>(bestVram),
+                                    useV6 ? "v6" : "v4", actualTier,
+                                    detSz, detMt, recSz, recMt
+                                });
                                 LOG_INFO("DeepOcrEngine: selected DirectML hardware adapter (vendor=0x{:04X}, vramMB={}, sharedMB={})",
                                          bestVendorId,
                                          static_cast<uint64_t>(bestVram / (1024ULL * 1024ULL)),
@@ -1075,12 +1100,34 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
 
                     // 严禁在无合格硬件 GPU 时盲目回退 DirectXHighPerformance（会落入 WARP 软件渲染导致 45s+ 超时）
                     if (foundEligibleHardwareGpu && gpuDev) {
+                        const auto cachedGpuProbe =
+                            (injectedMode == SelfTestFailInjectionForTest::None && !gpuProbeCacheSignature.empty())
+                                ? OcrProbeCache::loadIfMatches(gpuProbeCacheSignature)
+                                : std::nullopt;
+                        if (cachedGpuProbe.has_value()) {
+                            // 命中同显卡/同驱动/同模型已验证探针凭据：跳过冗余探针桶编译，
+                            // 直奔当前图片命中的唯一真实业务桶，削平首次 OCR 编译期内存峰值并加速冷启动！
+                            constexpr SIZE_T kAmpleVramBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+                            const bool ampleResources = (selectedDedicatedVram >= kAmpleVramBytes) ||
+                                (totalPhysBytes >= worker::Constants::kSoftTrimHighRamThresholdBytes);
+                            ctx->maxDetBuckets = ampleResources ? worker::Constants::kMaxDirectMlDetBuckets : 1u;
+                            ctx->maxRecBuckets = ampleResources ? worker::Constants::kMaxDirectMlRecBuckets : 2u;
+                            ctx->device = gpuDev;
+                            ctx->usingDirectMLGpu = true;
+                            ctx->supportsBatchEval = cachedGpuProbe->supportsBatchEval;
+                            constexpr SIZE_T kMinServerGpuVramBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+                            ctx->allowServerGpu = isWin11 && selectedDedicatedVram >= kMinServerGpuVramBytes;
+                            gpuReady = true;
+                            LOG_INFO("DeepOcrEngine: reused verified GPU probe cache (batchEval={}), skipping redundant probe shader compilation",
+                                     ctx->supportsBatchEval ? "true" : "false");
+                        } else {
                         notifyHeartbeat("dml_shader_compile");
                         waml::LearningModelSessionOptions probeOpts;
                         probeOpts.CloseModelOnSessionCreation(false);
 
                         // 同步验证 detModel 能在当前 GPU 设备上创建会话，并直接复用至首桶 [0]
                         waml::LearningModelSession detProbe(ctx->detModel, gpuDev, probeOpts);
+                        m_sessionCompileEpoch.fetch_add(1, std::memory_order_acq_rel);
                         notifyHeartbeat("dml_det_compiled");
 
                         bool batchOk = false;
@@ -1088,6 +1135,7 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                             // 使用甜点主力 16x320 桶 ([1]) 一次性完成批处理会话验证并直接复用，永不触发 DirectML 大张量显存悬崖
                             const auto& sp1 = WinMlContext::kRecSpecs[1];
                             waml::LearningModelSession s16(ctx->recModel, gpuDev, probeOpts);
+                            m_sessionCompileEpoch.fetch_add(1, std::memory_order_acq_rel);
                             auto t16 = waml::TensorFloat::Create(winrt::single_threaded_vector<int64_t>({
                                 sp1.n, 3, sp1.h, sp1.w}));
                             waml::LearningModelBinding b16(s16);
@@ -1105,6 +1153,7 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
 
                         if (!batchOk) {
                             waml::LearningModelSession s1(ctx->recModel, gpuDev, probeOpts);
+                            m_sessionCompileEpoch.fetch_add(1, std::memory_order_acq_rel);
                             auto t1 = waml::TensorFloat::Create(winrt::single_threaded_vector<int64_t>({
                                 1, 3, DeepOcrConstants::kRecImgHeight, DeepOcrConstants::kRecShortBucketWidth}));
                             waml::LearningModelBinding b1(s1);
@@ -1147,6 +1196,7 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                                 LOG_WARN("DeepOcrEngine: WinML DirectML GPU self-test probe failed ({}), latching GPU blacklist and trying WinML CPU",
                                          gpuProbeReason);
                                 m_gpuRuntimeBlacklisted.store(true, std::memory_order_release);
+                                OcrProbeCache::invalidate();
                                 for (auto& s : ctx->detBucketSessions) {
                                     if (s) { try { s.Close(); } catch (...) {} s = nullptr; }
                                 }
@@ -1170,7 +1220,11 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                                 constexpr SIZE_T kMinServerGpuVramBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
                                 ctx->allowServerGpu = isWin11 &&
                                                       selectedDedicatedVram >= kMinServerGpuVramBytes;
+                                if (injectedMode == SelfTestFailInjectionForTest::None && !gpuProbeCacheSignature.empty()) {
+                                    (void)OcrProbeCache::save(OcrGpuProbeCacheRecord{gpuProbeCacheSignature, batchOk});
+                                }
                             }
+                        }
                         }
                     }
                 } catch (...) {
@@ -3690,6 +3744,7 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
 
         if (gpuErrorNeedsCpuRetry) {
             m_gpuRuntimeBlacklisted.store(true, std::memory_order_release);
+            OcrProbeCache::invalidate();
             m_modelsLoaded = false;
             m_modelsLoadedAtomic.store(false, std::memory_order_release);
             m_bucketsPrecompiled = false;
@@ -3975,6 +4030,7 @@ bool DeepOcrEngine::isGpuRuntimeBlacklisted() const noexcept {
 
 void DeepOcrEngine::resetGpuRuntimeBlacklist() noexcept {
     m_gpuRuntimeBlacklisted.store(false, std::memory_order_release);
+    OcrProbeCache::invalidate();
 }
 
 void DeepOcrEngine::resetCpuSafeModeForTest() noexcept {

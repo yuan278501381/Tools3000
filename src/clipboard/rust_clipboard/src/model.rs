@@ -222,9 +222,9 @@ pub fn normalize_text_newlines(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// 计算纯内容指纹（仅依赖类型与换行归一化后的纯文本，彻底排除 HTML/RTF 富文本路径干扰）
+/// 计算纯内容指纹（仅依赖类型与归一化纯文本：统一换行并忽略首尾空白/BOM/零宽字符，彻底排除 HTML/RTF 路径与尾随空格干扰）
 pub fn compute_text_content_hash(kind: ClipKind, text: &str) -> String {
-    let normalized = normalize_text_newlines(text);
+    let normalized = crate::dedup::normalize_text_for_fingerprint(text);
     let mut key_bytes = Vec::with_capacity(normalized.len() + 1);
     key_bytes.push(kind as u8);
     key_bytes.extend_from_slice(normalized.as_bytes());

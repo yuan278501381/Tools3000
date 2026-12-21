@@ -529,6 +529,14 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
     job.pinId = pinId;
     job.version = currentVer;
     job.priority = priority;
+    if (priority == PinOcrPriority::SilentWarmup) {
+        wchar_t testEnvBuf[8]{};
+        const DWORD envLen = GetEnvironmentVariableW(
+            L"TOOLS3000_TEST_MODE", testEnvBuf, static_cast<DWORD>(std::size(testEnvBuf)));
+        if (!(envLen > 0 && testEnvBuf[0] == L'1')) {
+            job.initialDelayMs = PinMemoryConstants::kSilentWarmupPasteGuardMs;
+        }
+    }
     job.onStage = [weakSelf, currentVer](tools3000::ocr::OcrRecognitionStage stage, uint32_t count, const std::string& detail) {
         if (s_ocrShuttingDown.load(std::memory_order_acquire)) return;
         const bool zh = tools3000::core::isUiLanguageChinese();
@@ -1187,7 +1195,12 @@ void PinWindow::updateImage(const cv::Mat& newImage, bool clearCardMetadata) {
         updateWindowCornerRegion();
     }
 
-    createRenderResources(m_sourceImage);
+    if (m_folded) {
+        (void)prepareFoldPreviewCache(nullptr);
+        (void)compressCpuImagesToCold();
+    } else {
+        createRenderResources(m_sourceImage);
+    }
     render();
 }
 
@@ -1267,7 +1280,12 @@ void PinWindow::applyEditedMarkup(
     m_pinRedoStack.clear();
     m_ocrMarkupPreviewClean = false;
 
-    createRenderResources(m_sourceImage);
+    if (m_folded) {
+        (void)prepareFoldPreviewCache(nullptr);
+        (void)compressCpuImagesToCold();
+    } else {
+        createRenderResources(m_sourceImage);
+    }
     render();
 }
 

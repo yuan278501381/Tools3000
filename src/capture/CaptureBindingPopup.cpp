@@ -1,10 +1,16 @@
 #include "capture/CaptureBindings.h"
 #include "capture/CaptureDisplayPalette.h"
+#include "capture/CaptureToolbarConfig.h"
+#include "capture/CaptureVectorIcons.h"
 #include "capture/ShortcutHintOverlay.h"
+#include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WindowImeGuard.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/WinUtils.h"
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wrl/client.h>
 #include <windowsx.h>
 #include <cmath>
 #include <memory>
@@ -49,8 +55,7 @@ struct Editor {
         auto r=bounds();
         const int w=r.right-r.left, h=r.bottom-r.top;
         SetWindowPos(hwnd,nullptr,r.left,r.top,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
-        auto region=CreateRoundRectRgn(0,0,w+1,h+1,px(22),px(22));
-        if(region && !SetWindowRgn(hwnd,region,TRUE)) DeleteObject(region);
+        core::WinUtils::applyUniversalRoundedCorners(hwnd, w, h, px(14));
     }
     void listen(const Command* target) {
         auto& hk = core::HotkeyManager::instance();
@@ -155,78 +160,302 @@ struct Editor {
         else status = zh ? L"不支持该按键" : L"Unsupported key";
     }
     void paint(HDC dc) {
-        RECT bounds{}; GetClientRect(hwnd,&bounds);
-        CapturePaletteScope current(palette.forRect(hwnd,{0,0,float(bounds.right),float(bounds.bottom)}));
+        using Microsoft::WRL::ComPtr;
+        RECT bounds{}; GetClientRect(hwnd, &bounds);
+        const int w = bounds.right - bounds.left;
+        const int h = bounds.bottom - bounds.top;
+        if (w <= 0 || h <= 0) return;
+
+        CapturePaletteScope current(palette.forRect(hwnd, {0, 0, float(w), float(h)}));
         const auto pal = FloatingGlassBar::resolveThemePalette();
-        auto color = [](D2D1_COLOR_F c) { return RGB(std::lround(c.r*255),std::lround(c.g*255),std::lround(c.b*255)); };
-        const auto accent = color(pal.accent);
-        const auto paper = color(pal.panelBg);
-        const auto ink = color(pal.primaryText);
-        const auto muted = color(pal.secondaryText);
-        const auto soft = pal.isDark ? RGB(52,56,69) : RGB(231,234,243);
-        const auto tile = pal.isDark ? RGB(66,70,82) : RGB(255,255,255);
+        const bool isDark = pal.isDark;
+        const float s = scale;
+
+        // 离屏 32bpp DIB + Direct2D DCRenderTarget，与新版「自定义工具栏 & 快捷键」保持 100% 同源微晶质感
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        void* bits = nullptr;
         HDC mem = CreateCompatibleDC(dc);
-        HBITMAP bitmap = CreateCompatibleBitmap(dc,bounds.right,bounds.bottom);
-        auto old = SelectObject(mem,bitmap);
-        auto brush = SelectObject(mem,GetStockObject(DC_BRUSH));
-        auto pen = SelectObject(mem,GetStockObject(NULL_PEN));
-        SetBkMode(mem,TRANSPARENT);
-        auto font = [&](int size,int weight){return CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");};
-        auto normal=font(13,FW_NORMAL), strong=font(14,FW_SEMIBOLD), keyFont=font(12,FW_NORMAL);
-        auto prior = SelectObject(mem,normal);
-        auto fill = [&](RECT r,COLORREF c,int radius=7){
-            SetDCBrushColor(mem,c);
-            RoundRect(mem,r.left,r.top,r.right+1,r.bottom+1,px(radius*2),px(radius*2));
-        };
-        auto text = [&](RECT r,std::wstring_view value,COLORREF color,HFONT f,UINT align=DT_CENTER){
-            SelectObject(mem,f);
-            SetTextColor(mem,color);
-            DrawTextW(mem,value.data(),static_cast<int>(value.size()),&r,align|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
-        };
-        fill(bounds,paper,0);
-        text({px(19),px(8),px(width-158),px(38)},zh?L"编辑快捷键":L"Shortcuts",ink,strong,DT_LEFT);
-        for (int i : {Close,Restore,Prev,Next})
-            if (hover==i) fill(rect(i),soft);
-        text(rect(Close),L"×",ink,strong);
-        text(rect(Restore),zh?L"恢复此项":L"Reset key",muted,normal);
-        const wchar_t* cn[]={L"截图标注",L"多区拼图",L"长截图",L"录屏"};
-        const wchar_t* en[]={L"Capture",L"Collage",L"Scroll",L"Record"};
-        for(int i=0;i<FirstRow;++i){
-            bool active=i==static_cast<int>(scope);
-            if (active || hover==i) fill(rect(i),active?tile:soft);
-            text(rect(i),zh?cn[i]:en[i],active?ink:muted,normal);
-            if(active){ auto r=rect(i); r.top=r.bottom-px(2); InflateRect(&r,-px(19),0); fill(r,accent,1); }
+        HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!mem || !dib) {
+            if (dib) DeleteObject(dib);
+            if (mem) DeleteDC(mem);
+            return;
         }
-        for(int i=FirstRow; auto* cmd=item(i); ++i) {
-            auto r=rect(i);
-            bool active=cmd==listening;
-            if (hover==i || focus==i) fill(r,soft);
-            auto keyName = active ? (zh?L"请按键…":L"Press keys…") : label(cmd->id,zh);
-            if(keyName.empty()) keyName=L"—";
-            SelectObject(mem,keyFont);
-            SIZE extent{}; GetTextExtentPoint32W(mem,keyName.data(),static_cast<int>(keyName.size()),&extent);
-            RECT cap=r; cap.right-=px(7); cap.left=cap.right-std::clamp<LONG>(extent.cx+px(16),px(40),px(139));
-            InflateRect(&cap,0,-px(5));
-            fill(cap,active?accent:tile,6);
-            text(cap,keyName,active?color(pal.onAccent):ink,keyFont);
-            r.left+=px(8); r.right=cap.left-px(4);
-            text(r,cmd->title(zh),ink,normal,DT_LEFT);
+        HGDIOBJ oldBmp = SelectObject(mem, dib);
+
+        ComPtr<ID2D1Factory> factory;
+        ComPtr<ID2D1DCRenderTarget> rt;
+        ComPtr<IDWriteFactory> dw;
+        const D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+        const bool d2dReady =
+            SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) &&
+            SUCCEEDED(factory->CreateDCRenderTarget(&rtProps, rt.GetAddressOf())) &&
+            SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                          reinterpret_cast<IUnknown**>(dw.GetAddressOf()))) &&
+            SUCCEEDED(rt->BindDC(mem, &bounds));
+
+        if (d2dReady) {
+            const wchar_t* uiFont = core::resolveInstalledUiFontFamily(dw.Get());
+            const wchar_t* locale = core::resolveInstalledUiLocaleNameW();
+            auto makeFmt = [&](float sizeDip, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align) {
+                ComPtr<IDWriteTextFormat> fmt;
+                dw->CreateTextFormat(uiFont, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                     DWRITE_FONT_STRETCH_NORMAL, sizeDip * s, locale, fmt.GetAddressOf());
+                if (fmt) {
+                    fmt->SetTextAlignment(align);
+                    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                }
+                return fmt;
+            };
+            auto titleFmt = makeFmt(14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+            auto bodyFmt = makeFmt(13.0f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING);
+            auto centerFmt = makeFmt(12.5f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
+            auto keyFmt = makeFmt(12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+            auto hintFmt = makeFmt(12.0f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING);
+
+            auto makeBrush = [&](D2D1_COLOR_F c) {
+                ComPtr<ID2D1SolidColorBrush> b;
+                rt->CreateSolidColorBrush(c, b.GetAddressOf());
+                return b;
+            };
+            auto toRectF = [](const RECT& r) -> D2D1_RECT_F {
+                return D2D1::RectF(float(r.left), float(r.top), float(r.right), float(r.bottom));
+            };
+            auto measureWidth = [&](std::wstring_view str, IDWriteTextFormat* fmt) -> float {
+                if (!fmt || str.empty()) return 0.0f;
+                ComPtr<IDWriteTextLayout> layout;
+                if (SUCCEEDED(dw->CreateTextLayout(str.data(), static_cast<UINT32>(str.size()),
+                                                   fmt, 400.0f * s, 40.0f * s, layout.GetAddressOf())) && layout) {
+                    DWRITE_TEXT_METRICS m{};
+                    if (SUCCEEDED(layout->GetMetrics(&m))) return m.widthIncludingTrailingWhitespace;
+                }
+                return static_cast<float>(str.size()) * 7.5f * s;
+            };
+
+            auto primaryBr = makeBrush(pal.primaryText);
+            auto secondaryBr = makeBrush(pal.secondaryText);
+            auto mutedBr = makeBrush(pal.mutedText);
+            auto accentBr = makeBrush(pal.accentText);
+            auto onAccentBr = makeBrush(pal.onAccent);
+            auto iconDefBr = makeBrush(pal.iconDefault);
+            auto iconHovBr = makeBrush(pal.iconHover);
+            auto hoverBr = makeBrush(pal.hoverBg);
+            auto dividerBr = makeBrush(pal.divider);
+            auto segTrackBg = makeBrush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f)
+                                               : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.055f));
+            auto segTrackRim = makeBrush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
+                                                : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.085f));
+            auto segActiveBg = makeBrush(isDark ? D2D1::ColorF(54.f / 255.f, 59.f / 255.f, 72.f / 255.f, 0.96f)
+                                                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.97f));
+            auto segActiveSh = makeBrush(isDark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.30f)
+                                                : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.09f));
+            auto cardBg = makeBrush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.042f)
+                                           : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.032f));
+            auto cardRim = makeBrush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.072f)
+                                            : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.060f));
+            auto keycapBg = makeBrush(isDark ? D2D1::ColorF(44.f / 255.f, 49.f / 255.f, 60.f / 255.f, 0.95f)
+                                             : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f));
+            auto keycapRim = makeBrush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
+                                              : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.13f));
+            auto restoreBg = makeBrush(isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.055f)
+                                              : D2D1::ColorF(15.f / 255.f, 23.f / 255.f, 42.f / 255.f, 0.045f));
+
+            rt->BeginDraw();
+
+            // 1. 与主工具栏同源的微晶渐变表面 + 顶部 1px 玻璃高光环 + 细腻内描边
+            FloatingGlassBar::drawOpaqueGlassSurface(
+                rt.Get(), D2D1::RectF(0.0f, 0.0f, float(w), float(h)), 14.0f * s, isDark);
+
+            // 2. 顶栏标题、精致微晶「恢复此项」胶囊与矢量关闭叉
+            const std::wstring headerTitle = zh ? L"编辑快捷键" : L"Shortcuts";
+            if (titleFmt && primaryBr) {
+                rt->DrawTextW(headerTitle.c_str(), static_cast<UINT32>(headerTitle.size()), titleFmt.Get(),
+                              D2D1::RectF(float(px(16)), float(px(8)), float(px(width - 158)), float(px(38))),
+                              primaryBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            {
+                const D2D1_RECT_F restRc = toRectF(rect(Restore));
+                const D2D1_RECT_F restPill = D2D1::RectF(restRc.left + 2.f * s, restRc.top + 3.f * s,
+                                                         restRc.right - 2.f * s, restRc.bottom - 3.f * s);
+                const auto restRR = D2D1::RoundedRect(restPill, 7.f * s, 7.f * s);
+                if (hover == Restore && hoverBr) rt->FillRoundedRectangle(restRR, hoverBr.Get());
+                else if (restoreBg) rt->FillRoundedRectangle(restRR, restoreBg.Get());
+                if (segTrackRim) rt->DrawRoundedRectangle(restRR, segTrackRim.Get(), 0.85f * s);
+                const std::wstring restText = zh ? L"恢复此项" : L"Reset key";
+                if (centerFmt) {
+                    rt->DrawTextW(restText.c_str(), static_cast<UINT32>(restText.size()), centerFmt.Get(),
+                                  restPill, (hover == Restore && primaryBr) ? primaryBr.Get() : secondaryBr.Get(),
+                                  D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+            {
+                const D2D1_RECT_F closeRc = toRectF(rect(Close));
+                if (hover == Close && hoverBr) {
+                    rt->FillRoundedRectangle(D2D1::RoundedRect(closeRc, 7.f * s, 7.f * s), hoverBr.Get());
+                }
+                const float ccx = (closeRc.left + closeRc.right) * 0.5f;
+                const float ccy = (closeRc.top + closeRc.bottom) * 0.5f;
+                const float half = 11.5f * s;
+                CaptureVectorIcons::renderIcon(
+                    rt.Get(), factory.Get(), CaptureIconId::ActionCancel,
+                    D2D1::RectF(ccx - half, ccy - half, ccx + half, ccy + half),
+                    (hover == Close && iconHovBr) ? iconHovBr.Get() : iconDefBr.Get(), s);
+            }
+
+            // 3. 顶部 4 分类现代微凹分段控制条 (Apple/Linear Segmented Control，与自定义弹窗一致)
+            {
+                const D2D1_RECT_F t0 = toRectF(rect(0));
+                const D2D1_RECT_F t3 = toRectF(rect(FirstRow - 1));
+                const D2D1_RECT_F trackRc = D2D1::RectF(t0.left - 2.f * s, t0.top - 2.f * s,
+                                                        t3.right + 2.f * s, t3.bottom + 2.f * s);
+                const auto trackRR = D2D1::RoundedRect(trackRc, 9.f * s, 9.f * s);
+                if (segTrackBg) rt->FillRoundedRectangle(trackRR, segTrackBg.Get());
+                if (segTrackRim) rt->DrawRoundedRectangle(trackRR, segTrackRim.Get(), 0.85f * s);
+
+                const wchar_t* cn[] = {L"截图标注", L"多区拼图", L"长截图", L"录屏"};
+                const wchar_t* en[] = {L"Capture", L"Collage", L"Scroll", L"Record"};
+                for (int i = 0; i < FirstRow; ++i) {
+                    const D2D1_RECT_F tabRc = toRectF(rect(i));
+                    const bool active = (i == static_cast<int>(scope));
+                    if (active) {
+                        if (segActiveSh) {
+                            rt->FillRoundedRectangle(
+                                D2D1::RoundedRect(D2D1::RectF(tabRc.left, tabRc.top + 0.9f * s,
+                                                              tabRc.right, tabRc.bottom + 1.1f * s),
+                                                  7.f * s, 7.f * s),
+                                segActiveSh.Get());
+                        }
+                        if (segActiveBg) {
+                            rt->FillRoundedRectangle(D2D1::RoundedRect(tabRc, 7.f * s, 7.f * s), segActiveBg.Get());
+                        }
+                        if (segTrackRim) {
+                            rt->DrawRoundedRectangle(D2D1::RoundedRect(tabRc, 7.f * s, 7.f * s), segTrackRim.Get(), 0.75f * s);
+                        }
+                    } else if (hover == i && hoverBr) {
+                        rt->FillRoundedRectangle(D2D1::RoundedRect(tabRc, 7.f * s, 7.f * s), hoverBr.Get());
+                    }
+                    const wchar_t* tabStr = zh ? cn[i] : en[i];
+                    if (centerFmt) {
+                        rt->DrawTextW(tabStr, static_cast<UINT32>(wcslen(tabStr)), centerFmt.Get(),
+                                      tabRc, active ? accentBr.Get() : secondaryBr.Get(),
+                                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
+            }
+
+            // 4. 列表区圆角微卡片分组底槽（双列对称双微卡 / 单列单微卡）
+            const int split = columnRows();
+            if (split > 0) {
+                const float colW = float((width - 24) / columns) * s;
+                const float cardTop = float(px(80));
+                const float cardBot = float(px(84 + rows * 37 + 1));
+                for (int c = 0; c < columns; ++c) {
+                    const float cl = float(px(12)) + float(c) * colW;
+                    const D2D1_RECT_F cardRc = D2D1::RectF(cl, cardTop, cl + colW - 4.f * s, cardBot);
+                    const auto cardRR = D2D1::RoundedRect(cardRc, 10.f * s, 10.f * s);
+                    if (cardBg) rt->FillRoundedRectangle(cardRR, cardBg.Get());
+                    if (cardRim) rt->DrawRoundedRectangle(cardRR, cardRim.Get(), 0.85f * s);
+                }
+            }
+
+            // 5. 快捷键条目与现代实体微晶键帽
+            for (int i = FirstRow; auto* cmd = item(i); ++i) {
+                const D2D1_RECT_F r = toRectF(rect(i));
+                const D2D1_RECT_F rowBg = D2D1::RectF(r.left + 3.f * s, r.top + 1.f * s,
+                                                      r.right - 4.f * s, r.bottom - 1.f * s);
+                const bool active = (cmd == listening);
+                if (active) {
+                    FloatingGlassBar::drawButtonPill(rt.Get(), rowBg, 7.5f * s, false, true, false, false, 1.0f, isDark);
+                } else if ((hover == i || focus == i) && hoverBr) {
+                    rt->FillRoundedRectangle(D2D1::RoundedRect(rowBg, 7.5f * s, 7.5f * s), hoverBr.Get());
+                }
+
+                std::wstring keyName = active ? (zh ? L"请按键…" : L"Press keys…") : label(cmd->id, zh);
+                if (keyName.empty()) keyName = L"—";
+                const float measuredKeyW = measureWidth(keyName, keyFmt.Get());
+                const float capW = std::clamp(measuredKeyW + 18.f * s, 42.f * s, 142.f * s);
+                const D2D1_RECT_F capRc = D2D1::RectF(
+                    rowBg.right - 6.f * s - capW, rowBg.top + 4.f * s,
+                    rowBg.right - 6.f * s, rowBg.bottom - 4.f * s);
+
+                if (active) {
+                    FloatingGlassBar::drawButtonPill(rt.Get(), capRc, 6.5f * s, false, false, false, true, 1.0f, isDark);
+                } else {
+                    if (segActiveSh) {
+                        rt->FillRoundedRectangle(
+                            D2D1::RoundedRect(D2D1::RectF(capRc.left, capRc.top + 0.8f * s,
+                                                          capRc.right, capRc.bottom + 1.0f * s),
+                                              6.5f * s, 6.5f * s),
+                            segActiveSh.Get());
+                    }
+                    if (keycapBg) rt->FillRoundedRectangle(D2D1::RoundedRect(capRc, 6.5f * s, 6.5f * s), keycapBg.Get());
+                    if (keycapRim) rt->DrawRoundedRectangle(D2D1::RoundedRect(capRc, 6.5f * s, 6.5f * s), keycapRim.Get(), 0.85f * s);
+                }
+                if (keyFmt) {
+                    rt->DrawTextW(keyName.c_str(), static_cast<UINT32>(keyName.size()), keyFmt.Get(),
+                                  capRc, active ? onAccentBr.Get() : primaryBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                const std::wstring titleStr = cmd->title(zh);
+                if (bodyFmt && primaryBr) {
+                    rt->DrawTextW(titleStr.c_str(), static_cast<UINT32>(titleStr.size()), bodyFmt.Get(),
+                                  D2D1::RectF(rowBg.left + 9.f * s, rowBg.top, capRc.left - 6.f * s, rowBg.bottom),
+                                  primaryBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+
+            // 6. 底部分隔线、状态提示与现代分页微按钮
+            const float footerSepY = std::floor(float(px(height() - 44))) + 0.5f;
+            if (dividerBr) {
+                rt->DrawLine(D2D1::Point2F(float(px(14)), footerSepY),
+                             D2D1::Point2F(float(px(width - 14)), footerSepY), dividerBr.Get(), 1.0f);
+            }
+            if (pages() > 1) {
+                const D2D1_RECT_F prevRc = toRectF(rect(Prev));
+                const D2D1_RECT_F nextRc = toRectF(rect(Next));
+                if (hover == Prev && hoverBr) rt->FillRoundedRectangle(D2D1::RoundedRect(prevRc, 6.5f * s, 6.5f * s), hoverBr.Get());
+                if (hover == Next && hoverBr) rt->FillRoundedRectangle(D2D1::RoundedRect(nextRc, 6.5f * s, 6.5f * s), hoverBr.Get());
+                if (centerFmt) {
+                    rt->DrawTextW(L"‹", 1, centerFmt.Get(), prevRc, (page > 0 ? primaryBr : mutedBr).Get());
+                    rt->DrawTextW(L"›", 1, centerFmt.Get(), nextRc, (page + 1 < pages() ? primaryBr : mutedBr).Get());
+                    const std::wstring pageText = std::to_wstring(page + 1) + L" / " + std::to_wstring(pages());
+                    rt->DrawTextW(pageText.c_str(), static_cast<UINT32>(pageText.size()), centerFmt.Get(),
+                                  D2D1::RectF(prevRc.right, prevRc.top, nextRc.left, nextRc.bottom),
+                                  mutedBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+            const wchar_t* hint = listening
+                ? (zh ? L"按下组合键 · 退格解绑 · Esc 取消" : L"Press keys · Backspace clears · Esc cancels")
+                : pages() > 1
+                    ? (zh ? L"点击一项修改 · 滚轮翻页" : L"Click to change · Scroll for more")
+                    : (zh ? L"点击一项修改快捷键" : L"Click an action to change its shortcut");
+            const std::wstring_view footerText = status.empty() ? std::wstring_view(hint) : std::wstring_view(status);
+            const D2D1_RECT_F prevBox = toRectF(rect(Prev));
+            if (hintFmt) {
+                rt->DrawTextW(footerText.data(), static_cast<UINT32>(footerText.size()), hintFmt.Get(),
+                              D2D1::RectF(float(px(16)), prevBox.top,
+                                          pages() > 1 ? prevBox.left - 4.f * s : float(px(width - 16)), prevBox.bottom),
+                              status.empty() ? mutedBr.Get() : accentBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+
+            (void)rt->EndDraw();
+            GdiFlush();
         }
-        if(pages()>1){
-            text(rect(Prev),L"‹",page?ink:muted,strong);
-            text(rect(Next),L"›",page+1<pages()?ink:muted,strong);
-            text({rect(Prev).right,rect(Prev).top,rect(Next).left,rect(Next).bottom},
-                std::to_wstring(page+1)+L"/"+std::to_wstring(pages()),muted,keyFont);
-        }
-        const wchar_t* hint=listening ? (zh?L"按下组合键 · 退格解绑 · Esc 取消":L"Press keys · Backspace clears · Esc cancels")
-            : pages()>1 ? (zh?L"点击一项修改 · 滚轮翻页":L"Click to change · Scroll for more")
-            : (zh?L"点击一项修改快捷键":L"Click an action to change its shortcut");
-        text({px(19),rect(Prev).top,pages()>1?rect(Prev).left:px(width-16),rect(Prev).bottom},
-            status.empty()?std::wstring_view(hint):std::wstring_view(status),muted,keyFont,DT_LEFT);
-        BitBlt(dc,0,0,bounds.right,bounds.bottom,mem,0,0,SRCCOPY);
-        SelectObject(mem,prior); SelectObject(mem,pen); SelectObject(mem,brush); SelectObject(mem,old);
-        DeleteObject(normal); DeleteObject(strong); DeleteObject(keyFont); DeleteObject(bitmap); DeleteDC(mem);
+
+        BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, oldBmp);
+        DeleteObject(dib);
+        DeleteDC(mem);
     }
 };
 LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
@@ -301,6 +530,7 @@ void open(HWND owner,Scope scope,RECT anchor,std::function<void()> closed){
     HWND hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,kClass,L"Shortcuts",WS_POPUP,
         0,0,1,1,owner,nullptr,wc.hInstance,nullptr);
     if (!hwnd) return;
+    if(scope==Scope::Shot) (void)markCaptureToolbarShortcutsHintSeen();
     e->hwnd=popup=hwnd;
     e->recapture=GetCapture()==owner;
     if(e->recapture) ReleaseCapture();

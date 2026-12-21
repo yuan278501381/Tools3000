@@ -1500,6 +1500,7 @@
   "Click to show or hide · Drag to reorder": "點擊顯示或隱藏 · 拖曳排序",
   "More tools": "更多工具",
   "Customize Toolbar": "自訂工具列",
+  "Customize Toolbar & Shortcuts": "自訂工具列 & 快捷鍵",
   "Drop to hide": "放開隱藏",
   "Ellipse": "橢圓",
   "Eraser": "橡皮擦",
@@ -1691,5 +1692,7 @@
   "Done · Copy & Save": "完成並複製及儲存",
   "Done & Save": "完成並儲存",
   "Done & Copy": "完成並複製",
-  "Done & Close": "完成並關閉"
+  "Done & Close": "完成並關閉",
+  "Type note...": "輸入文字備註...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Enter 換行 · Ctrl+Enter 完成 · 滾輪調字號"
 }

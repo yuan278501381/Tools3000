@@ -1500,6 +1500,7 @@
   "Click to show or hide · Drag to reorder": "Klik untuk tampilkan atau sembunyikan · Seret untuk mengurutkan",
   "More tools": "Alat lainnya",
   "Customize Toolbar": "Sesuaikan bilah alat",
+  "Customize Toolbar & Shortcuts": "Bilah Alat & Pintasan",
   "Drop to hide": "Lepas untuk sembunyikan",
   "Ellipse": "Elips",
   "Eraser": "Penghapus",
@@ -1691,5 +1692,7 @@
   "Done · Copy & Save": "Selesai, salin dan simpan",
   "Done & Save": "Selesai dan simpan",
   "Done & Copy": "Selesai dan salin",
-  "Done & Close": "Selesai dan tutup"
+  "Done & Close": "Selesai dan tutup",
+  "Type note...": "Ketik catatan...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Enter baris baru · Ctrl+Enter selesai · Gulir ukuran"
 }

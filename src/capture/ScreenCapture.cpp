@@ -502,10 +502,11 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         const auto saveFormat = decision.shouldSaveExplicitly ? completion.format : activeOpts.format;
         const bool isQuickSave = (completion.action == CaptureCompletionAction::QuickSave);
 
-        // 单次极速 PNG 编码复用管线：
-        // - 需同时写盘 (PNG) 与复制剪贴板时，只编码一次 sharedPngBytes 供文件保存、剪贴板 PNG/CF_HDROP 与历史记录共享；
-        // - 自动保存场景关闭阻塞式 FlushFileBuffers（仍保留完整重解析点校验与原子替换），让首帧交付与剪贴板写入毫秒直达；
-        // - 若自动保存为非 PNG 格式（JPG/WebP/BMP）且需复制剪贴板，优先写剪贴板并弹出 Toast，再写非 PNG 文件，不拖慢粘贴手感。
+        // 单次极速 PNG 编码复用管线 + 剪贴板优先交付时序：
+        // - 默认 copyAsDropFile == false 时，剪贴板写入完全不依赖磁盘文件：
+        //   先写入剪贴板 -> 立即调用 onReadyToHideOverlay() 隐藏遮罩并归还前台焦点 -> 再执行自动落盘与历史入库，
+        //   确保用户看到遮罩消失瞬间按下 Ctrl+V 时新截图 100% 已就绪，彻底消灭手速快于写盘/写剪贴板的粘贴失败竞态；
+        // - 仅当显式另存为、关闭了剪贴板复制、或显式开启 CF_HDROP 且保存 PNG 时，才在写剪贴板前先落盘。
         std::vector<uint8_t> sharedPngBytes;
         const bool needsSharedPng =
             !deliverableImage.empty() &&
@@ -514,8 +515,13 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             sharedPngBytes = encodeImage(deliverableImage, ImageFormat::PNG, activeOpts.quality);
         }
 
+        const bool wantDropFile = tools3000::core::ConfigManager::instance().get<bool>(
+            kCaptureCopyAsDropFileConfigKey, false);
         const bool saveBeforeClipboard =
-            wantsSave && (decision.shouldSaveExplicitly || saveFormat == ImageFormat::PNG || !decision.shouldCopyToClipboard);
+            wantsSave &&
+            (decision.shouldSaveExplicitly ||
+             !decision.shouldCopyToClipboard ||
+             (wantDropFile && saveFormat == ImageFormat::PNG));
         bool deliverySoundPlayed = false;
         auto performDiskSave = [&]() {
             std::vector<uint8_t> nonPngEncoded;
@@ -546,18 +552,27 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             }
         };
 
+        if (!decision.shouldCopyToClipboard && completion.onReadyToHideOverlay) {
+            completion.onReadyToHideOverlay();
+        }
+
         if (saveBeforeClipboard) {
             performDiskSave();
         }
 
         // 复制到剪贴板：仅在显式复制 (Copy) 或用户开启了 copyToClipboard 时写入，绝不在关闭开关或快捷键 OCR 时污染剪贴板
         bool copiedOk = false;
+        bool scheduledRetry = false;
         if (decision.shouldCopyToClipboard && !deliverableImage.empty()) {
             const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(result.filePath);
             int padX = (deliverableImage.cols > region.width && region.width > 0) ? (deliverableImage.cols - region.width) / 2 : 0;
             int padY = (deliverableImage.rows > region.height && region.height > 0) ? (deliverableImage.rows - region.height) / 2 : 0;
             const std::vector<uint8_t>* preEncoded = sharedPngBytes.empty() ? nullptr : &sharedPngBytes;
             copiedOk = copyToClipboard(deliverableImage, widePath, &region, padX, padY, preEncoded);
+            // 剪贴板写入完成（无论成功或准备重试）后立即隐藏遮罩并归还焦点，绝不让自动落盘拖慢用户 Ctrl+V！
+            if (completion.onReadyToHideOverlay) {
+                completion.onReadyToHideOverlay();
+            }
             if (copiedOk && !deliverySoundPlayed) {
                 deliverySoundPlayed = playCaptureFeedbackSound(isQuickSave
                     ? CaptureFeedbackCue::QuickSave
@@ -568,20 +583,24 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                         tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard")});
                 } else {
-                    LOG_WARN("ScreenCapture: failed to copy captured image to clipboard (recordedHistory={})",
+                    LOG_WARN("ScreenCapture: failed to copy captured image to clipboard (recordedHistory={}); scheduling retry",
                              decision.shouldRecordHistory);
-                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                        decision.shouldRecordHistory
-                            ? tools3000::core::trWCstrFor(
-                                  isZh,
-                                  L"剪贴板被占用，复制失败（已存入截图历史，可重试）",
-                                  L"Clipboard is busy; copy failed (saved to history, please retry)")
-                            : tools3000::core::trWCstrFor(
-                                  isZh,
-                                  L"剪贴板被占用，复制失败，请重试",
-                                  L"Clipboard is busy; copy failed, please retry")});
+                    scheduledRetry = true;
+                    scheduleClipboardCopyRetry(
+                        deliverableImage, widePath, &region, padX, padY, sharedPngBytes,
+                        decision.shouldRecordHistory, /*emitSuccessToast=*/true);
                 }
+            } else if (!copiedOk) {
+                scheduledRetry = true;
+                scheduleClipboardCopyRetry(
+                    deliverableImage, widePath, &region, padX, padY, sharedPngBytes,
+                    decision.shouldRecordHistory, /*emitSuccessToast=*/false);
             }
+        }
+        (void)scheduledRetry;
+
+        if (completion.onReadyToHideOverlay) {
+            completion.onReadyToHideOverlay();
         }
 
         if (wantsSave && !saveBeforeClipboard) {
@@ -694,11 +713,12 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                 tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
         }
 
+        const DWORD startClipSeq = GetClipboardSequenceNumber();
         std::string traceId = tools3000::core::TraceId::current();
         std::jthread prevWorker = std::move(m_ocrWorker);
         m_ocrWorker = std::jthread([this, prev = std::move(prevWorker), img = std::move(img),
                                     weakLivePin, anchorRc, presentation, usePin, useWorkbench,
-                                    myGen, traceId]() mutable {
+                                    myGen, startClipSeq, traceId]() mutable {
             if (prev.joinable()) {
                 prev.join();
             }
@@ -732,8 +752,14 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                         presentation,
                         ocrCfg.get<bool>("/ocr/copyResult", true));
                     if (m_ocrGeneration.load(std::memory_order_acquire) == myGen && shouldCopy) {
-                        copiedToClipboard = tools3000::ocr::copyOcrTextToClipboard(
-                            result.text, result.source, &page.lines);
+                        const DWORD nowClipSeq = GetClipboardSequenceNumber();
+                        if (startClipSeq == 0 || nowClipSeq == startClipSeq) {
+                            copiedToClipboard = tools3000::ocr::copyOcrTextToClipboard(
+                                result.text, result.source, &page.lines);
+                        } else {
+                            LOG_INFO("ScreenCapture: skipped late OCR clipboard overwrite because clipboard changed (startSeq={}, nowSeq={})",
+                                     startClipSeq, nowClipSeq);
+                        }
                     }
                     LOG_INFO("OCR 提取完成, 行数={}", page.lines.size());
                     displayText = std::move(result.text);
@@ -1073,6 +1099,11 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
 }
 
 void ScreenCapture::shutdown() {
+    m_clipboardRetryGen.fetch_add(1, std::memory_order_acq_rel);
+    if (m_clipboardRetryWorker.joinable()) {
+        m_clipboardRetryWorker.request_stop();
+        m_clipboardRetryWorker.join();
+    }
     cancelDelayedCapture();
     m_delayedController.reset();
     ScrollCapture::instance().shutdown();
@@ -1557,6 +1588,90 @@ bool ScreenCapture::copyToClipboard(const cv::Mat& image,
                                     int padY,
                                     const std::vector<uint8_t>* preEncodedPng) {
     return ClipboardUtils::copyImageToClipboard(image, filePath, nullptr, sourceRegion, padX, padY, preEncodedPng);
+}
+
+void ScreenCapture::scheduleClipboardCopyRetry(const cv::Mat& image,
+                                               const std::wstring& filePath,
+                                               const CaptureRegion* sourceRegion,
+                                               int padX,
+                                               int padY,
+                                               std::vector<uint8_t> preEncodedPng,
+                                               bool recordedHistory,
+                                               bool emitSuccessToast) {
+    if (image.empty()) return;
+    const uint64_t retryGen = m_clipboardRetryGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const DWORD baselineSeq = GetClipboardSequenceNumber();
+    cv::Mat imgCopy = image.clone();
+    std::optional<CaptureRegion> regionCopy;
+    if (sourceRegion) {
+        regionCopy = *sourceRegion;
+    }
+
+    std::jthread prevRetry = std::move(m_clipboardRetryWorker);
+    if (prevRetry.joinable()) {
+        prevRetry.request_stop();
+    }
+    m_clipboardRetryWorker = std::jthread(
+        [this, prev = std::move(prevRetry), retryGen, baselineSeq,
+         imgCopy = std::move(imgCopy), filePath, regionCopy, padX, padY,
+         preEncodedPng = std::move(preEncodedPng), recordedHistory, emitSuccessToast](std::stop_token st) mutable {
+            if (prev.joinable()) {
+                prev.join();
+            }
+            static constexpr int kRetryDelaysMs[3] = {120, 300, 600};
+            bool copied = false;
+            bool superseded = false;
+            for (int delayMs : kRetryDelaysMs) {
+                for (int elapsed = 0; elapsed < delayMs; elapsed += 20) {
+                    if (st.stop_requested() ||
+                        m_clipboardRetryGen.load(std::memory_order_acquire) != retryGen) {
+                        return;
+                    }
+                    Sleep(20);
+                }
+                if (st.stop_requested() ||
+                    m_clipboardRetryGen.load(std::memory_order_acquire) != retryGen) {
+                    return;
+                }
+                const DWORD nowSeq = GetClipboardSequenceNumber();
+                if (baselineSeq != 0 && nowSeq != baselineSeq) {
+                    superseded = true;
+                    LOG_INFO("ScreenCapture: aborted clipboard retry because clipboard sequence advanced (baseline={}, now={})",
+                             baselineSeq, nowSeq);
+                    break;
+                }
+                const CaptureRegion* pReg = regionCopy.has_value() ? &(*regionCopy) : nullptr;
+                const std::vector<uint8_t>* pPng = preEncodedPng.empty() ? nullptr : &preEncodedPng;
+                if (ClipboardUtils::copyImageToClipboard(imgCopy, filePath, nullptr, pReg, padX, padY, pPng)) {
+                    copied = true;
+                    break;
+                }
+            }
+            if (st.stop_requested() ||
+                m_clipboardRetryGen.load(std::memory_order_acquire) != retryGen) {
+                return;
+            }
+            const bool zh = useChineseCaptureToast();
+            if (copied) {
+                LOG_INFO("ScreenCapture: deferred clipboard retry succeeded");
+                if (emitSuccessToast) {
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        tools3000::core::trWCstrFor(zh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard")});
+                }
+            } else if (!superseded) {
+                LOG_WARN("ScreenCapture: deferred clipboard retry exhausted (recordedHistory={})", recordedHistory);
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    recordedHistory
+                        ? tools3000::core::trWCstrFor(
+                              zh,
+                              L"剪贴板被占用，复制失败（已存入截图历史，可重试）",
+                              L"Clipboard is busy; copy failed (saved to history, please retry)")
+                        : tools3000::core::trWCstrFor(
+                              zh,
+                              L"剪贴板被占用，复制失败，请重试",
+                              L"Clipboard is busy; copy failed, please retry")});
+            }
+        });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

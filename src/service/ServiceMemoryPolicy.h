@@ -120,6 +120,177 @@ struct ServiceStoragePolicy {
         return isRotationalDisk;
     }
 
+    // ── 双层增量持久化（EASYDB03 主库 + EASYDL01 侧车 WAL）与自适应写放大治理（Issue #372）──
+    enum class SnapshotPersistenceAction : uint8_t {
+        None = 0,
+        SaveDeltaSidecar = 1,
+        CompactFullSnapshot = 2,
+    };
+
+    struct PeriodicPersistenceInput {
+        bool allPopulatedVolumesMapped = false;
+        bool anyUnmappedPopulatedVolume = false;
+        bool hasBaselineSnapshot = false;
+        uint64_t existingDbBytes = 0;
+        uint64_t deltaSidecarBytes = 0;
+        size_t totalDeltaRecords = 0;
+        uint64_t totalPrivateIndexBytes = 0;
+        uint64_t meaningfulMutationsSincePersist = 0;
+        uint64_t maxUsnSpanSincePersistBytes = 0;
+        bool anyVolumeNearUsnWrap = false;
+        uint64_t sinceLastDeltaOrFullSaveMs = 0;
+        uint64_t sinceLastFullCompactMs = 0;
+    };
+
+    struct ShutdownPersistenceInput {
+        bool forceSave = false;
+        bool hasBaselineSnapshot = false;
+        bool allPopulatedVolumesMapped = false;
+        bool anyUnmappedPopulatedVolume = false;
+        uint64_t existingDbBytes = 0;
+        uint64_t deltaSidecarBytes = 0;
+        size_t totalDeltaRecords = 0;
+        uint64_t totalPrivateIndexBytes = 0;
+        uint64_t meaningfulMutationsSincePersist = 0;
+        uint64_t maxUsnSpanSincePersistBytes = 0;
+        bool anyUsnAdvancedSincePersist = false;
+    };
+
+    // 轻量侧车落盘门槛（仅写几十 KB ~ 几 MB，彻底取代原每 5~20 分钟重写整份 667 MB 主库）
+    static constexpr uint64_t kDeltaSidecarMinCooldownMs = 5ULL * 60ULL * 1000ULL;
+    static constexpr uint64_t kDeltaSidecarMaxIntervalMs = 60ULL * 60ULL * 1000ULL;
+    static constexpr uint64_t kDeltaSidecarMutationThreshold = 2048ULL;
+    static constexpr uint64_t kDeltaSidecarIntervalMinMutations = 32ULL;
+    static constexpr uint64_t kDeltaSidecarIntervalMinUsnSpanBytes = 2ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kDeltaSidecarShutdownMinUsnSpanBytes = 1ULL * 1024ULL * 1024ULL;
+
+    // 整库 EASYDB03 压实（Compaction）高水位与写预算冷静期
+    static constexpr size_t kFullCompactDeltaRecordThreshold = 65536u;
+    static constexpr uint64_t kFullCompactMinSidecarBytes = 24ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kFullCompactSoftPrivateBytes = 128ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kFullCompactEmergencyPrivateBytes = 256ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kFullCompactCooldownSmallDbMs = 2ULL * 60ULL * 60ULL * 1000ULL;
+    static constexpr uint64_t kFullCompactCooldownMediumDbMs = 6ULL * 60ULL * 60ULL * 1000ULL;
+    static constexpr uint64_t kFullCompactCooldownLargeDbMs = 12ULL * 60ULL * 60ULL * 1000ULL;
+
+    static constexpr uint64_t computeFullCompactCooldownMs(uint64_t existingDbBytes) noexcept {
+        if (existingDbBytes >= 300ULL * 1024ULL * 1024ULL) {
+            return kFullCompactCooldownLargeDbMs;
+        }
+        if (existingDbBytes >= 100ULL * 1024ULL * 1024ULL) {
+            return kFullCompactCooldownMediumDbMs;
+        }
+        return kFullCompactCooldownSmallDbMs;
+    }
+
+    static constexpr uint64_t computeFullCompactSidecarLimitBytes(uint64_t existingDbBytes) noexcept {
+        const uint64_t proportional = existingDbBytes / 20ULL;  // 5% of baseline DB size
+        return proportional > kFullCompactMinSidecarBytes ? proportional : kFullCompactMinSidecarBytes;
+    }
+
+    /// 按卷真实 NTFS USN Journal MaximumSize 计算增量侧车检查点安全跨度：
+    /// Windows 默认 USN Journal 往往仅 32 MiB，在 ~40% (12.8 MiB) 处写轻量侧车 WAL 可 100% 免疫断电环回。
+    static constexpr uint64_t computeDeltaUsnCheckpointSpanBytes(
+        uint64_t journalMaxSizeBytes,
+        bool isRotationalDisk) noexcept {
+        constexpr uint64_t kMinSpan = 2ULL * 1024ULL * 1024ULL;
+        constexpr uint64_t kMaxSpan = 16ULL * 1024ULL * 1024ULL;
+        if (journalMaxSizeBytes > 0ULL) {
+            const uint64_t fortyPct = (journalMaxSizeBytes / 100ULL) * 40ULL;
+            if (fortyPct < kMinSpan) return kMinSpan;
+            if (fortyPct > kMaxSpan) return kMaxSpan;
+            return fortyPct;
+        }
+        return isRotationalDisk ? (16ULL * 1024ULL * 1024ULL) : (12ULL * 1024ULL * 1024ULL);
+    }
+
+    /// 判定单卷已持久化 USN 是否逼近 NTFS Journal 环回或安全跨度线
+    static constexpr bool isVolumeApproachingUsnWrap(
+        uint64_t persistedUsn,
+        uint64_t currentUsn,
+        uint64_t lowestValidUsn,
+        uint64_t journalMaxSizeBytes,
+        bool isRotationalDisk) noexcept {
+        if (currentUsn <= persistedUsn) {
+            return false;
+        }
+        const uint64_t span = currentUsn - persistedUsn;
+        const uint64_t threshold = computeDeltaUsnCheckpointSpanBytes(journalMaxSizeBytes, isRotationalDisk);
+        if (span >= threshold) {
+            return true;
+        }
+        if (journalMaxSizeBytes > 0ULL && lowestValidUsn > 0ULL && persistedUsn >= lowestValidUsn) {
+            const uint64_t headroom = persistedUsn - lowestValidUsn;
+            const uint64_t quarterMax = journalMaxSizeBytes / 4ULL;
+            const uint64_t minHeadroom =
+                quarterMax > (4ULL * 1024ULL * 1024ULL) ? quarterMax : (4ULL * 1024ULL * 1024ULL);
+            if (headroom < minHeadroom && span >= (1ULL * 1024ULL * 1024ULL)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// 运行期看门狗持久化决策（SSOT）：
+    /// 优先以极轻量 EASYDL01 侧车推进持久化游标，仅在真正高水位且过写预算冷静期时才压实整份 EASYDB03。
+    static constexpr SnapshotPersistenceAction decidePeriodicPersistenceAction(
+        const PeriodicPersistenceInput& in) noexcept {
+        if (in.anyUnmappedPopulatedVolume) {
+            return SnapshotPersistenceAction::CompactFullSnapshot;
+        }
+        if (in.totalPrivateIndexBytes >= kFullCompactEmergencyPrivateBytes) {
+            return SnapshotPersistenceAction::CompactFullSnapshot;
+        }
+        const uint64_t compactCooldown = computeFullCompactCooldownMs(in.existingDbBytes);
+        const uint64_t sidecarLimit = computeFullCompactSidecarLimitBytes(in.existingDbBytes);
+        const bool wantsFullCompact =
+            in.totalDeltaRecords >= kFullCompactDeltaRecordThreshold ||
+            in.deltaSidecarBytes >= sidecarLimit ||
+            in.totalPrivateIndexBytes >= kFullCompactSoftPrivateBytes;
+        if (wantsFullCompact && in.sinceLastFullCompactMs >= compactCooldown) {
+            return SnapshotPersistenceAction::CompactFullSnapshot;
+        }
+        if (!in.hasBaselineSnapshot || !in.allPopulatedVolumesMapped) {
+            return SnapshotPersistenceAction::None;
+        }
+        if (in.sinceLastDeltaOrFullSaveMs < kDeltaSidecarMinCooldownMs) {
+            return SnapshotPersistenceAction::None;
+        }
+        if (in.anyVolumeNearUsnWrap ||
+            in.meaningfulMutationsSincePersist >= kDeltaSidecarMutationThreshold) {
+            return SnapshotPersistenceAction::SaveDeltaSidecar;
+        }
+        if (in.sinceLastDeltaOrFullSaveMs >= kDeltaSidecarMaxIntervalMs &&
+            (in.meaningfulMutationsSincePersist >= kDeltaSidecarIntervalMinMutations ||
+             in.maxUsnSpanSincePersistBytes >= kDeltaSidecarIntervalMinUsnSpanBytes)) {
+            return SnapshotPersistenceAction::SaveDeltaSidecar;
+        }
+        return SnapshotPersistenceAction::None;
+    }
+
+    /// 停服 / 关机 / 注销 / 闲置停服持久化决策（SSOT）：
+    /// 常规变更直接毫秒级写轻量侧车 WAL；仅在强刷、存在未映射卷或达到整库压实水位时重写主库。
+    static constexpr SnapshotPersistenceAction decideShutdownPersistenceAction(
+        const ShutdownPersistenceInput& in) noexcept {
+        if (in.forceSave || in.anyUnmappedPopulatedVolume || !in.hasBaselineSnapshot || !in.allPopulatedVolumesMapped) {
+            if (in.forceSave || in.anyUnmappedPopulatedVolume || in.anyUsnAdvancedSincePersist || in.totalDeltaRecords > 0) {
+                return SnapshotPersistenceAction::CompactFullSnapshot;
+            }
+            return SnapshotPersistenceAction::None;
+        }
+        const uint64_t sidecarLimit = computeFullCompactSidecarLimitBytes(in.existingDbBytes);
+        if (in.totalDeltaRecords >= kFullCompactDeltaRecordThreshold ||
+            in.deltaSidecarBytes >= sidecarLimit ||
+            in.totalPrivateIndexBytes >= kFullCompactSoftPrivateBytes) {
+            return SnapshotPersistenceAction::CompactFullSnapshot;
+        }
+        if (in.meaningfulMutationsSincePersist > 0ULL ||
+            in.maxUsnSpanSincePersistBytes >= kDeltaSidecarShutdownMinUsnSpanBytes) {
+            return SnapshotPersistenceAction::SaveDeltaSidecar;
+        }
+        return SnapshotPersistenceAction::None;
+    }
+
 };
 
 /// 全文内容候选的介质元数据（与 ContentCandidate 解耦，便于纯策略离线单测）

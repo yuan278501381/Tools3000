@@ -309,10 +309,56 @@ inline ResultTypeSyncPatch reconcileSearchResultTypeSettings(
     return out;
 }
 
-/// 解析 `openViewport` 的文件/文件夹过滤位与最大命中封顶（请求参数优先，缺省回退全局配置）
+/// 判定查询文本是否显式包含快捷方式筛选前缀（lnk: / shortcut: / shortcuts: / 快捷方式:）
+inline bool queryHasExplicitShortcutPrefix(std::string_view query) noexcept {
+    std::size_t i = 0;
+    const std::size_t n = query.size();
+    while (i < n) {
+        while (i < n && std::isspace(static_cast<unsigned char>(query[i]))) ++i;
+        if (i >= n) break;
+        const std::size_t tokenStart = i;
+        bool inQuotes = false;
+        while (i < n) {
+            const char ch = query[i];
+            if (ch == '"') {
+                inQuotes = !inQuotes;
+                ++i;
+                continue;
+            }
+            if (!inQuotes && (std::isspace(static_cast<unsigned char>(ch)) || ch == '|')) {
+                break;
+            }
+            ++i;
+        }
+        std::string_view token = query.substr(tokenStart, i - tokenStart);
+        if (!token.empty() && token.front() == '!') {
+            token.remove_prefix(1);
+        }
+        auto startsWithNoCase = [](std::string_view text, std::string_view prefix) noexcept {
+            if (text.size() < prefix.size()) return false;
+            for (std::size_t k = 0; k < prefix.size(); ++k) {
+                if (std::tolower(static_cast<unsigned char>(text[k])) !=
+                    std::tolower(static_cast<unsigned char>(prefix[k]))) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (startsWithNoCase(token, "lnk:") ||
+            startsWithNoCase(token, "shortcut:") ||
+            startsWithNoCase(token, "shortcuts:") ||
+            token.starts_with("\xE5\xBF\xAB\xE6\x8D\xB7\xE6\x96\xB9\xE5\xBC\x8F:")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 解析 `openViewport` 的文件/文件夹/快捷方式过滤位与最大命中封顶（请求参数优先，缺省回退全局配置）
 struct ViewportFilterOptions {
     bool excludeFolders = false;
     bool excludeFiles = false;
+    bool excludeShortcuts = false;
     int maxResults = 0;  // 0 表示不限
 };
 
@@ -326,12 +372,20 @@ inline ViewportFilterOptions resolveViewportFilterOptions(
         : normalizeDisabledResultTypes(nlohmann::json(configDisabledResultTypes));
     const bool disFolder = std::find(disabledList.begin(), disabledList.end(), "folder") != disabledList.end();
     const bool disFile = std::find(disabledList.begin(), disabledList.end(), "file") != disabledList.end();
+    const bool disShortcut = std::find(disabledList.begin(), disabledList.end(), "shortcut") != disabledList.end();
     opts.excludeFolders = (req.is_object() && req.contains("excludeFolders") && req["excludeFolders"].is_boolean())
         ? req["excludeFolders"].get<bool>()
         : disFolder;
     opts.excludeFiles = (req.is_object() && req.contains("excludeFiles") && req["excludeFiles"].is_boolean())
         ? req["excludeFiles"].get<bool>()
         : disFile;
+    opts.excludeShortcuts = (req.is_object() && req.contains("excludeShortcuts") && req["excludeShortcuts"].is_boolean())
+        ? req["excludeShortcuts"].get<bool>()
+        : disShortcut;
+    if (req.is_object() && req.contains("query") && req["query"].is_string() &&
+        queryHasExplicitShortcutPrefix(req["query"].get_ref<const std::string&>())) {
+        opts.excludeShortcuts = false;
+    }
 
     int mr = configMaxResults;
     if (req.is_object()) {

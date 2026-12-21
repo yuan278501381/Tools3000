@@ -46,7 +46,10 @@ impl Render for SearchAppView {
                 .child(self.render_batch(batch, pal, cx));
         }
         if self.inline_rename.as_ref().is_some_and(|edit| {
-            self.hit_at(edit.row).is_none_or(|hit| hit.path != edit.hit.path || hit.result_type != "file")
+            self.hit_at(edit.row).is_none_or(|hit| {
+                hit.path != edit.hit.path
+                    || (hit.result_type != "file" && hit.result_type != "shortcut")
+            })
         }) {
             self.inline_rename = None;
             self.restore_query_focus = true;
@@ -485,30 +488,107 @@ impl Render for SearchAppView {
                                         },
                                     )),
                                 )
-                                // 5-Tab 浮动搜索设置弹窗（零挤压主表：视图 / 网页 / 索引与排除 / 书签来源 / 全文格式）
-                                .child(
-                                    title_icon_btn("search-prefs-toggle", self.prefs_drawer_open)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.prefs_drawer_open = !this.prefs_drawer_open;
-                                            if this.prefs_drawer_open {
-                                                this.syntax_help_open = false;
-                                                this.history_dropdown_open = false;
-                                                this.pinned_popover_open = false;
-                                                this.column_menu = None;
-                                                this.fetch_remote_settings(false, cx);
-                                                this.fetch_system_drives(cx);
-                                                this.fetch_db_stats(cx);
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(lucide_svg("sliders-horizontal", scale_dim(14.0)).text_color(
-                                            if self.prefs_drawer_open {
-                                                pal.text_primary
+                                // 5-Tab 浮动搜索设置弹窗（方案 C：首次打开高亮微晶胶囊 + 2 次轻呼吸指示点，点后永久收敛为低调常驻「设置」胶囊，支持 Ctrl+,）
+                                .child({
+                                    use gpui_kit::{Animation, AnimationExt as _};
+                                    let show_first_run_hint = should_show_prefs_first_run_hint(
+                                        is_ipc_connected(),
+                                        self.initial_settings_loaded,
+                                        self.settings.prefs_hint_seen,
+                                        self.prefs_drawer_open,
+                                    );
+                                    let prefs_fg = if self.prefs_drawer_open {
+                                        pal.text_primary
+                                    } else if show_first_run_hint {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_secondary
+                                    };
+                                    let prefs_bg = if self.prefs_drawer_open {
+                                        pal.control_active
+                                    } else if show_first_run_hint {
+                                        pal.accent_soft
+                                    } else {
+                                        pal.wash
+                                    };
+                                    let prefs_border = if self.prefs_drawer_open {
+                                        pal.border_strong
+                                    } else if show_first_run_hint {
+                                        pal.accent_border
+                                    } else {
+                                        pal.border_hairline
+                                    };
+                                    let prefs_hover_bg = if show_first_run_hint {
+                                        hex_alpha(pal.accent_hex, if pal.dark { 0x36 } else { 0x22 })
+                                    } else {
+                                        pal.wash_strong
+                                    };
+                                    let prefs_tip: SharedString =
+                                        format!("{} (Ctrl+,)", i18n::tr_zh_str("搜索设置")).into();
+
+                                    titlebar_clickable(
+                                        h_dir()
+                                            .id("search-prefs-toggle")
+                                            .flex_shrink_0()
+                                            .h(spx(BTN_H_COMPACT))
+                                            .px(spx(8.5))
+                                            .gap(spx(4.5))
+                                            .rounded(spx(R_CONTROL))
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .bg(prefs_bg)
+                                            .border_1()
+                                            .border_color(prefs_border)
+                                            .hover(move |s| s.bg(prefs_hover_bg)),
+                                    )
+                                    .tooltip(move |w, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(prefs_tip.clone())
+                                            .build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_prefs_drawer(cx);
+                                    }))
+                                    .child(
+                                        lucide_svg("sliders-horizontal", scale_dim(13.5))
+                                            .text_color(prefs_fg),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(if self.prefs_drawer_open || show_first_run_hint {
+                                                FontWeight::SEMIBOLD
                                             } else {
-                                                pal.text_secondary
-                                            },
-                                        )),
-                                )
+                                                FontWeight::MEDIUM
+                                            })
+                                            .whitespace_nowrap()
+                                            .text_color(prefs_fg)
+                                            .child(i18n::tr_zh("设置")),
+                                    )
+                                    .when(show_first_run_hint, |pill| {
+                                        pill.child(
+                                            div()
+                                                .size(spx(6.0))
+                                                .flex_shrink_0()
+                                                .rounded(px(99.0))
+                                                .bg(pal.accent)
+                                                .with_animation(
+                                                    "search-prefs-first-run-dot",
+                                                    Animation::new(Duration::from_millis(2400))
+                                                        .with_max_fps(30.0),
+                                                    |el, delta| {
+                                                        // 柔和呼吸 2 次后平稳停在 1.0 静止（0 常驻 GPU 消耗）
+                                                        let wave = (1.0
+                                                            - (delta * std::f32::consts::TAU * 2.0)
+                                                                .cos())
+                                                            * 0.5;
+                                                        let alpha = 1.0 - 0.55 * wave;
+                                                        el.opacity(alpha)
+                                                    },
+                                                ),
+                                        )
+                                    })
+                                })
                                 // 语法速查抽屉
                                 .child(
                                     titlebar_clickable(

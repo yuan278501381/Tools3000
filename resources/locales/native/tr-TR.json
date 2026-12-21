@@ -1500,6 +1500,7 @@
   "Click to show or hide · Drag to reorder": "Göstermek veya gizlemek için tıkla · Sıralamak için sürükle",
   "More tools": "Diğer araçlar",
   "Customize Toolbar": "Araç Çubuğunu Özelleştir",
+  "Customize Toolbar & Shortcuts": "Araç Çubuğu ve Kısayollar",
   "Drop to hide": "Gizlemek için bırak",
   "Ellipse": "Elips",
   "Eraser": "Silgi",
@@ -1691,5 +1692,7 @@
   "Done · Copy & Save": "Bitir, kopyala ve kaydet",
   "Done & Save": "Bitir ve kaydet",
   "Done & Copy": "Bitir ve kopyala",
-  "Done & Close": "Bitir ve kapat"
+  "Done & Close": "Bitir ve kapat",
+  "Type note...": "Not yazın...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Enter yeni satır · Ctrl+Enter tamam · Tekerlek boyut"
 }

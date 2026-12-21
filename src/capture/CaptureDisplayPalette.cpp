@@ -18,7 +18,8 @@ Palette convertUiPalette(HMONITOR monitor, Palette palette) noexcept {
     D2D1_COLOR_F* fields[] = {
         &palette.accent, &palette.accentText, &palette.accentSoftBg, &palette.accentHoverBg,
         &palette.accentBorder, &palette.onAccent, &palette.primaryText, &palette.secondaryText,
-        &palette.mutedText, &palette.panelBg, &palette.panelHoverBg, &palette.toggleOnBg,
+        &palette.mutedText, &palette.iconDefault, &palette.iconHover,
+        &palette.panelBg, &palette.panelHoverBg, &palette.toggleOnBg,
         &palette.toggleOffBg, &palette.chipText, &palette.dangerText, &palette.dangerSoftBg,
         &palette.panelBorder, &palette.panelHoverBorder, &palette.panelInnerHighlight,
         &palette.divider, &palette.hoverBg, &palette.pressBg, &palette.chipBg, &palette.chipHoverBg,

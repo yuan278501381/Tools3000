@@ -10450,6 +10450,50 @@ TEST(PasteQueueEngineTest, EnqueueConsumeLoopSkipMoveSplitAndGuardrails) {
     EXPECT_FALSE(ClipboardManager::instance().handlePasteQueueLowLevelKey(injectedKey, WM_KEYDOWN));
 }
 
+TEST(PasteQueueEngineTest, RecordingCoalescesRapidSameHistoryId) {
+    using tools3000::clipboard::PasteQueueEngine;
+    using tools3000::clipboard::PasteQueueItem;
+
+    PasteQueueEngine engine;
+    ASSERT_TRUE(engine.startRecording(true));
+
+    // 1. 录制态下，上游划词清洗工具 650ms 内二次回写并被剪贴板内核合并为同一 historyId 时，
+    //    队列必须就地更新队尾预览而非重复追加第二条记录
+    PasteQueueItem rawItem{};
+    rawItem.historyId = 77;
+    rawItem.kind = "text";
+    rawItem.preview = "QWjj   ";
+    EXPECT_TRUE(engine.appendItem(rawItem));
+
+    PasteQueueItem cleanedItem{};
+    cleanedItem.historyId = 77;
+    cleanedItem.kind = "text";
+    cleanedItem.preview = "QWjj";
+    EXPECT_TRUE(engine.appendItem(cleanedItem));
+
+    auto snap = engine.snapshot();
+    ASSERT_EQ(snap.items.size(), 1u);
+    EXPECT_EQ(snap.items[0].historyId, 77u);
+    EXPECT_EQ(snap.items[0].preview, "QWjj");
+
+    // 2. 录制态下不同 historyId 依然正常顺序追加
+    PasteQueueItem otherItem{};
+    otherItem.historyId = 88;
+    otherItem.kind = "text";
+    otherItem.preview = "Second entry";
+    EXPECT_TRUE(engine.appendItem(otherItem));
+    EXPECT_EQ(engine.snapshot().items.size(), 2u);
+
+    // 3. 退出录制态后，手工显式添加同一 historyId 仍允许自由重复入队
+    engine.stopRecording();
+    PasteQueueItem manualDup{};
+    manualDup.historyId = 88;
+    manualDup.kind = "text";
+    manualDup.preview = "Second entry";
+    EXPECT_TRUE(engine.appendItem(manualDup));
+    EXPECT_EQ(engine.snapshot().items.size(), 3u);
+}
+
 TEST(PasteQueueOverlayTest, InteractiveStyleNeverTransparentAndHitTestContract) {
     using tools3000::clipboard::PasteQueueItem;
     using tools3000::clipboard::PasteQueueSnapshot;

@@ -66,12 +66,23 @@ public:
     // 初始化快照数据库路径 (默认 %APPDATA%\Tools3000\Tools3000.db)
     void init(const std::wstring& customDbPath = L"");
 
-    // 保存所有卷的索引快照至 Tools3000.db
+    // 保存所有卷的索引快照至 Tools3000.db（整库 EASYDB03 Compaction，成功后自动清理旧侧车）
     bool saveSnapshot(const std::vector<MftParser*>& parsers);
 
-    // 从 Tools3000.db 加载快照数据至 MftParser 卷列表
+    // 轻量增量落盘至 Tools3000.db.delta (EASYDL01)：仅序列化内存 Delta 记录、被删基线 FRN 与各卷推进后的 lastUsn
+    bool saveDeltaSidecar(const std::vector<MftParser*>& parsers, uint64_t* outWrittenBytes = nullptr);
+
+    // 查询当前磁盘上增量侧车文件体积（不存在返回 0）
+    uint64_t getDeltaSidecarSizeBytes() const noexcept;
+
+    // 删除指定主库对应的增量侧车文件（不含重解析点）
+    static bool removeDeltaSidecar(const std::wstring& dbPath) noexcept;
+
+    // 从 Tools3000.db（及匹配且校验完整的 Tools3000.db.delta）加载快照数据至 MftParser 卷列表
     // 若加载的是旧版 EASYDB02/01 快照，可通过 outNeedsV3Upgrade 通知服务在后台一次性升级为 EASYDB03 零拷贝 mmap 格式
-    bool loadSnapshot(std::vector<MftParser*>& parsers, bool* outNeedsV3Upgrade = nullptr);
+    bool loadSnapshot(std::vector<MftParser*>& parsers,
+                      bool* outNeedsV3Upgrade = nullptr,
+                      bool* outDeltaSidecarLoaded = nullptr);
 
     // 获取数据库文件元数据
     DbStats getStats() const;

@@ -1500,6 +1500,7 @@
   "Click to show or hide · Drag to reorder": "클릭하여 표시 전환 · 드래그하여 정렬",
   "More tools": "도구 더 보기",
   "Customize Toolbar": "도구 모음 사용자 지정",
+  "Customize Toolbar & Shortcuts": "도구 모음 및 단축키 설정",
   "Drop to hide": "놓아서 숨기기",
   "Ellipse": "타원",
   "Eraser": "지우개",
@@ -1691,5 +1692,7 @@
   "Done · Copy & Save": "완료 후 복사 및 저장",
   "Done & Save": "완료 후 저장",
   "Done & Copy": "완료 후 복사",
-  "Done & Close": "완료 후 닫기"
+  "Done & Close": "완료 후 닫기",
+  "Type note...": "텍스트 메모 입력...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Enter 줄바꿈 · Ctrl+Enter 완료 · 스크롤로 크기 조절"
 }

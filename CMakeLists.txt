@@ -284,6 +284,7 @@ set(SERVICE_OBJECT_SOURCES
     src/service/MappedSnapshot.cpp
     src/service/FileIndexStore.cpp
     src/service/MftParser.cpp
+    src/service/MftParserDelta.cpp
     src/service/MftParserQuery.cpp
     src/service/db/RunHistoryManager.cpp
     src/service/db/SearchHistoryManager.cpp
@@ -380,6 +381,7 @@ add_custom_command(
     COMMAND "${RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_clipboard_rs -C metadata=tools3000_clipboard_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}" -C opt-level=3 -C panic=abort "${RUST_CLIPBOARD_SRC}" -o "${RUST_CLIPBOARD_LIB}"
     DEPENDS
         "${RUST_CLIPBOARD_SRC}"
+        "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/dedup.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/model.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/storage.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/store.rs"
@@ -422,6 +424,7 @@ set(UI_OBJECT_SOURCES
     src/ui/SpotlightOverlayInputController.cpp
     src/ui/SpotlightOverlayRenderer.cpp
     src/ui/ScreenAnnotatorOverlay.cpp
+    src/ui/ScreenAnnotatorTextRenderer.cpp
     src/ui/QuickLookPreviewHost.cpp
     src/ui/TodoReminderService.cpp
     src/tray/TrayIcon.cpp
@@ -465,6 +468,7 @@ set(SEARCH_OBJECT_SOURCES
     src/search/BrowserBookmarkIndex.cpp
     src/search/SystemCommandCatalog.cpp
     src/search/InstalledAppIndex.cpp
+    src/search/InstalledAppIndexFusion.cpp
     src/search/EverythingIpcBridge.cpp
 )
 add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
@@ -506,6 +510,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/CaptureRendererToolbar.cpp
     src/capture/PinGroupBarOverlay.cpp
     src/capture/PinWindow.cpp
+    src/capture/PinFoldPreview.cpp
     src/capture/PinWindowInput.cpp
     src/capture/PinWindowOcr.cpp
     src/capture/PinWindowRender.cpp

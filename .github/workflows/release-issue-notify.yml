@@ -1,0 +1,56 @@
+name: Release Fixed-Issue Notifier
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to notify (e.g. v1.7.10)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Simulate without posting comments or adding labels'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: release-issue-notify-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  notify-fixed-issues:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.release.draft && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout notifier scripts and release notes
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            VERSION
+            docs
+            scripts/github
+          sparse-checkout-cone-mode: false
+
+      - name: Notify issues shipped in this release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS=("--run-github-event")
+          if [ -n "$INPUT_TAG" ]; then
+            ARGS+=("--tag" "$INPUT_TAG")
+          fi
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            ARGS+=("--dry-run")
+          fi
+          node scripts/github/release-notifier.mjs "${ARGS[@]}"

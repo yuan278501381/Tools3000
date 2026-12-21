@@ -1500,6 +1500,7 @@
   "Click to show or hide · Drag to reorder": "Nhấp để ẩn/hiện · Kéo để sắp xếp",
   "More tools": "Công cụ khác",
   "Customize Toolbar": "Tùy chỉnh thanh công cụ",
+  "Customize Toolbar & Shortcuts": "Thanh công cụ & Phím tắt",
   "Drop to hide": "Thả để ẩn",
   "Ellipse": "Hình elip",
   "Eraser": "Tẩy",
@@ -1691,5 +1692,7 @@
   "Done · Copy & Save": "Hoàn tất, sao chép và lưu",
   "Done & Save": "Hoàn tất và lưu",
   "Done & Copy": "Hoàn tất và sao chép",
-  "Done & Close": "Hoàn tất và đóng"
+  "Done & Close": "Hoàn tất và đóng",
+  "Type note...": "Nhập ghi chú...",
+  "Enter Newline · Ctrl+Enter Done · Scroll Size": "Enter xuống dòng · Ctrl+Enter xong · Cuộn cỡ chữ"
 }

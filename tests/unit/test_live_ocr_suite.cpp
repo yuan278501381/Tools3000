@@ -28,6 +28,7 @@
 #include "ocr/OcrWorkbenchDocument.h"
 #include "ocr/OcrEngine.h"
 #include "ocr/OcrModelGuidePolicy.h"
+#include "ocr/OcrProbeCache.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/DeepOcrTileDetector.h"
 #include "ocr/OcrWorkerClient.h"

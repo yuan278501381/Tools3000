@@ -1,5 +1,6 @@
 #include "capture/CaptureInputInternal.h"
 #include "capture/CaptureBindings.h"
+#include "capture/CaptureToolbarConfig.h"
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/CaptureToolbarCustomizer.h"
 #include "capture/CaptureInteractionPolicy.h"
@@ -12,6 +13,7 @@ using namespace input_detail;
 bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
     auto& panel = m_state->toolbarCustomizer;
     if (!panel.more && !release && isPointInsideRectF(point,panel.editRect)) {
+        (void)markCaptureToolbarShortcutsHintSeen();
         auto a = panel.anchorRect;
         RECT anchor{LONG(a.left),LONG(a.top),LONG(a.right),LONG(a.bottom)};
         MapWindowPoints(m_hwnd,nullptr,reinterpret_cast<POINT*>(&anchor),2);

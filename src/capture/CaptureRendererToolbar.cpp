@@ -106,8 +106,8 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
     const auto pal = FloatingGlassBar::resolveThemePalette();
     const bool isDark = pal.isDark;
 
-    // Preserve the hit targets while keeping the visible corners compact.
-    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.primaryToolbarRect, 10.0f * scale, isDark, scale);
+    // 现代微晶毛玻璃主工具栏（12px 柔润圆角 + 真实背景折射 + 顶部微光内棱）
+    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.primaryToolbarRect, 12.0f * scale, isDark, scale);
 
     // 1b. 绘制主工具栏左侧 2x3 六点拖拽手柄 (PixPin 风格自由拖拽握把)
     if (state.toolbarGripRect.right > state.toolbarGripRect.left &&
@@ -140,7 +140,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
 
     const bool showProperties = !state.toolbarCustomizer.visible && !state.secondaryToolbarButtons.empty();
     if (showProperties) {
-        FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.secondaryToolbarRect, 10.0f * scale, isDark, scale);
+        FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.secondaryToolbarRect, 11.5f * scale, isDark, scale);
     }
 
     ComPtr<ID2D1SolidColorBrush> buttonBrush;
@@ -148,6 +148,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
     ComPtr<ID2D1SolidColorBrush> dangerHoverBrush;
     ComPtr<ID2D1SolidColorBrush> hoverBrush;
     ComPtr<ID2D1SolidColorBrush> iconBrush;
+    ComPtr<ID2D1SolidColorBrush> iconHoverBrush;
     ComPtr<ID2D1SolidColorBrush> disabledIconBrush;
     ComPtr<ID2D1SolidColorBrush> activeIconBrush;
     ComPtr<ID2D1SolidColorBrush> confirmIconBrush;
@@ -167,7 +168,9 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
     m_renderTarget->CreateSolidColorBrush(pal.dangerSoftBg, dangerHoverBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.dangerText, dangerIconBrush.GetAddressOf());
 
-    m_renderTarget->CreateSolidColorBrush(pal.primaryText, iconBrush.GetAddressOf());
+    // 常态图标使用柔和石墨/月光银灰告别 18:1 生硬纯黑，悬停瞬间提纯聚焦
+    m_renderTarget->CreateSolidColorBrush(pal.iconDefault, iconBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.iconHover, iconHoverBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f)
                : D2D1::ColorF(30.0f / 255.0f, 41.0f / 255.0f, 59.0f / 255.0f, 0.28f),
@@ -432,7 +435,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                              state.currentCursor.x >= button.rect.left && state.currentCursor.x <= button.rect.right &&
                              state.currentCursor.y >= button.rect.top  && state.currentCursor.y <= button.rect.bottom;
 
-            const float btnRadius = (button.isSecondary ? 5.5f : 6.5f) * scale;
+            const float btnRadius = (button.isSecondary ? 6.5f : 7.5f) * scale;
             auto rounded = D2D1::RoundedRect(button.rect, btnRadius, btnRadius);
 
             if (isColor) {
@@ -549,36 +552,40 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                             m_renderTarget->FillRoundedRectangle(indPill, segGlowBar.Get());
                         }
                     } else {
-                        // 克制瑞士精密选中胶囊（柔和主题色底托 + 细腻品牌描边，去除喧宾夺主的底部灯条）
-                        ID2D1Brush* keyFill = button.isSecondary ? static_cast<ID2D1Brush*>(secondaryActiveBrush.Get())
-                                                                 : static_cast<ID2D1Brush*>(activeBrush.Get());
-                        if (keyFill) {
-                            if (isSplitMicHalf) {
+                        // 现代微晶选中胶囊（柔和品牌微底 + 细腻微晶描边）
+                        if (isSplitMicHalf) {
+                            ID2D1Brush* keyFill = button.isSecondary ? static_cast<ID2D1Brush*>(secondaryActiveBrush.Get())
+                                                                     : static_cast<ID2D1Brush*>(activeBrush.Get());
+                            if (keyFill) {
                                 const D2D1_RECT_F unionRc = isSplitMicLeft
                                     ? D2D1::RectF(button.rect.left, button.rect.top, button.rect.right + btnRadius + 2.0f * scale, button.rect.bottom)
                                     : D2D1::RectF(button.rect.left - btnRadius - 2.0f * scale, button.rect.top, button.rect.right, button.rect.bottom);
                                 m_renderTarget->PushAxisAlignedClip(button.rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                                 m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(unionRc, btnRadius, btnRadius), keyFill);
                                 m_renderTarget->PopAxisAlignedClip();
-                            } else {
-                                m_renderTarget->FillRoundedRectangle(rounded, keyFill);
                             }
+                        } else {
+                            FloatingGlassBar::drawButtonPill(
+                                m_renderTarget.Get(), button.rect, btnRadius, isHovered, true, false, false, 1.0f, isDark);
                         }
                     }
                 } else {
-                    auto* fillBrush = (isDanger && isHovered) ? dangerHoverBrush.Get()
-                                    : isHovered ? hoverBrush.Get()
-                                    : buttonBrush.Get();
-                    if (fillBrush) {
-                        if (isSplitMicHalf) {
-                            const D2D1_RECT_F unionRc = isSplitMicLeft
-                                ? D2D1::RectF(button.rect.left, button.rect.top, button.rect.right + btnRadius + 2.0f * scale, button.rect.bottom)
-                                : D2D1::RectF(button.rect.left - btnRadius - 2.0f * scale, button.rect.top, button.rect.right, button.rect.bottom);
-                            m_renderTarget->PushAxisAlignedClip(button.rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(unionRc, btnRadius, btnRadius), fillBrush);
-                            m_renderTarget->PopAxisAlignedClip();
-                        } else {
-                            m_renderTarget->FillRoundedRectangle(rounded, fillBrush);
+                    if (isDanger && isHovered) {
+                        FloatingGlassBar::drawButtonPill(
+                            m_renderTarget.Get(), button.rect, btnRadius, true, false, true, false, 1.0f, isDark);
+                    } else {
+                        auto* fillBrush = isHovered ? hoverBrush.Get() : buttonBrush.Get();
+                        if (fillBrush) {
+                            if (isSplitMicHalf) {
+                                const D2D1_RECT_F unionRc = isSplitMicLeft
+                                    ? D2D1::RectF(button.rect.left, button.rect.top, button.rect.right + btnRadius + 2.0f * scale, button.rect.bottom)
+                                    : D2D1::RectF(button.rect.left - btnRadius - 2.0f * scale, button.rect.top, button.rect.right, button.rect.bottom);
+                                m_renderTarget->PushAxisAlignedClip(button.rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(unionRc, btnRadius, btnRadius), fillBrush);
+                                m_renderTarget->PopAxisAlignedClip();
+                            } else {
+                                m_renderTarget->FillRoundedRectangle(rounded, fillBrush);
+                            }
                         }
                     }
                 }
@@ -597,12 +604,17 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                                        : isConfirm ? confirmIconBrush.Get()
                                        : (isActiveTool && !isCheckboxItem) ? activeIconBrush.Get()
                                        : (isDanger && isHovered) ? dangerIconBrush.Get()
+                                       : (isHovered && iconHoverBrush) ? iconHoverBrush.Get()
                                        : iconBrush.Get();
                 ToolbarButton renderBtn = button;
                 if (renderBtn.command == ToolbarCommand::ChooseCustomColor) {
                     renderBtn.color = state.resolveActivePaletteColor(renderBtn.tool);
                 }
                 drawVectorButtonIcon(renderBtn, renderBtn.rect, currentIconBrush, scale);
+                if (button.command == ToolbarCommand::ToggleToolbarCustomizer) {
+                    renderMoreToolsButtonDiscoveryDot(
+                        m_renderTarget.Get(), button.rect, scale, isDark, isActiveTool, isHovered);
+                }
             }
 
             // 如果带有下拉指示器：主工具栏正方形图标按钮采用右下角微斜切角标；二级胶囊采用右侧 V 型折角箭头
@@ -642,14 +654,15 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
     if (showProperties) {
         drawButtonGroup(state.secondaryToolbarButtons);
     }
-    if (!state.selectionSideButtons.empty()) {
+    // 自定义弹窗展开时优雅暂隐选区右侧快捷竖条，彻底消除两者视觉重叠打架
+    if (!state.selectionSideButtons.empty() && !state.toolbarCustomizer.visible) {
         auto sidePanel = state.selectionSideRect;
-        const float pad = 3.f * scale;
+        const float pad = 3.5f * scale;
         sidePanel.left -= pad;
         sidePanel.right += pad;
         sidePanel.top -= pad;
         sidePanel.bottom += pad;
-        FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), sidePanel, 9.f * scale, isDark, scale);
+        FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), sidePanel, 11.f * scale, isDark, scale);
         for (const auto& sbtn : state.selectionSideButtons) {
             const float cxBtn = (sbtn.rect.left + sbtn.rect.right) * 0.5f;
             const float cyBtn = (sbtn.rect.top + sbtn.rect.bottom) * 0.5f;
@@ -668,10 +681,16 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                 isActive = state.hasSavedSelectionBeforeInvert;
             }
 
-            auto* bg = isActive ? activeBrush.Get() : isHovered ? hoverBrush.Get() : nullptr;
-            if (bg) m_renderTarget->FillRoundedRectangle(
-                D2D1::RoundedRect(sbtn.rect, 7.0f * scale, 7.0f * scale), bg);
-            auto* ink = isActive ? activeIconBrush.Get() : iconBrush.Get();
+            if (isActive) {
+                FloatingGlassBar::drawButtonPill(
+                    m_renderTarget.Get(), sbtn.rect, 7.5f * scale, isHovered, true, false, false, 1.0f, isDark);
+            } else if (isHovered && hoverBrush) {
+                m_renderTarget->FillRoundedRectangle(
+                    D2D1::RoundedRect(sbtn.rect, 7.5f * scale, 7.5f * scale), hoverBrush.Get());
+            }
+            auto* ink = isActive ? activeIconBrush.Get()
+                      : (isHovered && iconHoverBrush) ? iconHoverBrush.Get()
+                      : iconBrush.Get();
             if (ink) drawVectorButtonIcon(sbtn, sbtn.rect, ink, scale);
         }
     }
@@ -1414,12 +1433,13 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
     const float popY = popRect.top;
     state.sliderPopup.popupRect = popRect;
 
-    // 1. 动态主题微晶浮岛
+    // 1. 动态主题微晶浮岛（12px 柔润圆角，对齐主工具栏家族视觉）
     const auto pal = FloatingGlassBar::resolveThemePalette();
-    drawGlassPanel(popRect, 10.0f * scale, false);
+    drawGlassPanel(popRect, 12.0f * scale, false);
 
-    ComPtr<ID2D1SolidColorBrush> titleBrush, badgeBg, badgeText, trackBg, trackFill, thumbBg, thumbBorder, thumbGlow, hintBrush;
+    ComPtr<ID2D1SolidColorBrush> titleBrush, sliderIconBrush, badgeBg, badgeText, trackBg, trackFill, thumbBg, thumbBorder, thumbGlow, hintBrush;
     m_renderTarget->CreateSolidColorBrush(pal.primaryText, titleBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.iconDefault, sliderIconBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.accentSoftBg, badgeBg.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.accentText, badgeText.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(
@@ -1453,7 +1473,8 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
             iconCx - iconBoxSz * 0.5f, iconCy - iconBoxSz * 0.5f,
             iconCx + iconBoxSz * 0.5f, iconCy + iconBoxSz * 0.5f);
         CaptureVectorIcons::renderIcon(
-            m_renderTarget.Get(), m_d2dFactory.Get(), popupIcon, popupIconBox, titleBrush.Get(), scale);
+            m_renderTarget.Get(), m_d2dFactory.Get(), popupIcon, popupIconBox,
+            sliderIconBrush ? sliderIconBrush.Get() : titleBrush.Get(), scale);
     }
     if (m_infoTextFormat && titleBrush) {
         const float titleLeft = popX + 27.0f * scale;
@@ -1972,8 +1993,8 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
 
     state.dropdownMenu.menuRect = D2D1::RectF(menuX, menuY, menuX + menuW, menuY + menuH);
 
-    // 2. 绘制微晶玻璃浮岛底板
-    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.menuRect, 8.0f * scale, isDark);
+    // 2. 绘制微晶玻璃浮岛底板（11px 柔润圆角，与主工具栏和样式面板统一）
+    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.menuRect, 11.0f * scale, isDark, scale);
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> textBrush, hintBrush, checkBrush;
     m_renderTarget->CreateSolidColorBrush(
@@ -2168,7 +2189,7 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
                 (std::max)(minMenuY, vp.bottom - childH - edgePad));
             state.dropdownMenu.childMenuRect = D2D1::RectF(childX, childY, childX + childW, childY + childH);
 
-            FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.childMenuRect, 9.0f * scale, isDark);
+            FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.childMenuRect, 11.0f * scale, isDark, scale);
 
             float cyChild = childY + padY;
             for (size_t c = 0; c < parent.childItems.size(); ++c) {
@@ -2222,14 +2243,10 @@ void CaptureRenderer::drawStylePopover(CaptureState& state) {
         ? state.activeElement->isCurvedText
         : state.currentCurvedTextMode;
 
-    // 1. 微晶玻璃浮岛面板底板
-    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pop.popupRect, 12.f * scale, isDark, scale);
+    // 1. 真正透光的微晶毛玻璃浮岛面板底板（移除原先覆盖毛玻璃的 100% 实心底涂）
+    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pop.popupRect, 13.f * scale, isDark, scale);
     auto paper = pal.panelBg;
     paper.a = 1.f;
-    ComPtr<ID2D1SolidColorBrush> surface;
-    m_renderTarget->CreateSolidColorBrush(paper, &surface);
-    if (surface) m_renderTarget->FillRoundedRectangle(
-        D2D1::RoundedRect(pop.popupRect, 12.f * scale, 12.f * scale), surface.Get());
 
     ComPtr<ID2D1SolidColorBrush> titleBrush, mutedBrush, sepBrush, pillBgBrush, pillRimBrush;
     ComPtr<ID2D1SolidColorBrush> activeBgBrush, activeRimBrush, activeTextBrush, hoverBgBrush;
