@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{json, Value};
 use tools3000_ipc_client::{
     parse_host_pipe_args, register_target_handler, start_duplex_pipe_session, HostEnvelope,
-    PipeSessionHandle,
+    PipeSessionHandle, TargetHandlerFn,
 };
 
 use crate::window_shell::GpuiHostDiagnostics;
@@ -479,8 +479,10 @@ pub fn try_connect_parent_pipe(diag: &GpuiHostDiagnostics) -> bool {
         return false;
     };
 
+    // 复用同一份共享 Arc 注册全部路由目标，与信封总线按指针去重形成双保险，杜绝 8 倍广播风暴
+    let handler: TargetHandlerFn = Arc::new(handle_envelope);
     for target in HOST_PIPE_TARGETS {
-        register_target_handler(*target, Arc::new(handle_envelope));
+        register_target_handler(*target, Arc::clone(&handler));
     }
 
     let hello = json!({

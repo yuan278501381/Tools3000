@@ -276,6 +276,13 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             if (button.command == ToolbarCommand::ToggleBeautyShell) {
                 isActiveTool = state.beautyShell.enabled;
             }
+            if (button.command == ToolbarCommand::ToggleCaptureWatermark) {
+                isActiveTool = tools3000::core::ConfigManager::instance().get<bool>("/capture/watermark/enabled", false);
+            }
+            if (button.command == ToolbarCommand::ScrollCapture &&
+                state.dropdownMenu.type == DropdownType::ScrollCaptureMode) {
+                isActiveTool = true;
+            }
             if (button.command == ToolbarCommand::SideCycleAspectRatio) {
                 isActiveTool = (state.aspectRatio != AspectRatioPreset::Free);
             }
@@ -1540,19 +1547,21 @@ void getBeautyColors(BeautyBackgroundType type, D2D1_COLOR_F& c1, D2D1_COLOR_F& 
 
 bool samplePreviewTopEdgeDark(const CaptureState& state, const D2D1_RECT_F& rect, D2D1_COLOR_F& outEdgeRgb) {
     outEdgeRgb = D2D1::ColorF(242.0f / 255.0f, 244.0f / 255.0f, 246.0f / 255.0f, 1.0f);
-    if (state.frozenScreen.empty() || state.frozenScreen.channels() < 3) {
+    const cv::Mat& base = state.activeBaseImage();
+    if (base.empty() || base.channels() < 3) {
         return false;
     }
-    const int x0 = std::clamp(static_cast<int>(std::floor(rect.left)), 0, state.frozenScreen.cols - 1);
-    const int x1 = std::clamp(static_cast<int>(std::ceil(rect.right)), x0 + 1, state.frozenScreen.cols);
-    const int y0 = std::clamp(static_cast<int>(std::floor(rect.top)), 0, state.frozenScreen.rows - 1);
-    const int y1 = std::clamp(y0 + 6, y0 + 1, state.frozenScreen.rows);
+    const POINT org = state.activeBaseOrigin();
+    const int x0 = std::clamp<int>(static_cast<int>(std::floor(rect.left)) - static_cast<int>(org.x), 0, base.cols - 1);
+    const int x1 = std::clamp<int>(static_cast<int>(std::ceil(rect.right)) - static_cast<int>(org.x), x0 + 1, base.cols);
+    const int y0 = std::clamp<int>(static_cast<int>(std::floor(rect.top)) - static_cast<int>(org.y), 0, base.rows - 1);
+    const int y1 = std::clamp<int>(y0 + 6, y0 + 1, base.rows);
     const int stepX = (std::max)(1, (x1 - x0) / 48);
     double sumB = 0.0, sumG = 0.0, sumR = 0.0;
     size_t count = 0;
-    const int ch = state.frozenScreen.channels();
+    const int ch = base.channels();
     for (int y = y0; y < y1; ++y) {
-        const uint8_t* row = state.frozenScreen.ptr<uint8_t>(y);
+        const uint8_t* row = base.ptr<uint8_t>(y);
         for (int x = x0; x < x1; x += stepX) {
             sumB += row[x * ch + 0];
             sumG += row[x * ch + 1];
@@ -1579,19 +1588,25 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
     const bool isMacWindow = (state.beautyShell.style == BeautyShellStyle::MacOsWindow);
 
     auto drawCapturedBitmapContent = [&]() {
+        const float ox = state.modelessPinEdit ? static_cast<float>(state.pinEditOrigin.x) : 0.0f;
+        const float oy = state.modelessPinEdit ? static_cast<float>(state.pinEditOrigin.y) : 0.0f;
         if (m_screenBitmap) {
             const auto bmpSz = m_screenBitmap->GetSize();
             const auto rtSz = m_renderTarget->GetSize();
-            const D2D1_RECT_F dstR = state.isLongImageMode()
-                ? D2D1::RectF(0.0f, 0.0f, bmpSz.width, bmpSz.height)
-                : D2D1::RectF(0.0f, 0.0f, rtSz.width, rtSz.height);
+            const D2D1_RECT_F dstR = state.modelessPinEdit
+                ? D2D1::RectF(ox, oy, ox + bmpSz.width, oy + bmpSz.height)
+                : (state.isLongImageMode()
+                    ? D2D1::RectF(0.0f, 0.0f, bmpSz.width, bmpSz.height)
+                    : D2D1::RectF(0.0f, 0.0f, rtSz.width, rtSz.height));
             m_renderTarget->DrawBitmap(m_screenBitmap.Get(), dstR);
         } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
             const D2D1_RECT_F fullSrcRect = D2D1::RectF(
                 0.0f, 0.0f, static_cast<float>(m_screenTilesW), static_cast<float>(m_screenTilesH));
-            const D2D1_RECT_F fullDstRect = state.isLongImageMode()
-                ? fullSrcRect
-                : D2D1::RectF(0.0f, 0.0f, m_renderTarget->GetSize().width, m_renderTarget->GetSize().height);
+            const D2D1_RECT_F fullDstRect = state.modelessPinEdit
+                ? D2D1::RectF(ox, oy, ox + static_cast<float>(m_screenTilesW), oy + static_cast<float>(m_screenTilesH))
+                : (state.isLongImageMode()
+                    ? fullSrcRect
+                    : D2D1::RectF(0.0f, 0.0f, m_renderTarget->GetSize().width, m_renderTarget->GetSize().height));
             drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
                             fullDstRect, fullSrcRect, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }

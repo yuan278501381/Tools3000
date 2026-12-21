@@ -26,26 +26,53 @@ public:
         m_absolutePrefixes.clear();
         m_relativePathPatterns.clear();
         m_singleSegmentPatterns.clear();
+        m_fileExtensionSuffixes.clear();
+        m_fileWildcardPatterns.clear();
+        m_exactFileNames.clear();
 
         for (const auto& raw : rawPatterns) {
             std::wstring norm = normalizePattern(raw);
             if (norm.empty()) continue;
 
+            // 显式 `file:` 前缀：专用于仅匹配文件名的规则（不误剪目录）
+            bool fileOnly = false;
+            if (norm.size() > 5 && norm.starts_with(L"file:")) {
+                fileOnly = true;
+                norm.erase(0, 5);
+                while (!norm.empty() && std::iswspace(norm.front())) norm.erase(norm.begin());
+                if (norm.empty()) continue;
+            }
+
             const bool hasColon = norm.find(L':') != std::wstring::npos;
             const bool hasSlash = norm.find(L'\\') != std::wstring::npos;
+            const bool hasWildcard = norm.find(L'*') != std::wstring::npos ||
+                                     norm.find(L'?') != std::wstring::npos;
 
-            if (hasColon && norm.size() >= 2 && norm[1] == L':') {
+            if (!fileOnly && hasColon && norm.size() >= 2 && norm[1] == L':') {
                 // 绝对盘符路径（例如 `d:\movies` 或 `d:\`）
                 if (norm.size() == 2) {
                     norm.push_back(L'\\');
                 }
                 appendUnique(m_absolutePrefixes, std::move(norm));
-            } else if (hasSlash) {
+            } else if (!fileOnly && hasSlash) {
                 // 多段相对路径（去除首尾反斜杠后统一以边界方式匹配）
                 while (!norm.empty() && norm.front() == L'\\') norm.erase(norm.begin());
                 while (!norm.empty() && norm.back() == L'\\') norm.pop_back();
                 if (!norm.empty()) {
                     appendUnique(m_relativePathPatterns, std::move(norm));
+                }
+            } else if (hasWildcard) {
+                // 文件扩展名快路径：`*.tmp` / `*.d.ts`（首部 `*.` 且后续无通配符与路径分隔符）
+                if (!hasSlash && norm.size() >= 3 && norm[0] == L'*' && norm[1] == L'.' &&
+                    norm.find(L'*', 2) == std::wstring::npos &&
+                    norm.find(L'?', 2) == std::wstring::npos) {
+                    appendUnique(m_fileExtensionSuffixes, norm.substr(1));  // 存 `.tmp`
+                } else if (!hasSlash) {
+                    appendUnique(m_fileWildcardPatterns, std::move(norm));
+                }
+            } else if (fileOnly) {
+                if (!hasSlash) {
+                    appendUnique(m_exactFileNames, std::move(norm));
                 }
             } else {
                 appendUnique(m_singleSegmentPatterns, std::move(norm));
@@ -56,7 +83,10 @@ public:
     bool empty() const noexcept {
         return m_absolutePrefixes.empty() &&
                m_relativePathPatterns.empty() &&
-               m_singleSegmentPatterns.empty();
+               m_singleSegmentPatterns.empty() &&
+               m_fileExtensionSuffixes.empty() &&
+               m_fileWildcardPatterns.empty() &&
+               m_exactFileNames.empty();
     }
 
     bool hasOnlySingleSegmentPatterns() const noexcept {
@@ -69,8 +99,10 @@ public:
 
     /// 检查给定目录或文件完整路径（已小写且反斜杠分隔，如 `d:\movies\a.mp4` 或 `d:\movies`）是否被任一规则排除。
     /// `checkSingleSegmentInPath` 为 true 时也会检查路径内是否包含单段规则（适用于目录剪枝缓存）。
+    /// `isDirectory` 为 true 时不应用仅针对文件的扩展名/文件名通配符规则，避免误剪目录。
     bool matchesNormalizedFullPath(std::wstring_view lowerFullPath,
-                                   bool checkSingleSegmentInPath = true) const noexcept {
+                                   bool checkSingleSegmentInPath = true,
+                                   bool isDirectory = false) const noexcept {
         if (lowerFullPath.empty()) return false;
 
         for (const auto& absPrefix : m_absolutePrefixes) {
@@ -91,18 +123,31 @@ public:
                     return true;
                 }
             }
+            if (!isDirectory && hasFileNameRules()) {
+                const size_t slashPos = lowerFullPath.find_last_of(L'\\');
+                const std::wstring_view leaf = (slashPos == std::wstring_view::npos)
+                    ? lowerFullPath
+                    : lowerFullPath.substr(slashPos + 1);
+                if (matchesFileNameOnly(leaf)) {
+                    return true;
+                }
+            }
         }
 
         return false;
     }
 
-    /// 检查单段文件名或目录名（原始大小写）是否命中单段排除规则
-    bool matchesSingleSegmentName(std::wstring_view rawName) const noexcept {
-        if (m_singleSegmentPatterns.empty() || rawName.empty()) return false;
+    /// 检查单段文件名或目录名（原始大小写）是否命中单段排除规则或文件类型/文件名排除规则
+    bool matchesSingleSegmentName(std::wstring_view rawName,
+                                  bool isDirectory = false) const noexcept {
+        if (rawName.empty()) return false;
         for (const auto& segPat : m_singleSegmentPatterns) {
             if (containsCaseInsensitive(rawName, segPat)) {
                 return true;
             }
+        }
+        if (!isDirectory && hasFileNameRules()) {
+            return matchesFileNameOnly(rawName);
         }
         return false;
     }
@@ -204,9 +249,91 @@ private:
         return false;
     }
 
+    bool hasFileNameRules() const noexcept {
+        return !m_fileExtensionSuffixes.empty() ||
+               !m_fileWildcardPatterns.empty() ||
+               !m_exactFileNames.empty();
+    }
+
+    static wchar_t foldCharLower(wchar_t ch) noexcept {
+        if (ch >= L'A' && ch <= L'Z') return static_cast<wchar_t>(ch - L'A' + L'a');
+        if (ch >= 0x80 && (ch < 0x2000 || ch > 0x9FFF)) return static_cast<wchar_t>(std::towlower(ch));
+        return ch;
+    }
+
+    static bool equalsCaseInsensitive(std::wstring_view raw,
+                                      std::wstring_view lowerTarget) noexcept {
+        if (raw.size() != lowerTarget.size()) return false;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (foldCharLower(raw[i]) != lowerTarget[i]) return false;
+        }
+        return true;
+    }
+
+    static bool endsWithCaseInsensitive(std::wstring_view raw,
+                                        std::wstring_view lowerSuffix) noexcept {
+        if (lowerSuffix.empty() || raw.size() < lowerSuffix.size()) return false;
+        const size_t offset = raw.size() - lowerSuffix.size();
+        for (size_t i = 0; i < lowerSuffix.size(); ++i) {
+            if (foldCharLower(raw[offset + i]) != lowerSuffix[i]) return false;
+        }
+        return true;
+    }
+
+    /// 零分配 O(N+M) 双指针通配符匹配（支持 `*` 与 `?`，大小写不敏感，防 ReDoS）
+    static bool wildcardMatchCaseInsensitive(std::wstring_view rawText,
+                                             std::wstring_view lowerPattern) noexcept {
+        size_t ti = 0;
+        size_t pi = 0;
+        size_t starIdx = std::wstring_view::npos;
+        size_t matchIdx = 0;
+        while (ti < rawText.size()) {
+            if (pi < lowerPattern.size() &&
+                (lowerPattern[pi] == L'?' || foldCharLower(rawText[ti]) == lowerPattern[pi])) {
+                ++ti;
+                ++pi;
+            } else if (pi < lowerPattern.size() && lowerPattern[pi] == L'*') {
+                starIdx = pi++;
+                matchIdx = ti;
+            } else if (starIdx != std::wstring_view::npos) {
+                pi = starIdx + 1;
+                ti = ++matchIdx;
+            } else {
+                return false;
+            }
+        }
+        while (pi < lowerPattern.size() && lowerPattern[pi] == L'*') {
+            ++pi;
+        }
+        return pi == lowerPattern.size();
+    }
+
+    bool matchesFileNameOnly(std::wstring_view rawName) const noexcept {
+        if (rawName.empty()) return false;
+        for (const auto& ext : m_fileExtensionSuffixes) {
+            if (endsWithCaseInsensitive(rawName, ext)) {
+                return true;
+            }
+        }
+        for (const auto& pat : m_fileWildcardPatterns) {
+            if (wildcardMatchCaseInsensitive(rawName, pat)) {
+                return true;
+            }
+        }
+        for (const auto& exact : m_exactFileNames) {
+            if (equalsCaseInsensitive(rawName, exact)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     std::vector<std::wstring> m_absolutePrefixes;
     std::vector<std::wstring> m_relativePathPatterns;
     std::vector<std::wstring> m_singleSegmentPatterns;
+    std::vector<std::wstring> m_fileExtensionSuffixes;
+    std::vector<std::wstring> m_fileWildcardPatterns;
+    std::vector<std::wstring> m_exactFileNames;
 };
 
 }  // namespace tools3000::service

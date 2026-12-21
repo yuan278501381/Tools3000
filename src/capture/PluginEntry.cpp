@@ -26,17 +26,21 @@
 #include "capture/RecordingIndicator.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "capture/StudioPreviewWindow.h"
+#include "capture/CollageEditorWindow.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/PinWindow.h"
 #include "capture/PinContextMenu.h"
+#include "capture/PinNotePopup.h"
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/PinBorderChromeWindow.h"
+#include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinImageContextMenu.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
 #include "capture/OcrPresentationCoordinator.h"
 #include "capture/CaptureRegionHistory.h"
+#include "capture/CaptureBindings.h"
 #include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/CaptureToolbarConfig.h"
 #include "capture/TextReplaceEngine.h"
@@ -140,6 +144,12 @@ CaptureOptions configuredCaptureOptions() {
     options.showShortcutHints = config.get<bool>("/capture/showShortcutHints", true);
     options.autoBypassFullscreen = config.get<bool>("/capture/autoBypassFullscreen", true);
     options.filenameTemplate = config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}");
+    options.afterSelectionAction = config.get<std::string>("/capture/afterSelectionAction", "toolbar");
+    if (options.afterSelectionAction != "toolbar" &&
+        options.afterSelectionAction != "copy" &&
+        options.afterSelectionAction != "pin") {
+        options.afterSelectionAction = "toolbar";
+    }
     options.captureDelaySeconds = std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10);
     // 留空 savePath，交由 ScreenCapture::generateSavePath 在冻屏采集到真实来源应用与窗口标题后按 filenameTemplate 动态求值并读取 saveDirectory
     options.savePath.clear();
@@ -1477,18 +1487,20 @@ public:
                 key == "/capture/pinShowBorder" ||
                 key == "/capture/pinShowShadow" ||
                 key == "/capture/pinBorderStyle" ||
+                key == "/capture/pinGroupBarMode" ||
                 key == "/capture/pinToolbarShowAnnotate" ||
                 key == "/capture/pinToolbarShowOcr" ||
                 key == "/capture/pinToolbarShowTranslate" ||
                 key == "/capture/pinInteractionMode") {
-                if (key == "*" || key == "/capture/pinShowShadow") {
-                    PinWindow::setGlobalShowShadow(
-                        tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
-                }
+                const bool syncShadow = (key == "*" || key == "/capture/pinShowShadow");
                 if (key == "*" || key.starts_with("/capture/pinGroups")) {
                     PinGroupPalette::reloadFromConfig();
                 }
-                runOnUiThread([]() {
+                runOnUiThread([syncShadow]() {
+                    if (syncShadow) {
+                        PinWindow::setGlobalShowShadow(
+                            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
+                    }
                     PinWindow::refreshAllVisualsAndGroupBar();
                 });
             }
@@ -1742,6 +1754,18 @@ public:
                 (void)tools3000::capture::ScreenCapture::instance().captureWindow(fg, opts);
             });
         });
+        hotkeys.registerHotkey("Quick Pin Capture", configuredHotkey("Quick Pin Capture", {}), []() {
+            g_ocrPending.store(false);
+            auto opts = configuredCaptureOptionsForHotkey("Quick Pin Capture");
+            opts.afterSelectionAction = "pin";
+            tools3000::capture::ScreenCapture::instance().startCapture(opts);
+        });
+        hotkeys.registerHotkey("Quick Copy Capture", configuredHotkey("Quick Copy Capture", {}), []() {
+            g_ocrPending.store(false);
+            auto opts = configuredCaptureOptionsForHotkey("Quick Copy Capture");
+            opts.afterSelectionAction = "copy";
+            tools3000::capture::ScreenCapture::instance().startCapture(opts);
+        });
         hotkeys.registerHotkey("Record", configuredHotkey("Record", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'R'}), []() {
             toggleRecording(isModifierChordFullscreenAllowedForHotkey("Record"));
         });
@@ -1808,6 +1832,10 @@ public:
                 {"saveDirectory", config.get<std::string>(
                     "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""))},
                 {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
+                {"saveAsFilenameTemplate", config.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}")},
+                {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
+                {"copyColorAutoExit", config.get<bool>("/capture/copyColorAutoExit", true)},
+                {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", true)},
                 {"captureDelaySeconds", std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10)},
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
@@ -1874,6 +1902,8 @@ public:
                 {"persistHistory", config.get<bool>("/capture/persistHistory", true)},
                 {"pinBorderStyle", pinBorderStyleToString(parsePinBorderStyle(
                     config.get<std::string>("/capture/pinBorderStyle", "soft_glow")))},
+                {"pinGroupBarMode", PinGroupBarOverlay::displayModeToString(
+                    PinGroupBarOverlay::loadConfiguredDisplayMode())},
                 {"contextMenuPinImage", PinImageContextMenu::isExplorerContextMenuRegistered()},
                 {"toolbarOrder", tools3000::capture::loadCaptureToolbarOrderFromConfig()},
                 {"toolbarHidden", tools3000::capture::loadCaptureToolbarHiddenFromConfig()},
@@ -2032,14 +2062,16 @@ public:
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
-            // 上游新增：贴图窗口边框样式枚举
+            // 上游新增：贴图窗口边框样式与顶部贴图分组栏显示模式枚举
             static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only"};
+            static const std::unordered_set<std::string> pinGroupBarModes = {"off", "auto_peek", "always"};
+            static const std::unordered_set<std::string> afterSelectionActions = {"toolbar", "copy", "pin"};
             // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
                     "saveToFile", "copyToClipboard", "copyAsDropFile", "includeCursor", "showCrosshair", "autoDetectWindow",
-                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
-                    "watermarkEnabled", "showSizePosition", "showSizeUnit",
+                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "copyColorAutoExit",
+                    "watermarkEnabled", "showSizePosition", "showSizeUnit", "scrollAutoStart",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
                     "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
                 };
@@ -2061,6 +2093,8 @@ public:
                     return {{"success", false}, {"error", "invalid save directory"}};
                 if (key == "filenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
                     return {{"success", false}, {"error", "invalid filenameTemplate"}};
+                if (key == "saveAsFilenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
+                    return {{"success", false}, {"error", "invalid saveAsFilenameTemplate"}};
                 if (key == "captureDelaySeconds" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 10))
                     return {{"success", false}, {"error", "captureDelaySeconds must be between 1 and 10"}};
                 if (key == "beautyShellTheme" && (!value.is_string() || !themes.contains(value.get<std::string>())))
@@ -2085,7 +2119,7 @@ public:
                     return {{"success", false}, {"error", "invalid watermark text"}};
                 if (key == "watermarkScale" && (!value.is_number() || value.get<double>() < 0.30 || value.get<double>() > 3.0))
                     return {{"success", false}, {"error", "invalid watermark scale"}};
-                if (key == "watermarkOpacity" && (!value.is_number() || value.get<double>() < 0.03 || value.get<double>() > 1.0))
+                if (key == "watermarkOpacity" && (!value.is_number() || value.get<double>() < 0.04 || value.get<double>() > 1.0))
                     return {{"success", false}, {"error", "invalid watermark opacity"}};
                 if (key == "sizeUnit" && (!value.is_string() || !sizeUnits.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid size unit"}};
@@ -2101,9 +2135,30 @@ public:
                         return {{"success", false}, {"error", "invalid capture shortcut"}};
                     }
                     bool shortcutValid = false;
-                    (void)normalizeCaptureActionShortcut(value.get_ref<const std::string&>(), shortcutValid);
+                    const auto parsedShortcut = parseCaptureActionShortcut(
+                        value.get_ref<const std::string&>(), &shortcutValid);
                     if (!shortcutValid) {
                         return {{"success", false}, {"error", "invalid capture shortcut: " + key}};
+                    }
+                    const std::string cfgPath = "/capture/" + key;
+                    if (const auto* cmd = bindings::commandByConfigPath(cfgPath)) {
+                        const bool zh = tools3000::core::isUiLanguageChinese();
+                        // 设置页统一经由 CaptureBindings::validate（背后由 ShortcutScopeArbiter 仲裁）：
+                        // 1. 允许设为与全局热键同键（如 F3 贴图，运行期物理隔离）；
+                        // 2. 拦截同作用域内部冲突与录屏常驻热键冲突，终结双入口分裂；
+                        // 3. 保留设置页对画布单键覆盖的温和提示政策（enforceReservedCanvasKeys = false）。
+                        const std::wstring conflictMsg = bindings::validate(
+                            *cmd, parsedShortcut, zh, /*enforceReservedCanvasKeys=*/false);
+                        if (!conflictMsg.empty()) {
+                            return {
+                                {"success", false},
+                                {"error", tools3000::core::WinUtils::wstringToUtf8(conflictMsg)},
+                                {"conflictType", "internal"},
+                                {"conflictWith", tools3000::core::WinUtils::wstringToUtf8(conflictMsg)},
+                                {"hotkeyKey", key},
+                                {"hotkey", parsedShortcut.canonical}
+                            };
+                        }
                     }
                 }
                 if (key == "pinDoubleClickAction" && (!value.is_string() || !pinDoubleClickActions.contains(value.get<std::string>())))
@@ -2114,6 +2169,10 @@ public:
                     return {{"success", false}, {"error", "invalid pinInteractionMode"}};
                 if (key == "pinBorderStyle" && (!value.is_string() || !pinBorderStyles.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinBorderStyle"}};
+                if (key == "pinGroupBarMode" && (!value.is_string() || !pinGroupBarModes.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid pinGroupBarMode"}};
+                if (key == "afterSelectionAction" && (!value.is_string() || !afterSelectionActions.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid afterSelectionAction"}};
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
                     if (!value.is_array() || value.size() > 64) {
                         return {{"success", false}, {"error", "invalid " + key}};
@@ -2127,7 +2186,7 @@ public:
                 if (boolKeys.contains(key) && !value.is_boolean())
                     return {{"success", false}, {"error", key + " must be boolean"}};
                 if (key != "format" && key != "quality" && key != "saveDirectory" &&
-                    key != "filenameTemplate" && key != "captureDelaySeconds" &&
+                    key != "filenameTemplate" && key != "saveAsFilenameTemplate" && key != "captureDelaySeconds" &&
                     key != "beautyShellTheme" && key != "beautyShellStyle" && key != "beautyShellMacTheme" &&
                     key != "beautyShellPadding" && key != "beautyShellRadius" &&
                     key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
@@ -2135,6 +2194,8 @@ public:
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
                     key != "pinInteractionMode" && key != "pinBorderStyle" &&
+                    key != "pinGroupBarMode" &&
+                    key != "afterSelectionAction" &&
                     key != "toolbarOrder" && key != "toolbarHidden" &&
                     !captureActionShortcutKeys.contains(key) &&
                     !boolKeys.contains(key))
@@ -2206,9 +2267,15 @@ public:
             if (saved) {
                 // 截图流程音效开关变更后立即热重载（音效目录缓存也要清空）
                 tools3000::capture::reloadCaptureFeedbackSoundConfig();
-                if (normalizedParams.contains("pinShowShadow")) {
-                    PinWindow::setGlobalShowShadow(normalizedParams.at("pinShowShadow").get<bool>());
-                    runOnUiThread([]() {
+                const bool shadowPatched = normalizedParams.contains("pinShowShadow");
+                const bool pinVisualPatched = shadowPatched || normalizedParams.contains("pinGroupBarMode") ||
+                    normalizedParams.contains("pinShowBorder") || normalizedParams.contains("pinBorderStyle") ||
+                    normalizedParams.contains("pinToolbarShowAnnotate") || normalizedParams.contains("pinToolbarShowOcr") ||
+                    normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinInteractionMode");
+                if (pinVisualPatched) {
+                    const bool showShadow = shadowPatched ? normalizedParams.at("pinShowShadow").get<bool>() : false;
+                    runOnUiThread([shadowPatched, showShadow]() {
+                        if (shadowPatched) PinWindow::setGlobalShowShadow(showShadow);
                         PinWindow::refreshAllVisualsAndGroupBar();
                     });
                 }
@@ -2411,6 +2478,8 @@ public:
                     return {{"success", false}, {"error", "invalid save directory"}};
                 if (key == "filenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
                     return {{"success", false}, {"error", "invalid filenameTemplate"}};
+                if (key == "saveAsFilenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
+                    return {{"success", false}, {"error", "invalid saveAsFilenameTemplate"}};
                 if (key == "captureDelaySeconds" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 10))
                     return {{"success", false}, {"error", "captureDelaySeconds must be between 1 and 10"}};
                 if ((key == "systemAudioDeviceId" || key == "microphoneDeviceId") &&
@@ -2510,7 +2579,7 @@ public:
                     continue;
                 }
                 if (key == "studioWatermarkOpacity") {
-                    if (!value.is_number() || value.get<double>() < 0.03 || value.get<double>() > 1.0)
+                    if (!value.is_number() || value.get<double>() < 0.04 || value.get<double>() > 1.0)
                         return {{"success", false}, {"error", "invalid studioWatermarkOpacity"}};
                     curStudioWm.opacity = std::clamp(static_cast<float>(value.get<double>()), 0.04f, 1.00f);
                     studioWmChanged = true;
@@ -2624,6 +2693,7 @@ public:
                 {"lineBreakMode", loadOcrLineBreakMode(config)},
                 {"resultViewMode", config.get<std::string>("/ocr/resultViewMode", "inplace")},
                 {"inPlaceCanvasStyle", config.get<std::string>("/ocr/inPlaceCanvasStyle", "overlay")},
+                {"rememberResultWindowSize", config.get<bool>("/ocr/rememberResultWindowSize", true)},
                 {"customVlmEnabled", vlmOwn.enabled},
                 {"customVlmBaseUrl", vlmOwn.baseUrl},
                 {"customVlmModel", vlmOwn.model},
@@ -2650,7 +2720,8 @@ public:
             bool touchedCustomVlm = false;
             for (const auto& [key, value] : params.items()) {
                 if (key == "copyResult" || key == "showResultWindow" ||
-                    key == "liveTextOnPin" || key == "pinLiveTextOnCapture") {
+                    key == "liveTextOnPin" || key == "pinLiveTextOnCapture" ||
+                    key == "rememberResultWindowSize") {
                     if (!value.is_boolean())
                         return {{"success", false}, {"error", "invalid boolean OCR setting: " + key}};
                     normalized[key] = value;
@@ -2806,19 +2877,22 @@ public:
                 saved = tools3000::core::ConfigManager::instance().set(
                     "/translate/zhConvertProfile", params["zhConvertProfile"].get<std::string>());
             }
+            const auto reloaded = tools3000::core::translate::TranslationService::instance().loadSettings();
+            const auto serialized = translate_bridge::serializeTranslateSettings(reloaded);
             if (saved) {
-                const auto reloaded = tools3000::core::translate::TranslationService::instance().loadSettings();
                 tools3000::core::EventBus::instance().publish(
                     tools3000::core::TranslateSettingsChangedEvent{
                         reloaded.selectionIconEnabled,
                         reloaded.selectionIconBlacklist,
                         reloaded.tripleSpaceTranslateEnabled});
+                tools3000::core::MessageBridge::instance().pushEvent("translate:settingsChanged", {
+                    {"settings", serialized}
+                });
             }
             return {
                 {"success", saved},
                 {"error", saved ? "" : "failed to persist translation settings"},
-                {"settings", translate_bridge::serializeTranslateSettings(
-                    tools3000::core::translate::TranslationService::instance().loadSettings())}
+                {"settings", serialized}
             };
         });
 
@@ -2842,6 +2916,7 @@ public:
             const std::string sourceLang = params.value("sourceLang", std::string{"auto"});
             const std::string targetLang = params.value("targetLang", std::string{"auto"});
             const std::string promptPreset = params.value("promptPreset", std::string{});
+            const bool recordHistory = params.value("recordHistory", true);
             std::vector<std::string> engines;
             if (params.contains("engines") && params["engines"].is_array()) {
                 for (const auto& e : params["engines"]) {
@@ -2853,6 +2928,7 @@ public:
                 engines = settings.compareEngines;
             }
             const std::string uiLang = tools3000::core::UiI18n::getEffectiveLanguageTag();
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_tr_win");
             const auto multi = TranslationService::instance().translateMultiEngine(
                 text, engines, sourceLang, targetLang, uiLang, promptPreset);
 
@@ -2874,13 +2950,18 @@ public:
                     {"error", item.errorDetail.empty() ? item.errorCode : item.errorDetail}
                 });
             }
-            if (!firstOkText.empty()) {
-                TranslateVault::instance().addHistory(
+            if (recordHistory && !firstOkText.empty()) {
+                const uint64_t historyId = TranslateVault::instance().addHistory(
                     text, firstOkText,
                     multi.detectedSourceLang.empty() ? sourceLang : multi.detectedSourceLang,
                     multi.effectiveTargetLang.empty() ? targetLang : multi.effectiveTargetLang,
                     firstOkProvider,
                     promptPreset.empty() ? settings.promptPreset : promptPreset);
+                if (historyId != 0) {
+                    tools3000::core::MessageBridge::instance().pushEvent("translate:historyChanged", {
+                        {"action", "add"}, {"id", historyId}
+                    });
+                }
             }
             return {
                 {"success", multi.anySuccess},
@@ -2955,6 +3036,11 @@ public:
 
         mb.registerHandler("translate.clearHistory", [](const nlohmann::json&) -> nlohmann::json {
             const bool ok = tools3000::core::translate::TranslateVault::instance().clearHistory();
+            if (ok) {
+                tools3000::core::MessageBridge::instance().pushEvent("translate:historyChanged", {
+                    {"action", "clear"}
+                });
+            }
             return {{"success", ok}};
         });
 
@@ -2990,6 +3076,12 @@ public:
             const bool ok = tools3000::core::translate::TranslateVault::instance().toggleVocab(
                 word, phonetic, translation, note, &saved);
             const auto total = tools3000::core::translate::TranslateVault::instance().listVocab().size();
+            if (ok) {
+                tools3000::core::MessageBridge::instance().pushEvent("translate:vocabChanged", {
+                    {"action", saved ? "add" : "remove"}, {"word", word},
+                    {"saved", saved}, {"count", static_cast<uint64_t>(total)}
+                });
+            }
             return {{"success", ok}, {"saved", saved}, {"count", static_cast<uint64_t>(total)}};
         });
 
@@ -3722,14 +3814,17 @@ public:
                 if (ev.text.empty()) return;
                 const std::wstring textW = tools3000::core::WinUtils::utf8ToWstring(ev.text);
                 if (textW.empty()) return;
-                auto runPin = [textW]() {
-                    if (!tools3000::capture::PinWindow::createFromText(textW)) {
+                auto runPin = [textW, clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8]() {
+                    auto pin = tools3000::capture::PinWindow::createFromText(textW);
+                    if (!pin) {
                         const bool isZh = tools3000::core::isUiLanguageChinese();
                         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                             tools3000::core::trWCstrFor(
                                 isZh,
                                 L"当前文本为空，无法生成桌面贴图",
                                 L"Text is empty and cannot be pinned to screen")});
+                    } else if (clipId > 0 || !hash.empty() || !note.empty()) {
+                        pin->setNoteOrigin(clipId, hash, note, /*broadcastSync=*/false);
                     }
                 };
                 auto& disp = tools3000::core::MainThreadDispatcher::instance();
@@ -3744,7 +3839,8 @@ public:
             [](const tools3000::core::ActionPinImageFileEvent& ev) {
                 if (ev.path.empty()) return;
                 std::thread([path = ev.path, autoOcr = ev.autoOcr, autoTranslate = ev.autoTranslate,
-                             openOcrWorkbench = ev.openOcrWorkbench]() {
+                             openOcrWorkbench = ev.openOcrWorkbench,
+                             clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8]() {
                     try {
                         const auto filePath = std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(path));
                         cv::Mat image;
@@ -3797,13 +3893,16 @@ public:
                             return;
                         }
                         tools3000::core::MainThreadDispatcher::instance().post(
-                            [img = std::move(image), autoOcr, autoTranslate]() {
+                            [img = std::move(image), autoOcr, autoTranslate, clipId, hash, note]() {
                                 POINT pt{};
                                 GetCursorPos(&pt);
                                 POINT spawnPos = tools3000::capture::PinWindow::calculateSmartSpawnPosition(
                                     img.cols, img.rows, &pt);
                                 const auto pin = tools3000::capture::PinWindow::create(img, spawnPos.x, spawnPos.y);
                                 if (pin) {
+                                    if (clipId > 0 || !hash.empty() || !note.empty()) {
+                                        pin->setNoteOrigin(clipId, hash, note, /*broadcastSync=*/false);
+                                    }
                                     if (autoTranslate) {
                                         pin->translateInPlace(false, false);
                                     } else if (autoOcr) {
@@ -3814,6 +3913,15 @@ public:
                     } catch (...) {
                     }
                 }).detach();
+            });
+
+        m_imageNoteSyncSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ImageNoteSyncEvent>(
+            [](const tools3000::core::ImageNoteSyncEvent& ev) {
+                if (ev.origin != "clipboard") return;
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.noteUtf8]() {
+                        tools3000::capture::PinWindow::applySyncedNoteFromClipboard(clipId, hash, note);
+                    });
             });
 
         mb.registerHandler("capture.copyHistoryItem", [](const nlohmann::json& params) -> nlohmann::json {
@@ -3928,6 +4036,81 @@ public:
                     {"barHeight", snap.barHeight},
                     {"dividerX", snap.dividerX},
                     {"buttons", buttons}
+                };
+            });
+        });
+
+        mb.registerHandler("capture.inspectPinNoteState", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            return callOnUiThread([params]() -> nlohmann::json {
+                auto pin = tools3000::capture::PinWindow::latestInstance();
+                if (!pin || !pin->isAlive()) {
+                    return {{"success", false}, {"error", "no active pin window"}};
+                }
+                if (params.value("openEditor", false)) {
+                    pin->openNoteEditor();
+                }
+                if (params.contains("closeCommit") && params["closeCommit"].is_boolean()) {
+                    PinNotePopup::instance().close(params["closeCommit"].get<bool>());
+                }
+                HWND popHwnd = PinNotePopup::instance().popupHwnd();
+                HWND editHwnd = PinNotePopup::instance().editHwnd();
+                HWND fgHwnd = GetForegroundWindow();
+                HWND focusHwnd = GetFocus();
+                HWND barHwnd = FindWindowW(L"Tools3000_PinFloatingBarWindow", nullptr);
+                const bool barVisible = (barHwnd != nullptr && IsWindowVisible(barHwnd) != FALSE);
+                return {
+                    {"success", true},
+                    {"note", pin->noteUtf8()},
+                    {"popupOpen", PinNotePopup::instance().isOpen()},
+                    {"popupHwnd", reinterpret_cast<std::uintptr_t>(popHwnd)},
+                    {"editHwnd", reinterpret_cast<std::uintptr_t>(editHwnd)},
+                    {"fgHwnd", reinterpret_cast<std::uintptr_t>(fgHwnd)},
+                    {"focusHwnd", reinterpret_cast<std::uintptr_t>(focusHwnd)},
+                    {"floatingBarVisible", barVisible}
+                };
+            });
+        });
+
+        mb.registerHandler("capture.scrollCaptureE2eControl", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            return callOnUiThread([params]() -> nlohmann::json {
+                const std::string action = params.value("action", std::string{"state"});
+                auto& sc = ScrollCapture::instance();
+                if (action == "start") {
+                    const std::string modeStr = params.value("mode", std::string{"auto"});
+                    ScrollMode mode = ScrollMode::Auto;
+                    if (modeStr == "manual") mode = ScrollMode::Manual;
+                    else if (modeStr == "horizontal") mode = ScrollMode::Horizontal;
+                    else if (modeStr == "freepan") mode = ScrollMode::FreePan;
+                    RECT rc{};
+                    rc.left = params.value("left", 100);
+                    rc.top = params.value("top", 100);
+                    rc.right = params.value("right", 500);
+                    rc.bottom = params.value("bottom", 400);
+                    ScrollCaptureOptions opts{};
+                    opts.captureRect = rc;
+                    opts.mode = mode;
+                    opts.interactiveHoldAtBottom = true;
+                    opts.isUiHotZone = [](POINT pt) { return ScrollCaptureOverlay::instance().isPointInControlZone(pt); };
+                    ScrollCaptureOverlay::instance().show(rc);
+                    sc.start(opts);
+                    if (!sc.isRunning()) {
+                        ScrollCaptureOverlay::instance().hide();
+                    }
+                } else if (action == "finish") {
+                    sc.requestFinish(ScrollFinishAction::Copy);
+                } else if (action == "cancel") {
+                    sc.requestCancel();
+                }
+                const SIZE dims = sc.stitchedDimensions();
+                return {
+                    {"success", true},
+                    {"running", sc.isRunning()},
+                    {"frameCount", sc.currentFrameCount()},
+                    {"width", dims.cx},
+                    {"height", dims.cy},
+                    {"overlapLost", sc.isOverlapLost()},
+                    {"runtimeState", static_cast<int>(sc.runtimeState())},
+                    {"mode", static_cast<int>(sc.mode())}
                 };
             });
         });
@@ -4299,6 +4482,14 @@ public:
                 if (params.contains("dissolveGroup") && params["dissolveGroup"].is_number_integer()) {
                     affectedCount = tools3000::capture::PinWindow::dissolveGroup(params["dissolveGroup"].get<int>());
                 }
+                if (params.contains("setGroupBarMode") && params["setGroupBarMode"].is_string()) {
+                    const auto mode = tools3000::capture::PinGroupBarOverlay::parseDisplayMode(
+                        params["setGroupBarMode"].get<std::string>());
+                    tools3000::core::ConfigManager::instance().set(
+                        "/capture/pinGroupBarMode",
+                        std::string(tools3000::capture::PinGroupBarOverlay::displayModeToString(mode)));
+                    tools3000::capture::PinWindow::refreshAllVisualsAndGroupBar();
+                }
                 if (params.contains("closeGroup") && params["closeGroup"].is_number_integer()) {
                     affectedCount = tools3000::capture::PinWindow::closeGroup(params["closeGroup"].get<int>());
                 }
@@ -4385,6 +4576,8 @@ public:
                     {"activeFilter", activeFilter},
                     {"allHidden", tools3000::capture::PinWindow::isAllHidden()},
                     {"groupBarVisible", tools3000::capture::PinGroupBarOverlay::instance().isVisible()},
+                    {"groupBarMode", tools3000::capture::PinGroupBarOverlay::displayModeToString(
+                        tools3000::capture::PinGroupBarOverlay::loadConfiguredDisplayMode())},
                     {"latestGroupId", latest ? latest->groupId() : 0},
                     {"latestHwnd", latest ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(latest->hwnd())) : 0ULL},
                     {"autoAssignedGroup", autoAssignedGroup},
@@ -4546,6 +4739,7 @@ public:
 
         auto& hotkeys = tools3000::core::HotkeyManager::instance();
         for (const char* name : {"Screenshot", "Repeat Last Capture", "Delayed Capture", "Quick Fullscreen Capture", "Quick Window Capture",
+                                 "Quick Pin Capture", "Quick Copy Capture",
                                  "Record", "Quick Fullscreen Record", "Record Pause", "Record Snapshot", "OCR", "Pin Toggle",
                                  "Pin Paste", "Pin Undo Close", "Pin Hide All", "Pin Arrange",
                                  "Mute System Audio", "Mute Microphone"}) {
@@ -4559,12 +4753,14 @@ public:
         bus.unsubscribeAndWait(m_themeSubscription);
         bus.unsubscribeAndWait(m_pinImageFileSubId);
         bus.unsubscribeAndWait(m_pinTextSubId);
+        bus.unsubscribeAndWait(m_imageNoteSyncSubId);
         m_screenshotSubscription = 0;
         m_recordingSubscription = 0;
         m_ocrSubscription = 0;
         m_translateCaptureSubscription = 0;
         m_pinImageFileSubId = 0;
         m_pinTextSubId = 0;
+        m_imageNoteSyncSubId = 0;
         if (m_configChangeId != 0) {
             tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeId);
             m_configChangeId = 0;
@@ -4592,6 +4788,7 @@ public:
         tools3000::core::MainThreadDispatcher::instance().drain();
         ScrollCaptureOverlay::instance().hide();
         PinFloatingBarWindow::instance().shutdown();
+        PinNoteCaptionWindow::instance().shutdown();
         PinBorderChromeWindow::instance().shutdown();
         PinContextMenu::instance().shutdown();
         PinGroupBarOverlay::instance().shutdown();
@@ -4601,6 +4798,7 @@ public:
         RecordingIndicator::instance().onMicrophoneMute(nullptr);
         RecordingIndicator::instance().shutdown();
         StudioPreviewWindow::instance().shutdown();
+        CollageEditorWindow::instance().shutdown();
         ShortcutHintOverlay::instance().shutdown();
         tools3000::ocr::OcrResultWindow::instance().cleanup();
         tools3000::ocr::OcrEngine::instance().shutdown();
@@ -4617,6 +4815,7 @@ private:
     tools3000::core::SubscriptionId m_themeSubscription = 0;
     tools3000::core::SubscriptionId m_pinImageFileSubId = 0;
     tools3000::core::SubscriptionId m_pinTextSubId = 0;
+    tools3000::core::SubscriptionId m_imageNoteSyncSubId = 0;
     size_t m_configChangeId = 0;
 };
 

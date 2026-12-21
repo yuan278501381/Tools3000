@@ -50,7 +50,7 @@ use crate::ui_primitives::{
     aluminum_monitor_mockup, compute_monitor_mockup_size, elevated_card, flat_divider,
     format_monitor_aspect_badge, hotkey_recorder_slot, kbd_cap, kbd_combo, kbd_combo_compact,
     micro_tag, pill_shadows, section_heading, segmented_item, segmented_track, t3k_btn_icon,
-    truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CHIP, R_CONTROL,
+    truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 
 /// 窗口管理 14 项全局快捷键元数据（严格 1:1 对齐 WebView2 `HOTKEY_FIELDS` 顺序与归属功能键，2 列排布恰好 7 行均衡）
@@ -2294,6 +2294,7 @@ impl SettingsAppView {
                 if entries.is_empty() {
                     continue;
                 }
+                let group_len = entries.len();
                 let rows: Vec<AnyElement> = entries
                     .iter()
                     .enumerate()
@@ -2302,6 +2303,7 @@ impl SettingsAppView {
                             &wsid,
                             *ai,
                             local_i == 0,
+                            local_i + 1 == group_len,
                             app,
                             saved_workspaces,
                             bound_zone_count,
@@ -2351,6 +2353,7 @@ impl SettingsAppView {
             }
 
             if !minimized_apps.is_empty() {
+                let min_len = minimized_apps.len();
                 let rows: Vec<AnyElement> = minimized_apps
                     .iter()
                     .enumerate()
@@ -2359,6 +2362,7 @@ impl SettingsAppView {
                             &wsid,
                             *ai,
                             local_i == 0,
+                            local_i + 1 == min_len,
                             app,
                             saved_workspaces,
                             bound_zone_count,
@@ -2451,6 +2455,7 @@ impl SettingsAppView {
         wsid: &str,
         ai: usize,
         is_first_in_group: bool,
+        is_last_in_group: bool,
         app: &Value,
         saved_workspaces: &[Value],
         bound_zone_count: usize,
@@ -2541,6 +2546,8 @@ impl SettingsAppView {
             .min_w_0()
             .flex_shrink_0()
             .when(!is_first_in_group, |r| r.border_t_1().border_color(pal.divider))
+            .when(is_first_in_group, |r| r.rounded_t(px(R_CARD - 1.0)))
+            .when(is_last_in_group, |r| r.rounded_b(px(R_CARD - 1.0)))
             .when(is_hovered, |r| r.bg(pal.accent_soft))
             .on_hover(cx.listener(move |this, entered, _, cx| {
                 if *entered {
@@ -2942,6 +2949,7 @@ impl SettingsAppView {
                         .px(px(14.0))
                         .py(px(10.0))
                         .bg(pal.surface_elevated)
+                        .when(is_last_in_group, |el| el.rounded_b(px(R_CARD - 1.0)))
                         .border_t_1()
                         .border_color(pal.divider)
                         .gap(px(9.0))
@@ -3949,6 +3957,7 @@ impl SettingsAppView {
                         .border_t_1()
                         .border_color(pal.divider)
                         .bg(pal.surface_elevated)
+                        .rounded_b(px(R_CARD - 1.0))
                         .items_center()
                         .justify_between()
                         .flex_wrap()
@@ -4284,6 +4293,7 @@ impl SettingsAppView {
                         .border_t_1()
                         .border_color(pal.divider)
                         .bg(pal.surface_elevated)
+                        .rounded_b(px(R_CARD - 1.0))
                         .items_center()
                         .justify_between()
                         .flex_wrap()

@@ -1,0 +1,72 @@
+[workspace]
+resolver = "2"
+members = [
+    "src/cli",
+    "src/clipboard_ui",
+    "src/window_kit",
+    "src/viewer",
+    "src/ui_gpui/gpui_host",
+    "src/ui_shared/design_tokens",
+    "src/ui_shared/ipc_client",
+    "src/ui_shared/settings_model",
+    "src/ui_shared/todo_engine",
+    "src/ui_shared/win32_shell",
+    "src/clipboard/rust_clipboard",
+    "src/keyboard_remapper/rust_engine",
+    "src/service/rust_content",
+]
+
+[workspace.package]
+version = "1.7.13"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Dev / Test 瘦身与加速铁律：
+# 自有业务代码保留精准行号堆栈（line-tables-only），第三方依赖关闭完整 debuginfo，
+# 让 target/debug 体积直降 70%+、单元测试增量链接提速 2x。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# 全仓统一 Release 策略：
+# 统一 panic = "unwind" 以 100% 守护 Tools3000_ClipboardUi.dll 进程内 FFI catch_unwind 与 GPUI 契约，
+# 全部 13 个 crate 100% 共享同一份依赖编译缓存（Slint / windows-rs / serde / resvg 全局只编译 1 份）。
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+strip = "symbols"
+
+[profile.release.package.tools3000_clipboard_rs]
+opt-level = 3
+
+[profile.release.package.tools3000_kbd_remap_rs]
+opt-level = 3
+
+[profile.release.package.tools3000_content_rs]
+opt-level = 3

@@ -17,8 +17,10 @@
 pub mod audio_player;
 pub mod cad_3d_canvas;
 pub mod code_markdown;
+mod helpers;
 pub mod image_canvas;
 pub mod office_pdf;
+pub mod scroll_view;
 pub mod structured_views;
 pub mod types;
 
@@ -29,12 +31,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    div, px, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Image,
+    div, point, px, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Image,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    ParentElement as _, Render, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -51,10 +54,15 @@ use crate::theme_bridge::{
     cached_mono_font_family, find_accent_spec, hex_alpha, GpuiPalette,
 };
 use crate::ui_primitives::{
-    desktop_status_bar, flat_divider, kbd_cap_compact, segmented_item, segmented_track,
-    titlebar_clickable, truncated_text_with_tooltip, R_CHIP, R_CONTROL,
+    desktop_status_bar, flat_divider, segmented_item, segmented_track, titlebar_clickable,
+    truncated_text_with_tooltip, R_CHIP, R_CONTROL,
 };
 use crate::views::quicklook::audio_player::NativeAudioPlayer;
+use crate::views::quicklook::helpers::{
+    build_offline_fallback_payload, compute_quicklook_poll_interval, footer_key_hint, ql_icon_btn,
+    ql_tool_pill, resolve_local_sibling, should_keep_pdf_cached_page, strip_html_tags_readable,
+    QUICKLOOK_POLL_ACTIVE_MS, QUICKLOOK_POLL_HIDDEN_MS,
+};
 use crate::views::quicklook::cad_3d_canvas::{
     build_dxf_canvas_view, build_mesh_3d_canvas_view, DxfViewState, Model3dViewState,
 };
@@ -63,10 +71,15 @@ use crate::views::quicklook::code_markdown::{
     render_markdown_document, CodeLang, MdBlock,
 };
 use crate::views::quicklook::image_canvas::{
-    build_image_stage_view, load_and_transform_image_bg, ImageBgMode, LoadedImageFrame,
+    build_image_stage_view, build_tall_image_scroll_view, load_and_transform_image_bg, ImageBgMode,
+    LoadedImageFrame,
 };
 use crate::views::quicklook::office_pdf::{
     render_pdf_pages_view, render_presentation_view, render_spreadsheet_table_view,
+};
+use crate::views::quicklook::scroll_view::{
+    apply_keyboard_scroll, compute_find_match_scroll_offset_y, is_tall_scroll_image,
+    ql_overlay_scrollbar, ql_scroll_frame, reset_scroll_handle, ScrollNavCommand,
 };
 use crate::views::quicklook::structured_views::{
     render_archive_browser_view, render_audio_player_view, render_binary_inspector_view,
@@ -85,26 +98,6 @@ use crate::window_shell::{
 pub const QUICKLOOK_WINDOW_TITLE: &str = "Tools3000 QuickLook";
 const SEARCH_WINDOW_TITLE_REF: &str = "Tools3000 搜索";
 const QUICKLOOK_HIDE_HEAVY_RELEASE_SECS: u64 = 10;
-const QUICKLOOK_PDF_CACHE_RADIUS: u32 = 2;
-const QUICKLOOK_POLL_ACTIVE_MS: u64 = 16;
-const QUICKLOOK_POLL_IDLE_VISIBLE_MS: u64 = 120;
-const QUICKLOOK_POLL_HIDDEN_MS: u64 = 500;
-
-/// 纯函数：围绕当前激活 PDF 页码计算允许保留的滑窗区间（±2 共 5 页，防百页 PDF 位图无限膨胀）
-fn should_keep_pdf_cached_page(page_idx: u32, active_page: u32) -> bool {
-    page_idx.abs_diff(active_page) <= QUICKLOOK_PDF_CACHE_RADIUS
-}
-
-/// 纯函数：根据当前交互活跃度计算后台消息泵自适应休眠周期（彻底消灭 16ms 永久 60Hz 空转）
-fn compute_quicklook_poll_interval(visible: bool, has_active_work: bool) -> Duration {
-    if !visible {
-        Duration::from_millis(QUICKLOOK_POLL_HIDDEN_MS)
-    } else if has_active_work {
-        Duration::from_millis(QUICKLOOK_POLL_ACTIVE_MS)
-    } else {
-        Duration::from_millis(QUICKLOOK_POLL_IDLE_VISIBLE_MS)
-    }
-}
 
 enum AsyncQlMsg {
     PayloadReady {
@@ -164,6 +157,7 @@ pub struct QuickLookAppView {
 
     // 图像交互态
     loaded_image: Option<LoadedImageFrame>,
+    tall_image_scroll_mode: bool,
     image_scale: f32,
     image_pan_x: f32,
     image_pan_y: f32,
@@ -221,6 +215,11 @@ pub struct QuickLookAppView {
     video_frame_images: HashMap<usize, Arc<Image>>,
     video_poster_image: Option<Arc<Image>>,
     video_selected_frame: usize,
+
+    // 统一滚动句柄（主内容区 + PPT 侧栏 + DXF 图层浮层）
+    content_scroll: ScrollHandle,
+    ppt_sidebar_scroll: ScrollHandle,
+    dxf_layers_scroll: ScrollHandle,
 
     // 临时 Toast 提示
     toast_notice: Option<(String, Instant)>,
@@ -301,6 +300,7 @@ impl QuickLookAppView {
             user_resized_in_session: false,
             last_known_win_size: (920.0, 660.0),
             loaded_image: None,
+            tall_image_scroll_mode: false,
             image_scale: 1.0,
             image_pan_x: 0.0,
             image_pan_y: 0.0,
@@ -350,6 +350,9 @@ impl QuickLookAppView {
             video_frame_images: HashMap::new(),
             video_poster_image: None,
             video_selected_frame: 0,
+            content_scroll: ScrollHandle::new(),
+            ppt_sidebar_scroll: ScrollHandle::new(),
+            dxf_layers_scroll: ScrollHandle::new(),
             toast_notice: None,
             async_tx,
             async_rx,
@@ -483,7 +486,11 @@ impl QuickLookAppView {
         self.current_path = trimmed.clone();
         self.loading = true;
         self.loaded_image = None;
+        self.tall_image_scroll_mode = false;
         self.image_scale = 1.0;
+        reset_scroll_handle(&self.content_scroll);
+        reset_scroll_handle(&self.ppt_sidebar_scroll);
+        reset_scroll_handle(&self.dxf_layers_scroll);
         self.image_pan_x = 0.0;
         self.image_pan_y = 0.0;
         self.image_rotate_deg = 0;
@@ -596,9 +603,13 @@ impl QuickLookAppView {
                         continue;
                     }
                     if let Some(ref f) = frame {
+                        self.tall_image_scroll_mode = is_tall_scroll_image(f.width, f.height);
+                        reset_scroll_handle(&self.content_scroll);
                         if f.width > 0 && f.height > 0 && !self.user_resized_in_session {
                             self.fit_window_async("image", f.width, f.height, false, true, cx);
                         }
+                    } else {
+                        self.tall_image_scroll_mode = false;
                     }
                     self.loaded_image = frame;
                     changed = true;
@@ -840,6 +851,7 @@ impl QuickLookAppView {
         let max_idx = self.payload.pdf_page_count.max(1).saturating_sub(1);
         let clamped = page_idx.min(max_idx);
         self.pdf_active_page = clamped;
+        reset_scroll_handle(&self.content_scroll);
         self.prune_pdf_page_cache();
         self.request_pdf_page(clamped, cx);
         // 静默预加载下一页，翻页零等待！
@@ -1002,12 +1014,73 @@ impl QuickLookAppView {
     fn on_find_query_changed(&mut self, q: String, cx: &mut Context<Self>) {
         self.find_query = q;
         self.recompute_find_matches();
+        self.scroll_to_active_find_match();
         cx.notify();
     }
 
     fn recompute_find_matches(&mut self) {
         self.find_matches = find_matching_line_indices(&self.code_lines, &self.find_query);
         self.find_active_idx = 0;
+    }
+
+    fn is_code_editor_active(&self) -> bool {
+        match self.payload.file_type.as_str() {
+            "code" => true,
+            "html" => !self.html_text_mode,
+            "markdown" => self.markdown_source_mode,
+            "csv" => self.csv_source_mode || self.csv_sheet.is_none(),
+            _ => false,
+        }
+    }
+
+    fn is_tall_image_scroll_active(&self) -> bool {
+        self.is_image_like()
+            && self.tall_image_scroll_mode
+            && self
+                .loaded_image
+                .as_ref()
+                .map(|f| is_tall_scroll_image(f.width, f.height))
+                .unwrap_or(false)
+    }
+
+    fn is_vertically_scrollable_view(&self) -> bool {
+        if self.is_tall_image_scroll_active() {
+            return true;
+        }
+        matches!(
+            self.payload.file_type.as_str(),
+            "code"
+                | "markdown"
+                | "document"
+                | "html"
+                | "csv"
+                | "spreadsheet"
+                | "presentation"
+                | "pdf"
+                | "folder"
+                | "archive"
+                | "font"
+                | "video"
+                | "binary"
+        )
+    }
+
+    fn scroll_to_active_find_match(&self) {
+        if !self.is_code_editor_active() {
+            return;
+        }
+        let Some(&line_idx) = self.find_matches.get(self.find_active_idx) else {
+            return;
+        };
+        let max_y: f32 = self.content_scroll.max_offset().y.into();
+        if max_y <= 0.5 {
+            return;
+        }
+        let vp_h: f32 = self.content_scroll.bounds().size.height.into();
+        let line_h = (self.code_font_size * 1.56).max(20.0);
+        let target_y = compute_find_match_scroll_offset_y(line_idx, line_h, 8.0, vp_h, max_y);
+        let cur_x = self.content_scroll.offset().x;
+        self.content_scroll.set_offset(point(cur_x, px(target_y)));
     }
 
     fn open_default_and_hide(&mut self, cx: &mut Context<Self>) {
@@ -1230,6 +1303,7 @@ impl QuickLookAppView {
                 } else {
                     self.find_active_idx = (self.find_active_idx + 1) % self.find_matches.len();
                 }
+                self.scroll_to_active_find_match();
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -1294,10 +1368,49 @@ impl QuickLookAppView {
             return;
         }
 
-        // 9. 格式专属快捷键
+        // 9. 格式专属快捷键与统一键盘阅读滚动
         let ft = self.payload.file_type.as_str();
         match key {
-            "left" | "pageup" => {
+            "home" if !ctrl && !alt => {
+                if ft == "pdf" {
+                    self.go_pdf_page(0, cx);
+                    cx.stop_propagation();
+                } else if ft == "presentation" {
+                    if self.active_slide_idx != 0 {
+                        self.active_slide_idx = 0;
+                        reset_scroll_handle(&self.content_scroll);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                } else if self.is_vertically_scrollable_view() {
+                    if apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::Home) {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+            }
+            "end" if !ctrl && !alt => {
+                if ft == "pdf" {
+                    let last = self.payload.pdf_page_count.max(1).saturating_sub(1);
+                    self.go_pdf_page(last, cx);
+                    cx.stop_propagation();
+                } else if ft == "presentation" {
+                    if let Some(ref p) = self.payload.presentation {
+                        if !p.slides.is_empty() {
+                            self.active_slide_idx = p.slides.len() - 1;
+                            reset_scroll_handle(&self.content_scroll);
+                            cx.notify();
+                        }
+                    }
+                    cx.stop_propagation();
+                } else if self.is_vertically_scrollable_view() {
+                    if apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::End) {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+            }
+            "pageup" if !ctrl && !alt => {
                 if ft == "pdf" {
                     let cur = self.pdf_active_page;
                     if cur > 0 {
@@ -1307,15 +1420,21 @@ impl QuickLookAppView {
                 } else if ft == "presentation" {
                     if self.active_slide_idx > 0 {
                         self.active_slide_idx -= 1;
+                        reset_scroll_handle(&self.content_scroll);
                         cx.notify();
                     }
                     cx.stop_propagation();
-                } else if self.is_image_like() && (self.image_scale <= 1.02 || alt || ctrl) {
+                } else if self.is_vertically_scrollable_view() {
+                    if apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::PageUp) {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                } else if self.is_image_like() {
                     self.step_sibling(-1, cx);
                     cx.stop_propagation();
                 }
             }
-            "right" | "pagedown" => {
+            "pagedown" if !ctrl && !alt => {
                 if ft == "pdf" {
                     self.go_pdf_page(self.pdf_active_page + 1, cx);
                     cx.stop_propagation();
@@ -1323,17 +1442,80 @@ impl QuickLookAppView {
                     if let Some(ref p) = self.payload.presentation {
                         if self.active_slide_idx + 1 < p.slides.len() {
                             self.active_slide_idx += 1;
+                            reset_scroll_handle(&self.content_scroll);
                             cx.notify();
                         }
                     }
                     cx.stop_propagation();
-                } else if self.is_image_like() && (self.image_scale <= 1.02 || alt || ctrl) {
+                } else if self.is_vertically_scrollable_view() {
+                    if apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::PageDown) {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                } else if self.is_image_like() {
+                    self.step_sibling(1, cx);
+                    cx.stop_propagation();
+                }
+            }
+            "left" => {
+                if ft == "pdf" {
+                    let cur = self.pdf_active_page;
+                    if cur > 0 {
+                        self.go_pdf_page(cur - 1, cx);
+                    }
+                    cx.stop_propagation();
+                } else if ft == "presentation" {
+                    if self.active_slide_idx > 0 {
+                        self.active_slide_idx -= 1;
+                        reset_scroll_handle(&self.content_scroll);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                } else if !ctrl && !alt && apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::StepLeft) {
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if (self.is_image_like() && (self.image_scale <= 1.02 || self.is_tall_image_scroll_active() || alt || ctrl))
+                    || !matches!(ft, "cad_dxf" | "model_3d")
+                {
+                    self.step_sibling(-1, cx);
+                    cx.stop_propagation();
+                }
+            }
+            "right" => {
+                if ft == "pdf" {
+                    self.go_pdf_page(self.pdf_active_page + 1, cx);
+                    cx.stop_propagation();
+                } else if ft == "presentation" {
+                    if let Some(ref p) = self.payload.presentation {
+                        if self.active_slide_idx + 1 < p.slides.len() {
+                            self.active_slide_idx += 1;
+                            reset_scroll_handle(&self.content_scroll);
+                            cx.notify();
+                        }
+                    }
+                    cx.stop_propagation();
+                } else if !ctrl && !alt && apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::StepRight) {
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if (self.is_image_like() && (self.image_scale <= 1.02 || self.is_tall_image_scroll_active() || alt || ctrl))
+                    || !matches!(ft, "cad_dxf" | "model_3d")
+                {
                     self.step_sibling(1, cx);
                     cx.stop_propagation();
                 }
             }
             "up" | "down" if !ctrl && !alt => {
-                if self.is_image_like()
+                let cmd = if key == "up" {
+                    ScrollNavCommand::StepUp
+                } else {
+                    ScrollNavCommand::StepDown
+                };
+                if self.is_vertically_scrollable_view()
+                    && apply_keyboard_scroll(&self.content_scroll, cmd)
+                {
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if (!self.is_tall_image_scroll_active() && self.is_image_like())
                     || matches!(ft, "audio" | "video" | "binary" | "cad_dxf" | "model_3d")
                 {
                     self.step_sibling(if key == "up" { -1 } else { 1 }, cx);
@@ -1482,13 +1664,25 @@ impl QuickLookAppView {
         let font_sz = self.code_font_size;
         let line_h = (font_sz * 1.56).max(20.0);
 
-        v_flex()
-            .id("ql-code-scroll")
-            .size_full()
-            .overflow_scroll()
-            .bg(pal.surface_bg)
-            .py(px(8.0))
-            .children((0..render_limit).map(|i| {
+        ql_scroll_frame(
+            "ql-code-scrollbar",
+            &self.content_scroll,
+            if self.word_wrap {
+                ScrollbarAxis::Vertical
+            } else {
+                ScrollbarAxis::Both
+            },
+            pal,
+            v_flex()
+                .id("ql-code-scroll")
+                .size_full()
+                .overflow_scroll()
+                .track_scroll(&self.content_scroll)
+                .bg(pal.surface_bg)
+                .py(px(8.0))
+                .pb(px(16.0))
+                .pr(px(12.0))
+                .children((0..render_limit).map(|i| {
                 let ln = &self.code_lines[i];
                 let is_active = active_match_line == Some(i);
                 let row_bg = if is_active {
@@ -1593,7 +1787,8 @@ impl QuickLookAppView {
                             )
                         }),
                 )
-            })
+                }),
+        )
     }
 
     fn render_dxf_full_view(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1750,25 +1945,31 @@ impl QuickLookAppView {
             // 图层可见性面板
             .when(show_layers, |root| {
                 root.child(
-                    v_flex()
-                        .id("ql-dxf-layers-panel")
+                    div()
                         .absolute()
                         .when(!rtl, |d| d.left(px(12.0)))
                         .when(rtl, |d| d.right(px(12.0)))
                         .top(px(52.0))
                         .w(px(240.0))
                         .max_h(px(360.0))
-                        .p(px(8.0))
-                        .gap(px(4.0))
                         .rounded(px(10.0))
                         .bg(pal.popover_bg)
                         .border_1()
                         .border_color(pal.overlay_border)
                         .shadow_lg()
+                        .overflow_hidden()
                         .occlude()
                         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .overflow_y_scroll()
-                        .children(layers_list.iter().enumerate().map(|(i, ly)| {
+                        .child(
+                            v_flex()
+                                .id("ql-dxf-layers-panel")
+                                .w_full()
+                                .max_h(px(360.0))
+                                .p(px(8.0))
+                                .gap(px(4.0))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.dxf_layers_scroll)
+                                .children(layers_list.iter().enumerate().map(|(i, ly)| {
                             let hidden = hidden_layers.contains(&ly.name);
                             let name_toggle = ly.name.clone();
                             h_dir()
@@ -1819,7 +2020,14 @@ impl QuickLookAppView {
                                         .text_color(pal.text_muted)
                                         .child(ltr_isolate(&format!("{}", ly.count))),
                                 )
-                        })),
+                                })),
+                        )
+                        .child(ql_overlay_scrollbar(
+                            "ql-dxf-layers-scrollbar",
+                            &self.dxf_layers_scroll,
+                            ScrollbarAxis::Vertical,
+                            pal,
+                        )),
                 )
             })
             // 实体数 HUD
@@ -2077,57 +2285,79 @@ impl QuickLookAppView {
         match self.payload.file_type.as_str() {
             "image" | "psd" | "cdr" | "vector_design" | "cad_snapshot" => {
                 if let Some(ref frame) = self.loaded_image {
-                    build_image_stage_view(
-                        frame,
-                        self.image_scale,
-                        self.image_pan_x,
-                        self.image_pan_y,
-                        self.image_bg_mode,
-                        stage_w,
-                        stage_h,
-                        pal,
-                        cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                            let dy = ev.delta.pixel_delta(px(24.0)).y;
-                            let factor = if dy > px(0.0) { 1.15 } else { 1.0 / 1.15 };
-                            this.image_scale = (this.image_scale * factor).clamp(0.1, 8.0);
-                            if this.image_scale <= 1.02 {
-                                this.image_pan_x = 0.0;
-                                this.image_pan_y = 0.0;
-                            }
-                            cx.notify();
-                        }),
-                        cx.listener(|this, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                            let is_dbl = ev.click_count >= 2
-                                || this
-                                    .last_img_click_at
-                                    .map(|t| t.elapsed() < Duration::from_millis(320))
-                                    .unwrap_or(false);
-                            this.last_img_click_at = Some(Instant::now());
-                            if is_dbl {
-                                this.image_scale = if this.image_scale > 1.2 { 1.0 } else { 2.0 };
-                                this.image_pan_x = 0.0;
-                                this.image_pan_y = 0.0;
-                            } else {
-                                this.image_dragging = true;
-                                this.image_drag_start = (ev.position.x.into(), ev.position.y.into());
-                                this.image_pan_start = (this.image_pan_x, this.image_pan_y);
-                            }
-                            cx.notify();
-                        }),
-                        cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                            if this.image_dragging {
-                                let mx: f32 = ev.position.x.into();
-                                let my: f32 = ev.position.y.into();
-                                this.image_pan_x = this.image_pan_start.0 + (mx - this.image_drag_start.0);
-                                this.image_pan_y = this.image_pan_start.1 + (my - this.image_drag_start.1);
+                    if self.tall_image_scroll_mode && is_tall_scroll_image(frame.width, frame.height)
+                    {
+                        build_tall_image_scroll_view(
+                            frame,
+                            self.image_scale,
+                            self.image_bg_mode,
+                            stage_w,
+                            &self.content_scroll,
+                            pal,
+                            cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                                if ev.modifiers.control {
+                                    let dy = ev.delta.pixel_delta(px(24.0)).y;
+                                    let factor = if dy > px(0.0) { 1.15 } else { 1.0 / 1.15 };
+                                    this.image_scale = (this.image_scale * factor).clamp(0.25, 4.0);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }
+                            }),
+                        )
+                        .into_any_element()
+                    } else {
+                        build_image_stage_view(
+                            frame,
+                            self.image_scale,
+                            self.image_pan_x,
+                            self.image_pan_y,
+                            self.image_bg_mode,
+                            stage_w,
+                            stage_h,
+                            pal,
+                            cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                                let dy = ev.delta.pixel_delta(px(24.0)).y;
+                                let factor = if dy > px(0.0) { 1.15 } else { 1.0 / 1.15 };
+                                this.image_scale = (this.image_scale * factor).clamp(0.1, 8.0);
+                                if this.image_scale <= 1.02 {
+                                    this.image_pan_x = 0.0;
+                                    this.image_pan_y = 0.0;
+                                }
                                 cx.notify();
-                            }
-                        }),
-                        cx.listener(|this, _ev: &MouseUpEvent, _, _| {
-                            this.image_dragging = false;
-                        }),
-                    )
-                    .into_any_element()
+                            }),
+                            cx.listener(|this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                                let is_dbl = ev.click_count >= 2
+                                    || this
+                                        .last_img_click_at
+                                        .map(|t| t.elapsed() < Duration::from_millis(320))
+                                        .unwrap_or(false);
+                                this.last_img_click_at = Some(Instant::now());
+                                if is_dbl {
+                                    this.image_scale = if this.image_scale > 1.2 { 1.0 } else { 2.0 };
+                                    this.image_pan_x = 0.0;
+                                    this.image_pan_y = 0.0;
+                                } else {
+                                    this.image_dragging = true;
+                                    this.image_drag_start = (ev.position.x.into(), ev.position.y.into());
+                                    this.image_pan_start = (this.image_pan_x, this.image_pan_y);
+                                }
+                                cx.notify();
+                            }),
+                            cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                if this.image_dragging {
+                                    let mx: f32 = ev.position.x.into();
+                                    let my: f32 = ev.position.y.into();
+                                    this.image_pan_x = this.image_pan_start.0 + (mx - this.image_drag_start.0);
+                                    this.image_pan_y = this.image_pan_start.1 + (my - this.image_drag_start.1);
+                                    cx.notify();
+                                }
+                            }),
+                            cx.listener(|this, _ev: &MouseUpEvent, _, _| {
+                                this.image_dragging = false;
+                            }),
+                        )
+                        .into_any_element()
+                    }
                 } else {
                     v_flex()
                         .size_full()
@@ -2156,23 +2386,30 @@ impl QuickLookAppView {
             "html" => {
                 if self.html_text_mode {
                     let plain = strip_html_tags_readable(&self.payload.content);
-                    v_flex()
-                        .id("ql-html-text-scroll")
-                        .size_full()
-                        .p(px(24.0))
-                        .overflow_y_scroll()
-                        .child(
-                            div()
-                                .w_full()
-                                .max_w(px(860.0))
-                                .mx_auto()
-                                .text_start_dir()
-                                .text_size(crate::typography::fpx(self.code_font_size.max(12.5)))
-                                .line_height(crate::typography::spx(22.0))
-                                .text_color(pal.text_primary)
-                                .child(plain),
-                        )
-                        .into_any_element()
+                    ql_scroll_frame(
+                        "ql-html-text-scrollbar",
+                        &self.content_scroll,
+                        ScrollbarAxis::Vertical,
+                        pal,
+                        v_flex()
+                            .id("ql-html-text-scroll")
+                            .size_full()
+                            .p(px(24.0))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.content_scroll)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(860.0))
+                                    .mx_auto()
+                                    .text_start_dir()
+                                    .text_size(crate::typography::fpx(self.code_font_size.max(12.5)))
+                                    .line_height(crate::typography::spx(22.0))
+                                    .text_color(pal.text_primary)
+                                    .child(plain),
+                            ),
+                    )
+                    .into_any_element()
                 } else {
                     self.render_code_editor_view(pal, cx).into_any_element()
                 }
@@ -2182,29 +2419,36 @@ impl QuickLookAppView {
                     self.render_code_editor_view(pal, cx).into_any_element()
                 } else {
                     let view_entity = cx.entity().downgrade();
-                    v_flex()
-                        .id("ql-md-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .bg(pal.surface_bg)
-                        .child(render_markdown_document(
-                            &self.md_blocks,
-                            &self.payload.embedded_images,
-                            &self.embed_image_cache,
-                            self.payload.has_inline_image_markers,
-                            self.code_font_size,
-                            pal,
-                            move |code, cx| {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code));
-                                if let Some(ent) = view_entity.upgrade() {
-                                    let _ = ent.update(cx, |this, cx| {
-                                        this.push_toast(i18n::tr_zh_str("已复制代码块内容"));
-                                        cx.notify();
-                                    });
-                                }
-                            },
-                        ))
-                        .into_any_element()
+                    ql_scroll_frame(
+                        "ql-md-scrollbar",
+                        &self.content_scroll,
+                        ScrollbarAxis::Vertical,
+                        pal,
+                        v_flex()
+                            .id("ql-md-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.content_scroll)
+                            .bg(pal.surface_bg)
+                            .child(render_markdown_document(
+                                &self.md_blocks,
+                                &self.payload.embedded_images,
+                                &self.embed_image_cache,
+                                self.payload.has_inline_image_markers,
+                                self.code_font_size,
+                                pal,
+                                move |code, cx| {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code));
+                                    if let Some(ent) = view_entity.upgrade() {
+                                        let _ = ent.update(cx, |this, cx| {
+                                            this.push_toast(i18n::tr_zh_str("已复制代码块内容"));
+                                            cx.notify();
+                                        });
+                                    }
+                                },
+                            )),
+                    )
+                    .into_any_element()
                 }
             }
             "csv" => {
@@ -2219,6 +2463,7 @@ impl QuickLookAppView {
                         1,
                         true,
                         &self.find_query,
+                        &self.content_scroll,
                         pal,
                         |_, _| {},
                         move |cell, cx| {
@@ -2245,11 +2490,13 @@ impl QuickLookAppView {
                     self.payload.total_sheet_count,
                     false,
                     &self.find_query,
+                    &self.content_scroll,
                     pal,
                     move |idx, cx| {
                         if let Some(ent) = ent_sheet.upgrade() {
                             let _ = ent.update(cx, |this, cx| {
                                 this.active_sheet_idx = idx;
+                                reset_scroll_handle(&this.content_scroll);
                                 cx.notify();
                             });
                         }
@@ -2274,11 +2521,14 @@ impl QuickLookAppView {
                         pres,
                         self.active_slide_idx,
                         self.show_slide_notes,
+                        &self.ppt_sidebar_scroll,
+                        &self.content_scroll,
                         pal,
                         move |idx, cx| {
                             if let Some(ent) = ent_sel.upgrade() {
                                 let _ = ent.update(cx, |this, cx| {
                                     this.active_slide_idx = idx;
+                                    reset_scroll_handle(&this.content_scroll);
                                     cx.notify();
                                 });
                             }
@@ -2307,6 +2557,7 @@ impl QuickLookAppView {
                     self.payload.pdf_password_protected,
                     &self.pdf_page_cache,
                     &self.pdf_loading_pages,
+                    &self.content_scroll,
                     pal,
                     move |p, cx| {
                         if let Some(ent) = ent_go.upgrade() {
@@ -2331,6 +2582,7 @@ impl QuickLookAppView {
                     &self.payload.folder_direct_size_label,
                     self.folder_sort,
                     &self.find_query,
+                    &self.content_scroll,
                     pal,
                     move |child_path, cx| {
                         if let Some(ent) = ent_open.upgrade() {
@@ -2343,6 +2595,7 @@ impl QuickLookAppView {
                         if let Some(ent) = ent_sort.upgrade() {
                             let _ = ent.update(cx, |this, cx| {
                                 this.folder_sort = sb;
+                                reset_scroll_handle(&this.content_scroll);
                                 cx.notify();
                             });
                         }
@@ -2359,6 +2612,7 @@ impl QuickLookAppView {
                         self.payload.size,
                         &self.find_query,
                         self.archive_extracting,
+                        &self.content_scroll,
                         pal,
                         move |cx| {
                             if let Some(ent) = ent_all.upgrade() {
@@ -2383,11 +2637,13 @@ impl QuickLookAppView {
                         f,
                         self.active_font_face,
                         &self.find_query,
+                        &self.content_scroll,
                         pal,
                         move |idx, cx| {
                             if let Some(ent) = ent_face.upgrade() {
                                 let _ = ent.update(cx, |this, cx| {
                                     this.active_font_face = idx;
+                                    reset_scroll_handle(&this.content_scroll);
                                     cx.notify();
                                 });
                             }
@@ -2463,6 +2719,7 @@ impl QuickLookAppView {
                     &self.video_frame_images,
                     self.video_selected_frame,
                     self.video_probing,
+                    &self.content_scroll,
                     pal,
                     move |idx, cx| {
                         if let Some(ent) = ent_sel.upgrade() {
@@ -2498,6 +2755,7 @@ impl QuickLookAppView {
                     &self.payload.hex_dump_formatted,
                     &self.payload.hex_dump,
                     self.show_hex_dump,
+                    &self.content_scroll,
                     pal,
                     move |cx| {
                         if let Some(ent) = ent_hex.upgrade() {
@@ -2838,9 +3096,58 @@ impl Render for QuickLookAppView {
                                         })),
                                     ))
                                 })
-                                // 图片专属工具组：旋转 / 翻转 / 背景模式 / 复制图 / 贴图 / OCR
+                                // 图片专属工具组：长图阅读切换 / 旋转 / 翻转 / 背景模式 / 复制图 / 贴图 / OCR
                                 .when(is_img, |r| {
-                                    r.child(titlebar_clickable(
+                                    let is_tall_img = self
+                                        .loaded_image
+                                        .as_ref()
+                                        .map(|f| is_tall_scroll_image(f.width, f.height))
+                                        .unwrap_or(false);
+                                    r.when(is_tall_img, |r2| {
+                                        let tall_icon = if self.tall_image_scroll_mode {
+                                            "file-text"
+                                        } else {
+                                            "maximize-2"
+                                        };
+                                        r2.child(titlebar_clickable(
+                                            if compact_img_pills {
+                                                ql_icon_btn(
+                                                    "ql-img-tall-mode",
+                                                    tall_icon,
+                                                    self.tall_image_scroll_mode,
+                                                    pal,
+                                                )
+                                            } else {
+                                                ql_tool_pill(
+                                                    "ql-img-tall-mode",
+                                                    tall_icon,
+                                                    if self.tall_image_scroll_mode {
+                                                        i18n::tr_zh("长图阅读")
+                                                    } else {
+                                                        i18n::tr_zh("整图适应")
+                                                    },
+                                                    self.tall_image_scroll_mode,
+                                                    pal,
+                                                )
+                                            }
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh(
+                                                    "切换长图滚动阅读 / 整图缩放适应",
+                                                ))
+                                                .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.tall_image_scroll_mode =
+                                                    !this.tall_image_scroll_mode;
+                                                this.image_scale = 1.0;
+                                                this.image_pan_x = 0.0;
+                                                this.image_pan_y = 0.0;
+                                                reset_scroll_handle(&this.content_scroll);
+                                                cx.notify();
+                                            })),
+                                        ))
+                                    })
+                                    .child(titlebar_clickable(
                                         ql_icon_btn("ql-img-rot", "rotate-cw", false, pal)
                                             .tooltip(|w, cx| {
                                                 Tooltip::new(i18n::tr_zh("顺时针旋转 90° (R)"))
@@ -3264,255 +3571,5 @@ impl Render for QuickLookAppView {
                             }),
                     ),
             )
-    }
-}
-
-fn ql_icon_btn(
-    id: &'static str,
-    icon_name: &'static str,
-    active: bool,
-    pal: GpuiPalette,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
-        .size(px(26.0))
-        .flex_shrink_0()
-        .rounded(px(R_CHIP))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .bg(if active { pal.accent_soft } else { gpui_kit::transparent_black() })
-        .border_1()
-        .border_color(if active { pal.accent_border } else { gpui_kit::transparent_black() })
-        .hover(|s| s.bg(pal.wash_strong))
-        .child(lucide_svg(icon_name, 13.5).text_color(if active {
-            pal.accent_text
-        } else {
-            pal.text_secondary
-        }))
-}
-
-fn ql_tool_pill(
-    id: &'static str,
-    icon_name: &'static str,
-    label: impl Into<SharedString>,
-    active: bool,
-    pal: GpuiPalette,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    h_dir()
-        .id(id)
-        .flex_shrink_0()
-        .h(px(26.0))
-        .px(px(8.0))
-        .gap(px(4.5))
-        .rounded(px(R_CHIP))
-        .items_center()
-        .cursor_pointer()
-        .bg(if active { pal.accent_soft } else { pal.surface_bg })
-        .border_1()
-        .border_color(if active { pal.accent_border } else { pal.border_subtle })
-        .hover(|s| s.bg(pal.wash_strong))
-        .child(
-            lucide_svg(icon_name, 12.5)
-                .flex_shrink_0()
-                .text_color(if active {
-                    pal.accent_text
-                } else {
-                    pal.text_secondary
-                }),
-        )
-        .child(
-            div()
-                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { pal.accent_text } else { pal.text_primary })
-                .whitespace_nowrap()
-                .child(label.into()),
-        )
-}
-
-fn footer_key_hint(
-    key: &str,
-    label: impl Into<SharedString>,
-    pal: GpuiPalette,
-) -> impl IntoElement {
-    h_dir()
-        .gap(px(4.0))
-        .items_center()
-        .child(kbd_cap_compact(key, pal))
-        .child(
-            div()
-                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                .text_color(pal.text_muted)
-                .whitespace_nowrap()
-                .child(label.into()),
-        )
-}
-
-fn strip_html_tags_readable(html: &str) -> String {
-    let mut out = String::with_capacity(html.len() / 2);
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn resolve_local_sibling(base_path: &str, delta: i32) -> Option<String> {
-    let p = Path::new(base_path);
-    let parent = p.parent()?;
-    let mut entries: Vec<String> = std::fs::read_dir(parent)
-        .ok()?
-        .filter_map(|e| e.ok().map(|x| x.path().to_string_lossy().to_string()))
-        .collect();
-    entries.sort_by_key(|s| s.to_lowercase());
-    let idx = entries.iter().position(|x| x.eq_ignore_ascii_case(base_path))?;
-    let next = ((idx as isize + delta as isize).rem_euclid(entries.len() as isize)) as usize;
-    entries.get(next).cloned()
-}
-
-/// 独立脱机模式下的本地直接预览回退（支持命令行 `--quicklook <path>` 单独验证！）
-fn build_offline_fallback_payload(path: &str) -> QuickLookPayload {
-    let p = Path::new(path);
-    let Ok(meta) = std::fs::metadata(p) else {
-        return QuickLookPayload {
-            exists: false,
-            path: path.to_string(),
-            error: "file_not_found".into(),
-            ..Default::default()
-        };
-    };
-    let is_dir = meta.is_dir();
-    let name = p.file_name().and_then(|s| s.to_str()).unwrap_or(path).to_string();
-    let ext = if is_dir {
-        String::new()
-    } else {
-        p.extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default()
-    };
-    let size = if is_dir { 0 } else { meta.len() };
-    let file_type = if is_dir {
-        "folder"
-    } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "tif" | "tiff") {
-        "image"
-    } else if matches!(ext.as_str(), "md" | "markdown") {
-        "markdown"
-    } else if matches!(ext.as_str(), "csv" | "tsv") {
-        "csv"
-    } else if matches!(ext.as_str(), "html" | "htm") {
-        "html"
-    } else if matches!(ext.as_str(), "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac") {
-        "audio"
-    } else if matches!(ext.as_str(), "mp4" | "mkv" | "mov" | "avi" | "webm") {
-        "video"
-    } else if ext == "pdf" {
-        "pdf"
-    } else {
-        "code"
-    }
-    .to_string();
-
-    let mut payload = QuickLookPayload {
-        exists: true,
-        loading: false,
-        path: path.to_string(),
-        name,
-        extension: ext,
-        file_type: file_type.clone(),
-        is_directory: is_dir,
-        size,
-        formatted_size: if is_dir {
-            i18n::tr_zh_str("文件夹")
-        } else {
-            format!("{size} B")
-        },
-        modified: "-".into(),
-        ..Default::default()
-    };
-
-    if is_dir {
-        if let Ok(rd) = std::fs::read_dir(p) {
-            for ent in rd.flatten().take(500) {
-                let is_d = ent.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                let sz = if is_d { 0 } else { ent.metadata().map(|m| m.len()).unwrap_or(0) };
-                if is_d {
-                    payload.folder_total_dirs += 1;
-                } else {
-                    payload.folder_total_files += 1;
-                }
-                payload.folder_children.push(types::FolderChild {
-                    name: ent.file_name().to_string_lossy().to_string(),
-                    path: ent.path().to_string_lossy().to_string(),
-                    is_directory: is_d,
-                    extension: String::new(),
-                    size: sz,
-                    formatted_size: if is_d { "-".into() } else { format!("{sz} B") },
-                    modified: "-".into(),
-                });
-            }
-        }
-    } else if matches!(file_type.as_str(), "code" | "markdown" | "csv" | "html") {
-        if let Ok(raw) = std::fs::read(p) {
-            let take = raw.len().min(262144);
-            if let Ok(txt) = std::str::from_utf8(&raw[..take]) {
-                payload.encoding = "UTF-8".into();
-                payload.content = txt.to_string();
-                payload.truncated = raw.len() > take;
-            } else {
-                payload.file_type = "binary".into();
-            }
-        }
-    }
-
-    payload
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pdf_sliding_window_keeps_active_page_plus_minus_two() {
-        assert!(!should_keep_pdf_cached_page(0, 5));
-        assert!(!should_keep_pdf_cached_page(2, 5));
-        assert!(should_keep_pdf_cached_page(3, 5));
-        assert!(should_keep_pdf_cached_page(5, 5));
-        assert!(should_keep_pdf_cached_page(7, 5));
-        assert!(!should_keep_pdf_cached_page(8, 5));
-        // 第 0 页下界不溢出
-        assert!(should_keep_pdf_cached_page(0, 0));
-        assert!(should_keep_pdf_cached_page(2, 0));
-        assert!(!should_keep_pdf_cached_page(3, 0));
-    }
-
-    #[test]
-    fn quicklook_poll_interval_scales_down_when_idle_or_hidden() {
-        assert_eq!(
-            compute_quicklook_poll_interval(true, true),
-            Duration::from_millis(QUICKLOOK_POLL_ACTIVE_MS)
-        );
-        assert_eq!(
-            compute_quicklook_poll_interval(true, false),
-            Duration::from_millis(QUICKLOOK_POLL_IDLE_VISIBLE_MS)
-        );
-        assert_eq!(
-            compute_quicklook_poll_interval(false, true),
-            Duration::from_millis(QUICKLOOK_POLL_HIDDEN_MS)
-        );
-        assert_eq!(
-            compute_quicklook_poll_interval(false, false),
-            Duration::from_millis(QUICKLOOK_POLL_HIDDEN_MS)
-        );
     }
 }

@@ -35,24 +35,24 @@ constexpr UINT_PTR kWatchdogTimerId = 1;
 constexpr UINT_PTR kAnimTimerId = 2;
 constexpr UINT kAnimIntervalMs = 16;
 
-// Compact 默认极简单行黑曜石胶囊度量（96-DPI 逻辑像素，总高 36px，面积比旧面板缩小 85%+）
-constexpr float kCompactKeyFont = 12.5f;
-constexpr float kCompactLabelFont = 13.0f;
-constexpr float kCompactKeyHeight = 22.0f;
-constexpr float kCompactKeyMinWidth = 22.0f;
-constexpr float kCompactKeyPadX = 6.5f;
-constexpr float kCompactKeyCornerRadius = 5.5f;
-constexpr float kCompactPadX = 14.0f;
-constexpr float kCompactPadY = 7.0f;
-constexpr float kCompactCornerRadius = 11.0f;
-constexpr float kCompactLabelGap = 6.0f;
-constexpr float kCompactItemGap = 15.0f;
-constexpr float kCompactDotRadius = 1.5f;
-constexpr float kCompactToggleGap = 10.0f;
-constexpr float kCompactChipPadX = 7.0f;
-constexpr float kCompactChipHeight = 22.0f;
-constexpr float kCompactChipCornerRadius = 6.5f;
-constexpr float kCompactShadowPadding = 8.0f;
+// Compact 默认单行黑曜石胶囊度量（统一引用 ShortcutHintStyle SSOT，96-DPI 逻辑高 42px）
+constexpr float kCompactKeyFont = ShortcutHintStyle::CompactKeyFont;
+constexpr float kCompactLabelFont = ShortcutHintStyle::CompactLabelFont;
+constexpr float kCompactKeyHeight = ShortcutHintStyle::CompactKeyHeight;
+constexpr float kCompactKeyMinWidth = ShortcutHintStyle::CompactKeyMinWidth;
+constexpr float kCompactKeyPadX = ShortcutHintStyle::CompactKeyPadX;
+constexpr float kCompactKeyCornerRadius = ShortcutHintStyle::CompactKeyCornerRadius;
+constexpr float kCompactPadX = ShortcutHintStyle::CompactPadX;
+constexpr float kCompactPadY = ShortcutHintStyle::CompactPadY;
+constexpr float kCompactCornerRadius = ShortcutHintStyle::CompactCornerRadius;
+constexpr float kCompactLabelGap = ShortcutHintStyle::CompactLabelGap;
+constexpr float kCompactItemGap = ShortcutHintStyle::CompactItemGap;
+constexpr float kCompactDotRadius = ShortcutHintStyle::CompactDotRadius;
+constexpr float kCompactToggleGap = ShortcutHintStyle::CompactToggleGap;
+constexpr float kCompactChipPadX = ShortcutHintStyle::CompactChipPadX;
+constexpr float kCompactChipHeight = ShortcutHintStyle::CompactChipHeight;
+constexpr float kCompactChipCornerRadius = ShortcutHintStyle::CompactChipCornerRadius;
+constexpr float kCompactShadowPadding = ShortcutHintStyle::CompactShadowPadding;
 
 // Expanded 展开态底部「? 收起为极简条」页脚度量
 constexpr float kExpandedFooterGap = 10.0f;
@@ -372,6 +372,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
             std::vector<ShortcutHintItem> items;
             items.reserve(6);
             if (auto key=bindings::label("long.pause",zh); !key.empty()) items.push_back({key, tools3000::core::trWCstrFor(zh, L"暂停自动滚动", L"Pause auto-scroll")});
+            items.push_back({L"↑↓←→", tools3000::core::trWCstrFor(zh, L"方向键平移抓帧", L"Arrow keys pan & capture")});
             if (!kPin.empty()) {
                 items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"完成并贴图", L"Finish and pin")});
             }
@@ -447,17 +448,13 @@ ShortcutHintOverlay::compactItemsFor(ShortcutHintContext context) const {
                         : confirmDecision.shouldCopyToClipboard
                             ? tools3000::core::trWCstrFor(zh, L"完成并复制", L"Copy & finish")
                             : tools3000::core::trWCstrFor(zh, L"完成", L"Done");
-            const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
             std::vector<ShortcutHintItem> items;
             items.reserve(5);
             if (auto key = bindings::label("confirm",zh); !key.empty()) items.push_back({key, enterActionLabel});
-            if (auto key=bindings::label("save",zh); !key.empty()) items.push_back({key, tools3000::core::trWCstrFor(zh, L"保存", L"Save")});
-            if (const auto kPin = actionShortcuts.pin.toDisplayWString(zh); !kPin.empty()) {
-                items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"贴图", L"Pin")});
-            }
-            if (const auto kOcr = actionShortcuts.ocr.toDisplayWString(zh); !kOcr.empty()) {
-                items.push_back({kOcr, L"OCR"});
-            }
+            items.push_back({L"WASD", tools3000::core::trWCstrFor(zh, L"1px 微调", L"1px nudge")});
+            items.push_back({tools3000::core::trWCstrFor(zh, L"Ctrl+框外拖", L"Ctrl+Drag"),
+                             tools3000::core::trWCstrFor(zh, L"拼图", L"Collage")});
+            items.push_back({L"[ / ]", tools3000::core::trWCstrFor(zh, L"圆角", L"Radius")});
             items.push_back({L"Esc", tools3000::core::trWCstrFor(zh, L"退出", L"Exit")});
             return items;
         }
@@ -507,8 +504,8 @@ ShortcutHintOverlay::compactItemsFor(ShortcutHintContext context) const {
             return {
                 {L"Space",
                  tools3000::core::trWCstrFor(zh, L"暂停", L"Pause")},
-                {L"Ctrl+C",
-                 tools3000::core::trWCstrFor(zh, L"复制", L"Copy")},
+                {L"↑↓←→",
+                 tools3000::core::trWCstrFor(zh, L"平移抓帧", L"Pan")},
                 {L"Enter",
                  tools3000::core::trWCstrFor(zh, L"完成", L"Done")},
                 {L"Esc",
@@ -1578,8 +1575,7 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
     if (!GetMonitorInfoW(monitor, &monitorInfo)) return;
     m_workArea = monitorInfo.rcWork;
 
-    const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(monitor);
-    const float scale = ShortcutHintStyle::scaleForDpi(dpiX);
+    const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
     if (!isContextSwitchOnly) {
         {
             std::lock_guard<std::mutex> lock(m_avoidMutex);

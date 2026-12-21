@@ -15,6 +15,7 @@
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/plugin/PluginManifest.h"
 #include "core/plugin/PluginManager.h"

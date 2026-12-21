@@ -10,14 +10,16 @@
 //   - 启动自愈: 加载 todo.db.json 后重放 todo.wal.jsonl 中未压实事务，极端断电 0 丢失
 // ─────────────────────────────────────────────────────────────────────────────
 
+use crate::ledger::{attention_priority, recompute_task_rollup, task_needs_attention};
 use crate::model::{
+    compare_sidebar_top_key_desc, compute_between_position_key, compute_position_key_before,
     default_kanban_statuses_with_done_collapsed, extract_hashtags, first_kanban_status_id_of_kind,
     first_open_kanban_status_id, normalize_line_breaks, now_unix_ms, now_utc_rfc3339,
-    parse_reminder_unix_ms, resolve_effective_status_id, shift_reminder_for_next_due,
-    today_iso_date, KanbanStatus, KanbanStatusKind, ListViewPref, RecurrenceRule, SmartCounts,
-    TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask,
-    KANBAN_VIEW_MODE_KANBAN, KANBAN_VIEW_MODE_LIST, LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED,
-    LIST_GLOBAL_BOARD, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    parse_reminder_unix_ms, shift_reminder_for_next_due, today_iso_date, KanbanStatus,
+    KanbanStatusKind, ListViewPref, RecurrenceRule, SmartCounts, StepStatus, TodoAttachment,
+    TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask, WorkState, LIST_ALL,
+    LIST_ASSIGNED, LIST_ATTENTION, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED,
+    LIST_TASKS,
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -410,6 +412,11 @@ pub struct QuickAddParams {
     pub in_my_day: bool,
     pub due_date: String,
     pub reminder_at: String,
+    pub recurrence: RecurrenceRule,
+    pub recurrence_interval: u32,
+    pub recurrence_weekdays: Vec<u8>,
+    pub extra_tags: Vec<String>,
+    pub steps: Vec<String>,
     pub assignee: String,
     pub attached_path: String,
     pub source_app: String,
@@ -854,54 +861,130 @@ impl TodoStore {
         if clean.is_empty() {
             return Err("list_name_empty".to_string());
         }
-        let list = TodoList {
-            id: next_unique_id("list"),
-            name: clean.to_string(),
-            color: if color.trim().is_empty() {
-                "blue".into()
-            } else {
-                color.trim().into()
-            },
-            icon: if icon.trim().is_empty() {
-                "list".into()
-            } else {
-                icon.trim().into()
-            },
-            created_at: now_unix_ms(),
-            position: now_utc_rfc3339(),
-            theme_id: String::new(),
-            sort_by: TodoSortBy::Default,
-            sort_asc: false,
-            group_id: String::new(),
-            kanban_statuses: Vec::new(),
+        let color_s = if color.trim().is_empty() {
+            "blue".to_string()
+        } else {
+            color.trim().to_string()
         };
+        let icon_s = if icon.trim().is_empty() {
+            "list".to_string()
+        } else {
+            icon.trim().to_string()
+        };
+        let created_at = now_unix_ms();
+        let fallback_pos = now_utc_rfc3339();
         self.with_write_tx(|db| {
-            let mut created = list.clone();
-            created.kanban_statuses =
-                default_kanban_statuses_with_done_collapsed(db.kanban_done_collapsed_default);
-            let rec = WalRecord::UpsertList {
-                list: created.clone(),
+            // 侧栏按 position DESC（大在上、小在下）与微软 To Do 保持同向；
+            // 手动新建清单取严格小于当前最小非空 position 的键，使其自然追加在列表末尾且不抢占已导入清单顶部。
+            let min_existing = db
+                .groups
+                .iter()
+                .map(|g| g.position.trim())
+                .chain(db.lists.iter().map(|l| l.position.trim()))
+                .filter(|p| !p.is_empty())
+                .min();
+            let position = match min_existing {
+                Some(min_pos) => compute_position_key_before(min_pos),
+                None => fallback_pos.clone(),
             };
+            let list = TodoList {
+                id: next_unique_id("list"),
+                name: clean.to_string(),
+                color: color_s.clone(),
+                icon: icon_s.clone(),
+                created_at,
+                position,
+                theme_id: String::new(),
+                sort_by: TodoSortBy::Default,
+                sort_asc: false,
+                group_id: String::new(),
+                kanban_statuses: default_kanban_statuses_with_done_collapsed(
+                    db.kanban_done_collapsed_default,
+                ),
+            };
+            let rec = WalRecord::UpsertList { list: list.clone() };
             Self::apply_record_in_mem(db, rec.clone());
-            Ok((created, vec![rec]))
+            Ok((list, vec![rec]))
         })
     }
 
     pub fn create_group(&mut self, name: &str) -> Result<TodoListGroup, String> {
+        self.create_group_after(name, None)
+    }
+
+    /// 在指定顶层清单或分组正下方新建分组（若锚点为空则落至末尾），严格遵循与微软 To Do 同向的 `position DESC` 混排顺序
+    pub fn create_group_after(
+        &mut self,
+        name: &str,
+        after_anchor_id: Option<&str>,
+    ) -> Result<TodoListGroup, String> {
         let clean = name.trim();
         let resolved_name = if clean.is_empty() {
             "未命名的组".to_string()
         } else {
             clean.to_string()
         };
-        let group = TodoListGroup {
-            id: next_unique_id("grp"),
-            name: resolved_name,
-            position: now_utc_rfc3339(),
-            collapsed: false,
-            created_at: now_unix_ms(),
-        };
+        let created_at = now_unix_ms();
+        let fallback_pos = now_utc_rfc3339();
         self.with_write_tx(|db| {
+            // 与侧栏完全同源的顶层节点排序：非空 position 按 DESC 降序（大在上、小在下），空 position 排末尾
+            let mut top_keys: Vec<(String, String, usize)> = Vec::new();
+            let mut ord = 0usize;
+            for g in &db.groups {
+                top_keys.push((g.id.clone(), g.position.trim().to_string(), ord));
+                ord += 1;
+            }
+            for l in &db.lists {
+                if l.group_id.trim().is_empty() {
+                    top_keys.push((l.id.clone(), l.position.trim().to_string(), ord));
+                    ord += 1;
+                }
+            }
+            top_keys.sort_by(|a, b| compare_sidebar_top_key_desc(&a.1, a.2, &b.1, b.2));
+
+            // 若传入的是某个分组内子清单，向上映射到其所属分组作为锚点
+            let resolved_anchor: Option<String> = after_anchor_id.and_then(|aid| {
+                if let Some(l) = db.lists.iter().find(|x| x.id == aid) {
+                    if !l.group_id.trim().is_empty() {
+                        return Some(l.group_id.clone());
+                    }
+                    return Some(l.id.clone());
+                }
+                if db.groups.iter().any(|g| g.id == aid) {
+                    return Some(aid.to_string());
+                }
+                None
+            });
+
+            let computed_pos = if let Some(anchor_id) = resolved_anchor {
+                if let Some(idx) = top_keys.iter().position(|(id, _, _)| id == &anchor_id) {
+                    let above_key = top_keys[idx].1.as_str();
+                    let below_key = top_keys.get(idx + 1).map(|(_, k, _)| k.as_str()).unwrap_or("");
+                    if !above_key.is_empty() && !below_key.is_empty() && below_key < above_key {
+                        compute_between_position_key(below_key, Some(above_key))
+                    } else if !above_key.is_empty() {
+                        compute_position_key_before(above_key)
+                    } else {
+                        String::new()
+                    }
+                } else if let Some(min_pos) = top_keys.iter().map(|(_, k, _)| k.as_str()).filter(|k| !k.is_empty()).min() {
+                    compute_position_key_before(min_pos)
+                } else {
+                    fallback_pos.clone()
+                }
+            } else if let Some(min_pos) = top_keys.iter().map(|(_, k, _)| k.as_str()).filter(|k| !k.is_empty()).min() {
+                compute_position_key_before(min_pos)
+            } else {
+                fallback_pos.clone()
+            };
+
+            let group = TodoListGroup {
+                id: next_unique_id("grp"),
+                name: resolved_name,
+                position: computed_pos,
+                collapsed: false,
+                created_at,
+            };
             let rec = WalRecord::UpsertGroup {
                 group: group.clone(),
             };
@@ -1038,6 +1121,8 @@ impl TodoStore {
                         id: next_unique_id("step"),
                         title: s.title,
                         completed: s.completed,
+                        status: if s.completed { StepStatus::Done } else { StepStatus::Todo },
+                        ..Default::default()
                     })
                     .collect();
                 let copied_atts = src
@@ -1222,7 +1307,7 @@ impl TodoStore {
         let (resolved_list, auto_my_day, auto_important) = match params.list_id.as_str() {
             "" | LIST_MY_DAY => (LIST_TASKS.to_string(), true, params.important),
             LIST_IMPORTANT => (LIST_TASKS.to_string(), params.in_my_day, true),
-            LIST_PLANNED | LIST_ASSIGNED | LIST_ALL | LIST_COMPLETED | LIST_TASKS => {
+            LIST_PLANNED | LIST_ASSIGNED | LIST_ATTENTION | LIST_ALL | LIST_COMPLETED | LIST_TASKS => {
                 (LIST_TASKS.to_string(), params.in_my_day, params.important)
             }
             custom => (custom.to_string(), params.in_my_day, params.important),
@@ -1244,6 +1329,33 @@ impl TodoStore {
             ));
         }
 
+        let mut tags = extract_hashtags(clean_title);
+        for extra in &params.extra_tags {
+            let clean = extra.trim().trim_start_matches('#');
+            if !clean.is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(clean)) {
+                tags.push(clean.to_string());
+            }
+        }
+        let steps: Vec<TodoStep> = params
+            .steps
+            .iter()
+            .filter_map(|s| {
+                let st = s.trim();
+                if st.is_empty() {
+                    None
+                } else {
+                    Some(TodoStep {
+                        id: next_unique_id("step"),
+                        title: st.to_string(),
+                        completed: false,
+                        status: StepStatus::Todo,
+                        status_summary: String::new(),
+                        updated_at: now,
+                    })
+                }
+            })
+            .collect();
+
         let task = TodoTask {
             id: next_unique_id("task"),
             list_id: resolved_list,
@@ -1256,12 +1368,12 @@ impl TodoStore {
             due_date,
             reminder_at: params.reminder_at.trim().to_string(),
             reminder_dismissed_at: String::new(),
-            recurrence: RecurrenceRule::None,
-            recurrence_interval: 1,
-            recurrence_weekdays: Vec::new(),
+            recurrence: params.recurrence,
+            recurrence_interval: params.recurrence_interval.max(1),
+            recurrence_weekdays: params.recurrence_weekdays,
             assignee: params.assignee.trim().to_string(),
-            steps: Vec::new(),
-            tags: extract_hashtags(clean_title),
+            steps,
+            tags,
             attached_path: params.attached_path,
             source_app: params.source_app,
             created_at: now,
@@ -1271,6 +1383,11 @@ impl TodoStore {
             project_status_id: String::new(),
             global_status_id: String::new(),
             attachments,
+            work_state: WorkState::Todo,
+            ledger: Vec::new(),
+            last_report_summary: String::new(),
+            last_report_actor: String::new(),
+            last_report_at: 0,
         };
         self.with_write_tx(|db| {
             let rec = WalRecord::UpsertTask { task: task.clone() };
@@ -1297,6 +1414,7 @@ impl TodoStore {
             let list_statuses = Self::list_statuses_in_db(db, &task_list_id);
             let global_statuses = Self::global_statuses_in_db(db);
             Self::sync_task_status_for_completed(&mut db.tasks[idx], &list_statuses, &global_statuses);
+            recompute_task_rollup(&mut db.tasks[idx]);
             let updated = db.tasks[idx].clone();
             let mut records = vec![WalRecord::UpsertTask {
                 task: updated.clone(),
@@ -1710,7 +1828,11 @@ impl TodoStore {
                 id: next_unique_id("step"),
                 title: clean_owned,
                 completed: false,
+                status: StepStatus::Todo,
+                status_summary: String::new(),
+                updated_at: now_unix_ms(),
             });
+            recompute_task_rollup(task);
             task.updated_at = now_unix_ms();
             let cloned = task.clone();
             Ok((
@@ -1728,8 +1850,50 @@ impl TodoStore {
                 return Ok((None, Vec::new()));
             };
             if let Some(step) = task.steps.iter_mut().find(|s| s.id == sid) {
+                let now = now_unix_ms();
                 step.completed = !step.completed;
-                task.updated_at = now_unix_ms();
+                step.status = if step.completed {
+                    StepStatus::Done
+                } else {
+                    StepStatus::Todo
+                };
+                step.updated_at = now;
+                recompute_task_rollup(task);
+                task.updated_at = now;
+                let cloned = task.clone();
+                return Ok((
+                    Some(cloned.clone()),
+                    vec![WalRecord::UpsertTask { task: cloned }],
+                ));
+            }
+            Ok((None, Vec::new()))
+        })
+    }
+
+    pub fn set_step_status(
+        &mut self,
+        task_id: &str,
+        step_id: &str,
+        status: StepStatus,
+        summary: Option<&str>,
+    ) -> Result<Option<TodoTask>, String> {
+        let tid = task_id.to_string();
+        let sid = step_id.to_string();
+        let summary_opt = summary.map(|s| normalize_line_breaks(s).trim().to_string());
+        self.with_write_tx(|db| {
+            let Some(task) = db.tasks.iter_mut().find(|t| t.id == tid) else {
+                return Ok((None, Vec::new()));
+            };
+            if let Some(step) = task.steps.iter_mut().find(|s| s.id == sid) {
+                let now = now_unix_ms();
+                step.status = status;
+                step.completed = status == StepStatus::Done;
+                if let Some(s) = summary_opt {
+                    step.status_summary = s;
+                }
+                step.updated_at = now;
+                recompute_task_rollup(task);
+                task.updated_at = now;
                 let cloned = task.clone();
                 return Ok((
                     Some(cloned.clone()),
@@ -1840,6 +2004,9 @@ impl TodoStore {
             if !t.assignee.trim().is_empty() {
                 counts.assigned += 1;
             }
+            if task_needs_attention(t) {
+                counts.attention += 1;
+            }
             if t.list_id == LIST_TASKS {
                 counts.tasks_inbox += 1;
             }
@@ -1879,6 +2046,7 @@ impl TodoStore {
                         LIST_IMPORTANT => t.important,
                         LIST_PLANNED => !t.due_date.is_empty(),
                         LIST_ASSIGNED => !t.assignee.trim().is_empty(),
+                        LIST_ATTENTION => task_needs_attention(t),
                         LIST_ALL => true,
                         LIST_COMPLETED => t.completed,
                         LIST_TASKS => t.list_id == LIST_TASKS,
@@ -1898,6 +2066,11 @@ impl TodoStore {
                     || t.steps
                         .iter()
                         .any(|s| s.title.to_ascii_lowercase().contains(&q))
+                    || t.ledger.iter().any(|l| {
+                        l.summary.to_ascii_lowercase().contains(&q)
+                            || l.detail.to_ascii_lowercase().contains(&q)
+                            || l.actor.to_ascii_lowercase().contains(&q)
+                    })
                     || t.attachments
                         .iter()
                         .any(|att| att.name.to_ascii_lowercase().contains(&q))
@@ -1911,6 +2084,7 @@ impl TodoStore {
             (TodoSortBy::Default, false)
         };
         let planned_mode = view_id == LIST_PLANNED && q.is_empty();
+        let attention_mode = view_id == LIST_ATTENTION && q.is_empty();
 
         out.sort_by(|a, b| {
             let cmp_pos_desc = || {
@@ -1935,7 +2109,12 @@ impl TodoStore {
 
             let primary = match sort_by {
                 TodoSortBy::Default => {
-                    if planned_mode {
+                    if attention_mode {
+                        attention_priority(b)
+                            .cmp(&attention_priority(a))
+                            .then_with(|| b.last_report_at.cmp(&a.last_report_at))
+                            .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    } else if planned_mode {
                         a.due_date
                             .is_empty()
                             .cmp(&b.due_date.is_empty())
@@ -1989,373 +2168,5 @@ impl TodoStore {
 }
 
 #[cfg(test)]
-mod sync_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_SYNC_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
-
-    fn temp_sync_dir(tag: &str) -> PathBuf {
-        let seq = NEXT_SYNC_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "tools3000_todo_sync_{tag}_{}_{}_{}",
-            std::process::id(),
-            now_unix_ms(),
-            seq
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
-
-    #[test]
-    fn sync_from_disk_if_changed_reloads_external_wal_and_clears_dirty_flag() {
-        let dir = temp_sync_dir("external_wal");
-        let mut ui_store = TodoStore::open(&dir).expect("open ui store");
-        let t1 = ui_store
-            .add_task(QuickAddParams {
-                title: "UI 创建的任务".into(),
-                ..Default::default()
-            })
-            .expect("add t1");
-        // 本进程刚写入后不应误报外部变更
-        assert!(!ui_store.has_external_disk_changes());
-        assert!(!ui_store.sync_from_disk_if_changed());
-
-        // 模拟外部 t3k todo CLI 进程向 todo.wal.jsonl 追加新任务与更新已有任务备注
-        let mut updated_t1 = t1.clone();
-        updated_t1.completed = true;
-        updated_t1.note = "[2026-12-17 11:30 · Agent] 已完成全部步骤".into();
-        let ext_task = TodoTask {
-            id: "task_ext_cli_1".into(),
-            list_id: LIST_TASKS.into(),
-            title: "外部 CLI 新建任务 #cli".into(),
-            note: "由 t3k todo 创建".into(),
-            completed: false,
-            important: true,
-            in_my_day: true,
-            my_day_date: today_iso_date(),
-            due_date: String::new(),
-            reminder_at: String::new(),
-            reminder_dismissed_at: String::new(),
-            recurrence: RecurrenceRule::None,
-            recurrence_interval: 1,
-            recurrence_weekdays: Vec::new(),
-            assignee: String::new(),
-            steps: vec![TodoStep {
-                id: "step_ext_1".into(),
-                title: "校验 WAL 互操作".into(),
-                completed: true,
-            }],
-            tags: vec!["cli".into()],
-            attached_path: String::new(),
-            source_app: "tools3000-cli".into(),
-            created_at: now_unix_ms(),
-            updated_at: now_unix_ms(),
-            completed_at: None,
-            position: now_utc_rfc3339(),
-            project_status_id: String::new(),
-            global_status_id: String::new(),
-            attachments: Vec::new(),
-        };
-
-        let wal_path = dir.join("todo.wal.jsonl");
-        let mut wal_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&wal_path)
-            .expect("open wal");
-        writeln!(
-            wal_file,
-            "{}",
-            serde_json::to_string(&WalRecord::UpsertTask { task: updated_t1 }).unwrap()
-        )
-        .unwrap();
-        writeln!(
-            wal_file,
-            "{}",
-            serde_json::to_string(&WalRecord::UpsertTask { task: ext_task }).unwrap()
-        )
-        .unwrap();
-        wal_file.sync_data().unwrap();
-
-        assert!(ui_store.has_external_disk_changes());
-        assert!(ui_store.sync_from_disk_if_changed());
-        assert!(!ui_store.has_external_disk_changes());
-        assert!(!ui_store.sync_from_disk_if_changed());
-
-        let reloaded_t1 = ui_store.get_task(&t1.id).expect("t1 present");
-        assert!(reloaded_t1.completed);
-        assert!(reloaded_t1.note.contains("已完成全部步骤"));
-        let reloaded_ext = ui_store
-            .get_task("task_ext_cli_1")
-            .expect("ext task loaded");
-        assert_eq!(reloaded_ext.title, "外部 CLI 新建任务 #cli");
-        assert_eq!(reloaded_ext.steps.len(), 1);
-        assert!(reloaded_ext.steps[0].completed);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn concurrent_write_merges_external_wal_before_compaction() {
-        let dir = temp_sync_dir("merge_compact");
-        let mut ui_store = TodoStore::open(&dir).expect("open ui store");
-
-        // 模拟外部进程写入任务 B
-        let mut ext_store = TodoStore::open(&dir).expect("open ext store");
-        let ext_task = ext_store
-            .add_task(QuickAddParams {
-                title: "外部并发写入任务".into(),
-                ..Default::default()
-            })
-            .expect("ext add");
-
-        // UI 端在尚未收到热刷新前就连续写入超过压实阈值，绝不可丢掉外部任务
-        ui_store.wal_entries_since_compact = WAL_COMPACT_THRESHOLD - 1;
-        let ui_task = ui_store
-            .add_task(QuickAddParams {
-                title: "UI 端同时写入任务".into(),
-                ..Default::default()
-            })
-            .expect("ui add");
-
-        let verify = TodoStore::open(&dir).expect("verify store");
-        assert!(verify.get_task(&ext_task.id).is_some());
-        assert!(verify.get_task(&ui_task.id).is_some());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn todo_engine_replays_cli_formatted_wal_for_groups_lists_tasks_and_attachments() {
-        let dir = temp_sync_dir("cli_wal_compat");
-        let mut store = TodoStore::open(&dir).expect("open empty store");
-        assert!(!store.has_external_disk_changes());
-
-        // 模拟 t3k todo CLI 产出的完整多记录 WAL（含分组、清单进组、带重复周期与外部附件的任务、解散组、删除清单保留任务）
-        let cli_wal = concat!(
-            r#"{"op":"upsert_group","group":{"id":"grp_cli_1","name":"Platform","position":"2026-12-17T03:00:00.000Z","collapsed":false,"created_at":1797476400000}}"#, "\n",
-            r#"{"op":"upsert_list","list":{"id":"list_cli_1","name":"Sprint 1","color":"teal","icon":"list","created_at":1797476400001,"position":"2026-12-17T03:00:00.001Z","theme_id":"","sort_by":"default","sort_asc":false,"group_id":"grp_cli_1"}}"#, "\n",
-            r#"{"op":"upsert_task","task":{"id":"task_cli_1","list_id":"list_cli_1","title":"Ship t3k todo #cli","note":"[2026-12-17 11:00 · Claude] Ready","completed":false,"important":true,"in_my_day":true,"my_day_date":"2026-12-17","due_date":"2026-12-20","reminder_at":"2026-12-20 09:00","reminder_dismissed_at":"","recurrence":"weekly","recurrence_interval":2,"recurrence_weekdays":[1,4],"assignee":"Yy1","steps":[{"id":"step_cli_1","title":"Verify lock","completed":true}],"tags":["cli"],"attached_path":"","source_app":"tools3000-cli","created_at":1797476400002,"updated_at":1797476400002,"completed_at":null,"position":"2026-12-17T03:00:00.002Z","attachments":[{"id":"att_cli_1","name":"spec.md","path":"C:\\repo\\spec.md","size_bytes":128,"is_managed_copy":false,"added_at":1797476400002}]}}"#, "\n",
-            r#"{"op":"delete_group","group_id":"grp_cli_1"}"#, "\n"
-        );
-        fs::write(dir.join("todo.wal.jsonl"), cli_wal).expect("write cli wal");
-
-        assert!(store.has_external_disk_changes());
-        assert!(store.sync_from_disk_if_changed());
-        assert!(store.database().groups.is_empty());
-        assert_eq!(store.database().lists.len(), 1);
-        assert!(store.database().lists[0].group_id.is_empty());
-        let task = store.get_task("task_cli_1").expect("cli task parsed cleanly");
-        assert_eq!(task.title, "Ship t3k todo #cli");
-        assert_eq!(task.recurrence, RecurrenceRule::Weekly);
-        assert_eq!(task.recurrence_interval, 2);
-        assert_eq!(task.recurrence_weekdays, vec![1, 4]);
-        assert_eq!(task.steps.len(), 1);
-        assert!(task.steps[0].completed);
-        assert_eq!(task.attachments.len(), 1);
-        assert_eq!(task.attachments[0].name, "spec.md");
-        assert!(!task.attachments[0].is_managed_copy);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn corrupt_snapshot_quarantines_evidence_and_recovers_full_tasks_from_bak_and_wal() {
-        let dir = temp_sync_dir("corrupt_bak_recover");
-        let task_a_id;
-        {
-            let mut store = TodoStore::open(&dir).expect("open store");
-            let list = store
-                .create_list("核心清单", "blue", "list")
-                .expect("create list");
-            let t_a = store
-                .add_task(QuickAddParams {
-                    title: "热备中的关键任务".into(),
-                    list_id: list.id.clone(),
-                    note: "绝不可归零".into(),
-                    important: true,
-                    ..Default::default()
-                })
-                .expect("add t_a");
-            task_a_id = t_a.id;
-            // 连续压实两次确保 todo.db.json 与 todo.db.json.bak 均已生成有效快照
-            store.compact_snapshot().expect("first compact");
-            store
-                .add_task(QuickAddParams {
-                    title: "主快照二次压实任务".into(),
-                    list_id: list.id,
-                    ..Default::default()
-                })
-                .expect("add t_b");
-            store.compact_snapshot().expect("second compact");
-        }
-        assert!(dir.join("todo.db.json.bak").is_file());
-
-        // 人为破坏主快照 todo.db.json 为截断非法 JSON，并追加一条新的 WAL 增量任务
-        fs::write(dir.join("todo.db.json"), "{corrupted_json_truncated").expect("corrupt main");
-        let wal_task = TodoTask {
-            id: "task_wal_after_bak".into(),
-            list_id: LIST_TASKS.into(),
-            title: "灾后 WAL 增量任务".into(),
-            note: String::new(),
-            completed: false,
-            important: false,
-            in_my_day: false,
-            my_day_date: String::new(),
-            due_date: String::new(),
-            reminder_at: String::new(),
-            reminder_dismissed_at: String::new(),
-            recurrence: RecurrenceRule::None,
-            recurrence_interval: 1,
-            recurrence_weekdays: Vec::new(),
-            assignee: String::new(),
-            steps: Vec::new(),
-            tags: Vec::new(),
-            attached_path: String::new(),
-            source_app: "tools3000-cli".into(),
-            created_at: now_unix_ms(),
-            updated_at: now_unix_ms(),
-            completed_at: None,
-            position: now_utc_rfc3339(),
-            project_status_id: String::new(),
-            global_status_id: String::new(),
-            attachments: Vec::new(),
-        };
-        let wal_line =
-            serde_json::to_string(&WalRecord::UpsertTask { task: wal_task }).expect("ser wal");
-        fs::write(dir.join("todo.wal.jsonl"), format!("{wal_line}\n")).expect("write wal");
-
-        // 重开必须：1) 隔离出 todo.db.json.corrupt.* 现场；2) 从 .bak 无缝恢复全部清单与任务并重放 WAL
-        let recovered = TodoStore::open(&dir).expect("recover from bak");
-        assert_eq!(recovered.database().lists.len(), 1);
-        let recovered_a = recovered
-            .get_task(&task_a_id)
-            .expect("task from .bak must be preserved");
-        assert_eq!(recovered_a.title, "热备中的关键任务");
-        assert_eq!(recovered_a.note, "绝不可归零");
-        assert!(recovered.get_task("task_wal_after_bak").is_some());
-
-        let has_corrupt_quarantine = fs::read_dir(&dir)
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .any(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with("todo.db.json.corrupt.")
-            });
-        assert!(
-            has_corrupt_quarantine,
-            "corrupt snapshot must be quarantined to todo.db.json.corrupt.<epoch_ms>"
-        );
-
-        // 再次重开验证已自愈的主快照持久有效
-        let reopened = TodoStore::open(&dir).expect("reopen after heal");
-        assert!(reopened.get_task(&task_a_id).is_some());
-        assert!(reopened.get_task("task_wal_after_bak").is_some());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn toggle_important_on_stale_store_preserves_concurrent_cli_note_without_lost_update() {
-        let dir = temp_sync_dir("no_lost_update");
-        let mut ui_store = TodoStore::open(&dir).expect("open ui store");
-        let t = ui_store
-            .add_task(QuickAddParams {
-                title: "跨进程协同任务".into(),
-                note: "初始备注".into(),
-                important: false,
-                ..Default::default()
-            })
-            .expect("add task");
-
-        // 模拟 CLI 进程追加了备注与子步骤（此时 ui_store 尚未收到 1.2s 热刷新）
-        let mut cli_store = TodoStore::open(&dir).expect("open cli store");
-        cli_store
-            .update_task_details(
-                &t.id,
-                None,
-                Some("初始备注\n\n[2026-12-17 15:00 · Agent] CLI 已完成验证"),
-                None,
-                None,
-            )
-            .expect("cli append note");
-        cli_store
-            .add_step(&t.id, "CLI 追加步骤")
-            .expect("cli add step");
-        assert!(ui_store.has_external_disk_changes());
-
-        // 未重载的 ui_store 切换 important = true：必须先在锁内合并最新磁盘态再写入
-        let updated = ui_store
-            .toggle_important(&t.id)
-            .expect("ui toggle important")
-            .expect("task exists");
-        assert!(updated.important);
-        assert!(
-            updated.note.contains("CLI 已完成验证"),
-            "CLI note must not be lost: {}",
-            updated.note
-        );
-        assert_eq!(updated.steps.len(), 1);
-        assert_eq!(updated.steps[0].title, "CLI 追加步骤");
-
-        // 重新从磁盘加载验证落盘真值同时保留双方修改
-        let verified = TodoStore::open(&dir).expect("verify disk");
-        let disk_task = verified.get_task(&t.id).expect("disk task present");
-        assert!(disk_task.important);
-        assert!(disk_task.note.contains("CLI 已完成验证"));
-        assert_eq!(disk_task.steps.len(), 1);
-
-        // 模拟锁被外部长期持有时 UI 写操作快速超时且绝不污染内存态
-        let lock_path = dir.join(LOCK_FILE_NAME);
-        fs::write(&lock_path, format!("pid={}\ntoken=external-holder\n", std::process::id()))
-            .expect("create active lock");
-        ui_store.set_lock_timeout_ms(60);
-        let t0 = Instant::now();
-        let err = ui_store
-            .toggle_important(&t.id)
-            .expect_err("must fail when locked");
-        assert!(err.contains("timeout"), "unexpected error: {err}");
-        assert!(
-            t0.elapsed() < Duration::from_millis(500),
-            "UI lock wait must stay short"
-        );
-        // 写失败绝不污染内存中的 important 值
-        assert!(ui_store.get_task(&t.id).unwrap().important);
-        let _ = fs::remove_file(&lock_path);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn file_lock_guard_drop_verifies_token_and_never_deletes_other_owners_lock() {
-        let dir = temp_sync_dir("lock_token_guard");
-        let lock_path = dir.join(LOCK_FILE_NAME);
-
-        // 1. 正常持有并释放：写入 pid + token，Drop 正确清理自身锁
-        {
-            let guard = FileLockGuard::acquire_with_timeout(&dir, 200).expect("acquire lock");
-            let content = fs::read_to_string(&lock_path).expect("read lock");
-            assert_eq!(parse_lock_pid(&content), Some(std::process::id()));
-            assert_eq!(parse_lock_token(&content), Some(guard.token.as_str()));
-        }
-        assert!(!lock_path.exists(), "own lock should be removed on drop");
-
-        // 2. 锁文件已被替换成其他进程 token：旧 guard Drop 绝不可误删新锁
-        {
-            let guard = FileLockGuard::acquire_with_timeout(&dir, 200).expect("acquire lock 2");
-            let replacement = "pid=999999\ntoken=brand-new-owner-token\n";
-            fs::write(&lock_path, replacement).expect("simulate lock replacement");
-            drop(guard);
-        }
-        assert!(
-            lock_path.exists(),
-            "old guard must not delete another owner's lock"
-        );
-        let remaining = fs::read_to_string(&lock_path).expect("read remaining lock");
-        assert_eq!(parse_lock_token(&remaining), Some("brand-new-owner-token"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "store_tests.rs"]
+mod sync_tests;

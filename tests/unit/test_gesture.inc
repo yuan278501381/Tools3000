@@ -10963,3 +10963,218 @@ TEST(GestureAuditRegressionTest, Issue337RecentBypassedGameWindowCrossWindowZero
     engine.setAutoBypassFullscreen(prevAutoBypass);
     hook.setRecentBypassedGameWindow(prevGame);
 }
+
+TEST(GestureAuditRegressionTest, Issue359EdgeGesturePreservesForegroundInsteadOfRaisingBehindFullscreen) {
+    using namespace tools3000::gesture;
+
+    // 1. 屏幕边缘触发 + UnderPointer 模式 + 前台小窗有效 + 边缘点命中背后全屏窗：必须锁定前台 (slot=2)，绝不抢焦
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, true, true, true, true), 2);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::Foreground, true, true, true, true), 2);
+
+    // 2. 边缘触发但无前台窗口时优雅回退到指针下窗口
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, true, true, false, false), 0);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, true, false, true, false), 1);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, true, false, false, false), -1);
+
+    // 3. 非边缘普通手势 100% 保持原 UnderPointer / Foreground 语义不变
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, false, true, true, true), 0);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, false, false, true, true), 1);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::UnderPointer, false, false, false, true), -1);
+    EXPECT_EQ(pickEffectiveGestureTargetSlot(GestureTargetMode::Foreground, false, true, true, true), 2);
+}
+
+#include "gesture/HotCornerGeometry.h"
+#include "gesture/HotCornerConfigCodec.h"
+
+TEST(HotCornerEightZonesAndEdgesTest, Issue359And360GeometrySharedBoundaryTriStateAndIntercept) {
+    using namespace tools3000::gesture;
+
+    // 1. 双屏横向拼接拓扑：左屏 [0,0,1920,1080] + 右屏 [1920,0,3840,1080]
+    MonitorRectInfo monL{};
+    monL.id = "MON_L";
+    monL.rcMonitor = {0, 0, 1920, 1080};
+    monL.isPrimary = true;
+    monL.dpiScale = 1.0;
+
+    MonitorRectInfo monR{};
+    monR.id = "MON_R";
+    monR.rcMonitor = {1920, 0, 3840, 1080};
+    monR.isPrimary = false;
+    monR.dpiScale = 1.0;
+    const std::vector<MonitorRectInfo> dual = {monL, monR};
+
+    // 1a. 8 热区精准命中：左屏外侧左边缘 & 右屏外侧右边缘 & 角落优先于贴边
+    EXPECT_EQ(detectHotZoneInMonitor({0, 540}, monL), HotZone::LeftEdge);
+    EXPECT_EQ(detectHotZoneInMonitor({3839, 540}, monR), HotZone::RightEdge);
+    EXPECT_EQ(detectHotZoneInMonitor({0, 0}, monL), HotZone::TopLeft);
+    EXPECT_EQ(detectHotZoneInMonitor({960, 0}, monL), HotZone::TopEdge);
+    EXPECT_EQ(detectHotZoneInMonitor({960, 1079}, monL), HotZone::BottomEdge);
+
+    // 1b. 共享拼接边界屏蔽：左屏右边缘/右上角与右屏左边缘/左上角紧贴相接，必须被识别为共享边界并静音；外边缘不屏蔽
+    EXPECT_TRUE(isSharedMonitorBoundary({1919, 540}, HotZone::RightEdge, monL, dual));
+    EXPECT_TRUE(isSharedMonitorBoundary({1919, 0}, HotZone::TopRight, monL, dual));
+    EXPECT_TRUE(isSharedMonitorBoundary({1920, 540}, HotZone::LeftEdge, monR, dual));
+    EXPECT_FALSE(isSharedMonitorBoundary({0, 540}, HotZone::LeftEdge, monL, dual));
+    EXPECT_FALSE(isSharedMonitorBoundary({3839, 540}, HotZone::RightEdge, monR, dual));
+
+    // 1c. 微光承接条永远是极小局部包围盒（绝不变成全屏窗触发专注助手）
+    const RECT indEdge = computeZoneIndicatorRect(monR, HotZone::RightEdge);
+    EXPECT_GT(indEdge.right - indEdge.left, 0);
+    EXPECT_LE(indEdge.right - indEdge.left, 16);
+    EXPECT_LT(indEdge.bottom - indEdge.top, 600);
+
+    // 2. 三态多屏路由（Inherit / Custom / Disabled）
+    HotZoneProfile shared{};
+    shared.set(HotZone::RightEdge, HotZoneTrigger::LeftClick, HotCornerConfig{"builtin:10", ""});
+    shared.set(HotZone::RightEdge, HotZoneTrigger::WheelUp, HotCornerConfig{"keys:VolumeUp", ""});
+    shared.set(HotZone::RightEdge, HotZoneTrigger::WheelDown, HotCornerConfig{"keys:VolumeDown", ""});
+
+    std::unordered_map<std::string, MonitorHotZoneOverride> overrides;
+    MonitorHotZoneOverride ovR{};
+    ovR.mode = MonitorScopeMode::Custom;
+    ovR.profile.set(HotZone::RightEdge, HotZoneTrigger::LeftClick, HotCornerConfig{"builtin:16", ""});
+    overrides["MON_R"] = ovR;
+    MonitorHotZoneOverride ovOff{};
+    ovOff.mode = MonitorScopeMode::Disabled;
+    overrides["MON_OFF"] = ovOff;
+
+    EXPECT_EQ(resolveEffectiveSlot(shared, overrides, "MON_L", HotZone::RightEdge, HotZoneTrigger::LeftClick).action, "builtin:10");
+    EXPECT_EQ(resolveEffectiveSlot(shared, overrides, "MON_R", HotZone::RightEdge, HotZoneTrigger::LeftClick).action, "builtin:16");
+    EXPECT_TRUE(resolveEffectiveSlot(shared, overrides, "MON_OFF", HotZone::RightEdge, HotZoneTrigger::LeftClick).action.empty());
+
+    // 3. HotCornerEngine 拦截点击 + 配对 WM_LBUTTONUP 吞噬 + 滚轮触发 + 不改变前景焦点
+    auto& engine = HotCornerEngine::instance();
+    const bool prevEnabled = engine.isEnabled();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const bool prevIgnore = engine.ignoreSharedEdges();
+    const auto prevShared = engine.getSharedProfile();
+    const auto prevOverrides = engine.getMonitorOverrides();
+
+    std::vector<HotCornerEngine::DispatchRecord> dispatched;
+    engine.setEnabled(true);
+    engine.setAutoBypassFullscreen(false);
+    engine.setIgnoreSharedEdges(true);
+    engine.setMonitorsOverrideForTesting(dual);
+    engine.setSharedProfile(shared);
+    engine.setMonitorOverrides(overrides);
+    const HWND fakeFg = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x24680000));
+    engine.setForegroundWindowOverrideForTesting(fakeFg, true);
+    engine.setActionExecutorForTesting([&](const HotCornerEngine::DispatchRecord& rec) {
+        dispatched.push_back(rec);
+        return true;
+    });
+
+    // 右屏最右边缘左键点击：命中 MON_R 的 Custom 覆写 builtin:16，且消费 DOWN + 配对 UP，前景句柄纹丝不动
+    engine.setActiveZoneForTesting("MON_R", HotZone::RightEdge);
+    MSLLHOOKSTRUCT ev{};
+    ev.pt = {3839, 540};
+    EXPECT_TRUE(engine.injectRawMouseEventForTesting(WM_LBUTTONDOWN, ev, true));
+    EXPECT_TRUE(engine.injectRawMouseEventForTesting(WM_LBUTTONUP, ev, true));
+    ASSERT_EQ(dispatched.size(), 1u);
+    EXPECT_EQ(dispatched[0].monitorId, "MON_R");
+    EXPECT_EQ(dispatched[0].zone, HotZone::RightEdge);
+    EXPECT_EQ(dispatched[0].trigger, HotZoneTrigger::LeftClick);
+    EXPECT_EQ(dispatched[0].config.action, "builtin:16");
+    EXPECT_EQ(dispatched[0].foregroundWindow, fakeFg);
+
+    // 共享内边点击绝不拦截（自由跨屏）
+    engine.setActiveZoneForTesting("MON_L", HotZone::None);
+    ev.pt = {1919, 540};
+    EXPECT_FALSE(engine.injectRawMouseEventForTesting(WM_LBUTTONDOWN, ev, true));
+
+    // 左屏左边缘滚轮上滚（未配动作 -> 不拦截，交还业务窗口滚动）
+    ev.pt = {0, 540};
+    ev.mouseData = MAKELONG(0, WHEEL_DELTA);
+    EXPECT_FALSE(engine.injectRawMouseEventForTesting(WM_MOUSEWHEEL, ev, true));
+
+    // 还原测试夹具
+    engine.setActionExecutorForTesting(nullptr);
+    engine.setForegroundWindowOverrideForTesting(nullptr, false);
+    engine.setMonitorsOverrideForTesting({});
+    engine.setMonitorOverrides(prevOverrides);
+    engine.setSharedProfile(prevShared);
+    engine.setIgnoreSharedEdges(prevIgnore);
+    engine.setAutoBypassFullscreen(prevBypass);
+    engine.setEnabled(prevEnabled);
+}
+
+TEST(HotCornerConfigPersistenceTest, Issue399DeleteDefaultAndClearAllSurvivesDiskReload) {
+    using namespace tools3000::gesture;
+    auto& config = tools3000::core::ConfigManager::instance();
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000HotCornerPersist_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    struct ScopedCleanup {
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir;
+        ~ScopedCleanup() {
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{config, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+
+    auto saveSection = [&](const HotZoneProfile& shared,
+                           const std::unordered_map<std::string, MonitorHotZoneOverride>& monitors,
+                           bool enabled) {
+        const auto storage = hotcorner_codec::buildStorageSectionJson(
+            shared, monitors, enabled, true, 300, true, true);
+        ASSERT_TRUE(config.set<nlohmann::json>("/gesture/hotCorners", storage));
+        ASSERT_TRUE(config.flush());
+    };
+    auto reloadSection = [&](HotZoneProfile& outShared,
+                             std::unordered_map<std::string, MonitorHotZoneOverride>& outMonitors) {
+        config.shutdown();
+        ASSERT_TRUE(config.initialize(tempRoot));
+        const auto sec = config.get<nlohmann::json>("/gesture/hotCorners", nlohmann::json::object());
+        bool enabled = false;
+        bool bypass = true;
+        int delay = 300;
+        bool showInd = true;
+        bool ignoreEdges = true;
+        hotcorner_codec::loadHotCornerSectionFromJson(
+            sec, outShared, outMonitors, enabled, bypass, delay, showInd, ignoreEdges);
+    };
+
+    // 1. 写入初始默认右上/右下 + 多显示器独立覆写
+    HotZoneProfile initialShared{};
+    initialShared.set(HotZone::TopRight, HotZoneTrigger::Hover, HotCornerConfig{"capture", ""});
+    initialShared.set(HotZone::BottomRight, HotZoneTrigger::Hover, HotCornerConfig{"search", ""});
+    std::unordered_map<std::string, MonitorHotZoneOverride> initialMonitors;
+    MonitorHotZoneOverride ovR{};
+    ovR.mode = MonitorScopeMode::Custom;
+    ovR.profile.set(HotZone::RightEdge, HotZoneTrigger::LeftClick, HotCornerConfig{"builtin:16", ""});
+    initialMonitors["MON_R"] = ovR;
+    saveSection(initialShared, initialMonitors, true);
+
+    // 2. 删除默认右上/右下并改为左上/左下，同时把 MON_R 切回继承共用（从 monitors 移除）
+    HotZoneProfile updatedShared{};
+    updatedShared.set(HotZone::TopLeft, HotZoneTrigger::LeftClick, HotCornerConfig{"capture", ""});
+    updatedShared.set(HotZone::BottomLeft, HotZoneTrigger::Hover, HotCornerConfig{"search", ""});
+    std::unordered_map<std::string, MonitorHotZoneOverride> emptyMonitors;
+    saveSection(updatedShared, emptyMonitors, true);
+
+    HotZoneProfile loadedShared{};
+    std::unordered_map<std::string, MonitorHotZoneOverride> loadedMonitors;
+    reloadSection(loadedShared, loadedMonitors);
+    EXPECT_TRUE(loadedShared.get(HotZone::TopRight, HotZoneTrigger::Hover).empty());
+    EXPECT_TRUE(loadedShared.get(HotZone::BottomRight, HotZoneTrigger::Hover).empty());
+    EXPECT_EQ(loadedShared.get(HotZone::TopLeft, HotZoneTrigger::LeftClick).action, "capture");
+    EXPECT_EQ(loadedShared.get(HotZone::BottomLeft, HotZoneTrigger::Hover).action, "search");
+    EXPECT_TRUE(loadedMonitors.empty());
+
+    // 3. 全部 8 热区彻底清空后冷重载：必须保持全空，绝不复活默认右上/右下
+    HotZoneProfile clearedShared{};
+    saveSection(clearedShared, emptyMonitors, true);
+    reloadSection(loadedShared, loadedMonitors);
+    EXPECT_FALSE(loadedShared.hasAnyAction());
+    EXPECT_TRUE(loadedShared.get(HotZone::TopRight, HotZoneTrigger::Hover).empty());
+    EXPECT_TRUE(loadedShared.get(HotZone::BottomRight, HotZoneTrigger::Hover).empty());
+}

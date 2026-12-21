@@ -67,6 +67,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/HotkeyConflictValidator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
@@ -85,9 +86,11 @@
 #include "core/utils/ShellContextMenuService.h"
 #include "core/utils/FileLocksmithEngine.h"
 #include "core/diagnostics/FeedbackDiagnosticService.h"
+#include "core/diagnostics/FeedbackHistoryRpc.h"
 #include "core/utils/SessionIsolation.h"
 #include "core/ipc/AutoStartPolicy.h"
 #include "tray/TrayIcon.h"
+#include "ui/ExplorerTypeToSearchBridge.h"
 #include "ui/IClipboardPopupHost.h"
 #include "ui/SlintClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
@@ -2107,19 +2110,19 @@ void initializeSubsystems(HWND hwnd) {
     {
         const bool searchEnabledAtLaunch = pm.isEnabledAtLaunch("search");
         g_searchFeatureEnabled.store(searchEnabledAtLaunch, std::memory_order_release);
-        tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", searchEnabledAtLaunch);
-        tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", searchEnabledAtLaunch);
-
+        auto& hkMgrSearch = tools3000::core::HotkeyManager::instance();
+        hkMgrSearch.setHotkeysFeatureEnabled({"Toggle Search", "Search In Current Folder", "Takeover Win+S Search"}, searchEnabledAtLaunch);
+        tools3000::ui::ExplorerTypeToSearchBridge::instance().install(searchEnabledAtLaunch);
         const tools3000::core::HotkeyDef searchFallback{tools3000::core::ModKey::Alt, VK_SPACE};
-        const auto searchText = tools3000::core::ConfigManager::instance().get<std::string>(
-            "/hotkeys/Toggle Search", searchFallback.toString());
+        const auto searchText = tools3000::core::ConfigManager::instance().get<std::string>("/hotkeys/Toggle Search", searchFallback.toString());
         const auto searchHotkey = searchText.empty() ? tools3000::core::HotkeyDef{}
             : tools3000::core::HotkeyDef::fromString(searchText).value_or(searchFallback);
-
-        const auto folderSearchText = tools3000::core::ConfigManager::instance().get<std::string>(
-            "/hotkeys/Search In Current Folder", "");
+        const auto folderSearchText = tools3000::core::ConfigManager::instance().get<std::string>("/hotkeys/Search In Current Folder", "");
         const auto folderSearchHotkey = folderSearchText.empty() ? tools3000::core::HotkeyDef{}
             : tools3000::core::HotkeyDef::fromString(folderSearchText).value_or(tools3000::core::HotkeyDef{});
+        const tools3000::core::HotkeyDef winSDef{tools3000::core::ModKey::Win, 'S'};
+        const auto takeoverWinSHotkey = (tools3000::core::ConfigManager::instance().get<bool>("/search/takeoverWinS", false) && !(searchHotkey == winSDef))
+            ? winSDef : tools3000::core::HotkeyDef{};
 
         auto openSearchWithScope = [](bool forceCurrentFolderScope) {
             if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
@@ -2186,16 +2189,10 @@ void initializeSubsystems(HWND hwnd) {
                     R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
             }
         };
-        auto toggleSearchSafe = [openSearchWithScope]() {
-            openSearchWithScope(false);
-        };
-
-        tools3000::core::HotkeyManager::instance().registerHotkey("Toggle Search", searchHotkey, [toggleSearchSafe]() {
-            toggleSearchSafe();
-        });
-        tools3000::core::HotkeyManager::instance().registerHotkey("Search In Current Folder", folderSearchHotkey, [openSearchWithScope]() {
-            openSearchWithScope(true);
-        });
+        auto toggleSearchSafe = [openSearchWithScope]() { openSearchWithScope(false); };
+        hkMgrSearch.registerHotkey("Toggle Search", searchHotkey, toggleSearchSafe);
+        hkMgrSearch.registerHotkey("Search In Current Folder", folderSearchHotkey, [openSearchWithScope]() { openSearchWithScope(true); });
+        hkMgrSearch.registerHotkey("Takeover Win+S Search", takeoverWinSHotkey, toggleSearchSafe, true);
 
         auto pushGpuiMemoryPolicyNow = []() {
             auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
@@ -2277,8 +2274,8 @@ void initializeSubsystems(HWND hwnd) {
         tools3000::core::EventBus::instance().subscribe<tools3000::core::SearchStateChangedEvent>(
             [](const tools3000::core::SearchStateChangedEvent& e) {
                 g_searchFeatureEnabled.store(e.enabled, std::memory_order_release);
-                tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", e.enabled);
-                tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", e.enabled);
+                tools3000::core::HotkeyManager::instance().setHotkeysFeatureEnabled(
+                    {"Toggle Search", "Search In Current Folder", "Takeover Win+S Search"}, e.enabled);
                 if (!e.enabled) {
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
                         auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
@@ -3420,6 +3417,7 @@ void initializeSubsystems(HWND hwnd) {
             {"relayFallbackReason", res.relayFallbackReason},
             {"bundleRequired", res.bundleRequired},
             {"trackingId", res.trackingId},
+            {"issueNumber", res.issueNumber},
             {"issueUrl", res.issueUrl},
             {"exportedBundlePath", res.exportedBundlePath},
             {"exportedScreenshotPath", res.exportedScreenshotPath},
@@ -3462,6 +3460,7 @@ void initializeSubsystems(HWND hwnd) {
         tools3000::core::WinUtils::openUrl(tools3000::core::WinUtils::utf8ToWstring(url));
         return {{"success", true}};
     });
+    tools3000::core::registerFeedbackHistoryRpcHandlers();
 
     // 注册导出诊断日志 IPC 处理器（模态保存框 + 磁盘合并解压必须在异步池执行，严禁阻塞 UI 消息泵）
     tools3000::core::MessageBridge::instance().markMethodAsync("app.exportLogs");
@@ -3850,6 +3849,12 @@ void initializeSubsystems(HWND hwnd) {
                 wParam == WM_MOUSEWHEEL) {
                 tools3000::core::KeyboardHook::instance().notifyMouseActivity();
             }
+            // Issue #164：电影放大活跃期按住 Alt+左键拖动即时瞬态画圈标记（普通左键 100% 穿透）
+            if (wParam == WM_LBUTTONDOWN || wParam == WM_MOUSEMOVE || wParam == WM_LBUTTONUP) {
+                if (tools3000::ui::ScreenAnnotatorOverlay::instance().handleZoomQuickDrawMouseEvent(wParam, data.pt)) {
+                    return true;
+                }
+            }
             if (wParam != WM_MOUSEWHEEL) {
                 return false;
             }
@@ -4221,15 +4226,8 @@ void initializeSubsystems(HWND hwnd) {
                         {"hotkey", rawEmergency}
                     };
                 }
-                const auto conflict = tools3000::core::HotkeyManager::instance().checkConflict(emDef, "");
-                if (conflict.hasConflict) {
-                    return {
-                        {"success", false},
-                        {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
-                        {"conflictType", conflict.conflictType},
-                        {"conflictWith", conflict.conflictWith},
-                        {"hotkey", emDef.toString()}
-                    };
+                if (const auto err = tools3000::core::HotkeyConflictValidator::validateRemoteEmergencyShortcut(emDef)) {
+                    return *err;
                 }
                 s.emergencyShortcut = emDef.toString();
             } else {
@@ -4427,6 +4425,7 @@ void initializeSubsystems(HWND hwnd) {
                 {"hotkey", s.hotkey},
                 {"maxItems", s.maxItems},
                 {"maxDays", s.maxDays},
+                {"trashRetentionDays", s.trashRetentionDays},
                 {"maxImageMb", s.maxImageMb},
                 {"autoPaste", s.autoPaste},
                 {"plainTextByDefault", s.plainTextByDefault},
@@ -4472,6 +4471,7 @@ void initializeSubsystems(HWND hwnd) {
             if (enabledProvided) s.enabled = params["enabled"].get<bool>();
             if (params.contains("maxItems") && params["maxItems"].is_number_integer()) s.maxItems = params["maxItems"].get<int>();
             if (params.contains("maxDays") && params["maxDays"].is_number_integer()) s.maxDays = params["maxDays"].get<int>();
+            if (params.contains("trashRetentionDays") && params["trashRetentionDays"].is_number_integer()) s.trashRetentionDays = params["trashRetentionDays"].get<int>();
             if (params.contains("maxImageMb") && params["maxImageMb"].is_number_integer()) s.maxImageMb = params["maxImageMb"].get<int>();
             if (params.contains("autoPaste") && params["autoPaste"].is_boolean()) s.autoPaste = params["autoPaste"].get<bool>();
             if (params.contains("plainTextByDefault") && params["plainTextByDefault"].is_boolean()) s.plainTextByDefault = params["plainTextByDefault"].get<bool>();
@@ -6101,10 +6101,9 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         const std::string configuredTheme = cfg.get<std::string>("/general/theme", "system");
         if (configuredTheme == "system") {
             tools3000::core::EventBus::instance().publish(tools3000::core::ThemeChangedEvent{
-                configuredTheme,
-                cfg.get<std::string>("/general/accentColor", "blue"),
-                cfg.get<std::string>("/general/trayIconTheme", "system")
+                configuredTheme, cfg.get<std::string>("/general/accentColor", "blue"), cfg.get<std::string>("/general/trayIconTheme", "system")
             });
+            tools3000::core::MessageBridge::instance().broadcastAppearanceChanged(true);
         }
         return 0;
     }

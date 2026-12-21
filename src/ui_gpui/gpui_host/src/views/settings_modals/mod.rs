@@ -67,12 +67,16 @@ pub(in self) use crate::ui_primitives::{
 
 mod feedback;
 mod feedback_helpers;
+mod feedback_history;
 mod hotkey_exclusion;
 mod onboarding;
 mod whats_new;
 mod window_picker;
 
 pub(in self) use feedback_helpers::*;
+pub(in crate::views::settings_view) use feedback_history::{
+    FB_HISTORY_AUTO_REFRESHED_KEY, FB_HISTORY_DOMAIN_KEY, FB_HISTORY_REFRESHING_KEY,
+};
 
 const GITHUB_RELEASES_URL: &str = "https://github.com/yuan278501381/Tools3000/releases";
 const GITHUB_ISSUES_URL: &str = "https://github.com/yuan278501381/Tools3000/issues";

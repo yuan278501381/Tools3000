@@ -18,6 +18,7 @@ pub const LIST_TASKS: &str = "tasks";
 pub const LIST_COMPLETED: &str = "completed";
 /// 全局看板虚拟视图 ID（跨项目聚合全部任务，使用独立的全局状态列）
 pub const LIST_GLOBAL_BOARD: &str = "global_board";
+pub const LIST_ATTENTION: &str = "attention";
 
 pub const KANBAN_VIEW_MODE_LIST: &str = "list";
 pub const KANBAN_VIEW_MODE_KANBAN: &str = "kanban";
@@ -286,11 +287,189 @@ pub struct ListViewPref {
     pub view_mode: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 任务级人机协同执行状态（由子步骤与记账本自动向上 Roll-up 推导）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkState {
+    #[default]
+    Todo,
+    InProgress,
+    Blocked,
+    PendingDecision,
+    ReadyForReview,
+    Done,
+}
+
+impl WorkState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::PendingDecision => "pending_decision",
+            Self::ReadyForReview => "ready_for_review",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "in_progress" | "running" | "progress" => Self::InProgress,
+            "blocked" | "error" => Self::Blocked,
+            "pending_decision" | "pending" => Self::PendingDecision,
+            "ready_for_review" | "review" => Self::ReadyForReview,
+            "done" | "completed" => Self::Done,
+            _ => Self::Todo,
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Todo => "待办",
+            Self::InProgress => "进行中",
+            Self::Blocked => "有异常",
+            Self::PendingDecision => "待拍板",
+            Self::ReadyForReview => "待验收",
+            Self::Done => "已完成",
+        }
+    }
+}
+
+/// 子步骤级执行状态
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    #[default]
+    Todo,
+    InProgress,
+    Blocked,
+    PendingDecision,
+    Done,
+    Skipped,
+}
+
+impl StepStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::PendingDecision => "pending_decision",
+            Self::Done => "done",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "in_progress" | "running" | "progress" => Self::InProgress,
+            "blocked" | "error" => Self::Blocked,
+            "pending_decision" | "pending" => Self::PendingDecision,
+            "done" | "completed" => Self::Done,
+            "skipped" | "skip" => Self::Skipped,
+            _ => Self::Todo,
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Todo => "待办",
+            Self::InProgress => "进行中",
+            Self::Blocked => "有异常",
+            Self::PendingDecision => "待拍板",
+            Self::Done => "已完成",
+            Self::Skipped => "已跳过",
+        }
+    }
+}
+
+/// 任务/步骤来龙去脉记账条目类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerKind {
+    #[default]
+    Progress,
+    Error,
+    Pending,
+    Decision,
+    Review,
+    Note,
+}
+
+impl LedgerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Progress => "progress",
+            Self::Error => "error",
+            Self::Pending => "pending",
+            Self::Decision => "decision",
+            Self::Review => "review",
+            Self::Note => "note",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "error" | "blocked" | "fail" => Self::Error,
+            "pending" | "pending_decision" | "question" => Self::Pending,
+            "decision" | "resolved" => Self::Decision,
+            "review" | "ready_for_review" => Self::Review,
+            "note" | "memo" => Self::Note,
+            _ => Self::Progress,
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Progress => "进度汇报",
+            Self::Error => "异常阻塞",
+            Self::Pending => "待定决策",
+            Self::Decision => "已拍板",
+            Self::Review => "待验收",
+            Self::Note => "补充记录",
+        }
+    }
+}
+
+/// 单条来龙去脉/异常记账条目（既可挂整项任务，也可精准挂到任意子步骤 step_id）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TaskLedgerEntry {
+    pub id: String,
+    #[serde(default)]
+    pub step_id: Option<String>,
+    #[serde(default)]
+    pub step_title_snapshot: String,
+    #[serde(default)]
+    pub kind: LedgerKind,
+    #[serde(default)]
+    pub actor: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+    #[serde(default)]
+    pub resolved: bool,
+    #[serde(default)]
+    pub resolved_at: Option<i64>,
+    #[serde(default)]
+    pub resolved_by: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TodoStep {
     pub id: String,
     pub title: String,
     pub completed: bool,
+    #[serde(default)]
+    pub status: StepStatus,
+    #[serde(default)]
+    pub status_summary: String,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 /// 结构化本地/托管/导入附件实体（向下 100% 兼容历史纯文件名字符串反序列化）
@@ -546,6 +725,16 @@ pub struct TodoTask {
     pub global_status_id: String,
     #[serde(default, deserialize_with = "deserialize_attachments")]
     pub attachments: Vec<TodoAttachment>,
+    #[serde(default)]
+    pub work_state: WorkState,
+    #[serde(default)]
+    pub ledger: Vec<TaskLedgerEntry>,
+    #[serde(default)]
+    pub last_report_summary: String,
+    #[serde(default)]
+    pub last_report_actor: String,
+    #[serde(default)]
+    pub last_report_at: i64,
 }
 
 fn default_tasks_list_id() -> String {
@@ -664,6 +853,7 @@ pub struct SmartCounts {
     pub important: usize,
     pub planned: usize,
     pub assigned: usize,
+    pub attention: usize,
     pub all_active: usize,
     pub tasks_inbox: usize,
     pub completed: usize,
@@ -979,4 +1169,91 @@ pub fn normalize_line_breaks(raw: &str) -> String {
     }
     raw.replace("\r\n", "\n")
         .replace(['\r', '\u{000B}', '\u{0085}', '\u{2028}', '\u{2029}'], "\n")
+}
+
+/// 纯函数：生成严格介于 `low` 与可选 `high` 之间的 ASCII 字典序排序键 (`low < key < high`)
+pub fn compute_between_position_key(low: &str, high: Option<&str>) -> String {
+    let p = low.as_bytes();
+    let Some(n_str) = high else {
+        return format!("{low}~");
+    };
+    let n = n_str.as_bytes();
+    if p >= n {
+        return format!("{low}~");
+    }
+    const MIN_B: u8 = b'!';
+    const MAX_B: u8 = b'~';
+    let max_len = p.len().max(n.len());
+    let mut out: Vec<u8> = Vec::with_capacity(max_len + 2);
+    for i in 0..max_len {
+        let pb = if i < p.len() { p[i] } else { MIN_B };
+        let nb = if i < n.len() { n[i] } else { MAX_B };
+        if pb == nb {
+            out.push(pb);
+            continue;
+        }
+        if nb > pb.saturating_add(1) {
+            let mid = pb + (nb - pb) / 2;
+            if mid >= MIN_B && mid <= MAX_B {
+                out.push(mid);
+                if let Ok(s) = String::from_utf8(out.clone()) {
+                    if s.as_str() > low && s.as_str() < n_str {
+                        return s;
+                    }
+                }
+            }
+        }
+        out.push(pb);
+        let mut tail = out.clone();
+        tail.push(b'm');
+        if let Ok(s) = String::from_utf8(tail) {
+            if s.as_str() > low && s.as_str() < n_str {
+                return s;
+            }
+        }
+    }
+    format!("{low}m")
+}
+
+/// 纯函数：生成非空且字典序严格小于 `upper` 的排序键（用于 `DESC` 降序侧栏中落在末尾项正下方）
+pub fn compute_position_key_before(upper: &str) -> String {
+    const MIN_B: u8 = b'!';
+    let bytes = upper.as_bytes();
+    if bytes.is_empty() {
+        return "0".to_string();
+    }
+    for i in (0..bytes.len()).rev() {
+        if bytes[i] > MIN_B {
+            let mut out = bytes[..i].to_vec();
+            out.push(bytes[i] - 1);
+            out.push(b'm');
+            if let Ok(s) = String::from_utf8(out) {
+                if !s.is_empty() && s.as_str() < upper {
+                    return s;
+                }
+            }
+        }
+    }
+    if bytes.len() > 1 {
+        return upper[..bytes.len() - 1].to_string();
+    }
+    "!".to_string()
+}
+
+/// 单一事实源：侧栏顶层节点（分组 + 未分组清单）排序比较器。
+/// 严格对齐 Microsoft To Do 原生契约：非空 `position` 排前且按 `DESC` 降序（大在上、小在下），
+/// 空 `position` 排后；相等时按原始下标稳定保序，确保重复导入 100% 幂等无跳序。
+pub fn compare_sidebar_top_key_desc(
+    a_pos: &str,
+    a_ord: usize,
+    b_pos: &str,
+    b_ord: usize,
+) -> std::cmp::Ordering {
+    let a_trim = a_pos.trim();
+    let b_trim = b_pos.trim();
+    a_trim
+        .is_empty()
+        .cmp(&b_trim.is_empty())
+        .then_with(|| b_trim.cmp(a_trim))
+        .then_with(|| a_ord.cmp(&b_ord))
 }

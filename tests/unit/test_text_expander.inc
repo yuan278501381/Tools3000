@@ -374,3 +374,53 @@ TEST(TextExpanderMatcherTest, AtomicDatePartsCustomFormatsAndClipboardCaseFuncti
     EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{date:}}", ctx).text, L"{{date:}}");
     EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{date:YYYY\nMM}}", ctx).text, L"{{date:YYYY\nMM}}");
 }
+
+TEST(TextExpanderMatcherTest, EffectiveEraseCountAndDelimiterConsumePolicy) {
+    using namespace tools3000::text_expander;
+
+    // 1. 分隔键消费策略：仅 Tab / Enter 同步吞键，Space 放行避免误吞 CJK IME 选词
+    EXPECT_TRUE(TextExpanderMatcher::shouldConsumeDelimiterChar(L'\t'));
+    EXPECT_TRUE(TextExpanderMatcher::shouldConsumeDelimiterChar(L'\n'));
+    EXPECT_TRUE(TextExpanderMatcher::shouldConsumeDelimiterChar(L'\r'));
+    EXPECT_FALSE(TextExpanderMatcher::shouldConsumeDelimiterChar(L' '));
+    EXPECT_FALSE(TextExpanderMatcher::shouldConsumeDelimiterChar(static_cast<wchar_t>(0x3000)));
+
+    // 2. Delimiter 模式：Tab / Enter 被同步吞掉时退格数精确等于触发词本身步数；Space 未吞时为触发词 + 1
+    TextExpanderMatcher matcher;
+    TextExpanderRule delimKeep{"d_tab", "brb", "be right back[{{cursor}}]", "BRB", true, TriggerMode::Delimiter, false, 0, false, true};
+    TextExpanderRule immRule{"i_sig", ";sig", "Signature", "Sig", true, TriggerMode::Immediate, false, 0, false, true};
+    matcher.setRules({delimKeep, immRule});
+
+    const auto tabHit = feedText(matcher, L"brb\t");
+    ASSERT_TRUE(tabHit.has_value());
+    EXPECT_TRUE(tabHit->triggeredByDelimiter);
+    EXPECT_EQ(tabHit->delimiterChar, L'\t');
+    EXPECT_EQ(tabHit->eraseCount, 4u);
+    EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*tabHit, /*delimiterConsumed=*/true), 3u);
+    EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*tabHit, /*delimiterConsumed=*/false), 4u);
+
+    // keepDelimiter == true 时，展开结果末尾仍无损补回 Tab 并同步修正光标回退步数
+    ExpandedOutput tabOut = TextExpanderMatcher::expandTemplate(
+        detail::utf8ToUtf16(tabHit->rule.replacement), LocalDateTime{2026, 12, 21, 10, 0, 0}, L"");
+    TextExpanderMatcher::applyDelimiterRetention(tabOut, *tabHit);
+    EXPECT_EQ(tabOut.text, L"be right back[]\t");
+    EXPECT_EQ(tabOut.moveLeftSteps, 2u);
+
+    const auto enterHit = feedText(matcher, L"brb\r");
+    ASSERT_TRUE(enterHit.has_value());
+    EXPECT_EQ(enterHit->delimiterChar, L'\n');
+    EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*enterHit, /*delimiterConsumed=*/true), 3u);
+
+    const auto spaceHit = feedText(matcher, L"brb ");
+    ASSERT_TRUE(spaceHit.has_value());
+    EXPECT_EQ(spaceHit->delimiterChar, L' ');
+    EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*spaceHit, /*delimiterConsumed=*/false), 4u);
+
+    // 3. Immediate 模式不受 delimiterConsumed 标记影响，绝不多减 1 格
+    const auto immHit = feedText(matcher, L";sig");
+    ASSERT_TRUE(immHit.has_value());
+    EXPECT_FALSE(immHit->triggeredByDelimiter);
+    EXPECT_EQ(immHit->eraseCount, 4u);
+    EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*immHit, /*delimiterConsumed=*/true), 4u);
+    EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*immHit, /*delimiterConsumed=*/false), 4u);
+}

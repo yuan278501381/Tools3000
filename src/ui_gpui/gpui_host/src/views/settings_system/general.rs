@@ -224,7 +224,7 @@ impl SettingsAppView {
         } else if !privacy_ping_on {
             i18n::tr_zh_str("匿名心跳已关闭 · 仅检查更新")
         } else {
-            i18n::tr_zh_str("3 槽物理脱钩透明运行")
+            i18n::tr_zh_str("4 槽物理脱钩透明运行")
         };
         let excl_summary = i18n::tr_zh_fmt_str("{{count}} 个免打扰进程", &[("count", &format!("{}", self.global_exclusions.len()))]);
         let data_dir_quick = data_dir.clone();
@@ -643,7 +643,7 @@ impl SettingsAppView {
                 (
                     "gen_simple_open_privacy",
                     "shield",
-                    i18n::tr_zh_str("隐私与数据透明 · 3 槽脱钩心跳预览"),
+                    i18n::tr_zh_str("隐私与数据透明 · 4 槽脱钩心跳预览"),
                     privacy_summary,
                     open_privacy,
                     privacy_card_el,
@@ -2065,6 +2065,7 @@ impl SettingsAppView {
         let s1 = slot_val(0, &["latest", "updateCheck", "slot1"]);
         let s2 = slot_val(1, &["env", "envPing", "environment", "slot2"]);
         let s3 = slot_val(2, &["mod", "modulePing", "modules", "slot3"]);
+        let s4 = slot_val(3, &["pref", "prefPing", "preferences", "slot4"]);
 
         let s1_active = s1
             .and_then(|o| o.get("active").and_then(Value::as_bool))
@@ -2076,6 +2077,9 @@ impl SettingsAppView {
             .and_then(|o| o.get("active").and_then(Value::as_bool))
             .unwrap_or(check_updates_enabled && anonymous_ping_enabled);
         let s3_active = s3
+            .and_then(|o| o.get("active").and_then(Value::as_bool))
+            .unwrap_or(check_updates_enabled && anonymous_ping_enabled);
+        let s4_active = s4
             .and_then(|o| o.get("active").and_then(Value::as_bool))
             .unwrap_or(check_updates_enabled && anonymous_ping_enabled);
 
@@ -2102,6 +2106,7 @@ impl SettingsAppView {
         let s1_url = format_slot_url(s1, s1_active, &i18n::tr_zh_str("自动检查更新已关闭（零外联请求）"));
         let s2_url = format_slot_url(s2, s2_active, &i18n::tr_zh_str("已静默关闭（零外联请求）"));
         let s3_url = format_slot_url(s3, s3_active, &i18n::tr_zh_str("已静默关闭（零外联请求）"));
+        let s4_url = format_slot_url(s4, s4_active, &i18n::tr_zh_str("已静默关闭（零外联请求）"));
 
         let mut s1_chips: Vec<String> = Vec::new();
         if !s1_active {
@@ -2197,6 +2202,47 @@ impl SettingsAppView {
             }
         }
 
+        let s4_counted = s4
+            .and_then(|o| {
+                o.get("sentThisMonth")
+                    .or_else(|| o.get("alreadyCountedThisMonth"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
+        let s4_waiting = s4
+            .and_then(|o| o.get("waitingSteadyState").and_then(Value::as_bool))
+            .unwrap_or(s3_waiting);
+        let s4_status_text = if !check_updates_enabled {
+            i18n::tr_zh_str("自动更新检查已关闭，本月零外联请求")
+        } else if !anonymous_ping_enabled || !s4_active {
+            i18n::tr_zh_str("匿名心跳已关闭，本槽保持零外联请求")
+        } else if s4_counted {
+            i18n::tr_zh_str("本月已完成一次低熵默认偏好与粗粒度区域汇总，本周期不再重复上报")
+        } else if s4_waiting {
+            if let Some(rem) = s3_ready_hours.filter(|r| *r > 0.05) {
+                i18n::tr_zh_fmt_str("72 小时稳态门限蓄积中（还需约 {{rem}} 小时）", &[("rem", &format!("{:.0}", rem))])
+            } else {
+                i18n::tr_zh_str("72 小时稳态门限蓄积中，达标后每月仅汇总一次")
+            }
+        } else {
+            i18n::tr_zh_str("独立低熵偏好与粗粒度系统区域桶（Top 20 + other），剥离版本/硬件/语言，每月仅汇总一次")
+        };
+        let s4_fields: Vec<String> = if !s4_active {
+            vec![i18n::tr_zh_str("已停用 · 0 请求")]
+        } else {
+            s4.and_then(|o| o.get("fields").or_else(|| o.get("params")).and_then(Value::as_object))
+                .map(|obj| {
+                    obj.iter()
+                        .take(8)
+                        .map(|(k, v)| {
+                            let vs = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+                            format!("{k}={vs}")
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
         let render_slot_card = |slot_id: &'static str,
                                 badge: String,
                                 title: String,
@@ -2289,7 +2335,7 @@ impl SettingsAppView {
             i18n::tr_zh_str("零剪贴板与屏幕截图内容"),
             i18n::tr_zh_str("零搜索关键词与本地文件名"),
             i18n::tr_zh_str("零第三方追踪 SDK 与 Cookie"),
-            i18n::tr_zh_str("3 槽物理脱钩不可交叉关联"),
+            i18n::tr_zh_str("4 槽物理脱钩不可交叉关联"),
             i18n::tr_zh_str("100% 开源可审计且可随时关闭"),
         ];
 
@@ -2298,7 +2344,7 @@ impl SettingsAppView {
         } else if !anonymous_ping_enabled {
             (pal.success, i18n::tr_zh_str("匿名心跳已关闭"))
         } else {
-            (pal.success, i18n::tr_zh_str("3 槽透明运行中"))
+            (pal.success, i18n::tr_zh_str("4 槽透明运行中"))
         };
 
         elevated_card(pal)
@@ -2325,7 +2371,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("隐私与数据透明 · 3 槽脱钩心跳预览")),
+                                            .child(i18n::tr_zh_str("隐私与数据透明 · 4 槽脱钩心跳预览")),
                                     )
                                     .child(status_pill(header_badge_col, header_badge_lbl, pal)),
                             )
@@ -2333,7 +2379,7 @@ impl SettingsAppView {
                                 div()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child(i18n::tr_zh_str("全部对外网络载荷完全透明公开，3 条无状态短请求彼此隔离，无法追踪任何个人身份")),
+                                    .child(i18n::tr_zh_str("全部对外网络载荷完全透明公开，4 条无状态短请求彼此隔离，无法追踪任何个人身份")),
                             ),
                     )
                     .child(
@@ -2352,7 +2398,7 @@ impl SettingsAppView {
                                             json!({}),
                                             cx,
                                         );
-                                        this.toast_text = Some((i18n::tr_zh_str("已刷新 3 槽脱钩心跳透明预览"), false));
+                                        this.toast_text = Some((i18n::tr_zh_str("已刷新 4 槽脱钩心跳透明预览"), false));
                                         cx.notify();
                                     })),
                             )
@@ -2377,7 +2423,7 @@ impl SettingsAppView {
                     "shield-check",
                     pal.success,
                     i18n::tr_zh_str("离线零请求保护已生效"),
-                    i18n::tr_zh_str("自动检查更新已关闭，Tools3000 后台 100% 零对外网络请求，下方全部 3 槽均处于静默停用状态。"),
+                    i18n::tr_zh_str("自动检查更新已关闭，Tools3000 后台 100% 零对外网络请求，下方全部 4 槽均处于静默停用状态。"),
                     pal,
                 ))
             })
@@ -2386,81 +2432,115 @@ impl SettingsAppView {
                     "shield-check",
                     pal.success,
                     i18n::tr_zh_str("离线零统计保护已生效（匿名心跳已关闭）"),
-                    i18n::tr_zh_str("Slot 2（环境脉搏）与 Slot 3（模块洞察）已彻底关闭并保持零请求；仅 Slot 1 在检查更新时发起无参数纯版本拉取。"),
+                    i18n::tr_zh_str("Slot 2（环境脉搏）、Slot 3（模块洞察）与 Slot 4（默认偏好）已彻底关闭并保持零请求；仅 Slot 1 在检查更新时发起无参数纯版本拉取。"),
                     pal,
                 ))
             })
-            // 3 槽脱钩透明卡片（3 槽 URL 全部接入 truncated_text_with_tooltip 防截断）
+            // 2×2 四槽脱钩透明卡片（4 槽 URL 全部接入 truncated_text_with_tooltip 防截断）
             .child(
-                div()
-                    .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row_dir())
+                v_flex()
+                    .w_full()
                     .gap(px(10.0))
-                    .child(render_slot_card(
-                        "latest",
-                        if !s1_active {
-                            i18n::tr_zh_str("已关闭")
-                        } else if s1_param_free {
-                            i18n::tr_zh_str("无参数")
-                        } else {
-                            "Slot 1".to_string()
-                        },
-                        i18n::tr_zh_str("版本更新检查 (/v1/latest)"),
-                        if !s1_active {
-                            i18n::tr_zh_str("自动检查更新已关闭，本槽不会发起任何网络请求。")
-                        } else if s1_param_free {
-                            i18n::tr_zh_str("仅拉取公开发行版本号与校验信息，不携带任何统计查询参数或用户标识。")
-                        } else {
-                            i18n::tr_zh_str("检查更新时拉取发行版本信息，配合本地日/周/月标记防重复计数，零设备 ID。")
-                        },
-                        s1_url,
-                        s1_chips,
-                        if s1_active { pal.accent } else { pal.text_muted },
-                        s1_active,
-                    ))
-                    .child(render_slot_card(
-                        "env",
-                        if !s2_active {
-                            i18n::tr_zh_str("已关闭")
-                        } else if s2_sent_month {
-                            i18n::tr_zh_str("本月已计")
-                        } else {
-                            "Slot 2".to_string()
-                        },
-                        i18n::tr_zh_str("运行环境脉搏 (/v1/env)"),
-                        if !s2_active {
-                            i18n::tr_zh_str("匿名心跳或更新检查已关闭，本槽保持零外联请求。")
-                        } else {
-                            i18n::tr_zh_str("仅按月上报粗粒度系统版本、屏幕与内存分桶，用于决策 x64/ARM64 与低内存优化重心。")
-                        },
-                        s2_url,
-                        s2_fields,
-                        if s2_active { pal.success } else { pal.text_muted },
-                        s2_active,
-                    ))
-                    .child(render_slot_card(
-                        "mod",
-                        if !s3_active {
-                            i18n::tr_zh_str("已关闭")
-                        } else if s3_counted {
-                            i18n::tr_zh_str("本月已计")
-                        } else {
-                            "Slot 3".to_string()
-                        },
-                        i18n::tr_zh_str("模块洞察 (/v1/mod)"),
-                        s3_status_text,
-                        s3_url,
-                        s3_mods,
-                        if !s3_active {
-                            pal.text_muted
-                        } else if s3_counted {
-                            pal.success
-                        } else {
-                            pal.warning
-                        },
-                        s3_active,
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .when(is_narrow, |d| d.flex_col())
+                            .when(!is_narrow, |d| d.flex_row_dir())
+                            .gap(px(10.0))
+                            .child(render_slot_card(
+                                "latest",
+                                if !s1_active {
+                                    i18n::tr_zh_str("已关闭")
+                                } else if s1_param_free {
+                                    i18n::tr_zh_str("无参数")
+                                } else {
+                                    "Slot 1".to_string()
+                                },
+                                i18n::tr_zh_str("版本更新检查 (/v1/latest)"),
+                                if !s1_active {
+                                    i18n::tr_zh_str("自动检查更新已关闭，本槽不会发起任何网络请求。")
+                                } else if s1_param_free {
+                                    i18n::tr_zh_str("仅拉取公开发行版本号与校验信息，不携带任何统计查询参数或用户标识。")
+                                } else {
+                                    i18n::tr_zh_str("检查更新时拉取发行版本信息，配合本地日/周/月标记防重复计数，零设备 ID。")
+                                },
+                                s1_url,
+                                s1_chips,
+                                if s1_active { pal.accent } else { pal.text_muted },
+                                s1_active,
+                            ))
+                            .child(render_slot_card(
+                                "env",
+                                if !s2_active {
+                                    i18n::tr_zh_str("已关闭")
+                                } else if s2_sent_month {
+                                    i18n::tr_zh_str("本月已计")
+                                } else {
+                                    "Slot 2".to_string()
+                                },
+                                i18n::tr_zh_str("运行环境脉搏 (/v1/env)"),
+                                if !s2_active {
+                                    i18n::tr_zh_str("匿名心跳或更新检查已关闭，本槽保持零外联请求。")
+                                } else {
+                                    i18n::tr_zh_str("仅按月上报粗粒度系统版本、屏幕与内存分桶，用于决策 x64/ARM64 与低内存优化重心。")
+                                },
+                                s2_url,
+                                s2_fields,
+                                if s2_active { pal.success } else { pal.text_muted },
+                                s2_active,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .when(is_narrow, |d| d.flex_col())
+                            .when(!is_narrow, |d| d.flex_row_dir())
+                            .gap(px(10.0))
+                            .child(render_slot_card(
+                                "mod",
+                                if !s3_active {
+                                    i18n::tr_zh_str("已关闭")
+                                } else if s3_counted {
+                                    i18n::tr_zh_str("本月已计")
+                                } else {
+                                    "Slot 3".to_string()
+                                },
+                                i18n::tr_zh_str("模块洞察 (/v1/mod)"),
+                                s3_status_text,
+                                s3_url,
+                                s3_mods,
+                                if !s3_active {
+                                    pal.text_muted
+                                } else if s3_counted {
+                                    pal.success
+                                } else {
+                                    pal.warning
+                                },
+                                s3_active,
+                            ))
+                            .child(render_slot_card(
+                                "pref",
+                                if !s4_active {
+                                    i18n::tr_zh_str("已关闭")
+                                } else if s4_counted {
+                                    i18n::tr_zh_str("本月已计")
+                                } else {
+                                    "Slot 4".to_string()
+                                },
+                                i18n::tr_zh_str("默认偏好与区域 (/v1/pref)"),
+                                s4_status_text,
+                                s4_url,
+                                s4_fields,
+                                if !s4_active {
+                                    pal.text_muted
+                                } else if s4_counted {
+                                    pal.success
+                                } else {
+                                    pal.accent
+                                },
+                                s4_active,
+                            )),
+                    ),
             )
             // 6 条隐私红线芯片条
             .child(

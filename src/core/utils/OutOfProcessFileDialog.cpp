@@ -138,6 +138,7 @@ nlohmann::json serializeRequest(const FileDialogRequest& req, const AnchorCenter
         {"filters", std::move(filtersJson)},
         {"initialFilterIndex", req.initialFilterIndex},
         {"dontAddToRecent", req.dontAddToRecent},
+        {"dereferenceLinks", req.dereferenceLinks},
         {"autoSelectPathForTest", WinUtils::pathToUtf8(req.autoSelectPathForTest)},
     };
 }
@@ -165,6 +166,7 @@ bool deserializeRequest(const nlohmann::json& j, FileDialogRequest& out, AnchorC
     }
     out.initialFilterIndex = j.value("initialFilterIndex", 1u);
     out.dontAddToRecent = j.value("dontAddToRecent", true);
+    out.dereferenceLinks = j.value("dereferenceLinks", true);
     const std::string autoTestUtf8 = j.value("autoSelectPathForTest", "");
     if (!autoTestUtf8.empty()) {
         out.autoSelectPathForTest = WinUtils::utf8ToPath(autoTestUtf8);
@@ -395,6 +397,9 @@ FileDialogResult executeInProcessWithAnchor(
         fos |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
         if (request.dontAddToRecent) {
             fos |= FOS_DONTADDTORECENT;
+        }
+        if (!request.dereferenceLinks) {
+            fos |= FOS_NODEREFERENCELINKS;
         }
         if (request.mode == FileDialogMode::PickFolder) {
             fos |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST;

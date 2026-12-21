@@ -15,6 +15,7 @@
 //   3. 字体引擎零失真：O(1) DirectWrite 探针锁定单一合法字族，严禁传递 CSS 逗号栈。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -22,17 +23,17 @@ use std::time::Duration;
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{
-    font, hsla, App, Hsla, SharedString, Window, WindowBackgroundAppearance,
+    font, hsla, App, Hsla, SharedString, Window, WindowBackgroundAppearance, WindowId,
 };
 pub use crate::color_management::{calibrate_srgb_hsla, calibrated_rgb, calibrated_rgba};
 use crate::typography::{
-    current_ui_scale_factor, fpx, scaled_rem_size_px, set_ui_scale_pref, spx,
-    sync_ui_scale_for_monitor, ui_scale_revision, TYPE_BODY,
+    current_prefer_hinted_cjk_font, current_ui_scale_factor, fpx, scaled_rem_size_px,
+    set_ui_scale_pref, spx, sync_ui_scale_for_monitor, ui_scale_revision, TYPE_BODY,
 };
 use serde_json::Value;
 use tools3000_design_tokens::ui_scale::{normalize_ui_scale_pref, DEFAULT_PREF};
 use tools3000_design_tokens::{
-    find_bundled_noto_sans_sc_font, preferred_font_stack_for_locale,
+    find_bundled_noto_sans_sc_font, preferred_font_stack_for_locale_and_scale,
 };
 use tools3000_win32_shell::{
     probe_backdrop_capabilities, resolve_effective_dwm_backdrop, DwmBackdropMode,
@@ -445,19 +446,82 @@ pub fn current_effective_accent_id(fallback: &str) -> String {
         .unwrap_or_else(|| normalize_accent_id(fallback).to_string())
 }
 
-/// 返回 GPUI D3D11 主应用窗（设置中心 / 搜索 / To Do）创建时应使用的背景清除模式：
-/// - Win11 硬件材质主机恒定采用 `MicaBackdrop`（预乘透明清屏 `[0.0; 4]`），运行期**永不再调用**
-///   `win.set_background_appearance(...)`，彻底杜绝：
-///     1. 切回纯净瓷纸/暖纸时触发 Win10 旧接口 `SetWindowCompositionAttribute` 导致的整窗瞬闪；
-///     2. 切入磨砂亚克力时先被 GPUI 设为 Mica 再被覆写为 Acrylic 的双重玻璃重绘；
-///     3. 切到实体材质时，根容器 `window_bg` alpha=1.0 会 100% 实底覆盖所有像素，零透底！
-/// - Win10 / 虚拟机 / RDP 安全降级主机恒定采用 `Opaque`。
-pub fn desired_gpui_background_appearance(_material: SurfaceMaterial) -> WindowBackgroundAppearance {
+/// 纯函数：按材质与 Win11 DWM 能力裁决 GPUI 主应用窗的背景清除模式：
+/// - 实体材质（纯净瓷纸 / 护眼暖纸）恒定返回 `Opaque`，解锁 GPUI 内置的 Windows DirectWrite
+///   ClearType 3x 水平次像素抗锯齿（杜绝 Win11 1080p@100% 下被迫退化为纯灰度发糊）；
+/// - 半透材质（云母 / 深层云母 / 亚克力）在 Win11 返回 `MicaBackdrop`（预乘透明清屏），
+///   在 Win10 / 虚拟机 / RDP 自动安全降级为 `Opaque`。
+#[inline]
+pub const fn desired_gpui_background_appearance_for_capability(
+    material: SurfaceMaterial,
+    supports_win11_backdrop: bool,
+) -> WindowBackgroundAppearance {
+    if !supports_win11_backdrop {
+        return WindowBackgroundAppearance::Opaque;
+    }
+    match material {
+        SurfaceMaterial::Solid | SurfaceMaterial::Warm => WindowBackgroundAppearance::Opaque,
+        SurfaceMaterial::Mica | SurfaceMaterial::MicaAlt | SurfaceMaterial::Acrylic => {
+            WindowBackgroundAppearance::MicaBackdrop
+        }
+    }
+}
+
+/// 返回 GPUI D3D11 主应用窗（设置中心 / 搜索 / To Do / 翻译 / QuickLook）创建时应使用的背景清除模式
+pub fn desired_gpui_background_appearance(material: SurfaceMaterial) -> WindowBackgroundAppearance {
     let cap = probe_backdrop_capabilities();
-    if cap.supports_win11_backdrop {
-        WindowBackgroundAppearance::MicaBackdrop
+    desired_gpui_background_appearance_for_capability(material, cap.supports_win11_backdrop)
+}
+
+static MAIN_APP_WINDOW_IDS: OnceLock<Mutex<HashSet<WindowId>>> = OnceLock::new();
+
+/// 登记主应用窗口 ID（设置 / 搜索 / To Do / 翻译 / QuickLook），使其在「实底 <-> 半透」材质热切时
+/// 同步切换 GPUI 背景模式（实底启用 ClearType `Opaque`，半透切回 `MicaBackdrop`），绝不误触透明悬浮弹窗
+pub fn register_main_window_id(id: WindowId) {
+    if let Ok(mut guard) = MAIN_APP_WINDOW_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        guard.insert(id);
+    }
+}
+
+fn sync_main_windows_gpui_background_appearance(
+    target: WindowBackgroundAppearance,
+    current_window: Option<&mut Window>,
+    cx: &mut App,
+) {
+    let live_ids: HashSet<WindowId> = cx.windows().into_iter().map(|h| h.window_id()).collect();
+    let registered_ids: HashSet<WindowId> = {
+        let lock = MAIN_APP_WINDOW_IDS.get_or_init(|| Mutex::new(HashSet::new()));
+        let Ok(mut guard) = lock.lock() else {
+            return;
+        };
+        guard.retain(|id| live_ids.contains(id));
+        guard.clone()
+    };
+    if registered_ids.is_empty() {
+        return;
+    }
+
+    let skip_id = if let Some(w) = current_window {
+        let wid = w.window_handle().window_id();
+        if registered_ids.contains(&wid) {
+            w.set_background_appearance(target);
+        }
+        Some(wid)
     } else {
-        WindowBackgroundAppearance::Opaque
+        None
+    };
+
+    for handle in cx.windows() {
+        let wid = handle.window_id();
+        if Some(wid) == skip_id || !registered_ids.contains(&wid) {
+            continue;
+        }
+        let _ = handle.update(cx, |_, win, _| {
+            win.set_background_appearance(target);
+        });
     }
 }
 
@@ -523,6 +587,7 @@ struct AppliedThemeSignature {
     icc_rev: u64,
     ui_scale_bits: u32,
     ui_scale_rev: u64,
+    prefer_hinted_cjk: bool,
 }
 
 static LAST_APPLIED_THEME: OnceLock<Mutex<Option<AppliedThemeSignature>>> = OnceLock::new();
@@ -1411,8 +1476,8 @@ pub fn read_bundled_font_bytes() -> Option<(String, Vec<u8>)> {
     None
 }
 
-/// 全局 UI 字体解析缓存（按 `(locale_code, family)` 缓存，语种切换或后台字体加载时自动失效刷新）
-static UI_FONT_CACHE: OnceLock<RwLock<Option<(String, SharedString)>>> = OnceLock::new();
+/// 全局 UI 字体解析缓存（按 `(locale_code, prefer_hinted_cjk, family)` 缓存，语种/DPI 档位切换或字体加载时自动失效刷新）
+static UI_FONT_CACHE: OnceLock<RwLock<Option<(String, bool, SharedString)>>> = OnceLock::new();
 
 /// 检查主机是否已本地安装首选现代中文无衬线字族（若已安装直接本地白嫖，0 磁盘读取与重复注册）
 pub fn has_preferred_cjk_font_installed(cx: &App) -> bool {
@@ -1455,18 +1520,19 @@ fn family_is_installed(cx: &App, family: &str) -> bool {
     probed != sentinel
 }
 
-/// 按当前活跃语种解析全局唯一合法 UI 字体名（严禁 CSS 逗号拼接栈导致 DirectWrite 回退失真）
+/// 按当前活跃语种与当前屏幕 DPI 档位解析全局唯一合法 UI 字体名（96 DPI 低分屏中文优先带 TrueType Hinting 的微软雅黑防发虚）
 pub fn resolved_ui_font_family(cx: &App) -> SharedString {
     let cur_locale = crate::i18n::locale_code();
+    let prefer_hinted = current_prefer_hinted_cjk_font();
     let lock = UI_FONT_CACHE.get_or_init(|| RwLock::new(None));
     if let Ok(guard) = lock.read() {
-        if let Some((cached_loc, cached_font)) = guard.as_ref() {
-            if cached_loc == &cur_locale {
+        if let Some((cached_loc, cached_hinted, cached_font)) = guard.as_ref() {
+            if cached_loc == &cur_locale && *cached_hinted == prefer_hinted {
                 return cached_font.clone();
             }
         }
     }
-    let candidates = preferred_font_stack_for_locale(&cur_locale);
+    let candidates = preferred_font_stack_for_locale_and_scale(&cur_locale, prefer_hinted);
     let resolved = candidates
         .iter()
         .find(|&&candidate| family_is_installed(cx, candidate))
@@ -1474,7 +1540,7 @@ pub fn resolved_ui_font_family(cx: &App) -> SharedString {
         .unwrap_or_else(|| SharedString::from(".SystemUIFont"));
 
     if let Ok(mut guard) = lock.write() {
-        *guard = Some((cur_locale, resolved.clone()));
+        *guard = Some((cur_locale, prefer_hinted, resolved.clone()));
     }
     resolved
 }
@@ -1608,6 +1674,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
     let icc_rev = crate::color_management::color_profile_revision();
     let ui_scale_bits = current_ui_scale_factor().to_bits();
     let ui_scale_rev = ui_scale_revision();
+    let prefer_hinted_cjk = current_prefer_hinted_cjk_font();
     let next_sig = AppliedThemeSignature {
         dark,
         accent: canonical_accent.to_string(),
@@ -1615,6 +1682,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
         icc_rev,
         ui_scale_bits,
         ui_scale_rev,
+        prefer_hinted_cjk,
     };
 
     let theme_lock = LAST_APPLIED_THEME.get_or_init(|| Mutex::new(None));
@@ -1640,8 +1708,16 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
     let order = resolve_backdrop_transition_order(prev_dwm, dark, next_effective);
     let gen = BACKDROP_TRANSITION_GEN.fetch_add(1, Ordering::AcqRel) + 1;
 
-    // 阶段 1（前置 DWM）：非「半透明 -> 不透明」转换且需变更 DWM 时，先设好底层材质再绘制 GPUI 新帧
+    // 阶段 1（前置 DWM）：非「半透明 -> 不透明」转换且需变更 DWM 时，先切回透明背景清除并设好底层材质再绘新帧
+    let mut current_win = window;
     if matches!(order, BackdropTransitionOrder::SyncDwmBeforeTheme) {
+        let target_bg = desired_gpui_background_appearance_for_capability(
+            material,
+            cap.supports_win11_backdrop,
+        );
+        if target_bg != WindowBackgroundAppearance::Opaque {
+            sync_main_windows_gpui_background_appearance(target_bg, current_win.as_deref_mut(), cx);
+        }
         invoke_backdrop_sync_hook(dark, material);
         if let Ok(mut g) = dwm_lock.lock() {
             *g = Some((dark, next_effective));
@@ -1763,7 +1839,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
         theme.scrollbar_mode = ScrollbarMode::Scrolling;
     });
 
-    sync_all_windows_rem_size(window, cx);
+    sync_all_windows_rem_size(current_win, cx);
 
     if let Ok(mut g) = theme_lock.lock() {
         *g = Some(next_sig);
@@ -1789,7 +1865,15 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
                     latest_cap.supports_win11_backdrop,
                 );
                 if latest_eff == DwmBackdropMode::None {
-                    invoke_backdrop_sync_hook(dark, latest_mat);
+                    let _ = cx.update(|cx| {
+                        sync_main_windows_gpui_background_appearance(
+                            WindowBackgroundAppearance::Opaque,
+                            None,
+                            cx,
+                        );
+                        invoke_backdrop_sync_hook(dark, latest_mat);
+                        cx.refresh_windows();
+                    });
                     if let Some(lock) = LAST_DWM_BROADCAST.get() {
                         if let Ok(mut g) = lock.lock() {
                             *g = Some((dark, DwmBackdropMode::None));
@@ -2029,5 +2113,33 @@ mod tests {
         assert!(auto_lbl.contains("112%"));
         let fixed_lbl = format_ui_scale_toast_label("125", 1.25);
         assert!(fixed_lbl.contains("125%"));
+    }
+
+    #[test]
+    fn opaque_materials_unlock_gpui_cleartype_while_translucent_materials_keep_mica_backdrop() {
+        assert_eq!(
+            desired_gpui_background_appearance_for_capability(SurfaceMaterial::Solid, true),
+            WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(
+            desired_gpui_background_appearance_for_capability(SurfaceMaterial::Warm, true),
+            WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(
+            desired_gpui_background_appearance_for_capability(SurfaceMaterial::Mica, true),
+            WindowBackgroundAppearance::MicaBackdrop
+        );
+        assert_eq!(
+            desired_gpui_background_appearance_for_capability(SurfaceMaterial::MicaAlt, true),
+            WindowBackgroundAppearance::MicaBackdrop
+        );
+        assert_eq!(
+            desired_gpui_background_appearance_for_capability(SurfaceMaterial::Acrylic, true),
+            WindowBackgroundAppearance::MicaBackdrop
+        );
+        assert_eq!(
+            desired_gpui_background_appearance_for_capability(SurfaceMaterial::Mica, false),
+            WindowBackgroundAppearance::Opaque
+        );
     }
 }

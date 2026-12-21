@@ -21,6 +21,17 @@ pub fn hover_preview_allowed_for_settings(settings: &SettingsPayload) -> bool {
     }
 }
 
+/// 唯一事实源：判定当前是否存在模态/上下文浮层遮挡卡片列表，应当暂时静默悬停放大预览。
+/// 严禁复用 `ctx_menu_row >= 0`（其承载右键归组/动作目标行号且跨关闭期保留）作为遮挡标志，
+/// 否则右键菜单关闭后悬停预览会被永久锁死直到关窗重开。
+pub fn is_hover_preview_blocked_by_overlay(
+    ctx_menu_open: bool,
+    group_picker_mode: i32,
+    editing_note_active: bool,
+) -> bool {
+    ctx_menu_open || group_picker_mode != 0 || editing_note_active
+}
+
 /// 判断单条剪贴板条目是否值得展示窗外悬停放大预览（短词/纯色不喧宾夺主）
 pub fn is_item_eligible_for_hover_preview(item: &ClipboardItemDto) -> bool {
     match item.kind.as_str() {
@@ -58,11 +69,11 @@ impl HoverPreviewState {
     pub fn plan_hover_enter(
         &mut self,
         settings: &SettingsPayload,
-        ctx_menu_open: bool,
+        overlay_blocking: bool,
         dragging: bool,
         item: Option<&ClipboardItemDto>,
     ) -> HoverEnterDecision {
-        if !hover_preview_allowed_for_settings(settings) || ctx_menu_open || dragging {
+        if !hover_preview_allowed_for_settings(settings) || overlay_blocking || dragging {
             self.open_timer = None;
             self.hide_timer = None;
             self.pending_id = 0;
@@ -95,11 +106,16 @@ impl HoverPreviewState {
     }
 
     pub fn plan_hover_leave(&mut self, item_id: u64) -> bool {
+        if item_id == 0 {
+            self.pending_id = 0;
+            self.open_timer = None;
+            return self.active_id != 0;
+        }
         if self.pending_id == item_id {
             self.pending_id = 0;
             self.open_timer = None;
         }
-        self.active_id == item_id && item_id != 0
+        self.active_id == item_id
     }
 }
 
@@ -205,5 +221,61 @@ mod tests {
             HoverEnterDecision::HideExisting
         );
         assert!(!st.reset_and_take_was_open());
+    }
+
+    #[test]
+    fn hover_preview_recovers_after_context_menu_or_overlay_closes_and_handles_empty_slot_leave() {
+        // 唯一事实源：右键菜单/分组选择器/备注编辑弹窗打开时阻断，全部关闭后立即恢复
+        assert!(is_hover_preview_blocked_by_overlay(true, 0, false));
+        assert!(is_hover_preview_blocked_by_overlay(false, 3, false));
+        assert!(is_hover_preview_blocked_by_overlay(false, 0, true));
+        assert!(!is_hover_preview_blocked_by_overlay(false, 0, false));
+
+        let mut s = SettingsPayload::default();
+        s.hover_preview_mode = "always".to_string();
+        let mut img1 = ClipboardItemDto::default();
+        img1.id = 201;
+        img1.kind = "image".to_string();
+        img1.image_width = 800;
+        img1.image_height = 600;
+
+        let mut img2 = ClipboardItemDto::default();
+        img2.id = 202;
+        img2.kind = "image".to_string();
+        img2.image_width = 1200;
+        img2.image_height = 900;
+
+        let mut st = HoverPreviewState::default();
+        // 1. 右键菜单打开期间移入图片：必须被阻断
+        assert_eq!(
+            st.plan_hover_enter(
+                &s,
+                is_hover_preview_blocked_by_overlay(true, 0, false),
+                false,
+                Some(&img1),
+            ),
+            HoverEnterDecision::Ignore
+        );
+        // 2. 右键菜单关闭（即便历史 ctx_menu_row 仍保留用于归组）后移入图片：立即恢复预约预览
+        assert_eq!(
+            st.plan_hover_enter(
+                &s,
+                is_hover_preview_blocked_by_overlay(false, 0, false),
+                false,
+                Some(&img1),
+            ),
+            HoverEnterDecision::ScheduleOpen(201)
+        );
+        st.active_id = 201;
+        // 3. 虚拟池同槽位刷新为新条目 img2：无缝立即切换预览至 202
+        assert_eq!(
+            st.plan_hover_enter(&s, false, false, Some(&img2)),
+            HoverEnterDecision::ShowNow(202)
+        );
+        // 4. 条目被删除或槽位变空 (item_id == 0) 离开：必须要求隐藏旧预览并清空挂起态
+        assert!(st.plan_hover_leave(0));
+        assert_eq!(st.pending_id, 0);
+        assert!(st.reset_and_take_was_open());
+        assert!(!st.plan_hover_leave(0));
     }
 }

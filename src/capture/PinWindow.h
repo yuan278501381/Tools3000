@@ -165,11 +165,11 @@ public:
         return configured;
     }
 
-    /// 设置透明度 (0.0~1.0)
-    void setOpacity(float opacity);
+    /// 设置透明度 (0.0~1.0；fineMode=true 时 HUD 展示精细微调标识)
+    void setOpacity(float opacity, bool fineMode = false);
 
-    /// 设置缩放比例
-    void setScale(float scale);
+    /// 设置缩放比例 (fineMode=true 时 HUD 展示精细微调标识)
+    void setScale(float scale, bool fineMode = false);
 
     /// 旋转贴图（90, 180, 270 度）
     void rotate(int angleDeg);
@@ -213,6 +213,16 @@ public:
     /// 原生 OLE 拖出贴图图片文件（拖入微信/QQ/浏览器/资源管理器；动图贴图直接拖出原 GIF）
     bool startDragOutFile();
 
+    /// 贴图自定义备注（保存/拖出优先按备注命名，并通过 EventBus 与剪贴板双向同步）
+    const std::string& noteUtf8() const noexcept { return m_noteUtf8; }
+    void setNoteUtf8(std::string_view noteUtf8, bool broadcastSync = true);
+    void setNoteOrigin(uint64_t clipboardItemId, std::string imageContentHash,
+                       std::string_view initialNoteUtf8, bool broadcastSync = false);
+    void openNoteEditor();
+    static void applySyncedNoteFromClipboard(uint64_t clipboardItemId,
+                                             std::string_view imageHash,
+                                             std::string_view noteUtf8);
+
     /// 贴图分组归属 (0 = 未分组, 1..32 = 第 1~32 组)
     int groupId() const noexcept { return m_groupId; }
     void setGroupId(int groupId);
@@ -221,7 +231,7 @@ public:
     void showOcrScriptPopupMenu(POINT screenPt);
     void showTranslateTargetPopupMenu(POINT screenPt);
 
-    /// 重新进入标注编辑模式
+    /// 重新进入非模态二次标注编辑模式（100% 复用 F1 截屏全量工具栏与样式引擎）
     void editMarkup();
 
     /// 提取贴图文本 (OCR)
@@ -340,6 +350,8 @@ public:
     bool startInPlaceTextReplace();
     /// 双击已存在的原位改字图元重新进入无损二次编辑
     bool startInPlaceTextReplaceOnElement(size_t elementIdx);
+    /// 双击客户端坐标命中已有原位改字图元时自动进入二次编辑
+    bool tryStartInPlaceTextReplaceAtClientPoint(int clientX, int clientY);
     /// 提交或取消回滚当前原位改字编辑态
     void commitInPlaceTextReplace(bool keepChanges = true);
     bool isEditingTextReplace() const noexcept { return m_editingTextReplaceIdx >= 0; }
@@ -506,6 +518,11 @@ public:
     /// 整理贴图：以不重叠自适应网格平铺在所在显示器工作区，尊重单组过滤参数并恢复可见
     static void arrangeAll(int groupFilter = kArrangeUseActiveFilter);
 
+    /// 收集当前可见（并符合当前分组筛选）的所有贴图原图用于拼图工作台合并（最多 24 张）
+    static std::vector<cv::Mat> collectVisiblePinImages();
+    static void openCollageFromVisiblePins();
+    static bool matchesUndoCloseHotkey(WPARAM vk, bool ctrl, bool alt, bool shift);
+
     /// ── 贴图分组与按组查看全局编排 ───────────────────────────────────────
     static bool isAllHidden() noexcept { return s_allHidden; }
     static int activeGroupFilter() noexcept { return s_activeGroupFilter; }
@@ -599,7 +616,7 @@ private:
     bool hitTestOcrBlockAtClientPoint(int x, int y) const;
     void applyLayeredOpacity();  // 按 opacity × 穿透提示系数 应用分层透明度
     void handleMouseWheel(WPARAM wParam, LPARAM lParam);
-    void handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorPt);
+    void handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorPt, bool fineMode = false);
     void handleZoomStageMouseInterrupt(UINT msg, WPARAM wParam, POINT screenPt);
     void stopZoomAnimation(bool renderFinalSharpness = false, bool snapToTarget = false);
     void finishZoomAnimationAtScale(double finalScale, bool updateHudBadge);
@@ -636,6 +653,7 @@ private:
     float m_scale = 1.0f;
     bool m_zoomAnimating = false;
     bool m_zoomStageActive = false;
+    bool m_zoomFineMode = false;
     double m_zoomCurScale = 1.0;
     double m_zoomTargetScale = 1.0;
     double m_zoomCurLeft = 0.0;
@@ -884,6 +902,9 @@ private:
     std::vector<MarkupElement> m_markupElements;  // 1:1 原始像素空间下的独立可二次编辑矢量列表
     float m_cardCornerRadius = 0.0f;       // 微晶字签/色卡签基准像素圆角 (0 = 普通直角截图)
     std::wstring m_pinnedSourceText;       // 微晶字签/色卡签原始纯文本，支持零误差一键复制
+    std::string m_noteUtf8;                // 自定义备注（另存/拖出文件名 SSOT + 剪贴板双向同步）
+    uint64_t m_sourceClipboardItemId = 0;
+    std::string m_imageContentHash;
 
     // D2D & DirectWrite 缓存
     struct PinBitmapTile {
@@ -1031,6 +1052,9 @@ inline PinSessionSnapshot PinWindow::captureSessionSnapshotForStore(StoreT& stor
         item.gifPlaying = pin->m_gifPlaying;
         item.cardCornerRadius = pin->m_cardCornerRadius;
         item.ocrScriptMode = pin->m_ocrScriptModeOverride;
+        item.noteUtf8 = pin->m_noteUtf8;
+        item.sourceClipboardItemId = pin->m_sourceClipboardItemId;
+        item.imageContentHash = pin->m_imageContentHash;
         if (!pin->m_pinnedSourceText.empty()) {
             item.textContentUtf8 = tools3000::core::WinUtils::wstringToUtf8(pin->m_pinnedSourceText);
         }
@@ -1112,6 +1136,9 @@ inline size_t PinWindow::applyRestoredSessionFromStore(StoreT& store, PinSession
         if (!item.ocrScriptMode.empty()) {
             pin->m_ocrScriptModeOverride = item.ocrScriptMode;
         }
+        pin->m_noteUtf8 = item.noteUtf8;
+        pin->m_sourceClipboardItemId = item.sourceClipboardItemId;
+        pin->m_imageContentHash = item.imageContentHash;
 
         if (item.kind == PinSessionItemKind::Gif && !item.decodedGifFrames.empty()) {
             pin->m_gifFrames = std::move(item.decodedGifFrames);

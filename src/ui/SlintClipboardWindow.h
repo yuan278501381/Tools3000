@@ -114,6 +114,8 @@ private:
     void pushWindowStateNow();
     void pushQueryAsync(const std::string& query, const std::string& kind,
                         const std::string& groupId, bool excludePinned, uint64_t reqSeq);
+    void pushTrashQueryAsync(const std::string& query, uint64_t reqSeq);
+    void pushUndoToastIfTrashed(const std::vector<uint64_t>& trashedIds);
     void pushIncrementalAppMeta(const std::vector<std::string>& rawSourceApps, size_t maxMissingExtractPerCall = 0);
 
     void installForegroundTracker();
@@ -189,6 +191,9 @@ private:
     std::string m_lastGroupId;
     bool m_lastExcludePinned = false;
     uint64_t m_lastQuerySeq = 0;
+    bool m_trashMode = false;
+    std::string m_lastTrashQuery;
+    std::atomic<uint64_t> m_undoToastDeadlineTick{0};
 
     size_t m_outsideClickSubId = 0;
     std::unordered_set<DWORD> m_consumedNavVks;

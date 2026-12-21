@@ -13,12 +13,15 @@
 #include "capture/PinGifDecoder.h"
 #include "capture/PinOleDragDrop.h"
 #include "capture/PinZoomStage.h"
+#include "capture/PinZoomPolicy.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/PinWindowInternal.h"
+#include "capture/CaptureFilenameTemplate.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/ScreenCapture.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/CaptureOverlay.h"
+#include "capture/CollageEditorWindow.h"
 #include "capture/CaptureVectorIcons.h"
 #include "capture/FloatingGlassBar.h"
 #include "capture/TextAnnotationHelper.h"
@@ -34,11 +37,15 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinContextMenu.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinNotePopup.h"
+#include "capture/PinNoteCaptionWindow.h"
+#include "capture/PinFileNamingPolicy.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/DpiUtils.h"
@@ -90,6 +97,7 @@ std::atomic<uint32_t> s_globalActiveOcrWorkers{0};
 namespace {
 std::atomic<uint64_t> s_nextPinInstanceId{1};
 std::atomic<uint64_t> s_hotPixelBudgetOverrideBytes{0};
+std::atomic<bool> s_globalShowShadow{true};
 
 uint64_t effectiveHotPixelBudgetBytes() noexcept {
     const uint64_t overrideVal = s_hotPixelBudgetOverrideBytes.load(std::memory_order_acquire);
@@ -333,6 +341,7 @@ void PinWindow::enterHiddenDormantState() {
     if (m_hwnd) {
         KillTimer(m_hwnd, kTimerIdColorToast);
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
     stopZoomAnimation(false);
@@ -499,6 +508,7 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
         }
     }
     LOG_INFO("贴图窗口已创建: {}x{} @ ({},{}), 总数={}", image.cols, image.rows, x, y, s_instances.size());
+    tools3000::core::StatsManager::instance().recordFeatureUsage("use_pin");
 
     return pin;
 }
@@ -558,7 +568,9 @@ void PinWindow::close() {
     pushSnapshotToRecycleBin();
     PinContextMenu::instance().dismiss();
     if (m_hwnd) {
+        if (PinNotePopup::instance().isOwnedBy(m_hwnd)) PinNotePopup::instance().close(false);
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
     clearTranslationState();
@@ -605,7 +617,9 @@ void PinWindow::close() {
 
 void PinWindow::closeAll() {
     PinContextMenu::instance().dismiss();
+    PinNotePopup::instance().close(false);
     PinFloatingBarWindow::instance().hide();
+    PinNoteCaptionWindow::instance().hideAll();
     PinBorderChromeWindow::instance().hide();
     std::vector<std::shared_ptr<PinWindow>> targets = std::move(s_instances);
     s_instances.clear();
@@ -648,6 +662,8 @@ void PinWindow::closeAll() {
     s_createdGroups.fill(false);
     PinGroupBarOverlay::instance().shutdown();
     if (s_ocrShuttingDown.load(std::memory_order_acquire)) {
+        PinNotePopup::instance().shutdown();
+        PinNoteCaptionWindow::instance().shutdown();
         PinFloatingBarWindow::instance().shutdown();
         PinBorderChromeWindow::instance().shutdown();
         PinZoomStage::unregisterWindowClass();
@@ -741,6 +757,12 @@ bool PinWindow::globalShowShadow() {
 }
 
 void PinWindow::setGlobalShowShadow(bool show) {
+    const bool prevShadow = s_globalShowShadow.load(std::memory_order_acquire);
+    const bool anyPinDiffers = std::any_of(s_instances.begin(), s_instances.end(), [show](const auto& pin) {
+        return pin && pin->isAlive() && pin->m_showShadow != show;
+    });
+    if (prevShadow == show && globalShowShadow() == show && !anyPinDiffers) return;
+    s_globalShowShadow.store(show, std::memory_order_release);
     tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowShadow", show);
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive()) continue;
@@ -956,6 +978,7 @@ void PinWindow::toggleHideAll() {
 
     if (!show) {
         PinFloatingBarWindow::instance().hide();
+        PinNoteCaptionWindow::instance().hideAll();
         PinBorderChromeWindow::instance().hide();
     }
 
@@ -1001,6 +1024,46 @@ void PinWindow::toggleHideAll() {
     LOG_INFO("所有贴图已{}", show ? "显示" : "隐藏");
 }
 
+std::vector<cv::Mat> PinWindow::collectVisiblePinImages() {
+    std::vector<cv::Mat> result;
+    result.reserve((std::min)(s_instances.size(), static_cast<size_t>(24)));
+    for (const auto& pin : s_instances) {
+        if (result.size() >= 24) break;
+        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindow(pin->m_hwnd)) continue;
+        if (s_activeGroupFilter != PinGroupConstants::kFilterAllGroups &&
+            pin->m_groupId != s_activeGroupFilter) {
+            continue;
+        }
+        const cv::Mat& img = pin->sourceImage();
+        if (!img.empty() && img.cols >= 2 && img.rows >= 2) {
+            result.push_back(img.clone());
+        }
+    }
+    return result;
+}
+
+void PinWindow::openCollageFromVisiblePins() {
+    auto imgs = collectVisiblePinImages();
+    if (imgs.size() >= 2) {
+        const auto initMode = (imgs.size() >= 4) ? CollageLayoutMode::Grid2 : CollageLayoutMode::Vertical;
+        CollageEditorWindow::instance().openWithImages(std::move(imgs), initMode);
+    } else {
+        const bool isZh = tools3000::core::isUiLanguageChinese();
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(isZh, L"至少需要 2 张贴图才能合并拼图", L"At least 2 pins are required for collage")});
+    }
+}
+
+bool PinWindow::matchesUndoCloseHotkey(WPARAM vk, bool ctrl, bool alt, bool shift) {
+    const auto hk = tools3000::core::HotkeyManager::instance().getHotkeyDef("Pin Undo Close");
+    if (!hk.has_value() || hk->isEmpty() || hk->isDoubleTap() || hk->virtualKey != static_cast<UINT>(vk)) {
+        return false;
+    }
+    const auto curMods = static_cast<tools3000::core::ModKey>(
+        (ctrl ? MOD_CONTROL : 0) | (alt ? MOD_ALT : 0) | (shift ? MOD_SHIFT : 0));
+    return hk->modifiers == curMods;
+}
+
 void PinWindow::arrangeAll(int groupFilter) {
     if (s_instances.empty()) return;
     s_allHidden = false;
@@ -1038,7 +1101,7 @@ void PinWindow::arrangeAll(int groupFilter) {
         ? MonitorFromWindow(anchorHwnd, MONITOR_DEFAULTTOPRIMARY)
         : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     const RECT wa = tools3000::core::dpi::workArea(mon);
-    const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(mon), 1.0f, 4.0f);
+    const float monScale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(mon), 1.0f, 4.0f);
 
     std::vector<PinGridItemInput> layoutInputs;
     layoutInputs.reserve(targets.size());
@@ -1119,7 +1182,7 @@ void PinWindow::refreshAllVisualsAndGroupBar() {
         if (pin->m_folded) {
             RECT curRc{};
             GetWindowRect(pin->m_hwnd, &curRc);
-            const float dpiScale = tools3000::core::dpi::scaleForWindow(pin->m_hwnd);
+            const float dpiScale = tools3000::core::WinUtils::getUiScale(pin->m_hwnd);
             pin->m_dpiScale = dpiScale;
             const SIZE foldSz = pin->computeFoldCapsuleSize(dpiScale);
             SetWindowPos(pin->m_hwnd, nullptr, curRc.left, curRc.top, foldSz.cx, foldSz.cy,
@@ -1173,6 +1236,7 @@ int PinWindow::createAndActivateNewGroup(PinWindow* assignPin) {
     if (s_instances.empty()) {
         s_activeGroupFilter = chosen;
     }
+    PinGroupBarOverlay::instance().triggerTransientPeek();
     refreshGroupBar();
 
     const std::wstring msg = zh
@@ -1249,6 +1313,8 @@ void PinWindow::broadcastGroupStateChanged() {
         {"activeFilter", s_activeGroupFilter},
         {"allHidden", s_allHidden},
         {"groupBarVisible", PinGroupBarOverlay::instance().isVisible()},
+        {"groupBarMode", PinGroupBarOverlay::displayModeToString(
+            PinGroupBarOverlay::loadConfiguredDisplayMode())},
         {"maxGroupId", PinGroupConstants::kMaxGroupId},
         {"nextAvailableGroupId", nextAvailableGroupId()},
         {"palettePresets", std::move(palettePresetsJson)},
@@ -1300,6 +1366,7 @@ void PinWindow::setGroupId(int groupId) {
         countInGroup(prevGroup) == 0) {
         setActiveGroupFilter(PinGroupConstants::kFilterAllGroups);
     } else {
+        PinGroupBarOverlay::instance().triggerTransientPeek();
         refreshGroupBar();
     }
 
@@ -1355,6 +1422,7 @@ void PinWindow::setActiveGroupFilter(int groupFilter) {
     } else {
         syncPinZOrderPool();
     }
+    PinGroupBarOverlay::instance().triggerTransientPeek();
     refreshGroupBar();
 }
 
@@ -1413,6 +1481,7 @@ int PinWindow::groupAllUngrouped() {
     if (s_activeGroupFilter == PinGroupConstants::kUngroupedId) {
         s_activeGroupFilter = chosenGroup;
     }
+    PinGroupBarOverlay::instance().triggerTransientPeek();
     refreshGroupBar();
 
     const bool zh = tools3000::core::isUiLanguageChinese();
@@ -1564,6 +1633,7 @@ void PinWindow::focusWindow() {
 }
 
 void PinWindow::focusWindowPreserveZOrder() {
+    if (PinNotePopup::instance().isOpen()) return;
     focusWindowInternal(/*raiseZOrder=*/false);
 }
 
@@ -1684,7 +1754,7 @@ void PinWindow::updateWindowCornerRegion() {
     const int curH = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
 
     if (m_folded) {
-        const float dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+        const float dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
         tools3000::core::WinUtils::applyUniversalRoundedCorners(
             m_hwnd, curW, curH, PinFoldThumbnailPolicy::computeThumbCornerRadiusPx(dpiScale));
         return;
@@ -1742,15 +1812,17 @@ std::wstring PinWindow::activeHudBadgeText() const {
     return m_hudBadgeText;
 }
 
-void PinWindow::setOpacity(float opacity) {
-    const float clamped = std::clamp(opacity, 0.1f, 1.0f);
+void PinWindow::setOpacity(float opacity, bool fineMode) {
+    const float clamped = std::clamp(opacity, PinZoomPolicy::kMinOpacity, PinZoomPolicy::kMaxOpacity);
     const bool changed = std::abs(clamped - m_opacity) > 0.001f;
     m_opacity = clamped;
     applyLayeredOpacity();
     if (changed && m_hwnd && IsWindowVisible(m_hwnd) && !m_folded) {
+        const wchar_t* finePrefix = tools3000::core::trWCstrFor(tools3000::core::isUiLanguageChinese(), L"微调", L"Fine");
+        const float curW = static_cast<float>((std::max)(1, static_cast<int>(std::llround(static_cast<double>(m_origWidth) * m_scale))));
         showTransientHudBadge(
-            std::format(L"{}%", static_cast<int>(std::lround(m_opacity * 100.0f))),
-            800,
+            PinZoomPolicy::formatPinOpacityHudText(m_opacity, fineMode, curW, m_dpiScale, finePrefix),
+            fineMode ? 1000u : 800u,
             /*triggerInvalidate=*/false);
         if (m_zoomStageActive && m_zoomStage && m_zoomStage->isActive()) {
             renderCurrentZoomStageFrame();
@@ -1829,11 +1901,17 @@ bool copyImageToClipboard(const cv::Mat& image, HWND ownerHwnd) {
     return ClipboardUtils::copyImageToClipboard(exported, L"", ownerHwnd);
 }
 
-bool savePinnedImage(HWND owner, const cv::Mat& image) {
+bool savePinnedImage(HWND owner, const cv::Mat& image, std::string_view noteUtf8) {
     if (image.empty()) return false;
     const bool zh = tools3000::core::isUiLanguageChinese();
 
-    const std::wstring defaultName = buildTimestampedCaptureFileName(L"Tools3000", L"png");
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::wstring defaultName = tools3000::core::WinUtils::utf8ToWstring(
+        PinFileNamingPolicy::buildPinExportFilename(
+            noteUtf8,
+            cfg.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}"),
+            cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}"),
+            "Tools3000", "png"));
 
     tools3000::core::FileDialogRequest req;
     req.mode = tools3000::core::FileDialogMode::SaveFile;
@@ -1944,7 +2022,7 @@ void PinWindow::renderCurrentZoomStageFrame() {
     frame.scale = static_cast<float>(m_zoomCurScale);
     frame.opacity = m_opacity;
     frame.cardCornerRadius = m_cardCornerRadius;
-    frame.dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+    frame.dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
     m_dpiScale = frame.dpiScale;
     frame.focused = m_focused;
     frame.clickThrough = m_clickThrough;
@@ -1953,7 +2031,9 @@ void PinWindow::renderCurrentZoomStageFrame() {
     frame.ownerHwnd = m_hwnd;
     frame.badgeText = activeHudBadgeText();
     if (frame.badgeText.empty()) {
-        frame.badgeText = std::format(L"{}%", static_cast<int>(std::lround(m_zoomCurScale * 100.0)));
+        const wchar_t* finePrefix = tools3000::core::trWCstrFor(tools3000::core::isUiLanguageChinese(), L"微调", L"Fine");
+        frame.badgeText = PinZoomPolicy::formatPinZoomHudText(
+            m_zoomCurScale, m_origWidth, m_origHeight, m_zoomFineMode, static_cast<float>(curW), m_dpiScale, finePrefix);
     }
 
     if (!m_zoomStage->renderFrame(frame)) {
@@ -2059,9 +2139,13 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
     m_zoomCurTop = nextTop;
     m_scale = static_cast<float>(nextScale);
 
-    const std::wstring pctText = std::format(L"{}%", static_cast<int>(std::lround(m_scale * 100.0f)));
+    const wchar_t* finePrefix = tools3000::core::trWCstrFor(tools3000::core::isUiLanguageChinese(), L"微调", L"Fine");
+    const float hudDpi = tools3000::core::WinUtils::getUiScale(m_hwnd);
+    m_dpiScale = hudDpi;
+    const std::wstring pctText = PinZoomPolicy::formatPinZoomHudText(
+        m_zoomCurScale, m_origWidth, m_origHeight, m_zoomFineMode, static_cast<float>(nextW), hudDpi, finePrefix);
     m_hudBadgeText = pctText;
-    m_hudBadgeUntilTick = GetTickCount64() + 800ULL;
+    m_hudBadgeUntilTick = GetTickCount64() + (m_zoomFineMode ? 1000ULL : 800ULL);
 
     PinZoomStageFrameParams firstFrame{};
     firstFrame.drawLeft = nextLeft;
@@ -2071,8 +2155,7 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
     firstFrame.scale = m_scale;
     firstFrame.opacity = m_opacity;
     firstFrame.cardCornerRadius = m_cardCornerRadius;
-    firstFrame.dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
-    m_dpiScale = firstFrame.dpiScale;
+    firstFrame.dpiScale = hudDpi;
     firstFrame.focused = m_focused;
     firstFrame.clickThrough = m_clickThrough;
     firstFrame.showShadow = m_showShadow;
@@ -2088,6 +2171,7 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
     // 舞台首帧已提交并置顶显现：立即将原 PinWindow 视觉隐身但完整保留焦点与可见标志，同时隐藏外置装饰防缩放期间静止残留
     m_zoomStageActive = true;
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     applyLayeredOpacity();
     return true;
@@ -2097,15 +2181,13 @@ void PinWindow::handleMouseWheel(WPARAM wParam, LPARAM lParam) {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
     focusWindowPreserveZOrder();
     const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-    const bool ctrl = (LOWORD(wParam) & MK_CONTROL) != 0 ||
-                      ((GetKeyState(VK_CONTROL) & 0x8000) != 0);
-    const bool shift = (LOWORD(wParam) & MK_SHIFT) != 0 ||
-                       ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+    const bool ctrl = (LOWORD(wParam) & MK_CONTROL) != 0 || ((GetKeyState(VK_CONTROL) & 0x8000) != 0);
+    const bool shift = (LOWORD(wParam) & MK_SHIFT) != 0 || ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+    const bool alt = ((GetKeyState(VK_MENU) & 0x8000) != 0);
 
     if (ctrl || shift) {
-        // Ctrl/Shift + 滚轮：平滑微调透明度 (10% ~ 100%, 步进 5%)
-        const float newOpacity = m_opacity + (delta > 0 ? 0.05f : -0.05f);
-        setOpacity(newOpacity);
+        // Ctrl/Shift + 滚轮：5% 调节透明度；叠加 Alt 自动进入 1% 精细微调 (#393)
+        setOpacity(PinZoomPolicy::computePinWheelOpacityTarget(m_opacity, delta, alt), alt);
         return;
     }
 
@@ -2118,17 +2200,14 @@ void PinWindow::handleMouseWheel(WPARAM wParam, LPARAM lParam) {
     } else if (GetCursorPos(&candidatePt)) {
         hasCandidate = true;
     }
-    handleZoomWheel(delta, candidatePt, hasCandidate);
+    handleZoomWheel(delta, candidatePt, hasCandidate, alt);
 }
 
-void PinWindow::handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorPt) {
+void PinWindow::handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorPt, bool fineMode) {
     if (!m_hwnd || !IsWindow(m_hwnd) || m_folded || delta == 0 || m_origWidth <= 0 || m_origHeight <= 0) {
         return;
     }
 
-    constexpr double kMinScale = 0.1;
-    constexpr double kMaxScale = 5.0;
-    constexpr double kWheelStepBase = 1.12;
     constexpr double kMaxSafeWindowDim = 32000.0;
 
     // 保证全桌面同一时刻至多 1 张贴图占用硬件缩放舞台，避免多舞台互挡或显存倍增
@@ -2138,10 +2217,10 @@ void PinWindow::handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorP
         }
     }
 
-    const double notches = static_cast<double>(delta) / static_cast<double>(WHEEL_DELTA);
-    const double zoomFactor = std::pow(kWheelStepBase, notches);
     const double baseScale = m_zoomAnimating ? m_zoomTargetScale : static_cast<double>(m_scale);
-    const double newTarget = std::clamp(baseScale * zoomFactor, kMinScale, kMaxScale);
+    const auto zoomRes = PinZoomPolicy::computePinWheelZoomTarget(baseScale, delta, fineMode, m_origWidth, m_origHeight);
+    const double newTarget = zoomRes.targetScale;
+    m_zoomFineMode = zoomRes.fineMode;
 
     const double activeScale = m_zoomAnimating ? m_zoomCurScale : static_cast<double>(m_scale);
     if (std::abs(newTarget - activeScale) <= 0.0004 && std::abs(newTarget - baseScale) <= 0.0004) {
@@ -2306,9 +2385,10 @@ void PinWindow::finishZoomAnimationAtScale(double finalScale, bool updateHudBadg
     // 滚轮缩放动画收敛交回原窗口前，按终态分辨率同步升级/调整 D2D 纹理，杜绝放大后仍拉伸旧 LOD 模糊纹理
     syncUploadedTextureResolutionIfNeeded(finalW, finalH);
     if (updateHudBadge) {
+        const wchar_t* finePrefix = tools3000::core::trWCstrFor(tools3000::core::isUiLanguageChinese(), L"微调", L"Fine");
         showTransientHudBadge(
-            std::format(L"{}%", static_cast<int>(std::lround(m_scale * 100.0f))),
-            800,
+            PinZoomPolicy::formatPinZoomHudText(clamped, m_origWidth, m_origHeight, m_zoomFineMode, static_cast<float>(finalW), m_dpiScale, finePrefix),
+            m_zoomFineMode ? 1000u : 800u,
             /*triggerInvalidate=*/false);
     }
     render();
@@ -2444,9 +2524,11 @@ void PinWindow::applyScaleAtAnchor(
         syncUploadedTextureResolutionIfNeeded(newW, newH);
     }
     // 消除双重重绘：triggerInvalidate=false，仅由下方单次 render() 呈现
+    const bool fineHud = !m_resizeDrag.active() && m_zoomFineMode;
+    const wchar_t* finePrefix = tools3000::core::trWCstrFor(tools3000::core::isUiLanguageChinese(), L"微调", L"Fine");
     showTransientHudBadge(
-        std::format(L"{}%", static_cast<int>(std::lround(m_scale * 100.0f))),
-        800,
+        PinZoomPolicy::formatPinZoomHudText(m_scale, m_origWidth, m_origHeight, fineHud, static_cast<float>(newW), m_dpiScale, finePrefix),
+        fineHud ? 1000u : 800u,
         /*triggerInvalidate=*/false);
     render();
 }
@@ -2496,9 +2578,10 @@ void PinWindow::stepZoomAnimation() {
     m_scale = static_cast<float>(nextScale);
 
     if (m_zoomStageActive && m_zoomStage && m_zoomStage->isActive()) {
-        const std::wstring pctText = std::format(L"{}%", static_cast<int>(std::lround(m_scale * 100.0f)));
-        m_hudBadgeText = pctText;
-        m_hudBadgeUntilTick = GetTickCount64() + 800ULL;
+        const wchar_t* finePrefix = tools3000::core::trWCstrFor(tools3000::core::isUiLanguageChinese(), L"微调", L"Fine");
+        m_hudBadgeText = PinZoomPolicy::formatPinZoomHudText(
+            nextScale, m_origWidth, m_origHeight, m_zoomFineMode, static_cast<float>(nextW), m_dpiScale, finePrefix);
+        m_hudBadgeUntilTick = GetTickCount64() + (m_zoomFineMode ? 1000ULL : 800ULL);
         renderCurrentZoomStageFrame();
         return;
     }
@@ -2512,28 +2595,30 @@ void PinWindow::stepZoomAnimation() {
         /*finalFrame=*/false);
 }
 
-void PinWindow::setScale(float scale) {
+void PinWindow::setScale(float scale, bool fineMode) {
     stopZoomAnimation(false);
-    const float clamped = std::clamp(scale, 0.1f, 5.0f);
-    const bool changed = std::abs(clamped - m_scale) > 0.001f;
+    const float clamped = std::clamp(scale, static_cast<float>(PinZoomPolicy::kMinScale), static_cast<float>(PinZoomPolicy::kMaxScale));
+    const bool changed = std::abs(clamped - m_scale) > 0.0005f;
     m_scale = clamped;
     m_zoomCurScale = static_cast<double>(clamped);
     m_zoomTargetScale = static_cast<double>(clamped);
+    m_zoomFineMode = fineMode;
     if (m_hwnd) {
         if (m_folded) {
             return;
         }
-        int w = (std::max)(1, static_cast<int>(m_origWidth * m_scale));
-        int h = (std::max)(1, static_cast<int>(m_origHeight * m_scale));
+        int w = (std::max)(1, static_cast<int>(std::llround(static_cast<double>(m_origWidth) * m_scale)));
+        int h = (std::max)(1, static_cast<int>(std::llround(static_cast<double>(m_origHeight) * m_scale)));
         SetWindowPos(m_hwnd, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         updateWindowCornerRegion();
 
         resizeRenderTarget(w, h);
         syncUploadedTextureResolutionIfNeeded(w, h);
         if (changed && IsWindowVisible(m_hwnd)) {
+            const wchar_t* finePrefix = tools3000::core::trWCstrFor(tools3000::core::isUiLanguageChinese(), L"微调", L"Fine");
             showTransientHudBadge(
-                std::format(L"{}%", static_cast<int>(std::lround(m_scale * 100.0f))),
-                800,
+                PinZoomPolicy::formatPinZoomHudText(m_scale, m_origWidth, m_origHeight, fineMode, static_cast<float>(w), m_dpiScale, finePrefix),
+                fineMode ? 1000u : 800u,
                 /*triggerInvalidate=*/false);
         }
         render();
@@ -2803,51 +2888,11 @@ void PinWindow::resetScale() {
     setScale(1.0f);
 }
 
-void PinWindow::editMarkup() {
-    if (!m_hwnd) return;
-    ensureImagesMaterialized();
-    if (m_sourceImage.empty()) return;
-    stopZoomAnimation(true);
-    releaseZoomStage();
-
-    RECT rc{};
-    GetWindowRect(m_hwnd, &rc);
-    CaptureRegion reg{rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top};
-
-    const cv::Mat baseForEdit = (!m_cleanBaseImage.empty() &&
-                                 m_cleanBaseImage.cols == m_origWidth &&
-                                 m_cleanBaseImage.rows == m_origHeight)
-        ? m_cleanBaseImage
-        : m_sourceImage;
-
-    ShowWindow(m_hwnd, SW_HIDE);
-    std::weak_ptr<PinWindow> weakSelf = shared_from_this();
-    CaptureOverlay::instance().startEditPinnedMarkup(
-        baseForEdit,
-        m_markupElements,
-        reg,
-        [weakSelf](bool accepted,
-                   const cv::Mat& newCleanBase,
-                   const cv::Mat& compositedImage,
-                   std::vector<MarkupElement> updatedElements) {
-            if (auto self = weakSelf.lock()) {
-                if (accepted && !newCleanBase.empty()) {
-                    self->applyEditedMarkup(newCleanBase, updatedElements, compositedImage);
-                    ++self->m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
-                }
-                if (self->m_hwnd && IsWindow(self->m_hwnd)) {
-                    ShowWindow(self->m_hwnd, SW_SHOW);
-                    self->focusWindow();
-                }
-            }
-        });
-}
-
 POINT PinWindow::calculateMagneticSnap(HWND currentHwnd, POINT targetPos, int curW, int curH) {
     POINT res = targetPos;
     const HMONITOR monitor = MonitorFromPoint(targetPos, MONITOR_DEFAULTTONEAREST);
     const RECT work = tools3000::core::dpi::workArea(monitor);
-    const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
+    const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
     const int snapDist = tools3000::core::dpi::scaleMetric(12, scale);
 
     // 1. 吸附到当前显示器工作区四边
@@ -2986,7 +3031,7 @@ std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
     POINT pt{};
     GetCursorPos(&pt);
     HMONITOR curMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-    const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(curMon), 1.0f, 3.5f);
+    const float monScale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(curMon), 1.0f, 3.5f);
 
     cv::Mat img;
     float cardCornerRadius = 0.0f;
@@ -3680,6 +3725,7 @@ void PinWindow::startCropMode() {
     stopZoomAnimation(true);
     clearTextSelection();
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     m_cropMode = true;
     m_cropDragging = false;
     m_cropClientRect = RECT{0, 0, 0, 0};
@@ -3960,6 +4006,7 @@ bool PinWindow::startDragOutFile() {
     }
 
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     if (GetCapture() == m_hwnd) {
         ReleaseCapture();
     }
@@ -3974,7 +4021,7 @@ bool PinWindow::startDragOutFile() {
         exportImg = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(displayImg);
     }
 
-    const bool dropped = PinOleDragDrop::startImageFileDrag(exportImg, existingFile);
+    const bool dropped = PinOleDragDrop::startImageFileDrag(exportImg, existingFile, m_noteUtf8);
     LOG_INFO("PinWindow: OLE file drag completed (accepted={})", dropped ? "true" : "false");
     return dropped;
 }
@@ -4015,7 +4062,7 @@ bool PinWindow::initWindow(HINSTANCE hInstance, int x, int y, int w, int h) {
     if (!m_usePerPixelAlpha) {
         SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
     }
-    m_dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+    m_dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
     applySharpWindowCorners();
     syncImeState(true);
     PinFloatingBarWindow::instance().setCursorRestRescueCallback(&PinWindow::notifyCursorRestOnHwnd);

@@ -2536,6 +2536,23 @@ impl SettingsAppView {
                     self.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
                 }
             }
+            "translate:settingsChanged" | "translate.settingsChanged" => {
+                if self.active_page == "ocr" || self.domains.contains_key("translate") {
+                    self.fetch_rpc_into("translate", "translate.getSettings", json!({}), cx);
+                }
+            }
+            "config:changed" | "config.changed" => {
+                self.domains.clear();
+                let cur_page = self.active_page.clone();
+                if cur_page != "general" {
+                    self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
+                    self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
+                }
+                self.fetch_rpc_into("_plugins", "plugins.getAll", json!({}), cx);
+                self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
+                self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
+                self.fetch_domain_for_page(&cur_page, cx);
+            }
             _ => {}
         }
     }
@@ -2925,6 +2942,12 @@ impl SettingsAppView {
         self.fetch_rpc_into("_onboarding_done", "config.get", json!({ "key": "/app/onboardingCompleted" }), cx);
         self.fetch_rpc_into("_stats_layout_pref", "config.get", json!({ "key": "/stats/keyboardLayout" }), cx);
         self.fetch_rpc_into("_stats_palette_pref", "config.get", json!({ "key": "/stats/heatmapPalette" }), cx);
+        self.fetch_rpc_into(
+            settings_modals::FB_HISTORY_DOMAIN_KEY,
+            "feedback.getHistory",
+            json!({}),
+            cx,
+        );
     }
 
     pub(super) fn fetch_domain_for_page(&self, page: &str, cx: &mut Context<Self>) {
@@ -3361,6 +3384,25 @@ impl SettingsAppView {
                         self.active_modal = Some(ActiveModal::WhatsNew);
                     }
                 }
+                settings_modals::FB_HISTORY_DOMAIN_KEY => {
+                    self.ui_flags.remove(settings_modals::FB_HISTORY_REFRESHING_KEY);
+                    let has_items = v
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty());
+                    self.domains.insert(k, v);
+                    if has_items
+                        && !self
+                            .ui_flags
+                            .get(settings_modals::FB_HISTORY_AUTO_REFRESHED_KEY)
+                            .copied()
+                            .unwrap_or(false)
+                    {
+                        self.ui_flags
+                            .insert(settings_modals::FB_HISTORY_AUTO_REFRESHED_KEY.into(), true);
+                        self.trigger_feedback_history_refresh(false, cx);
+                    }
+                }
                 "_onboarding_done" => {
                     let done = v
                         .get("value")
@@ -3756,7 +3798,19 @@ impl SettingsAppView {
                 self.feedback_submitting = false;
                 let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 if ok {
+                    let is_relay_ok = val
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .is_some_and(|m| m == "relay_submitted");
                     self.feedback_result = Some(val);
+                    if is_relay_ok && is_ipc_connected() {
+                        self.fetch_rpc_into(
+                            settings_modals::FB_HISTORY_DOMAIN_KEY,
+                            "feedback.getHistory",
+                            json!({}),
+                            cx,
+                        );
+                    }
                     self.toast_text = Some((
                         i18n::t_or_str(
                             "",
@@ -5452,11 +5506,12 @@ impl SettingsAppView {
         def: &'static SettingDef,
         pal: GpuiPalette,
         is_first: bool,
+        is_last: bool,
         is_narrow: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.render_setting_row_impl(def, pal, is_first, is_narrow, false, window, cx)
+        self.render_setting_row_impl(def, pal, is_first, is_last, is_narrow, false, window, cx)
     }
 
     /// 供专属结构化页签按 Schema ID 精准复用统一 SettingRow（共享修改标记、恢复默认、策略锁与依赖门禁，杜绝重复实现）
@@ -5479,6 +5534,7 @@ impl SettingsAppView {
                 def,
                 pal,
                 is_first,
+                false,
                 is_narrow,
                 suppress_child_indent,
                 window,
@@ -5493,6 +5549,7 @@ impl SettingsAppView {
         def: &'static SettingDef,
         pal: GpuiPalette,
         is_first: bool,
+        is_last: bool,
         is_narrow: bool,
         suppress_child_indent: bool,
         window: &mut Window,
@@ -5513,6 +5570,8 @@ impl SettingsAppView {
                 .px(px(16.0))
                 .py(px(12.0))
                 .when(!is_first, |r| r.border_t_1().border_color(pal.divider))
+                .when(is_first, |r| r.rounded_t(px(R_CARD - 1.0)))
+                .when(is_last, |r| r.rounded_b(px(R_CARD - 1.0)))
                 .gap(px(10.0))
                 .items_start()
                 .bg(pal.surface_elevated)
@@ -6444,11 +6503,16 @@ impl SettingsAppView {
             (PageCategory::CoreTools, i18n::t_or("", "效率工具", "Core Tools")),
             (PageCategory::Insights, i18n::t_or("", "洞察与关于", "Insights & About")),
         ];
-        let feedback_tip = i18n::t_or_str(
-            "",
-            "问题反馈与诊断打包",
-            "Feedback & Diagnostic Logs",
-        );
+        let fb_unread = self.feedback_history_unread_count();
+        let feedback_tip = if fb_unread > 0 {
+            fmt_bilingual(
+                "问题反馈与诊断打包（{{count}} 条新回复或进展）",
+                "Feedback & Diagnostic Logs ({{count}} unread updates)",
+                &[("count", &fb_unread.to_string())],
+            )
+        } else {
+            i18n::t_or_str("", "问题反馈与诊断打包", "Feedback & Diagnostic Logs")
+        };
         let onboarding_tip = i18n::t_or_str("", "打开使用引导", "Open Getting Started Guide");
 
         if collapsed {
@@ -6526,6 +6590,7 @@ impl SettingsAppView {
                         .child(
                             div()
                                 .id("rail-feedback")
+                                .relative()
                                 .size(px(28.0))
                                 .rounded(px(R_CONTROL))
                                 .flex()
@@ -6535,11 +6600,23 @@ impl SettingsAppView {
                                 .hover(move |s| s.bg(pal.wash))
                                 .tooltip(move |w, cx| Tooltip::new(fb_tip.clone()).build(w, cx))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.feedback_result = None;
-                                    this.active_modal = Some(ActiveModal::Feedback);
-                                    cx.notify();
+                                    this.open_feedback_modal(cx);
                                 }))
-                                .child(lucide_svg("message-square-plus", 14.0).text_color(pal.text_secondary)),
+                                .child(lucide_svg("message-square-plus", 14.0).text_color(pal.text_secondary))
+                                .when(fb_unread > 0, |btn| {
+                                    btn.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(3.0))
+                                            .when(!rtl, |d| d.right(px(3.0)))
+                                            .when(rtl, |d| d.left(px(3.0)))
+                                            .size(px(7.5))
+                                            .rounded(px(99.0))
+                                            .bg(pal.danger)
+                                            .border_1()
+                                            .border_color(pal.sidebar_bg),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -6757,11 +6834,37 @@ impl SettingsAppView {
                                         Tooltip::new(feedback_tip.clone()).build(w, cx)
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.feedback_result = None;
-                                        this.active_modal = Some(ActiveModal::Feedback);
-                                        cx.notify();
+                                        this.open_feedback_modal(cx);
                                     }))
-                                    .child(lucide_svg("message-square-plus", scale_dim(13.0)).text_color(pal.text_muted))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                lucide_svg("message-square-plus", scale_dim(13.0))
+                                                    .text_color(if fb_unread > 0 {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_muted
+                                                    }),
+                                            )
+                                            .when(fb_unread > 0, |wrap| {
+                                                wrap.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top(px(-2.5))
+                                                        .when(!rtl, |d| d.right(px(-3.0)))
+                                                        .when(rtl, |d| d.left(px(-3.0)))
+                                                        .size(px(7.0))
+                                                        .rounded(px(99.0))
+                                                        .bg(pal.danger)
+                                                        .border_1()
+                                                        .border_color(pal.sidebar_bg),
+                                                )
+                                            }),
+                                    )
                                     .child(
                                         div()
                                             .min_w_0()
@@ -7037,13 +7140,16 @@ impl Render for SettingsAppView {
                 if filtered_defs.is_empty() {
                     continue;
                 }
-                let mut rows = Vec::with_capacity(filtered_defs.len());
+                let defs_len = filtered_defs.len();
+                let mut rows = Vec::with_capacity(defs_len);
                 for (i, def) in filtered_defs.into_iter().enumerate() {
+                    let extra = self.render_wheel_selector_after_setting(def.id, pal, cx);
+                    let is_last = i + 1 == defs_len && extra.is_none();
                     rows.push(
-                        self.render_setting_row(def, pal, i == 0, is_narrow, window, cx)
+                        self.render_setting_row(def, pal, i == 0, is_last, is_narrow, window, cx)
                             .into_any_element(),
                     );
-                    if let Some(extra) = self.render_wheel_selector_after_setting(def.id, pal, cx) {
+                    if let Some(extra) = extra {
                         rows.push(extra);
                     }
                 }

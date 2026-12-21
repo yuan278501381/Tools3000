@@ -5,6 +5,9 @@
 #include "core/translate/TranslationService.h"
 #include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/translate/VlmVisionOcr.h"
+#include "core/update/Ed25519Verifier.h"
+#include "core/update/PrefInsightPolicy.h"
+#include "core/update/UpdateTrustPolicy.h"
 #include "ui/SelectionTranslateTrigger.h"
 
 TEST(WinUtilsTest, SpecialAndSystemWindows) {
@@ -1395,8 +1398,11 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_TRUE(enabledPreview["slots"]["env"].value("active", false));
     EXPECT_TRUE(enabledPreview["slots"]["mod"].value("active", false));
     EXPECT_TRUE(enabledPreview["slots"]["mod"].value("waitingSteadyState", false));
+    EXPECT_TRUE(enabledPreview["slots"]["pref"].value("active", false));
+    EXPECT_TRUE(enabledPreview["slots"]["pref"].value("waitingSteadyState", false));
     EXPECT_NE(enabledPreview["slots"]["env"].value("url", "").find("https://api.tools3000.org/v1/env?"), std::string::npos);
     EXPECT_NE(enabledPreview["slots"]["mod"].value("url", "").find("https://api.tools3000.org/v1/mod?"), std::string::npos);
+    EXPECT_NE(enabledPreview["slots"]["pref"].value("url", "").find("https://api.tools3000.org/v1/pref?sh="), std::string::npos);
     EXPECT_NE(
         enabledPreview["slots"]["mod"].value("url", "").find(
             "&c=" + std::to_string(UpdateChecker::BuiltinModuleCatalogRev)),
@@ -1437,6 +1443,8 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_EQ(optOutPreview["slots"]["env"].value("url", ""), "");
     EXPECT_FALSE(optOutPreview["slots"]["mod"].value("active", true));
     EXPECT_EQ(optOutPreview["slots"]["mod"].value("url", ""), "");
+    EXPECT_FALSE(optOutPreview["slots"]["pref"].value("active", true));
+    EXPECT_EQ(optOutPreview["slots"]["pref"].value("url", ""), "");
 
     cfg.set<bool>("/general/checkUpdates", false);
     ASSERT_TRUE(cfg.flush());
@@ -1444,6 +1452,8 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
         UpdateChecker::instance().getPrivacyPingPreviewJsonString());
     EXPECT_FALSE(zeroTrafficPreview["slots"]["latest"].value("active", true));
     EXPECT_EQ(zeroTrafficPreview["slots"]["latest"].value("url", ""), "");
+    EXPECT_FALSE(zeroTrafficPreview["slots"]["pref"].value("active", true));
+    EXPECT_EQ(zeroTrafficPreview["slots"]["pref"].value("url", ""), "");
 }
 
 TEST(UpdateCheckerTest, FallbackRedirectScoopAndAssetNamingContracts) {
@@ -9257,6 +9267,78 @@ TEST(WindowKitControllerTest, NormalizeLoadedSnapZonesRestoresBuiltinsAndCleansS
     EXPECT_NE(legacy["layouts"].dump().find("custom_keep"), std::string::npos);
 }
 
+TEST(WindowKitControllerTest, NormalizeMigratesLegacyDuplicateGridToUniform2x2) {
+    nlohmann::json sz = nlohmann::json::object();
+    sz["activeLayoutId"] = "template_grid";
+    sz["layouts"] = nlohmann::json::array({
+        {
+            {"id", "template_grid"},
+            {"name", "My Grid"},
+            {"type", "grid"},
+            {"builtin", true},
+            {"templateKind", "grid"},
+            {"zoneCount", 3},
+            {"showSpacing", false},
+            {"gap", 24},
+            {"highlightDistance", 32},
+            {"hotkeyDigit", 3},
+            {"rows", 1},
+            {"columns", 3},
+            {"rowPercents", {100}},
+            {"colPercents", {33.3, 33.4, 33.3}},
+            {"cellMap", {{0, 1, 2}}},
+            {"wheelSwitchEnabled", false}
+        }
+    });
+    WindowKitController::normalizeLoadedSnapZonesSettings(sz);
+    nlohmann::json migrated;
+    for (const auto& l : sz["layouts"]) {
+        if (l.value("id", std::string{}) == "template_grid") migrated = l;
+    }
+    ASSERT_FALSE(migrated.is_null());
+    EXPECT_EQ(migrated.value("zoneCount", 0), 4);
+    EXPECT_EQ(migrated.value("rows", 0), 2);
+    EXPECT_EQ(migrated.value("columns", 0), 2);
+    EXPECT_EQ(migrated.value("name", std::string{}), "Grid");
+    EXPECT_FALSE(migrated.value("showSpacing", true));
+    EXPECT_EQ(migrated.value("gap", 0), 24);
+    EXPECT_EQ(migrated.value("highlightDistance", 0), 32);
+    EXPECT_EQ(migrated.value("hotkeyDigit", 0), 3);
+    EXPECT_FALSE(migrated.value("wheelSwitchEnabled", true));
+    EXPECT_EQ(migrated["cellMap"], nlohmann::json({{0, 1}, {2, 3}}));
+
+    // 旧版曾被编辑转成 Canvas 的 3 列内置 Grid 同样升级为 2x2 四宫格并恢复标准内置名称
+    nlohmann::json canvasSz = nlohmann::json::object();
+    canvasSz["activeLayoutId"] = "template_grid";
+    canvasSz["layouts"] = nlohmann::json::array({
+        {
+            {"id", "template_grid"}, {"name", "Grid1"}, {"type", "canvas"}, {"builtin", true}, {"zoneCount", 3},
+            {"showSpacing", false}, {"gap", 12}, {"highlightDistance", 28}, {"hotkeyDigit", 4}, {"wheelSwitchEnabled", false},
+            {"zones", {
+                {{"id", 0}, {"x", 0.0}, {"y", 0.0}, {"w", 0.35}, {"h", 1.0}},
+                {{"id", 1}, {"x", 0.35}, {"y", 0.0}, {"w", 0.32}, {"h", 1.0}},
+                {{"id", 2}, {"x", 0.67}, {"y", 0.0}, {"w", 0.33}, {"h", 1.0}}
+            }}
+        }
+    });
+    WindowKitController::normalizeLoadedSnapZonesSettings(canvasSz);
+    nlohmann::json migratedCanvas;
+    for (const auto& l : canvasSz["layouts"]) {
+        if (l.value("id", std::string{}) == "template_grid") migratedCanvas = l;
+    }
+    ASSERT_FALSE(migratedCanvas.is_null());
+    EXPECT_EQ(migratedCanvas.value("type", std::string{}), "grid");
+    EXPECT_EQ(migratedCanvas.value("zoneCount", 0), 4);
+    EXPECT_EQ(migratedCanvas.value("rows", 0), 2);
+    EXPECT_EQ(migratedCanvas.value("columns", 0), 2);
+    EXPECT_EQ(migratedCanvas.value("name", std::string{}), "Grid");
+    EXPECT_FALSE(migratedCanvas.value("showSpacing", true));
+    EXPECT_EQ(migratedCanvas.value("gap", 0), 12);
+    EXPECT_EQ(migratedCanvas.value("highlightDistance", 0), 28);
+    EXPECT_EQ(migratedCanvas.value("hotkeyDigit", 0), 4);
+    EXPECT_FALSE(migratedCanvas.value("wheelSwitchEnabled", true));
+}
+
 TEST(WindowKitControllerTest, UpdateSettingsZoneGapPropagatesToSpacedLayouts) {
     auto& cfg = ConfigManager::instance();
     auto& ctrl = WindowKitController::instance();
@@ -14945,6 +15027,210 @@ TEST(UpdateCheckerTest, R2MirrorWhitelistCandidateRankingAndZeroTrustIntegrityVe
     EXPECT_EQ(failReason, "signatureInvalid");
 }
 
+TEST(UpdateEd25519VerifierTest, Rfc8032VectorsCrossLanguageKeyAndManifestSigParser) {
+    using namespace tools3000::core;
+
+    auto decodeHex64 = [](std::string_view hex, std::array<uint8_t, 64>& out) -> bool {
+        if (hex.size() != 128) return false;
+        std::array<uint8_t, 32> hi{}, lo{};
+        if (!decodeHex32(hex.substr(0, 64), hi) || !decodeHex32(hex.substr(64, 64), lo)) {
+            return false;
+        }
+        std::copy(hi.begin(), hi.end(), out.begin());
+        std::copy(lo.begin(), lo.end(), out.begin() + 32);
+        return true;
+    };
+
+    // 1. RFC 8032 Section 7.1 TEST 1 (empty message)
+    std::array<uint8_t, 32> pk1{};
+    std::array<uint8_t, 64> sig1{};
+    ASSERT_TRUE(decodeHex32(
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", pk1));
+    ASSERT_TRUE(decodeHex64(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        sig1));
+    EXPECT_TRUE(verifyEd25519Signature(nullptr, 0, sig1.data(), pk1.data()));
+    auto badSig1 = sig1;
+    badSig1[0] ^= 0x01;
+    EXPECT_FALSE(verifyEd25519Signature(nullptr, 0, badSig1.data(), pk1.data()));
+
+    // 2. RFC 8032 Section 7.1 TEST 2 (1-byte message 0x72)
+    std::array<uint8_t, 32> pk2{};
+    std::array<uint8_t, 64> sig2{};
+    ASSERT_TRUE(decodeHex32(
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", pk2));
+    ASSERT_TRUE(decodeHex64(
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+        "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        sig2));
+    const uint8_t msg2[1] = {0x72};
+    EXPECT_TRUE(verifyEd25519Signature(msg2, sizeof(msg2), sig2.data(), pk2.data()));
+    const uint8_t msg2Bad[1] = {0x73};
+    EXPECT_FALSE(verifyEd25519Signature(msg2Bad, sizeof(msg2Bad), sig2.data(), pk2.data()));
+
+    // 3. RFC 8032 Section 7.1 TEST 3 (2-byte message 0xaf 0x82)
+    std::array<uint8_t, 32> pk3{};
+    std::array<uint8_t, 64> sig3{};
+    ASSERT_TRUE(decodeHex32(
+        "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", pk3));
+    ASSERT_TRUE(decodeHex64(
+        "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+        "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+        sig3));
+    const uint8_t msg3[2] = {0xaf, 0x82};
+    EXPECT_TRUE(verifyEd25519Signature(msg3, sizeof(msg3), sig3.data(), pk3.data()));
+
+    // 4. 跨语言验真：本仓 Node.js 签名脚本与 C++ 内置正式公钥 t3k-rel-2026 互验
+    const std::string manifestBody = "tools3000-ed25519-selftest-v1\n";
+    const std::string validSigDoc =
+        "tools3000-ed25519-v1 t3k-rel-2026 "
+        "90gsO9OSCnC1yb2FU88ywKLjOesxt8T8oMNqhJGUYG8XutC0hNYpSuJO6l52Tk54mzqZ6zioS0SPv0t0VJ3gAw==\n";
+    std::string usedKeyId;
+    std::string reason;
+    EXPECT_TRUE(verifyOfficialReleaseManifest(manifestBody, validSigDoc, usedKeyId, reason))
+        << reason;
+    EXPECT_EQ(usedKeyId, "t3k-rel-2026");
+
+    // 篡改 1 字节清单内容必被拦截
+    EXPECT_FALSE(verifyOfficialReleaseManifest(
+        manifestBody + " ", validSigDoc, usedKeyId, reason));
+    EXPECT_EQ(reason, "ed25519_invalid");
+
+    // 未知 key-id 与畸形签名文件边界
+    const std::string unknownKeyDoc =
+        "tools3000-ed25519-v1 unknown-key "
+        "90gsO9OSCnC1yb2FU88ywKLjOesxt8T8oMNqhJGUYG8XutC0hNYpSuJO6l52Tk54mzqZ6zioS0SPv0t0VJ3gAw==\n";
+    EXPECT_FALSE(verifyOfficialReleaseManifest(manifestBody, unknownKeyDoc, usedKeyId, reason));
+    EXPECT_EQ(reason, "ed25519_key_unknown");
+
+    ReleaseManifestSignature parsed{};
+    EXPECT_FALSE(parseReleaseManifestSignature("tools3000-ed25519-v2 t3k-rel-2026 AAAA", parsed, reason));
+    EXPECT_EQ(reason, "ed25519_scheme_unsupported");
+    EXPECT_FALSE(parseReleaseManifestSignature("bad_line_without_spaces", parsed, reason));
+    EXPECT_EQ(reason, "ed25519_sig_malformed");
+}
+
+TEST(UpdateTrustPolicyTest, MonotonicTrustRatchetAndTerminalFailureCircuitBreaker) {
+    using namespace tools3000::core;
+
+    // 1. 未来正式公信 CA 宿主：绝不允许降级回无签名/自签包（即便 Ed25519 签名有效）
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::PublicCaTrusted;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = true;
+        in.ed25519SigValid = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "host_trusted_downgrade_blocked");
+    }
+    // 2. 正式公信 CA 宿主 + 有效公信 CA 安装包 -> 放行
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::PublicCaTrusted;
+        in.targetAuthState = TargetAuthenticodeState::PublicCaTrusted;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_TRUE(res.allowed);
+        EXPECT_EQ(res.trustMode, "public_ca_only");
+    }
+    // 3. 无签名宿主（如 v1.7.12）+ 无签名包 + Ed25519 验真 -> 放行
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::Unsigned;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = true;
+        in.ed25519SigValid = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_TRUE(res.allowed);
+        EXPECT_EQ(res.trustMode, "ed25519_verified");
+    }
+    // 4. 无签名宿主 + 伪造/损坏 Ed25519 签名 -> 强拦截并熔断
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = true;
+        in.ed25519SigValid = false;
+        in.ed25519FailReason = "ed25519_invalid";
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "ed25519_invalid");
+    }
+    // 5. 无签名宿主 + 无 .sig 且无 Authenticode -> 拒绝并熔断
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.targetAuthState = TargetAuthenticodeState::Unsigned;
+        in.ed25519SigPresent = false;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "target_no_signature");
+    }
+    // 6. 旧自签宿主 + 同证书桥梁过渡包（v1.7.13）-> 放行
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.hostTier = HostAuthenticodeTier::SelfSigned;
+        in.targetAuthState = TargetAuthenticodeState::SelfSignedMatchedHost;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_TRUE(res.allowed);
+        EXPECT_EQ(res.trustMode, "matched_host_signer");
+    }
+    // 7. 篡改的 Authenticode 签名块 -> 即便 Ed25519 有效也零容忍拒绝
+    {
+        UpdateTrustPolicyInput in{};
+        in.isExe = true;
+        in.requireSignature = true;
+        in.sha256Checked = true;
+        in.sha256Matched = true;
+        in.targetAuthState = TargetAuthenticodeState::TamperedOrInvalid;
+        in.targetAuthReason = "target_bad_digest";
+        in.ed25519SigPresent = true;
+        in.ed25519SigValid = true;
+        const auto res = evaluateUpdateTrustPolicy(in);
+        EXPECT_FALSE(res.allowed);
+        EXPECT_TRUE(res.terminalFailure);
+        EXPECT_EQ(res.errorCode, "signatureInvalid");
+        EXPECT_EQ(res.detail, "target_bad_digest");
+    }
+    // 8. 确定性失败熔断判定（区分策略/签名终态与瞬态网络故障）
+    EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "target_no_signature"));
+    EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "host_trusted_downgrade_blocked"));
+    EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "ed25519_invalid"));
+    EXPECT_TRUE(isTerminalUpdateFailure("signatureInvalid", "signer_mismatch"));
+    EXPECT_FALSE(isTerminalUpdateFailure("checksumMismatch", "sha256_mismatch"));
+    EXPECT_FALSE(isTerminalUpdateFailure("downloadFailed", ""));
+    EXPECT_FALSE(isTerminalUpdateFailure("", ""));
+}
+
 TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serialization) {
     using tools3000::core::ModInsightSnapshot;
     using tools3000::core::StatsManager;
@@ -14954,11 +15240,17 @@ TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serializ
     auto& stats = StatsManager::instance();
     stats.clearFeatureUsage();
 
-    // 1. 严格白名单验证（8 项合法，任意非法/隐私输入零接纳）
-    for (const char* validCode : {"use_cap", "use_rec", "use_ocr", "use_tr", "use_pq", "use_fm_3p", "use_draw", "use_wf"}) {
+    // 1. 严格白名单验证（17 项合法：c=4 原有 8 项 + c=5 新增 9 项，任意非法/隐私输入零接纳）
+    constexpr const char* kAll17Codes[] = {
+        "use_cap", "use_rec", "use_ocr", "use_tr", "use_pq", "use_fm_3p", "use_draw", "use_wf",
+        "use_pin", "use_scroll", "use_collage", "use_sch_ft", "use_sch_pin",
+        "use_hc", "use_tr_win", "use_cli_mcp", "use_clp_trash"
+    };
+    EXPECT_EQ(StatsManager::whitelistedFeatureUsageCodes().size(), 17u);
+    for (const char* validCode : kAll17Codes) {
         EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode(validCode)) << validCode;
     }
-    for (const char* invalidCode : {"", "cap", "USE_CAP", "use_unknown", "C:\\Users\\Alice\\file.txt", "evil,use_cap"}) {
+    for (const char* invalidCode : {"", "cap", "USE_CAP", "USE_PIN", "use_unknown", "C:\\Users\\Alice\\file.txt", "evil,use_cap"}) {
         EXPECT_FALSE(StatsManager::isWhitelistedFeatureUsageCode(invalidCode)) << invalidCode;
     }
 
@@ -14995,22 +15287,174 @@ TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serializ
     const auto totals = stats.getTotalStats();
     EXPECT_TRUE(totals.contains("totalKeystrokes"));
 
-    // 4. MODULE_CATALOG v4 序列化与同月增量补报 (cu=1) 断言
-    EXPECT_EQ(UpdateChecker::BuiltinModuleCatalogRev, 4);
-    ModInsightSnapshot modV4{};
-    modV4.enabledModuleCodes = {"cap", "sch", "use_ocr", "use_cap", "use_fm_3p", "use_pq", "use_rec", "use_tr", "use_draw", "use_wf", "evil_code"};
-    modV4.ocrBackend = "winml_gpu";
-    modV4.indexScale = "lt500k";
-    modV4.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
-    EXPECT_EQ(
-        UpdateChecker::buildGatewayModRequest(modV4, true, false),
-        "/v1/mod?f=cap,sch,use_cap,use_draw,use_fm_3p,use_ocr,use_pq,use_rec,use_tr,use_wf&ocr=winml_gpu&idx=lt500k&c=4");
-    EXPECT_EQ(
-        UpdateChecker::buildGatewayModRequest(modV4, true, true),
-        "/v1/mod?f=cap,sch,use_cap,use_draw,use_fm_3p,use_ocr,use_pq,use_rec,use_tr,use_wf&ocr=winml_gpu&idx=lt500k&c=4&cu=1");
+    // 4. MODULE_CATALOG v5 序列化与同月增量补报 (cu=1) 断言
+    EXPECT_EQ(tools3000::core::kBuiltinModuleCatalogRev, 5);
+    EXPECT_EQ(UpdateChecker::BuiltinModuleCatalogRev, 5);
+    ModInsightSnapshot modV5{};
+    modV5.enabledModuleCodes = {
+        "cap", "sch", "use_ocr", "use_cap", "use_fm_3p", "use_pq", "use_rec", "use_tr", "use_draw", "use_wf",
+        "use_pin", "use_scroll", "use_collage", "use_sch_ft", "use_sch_pin",
+        "use_hc", "use_tr_win", "use_cli_mcp", "use_clp_trash", "evil_code"
+    };
+    modV5.ocrBackend = "winml_gpu";
+    modV5.indexScale = "lt500k";
+    modV5.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
+    const std::string expectedV5Base =
+        "/v1/mod?f=cap,sch,use_cap,use_cli_mcp,use_clp_trash,use_collage,use_draw,use_fm_3p,use_hc,"
+        "use_ocr,use_pin,use_pq,use_rec,use_sch_ft,use_sch_pin,use_scroll,use_tr,use_tr_win,use_wf"
+        "&ocr=winml_gpu&idx=lt500k&c=5";
+    EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modV5, true, false), expectedV5Base);
+    EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modV5, true, true), expectedV5Base + "&cu=1");
 
     stats.clearFeatureUsage();
     EXPECT_TRUE(stats.getMonthlyUsedFeatures("2026-12").empty());
+}
+
+TEST(UpdateCheckerTest, Slot4PrefInsightLowEntropyAndCatalogV5Contracts) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::PrefInsightSnapshot;
+    using tools3000::core::StatsManager;
+    using tools3000::core::UpdateChecker;
+    using tools3000::core::buildPrefInsightPath;
+    using tools3000::core::classifyTranslateEngineMode;
+    using tools3000::core::normalizeWindowsRegionBucket;
+
+    // 0. 槽 3 c=5 白名单基数快速守卫
+    EXPECT_EQ(StatsManager::whitelistedFeatureUsageCodes().size(), 17u);
+    EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode("use_clp_trash"));
+    EXPECT_FALSE(StatsManager::isWhitelistedFeatureUsageCode("use_nonexistent"));
+
+    // 1. Windows Region Top-20 粗粒度白名单与小国/非法输入折叠校验
+    constexpr const char* kTop20[] = {
+        "cn", "us", "tw", "hk", "jp", "kr", "de", "fr", "gb", "ru",
+        "br", "es", "it", "pl", "tr", "vn", "id", "in", "ca", "au"
+    };
+    for (const char* code : kTop20) {
+        EXPECT_EQ(normalizeWindowsRegionBucket(code), code);
+        std::string upper(code);
+        for (char& ch : upper) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        EXPECT_EQ(normalizeWindowsRegionBucket("  " + upper + "\t"), code);
+    }
+    for (const char* folded : {"", "sg", "NL", "se", "ch", "xx", "zz", "usa", "c", "12", "cn&v=1", "other"}) {
+        EXPECT_EQ(normalizeWindowsRegionBucket(folded), "other") << folded;
+    }
+
+    // 2. 翻译引擎模式三档分类校验（开箱默认 Bilibili 免费端点绝不误判为 byok）
+    EXPECT_EQ(classifyTranslateEngineMode("openai_compatible", "https://index-translate.bilibili.com/v1"), "free");
+    EXPECT_EQ(classifyTranslateEngineMode("auto_free", ""), "free");
+    EXPECT_EQ(classifyTranslateEngineMode("edge_free", ""), "free");
+    EXPECT_EQ(classifyTranslateEngineMode("google_free", ""), "free");
+    EXPECT_EQ(classifyTranslateEngineMode("index_translate", ""), "free");
+    EXPECT_EQ(classifyTranslateEngineMode("ollama", ""), "local");
+    EXPECT_EQ(classifyTranslateEngineMode("openai_compatible", "http://127.0.0.1:11434/v1"), "local");
+    EXPECT_EQ(classifyTranslateEngineMode("openai_compatible", "http://localhost:11434/v1"), "local");
+    EXPECT_EQ(classifyTranslateEngineMode("openai_compatible", "http://[::1]:11434/v1"), "local");
+    EXPECT_EQ(classifyTranslateEngineMode("openai_compatible", "https://api.openai.com/v1"), "byok");
+    EXPECT_EQ(classifyTranslateEngineMode("openai_compatible", "https://api.deepseek.com/v1"), "byok");
+    EXPECT_EQ(classifyTranslateEngineMode("deepl", ""), "byok");
+    EXPECT_EQ(classifyTranslateEngineMode("claude", "https://api.anthropic.com/v1"), "byok");
+    EXPECT_EQ(classifyTranslateEngineMode("baidu", ""), "byok");
+
+    // 3. Slot 4 (/v1/pref) URL 固定参数顺序、关闭门控、脏值归一化与零跨槽维度断言
+    PrefInsightSnapshot pref{};
+    pref.searchHome = "launcher";
+    pref.capturePost = "pin";
+    pref.takeoverWinS = true;
+    pref.translateMode = "local";
+    pref.searchMemMode = "full_resident";
+    pref.winRegion = "JP";
+
+    EXPECT_EQ(buildPrefInsightPath(pref, false), "");
+    EXPECT_EQ(UpdateChecker::buildGatewayPrefRequest(pref, false), "");
+    const std::string prefPath = buildPrefInsightPath(pref, true);
+    EXPECT_EQ(prefPath, "/v1/pref?sh=launcher&cp=pin&sw=1&tm=local&sm=full&rg=jp");
+    EXPECT_EQ(UpdateChecker::buildGatewayPrefRequest(pref, true), prefPath);
+
+    // 严防跨槽维度污染与任意非白名单字符串注入
+    PrefInsightSnapshot dirty{};
+    dirty.searchHome = "evil&v=1.8.0";
+    dirty.capturePost = "copy_bad&a=x64";
+    dirty.takeoverWinS = false;
+    dirty.translateMode = "secret_key&o=w11";
+    dirty.searchMemMode = "unknown&ram=32";
+    dirty.winRegion = "sg&f=cap";
+    const std::string sanitizedPref = buildPrefInsightPath(dirty, true);
+    EXPECT_EQ(sanitizedPref, "/v1/pref?sh=files&cp=toolbar&sw=0&tm=free&sm=trim&rg=other");
+    for (const char* forbidden : {"&v=", "?v=", "&a=", "&o=", "&l=", "&ol=", "&p=", "&f=",
+                                  "&ocr=", "&idx=", "&s=", "&m=", "&dpi=", "&ram=", "&th=", "&adm="}) {
+        EXPECT_EQ(sanitizedPref.find(forbidden), std::string::npos) << forbidden;
+        EXPECT_EQ(prefPath.find(forbidden), std::string::npos) << forbidden;
+    }
+
+    // 4. 隔离配置实测：c=4 -> c=5 同月 cu=1 增量升级 + Slot 3 稳态布尔特征 + Slot 4 透明明文预览闭环
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_pref_slot4_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    struct ScopedCfgGuard {
+        std::filesystem::path dir;
+        ~ScopedCfgGuard() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } cfgGuard{tempCfgDir};
+
+    auto& cfg = ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    const int64_t nowUnix = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const std::string curMonth = UpdateChecker::computeUtcCalendarBuckets(nowUnix).month;
+    cfg.set<int64_t>("/app/firstSeenUnix", nowUnix - 96LL * 3600LL);
+    cfg.set<bool>("/general/checkUpdates", true);
+    cfg.set<bool>("/general/anonymousUpdatePing", true);
+    cfg.set<std::string>("/update/lastModPingMonth", curMonth);
+    cfg.set<int>("/update/lastModPingCatalogRev", 4);
+    cfg.set<nlohmann::json>("/search/pinnedItems", nlohmann::json::array({
+        {{"title", "PrivateSecretApp"}, {"target", "C:\\Secret\\App.exe"}}
+    }));
+    cfg.set<bool>("/search/externalApiEnabled", true);
+    cfg.set<bool>("/search/uiPreferences/emptyQueryShowAll", false);
+    cfg.set<std::string>("/capture/afterSelectionAction", "copy");
+    cfg.set<bool>("/search/takeoverWinS", true);
+    cfg.set<std::string>("/search/memoryMode", "idle_stop");
+    cfg.set<std::string>("/translate/provider", "openai_compatible");
+    cfg.set<std::string>("/translate/openaiBaseUrl", "http://127.0.0.1:11434/v1");
+    ASSERT_TRUE(cfg.flush());
+
+    const auto preview = nlohmann::json::parse(
+        UpdateChecker::instance().getPrivacyPingPreviewJsonString());
+    const std::string modUrl = preview["slots"]["mod"].value("url", "");
+    EXPECT_NE(modUrl.find("use_sch_pin"), std::string::npos);
+    EXPECT_NE(modUrl.find("use_cli_mcp"), std::string::npos);
+    EXPECT_NE(modUrl.find("&c=5&cu=1"), std::string::npos);
+    EXPECT_EQ(modUrl.find("PrivateSecretApp"), std::string::npos);
+    EXPECT_EQ(modUrl.find("Secret"), std::string::npos);
+
+    ASSERT_TRUE(preview["slots"].contains("pref"));
+    const auto& prefSlot = preview["slots"]["pref"];
+    EXPECT_TRUE(prefSlot.value("active", false));
+    EXPECT_EQ(prefSlot.value("endpoint", ""), "/v1/pref");
+    EXPECT_FALSE(prefSlot.value("waitingSteadyState", true));
+    EXPECT_FALSE(prefSlot.value("sentThisMonth", true));
+    EXPECT_FALSE(prefSlot.value("cadence", "").empty());
+    EXPECT_FALSE(prefSlot.value("privacyNote", "").empty());
+    const std::string prefUrl = prefSlot.value("url", "");
+    EXPECT_NE(prefUrl.find("https://api.tools3000.org/v1/pref?sh=launcher&cp=copy&sw=1&tm=local&sm=stop&rg="),
+              std::string::npos);
+
+    // 验证 /update/lastPrefInsightMonth 记录本月后 sentThisMonth 变为 true
+    cfg.set<std::string>("/update/lastPrefInsightMonth", curMonth);
+    ASSERT_TRUE(cfg.flush());
+    const auto sentPreview = nlohmann::json::parse(
+        UpdateChecker::instance().getPrivacyPingPreviewJsonString());
+    EXPECT_TRUE(sentPreview["slots"]["pref"].value("sentThisMonth", false));
+
+    // 验证 anonymousUpdatePing == false 时 Slot 4 严格停发
+    cfg.set<bool>("/general/anonymousUpdatePing", false);
+    ASSERT_TRUE(cfg.flush());
+    const auto optOutPreview = nlohmann::json::parse(
+        UpdateChecker::instance().getPrivacyPingPreviewJsonString());
+    EXPECT_FALSE(optOutPreview["slots"]["pref"].value("active", true));
+    EXPECT_EQ(optOutPreview["slots"]["pref"].value("url", ""), "");
 }
 
 TEST(SmartScrollControllerTest, BrowserWheelPulseFallbackPolicyMatrix) {
@@ -16494,4 +16938,528 @@ TEST(TranslationProfilesTest, LegacyMigrationCredentialIsolationAndSanitizedExpo
         EXPECT_EQ(item.errorCode, "missing_api_key");
     }
 }
+
+TEST(LlmCompletionClientTest, ProfileSelectionFiltersTranslationOnlyAndAllowsLocalOllamaOrByok) {
+    using namespace tools3000::core::translate;
+
+    // 1. 仅内置免费 Index-Translate / Edge / Google 时必须返回 not_configured（绝不把专职翻译 9B 模型当通用 LLM）
+    TranslationSettings defaultOnly{};
+    const auto noneSpec = LlmCompletionClient::selectBestLlmProfile(defaultOnly);
+    EXPECT_FALSE(noneSpec.available);
+    EXPECT_EQ(noneSpec.unavailableReason, "not_configured");
+
+    // 2. 本机 Ollama 免 API Key 放行
+    TranslationSettings ollamaSettings{};
+    TranslationProfile ollama{};
+    ollama.id = "local_ollama";
+    ollama.kind = TranslationConstants::kProviderOpenAiCompatible;
+    ollama.displayName = "Ollama Qwen";
+    ollama.baseUrl = "http://127.0.0.1:11434/v1";
+    ollama.model = "qwen2.5:7b";
+    ollama.enabled = true;
+    ollama.priority = 10;
+    ollamaSettings.profiles.push_back(ollama);
+    const auto ollamaSpec = LlmCompletionClient::selectBestLlmProfile(ollamaSettings);
+    EXPECT_TRUE(ollamaSpec.available);
+    EXPECT_FALSE(ollamaSpec.isClaude);
+    EXPECT_EQ(ollamaSpec.model, "qwen2.5:7b");
+    EXPECT_EQ(ollamaSpec.fullUrl, "http://127.0.0.1:11434/v1/chat/completions");
+
+    // 3. 当激活槽位为有效 Claude 时优先选择激活槽位
+    TranslationProfile claude{};
+    claude.id = "work_claude";
+    claude.kind = TranslationConstants::kProviderClaude;
+    claude.displayName = "Claude Haiku";
+    claude.apiKey = "sk-ant-test-key";
+    claude.model = "claude-3-5-haiku-latest";
+    claude.enabled = true;
+    claude.priority = 20;
+    ollamaSettings.profiles.push_back(claude);
+    ollamaSettings.activeProfileId = claude.id;
+    const auto claudeSpec = LlmCompletionClient::selectBestLlmProfile(ollamaSettings);
+    EXPECT_TRUE(claudeSpec.available);
+    EXPECT_TRUE(claudeSpec.isClaude);
+    EXPECT_EQ(claudeSpec.profileId, claude.id);
+    EXPECT_EQ(claudeSpec.model, "claude-3-5-haiku-latest");
+}
+
+TEST(LlmCompletionClientTest, ExtractAndParseTodoAiResponsesRobustly) {
+    using namespace tools3000::core::translate;
+
+    const std::string rawParse =
+        "<think>先梳理一下会议纪要里的两件事</think>\n"
+        "好的，下面是整理后的待办：\n"
+        "```json\n"
+        "{\"tasks\":[\n"
+        "  {\"title\":\"周五提交季度汇报\",\"due_date\":\"2026-12-25\",\"reminder_at\":\"2026-12-25 14:30\",\"recurrence\":\"weekly\",\"important\":true,\"in_my_day\":true,\"list_hint\":\"工作\",\"tags\":[\"#汇报\",\"工作\",\"汇报\"],\"steps\":[\"1. 汇总Q4数据\",\"- 导出PPT\"],\"note\":\"给总监过目\"},\n"
+        "  {\"title\":\"给妈妈买体检套餐\",\"due_date\":\"invalid-date\",\"recurrence\":\"none\",\"important\":false,\"tags\":[\"家庭\"],\"steps\":[]}\n"
+        "]}\n"
+        "```\n希望有帮助！";
+
+    std::vector<ParsedTodoDraft> drafts;
+    std::string err;
+    ASSERT_TRUE(LlmCompletionClient::parseTodoAiParseResponse(rawParse, drafts, err)) << err;
+    ASSERT_EQ(drafts.size(), 2u);
+    EXPECT_EQ(drafts[0].title, "周五提交季度汇报");
+    EXPECT_EQ(drafts[0].dueDate, "2026-12-25");
+    EXPECT_EQ(drafts[0].reminderAt, "2026-12-25T14:30");
+    EXPECT_EQ(drafts[0].recurrence, "weekly");
+    EXPECT_TRUE(drafts[0].important);
+    EXPECT_TRUE(drafts[0].inMyDay);
+    EXPECT_EQ(drafts[0].listHint, "工作");
+    ASSERT_EQ(drafts[0].tags.size(), 2u);
+    EXPECT_EQ(drafts[0].tags[0], "汇报");
+    ASSERT_EQ(drafts[0].steps.size(), 2u);
+    EXPECT_EQ(drafts[0].steps[0], "汇总Q4数据");
+    EXPECT_EQ(drafts[0].steps[1], "导出PPT");
+    EXPECT_EQ(drafts[1].title, "给妈妈买体检套餐");
+    EXPECT_TRUE(drafts[1].dueDate.empty());
+
+    const std::string rawSteps =
+        "<think>拆成3步</think>{\"steps\":[\"1. 确认变更范围\",\"2、补充单元测试\",\"3. 跑全量门禁\"]}";
+    std::vector<std::string> steps;
+    ASSERT_TRUE(LlmCompletionClient::parseTodoAiBreakdownResponse(rawSteps, steps, err)) << err;
+    ASSERT_EQ(steps.size(), 3u);
+    EXPECT_EQ(steps[0], "确认变更范围");
+    EXPECT_EQ(steps[1], "补充单元测试");
+    EXPECT_EQ(steps[2], "跑全量门禁");
+
+    // 注册 IPC 处理器并校验 todo.aiStatus 返回合法结构
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    registerTodoAiIpcHandlers(bridge);
+    const auto statusResp = bridge.invokeHandler("todo.aiStatus", nlohmann::json::object());
+    EXPECT_TRUE(statusResp.value("success", false));
+    EXPECT_TRUE(statusResp.contains("available"));
+}
+
+#include "core/hotkey/ShortcutScopeArbiter.h"
+
+TEST(ShortcutScopeArbiterTest, ScopeMatrixAndUiScaleForDpiSsot) {
+    using namespace tools3000::core;
+    // 1. 同作用域必互斥
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::Global, ShortcutScope::Global));
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::CaptureModal));
+    // 2. 物理隔离模态域与全局热键天然共存（截屏内贴图改 F3 绝不与全局 Pin Paste F3 冲突）
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CollageModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::ScrollModal, ShortcutScope::Global));
+    EXPECT_TRUE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::RemoteForeground, ShortcutScope::Global));
+    // 3. 真实并发作用域必须拦截（截屏期间录屏控制热键不挂起）
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CaptureModal, ShortcutScope::RecordingActive));
+    EXPECT_FALSE(ShortcutScopeArbiter::scopesCanCoexist(ShortcutScope::CollageModal, ShortcutScope::RecordingActive));
+    // 4. HotkeyManager 条目仲裁精确性
+    EXPECT_FALSE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::CaptureModal, "global", true, true));
+    EXPECT_TRUE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::CaptureModal, "recording", true, false));
+    EXPECT_FALSE(ShortcutScopeArbiter::shouldCheckAgainstHotkeyManagerEntry(
+        ShortcutScope::RemoteForeground, "global", true, true));
+    // 5. WinUtils::getUiScaleForDpi 严格叠加 userScale 偏好
+    const std::string prevPref = WinUtils::getUiScalePreference();
+    WinUtils::setUiScalePreference("125");
+    EXPECT_NEAR(WinUtils::getUiScaleForDpi(96u, nullptr), 1.25f, 0.005f);
+    EXPECT_NEAR(WinUtils::getUiScaleForDpi(144u, nullptr), 1.875f, 0.005f);
+    WinUtils::setUiScalePreference(prevPref);
+}
+
+#include "core/diagnostics/FeedbackHistoryRpc.h"
+
+TEST(FeedbackHistoryStoreTest, PersistenceCooldownUnreadTrackingAndRpcContract) {
+    using namespace tools3000::core;
+
+    const auto sandboxDir = std::filesystem::temp_directory_path() /
+        (L"t3k_feedback_history_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(sandboxDir, ec);
+    const auto storeFile = sandboxDir / L"feedback_history.json";
+
+    struct Guard {
+        std::filesystem::path dir;
+        ~Guard() {
+            FeedbackHistoryStore::setRemoteFetcherForTesting({});
+            FeedbackHistoryStore::setStoragePathForTesting({});
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{sandboxDir};
+
+    FeedbackHistoryStore::setStoragePathForTesting(storeFile);
+
+    // 1. 单号提取与 Markdown 摘要清洗
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(377, "", ""), 377);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "#375", ""), 375);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "", "https://github.com/yuan278501381/Tools3000/issues/381"), 381);
+    EXPECT_EQ(FeedbackHistoryStore::extractIssueNumber(0, "invalid", "https://example.com"), 0);
+
+    const std::string summary = FeedbackHistoryStore::summarizeReplyBody(
+        "<!-- auto -->\n### 已修复\n请更新到 [v1.7.12](https://github.com/yuan278501381/Tools3000) ![pic](a.png)\n```cpp\nint a=1;\n```",
+        160u);
+    EXPECT_NE(summary.find("已修复"), std::string::npos);
+    EXPECT_NE(summary.find("v1.7.12"), std::string::npos);
+    EXPECT_EQ(summary.find("<!--"), std::string::npos);
+
+    // 2. 0 条记录时严禁触发远端拉取
+    int fetchCalls = 0;
+    FeedbackHistoryStore::setRemoteFetcherForTesting([&](const std::vector<int>&) {
+        ++fetchCalls;
+        FeedbackHistoryStore::RemoteFetchResult r;
+        r.ok = true;
+        r.source = "gateway";
+        return r;
+    });
+    const auto emptySnap = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(fetchCalls, 0);
+    EXPECT_EQ(emptySnap.source, "empty");
+    EXPECT_EQ(emptySnap.unreadCount, 0);
+
+    // 3. 记录提交 + 去重 + 30 条上限截断
+    for (int i = 1; i <= 32; ++i) {
+        ASSERT_TRUE(FeedbackHistoryStore::recordSubmitted(
+            100 + i, "#" + std::to_string(100 + i),
+            "https://github.com/yuan278501381/Tools3000/issues/" + std::to_string(100 + i),
+            "反馈标题 " + std::to_string(i), "bug", "2026-12-20T10:00:00Z"));
+    }
+    // 重复提交 #130 应去重并置顶
+    ASSERT_TRUE(FeedbackHistoryStore::recordSubmitted(
+        130, "#130", "", "反馈标题 30 更新", "feature", "2026-12-20T11:00:00Z"));
+    const auto cached = FeedbackHistoryStore::getHistory();
+    ASSERT_EQ(cached.items.size(), FeedbackHistoryStore::kMaxStoredItems);
+    EXPECT_EQ(cached.items[0].issueNumber, 130);
+    EXPECT_EQ(cached.items[0].feedbackType, "feature");
+    EXPECT_EQ(cached.unreadCount, 0);
+
+    // 4. 远端刷新合并状态与作者回复 -> 精准产生未读，且随后 5 分钟内非 force 命中冷却节流
+    FeedbackHistoryStore::setRemoteFetcherForTesting([&](const std::vector<int>& ids) {
+        ++fetchCalls;
+        FeedbackHistoryStore::RemoteFetchResult r;
+        r.ok = true;
+        r.source = "gateway";
+        if (!ids.empty()) {
+            RemoteFeedbackStatusUpdate u;
+            u.issueNumber = 130;
+            u.state = "closed";
+            u.stateReason = "completed";
+            u.title = "[Feature] 反馈标题 30 更新";
+            u.commentsCount = 2;
+            u.updatedAt = "2026-12-20T12:00:00Z";
+            u.latestReplyAuthor = "yuan278501381";
+            u.latestReplyIsMaintainer = true;
+            u.latestReplyBody = "已在 v1.7.12 实现并合入主干。";
+            u.latestReplyAt = "2026-12-20T11:55:00Z";
+            r.updates[130] = std::move(u);
+        }
+        return r;
+    });
+
+    const auto refreshed = FeedbackHistoryStore::refreshStatuses(false);
+    EXPECT_EQ(fetchCalls, 1);
+    EXPECT_TRUE(refreshed.refreshed);
+    EXPECT_FALSE(refreshed.throttled);
+    EXPECT_EQ(refreshed.unreadCount, 1);
+    ASSERT_FALSE(refreshed.items.empty());
+    EXPECT_TRUE(refreshed.items[0].hasUnread);
+    EXPECT_EQ(refreshed.items[0].state, "closed");
+    EXPECT_EQ(refreshed.items[0].stateReason, "completed");
+    EXPECT_TRUE(refreshed.items[0].latestReplyIsMaintainer);
+
+    // 冷却期非 force 不重复发请求
+    const auto throttled = FeedbackHistoryStore::refreshStatuses(false);
+    EXPECT_EQ(fetchCalls, 1);
+    EXPECT_TRUE(throttled.throttled);
+    EXPECT_EQ(throttled.unreadCount, 1);
+
+    // force=true 绕过冷却
+    const auto forced = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(fetchCalls, 2);
+    EXPECT_TRUE(forced.refreshed);
+
+    // 5. 标记已读推进游标 -> 再次刷新无新变化时仍为 0 未读
+    const auto readSnap = FeedbackHistoryStore::markRead(0);
+    EXPECT_EQ(readSnap.unreadCount, 0);
+    EXPECT_FALSE(readSnap.items[0].hasUnread);
+    const auto afterReadRefresh = FeedbackHistoryStore::refreshStatuses(true);
+    EXPECT_EQ(afterReadRefresh.unreadCount, 0);
+
+    // 6. 单条移除与全量清空 + RPC 闭环验证
+    registerFeedbackHistoryRpcHandlers();
+    auto& bridge = MessageBridge::instance();
+    const auto rpcGet = bridge.invokeHandler("feedback.getHistory", nlohmann::json::object());
+    EXPECT_TRUE(rpcGet.value("ok", false));
+    EXPECT_EQ(rpcGet["items"].size(), FeedbackHistoryStore::kMaxStoredItems);
+
+    const auto rpcDelOne = bridge.invokeHandler("feedback.clearHistory", nlohmann::json{{"issueNumber", 130}});
+    EXPECT_EQ(rpcDelOne["items"].size(), FeedbackHistoryStore::kMaxStoredItems - 1u);
+
+    const auto rpcClearAll = bridge.invokeHandler("feedback.clearHistory", nlohmann::json::object());
+    EXPECT_TRUE(rpcClearAll["items"].empty());
+    EXPECT_EQ(rpcClearAll["unreadCount"].get<int>(), 0);
+}
+
+TEST(TranslationProfileStoreTest, Issue382SingleEnabledProfileNeverRevivesDisabledEdgeOrGoogle) {
+    using namespace tools3000::core;
+    using namespace tools3000::core::translate;
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_issue382_cfg_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempGuard {
+        std::filesystem::path dir;
+        ~TempGuard() {
+            ConfigManager::instance().shutdown();
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& svc = TranslationService::instance();
+
+    // 构造场景：仅启用 builtin_index_translate，显式关闭 builtin_edge_free 与 builtin_google_free
+    TranslationSettings s = svc.loadSettings();
+    s.profiles.clear();
+    TranslationProfile pIdx{};
+    pIdx.id = "builtin_index_translate";
+    pIdx.displayName = "Index-Translate";
+    pIdx.kind = "index_translate";
+    pIdx.enabled = true;
+    s.profiles.push_back(pIdx);
+
+    TranslationProfile pEdge{};
+    pEdge.id = "builtin_edge_free";
+    pEdge.displayName = "Edge";
+    pEdge.kind = "edge_free";
+    pEdge.enabled = false;
+    s.profiles.push_back(pEdge);
+
+    TranslationProfile pGoogle{};
+    pGoogle.id = "builtin_google_free";
+    pGoogle.displayName = "Google";
+    pGoogle.kind = "google_free";
+    pGoogle.enabled = false;
+    s.profiles.push_back(pGoogle);
+
+    s.activeProfileId = "builtin_index_translate";
+    // 即便传入旧别名 + 已禁用引擎，也必须严格收口到唯一启用的 builtin_index_translate
+    s.compareEngines = {"index_translate", "edge_free", "google_free"};
+    ASSERT_TRUE(svc.saveSettings(s));
+
+    const TranslationSettings loaded = svc.loadSettings();
+    ASSERT_EQ(loaded.compareEngines.size(), 1u);
+    EXPECT_EQ(loaded.compareEngines[0], "builtin_index_translate");
+}
+
+TEST(KeyboardHookTextExpanderConsumeTest, SyncConsumesTabEnterAndPairedKeyUpWithoutEatingSpace) {
+    using namespace tools3000::core;
+
+    // 1. 校验 1500ms TTL 防卡滞自愈纯算法边界
+    EXPECT_FALSE(KeyboardHook::isConsumedTextExpanderVkAlive(0, 1000));
+    EXPECT_TRUE(KeyboardHook::isConsumedTextExpanderVkAlive(1000, 1000));
+    EXPECT_TRUE(KeyboardHook::isConsumedTextExpanderVkAlive(1000, 2500));
+    EXPECT_FALSE(KeyboardHook::isConsumedTextExpanderVkAlive(1000, 2501));
+    EXPECT_FALSE(KeyboardHook::isConsumedTextExpanderVkAlive(2000, 1999));
+
+    auto& kh = KeyboardHook::instance();
+    struct HookGuard {
+        KeyboardHook& hook;
+        bool wasPaused = false;
+        ~HookGuard() {
+            hook.setTextExpanderObserver(nullptr);
+            hook.setPaused(wasPaused);
+        }
+    } guard{kh, kh.isPaused()};
+
+    kh.setPaused(false);
+    int downCalls = 0;
+    kh.setTextExpanderObserver([&](const KBDLLHOOKSTRUCT& data, WPARAM wParam) -> bool {
+        if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+            ++downCalls;
+            return data.vkCode == VK_TAB || data.vkCode == VK_RETURN;
+        }
+        return false;
+    });
+
+    // 2. Tab 命中同步消费：KeyDown 被吞、配对 KeyUp 亦被连带吞掉；重复孤立 KeyUp 放行
+    EXPECT_TRUE(kh.dispatchKeyEventForTesting(VK_TAB, 0, false, 0));
+    EXPECT_TRUE(kh.dispatchKeyEventForTesting(VK_TAB, 0, true, 0));
+    EXPECT_FALSE(kh.dispatchKeyEventForTesting(VK_TAB, 0, true, 0));
+
+    // 3. Enter 命中同步消费：KeyDown 与配对 KeyUp 均被吞掉
+    EXPECT_TRUE(kh.dispatchKeyEventForTesting(VK_RETURN, 0, false, 0));
+    EXPECT_TRUE(kh.dispatchKeyEventForTesting(VK_RETURN, 0, true, 0));
+
+    // 4. Space 不吞键：KeyDown 与 KeyUp 均透传，保护 CJK IME 候选词空格选词
+    EXPECT_FALSE(kh.dispatchKeyEventForTesting(VK_SPACE, 0, false, 0));
+    EXPECT_FALSE(kh.dispatchKeyEventForTesting(VK_SPACE, 0, true, 0));
+    EXPECT_EQ(downCalls, 3);
+
+    // 5. setPaused(true) 或 setTextExpanderObserver(nullptr) 自动清空未配对消费表，防止卡滞误吞
+    EXPECT_TRUE(kh.dispatchKeyEventForTesting(VK_TAB, 0, false, 0));
+    kh.setPaused(true);
+    kh.setPaused(false);
+    EXPECT_FALSE(kh.dispatchKeyEventForTesting(VK_TAB, 0, true, 0));
+
+    EXPECT_TRUE(kh.dispatchKeyEventForTesting(VK_RETURN, 0, false, 0));
+    kh.setTextExpanderObserver(nullptr);
+    EXPECT_FALSE(kh.dispatchKeyEventForTesting(VK_RETURN, 0, true, 0));
+}
+
+TEST(HotkeyManagerWinModifierHookTest, ModWinForcesKeyboardHookAndScreenAnnotatorEmptyRebindArms) {
+    using namespace tools3000::core;
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_win_hook_rebind_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    HWND msgHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3kWinHookTestWnd", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+
+    struct TestGuard {
+        HWND hwnd = nullptr;
+        std::filesystem::path dir;
+        ~TestGuard() {
+            HotkeyManager::instance().shutdown();
+            KeyboardHook::instance().clearCallbacks();
+            KeyboardHook::instance().uninstall();
+            MessageBridge::instance().clearHandlers();
+            ConfigManager::instance().shutdown();
+            if (hwnd && IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{msgHwnd, tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& hm = HotkeyManager::instance();
+    hm.initialize(msgHwnd);
+
+    // 1. 带 ModKey::Win 的非双击热键即便 preferHook=false 也必须强制直通 KeyboardHook
+    const HotkeyDef winF9{ModKey::Win, VK_F9};
+    ASSERT_TRUE(hm.registerHotkey("Win Hook Direct Test", winF9, []() {}, /*preferHook=*/false));
+    bool foundWinEntry = false;
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "Win Hook Direct Test") {
+            foundWinEntry = true;
+            EXPECT_TRUE(entry.registered);
+            EXPECT_TRUE(entry.useHook);
+        }
+    }
+    EXPECT_TRUE(foundWinEntry);
+
+    // 暂停态下注册/重绑带 ModKey::Win 热键同样保持强制钩子语义
+    hm.setPaused(true);
+    const HotkeyDef winF10{ModKey::Win, VK_F10};
+    EXPECT_TRUE(hm.rebindHotkey("Win Hook Direct Test", winF10));
+    hm.setPaused(false);
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "Win Hook Direct Test") {
+            EXPECT_TRUE(entry.registered);
+            EXPECT_TRUE(entry.useHook);
+            EXPECT_EQ(entry.def, winF10);
+        }
+    }
+
+    // 2. P1-6 回归：Toggle Screen Annotator 初始为空键且 unarmed，通过 hotkey.rebind 绑定新键后必须立即 armed + registered
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+    ConfigManager::instance().set("/screenAnnotator/enabled", true);
+    ASSERT_TRUE(hm.registerHotkey("Toggle Screen Annotator", HotkeyDef{}, []() {}));
+    ASSERT_TRUE(hm.setHotkeyArmed("Toggle Screen Annotator", false));
+
+    const auto rebindRes = bridge.invokeHandler("hotkey.rebind", {
+        {"name", "Toggle Screen Annotator"},
+        {"hotkey", "Ctrl+Alt+F9"},
+    });
+    ASSERT_TRUE(rebindRes.value("success", false));
+    bool foundAnnot = false;
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "Toggle Screen Annotator") {
+            foundAnnot = true;
+            EXPECT_TRUE(entry.armed);
+            EXPECT_TRUE(entry.registered);
+            EXPECT_EQ(entry.def.toString(), "Ctrl+Alt+F9");
+        }
+    }
+    EXPECT_TRUE(foundAnnot);
+
+    // 清空为空键后自动解除 armed
+    const auto clearRes = bridge.invokeHandler("hotkey.rebind", {
+        {"name", "Toggle Screen Annotator"},
+        {"hotkey", ""},
+    });
+    ASSERT_TRUE(clearRes.value("success", false));
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "Toggle Screen Annotator") {
+            EXPECT_FALSE(entry.armed);
+            EXPECT_TRUE(entry.def.isEmpty());
+        }
+    }
+
+    // 3. P1-2 回归：broadcastAppearanceChanged 必须推送完整外观与语言快照（含 resolvedLanguage / activeCustomPackId / isRtl）
+    nlohmann::json capturedAppearance;
+    bridge.registerEventPusher("appearance_snapshot_test", [&](const std::string& ev, const nlohmann::json& data) {
+        if (ev == "appearance:changed") {
+            capturedAppearance = data;
+        }
+    });
+    bridge.broadcastAppearanceChanged(false);
+    bridge.unregisterEventPusher("appearance_snapshot_test");
+    ASSERT_TRUE(capturedAppearance.is_object());
+    EXPECT_TRUE(capturedAppearance.contains("theme"));
+    EXPECT_TRUE(capturedAppearance.contains("dark"));
+    EXPECT_TRUE(capturedAppearance.contains("language"));
+    EXPECT_TRUE(capturedAppearance.contains("resolvedLanguage"));
+    EXPECT_TRUE(capturedAppearance.contains("activeCustomPackId"));
+    EXPECT_TRUE(capturedAppearance.contains("isRtl"));
+}
+
+TEST(KeyboardRemapperProgramRunModeTest, RunModeNormalizationAndJsonRoundTrip) {
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+    using tools3000::keyboard_remapper::ProgramLaunchSpec;
+
+    // 1. 默认结构体与三态归一化规则验证
+    const ProgramLaunchSpec defSpec{};
+    EXPECT_EQ(defSpec.runMode, "activate_or_run");
+    EXPECT_EQ(KeyboardRemapper::normalizeProgramRunMode(""), "activate_or_run");
+    EXPECT_EQ(KeyboardRemapper::normalizeProgramRunMode("activate_or_run"), "activate_or_run");
+    EXPECT_EQ(KeyboardRemapper::normalizeProgramRunMode("  TOGGLE_OR_RUN  "), "toggle_or_run");
+    EXPECT_EQ(KeyboardRemapper::normalizeProgramRunMode("Always_New"), "always_new");
+    EXPECT_EQ(KeyboardRemapper::normalizeProgramRunMode("unexpected_mode"), "activate_or_run");
+
+    // 2. JSON 序列化/反序列化往返验证（保留合法 runMode，规范化非法/缺失值）
+    const nlohmann::json rawToggle = {
+        {"path", "C:\\Windows\\notepad.exe"},
+        {"args", "--profile-directory=Default"},
+        {"workingDir", "C:\\Windows"},
+        {"hideWindow", false},
+        {"runAsAdmin", false},
+        {"runMode", "toggle_or_run"}
+    };
+    const nlohmann::json normToggle = KeyboardRemapper::normalizeProgramSpecJson(rawToggle);
+    EXPECT_EQ(normToggle.value("runMode", ""), "toggle_or_run");
+    EXPECT_FALSE(normToggle.value("hideWindow", true));
+
+    const ProgramLaunchSpec parsedToggle = KeyboardRemapper::parseProgramSpecJson(normToggle);
+    EXPECT_EQ(parsedToggle.path, "C:\\Windows\\notepad.exe");
+    EXPECT_EQ(parsedToggle.args, "--profile-directory=Default");
+    EXPECT_EQ(parsedToggle.workingDir, "C:\\Windows");
+    EXPECT_FALSE(parsedToggle.hideWindow);
+    EXPECT_EQ(parsedToggle.runMode, "toggle_or_run");
+
+    const ProgramLaunchSpec parsedFallback = KeyboardRemapper::parseProgramSpecJson(
+        {{"path", "calc.exe"}, {"runMode", "bogus"}}, "");
+    EXPECT_EQ(parsedFallback.runMode, "activate_or_run");
+
+    const nlohmann::json normAlwaysNew = KeyboardRemapper::normalizeProgramSpecJson(
+        {{"path", "wt.exe"}, {"runMode", "ALWAYS_NEW"}});
+    EXPECT_EQ(normAlwaysNew.value("runMode", ""), "always_new");
+}
+
 

@@ -178,7 +178,8 @@ function Set-ReleaseNotesIntegritySection {
     param(
         [Parameter(Mandatory = $true)][string]$NotesFile,
         [Parameter(Mandatory = $true)][string]$TargetTag,
-        [Parameter(Mandatory = $true)][string[]]$HashTableRows
+        [Parameter(Mandatory = $true)][string[]]$HashTableRows,
+        [string]$TrustMode = ""
     )
 
     if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf) -or $HashTableRows.Count -eq 0) {
@@ -195,6 +196,29 @@ function Set-ReleaseNotesIntegritySection {
         ''
     ).TrimEnd()
 
+    $attestBlock = ""
+    $trustFootnote = "> 如遇 Windows Defender SmartScreen 未知发布者提示，核对上述 SHA-256 与 VirusTotal 无误后点击「更多信息 -> 仍要运行」即可；安装包与便携包内均随附 ``SBOM.spdx.json`` 软件物料清单。"
+    if ($TrustMode -eq "github-attestation") {
+        $attestBlock = @"
+
+本版本全部资产由 **GitHub Actions 官方托管云环境** 从公开源码零干预透明构建，并签发不可伪造的 **GitHub SLSA Build Provenance** 构建溯源证明，可通过 GitHub CLI 一键验真：
+
+``````powershell
+gh attestation verify .\Tools3000-$TargetTag-Setup.exe -R yuan278501381/Tools3000
+``````
+"@
+        $trustFootnote = "> **安全信任说明**：本版本由 GitHub Actions 云端透明构建并附带官方 SLSA 溯源证明（待 SignPath Foundation 正式代码签名证书启用后，同一条流水线将无缝叠加公网 CA 签名）。如首次运行遇 Windows Defender SmartScreen 未知发布者提示，请先通过上述 ``gh attestation verify`` 或 SHA-256 / VirusTotal 验真无误后点击「更多信息 -> 仍要运行」；安装包与便携包内均随附 ``SBOM.spdx.json`` 软件物料清单。"
+    } elseif ($TrustMode -eq "release-signing") {
+        $attestBlock = @"
+
+本版本同时具备 **公网可信代码签名 (SignPath / Azure)** 与 **GitHub SLSA Build Provenance** 双重构建溯源证明，可通过 GitHub CLI 一键核验源码构建链路：
+
+``````powershell
+gh attestation verify .\Tools3000-$TargetTag-Setup.exe -R yuan278501381/Tools3000
+``````
+"@
+    }
+
     $verifySection = @"
 
 ---
@@ -209,9 +233,9 @@ $($HashTableRows -join "`n")
 
 ``````powershell
 Get-FileHash .\Tools3000-$TargetTag-Setup.exe -Algorithm SHA256
-``````
+``````$attestBlock
 
-> 如遇 Windows Defender SmartScreen 未知发布者提示，核对上述 SHA-256 与 VirusTotal 无误后点击「更多信息 -> 仍要运行」即可；安装包与便携包内均随附 `SBOM.spdx.json` 软件物料清单。
+$trustFootnote
 "@
 
     $updated = $stripped + "`n" + $verifySection.TrimStart("`r", "`n") + "`n"

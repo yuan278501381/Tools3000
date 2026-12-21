@@ -20,7 +20,8 @@ struct CaptureCollage {
     bool dragging = false;
     bool rejected = false;
     cv::Point start{}, end{};
-    std::array<cv::Rect, 6> buttons{};
+    // 0: 方向 1: 撤销 2: 保存 3: Esc 取消 4: 确认复制 5: 更多快捷键 6: 拼图工作台(Space) 7: 直接贴图
+    std::array<cv::Rect, 8> buttons{};
     int hover = -1;
     int pressed = -1;
 

@@ -1,9 +1,9 @@
 [package]
 name = "tools3000_clipboard_ui"
-version = "1.7.11"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 description = "Tools3000 native in-process Slint/Rust Clipboard History UI host (zero WebView2, 16 languages + RTL, virtualized 5000-item list)"
-license = "GPL-3.0-only"
+license.workspace = true
 
 [lib]
 name = "Tools3000_ClipboardUi"
@@ -48,12 +48,3 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
-
-[profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-# 关键安全铁律：cdylib 运行在 Tools3000.exe 主进程内，必须使用 unwind 并在 FFI 边界全量 catch_unwind，
-# 严禁使用 panic = "abort" 导致界面边界异常拉垮整个主程序。
-panic = "unwind"
-strip = true

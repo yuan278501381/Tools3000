@@ -340,7 +340,8 @@ private:
     void resetColorBrushes();
     void uploadWorkbenchBitmaps();
     void releaseWorkbenchBitmaps();
-    void updatePlacement();
+    void updatePlacement(bool isModeSwitch = false);
+    void resetSavedWindowSizeToAdaptive();
     enum class WorkbenchActionId : uint8_t {
         HistoryMenu = 0,
         RoiReOcr = 1,
@@ -623,6 +624,8 @@ private:
     bool m_copiedWord = false;
     bool m_trackingMouse = false;
     bool m_updatingPlacement = false;
+    int m_resizeStartW = 0;
+    int m_resizeStartH = 0;
     bool m_hasAnchorRect = false;
     RECT m_anchorRect{};
     float m_currentAlpha = 0.0f;

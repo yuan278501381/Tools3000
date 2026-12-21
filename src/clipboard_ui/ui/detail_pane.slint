@@ -30,6 +30,7 @@ export component ClipDetailPane inherits Rectangle {
     in property <bool> pinned: false;
     in property <string> current-group-label: "";
     in property <bool> has-groups: false;
+    in property <string> note: "";
 
     // 文本与内联编辑
     in-out property <string> detail-text: "";
@@ -54,9 +55,10 @@ export component ClipDetailPane inherits Rectangle {
     in property <[DetailFileItemView]> file-items: [];
     in property <string> files-count-label: "";
 
-    // 多选态删除路由
+    // 多选态删除路由与回收站模式
     in property <int> batch-selected-count: 0;
     in property <string> batch-delete-label: "";
+    in property <bool> trash-mode: false;
 
     callback request-interactive-focus();
     callback open-group-picker();
@@ -72,9 +74,12 @@ export component ClipDetailPane inherits Rectangle {
     callback save-image-as-clicked();
     callback toggle-pin-clicked();
     callback delete-clicked();
+    callback restore-clicked();
+    callback purge-clicked();
     callback copy-color-format(string);
     callback open-file-folder(string);
     callback copy-all-file-paths();
+    callback edit-note-clicked();
 
     background: ThemeTokens.bg-surface;
     property <bool> compact-height: root.height < round(310.0 * ThemeTokens.ui-scale) * 1px;
@@ -168,7 +173,7 @@ export component ClipDetailPane inherits Rectangle {
                 }
             }
 
-            if root.has-groups : Rectangle {
+            if root.has-groups && !root.trash-mode : Rectangle {
                 height: round(26.0 * ThemeTokens.ui-scale) * 1px;
                 border-radius: round(7.0 * ThemeTokens.ui-scale) * 1px;
                 background: grp-ta.has-hover ? ThemeTokens.card-hover : ThemeTokens.card-bg;
@@ -207,6 +212,48 @@ export component ClipDetailPane inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { root.open-group-picker(); }
                 }
+            }
+        }
+
+        // ── 1.5 自定义备注轻胶囊（有备注展示主题微胶囊，无备注展示可点击轻按钮，F2 同效；回收站模式仅当有备注只读展示） ──
+        if !root.trash-mode || root.note != "" : Rectangle {
+            height: round((root.compact-height ? 24.0 : 27.0) * ThemeTokens.ui-scale) * 1px;
+            border-radius: round(7.0 * ThemeTokens.ui-scale) * 1px;
+            background: root.note != ""
+                ? (!root.trash-mode && note-ta.has-hover ? ThemeTokens.accent-pill-bg : ThemeTokens.accent-soft-bg)
+                : (note-ta.has-hover ? ThemeTokens.card-hover : ThemeTokens.card-bg);
+            border-width: 1px;
+            border-color: root.note != ""
+                ? ThemeTokens.accent-subtle-border
+                : ThemeTokens.border-subtle;
+
+            HorizontalLayout {
+                padding-left: round(8.0 * ThemeTokens.ui-scale) * 1px;
+                padding-right: round(8.0 * ThemeTokens.ui-scale) * 1px;
+                spacing: round(6.0 * ThemeTokens.ui-scale) * 1px;
+                alignment: start;
+
+                VectorIcon {
+                    y: (parent.height - self.height) / 2;
+                    icon-source: LucideIcons.pencil;
+                    icon-size: round(12.0 * ThemeTokens.ui-scale) * 1px;
+                    icon-color: root.note != "" ? ThemeTokens.accent : ThemeTokens.text-muted;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.note != "" ? root.note : I18nStrings.add-note-hint;
+                    font-size: ThemeTokens.font-caption;
+                    font-weight: root.note != "" ? 600 : 500;
+                    color: root.note != "" ? ThemeTokens.accent : ThemeTokens.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            note-ta := TouchArea {
+                enabled: !root.trash-mode;
+                mouse-cursor: root.trash-mode ? default : pointer;
+                clicked => { root.edit-note-clicked(); }
             }
         }
 
@@ -492,8 +539,27 @@ export component ClipDetailPane inherits Rectangle {
             }
         }
 
-        // ── 3. 动作按钮矩阵（100% 复刻截图布局 + 补齐看图/另存为/打开目录，矮窗自动紧凑零裁切） ──
-        if root.is-editing : HorizontalLayout {
+        // ── 3. 动作按钮矩阵（回收站模式仅展示「还原」与「彻底删除」，常规态完整全功能矩阵） ──
+        if root.trash-mode : HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            ActionButton {
+                btn-height: root.action-btn-height;
+                label: I18nStrings.trash-restore-btn;
+                icon-source: LucideIcons.rotate-ccw;
+                primary: true;
+                clicked => { root.restore-clicked(); }
+            }
+            ActionButton {
+                btn-height: root.action-btn-height;
+                label: I18nStrings.trash-purge-btn;
+                icon-source: LucideIcons.trash;
+                danger: true;
+                clicked => { root.purge-clicked(); }
+            }
+        }
+
+        if !root.trash-mode && root.is-editing : HorizontalLayout {
             spacing: 8px;
             alignment: start;
             ActionButton {
@@ -512,7 +578,7 @@ export component ClipDetailPane inherits Rectangle {
             }
         }
 
-        if !root.is-editing : VerticalLayout {
+        if !root.trash-mode && !root.is-editing : VerticalLayout {
             spacing: root.action-row-gap;
 
             // Row 1: 粘贴 / (富文本时拆两行防 760px 或长语种水平溢出) / 仅复制 / + 加入队列

@@ -1193,6 +1193,31 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
+        // ── 31b. 截图水印开关 (水滴印记 + 对角双微斜线，清晰直观零 Emoji) ────
+        case CaptureIconId::ToolWatermark: {
+            auto drop = createPath({
+                p(12.0f, 3.2f),
+                p(17.6f, 11.2f),
+                p(18.2f, 14.2f),
+                p(17.2f, 17.4f),
+                p(14.8f, 19.6f),
+                p(12.0f, 20.4f),
+                p(9.2f, 19.6f),
+                p(6.8f, 17.4f),
+                p(5.8f, 14.2f),
+                p(6.4f, 11.2f)
+            }, true);
+            if (drop) {
+                if (auto subFill = makeSubBrush(0.18f)) {
+                    rt->FillGeometry(drop.Get(), subFill.Get());
+                }
+                rt->DrawGeometry(drop.Get(), brush, stroke * 0.92f, roundStroke.Get());
+            }
+            rt->DrawLine(p(9.3f, 15.6f), p(14.7f, 11.8f), brush, stroke * 0.85f, roundStroke.Get());
+            rt->DrawLine(p(11.4f, 17.4f), p(15.2f, 14.8f), brush, stroke * 0.80f, roundStroke.Get());
+            break;
+        }
+
         // ── 32. 锁定选区比例 ───────────────────────────────────────────────────────
         case CaptureIconId::PropAspectRatio: {
             auto frameBox = D2D1::RectF(p(3.0f, 5.5f).x, p(3.0f, 5.5f).y, p(21.0f, 18.5f).x, p(21.0f, 18.5f).y);

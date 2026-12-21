@@ -1110,6 +1110,7 @@ impl KanbanAppView {
             note: String::new(),
             attached_path: String::new(),
             source_app: "Tools3000 Kanban".to_string(),
+            ..Default::default()
         };
         match self.store.add_task(params) {
             Ok(task) => {

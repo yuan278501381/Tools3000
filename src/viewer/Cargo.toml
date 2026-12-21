@@ -1,9 +1,9 @@
 [package]
 name = "tools3000_picasa_viewer"
-version = "1.7.11"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 description = "Modern Picasa-inspired ultra-fast native Windows image viewer (tribute to Google Picasa Photo Viewer) with animated GIF/WebP/SVG/WIC support"
-license = "GPL-3.0-only"
+license.workspace = true
 
 [[bin]]
 name = "Tools3000_Picasa_Viewer"
@@ -52,10 +52,3 @@ features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]
-
-[profile.release]
-opt-level = "z"
-lto = "thin"
-codegen-units = 16
-panic = "abort"
-strip = true

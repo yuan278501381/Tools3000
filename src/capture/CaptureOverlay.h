@@ -40,6 +40,8 @@ public:
     bool isEditingPinned() const noexcept {
         return static_cast<bool>(m_editPinnedCallback) || static_cast<bool>(m_editPinnedMarkupCallback);
     }
+    /// 获取最近一次贴图二次标注确认时的最终屏幕几何（含 Alt+拖移与局部裁切）
+    CaptureRegion lastEditPinnedScreenRect() const noexcept { return m_lastEditPinnedScreenRect; }
     /// 启动长截图首尾无损裁切与全功能后置精修工作台（单一事实源 SSOT 复用标准截图全量工具链）
     bool startEditLongImage(
         const cv::Mat& stitchedImage,
@@ -75,7 +77,7 @@ private:
     CaptureOverlay(const CaptureOverlay&) = delete;
     CaptureOverlay& operator=(const CaptureOverlay&) = delete;
 
-    bool createOverlayWindow(HINSTANCE hInstance, const RECT* customBounds = nullptr);
+    bool createOverlayWindow(HINSTANCE hInstance, const RECT* customBounds = nullptr, bool layeredPerPixelAlpha = false);
     void resetTransientOverlayState();
     void refreshMonitorCanvasRects();
     void loadUserMarkupPreferences(bool preserveSavedOutputFrame);
@@ -91,6 +93,8 @@ private:
     HWND m_prevForegroundHwnd = nullptr;
     bool m_prevForegroundWasFullscreen = false;
     int m_focusRetryCount = 0;
+    bool m_shellDismissEscapeSent = false;
+    uint64_t m_suppressSyntheticEscUntilTick = 0;
     HINSTANCE m_hInstance = nullptr;
 
     CaptureState m_state;
@@ -101,6 +105,7 @@ private:
     EditPinnedMarkupCallback m_editPinnedMarkupCallback;
     cv::Mat m_editPinnedOriginalCleanBase;
     cv::Rect m_editPinnedInitialRect{};
+    CaptureRegion m_lastEditPinnedScreenRect{};
     std::function<void(const cv::Mat& finalImage, ScrollFinishAction action, int frameCount)> m_editLongImageCallback;
     std::shared_ptr<FrozenSurfaceLease> m_frozenSurface;
     std::shared_ptr<std::atomic<bool>> m_overlayAlive = std::make_shared<std::atomic<bool>>(true);

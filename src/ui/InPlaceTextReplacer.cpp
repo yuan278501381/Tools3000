@@ -44,9 +44,8 @@ SpinnerState g_spinner;
 
 void paintSpinnerLayered(HWND hwnd, float angleDeg) {
     if (!hwnd || !IsWindow(hwnd)) return;
-    const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(
+    const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(
         MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
-    const float scale = tools3000::core::dpi::scaleForDpi(dpi);
     const int sizePx = (std::max)(20, tools3000::core::dpi::scaleMetric(kSpinnerSizeDip, scale));
 
     BITMAPINFO bmi{};

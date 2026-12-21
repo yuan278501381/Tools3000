@@ -134,7 +134,7 @@ pub unsafe extern "C" fn t3k_clip_query_json_v2(
         }
     }
     string_to_c_ptr(
-        "{\"total\":0,\"matched\":0,\"pinnedCount\":0,\"hiddenPinnedCount\":0,\"items\":[]}"
+        "{\"total\":0,\"matched\":0,\"pinnedCount\":0,\"hiddenPinnedCount\":0,\"trashCount\":0,\"items\":[]}"
             .to_string(),
     )
 }
@@ -199,6 +199,32 @@ pub unsafe extern "C" fn t3k_clip_update_item_text(id: u64, new_text_utf8: *cons
     if let Ok(mut guard) = store_slot().lock() {
         if let Some(store) = guard.as_mut() {
             return if store.update_item_text(id, text) { 1 } else { 0 };
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clip_set_item_note(id: u64, note_utf8: *const c_char) -> i32 {
+    let note = cstr_to_str(note_utf8);
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return if store.set_item_note(id, note) { 1 } else { 0 };
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clip_set_note_by_hash(
+    content_hash_utf8: *const c_char,
+    note_utf8: *const c_char,
+) -> u32 {
+    let hash = cstr_to_str(content_hash_utf8);
+    let note = cstr_to_str(note_utf8);
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return store.set_note_by_content_hash(hash, note);
         }
     }
     0
@@ -299,7 +325,101 @@ pub extern "C" fn t3k_clip_stats_json() -> *mut c_char {
             return string_to_c_ptr(store.stats_json());
         }
     }
-    string_to_c_ptr("{\"totalCount\":0,\"pinnedCount\":0,\"groupCount\":0,\"textCount\":0,\"imageCount\":0,\"filesCount\":0,\"colorCount\":0,\"contentBytes\":0,\"diskBytes\":0,\"dataDir\":\"\"}".to_string())
+    string_to_c_ptr("{\"totalCount\":0,\"pinnedCount\":0,\"trashCount\":0,\"trashRetentionDays\":7,\"groupCount\":0,\"textCount\":0,\"imageCount\":0,\"filesCount\":0,\"colorCount\":0,\"contentBytes\":0,\"diskBytes\":0,\"dataDir\":\"\"}".to_string())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clip_delete_items_batch_with_ids_json(
+    ids: *const u64,
+    count: u32,
+    skip_pinned: i32,
+) -> *mut c_char {
+    if ids.is_null() || count == 0 {
+        return string_to_c_ptr("{\"removed\":0,\"trashedIds\":[]}".to_string());
+    }
+    let slice_ids = slice::from_raw_parts(ids, count as usize);
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return string_to_c_ptr(
+                store.delete_items_batch_with_ids_json(slice_ids, skip_pinned != 0),
+            );
+        }
+    }
+    string_to_c_ptr("{\"removed\":0,\"trashedIds\":[]}".to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn t3k_clip_clear_history_with_ids_json(keep_pinned: i32) -> *mut c_char {
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return string_to_c_ptr(store.clear_history_with_ids_json(keep_pinned != 0));
+        }
+    }
+    string_to_c_ptr("{\"removed\":0,\"trashedIds\":[]}".to_string())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clip_query_trash_json(
+    query_utf8: *const c_char,
+    limit: u32,
+    offset: u32,
+) -> *mut c_char {
+    let query = cstr_to_str(query_utf8);
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return string_to_c_ptr(store.query_trash_json(query, offset as usize, limit as usize));
+        }
+    }
+    let (days, max_items) = crate::trash::global_trash_policy();
+    string_to_c_ptr(crate::trash::empty_trash_query_json(days, max_items))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clip_restore_trash_items(ids: *const u64, count: u32) -> u32 {
+    if ids.is_null() || count == 0 {
+        return 0;
+    }
+    let slice_ids = slice::from_raw_parts(ids, count as usize);
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return store.restore_trash_items(slice_ids);
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn t3k_clip_restore_all_trash() -> u32 {
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return store.restore_all_trash();
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clip_purge_trash_items(ids: *const u64, count: u32) -> u32 {
+    if ids.is_null() || count == 0 {
+        return 0;
+    }
+    let slice_ids = slice::from_raw_parts(ids, count as usize);
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return store.purge_trash_items(slice_ids);
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn t3k_clip_empty_trash() -> u32 {
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return store.empty_trash();
+        }
+    }
+    0
 }
 
 #[no_mangle]

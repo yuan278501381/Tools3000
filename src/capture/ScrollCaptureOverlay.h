@@ -429,6 +429,7 @@ private:
     HWND m_dockHwnd = nullptr;
     HWND m_loupeHwnd = nullptr;
     HHOOK m_wheelHook = nullptr;
+    HHOOK m_navKeyHook = nullptr;
     RECT m_captureRect = {};
     mutable std::mutex m_controlRectMutex;
     RECT m_controlScreenRect = {};

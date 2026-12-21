@@ -50,25 +50,37 @@ inline cv::Mat cropMarkupBase(const cv::Mat& frozenScreen, const cv::Rect& targe
     return canvas;
 }
 
-/// 底图状态与选区几何绝对同步器 (单一事实源 SSOT)
-/// 保证选区底图提取的绝对 1:1 像素保真度，并在几何变动时统筹平移已有标注图元
-inline void syncMarkupBase(
-    const cv::Mat& frozenScreen,
+/// 支持原图偏移量 origin 的 1:1 像素底图提取（常规截屏 origin=(0,0)；贴图非模态编辑为贴图左上角在覆盖层中的坐标）
+inline cv::Mat cropOffsetMarkupBase(
+    const cv::Mat& baseImage,
+    POINT baseOrigin,
+    const cv::Rect& targetRect) {
+    const cv::Rect localRect(
+        targetRect.x - baseOrigin.x,
+        targetRect.y - baseOrigin.y,
+        targetRect.width,
+        targetRect.height);
+    return cropMarkupBase(baseImage, localRect);
+}
+
+/// 底图状态与选区几何绝对同步器 (单一事实源 SSOT，支持任意原图偏移量 origin)
+inline void syncOffsetMarkupBase(
+    const cv::Mat& baseImage,
+    POINT baseOrigin,
     const cv::Rect& targetRect,
     bool& markupBaseReady,
     cv::Rect& markupBaseRect,
     MarkupEngine& markup) {
-    if (frozenScreen.empty() || targetRect.width <= 0 || targetRect.height <= 0) {
+    if (baseImage.empty() || targetRect.width <= 0 || targetRect.height <= 0) {
         return;
     }
 
-    // 如果底图已就绪、几何尺寸与选区完全吻合，且已有非空底图，直接复用
     if (markupBaseReady && markupBaseRect == targetRect && markup.hasBaseImage() &&
         markup.baseWidth() == targetRect.width && markup.baseHeight() == targetRect.height) {
         return;
     }
 
-    cv::Mat canvas = cropMarkupBase(frozenScreen, targetRect);
+    cv::Mat canvas = cropOffsetMarkupBase(baseImage, baseOrigin, targetRect);
     if (canvas.empty()) {
         return;
     }
@@ -86,6 +98,17 @@ inline void syncMarkupBase(
 
     markupBaseRect = targetRect;
     markupBaseReady = true;
+}
+
+/// 底图状态与选区几何绝对同步器 (单一事实源 SSOT)
+/// 保证选区底图提取的绝对 1:1 像素保真度，并在几何变动时统筹平移已有标注图元
+inline void syncMarkupBase(
+    const cv::Mat& frozenScreen,
+    const cv::Rect& targetRect,
+    bool& markupBaseReady,
+    cv::Rect& markupBaseRect,
+    MarkupEngine& markup) {
+    syncOffsetMarkupBase(frozenScreen, POINT{0, 0}, targetRect, markupBaseReady, markupBaseRect, markup);
 }
 
 /// 计算屏幕物理坐标在标注画布上的局部相对坐标，与 cropMarkupBase 画布绝对 1:1 对应

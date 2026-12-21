@@ -280,6 +280,10 @@ fn win32_hardware_vk_shortcut_resolver_supports_main_numpad_and_ime_safe_combos(
     assert_eq!(resolve_win32_shortcut_command(0x69, false, true, true, false), Some(("AltDigit", 9)));
     assert_eq!(resolve_win32_shortcut_command(0x46, true, false, false, false), Some(("FocusSearch", 0)));
     assert_eq!(resolve_win32_shortcut_command(0x50, true, false, false, false), Some(("TogglePin", 0)));
+    assert_eq!(resolve_win32_shortcut_command(0x71, false, false, false, false), Some(("EditNote", 0)));
+    assert_eq!(resolve_win32_shortcut_command(0x71, true, false, false, false), None);
+    assert_eq!(resolve_win32_shortcut_command(0x71, false, true, false, false), None);
+    assert_eq!(resolve_win32_shortcut_command(0x71, false, false, true, false), None);
     // Ctrl+Alt+1 (AltGr) 或 Win+键不得误触发
     assert_eq!(resolve_win32_shortcut_command(0x31, true, true, false, false), None);
     assert_eq!(resolve_win32_shortcut_command(0x31, false, true, false, true), None);
@@ -422,8 +426,16 @@ fn hover_wheel_cursor_sync_and_modern_three_state_scrollbar_contracts_hold() {
 
     let list_src = include_str!("../ui/list_pane.slint");
     assert!(
-        list_src.contains("vertical-scrollbar-policy: ScrollBarPolicy.always-off;"),
-        "ClipListPane must replace Slint Fluent 2px hair-thin scrollbar with modern three-state custom scrollbar"
+        list_src.contains("list-view := Flickable") && !list_src.contains("list-view := ListView"),
+        "ClipListPane must use Route-B Flickable modulo-pinned virtual slot pool instead of Slint ListView"
+    );
+    assert!(
+        list_src.contains("for slot-idx in 48 : ClipListCard")
+            && list_src.contains("mod(slot-idx - mod(root.pool-start, 48) + 48, 48)")
+            && list_src.contains("!root.is-scrolling")
+            && list_src.contains("root.items.length == 0 || idx <= 0")
+            && list_src.contains("list-view.height <= root.row-h"),
+        "ClipListPane must keep 48 modulo-pinned slots, scroll-freeze hover guard, and cold-start scroll-to-row(0) top-alignment guard"
     );
     assert!(
         list_src.contains("list-scrollbar := Rectangle"),

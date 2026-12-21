@@ -250,6 +250,7 @@ bool MappedSnapshotFile::getVolumeBaselineAt(size_t index, MappedVolumeBaseline&
     outView.driveLetter = drive;
     outView.volumeSerial = dir.volumeSerial;
     outView.lastUsn = dir.lastUsn;
+    outView.hasVolumeGuid = snapshot_v3::readDirectoryVolumeGuid(dir, outView.volumeGuidBytes);
 
     if (dir.recordCount > 0) {
         outView.records = reinterpret_cast<const StoredFileRecord*>(m_viewPtr + dir.recordsOffset);
@@ -286,6 +287,19 @@ bool MappedSnapshotFile::getVolumeBaselineAt(size_t index, MappedVolumeBaseline&
         dir.widePoolChars * sizeof(wchar_t);
 
     return outView.valid();
+}
+
+bool MappedSnapshotFile::getVolumeBaselineByGuid(
+    const std::array<uint8_t, 16>& guidBytes,
+    MappedVolumeBaseline& outView) const noexcept {
+    outView.reset();
+    std::array<uint8_t, 16> dirGuid{};
+    for (size_t i = 0; i < m_volumes.size(); ++i) {
+        if (snapshot_v3::readDirectoryVolumeGuid(m_volumes[i], dirGuid) && dirGuid == guidBytes) {
+            return getVolumeBaselineAt(i, outView);
+        }
+    }
+    return false;
 }
 
 bool MappedSnapshotFile::getVolumeBaseline(char driveLetter, MappedVolumeBaseline& outView) const noexcept {

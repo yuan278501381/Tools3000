@@ -9,6 +9,8 @@
 #include "service/SearchPathPrefixCoalescer.h"
 #include "service/SensitivePathGuard.h"
 #include "service/VolumeIndexPolicy.h"
+#include "search/SearchPinnedItems.h"
+#include "common/search_protocol/ExplorerTypeToSearchPolicy.h"
 
 TEST(StringArenaTest, OversizedSideBlockPreservesActiveBlockCapacity) {
     tools3000::service::StringArena arena;
@@ -4154,13 +4156,25 @@ TEST(SearchPluginInteractionAndSettingsSyncTest, ReturnsFileNotFoundCodeAndPersi
     EXPECT_EQ(migrated["uiPreferences"].value("searchMode", ""), "name");
     EXPECT_TRUE(cfg.get<bool>("/search/explicitContentOnlyV1Migrated", false));
 
-    // 5. 验证 env 与 环境变量 0ms 瞬搜必将「编辑系统环境变量」置顶（topHitPinned=true）
-    for (const char* q : {"env", "环境变量"}) {
-        const auto instant = callSync("search.queryLocalInstant", {{"query", q}});
-        ASSERT_TRUE(instant.contains("results") && instant["results"].is_array()) << q;
-        ASSERT_FALSE(instant["results"].empty()) << q;
-        EXPECT_EQ(instant["results"][0].value("name", ""), "编辑系统环境变量") << q;
-        EXPECT_TRUE(instant["results"][0].value("topHitPinned", false)) << q;
+    // 5. 验证 env 与 环境变量 0ms 瞬搜在中英文界面语种下均必将「编辑系统环境变量 / Edit System Environment Variables」置顶（topHitPinned=true）
+    struct ScopedUiLangOverride {
+        ~ScopedUiLangOverride() { tools3000::core::UiI18n::setLanguageOverrideForTest(""); }
+    } langGuard;
+    const std::array<std::pair<const char*, const char*>, 2> langCases = {{
+        {"zh-CN", "编辑系统环境变量"},
+        {"en-US", "Edit System Environment Variables"},
+    }};
+    for (const auto& [langTag, expectedName] : langCases) {
+        tools3000::core::UiI18n::setLanguageOverrideForTest(langTag);
+        for (const char* q : {"env", "环境变量"}) {
+            const auto instant = callSync("search.queryLocalInstant", {{"query", q}});
+            ASSERT_TRUE(instant.contains("results") && instant["results"].is_array()) << langTag << ":" << q;
+            ASSERT_FALSE(instant["results"].empty()) << langTag << ":" << q;
+            EXPECT_EQ(instant["results"][0].value("commandId", ""), "env") << langTag << ":" << q;
+            EXPECT_EQ(instant["results"][0].value("titleKey", ""), "search.cmd.env") << langTag << ":" << q;
+            EXPECT_EQ(instant["results"][0].value("name", ""), expectedName) << langTag << ":" << q;
+            EXPECT_TRUE(instant["results"][0].value("topHitPinned", false)) << langTag << ":" << q;
+        }
     }
 }
 
@@ -5821,6 +5835,49 @@ TEST(PathExclusionMatcherTest, EnforcesExactPathBoundariesAndMultiPatternSemanti
     // 单段目录名回退匹配
     EXPECT_TRUE(matchRaw(L"C:\\repo\\node_modules\\react\\index.js"));
     EXPECT_FALSE(matchRaw(L"C:\\repo\\src\\index.js"));
+}
+
+TEST(PathExclusionMatcherTest, FileExtensionsWildcardsAndExactFileNamesNeverPruneDirs) {
+    using tools3000::service::PathExclusionMatcher;
+    PathExclusionMatcher matcher;
+    matcher.compile({
+        L"*.tmp",
+        L"*.d.ts",
+        L"~$*",
+        L"file:Thumbs.db",
+        L"file:desktop.ini",
+        L"bak?.log",
+    });
+
+    ASSERT_FALSE(matcher.empty());
+    EXPECT_TRUE(matcher.hasOnlySingleSegmentPatterns());
+
+    // 精确扩展名匹配：命中 `foo.tmp` / `FOO.TMP`，绝不误伤 `a.tmp.docx` 或同名目录
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"foo.tmp", false));
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"FOO.TMP", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"a.tmp.docx", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"cache.tmp", true));
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"types.d.ts", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"types.ts", false));
+
+    // 通配符规则：`~$*` 与 `bak?.log`
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"~$Report2026.docx", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"Report2026.docx", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"~$Folder", true));
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"bak1.log", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"bak12.log", false));
+
+    // `file:` 精确文件名匹配：命中 `Thumbs.db` / `desktop.ini`，不误伤包含子串或同名目录
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"Thumbs.db", false));
+    EXPECT_TRUE(matcher.matchesSingleSegmentName(L"desktop.ini", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"my_thumbs.db.bak", false));
+    EXPECT_FALSE(matcher.matchesSingleSegmentName(L"Thumbs.db", true));
+
+    // 全路径匹配：文件命中，目录放行
+    EXPECT_TRUE(matcher.matchesNormalizedFullPath(
+        PathExclusionMatcher::normalizePathForMatch(L"D:\\work\\~$lock.xlsx"), true, false));
+    EXPECT_FALSE(matcher.matchesNormalizedFullPath(
+        PathExclusionMatcher::normalizePathForMatch(L"D:\\work\\~$lock.xlsx"), true, true));
 }
 
 TEST(MftParserExclusionTest, CustomMultiPathExclusionsApplyToBothNameAndContentCandidates) {
@@ -9676,6 +9733,574 @@ TEST(SearchShortcutSupportTest, ExpressionMacroExcludeOptionAndDesktopFusion) {
     ASSERT_EQ(fused.size(), 1u);
     EXPECT_EQ(fused[0].value("resultType", ""), "shortcut");
 }
+
+TEST(SearchPinnedItemsTest, SanitizeExactKeywordMatchAndPrependDedup) {
+    using namespace tools3000::search;
+
+    const nlohmann::json raw = nlohmann::json::array({
+        {
+            {"title", "EditPlus Portable"},
+            {"target", "D:/Portable/EditPlus/editplus.exe"},
+            {"args", "--single-instance"},
+            {"keywords", nlohmann::json::array({"edit", "EP", "edit"})}
+        },
+        {
+            {"title", "Dup Path"},
+            {"target", "d:\\portable\\editplus\\editplus.exe"},
+            {"keywords", nlohmann::json::array({"dup"})}
+        },
+        {
+            {"target", "C:\\Users\\Public\\Desktop\\Demo.lnk"},
+            {"keywords", nlohmann::json::array({"demo"})}
+        }
+    });
+
+    const auto clean = sanitizePinnedItemsJson(raw);
+    ASSERT_EQ(clean.size(), 2u);
+    EXPECT_EQ(clean[0].value("kind", ""), "app");
+    EXPECT_EQ(clean[0].value("args", ""), "--single-instance");
+    ASSERT_EQ(clean[0]["keywords"].size(), 2u);
+    EXPECT_EQ(clean[1].value("kind", ""), "shortcut");
+    EXPECT_EQ(clean[1].value("title", ""), "Demo");
+
+    // 精确关键词匹配（大小写不敏感、忽略首尾空白），非精确子串绝不误命中 (#215)
+    const auto hitExact = matchPinnedItemsForExactKeyword(clean, "  EDIT ");
+    ASSERT_EQ(hitExact.size(), 1u);
+    EXPECT_EQ(hitExact[0].value("name", ""), "EditPlus Portable");
+    EXPECT_TRUE(hitExact[0].value("topHitPinned", false));
+    EXPECT_TRUE(hitExact[0].value("pinnedKeywordMatch", false));
+    EXPECT_EQ(hitExact[0].value("launchArgs", ""), "--single-instance");
+
+    const auto hitPartial = matchPinnedItemsForExactKeyword(clean, "edi");
+    EXPECT_TRUE(hitPartial.empty());
+
+    // 置顶合并并按路径去重，不让同路径文件出现两条
+    const nlohmann::json existing = nlohmann::json::array({
+        {{"name", "readme.txt"}, {"path", "D:\\Work\\readme.txt"}, {"resultType", "file"}},
+        {{"name", "editplus.exe"}, {"path", "d:\\portable\\editplus\\editplus.exe"}, {"resultType", "file"}},
+    });
+    const auto merged = prependPinnedKeywordMatches(hitExact, existing);
+    ASSERT_EQ(merged.size(), 2u);
+    EXPECT_EQ(merged[0].value("name", ""), "EditPlus Portable");
+    EXPECT_EQ(merged[1].value("name", ""), "readme.txt");
+
+    // 启动页 3 区块顺序归一化
+    const auto order = normalizeHomeSectionOrder(nlohmann::json::array({"history", "invalid", "history"}));
+    ASSERT_EQ(order.size(), 3u);
+    EXPECT_EQ(order[0], "history");
+    EXPECT_EQ(order[1], "pinnedItems");
+    EXPECT_EQ(order[2], "pinnedSearches");
+}
+
+TEST(ExplorerTypeToSearchPolicyTest, GuardsNonListControlsAndMapsStarterCharacters) {
+    using namespace tools3000::search_protocol;
+
+    // 1. 宿主窗口白名单：仅接受 CabinetWClass / ExploreWClass
+    EXPECT_TRUE(isExplorerHostWindowClass(L"CabinetWClass"));
+    EXPECT_TRUE(isExplorerHostWindowClass(L"ExploreWClass"));
+    EXPECT_TRUE(isExplorerHostWindowClass(L"cabinetwclass"));
+    EXPECT_FALSE(isExplorerHostWindowClass(L"Progman"));
+    EXPECT_FALSE(isExplorerHostWindowClass(L"WorkerW"));
+    EXPECT_FALSE(isExplorerHostWindowClass(L"#32770"));
+
+    // 2. 焦点控件严格判定：必须为 DirectUIHWND/SysListView32 且祖先含 SHELLDLL_DefView，并避让编辑态与菜单态
+    const std::wstring_view defViewAncestors[] = {L"SHELLDLL_DefView", L"ShellTabWindowClass"};
+    EXPECT_TRUE(isExplorerFileListFocus(L"DirectUIHWND", defViewAncestors, 2, false, false));
+    EXPECT_TRUE(isExplorerFileListFocus(L"SysListView32", defViewAncestors, 2, false, false));
+    EXPECT_FALSE(isExplorerFileListFocus(L"DirectUIHWND", defViewAncestors, 2, true, false));  // 重命名/光标激活
+    EXPECT_FALSE(isExplorerFileListFocus(L"DirectUIHWND", defViewAncestors, 2, false, true));  // 弹出菜单
+    EXPECT_FALSE(isExplorerFileListFocus(L"Edit", defViewAncestors, 2, false, false));         // 重命名 Edit 框
+    EXPECT_FALSE(isExplorerFileListFocus(L"AutoSuggestBox", defViewAncestors, 2, false, false));
+    EXPECT_FALSE(isExplorerFileListFocus(L"SysTreeView32", defViewAncestors, 2, false, false)); // 左侧导航树
+    const std::wstring_view nonDefViewAncestors[] = {L"ReBarWindow32", L"WorkerW"};
+    EXPECT_FALSE(isExplorerFileListFocus(L"DirectUIHWND", nonDefViewAncestors, 2, false, false));
+
+    // 3. 起始键映射：空格留给 QuickLook，IME 键放行，字母/数字/-/_ 正常映射
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kSpace, false, false), '\0');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kProcessKey, false, false), '\0');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kKeyA, false, false), 'a');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kKeyA, true, false), 'A');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kKeyA, true, true), 'a');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kDigit9, false, false), '9');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kDigit9, true, false), '\0');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kOemMinus, false, false), '-');
+    EXPECT_EQ(resolveExplorerDirectTypeStarterChar(ExplorerVirtualKey::kOemMinus, true, false), '_');
+
+    // 4. 综合决策校验：默认严格关闭（绝不破坏 Explorer 原生首字母定位），仅在显式开启后按需触发
+    EXPECT_FALSE(kDefaultExplorerTypeToSearchEnabled);
+    ExplorerTypeToSearchContext ctx{};
+    ctx.isKeyDown = true;
+    ctx.isExplorerHostWindow = true;
+    ctx.isFileListFocus = true;
+    EXPECT_FALSE(ctx.settingEnabled);
+    EXPECT_FALSE(evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA + ('r' - 'a'), ctx).shouldTrigger);
+
+    ctx.settingEnabled = true;
+    const auto hit = evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA + ('r' - 'a'), ctx);
+    EXPECT_TRUE(hit.shouldTrigger);
+    EXPECT_EQ(hit.starterChar, 'r');
+
+    ctx.ctrlDown = true;
+    EXPECT_FALSE(evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA, ctx).shouldTrigger);
+    ctx.ctrlDown = false;
+    ctx.settingEnabled = false;
+    EXPECT_FALSE(evaluateExplorerTypeToSearch(ExplorerVirtualKey::kKeyA, ctx).shouldTrigger);
+}
+
+#include "search/SearchPinnedItems.h"
+
+TEST(SearchPinnedItemsCategoriesAndSortTest, Limit200CategoriesDedupAndSortNormalization) {
+    using namespace tools3000::search;
+
+    EXPECT_EQ(kMaxPinnedLaunchItems, 200u);
+    EXPECT_EQ(kMaxPinnedCategories, 24u);
+    EXPECT_EQ(normalizePinnedSortMode("frequency"), "frequency");
+    EXPECT_EQ(normalizePinnedSortMode(" FREQUENCY "), "frequency");
+    EXPECT_EQ(normalizePinnedSortMode("manual"), "manual");
+    EXPECT_EQ(normalizePinnedSortMode("unknown"), "manual");
+
+    nlohmann::json rawCats = nlohmann::json::array({
+        {{"id", "dev"}, {"name", "开发工具"}, {"color", "#3B82F6"}},
+        {{"id", "dup_name"}, {"name", "开发工具"}, {"color", "#EF4444"}},
+        {{"id", ""}, {"name", "日常办公"}, {"color", "not-hex"}},
+        {{"id", "empty_name"}, {"name", "   "}, {"color", "#10B981"}},
+    });
+    const auto cleanCats = sanitizePinnedCategoriesJson(rawCats);
+    ASSERT_EQ(cleanCats.size(), 2u);
+    EXPECT_EQ(cleanCats[0]["id"], "dev");
+    EXPECT_EQ(cleanCats[0]["color"], "#3B82F6");
+    EXPECT_EQ(cleanCats[1]["name"], "日常办公");
+    EXPECT_FALSE(cleanCats[1]["id"].get<std::string>().empty());
+    EXPECT_EQ(cleanCats[1]["color"], "");
+
+    // 验证最多容纳 200 条常用固定项，且保留 categoryId 与 launchCount 字段
+    nlohmann::json rawItems = nlohmann::json::array();
+    for (int i = 0; i < 210; ++i) {
+        rawItems.push_back({
+            {"id", "pin_" + std::to_string(i)},
+            {"title", "Tool " + std::to_string(i)},
+            {"target", "C:\\Apps\\Tool" + std::to_string(i) + ".exe"},
+            {"categoryId", (i % 2 == 0) ? "dev" : ""},
+            {"launchCount", i * 3},
+            {"lastLaunchedAt", 1700000000 + i},
+        });
+    }
+    const auto cleanItems = sanitizePinnedItemsJson(rawItems);
+    ASSERT_EQ(cleanItems.size(), 200u);
+    EXPECT_EQ(cleanItems[0]["categoryId"], "dev");
+    EXPECT_EQ(cleanItems[2]["launchCount"], 6);
+    EXPECT_EQ(cleanItems[2]["lastLaunchedAt"], 1700000002);
+}
+
+TEST(SearchQueryConfigUtilsTest, TwoStageLazyFileServiceBypassWhenFoldersAndFilesDisabled) {
+    using namespace tools3000::search;
+
+    ViewportFilterOptions bothDisabled{};
+    bothDisabled.excludeFolders = true;
+    bothDisabled.excludeFiles = true;
+    ViewportFilterOptions filesEnabled{};
+    filesEnabled.excludeFolders = true;
+    filesEnabled.excludeFiles = false;
+
+    // 1. 文件夹与文件双关，常规启动器检索/空串 -> 必须直接走本地短路，0 唤醒搜索服务
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "", false));
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "chrome", false));
+    EXPECT_TRUE(shouldBypassFileServiceForViewport(bothDisabled, "vscode", false));
+
+    // 2. 只要开启了文件或文件夹之一，或携带显式文件/正文/路径语法，或限定了目录作用域 -> 正常按需唤醒服务
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(filesEnabled, "chrome", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "ext:pdf", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "content:hello", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "doc: report", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "src\\main.cpp", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "lnk: code", false));
+    EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "chrome", true));
+}
+
+TEST(SearchPluginTakeoverWinSTest, ToggleWinSIdempotentCoexistenceConflictGuardAndScopedMergePatch) {
+    using namespace tools3000::core;
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    std::filesystem::path pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Search.dll";
+    if (!std::filesystem::exists(pluginDllPath)) {
+        pluginDllPath = executableDir / L"plugins" / L"Plugin_Search.dll";
+    }
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_TakeoverWinSCfg_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    HWND msgHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3kTakeoverWinSTestWnd", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+
+    auto& cfg = ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "takeover_wins_test.json"));
+    auto& hm = HotkeyManager::instance();
+    hm.initialize(msgHwnd);
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+    using CreatePluginFunc = IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    IPlugin* searchPlugin = createPlugin();
+    ASSERT_NE(searchPlugin, nullptr);
+
+    struct TakeoverGuard {
+        HMODULE mod = nullptr;
+        IPlugin* plugin = nullptr;
+        HWND hwnd = nullptr;
+        std::filesystem::path tempDir;
+        ~TakeoverGuard() {
+            if (plugin) plugin->shutdown();
+            ConfigManager::instance().clearCallbacks();
+            HotkeyManager::instance().shutdown();
+            if (mod) FreeLibrary(mod);
+            ConfigManager::instance().reset();
+            ConfigManager::instance().shutdown();
+            if (hwnd && IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(tempDir, cleanupEc);
+        }
+    } guard{hMod, searchPlugin, msgHwnd, tempCfgDir};
+
+    ASSERT_TRUE(searchPlugin->initialize());
+
+    const HotkeyDef altSpace{ModKey::Alt, VK_SPACE};
+    const HotkeyDef winS{ModKey::Win, 'S'};
+    ASSERT_TRUE(hm.registerHotkey("Toggle Search", altSpace, []() {}));
+    ASSERT_TRUE(hm.registerHotkey("Search In Current Folder", HotkeyDef{}, []() {}));
+    ASSERT_TRUE(hm.registerHotkey("Takeover Win+S Search", HotkeyDef{}, []() {}, /*preferHook=*/true));
+    ASSERT_TRUE(hm.registerHotkey("Dummy External Feature", HotkeyDef{}, []() {}));
+
+    std::vector<std::string> observedConfigKeys;
+    const size_t listenerId = cfg.onChange([&](const std::string& key) {
+        observedConfigKeys.push_back(key);
+    });
+
+    auto& bridge = MessageBridge::instance();
+    const auto callSync = [&](const char* method, const nlohmann::json& params) -> nlohmann::json {
+        const nlohmann::json req = {{"id", 960}, {"method", method}, {"params", params}};
+        const auto parsed = nlohmann::json::parse(bridge.handleMessage(req.dump()));
+        return parsed.value("result", nlohmann::json::object());
+    };
+
+    // 1. 默认 takeoverWinS == false
+    EXPECT_FALSE(callSync("search.getSettings", nlohmann::json::object()).value("takeoverWinS", true));
+
+    // 2. 开启 takeoverWinS：绑定 Takeover Win+S Search -> Win+S（走钩子），且通知键为 "/search" 而非 "*"
+    observedConfigKeys.clear();
+    const auto enableRes = callSync("search.saveSettings", {{"takeoverWinS", true}});
+    ASSERT_TRUE(enableRes.value("success", false));
+    EXPECT_TRUE(callSync("search.getSettings", nlohmann::json::object()).value("takeoverWinS", false));
+    ASSERT_TRUE(hm.getHotkeyDef("Takeover Win+S Search").has_value());
+    EXPECT_EQ(*hm.getHotkeyDef("Takeover Win+S Search"), winS);
+    EXPECT_FALSE(observedConfigKeys.empty());
+    for (const auto& k : observedConfigKeys) {
+        EXPECT_NE(k, "*");
+    }
+
+    // 3. 将 Toggle Search 改绑为 Win+S：自动清空 Takeover Win+S Search 幂等共存，不自我撞车
+    const auto bindToggleWinS = callSync("search.saveSettings", {{"hotkey", "Win+S"}});
+    ASSERT_TRUE(bindToggleWinS.value("success", false));
+    ASSERT_TRUE(hm.getHotkeyDef("Toggle Search").has_value());
+    EXPECT_EQ(*hm.getHotkeyDef("Toggle Search"), winS);
+    ASSERT_TRUE(hm.getHotkeyDef("Takeover Win+S Search").has_value());
+    EXPECT_TRUE(hm.getHotkeyDef("Takeover Win+S Search")->isEmpty());
+    EXPECT_TRUE(callSync("search.getSettings", nlohmann::json::object()).value("takeoverWinS", false));
+
+    // 4. 将 Toggle Search 从 Win+S 改回 Alt+Space：takeoverWinS 仍为 true 时自动恢复 Takeover Win+S Search 为 Win+S
+    const auto restoreToggleAltSpace = callSync("search.saveSettings", {{"hotkey", "Alt+Space"}});
+    ASSERT_TRUE(restoreToggleAltSpace.value("success", false));
+    EXPECT_EQ(*hm.getHotkeyDef("Toggle Search"), altSpace);
+    EXPECT_EQ(*hm.getHotkeyDef("Takeover Win+S Search"), winS);
+
+    // 5. 关闭 takeoverWinS：清空 Takeover Win+S Search
+    const auto disableRes = callSync("search.saveSettings", {{"takeoverWinS", false}});
+    ASSERT_TRUE(disableRes.value("success", false));
+    EXPECT_FALSE(callSync("search.getSettings", nlohmann::json::object()).value("takeoverWinS", true));
+    EXPECT_TRUE(hm.getHotkeyDef("Takeover Win+S Search")->isEmpty());
+
+    // 6. 冲突校验：当其他内部热键已占用 Win+S 时开启 takeoverWinS 必须拒绝且不落盘
+    ASSERT_TRUE(hm.rebindHotkey("Dummy External Feature", winS));
+    const auto conflictRes = callSync("search.saveSettings", {{"takeoverWinS", true}});
+    EXPECT_FALSE(conflictRes.value("success", true));
+    EXPECT_EQ(conflictRes.value("conflictType", ""), "internal");
+    EXPECT_EQ(conflictRes.value("field", ""), "takeoverWinS");
+    EXPECT_FALSE(callSync("search.getSettings", nlohmann::json::object()).value("takeoverWinS", true));
+
+    // 7. setIndexExcludeDrives 同样作用域限定 "/search"，绝不触发 "*" 串台广播
+    observedConfigKeys.clear();
+    const auto drivesRes = callSync("search.setIndexExcludeDrives", {{"drives", nlohmann::json::array({"Z"})}});
+    ASSERT_TRUE(drivesRes.value("success", false));
+    ASSERT_FALSE(observedConfigKeys.empty());
+    for (const auto& k : observedConfigKeys) {
+        EXPECT_NE(k, "*");
+    }
+
+    cfg.removeOnChange(listenerId);
+}
+
+TEST(MountPointVolumeIndexingTest, Issue401PolicyDiscoveryPathMaskSnapshotAndExclusionContracts) {
+    namespace vm = tools3000::common::volume_mount;
+    namespace vp = tools3000::service::volume_policy;
+    namespace fs = std::filesystem;
+
+    // 1. Everything 1.5 一卷多挂去重裁决矩阵
+    {
+        bool hasDrive = false;
+        char drv = 0;
+        // 同时有盘符与目录挂载点 -> 严格优先盘符，绝不重复索引同一物理卷
+        EXPECT_EQ(
+            vm::selectPrimaryMountPath({L"C:\\Users\\alice\\work\\", L"D:\\"}, hasDrive, drv),
+            L"D:\\");
+        EXPECT_TRUE(hasDrive);
+        EXPECT_EQ(drv, 'D');
+
+        // 仅挂载到多个 NTFS 目录、无盘符 -> 选取最短主挂载路径
+        EXPECT_EQ(
+            vm::selectPrimaryMountPath(
+                {L"C:\\Users\\alice\\deep\\nested\\work\\", L"c:/Users/alice/work"},
+                hasDrive, drv),
+            L"C:\\Users\\alice\\work\\");
+        EXPECT_FALSE(hasDrive);
+        EXPECT_EQ(drv, '\0');
+
+        // 空挂载列表（EFI / 恢复分区）-> 返回空串跳过
+        EXPECT_TRUE(vm::selectPrimaryMountPath({}, hasDrive, drv).empty());
+        EXPECT_FALSE(hasDrive);
+        EXPECT_EQ(drv, '\0');
+    }
+
+    // 2. Volume GUID 128-bit 解析、挂载根归一化、祖先路径分段与排除令牌解析
+    {
+        std::array<uint8_t, 16> guidBytes{};
+        ASSERT_TRUE(vm::parseVolumeGuidBytes(
+            L"\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\", guidBytes));
+        EXPECT_EQ(guidBytes[0], 0x01u);
+        EXPECT_EQ(guidBytes[1], 0x23u);
+        EXPECT_EQ(guidBytes[15], 0xefu);
+        EXPECT_FALSE(vm::parseVolumeGuidBytes(L"C:\\Users\\alice\\work\\", guidBytes));
+
+        EXPECT_EQ(vm::normalizeMountRoot(L"  c:/Users//alice/work  "), L"C:\\Users\\alice\\work\\");
+        EXPECT_EQ(vm::normalizeMountRoot(L"\\\\?\\C:\\Users\\alice\\work"), L"C:\\Users\\alice\\work\\");
+        EXPECT_TRUE(vm::normalizeMountRoot(L"\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\").empty());
+
+        const auto segs = vm::splitMountRootSegments(L"C:\\Users\\alice\\work\\");
+        ASSERT_EQ(segs.size(), 4u);
+        EXPECT_EQ(segs[0], L"C");
+        EXPECT_EQ(segs[1], L"Users");
+        EXPECT_EQ(segs[2], L"alice");
+        EXPECT_EQ(segs[3], L"work");
+
+        EXPECT_EQ(vm::normalizeExcludeVolumeToken(" d:\\ "), std::optional<std::string>("D"));
+        EXPECT_EQ(
+            vm::normalizeExcludeVolumeToken("C:\\Users\\Alice\\Work\\"),
+            std::optional<std::string>("c:\\users\\alice\\work"));
+    }
+
+    // 3. 无盘符目录挂载卷真实目录树遍历、完整路径构建、多级祖先路径搜索与全文候选验证
+    const fs::path tempRoot = fs::temp_directory_path() /
+        (L"Tools3000_MountVol401_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    const fs::path mountDirA = tempRoot / L"work_mount_alpha";
+    const fs::path mountDirB = tempRoot / L"work_mount_beta";
+    std::error_code ec;
+    fs::create_directories(mountDirA / L"sub_project", ec);
+    fs::create_directories(mountDirB / L"archive", ec);
+    {
+        std::ofstream ofsA(mountDirA / L"sub_project" / L"mount401_unique_report.txt", std::ios::binary);
+        ofsA << "hello mounted volume alpha";
+        std::ofstream ofsB(mountDirB / L"archive" / L"mount401_beta_notes.txt", std::ios::binary);
+        ofsB << "hello mounted volume beta";
+    }
+    struct TempDirCleanup {
+        fs::path dir;
+        ~TempDirCleanup() {
+            std::error_code cEc;
+            fs::remove_all(dir, cEc);
+        }
+    } cleanup{tempRoot};
+
+    auto makeMountDesc = [](const fs::path& dir, const wchar_t* guidStr) {
+        vm::VolumeDescriptor desc{};
+        desc.volumeGuid = guidStr;
+        // 故意给不存在的虚拟设备路径，触发便携非管理员 DirectoryWalk 路径以实盘扫描 temp 目录
+        desc.devicePath = L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}";
+        desc.mountRoot = vm::normalizeMountRoot(dir.wstring());
+        desc.driveLetter = '\0';
+        desc.hostDriveLetter = vm::toUpperAsciiDrive(desc.mountRoot[0]);
+        desc.volumeKey = vm::makeVolumeKey('\0', desc.mountRoot);
+        desc.hasGuidBytes = vm::parseVolumeGuidBytes(desc.volumeGuid, desc.guidBytes);
+        desc.driveType = DRIVE_FIXED;
+        return desc;
+    };
+
+    const auto descA = makeMountDesc(mountDirA, L"\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\");
+    const auto descB = makeMountDesc(mountDirB, L"\\\\?\\Volume{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\\");
+    EXPECT_TRUE(descA.isMountPointVolume());
+    EXPECT_TRUE(descB.isMountPointVolume());
+
+    MftParser parserA;
+    MftParser parserB;
+    ASSERT_TRUE(parserA.Initialize(descA));
+    ASSERT_TRUE(parserB.Initialize(descB));
+    parserA.EnumerateFiles();
+    parserB.EnumerateFiles();
+    ASSERT_TRUE(parserA.isReadyForQuery());
+    ASSERT_TRUE(parserB.isReadyForQuery());
+    EXPECT_GT(parserA.getFileCount(), 0u);
+    EXPECT_GT(parserB.getFileCount(), 0u);
+
+    // 按完整文件名搜索：返回位于挂载目录下的可打开绝对路径
+    const auto hitsName = parserA.Search(L"mount401_unique_report.txt", 20);
+    ASSERT_EQ(hitsName.size(), 1u);
+    const std::wstring expectedFullA = (mountDirA / L"sub_project" / L"mount401_unique_report.txt").wstring();
+    EXPECT_EQ(_wcsicmp(hitsName[0].fullPath.c_str(), expectedFullA.c_str()), 0);
+
+    // 按挂载祖先目录段 + 文件名联合搜索（同时验证含 '\' 路径查询、path: 算子与 matchPath=true 完整折叠多级挂载根祖先段）
+    const auto hitsSlash = parserA.Search(L"work_mount_alpha\\sub_project\\mount401_unique_report", 20);
+    ASSERT_EQ(hitsSlash.size(), 1u);
+    EXPECT_EQ(_wcsicmp(hitsSlash[0].fullPath.c_str(), expectedFullA.c_str()), 0);
+
+    const auto hitsPathOp = parserA.Search(L"path:work_mount_alpha mount401_unique_report", 20);
+    ASSERT_EQ(hitsPathOp.size(), 1u);
+    EXPECT_EQ(_wcsicmp(hitsPathOp[0].fullPath.c_str(), expectedFullA.c_str()), 0);
+
+    SearchParseOptions matchPathOpts{};
+    matchPathOpts.matchPath = true;
+    const auto hitsAncestor = parserA.Search(L"work_mount_alpha mount401_unique_report", 20, {}, {}, matchPathOpts);
+    ASSERT_EQ(hitsAncestor.size(), 1u);
+    EXPECT_EQ(_wcsicmp(hitsAncestor[0].fullPath.c_str(), expectedFullA.c_str()), 0);
+
+    // 全文候选收集路径同样携带完整挂载根路径与宿主盘符（使用真实用户区挂载根 C:\Users\alice\work\ 避开 %TEMP% 噪声剪枝）
+    {
+        vm::VolumeDescriptor userMountDesc{};
+        userMountDesc.volumeGuid = L"\\\\?\\Volume{99999999-8888-7777-6666-555555555555}\\";
+        userMountDesc.devicePath = L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}";
+        userMountDesc.mountRoot = L"C:\\Users\\alice\\work\\";
+        userMountDesc.driveLetter = '\0';
+        userMountDesc.hostDriveLetter = 'C';
+        userMountDesc.volumeKey = vm::makeVolumeKey('\0', userMountDesc.mountRoot);
+        userMountDesc.hasGuidBytes = vm::parseVolumeGuidBytes(userMountDesc.volumeGuid, userMountDesc.guidBytes);
+        userMountDesc.driveType = DRIVE_FIXED;
+
+        MftParser userMountParser;
+        ASSERT_TRUE(userMountParser.Initialize(userMountDesc));
+        std::vector<FileRecordInit> recs(2);
+        recs[0].fileReferenceNumber = 10;
+        recs[0].parentFileReferenceNumber = 0;
+        recs[0].fileName = L"sub_project";
+        recs[0].isDirectory = true;
+        recs[0].fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        recs[1].fileReferenceNumber = 11;
+        recs[1].parentFileReferenceNumber = 10;
+        recs[1].fileName = L"mount401_unique_report.txt";
+        recs[1].isDirectory = false;
+        recs[1].fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+        recs[1].fileSize = 128;
+        ASSERT_TRUE(userMountParser.importSnapshot(std::move(recs), 100, 0x55667788));
+
+        const auto contentExpr = SearchExpression::parse(L"path:work");
+        const auto candidates = userMountParser.CollectContentCandidates(contentExpr);
+        bool foundCandidateA = false;
+        for (const auto& c : candidates) {
+            if (_wcsicmp(c.fullPath.c_str(), L"C:\\Users\\alice\\work\\sub_project\\mount401_unique_report.txt") == 0) {
+                foundCandidateA = true;
+                EXPECT_EQ(c.driveLetter, 'C');
+            }
+        }
+        EXPECT_TRUE(foundCandidateA);
+    }
+
+    // 4. EASYDB03 零拷贝快照保存 + 重启按 128-bit Volume GUID 精准加载（双无盘符卷 0 串卷）
+    const std::wstring snapDbPath = (tempRoot / L"mount401.db").wstring();
+    auto& dbMgr = tools3000::service::db::DatabaseManager::instance();
+    const std::wstring prevDbPath = dbMgr.getDbPath();
+    dbMgr.init(snapDbPath);
+    ASSERT_TRUE(dbMgr.saveSnapshot({&parserA, &parserB}));
+
+    MftParser restoredA;
+    MftParser restoredB;
+    ASSERT_TRUE(restoredA.Initialize(descA));
+    ASSERT_TRUE(restoredB.Initialize(descB));
+    std::vector<MftParser*> restoreList = {&restoredA, &restoredB};
+    ASSERT_TRUE(dbMgr.loadSnapshot(restoreList));
+    const auto rHitsA = restoredA.Search(L"mount401_unique_report.txt", 10);
+    const auto rHitsB = restoredB.Search(L"mount401_beta_notes.txt", 10);
+    ASSERT_EQ(rHitsA.size(), 1u);
+    ASSERT_EQ(rHitsB.size(), 1u);
+    EXPECT_TRUE(restoredA.Search(L"mount401_beta_notes.txt", 10).empty());
+    EXPECT_TRUE(restoredB.Search(L"mount401_unique_report.txt", 10).empty());
+    dbMgr.init(prevDbPath);
+
+    // 5. IndexExcludeStore / VolumeNotifyRegistry / PartialReadiness / 遥测兼容无盘符挂载卷
+    {
+        vp::IndexExcludeStore exStore;
+        ASSERT_TRUE(exStore.initAndLoad(snapDbPath));
+        const auto diff = exStore.updateVolumeKeys({"D", vm::wideToUtf8(descA.mountRoot)});
+        EXPECT_TRUE(diff.persisted);
+        EXPECT_TRUE(exStore.isExcluded('D'));
+        EXPECT_TRUE(exStore.isExcludedVolume(descA.volumeKey, '\0'));
+        EXPECT_FALSE(exStore.isExcludedVolume(descB.volumeKey, '\0'));
+
+        vp::IndexExcludeStore exReload;
+        ASSERT_TRUE(exReload.initAndLoad(snapDbPath));
+        EXPECT_TRUE(exReload.isExcluded('D'));
+        EXPECT_TRUE(exReload.isExcludedVolume(descA.volumeKey, '\0'));
+
+        vp::VolumeNotifyRegistry reg;
+        const auto fakeN = reinterpret_cast<HDEVNOTIFY>(static_cast<uintptr_t>(0x3001));
+        const auto fakeH = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x4001));
+        reg.trackKeyMappingForTest(descA.volumeKey, fakeN, fakeH, '\0');
+        DEV_BROADCAST_HANDLE ev{};
+        ev.dbch_size = sizeof(ev);
+        ev.dbch_devicetype = DBT_DEVTYP_HANDLE;
+        ev.dbch_hdevnotify = fakeN;
+        EXPECT_EQ(
+            reg.resolveVolumeKeysFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&ev)),
+            (std::vector<std::string>{descA.volumeKey}));
+
+        const std::vector<vp::VolumeReadinessInfo> vols = {
+            {'C', true, false, 'C', "C"},
+            {'\0', true, false, 'C', descA.volumeKey},
+        };
+        const auto rC = vp::evaluateQueryReadiness(true, vols, {'C'}, false);
+        EXPECT_TRUE(rC.allowQuery);
+        EXPECT_EQ(rC.targetVolumeCount, 2u);
+        EXPECT_EQ(rC.readyVolumeCount, 2u);
+
+        const std::vector<vp::VolumeTelemetrySample> samples = {
+            {'\0', "WorkDisk", 0, 120, 120, 120, 1000, true, false,
+             vm::wideToUtf8(descA.mountRoot), descA.volumeKey, vm::wideToUtf8(descA.volumeGuid), true},
+        };
+        const auto tel = vp::aggregateVolumeTelemetry(samples, std::vector<std::string>{descB.volumeKey}, 2000, true);
+        ASSERT_EQ(tel.volumesJson.size(), 2u);
+        EXPECT_EQ(tel.volumesJson[0]["drive"].get<std::string>(), "");
+        EXPECT_TRUE(tel.volumesJson[0]["isMountPoint"].get<bool>());
+        EXPECT_EQ(tel.volumesJson[0]["volumeKey"].get<std::string>(), descA.volumeKey);
+        EXPECT_TRUE(tel.volumesJson[1]["excluded"].get<bool>());
+        EXPECT_TRUE(tel.volumesJson[1]["isMountPoint"].get<bool>());
+    }
+}
+
+
 
 
 

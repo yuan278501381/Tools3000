@@ -196,10 +196,18 @@ foreach ($Asset in @($DependencyMetadata.vendoredAssets)) {
         -NoticeFiles @($AssetLicensePath) -DownloadLocation ([string]$Asset.downloadLocation)
 }
 
-# 自发现并解析全仓 Rust 第三方依赖（覆盖 src/**/Cargo.lock，含 viewer / window_kit / clipboard_ui / cli / 核心静态库），排除本仓自有包并按 name@version 严格去重
-$CargoLockFiles = @(Get-ChildItem -Path (Join-Path $ProjectRoot "src") -Filter "Cargo.lock" -Recurse -File -ErrorAction SilentlyContinue |
+# 自发现并解析全仓 Rust 第三方依赖（优先仓库根统一 Workspace Cargo.lock，兼容外部 src/**/Cargo.lock），排除本仓自有包并按 name@version 严格去重
+$CargoLockFiles = @()
+$RootCargoLock = Join-Path $ProjectRoot "Cargo.lock"
+if (Test-Path -LiteralPath $RootCargoLock -PathType Leaf) {
+    $CargoLockFiles += (Get-Item -LiteralPath $RootCargoLock)
+}
+$SubCargoLocks = @(Get-ChildItem -Path (Join-Path $ProjectRoot "src") -Filter "Cargo.lock" -Recurse -File -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -notlike "*\target\*" } |
     Sort-Object FullName)
+if ($SubCargoLocks.Count -gt 0) {
+    $CargoLockFiles += $SubCargoLocks
+}
 if ($CargoLockFiles.Count -gt 0) {
     function ConvertTo-SpdxLicenseExpression {
         param([string]$RawLicense)

@@ -1718,6 +1718,49 @@ fn should_intercept_snap_wheel(
     snap_wheel_step_from_delta(wheel_delta)
 }
 
+#[inline]
+fn is_tools3000_interactive_overlay_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Tools3000_CaptureOverlay"
+            | "Tools3000_ScrollCaptureOverlay"
+            | "Tools3000_PinWindow"
+            | "Tools3000_PinZoomStage"
+            | "Tools3000_PinFloatingBarWindow"
+            | "Tools3000_PinNotePopup"
+            | "Tools3000_SpotlightOverlay"
+            | "Tools3000_ScreenAnnotatorOverlay"
+            | "Tools3000_CollageEditor"
+    )
+}
+
+#[inline]
+fn should_intercept_opacity_wheel(
+    alt_down: bool,
+    msg: u32,
+    opacity_wheel_enabled: bool,
+    over_tools3000_overlay: bool,
+) -> bool {
+    alt_down && msg == WM_MOUSEWHEEL && opacity_wheel_enabled && !over_tools3000_overlay
+}
+
+unsafe fn is_tools3000_interactive_overlay_at(pt: windows::Win32::Foundation::POINT) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT};
+    let raw = WindowFromPoint(pt);
+    if raw.0.is_null() {
+        return false;
+    }
+    let root = GetAncestor(raw, GA_ROOT);
+    let target = if !root.0.is_null() { root } else { raw };
+    let mut buf = [0u16; 96];
+    let len = GetClassNameW(target, &mut buf);
+    if len <= 0 {
+        return false;
+    }
+    let cls = String::from_utf16_lossy(&buf[..len as usize]);
+    is_tools3000_interactive_overlay_class(&cls)
+}
+
 unsafe extern "system" fn low_level_mouse_proc(
     code: i32,
     wparam: WPARAM,
@@ -1788,11 +1831,15 @@ unsafe extern "system" fn low_level_mouse_proc(
                 && (!HOOK_ALT_DRAG_REQUIRE_CTRL.load(Ordering::Acquire)
                     || async_key_down(VK_CONTROL.0));
 
-            // 2. Alt+左键 / Alt+右键（或 Ctrl+Alt）发起拖动或缩放（QuickSwitch 或 Windows 原生 Alt+Tab 会话期间自动避让，防止劫持按住 Alt 点选切换行！）
+            // 2. Alt+左键 / Alt+右键（或 Ctrl+Alt）发起拖动或缩放
+            //    QuickSwitch、原生 Alt+Tab 或光标位于 Tools3000 自有交互浮层（截屏/贴图/电影放大/屏幕画图/拼图工作台）上方时自动避让，
+            //    彻底杜绝 Alt+Drag 劫持截屏 Alt+点击横向长截图、贴图原地标注平移 (#155) 与电影放大画圈 (#164)。
             if !qs_open_mouse
                 && !HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire)
                 && drag_mod_ok
                 && HOOK_ALT_DRAG_ENABLED.load(Ordering::Acquire)
+                && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
+                && !is_tools3000_interactive_overlay_at(ms.pt)
             {
                 if msg == WM_LBUTTONDOWN {
                     crate::core::input_coherence::notify_alt_combo_consumed();
@@ -1822,9 +1869,19 @@ unsafe extern "system" fn low_level_mouse_proc(
                 }
             }
 
-            // 3. Alt+滚轮 调节鼠标下方窗口透明度
+            // 3. Alt+滚轮 调节鼠标下方窗口透明度（光标位于 Tools3000 贴图/缩放舞台/截屏等自有交互浮层上方时自动避让，
+            //    确保贴图 Alt+滚轮 1% 精细缩放与 Ctrl+Alt+滚轮精细透明度不被截胡，#393）
             let opacity_wheel_enabled = HOOK_OPACITY_WHEEL_ENABLED.load(Ordering::Acquire);
-            if alt_down && msg == WM_MOUSEWHEEL && opacity_wheel_enabled {
+            if alt_down
+                && msg == WM_MOUSEWHEEL
+                && opacity_wheel_enabled
+                && should_intercept_opacity_wheel(
+                    alt_down,
+                    msg,
+                    opacity_wheel_enabled,
+                    is_tools3000_interactive_overlay_at(ms.pt),
+                )
+            {
                 crate::core::input_coherence::notify_alt_combo_consumed();
                 HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
                 let delta = ((ms.mouseData >> 16) & 0xFFFF) as i16 as isize;
@@ -6250,5 +6307,30 @@ mod tests {
         assert!(!c2.snap_zones.scroll_wheel_switch_layout);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn alt_drag_bypasses_tools3000_interactive_overlays() {
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_CaptureOverlay"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_ScrollCaptureOverlay"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_PinWindow"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_PinZoomStage"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_SpotlightOverlay"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_ScreenAnnotatorOverlay"));
+        assert!(is_tools3000_interactive_overlay_class("Tools3000_CollageEditor"));
+        assert!(!is_tools3000_interactive_overlay_class("Notepad"));
+        assert!(!is_tools3000_interactive_overlay_class("CabinetWClass"));
+    }
+
+    #[test]
+    fn opacity_wheel_bypasses_tools3000_pin_and_interactive_overlays() {
+        // 普通第三方窗口上 Alt+滚轮：开启时拦截调节透明度
+        assert!(should_intercept_opacity_wheel(true, WM_MOUSEWHEEL, true, false));
+        // 光标位于 Tools3000 贴图/硬件缩放舞台等交互浮层上方：必须放行，绝不截胡贴图 Alt+滚轮精细缩放 (#393)
+        assert!(!should_intercept_opacity_wheel(true, WM_MOUSEWHEEL, true, true));
+        // 未按 Alt / 非滚轮消息 / 功能未启用：全部放行
+        assert!(!should_intercept_opacity_wheel(false, WM_MOUSEWHEEL, true, false));
+        assert!(!should_intercept_opacity_wheel(true, WM_LBUTTONDOWN, true, false));
+        assert!(!should_intercept_opacity_wheel(true, WM_MOUSEWHEEL, false, false));
     }
 }

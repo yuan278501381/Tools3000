@@ -7,7 +7,7 @@
 // Privacy Contract (Auditable by Source & Packet Capture):
 // - Zero IP reads, zero IP storage, zero request logs, zero cookies, zero device IDs.
 // - Daily / Weekly / Monthly deduplication happens strictly on the client via local dates.
-// - Three physically decoupled low-entropy slots (/v1/latest, /v1/env, /v1/mod) never share
+// - Four physically decoupled low-entropy slots (/v1/latest, /v1/env, /v1/mod, /v1/pref) never share
 //   identifying cross-slot dimensions and are immediately decomposed into single-dimension counts.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -74,24 +74,45 @@ export const MODULE_CATALOG = Object.freeze({
   use_fm_3p: { since: 4, kind: 'usage', zh: '第三方文件管理器适配', en: '3rd-Party File Manager Integration' },
   use_draw:  { since: 4, kind: 'usage', zh: '屏幕实时画图与标注', en: 'Screen Drawing & Annotation' },
   use_wf:    { since: 4, kind: 'usage', zh: '动作流与超级面板', en: 'Workflows & Super Panel' },
+  // 细粒度子功能真实月活分布二期（since: 5，按 c>=5 样本独立计算分母，仅记录当月是否真实触发过）
+  use_pin:       { since: 5, kind: 'usage', zh: '桌面贴图 (F3)', en: 'Desktop Pin (F3)' },
+  use_scroll:    { since: 5, kind: 'usage', zh: '长截图与全向拼接', en: 'Scrolling & 2D Pan Capture' },
+  use_collage:   { since: 5, kind: 'usage', zh: '多图拼图工作台', en: 'Collage Workbench' },
+  use_sch_ft:    { since: 5, kind: 'usage', zh: '正文全文检索 (content:)', en: 'Full-Text Content Search' },
+  use_sch_pin:   { since: 5, kind: 'usage', zh: '搜索快捷启动固定项', en: 'Search Quick-Launch Pins' },
+  use_hc:        { since: 5, kind: 'usage', zh: '屏幕触发角与贴边', en: 'Hot Corners & Edges' },
+  use_tr_win:    { since: 5, kind: 'usage', zh: '独立多引擎翻译工作台', en: 'Standalone Multi-Engine Translator' },
+  use_cli_mcp:   { since: 5, kind: 'usage', zh: '外部 CLI 与 AI MCP 管道', en: 'External CLI & AI MCP Pipe' },
+  use_clp_trash: { since: 5, kind: 'usage', zh: '剪贴板回收站还原', en: 'Clipboard Trash Restore' },
 });
-export const CURRENT_MODULE_CATALOG_REV = 4;
+export const CURRENT_MODULE_CATALOG_REV = 5;
 export const ALLOWED_MODULES = new Set(Object.keys(MODULE_CATALOG));
 export const ALLOWED_OCR = new Set(['none', 'winml_gpu', 'winml_cpu', 'opencv']);
 export const ALLOWED_INDEX = new Set(['off', 'lt500k', '500k_2m', 'gt2m']);
-const MAX_MODULES_PER_REQUEST = 48;
+const MAX_MODULES_PER_REQUEST = 64;
 const MAX_MODULE_CATALOG_REV = 99;
+
+// Slot 4 (/v1/pref) strict whitelists — 72h steady-state core default preferences & coarse Windows Region
+export const ALLOWED_PREF_SEARCH_HOME = new Set(['files', 'launcher']);
+export const ALLOWED_PREF_CAPTURE_POST = new Set(['toolbar', 'pin', 'copy']);
+export const ALLOWED_PREF_WIN_S = new Set(['0', '1']);
+export const ALLOWED_PREF_TRANSLATE_MODE = new Set(['free', 'byok', 'local']);
+export const ALLOWED_PREF_SEARCH_MEM = new Set(['full', 'trim', 'stop']);
+export const ALLOWED_PREF_REGION = new Set([
+  'cn', 'us', 'tw', 'hk', 'jp', 'kr', 'de', 'fr', 'gb', 'ru',
+  'br', 'es', 'it', 'pl', 'tr', 'vn', 'id', 'in', 'ca', 'au', 'other',
+]);
 
 // Cloudflare 官方加速下载域名白名单（严禁透传任意未授权第三方镜像源）
 export const ALLOWED_R2_PUBLIC_ORIGINS = new Set(['https://dl.tools3000.org']);
 export const DOWNLOAD_MIRROR_HOST = 'dl.tools3000.org';
 const MIRROR_TAG_RE = /^v\d{1,2}\.\d{1,3}\.\d{1,3}(?:-[A-Za-z0-9._-]{1,32})?$/;
-const MIRROR_ASSET_NAME_RE = /^(?:Tools3000-[A-Za-z0-9._-]{1,96}\.(?:exe|zip)|SHA256SUMS\.txt)$/;
+const MIRROR_ASSET_NAME_RE = /^(?:Tools3000-[A-Za-z0-9._-]{1,96}\.(?:exe|zip)|SHA256SUMS\.txt(?:\.sig)?)$/;
 const SAFE_RANGE_HEADER_RE = /^bytes=\d*-\d*(?:,\s*\d*-\d*)*$/;
 
 /**
  * 严格解析并白名单校验下载加速镜像路径：仅放行本仓库官方发布资产
- * `/releases/<tag>/<filename>`（.exe / .zip / SHA256SUMS.txt），彻底杜绝开放代理滥用。
+ * `/releases/<tag>/<filename>`（.exe / .zip / SHA256SUMS.txt / SHA256SUMS.txt.sig），彻底杜绝开放代理滥用。
  */
 export function parseDownloadMirrorRequest(pathname, owner = DEFAULT_OWNER, repo = DEFAULT_REPO) {
   if (typeof pathname !== 'string' || !pathname.startsWith('/releases/')) {
@@ -476,6 +497,47 @@ export function extractModIncrements(searchParams, now = new Date()) {
 }
 
 /**
+ * Slot 4 (/v1/pref): 校验满 72 小时稳态核心默认偏好与粗粒度 Windows 区域白名单，立即拆散为独立单维月度计数。
+ * - 严格忽略任何跨槽字段 (v/a/o/l/ol/p/f/ocr/idx/s/m/dpi/ram/th/adm) 与任何不在白名单的未知值；
+ * - 只要 6 个参数中至少有 1 个命中白名单，即生成当月 pref_sample 与对应单维计数器增量，零 IP 读取、零原报文留存。
+ */
+export function extractPrefIncrements(searchParams, now = new Date()) {
+  const { month } = getUtcCalendarBuckets(now);
+
+  const sh = (searchParams.get('sh') || '').trim().toLowerCase();
+  const cp = (searchParams.get('cp') || '').trim().toLowerCase();
+  const sw = (searchParams.get('sw') || '').trim().toLowerCase();
+  const tm = (searchParams.get('tm') || '').trim().toLowerCase();
+  const sm = (searchParams.get('sm') || '').trim().toLowerCase();
+  const rg = (searchParams.get('rg') || '').trim().toLowerCase();
+
+  const dimKeys = [];
+  if (ALLOWED_PREF_SEARCH_HOME.has(sh)) {
+    dimKeys.push(`pref_sh:${month}:${sh}`);
+  }
+  if (ALLOWED_PREF_CAPTURE_POST.has(cp)) {
+    dimKeys.push(`pref_cp:${month}:${cp}`);
+  }
+  if (ALLOWED_PREF_WIN_S.has(sw)) {
+    dimKeys.push(`pref_sw:${month}:${sw}`);
+  }
+  if (ALLOWED_PREF_TRANSLATE_MODE.has(tm)) {
+    dimKeys.push(`pref_tm:${month}:${tm}`);
+  }
+  if (ALLOWED_PREF_SEARCH_MEM.has(sm)) {
+    dimKeys.push(`pref_sm:${month}:${sm}`);
+  }
+  if (ALLOWED_PREF_REGION.has(rg)) {
+    dimKeys.push(`pref_rg:${month}:${rg}`);
+  }
+
+  if (dimKeys.length === 0) {
+    return [];
+  }
+  return [`pref_sample:${month}`, ...dimKeys];
+}
+
+/**
  * 校验 Release tag 路径段是否安全（杜绝路径穿越与异常控制字符）。
  */
 function isSafeReleasePathSegment(seg) {
@@ -602,11 +664,12 @@ export function buildReleasePayloadFromChecksums(
     }
   }
 
-  // 兜底补齐标准安装包、便携包与官方 SHA256SUMS.txt 校验清单
+  // 兜底补齐标准安装包、便携包与官方 SHA256SUMS.txt / SHA256SUMS.txt.sig 校验清单
   const standardFallbackNames = [
     `Tools3000-${tag}-Setup.exe`,
     `Tools3000-${tag}-win-x64-portable.zip`,
     'SHA256SUMS.txt',
+    'SHA256SUMS.txt.sig',
   ];
   for (const name of standardFallbackNames) {
     if (!seen.has(name)) {
@@ -779,6 +842,7 @@ export function aggregateStatsRows(rows, now = new Date()) {
   const diskIdentifiedTotal = diskBreakdown.reduce((acc, it) => acc + it.count, 0);
   const osLangBreakdown = extractBreakdown('os_lang');
   const osLangSampleTotal = osLangBreakdown.reduce((acc, it) => acc + it.count, 0);
+  const prefSamplesThisMonth = map.get(`pref_sample:${cur.month}`) || 0;
 
   return {
     generatedAtUtc: now.toISOString(),
@@ -814,6 +878,7 @@ export function aggregateStatsRows(rows, now = new Date()) {
     insights: {
       envSamplesThisMonth: map.get(`env_sample:${cur.month}`) || 0,
       modSamplesThisMonth,
+      prefSamplesThisMonth,
       diskIdentifiedTotal,
       disk: diskBreakdown,
       monitors: extractBreakdown('mon'),
@@ -824,6 +889,15 @@ export function aggregateStatsRows(rows, now = new Date()) {
       modules: modulesWithDenominator,
       ocr: extractBreakdown('ocr'),
       indexScale: extractBreakdown('idx'),
+      pref: {
+        sample: prefSamplesThisMonth,
+        searchHome: extractBreakdown('pref_sh'),
+        capturePost: extractBreakdown('pref_cp'),
+        takeoverWinS: extractBreakdown('pref_sw'),
+        translateMode: extractBreakdown('pref_tm'),
+        searchMem: extractBreakdown('pref_sm'),
+        region: extractBreakdown('pref_rg'),
+      },
     },
   };
 }
@@ -957,6 +1031,52 @@ const ENV_LABEL_MAPS = Object.freeze({
     '500k_2m': '50 万 ~ 200 万条 (500k_2m)',
     gt2m: '> 200 万条记录 (gt2m)',
   },
+  prefSearchHome: {
+    files: '文件搜索视图 (files)',
+    launcher: '快捷启动页 (launcher)',
+  },
+  prefCapturePost: {
+    toolbar: '展开标注工具栏 (toolbar)',
+    pin: '直接贴图到桌面 (pin)',
+    copy: '直接复制到剪贴板 (copy)',
+  },
+  prefWinS: {
+    '1': '接管系统 Win+S (1)',
+    '0': '保留系统默认 Win+S (0)',
+  },
+  prefTranslateMode: {
+    free: '内置免费公共引擎 (free)',
+    byok: '自定义 API 密钥 BYOK (byok)',
+    local: '本地离线 Ollama (local)',
+  },
+  prefSearchMem: {
+    full: '全量常驻极速响应 (full)',
+    trim: '闲置自动收缩工作集 (trim)',
+    stop: '闲置自动停服释放 (stop)',
+  },
+  prefRegion: {
+    cn: '中国大陆 (cn)',
+    us: '美国 (us)',
+    tw: '中国台湾 (tw)',
+    hk: '中国香港 (hk)',
+    jp: '日本 (jp)',
+    kr: '韩国 (kr)',
+    de: '德国 (de)',
+    fr: '法国 (fr)',
+    gb: '英国 (gb)',
+    ru: '俄罗斯 (ru)',
+    br: '巴西 (br)',
+    es: '西班牙 (es)',
+    it: '意大利 (it)',
+    pl: '波兰 (pl)',
+    tr: '土耳其 (tr)',
+    vn: '越南 (vn)',
+    id: '印度尼西亚 (id)',
+    in: '印度 (in)',
+    ca: '加拿大 (ca)',
+    au: '澳大利亚 (au)',
+    other: '其他国家/地区 (other)',
+  },
 });
 
 function formatDisplayLabel(rawLabel, labelMap) {
@@ -1015,7 +1135,9 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
   const usageItems = items.filter((it) => getKind(it) === 'usage');
 
   const renderRows = (list, fallbackDenom) => list.map((it) => {
-    const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom;
+    const denom = it.explicitDenominator
+      ? Math.max(0, Number(it.eligibleSamples) || 0)
+      : ((Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom);
     const rate = denom > 0 ? Math.min(100, (it.count / denom) * 100) : 0;
     const pct = rate.toFixed(1);
     const displayLabel = formatDisplayLabel(it.label, MODULE_LABELS);
@@ -1046,22 +1168,37 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
     </div>`;
   }
 
-  const usageEligible = Number(moduleMeta?.use_cap?.eligibleSamples || 0);
+  const usageV4Eligible = Number(moduleMeta?.use_cap?.eligibleSamples || 0);
+  const usageV5Eligible = Number(moduleMeta?.use_pin?.eligibleSamples || 0);
+  const usageEligible = Math.max(usageV4Eligible, usageV5Eligible);
   let usageSubHtml = '';
   if (usageEligible > 0 || usageItems.length > 0) {
     const usageCountMap = new Map(usageItems.map((it) => [it.label, it.count]));
     const fullUsageRows = Object.entries(MODULE_CATALOG)
       .filter(([, meta]) => meta.kind === 'usage')
-      .map(([code, meta]) => ({
-        label: code,
-        count: usageCountMap.get(code) || 0,
-        eligibleSamples: usageEligible,
-        since: meta.since,
-        kind: 'usage',
-      }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+      .map(([code, meta]) => {
+        const metaDenom = moduleMeta && moduleMeta[code] && Number.isFinite(Number(moduleMeta[code].eligibleSamples))
+          ? Number(moduleMeta[code].eligibleSamples)
+          : (meta.since >= 5 ? usageV5Eligible : usageV4Eligible);
+        return {
+          label: code,
+          count: usageCountMap.get(code) || 0,
+          eligibleSamples: metaDenom,
+          explicitDenominator: true,
+          since: meta.since,
+          kind: 'usage',
+        };
+      })
+      .sort((a, b) => {
+        const ra = a.eligibleSamples > 0 ? a.count / a.eligibleSamples : -1;
+        const rb = b.eligibleSamples > 0 ? b.count / b.eligibleSamples : -1;
+        return rb - ra || b.count - a.count || a.label.localeCompare(b.label);
+      });
+    const usageDenomSummary = usageV5Eligible > 0
+      ? `c>=4 基数: ${usageV4Eligible} 台 · c>=5 基数: ${usageV5Eligible} 台`
+      : `c>=4 · 有效稳态基数: ${usageV4Eligible} 台`;
     usageSubHtml = `<div class="bd-subgroup bd-subgroup--sep">
-      <div class="bd-subhead">细粒度子功能真实月活分布 (c>=4 · 有效稳态基数: ${usageEligible} 台，仅记录当月真实触发过的内置功能)</div>
+      <div class="bd-subhead">细粒度子功能真实月活分布 (${usageDenomSummary}，按各自目录基数独立计算，仅记录当月真实触发过的内置功能)</div>
       <div class="mod-grid">${renderRows(fullUsageRows, usageEligible)}</div>
     </div>`;
   }
@@ -1077,6 +1214,7 @@ export function renderDashboardHtml(stats) {
   const ins = stats.insights || {
     envSamplesThisMonth: 0,
     modSamplesThisMonth: 0,
+    prefSamplesThisMonth: 0,
     disk: [],
     monitors: [],
     dpi: [],
@@ -1086,7 +1224,26 @@ export function renderDashboardHtml(stats) {
     modules: [],
     ocr: [],
     indexScale: [],
+    pref: {
+      sample: 0,
+      searchHome: [],
+      capturePost: [],
+      takeoverWinS: [],
+      translateMode: [],
+      searchMem: [],
+      region: [],
+    },
   };
+  const prefIns = ins.pref || {
+    sample: Number(ins.prefSamplesThisMonth) || 0,
+    searchHome: [],
+    capturePost: [],
+    takeoverWinS: [],
+    translateMode: [],
+    searchMem: [],
+    region: [],
+  };
+  const prefSampleCount = Number(prefIns.sample || ins.prefSamplesThisMonth || 0);
   const monthLabel = escapeHtml(stats.currentBuckets.month);
   const dayLabel = escapeHtml(stats.currentBuckets.day);
   const weekLabel = escapeHtml(stats.currentBuckets.week);
@@ -1259,8 +1416,8 @@ export function renderDashboardHtml(stats) {
     </div>
 
     <div class="section-divider">
-      <h2>硬件环境与稳态模块洞察 (${monthLabel})</h2>
-      <div class="meta">三槽物理脱钩 · 环境样本 ${ins.envSamplesThisMonth} · 稳态模块样本 ${ins.modSamplesThisMonth}</div>
+      <h2>硬件环境、稳态模块与核心偏好洞察 (${monthLabel})</h2>
+      <div class="meta">四槽物理脱钩 · 环境样本 ${ins.envSamplesThisMonth} · 稳态模块样本 ${ins.modSamplesThisMonth} · 偏好样本 ${prefSampleCount}</div>
     </div>
 
     ${renderModuleAdoptionCard(`内置模块稳态启用率 (${monthLabel})`, ins.modules, ins.modSamplesThisMonth, stats.moduleMeta)}
@@ -1282,7 +1439,18 @@ export function renderDashboardHtml(stats) {
         { label: '界面外观主题', items: ins.theme, labelMap: ENV_LABEL_MAPS.theme },
         { label: '离线 OCR 推理后端', items: ins.ocr, labelMap: ENV_LABEL_MAPS.ocr },
       ], `环境样本基数: ${ins.envSamplesThisMonth} 台 · OCR 样本基数: ${ins.modSamplesThisMonth} 台`)}
+      ${renderGroupedBreakdownCard(`搜索启动页与后台内存策略 (${monthLabel})`, [
+        { label: '搜索空态启动页 (sh)', items: prefIns.searchHome || [], labelMap: ENV_LABEL_MAPS.prefSearchHome },
+        { label: '搜索服务内存策略 (sm)', items: prefIns.searchMem || [], labelMap: ENV_LABEL_MAPS.prefSearchMem },
+      ], `偏好样本基数 (Slot 4 · 满 72h): ${prefSampleCount} 台`)}
+      ${renderGroupedBreakdownCard(`截图后默认动作、Win+S 与翻译模式 (${monthLabel})`, [
+        { label: '截图框选后默认动作 (cp)', items: prefIns.capturePost || [], labelMap: ENV_LABEL_MAPS.prefCapturePost },
+        { label: '接管系统 Win+S (sw)', items: prefIns.takeoverWinS || [], labelMap: ENV_LABEL_MAPS.prefWinS },
+        { label: '翻译引擎模式 (tm)', items: prefIns.translateMode || [], labelMap: ENV_LABEL_MAPS.prefTranslateMode },
+      ], `偏好样本基数 (Slot 4 · 满 72h): ${prefSampleCount} 台`)}
     </div>
+
+    ${renderBreakdownCard(`Windows 系统区域 Top-20 粗桶分布 (${monthLabel} · 偏好样本 ${prefSampleCount} 台 · 零 IP)`, prefIns.region || [], ENV_LABEL_MAPS.prefRegion)}
   </main>
 </body>
 </html>`;
@@ -2406,6 +2574,299 @@ async function handleFeedbackAssetGet(request, pathname, env, ctx) {
   return new Response(decoded.bytes, { status: 200, headers });
 }
 
+export const FEEDBACK_STATUS_MAX_IDS = 20;
+export const FEEDBACK_STATUS_CACHE_TTL_SEC = 300;
+const FEEDBACK_STATUS_REPLY_MAX_CHARS = 280;
+const FEEDBACK_STATUS_ID_RE = /^[1-9]\d{0,6}$/;
+const FEEDBACK_MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+/**
+ * 严格解析 `/v1/feedback/status?ids=...` 中的公开 Issue 编号集合：
+ * 仅允许正整数、自动去重并升序排序（提高边缘缓存命中率），单次最多 20 条。
+ */
+export function parseFeedbackStatusIds(rawIds) {
+  if (typeof rawIds !== 'string' || !rawIds.trim()) {
+    return [];
+  }
+  const unique = new Set();
+  for (const part of rawIds.split(',')) {
+    const token = part.trim();
+    if (!FEEDBACK_STATUS_ID_RE.test(token)) {
+      continue;
+    }
+    const num = Number.parseInt(token, 10);
+    if (Number.isSafeInteger(num) && num > 0) {
+      unique.add(num);
+    }
+    if (unique.size >= FEEDBACK_STATUS_MAX_IDS) {
+      break;
+    }
+  }
+  return [...unique].sort((a, b) => a - b);
+}
+
+/**
+ * 将 GitHub Issue 评论 Markdown 提炼为简洁、零 Emoji 的纯文本摘要，便于桌面端卡片回显。
+ */
+export function summarizeFeedbackReplyBody(rawBody, maxChars = FEEDBACK_STATUS_REPLY_MAX_CHARS) {
+  if (typeof rawBody !== 'string' || !rawBody.trim()) {
+    return '';
+  }
+  let text = rawBody
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/^[ \t]*>+[ \t]?/gm, '')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) {
+    return '';
+  }
+  const limit = Math.max(32, Number(maxChars) || FEEDBACK_STATUS_REPLY_MAX_CHARS);
+  if (text.length > limit) {
+    text = `${text.slice(0, limit - 3).trimEnd()}...`;
+  }
+  return text;
+}
+
+function isBotComment(comment) {
+  const user = comment && typeof comment === 'object' ? comment.user : null;
+  const login = typeof user?.login === 'string' ? user.login.trim().toLowerCase() : '';
+  const userType = typeof user?.type === 'string' ? user.type.trim().toLowerCase() : '';
+  if (userType === 'bot') {
+    return true;
+  }
+  return login.endsWith('[bot]') || login === 'github-actions';
+}
+
+/**
+ * 从 GitHub Issue 评论列表中筛选最具价值的最新人类回复：
+ * 1. 自动过滤自动分流/CI Bot 评论；
+ * 2. 优先取最新的项目维护者（OWNER / MEMBER / COLLABORATOR）回复；
+ * 3. 若尚无维护者回复，回退取最新一条非 Bot 社区用户回复。
+ */
+export function pickLatestHumanReply(comments, ownerLogin = DEFAULT_OWNER) {
+  if (!Array.isArray(comments) || comments.length === 0) {
+    return null;
+  }
+  const ownerLower = String(ownerLogin || DEFAULT_OWNER).trim().toLowerCase();
+  let latestMaintainer = null;
+  let latestHuman = null;
+
+  for (let i = comments.length - 1; i >= 0; i--) {
+    const item = comments[i];
+    if (!item || typeof item !== 'object' || isBotComment(item)) {
+      continue;
+    }
+    const summary = summarizeFeedbackReplyBody(item.body || '');
+    if (!summary) {
+      continue;
+    }
+    const author = typeof item.user?.login === 'string' ? item.user.login.trim() : '';
+    const assoc = typeof item.author_association === 'string'
+      ? item.author_association.trim().toUpperCase()
+      : '';
+    const isMaintainer = FEEDBACK_MAINTAINER_ASSOCIATIONS.has(assoc)
+      || (author !== '' && author.toLowerCase() === ownerLower);
+    const createdAt = typeof item.updated_at === 'string' && item.updated_at
+      ? item.updated_at
+      : (typeof item.created_at === 'string' ? item.created_at : '');
+
+    const candidate = {
+      author,
+      isMaintainer,
+      body: summary,
+      createdAt,
+    };
+    if (!latestHuman) {
+      latestHuman = candidate;
+    }
+    if (isMaintainer) {
+      latestMaintainer = candidate;
+      break;
+    }
+  }
+
+  return latestMaintainer || latestHuman;
+}
+
+/**
+ * 零 PII 只读反馈进度批量查询：按公开 Issue 编号聚合作者回复与关闭状态，
+ * 优先走边缘缓存（5 分钟），避免免登录客户端直接触发 GitHub 匿名限流。
+ */
+export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl = fetch) {
+  const ids = parseFeedbackStatusIds(url.searchParams.get('ids') || '');
+  if (ids.length === 0) {
+    return jsonResponse({ ok: false, error: 'invalid_ids' }, 400, {
+      'access-control-allow-origin': '*',
+    });
+  }
+
+  const normalizedKey = ids.join(',');
+  const useEdgeCache = fetchImpl === fetch && typeof caches !== 'undefined' && caches.default;
+  const cacheReq = useEdgeCache
+    ? new Request(`https://api.tools3000.org/__internal/feedback-status-v1?ids=${normalizedKey}`)
+    : null;
+
+  if (useEdgeCache && cacheReq) {
+    const hit = await caches.default.match(cacheReq);
+    if (hit) {
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: hit.status, headers: hit.headers });
+      }
+      return hit;
+    }
+  }
+
+  const owner = (env && env.GITHUB_OWNER) || DEFAULT_OWNER;
+  const repo = (env && env.GITHUB_REPO) || DEFAULT_REPO;
+  const token = (env && (env.FEEDBACK_GITHUB_TOKEN || env.GITHUB_TOKEN)) || '';
+  const ghHeaders = {
+    'User-Agent': 'Tools3000-Feedback-Status/1.0',
+    'Accept': 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (token) {
+    ghHeaders.Authorization = `Bearer ${token}`;
+  }
+
+  const items = {};
+  let upstreamFailures = 0;
+  let rateLimited = false;
+  const concurrency = 4;
+
+  const fetchSingleIssue = async (issueNumber) => {
+    let issueResp;
+    try {
+      issueResp = await fetchImpl(
+        `https://api.github.com/repos/${owner}/${repo}/issues/${issueNumber}`,
+        { method: 'GET', headers: ghHeaders }
+      );
+    } catch {
+      upstreamFailures += 1;
+      return;
+    }
+
+    if (issueResp.status === 404 || issueResp.status === 410) {
+      return;
+    }
+    if (issueResp.status === 403 || issueResp.status === 429) {
+      rateLimited = true;
+      upstreamFailures += 1;
+      return;
+    }
+    if (!issueResp.ok) {
+      upstreamFailures += 1;
+      return;
+    }
+
+    let issue;
+    try {
+      issue = await issueResp.json();
+    } catch {
+      upstreamFailures += 1;
+      return;
+    }
+
+    // 严格忽略 Pull Request，仅聚合真实 Issue
+    if (!issue || typeof issue !== 'object' || issue.pull_request) {
+      return;
+    }
+
+    const commentsCount = Number.isFinite(Number(issue.comments))
+      ? Math.max(0, Number(issue.comments))
+      : 0;
+    let latestReply = null;
+
+    if (commentsCount > 0) {
+      const perPage = 30;
+      const lastPage = Math.max(1, Math.ceil(commentsCount / perPage));
+      try {
+        const commentsResp = await fetchImpl(
+          `https://api.github.com/repos/${owner}/${repo}/issues/${issueNumber}/comments?per_page=${perPage}&page=${lastPage}`,
+          { method: 'GET', headers: ghHeaders }
+        );
+        if (commentsResp.ok) {
+          const commentsData = await commentsResp.json();
+          latestReply = pickLatestHumanReply(commentsData, owner);
+        }
+      } catch {
+        // 评论拉取失败不影响主状态返回
+      }
+    }
+
+    const issueUrl = (typeof issue.html_url === 'string' && issue.html_url.startsWith('https://github.com/'))
+      ? issue.html_url
+      : `https://github.com/${owner}/${repo}/issues/${issueNumber}`;
+    const labels = Array.isArray(issue.labels)
+      ? issue.labels
+        .map((l) => (typeof l === 'string' ? l : (l && typeof l.name === 'string' ? l.name : '')))
+        .filter(Boolean)
+        .slice(0, 12)
+      : [];
+
+    items[String(issueNumber)] = {
+      issueNumber,
+      state: issue.state === 'closed' ? 'closed' : 'open',
+      stateReason: typeof issue.state_reason === 'string' ? issue.state_reason : '',
+      title: String(issue.title || '').replace(/\p{Extended_Pictographic}/gu, '').trim().slice(0, 240),
+      issueUrl,
+      labels,
+      commentsCount,
+      updatedAt: typeof issue.updated_at === 'string' ? issue.updated_at : '',
+      latestReplyAuthor: latestReply ? latestReply.author : '',
+      latestReplyIsMaintainer: latestReply ? latestReply.isMaintainer : false,
+      latestReplyBody: latestReply ? latestReply.body : '',
+      latestReplyAt: latestReply ? latestReply.createdAt : '',
+    };
+  };
+
+  for (let i = 0; i < ids.length; i += concurrency) {
+    const batch = ids.slice(i, i + concurrency);
+    await Promise.all(batch.map((id) => fetchSingleIssue(id)));
+  }
+
+  if (Object.keys(items).length === 0 && upstreamFailures >= ids.length) {
+    return jsonResponse(
+      { ok: false, error: rateLimited ? 'github_upstream_rate_limited' : 'github_upstream_unavailable' },
+      503,
+      { 'access-control-allow-origin': '*' }
+    );
+  }
+
+  const payload = {
+    ok: true,
+    items,
+    checkedAt: new Date().toISOString(),
+    cacheTtlSeconds: FEEDBACK_STATUS_CACHE_TTL_SEC,
+  };
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': `public, max-age=${FEEDBACK_STATUS_CACHE_TTL_SEC}`,
+    'access-control-allow-origin': '*',
+    'x-tools3000-zero-pii': 'true',
+  };
+  const response = new Response(JSON.stringify(payload), { status: 200, headers });
+
+  if (useEdgeCache && cacheReq && upstreamFailures === 0) {
+    const putPromise = caches.default.put(cacheReq, response.clone()).catch(() => undefined);
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(putPromise);
+    }
+  }
+
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
+  }
+  return response;
+}
+
 /**
  * 从 D1 官方发布缓存读取权威最新正式版本号（去除前导 v），供公开统计看板锚定「最新版本占比」，
  * 彻底杜绝第三方自编译/伪造超前版本号（如 v1.7.7）劫持官方最新版本标签。
@@ -2467,6 +2928,13 @@ export default {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
       }
       return await handleFeedbackSubmit(request, env, ctx);
+    }
+
+    if (pathname === '/v1/feedback/status') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
+      }
+      return await handleFeedbackStatusGet(request, url, env, ctx);
     }
 
     if (pathname.startsWith('/v1/feedback/asset/')) {
@@ -2533,6 +3001,18 @@ export default {
       });
     }
 
+    if (pathname === '/v1/pref') {
+      const now = new Date();
+      const buckets = getUtcCalendarBuckets(now);
+      const incrementKeys = extractPrefIncrements(url.searchParams, now);
+      if (incrementKeys.length > 0 && env.STATS_DB) {
+        ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+      }
+      return jsonResponse({ ok: true, slot: 'pref', utc_month: buckets.month, zero_pii: true }, 200, {
+        'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
+      });
+    }
+
     if (pathname === '/v1/public-stats') {
       if (!env.STATS_DB) {
         return jsonResponse({ error: 'STATS_DB binding unavailable' }, 503, {
@@ -2540,7 +3020,7 @@ export default {
         });
       }
       const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
-      const cacheReq = new Request('https://api.tools3000.org/__internal/public-stats-v2');
+      const cacheReq = new Request('https://api.tools3000.org/__internal/public-stats-v3');
       if (edgeCache) {
         const hit = await edgeCache.match(cacheReq);
         if (hit) {

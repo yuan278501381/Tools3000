@@ -126,6 +126,7 @@ private:
         std::wstring replacementW;
         bool restoreClipboard = true;
         bool triggeredByDelimiter = false;
+        bool delimiterConsumed = false;
         bool keepDelimiter = true;
         wchar_t delimiterChar = L'\0';
         HWND targetFgHwnd = nullptr;
@@ -145,7 +146,7 @@ private:
 
     bool isProcessExcluded(const std::string& lowerExeName) const;
     bool evaluateForegroundWindowExcluded(HWND fgHwnd);
-    void handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data);
+    bool handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data);
     void handleForegroundChanged();
     void recordRuleHitAndNotify(const std::string& ruleId);
     void pushStateChangedEvents(bool enabled) const;

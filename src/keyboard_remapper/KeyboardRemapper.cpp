@@ -212,12 +212,20 @@ bool endsWithIgnoreCaseW(const std::wstring& value, const std::wstring& suffix) 
     return true;
 }
 
+std::string normalizeRunModeInternal(const std::string& raw) {
+    const std::string lower = toLowerAscii(trimAscii(raw));
+    if (lower == "toggle_or_run") return "toggle_or_run";
+    if (lower == "always_new") return "always_new";
+    return "activate_or_run";
+}
+
 nlohmann::json normalizeProgramJson(const nlohmann::json& rawProg, const std::string& fallbackPath) {
     std::string path = fallbackPath;
     std::string args;
     std::string workingDir;
     bool hideWindow = true;
     bool runAsAdmin = false;
+    std::string runMode = "activate_or_run";
 
     if (rawProg.is_object()) {
         if (rawProg.contains("path") && rawProg["path"].is_string()) {
@@ -235,6 +243,9 @@ nlohmann::json normalizeProgramJson(const nlohmann::json& rawProg, const std::st
         if (rawProg.contains("runAsAdmin") && rawProg["runAsAdmin"].is_boolean()) {
             runAsAdmin = rawProg["runAsAdmin"].get<bool>();
         }
+        if (rawProg.contains("runMode") && rawProg["runMode"].is_string()) {
+            runMode = normalizeRunModeInternal(rawProg["runMode"].get<std::string>());
+        }
     }
 
     return {
@@ -242,7 +253,8 @@ nlohmann::json normalizeProgramJson(const nlohmann::json& rawProg, const std::st
         {"args", args},
         {"workingDir", workingDir},
         {"hideWindow", hideWindow},
-        {"runAsAdmin", runAsAdmin}
+        {"runAsAdmin", runAsAdmin},
+        {"runMode", runMode}
     };
 }
 
@@ -254,6 +266,7 @@ tools3000::keyboard_remapper::ProgramLaunchSpec parseProgramSpec(const nlohmann:
     spec.workingDir = norm.value("workingDir", std::string{});
     spec.hideWindow = norm.value("hideWindow", true);
     spec.runAsAdmin = norm.value("runAsAdmin", false);
+    spec.runMode = norm.value("runMode", std::string("activate_or_run"));
     return spec;
 }
 
@@ -1294,6 +1307,22 @@ nlohmann::json KeyboardRemapper::browseProgram(HWND ownerHwnd) const {
     };
 }
 
+std::string KeyboardRemapper::normalizeProgramRunMode(const std::string& raw) {
+    return normalizeRunModeInternal(raw);
+}
+
+nlohmann::json KeyboardRemapper::normalizeProgramSpecJson(
+    const nlohmann::json& rawProg,
+    const std::string& fallbackPath) {
+    return normalizeProgramJson(rawProg, fallbackPath);
+}
+
+ProgramLaunchSpec KeyboardRemapper::parseProgramSpecJson(
+    const nlohmann::json& rawProg,
+    const std::string& fallbackPath) {
+    return parseProgramSpec(rawProg, fallbackPath);
+}
+
 ProgramLaunchResult KeyboardRemapper::launchProgramSpec(const ProgramLaunchSpec& spec) noexcept {
     ProgramLaunchResult result;
     try {
@@ -1310,6 +1339,31 @@ ProgramLaunchResult KeyboardRemapper::launchProgramSpec(const ProgramLaunchSpec&
         std::wstring workDirW = expandEnvVarsW(tools3000::core::WinUtils::utf8ToWstring(trimAscii(spec.workingDir)));
         if (workDirW.size() >= 2 && workDirW.front() == L'"' && workDirW.back() == L'"') {
             workDirW = workDirW.substr(1, workDirW.size() - 2);
+        }
+
+        // 三态运行模式：GUI 程序在非 always_new 且非静默隐藏窗口模式下，优先激活或切换已有实例，
+        // 未找到已有窗口时再平滑回退到常规启动路径；静默脚本 (hideWindow=true) 直接启动防误切前台窗。
+        const std::string effectiveRunMode = normalizeRunModeInternal(spec.runMode);
+        if (effectiveRunMode != "always_new" && !spec.hideWindow) {
+            const std::wstring profileHint = argsW.empty()
+                ? std::wstring{}
+                : tools3000::core::WinUtils::extractProfileMatchHintFromArgs(argsW);
+            const auto outcome = tools3000::core::WinUtils::activateOrToggleWindowByExe(
+                pathW,
+                effectiveRunMode == "toggle_or_run",
+                profileHint);
+            if (outcome == tools3000::core::WinUtils::WindowActivateOutcome::Activated) {
+                LOG_INFO("[KeyboardRemapper] Activated existing window: path={}, mode={}",
+                         spec.path, effectiveRunMode);
+                result.success = true;
+                return result;
+            }
+            if (outcome == tools3000::core::WinUtils::WindowActivateOutcome::Minimized) {
+                LOG_INFO("[KeyboardRemapper] Minimized foreground window: path={}, mode={}",
+                         spec.path, effectiveRunMode);
+                result.success = true;
+                return result;
+            }
         }
 
         const bool isExe = endsWithIgnoreCaseW(pathW, L".exe");

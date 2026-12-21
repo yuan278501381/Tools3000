@@ -23,6 +23,7 @@
 #include "core/update/UpdateChecker.h"
 #include "core/events/EventBus.h"
 #include "core/backup/ConfigBackupService.h"
+#include "core/translate/LlmCompletionClient.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -233,6 +234,17 @@ void syncRuntimeSettingsFromConfig(const char* source) {
             hotkeyMgr.clearHotkey(entry.name);
         } else if (const auto parsed = tools3000::core::HotkeyDef::fromString(text)) {
             hotkeyMgr.rebindHotkey(entry.name, *parsed);
+        }
+    }
+    // 同步独立开关 /search/takeoverWinS 对应的辅助接管热键 "Takeover Win+S Search"
+    {
+        const tools3000::core::HotkeyDef kWinSDef{tools3000::core::ModKey::Win, 'S'};
+        const bool takeoverWinS = config.get<bool>("/search/takeoverWinS", false);
+        const auto toggleSearchDef = hotkeyMgr.getHotkeyDef("Toggle Search");
+        if (takeoverWinS && !(toggleSearchDef.has_value() && *toggleSearchDef == kWinSDef)) {
+            (void)hotkeyMgr.rebindHotkey("Takeover Win+S Search", kWinSDef);
+        } else {
+            (void)hotkeyMgr.clearHotkey("Takeover Win+S Search");
         }
     }
 
@@ -590,6 +602,10 @@ void registerConfigHandlers(MessageBridge& bridge) {
     bridge.registerHandler("hotkey.getAll", [](const json&) -> json {
         json hotkeys = json::array();
         for (const auto& entry : HotkeyManager::instance().getAllHotkeys()) {
+            // 独立开关控制的 Win+S 接管热键仅在已绑定非空时展示，避免默认关闭态污染快捷键一览表
+            if (entry.name == "Takeover Win+S Search" && entry.def.isEmpty()) {
+                continue;
+            }
             hotkeys.push_back({
                 {"name", entry.name},
                 {"shortcut", entry.def.toString()},
@@ -606,7 +622,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 31> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 32> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
                 "Quick Fullscreen Capture",
@@ -614,6 +630,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 "Toggle Clipboard",
                 "Toggle Search",
                 "Search In Current Folder",
+                "Takeover Win+S Search",
                 "Paste Queue Next",
                 "Toggle Paste Queue Recording",
                 "Paste Queue Auto-Fill Tab",
@@ -697,9 +714,26 @@ void registerConfigHandlers(MessageBridge& bridge) {
                     {"triggerDoubleCtrl", !shortcutStr.empty()},
                 });
             } else if (hotkeyName == "Toggle Screen Annotator") {
+                const bool annotEnabled = ConfigManager::instance().get<bool>("/screenAnnotator/enabled", true);
+                HotkeyManager::instance().setHotkeyArmed(hotkeyName, annotEnabled && !shortcutStr.empty());
                 MessageBridge::instance().pushEvent("screenAnnotator:stateChanged", {
                     {"triggerHotkey", shortcutStr},
                 });
+            } else if (hotkeyName == "Toggle Search") {
+                const HotkeyDef winSDef{ModKey::Win, 'S'};
+                const auto parsedDef = shortcutStr.empty() ? std::optional<HotkeyDef>{} : HotkeyDef::fromString(shortcutStr);
+                const bool isWinS = parsedDef.has_value() && (*parsedDef == winSDef);
+                const bool takeoverWinS = ConfigManager::instance().get<bool>("/search/takeoverWinS", false);
+                if (takeoverWinS && !isWinS) {
+                    const auto curTakeover = HotkeyManager::instance().getHotkeyDef("Takeover Win+S Search");
+                    if (!curTakeover.has_value() || curTakeover->isEmpty()) {
+                        (void)HotkeyManager::instance().rebindHotkey("Takeover Win+S Search", winSDef);
+                    }
+                }
+                MessageBridge::instance().pushEvent("search:settingsChanged", {{"hotkey", shortcutStr}});
+            } else if (hotkeyName == "Takeover Win+S Search" && shortcutStr.empty()) {
+                ConfigManager::instance().set("/search/takeoverWinS", false);
+                MessageBridge::instance().pushEvent("search:settingsChanged", {{"takeoverWinS", false}});
             } else if (hotkeyName == "Toggle Clipboard") {
                 ClipboardHotkeysChangedEvent ev{};
                 ev.hotkey = shortcutStr;
@@ -766,9 +800,27 @@ void registerConfigHandlers(MessageBridge& bridge) {
             };
         }
 
+        // 若用户将 Toggle Search 重绑为 Win+S 且当前独立接管热键 Takeover Win+S Search 正占用 Win+S，
+        // 自动先释放 Takeover Win+S Search 避免自我撞车；重绑或落盘失败时完整回滚。
+        const HotkeyDef kWinSDef{ModKey::Win, 'S'};
+        bool releasedTakeoverWinSForToggleSearch = false;
+        if (name == "Toggle Search" && (*parsed == kWinSDef)) {
+            const auto curTakeover = manager.getHotkeyDef("Takeover Win+S Search");
+            if (curTakeover.has_value() && (*curTakeover == kWinSDef)) {
+                releasedTakeoverWinSForToggleSearch = manager.clearHotkey("Takeover Win+S Search");
+            }
+        }
+        auto restoreTakeoverWinSIfNeeded = [&]() {
+            if (releasedTakeoverWinSForToggleSearch) {
+                (void)manager.rebindHotkey("Takeover Win+S Search", kWinSDef);
+                releasedTakeoverWinSForToggleSearch = false;
+            }
+        };
+
         // 所有热键统一前置执行内部与外部冲突校验并返回结构化 conflictType / conflictWith
         const auto preConflict = manager.checkConflict(*parsed, name);
         if (preConflict.hasConflict) {
+            restoreTakeoverWinSIfNeeded();
             return {
                 {"success", false},
                 {"error", preConflict.conflictWith},
@@ -781,6 +833,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
         }
         if (!manager.rebindHotkey(name, *parsed)) {
             auto conflictInfo = manager.checkConflict(*parsed, name);
+            restoreTakeoverWinSIfNeeded();
             std::string errMsg = conflictInfo.hasConflict && !conflictInfo.conflictWith.empty()
                 ? conflictInfo.conflictWith
                 : UiI18n::trUtf8("快捷键已被其他程序或系统占用", "Shortcut is occupied by another app or the system");
@@ -794,6 +847,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
             const bool rolledBack = previous->def.isEmpty()
                 ? manager.clearHotkey(name)
                 : manager.rebindHotkey(name, previous->def);
+            restoreTakeoverWinSIfNeeded();
             if (!rolledBack) {
                 LOG_ERROR("快捷键持久化失败且运行时回滚失败: name={}", name);
             }
@@ -1316,6 +1370,26 @@ void registerConfigHandlers(MessageBridge& bridge) {
         const auto selected = choosePath(false, true);
         return selected ? json(WinUtils::wstringToUtf8(selected->wstring())) : json(nullptr);
     });
+    bridge.registerAsyncHostHandler("search.browseLocalLaunchTarget", [](const json&) -> json {
+        const bool zh = isUiLanguageChinese();
+        FileDialogRequest req{};
+        req.mode = FileDialogMode::OpenFile;
+        req.title = trWCstrFor(zh, L"选择本地程序、快捷方式或文件", L"Select Local Program, Shortcut, or File");
+        req.dontAddToRecent = true;
+        // 关键：严禁解引用 .lnk，完整保留快捷方式本身的路径与启动参数 (#215 / #342)
+        req.dereferenceLinks = false;
+        req.filters = {
+            {trWCstrFor(zh, L"程序与快捷方式 (*.exe;*.lnk;*.bat;*.cmd;*.url;*.msc)",
+                        L"Programs & Shortcuts (*.exe;*.lnk;*.bat;*.cmd;*.url;*.msc)"),
+             L"*.exe;*.lnk;*.bat;*.cmd;*.url;*.msc"},
+            {trWCstrFor(zh, L"所有文件 (*.*)", L"All Files (*.*)"), L"*.*"},
+        };
+        const auto res = OutOfProcessFileDialog::show(req);
+        if (!res.accepted || res.selectedPath.empty()) {
+            return json(nullptr);
+        }
+        return json(WinUtils::wstringToUtf8(res.selectedPath.wstring()));
+    });
     bridge.registerAsyncHostHandler("capture.openSaveDirectory", [](const json& params) -> json {
         auto trimWs = [](std::string s) {
             while (!s.empty() && static_cast<unsigned char>(s.front()) <= 0x20) {
@@ -1446,6 +1520,17 @@ void registerConfigHandlers(MessageBridge& bridge) {
         state["success"] = saved;
         return state;
     });
+
+    // 注册待办 AI 通用大模型异步解析/拆解 IPC（复用翻译 DPAPI 槽位，零重复配置）
+    tools3000::core::translate::registerTodoAiIpcHandlers(bridge);
 }
 
 }  // namespace tools3000::core::bridge_detail
+
+namespace tools3000::core {
+
+void MessageBridge::broadcastAppearanceChanged(bool notifyWindowKit) {
+    bridge_detail::broadcastAppearanceChangedEvent(notifyWindowKit);
+}
+
+}  // namespace tools3000::core

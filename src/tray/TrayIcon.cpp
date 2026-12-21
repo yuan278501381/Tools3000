@@ -66,9 +66,9 @@ static HICON loadThemeAppropriateIcon(UINT* outIconId = nullptr, HWND hwnd = nul
         hTargetWnd = hwnd;
     }
     if (hTargetWnd && IsWindow(hTargetWnd)) {
-        UINT dpi = GetDpiForWindow(hTargetWnd);
+        UINT dpi = GetDpiForWindow(hTargetWnd); // dpi-ssot: system-icon-metric
         if (dpi == 0 && hwnd && hwnd != hTargetWnd) {
-            dpi = GetDpiForWindow(hwnd);
+            dpi = GetDpiForWindow(hwnd); // dpi-ssot: system-icon-metric
         }
         if (dpi > 0) {
             typedef int(WINAPI* PFN_GetSystemMetricsForDpi)(int, UINT);
@@ -139,7 +139,7 @@ static HICON createBadgedUpdateIcon(HICON baseIcon, HWND hwnd, bool readyToInsta
     HWND hTargetWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (!hTargetWnd || !IsWindow(hTargetWnd)) hTargetWnd = hwnd;
     if (hTargetWnd && IsWindow(hTargetWnd)) {
-        const UINT dpi = GetDpiForWindow(hTargetWnd);
+        const UINT dpi = GetDpiForWindow(hTargetWnd); // dpi-ssot: system-icon-metric
         if (dpi > 0) {
             typedef int(WINAPI* PFN_GetSystemMetricsForDpi)(int, UINT);
             static auto pfnGetMetrics = (PFN_GetSystemMetricsForDpi)GetProcAddress(
@@ -875,6 +875,7 @@ void TrayIcon::showContextMenu(int x, int y) {
     if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
         const HMONITOR mon = resolveMonitorForTrayAnchor(pt);
         const RECT workArea = tools3000::core::dpi::workArea(mon);
+        // dpi-ssot: physical-coord (GPUI tray anchor scale)
         const double scale = static_cast<double>(tools3000::core::dpi::scaleForMonitor(mon));
         HWND invokerDock = WindowFromPoint(pt);
         auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();

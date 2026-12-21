@@ -7,6 +7,12 @@ import { fileURLToPath } from 'node:url';
 import worker, {
   ALLOWED_LANG,
   ALLOWED_OS_LANG,
+  ALLOWED_PREF_SEARCH_HOME,
+  ALLOWED_PREF_CAPTURE_POST,
+  ALLOWED_PREF_WIN_S,
+  ALLOWED_PREF_TRANSLATE_MODE,
+  ALLOWED_PREF_SEARCH_MEM,
+  ALLOWED_PREF_REGION,
   CURRENT_MODULE_CATALOG_REV,
   MODULE_CATALOG,
   FEEDBACK_ASSET_CHUNK_CHARS,
@@ -16,6 +22,7 @@ import worker, {
   extractStatIncrements,
   extractEnvIncrements,
   extractModIncrements,
+  extractPrefIncrements,
   applyStatMutationsInD1,
   resolveTrustedR2PublicOrigin,
   parseDownloadMirrorRequest,
@@ -30,6 +37,12 @@ import worker, {
   verifyFeedbackPow,
   matchesImageMagicBytes,
   redactFeedbackTextServerFallback,
+  FEEDBACK_STATUS_MAX_IDS,
+  FEEDBACK_STATUS_CACHE_TTL_SEC,
+  parseFeedbackStatusIds,
+  summarizeFeedbackReplyBody,
+  pickLatestHumanReply,
+  handleFeedbackStatusGet,
 } from '../src/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -146,6 +159,7 @@ test('sanitizeReleasePayload strips untrusted URLs and path-traversal asset name
   assert.equal(fromSums.gateway, 'tools3000-api');
   assert.ok(fromSums.assets.some((a) => a.name === 'Tools3000-v1.5.8-Setup.exe'));
   assert.ok(fromSums.assets.some((a) => a.name === 'SHA256SUMS.txt'));
+  assert.ok(fromSums.assets.some((a) => a.name === 'SHA256SUMS.txt.sig'));
 });
 
 test('timingSafeEqualStr and stats dashboard rendering behave securely and without emojis', () => {
@@ -1625,7 +1639,7 @@ test('GET /v1/latest dynamically enriches cached release payload when R2_PUBLIC_
 });
 
 test('MODULE_CATALOG v4 isolates granular feature-usage denominators (c>=4), supports cu=1 delta, and renders zero-Emoji section', () => {
-  assert.equal(CURRENT_MODULE_CATALOG_REV, 4);
+  assert.ok(CURRENT_MODULE_CATALOG_REV >= 4);
   const usageCodes = ['use_cap', 'use_rec', 'use_ocr', 'use_tr', 'use_pq', 'use_fm_3p', 'use_draw', 'use_wf'];
   for (const code of usageCodes) {
     assert.ok(MODULE_CATALOG[code], `Missing MODULE_CATALOG entry for ${code}`);
@@ -1713,7 +1727,18 @@ test('parseDownloadMirrorRequest strictly whitelists official release assets and
   assert.equal(sums.isBinary, false);
   assert.equal(sums.contentType, 'text/plain; charset=utf-8');
 
+  const sumsSig = parseDownloadMirrorRequest('/releases/v1.7.13/SHA256SUMS.txt.sig');
+  assert.ok(sumsSig);
+  assert.equal(sumsSig.isBinary, false);
+  assert.equal(sumsSig.contentType, 'text/plain; charset=utf-8');
+  assert.equal(
+    sumsSig.upstreamUrl,
+    'https://github.com/yuan278501381/Tools3000/releases/download/v1.7.13/SHA256SUMS.txt.sig'
+  );
+
   // Strict open-proxy / traversal / foreign-asset rejection
+  assert.equal(parseDownloadMirrorRequest('/releases/v1.7.13/SHA256SUMS.txt.sig2'), null);
+  assert.equal(parseDownloadMirrorRequest('/releases/v1.7.13/Other.sig'), null);
   assert.equal(parseDownloadMirrorRequest('/releases/../v1.7.0/Tools3000-v1.7.0-Setup.exe'), null);
   assert.equal(parseDownloadMirrorRequest('/releases/v1.7.0/../../etc/passwd'), null);
   assert.equal(parseDownloadMirrorRequest('/releases/v1.7.0/OtherApp.exe'), null);
@@ -1833,4 +1858,482 @@ test('GET /v1/public-stats exposes officialLatestVersion from D1 release_cache s
   assert.equal(resp.status, 200);
   const body = await resp.json();
   assert.equal(body.officialLatestVersion, '1.7.0');
+});
+
+test('parseFeedbackStatusIds, summarizeFeedbackReplyBody and pickLatestHumanReply sanitize cleanly', () => {
+  // 1. Strict positive-integer parsing, deduplication, ascending sort, max-20 cap
+  assert.deepEqual(parseFeedbackStatusIds('377, 371, 377, abc, -5, 0, 99999999, 12'), [12, 371, 377]);
+  assert.deepEqual(parseFeedbackStatusIds(''), []);
+  const many = Array.from({ length: 30 }, (_, idx) => String(100 + idx)).join(',');
+  assert.equal(parseFeedbackStatusIds(many).length, FEEDBACK_STATUS_MAX_IDS);
+
+  // 2. Markdown & Emoji sanitization + truncation
+  const summary = summarizeFeedbackReplyBody(
+    '<!-- note -->\n> quoted\n### 已修复\n请升级到 [v1.7.12](https://github.com/yuan278501381/Tools3000/releases) 查看 ![img](https://example.com/a.png)\n```cpp\nint x=1;\n```',
+    120
+  );
+  assert.ok(summary.includes('已修复'));
+  assert.ok(summary.includes('v1.7.12'));
+  assert.equal(summary.includes('https://example.com'), false);
+  assert.equal(summary.includes('<!--'), false);
+  assert.equal(/\p{Extended_Pictographic}/u.test(summary), false);
+
+  // 3. Skip bots, prefer latest maintainer reply over later community +1, fallback to human reply
+  const repliesWithMaintainer = [
+    {
+      user: { login: 'github-actions[bot]', type: 'Bot' },
+      author_association: 'NONE',
+      body: 'Thanks for reporting!',
+      created_at: '2026-12-20T01:00:00Z',
+    },
+    {
+      user: { login: 'yuan278501381', type: 'User' },
+      author_association: 'OWNER',
+      body: '已定位到焦点切换问题，将在 v1.7.12 修复。',
+      created_at: '2026-12-20T02:00:00Z',
+    },
+    {
+      user: { login: 'community-user', type: 'User' },
+      author_association: 'NONE',
+      body: '+1 期待更新',
+      created_at: '2026-12-20T03:00:00Z',
+    },
+  ];
+  const pickedMaintainer = pickLatestHumanReply(repliesWithMaintainer, 'yuan278501381');
+  assert.ok(pickedMaintainer);
+  assert.equal(pickedMaintainer.author, 'yuan278501381');
+  assert.equal(pickedMaintainer.isMaintainer, true);
+  assert.ok(pickedMaintainer.body.includes('v1.7.12'));
+
+  const repliesCommunityOnly = [
+    {
+      user: { login: 'github-actions[bot]', type: 'Bot' },
+      author_association: 'NONE',
+      body: 'Auto triage',
+      created_at: '2026-12-20T01:00:00Z',
+    },
+    {
+      user: { login: 'helper-dev', type: 'User' },
+      author_association: 'NONE',
+      body: '临时可以用 Alt+Esc 绕过',
+      created_at: '2026-12-20T02:00:00Z',
+    },
+  ];
+  const pickedHuman = pickLatestHumanReply(repliesCommunityOnly, 'yuan278501381');
+  assert.ok(pickedHuman);
+  assert.equal(pickedHuman.author, 'helper-dev');
+  assert.equal(pickedHuman.isMaintainer, false);
+
+  const botOnly = pickLatestHumanReply([repliesCommunityOnly[0]], 'yuan278501381');
+  assert.equal(botOnly, null);
+});
+
+test('GET /v1/feedback/status aggregates public issue states, skips PRs/404, fetches last comment page, and enforces Zero-PII', async () => {
+  const seenUrls = [];
+  const fakeFetch = async (url, init) => {
+    seenUrls.push({ url, auth: init?.headers?.Authorization || '' });
+    if (url.endsWith('/issues/375')) {
+      return new Response(JSON.stringify({
+        number: 375,
+        state: 'closed',
+        state_reason: 'completed',
+        title: '[Bug] 截图工具栏圆角异常',
+        html_url: 'https://github.com/yuan278501381/Tools3000/issues/375',
+        labels: [{ name: 'via-in-app' }, { name: 'bug' }],
+        comments: 35,
+        updated_at: '2026-12-20T08:00:00Z',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/issues/375/comments?per_page=30&page=2')) {
+      return new Response(JSON.stringify([
+        {
+          user: { login: 'yuan278501381', type: 'User' },
+          author_association: 'OWNER',
+          body: '已在 v1.7.12 修复并发布。',
+          created_at: '2026-12-20T07:55:00Z',
+        },
+      ]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/issues/371')) {
+      // Pull request should be excluded silently
+      return new Response(JSON.stringify({
+        number: 371,
+        state: 'closed',
+        title: 'PR should not appear',
+        pull_request: { url: 'https://api.github.com/repos/yuan278501381/Tools3000/pulls/371' },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/issues/9999')) {
+      return new Response('Not Found', { status: 404 });
+    }
+    return new Response('Unexpected', { status: 500 });
+  };
+
+  const req = new Request('https://api.tools3000.org/v1/feedback/status?ids=9999,375,371,375');
+  const resp = await handleFeedbackStatusGet(
+    req,
+    new URL(req.url),
+    { FEEDBACK_GITHUB_TOKEN: 'ghp_test_token' },
+    { waitUntil() {} },
+    fakeFetch
+  );
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get('x-tools3000-zero-pii'), 'true');
+  assert.equal(resp.headers.get('cache-control'), `public, max-age=${FEEDBACK_STATUS_CACHE_TTL_SEC}`);
+
+  const json = await resp.json();
+  assert.equal(json.ok, true);
+  assert.deepEqual(Object.keys(json.items), ['375']);
+  assert.equal(json.items['375'].state, 'closed');
+  assert.equal(json.items['375'].stateReason, 'completed');
+  assert.equal(json.items['375'].commentsCount, 35);
+  assert.equal(json.items['375'].latestReplyAuthor, 'yuan278501381');
+  assert.equal(json.items['375'].latestReplyIsMaintainer, true);
+  assert.ok(json.items['375'].latestReplyBody.includes('v1.7.12'));
+  assert.ok(seenUrls.some((c) => c.url.includes('/issues/375/comments?per_page=30&page=2') && c.auth === 'Bearer ghp_test_token'));
+
+  // Invalid ids -> 400
+  const badReq = new Request('https://api.tools3000.org/v1/feedback/status?ids=invalid,0,-1');
+  const badResp = await handleFeedbackStatusGet(badReq, new URL(badReq.url), {}, { waitUntil() {} }, fakeFetch);
+  assert.equal(badResp.status, 400);
+
+  // Upstream all rate-limited -> 503
+  const rlReq = new Request('https://api.tools3000.org/v1/feedback/status?ids=375');
+  const rlResp = await handleFeedbackStatusGet(
+    rlReq,
+    new URL(rlReq.url),
+    {},
+    { waitUntil() {} },
+    async () => new Response('rate limit', { status: 403 })
+  );
+  assert.equal(rlResp.status, 503);
+  const rlBody = await rlResp.json();
+  assert.equal(rlBody.error, 'github_upstream_rate_limited');
+
+  // Route method guard: POST /v1/feedback/status -> 405
+  const postResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback/status?ids=375', { method: 'POST' }),
+    {},
+    { waitUntil() {} }
+  );
+  assert.equal(postResp.status, 405);
+});
+
+test('MODULE_CATALOG v5 adds 9 granular feature-usage codes (c>=5), expands MAX_MODULES_PER_REQUEST, supports cu=1 delta, and isolates denominators', () => {
+  assert.equal(CURRENT_MODULE_CATALOG_REV, 5);
+  const v5Expected = {
+    use_pin:       { zh: '桌面贴图 (F3)', en: 'Desktop Pin (F3)' },
+    use_scroll:    { zh: '长截图与全向拼接', en: 'Scrolling & 2D Pan Capture' },
+    use_collage:   { zh: '多图拼图工作台', en: 'Collage Workbench' },
+    use_sch_ft:    { zh: '正文全文检索 (content:)', en: 'Full-Text Content Search' },
+    use_sch_pin:   { zh: '搜索快捷启动固定项', en: 'Search Quick-Launch Pins' },
+    use_hc:        { zh: '屏幕触发角与贴边', en: 'Hot Corners & Edges' },
+    use_tr_win:    { zh: '独立多引擎翻译工作台', en: 'Standalone Multi-Engine Translator' },
+    use_cli_mcp:   { zh: '外部 CLI 与 AI MCP 管道', en: 'External CLI & AI MCP Pipe' },
+    use_clp_trash: { zh: '剪贴板回收站还原', en: 'Clipboard Trash Restore' },
+  };
+  const v5Codes = Object.keys(v5Expected);
+  assert.equal(v5Codes.length, 9);
+  assert.equal(Object.keys(MODULE_CATALOG).length, 40);
+  for (const [code, labels] of Object.entries(v5Expected)) {
+    const meta = MODULE_CATALOG[code];
+    assert.ok(meta, `Missing MODULE_CATALOG entry for ${code}`);
+    assert.equal(meta.since, 5);
+    assert.equal(meta.kind, 'usage');
+    assert.equal(meta.zh, labels.zh);
+    assert.equal(meta.en, labels.en);
+  }
+
+  const now = new Date('2026-12-21T08:00:00Z');
+
+  // 1. Regular monthly c=5 report accepts all 40 catalog modules without truncation (MAX_MODULES_PER_REQUEST=64)
+  const allCatalogCodes = Object.keys(MODULE_CATALOG);
+  const fullKeys = extractModIncrements(
+    new URLSearchParams(`f=${allCatalogCodes.join(',')},bogus_v5&ocr=winml_gpu&idx=500k_2m&c=5`),
+    now
+  );
+  assert.ok(fullKeys.includes('mod_sample:2026-12'));
+  assert.ok(fullKeys.includes('mod_cat:2026-12:5'));
+  assert.ok(fullKeys.includes('ocr:2026-12:winml_gpu'));
+  assert.ok(fullKeys.includes('idx:2026-12:500k_2m'));
+  assert.equal(fullKeys.includes('mod:2026-12:bogus_v5'), false);
+  for (const code of allCatalogCodes) {
+    assert.ok(fullKeys.includes(`mod:2026-12:${code}`), `Expected mod bucket for ${code}`);
+  }
+
+  // 2. Older c=4 declaration drops since=5 entries to preserve strict denominator alignment
+  const legacyC4Keys = extractModIncrements(
+    new URLSearchParams('f=cap,use_cap,use_pin,use_scroll,use_clp_trash&ocr=none&idx=off&c=4'),
+    now
+  );
+  assert.ok(legacyC4Keys.includes('mod:2026-12:cap'));
+  assert.ok(legacyC4Keys.includes('mod:2026-12:use_cap'));
+  assert.equal(legacyC4Keys.includes('mod:2026-12:use_pin'), false);
+  assert.equal(legacyC4Keys.includes('mod:2026-12:use_scroll'), false);
+  assert.equal(legacyC4Keys.includes('mod:2026-12:use_clp_trash'), false);
+
+  // 3. Same-month catalog upgrade delta (c=5&cu=1) increments ONLY mod_cat:5 and since===5 items
+  const deltaKeys = extractModIncrements(
+    new URLSearchParams('f=cap,wm_sz,td,use_cap,use_wf,use_pin,use_sch_ft,use_cli_mcp,use_clp_trash,use_pin&ocr=winml_gpu&idx=gt2m&c=5&cu=1'),
+    now
+  );
+  assert.deepEqual(deltaKeys, [
+    'mod_cat:2026-12:5',
+    'mod:2026-12:use_pin',
+    'mod:2026-12:use_sch_ft',
+    'mod:2026-12:use_cli_mcp',
+    'mod:2026-12:use_clp_trash',
+  ]);
+
+  // 4. Aggregation isolates c>=4 (50) and c>=5 (20) denominators cleanly without cross-version dilution
+  const stats = aggregateStatsRows([
+    { bucket_key: 'mod_sample:2026-12', count: 100 },
+    { bucket_key: 'mod_cat:2026-12:3', count: 50 },
+    { bucket_key: 'mod_cat:2026-12:4', count: 30 },
+    { bucket_key: 'mod_cat:2026-12:5', count: 20 },
+    { bucket_key: 'mod:2026-12:cap', count: 90 },
+    { bucket_key: 'mod:2026-12:use_cap', count: 40 },
+    { bucket_key: 'mod:2026-12:use_pin', count: 15 },
+    { bucket_key: 'mod:2026-12:use_cli_mcp', count: 5 },
+  ], now);
+
+  const capRow = stats.insights.modules.find((m) => m.label === 'cap');
+  const useCapRow = stats.insights.modules.find((m) => m.label === 'use_cap');
+  const usePinRow = stats.insights.modules.find((m) => m.label === 'use_pin');
+  const useCliRow = stats.insights.modules.find((m) => m.label === 'use_cli_mcp');
+  assert.equal(capRow.eligibleSamples, 100);
+  assert.equal(useCapRow.eligibleSamples, 50);
+  assert.equal(usePinRow.eligibleSamples, 20);
+  assert.equal(usePinRow.since, 5);
+  assert.equal(usePinRow.kind, 'usage');
+  assert.equal(useCliRow.eligibleSamples, 20);
+  assert.equal(stats.moduleMeta.use_clp_trash.eligibleSamples, 20);
+  assert.equal(stats.moduleMeta.use_clp_trash.since, 5);
+  assert.equal(stats.moduleMeta.use_clp_trash.kind, 'usage');
+
+  // 5. Private /stats dashboard renders independent c>=4 and c>=5 denominators with zero Unicode Emoji
+  const html = renderDashboardHtml(stats);
+  assert.ok(html.includes('c>=4 基数: 50 台'));
+  assert.ok(html.includes('c>=5 基数: 20 台'));
+  assert.ok(html.includes('40/50 (80.0%)'));
+  assert.ok(html.includes('15/20 (75.0%)'));
+  assert.ok(html.includes('5/20 (25.0%)'));
+  assert.ok(html.includes('0/20 (0.0%)'));
+  assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
+});
+
+test('Slot 4 (/v1/pref) enforces strict whitelists, ignores cross-slot fields, writes D1, and aggregates into /v1/public-stats', async () => {
+  // 1. Whitelist contract exact verification
+  assert.deepEqual([...ALLOWED_PREF_SEARCH_HOME], ['files', 'launcher']);
+  assert.deepEqual([...ALLOWED_PREF_CAPTURE_POST], ['toolbar', 'pin', 'copy']);
+  assert.deepEqual([...ALLOWED_PREF_WIN_S], ['0', '1']);
+  assert.deepEqual([...ALLOWED_PREF_TRANSLATE_MODE], ['free', 'byok', 'local']);
+  assert.deepEqual([...ALLOWED_PREF_SEARCH_MEM], ['full', 'trim', 'stop']);
+  assert.deepEqual([...ALLOWED_PREF_REGION], [
+    'cn', 'us', 'tw', 'hk', 'jp', 'kr', 'de', 'fr', 'gb', 'ru',
+    'br', 'es', 'it', 'pl', 'tr', 'vn', 'id', 'in', 'ca', 'au', 'other',
+  ]);
+  assert.equal(ALLOWED_PREF_REGION.size, 21);
+
+  const now = new Date('2026-12-21T09:00:00Z');
+
+  // 2. Empty, invalid, or cross-slot-only probes -> zero D1 writes
+  assert.deepEqual(extractPrefIncrements(new URLSearchParams(''), now), []);
+  assert.deepEqual(
+    extractPrefIncrements(
+      new URLSearchParams('v=1.7.15&a=x64&o=w11&l=zh&ol=zh&p=setup&f=cap&ocr=winml_gpu&idx=lt500k&s=ssd&m=2&dpi=100&ram=32&th=dark&adm=1'),
+      now
+    ),
+    []
+  );
+  assert.deepEqual(
+    extractPrefIncrements(
+      new URLSearchParams('sh=home&cp=save&sw=yes&tm=openai&sm=aggressive&rg=mars'),
+      now
+    ),
+    []
+  );
+
+  // 3. Full valid 6-field payload with mixed case + cross-slot fields -> decomposed single-dimension buckets
+  const fullKeys = extractPrefIncrements(
+    new URLSearchParams('sh=LAUNCHER&cp=Pin&sw=1&tm=Local&sm=Trim&rg=CN&v=1.7.15&a=x64&o=w11&l=zh&ol=zh&p=setup&f=cap&ocr=winml_gpu&idx=lt500k&s=ssd&m=2&dpi=100&ram=32&th=dark&adm=1'),
+    now
+  );
+  assert.deepEqual(fullKeys, [
+    'pref_sample:2026-12',
+    'pref_sh:2026-12:launcher',
+    'pref_cp:2026-12:pin',
+    'pref_sw:2026-12:1',
+    'pref_tm:2026-12:local',
+    'pref_sm:2026-12:trim',
+    'pref_rg:2026-12:cn',
+  ]);
+
+  // 4. Partial valid payload (at least 1 valid dimension) is accepted; unknown sibling values silently dropped
+  assert.deepEqual(
+    extractPrefIncrements(new URLSearchParams('sh=files&cp=bogus&rg=invalid'), now),
+    ['pref_sample:2026-12', 'pref_sh:2026-12:files']
+  );
+  for (const rg of ALLOWED_PREF_REGION) {
+    assert.deepEqual(
+      extractPrefIncrements(new URLSearchParams(`rg=${rg}`), now),
+      ['pref_sample:2026-12', `pref_rg:2026-12:${rg}`]
+    );
+  }
+
+  // 5. End-to-end GET /v1/pref writes to D1 and returns standard zero-PII JSON
+  const recordedKeys = [];
+  const mockWriteDb = {
+    prepare() {
+      return { bind(key) { return key; } };
+    },
+    async batch(keys) {
+      recordedKeys.push(...keys);
+    },
+  };
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+
+  const prefResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&sw=0&tm=byok&sm=full&rg=de&v=1.7.15&s=ssd'),
+    { STATS_DB: mockWriteDb },
+    ctx
+  );
+  assert.equal(prefResp.status, 200);
+  assert.equal(prefResp.headers.get('x-tools3000-zero-pii'), 'true');
+  assert.match(prefResp.headers.get('x-tools3000-utc-buckets') || '', /^\d{4}-\d{2}-\d{2},\d{4}-W\d{2},\d{4}-\d{2}$/);
+  const prefJson = await prefResp.json();
+  assert.equal(prefJson.ok, true);
+  assert.equal(prefJson.slot, 'pref');
+  assert.equal(prefJson.zero_pii, true);
+  assert.match(prefJson.utc_month, /^\d{4}-\d{2}$/);
+
+  // Invalid / empty GET /v1/pref responds cleanly 200 with zero D1 writes
+  const countBeforeEmpty = recordedKeys.length;
+  const emptyPrefResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/pref?sh=bad&v=1.7.15'),
+    { STATS_DB: mockWriteDb },
+    ctx
+  );
+  assert.equal(emptyPrefResp.status, 200);
+
+  await Promise.all(pending);
+  assert.equal(recordedKeys.length, 7);
+  assert.ok(countBeforeEmpty <= recordedKeys.length);
+  assert.ok(recordedKeys.some((k) => k.startsWith('pref_sample:')));
+  assert.ok(recordedKeys.some((k) => k.endsWith(':files') && k.startsWith('pref_sh:')));
+  assert.ok(recordedKeys.some((k) => k.endsWith(':toolbar') && k.startsWith('pref_cp:')));
+  assert.ok(recordedKeys.some((k) => k.endsWith(':0') && k.startsWith('pref_sw:')));
+  assert.ok(recordedKeys.some((k) => k.endsWith(':byok') && k.startsWith('pref_tm:')));
+  assert.ok(recordedKeys.some((k) => k.endsWith(':full') && k.startsWith('pref_sm:')));
+  assert.ok(recordedKeys.some((k) => k.endsWith(':de') && k.startsWith('pref_rg:')));
+  // Ensure no cross-slot keys leaked
+  assert.equal(recordedKeys.some((k) => k.startsWith('ver:') || k.startsWith('disk:')), false);
+
+  // Method & host guards
+  const postPrefResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/pref?sh=files', { method: 'POST' }),
+    {},
+    { waitUntil() {} }
+  );
+  assert.equal(postPrefResp.status, 405);
+  const dlPrefResp = await worker.fetch(
+    new Request('https://dl.tools3000.org/v1/pref?sh=files'),
+    {},
+    { waitUntil() {} }
+  );
+  assert.equal(dlPrefResp.status, 404);
+
+  // 6. Aggregation into /v1/public-stats & private /stats HTML
+  const curMonth = getUtcCalendarBuckets(new Date()).month;
+  const aggMockDb = {
+    prepare(sql) {
+      return {
+        async all() {
+          return {
+            results: [
+              { bucket_key: `pref_sample:${curMonth}`, count: 60 },
+              { bucket_key: `pref_sh:${curMonth}:files`, count: 42 },
+              { bucket_key: `pref_sh:${curMonth}:launcher`, count: 18 },
+              { bucket_key: `pref_cp:${curMonth}:toolbar`, count: 36 },
+              { bucket_key: `pref_cp:${curMonth}:pin`, count: 15 },
+              { bucket_key: `pref_cp:${curMonth}:copy`, count: 9 },
+              { bucket_key: `pref_sw:${curMonth}:1`, count: 24 },
+              { bucket_key: `pref_sw:${curMonth}:0`, count: 36 },
+              { bucket_key: `pref_tm:${curMonth}:free`, count: 45 },
+              { bucket_key: `pref_tm:${curMonth}:byok`, count: 10 },
+              { bucket_key: `pref_tm:${curMonth}:local`, count: 5 },
+              { bucket_key: `pref_sm:${curMonth}:trim`, count: 39 },
+              { bucket_key: `pref_sm:${curMonth}:full`, count: 15 },
+              { bucket_key: `pref_sm:${curMonth}:stop`, count: 6 },
+              { bucket_key: `pref_rg:${curMonth}:cn`, count: 30 },
+              { bucket_key: `pref_rg:${curMonth}:us`, count: 12 },
+              { bucket_key: `pref_rg:${curMonth}:de`, count: 6 },
+              { bucket_key: `pref_rg:${curMonth}:other`, count: 12 },
+            ],
+          };
+        },
+        bind() {
+          return {
+            async first() {
+              if (sql.includes('FROM release_cache')) {
+                return { payload: JSON.stringify({ tag_name: 'v1.7.15' }) };
+              }
+              return null;
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const publicResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/public-stats'),
+    { STATS_DB: aggMockDb },
+    { waitUntil() {} }
+  );
+  assert.equal(publicResp.status, 200);
+  const publicData = await publicResp.json();
+  assert.equal(publicData.insights.prefSamplesThisMonth, 60);
+  assert.equal(publicData.insights.pref.sample, 60);
+  assert.deepEqual(publicData.insights.pref.searchHome, [
+    { label: 'files', count: 42 },
+    { label: 'launcher', count: 18 },
+  ]);
+  assert.deepEqual(publicData.insights.pref.capturePost, [
+    { label: 'toolbar', count: 36 },
+    { label: 'pin', count: 15 },
+    { label: 'copy', count: 9 },
+  ]);
+  assert.deepEqual(publicData.insights.pref.takeoverWinS, [
+    { label: '0', count: 36 },
+    { label: '1', count: 24 },
+  ]);
+  assert.deepEqual(publicData.insights.pref.translateMode, [
+    { label: 'free', count: 45 },
+    { label: 'byok', count: 10 },
+    { label: 'local', count: 5 },
+  ]);
+  assert.deepEqual(publicData.insights.pref.searchMem, [
+    { label: 'trim', count: 39 },
+    { label: 'full', count: 15 },
+    { label: 'stop', count: 6 },
+  ]);
+  assert.deepEqual(publicData.insights.pref.region, [
+    { label: 'cn', count: 30 },
+    { label: 'other', count: 12 },
+    { label: 'us', count: 12 },
+    { label: 'de', count: 6 },
+  ]);
+
+  const dashHtml = renderDashboardHtml(publicData);
+  assert.ok(dashHtml.includes('四槽物理脱钩'));
+  assert.ok(dashHtml.includes('偏好样本 60'));
+  assert.ok(dashHtml.includes('文件搜索视图 (files)'));
+  assert.ok(dashHtml.includes('直接贴图到桌面 (pin)'));
+  assert.ok(dashHtml.includes('本地离线 Ollama (local)'));
+  assert.ok(dashHtml.includes('闲置自动收缩工作集 (trim)'));
+  assert.ok(dashHtml.includes('中国大陆 (cn)'));
+  assert.equal(dashHtml.includes('NaN'), false);
+  assert.equal(/\p{Extended_Pictographic}/u.test(dashHtml), false);
 });

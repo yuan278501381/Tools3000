@@ -578,7 +578,8 @@ bool HotkeyManager::bindEntryOsHotkeyLocked(
          FullscreenSuspendScope::None);
     const bool forceHookForSpace = isSystemReservedSpaceHotkey(def);
     const bool forceHookForSide = def.hasSideConstraint();
-    if ((preferHook || forceHookForSpace || forceHookForSide) && !def.isDoubleTap()) {
+    const bool forceHookForWin = (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
+    if ((preferHook || forceHookForSpace || forceHookForSide || forceHookForWin) && !def.isDoubleTap()) {
         KeyboardHook::instance().registerHookHotkey(id, def, name, callback, false, allowDuringFullscreen);
         KeyboardHook::instance().install();
         outUseHook = true;
@@ -700,6 +701,8 @@ const std::vector<std::string>& HotkeyManager::captureFamilyHotkeyNames() {
         "Repeat Last Capture",
         "Quick Fullscreen Capture",
         "Quick Window Capture",
+        "Quick Pin Capture",
+        "Quick Copy Capture",
         "Delayed Capture",
         "OCR",
         "Pin Paste",
@@ -1575,7 +1578,8 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
     }
 
     if (m_paused.load(std::memory_order_relaxed)) {
-        bool canReg = (preferHook || isSystemReservedSpaceHotkey(def) || def.hasSideConstraint()) && !def.isDoubleTap();
+        const bool forceHookForWin = (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
+        bool canReg = (preferHook || isSystemReservedSpaceHotkey(def) || def.hasSideConstraint() || forceHookForWin) && !def.isDoubleTap();
         if (!canReg && !def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, id, mods, def.virtualKey) != FALSE) {
@@ -1746,7 +1750,8 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     }
 
     if (m_paused.load(std::memory_order_relaxed)) {
-        bool canReg = (it->second.preferHook || isSystemReservedSpaceHotkey(newDef) || newDef.hasSideConstraint()) && !newDef.isDoubleTap();
+        const bool forceHookForWin = (static_cast<UINT>(newDef.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
+        bool canReg = (it->second.preferHook || isSystemReservedSpaceHotkey(newDef) || newDef.hasSideConstraint() || forceHookForWin) && !newDef.isDoubleTap();
         if (!canReg && !newDef.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(newDef.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, it->second.id, mods, newDef.virtualKey) != FALSE) {

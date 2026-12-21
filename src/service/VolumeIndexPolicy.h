@@ -19,6 +19,8 @@
 #include <windows.h>
 #include <dbt.h>
 
+#include "../common/VolumeMountPolicy.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -30,9 +32,11 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace tools3000::service::volume_policy {
@@ -78,24 +82,31 @@ enum class DeviceRemovalAction : uint8_t {
     return drives;
 }
 
-/// 线程安全的每卷 DBT_DEVTYP_HANDLE 通知注册表（同时兼容 SCM 服务与便携隐藏窗口模式）
+/// 线程安全的每卷 DBT_DEVTYP_HANDLE 通知注册表（同时兼容 SCM 服务与便携隐藏窗口模式，支持盘符卷与无盘符目录挂载卷）
 class VolumeNotifyRegistry {
 public:
     struct Entry {
+        std::string volumeKey;
         char drive = 0;
         HDEVNOTIFY hNotify = nullptr;
         HANDLE hVolume = INVALID_HANDLE_VALUE;
     };
 
-    /// 为打开的卷句柄注册 DBT_DEVTYP_HANDLE 移除通知（锁外调用 Win32 注销，杜绝死锁）
-    HDEVNOTIFY registerVolumeHandle(HANDLE recipient, DWORD flags, char driveLetter, HANDLE hVolume) noexcept {
+    /// 按统一 volumeKey（盘符如 "D" 或目录挂载卷键）注册 DBT_DEVTYP_HANDLE 移除通知
+    HDEVNOTIFY registerVolumeHandleKey(
+        HANDLE recipient,
+        DWORD flags,
+        std::string_view volumeKey,
+        HANDLE hVolume,
+        char driveLetter = 0) noexcept {
         if (!recipient || hVolume == INVALID_HANDLE_VALUE || hVolume == nullptr) {
             return nullptr;
         }
-        const char upper = toUpperDrive(driveLetter);
-        if (upper == 0) {
+        const std::string key = normalizeKey(volumeKey, driveLetter);
+        if (key.empty()) {
             return nullptr;
         }
+        const char upper = (key.size() == 1) ? toUpperDrive(key[0]) : toUpperDrive(driveLetter);
 
         DEV_BROADCAST_HANDLE dbi{};
         dbi.dbch_size = sizeof(dbi);
@@ -110,14 +121,14 @@ public:
         HDEVNOTIFY oldNotify = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            auto it = m_activeByDrive.find(upper);
-            if (it != m_activeByDrive.end()) {
+            auto it = m_activeByKey.find(key);
+            if (it != m_activeByKey.end()) {
                 oldNotify = it->second.hNotify;
-                it->second = Entry{upper, newNotify, hVolume};
+                it->second = Entry{key, upper, newNotify, hVolume};
             } else {
-                m_activeByDrive.emplace(upper, Entry{upper, newNotify, hVolume});
+                m_activeByKey.emplace(key, Entry{key, upper, newNotify, hVolume});
             }
-            m_recentlyReleased.erase(upper);
+            m_recentlyReleased.erase(key);
         }
 
         if (oldNotify) {
@@ -126,20 +137,27 @@ public:
         return newNotify;
     }
 
-    /// 收到 DBT_DEVICEQUERYREMOVE 时立刻注销该卷通知，同时短期保留反查映射供
-    /// DBT_DEVICEQUERYREMOVEFAILED / DBT_DEVICEREMOVECOMPLETE 解析盘符
-    bool unregisterDriveForQueryRemove(char driveLetter) noexcept {
+    /// 为打开的卷句柄注册 DBT_DEVTYP_HANDLE 移除通知（锁外调用 Win32 注销，杜绝死锁）
+    HDEVNOTIFY registerVolumeHandle(HANDLE recipient, DWORD flags, char driveLetter, HANDLE hVolume) noexcept {
         const char upper = toUpperDrive(driveLetter);
-        if (upper == 0) return false;
+        if (upper == 0) return nullptr;
+        return registerVolumeHandleKey(recipient, flags, std::string_view(&upper, 1), hVolume, upper);
+    }
+
+    /// 收到 DBT_DEVICEQUERYREMOVE 时立刻注销该卷通知，同时短期保留反查映射供
+    /// DBT_DEVICEQUERYREMOVEFAILED / DBT_DEVICEREMOVECOMPLETE 解析目标卷键
+    bool unregisterVolumeKeyForQueryRemove(std::string_view volumeKey) noexcept {
+        const std::string key = normalizeKey(volumeKey, 0);
+        if (key.empty()) return false;
 
         HDEVNOTIFY toUnregister = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            auto it = m_activeByDrive.find(upper);
-            if (it != m_activeByDrive.end()) {
+            auto it = m_activeByKey.find(key);
+            if (it != m_activeByKey.end()) {
                 toUnregister = it->second.hNotify;
-                m_recentlyReleased[upper] = it->second;
-                m_activeByDrive.erase(it);
+                m_recentlyReleased[key] = it->second;
+                m_activeByKey.erase(it);
             }
         }
         if (toUnregister) {
@@ -149,26 +167,38 @@ public:
         return false;
     }
 
-    /// 彻底注销指定盘符的通知并清理所有反查状态（卸载卷 / 排除索引时调用）
-    bool unregisterDrive(char driveLetter) noexcept {
+    bool unregisterDriveForQueryRemove(char driveLetter) noexcept {
         const char upper = toUpperDrive(driveLetter);
         if (upper == 0) return false;
+        return unregisterVolumeKeyForQueryRemove(std::string_view(&upper, 1));
+    }
+
+    /// 彻底注销指定卷键的通知并清理所有反查状态（卸载卷 / 排除索引时调用）
+    bool unregisterVolumeKey(std::string_view volumeKey) noexcept {
+        const std::string key = normalizeKey(volumeKey, 0);
+        if (key.empty()) return false;
 
         HDEVNOTIFY toUnregister = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            auto it = m_activeByDrive.find(upper);
-            if (it != m_activeByDrive.end()) {
+            auto it = m_activeByKey.find(key);
+            if (it != m_activeByKey.end()) {
                 toUnregister = it->second.hNotify;
-                m_activeByDrive.erase(it);
+                m_activeByKey.erase(it);
             }
-            m_recentlyReleased.erase(upper);
+            m_recentlyReleased.erase(key);
         }
         if (toUnregister) {
             UnregisterDeviceNotification(toUnregister);
             return true;
         }
         return false;
+    }
+
+    bool unregisterDrive(char driveLetter) noexcept {
+        const char upper = toUpperDrive(driveLetter);
+        if (upper == 0) return false;
+        return unregisterVolumeKey(std::string_view(&upper, 1));
     }
 
     /// 停服时批量注销所有已注册的卷设备通知
@@ -176,14 +206,14 @@ public:
         std::vector<HDEVNOTIFY> handles;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            handles.reserve(m_activeByDrive.size());
-            for (const auto& [drive, entry] : m_activeByDrive) {
-                (void)drive;
+            handles.reserve(m_activeByKey.size());
+            for (const auto& [key, entry] : m_activeByKey) {
+                (void)key;
                 if (entry.hNotify) {
                     handles.push_back(entry.hNotify);
                 }
             }
-            m_activeByDrive.clear();
+            m_activeByKey.clear();
             m_recentlyReleased.clear();
         }
         for (HDEVNOTIFY h : handles) {
@@ -191,8 +221,8 @@ public:
         }
     }
 
-    /// 从 DEV_BROADCAST_HDR（支持 DBT_DEVTYP_HANDLE 与 DBT_DEVTYP_VOLUME）解析目标盘符列表
-    [[nodiscard]] std::vector<char> resolveDrivesFromBroadcast(const DEV_BROADCAST_HDR* hdr) const {
+    /// 从 DEV_BROADCAST_HDR 解析目标卷键列表（兼容盘符卷 "D" 与无盘符目录挂载卷键）
+    [[nodiscard]] std::vector<std::string> resolveVolumeKeysFromBroadcast(const DEV_BROADCAST_HDR* hdr) const {
         if (!hdr || hdr->dbch_size < sizeof(DEV_BROADCAST_HDR)) {
             return {};
         }
@@ -201,26 +231,26 @@ public:
             const auto* handleEv = reinterpret_cast<const DEV_BROADCAST_HANDLE*>(hdr);
             std::lock_guard<std::mutex> lock(m_mutex);
             if (handleEv->dbch_hdevnotify != nullptr) {
-                for (const auto& [drive, entry] : m_activeByDrive) {
+                for (const auto& [key, entry] : m_activeByKey) {
                     if (entry.hNotify == handleEv->dbch_hdevnotify) {
-                        return {drive};
+                        return {key};
                     }
                 }
-                for (const auto& [drive, entry] : m_recentlyReleased) {
+                for (const auto& [key, entry] : m_recentlyReleased) {
                     if (entry.hNotify == handleEv->dbch_hdevnotify) {
-                        return {drive};
+                        return {key};
                     }
                 }
             }
             if (handleEv->dbch_handle != nullptr && handleEv->dbch_handle != INVALID_HANDLE_VALUE) {
-                for (const auto& [drive, entry] : m_activeByDrive) {
+                for (const auto& [key, entry] : m_activeByKey) {
                     if (entry.hVolume == handleEv->dbch_handle) {
-                        return {drive};
+                        return {key};
                     }
                 }
-                for (const auto& [drive, entry] : m_recentlyReleased) {
+                for (const auto& [key, entry] : m_recentlyReleased) {
                     if (entry.hVolume == handleEv->dbch_handle) {
-                        return {drive};
+                        return {key};
                     }
                 }
             }
@@ -229,39 +259,72 @@ public:
         if (hdr->dbch_devicetype == DBT_DEVTYP_VOLUME &&
             hdr->dbch_size >= sizeof(DEV_BROADCAST_VOLUME)) {
             const auto* volEv = reinterpret_cast<const DEV_BROADCAST_VOLUME*>(hdr);
-            return extractDrivesFromUnitMask(volEv->dbcv_unitmask);
+            std::vector<std::string> out;
+            for (char d : extractDrivesFromUnitMask(volEv->dbcv_unitmask)) {
+                out.emplace_back(1, d);
+            }
+            return out;
         }
         return {};
     }
 
+    /// 从 DEV_BROADCAST_HDR（支持 DBT_DEVTYP_HANDLE 与 DBT_DEVTYP_VOLUME）解析目标盘符列表
+    [[nodiscard]] std::vector<char> resolveDrivesFromBroadcast(const DEV_BROADCAST_HDR* hdr) const {
+        std::vector<char> drives;
+        for (const auto& k : resolveVolumeKeysFromBroadcast(hdr)) {
+            if (k.size() == 1) {
+                const char up = toUpperDrive(k[0]);
+                if (up != 0) drives.push_back(up);
+            }
+        }
+        return drives;
+    }
+
     [[nodiscard]] size_t activeCount() const noexcept {
         std::lock_guard<std::mutex> lock(m_mutex);
-        return m_activeByDrive.size();
+        return m_activeByKey.size();
     }
 
     // 仅供纯内存单元测试注入映射（不触发真实 Win32 PnP API）
     void trackMappingForTest(char driveLetter, HDEVNOTIFY fakeNotify, HANDLE fakeVolume) {
         const char upper = toUpperDrive(driveLetter);
         if (upper == 0) return;
+        trackKeyMappingForTest(std::string(1, upper), fakeNotify, fakeVolume, upper);
+    }
+
+    void trackKeyMappingForTest(
+        std::string_view volumeKey,
+        HDEVNOTIFY fakeNotify,
+        HANDLE fakeVolume,
+        char driveLetter = 0) {
+        const std::string key = normalizeKey(volumeKey, driveLetter);
+        if (key.empty()) return;
+        const char upper = (key.size() == 1) ? toUpperDrive(key[0]) : toUpperDrive(driveLetter);
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_activeByDrive[upper] = Entry{upper, fakeNotify, fakeVolume};
-        m_recentlyReleased.erase(upper);
+        m_activeByKey[key] = Entry{key, upper, fakeNotify, fakeVolume};
+        m_recentlyReleased.erase(key);
     }
 
     void markReleasedForQueryRemoveForTest(char driveLetter) {
         const char upper = toUpperDrive(driveLetter);
         if (upper == 0) return;
+        markKeyReleasedForQueryRemoveForTest(std::string_view(&upper, 1));
+    }
+
+    void markKeyReleasedForQueryRemoveForTest(std::string_view volumeKey) {
+        const std::string key = normalizeKey(volumeKey, 0);
+        if (key.empty()) return;
         std::lock_guard<std::mutex> lock(m_mutex);
-        auto it = m_activeByDrive.find(upper);
-        if (it != m_activeByDrive.end()) {
-            m_recentlyReleased[upper] = it->second;
-            m_activeByDrive.erase(it);
+        auto it = m_activeByKey.find(key);
+        if (it != m_activeByKey.end()) {
+            m_recentlyReleased[key] = it->second;
+            m_activeByKey.erase(it);
         }
     }
 
     void clearForTest() noexcept {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_activeByDrive.clear();
+        m_activeByKey.clear();
         m_recentlyReleased.clear();
     }
 
@@ -272,9 +335,20 @@ private:
         return 0;
     }
 
+    static std::string normalizeKey(std::string_view raw, char fallbackDrive) {
+        if (!raw.empty()) {
+            if (auto norm = tools3000::common::volume_mount::normalizeExcludeVolumeToken(raw)) {
+                return *norm;
+            }
+            return std::string(raw);
+        }
+        const char up = toUpperDrive(fallbackDrive);
+        return (up != 0) ? std::string(1, up) : std::string();
+    }
+
     mutable std::mutex m_mutex;
-    std::unordered_map<char, Entry> m_activeByDrive;
-    std::unordered_map<char, Entry> m_recentlyReleased;
+    std::unordered_map<std::string, Entry> m_activeByKey;
+    std::unordered_map<std::string, Entry> m_recentlyReleased;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -361,13 +435,59 @@ private:
     return arr;
 }
 
-/// 线程安全且原子落盘的驱动器排除索引配置仓（数据库同目录 index_policy.json）
+/// 规范化排除卷令牌数组（同时兼容单字母盘符 "D" 与目录挂载路径 "C:\Users\alice\work"）
+[[nodiscard]] inline std::vector<std::string> normalizeVolumeTokensJson(const nlohmann::json& raw) {
+    std::set<std::string> driveSet;
+    std::set<std::string> mountSet;
+    auto pushTok = [&](std::string_view sv) {
+        if (auto norm = tools3000::common::volume_mount::normalizeExcludeVolumeToken(sv)) {
+            if (tools3000::common::volume_mount::isDriveLetterVolumeKey(*norm)) {
+                driveSet.insert(std::move(*norm));
+            } else {
+                mountSet.insert(std::move(*norm));
+            }
+        }
+    };
+    if (raw.is_string()) {
+        const std::string_view sv = raw.get_ref<const std::string&>();
+        size_t pos = 0;
+        while (pos < sv.size()) {
+            const size_t sep = sv.find_first_of(",;\r\n", pos);
+            const std::string_view tok = (sep == std::string_view::npos) ? sv.substr(pos) : sv.substr(pos, sep - pos);
+            pushTok(tok);
+            if (sep == std::string_view::npos) break;
+            pos = sep + 1;
+        }
+    } else if (raw.is_array()) {
+        for (const auto& el : raw) {
+            if (el.is_string()) pushTok(el.get_ref<const std::string&>());
+        }
+    }
+    std::vector<std::string> out;
+    out.reserve(driveSet.size() + mountSet.size());
+    for (const auto& d : driveSet) out.push_back(d);
+    for (const auto& m : mountSet) out.push_back(m);
+    return out;
+}
+
+[[nodiscard]] inline nlohmann::json volumeKeysToJsonArray(const std::vector<std::string>& keys) {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& k : keys) {
+        if (!k.empty()) arr.push_back(k);
+    }
+    return arr;
+}
+
+/// 线程安全且原子落盘的驱动器与目录挂载卷排除索引配置仓（数据库同目录 index_policy.json）
 class IndexExcludeStore {
 public:
     struct UpdateDiff {
         std::vector<char> current;
         std::vector<char> added;
         std::vector<char> removed;
+        std::vector<std::string> currentKeys;
+        std::vector<std::string> addedKeys;
+        std::vector<std::string> removedKeys;
         bool persisted = false;
     };
 
@@ -381,16 +501,19 @@ public:
 
     bool initAndLoad(const std::wstring& dbPath) {
         const std::filesystem::path policyPath = resolvePolicyPath(dbPath);
-        std::vector<char> loaded;
+        std::vector<std::string> loadedKeys;
         if (!policyPath.empty()) {
-            loaded = loadFromFile(policyPath);
+            loadedKeys = loadKeysFromFile(policyPath);
         }
         std::lock_guard<std::mutex> lock(m_mutex);
         m_policyPath = policyPath;
         m_excludedMask = 0u;
-        for (char d : loaded) {
-            if (d >= 'A' && d <= 'Z') {
-                m_excludedMask |= (1u << (d - 'A'));
+        m_excludedMounts.clear();
+        for (const auto& k : loadedKeys) {
+            if (tools3000::common::volume_mount::isDriveLetterVolumeKey(k)) {
+                m_excludedMask |= (1u << (k[0] - 'A'));
+            } else if (!k.empty()) {
+                m_excludedMounts.insert(k);
             }
         }
         return !m_policyPath.empty();
@@ -404,37 +527,85 @@ public:
         return (m_excludedMask & (1u << (up - 'A'))) != 0u;
     }
 
+    [[nodiscard]] bool isExcludedVolume(std::string_view volumeKey, char driveLetter = 0) const {
+        if (driveLetter != 0 && isExcluded(driveLetter)) {
+            return true;
+        }
+        if (volumeKey.empty()) return false;
+        const auto norm = tools3000::common::volume_mount::normalizeExcludeVolumeToken(volumeKey);
+        if (!norm) return false;
+        if (tools3000::common::volume_mount::isDriveLetterVolumeKey(*norm)) {
+            return isExcluded((*norm)[0]);
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_excludedMounts.find(*norm) != m_excludedMounts.end();
+    }
+
     [[nodiscard]] std::vector<char> getExcludedDrives() const {
         std::lock_guard<std::mutex> lock(m_mutex);
         return extractDrivesFromUnitMask(m_excludedMask);
     }
 
+    [[nodiscard]] std::vector<std::string> getExcludedVolumeKeys() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return buildOrderedKeysLocked(m_excludedMask, m_excludedMounts);
+    }
+
     UpdateDiff update(const std::vector<char>& requestedDrives) {
+        std::vector<std::string> tokens;
+        tokens.reserve(requestedDrives.size());
+        for (char d : requestedDrives) {
+            if ((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z')) {
+                const char up = (d >= 'a' && d <= 'z') ? static_cast<char>(d - 'a' + 'A') : d;
+                tokens.emplace_back(1, up);
+            }
+        }
+        return updateVolumeKeys(tokens);
+    }
+
+    UpdateDiff updateVolumeKeys(const std::vector<std::string>& requestedTokens) {
         uint32_t nextMask = 0u;
-        for (char ch : requestedDrives) {
-            char up = ch;
-            if (up >= 'a' && up <= 'z') up = static_cast<char>(up - 'a' + 'A');
-            if (up >= 'A' && up <= 'Z') {
-                nextMask |= (1u << (up - 'A'));
+        std::set<std::string> nextMounts;
+        for (const auto& tok : requestedTokens) {
+            if (auto norm = tools3000::common::volume_mount::normalizeExcludeVolumeToken(tok)) {
+                if (tools3000::common::volume_mount::isDriveLetterVolumeKey(*norm)) {
+                    nextMask |= (1u << ((*norm)[0] - 'A'));
+                } else {
+                    nextMounts.insert(std::move(*norm));
+                }
             }
         }
 
         UpdateDiff diff;
         std::filesystem::path pathCopy;
-        uint32_t prevMask = 0u;
+        bool changed = false;
+        std::vector<std::string> nextMountVec(nextMounts.begin(), nextMounts.end());
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            prevMask = m_excludedMask;
+            const uint32_t prevMask = m_excludedMask;
+            const std::set<std::string> prevMounts = m_excludedMounts;
+            changed = (nextMask != prevMask) || (nextMounts != prevMounts);
             m_excludedMask = nextMask;
+            m_excludedMounts = std::move(nextMounts);
             pathCopy = m_policyPath;
+
             diff.current = extractDrivesFromUnitMask(nextMask);
             diff.added = extractDrivesFromUnitMask(nextMask & ~prevMask);
             diff.removed = extractDrivesFromUnitMask(prevMask & ~nextMask);
+            diff.currentKeys = buildOrderedKeysLocked(m_excludedMask, m_excludedMounts);
+            for (char d : diff.added) diff.addedKeys.emplace_back(1, d);
+            for (const auto& m : m_excludedMounts) {
+                if (prevMounts.find(m) == prevMounts.end()) diff.addedKeys.push_back(m);
+            }
+            for (char d : diff.removed) diff.removedKeys.emplace_back(1, d);
+            for (const auto& m : prevMounts) {
+                if (m_excludedMounts.find(m) == m_excludedMounts.end()) diff.removedKeys.push_back(m);
+            }
         }
         if (!pathCopy.empty()) {
             std::error_code ec;
-            if (nextMask != prevMask || !std::filesystem::is_regular_file(pathCopy, ec)) {
-                diff.persisted = saveToFileAtomic(pathCopy, diff.current);
+            if (changed || !std::filesystem::is_regular_file(pathCopy, ec)) {
+                diff.persisted = saveToFileAtomic(pathCopy, diff.current, nextMountVec);
             } else {
                 diff.persisted = true;
             }
@@ -442,7 +613,7 @@ public:
         return diff;
     }
 
-    [[nodiscard]] static std::vector<char> loadFromFile(const std::filesystem::path& filePath) {
+    [[nodiscard]] static std::vector<std::string> loadKeysFromFile(const std::filesystem::path& filePath) {
         std::error_code ec;
         if (filePath.empty() || !std::filesystem::is_regular_file(filePath, ec)) {
             return {};
@@ -451,25 +622,51 @@ public:
         if (!ifs.is_open()) return {};
         try {
             const auto doc = nlohmann::json::parse(ifs);
-            if (doc.is_object() && doc.contains("excludeDrives")) {
-                return normalizeDriveJson(doc["excludeDrives"]);
+            if (!doc.is_object()) return {};
+            nlohmann::json combined = nlohmann::json::array();
+            if (doc.contains("excludeDrives")) {
+                if (doc["excludeDrives"].is_array()) {
+                    for (const auto& el : doc["excludeDrives"]) combined.push_back(el);
+                } else if (doc["excludeDrives"].is_string()) {
+                    combined.push_back(doc["excludeDrives"]);
+                }
             }
+            if (doc.contains("excludeVolumes") && doc["excludeVolumes"].is_array()) {
+                for (const auto& el : doc["excludeVolumes"]) combined.push_back(el);
+            }
+            return normalizeVolumeTokensJson(combined);
         } catch (...) {
         }
         return {};
     }
 
-    static bool saveToFileAtomic(const std::filesystem::path& filePath, const std::vector<char>& drives) {
+    [[nodiscard]] static std::vector<char> loadFromFile(const std::filesystem::path& filePath) {
+        std::vector<char> drives;
+        for (const auto& k : loadKeysFromFile(filePath)) {
+            if (tools3000::common::volume_mount::isDriveLetterVolumeKey(k)) {
+                drives.push_back(k[0]);
+            }
+        }
+        return drives;
+    }
+
+    static bool saveToFileAtomic(
+        const std::filesystem::path& filePath,
+        const std::vector<char>& drives,
+        const std::vector<std::string>& excludeVolumes = {}) {
         if (filePath.empty()) return false;
         std::error_code ec;
         if (filePath.has_parent_path()) {
             std::filesystem::create_directories(filePath.parent_path(), ec);
         }
 
-        const nlohmann::json doc = {
+        nlohmann::json doc = {
             {"version", 1},
             {"excludeDrives", drivesToJsonArray(drives)},
         };
+        if (!excludeVolumes.empty()) {
+            doc["excludeVolumes"] = volumeKeysToJsonArray(excludeVolumes);
+        }
         const std::string payload = doc.dump(2) + "\n";
 
         const std::wstring tmpName = filePath.filename().wstring() +
@@ -511,9 +708,23 @@ public:
     }
 
 private:
+    static std::vector<std::string> buildOrderedKeysLocked(
+        uint32_t driveMask,
+        const std::set<std::string>& mounts) {
+        std::vector<std::string> out;
+        for (char d : extractDrivesFromUnitMask(driveMask)) {
+            out.emplace_back(1, d);
+        }
+        for (const auto& m : mounts) {
+            out.push_back(m);
+        }
+        return out;
+    }
+
     mutable std::mutex m_mutex;
     std::filesystem::path m_policyPath;
     uint32_t m_excludedMask = 0u;
+    std::set<std::string> m_excludedMounts;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -524,6 +735,8 @@ struct VolumeReadinessInfo {
     char driveLetter = 0;
     bool ready = false;
     bool scanning = false;
+    char hostDriveLetter = 0;
+    std::string volumeKey;
 };
 
 struct PartialQueryReadiness {
@@ -560,21 +773,27 @@ struct PartialQueryReadiness {
 
     uint32_t allIndexingMask = 0u;
     uint32_t targetIndexingMask = 0u;
+    bool anyUnreadyAll = false;
+    bool anyUnreadyTarget = false;
     for (const auto& v : volumes) {
         const char up = normalizeUpper(v.driveLetter);
-        if (up == 0) continue;
-        const uint32_t bit = 1u << (up - 'A');
+        const char hostUp = (up != 0) ? up : normalizeUpper(v.hostDriveLetter);
+        const bool isMountVol = (up == 0 && (!v.volumeKey.empty() || hostUp != 0));
+        if (up == 0 && !isMountVol) continue;
+        const uint32_t matchBit = (hostUp != 0) ? (1u << (hostUp - 'A')) : 0u;
         if (!v.ready) {
-            allIndexingMask |= bit;
+            anyUnreadyAll = true;
+            if (up != 0) allIndexingMask |= (1u << (up - 'A'));
         }
-        if (reqMask != 0u && (reqMask & bit) == 0u) {
+        if (reqMask != 0u && (matchBit == 0u || (reqMask & matchBit) == 0u)) {
             continue;
         }
         ++result.targetVolumeCount;
         if (v.ready) {
             ++result.readyVolumeCount;
         } else {
-            targetIndexingMask |= bit;
+            anyUnreadyTarget = true;
+            if (up != 0) targetIndexingMask |= (1u << (up - 'A'));
         }
     }
 
@@ -588,13 +807,13 @@ struct PartialQueryReadiness {
     if (result.targetVolumeCount == 0u) {
         result.allowQuery = !hasActiveInitialWorkers;
         result.indexingDrives = extractDrivesFromUnitMask(allIndexingMask);
-        result.partialIndex = !result.indexingDrives.empty();
+        result.partialIndex = anyUnreadyAll || !result.indexingDrives.empty();
         return result;
     }
 
     result.allowQuery = (result.readyVolumeCount >= 1u);
     result.indexingDrives = extractDrivesFromUnitMask(targetIndexingMask);
-    result.partialIndex = !result.indexingDrives.empty();
+    result.partialIndex = anyUnreadyTarget || !result.indexingDrives.empty();
     return result;
 }
 
@@ -671,7 +890,7 @@ inline constexpr uint64_t kMaxReportedEtaSeconds = 7ULL * 24ULL * 3600ULL;
     return mask;
 }
 
-/// 生成单卷标准遥测 JSON（供 getDbStats 与 getMemoryStats 共用，SSOT）
+/// 生成单卷标准遥测 JSON（供 getDbStats 与 getMemoryStats 共用，SSOT；兼容盘符卷与无盘符目录挂载卷）
 [[nodiscard]] inline nlohmann::json makeVolumeTelemetryJson(
     char driveLetter,
     const std::string& labelUtf8,
@@ -682,9 +901,21 @@ inline constexpr uint64_t kMaxReportedEtaSeconds = 7ULL * 24ULL * 3600ULL;
     bool done,
     bool excluded,
     const char* backend,
-    const ScanRateEta& rateEta) {
-    return {
-        {"drive", std::string(1, driveLetter)},
+    const ScanRateEta& rateEta,
+    const std::string& mountPathUtf8 = {},
+    const std::string& volumeKey = {},
+    const std::string& volumeGuidUtf8 = {},
+    bool isMountPoint = false) {
+    const std::string driveStr = (driveLetter != 0) ? std::string(1, driveLetter) : std::string();
+    const std::string resolvedKey = !volumeKey.empty() ? volumeKey : driveStr;
+    const std::string resolvedMount = !mountPathUtf8.empty()
+        ? mountPathUtf8
+        : ((driveLetter != 0) ? (std::string(1, driveLetter) + ":\\") : std::string());
+    nlohmann::json obj = {
+        {"drive", driveStr},
+        {"volumeKey", resolvedKey},
+        {"mountPath", resolvedMount},
+        {"isMountPoint", isMountPoint},
         {"label", labelUtf8},
         {"phase", phase ? phase : "idle"},
         {"records", records},
@@ -696,6 +927,10 @@ inline constexpr uint64_t kMaxReportedEtaSeconds = 7ULL * 24ULL * 3600ULL;
         {"excluded", excluded},
         {"backend", backend ? backend : "mft_usn"}
     };
+    if (!volumeGuidUtf8.empty()) {
+        obj["volumeGuid"] = volumeGuidUtf8;
+    }
+    return obj;
 }
 
 struct VolumeTelemetrySample {
@@ -708,6 +943,10 @@ struct VolumeTelemetrySample {
     uint64_t scanStartTickMs = 0;
     bool done = false;
     bool isFallback = false;
+    std::string mountPathUtf8;
+    std::string volumeKey;
+    std::string volumeGuidUtf8;
+    bool isMountPoint = false;
 };
 
 struct AggregatedVolumeTelemetry {
@@ -723,6 +962,7 @@ struct AggregatedVolumeTelemetry {
     uint64_t activeEstimated = 0;
     double weightedProgressSum = 0.0;
     std::vector<char> indexingDrives;
+    std::vector<std::string> indexingVolumeKeys;
     nlohmann::json volumesJson = nlohmann::json::array();
 
     [[nodiscard]] const char* indexBackend() const noexcept {
@@ -747,10 +987,10 @@ struct AggregatedVolumeTelemetry {
     }
 };
 
-/// 统一聚合全盘卷遥测、速率/ETA、部分就绪盘符与已排除卷清单（供 getDbStats 与 getMemoryStats 共享 SSOT）
+/// 统一聚合全盘卷遥测、速率/ETA、部分就绪盘符与已排除卷清单（支持盘符与目录挂载卷）
 [[nodiscard]] inline AggregatedVolumeTelemetry aggregateVolumeTelemetry(
     const std::vector<VolumeTelemetrySample>& samples,
-    const std::vector<char>& excludedDrives,
+    const std::vector<std::string>& excludedVolumeKeys,
     uint64_t nowTickMs,
     bool searchIndexReady) {
     AggregatedVolumeTelemetry out;
@@ -769,7 +1009,14 @@ struct AggregatedVolumeTelemetry {
             ++out.indexedVolumes;
             out.weightedProgressSum += 1.0;
         } else {
-            out.indexingDrives.push_back(s.driveLetter);
+            if (s.driveLetter != 0) {
+                out.indexingDrives.push_back(s.driveLetter);
+            }
+            if (!s.volumeKey.empty()) {
+                out.indexingVolumeKeys.push_back(s.volumeKey);
+            } else if (s.driveLetter != 0) {
+                out.indexingVolumeKeys.emplace_back(1, s.driveLetter);
+            }
             if (s.rawPhase == 2u) {
                 out.weightedProgressSum += 0.92;
             } else if (s.estimated > 0 && s.scanned > 0) {
@@ -779,20 +1026,51 @@ struct AggregatedVolumeTelemetry {
         }
         if (s.rawPhase != 0u && out.activeDrive.empty()) {
             out.activePhase = phaseStr;
-            out.activeDrive.assign(1, s.driveLetter);
+            if (s.driveLetter != 0) {
+                out.activeDrive.assign(1, s.driveLetter);
+            } else if (!s.mountPathUtf8.empty()) {
+                out.activeDrive = s.mountPathUtf8;
+            } else {
+                out.activeDrive = s.volumeKey;
+            }
             out.activeVolumeLabel = s.labelUtf8;
             out.activeScanned = s.scanned;
             out.activeEstimated = s.estimated;
         }
         out.volumesJson.push_back(makeVolumeTelemetryJson(
             s.driveLetter, s.labelUtf8, phaseStr, s.records, s.scanned, s.estimated,
-            s.done, false, s.isFallback ? "directory_walk" : "mft_usn", rateEta));
+            s.done, false, s.isFallback ? "directory_walk" : "mft_usn", rateEta,
+            s.mountPathUtf8, s.volumeKey, s.volumeGuidUtf8, s.isMountPoint));
     }
-    for (char exDrive : excludedDrives) {
-        out.volumesJson.push_back(makeVolumeTelemetryJson(
-            exDrive, "", "excluded", 0, 0, 0, false, true, "excluded", {}));
+    for (const auto& exKey : excludedVolumeKeys) {
+        if (tools3000::common::volume_mount::isDriveLetterVolumeKey(exKey)) {
+            out.volumesJson.push_back(makeVolumeTelemetryJson(
+                exKey[0], "", "excluded", 0, 0, 0, false, true, "excluded", {},
+                std::string(1, exKey[0]) + ":\\", exKey, {}, false));
+        } else if (!exKey.empty()) {
+            out.volumesJson.push_back(makeVolumeTelemetryJson(
+                0, "", "excluded", 0, 0, 0, false, true, "excluded", {},
+                exKey, exKey, {}, true));
+        }
     }
     return out;
+}
+
+/// 向下兼容旧版单字母排除清单签名
+[[nodiscard]] inline AggregatedVolumeTelemetry aggregateVolumeTelemetry(
+    const std::vector<VolumeTelemetrySample>& samples,
+    const std::vector<char>& excludedDrives,
+    uint64_t nowTickMs,
+    bool searchIndexReady) {
+    std::vector<std::string> keys;
+    keys.reserve(excludedDrives.size());
+    for (char d : excludedDrives) {
+        if ((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z')) {
+            const char up = (d >= 'a' && d <= 'z') ? static_cast<char>(d - 'a' + 'A') : d;
+            keys.emplace_back(1, up);
+        }
+    }
+    return aggregateVolumeTelemetry(samples, keys, nowTickMs, searchIndexReady);
 }
 
 }  // namespace tools3000::service::volume_policy

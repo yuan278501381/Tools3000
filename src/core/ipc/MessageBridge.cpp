@@ -581,6 +581,7 @@ std::chrono::steady_clock::duration asyncJobTimeoutForMethod(std::string_view me
         method == "backup.backupNow" ||
         method == "backup.restoreSnapshot" ||
         method == "search.browseExcludeDirectory" ||
+        method == "search.browseLocalLaunchTarget" ||
         method == "system.browseFileLocksmithTarget" ||
         method == "app.exportLogs" ||
         method == "capture.saveHistoryItemAs" ||
@@ -1199,6 +1200,7 @@ void MessageBridge::registerBuiltinHandlers() {
              "windowManager.browseFolder",
              "windowManager.browseExecutable",
              "search.browseFolder",
+             "search.browseLocalLaunchTarget",
              "general.getFileManagerConfig",
              "general.updateFileManagerConfig",
              "general.browseFileManagerExe",
@@ -1721,6 +1723,7 @@ void MessageBridge::registerBuiltinHandlers() {
             ConfigManager::instance().set<bool>("/plugins/search/enabled", enabled);
             HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", enabled);
             HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", enabled);
+            HotkeyManager::instance().setHotkeyFeatureEnabled("Takeover Win+S Search", enabled);
             EventBus::instance().publish(SearchStateChangedEvent{enabled});
             bool restartRequired = false;
             std::string error;

@@ -64,10 +64,12 @@ function buildRepoCaseMap(projectRoot) {
       caseMap.set(f.toLowerCase(), f);
     }
   }
-  for (const rootFile of ['CMakeLists.txt', 'vcpkg.json', 'VERSION']) {
+  for (const rootFile of ['CMakeLists.txt', 'vcpkg.json', 'VERSION', 'Cargo.toml', 'Cargo.lock']) {
     const abs = path.join(projectRoot, rootFile);
     if (fs.existsSync(abs)) caseMap.set(abs.toLowerCase(), abs);
   }
+  const rootCargoCfg = path.join(projectRoot, '.cargo', 'config.toml');
+  if (fs.existsSync(rootCargoCfg)) caseMap.set(rootCargoCfg.toLowerCase(), rootCargoCfg);
   return caseMap;
 }
 
@@ -391,6 +393,12 @@ export function discoverRustUnits(projectRoot) {
   const srcDir = path.join(projectRoot, 'src');
   if (!fs.existsSync(srcDir)) return [];
 
+  const workspaceRootInputs = [
+    path.join(projectRoot, 'Cargo.toml'),
+    path.join(projectRoot, 'Cargo.lock'),
+    path.join(projectRoot, '.cargo', 'config.toml'),
+  ].filter((p) => fs.existsSync(p));
+
   const cargoTomls = walkFiles(srcDir, { extensions: new Set(['.toml']) })
     .filter((f) => path.basename(f).toLowerCase() === 'cargo.toml')
     .sort();
@@ -400,6 +408,8 @@ export function discoverRustUnits(projectRoot) {
     const crateDir = path.dirname(tomlPath);
     const relCrateDir = toPosixRel(projectRoot, crateDir);
     const rawToml = fs.readFileSync(tomlPath, 'utf8');
+    // 跳过纯虚拟 [workspace] 清单，只纳管真实带 [package] 的成员 crate
+    if (!/^\[package\]/m.test(rawToml)) continue;
     const nameMatch = rawToml.match(/^\[package\][^\[]*?^name\s*=\s*"([^"]+)"/ms);
     const crateName = nameMatch ? nameMatch[1] : path.basename(crateDir);
 
@@ -425,7 +435,7 @@ export function discoverRustUnits(projectRoot) {
     }
 
     const ownFiles = walkFiles(crateDir, { extensions: RUST_SOURCE_EXTS });
-    const inputFiles = [...new Set([...ownFiles, ...extraPathInputs])];
+    const inputFiles = [...new Set([...workspaceRootInputs, ...ownFiles, ...extraPathInputs])];
 
     // 判断是否为需要产出独立可执行文件或动态库的产物 crate
     const hasBinMain =
@@ -473,6 +483,7 @@ export function discoverStaticGateUnits(projectRoot) {
     ],
     'check-logger.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-trim-workingset.mjs': () => [...cppSourceFiles],
+    'check-dpi-scale-ssot.mjs': () => [...cppSourceFiles],
     'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
   };
@@ -718,13 +729,16 @@ export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
     }
 
     if (!matchedAny) {
-      // 检查是否属于受控源码/构建路径（src/、tests/、i18n/、CMakeLists.txt、vcpkg.json）
+      // 检查是否属于受控源码/构建路径（src/、tests/、i18n/、CMakeLists.txt、vcpkg.json、根 Cargo.toml/Cargo.lock/.cargo/config.toml）
       const isCodeLike =
         rel.startsWith('src/') ||
         rel.startsWith('tests/') ||
         rel.startsWith('i18n/') ||
         rel === 'CMakeLists.txt' ||
-        rel === 'vcpkg.json';
+        rel === 'vcpkg.json' ||
+        rel === 'Cargo.toml' ||
+        rel === 'Cargo.lock' ||
+        rel === '.cargo/config.toml';
       if (isCodeLike) {
         unmappedCodeChanges.push(rel);
       }

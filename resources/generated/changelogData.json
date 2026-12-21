@@ -1,13 +1,371 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 101,
+  "totalKnownReleases": 103,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.13",
+      "tag": "v1.7.13",
+      "kind": "patch",
+      "publishedAt": "2026-12-21T15:00:20+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.13**（以已正式发布的 **v1.7.12** 为对比基线）。本次版本带来了应用内更新官方 Ed25519 发布签名、无盘符目录挂载卷原生索引、剪贴板回收站与 `Ctrl+Z` 后悔药、`Win+S` 搜索接管、文本扩展替换防残留、触发角删键重启复活与微软 To Do 导入顺序修复、桌面贴图 `Alt+滚轮` 1% 精准缩放、QuickLook 全 14 类常驻滚动条，以及全仓 14 项设置前后端一致性根治：",
+        "counts": {
+          "feature": 1,
+          "improvement": 5,
+          "fix": 0,
+          "total": 6
+        },
+        "sections": [
+          {
+            "title": "应用内更新官方 Ed25519 发布签名与诚实状态反馈",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 389,
+              "label": "#389，感谢 @fiveiiii"
+            },
+            "items": [
+              "**官方 Ed25519 发布清单验签 + 单调防降级信任棘轮**：升级校验升级为「官方 Ed25519 签名清单（`SHA256SUMS.txt.sig`）+ 目标文件 SHA-256」强校验与 OS Authenticode 正交双轨，彻底解决云端透明构建版本在应用内更新时报签名校验失败的问题，同时保证未来接入公网 CA 证书后永不降级。",
+              "**确定性失败熔断与透明提示**：同一版本遇到策略或签名拒绝后立即熔断，不再在后台反复重下浪费流量，也绝不静默退回旧缓存包；关于页将明确展示拦截原因与一键前往 GitHub 发布页手动下载入口。"
+            ]
+          },
+          {
+            "title": "文件搜索支持无盘符目录挂载卷、`Win+S` 接管与「× 清空」零延迟修复",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 401,
+              "label": "#401、#396，感谢 @fortis-flumen、@syrr"
+            },
+            "items": [
+              "**原生索引无盘符 NTFS 目录挂载卷（`#401`）**：搜索服务底层从 26 盘符位掩码升级为原生 Windows Volume Management API（`FindFirstVolumeW` + `GetVolumePathNamesForVolumeNameW`），自动发现并索引仅挂载到 NTFS 空目录、没有独立盘符的本地固定卷（例如 `C:\\Users\\<user>\\work\\`）：",
+              "管理员服务模式直连 `\\\\?\\Volume{GUID}` 享受同等百毫秒级 MFT 枚举与实时 USN 监控，非管理员便携版亦支持独立以挂载根遍历完整索引；",
+              "零拷贝快照通过 128-bit Volume GUID 无冲突持久化，支持按文件名、多级挂载目录路径及文档全文搜索，并在 `设置 -> 文件搜索` 中独立展示挂载卷卡片与一键排除/恢复索引；",
+              "遵循 Everything 无重复原则：同一物理卷若同时分配了盘符和目录挂载点，默认仅按盘符索引一次，绝不产生双份重复结果。",
+              "**独立「接管 `Win+S` 呼出 Tools3000 搜索」开关（`#396`）**：在 `设置 -> 文件搜索` 新增独立开关（默认关闭，可与 `Alt+Space` 共存接管系统搜索快捷键）；全部带 `Win` 修饰符的热键统一直走底层钩子并抑制开始菜单误弹。",
+              "**搜索「× 清空」0ms 立即生效与 8 倍事件广播风暴根治**：修复点击搜索框右侧「× 清空」按钮无响应、上次搜索结果残留的问题，隔离搜索配置写入通知作用域杜绝串台，并去重 GPUI 共享处理器通配广播，彻底消除全仓 8 倍冗余 IPC 刷新。"
+            ]
+          },
+          {
+            "title": "历史剪贴板回收站（后悔药）、5 秒底部撤销条与悬停预览修复",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 400,
+              "label": "#400，感谢应用内反馈用户 panqucheng"
+            },
+            "items": [
+              "**软删除回收站与 `Ctrl+Z` 一键撤销（`#400`）**：单条删除、批量删除或清空历史不再直接永久抹除，而是软删除移入内置回收站（默认保留 **7 天 / 最多 100 条**，可在 `设置 -> 剪贴板历史 -> 隐私与存储` 调整 `0–30` 天，原图与缩略图 Blob 无损保护）；删除后底部浮现 **5 秒撤销条**，点击「撤销」或直接按 **`Ctrl+Z`** 立即无损还原；顶栏新增回收站入口支持关键词检索、单条还原（自动与现有重复项智能合并）、全部还原与彻底清空。",
+              "**根治历史剪贴板缩略图悬停预览偶发失灵**：修复右键打开并关闭条目菜单后悬停放大预览被永久锁死（必须关窗重进才恢复）的问题，并确保列表原地刷新时悬停预览立即同步更新。"
+            ]
+          },
+          {
+            "title": "文本扩展防残留、触发角删键持久化、键盘映射「激活优先」与 To Do 导入排序修复",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 395,
+              "label": "#395、#399，感谢 @EyoungShieh1992、@Hao-Da-Da"
+            },
+            "items": [
+              "**文本扩展 `Tab`/`Enter` 同步吞键与分阶段替换（`#395`）**：使用 `Tab` / `Enter` 触发短语扩展时，底层键盘钩子同步消费按下与配对松键并按退格、正文、光标回退三阶段稳定投递，彻底根治 Windows 10 部分应用中偶发替换不干净、残留首字母或误输制表符/换行的问题（空格触发保持原生放行以保护中文输入法选词）。",
+              "**根治触发角删除内置配置重启复活（`#399`）**：触发角配置存盘由局部合并补丁改为整节原子替换，彻底解决删除右上/右下等默认触发角规则后重启应用自动复活或叠加重复的问题。",
+              "**键盘映射「启动应用程序」新增激活优先三态**：支持 **已运行则激活前置（默认）** / **激活或最小化切换** / **每次新建窗口**，按下映射键不再重复打开多个同类程序窗口。",
+              "**修复 Microsoft To Do 导入后侧栏排序颠倒**：统一待办侧边栏顶层排序与微软 To Do 原生 `position DESC` 完全同向，保持幂等导入前后列表与分组顺序 100% 一致，并同步校准选中项正下方新建分组与底部新建列表落位。"
+            ]
+          },
+          {
+            "title": "桌面贴图 `Alt + 滚轮` 1% 精准缩放、QuickLook 全 14 类常驻滚动条与截屏取色自动退出",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 390,
+              "label": "#390、#391、#392、#393，感谢 @hbzyb、@17351590701、@fpj0404"
+            },
+            "items": [
+              "**桌面贴图 `Alt + 滚轮` 1% 细微缩放与顶部导览栏默认隐藏（`#390`、`#393`）**：普通滚轮收拢为规整 **10%** 步进，**`Alt + 滚轮`** / **`Alt + '+'/'-'`** 进入 **±1%** 精准微调（极小图保底 `±1px`），跨越 **100%** 自动磁吸回正，**`Ctrl/Shift + Alt + 滚轮`** 支持 **±1%** 细腻透明度，悬浮胶囊实时显示精确百分比与像素尺寸（如 `110% · 880×660`），窗口管理 `Alt + 滚轮` 透明钩子自动避让贴图；顶部贴图分组导览栏改为三态配置（默认**隐藏** / 顶部触碰按需浮现 / 始终置顶）并支持右键一键隐藏。",
+              "**QuickLook 全 14 类预览常驻微晶滚动条与长图阅读（`#391`）**：代码、Markdown/Word、HTML、Excel/CSV、PPT、PDF、DXF 图层、文件夹、压缩包、字体、视频、十六进制与图片视图在内容溢出时自动常驻微晶滚动条，补全方向键/`PageUp`/`PageDown`/`Home`/`End` 翻阅与 `Ctrl+F` 定位，纵向长图（高度 `>= 1200px` 且高宽比 `>= 2.2`）自动进入宽度适配顶对齐滚动阅读模式。",
+              "**截屏未框选态按 `C` 取色自动退出（`#392`）**：未拉选区时按 `C` / `Shift+C` / `K` / `I` 复制当前像素色值后弹出提示并自动关闭截屏遮罩（可在 `设置 -> 截图与录屏` 开关，默认开启；已框选标注态吸取画笔色时保持停留画布）。"
+            ]
+          },
+          {
+            "title": "全仓 14 项设置前后端深度对齐、8 处弹窗圆角精修与 4 槽物理隔离零 PII 隐私统计",
+            "category": "improvement",
+            "items": [
+              "**全仓 14 项设置一致性修复**：清理无效残留开关，修复托盘左键联动、贴图外观热刷新、水印透明度默认值与企业策略锁对齐、屏幕画图空热键重绑即时生效、划词翻译默认黑名单同步及外观语言即时推送。",
+              "**全仓 8 处 GPUI 圆角弹窗/卡片底栏精修**：彻底消除搜索常用固定、待办快捷添加/提醒、设置手势编辑与窗口管理卡片等 8 处弹窗底部双层直角穿帮。",
+              "**4 槽物理隔离低熵匿名改进统计**：在严守零 IP、零设备 ID、零个人路径红线的基础上升级为 4 槽完全解耦架构（新增偏好粗桶槽 `/v1/pref` 含 Top-20 Windows 系统区域粗桶，及 `c=5` 新增 9 项细分功能月活），并在 `设置 -> 通用` 提供实时 **2×2 四槽脱钩透明预览**，随时可查可一键关闭。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.13** (compared against **v1.7.12**). This major polish and reliability release brings official Ed25519 release signatures for in-app updates, drive-letter-less NTFS mount-point volume indexing, a built-in Clipboard Recycle Bin with instant Undo, Win+S search takeover, rock-solid Text Expander delimiter handling, Hot Corner & Microsoft To Do import fixes, Desktop Pin 1% fine scaling, full QuickLook scrollbars, and 14 end-to-end settings alignment fixes:",
+        "counts": {
+          "feature": 1,
+          "improvement": 5,
+          "fix": 0,
+          "total": 6
+        },
+        "sections": [
+          {
+            "title": "Reliable In-App Updates with Official Ed25519 Release Manifest Signatures & Honest Failure UI",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 389,
+              "label": "#389 · thanks @fiveiiii"
+            },
+            "items": [
+              "**Ed25519 Manifest Verification & Monotonic Trust Ratchet**: In-app upgrades now verify official signed `SHA256SUMS.txt.sig` manifests alongside target SHA-256 digests so open-source GitHub Actions transparent builds update smoothly without false Authenticode failures, while enforcing a monotonic trust ratchet that never downgrades future public-CA signed builds.",
+              "**Deterministic Circuit Breaker & Clear Feedback**: Stops repeated background download retries when an update package is rejected by verification policy, prevents silent fallback to stale cached packages, and clearly displays both the blocked version and a direct link to the GitHub Release page inside `Settings -> About`."
+            ]
+          },
+          {
+            "title": "NTFS Directory Mount-Point Volume Indexing, `Win+S` Takeover & Instant Search Clear",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 401,
+              "label": "#401 · #396 · thanks @fortis-flumen · @syrr"
+            },
+            "items": [
+              "**Drive-Letter-Less Local Volume Indexing (`#401`)**: Upgraded the search service from 26-letter drive masks to the native Windows Volume Management API (`FindFirstVolumeW` + `GetVolumePathNamesForVolumeNameW`). Local NTFS volumes mounted onto empty folders (e.g., `C:\\Users\\<user>\\work\\`) without a drive letter are now automatically discovered, indexed via full-speed MFT/USN (or portable directory walk fallback), persisted in zero-copy snapshots by 128-bit Volume GUID, searchable by filename/path/content, and individually excludable in `Settings -> Search` (volumes that have both a drive letter and a mount point are indexed once by drive letter to prevent duplicate results).",
+              "**Optional `Win+S` Search Takeover (`#396`)**: Added `Settings -> Search -> Take over Win+S to open Tools3000 Search` (off by default; coexists with `Alt+Space`), and routed all `Win`-modifier hotkeys through the low-level hook so releasing `Win` never pops up the Windows Start menu.",
+              "**Instant Search Clear & 8x Event Broadcast Storm Fix**: Fixed clicking the Search `Clear` (`×`) button leaving stale results behind, eliminated cross-module config broadcast leaks on search saves, and deduplicated wildcard IPC broadcasts across shared GPUI targets (cutting redundant event fan-out by 8x)."
+            ]
+          },
+          {
+            "title": "Clipboard Recycle Bin (Soft-Delete Undo) & Hover Preview Reliability",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 400,
+              "label": "#400 · thanks panqucheng"
+            },
+            "items": [
+              "**7-Day Soft-Delete Recycle Bin & `Ctrl+Z` Undo Toast (`#400`)**: Deleting single items, batch-deleting, or clearing clipboard history now moves items safely into a built-in Recycle Bin (default 7 days / 100 items, configurable 0–30 days in `Settings -> Clipboard -> Privacy`) while preserving full image & thumbnail blobs intact. A 5-second bottom Undo toast and `Ctrl+Z` shortcut restore accidental deletions instantaneously; a dedicated Recycle Bin tab supports search, one-click restore (with smart duplicate merge), restore all, and permanent purge.",
+              "**Clipboard Thumbnail Hover Preview Fix**: Fixed an issue where opening and closing a right-click context menu left hover preview permanently suppressed until closing and reopening the Clipboard window, and ensured hovering over reused virtual list slots updates immediately on in-place list refreshes."
+            ]
+          },
+          {
+            "title": "Text Expander Reliability, Hot Corner Persistence, Key Remapper Activate-First & To Do Import Order",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 395,
+              "label": "#395 · #399 · thanks @EyoungShieh1992 · @Hao-Da-Da"
+            },
+            "items": [
+              "**Clean Text Expander `Tab`/`Enter` Delimiter Consumption (`#395`)**: Synchronously consumes `Tab` and `Enter` trigger delimiters (plus their paired KeyUp) inside the low-level hook and delivers backspaces, expansion text, and cursor repositioning in paced stages—eliminating occasional leftover abbreviation characters or stray tabs/newlines on Windows 10 while keeping `Space` pass-through safe for IMEs.",
+              "**Hot Corner Deletion Persistence Fix (`#399`)**: Switched Hot Corner config writes from partial JSON merge-patch to atomic section replacement so deleting default Top-Right / Bottom-Right actions never resurrects or duplicates after restarting Tools3000.",
+              "**Keyboard Remapper Launch Modes**: Added a tri-state launch mode for \"Launch Application\" rules (**Activate if Running (Default)** / **Toggle Activate or Minimize** / **Always Launch New Window**).",
+              "**Microsoft To Do Import Order Fix**: Restored exact native `position DESC` ordering for imported Microsoft To Do lists and groups so sidebar order stays identical across idempotent imports, and aligned \"New Group Below\" / \"New List\" placement accordingly."
+            ]
+          },
+          {
+            "title": "Desktop Pin Fine Scaling (`Alt + Wheel`), Unobtrusive Group Bar, QuickLook Scrollbars & Color Copy Auto-Exit",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 390,
+              "label": "#390 · #391 · #392 · #393 · thanks @hbzyb · @17351590701 · @fpj0404"
+            },
+            "items": [
+              "**Precision `Alt + Wheel` 1% Pin Scaling & Real-Time HUD (`#393`)**: Refined standard wheel zoom to 10%, added **`Alt + Wheel`** / **`Alt + '+' / '-'`** for linear **±1%** scaling (with ±1px floor on tiny pins), automatic **100%** magnetic snapping, **`Ctrl/Shift + Alt + Wheel`** for ±1% opacity, real-time `110% · 880×660` HUD badge, and WindowKit overlay yield so global `Alt + Wheel` opacity hooks never intercept Desktop Pins.",
+              "**Desktop Pin Top Group Bar Hidden by Default (`#390`)**: Added tri-state `Settings -> Capture & Recording -> Pin Group Bar` (**Off (Default)** / **Auto Peek at Top Edge** / **Always On Top**) plus a right-click hide option so browser tabs are never obstructed.",
+              "**QuickLook Persistent Scrollbars & Long-Image Reading (`#391`)**: Added sleek persistent scrollbars across all 14 QuickLook viewers when content overflows, full keyboard navigation (`Arrows`/`PageUp`/`PageDown`/`Home`/`End` + `Ctrl+F` auto-scroll), and automatic top-aligned scrollable reading mode for tall screenshots (`height >= 1200px`, ratio `>= 2.2`).",
+              "**Auto-Exit Capture After Copying Color (`#392`)**: Pressing `C` / `Shift+C` / `K` / `I` before drawing a selection copies the color and automatically closes the screenshot overlay (configurable in `Settings -> Capture & Recording`, on by default; stays open when picking brush color inside an active selection)."
+            ]
+          },
+          {
+            "title": "Settings Consistency Audit, Rounded Modal Polish & 4-Slot Decoupled Zero-PII Insights",
+            "category": "improvement",
+            "items": [
+              "**14 Frontend-Backend Settings Fixes**: Removed dead legacy toggles (`minimizeToTray`, `autoReleaseSettingsMemory`), fixed tray left-click dependency, live desktop pin shadow/border/opacity refresh, watermark defaults, Screen Annotator hotkey arming on rebind, selection-translate blacklist defaults, and live appearance/language broadcasts.",
+              "**8 Rounded Modal & Card Bottom-Corner Fixes**: Eliminated double-layer square corner bleed across Search, To Do, and Settings dialogs/cards.",
+              "**4-Slot Physically Decoupled Zero-PII Insights**: Added a strictly anonymous preference bucket slot (`/v1/pref`, including Top-20 coarse Windows region buckets and 9 additional granular feature monthly flags under `c=5`) with zero IP/device/user identifiers and a live 2×2 four-slot preview panel in `Settings -> General`."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.7.12",
+      "tag": "v1.7.12",
+      "kind": "patch",
+      "publishedAt": "2026-12-20T21:45:42Z",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.12**（以已正式发布的 **v1.7.11** 为对比基线）。本次版本带来贴图原地非模态二次标注、长截图全 4 模式与 2D 全向拼接引擎、8 热区多屏屏幕触发角与贴边、原生 Direct2D 拼图工作台、独立翻译工作台逐引擎并发快显、搜索服务「两级惰性唤醒」与快捷启动台分类固定、待办双引擎 AI 协同与任务/步骤级记账本、免登录反馈应用内追踪与未读提示、96 DPI 低分屏中文字体锐度与 ClearType 次像素解锁、剪贴板防闪虚拟池与动态大视口预览、Picasa 看图器精调，以及社区贡献的窗口管理内置 2x2 四宫格升级：",
+        "counts": {
+          "feature": 2,
+          "improvement": 4,
+          "fix": 0,
+          "total": 6
+        },
+        "sections": [
+          {
+            "title": "截屏、贴图原地二次标注、全 4 模式长截图与原生拼图工作台",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 155,
+              "label": "#155、#383、#348、#162、#370、#377"
+            },
+            "items": [
+              "**贴图非模态二次标注复用完整 F1 工具栏、现代微晶备注弹窗与正下方字幕胶囊（`#155`，感谢 `@KittyBug`）**：桌面贴图进入二次标注时直接 100% 复用 F1 截屏全套标注工具栏、样式微面板、字体选择与 `MarkupEngine`，底层采用逐像素透明分层画布、零全屏暗幕且不冻结桌面——鼠标点击外部区域可原生穿透照常操作其他任意窗口，按住 `Alt + 左键` 可随时拖移贴图；贴图备注输入弹窗重塑为 Direct2D 现代微晶玻璃风格（圆角焦点凹槽、键帽提示、一键清空与主色确认胶囊，打开时自动藏浮条零遮挡并即时获焦打字），已保存的备注优雅移至贴图正下方独立微晶字幕条展示，不再撑宽顶部工具栏。",
+              "**长截图全 4 模式修复与 2D 全向拼接引擎重写（`#383`，感谢 `@DarkDance007`）**：根治关闭自动起滚后手动长截图 0 帧的缺陷；解除横向长截图与拼图 `Ctrl` 键的冲突（支持 `Alt + 点击` 横向长截图、`Shift + 点击` 2D 全向截图，并可在工具栏长截图按钮悬停下拉直选全部模式）；重写 2D 全向拼接引擎，原生免疫固定吸顶栏、悬浮按钮与鼠标光标干扰，大幅滚动丢帧后自动重锚续接。",
+              "**原生 Direct2D 拼图工作台与 120FPS 丝滑磁吸拖拽**：截图时按住 `Ctrl` 连续采集多张画面后，提供现代毛玻璃拼图控制条并可一键进入独立 **拼图工作台**，支持纵向、横向与自定义网格排布、120FPS 直通画布拖拽卡片与 8px 磁吸对齐参考线、间距/留白/背景色调节及一键转入完整标注编辑或置顶贴图；多张桌面贴图亦支持直接合并进入拼图。",
+              "**松手即时动作、开始菜单破带与截屏稳定性全面加固（`#348`、`#370`、`#162`、`#377`，感谢 `@chengzige7813`、`@sky9639`、`@holt22003`）**：截图设置新增 **「截图松手后立即贴图」** 与 **「截图松手后立即复制并退出」** 开关；修复 Windows 11 开始菜单展开态按快捷键截屏无选区框（`#370`）并加固 `F1` 连续呼出时鼠标拉选区状态机；根治画笔/荧光笔手绘结束后偶现多余矩形框的异常；新增自定义 **截图/长截图/贴图另存为文件名模板**；统一全仓高分屏 DPI 缩放使截屏底部 HUD 字号与 `?` 帮助面板保持清晰一致；重构作用域快捷键冲突仲裁矩阵（`ShortcutScopeArbiter`），解决截屏内局部动作快捷键（如 `F3`）被误判与全局快捷键冲突的问题。"
+            ]
+          },
+          {
+            "title": "文件搜索两级惰性唤醒、快捷启动台、排除文件类型与资源管理器直搜",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 342,
+              "label": "#342、#215、#181、#278"
+            },
+            "items": [
+              "**搜索服务「两级惰性唤醒」零打扰策略**：当未输入首页设为「快捷启动页」或关闭「文件夹 + 文件」检索类别时，呼出搜索窗口与常规启动器检索 0ms 本地直出，绝不预拉起后台 `Tools3000_Service.exe` 文件索引服务；当你切至文件分类标签、输入 `ext:` / `content:` / `folder:` 等文件语法，或点击底栏 **「文件索引待机 · 按需启动」** 胶囊时再瞬间按需唤醒。",
+              "**快捷启动台「常用固定项」、提权拖入与视觉焕新弹窗（`#342`、`#215`，感谢 `@whlvv`、`@fenraoA`）**：搜索空输入页新增 **「常用固定项」** 区域（与常用搜索/最近历史并列并支持自由拖动调序），支持固定本地应用、`.lnk` 快捷方式、目录与网址；支持在管理员提权状态下照常从桌面/资源管理器直接拖入 `.exe`/`.lnk`/文件夹（附带幽灵拖放目标高亮），支持搜索结果右键一键固定、设置专属直达关键词、自定义分类拖拽归类/排序与使用频次置前，并全新重塑「添加本地启动项」与「新建固定项分类」弹窗视觉。",
+              "**排除指定文件与扩展名（`#181`，感谢 `@david830311`）**：在 `搜索设置 -> 索引与排除` 新增 **「排除指定文件与扩展名」** 规则栏（支持通配符与扩展名，如 `*.tmp`、`*.log`、`*.pdb`、`Thumbs.db`），并附带 7 枚常用开发/系统噪音一键预设胶囊。",
+              "**资源管理器内直接打字直唤当前目录搜索（默认关闭，按需开启）（`#278`）**：默认关闭以 100% 保留 Windows 资源管理器原生的首字母定位文件体验（按搜索热键仍会自动锁定当前资源管理器目录）；偏好在文件列表直接敲字母直唤搜索的用户，可在 `搜索设置` 或 `主设置 -> 搜索` 中一键开启。"
+            ]
+          },
+          {
+            "title": "8 热区多屏屏幕触发角与贴边、独立翻译工作台并发快显",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 359,
+              "label": "#359、#360、#382、#385"
+            },
+            "items": [
+              "**屏幕触发角与贴边 8 热区 × 6 交互 × 多屏分设（`#359`、`#360`，感谢 `@whalev`）**：扩展覆盖 4 个屏幕角落与 4 条屏幕贴边共 8 处热区，支持停留、左键/右键/中键点击、滚轮上/下共 6 种交互模态与多显示器独立三态配置（跟随全局 / 独立定制 / 禁用）；底层采用无焦点微光边缘承接条，既彻底避免触发时误激活背后全屏窗口（`#359`），也不会抢走当前前景小窗的输入焦点。",
+              "**独立翻译工作台自定义引擎生效修复与逐引擎并发快显（`#382`、`#385`，感谢 `@17351590701`、`@xfmujie`）**：彻底修复在独立翻译窗口编辑文字触发翻译或保存配置后，自定义翻译引擎被强制还原为默认三家（Index / Edge / Google）的缺陷；多引擎翻译升级为逐引擎独立并发请求与流式上屏，响应快的引擎立即呈现、互不拖慢，失败引擎支持单卡一键单独重试。",
+              "**翻译/OCR 结果窗原地锁位与跨屏尺寸记忆（感谢 `@ShineLinQ`）**：修复在「原位」「对照」「文本」三个标签间切换时窗口漂移或尺寸跳变的问题，并新增 **记忆翻译/OCR 结果窗自定义尺寸** 选项（支持跨不同 DPI 显示器按逻辑尺寸精准还原）。"
+            ]
+          },
+          {
+            "title": "剪贴板历史、桌面贴图与 Picasa 图片查看器体验飞跃",
+            "category": "feature",
+            "items": [
+              "**剪贴板防闪虚拟池、`Alt+V` 后 `F2` 零延迟备注与动态大视口预览**：底层切换至无闪动虚拟插槽池，彻底根治列表快速上下滚动时顶部条目闪烁；`Alt + V` 呼出历史剪贴板后选中条目直接按 `F2` 即可毫秒级弹出备注框，不再卡顿延迟；悬停预览图片按当前屏幕剩余视口空间动态计算最大清晰尺寸；双击/外部打开图片优先尊重 Windows 系统默认看图程序，仅在无默认关联时回退 Picasa 看图器。",
+              "**桌面贴图与剪贴板统一自定义备注**：支持为贴图与剪贴板条目编写自定义备注并保持双向联动，保存带备注的贴图时自动按备注内容生成文件名。",
+              "**Picasa 看图器幻灯片过渡与胶片底栏精调**：优化小窗口直接切入全屏幻灯片时的中心坐标补偿与 `1.05s` 双场景光学叠化（慢解码大图就绪后再启动叠化，避免吞掉动画时间）；对称校准底部左右控制键宽度、当前选中相框与中央播放键的居中层级及悬停命中精度。"
+            ]
+          },
+          {
+            "title": "待办清单双引擎 AI 规划、任务/步骤记账本与三栏布局增强",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 287,
+              "label": "#287"
+            },
+            "items": [
+              "**离线 NLP + 大模型双引擎与 AI 协同记账本（`#287`，感谢 `@7746351`）**：支持 0ms 离线自然语言快速建任务与共享大模型智能拆解规划；新增面向任务级与步骤级的 **来龙去脉/进度/异常待定记账本**，便于记录执行轨迹与后续接轨 AI Agent 异步汇报（同步提供 `t3k todo report` 命令行汇报接口）。",
+              "**双分割线拉伸、右栏独立滚动与就地建组**：待办窗口左侧清单栏与右侧详情栏边界均支持鼠标自由拖拽调整宽度并自动记忆；右侧任务详情区新增防挤压垂直滚动条并修复导入面板裁切；点击「新建分组」改为在当前选中清单条目正下方就地建组而非跳回顶部；左侧长列表预留独立滚动条安全走廊，移除与顶栏重复的底部导入按钮。"
+            ]
+          },
+          {
+            "title": "窗口管理社区 PR、演示放大画圈、96 DPI 字体锐度与免登录反馈追踪",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 371,
+              "label": "#371、#164、#379"
+            },
+            "items": [
+              "**窗口管理内置 Grid 升级为 2x2 四宫格（PR `#371`，感谢社区贡献者 `@LiangDongXing-cn`）**：内置 `Grid` 布局升级为更实用的 2x2 四宫格并自动兼容迁移旧版 1x3 配置；禁止对内置布局误重命名；切换布局方案时预览区自动默认选中第一块区域。",
+              "**鼠标演示电影放大支持 `Alt+左键` 瞬态画圈标记（`#164`，感谢 `@twtytei`）**：在电影级放大镜演示状态下，直接按住 `Alt + 鼠标左键` 即可在放大画面上顺滑画圈标注重点，并与屏幕画图无缝协同。",
+              "**96 DPI（1080p @ 100%）中文字体清晰度与 ClearType 3x 次像素解锁（`#379`，感谢 `@gxxc`）**：在 1080p @ 100% 等效缩放 `<= 105%` 的低分屏上自动优先使用内置微软 TrueType 栅格微调（Hinting）的系统字体（`Microsoft YaHei UI` / `Microsoft JhengHei UI`），高分屏继续保持现代 `Noto Sans SC` 视觉质感；同时为「纯净瓷纸」「护眼暖纸」不透明实底材质启用 GPUI `WindowBackgroundAppearance::Opaque` 窗口外观，彻底解锁 DirectWrite ClearType 水平次像素抗锯齿。",
+              "**免登录一键直提应用内进度追踪与未读提醒**：在 `问题反馈` 弹窗新增 **「我的反馈」** 页签，免登录直提后本地自动记录工单编号并通过零隐私边缘网关同步最新状态与作者回复摘要；有新动态时侧边栏「反馈」按钮将亮起克制的未读提示小圆点，无需注册 GitHub 账号也能完整闭环沟通。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.12** (compared against **v1.7.11**). This release introduces non-modal in-place Desktop Pin re-annotation, an upgraded 4-mode Scrolling & 2D Omnidirectional Capture engine, 8-zone multi-monitor Screen Hot Corners & Edges, a native Direct2D Collage Workbench, per-engine concurrent Multi-Engine Translator Workbench, Two-Stage Lazy Search Service Activation with a categorized Quick Launch hub and file-type exclusion rules, dual-engine AI planning with a Task/Step Ledger for To Do, instant post-capture actions, in-app status tracking for login-free feedback, sharper 96 DPI (1080p @ 100%) CJK font rendering with ClearType subpixel antialiasing, Picasa Viewer slideshow & filmstrip refinements, and a community-contributed 2x2 Window Manager Grid upgrade:",
+        "counts": {
+          "feature": 2,
+          "improvement": 4,
+          "fix": 0,
+          "total": 6
+        },
+        "sections": [
+          {
+            "title": "Screenshot, In-Place Pin Re-Annotation, 4-Mode Scrolling Capture & Native Collage Workbench",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 155,
+              "label": "#155 · #383 · #348 · #162 · #370 · #377"
+            },
+            "items": [
+              "**Modeless Pin Re-Annotation Reusing Full F1 Toolbar, Modern Note Dialog & Below-Pin Caption (`#155`, thanks `@KittyBug`)**: Re-annotating a Desktop Pin now reuses the complete F1 Capture annotation toolbar, style popovers, font picker, and `MarkupEngine` on a transparent per-pixel-alpha canvas with zero screen dim and zero desktop freeze—clicking outside the pin passes straight through to other windows freely, and `Alt + Left-Drag` pans the pin live. Redesigned the pin note editor with a Direct2D frosted-glass dialog (keycap hints, clear button, confirm pill, zero bar overlap, instant focus) and moved active pin notes into a dedicated frosted caption capsule cleanly anchored below the pin.",
+              "**4-Mode Scrolling & 2D Omnidirectional Capture Engine (`#383`, thanks `@DarkDance007`)**: Fixed manual scrolling capture producing zero frames when auto-scroll was disabled; decoupled horizontal scrolling capture from the `Ctrl` collage modifier (`Alt + Click` for horizontal, `Shift + Click` for 2D omnidirectional, or pick directly from the toolbar hover menu); rebuilt the 2D pan-stitching engine to ignore sticky headers, floating buttons, and cursor overlays with automatic re-anchor recovery.",
+              "**Native Direct2D Collage Workbench & 120FPS Smooth Dragging**: Holding `Ctrl` during capture opens a frosted-glass collage bar and dedicated **Collage Workbench** supporting vertical, horizontal, and custom-grid layouts with 120FPS direct-canvas card dragging, 8px magnetic alignment guides, gap/padding/background controls, and one-click handoff into full annotation editing; desktop pins can also be merged directly into a collage.",
+              "**Instant Post-Capture Actions & Capture Stability (`#348`, `#370`, `#162`, `#377`, thanks `@chengzige7813`, `@sky9639`, `@holt22003`)**: Added optional post-drag immediate actions (**Pin Immediately** and **Copy & Exit Immediately**); fixed Windows 11 Start Menu focus blocking the capture overlay (`#370`) and hardened `F1` region-drag state recovery; eliminated the stray rectangular box after freehand highlighter/brush strokes; added configurable **Save Filename Templates**; aligned capture HUD text with system DPI scaling; unified shortcut conflict detection via a scoped `ShortcutScopeArbiter` so in-capture shortcuts (e.g. `F3`) no longer falsely collide with global hotkeys."
+            ]
+          },
+          {
+            "title": "File Search Quick Launch Hub, Two-Stage Lazy Service, Exclusion Filters & Explorer Type-to-Search",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 342,
+              "label": "#342 · #215 · #181 · #278"
+            },
+            "items": [
+              "**Two-Stage Lazy Search Service Activation**: When Search is set to the **Quick Launch** home view or both Files & Folders search categories are turned off, opening Search responds in 0ms without launching `Tools3000_Service.exe` in the background. The indexing service starts strictly on demand when you switch to a file tab, enter explicit file syntax (`ext:`, `content:`, `folder:`, etc.), or click the clickable **\"File index standby · Start on demand\"** pill in the footer.",
+              "**Categorized Pinned Items, Elevated Drag-and-Drop & Polished Modals (`#342`, `#215`, thanks `@whlvv` & `@fenraoA`)**: Added a customizable **Pinned Items** section on the Search home view supporting local apps, `.lnk` shortcuts, folders, and URLs with custom trigger keywords, UIPI-safe drag-and-drop pinning even when running elevated (with live drop-zone highlight), custom categories with drag-to-classify & custom ordering, frequency sorting, right-click \"Pin to Quick Launch\" from results, and redesigned Add Item / New Category dialogs.",
+              "**Exclude Specific Files & Extensions (`#181`, thanks `@david830311`)**: Added file/extension exclusion rules (e.g. `*.tmp`, `*.log`, `*.pdb`, `Thumbs.db`) alongside 7 one-click noise preset chips inside `Search Settings -> Indexing & Exclusions`.",
+              "**Explorer Type-to-Search (Opt-in, Off by Default) (`#278`)**: Preserves Windows File Explorer's native first-letter jump-to-file behavior out of the box (while hotkey-invoked Search still auto-scopes to the active Explorer folder). Users who prefer Listary-style typing directly inside a folder list can opt in anytime via `Search Settings -> Resource Manager Direct Type-to-Search`."
+            ]
+          },
+          {
+            "title": "8-Zone Multi-Monitor Hot Corners & Edges & Concurrent Multi-Engine Translator",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 359,
+              "label": "#359 · #360 · #382 · #385"
+            },
+            "items": [
+              "**8-Zone Hot Corners & Edges with Focus-Safe Rim (`#359`, `#360`, thanks `@whalev`)**: Expanded Hot Corners into 4 corners + 4 screen edges supporting 6 interaction triggers (Dwell, Left/Right/Middle Click, Wheel Up/Down), per-monitor tri-state configuration (Inherit / Override / Disable), and a focus-safe luminous rim strip that never activates underlying fullscreen windows or steals focus from foreground apps.",
+              "**Independent Translator Workbench Reliability & Concurrent Results (`#382`, `#385`, thanks `@17351590701` & `@xfmujie`)**: Fixed custom and configured translation engines resetting back to the default 3 engines (Index / Edge / Google) when editing text or triggering translation; upgraded multi-engine translation to independent per-engine concurrent streaming so fast engines render immediately without waiting for slow ones, with per-card one-click retry.",
+              "**Translator/OCR Result Window Geometry Memory (thanks `@ShineLinQ`)**: Fixed result window jumping when switching between Overlay / Side-by-Side / Text tabs and added optional cross-monitor DIP size persistence."
+            ]
+          },
+          {
+            "title": "Clipboard History, Desktop Pins & Picasa Image Viewer Refinements",
+            "category": "feature",
+            "items": [
+              "**Flicker-Free Virtualized List, Instant `F2` Note & Dynamic Viewport Image Preview**: Rebuilt Clipboard History around a flicker-free virtual slot pool so fast scrolling never flashes top rows; pressing `F2` right after `Alt+V` now opens the custom note editor with zero delay; hovering over image items dynamically sizes the preview to the available monitor viewport; opening images respects the Windows default image viewer first (falling back to Picasa Viewer only when no default is registered).",
+              "**Unified Pin & Clipboard Custom Notes**: Added inline custom notes for both Desktop Pins and Clipboard History items with automatic sync—saving a noted pin automatically uses its note as the filename.",
+              "**Picasa Image Viewer Polish**: Refined small-window-to-fullscreen slideshow transitions with exact client-center compensation and optical cross-dissolve, balanced the bottom control bar symmetrically with the centered active filmstrip frame, and tightened hit-testing accuracy."
+            ]
+          },
+          {
+            "title": "To Do Dual-Engine AI Planning, Task/Step Ledger & Layout Upgrades",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 287,
+              "label": "#287"
+            },
+            "items": [
+              "**Dual-Engine AI & Task/Step Activity Ledger (`#287`, thanks `@7746351`)**: Added 0ms offline natural-language parsing alongside shared LLM task breakdown, plus a structured **Task & Step Ledger** for tracking progress, anomalies, blockers, and AI agent handoffs (`t3k todo report`).",
+              "**Resizable Three-Pane Layout, Scrollable Detail Pane & Contextual Group Creation**: Added smooth draggable splitters on both left and right pane borders, added a dedicated vertical scrollbar to the right detail pane, fixed import-panel clipping, made \"New Group\" insert directly below the selected sidebar item instead of jumping to the top, carved a non-overlapping left scrollbar gutter, and removed the duplicate bottom import button."
+            ]
+          },
+          {
+            "title": "Window Manager PR, Cinema Zoom Markup, 96 DPI Font Sharpness & Login-Free Feedback Tracking",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 371,
+              "label": "#371 · #164 · #379"
+            },
+            "items": [
+              "**Community PR: 2x2 Built-in Grid Layout (`#371`, thanks `@LiangDongXing-cn`)**: Upgraded the built-in `Grid` layout to a 2x2 four-quadrant grid with automatic migration from legacy 1x3 configurations, protected built-in layouts from accidental renaming, and automatically selected the first zone when switching layout previews.",
+              "**Cinema Zoom Quick Circle Annotation & Screen Annotator Link (`#164`, thanks `@twtytei`)**: While zoomed in with Mouse Cinema Zoom, hold `Alt + Left-Drag` to draw transient highlight circles directly on the magnified view, with seamless handoff to Screen Annotator.",
+              "**Crisp 1080p @ 100% Font Rendering (`#379`, thanks `@gxxc`)**: Automatically prioritizes native TrueType-hinted system CJK fonts (`Microsoft YaHei UI` / `Microsoft JhengHei UI`) on 96 DPI (`<= 105%` effective scale) displays while keeping `Noto Sans SC` on HiDPI screens, and switches Solid/Warm opaque materials to `WindowBackgroundAppearance::Opaque` to unlock full DirectWrite ClearType 3x horizontal subpixel antialiasing without flicker.",
+              "**In-App Tracking for Login-Free Feedback**: Added a **\"My Feedback\"** tab inside the Feedback dialog (backed by a zero-PII status endpoint) so login-free users can track issue status, view maintainer replies directly inside Tools3000, and receive a subtle unread indicator dot on the sidebar Feedback button."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.11",
       "tag": "v1.7.11",
       "kind": "patch",
-      "publishedAt": "2026-12-20T13:03:56+08:00",
+      "publishedAt": "2026-12-20T13:57:03+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.11**（以已正式发布的 **v1.7.10** 为对比基线）。本次版本将截屏、录屏、长截图、贴图与快捷键自定义等全系原生浮层全面升级为现代双主题真毛玻璃视觉体系，将高可读性的「白字黑描边 · 高反差」设为截图文字标注的开箱默认预设，并为屏幕实时画布补齐了完整的「文本备注」输入、编辑与默认起手工具支持：",
         "counts": {
@@ -5374,148 +5732,6 @@
             "items": [
               "**Zero-Radius Beauty Shell Color Fidelity Fix** *(#52, thanks to `@NuomiSeek`)*: Fixed an issue where enabling Screenshot Beauty Shell with `0px` (sharp corners) or very small corner radius applied a semi-transparent shell-colored tint over the captured image. Exported, copied, and pinned screenshots now preserve 100% original pixel colors at every corner radius.",
               "**Minimalist Painter's Palette Custom Color Icon**: Replaced the ringed `+` custom color button with a crisp, immediately recognizable painter's palette icon featuring four jewel-tone color dots, aligned as a matching rounded square inside style popovers with a non-overlapping hover tooltip and cleanly separated on the right side of compact toolbars."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.9",
-      "tag": "v1.6.9",
-      "kind": "patch",
-      "publishedAt": "2026-12-03T00:39:59+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.9**（以已正式发布的 **v1.6.8** 为对比基线）。本版本聚焦截图标注人机交互重构、高分屏精度与丝滑流畅度打磨、多项社区实测痛点修复，以及零隐私公开统计透明度的全面升级。",
-        "counts": {
-          "feature": 1,
-          "improvement": 3,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "截图标注交互与视觉全面焕新",
-            "category": "improvement",
-            "items": [
-              "**独立大号属性色卡芯片与专属微面板**：矩形/椭圆与文字二级工具栏彻底取消「通道切换 + 远处共享色板 + 隐藏开关 + 工具栏跳动」，改为直观的大号独立属性色卡（清晰展示当前真色、透明棋盘格底衬，关闭态呈现醒目红斜杠，并光学放大了填充/背景图标）。悬停或点击即可展开专属微面板，顶部直接提供显式开关（矩形/椭圆内置防双关隐形自动保底），面板内一站式完成选色、线型、粗细、不透明度、圆角与曲线端点调节；",
-              "**高辨识度正圆全光谱彩虹色轮与颜色选框 `Esc` 一键退出**：自定义颜色入口由易被淹没的细边小方块升级为「正圆加粗 360° 全光谱彩虹色轮 + 居中自动反色 `+`」，在一排纯色色块中 0.2 秒即可辨认；点开 Windows 原生颜色选框后可靠置顶获焦，无论焦点停留在基本色块、彩虹画布、亮度条还是数值框，按 `Esc` 均可干净退出颜色选框且绝不误关当前截图；",
-              "**全量二级菜单与滑块面板支持悬停展开且零遮挡**：所有多项二级菜单以及线宽、字号、标注圆角、选区侧边圆角、马赛克/模糊粒度、聚光灯暗度等全部调节滑块面板，现均支持鼠标移过自动展开、跨按钮无缝切换、移出安全走廊优雅收起，拖拽滑块期间绝不误收起；功能描述提示与所有展开菜单之间严格保持零重叠。"
-            ]
-          },
-          {
-            "title": "120FPS 跟手文本拖拽与高分屏圆角手柄精准对齐",
-            "category": "improvement",
-            "items": [
-              "**编辑文字与矢量标注丝滑跟手拖拽**：拖拽文本及矩形/椭圆/箭头/线条/画笔/序号 7 大前景标注切换至硬件直通精灵渲染，彻底告别拖动文本框时的卡顿掉帧与误触发重新折行；编辑态文本框同步放宽了高分屏边框拖拽热区，并在顶边新增 3 点微晶拖拽胶囊；",
-              "**修复矩形圆角小圆圈手柄高分屏错位**：彻底解决在 125%~250%+ 高分屏及长图缩放模式下，鼠标移到矩形框/矩形聚光灯圆角图标上无法直接拖拽、必须退回顶角空白区才能触发的问题，同步恢复 1:1 跟手推拉与双击快捷切换圆角。"
-            ]
-          },
-          {
-            "title": "设置页 `Esc` 退出与多项社区反馈痛点修复",
-            "category": "improvement",
-            "items": [
-              "**设置窗口分层 `Esc` 退出**：在设置界面按下 `Esc` 可按层级依次收起下拉菜单/弹窗、退出可编辑文本框聚焦保护草稿、避让快捷键录制与输入法组字，并在常规态下优雅关闭设置窗口；",
-              "**修复搜索历史点击即清空与截图捕捉任务栏二次抽搐**（感谢 Linux.do `@up-zheng`）：修复文件搜索中点击历史图标误将本地搜索记录清空的问题；优化截图自动选区捕捉策略，滑入任务栏或跨顶层窗口时不再出现慢动作拖尾与「先框整条任务栏再缩回小图标」的二次跳动；",
-              "**修复 4K 高分屏贴图右键菜单弹出闪退与悬停误关**（#51，感谢 `@fxzou`）：彻底解决 175%~200%+ 高分屏下右键贴图呼出菜单瞬间闪退或鼠标划过贴图导致菜单意外关闭的问题。"
-            ]
-          },
-          {
-            "title": "零隐私公开统计升级与设置页一键直达",
-            "category": "feature",
-            "items": [
-              "**窗口管理 8 大细分子模块纳入零隐私统计**：在不增加请求数、零设备 ID、零 IP 存储的前提下，将窗口管理套件旗下的 `SnapZones`、`Workspaces`、`Alt+Tab 快速切窗`、`窗口置顶`、`透明度调节`、`Alt 随处拖移缩放`、`焦点高亮边框`、`多屏与新窗居中` 8 项独立开关纳入满 72 小时稳态统计（严格受总开关门控，并按新版目录样本独立计算分母，绝不被旧版本稀释）；同步上线日活实时版本分布与更严谨的 72 小时首次安装门控；",
-              "**设置页一键打开公开统计看板**：在 `设置 -> 系统总控 -> 通用设置 -> 隐私与数据透明` 的明文预览旁新增「查看公开统计看板」按钮，支持随时前往 tools3000.org/stats.html 查看实时聚合数据。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.9** (compared against **v1.6.8**). This major polish and UX release delivers a ground-up redesign of screenshot annotation color & style controls, buttery-smooth 120FPS text & vector dragging, hover-to-open menus and sliders with zero tooltip overlap, Escape-key polish across Settings and native color dialogs, high-DPI pin menu and capture detection fixes, and finer zero-PII public stats coverage for Window Manager sub-modules.",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 1,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Redesigned Screenshot Annotation Controls & High-Visibility Color Picker",
-            "category": "fix",
-            "items": [
-              "**Independent Color Swatch Chips & Dedicated Style Popovers**: Shapes (Rectangle/Ellipse) and Text toolbars now replace hidden channel switching and jumping `[none]` buttons with clear, large color chips (with checkerboard alpha preview and bold red slash when turned off). Hovering or clicking opens a dedicated popover with an explicit On/Off switch (plus anti-invisible protection for shapes), 2x5 vivid palette swatches, and one-stop line style, width, opacity, corner radius, and curve dot controls.",
-              "**High-Contrast Circular Spectrum Color Wheel (`+`) & Instant `Esc` Exit**: The custom color picker button is upgraded into a thick, circular full-spectrum color wheel with a centered auto-contrasting `+` symbol so it stands out immediately next to square preset swatches. Opening the native Windows color dialog now reliably stays on top with focus and closes cleanly on `Esc` from any sub-control without accidentally dismissing your active screenshot.",
-              "**Hover-to-Open Menus & All Slider Popups with Zero Tooltip Overlap**: All multi-option secondary menus and adjustment sliders (stroke width, font size, corner radius, mosaic/blur/brush size, spotlight dim, and selection side corner radius) now open automatically on hover, switch smoothly between adjacent items, stay alive while dragging a slider or moving across the bidirectional safe corridor, and guarantee zero physical overlap between tooltips and open popovers."
-            ]
-          },
-          {
-            "title": "Silky-Smooth 120FPS Text & Vector Dragging + High-DPI Corner Handle Fix",
-            "category": "improvement",
-            "items": [
-              "**Zero-Lag Text & Shape Dragging**: Dragging text boxes and foreground vector annotations now runs on a hardware-accelerated drag sprite path with zero full-canvas CPU re-rendering per mouse frame, eliminating sluggish dragging and accidental line re-wrapping while moving text. Editing text boxes now provide wider DPI-scaled drag borders and a dedicated top-edge grip capsule.",
-              "**High-DPI Rectangle Corner Handle Alignment**: Fixed corner-radius circle handles on rectangles and rectangular spotlights being misaligned from their hit targets on 125%–250%+ HiDPI displays and zoomed long-image captures, restoring crisp 1:1 dragging and double-click quick toggle."
-            ]
-          },
-          {
-            "title": "Settings `Esc` Exit, Search History, Taskbar Snap & 4K Pin Menu Fixes",
-            "category": "improvement",
-            "items": [
-              "**Layered `Esc` to Close Settings**: Pressing `Esc` in Settings now gracefully closes open popups/dropdowns, blurs active text inputs to protect drafts, respects hotkey recording and IME composition, and closes the Settings window cleanly.",
-              "**Search History Persistence & Instant Capture Detection** *(thanks to Linux.do `@up-zheng`)*: Fixed an issue where clicking Search History could clear saved queries, and eliminated double-jump/slow-motion spring lag when hovering capture auto-detection across the Windows taskbar or top-level window boundaries.",
-              "**4K High-DPI Pin Context Menu Stability** *(#51, thanks to `@fxzou`)*: Fixed pinned image right-click menus immediately dismissing on 175%–200%+ HiDPI displays or when moving the cursor over pinned images."
-            ]
-          },
-          {
-            "title": "Expanded Zero-PII Public Stats Transparency & Window Manager Sub-Module Metrics",
-            "category": "improvement",
-            "items": [
-              "**Window Manager Sub-Modules & Daily Live Versions**: Added the 8 built-in Window Manager sub-feature switches (SnapZones, Workspaces, Alt+Tab Quick Switch, Always on Top, Opacity, Alt-Drag, Focus Border, Multi-Monitor) to the 72h steady-state zero-PII catalog (`c=2`) with strict master-switch gating and isolated `c>=2` denominators (zero cross-version dilution), plus daily live version tracking and stricter 72h gating.",
-              "**One-Click Public Stats Link in Settings**: Added a **View Public Stats** button right next to the outgoing request preview inside `Settings -> General -> Privacy & Data Transparency`."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.8",
-      "tag": "v1.6.8",
-      "kind": "patch",
-      "publishedAt": "2026-12-02T14:52:35+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.8**（以已正式发布的 **v1.6.7** 为对比基线）。本版本为关键稳定性修复版，彻底解决了开启窗口管理「新窗口自动居中」或「记住上次分区」时，可能导致 Windows 打开/保存/选择文件夹对话框（如 VS Code 打开文件夹）及资源管理器文件列表错位偏移至右下角的问题。",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 1,
-          "total": 1
-        },
-        "sections": [
-          {
-            "title": "彻底修复窗口管理误移动文件对话框与资源管理器内嵌文件列表的问题",
-            "category": "fix",
-            "items": [
-              "**四重顶层窗口防线隔离内嵌子视图**：在事件入口、窗口元数据采集、资格判定规则与底层窗口定位写屏障全面加固顶层窗口识别，彻底隔离现代 Windows 文件对话框与资源管理器在打开或切换目录时重建的内嵌文件视图控件，杜绝窗口管理将其误判为独立顶层窗口并施加屏幕居中坐标，导致右侧文件列表被挤至右下角、左上角出现大面积空白；",
-              "**保护系统对话框与轻浮层，零误杀普通应用窗口**：开启「新窗口自动居中」或「记住上次分区」后，系统标准文件/属性对话框与不可缩放的无边框悬浮气泡不再被强行拉偏或拉伸，同时普通应用程序主窗口的自动居中、自动回填上次分区以及手动拖拽入区体验 100% 保持正常；",
-              "**完善可观测日志与永久防回退测试**：为自动居中与自动停靠日志补齐窗口类名追踪信息，并固化原生 Win32 子窗口写屏障单元测试与真机文件对话框端到端回归验证，确保此类问题永不复发。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.8** (compared against **v1.6.7**). This critical stability release fixes a window-management issue that could push the file list inside Windows Open/Save/Select Folder dialogs (such as VS Code's Open Folder dialog) and File Explorer views into the bottom-right corner when **Auto-Center New Windows** or **Remember Last Zone** is enabled.",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 1,
-          "total": 1
-        },
-        "sections": [
-          {
-            "title": "Fixed File Dialog & Explorer File List Displacement Under Window Manager Auto-Center / Auto-Snap",
-            "category": "fix",
-            "items": [
-              "**Strict Top-Level Window Isolation**: Added a four-layer top-level window guard across event filtering, window metadata inspection, eligibility rules, and the low-level window-positioning barrier. Embedded Win32 child views (such as `SHELLDLL_DefView` inside modern Windows Open/Save/Pick-Folder dialogs and File Explorer panes) are now strictly isolated and can never be misclassified as standalone top-level windows or moved using screen-space coordinates.",
-              "**Respects System Dialogs & Borderless Popups**: Automatic new-window centering (`centerNewWindows`) and automatic last-zone snapping (`rememberLastZone`) now leave standard system dialogs (`#32770`) and non-resizable borderless popups untouched, while continuing to smoothly center and snap regular top-level application windows (and preserving manual drag-to-zone snapping for all eligible windows).",
-              "**Enhanced Diagnostics & Regression Guards**: Added window-class details to auto-center/auto-snap diagnostics logs and locked the fix with native Win32 child-window regression tests and live E2E verification."
             ]
           }
         ]

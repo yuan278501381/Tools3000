@@ -2049,6 +2049,165 @@ pub fn build_material_popup_options_for_anchor(
     opts
 }
 
+/// 探测当前进程是否以 Windows 管理员提权运行（用于识别 UIPI 跨权限拖放隔离）
+pub fn is_current_process_elevated() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::OpenProcessToken;
+
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elev as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+/// 为处于管理员提权状态的 GPUI 窗口挂载 UIPI 穿透文件拖放桥（WM_DROPFILES）：
+/// - 非管理员态：100% 保留 GPUI 原生 OLE `.on_drop::<ExternalPaths>` 零干扰；
+/// - 管理员提权态：Windows UIPI 默认拦截普通桌面/资源管理器向高权限窗发起的 OLE Drag&Drop；
+///   此处自动撤销高权限 OLE IDropTarget (`RevokeDragDrop`)，显式放行 `WM_DROPFILES` /
+///   `WM_COPYDATA` / `WM_COPYGLOBALDATA(0x0049)` 并挂载 `DragAcceptFiles` + 子类化接收器，
+///   保障从桌面/资源管理器直接拖入 `.exe` / `.lnk` / 文件夹 100% 穿透生效且原样保留 `.lnk`。
+pub fn install_elevated_uipi_drop_bridge<F>(expected_title: &str, on_drop: F) -> bool
+where
+    F: Fn(Vec<std::path::PathBuf>) + Send + Sync + 'static,
+{
+    if !is_current_process_elevated() {
+        return false;
+    }
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use windows::core::PCSTR;
+    use windows::Win32::Foundation::{LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, RemoveWindowSubclass,
+        SetWindowSubclass, HDROP,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ChangeWindowMessageFilterEx, CHANGEFILTERSTRUCT, MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES,
+        WM_NCDESTROY,
+    };
+
+    const ELEVATED_DROP_SUBCLASS_ID: usize = 0x5433_4B44;
+    const WM_COPYGLOBALDATA_CODE: u32 = 0x0049;
+
+    type DropCb = Arc<dyn Fn(Vec<std::path::PathBuf>) + Send + Sync + 'static>;
+    static CALLBACKS: OnceLock<Mutex<HashMap<isize, DropCb>>> = OnceLock::new();
+
+    unsafe extern "system" fn elevated_drop_subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _uid: usize,
+        _ref_data: usize,
+    ) -> LRESULT {
+        let raw = hwnd.0 as isize;
+        if msg == WM_DROPFILES {
+            let hdrop = HDROP(wparam.0 as *mut std::ffi::c_void);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            let mut paths = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, None);
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
+                if copied > 0 {
+                    let s = String::from_utf16_lossy(&buf[..copied as usize]);
+                    if !s.trim().is_empty() {
+                        paths.push(std::path::PathBuf::from(s));
+                    }
+                }
+            }
+            DragFinish(hdrop);
+            if !paths.is_empty() {
+                if let Some(cb) = CALLBACKS
+                    .get()
+                    .and_then(|m| m.lock().ok())
+                    .and_then(|g| g.get(&raw).cloned())
+                {
+                    cb(paths);
+                }
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_NCDESTROY {
+            if let Some(m) = CALLBACKS.get() {
+                if let Ok(mut g) = m.lock() {
+                    g.remove(&raw);
+                }
+            }
+            let _ = RemoveWindowSubclass(
+                hwnd,
+                Some(elevated_drop_subclass_proc),
+                ELEVATED_DROP_SUBCLASS_ID,
+            );
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    let raw = hwnd.0 as isize;
+    let map = CALLBACKS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = map.lock() {
+        g.insert(raw, Arc::new(on_drop));
+    }
+
+    unsafe {
+        // 撤销 GPUI 原生注册的高权限 OLE IDropTarget，确保系统切换至已放行 UIPI 的 WM_DROPFILES 通道
+        if let Ok(ole32) = GetModuleHandleA(PCSTR(b"ole32.dll\0".as_ptr())) {
+            if let Some(proc_fn) = GetProcAddress(ole32, PCSTR(b"RevokeDragDrop\0".as_ptr())) {
+                let revoke: unsafe extern "system" fn(HWND) -> i32 = std::mem::transmute(proc_fn);
+                let _ = revoke(hwnd);
+            }
+        }
+        let mut cfs = CHANGEFILTERSTRUCT {
+            cbSize: std::mem::size_of::<CHANGEFILTERSTRUCT>() as u32,
+            ..Default::default()
+        };
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, Some(&mut cfs));
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, Some(&mut cfs));
+        let _ = ChangeWindowMessageFilterEx(
+            hwnd,
+            WM_COPYGLOBALDATA_CODE,
+            MSGFLT_ALLOW,
+            Some(&mut cfs),
+        );
+        DragAcceptFiles(hwnd, true);
+        SetWindowSubclass(
+            hwnd,
+            Some(elevated_drop_subclass_proc),
+            ELEVATED_DROP_SUBCLASS_ID,
+            0,
+        )
+        .as_bool()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

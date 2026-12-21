@@ -12,12 +12,14 @@
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinUtils.h"
+#include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 
 #include <algorithm>
 #include <cmath>
 #include <format>
 #include <optional>
+#include <shellapi.h>
 #include <windowsx.h>
 
 namespace tools3000::capture {
@@ -27,6 +29,28 @@ using namespace Microsoft::WRL;
 static constexpr const wchar_t* PIN_GROUP_BAR_CLASS = L"Tools3000_PinGroupBarOverlay";
 static constexpr const wchar_t* PIN_GROUP_EDIT_POPUP_CLASS = L"Tools3000_PinGroupInlineEditPopup";
 static constexpr UINT kMsgAsyncCommitInlineEdit = WM_APP + 0x45;
+static constexpr UINT_PTR kTimerIdAutoPeek = 0x5101;
+static constexpr UINT kAutoPeekPollMs = 180;
+static constexpr ULONGLONG kAutoPeekHoverHoldMs = 900;
+
+namespace {
+
+bool isFullscreenNotificationSuppressed() noexcept {
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (FAILED(SHQueryUserNotificationState(&state))) {
+        return false;
+    }
+    return state == QUNS_BUSY ||
+           state == QUNS_RUNNING_D3D_FULL_SCREEN ||
+           state == QUNS_PRESENTATION_MODE;
+}
+
+} // namespace
+
+PinGroupBarMode PinGroupBarOverlay::loadConfiguredDisplayMode() {
+    return parseDisplayMode(
+        tools3000::core::ConfigManager::instance().get<std::string>("/capture/pinGroupBarMode", "off"));
+}
 
 bool PinGroupBarOverlay::s_classRegistered = false;
 bool PinGroupBarOverlay::s_editPopupClassRegistered = false;
@@ -71,6 +95,7 @@ void PinGroupBarOverlay::shutdown() {
     m_closingInlineEdit = false;
 
     if (m_hwnd) {
+        syncAutoPeekTimer(false);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -97,6 +122,8 @@ void PinGroupBarOverlay::shutdown() {
     m_cachedFontScale = 0.0f;
     m_chips.clear();
     m_createdGroups.fill(false);
+    m_peekUntilTick = 0;
+    m_autoPeekTimerActive = false;
     m_lastGroupClickTick = 0;
     m_lastClickedGroupId = 0;
 }
@@ -487,6 +514,127 @@ float PinGroupBarOverlay::measureChipText(const std::wstring& text, float scale)
     return std::ceil(static_cast<float>(text.size()) * 11.5f * scale);
 }
 
+bool PinGroupBarOverlay::hasEligibleGroupData() const noexcept {
+    if (m_allHidden || m_totalCount == 0) {
+        return false;
+    }
+    if (m_activeFilter != PinGroupConstants::kFilterAllGroups) {
+        return true;
+    }
+    for (int g = PinGroupConstants::kMinGroupId; g <= PinGroupConstants::kMaxGroupId; ++g) {
+        if (m_groupCounts[static_cast<size_t>(g)] > 0 || m_createdGroups[static_cast<size_t>(g)]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void PinGroupBarOverlay::syncAutoPeekTimer(bool shouldRun) noexcept {
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        m_autoPeekTimerActive = false;
+        return;
+    }
+    if (shouldRun && !m_autoPeekTimerActive) {
+        if (SetTimer(m_hwnd, kTimerIdAutoPeek, kAutoPeekPollMs, nullptr) != 0) {
+            m_autoPeekTimerActive = true;
+        }
+    } else if (!shouldRun && m_autoPeekTimerActive) {
+        KillTimer(m_hwnd, kTimerIdAutoPeek);
+        m_autoPeekTimerActive = false;
+    }
+}
+
+void PinGroupBarOverlay::hideBarPreservingState() noexcept {
+    if (m_editingGroupId != 0) {
+        m_closingInlineEdit = true;
+        m_editingGroupId = 0;
+        m_editingScreenRect = {};
+        destroyInlineEditorWindow();
+        m_closingInlineEdit = false;
+    }
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        ShowWindow(m_hwnd, SW_HIDE);
+    }
+    m_chips.clear();
+    m_hoveredChipIndex = -1;
+}
+
+void PinGroupBarOverlay::triggerTransientPeek(uint32_t durationMs) {
+    const ULONGLONG holdMs = static_cast<ULONGLONG>(std::clamp<uint32_t>(durationMs, 800, 10000));
+    m_peekUntilTick = GetTickCount64() + holdMs;
+    m_displayMode = loadConfiguredDisplayMode();
+    if (m_displayMode == PinGroupBarMode::AutoPeek && hasEligibleGroupData()) {
+        if (ensureWindow()) {
+            syncAutoPeekTimer(true);
+            rebuildAndRender();
+        }
+    }
+}
+
+void PinGroupBarOverlay::handleAutoPeekTimerTick() {
+    m_displayMode = loadConfiguredDisplayMode();
+    const bool eligible = hasEligibleGroupData();
+    if (m_displayMode != PinGroupBarMode::AutoPeek || !eligible) {
+        syncAutoPeekTimer(false);
+        if (m_displayMode == PinGroupBarMode::Off || !eligible) {
+            hideBarPreservingState();
+        }
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    const bool transientBusy = isTransientInteractionActive();
+    bool cursorOverBar = false;
+    bool cursorInHotZone = false;
+
+    POINT pt{};
+    if (GetCursorPos(&pt)) {
+        if (isVisible() && m_hwnd && IsWindow(m_hwnd)) {
+            RECT winRc{};
+            if (GetWindowRect(m_hwnd, &winRc)) {
+                const LONG pad = static_cast<LONG>(std::lround(10.0f * (std::max)(1.0f, m_dpiScale)));
+                if (pt.x >= winRc.left - pad && pt.x <= winRc.right + pad &&
+                    pt.y >= winRc.top - pad && pt.y <= winRc.bottom + pad) {
+                    cursorOverBar = true;
+                    m_peekUntilTick = (std::max)(m_peekUntilTick, now + kAutoPeekHoverHoldMs);
+                }
+            }
+        }
+        if (!cursorOverBar && !isFullscreenNotificationSuppressed()) {
+            HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if (mon) {
+                const RECT work = tools3000::core::dpi::workArea(mon);
+                const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+                if (isCursorInTopPeekHotZone(pt, work, scale)) {
+                    cursorInHotZone = true;
+                    m_peekUntilTick = (std::max)(m_peekUntilTick, now + 1800);
+                }
+            }
+        }
+    }
+
+    PinGroupBarVisibilityInput vis{};
+    vis.mode = m_displayMode;
+    vis.allHidden = m_allHidden;
+    vis.totalCount = m_totalCount;
+    vis.hasAnyGrouped = eligible;
+    vis.activeFilter = m_activeFilter;
+    vis.transientInteractionActive = transientBusy;
+    vis.cursorOverBar = cursorOverBar;
+    vis.cursorInTopHotZone = cursorInHotZone;
+    vis.peekActive = (m_peekUntilTick > now);
+
+    if (shouldDisplayBar(vis)) {
+        if (!isVisible()) {
+            rebuildAndRender();
+        }
+    } else {
+        if (isVisible()) {
+            hideBarPreservingState();
+        }
+    }
+}
+
 void PinGroupBarOverlay::refresh(
     size_t totalCount,
     size_t ungroupedCount,
@@ -500,6 +648,8 @@ void PinGroupBarOverlay::refresh(
     m_groupCounts = groupCounts;
     m_createdGroups = createdGroups;
     m_activeFilter = PinGroupPalette::normalizeFilter(activeFilter);
+    m_allHidden = allHidden;
+    m_displayMode = loadConfiguredDisplayMode();
 
     bool hasAnyGrouped = false;
     for (int g = PinGroupConstants::kMinGroupId; g <= PinGroupConstants::kMaxGroupId; ++g) {
@@ -509,22 +659,62 @@ void PinGroupBarOverlay::refresh(
         }
     }
 
-    const bool shouldShow = !allHidden && totalCount > 0 &&
-                            (hasAnyGrouped || m_activeFilter != PinGroupConstants::kFilterAllGroups);
-    if (!shouldShow) {
-        if (m_editingGroupId != 0) {
-            m_closingInlineEdit = true;
-            m_editingGroupId = 0;
-            m_editingScreenRect = {};
-            destroyInlineEditorWindow();
-            m_closingInlineEdit = false;
-        }
-        if (m_hwnd && IsWindow(m_hwnd)) {
-            ShowWindow(m_hwnd, SW_HIDE);
-        }
-        m_chips.clear();
-        m_hoveredChipIndex = -1;
+    const bool eligible = !allHidden && totalCount > 0 &&
+                          (hasAnyGrouped || m_activeFilter != PinGroupConstants::kFilterAllGroups);
+    if (!eligible || m_displayMode == PinGroupBarMode::Off) {
+        m_peekUntilTick = 0;
+        syncAutoPeekTimer(false);
+        hideBarPreservingState();
         return;
+    }
+
+    if (m_displayMode == PinGroupBarMode::AutoPeek) {
+        if (!ensureWindow()) {
+            return;
+        }
+        syncAutoPeekTimer(true);
+
+        const ULONGLONG now = GetTickCount64();
+        bool cursorOverBar = false;
+        bool cursorInHotZone = false;
+        POINT pt{};
+        if (GetCursorPos(&pt)) {
+            if (isVisible() && m_hwnd && IsWindow(m_hwnd)) {
+                RECT winRc{};
+                if (GetWindowRect(m_hwnd, &winRc)) {
+                    const LONG pad = static_cast<LONG>(std::lround(10.0f * (std::max)(1.0f, m_dpiScale)));
+                    cursorOverBar = (pt.x >= winRc.left - pad && pt.x <= winRc.right + pad &&
+                                     pt.y >= winRc.top - pad && pt.y <= winRc.bottom + pad);
+                }
+            }
+            if (!cursorOverBar && !isFullscreenNotificationSuppressed()) {
+                if (HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)) {
+                    cursorInHotZone = isCursorInTopPeekHotZone(
+                        pt,
+                        tools3000::core::dpi::workArea(mon),
+                        tools3000::core::WinUtils::getUiScaleForMonitor(mon));
+                }
+            }
+        }
+
+        PinGroupBarVisibilityInput vis{};
+        vis.mode = m_displayMode;
+        vis.allHidden = allHidden;
+        vis.totalCount = totalCount;
+        vis.hasAnyGrouped = hasAnyGrouped;
+        vis.activeFilter = m_activeFilter;
+        vis.transientInteractionActive = isTransientInteractionActive();
+        vis.cursorOverBar = cursorOverBar;
+        vis.cursorInTopHotZone = cursorInHotZone;
+        vis.peekActive = (m_peekUntilTick > now);
+
+        if (!shouldDisplayBar(vis)) {
+            hideBarPreservingState();
+            return;
+        }
+    } else {
+        // Always 模式无需轮询定时器
+        syncAutoPeekTimer(false);
     }
 
     if (m_editingGroupId != 0 && !isGroupCurrentlyDisplayed(m_editingGroupId)) {
@@ -564,7 +754,7 @@ void PinGroupBarOverlay::rebuildAndRender(int retryDepth) {
         mon = MonitorFromPoint(fallbackPt, MONITOR_DEFAULTTOPRIMARY);
     }
     const RECT work = tools3000::core::dpi::workArea(mon);
-    const float scale = std::clamp(tools3000::core::dpi::scaleForMonitor(mon), 1.0f, 4.0f);
+    const float scale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(mon), 1.0f, 4.0f);
     m_dpiScale = scale;
 
     if (!ensureResources(scale)) return;
@@ -985,6 +1175,15 @@ void PinGroupBarOverlay::handleGroupContextMenu(int groupId, POINT screenPt) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     AppendMenuW(menu, MF_STRING, 4, closeGroupLabel.c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu,
+                MF_STRING | (m_displayMode == PinGroupBarMode::AutoPeek ? MF_CHECKED : MF_UNCHECKED),
+                201,
+                tools3000::core::trWCstrFor(zh, L"顶部导览栏：按需浮现", L"Group Bar: Auto-Peek"));
+    AppendMenuW(menu,
+                MF_STRING,
+                200,
+                tools3000::core::trWCstrFor(zh, L"隐藏顶部贴图分组栏", L"Hide Top Pin Group Bar"));
 
     // 临时剥离 WS_EX_NOACTIVATE，确保点击弹出菜单外部区域时 Win32 能正常取消菜单
     const LONG_PTR prevExStyle = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
@@ -1016,6 +1215,15 @@ void PinGroupBarOverlay::handleGroupContextMenu(int groupId, POINT screenPt) {
             PinGroupPalette::resetGroupCustomization(groupId);
             PinWindow::refreshAllVisualsAndGroupBar();
             break;
+        case 200:
+            applyDisplayModeFromUi(PinGroupBarMode::Off);
+            break;
+        case 201:
+            applyDisplayModeFromUi(
+                m_displayMode == PinGroupBarMode::AutoPeek
+                    ? PinGroupBarMode::Always
+                    : PinGroupBarMode::AutoPeek);
+            break;
         default:
             if (cmd >= 101 && cmd <= 100 + PinGroupConstants::kPaletteColorCount) {
                 const char* chosenHex = PinGroupPalette::presetPaletteHexes()[static_cast<size_t>(cmd - 101)];
@@ -1023,6 +1231,90 @@ void PinGroupBarOverlay::handleGroupContextMenu(int groupId, POINT screenPt) {
                 PinWindow::refreshAllVisualsAndGroupBar();
             }
             break;
+    }
+}
+
+void PinGroupBarOverlay::applyDisplayModeFromUi(PinGroupBarMode mode) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    cfg.set("/capture/pinGroupBarMode", std::string(displayModeToString(mode)));
+    cfg.flush();
+    m_displayMode = mode;
+
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    std::wstring toastMsg;
+    switch (mode) {
+        case PinGroupBarMode::Off:
+            toastMsg = tools3000::core::trWCstrFor(
+                zh,
+                L"已隐藏顶部贴图分组栏，可在「设置 > 截图与录屏 > 贴图」随时开启",
+                L"Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin");
+            break;
+        case PinGroupBarMode::AutoPeek:
+            toastMsg = tools3000::core::trWCstrFor(
+                zh,
+                L"顶部贴图分组栏已切换为按需浮现（切组或鼠标触顶时显示）",
+                L"Top pin group bar set to Auto-Peek");
+            break;
+        case PinGroupBarMode::Always:
+            toastMsg = tools3000::core::trWCstrFor(
+                zh,
+                L"顶部贴图分组栏已切换为始终置顶显示",
+                L"Top pin group bar set to Always Visible");
+            break;
+    }
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toastMsg});
+    PinWindow::refreshAllVisualsAndGroupBar();
+}
+
+void PinGroupBarOverlay::handleBarContextMenu(POINT screenPt) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    if (m_editingGroupId != 0) {
+        commitInlineRename(true);
+        if (!m_hwnd || !IsWindow(m_hwnd) || !isVisible()) return;
+    }
+
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+
+    const PinGroupBarMode curMode = loadConfiguredDisplayMode();
+    AppendMenuW(menu,
+                MF_STRING | (curMode == PinGroupBarMode::Off ? MF_CHECKED : MF_UNCHECKED),
+                200,
+                tools3000::core::trWCstrFor(zh, L"隐藏顶部贴图分组栏", L"Hide Top Pin Group Bar"));
+    AppendMenuW(menu,
+                MF_STRING | (curMode == PinGroupBarMode::AutoPeek ? MF_CHECKED : MF_UNCHECKED),
+                201,
+                tools3000::core::trWCstrFor(zh, L"按需浮现（切组或鼠标触顶）", L"Auto-Peek (Group Action / Top Edge)"));
+    AppendMenuW(menu,
+                MF_STRING | (curMode == PinGroupBarMode::Always ? MF_CHECKED : MF_UNCHECKED),
+                202,
+                tools3000::core::trWCstrFor(zh, L"始终置顶显示", L"Always Visible"));
+
+    const LONG_PTR prevExStyle = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
+    if (prevExStyle & WS_EX_NOACTIVATE) {
+        SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, prevExStyle & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+    }
+    struct BarMenuScopeGuard {
+        bool& flag;
+        explicit BarMenuScopeGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~BarMenuScopeGuard() noexcept { flag = false; }
+    } menuGuard(m_groupContextMenuOpen);
+    SetForegroundWindow(m_hwnd);
+    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, screenPt.x, screenPt.y, 0, m_hwnd, nullptr);
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        PostMessageW(m_hwnd, WM_NULL, 0, 0);
+        if (prevExStyle & WS_EX_NOACTIVATE) {
+            SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, prevExStyle);
+        }
+    }
+    DestroyMenu(menu);
+
+    switch (cmd) {
+        case 200: applyDisplayModeFromUi(PinGroupBarMode::Off); break;
+        case 201: applyDisplayModeFromUi(PinGroupBarMode::AutoPeek); break;
+        case 202: applyDisplayModeFromUi(PinGroupBarMode::Always); break;
+        default: break;
     }
 }
 
@@ -1137,6 +1429,14 @@ LRESULT CALLBACK PinGroupBarOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wParam,
             return 0;
         }
 
+        case WM_TIMER: {
+            if (self && wParam == kTimerIdAutoPeek) {
+                self->handleAutoPeekTimerTick();
+                return 0;
+            }
+            break;
+        }
+
         case WM_DPICHANGED:
         case WM_DISPLAYCHANGE: {
             if (self && self->isVisible()) {
@@ -1237,23 +1537,29 @@ LRESULT CALLBACK PinGroupBarOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wParam,
             if (!self) break;
             const float mx = static_cast<float>(GET_X_LPARAM(lParam));
             const float my = static_cast<float>(GET_Y_LPARAM(lParam));
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ClientToScreen(hwnd, &pt);
+            bool hitGroupChip = false;
             for (const auto& chip : self->m_chips) {
                 if (chip.kind == ChipKind::FilterGroup &&
                     chip.groupParam >= PinGroupConstants::kMinGroupId &&
                     mx >= chip.rect.left && mx <= chip.rect.right &&
                     my >= chip.rect.top && my <= chip.rect.bottom) {
-                    POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                    ClientToScreen(hwnd, &pt);
                     const int targetGroup = chip.groupParam;
                     self->handleGroupContextMenu(targetGroup, pt);
+                    hitGroupChip = true;
                     break;
                 }
+            }
+            if (!hitGroupChip) {
+                self->handleBarContextMenu(pt);
             }
             return 0;
         }
 
         case WM_NCDESTROY: {
             if (self && self->m_hwnd == hwnd) {
+                self->m_autoPeekTimerActive = false;
                 self->m_hwnd = nullptr;
             }
             break;

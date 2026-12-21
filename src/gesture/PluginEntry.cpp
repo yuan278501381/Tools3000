@@ -15,6 +15,8 @@
 #include "gesture/MouseHook.h"
 #include "gesture/BuiltinCommands.h"
 #include "gesture/HotCornerEngine.h"
+#include "gesture/HotCornerConfigCodec.h"
+#include "gesture/HotZoneIndicatorOverlay.h"
 #include "gesture/GestureTrailOverlay.h"
 #include "gesture/GestureInputPolicy.h"
 #include "core/Tools3000Version.h"
@@ -33,296 +35,44 @@ namespace tools3000::gesture {
 
 namespace {
 
-std::optional<int> parseCommandIndex(const std::string_view value) noexcept {
-    if (value.empty() || (value.size() > 1 && value.front() == '0')) return std::nullopt;
-    for (const char ch : value) {
-        if (ch < '0' || ch > '9') return std::nullopt;
-    }
-
-    int index = -1;
-    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), index);
-    if (error != std::errc{} || end != value.data() + value.size() ||
-        !isValidBuiltinCommandIndex(index)) {
-        return std::nullopt;
-    }
-    return index;
-}
-
-int hotCornerCommandIndex(const std::string& value) {
-    if (value.empty()) return -1;
-    if (value == "capture") return static_cast<int>(BuiltinCommand::TakeScreenshot);
-    if (value == "search") return static_cast<int>(BuiltinCommand::ToggleSearch);
-    if (value == "translate" || value == "quick_translate") return static_cast<int>(BuiltinCommand::QuickTranslate);
-    const auto index = parseCommandIndex(value);
-    return index.value_or(-1);
-}
-
-std::optional<std::string> parseHotCornerKeyStroke(std::string_view rawShortcut) {
-    while (!rawShortcut.empty() && rawShortcut.front() == ' ') rawShortcut.remove_prefix(1);
-    while (!rawShortcut.empty() && rawShortcut.back() == ' ') rawShortcut.remove_suffix(1);
-    if (rawShortcut.empty()) {
-        return std::string(HotCornerEngine::kHotkeyActionPrefix);
-    }
-    const KeyStroke ks = KeyStroke::fromString(std::string(rawShortcut));
-    if (ks.virtualKey == 0) {
-        return std::nullopt;
-    }
-    return std::string(HotCornerEngine::kHotkeyActionPrefix) + ks.toString();
-}
-
-std::string trimHotCornerParam(std::string param) {
-    while (!param.empty() && std::isspace(static_cast<unsigned char>(param.front()))) {
-        param.erase(param.begin());
-    }
-    while (!param.empty() && std::isspace(static_cast<unsigned char>(param.back()))) {
-        param.pop_back();
-    }
-    return param;
-}
+constexpr std::array<std::pair<const char*, HotZone>, 4> kLegacyHotCorners{{
+    {"topLeft", HotZone::TopLeft},
+    {"topRight", HotZone::TopRight},
+    {"bottomLeft", HotZone::BottomLeft},
+    {"bottomRight", HotZone::BottomRight},
+}};
 
 std::string hotCornerParamConfigKey(const char* cornerKey) {
     return std::string(cornerKey) + "Param";
 }
 
-nlohmann::json hotCornerActionToJson(const HotCornerConfig& cfg) {
-    const std::string& rawValue = cfg.action;
-    auto startsWith = [](std::string_view text, std::string_view prefix) noexcept {
-        return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
-    };
+void loadHotCornerStateFromConfig(HotCornerEngine& hce) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const nlohmann::json section = cfg.get<nlohmann::json>("/gesture/hotCorners", nlohmann::json::object());
+    HotZoneProfile shared{};
+    std::unordered_map<std::string, MonitorHotZoneOverride> monitors;
+    bool enabled = false;
+    bool autoBypassFullscreen = true;
+    int triggerDelay = 300;
+    bool showZoneIndicator = true;
+    bool ignoreSharedEdges = true;
+    hotcorner_codec::loadHotCornerSectionFromJson(
+        section,
+        shared,
+        monitors,
+        enabled,
+        autoBypassFullscreen,
+        triggerDelay,
+        showZoneIndicator,
+        ignoreSharedEdges);
 
-    const std::string_view hotkeyPrefix(HotCornerEngine::kHotkeyActionPrefix);
-    if (startsWith(rawValue, hotkeyPrefix)) {
-        return {
-            {"actionType", "hotkey"},
-            {"commandIndex", -1},
-            {"keyStroke", rawValue.substr(hotkeyPrefix.size())},
-            {"commandParam", ""},
-            {"raw", rawValue},
-        };
-    }
-    const std::string_view runPrefix(HotCornerEngine::kRunProgramActionPrefix);
-    if (startsWith(rawValue, runPrefix)) {
-        const std::string prog = rawValue.substr(runPrefix.size());
-        return {
-            {"actionType", "run"},
-            {"commandIndex", -1},
-            {"keyStroke", ""},
-            {"commandParam", cfg.commandParam},
-            {"programPath", prog},
-            {"value", prog},
-            {"raw", rawValue},
-        };
-    }
-    const std::string_view shellPrefix(HotCornerEngine::kShellCommandActionPrefix);
-    if (startsWith(rawValue, shellPrefix)) {
-        const std::string cmd = rawValue.substr(shellPrefix.size());
-        return {
-            {"actionType", "shell"},
-            {"commandIndex", -1},
-            {"keyStroke", ""},
-            {"commandParam", cfg.commandParam},
-            {"shellCommand", cmd},
-            {"value", cmd},
-            {"raw", rawValue},
-        };
-    }
-    const std::string_view luaPrefix(HotCornerEngine::kLuaScriptActionPrefix);
-    if (startsWith(rawValue, luaPrefix)) {
-        const std::string script = rawValue.substr(luaPrefix.size());
-        return {
-            {"actionType", "lua"},
-            {"commandIndex", -1},
-            {"keyStroke", ""},
-            {"commandParam", cfg.commandParam},
-            {"luaScript", script},
-            {"value", script},
-            {"raw", rawValue},
-        };
-    }
-
-    std::string actionPart = rawValue;
-    const std::string_view builtinPrefix(HotCornerEngine::kBuiltinActionPrefix);
-    if (startsWith(actionPart, builtinPrefix)) {
-        actionPart = actionPart.substr(builtinPrefix.size());
-    }
-    std::string paramPart = cfg.commandParam;
-    if (const size_t colonPos = actionPart.find(':'); colonPos != std::string::npos) {
-        const std::string inlineParam = actionPart.substr(colonPos + 1);
-        actionPart = actionPart.substr(0, colonPos);
-        if (paramPart.empty()) {
-            paramPart = inlineParam;
-        }
-    }
-    const int idx = hotCornerCommandIndex(actionPart);
-    if (idx >= 0) {
-        return {
-            {"actionType", "builtin"},
-            {"commandIndex", idx},
-            {"keyStroke", ""},
-            {"commandParam", paramPart},
-            {"raw", rawValue},
-        };
-    }
-    return {
-        {"actionType", "none"},
-        {"commandIndex", -1},
-        {"keyStroke", ""},
-        {"commandParam", ""},
-        {"raw", ""},
-    };
-}
-
-constexpr std::array<std::pair<const char*, HotCorner>, 4> kHotCorners{{
-    {"topLeft", HotCorner::TopLeft},
-    {"topRight", HotCorner::TopRight},
-    {"bottomLeft", HotCorner::BottomLeft},
-    {"bottomRight", HotCorner::BottomRight},
-}};
-
-std::optional<HotCornerConfig> parseHotCornerCommand(const nlohmann::json& value) {
-    auto startsWith = [](std::string_view text, std::string_view prefix) noexcept {
-        return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
-    };
-    const std::string_view hotkeyPrefix(HotCornerEngine::kHotkeyActionPrefix);
-    const std::string_view builtinPrefix(HotCornerEngine::kBuiltinActionPrefix);
-    const std::string_view runPrefix(HotCornerEngine::kRunProgramActionPrefix);
-    const std::string_view shellPrefix(HotCornerEngine::kShellCommandActionPrefix);
-    const std::string_view luaPrefix(HotCornerEngine::kLuaScriptActionPrefix);
-
-    if (value.is_string()) {
-        const auto text = value.get<std::string>();
-        if (text.empty() || text == "capture" || text == "search" ||
-            text == "translate" || text == "quick_translate") {
-            return HotCornerConfig{text, ""};
-        }
-        if (startsWith(text, hotkeyPrefix)) {
-            const auto ks = parseHotCornerKeyStroke(std::string_view(text).substr(hotkeyPrefix.size()));
-            if (!ks) return std::nullopt;
-            return HotCornerConfig{*ks, ""};
-        }
-        if (startsWith(text, runPrefix)) {
-            const std::string prog = trimHotCornerParam(text.substr(runPrefix.size()));
-            if (prog.empty()) return std::nullopt;
-            return HotCornerConfig{std::string(runPrefix) + prog, ""};
-        }
-        if (startsWith(text, shellPrefix)) {
-            const std::string cmd = trimHotCornerParam(text.substr(shellPrefix.size()));
-            if (cmd.empty()) return std::nullopt;
-            return HotCornerConfig{std::string(shellPrefix) + cmd, ""};
-        }
-        if (startsWith(text, luaPrefix)) {
-            const std::string script = trimHotCornerParam(text.substr(luaPrefix.size()));
-            if (script.empty()) return std::nullopt;
-            return HotCornerConfig{std::string(luaPrefix) + script, ""};
-        }
-        std::string builtinText = text;
-        if (startsWith(builtinText, builtinPrefix)) {
-            builtinText = builtinText.substr(builtinPrefix.size());
-            if (builtinText == "capture" || builtinText == "search" ||
-                builtinText == "translate" || builtinText == "quick_translate") {
-                return HotCornerConfig{builtinText, ""};
-            }
-        }
-        if (const size_t colonPos = builtinText.find(':'); colonPos != std::string::npos) {
-            const std::string_view idxView(builtinText.data(), colonPos);
-            if (parseCommandIndex(idxView)) {
-                return HotCornerConfig{std::string(idxView), trimHotCornerParam(builtinText.substr(colonPos + 1))};
-            }
-            return std::nullopt;
-        }
-        if (parseCommandIndex(builtinText)) return HotCornerConfig{builtinText, ""};
-        return std::nullopt;
-    }
-
-    if (value.is_object()) {
-        const std::string actionType = value.contains("actionType") && value["actionType"].is_string()
-            ? value["actionType"].get<std::string>()
-            : std::string{};
-        if (actionType == "none") {
-            return HotCornerConfig{"", ""};
-        }
-        if (actionType == "hotkey") {
-            if (!value.contains("keyStroke")) {
-                return HotCornerConfig{std::string(HotCornerEngine::kHotkeyActionPrefix), ""};
-            }
-            if (!value["keyStroke"].is_string()) {
-                return std::nullopt;
-            }
-            const auto ks = parseHotCornerKeyStroke(value["keyStroke"].get<std::string>());
-            if (!ks) return std::nullopt;
-            return HotCornerConfig{*ks, ""};
-        }
-        if (actionType == "run") {
-            std::string prog;
-            if (value.contains("programPath") && value["programPath"].is_string()) {
-                prog = trimHotCornerParam(value["programPath"].get<std::string>());
-            } else if (value.contains("value") && value["value"].is_string()) {
-                prog = trimHotCornerParam(value["value"].get<std::string>());
-            }
-            if (prog.empty()) return std::nullopt;
-            std::string args;
-            if (value.contains("programArgs") && value["programArgs"].is_string()) {
-                args = trimHotCornerParam(value["programArgs"].get<std::string>());
-            } else if (value.contains("commandParam") && value["commandParam"].is_string()) {
-                args = trimHotCornerParam(value["commandParam"].get<std::string>());
-            }
-            return HotCornerConfig{std::string(runPrefix) + prog, std::move(args)};
-        }
-        if (actionType == "shell") {
-            std::string cmd;
-            if (value.contains("shellCommand") && value["shellCommand"].is_string()) {
-                cmd = trimHotCornerParam(value["shellCommand"].get<std::string>());
-            } else if (value.contains("value") && value["value"].is_string()) {
-                cmd = trimHotCornerParam(value["value"].get<std::string>());
-            }
-            if (cmd.empty()) return std::nullopt;
-            std::string param;
-            if (value.contains("commandParam") && value["commandParam"].is_string()) {
-                param = trimHotCornerParam(value["commandParam"].get<std::string>());
-            }
-            return HotCornerConfig{std::string(shellPrefix) + cmd, std::move(param)};
-        }
-        if (actionType == "lua") {
-            std::string script;
-            if (value.contains("luaScript") && value["luaScript"].is_string()) {
-                script = trimHotCornerParam(value["luaScript"].get<std::string>());
-            } else if (value.contains("value") && value["value"].is_string()) {
-                script = trimHotCornerParam(value["value"].get<std::string>());
-            }
-            if (script.empty()) return std::nullopt;
-            std::string param;
-            if (value.contains("commandParam") && value["commandParam"].is_string()) {
-                param = trimHotCornerParam(value["commandParam"].get<std::string>());
-            }
-            return HotCornerConfig{std::string(luaPrefix) + script, std::move(param)};
-        }
-        if (actionType.empty() || actionType == "builtin") {
-            if (value.contains("commandIndex") && value["commandIndex"].is_number_integer()) {
-                const int index = value["commandIndex"].get<int>();
-                if (index == -1) return HotCornerConfig{"", ""};
-                if (!isValidBuiltinCommandIndex(index)) return std::nullopt;
-                std::string param;
-                if (value.contains("commandParam") && value["commandParam"].is_string()) {
-                    param = trimHotCornerParam(value["commandParam"].get<std::string>());
-                } else if (value.contains("builtinParam") && value["builtinParam"].is_string()) {
-                    param = trimHotCornerParam(value["builtinParam"].get<std::string>());
-                }
-                return HotCornerConfig{std::to_string(index), std::move(param)};
-            }
-            return std::nullopt;
-        }
-        return std::nullopt;
-    }
-
-    if (value.is_number_integer()) {
-        const int index = value.get<int>();
-        if (index == -1) return HotCornerConfig{"", ""};
-        if (!isValidBuiltinCommandIndex(index)) {
-            return std::nullopt;
-        }
-        return HotCornerConfig{std::to_string(index), ""};
-    }
-    return std::nullopt;
+    hce.setSharedProfile(shared);
+    hce.setMonitorOverrides(monitors);
+    hce.setEnabled(enabled);
+    hce.setAutoBypassFullscreen(autoBypassFullscreen);
+    hce.setTriggerDelay(triggerDelay);
+    hce.setShowZoneIndicator(showZoneIndicator);
+    hce.setIgnoreSharedEdges(ignoreSharedEdges);
 }
 
 nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
@@ -332,7 +82,10 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
     }
 
     static const std::unordered_set<std::string> allowedKeys = {
-        "enabled", "autoBypassFullscreen", "delay", "triggerDelay", "corners",
+        "enabled", "autoBypassFullscreen", "delay", "triggerDelay",
+        "showZoneIndicator", "ignoreSharedEdges",
+        "corners", "shared", "monitors",
+        "zoneUpdate", "zoneBatchUpdate", "clearZone", "monitorOverride",
         "topLeft", "topRight", "bottomLeft", "bottomRight",
         "topLeftParam", "topRightParam", "bottomLeftParam", "bottomRightParam"
     };
@@ -343,32 +96,37 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
     }
 
     auto& engine = HotCornerEngine::instance();
-    json desired = {
-        {"enabled", engine.isEnabled()},
-        {"autoBypassFullscreen", engine.autoBypassFullscreen()},
-        {"triggerDelay", engine.triggerDelay()},
-        {"topLeft", engine.getCornerAction(HotCorner::TopLeft)},
-        {"topRight", engine.getCornerAction(HotCorner::TopRight)},
-        {"bottomLeft", engine.getCornerAction(HotCorner::BottomLeft)},
-        {"bottomRight", engine.getCornerAction(HotCorner::BottomRight)},
-        {"topLeftParam", engine.getCornerCommandParam(HotCorner::TopLeft)},
-        {"topRightParam", engine.getCornerCommandParam(HotCorner::TopRight)},
-        {"bottomLeftParam", engine.getCornerCommandParam(HotCorner::BottomLeft)},
-        {"bottomRightParam", engine.getCornerCommandParam(HotCorner::BottomRight)},
-    };
+    bool enabled = engine.isEnabled();
+    bool autoBypassFullscreen = engine.autoBypassFullscreen();
+    int triggerDelay = engine.triggerDelay();
+    bool showZoneIndicator = engine.showZoneIndicator();
+    bool ignoreSharedEdges = engine.ignoreSharedEdges();
+    HotZoneProfile shared = engine.getSharedProfile();
+    auto monitors = engine.getMonitorOverrides();
 
     if (params.contains("enabled")) {
         if (!params["enabled"].is_boolean()) {
             return {{"success", false}, {"error", "enabled must be boolean"}};
         }
-        desired["enabled"] = params["enabled"];
+        enabled = params["enabled"].get<bool>();
     }
-
     if (params.contains("autoBypassFullscreen")) {
         if (!params["autoBypassFullscreen"].is_boolean()) {
             return {{"success", false}, {"error", "autoBypassFullscreen must be boolean"}};
         }
-        desired["autoBypassFullscreen"] = params["autoBypassFullscreen"];
+        autoBypassFullscreen = params["autoBypassFullscreen"].get<bool>();
+    }
+    if (params.contains("showZoneIndicator")) {
+        if (!params["showZoneIndicator"].is_boolean()) {
+            return {{"success", false}, {"error", "showZoneIndicator must be boolean"}};
+        }
+        showZoneIndicator = params["showZoneIndicator"].get<bool>();
+    }
+    if (params.contains("ignoreSharedEdges")) {
+        if (!params["ignoreSharedEdges"].is_boolean()) {
+            return {{"success", false}, {"error", "ignoreSharedEdges must be boolean"}};
+        }
+        ignoreSharedEdges = params["ignoreSharedEdges"].get<bool>();
     }
 
     const char* delayKey = params.contains("delay") ? "delay" :
@@ -377,68 +135,195 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
         if (!params[delayKey].is_number_integer()) {
             return {{"success", false}, {"error", "delay must be an integer"}};
         }
-        desired["triggerDelay"] = std::clamp(params[delayKey].get<int>(), 100, 2000);
+        triggerDelay = std::clamp(params[delayKey].get<int>(), 100, 2000);
     }
 
+    if (params.contains("shared")) {
+        if (!params["shared"].is_object()) {
+            return {{"success", false}, {"error", "shared must be an object"}};
+        }
+        shared = hotcorner_codec::profileFromJson(params["shared"]);
+    }
+
+    if (params.contains("monitors")) {
+        if (!params["monitors"].is_object()) {
+            return {{"success", false}, {"error", "monitors must be an object"}};
+        }
+        monitors.clear();
+        for (const auto& [rawMonId, monVal] : params["monitors"].items()) {
+            if (!monVal.is_object()) continue;
+            const std::string monId = normalizeMonitorDeviceKey(rawMonId);
+            MonitorHotZoneOverride ov;
+            ov.mode = monitorScopeModeFromString(monVal.value("mode", "inherit"));
+            if (monVal.contains("zones") && monVal["zones"].is_object()) {
+                ov.profile = hotcorner_codec::profileFromJson(monVal["zones"]);
+            }
+            if (ov.mode != MonitorScopeMode::Inherit || ov.profile.hasAnyAction()) {
+                monitors[monId] = std::move(ov);
+            }
+        }
+    }
+
+    // 兼容旧版 corners.<corner> 对象写入（映射到 shared.<corner>.hover）
     if (params.contains("corners")) {
         if (!params["corners"].is_object()) {
             return {{"success", false}, {"error", "corners must be an object"}};
         }
         for (const auto& [key, value] : params["corners"].items()) {
-            const auto known = std::ranges::find_if(kHotCorners, [&key](const auto& entry) {
+            const auto known = std::ranges::find_if(kLegacyHotCorners, [&key](const auto& entry) {
                 return key == entry.first;
             });
-            if (known == kHotCorners.end()) {
+            if (known == kLegacyHotCorners.end()) {
                 return {{"success", false}, {"error", "unsupported corner: " + key}};
             }
-            const auto parsed = parseHotCornerCommand(value);
+            const auto parsed = hotcorner_codec::parseActionJson(value);
             if (!parsed) {
                 return {{"success", false}, {"error", "invalid command for " + key}};
             }
-            desired[key] = parsed->action;
-            desired[hotCornerParamConfigKey(known->first)] = parsed->commandParam;
+            shared.set(known->second, HotZoneTrigger::Hover, *parsed);
         }
     }
 
-    for (const auto& [key, corner] : kHotCorners) {
+    // 兼容旧版顶层 topLeft..bottomRight 与 *Param 写入
+    for (const auto& [key, zone] : kLegacyHotCorners) {
         if (params.contains(key)) {
-            const auto parsed = parseHotCornerCommand(params[key]);
+            const auto parsed = hotcorner_codec::parseActionJson(params[key]);
             if (!parsed) {
                 return {{"success", false}, {"error", std::string("invalid command for ") + key}};
             }
-            desired[key] = parsed->action;
-            desired[hotCornerParamConfigKey(key)] = parsed->commandParam;
+            shared.set(zone, HotZoneTrigger::Hover, *parsed);
         }
         const std::string paramKey = hotCornerParamConfigKey(key);
         if (params.contains(paramKey)) {
             if (!params[paramKey].is_string()) {
                 return {{"success", false}, {"error", "invalid commandParam for " + std::string(key)}};
             }
-            desired[paramKey] = trimHotCornerParam(params[paramKey].get<std::string>());
+            auto cur = shared.get(zone, HotZoneTrigger::Hover);
+            cur.commandParam = hotcorner_codec::trimParam(params[paramKey].get<std::string>());
+            shared.set(zone, HotZoneTrigger::Hover, cur);
         }
     }
 
-    if (!tools3000::core::ConfigManager::instance().mergePatch(
-            {{"gesture", {{"hotCorners", desired}}}}, "/gesture/hotCorners")) {
+    // 辅助：按 monitorId 解析目标可变 HotZoneProfile（空或 "shared" 表示共用方案）
+    auto resolveMutableTargetProfile = [&](const std::string& rawMonId) -> HotZoneProfile& {
+        const std::string trimmed = hotcorner_codec::trimParam(rawMonId);
+        if (trimmed.empty() || trimmed == "shared") {
+            return shared;
+        }
+        const std::string normId = normalizeMonitorDeviceKey(trimmed);
+        auto& ov = monitors[normId];
+        if (ov.mode != MonitorScopeMode::Custom) {
+            if (!ov.profile.hasAnyAction()) {
+                ov.profile = shared;
+            }
+            ov.mode = MonitorScopeMode::Custom;
+        }
+        return ov.profile;
+    };
+
+    // 新版：单显示器作用域模式切换（inherit / custom / disabled + 可选 copyFromShared）
+    if (params.contains("monitorOverride")) {
+        const auto& mo = params["monitorOverride"];
+        if (!mo.is_object() || !mo.contains("monitorId") || !mo["monitorId"].is_string()) {
+            return {{"success", false}, {"error", "invalid monitorOverride payload"}};
+        }
+        const std::string monId = normalizeMonitorDeviceKey(mo["monitorId"].get<std::string>());
+        const MonitorScopeMode mode = monitorScopeModeFromString(mo.value("mode", "inherit"));
+        const bool copyFromShared = mo.value("copyFromShared", false);
+        if (mode == MonitorScopeMode::Inherit) {
+            monitors.erase(monId);
+        } else {
+            auto& ov = monitors[monId];
+            if (copyFromShared || (mode == MonitorScopeMode::Custom && !ov.profile.hasAnyAction())) {
+                ov.profile = shared;
+            }
+            ov.mode = mode;
+        }
+    }
+
+    // 新版：单热区单模态精准更新
+    if (params.contains("zoneUpdate")) {
+        const auto& zu = params["zoneUpdate"];
+        if (!zu.is_object() || !zu.contains("zone") || !zu["zone"].is_string() ||
+            !zu.contains("trigger") || !zu["trigger"].is_string() || !zu.contains("action")) {
+            return {{"success", false}, {"error", "invalid zoneUpdate payload"}};
+        }
+        const auto zoneOpt = hotZoneFromKey(zu["zone"].get<std::string>());
+        const auto trigOpt = hotZoneTriggerFromKey(zu["trigger"].get<std::string>());
+        if (!zoneOpt || !trigOpt) {
+            return {{"success", false}, {"error", "unsupported zone or trigger in zoneUpdate"}};
+        }
+        const auto parsed = hotcorner_codec::parseActionJson(zu["action"]);
+        if (!parsed) {
+            return {{"success", false}, {"error", "invalid action in zoneUpdate"}};
+        }
+        const std::string monId = zu.value("monitorId", std::string{});
+        resolveMutableTargetProfile(monId).set(*zoneOpt, *trigOpt, *parsed);
+    }
+
+    // 新版：单热区多模态批量更新（如滚轮上下成对预设）
+    if (params.contains("zoneBatchUpdate")) {
+        const auto& zbu = params["zoneBatchUpdate"];
+        if (!zbu.is_object() || !zbu.contains("zone") || !zbu["zone"].is_string() ||
+            !zbu.contains("triggers") || !zbu["triggers"].is_object()) {
+            return {{"success", false}, {"error", "invalid zoneBatchUpdate payload"}};
+        }
+        const auto zoneOpt = hotZoneFromKey(zbu["zone"].get<std::string>());
+        if (!zoneOpt) {
+            return {{"success", false}, {"error", "unsupported zone in zoneBatchUpdate"}};
+        }
+        const std::string monId = zbu.value("monitorId", std::string{});
+        auto& targetProf = resolveMutableTargetProfile(monId);
+        for (const auto& [trigKey, actVal] : zbu["triggers"].items()) {
+            const auto trigOpt = hotZoneTriggerFromKey(trigKey);
+            if (!trigOpt) {
+                return {{"success", false}, {"error", "unsupported trigger: " + trigKey}};
+            }
+            const auto parsed = hotcorner_codec::parseActionJson(actVal);
+            if (!parsed) {
+                return {{"success", false}, {"error", "invalid action for trigger: " + trigKey}};
+            }
+            targetProf.set(*zoneOpt, *trigOpt, *parsed);
+        }
+    }
+
+    // 新版：清空指定热区全部 6 个交互模态
+    if (params.contains("clearZone")) {
+        const auto& cz = params["clearZone"];
+        if (!cz.is_object() || !cz.contains("zone") || !cz["zone"].is_string()) {
+            return {{"success", false}, {"error", "invalid clearZone payload"}};
+        }
+        const auto zoneOpt = hotZoneFromKey(cz["zone"].get<std::string>());
+        if (!zoneOpt) {
+            return {{"success", false}, {"error", "unsupported zone in clearZone"}};
+        }
+        const std::string monId = cz.value("monitorId", std::string{});
+        resolveMutableTargetProfile(monId).zone(*zoneOpt) = HotZoneSlotSet{};
+    }
+
+    const json storageSection = hotcorner_codec::buildStorageSectionJson(
+        shared, monitors, enabled, autoBypassFullscreen, triggerDelay, showZoneIndicator, ignoreSharedEdges);
+
+    // Issue #399: shared 与 monitors 属于动态键紧凑 Map（清空的热区/模态或回归 inherit 的显示器会省略对应键）；
+    // 必须使用整节原子替换 setJsonValue 而非 RFC 7396 mergePatch，避免已删除的默认配置在重启后幽灵复活。
+    if (!tools3000::core::ConfigManager::instance().set<nlohmann::json>(
+            "/gesture/hotCorners", storageSection)) {
         return {{"success", false}, {"error", "failed to persist hot-corner settings"}};
     }
 
-    const bool enableHotCorners = desired["enabled"].get<bool>();
-    engine.setEnabled(enableHotCorners);
-    engine.setAutoBypassFullscreen(desired.value("autoBypassFullscreen", true));
-    engine.setTriggerDelay(desired["triggerDelay"].get<int>());
-    for (const auto& [key, corner] : kHotCorners) {
-        engine.setCornerConfig(corner, HotCornerConfig{
-            desired[key].get<std::string>(),
-            desired.value(hotCornerParamConfigKey(key), std::string{})
-        });
-    }
-    if (enableHotCorners) {
+    engine.setSharedProfile(shared);
+    engine.setMonitorOverrides(monitors);
+    engine.setEnabled(enabled);
+    engine.setAutoBypassFullscreen(autoBypassFullscreen);
+    engine.setTriggerDelay(triggerDelay);
+    engine.setShowZoneIndicator(showZoneIndicator);
+    engine.setIgnoreSharedEdges(ignoreSharedEdges);
+    if (enabled) {
         engine.start();
     } else {
         engine.stop();
     }
-    return {{"success", true}, {"settings", std::move(desired)}};
+    return {{"success", true}, {"settings", storageSection}};
 }
 
 tools3000::core::HotkeyDef configuredHotkey(const std::string& name,
@@ -753,6 +638,7 @@ public:
         });
         m_themeSubscription = bus.subscribe<tools3000::core::ThemeChangedEvent>([](const tools3000::core::ThemeChangedEvent&) {
             tools3000::gesture::GestureTrailOverlay::instance().reloadThemeColors();
+            tools3000::gesture::HotZoneIndicatorOverlay::instance().reloadThemeColors();
         });
         m_configSyncSubscription = bus.subscribe<tools3000::core::ConfigChangedEvent>([](const tools3000::core::ConfigChangedEvent& ev) {
             if (ev.key != "/") {
@@ -766,25 +652,7 @@ public:
                 tools3000::core::MouseHook::parseInjectedMousePolicy(
                     cfg.get<std::string>("/gesture/injectedMousePolicy", "auto")));
             auto& hce = tools3000::gesture::HotCornerEngine::instance();
-            hce.setCornerConfig(tools3000::gesture::HotCorner::TopLeft, HotCornerConfig{
-                cfg.get<std::string>("/gesture/hotCorners/topLeft", ""),
-                cfg.get<std::string>("/gesture/hotCorners/topLeftParam", "")
-            });
-            hce.setCornerConfig(tools3000::gesture::HotCorner::TopRight, HotCornerConfig{
-                cfg.get<std::string>("/gesture/hotCorners/topRight", "capture"),
-                cfg.get<std::string>("/gesture/hotCorners/topRightParam", "")
-            });
-            hce.setCornerConfig(tools3000::gesture::HotCorner::BottomLeft, HotCornerConfig{
-                cfg.get<std::string>("/gesture/hotCorners/bottomLeft", ""),
-                cfg.get<std::string>("/gesture/hotCorners/bottomLeftParam", "")
-            });
-            hce.setCornerConfig(tools3000::gesture::HotCorner::BottomRight, HotCornerConfig{
-                cfg.get<std::string>("/gesture/hotCorners/bottomRight", "search"),
-                cfg.get<std::string>("/gesture/hotCorners/bottomRightParam", "")
-            });
-            hce.setEnabled(cfg.get<bool>("/gesture/hotCorners/enabled", false));
-            hce.setAutoBypassFullscreen(cfg.get<bool>("/gesture/hotCorners/autoBypassFullscreen", true));
-            hce.setTriggerDelay(std::clamp(cfg.get<int>("/gesture/hotCorners/triggerDelay", 300), 100, 2000));
+            loadHotCornerStateFromConfig(hce);
             if (hce.isEnabled()) {
                 hce.start();
             } else {
@@ -1593,25 +1461,22 @@ public:
         });
 
         // 注册 HotCorner 相关 IPC
-        // hotcorner.getSettings —— 返回四个角的动作和启用状态
+        // hotcorner.getSettings —— 返回 8 热区 × 6 模态、多显示器配置与实时显示器拓扑（100% 兼容旧版 corners）
         mb.registerHandler("hotcorner.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& hce = tools3000::gesture::HotCornerEngine::instance();
-            auto& config = tools3000::core::ConfigManager::instance();
             LOG_DEBUG("IPC: hotcorner.getSettings 查询触发角配置");
-            return {
-                {"enabled", hce.isEnabled()},
-                {"autoBypassFullscreen", hce.autoBypassFullscreen()},
-                {"delay", config.get<int>("/gesture/hotCorners/triggerDelay", 300)},
-                {"corners", {
-                    {"topLeft", hotCornerActionToJson(hce.getCornerConfig(tools3000::gesture::HotCorner::TopLeft))},
-                    {"topRight", hotCornerActionToJson(hce.getCornerConfig(tools3000::gesture::HotCorner::TopRight))},
-                    {"bottomLeft", hotCornerActionToJson(hce.getCornerConfig(tools3000::gesture::HotCorner::BottomLeft))},
-                    {"bottomRight", hotCornerActionToJson(hce.getCornerConfig(tools3000::gesture::HotCorner::BottomRight))}
-                }}
-            };
+            return hotcorner_codec::buildGetSettingsResponse(
+                hce.getSharedProfile(),
+                hce.getMonitorOverrides(),
+                HotCornerEngine::enumerateMonitors(),
+                hce.isEnabled(),
+                hce.autoBypassFullscreen(),
+                hce.triggerDelay(),
+                hce.showZoneIndicator(),
+                hce.ignoreSharedEdges());
         });
 
-        // hotcorner.updateSettings —— 更新角落动作/延迟/启用状态
+        // hotcorner.updateSettings —— 更新角落/贴边动作、交互模态、多显示器覆写、延迟与指示条开关
         mb.registerHandler("hotcorner.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
             LOG_INFO("IPC: hotcorner.updateSettings 更新触发角配置");
             return updateHotCornerSettings(params);
@@ -1625,25 +1490,7 @@ public:
             tools3000::core::MouseHook::parseInjectedMousePolicy(
                 config.get<std::string>("/gesture/injectedMousePolicy", "auto")));
         auto& hce = tools3000::gesture::HotCornerEngine::instance();
-        hce.setCornerConfig(tools3000::gesture::HotCorner::TopLeft, HotCornerConfig{
-            config.get<std::string>("/gesture/hotCorners/topLeft", ""),
-            config.get<std::string>("/gesture/hotCorners/topLeftParam", "")
-        });
-        hce.setCornerConfig(tools3000::gesture::HotCorner::TopRight, HotCornerConfig{
-            config.get<std::string>("/gesture/hotCorners/topRight", "capture"), // 默认右上角截图
-            config.get<std::string>("/gesture/hotCorners/topRightParam", "")
-        });
-        hce.setCornerConfig(tools3000::gesture::HotCorner::BottomLeft, HotCornerConfig{
-            config.get<std::string>("/gesture/hotCorners/bottomLeft", ""),
-            config.get<std::string>("/gesture/hotCorners/bottomLeftParam", "")
-        });
-        hce.setCornerConfig(tools3000::gesture::HotCorner::BottomRight, HotCornerConfig{
-            config.get<std::string>("/gesture/hotCorners/bottomRight", "search"), // 默认右下角搜索
-            config.get<std::string>("/gesture/hotCorners/bottomRightParam", "")
-        });
-        hce.setEnabled(config.get<bool>("/gesture/hotCorners/enabled", false));
-        hce.setAutoBypassFullscreen(config.get<bool>("/gesture/hotCorners/autoBypassFullscreen", true));
-        hce.setTriggerDelay(std::clamp(config.get<int>("/gesture/hotCorners/triggerDelay", 300), 100, 2000));
+        loadHotCornerStateFromConfig(hce);
 
         hotkeys.setHotkeyFeatureEnabled("Pause Gestures", gestureEngine.isEnabled());
         if (gestureEngine.isEnabled()) {
