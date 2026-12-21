@@ -40,6 +40,7 @@ pub(super) struct StageRect {
     pub(super) h: f32,
 }
 
+#[cfg(test)]
 impl StageRect {
     #[inline]
     pub(super) fn right(self) -> f32 {

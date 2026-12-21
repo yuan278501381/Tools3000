@@ -1722,12 +1722,22 @@ void syncEverythingIpcBridgeFromConfig() {
     auto& cfg = tools3000::core::ConfigManager::instance();
     const bool enabled = cfg.get<bool>("/search/everythingIpcCompat", false);
     if (enabled) {
+        std::wstring testClassOverride;
+        wchar_t e2eFlag[8]{};
+        if (GetEnvironmentVariableW(L"TOOLS3000_E2E", e2eFlag, 8) > 0 && e2eFlag[0] == L'1') {
+            wchar_t clsBuf[128]{};
+            const DWORD n = GetEnvironmentVariableW(L"TOOLS3000_EVERYTHING_IPC_CLASS_OVERRIDE", clsBuf, 128);
+            if (n > 0 && n < 128) {
+                testClassOverride.assign(clsBuf, n);
+            }
+        }
         tools3000::search::EverythingIpcBridge::instance().start(
             handleExternalEverythingQuery,
             []() {
                 const auto scm = queryScmInstallStateReadOnly();
                 return scm.installed || tools3000::core::WinUtils::isCurrentProcessElevated();
-            });
+            },
+            testClassOverride.empty() ? nullptr : testClassOverride.c_str());
     } else {
         tools3000::search::EverythingIpcBridge::instance().stop();
     }

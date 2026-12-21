@@ -27,6 +27,7 @@ pub(crate) fn format_update_error_message_with_detail(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn format_update_error_message(upd_error_raw: &str) -> String {
     format_update_error_message_with_detail(upd_error_raw, "")
 }
