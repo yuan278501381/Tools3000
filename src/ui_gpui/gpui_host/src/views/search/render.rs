@@ -948,12 +948,7 @@ impl Render for SearchAppView {
                                 .build(w, cx)
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.query.clear();
-                                this.query_input.update(cx, |st, cx| {
-                                    st.set_value(String::new(), window, cx);
-                                    st.focus(window, cx);
-                                });
-                                this.trigger_search(cx);
+                                this.clear_query_and_focus(window, cx);
                             })),
                         )
                     })

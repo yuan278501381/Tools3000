@@ -1947,13 +1947,7 @@ impl SearchAppView {
                 return true;
             }
             if !self.query.is_empty() {
-                self.query.clear();
-                self.selected_idx = None;
-                self.query_input.update(cx, |st, cx| {
-                    st.set_value(String::new(), window, cx);
-                    st.focus(window, cx);
-                });
-                self.trigger_search(cx);
+                self.clear_query_and_focus(window, cx);
                 return true;
             }
             if self.active_web_engine_id.is_some() {
@@ -2357,6 +2351,27 @@ impl SearchAppView {
         }
 
         false
+    }
+
+    /// 一键清空搜索关键词并 0ms 立即清空旧结果与旧虚拟视口，避免全盘重载等待期内滞留上次结果
+    pub(super) fn clear_query_and_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.clear();
+        self.highlight_keywords.clear();
+        self.syntax_completion_dismissed_query.clear();
+        self.query_input.update(cx, |st, cx| {
+            st.set_value(String::new(), window, cx);
+            st.focus(window, cx);
+        });
+        self.close_active_viewport_session();
+        self.results.clear();
+        self.calc_result = None;
+        self.selected_idx = None;
+        self.vscroll_row_pos = 0.0;
+        self.var_vscroll_px = 0.0;
+        self.elapsed_ms = 0;
+        self.error_banner = None;
+        self.selection = batch::Selection::default();
+        self.trigger_search(cx);
     }
 
     pub(super) fn handle_key_down(&mut self, _ev: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Self>) {

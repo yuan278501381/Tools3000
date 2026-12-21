@@ -13,5 +13,6 @@ pub mod media;
 pub mod protocol;
 pub mod scroll_pool;
 pub mod selection;
+pub mod trash_ops;
 pub mod ui_runtime;
 pub mod win32_host;

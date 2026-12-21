@@ -978,15 +978,15 @@ pub fn normalize_line_breaks(raw: &str) -> String {
         .replace(['\r', '\u{000B}', '\u{0085}', '\u{2028}', '\u{2029}'], "\n")
 }
 
-/// 纯函数：生成严格介于 `prev` 与可选 `next` 之间的 ASCII 字典序排序键，保障新建分组 100% 落于选中条目正下方
-pub fn compute_between_position_key(prev: &str, next: Option<&str>) -> String {
-    let p = prev.as_bytes();
-    let Some(n_str) = next else {
-        return format!("{prev}~");
+/// 纯函数：生成严格介于 `low` 与可选 `high` 之间的 ASCII 字典序排序键 (`low < key < high`)
+pub fn compute_between_position_key(low: &str, high: Option<&str>) -> String {
+    let p = low.as_bytes();
+    let Some(n_str) = high else {
+        return format!("{low}~");
     };
     let n = n_str.as_bytes();
     if p >= n {
-        return format!("{prev}~");
+        return format!("{low}~");
     }
     const MIN_B: u8 = b'!';
     const MAX_B: u8 = b'~';
@@ -1004,7 +1004,7 @@ pub fn compute_between_position_key(prev: &str, next: Option<&str>) -> String {
             if mid >= MIN_B && mid <= MAX_B {
                 out.push(mid);
                 if let Ok(s) = String::from_utf8(out.clone()) {
-                    if s.as_str() > prev && s.as_str() < n_str {
+                    if s.as_str() > low && s.as_str() < n_str {
                         return s;
                     }
                 }
@@ -1014,10 +1014,53 @@ pub fn compute_between_position_key(prev: &str, next: Option<&str>) -> String {
         let mut tail = out.clone();
         tail.push(b'm');
         if let Ok(s) = String::from_utf8(tail) {
-            if s.as_str() > prev && s.as_str() < n_str {
+            if s.as_str() > low && s.as_str() < n_str {
                 return s;
             }
         }
     }
-    format!("{prev}m")
+    format!("{low}m")
+}
+
+/// 纯函数：生成非空且字典序严格小于 `upper` 的排序键（用于 `DESC` 降序侧栏中落在末尾项正下方）
+pub fn compute_position_key_before(upper: &str) -> String {
+    const MIN_B: u8 = b'!';
+    let bytes = upper.as_bytes();
+    if bytes.is_empty() {
+        return "0".to_string();
+    }
+    for i in (0..bytes.len()).rev() {
+        if bytes[i] > MIN_B {
+            let mut out = bytes[..i].to_vec();
+            out.push(bytes[i] - 1);
+            out.push(b'm');
+            if let Ok(s) = String::from_utf8(out) {
+                if !s.is_empty() && s.as_str() < upper {
+                    return s;
+                }
+            }
+        }
+    }
+    if bytes.len() > 1 {
+        return upper[..bytes.len() - 1].to_string();
+    }
+    "!".to_string()
+}
+
+/// 单一事实源：侧栏顶层节点（分组 + 未分组清单）排序比较器。
+/// 严格对齐 Microsoft To Do 原生契约：非空 `position` 排前且按 `DESC` 降序（大在上、小在下），
+/// 空 `position` 排后；相等时按原始下标稳定保序，确保重复导入 100% 幂等无跳序。
+pub fn compare_sidebar_top_key_desc(
+    a_pos: &str,
+    a_ord: usize,
+    b_pos: &str,
+    b_ord: usize,
+) -> std::cmp::Ordering {
+    let a_trim = a_pos.trim();
+    let b_trim = b_pos.trim();
+    a_trim
+        .is_empty()
+        .cmp(&b_trim.is_empty())
+        .then_with(|| b_trim.cmp(a_trim))
+        .then_with(|| a_ord.cmp(&b_ord))
 }

@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"T3KCLIP1";
 const FORMAT_VERSION_V1: u32 = 1;
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION_V2: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_STRING_FIELD_BYTES: usize = 2 * 1024 * 1024;
 
@@ -144,6 +145,7 @@ pub fn save_snapshot_with_sync(
         write_str_field(&mut payload, &e.html_rel_path);
         write_str_field(&mut payload, &e.rtf_rel_path);
         write_str_field(&mut payload, &e.note);
+        payload.extend_from_slice(&e.deleted_at_ms.to_le_bytes());
     }
 
     let checksum = fnv1a_64(&payload);
@@ -230,7 +232,7 @@ fn load_snapshot_file(path: &Path) -> Option<LoadedSnapshot> {
     }
     let mut pos = 8usize;
     let ver = read_u32(body, &mut pos)?;
-    if ver != FORMAT_VERSION_V1 && ver != FORMAT_VERSION {
+    if ver != FORMAT_VERSION_V1 && ver != FORMAT_VERSION_V2 && ver != FORMAT_VERSION {
         return None;
     }
 
@@ -279,10 +281,15 @@ fn load_snapshot_file(path: &Path) -> Option<LoadedSnapshot> {
         let group_id = read_str_field(body, &mut pos)?;
         let html_rel_path = sanitize_blob_filename(&read_str_field(body, &mut pos)?);
         let rtf_rel_path = sanitize_blob_filename(&read_str_field(body, &mut pos)?);
-        let note = if ver >= FORMAT_VERSION {
+        let note = if ver >= FORMAT_VERSION_V2 {
             crate::model::normalize_note(&read_str_field(body, &mut pos)?)
         } else {
             String::new()
+        };
+        let deleted_at_ms = if ver >= FORMAT_VERSION {
+            (read_u64(body, &mut pos)? as i64).max(0)
+        } else {
+            0
         };
 
         if id >= next_id {
@@ -308,6 +315,7 @@ fn load_snapshot_file(path: &Path) -> Option<LoadedSnapshot> {
             html_rel_path,
             rtf_rel_path,
             note,
+            deleted_at_ms,
             search_blob_lower: String::new(),
         };
         entry.rebuild_derived_fields();

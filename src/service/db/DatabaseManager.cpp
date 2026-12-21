@@ -437,6 +437,7 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
     struct SavedVolumeMeta {
         MftParser* parser = nullptr;
         char driveLetter = 0;
+        size_t dirIndex = 0;
         uint64_t exportedGeneration = 0;
         uint64_t exportedUsn = 0;
     };
@@ -626,9 +627,13 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             SavedVolumeMeta meta{};
             meta.parser = parser;
             meta.driveLetter = static_cast<char>(toUpperDriveChar(parser->getDriveLetter()));
+            meta.dirIndex = vIdx;
             snapshot_v3::DbVolumeDirectoryV3 dir{};
             dir.driveLetter = static_cast<uint16_t>(toUpperDriveChar(parser->getDriveLetter()));
             dir.usnJournalId = tools3000::service::getMftParserUsnJournalId(parser);
+            if (parser->hasVolumeGuidBytes()) {
+                snapshot_v3::setDirectoryVolumeGuid(dir, parser->getVolumeGuidBytes());
+            }
 
             const bool volumeOk = parser->withSnapshotLock(
                 [&](const tools3000::service::FileIndexStore& store,
@@ -1049,7 +1054,7 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
         if (newMappedFile) {
             for (const auto& meta : savedVolumes) {
                 MappedVolumeBaseline volView;
-                if (!newMappedFile->getVolumeBaseline(meta.driveLetter, volView)) {
+                if (!newMappedFile->getVolumeBaselineAt(meta.dirIndex, volView)) {
                     continue;
                 }
                 bool needsCatchUp = false;
@@ -1373,10 +1378,21 @@ bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers,
                 }
                 const wchar_t drive = toUpperDriveChar(volView.driveLetter);
                 MftParser* targetParser = nullptr;
-                for (auto* parser : parsers) {
-                    if (parser && toUpperDriveChar(parser->getDriveLetter()) == drive) {
-                        targetParser = parser;
-                        break;
+                if (volView.hasVolumeGuid) {
+                    for (auto* parser : parsers) {
+                        if (parser && parser->hasVolumeGuidBytes() &&
+                            parser->getVolumeGuidBytes() == volView.volumeGuidBytes) {
+                            targetParser = parser;
+                            break;
+                        }
+                    }
+                }
+                if (!targetParser && drive != L'\0') {
+                    for (auto* parser : parsers) {
+                        if (parser && toUpperDriveChar(parser->getDriveLetter()) == drive) {
+                            targetParser = parser;
+                            break;
+                        }
                     }
                 }
                 if (!targetParser) continue;
@@ -1451,8 +1467,18 @@ bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers,
                                         const wchar_t drive = toUpperDriveW(volEntry.driveLetter);
                                         size_t catchUpIdx = pendingCatchUps.size();
                                         for (size_t k = 0; k < pendingCatchUps.size(); ++k) {
-                                            if (pendingCatchUps[k].first &&
-                                                toUpperDriveChar(pendingCatchUps[k].first->getDriveLetter()) == drive) {
+                                            MftParser* cand = pendingCatchUps[k].first;
+                                            if (!cand) continue;
+                                            if (drive != L'\0') {
+                                                if (toUpperDriveChar(cand->getDriveLetter()) == drive) {
+                                                    catchUpIdx = k;
+                                                    break;
+                                                }
+                                            } else if (cand->getDriveLetter() == '\0' &&
+                                                       volEntry.volumeSerial != 0 &&
+                                                       cand->getVolumeSerialNumber() == volEntry.volumeSerial &&
+                                                       (volEntry.usnJournalId == 0ULL ||
+                                                        tools3000::service::getMftParserUsnJournalId(cand) == volEntry.usnJournalId)) {
                                                 catchUpIdx = k;
                                                 break;
                                             }
@@ -1636,10 +1662,12 @@ bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers,
 
                 const wchar_t drive = toUpperDriveW(volume.driveLetter);
                 MftParser* targetParser = nullptr;
-                for (auto* parser : parsers) {
-                    if (parser && toUpperDriveChar(parser->getDriveLetter()) == drive) {
-                        targetParser = parser;
-                        break;
+                if (drive != L'\0') {
+                    for (auto* parser : parsers) {
+                        if (parser && toUpperDriveChar(parser->getDriveLetter()) == drive) {
+                            targetParser = parser;
+                            break;
+                        }
                     }
                 }
                 if (!targetParser) continue;

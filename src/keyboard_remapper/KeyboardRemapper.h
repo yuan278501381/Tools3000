@@ -60,6 +60,7 @@ struct ProgramLaunchSpec {
     std::string workingDir;
     bool hideWindow = true;
     bool runAsAdmin = false;
+    std::string runMode = "activate_or_run"; // "activate_or_run" | "toggle_or_run" | "always_new"
 };
 
 /// 外部程序启动结果（供测试按钮与单元测试断言）
@@ -118,6 +119,12 @@ public:
 
     /// 弹出短命隔离文件对话框选择可执行程序（供 IPC keyboardRemapper.browseProgram）
     nlohmann::json browseProgram(HWND ownerHwnd = nullptr) const;
+
+    /// 外部程序启动模式三态归一化 ("activate_or_run" | "toggle_or_run" | "always_new")
+    static std::string normalizeProgramRunMode(const std::string& raw);
+    /// 外部程序配置 JSON 归一化与结构体解析（供持久化序列化、反序列化与单元测试共享单一事实源）
+    static nlohmann::json normalizeProgramSpecJson(const nlohmann::json& rawProg, const std::string& fallbackPath = {});
+    static ProgramLaunchSpec parseProgramSpecJson(const nlohmann::json& rawProg, const std::string& fallbackPath = {});
 
     /// 静默安全拉起外部程序核心实现（供后台工作线程与单元测试共用）
     static ProgramLaunchResult launchProgramSpec(const ProgramLaunchSpec& spec) noexcept;

@@ -647,6 +647,7 @@ void SlintClipboardWindow::pushSettingsNow() {
         {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
         {"pasteQueueRecordHotkey", s.pasteQueueRecordHotkey},
         {"pasteQueueHijackCtrlV", s.pasteQueueHijackCtrlV},
+        {"trashRetentionDays", s.trashRetentionDays},
         {"pinPasteHotkey",
          tools3000::core::HotkeyManager::instance().resolveHotkeyDisplayString("Pin Paste", "F3")},
     };
@@ -798,6 +799,40 @@ void SlintClipboardWindow::pushQueryAsync(
         } catch (...) {
         }
     }).detach();
+}
+
+void SlintClipboardWindow::pushTrashQueryAsync(const std::string& query, uint64_t reqSeq) {
+    if (!m_runtimeInitialized || !m_api.setTrashSnapshot) return;
+    m_lastTrashQuery = query;
+    auto& mgr = tools3000::clipboard::ClipboardManager::instance();
+    if (!mgr.isStoreReady()) {
+        if (m_api.setLoading) m_api.setLoading(1);
+        mgr.triggerDeferredStoreLoad();
+        return;
+    }
+    const std::string trashRaw = mgr.queryTrashRawJson(
+        query, 0, static_cast<uint32_t>(tools3000::clipboard::kDefaultClipboardTrashMaxItems));
+    m_api.setTrashSnapshot(trashRaw.c_str(), reqSeq);
+    const size_t appMetaLimit = resolveActivePolicy().appMetaBatchLimit;
+    const uint64_t gen = m_generation.load(std::memory_order_acquire);
+    std::thread([this, gen, trashRaw, appMetaLimit]() {
+        tools3000::core::ScopedBackgroundIoPriority bgIo(true);
+        if (gen != m_generation.load(std::memory_order_acquire) || !m_runtimeInitialized) return;
+        try {
+            const auto apps = ClipboardPopupPolicy::extractUniqueSourceAppsFast(trashRaw);
+            if (!apps.empty() && gen == m_generation.load(std::memory_order_acquire)) {
+                pushIncrementalAppMeta(apps, appMetaLimit);
+            }
+        } catch (...) {}
+    }).detach();
+}
+
+void SlintClipboardWindow::pushUndoToastIfTrashed(const std::vector<uint64_t>& trashedIds) {
+    if (trashedIds.empty() || !m_runtimeInitialized || !m_api.showUndoToast) return;
+    constexpr uint64_t kUndoToastDurationMs = 5000;
+    m_undoToastDeadlineTick.store(GetTickCount64() + kUndoToastDurationMs, std::memory_order_release);
+    const std::string dumped = json({{"ids", trashedIds}, {"count", trashedIds.size()}}).dump();
+    m_api.showUndoToast(dumped.c_str());
 }
 
 bool SlintClipboardWindow::isVisible() const noexcept {
@@ -998,14 +1033,23 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
             }
 
             const UINT rawMods = static_cast<UINT>(mods);
+            const bool ctrl = (rawMods & MOD_CONTROL) != 0;
+            const bool alt = (rawMods & MOD_ALT) != 0;
             const bool shift = (rawMods & MOD_SHIFT) != 0;
-            const auto cmd = ClipboardPopupPolicy::resolveOverlayNavCommand(
+            const bool winDown = (rawMods & MOD_WIN) != 0;
+            ClipboardPopupPolicy::OverlayNavCommand cmd = ClipboardPopupPolicy::resolveOverlayNavCommand(
                 vk,
-                (rawMods & MOD_CONTROL) != 0,
-                (rawMods & MOD_ALT) != 0,
+                ctrl,
+                alt,
                 shift,
-                (rawMods & MOD_WIN) != 0,
+                winDown,
                 m_pinned);
+            if (!cmd.valid() && ctrl && !alt && !shift && !winDown && vk == 'Z') {
+                const uint64_t deadline = m_undoToastDeadlineTick.load(std::memory_order_acquire);
+                if (deadline > 0 && GetTickCount64() < deadline) {
+                    cmd = {"UndoTrash", 0, false, false};
+                }
+            }
             if (!cmd.valid()) {
                 return false;
             }
@@ -1307,6 +1351,7 @@ void SlintClipboardWindow::completeShowOnMainThread() {
     m_showTimeTick = GetTickCount64();
     m_dragSessionHold = false;
     m_pasteTopmostHold = false;
+    m_trashMode = false; m_lastTrashQuery.clear(); m_undoToastDeadlineTick.store(0, std::memory_order_release);
     m_inSizeMove.store(false, std::memory_order_release);
     m_focusActivated.store(false, std::memory_order_release);
     m_visible.store(true, std::memory_order_release);
@@ -1415,6 +1460,7 @@ void SlintClipboardWindow::hide() {
     m_focusActivated.store(false, std::memory_order_release);
     m_dragSessionHold = false;
     m_pasteTopmostHold = false;
+    m_trashMode = false; m_lastTrashQuery.clear(); m_undoToastDeadlineTick.store(0, std::memory_order_release);
     m_inSizeMove.store(false, std::memory_order_release);
     m_lastPasteKeepOpenTick.store(0, std::memory_order_release);
     ClipboardHoverPreviewWindow::instance().hide();
@@ -1449,6 +1495,7 @@ void SlintClipboardWindow::destroy() {
     m_inNativeDrag.store(false, std::memory_order_release);
     m_dragSessionHold = false;
     m_pasteTopmostHold = false;
+    m_trashMode = false; m_lastTrashQuery.clear(); m_undoToastDeadlineTick.store(0, std::memory_order_release);
     m_inSizeMove.store(false, std::memory_order_release);
     ClipboardHoverPreviewWindow::instance().destroy();
 
@@ -1662,8 +1709,12 @@ void SlintClipboardWindow::pushEventJson(const std::string& envelopeJson) {
             const auto parsed = json::parse(envelopeJson);
             const std::string ev = parsed.value("event", "");
             if (ev == "clipboard:updated") {
-                pushGroupsNow();
-                pushQueryAsync(m_lastQuery, m_lastKind, m_lastGroupId, m_lastExcludePinned, 0);
+                if (m_trashMode) {
+                    pushTrashQueryAsync(m_lastTrashQuery, 0);
+                } else {
+                    pushGroupsNow();
+                    pushQueryAsync(m_lastQuery, m_lastKind, m_lastGroupId, m_lastExcludePinned, 0);
+                }
             } else if (ev == "clipboard:queueChanged") {
                 pushQueueStateNow();
             } else if (ev == "clipboard:settingsChanged") {
@@ -1968,54 +2019,31 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         return;
     }
     if (action == "splitRatioChanged") {
-        const double ratio = std::clamp(msg.value("ratio", 0.56), 0.34, 0.72);
-        tools3000::core::ConfigManager::instance().set("/clipboard/splitRatio", ratio);
+        tools3000::core::ConfigManager::instance().set("/clipboard/splitRatio", std::clamp(msg.value("ratio", 0.56), 0.34, 0.72));
         return;
     }
-    if (action == "requestFocus") {
-        requestInteractiveFocus();
-        return;
-    }
+    if (action == "requestFocus") { requestInteractiveFocus(); return; }
     if (action == "hideWindow") {
         const uint64_t reqEpoch = msg.value("showEpoch", static_cast<uint64_t>(0));
-        if (!ClipboardPopupPolicy::isPopupActionEpochFresh(reqEpoch, m_showEpoch.load(std::memory_order_acquire))) {
-            return;  // 丢弃上一次关闭队列中的陈旧 hideWindow，绝不误关刚刚瞬间重开的新弹窗
-        }
+        if (!ClipboardPopupPolicy::isPopupActionEpochFresh(reqEpoch, m_showEpoch.load(std::memory_order_acquire))) return;
         hide();
         return;
     }
-    if (action == "setWindowPinned") {
-        setPinned(msg.value("pinned", !m_pinned));
-        return;
-    }
-    if (action == "toggleMaximize") {
-        toggleMaximize();
-        return;
-    }
-    if (action == "toggleFixedPlacement") {
-        (void)toggleFixedPlacement();
-        return;
-    }
-    if (action == "setActivePreviewTarget") {
-        setActiveSelectedImageId(msg.value("imageItemId", static_cast<uint64_t>(0)));
-        return;
-    }
+    if (action == "setWindowPinned") { setPinned(msg.value("pinned", !m_pinned)); return; }
+    if (action == "toggleMaximize") { toggleMaximize(); return; }
+    if (action == "toggleFixedPlacement") { (void)toggleFixedPlacement(); return; }
+    if (action == "setActivePreviewTarget") { setActiveSelectedImageId(msg.value("imageItemId", static_cast<uint64_t>(0))); return; }
     if (action == "query") {
-        pushQueryAsync(
-            msg.value("query", ""),
-            msg.value("kind", "all"),
-            msg.value("groupId", ""),
-            msg.value("excludePinned", false),
-            msg.value("requestSeq", static_cast<uint64_t>(0)));
+        m_trashMode = false;
+        pushQueryAsync(msg.value("query", ""), msg.value("kind", "all"), msg.value("groupId", ""),
+                       msg.value("excludePinned", false), msg.value("requestSeq", static_cast<uint64_t>(0)));
         return;
     }
     if (action == "getItem") {
         const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
         if (id > 0 && m_api.setItemDetail) {
             const std::string raw = mgr.getItemRawJson(id);
-            if (!raw.empty()) {
-                m_api.setItemDetail(id, raw.c_str());
-            }
+            if (!raw.empty()) m_api.setItemDetail(id, raw.c_str());
         }
         return;
     }
@@ -2105,10 +2133,7 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         ClipboardHoverPreviewWindow::instance().showForItemAtPopupDipY(hwnd, itemId, anchorYDip);
         return;
     }
-    if (action == "hoverPreviewHide") {
-        ClipboardHoverPreviewWindow::instance().hide();
-        return;
-    }
+    if (action == "hoverPreviewHide") { ClipboardHoverPreviewWindow::instance().hide(); return; }
     auto resolveTargetForPaste = [this](bool rustWasFocused) -> HWND {
         const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire);
         if (rustWasFocused && m_previousForegroundHwnd && IsWindow(m_previousForegroundHwnd) &&
@@ -2190,30 +2215,54 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         }).detach();
         return;
     }
-    if (action == "togglePin") {
-        (void)mgr.togglePin(msg.value("id", static_cast<uint64_t>(0)));
-        return;
-    }
+    if (action == "togglePin") { (void)mgr.togglePin(msg.value("id", static_cast<uint64_t>(0))); return; }
     if (action == "deleteItem") {
-        (void)mgr.deleteItem(msg.value("id", static_cast<uint64_t>(0)));
+        pushUndoToastIfTrashed(mgr.deleteItemReturningTrashedIds(msg.value("id", static_cast<uint64_t>(0))));
         return;
     }
     if (action == "deleteItems") {
-        (void)mgr.deleteItems(extractUint64Array(msg, "ids"), msg.value("skipPinned", false));
+        pushUndoToastIfTrashed(mgr.deleteItemsReturningTrashedIds(extractUint64Array(msg, "ids"), msg.value("skipPinned", false)));
         return;
     }
     if (action == "clearHistory") {
         const bool keepPinned = msg.value("keepPinned", true);
-        const uint32_t removed = mgr.clearHistory(keepPinned);
-        LOG_INFO("SlintClipboardWindow: cleared history (keepPinned={}, removed={})", keepPinned, removed);
+        const auto trashed = mgr.clearHistoryReturningTrashedIds(keepPinned);
+        pushUndoToastIfTrashed(trashed);
+        LOG_INFO("SlintClipboardWindow: cleared history (keepPinned={}, trashed={})", keepPinned, trashed.size());
         return;
     }
-    if (action == "updateItemText") {
-        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
-        const std::string text = msg.value("text", "");
-        (void)mgr.updateItemText(id, text);
+    if (action == "queryTrash") {
+        m_trashMode = true;
+        pushTrashQueryAsync(msg.value("query", ""), msg.value("requestSeq", static_cast<uint64_t>(0)));
         return;
     }
+    if (action == "exitTrashMode") {
+        m_trashMode = false;
+        m_lastTrashQuery.clear();
+        pushGroupsNow();
+        pushQueryAsync(m_lastQuery, m_lastKind, m_lastGroupId, m_lastExcludePinned, msg.value("requestSeq", static_cast<uint64_t>(0)));
+        return;
+    }
+    if (action == "restoreTrashItems") {
+        m_undoToastDeadlineTick.store(0, std::memory_order_release);
+        LOG_INFO("SlintClipboardWindow: restored {} items from trash", mgr.restoreTrashItems(extractUint64Array(msg, "ids")));
+        return;
+    }
+    if (action == "restoreAllTrash") {
+        m_undoToastDeadlineTick.store(0, std::memory_order_release);
+        LOG_INFO("SlintClipboardWindow: restored all {} items from trash", mgr.restoreAllTrash());
+        return;
+    }
+    if (action == "purgeTrashItems") {
+        LOG_INFO("SlintClipboardWindow: purged {} items from trash", mgr.purgeTrashItems(extractUint64Array(msg, "ids")));
+        return;
+    }
+    if (action == "emptyTrash") {
+        LOG_INFO("SlintClipboardWindow: emptied trash ({} purged)", mgr.emptyTrash());
+        return;
+    }
+    if (action == "undoToastDismissed") { m_undoToastDeadlineTick.store(0, std::memory_order_release); return; }
+    if (action == "updateItemText") { (void)mgr.updateItemText(msg.value("id", static_cast<uint64_t>(0)), msg.value("text", "")); return; }
     if (action == "createGroup") {
         const auto created = mgr.createGroup(msg.value("name", ""));
         if (created.is_object() && created.contains("id") && created["id"].is_string()) {
@@ -2233,20 +2282,14 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         }
         return;
     }
-    if (action == "renameGroup") {
-        (void)mgr.renameGroup(msg.value("id", ""), msg.value("name", ""));
-        return;
-    }
+    if (action == "renameGroup") { (void)mgr.renameGroup(msg.value("id", ""), msg.value("name", "")); return; }
     if (action == "deleteGroup") {
         const std::string gid = msg.value("id", "");
         if (m_lastGroupId == gid) m_lastGroupId.clear();
         (void)mgr.deleteGroup(gid);
         return;
     }
-    if (action == "setItemsGroup") {
-        (void)mgr.setItemsGroup(extractUint64Array(msg, "ids"), msg.value("groupId", ""));
-        return;
-    }
+    if (action == "setItemsGroup") { (void)mgr.setItemsGroup(extractUint64Array(msg, "ids"), msg.value("groupId", "")); return; }
     if (action == "pinItem" || action == "pinImage") {
         if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/capture/enabled", true)) {
             return;
@@ -2295,14 +2338,11 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         return;
     }
     if (action == "openImageViewer") {
-        ClipboardHoverPreviewWindow::openImageBlobWithViewerPreference(
-            msg.value("id", static_cast<uint64_t>(0)));
+        ClipboardHoverPreviewWindow::openImageBlobWithViewerPreference(msg.value("id", static_cast<uint64_t>(0)));
         return;
     }
     if (action == "setItemNote") {
-        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
-        const std::string note = msg.value("note", std::string{});
-        (void)tools3000::clipboard::ClipboardManager::instance().setItemNote(id, note, /*broadcastSync=*/true);
+        (void)mgr.setItemNote(msg.value("id", static_cast<uint64_t>(0)), msg.value("note", std::string{}), /*broadcastSync=*/true);
         return;
     }
     if (action == "saveImageAs") {
@@ -2382,90 +2422,44 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
 
     // ── 粘贴队列操作全集（含 queueStepBack & queueMoveItem）──
     if (action == "queueToggleRecord") {
-        const bool rec = mgr.togglePasteQueueRecording();
-        const bool hideAfter = msg.value("hideAfter", false);
-        if (rec && hideAfter && !m_pinned) hide();
+        if (mgr.togglePasteQueueRecording() && msg.value("hideAfter", false) && !m_pinned) hide();
         pushQueueStateNow();
         return;
     }
     if (action == "queueEnqueueIds") {
-        const auto ids = extractUint64Array(msg, "ids");
         const bool append = msg.value("append", false);
-        const bool hideAfter = msg.value("hideAfter", !append && !m_pinned);
-        const size_t added = mgr.enqueueClipboardIds(ids, append);
-        if (added > 0 && hideAfter && !m_pinned) hide();
+        if (mgr.enqueueClipboardIds(extractUint64Array(msg, "ids"), append) > 0 && msg.value("hideAfter", !append && !m_pinned) && !m_pinned) hide();
         pushQueueStateNow();
         return;
     }
     if (action == "queueEnqueueSplitLines") {
-        std::string text = msg.value("text", "");
         const bool append = msg.value("append", false);
-        const bool hideAfter = msg.value("hideAfter", !append && !m_pinned);
-        const size_t added = mgr.enqueueSplitLines(text, append);
-        if (added > 0 && hideAfter && !m_pinned) hide();
+        if (mgr.enqueueSplitLines(msg.value("text", ""), append) > 0 && msg.value("hideAfter", !append && !m_pinned) && !m_pinned) hide();
         pushQueueStateNow();
         return;
     }
-    if (action == "queuePasteNext") {
+    if (action == "queuePasteNext" || action == "queueAutoFillTab") {
         const bool hideAfter = msg.value("hideAfter", !m_pinned);
         const bool rustWasFocused = msg.value("wasFocused", false);
         const HWND target = resolveTargetForPaste(rustWasFocused);
         (void)handoffForegroundAndHideForPaste(hideAfter && isVisible(), true, rustWasFocused, target);
-        (void)mgr.pasteNextFromQueue(target, false, false);
+        if (action == "queuePasteNext") (void)mgr.pasteNextFromQueue(target, false, false);
+        else (void)mgr.startPasteQueueAutoFillTab(target);
         pushQueueStateNow();
         return;
     }
-    if (action == "queueAutoFillTab") {
-        const bool hideAfter = msg.value("hideAfter", !m_pinned);
-        const bool rustWasFocused = msg.value("wasFocused", false);
-        const HWND target = resolveTargetForPaste(rustWasFocused);
-        (void)handoffForegroundAndHideForPaste(hideAfter && isVisible(), true, rustWasFocused, target);
-        (void)mgr.startPasteQueueAutoFillTab(target);
-        pushQueueStateNow();
-        return;
-    }
-    if (action == "queueStopAutoFill") {
-        mgr.stopPasteQueueAutoFill();
-        pushQueueStateNow();
-        return;
-    }
-    if (action == "queueStepBack") {
-        (void)mgr.stepBackInQueue();
-        pushQueueStateNow();
-        return;
-    }
-    if (action == "queueSkipNext") {
-        (void)mgr.skipNextInQueue();
-        pushQueueStateNow();
-        return;
-    }
-    if (action == "queueJumpTo") {
-        (void)mgr.jumpToInQueue(msg.value("index", static_cast<size_t>(0)));
-        pushQueueStateNow();
-        return;
-    }
-    if (action == "queueRemoveItem") {
-        (void)mgr.removeFromQueue(msg.value("queueItemId", static_cast<uint64_t>(0)));
-        pushQueueStateNow();
-        return;
-    }
+    if (action == "queueStopAutoFill") { mgr.stopPasteQueueAutoFill(); pushQueueStateNow(); return; }
+    if (action == "queueStepBack") { (void)mgr.stepBackInQueue(); pushQueueStateNow(); return; }
+    if (action == "queueSkipNext") { (void)mgr.skipNextInQueue(); pushQueueStateNow(); return; }
+    if (action == "queueJumpTo") { (void)mgr.jumpToInQueue(msg.value("index", static_cast<size_t>(0))); pushQueueStateNow(); return; }
+    if (action == "queueRemoveItem") { (void)mgr.removeFromQueue(msg.value("queueItemId", static_cast<uint64_t>(0))); pushQueueStateNow(); return; }
     if (action == "queueMoveItem") {
-        (void)mgr.moveItemInQueue(
-            msg.value("fromIndex", static_cast<size_t>(0)),
-            msg.value("toIndex", static_cast<size_t>(0)));
+        (void)mgr.moveItemInQueue(msg.value("fromIndex", static_cast<size_t>(0)), msg.value("toIndex", static_cast<size_t>(0)));
         pushQueueStateNow();
         return;
     }
-    if (action == "queueSetLoopMode") {
-        mgr.setPasteQueueLoopMode(msg.value("loopMode", false));
-        pushQueueStateNow();
-        return;
-    }
-    if (action == "queueClear") {
-        mgr.clearPasteQueue();
-        pushQueueStateNow();
-        return;
-    }
+    if (action == "queueSetLoopMode") { mgr.setPasteQueueLoopMode(msg.value("loopMode", false)); pushQueueStateNow(); return; }
+    if (action == "queueClear") { mgr.clearPasteQueue(); pushQueueStateNow(); return; }
 }
 
 }  // namespace tools3000::ui

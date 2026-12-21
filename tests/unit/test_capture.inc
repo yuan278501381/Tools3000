@@ -29415,3 +29415,248 @@ TEST(PinZoomPolicyTest, FineAltWheelSnap100KeyboardFineZoomOpacityAndAdaptiveHud
         PinZoomPolicy::formatPinOpacityHudText(0.85f, false, 300.0f, 1.0f, L"Fine"),
         L"85%");
 }
+
+TEST(WatermarkRendererTest, DefaultAlignmentAndMinOpacityFloorConsistency) {
+    using namespace tools3000::capture;
+
+    const auto prevCfgPath = tools3000::core::ConfigManager::instance().configFilePath();
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_WatermarkDefaultAlignTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    struct RestoreConfigGuard {
+        std::filesystem::path prevPath;
+        std::filesystem::path tmpDir;
+        ~RestoreConfigGuard() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            if (!prevPath.empty()) {
+                tools3000::core::ConfigManager::instance().initialize(
+                    prevPath.parent_path(), prevPath.filename().string());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmpDir, rmEc);
+        }
+    } restoreGuard{prevCfgPath, tempCfgDir};
+
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tempCfgDir));
+
+    // 1. 洁净配置下：截图水印默认平铺透明度为 0.14，演播室水印默认模板为 "{user} · {date} {time}"
+    const WatermarkConfig cleanCaptureWm = WatermarkRenderer::loadGlobalCaptureConfig();
+    EXPECT_EQ(cleanCaptureWm.mode, WatermarkMode::TiledTraceability);
+    EXPECT_EQ(cleanCaptureWm.textTemplate, "{user} · {host} · {date} {time}");
+    EXPECT_NEAR(cleanCaptureWm.opacity, 0.14f, 1e-5f);
+
+    const WatermarkConfig cleanStudioWm = WatermarkRenderer::loadStudioWatermarkConfig();
+    EXPECT_EQ(cleanStudioWm.mode, WatermarkMode::ImageLogo);
+    EXPECT_EQ(cleanStudioWm.textTemplate, "{user} · {date} {time}");
+    EXPECT_NEAR(cleanStudioWm.opacity, 0.88f, 1e-5f);
+
+    // 演播室切为平铺溯源且未覆写透明度时同样对齐 0.14
+    auto& cm = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cm.set<int>("/recording/studioWatermark/mode", static_cast<int>(WatermarkMode::TiledTraceability)));
+    const WatermarkConfig tiledStudioWm = WatermarkRenderer::loadStudioWatermarkConfig();
+    EXPECT_NEAR(tiledStudioWm.opacity, 0.14f, 1e-5f);
+
+    // 2. 最小透明度下限统一为 0.04 (4%)：低于 0.04 夹紧至 0.04，等于 0.04 原样保持不回弹
+    ASSERT_TRUE(cm.set<double>("/capture/watermarkOpacity", 0.03));
+    EXPECT_NEAR(WatermarkRenderer::loadGlobalCaptureConfig().opacity, 0.04f, 1e-5f);
+    ASSERT_TRUE(cm.set<double>("/capture/watermarkOpacity", 0.04));
+    EXPECT_NEAR(WatermarkRenderer::loadGlobalCaptureConfig().opacity, 0.04f, 1e-5f);
+
+    WatermarkConfig clampedSaveCfg = cleanStudioWm;
+    clampedSaveCfg.opacity = 0.01f;
+    WatermarkRenderer::saveStudioWatermarkConfig(clampedSaveCfg);
+    EXPECT_NEAR(cm.get<double>("/recording/studioWatermark/opacity", 0.0), 0.04, 1e-5);
+    EXPECT_NEAR(WatermarkRenderer::loadStudioWatermarkConfig().opacity, 0.04f, 1e-5f);
+
+    // 3. 边界透明度 0.04f 在浅色与深色画布上均可正常显影
+    WatermarkConfig minOpCfg;
+    minOpCfg.enabled = true;
+    minOpCfg.mode = WatermarkMode::TiledTraceability;
+    minOpCfg.textTemplate = "audit-min-opacity";
+    minOpCfg.opacity = 0.04f;
+    cv::Mat canvas(480, 720, CV_8UC3, cv::Scalar(245, 247, 250));
+    cv::Mat before = canvas.clone();
+    EXPECT_TRUE(WatermarkRenderer::applyInPlace(canvas, minOpCfg));
+    EXPECT_GT(cv::norm(canvas, before, cv::NORM_L1), 500.0);
+}
+
+TEST(PinWindowShadowAndPluginBridgeRegressionTest, GlobalShowShadowIdempotencyWatermarkFloorAndEvents) {
+    using namespace tools3000::capture;
+
+    const auto prevCfgPath = tools3000::core::ConfigManager::instance().configFilePath();
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000_PinShadowIdempotentTest_" + std::to_wstring(GetCurrentProcessId()));
+    const auto tempCfgDir = tempRoot / L"cfg";
+    const auto tempLogDir = tempRoot / L"logs";
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+    std::filesystem::create_directories(tempLogDir, ec);
+
+    struct EnvRestoreGuard {
+        std::filesystem::path prevCfg;
+        std::filesystem::path rootDir;
+        ~EnvRestoreGuard() {
+            tools3000::core::MessageBridge::instance().unregisterEventPusher("test_capture_p2_4_events");
+            tools3000::core::ConfigManager::instance().shutdown();
+            if (!prevCfg.empty()) {
+                tools3000::core::ConfigManager::instance().initialize(
+                    prevCfg.parent_path(), prevCfg.filename().string());
+            }
+            tools3000::core::LoggerConfig restoreLogCfg;
+            restoreLogCfg.logDir = std::filesystem::temp_directory_path() / L"Tools3000_UnitTestLogs";
+            restoreLogCfg.enableConsole = false;
+            restoreLogCfg.enableMsvcSink = false;
+            tools3000::core::Logger::initialize(restoreLogCfg);
+            std::error_code rmEc;
+            std::filesystem::remove_all(rootDir, rmEc);
+        }
+    } envGuard{prevCfgPath, tempRoot};
+
+    tools3000::core::Logger::shutdown();
+    tools3000::core::LoggerConfig logCfg;
+    logCfg.logDir = tempLogDir;
+    logCfg.logFileName = "pin_shadow_idempotent";
+    logCfg.fileLevel = spdlog::level::info;
+    logCfg.enableConsole = false;
+    logCfg.enableMsvcSink = false;
+    tools3000::core::Logger::initialize(logCfg);
+
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tempCfgDir));
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    std::mutex evMutex;
+    std::vector<std::pair<std::string, nlohmann::json>> capturedEvents;
+    bridge.registerEventPusher("test_capture_p2_4_events", [&](const std::string& name, const nlohmann::json& data) {
+        std::lock_guard<std::mutex> lock(evMutex);
+        capturedEvents.emplace_back(name, data);
+    });
+
+    auto invokeRpc = [&](int id, const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {{"id", id}, {"method", method}, {"params", params}};
+        const std::string raw = bridge.handleMessage(req.dump());
+        const auto parsed = nlohmann::json::parse(raw, nullptr, false);
+        return parsed.is_object() && parsed.contains("result") ? parsed["result"] : parsed;
+    };
+
+    {
+        struct PluginCleanupGuard {
+            HMODULE mod = nullptr;
+            tools3000::core::IPlugin* plugin = nullptr;
+            ~PluginCleanupGuard() {
+                if (plugin) plugin->shutdown();
+                if (mod) FreeLibrary(mod);
+            }
+        } pluginGuard{hMod, capturePlugin};
+
+        // 1. 洁净初始化后 pinShowShadow 默认 true，setGlobalShowShadow 幂等跳过，不得把默认值脏写进配置
+        EXPECT_FALSE(tools3000::core::ConfigManager::instance().has("/capture/pinShowShadow"));
+
+        // 2. 水印默认值与 0.04 透明度下限前后端对齐校验
+        const auto capDefaults = invokeRpc(9801, "capture.getSettings", nlohmann::json::object());
+        EXPECT_NEAR(capDefaults.value("watermarkOpacity", 0.0), 0.14, 1e-5);
+        const auto recDefaults = invokeRpc(9802, "recording.getSettings", nlohmann::json::object());
+        EXPECT_EQ(recDefaults.value("studioWatermarkText", ""), "{user} · {date} {time}");
+
+        EXPECT_FALSE(invokeRpc(9803, "capture.updateSettings", {{"watermarkOpacity", 0.03}}).value("success", true));
+        EXPECT_TRUE(invokeRpc(9804, "capture.updateSettings", {{"watermarkOpacity", 0.04}}).value("success", false));
+        EXPECT_NEAR(invokeRpc(9805, "capture.getSettings", nlohmann::json::object()).value("watermarkOpacity", 0.0),
+                    0.04, 1e-5);
+
+        EXPECT_FALSE(invokeRpc(9806, "recording.updateSettings", {{"studioWatermarkOpacity", 0.03}}).value("success", true));
+        EXPECT_TRUE(invokeRpc(9807, "recording.updateSettings", {{"studioWatermarkOpacity", 0.04}}).value("success", false));
+        EXPECT_NEAR(invokeRpc(9808, "recording.getSettings", nlohmann::json::object()).value("studioWatermarkOpacity", 0.0),
+                    0.04, 1e-5);
+
+        // 3. setGlobalShowShadow 幂等保护：true -> false 仅记录 1 次，重复 false 跳过；false -> true 仅记录 1 次，重复 true 跳过
+        EXPECT_TRUE(invokeRpc(9810, "capture.updateSettings", {{"pinShowShadow", false}}).value("success", false));
+        EXPECT_TRUE(invokeRpc(9811, "capture.updateSettings", {{"pinShowShadow", false}}).value("success", false));
+        EXPECT_TRUE(invokeRpc(9812, "capture.updateSettings", {{"pinShowShadow", false}}).value("success", false));
+        EXPECT_TRUE(invokeRpc(9813, "capture.updateSettings", {{"pinShowShadow", true}}).value("success", false));
+        EXPECT_TRUE(invokeRpc(9814, "capture.updateSettings", {{"pinShowShadow", true}}).value("success", false));
+
+        // 4. 贴图视觉/工具栏/交互字段通过 capture.updateSettings 批量更新并可即时回显
+        const auto pinVisualRes = invokeRpc(9820, "capture.updateSettings", {
+            {"pinShowBorder", false},
+            {"pinBorderStyle", "vivid_glow"},
+            {"pinToolbarShowAnnotate", false},
+            {"pinToolbarShowOcr", false},
+            {"pinToolbarShowTranslate", false},
+            {"pinInteractionMode", "drag_first"}
+        });
+        EXPECT_TRUE(pinVisualRes.value("success", false));
+        const auto capAfterVisual = invokeRpc(9821, "capture.getSettings", nlohmann::json::object());
+        EXPECT_FALSE(capAfterVisual.value("pinShowBorder", true));
+        EXPECT_EQ(capAfterVisual.value("pinBorderStyle", ""), "vivid_glow");
+        EXPECT_FALSE(capAfterVisual.value("pinToolbarShowAnnotate", true));
+        EXPECT_FALSE(capAfterVisual.value("pinToolbarShowOcr", true));
+        EXPECT_FALSE(capAfterVisual.value("pinToolbarShowTranslate", true));
+        EXPECT_EQ(capAfterVisual.value("pinInteractionMode", ""), "drag_first");
+
+        // 5. translate.updateSettings 成功后必须推送 translate:settingsChanged 事件
+        const auto trUpd = invokeRpc(9830, "translate.updateSettings", {{"promptPreset", "academic"}});
+        EXPECT_TRUE(trUpd.value("success", false));
+        bool sawTranslateSettingsChanged = false;
+        {
+            std::lock_guard<std::mutex> lock(evMutex);
+            for (const auto& [evName, payload] : capturedEvents) {
+                if (evName == "translate:settingsChanged" &&
+                    payload.is_object() && payload.contains("settings") &&
+                    payload["settings"].value("promptPreset", "") == "academic") {
+                    sawTranslateSettingsChanged = true;
+                    break;
+                }
+            }
+        }
+        EXPECT_TRUE(sawTranslateSettingsChanged);
+    }
+
+    // 刷盘日志并统计 PinWindow::setGlobalShowShadow 实际生效次数（应恰好为 false 1 次 + true 1 次）
+    tools3000::core::Logger::shutdown();
+    size_t falseCount = 0;
+    size_t trueCount = 0;
+    auto countOccurrences = [](const std::string& haystack, const std::string& needle) -> size_t {
+        size_t count = 0;
+        size_t pos = 0;
+        while ((pos = haystack.find(needle, pos)) != std::string::npos) {
+            ++count;
+            pos += needle.size();
+        }
+        return count;
+    };
+    for (const auto& entry : std::filesystem::directory_iterator(tempLogDir, ec)) {
+        if (!entry.is_regular_file()) continue;
+        std::ifstream ifs(entry.path(), std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        falseCount += countOccurrences(content, "PinWindow: global showShadow set to false");
+        trueCount += countOccurrences(content, "PinWindow: global showShadow set to true");
+    }
+    EXPECT_EQ(falseCount, 1u);
+    EXPECT_EQ(trueCount, 1u);
+}

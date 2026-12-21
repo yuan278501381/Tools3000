@@ -104,6 +104,11 @@ static ENTER_FALLBACK_SHIFT: AtomicBool = AtomicBool::new(false);
 static GROUP_NAV_SEQ: AtomicU64 = AtomicU64::new(0);
 static GROUP_NAV_HANDLED_SEQ: AtomicU64 = AtomicU64::new(0);
 static CLIP_SUPPRESS_DEACTIVATE_NOTIFY: AtomicBool = AtomicBool::new(false);
+static UNDO_TOAST_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_undo_toast_active(active: bool) {
+    UNDO_TOAST_ACTIVE.store(active, Ordering::Release);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreateWindowHints {
@@ -324,6 +329,7 @@ pub fn cleanup_thread_local_resources() {
     ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
     ENTER_FALLBACK_SHIFT.store(false, Ordering::Release);
     CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(false, Ordering::Release);
+    UNDO_TOAST_ACTIVE.store(false, Ordering::Release);
     mark_group_nav_handled_by_slint();
 }
 
@@ -1562,6 +1568,18 @@ unsafe fn clip_subclass_proc_inner(
                     || ((lparam.0 as usize) & 0x2000_0000) != 0;
                 let shift = is_mod_down(VK_SHIFT.0 as i32);
                 let win_down = is_mod_down(VK_LWIN.0 as i32) || is_mod_down(VK_RWIN.0 as i32);
+                if ctrl && !alt && !shift && !win_down && vk == 0x5A
+                    && UNDO_TOAST_ACTIVE.load(Ordering::Acquire)
+                {
+                    emit_local_state(LocalWin32Event::KeyCommand {
+                        key: "UndoTrash",
+                        digit: 0,
+                        alt: false,
+                        ctrl: true,
+                        shift: false,
+                    });
+                    return LRESULT(0);
+                }
                 if let Some((cmd_key, digit)) =
                     resolve_win32_shortcut_command(vk, ctrl, alt, shift, win_down)
                 {

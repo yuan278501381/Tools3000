@@ -1723,6 +1723,7 @@ void MessageBridge::registerBuiltinHandlers() {
             ConfigManager::instance().set<bool>("/plugins/search/enabled", enabled);
             HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", enabled);
             HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", enabled);
+            HotkeyManager::instance().setHotkeyFeatureEnabled("Takeover Win+S Search", enabled);
             EventBus::instance().publish(SearchStateChangedEvent{enabled});
             bool restartRequired = false;
             std::string error;

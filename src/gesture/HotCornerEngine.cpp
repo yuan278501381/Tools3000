@@ -3,6 +3,7 @@
 #include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
 #include "gesture/BuiltinCommands.h"
@@ -584,11 +585,13 @@ void HotCornerEngine::executeDispatch(const DispatchRecord& record) {
         (void)customExec(record);
         return;
     }
-    (void)executeActionString(
-        record.config.action,
-        record.foregroundWindow,
-        true,
-        record.config.commandParam);
+    if (executeActionString(
+            record.config.action,
+            record.foregroundWindow,
+            true,
+            record.config.commandParam)) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_hc");
+    }
 }
 
 void HotCornerEngine::workerThread(std::stop_token stop) {

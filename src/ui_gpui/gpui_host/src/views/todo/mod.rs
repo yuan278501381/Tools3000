@@ -2622,26 +2622,22 @@ impl TodoAppView {
             Group(tools3000_todo_engine::TodoListGroup),
             List(TodoList),
         }
-        let eff_pos = |pos: &str, ts: i64| -> String {
-            if !pos.trim().is_empty() {
-                pos.to_string()
-            } else {
-                format!("{:020}", ts.max(0))
-            }
-        };
-        let mut top_nodes: Vec<(String, String, SidebarTopNode)> =
+        let mut top_nodes: Vec<(String, usize, SidebarTopNode)> =
             Vec::with_capacity(groups.len() + ungrouped_lists.len());
+        let mut ord = 0usize;
         for g in groups {
-            let k = eff_pos(&g.position, g.created_at);
-            let id = g.id.clone();
-            top_nodes.push((k, id, SidebarTopNode::Group(g)));
+            let k = g.position.clone();
+            top_nodes.push((k, ord, SidebarTopNode::Group(g)));
+            ord += 1;
         }
         for l in ungrouped_lists {
-            let k = eff_pos(&l.position, l.created_at);
-            let id = l.id.clone();
-            top_nodes.push((k, id, SidebarTopNode::List(l)));
+            let k = l.position.clone();
+            top_nodes.push((k, ord, SidebarTopNode::List(l)));
+            ord += 1;
         }
-        top_nodes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        top_nodes.sort_by(|a, b| {
+            tools3000_todo_engine::compare_sidebar_top_key_desc(&a.0, a.1, &b.0, b.1)
+        });
 
         v_flex()
             .w(px(drawer_w))

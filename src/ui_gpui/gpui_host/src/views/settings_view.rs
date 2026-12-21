@@ -2534,6 +2534,23 @@ impl SettingsAppView {
                     self.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
                 }
             }
+            "translate:settingsChanged" | "translate.settingsChanged" => {
+                if self.active_page == "ocr" || self.domains.contains_key("translate") {
+                    self.fetch_rpc_into("translate", "translate.getSettings", json!({}), cx);
+                }
+            }
+            "config:changed" | "config.changed" => {
+                self.domains.clear();
+                let cur_page = self.active_page.clone();
+                if cur_page != "general" {
+                    self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
+                    self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
+                }
+                self.fetch_rpc_into("_plugins", "plugins.getAll", json!({}), cx);
+                self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
+                self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
+                self.fetch_domain_for_page(&cur_page, cx);
+            }
             _ => {}
         }
     }
@@ -5486,11 +5503,12 @@ impl SettingsAppView {
         def: &'static SettingDef,
         pal: GpuiPalette,
         is_first: bool,
+        is_last: bool,
         is_narrow: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.render_setting_row_impl(def, pal, is_first, is_narrow, false, window, cx)
+        self.render_setting_row_impl(def, pal, is_first, is_last, is_narrow, false, window, cx)
     }
 
     /// 供专属结构化页签按 Schema ID 精准复用统一 SettingRow（共享修改标记、恢复默认、策略锁与依赖门禁，杜绝重复实现）
@@ -5513,6 +5531,7 @@ impl SettingsAppView {
                 def,
                 pal,
                 is_first,
+                false,
                 is_narrow,
                 suppress_child_indent,
                 window,
@@ -5527,6 +5546,7 @@ impl SettingsAppView {
         def: &'static SettingDef,
         pal: GpuiPalette,
         is_first: bool,
+        is_last: bool,
         is_narrow: bool,
         suppress_child_indent: bool,
         window: &mut Window,
@@ -5547,6 +5567,8 @@ impl SettingsAppView {
                 .px(px(16.0))
                 .py(px(12.0))
                 .when(!is_first, |r| r.border_t_1().border_color(pal.divider))
+                .when(is_first, |r| r.rounded_t(px(R_CARD - 1.0)))
+                .when(is_last, |r| r.rounded_b(px(R_CARD - 1.0)))
                 .gap(px(10.0))
                 .items_start()
                 .bg(pal.surface_elevated)
@@ -7103,13 +7125,16 @@ impl Render for SettingsAppView {
         if !suppress_schema_sections {
             rendered_section_cards.reserve(grouped_sections.len());
             for (sec_zh, sec_en, defs) in grouped_sections {
-                let mut rows = Vec::with_capacity(defs.len());
+                let defs_len = defs.len();
+                let mut rows = Vec::with_capacity(defs_len);
                 for (i, def) in defs.into_iter().enumerate() {
+                    let extra = self.render_wheel_selector_after_setting(def.id, pal, cx);
+                    let is_last = i + 1 == defs_len && extra.is_none();
                     rows.push(
-                        self.render_setting_row(def, pal, i == 0, is_narrow, window, cx)
+                        self.render_setting_row(def, pal, i == 0, is_last, is_narrow, window, cx)
                             .into_any_element(),
                     );
-                    if let Some(extra) = self.render_wheel_selector_after_setting(def.id, pal, cx) {
+                    if let Some(extra) = extra {
                         rows.push(extra);
                     }
                 }

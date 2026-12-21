@@ -2338,13 +2338,14 @@ impl SearchAppView {
                             ),
                     )
                     .child(flat_divider(pal))
-                    // 3. 规范微灰 Footer 托盘
+                    // 3. 规范微灰 Footer 托盘（显式圆角贴合外层 14px 卡片内壁防直角穿帮）
                     .child(
                         h_dir()
                             .w_full()
                             .px(px(18.0))
                             .py(px(12.0))
                             .bg(pal.surface_elevated)
+                            .rounded_b(px(13.0))
                             .items_center()
                             .justify_between()
                             .child(

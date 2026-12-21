@@ -46,7 +46,7 @@ use crate::win32_host::{
     WindowCreateHintsGuard,
 };
 
-use generated::{
+pub(crate) use generated::{
     ClipGroupChipView, ClipListItemView, ClipQueueChipView, ClipboardPopupWindow,
     DetailFileItemView, I18nStrings, ThemeTokens,
 };
@@ -240,7 +240,11 @@ fn runtime_thread() -> &'static Mutex<Option<JoinHandle<()>>> {
     H.get_or_init(|| Mutex::new(None))
 }
 
-fn emit_host_action(payload: serde_json::Value) {
+pub(crate) fn is_runtime_started() -> bool {
+    RUNTIME_STARTED.load(Ordering::Acquire)
+}
+
+pub(crate) fn emit_host_action(payload: serde_json::Value) {
     if let Ok(s) = serde_json::to_string(&payload) {
         emit_host_action_raw(&s);
     }
@@ -473,20 +477,22 @@ impl GroupWheelAccumulator {
 // 真视口虚拟化列表模型：O(1) 索引查询 + 按需缩略图异步解码 + 局部增量 row_changed
 // ─────────────────────────────────────────────────────────────────────────────
 
-struct VirtualListInner {
-    items: Vec<ClipboardItemDto>,
-    selection: SelectionState,
-    dragging_item_id: u64,
-    group_names: HashMap<String, String>,
-    queue_positions: HashMap<u64, usize>, // history_id -> 1-based remaining pos
-    locale: LocaleBundle,
-    dpi_scale: f32,
-    ui_scale: f32,
-    media: Option<SharedMediaCache>,
+pub(crate) struct VirtualListInner {
+    pub(crate) items: Vec<ClipboardItemDto>,
+    pub(crate) selection: SelectionState,
+    pub(crate) dragging_item_id: u64,
+    pub(crate) group_names: HashMap<String, String>,
+    pub(crate) queue_positions: HashMap<u64, usize>, // history_id -> 1-based remaining pos
+    pub(crate) locale: LocaleBundle,
+    pub(crate) dpi_scale: f32,
+    pub(crate) ui_scale: f32,
+    pub(crate) trash_mode: bool,
+    pub(crate) trash_retention_days: u32,
+    pub(crate) media: Option<SharedMediaCache>,
 }
 
-struct ClipboardListModel {
-    inner: RefCell<VirtualListInner>,
+pub(crate) struct ClipboardListModel {
+    pub(crate) inner: RefCell<VirtualListInner>,
     image_handles: RefCell<SlintImageHandleCache>,
     notify: ModelNotify,
 }
@@ -503,6 +509,8 @@ impl ClipboardListModel {
                 locale: LocaleBundle::default(),
                 dpi_scale: 1.0,
                 ui_scale: 1.0,
+                trash_mode: false,
+                trash_retention_days: 7,
                 media,
             }),
             image_handles: RefCell::new(SlintImageHandleCache::default()),
@@ -510,7 +518,7 @@ impl ClipboardListModel {
         }
     }
 
-    fn reset_all(&self) {
+    pub(crate) fn reset_all(&self) {
         self.notify.reset();
     }
 
@@ -551,11 +559,7 @@ impl Model for ClipboardListModel {
         let item = inner.items.get(row)?;
         let now = now_epoch_ms();
 
-        let slot_label = if row < 9 {
-            (row + 1).to_string()
-        } else {
-            String::new()
-        };
+        let slot_label = if !inner.trash_mode && row < 9 { (row + 1).to_string() } else { String::new() };
         let checked_pos = inner.selection.selected_ids.iter().position(|&id| id == item.id);
         let checked = checked_pos.is_some();
         let order_badge = checked_pos.map(|p| (p + 1).to_string()).unwrap_or_default();
@@ -589,7 +593,7 @@ impl Model for ClipboardListModel {
             }
             _ => format!("{} {}", item.char_count, inner.locale.tr("charsUnit")),
         };
-        let meta_right = format_relative_time(item.updated_at, now);
+        let meta_right = if inner.trash_mode { crate::trash_ops::format_trash_remaining_label(item.deleted_at_ms, inner.trash_retention_days, now, &inner.locale) } else { format_relative_time(item.updated_at, now) };
 
         let color_swatch = if item.kind == "color" {
             parse_color_formats(&item.color_hex)
@@ -684,22 +688,22 @@ impl Default for PendingHwndInit {
     }
 }
 
-struct UiControllerState {
+pub(crate) struct UiControllerState {
     window: Option<ClipboardPopupWindow>,
-    list_model: Rc<ClipboardListModel>,
-    locale: LocaleBundle,
+    pub(crate) list_model: Rc<ClipboardListModel>,
+    pub(crate) locale: LocaleBundle,
     dark: bool,
     accent_color: String,
     font_family_pref: String,
     ui_scale: f32,
-    settings: SettingsPayload,
+    pub(crate) settings: SettingsPayload,
     window_state: WindowStatePayload,
     groups: Vec<GroupDto>,
     queue_state: QueueStateDto,
     detail_texts: HashMap<u64, String>,
     total_count: u64,
     pinned_count: u64,
-    search_query: String,
+    pub(crate) search_query: String,
     filter_kind: String,
     active_group_id: String,
     multi_select_mode: bool,
@@ -709,13 +713,14 @@ struct UiControllerState {
     last_click_item_id: u64,
     last_click_instant: Option<Instant>,
     suppress_next_click_item_id: u64,
-    latest_query_seq: u64,
+    pub(crate) latest_query_seq: u64,
     toast_timer: Option<Timer>,
     search_debounce_timer: Option<Timer>,
     suppress_click_timer: Option<Timer>,
-    clear_confirm_timer: Option<Timer>,
+    pub(crate) clear_confirm_timer: Option<Timer>,
     scroll_idle_timer: Option<Timer>,
     hover_preview: crate::hover_preview::HoverPreviewState,
+    pub(crate) trash: crate::trash_ops::TrashUiState,
     pending_init: PendingHwndInit,
     pending_fixed_toast: bool,
     group_wheel_acc: GroupWheelAccumulator,
@@ -767,6 +772,7 @@ impl UiControllerState {
             clear_confirm_timer: None,
             scroll_idle_timer: None,
             hover_preview: crate::hover_preview::HoverPreviewState::default(),
+            trash: crate::trash_ops::TrashUiState::default(),
             pending_init: PendingHwndInit::default(),
             pending_fixed_toast: false,
             group_wheel_acc: GroupWheelAccumulator::default(),
@@ -820,7 +826,7 @@ pub(crate) fn resolve_clamped_active_index(active_index: usize, item_count: usiz
 
 /// 当窗口处于交互聚焦态（!no_activate_mode）且未处于编辑器/浮层模态时，平滑将 Slint 内部焦点归还给 root key-scope，
 /// 确保点击列表卡片、切分类/切组、关闭右键菜单或退出编辑后键盘导航与 Enter 粘贴立即可用。
-fn restore_root_focus_if_interactive(win: &ClipboardPopupWindow) {
+pub(crate) fn restore_root_focus_if_interactive(win: &ClipboardPopupWindow) {
     if win32_host::is_no_activate_mode() {
         return;
     }
@@ -838,14 +844,14 @@ thread_local! {
     static UI_STATE: RefCell<Option<UiControllerState>> = const { RefCell::new(None) };
 }
 
-fn with_state<R>(f: impl FnOnce(&mut UiControllerState) -> R) -> Option<R> {
+pub(crate) fn with_state<R>(f: impl FnOnce(&mut UiControllerState) -> R) -> Option<R> {
     UI_STATE.with(|cell| {
         let mut borrow = cell.borrow_mut();
         borrow.as_mut().map(f)
     })
 }
 
-fn clone_window() -> Option<ClipboardPopupWindow> {
+pub(crate) fn clone_window() -> Option<ClipboardPopupWindow> {
     UI_STATE.with(|cell| {
         cell.borrow()
             .as_ref()
@@ -998,6 +1004,7 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
 
     sync_queue_bar_to_window(win, &locale, &settings, &queue);
     sync_selection_bar_to_window(win, &locale, sel_cnt);
+    crate::trash_ops::sync_trash_i18n_and_chrome(win);
 }
 
 fn sync_queue_bar_to_window(
@@ -1145,7 +1152,7 @@ fn cycle_group(step: i32) {
     }
 }
 
-fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
+pub(crate) fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
     let scale = win.window().scale_factor().max(1.0);
     let phys_size = win.window().size();
     let log_w = (phys_size.width as f32 / scale).max(760.0);
@@ -1390,6 +1397,7 @@ fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
 }
 
 fn trigger_host_query() {
+    if crate::trash_ops::dispatch_query_if_trash_mode() { return; }
     let payload = with_state(|st| {
         st.latest_query_seq = st.latest_query_seq.wrapping_add(1).max(1);
         let exclude_pinned =
@@ -1489,7 +1497,7 @@ fn activate_item_index(idx: usize, plain_override: Option<bool>, auto_paste_over
     }
 }
 
-fn clear_multi_selection_state(win: &ClipboardPopupWindow) {
+pub(crate) fn clear_multi_selection_state(win: &ClipboardPopupWindow) {
     let locale = with_state(|st| {
         let had_any = st.multi_select_mode
             || !st.list_model.inner.borrow().selection.selected_ids.is_empty();
@@ -1570,6 +1578,7 @@ fn finish_local_hide_cleanup(win: &ClipboardPopupWindow) {
     win.set_ctx_menu_open(false);
     win.set_group_picker_mode(0);
     win.set_clear_history_confirm(false);
+    crate::trash_ops::reset_on_hide(win);
     win.set_detail_is_editing(false);
     win.set_creating_group(false);
     win.set_renaming_group_id(SharedString::default());
@@ -1741,7 +1750,7 @@ fn activate_selected_or_batch(plain_override: Option<bool>) {
     }
 }
 
-fn show_transient_toast(win: &ClipboardPopupWindow, text: String) {
+pub(crate) fn show_transient_toast(win: &ClipboardPopupWindow, text: String) {
     win.set_toast_text(SharedString::from(text));
     let weak = win.as_weak();
     let timer = Timer::default();
@@ -1889,12 +1898,10 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         w.set_clear_history_confirm(false);
         let toast_msg = with_state(|st| {
             st.clear_confirm_timer = None;
-            st.locale.tr("historyClearedToast")
-        });
+            (st.settings.trash_retention_days == 0).then(|| st.locale.tr("historyClearedToast"))
+        }).flatten();
         emit_host_action(json!({"action": "clearHistory", "keepPinned": true}));
-        if let Some(msg) = toast_msg {
-            show_transient_toast(&w, msg);
-        }
+        if let Some(msg) = toast_msg { show_transient_toast(&w, msg); }
     });
 
     win.on_split_ratio_changed(|ratio| {
@@ -1927,12 +1934,14 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     win.on_select_filter(|kind| {
         let k = kind.to_string();
         let show_toggle = with_state(|st| {
-            st.filter_kind = k.clone();
+            st.trash.trash_mode = false;
+            st.list_model.inner.borrow_mut().trash_mode = false;
             st.list_model.inner.borrow_mut().selection.active_index = 0;
+            st.filter_kind = k.clone();
             k != "pinned" && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0)
-        })
-        .unwrap_or(false);
+        }).unwrap_or(false);
         if let Some(w) = clone_window() {
+            w.set_trash_mode(false);
             w.set_filter_kind(kind);
             w.set_show_hide_pinned_toggle(show_toggle);
             restore_root_focus_if_interactive(&w);
@@ -2335,7 +2344,8 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                 st.suppress_next_click_item_id = 0;
                 return Some(false);
             }
-            if st.settings.single_click_paste
+            if !st.trash.trash_mode
+                && st.settings.single_click_paste
                 && !is_second_tap
                 && !st.multi_select_mode
                 && inner.selection.selected_ids.is_empty()
@@ -2437,19 +2447,13 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     });
 
     win.on_card_double_clicked(|row_idx| {
-        if row_idx < 0 {
-            return;
-        }
+        if row_idx < 0 { return; }
         let idx = row_idx as usize;
+        if with_state(|st| st.trash.trash_mode).unwrap_or(false) { crate::trash_ops::restore_row(idx); return; }
         let skip = with_state(|st| {
-            st.settings.single_click_paste
-                || st.multi_select_mode
-                || !st.list_model.inner.borrow().selection.selected_ids.is_empty()
-        })
-        .unwrap_or(false);
-        if !skip {
-            activate_item_index(idx, None, None);
-        }
+            st.settings.single_click_paste || st.multi_select_mode || !st.list_model.inner.borrow().selection.selected_ids.is_empty()
+        }).unwrap_or(false);
+        if !skip { activate_item_index(idx, None, None); }
     });
 
     win.on_card_checkbox_clicked(|row_idx| {
@@ -2594,6 +2598,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     win.on_card_inline_action(|row_idx, act| {
         if row_idx < 0 { return; }
         let idx = row_idx as usize;
+        if crate::trash_ops::handle_trash_row_action(idx, act.as_str()) { return; }
         match act.as_str() {
             "copy" => copy_item_only_keep_open(idx),
             "pinItem" | "pinImage" => {
@@ -2620,6 +2625,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             let row = clone_window().map(|w| w.get_ctx_menu_row()).unwrap_or(-1);
             if row < 0 { return; }
             let idx = row as usize;
+            if crate::trash_ops::handle_trash_row_action(idx, act.as_str()) { return; }
             match act.as_str() {
                 "paste" => activate_item_index(idx, None, Some(true)),
                 "pastePlain" => activate_item_index(idx, Some(true), Some(true)),
@@ -2915,10 +2921,11 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         emit_host_action(json!({"action": "setItemNote", "id": id, "note": clean}));
     });
 
-    // 8. 键盘命令路由（交互激活态与无焦点导航态统一复用）
+    // 8. 键盘命令路由（交互激活态与无焦点导航态统一复用）与回收站回调接线
     win.on_key_command(|key, alt, ctrl, shift| {
         handle_keyboard_command(key.as_str(), alt, ctrl, shift);
     });
+    crate::trash_ops::wire_trash_callbacks(win);
 }
 
 fn open_note_editor_for_row(idx: usize) {
@@ -2937,6 +2944,7 @@ fn open_note_editor_for_row(idx: usize) {
 
 fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
     let Some(win) = clone_window() else { return };
+    if crate::trash_ops::intercept_keyboard_command(&win, key, alt, ctrl, shift) { return; }
 
     if key == "Escape" {
         win32_host::mark_escape_handled_by_slint();
@@ -3898,6 +3906,7 @@ pub fn show_window(payload: ShowPayload) -> bool {
         win.set_ctx_menu_open(false);
         win.set_group_picker_mode(0);
         win.set_clear_history_confirm(false);
+        crate::trash_ops::reset_on_hide(&win);
         win.set_detail_is_editing(false);
         with_state(|st| {
             st.clear_confirm_timer = None;
@@ -4173,6 +4182,8 @@ pub fn set_items_snapshot(snapshot: QuerySnapshotDto, request_seq: u64) {
             }
             st.total_count = snapshot.total;
             st.pinned_count = snapshot.pinned_count;
+            st.trash.trash_count = snapshot.trash_count;
+            if st.trash.trash_mode { return None; }
             let ordered: Vec<u64> = snapshot.items.iter().map(|i| i.id).collect();
             let (sel_cnt, update_plan) = {
                 enum ModelUpdatePlan {
@@ -4292,6 +4303,7 @@ pub fn set_items_snapshot(snapshot: QuerySnapshotDto, request_seq: u64) {
             ));
             sync_selection_bar_to_window(&w, &locale, sel_cnt);
             sync_detail_pane_to_window(&w);
+            crate::trash_ops::sync_trash_badge_to_window(&w);
         }
     });
 }
@@ -4428,6 +4440,7 @@ pub fn set_settings(mut settings: SettingsPayload) {
             };
             w.set_detail_pin_image_label(SharedString::from(pin_img_label));
             sync_queue_bar_to_window(&w, &locale, &settings, &queue);
+            crate::trash_ops::sync_trash_settings(&w, settings.trash_retention_days);
         }
     });
 }

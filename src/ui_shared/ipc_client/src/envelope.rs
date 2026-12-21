@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -238,7 +238,19 @@ pub fn dispatch_inbound_envelope(env: HostEnvelope) -> bool {
             if env.target == "*" || env.target == "broadcast" {
                 let handlers: Vec<TargetHandlerFn> = target_handlers()
                     .lock()
-                    .map(|m| m.values().cloned().collect())
+                    .map(|m| {
+                        // 同一共享处理器 Arc 可能同时注册到多个 target，按底层数据指针地址去重，
+                        // 根治通配广播被重复投递 N 次的广播风暴。
+                        let mut seen = HashSet::with_capacity(m.len());
+                        let mut deduped = Vec::with_capacity(m.len());
+                        for h in m.values() {
+                            let addr = Arc::as_ptr(h) as *const () as usize;
+                            if seen.insert(addr) {
+                                deduped.push(Arc::clone(h));
+                            }
+                        }
+                        deduped
+                    })
                     .unwrap_or_default();
                 for h in handlers {
                     let cloned = env.clone();
@@ -336,5 +348,81 @@ mod tests {
         assert!(!should_handoff_foreground_for_rpc("search.getIndexGeneration"));
         assert!(!should_handoff_foreground_for_rpc("general.getSettings"));
         assert!(!should_handoff_foreground_for_rpc("capture.updateSettings"));
+    }
+
+    #[test]
+    fn broadcast_deduplicates_shared_arc_and_keeps_distinct_handlers() {
+        use std::sync::atomic::AtomicUsize;
+
+        // 1. 同一共享 Arc 注册到 8 个 target，收到 "*" 与 "broadcast" 各仅精确触发 1 次
+        let shared_hits = Arc::new(AtomicUsize::new(0));
+        let shared_hits_cb = Arc::clone(&shared_hits);
+        let shared_handler: TargetHandlerFn = Arc::new(move |env| {
+            if env.method == "unit_test_shared_broadcast_evt" {
+                shared_hits_cb.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+        for t in [
+            "ut_dedup_settings",
+            "ut_dedup_search",
+            "ut_dedup_todo",
+            "ut_dedup_tray",
+            "ut_dedup_superpanel",
+            "ut_dedup_quicklook",
+            "ut_dedup_translator",
+            "ut_dedup_star",
+        ] {
+            register_target_handler(t, Arc::clone(&shared_handler));
+        }
+
+        assert!(dispatch_inbound_envelope(HostEnvelope {
+            kind: "event".to_string(),
+            id: 0,
+            target: "*".to_string(),
+            method: "unit_test_shared_broadcast_evt".to_string(),
+            payload: serde_json::json!({}),
+        }));
+        assert_eq!(shared_hits.load(Ordering::Acquire), 1);
+
+        assert!(dispatch_inbound_envelope(HostEnvelope {
+            kind: "cmd".to_string(),
+            id: 0,
+            target: "broadcast".to_string(),
+            method: "unit_test_shared_broadcast_evt".to_string(),
+            payload: serde_json::json!({}),
+        }));
+        assert_eq!(shared_hits.load(Ordering::Acquire), 2);
+
+        // 2. 2 个不同 Arc 分别注册到 2 个 target，收到 "*" 时各自触发 1 次（合计 2 次）
+        let distinct_a = Arc::new(AtomicUsize::new(0));
+        let distinct_b = Arc::new(AtomicUsize::new(0));
+        let da_cb = Arc::clone(&distinct_a);
+        let db_cb = Arc::clone(&distinct_b);
+        register_target_handler(
+            "ut_distinct_target_a",
+            Arc::new(move |env| {
+                if env.method == "unit_test_distinct_broadcast_evt" {
+                    da_cb.fetch_add(1, Ordering::AcqRel);
+                }
+            }),
+        );
+        register_target_handler(
+            "ut_distinct_target_b",
+            Arc::new(move |env| {
+                if env.method == "unit_test_distinct_broadcast_evt" {
+                    db_cb.fetch_add(1, Ordering::AcqRel);
+                }
+            }),
+        );
+
+        assert!(dispatch_inbound_envelope(HostEnvelope {
+            kind: "event".to_string(),
+            id: 0,
+            target: "*".to_string(),
+            method: "unit_test_distinct_broadcast_evt".to_string(),
+            payload: serde_json::json!({}),
+        }));
+        assert_eq!(distinct_a.load(Ordering::Acquire), 1);
+        assert_eq!(distinct_b.load(Ordering::Acquire), 1);
     }
 }
