@@ -93,6 +93,7 @@ public static class PinFineZoomE2E {
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -336,22 +337,37 @@ try {
     $extBox.Location = New-Object System.Drawing.Point(16, 48)
     $extBox.Size = New-Object System.Drawing.Size(260, 28)
     $extForm.Controls.Add($extBox)
+    # 关键：CAT-TIA 通过 Node spawn(..., { windowsHide: true }) 启动子进程时会注入
+    # STARTF_USESHOWWINDOW = SW_HIDE，导致进程首次 WinForms Show() 被 Win32 内核静默覆写为隐藏！
+    # 因此必须在 Show() 后立即显式补调一次 Win32 ShowWindow(SW_SHOW=5) 突破一次性启动标志，
+    # 且先保持 TopMost 完成真实屏幕点击合法获焦，再撤销 TopMost。
     $extForm.TopMost = $true
     $extForm.Show()
+    [void][PinFineZoomE2E]::ShowWindow($extForm.Handle, 5)
     [System.Windows.Forms.Application]::DoEvents()
-    $extForm.TopMost = $false
-    [PinFineZoomE2E]::ClickScreen($extForm.Left + 120, $extForm.Top + 120)
-    [System.Windows.Forms.Application]::DoEvents()
-    Start-Sleep -Milliseconds 120
+    Start-Sleep -Milliseconds 80
 
-    $fgBefore = [PinFineZoomE2E]::GetForegroundWindow()
-    if ($fgBefore -ne $extForm.Handle) {
-        [void][PinFineZoomE2E]::SetForegroundWindow($extForm.Handle)
-        [PinFineZoomE2E]::ClickScreen($extForm.Left + 120, $extForm.Top + 120)
+    $fgBefore = [IntPtr]::Zero
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        $extForm.TopMost = $true
+        [void][PinFineZoomE2E]::ShowWindow($extForm.Handle, 5)
+        [void][PinFineZoomE2E]::BringWindowToTop($extForm.Handle)
         [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 120
+        $rcExt = New-Object PinFineZoomE2E+RECT
+        [void][PinFineZoomE2E]::GetWindowRect($extForm.Handle, [ref]$rcExt)
+        $clickX = [int](($rcExt.Left + $rcExt.Right) / 2)
+        $clickY = [int](($rcExt.Top + $rcExt.Bottom) / 2)
+        [void][PinFineZoomE2E]::SetForegroundWindow($extForm.Handle)
+        [PinFineZoomE2E]::ClickScreen($clickX, $clickY)
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 100
         $fgBefore = [PinFineZoomE2E]::GetForegroundWindow()
+        if ($fgBefore -eq $extForm.Handle) { break }
     }
+    $extForm.TopMost = $false
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 60
+    $fgBefore = [PinFineZoomE2E]::GetForegroundWindow()
     if ($fgBefore -ne $extForm.Handle) {
         throw "[FAIL] 外部测试窗口未能成为前台焦点窗 (fg=$fgBefore, ext=$($extForm.Handle))。"
     }
