@@ -3340,9 +3340,15 @@ TEST(GestureTrailOverlayTest, ExpandingDirtyRectAndZOrderTopmostRecovery) {
     overlay.beginTrail();
     overlay.addPoint(200.0f, 200.0f);
     overlay.addPoint(260.0f, 240.0f);
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
     if (hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd)) {
-        const LONG_PTR exStyleDuringTrail = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        LONG_PTR exStyleDuringTrail = 0;
+        for (int i = 0; i < 60; ++i) {
+            exStyleDuringTrail = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if ((exStyleDuringTrail & WS_EX_TOPMOST) != 0) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
         EXPECT_NE(exStyleDuringTrail & WS_EX_TOPMOST, 0);
     }
     overlay.hide();

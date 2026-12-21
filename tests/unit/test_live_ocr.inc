@@ -1021,6 +1021,17 @@ TEST(LiveTextOcrTest, PinZeroDuplicateOcrReuseAndSideDockingViaPlugin) {
     };
 
     auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::filesystem::path prevCfgPath = cfg.configFilePath();
+    const std::filesystem::path tempCfgDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_ocr_dock_cfg_" + std::to_wstring(GetCurrentProcessId()));
+    bool initializedTempCfg = false;
+    if (prevCfgPath.empty()) {
+        std::error_code dirEc;
+        std::filesystem::create_directories(tempCfgDir, dirEc);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir));
+        initializedTempCfg = true;
+    }
     const std::string prevPlacementMode = cfg.get<std::string>("/ocr/resultWindowPlacementMode", "remember");
     const bool prevRememberSize = cfg.get<bool>("/ocr/rememberResultWindowSize", true);
 
@@ -1028,6 +1039,9 @@ TEST(LiveTextOcrTest, PinZeroDuplicateOcrReuseAndSideDockingViaPlugin) {
         HMODULE mod = nullptr;
         tools3000::core::IPlugin* plugin = nullptr;
         std::filesystem::path png;
+        std::filesystem::path savedCfgPath;
+        std::filesystem::path tempCfgRoot;
+        bool restoreTempCfg = false;
         std::string savedPlacementMode;
         bool savedRememberSize = true;
         ~PluginCleanupGuard() {
@@ -1040,14 +1054,22 @@ TEST(LiveTextOcrTest, PinZeroDuplicateOcrReuseAndSideDockingViaPlugin) {
             }
             if (plugin) plugin->shutdown();
             if (mod) FreeLibrary(mod);
+            if (restoreTempCfg) {
+                c.shutdown();
+                if (!savedCfgPath.empty()) {
+                    c.initialize(savedCfgPath.parent_path(), savedCfgPath.filename().string());
+                }
+                std::error_code rmEc;
+                std::filesystem::remove_all(tempCfgRoot, rmEc);
+            }
             std::error_code ec;
             std::filesystem::remove(png, ec);
         }
-    } guard{hMod, capturePlugin, tempPng, prevPlacementMode, prevRememberSize};
+    } guard{hMod, capturePlugin, tempPng, prevCfgPath, tempCfgDir, initializedTempCfg, prevPlacementMode, prevRememberSize};
 
     // 1. 验证 OcrResultWindow 在 near_anchor 策略下的锚点侧翼避让停靠（右侧空间充足时吸附在锚点右侧）
-    cfg.set("/ocr/resultWindowPlacementMode", std::string("near_anchor"));
-    cfg.set("/ocr/rememberResultWindowSize", false);
+    ASSERT_TRUE(cfg.set("/ocr/resultWindowPlacementMode", std::string("near_anchor")));
+    ASSERT_TRUE(cfg.set("/ocr/rememberResultWindowSize", false));
     HMONITOR mon = MonitorFromPoint(POINT{100, 100}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
@@ -1066,6 +1088,7 @@ TEST(LiveTextOcrTest, PinZeroDuplicateOcrReuseAndSideDockingViaPlugin) {
         });
         ASSERT_TRUE(dockRes.value("success", false));
         EXPECT_GE(dockRes.value("windowLeft", 0), anchorRight);
+        EXPECT_LE(dockRes.value("windowLeft", 0), anchorRight + 96);
         invokeRpc(3302, "ocr.closeResultWindow", nlohmann::json::object());
     }
 
