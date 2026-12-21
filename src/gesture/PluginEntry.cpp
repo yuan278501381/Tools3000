@@ -12,6 +12,7 @@
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 #include "gesture/GestureEngine.h"
+#include "gesture/GestureShapeLibrary.h"
 #include "gesture/MouseHook.h"
 #include "gesture/BuiltinCommands.h"
 #include "gesture/HotCornerEngine.h"
@@ -956,6 +957,73 @@ public:
                 {"importedMappings", importRes.importedMappings},
                 {"cancelled", false}
             };
+        });
+
+        mb.registerHandler("gesture.listShapes", [](const nlohmann::json&) -> nlohmann::json {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            nlohmann::json builtinArr = nlohmann::json::array();
+            nlohmann::json allArr = nlohmann::json::array();
+            for (const auto& spec : tools3000::gesture::getBuiltinGestureShapes()) {
+                nlohmann::json item = tools3000::gesture::builtinGestureShapeToJson(spec);
+                builtinArr.push_back(item);
+                allArr.push_back(std::move(item));
+            }
+            nlohmann::json customArr = nlohmann::json::array();
+            for (const auto& shape : engine.getCustomShapes()) {
+                nlohmann::json item = tools3000::gesture::customGestureShapeToJson(shape);
+                customArr.push_back(item);
+                allArr.push_back(std::move(item));
+            }
+            return {
+                {"success", true},
+                {"builtin", std::move(builtinArr)},
+                {"custom", std::move(customArr)},
+                {"shapes", std::move(allArr)}
+            };
+        });
+
+        mb.registerHandler("gesture.saveCustomShape", [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object() || !params.contains("name") || !params["name"].is_string() ||
+                !params.contains("points") || !params["points"].is_array()) {
+                return {{"success", false}, {"error", "name and points array are required"}};
+            }
+            const std::string name = params["name"].get<std::string>();
+            const std::string idOverride = (params.contains("id") && params["id"].is_string())
+                ? params["id"].get<std::string>()
+                : std::string{};
+            const auto rawPts = tools3000::gesture::parseRawShapePointsJson(params["points"]);
+            if (rawPts.size() < 4) {
+                return {{"success", false}, {"error", "at least 4 valid points are required"}};
+            }
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            const auto saved = engine.saveCustomShape(name, rawPts, idOverride, true);
+            if (!saved) {
+                return {{"success", false}, {"error", "failed to save custom shape"}};
+            }
+            const nlohmann::json shapeJson = tools3000::gesture::customGestureShapeToJson(*saved);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture.shapesChanged", shapeJson);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture:shapesChanged", shapeJson);
+            return {
+                {"success", true},
+                {"code", tools3000::gesture::formatShapeGestureCode(saved->id)},
+                {"shape", shapeJson}
+            };
+        });
+
+        mb.registerHandler("gesture.deleteCustomShape", [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object() || !params.contains("id") || !params["id"].is_string()) {
+                return {{"success", false}, {"error", "id is required"}};
+            }
+            const std::string rawId = params["id"].get<std::string>();
+            const std::string normId = tools3000::gesture::sanitizeCustomShapeId(rawId);
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            if (!engine.deleteCustomShape(normId, true)) {
+                return {{"success", false}, {"error", "custom shape not found or persist failed"}};
+            }
+            const nlohmann::json payload = {{"deletedId", normId}};
+            tools3000::core::MessageBridge::instance().pushEvent("gesture.shapesChanged", payload);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture:shapesChanged", payload);
+            return {{"success", true}, {"deletedId", normId}};
         });
 
         mb.registerHandler("gesture.testRecognize", [](const nlohmann::json& params) -> nlohmann::json {

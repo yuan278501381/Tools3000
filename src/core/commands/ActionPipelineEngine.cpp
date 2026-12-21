@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <sstream>
 
@@ -135,6 +136,253 @@ std::string resolveTranslateInPlaceHotkey() {
     return kTranslateInPlaceDefaultHotkey;
 }
 
+enum class IdentifierCaseStyle : uint8_t {
+    Camel = 0,
+    Snake = 1,
+    Pascal = 2,
+    Kebab = 3,
+    Constant = 4,
+};
+
+inline bool isAsciiUpperChar(unsigned char c) noexcept { return c >= 'A' && c <= 'Z'; }
+inline bool isAsciiLowerChar(unsigned char c) noexcept { return c >= 'a' && c <= 'z'; }
+inline bool isAsciiDigitChar(unsigned char c) noexcept { return c >= '0' && c <= '9'; }
+inline bool isIdentifierWordByte(unsigned char c) noexcept {
+    return isAsciiUpperChar(c) || isAsciiLowerChar(c) || isAsciiDigitChar(c) || c >= 0x80;
+}
+
+std::vector<std::string> splitIdentifierWords(std::string_view core) {
+    std::vector<std::string> words;
+    std::string cur;
+    const size_t n = core.size();
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(core[i]);
+        if (!isIdentifierWordByte(c)) {
+            if (!cur.empty()) {
+                words.push_back(std::move(cur));
+                cur.clear();
+            }
+            continue;
+        }
+        if (!cur.empty()) {
+            const unsigned char prev = static_cast<unsigned char>(cur.back());
+            const bool splitLowOrDigitToUpper =
+                isAsciiUpperChar(c) && (isAsciiLowerChar(prev) || isAsciiDigitChar(prev));
+            const bool splitAcronymEnd =
+                isAsciiUpperChar(c) && isAsciiUpperChar(prev) &&
+                (i + 1 < n) && isAsciiLowerChar(static_cast<unsigned char>(core[i + 1]));
+            if (splitLowOrDigitToUpper || splitAcronymEnd) {
+                words.push_back(std::move(cur));
+                cur.clear();
+            }
+        }
+        cur.push_back(static_cast<char>(c));
+    }
+    if (!cur.empty()) {
+        words.push_back(std::move(cur));
+    }
+    return words;
+}
+
+std::string formatWordsWithCase(const std::vector<std::string>& words, IdentifierCaseStyle style) {
+    std::string out;
+    for (size_t i = 0; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        switch (style) {
+            case IdentifierCaseStyle::Snake:
+                if (i > 0) out.push_back('_');
+                out += toLowerAscii(w);
+                break;
+            case IdentifierCaseStyle::Kebab:
+                if (i > 0) out.push_back('-');
+                out += toLowerAscii(w);
+                break;
+            case IdentifierCaseStyle::Constant:
+                if (i > 0) out.push_back('_');
+                out += toUpperAscii(w);
+                break;
+            case IdentifierCaseStyle::Pascal: {
+                std::string low = toLowerAscii(w);
+                if (!low.empty() && isAsciiLowerChar(static_cast<unsigned char>(low[0]))) {
+                    low[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(low[0])));
+                }
+                out += low;
+                break;
+            }
+            case IdentifierCaseStyle::Camel: {
+                std::string low = toLowerAscii(w);
+                if (i > 0 && !low.empty() && isAsciiLowerChar(static_cast<unsigned char>(low[0]))) {
+                    low[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(low[0])));
+                }
+                out += low;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+std::string transformMultiLineIdentifierCase(std::string_view input, IdentifierCaseStyle style) {
+    if (input.empty()) return {};
+    std::string out;
+    out.reserve(input.size() + 16);
+    size_t pos = 0;
+    bool firstLine = true;
+    while (pos <= input.size()) {
+        if (!firstLine) {
+            out.push_back('\n');
+        }
+        firstLine = false;
+
+        size_t lineEnd = pos;
+        while (lineEnd < input.size() && input[lineEnd] != '\n' && input[lineEnd] != '\r') {
+            ++lineEnd;
+        }
+        const std::string_view line = input.substr(pos, lineEnd - pos);
+
+        // 保留行首缩进与行尾空白；空行或纯空白行原样保留
+        size_t lead = 0;
+        while (lead < line.size() && (line[lead] == ' ' || line[lead] == '\t')) {
+            ++lead;
+        }
+        size_t trail = line.size();
+        while (trail > lead && (line[trail - 1] == ' ' || line[trail - 1] == '\t')) {
+            --trail;
+        }
+        const std::string_view core = line.substr(lead, trail - lead);
+        if (core.empty()) {
+            out.append(line.data(), line.size());
+        } else {
+            const auto words = splitIdentifierWords(core);
+            if (words.empty()) {
+                out.append(line.data(), line.size());
+            } else {
+                out.append(line.data(), lead);
+                out += formatWordsWithCase(words, style);
+                out.append(line.data() + trail, line.size() - trail);
+            }
+        }
+
+        if (lineEnd >= input.size()) {
+            break;
+        }
+        if (input[lineEnd] == '\r' && lineEnd + 1 < input.size() && input[lineEnd + 1] == '\n') {
+            pos = lineEnd + 2;
+        } else {
+            pos = lineEnd + 1;
+        }
+    }
+    return out;
+}
+
+// ── 内联 Lua 步骤独立超时沙箱（复用 Lua 5.5 + sol2，零全局锁争用与零污染）───────
+constexpr int64_t kInlineLuaTimeoutMs = 5000;
+constexpr int kInlineLuaHookStep = 16384;
+
+struct InlineLuaTimeoutState {
+    std::chrono::steady_clock::time_point deadline{};
+};
+static thread_local InlineLuaTimeoutState s_inlineLuaTimeout;
+
+static void inlineLuaTimeoutHook(lua_State* L, lua_Debug*) {
+    if (std::chrono::steady_clock::now() > s_inlineLuaTimeout.deadline) {
+        luaL_error(L, "lua_inline_timeout");
+    }
+}
+
+TextTransformResult runInlineLuaTransform(const std::string& input, const WorkflowDefinition& wf) {
+    if (trimWhitespace(wf.luaScript).empty()) {
+        return {false, {}, "lua_script_empty", "lua"};
+    }
+    try {
+        // 复用 LuaEngine 5.5 + sol2 运行时环境并在独立沙箱状态中安全求值
+        (void)LuaEngine::instance().ensureInitialized();
+
+        sol::state lua;
+        // 沙箱白名单：仅开放安全标准库，严禁开放 io / debug / package
+        lua.open_libraries(
+            sol::lib::base,
+            sol::lib::string,
+            sol::lib::math,
+            sol::lib::table,
+            sol::lib::coroutine,
+            sol::lib::utf8,
+            sol::lib::os);
+        if (sol::optional<sol::table> osTbl = lua["os"]) {
+            for (const char* fn : {"execute", "remove", "rename", "exit", "tmpname", "setlocale"}) {
+                (*osTbl)[fn] = sol::nil;
+            }
+        }
+
+        // 注入只读工具辅助与上下文变量
+        sol::table t3k = lua.create_named_table("t3k");
+        sol::table urlTbl = t3k.create_named("url");
+        urlTbl.set_function("encode", [](const std::string& s) { return urlEncodeUtf8(s); });
+        urlTbl.set_function("decode", [](const std::string& s) { return ActionPipelineEngine::urlDecodeUtf8(s); });
+
+        lua["input"] = input;
+        sol::table ctx = lua.create_named_table("ctx");
+        ctx["workflowId"] = wf.id;
+        ctx["workflowName"] = wf.name;
+        ctx["inputSource"] = wf.inputSource;
+
+        sol::load_result loaded = lua.load(wf.luaScript, "lua_inline", sol::load_mode::text);
+        if (!loaded.valid()) {
+            sol::error err = loaded;
+            return {false, {}, std::string("lua_syntax_error: ") + err.what(), "lua"};
+        }
+        sol::protected_function chunk = loaded.get<sol::protected_function>();
+
+        lua_State* L = lua.lua_state();
+        s_inlineLuaTimeout.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(kInlineLuaTimeoutMs);
+        lua_sethook(L, inlineLuaTimeoutHook, LUA_MASKCOUNT, kInlineLuaHookStep);
+
+        sol::protected_function_result res = chunk();
+        lua_sethook(L, nullptr, 0, 0);
+
+        if (!res.valid()) {
+            sol::error err = res;
+            const std::string msg = err.what();
+            if (msg.find("lua_inline_timeout") != std::string::npos) {
+                return {false, {}, "lua_inline_timeout", "lua"};
+            }
+            return {false, {}, std::string("lua_runtime_error: ") + msg, "lua"};
+        }
+
+        auto objectToString = [&](const sol::object& obj, std::string& outStr) -> bool {
+            if (!obj.valid() || obj.get_type() == sol::type::nil) {
+                return false;
+            }
+            if (obj.is<std::string>()) {
+                outStr = obj.as<std::string>();
+                return true;
+            }
+            sol::protected_function toStrFn = lua["tostring"];
+            if (toStrFn.valid()) {
+                sol::protected_function_result sr = toStrFn(obj);
+                if (sr.valid() && sr.get_type() == sol::type::string) {
+                    outStr = sr.get<std::string>();
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        std::string transformed;
+        if (res.return_count() > 0 && objectToString(res[0], transformed)) {
+            return {true, WinUtils::sanitizeUtf8(transformed), {}, "lua"};
+        }
+        sol::object globalOut = lua["output"];
+        if (objectToString(globalOut, transformed)) {
+            return {true, WinUtils::sanitizeUtf8(transformed), {}, "lua"};
+        }
+        return {true, input, {}, "lua"};
+    } catch (const std::exception& ex) {
+        return {false, {}, std::string("lua_runtime_error: ") + ex.what(), "lua"};
+    }
+}
+
 }  // namespace
 
 ActionPipelineEngine& ActionPipelineEngine::instance() {
@@ -161,6 +409,40 @@ void ActionPipelineEngine::registerDefaultSteps() {
     };
     m_steps["to_lowercase"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
         return {true, toLowerAscii(input), {}, {}};
+    };
+    m_steps["to_camel_case"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, toCamelCase(input), {}, {}};
+    };
+    m_steps["to_snake_case"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, toSnakeCase(input), {}, {}};
+    };
+    m_steps["to_pascal_case"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, toPascalCase(input), {}, {}};
+    };
+    m_steps["to_kebab_case"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, toKebabCase(input), {}, {}};
+    };
+    m_steps["to_constant_case"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, toConstantCase(input), {}, {}};
+    };
+    m_steps["lua_inline"] = [](const std::string& input, const WorkflowDefinition& wf) -> TextTransformResult {
+        return runInlineLuaTransform(input, wf);
+    };
+    m_steps["external_script"] = [](const std::string& input, const WorkflowDefinition& wf) -> TextTransformResult {
+        std::unordered_map<std::string, std::string> envVars;
+        envVars["TOOLS3000_WORKFLOW_ID"] = wf.id;
+        envVars["TOOLS3000_INPUT_SOURCE"] = wf.inputSource;
+        std::string fgProc;
+        if (auto fgOpt = WinUtils::getForegroundProcessName()) {
+            fgProc = WinUtils::wstringToUtf8(*fgOpt);
+        }
+        envVars["TOOLS3000_FG_PROCESS"] = fgProc;
+        envVars["PYTHONIOENCODING"] = "utf-8";
+        const auto runRes = runExternalScriptWithPipe(wf.externalScript, input, envVars);
+        if (!runRes.success) {
+            return {false, {}, runRes.error, runRes.interpreterUsed};
+        }
+        return {true, runRes.stdoutUtf8, {}, runRes.interpreterUsed};
     };
     m_steps["url_encode"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
         return {true, urlEncodeUtf8(input), {}, {}};
@@ -381,6 +663,10 @@ WorkflowDefinition ActionPipelineEngine::workflowFromJson(const nlohmann::json& 
             }
         }
     }
+    wf.luaScript = obj.value("luaScript", std::string{});
+    if (obj.contains("externalScript") && obj["externalScript"].is_object()) {
+        wf.externalScript = externalScriptSpecFromJson(obj["externalScript"]);
+    }
     return wf;
 }
 
@@ -400,6 +686,8 @@ nlohmann::json ActionPipelineEngine::workflowToJson(const WorkflowDefinition& wf
         {"hotkey", wf.hotkey},
         {"appWhitelist", wf.appWhitelist},
         {"appBlacklist", wf.appBlacklist},
+        {"luaScript", wf.luaScript},
+        {"externalScript", externalScriptSpecToJson(wf.externalScript)},
     };
 }
 
@@ -636,13 +924,25 @@ nlohmann::json ActionPipelineEngine::buildCatalogJson() const {
     for (const auto& wf : listAllWorkflows()) {
         items.push_back(workflowToJson(wf));
     }
+    nlohmann::json interpreters = nlohmann::json::array();
+    for (const auto& interp : detectInstalledInterpreters()) {
+        interpreters.push_back(nlohmann::json{
+            {"id", interp.id},
+            {"label", interp.label},
+            {"path", interp.path},
+            {"available", interp.available},
+        });
+    }
     return nlohmann::json{
         {"items", std::move(items)},
         {"inputs", {"selected_text", "selected_files", "clipboard", "region_capture", "smart_auto"}},
         {"steps", {"trim_text", "clean_newlines", "normalize_spaces", "to_uppercase", "to_lowercase",
+                   "to_camel_case", "to_snake_case", "to_pascal_case", "to_kebab_case", "to_constant_case",
                    "url_encode", "url_decode", "base64_encode", "base64_decode", "extract_urls",
-                   "zh_convert", "zh_to_traditional", "zh_to_simplified", "translate", "ocr"}},
+                   "zh_convert", "zh_to_traditional", "zh_to_simplified", "translate", "ocr",
+                   "lua_inline", "external_script"}},
         {"outputs", {"replace_inplace", "popup_translate", "copy_clipboard", "web_search", "pin_clipboard", "send_to_todo", "toast"}},
+        {"detectedInterpreters", std::move(interpreters)},
     };
 }
 
@@ -1053,6 +1353,26 @@ std::string ActionPipelineEngine::normalizeSpaces(std::string_view input) {
         }
     }
     return out;
+}
+
+std::string ActionPipelineEngine::toCamelCase(std::string_view input) {
+    return transformMultiLineIdentifierCase(input, IdentifierCaseStyle::Camel);
+}
+
+std::string ActionPipelineEngine::toSnakeCase(std::string_view input) {
+    return transformMultiLineIdentifierCase(input, IdentifierCaseStyle::Snake);
+}
+
+std::string ActionPipelineEngine::toPascalCase(std::string_view input) {
+    return transformMultiLineIdentifierCase(input, IdentifierCaseStyle::Pascal);
+}
+
+std::string ActionPipelineEngine::toKebabCase(std::string_view input) {
+    return transformMultiLineIdentifierCase(input, IdentifierCaseStyle::Kebab);
+}
+
+std::string ActionPipelineEngine::toConstantCase(std::string_view input) {
+    return transformMultiLineIdentifierCase(input, IdentifierCaseStyle::Constant);
 }
 
 std::string ActionPipelineEngine::base64Encode(std::string_view input) {

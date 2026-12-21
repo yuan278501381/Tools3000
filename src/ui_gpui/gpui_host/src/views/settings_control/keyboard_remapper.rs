@@ -21,6 +21,8 @@ pub(super) fn remap_target_type_label(t: &str) -> String {
         "builtin" | "command" => i18n::tr_zh_str("内置命令"),
         "program" => i18n::tr_zh_str("启动程序"),
         "text" => i18n::tr_zh_str("输入文本"),
+        "macro" => i18n::tr_zh_str("多步宏"),
+        "workflow" => i18n::tr_zh_str("动作流"),
         "disabled" => i18n::tr_zh_str("屏蔽按键"),
         _ => i18n::tr_zh_str("单键"),
     }
@@ -83,9 +85,11 @@ pub(super) fn format_remap_target_summary(
             }
         }
         "text" => {
-            let short: String = tval.chars().take(42).collect();
+            let short: String = tval.replace(['\r', '\n'], " ").chars().take(42).collect();
             format!("\"{short}\"")
         }
+        "macro" => super::keyboard_remapper_macro::format_macro_steps_summary(rule),
+        "workflow" => super::keyboard_remapper_macro::format_workflow_target_summary(rule, &[], domains),
         _ => tval,
     }
 }
@@ -116,50 +120,6 @@ impl SettingsAppView {
             .and_then(|v| v.get("circuitBreakerTripped"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-
-        let build_breaker_card = |cx: &mut Context<Self>| {
-            elevated_card(pal).p(px(14.0)).child(
-                h_dir()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(10.0))
-                    .child(
-                        h_dir()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(8.0))
-                            .items_center()
-                            .child(lucide_svg("circle-alert", 16.0).flex_shrink_0().text_color(pal.danger))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_start_dir()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.danger)
-                                    .child(i18n::tr_zh_str("键盘映射安全熔断器已触发（连续钩子异常），引擎已自动保护性暂停")),
-                            ),
-                    )
-                    .child(
-                        std_button("rm-breaker-recover", i18n::tr_zh_str("重置并恢复引擎"), BTN_H_COMPACT)
-                            .flex_shrink_0()
-                            .outline()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.invoke_host_action_and_refresh(
-                                    "keyboardRemapper.updateSettings",
-                                    json!({ "enabled": true }),
-                                    i18n::tr_zh_str("已重置安全熔断器并恢复键盘映射引擎"),
-                                    "keyboard_remapper",
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-        };
 
         // ── TAB 2: filters（透传与排除）────────────────────────────────────────
         if is_filters_tab {
@@ -204,7 +164,7 @@ impl SettingsAppView {
                 .w_full()
                 .min_w_0()
                 .gap(px(14.0))
-                .when(breaker_tripped, |col| col.child(build_breaker_card(cx)))
+                .when(breaker_tripped, |col| col.child(Self::render_remapper_breaker_card(pal, cx)))
                 // 卡片 1：全局透传快捷键白名单（实体键帽紧凑标签流 + 未添加快捷预设 + 一体化添加栏）
                 .child(
                     elevated_card(pal)
@@ -808,6 +768,11 @@ impl SettingsAppView {
         } else {
             None
         };
+        let rm_ext_editor_el = if self.rm_new_rule_open {
+            self.render_remapper_extended_target_editor(self.rm_new_action_type, pal, is_narrow, window, cx)
+        } else {
+            None
+        };
 
         let rec_from = self.inline_hotkey_target.as_deref() == Some("rm-from");
         let rec_to = self.inline_hotkey_target.as_deref() == Some("rm-to");
@@ -894,7 +859,7 @@ impl SettingsAppView {
             .min_w_0()
             .gap(px(14.0))
             // 熔断保护告警条
-            .when(breaker_tripped, |col| col.child(build_breaker_card(cx)))
+            .when(breaker_tripped, |col| col.child(Self::render_remapper_breaker_card(pal, cx)))
             // 校验保护 #4：CapsLock 单键映射与 CapsLock 超键层冲突告警横幅 + 一键关闭按钮
             .when(capslock_single_conflict, |col| {
                 col.child(
@@ -1393,6 +1358,7 @@ impl SettingsAppView {
                                         ppath_toggle.update(cx, |s, cx| s.set_value("", window, cx));
                                         pargs_toggle.update(cx, |s, cx| s.set_value("", window, cx));
                                         pdir_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                        this.reset_remapper_macro_draft(window, cx);
                                     }
                                     cx.notify();
                                 })),
@@ -1602,12 +1568,14 @@ impl SettingsAppView {
                             "内置命令 ({{count}})",
                             &[("count", &Self::active_builtin_command_count().to_string())],
                         );
-                        let target_types: [(&'static str, String); 6] = [
+                        let target_types: [(&'static str, String); 8] = [
                             ("key", i18n::tr_zh_str("单键")),
                             ("combo", i18n::tr_zh_str("组合键")),
                             ("builtin", rm_builtin_label),
                             ("program", i18n::tr_zh_str("启动程序")),
                             ("text", i18n::tr_zh_str("输入文本")),
+                            ("macro", i18n::tr_zh_str("多步宏")),
+                            ("workflow", i18n::tr_zh_str("动作流")),
                             ("disabled", i18n::tr_zh_str("禁用屏蔽")),
                         ];
                         let quick_triggers: &[&'static str] = match active_tab {
@@ -2059,19 +2027,9 @@ impl SettingsAppView {
                                             )
                                             .into_any_element()
                                     }
-                                    "text" => v_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .gap(px(5.0))
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_muted)
-                                                .child(i18n::tr_zh_str("触发时自动模拟键入的固定文本：")),
-                                        )
-                                        .child(div().w_full().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::RmToVal)).cleanable(true)))
-                                        .into_any_element(),
+                                    "text" | "macro" | "workflow" => {
+                                        rm_ext_editor_el.unwrap_or_else(|| div().into_any_element())
+                                    }
                                     _ => div()
                                         .px(px(10.0))
                                         .py(px(8.0))
@@ -2244,6 +2202,14 @@ impl SettingsAppView {
                                                         }
                                                         obj
                                                     }
+                                                    "text" | "macro" | "workflow" => {
+                                                        let Some(obj) = this.build_remapper_extended_rule_json(
+                                                            ttype, &trigger, &raw_label, cx,
+                                                        ) else {
+                                                            return;
+                                                        };
+                                                        obj
+                                                    }
                                                     _ => {
                                                         let target_val = this.lazy_input(super::LazyInputSlot::RmToVal).read(cx).value().trim().to_string();
                                                         if target_val.is_empty() {
@@ -2303,6 +2269,7 @@ impl SettingsAppView {
                                                 ppath_save.update(cx, |s, cx| s.set_value("", window, cx));
                                                 pargs_save.update(cx, |s, cx| s.set_value("", window, cx));
                                                 pdir_save.update(cx, |s, cx| s.set_value("", window, cx));
+                                                this.reset_remapper_macro_draft(window, cx);
                                                 this.rm_new_rule_open = false;
 
                                                 let patch = build_remap_rules_patch(s_idx_now, tab_now, next_rules, &profs_save);
@@ -2414,6 +2381,7 @@ impl SettingsAppView {
                                                 ppath_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
                                                 pargs_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
                                                 pdir_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
+                                                this.reset_remapper_macro_draft(window, cx);
                                                 cx.notify();
                                             })),
                                         )
@@ -2454,6 +2422,7 @@ impl SettingsAppView {
                                                     ppath_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
                                                     pargs_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
                                                     pdir_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
+                                                    this.reset_remapper_macro_draft(window, cx);
                                                     cx.notify();
                                                 })),
                                             )
@@ -2486,6 +2455,8 @@ impl SettingsAppView {
                                     "builtin" | "command" => "builtin",
                                     "program" => "program",
                                     "text" => "text",
+                                    "macro" => "macro",
+                                    "workflow" => "workflow",
                                     "disabled" => "disabled",
                                     _ => "key",
                                 };
@@ -2538,6 +2509,7 @@ impl SettingsAppView {
                                 let trig_ed = trig.clone();
                                 let tval_ed = tval_raw.clone();
                                 let label_ed = label.clone();
+                                let rule_ed = rule.clone();
 
                                 div()
                                     .w_full()
@@ -2655,6 +2627,7 @@ impl SettingsAppView {
                                                     ppath_ed.update(cx, |s, cx| s.set_value(prog_path.clone(), window, cx));
                                                     pargs_ed.update(cx, |s, cx| s.set_value(prog_args.clone(), window, cx));
                                                     pdir_ed.update(cx, |s, cx| s.set_value(prog_dir.clone(), window, cx));
+                                                    this.load_remapper_rule_extras(&rule_ed, window, cx);
                                                     this.scroll_main_to_top();
                                                     cx.notify();
                                                 })),

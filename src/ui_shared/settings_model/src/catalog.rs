@@ -308,6 +308,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCmdSpec] = &[
     BuiltinCmdSpec { index: 56, group: BuiltinCmdGroup::Tools, label_zh: "打开待办清单", label_en: "Open To Do", keywords: "todo task list daiban qingdan", deprecated: false },
     BuiltinCmdSpec { index: 57, group: BuiltinCmdGroup::Tools, label_zh: "屏幕实时画图与标注", label_en: "Screen Drawing & Live Annotation", keywords: "screen draw annotator whiteboard huatu biaozhu huaban", deprecated: false },
     BuiltinCmdSpec { index: 58, group: BuiltinCmdGroup::Tools, label_zh: "离线简繁互转", label_en: "Convert Chinese Script", keywords: "chinese simplified traditional opencc jianfan fantizi jiantizi", deprecated: false },
+    BuiltinCmdSpec { index: 59, group: BuiltinCmdGroup::Tools, label_zh: "一步框选 OCR 并复制", label_en: "One-Step Region OCR & Copy", keywords: "ocr copy clipboard silent capture region shizi fuzhi yibukuangxuan jianqieban", deprecated: false },
 ];
 
 pub const TR_ZH_CONVERT_PROFILE_CHOICES: &[crate::schema::ChoiceOption] = &[
@@ -1115,8 +1116,8 @@ mod tests {
     }
 
     #[test]
-    fn builtin_commands_cover_all_59_indices_in_order() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 59);
+    fn builtin_commands_cover_all_60_indices_in_order() {
+        assert_eq!(BUILTIN_COMMANDS.len(), 60);
         for (i, c) in BUILTIN_COMMANDS.iter().enumerate() {
             assert_eq!(c.index, i);
         }

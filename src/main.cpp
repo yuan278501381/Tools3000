@@ -2036,6 +2036,11 @@ void initializeSubsystems(HWND hwnd) {
         cmdBus.registerHandler(BuiltinCommand::CaptureRegionOcr, []() {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerOcrEvent{});
         });
+        cmdBus.registerHandler(BuiltinCommand::CaptureRegionOcrSilentCopy, []() {
+            auto& bridge = tools3000::core::MessageBridge::instance();
+            if (bridge.hasHandler("capture.triggerOcr")) (void)bridge.invokeHandler("capture.triggerOcr", nlohmann::json{{"presentation", "silent_copy"}});
+            else tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerOcrEvent{});
+        });
         cmdBus.registerHandler(BuiltinCommand::CaptureRegionTranslate, []() {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerCaptureTranslateEvent{});
         });

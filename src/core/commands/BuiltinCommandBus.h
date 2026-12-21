@@ -3,7 +3,7 @@
 // BuiltinCommandBus — 全进程统一内置命令总线 (驻留 Tools3000Core.dll)
 //
 // 架构特性:
-//   1. 单一事实源 (SSOT): 统一承载全部 48 项内置命令枚举与执行管线，
+//   1. 单一事实源 (SSOT): 统一承载全部 60 项内置命令枚举与执行管线，
 //      供鼠标手势 (Plugin_Gesture.dll)、屏幕触发角、键盘映射 (KeyboardRemapper) 无耦合共用。
 //   2. 跨 DLL 单例安全: TOOLS3000CORE_API 导出唯一单例，彻底消除静态对象跨模块双单例陷阱。
 //   3. 零连坐故障隔离: 所有执行入口内置顶层异常屏障与受保护系统壳层窗口拦截，
@@ -88,13 +88,14 @@ enum class BuiltinCommand {
     OpenTodo = 56,                    // 56: 打开纯 Rust 独立任务栏待办中心
     ToggleScreenAnnotator = 57,       // 57: 开启/切换屏幕实时画图与标注
     ConvertChineseScript = 58,        // 58: 离线简繁互转并静默原位替换选中文本
+    CaptureRegionOcrSilentCopy = 59,  // 59: 一步框选离线 OCR 并自动静默复制到剪贴板（免弹窗免二次截图）
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,
     SwitchDesktopRight = NextVirtualDesktop
 };
 
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::ConvertChineseScript;
+inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::CaptureRegionOcrSilentCopy;
 inline constexpr uint64_t kVolumeFeedbackSoundMinIntervalMs = 150;
 inline constexpr uint32_t kSystemVolumeFeedbackDelayMs = 25;
 

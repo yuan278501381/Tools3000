@@ -502,7 +502,7 @@ enum class FileManagerKind : uint8_t {
     DirectoryOpus = 3,     // dopus.lister
     Xyplorer = 4,          // XYplorer.exe
     QDir = 5,              // Q-Dir*.exe
-    ModernThirdParty = 6,  // Files.exe / DoubleCmd.exe / FreeCommander.exe / MultiCommander.exe
+    ModernThirdParty = 6,  // Files.exe / RustyFiles.exe / DoubleCmd.exe / FreeCommander.exe / MultiCommander.exe
     Arke = 7,              // ArkeWindow (官方 v1 命名管道 + WM_COPYDATA 集成协议)
     OneCommander = 8,      // OneCommander.exe (UIA AutomationId="CurrentPathGet" 直取)
     WinRar = 9,            // WinRarWindow / winrar.exe (支持浏览目录与压缩包自动降级父目录)
@@ -606,9 +606,11 @@ inline FileManagerKind classifyFileManagerWindow(
     if (ieq(processName, L"dopus.exe") && className.find(L"dopus") != std::wstring_view::npos) {
         return FileManagerKind::DirectoryOpus;
     }
+    if (ieq(processName, L"rustyfiles.exe") && className != L"#32770") {
+        return FileManagerKind::ModernThirdParty;
+    }
     if (ieq(processName, L"files.exe") ||
         ieq(processName, L"files-dev.exe") ||
-        ieq(processName, L"rustyfiles.exe") ||
         ieq(processName, L"doublecmd.exe") ||
         ieq(processName, L"freecommander.exe") ||
         ieq(processName, L"multicommander.exe") ||
@@ -956,16 +958,40 @@ inline std::wstring extractDirectoryFromFileManagerText(
     }
 
     std::wstring candidate = s.substr(startPos);
-    // 剥离常见窗体标题尾缀如 " - XYplorer" / " - Directory Opus" / " - OneCommander" / " - WinRAR"
+    // 剥离常见窗体标题尾缀如 " - XYplorer" / " - Directory Opus" / " - RustyFiles" / " - WinRAR"
     for (const wchar_t* sep : {L" - XYplorer", L" - Directory Opus", L" - Total Commander",
-                               L" - OneCommander", L" - Files", L" - FreeCommander", L" - Q-Dir",
-                               L" - WinRAR"}) {
+                               L" - OneCommander", L" - Files", L" - RustyFiles",
+                               L" \u2014 RustyFiles", L" \u2013 RustyFiles", L" | RustyFiles",
+                               L" - FreeCommander", L" - Q-Dir", L" - WinRAR"}) {
         const size_t pos = candidate.find(sep);
         if (pos != std::wstring::npos) {
             candidate.erase(pos);
         }
     }
     trimSpaces(candidate);
+
+    // 若路径被外层括号包裹（如 "Tools3000 (C:\repo\Tools3000) - RustyFiles"），仅剥离多余未配对闭合符，保护 "(x86)"
+    if (startPos > 0) {
+        const wchar_t prevChar = s[startPos - 1];
+        auto trimEnclosing = [&](wchar_t openCh, wchar_t closeCh) {
+            if (prevChar != openCh) return;
+            while (!candidate.empty() && candidate.back() == closeCh) {
+                int balance = 0;
+                for (wchar_t ch : candidate) {
+                    if (ch == openCh) ++balance;
+                    else if (ch == closeCh) --balance;
+                }
+                if (balance < 0) {
+                    candidate.pop_back();
+                    trimSpaces(candidate);
+                } else {
+                    break;
+                }
+            }
+        };
+        trimEnclosing(L'(', L')');
+        trimEnclosing(L'[', L']');
+    }
 
     for (wchar_t& ch : candidate) {
         if (ch == L'/') ch = L'\\';
