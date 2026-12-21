@@ -9,6 +9,7 @@
 #pragma once
 
 #include "DialogEventAndLayoutPolicy.h"
+#include "core/utils/FileManagerAdapterRegistry.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -38,7 +39,10 @@ public:
     // 由前台窗口钩子调用：记录任意支持的文件管理器窗口的最近激活顺序（LRU，即使最小化也保留优先级）
     void notifyFileManagerActivated(HWND hwnd);
 
-    // 判定窗口是否为受支持的文件管理器（Windows 资源管理器 + 主流第三方管理器）
+    // 判定窗口是否为受支持的文件管理器（统一消费 FileManagerAdapterRegistry SSOT）
+    static tools3000::core::FileManagerKind detectCoreFileManagerKind(HWND hwnd);
+
+    // 判定窗口是否为受支持的文件管理器（Windows 资源管理器 + 主流第三方管理器，向后兼容对话框域枚举）
     static FileManagerKind detectFileManagerKind(HWND hwnd);
 
     // 获取当前前台或最近活跃的文件管理器文件夹路径 (UTF-8, 主线程 O(1) 无阻塞读取快照)

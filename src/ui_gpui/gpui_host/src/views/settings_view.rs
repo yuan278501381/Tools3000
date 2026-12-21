@@ -36,7 +36,7 @@ use gpui_kit::{
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 use tools3000_settings_model::{
-    action_label_en, build_domain_update_rpc_with_context, count_modified_settings_for_page,
+    action_label_en, build_domain_update_rpc_with_context,
     default_active_plugins, default_sub_tab, default_value, evaluate_dependency,
     evaluate_dependency_hints, find_page_by_id, float_stepper_from_hundredths,
     float_stepper_to_hundredths, is_modified,
@@ -75,6 +75,8 @@ use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 pub(super) mod settings_modals;
 #[path = "settings_topbar.rs"]
 mod settings_topbar;
+#[path = "settings_sticky.rs"]
+mod settings_sticky;
 #[path = "gesture_studio.rs"]
 pub(super) mod gesture_studio;
 #[path = "settings_system/mod.rs"]
@@ -89,6 +91,10 @@ mod pages_control;
 #[path = "settings_pages_wm_tabs.rs"]
 mod pages_wm_tabs;
 
+use self::settings_sticky::{
+    build_hidden_advanced_preview_summary, collect_disabled_search_hit_pages,
+    compute_effective_modified_count, group_visible_settings_into_sections, SettingsStickyTracker,
+};
 use self::settings_topbar::{localized_material_label, TopBarPopover};
 
 /// 对标 WebView2 `--surface-sheen`：在设置主内容纸张左上角渲染极轻柔主题色径向微光（零位图开销）
@@ -1052,6 +1058,7 @@ pub struct SettingsAppView {
     pub(super) pending_clear_search_input: bool,
     pub(super) modified_only: bool,
     pub(super) advanced_expanded: bool,
+    sticky: SettingsStickyTracker,
     pub(super) elevated: bool,
     pub(super) toast_text: Option<(String, bool)>,
     toast_last_key: Option<(String, bool)>,
@@ -1492,13 +1499,14 @@ impl SettingsAppView {
             lang: i18n::configured_tag(),
             view_mode: SettingsViewMode::Standard,
             active_page: page.clone(),
-            active_sub_tab: sub_tab,
+            active_sub_tab: sub_tab.clone(),
             page_anim_seq: 1,
             sidebar_user_collapsed: initial_sidebar_collapsed,
             search_query: String::new(),
             pending_clear_search_input: false,
             modified_only: false,
             advanced_expanded: false,
+            sticky: SettingsStickyTracker::new(&page, &sub_tab),
             elevated: false,
             toast_text: None,
             toast_last_key: None,
@@ -2105,6 +2113,7 @@ impl SettingsAppView {
         self.pending_clear_search_input = true;
         self.modified_only = false;
         self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
+        self.sticky.reset(&self.active_page, &self.active_sub_tab, self.view_mode);
         self.reset_confirm_pending = false;
         self.stats_clear_confirm = false;
         self.stats_trend_hover_idx = None;
@@ -4280,6 +4289,8 @@ impl SettingsAppView {
         }
         let prev_val = resolve_domain_value(&self.domains, def);
         let normalized = normalize_setting_value(def, val.clone());
+        // 会话级原地保活：用户在当前页修改或重置该项后，停留本页期间原地保留绝不从鼠标下蒸发
+        self.sticky.pin(def.id);
 
         // 构造上下文感知 RPC（先基于写前域上下文生成，保证 file_locksmith 双字段无损合并）
         let rpc_pair = build_domain_update_rpc_with_context(&self.domains, def, normalized.clone());
@@ -4824,6 +4835,7 @@ impl SettingsAppView {
 
         let dom = self.domains.entry("hotkeys".to_string()).or_insert_with(|| json!({}));
         write_dotted_value(dom, hotkey_name, json!(combo));
+        self.sticky.pin_by_hotkey_name(hotkey_name);
         for item in &mut self.hotkeys_list {
             if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
                 if let Some(obj) = item.as_object_mut() {
@@ -6678,6 +6690,7 @@ impl SettingsAppView {
                                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.search_query.clear();
+                                        this.sticky.clear();
                                         this.search_input.update(cx, |st, cx| {
                                             st.set_value(String::new(), window, cx);
                                             st.focus(window, cx);
@@ -7027,6 +7040,13 @@ impl Render for SettingsAppView {
             .collect();
         let cur_sub_tab = if page_tabs.is_empty() { "" } else { self.active_sub_tab.as_str() };
         let searching = !self.search_query.trim().is_empty();
+        self.sticky.sync_scope(
+            &self.active_page,
+            cur_sub_tab,
+            self.view_mode,
+            self.modified_only,
+            searching,
+        );
 
         let filter = QueryFilter {
             page_id: &self.active_page,
@@ -7035,92 +7055,32 @@ impl Render for SettingsAppView {
             modified_only: self.modified_only,
             view_mode: self.view_mode,
             page_advanced_expanded: self.advanced_expanded,
+            sticky_ids: Some(self.sticky.ids()),
         };
         let query_res = query_settings(&self.domains, &settings_i18n, &filter);
-        // 方案 B（极简克制 · 局部页内精确化）：
-        // 非搜索态严格按当前页面/子页签统计真实已修改项数，纯信息/工具页与 0 修改页完全隐身，零跨页数字串联；
-        // 全局搜索态严格统计当前搜索结果中的已修改项数，确保按钮计数与筛选结果 1:1 对齐。
-        let modified_count = if searching {
-            let mod_search_filter = QueryFilter {
-                page_id: &self.active_page,
-                sub_tab: cur_sub_tab,
-                search_query: &self.search_query,
-                modified_only: true,
-                view_mode: self.view_mode,
-                page_advanced_expanded: true,
-            };
-            let mod_search_res = query_settings(&self.domains, &settings_i18n, &mod_search_filter);
-            mod_search_res.primary_items.len() + mod_search_res.advanced_items.len()
-        } else {
-            count_modified_settings_for_page(&self.domains, &self.active_page, cur_sub_tab)
-        };
+        let modified_count = compute_effective_modified_count(
+            &self.domains,
+            &settings_i18n,
+            &self.active_page,
+            cur_sub_tab,
+            &self.search_query,
+            self.view_mode,
+            searching,
+        );
         let show_modified_filter_btn = modified_count > 0 || self.modified_only;
-
-        // 全局搜索命中但所属模块已停用时，收集一键启用提示卡片
-        let disabled_hit_pages: Vec<_> = if searching {
-            let q_low = self.search_query.trim().to_ascii_lowercase();
-            PAGES
-                .iter()
-                .filter(|p| !is_page_visible_in_sidebar(p, &self.active_plugins))
-                .filter(|p| {
-                    let loc_title = i18n::t_or_str(p.label_key, p.fallback_zh, p.fallback_en)
-                        .to_ascii_lowercase();
-                    let loc_sub =
-                        i18n::t_or_str(p.subtitle_key, p.sub_fallback_zh, p.sub_fallback_en)
-                            .to_ascii_lowercase();
-                    loc_title.contains(&q_low)
-                        || loc_sub.contains(&q_low)
-                        || p.fallback_zh.to_ascii_lowercase().contains(&q_low)
-                        || p.fallback_en.to_ascii_lowercase().contains(&q_low)
-                        || p.sub_fallback_zh.to_ascii_lowercase().contains(&q_low)
-                        || p.sub_fallback_en.to_ascii_lowercase().contains(&q_low)
-                        || query_res.primary_items.iter().any(|d| d.page_id == p.id)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // 按 (section_zh, section_en) 稳定归组（同类高级项展开时归并回已有同名分组卡片，彻底消除同名卡片分裂）
-        // 在「文本识别与翻译 -> 翻译」正常浏览态，工作台已高定可视化承载通道/Claude/AI 风格与术语表，
-        // 避免与底部通用 Schema 行上下重复（全局搜索与「仅看已修改」模式下依然完整可检可调）。
-        let suppress_ocr_translate_workbench_ids = !searching
-            && !self.modified_only
-            && self.active_page == "ocr"
-            && self.active_sub_tab == "translate";
-        let mut grouped_sections: Vec<(&'static str, &'static str, Vec<&'static SettingDef>)> =
-            Vec::new();
-        for def in query_res.primary_items.iter().chain(query_res.advanced_items.iter()) {
-            if suppress_ocr_translate_workbench_ids
-                && matches!(
-                    def.id,
-                    "tr-provider"
-                        | "tr-claude-url"
-                        | "tr-claude-model"
-                        | "tr-claude-key"
-                        | "tr-prompt-preset"
-                        | "tr-custom-prompt"
-                        | "tr-glossary"
-                )
-            {
-                continue;
-            }
-            let sec_zh = if def.section_zh.is_empty() {
-                "常用配置"
-            } else {
-                def.section_zh
-            };
-            let sec_en = if def.section_en.is_empty() {
-                "General Options"
-            } else {
-                def.section_en
-            };
-            if let Some(existing) = grouped_sections.iter_mut().find(|(zh, _, _)| *zh == sec_zh) {
-                existing.2.push(*def);
-            } else {
-                grouped_sections.push((sec_zh, sec_en, vec![*def]));
-            }
-        }
+        let disabled_hit_pages = collect_disabled_search_hit_pages(
+            searching,
+            &self.search_query,
+            &self.active_plugins,
+            &query_res.primary_items,
+        );
+        let grouped_sections = group_visible_settings_into_sections(
+            &query_res.ordered_visible_items,
+            searching,
+            self.modified_only,
+            &self.active_page,
+            &self.active_sub_tab,
+        );
 
         // 窗口管理后 3 个子页签（workspaces / quick_switch / utilities）采用经用户验证的 WebView2 完整卡片编排，
         // 直接内嵌统一 Schema 行并抑制底部重复 Schema 卡片（全局搜索与「仅看已修改」筛选时仍走通用 Schema 精确展示）
@@ -7293,8 +7253,7 @@ impl Render for SettingsAppView {
             .when(
                 !searching
                     && self.modified_only
-                    && query_res.primary_items.is_empty()
-                    && query_res.advanced_items.is_empty(),
+                    && query_res.ordered_visible_items.is_empty(),
                 |c| {
                     c.child(
                         elevated_card(pal)
@@ -7324,6 +7283,7 @@ impl Render for SettingsAppView {
                                 .outline()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.modified_only = false;
+                                    this.sticky.clear();
                                     cx.notify();
                                 })),
                             ),
@@ -7331,7 +7291,7 @@ impl Render for SettingsAppView {
                 },
             )
             // 空搜索结果友好提示
-            .when(searching && query_res.primary_items.is_empty() && query_res.advanced_items.is_empty(), |c| {
+            .when(searching && query_res.ordered_visible_items.is_empty(), |c| {
                 c.child(
                     elevated_card(pal)
                         .p(px(28.0))
@@ -7364,45 +7324,16 @@ impl Render for SettingsAppView {
             .when(
                 !suppress_schema_sections && query_res.hidden_advanced_count > 0 && !self.advanced_expanded,
                 |c| {
-                let preview_filter = QueryFilter {
-                    page_id: &self.active_page,
-                    sub_tab: if page_tabs.is_empty() { "" } else { &self.active_sub_tab },
-                    search_query: &self.search_query,
-                    modified_only: self.modified_only,
-                    view_mode: self.view_mode,
-                    page_advanced_expanded: true,
-                };
-                let preview_out = query_settings(&self.domains, &settings_i18n, &preview_filter);
-                let preview_names: Vec<String> = preview_out
-                    .advanced_items
-                    .iter()
-                    .take(4)
-                    .map(|d| i18n::t_or_str(d.label_key, d.fallback_zh, d.fallback_en))
-                    .collect();
-                let total_adv = preview_out.advanced_items.len();
-                let preview_summary = if preview_names.is_empty() {
-                    i18n::t_or_str(
-                        "",
-                        "点击展开查看当前页面的全部进阶与细化配置",
-                        "Click to reveal all advanced options for this page",
-                    )
-                } else {
-                    let joined = preview_names.join(" · ");
-                    if total_adv > 4 {
-                        let count_s = total_adv.to_string();
-                        fmt_bilingual(
-                            "包含：{{items}} 等 {{count}} 项",
-                            "Includes: {{items}} ({{count}} total)",
-                            &[("items", joined.as_str()), ("count", count_s.as_str())],
-                        )
-                    } else {
-                        fmt_bilingual(
-                            "包含：{{items}}",
-                            "Includes: {{items}}",
-                            &[("items", joined.as_str())],
-                        )
-                    }
-                };
+                let preview_summary = build_hidden_advanced_preview_summary(
+                    &self.domains,
+                    &settings_i18n,
+                    &self.active_page,
+                    if page_tabs.is_empty() { "" } else { &self.active_sub_tab },
+                    &self.search_query,
+                    self.modified_only,
+                    self.view_mode,
+                    self.sticky.ids(),
+                );
                 let hidden_cnt_s = query_res.hidden_advanced_count.to_string();
                 let count_badge = fmt_bilingual(
                     "{{count}} 项",
@@ -7510,6 +7441,7 @@ impl Render for SettingsAppView {
                             .icon(t3k_btn_icon("chevron-up"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.advanced_expanded = false;
+                                this.sticky.clear();
                                 cx.notify();
                             })),
                         ),
@@ -7687,6 +7619,7 @@ impl Render for SettingsAppView {
                                                         })
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.modified_only = !this.modified_only;
+                                                            this.sticky.clear();
                                                             cx.notify();
                                                         }))
                                                         .child(
@@ -7750,6 +7683,7 @@ impl Render for SettingsAppView {
                                                                     this.cancel_hotkey_recording(cx);
                                                                     this.active_sub_tab = next_t.clone();
                                                                     this.modified_only = false;
+                                                                    this.sticky.clear();
                                                                     this.main_scroll_handle
                                                                         .set_offset(point(px(0.0), px(0.0)));
                                                                     this.page_anim_seq = this.page_anim_seq.wrapping_add(1);

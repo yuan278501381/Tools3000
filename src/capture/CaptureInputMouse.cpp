@@ -2645,6 +2645,18 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     executeToolbarCommand(pinBtn);
                     return;
                 }
+                if (releaseAction == SelectionReleaseAction::OcrImmediate) {
+                    ToolbarButton ocrBtn{};
+                    ocrBtn.command = ToolbarCommand::ExtractText;
+                    executeToolbarCommand(ocrBtn);
+                    return;
+                }
+                if (releaseAction == SelectionReleaseAction::TranslateImmediate) {
+                    ToolbarButton trBtn{};
+                    trBtn.command = ToolbarCommand::Translate;
+                    executeToolbarCommand(trBtn);
+                    return;
+                }
                 if (releaseAction == SelectionReleaseAction::EnterCollage && m_state->canStartCollage()) {
                     prepareMarkupBase();
                     startCollage(nullptr);

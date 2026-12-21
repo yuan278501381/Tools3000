@@ -32,7 +32,9 @@ pub struct GestureShapeItem {
     pub id: String,
     pub code: String,
     pub name: String,
+    #[allow(dead_code)]
     pub builtin: bool,
+    #[allow(dead_code)]
     pub is_closed_loop: bool,
     pub points: Vec<(f32, f32)>,
 }

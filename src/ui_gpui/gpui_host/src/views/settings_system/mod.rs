@@ -64,6 +64,7 @@ mod hotkeys;
 mod performance;
 mod plugins;
 mod workflows;
+mod workflows_picker;
 mod workflows_script;
 pub(in crate::views::settings_view) use workflows_script::WorkflowScriptUiState;
 

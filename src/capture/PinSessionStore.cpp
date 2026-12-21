@@ -988,6 +988,9 @@ bool PinSessionStore::saveSessionToDirectory(const std::filesystem::path& sessio
             {"gifPlaying", srcItem.gifPlaying},
             {"cardCornerRadius", (std::max)(0.0f, srcItem.cardCornerRadius)}
         };
+        if (srcItem.borderEnabled.has_value()) {
+            itemJson["borderEnabled"] = *srcItem.borderEnabled;
+        }
         if (!srcItem.textContentUtf8.empty()) {
             itemJson["textContent"] = tools3000::core::WinUtils::sanitizeUtf8(srcItem.textContentUtf8);
         }
@@ -1148,6 +1151,9 @@ std::optional<PinSessionSnapshot> PinSessionStore::loadSessionFromDirectory(
         item.clickThrough = entry.value("clickThrough", false);
         item.alwaysOnTop = entry.value("alwaysOnTop", true);
         item.shadowEnabled = entry.value("shadowEnabled", true);
+        if (entry.contains("borderEnabled") && entry["borderEnabled"].is_boolean()) {
+            item.borderEnabled = entry["borderEnabled"].get<bool>();
+        }
         item.inverted = entry.value("inverted", false);
         item.grayscale = entry.value("grayscale", false);
         item.gifPlaying = entry.value("gifPlaying", true);

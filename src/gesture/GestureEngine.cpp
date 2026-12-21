@@ -5101,6 +5101,9 @@ bool GestureEngine::saveToConfig() {
     auto customShapes = getCustomShapes();
     nlohmann::json customShapesJson = nlohmann::json::array();
     for (const auto& shape : customShapes) customShapesJson.push_back(customGestureShapeToJson(shape));
+    // RFC 7396 语义安全（Issue #416 审计）：profiles / customShapes / scopeRules 均为 JSON 数组
+    // （RFC 7396 对数组执行整数组原子替换，删除配置集/触发态键/作用域规则不会幽灵复活），其余全部为固定标量，
+    // 外层 mergePatch 仅用于保留 /gesture/hotCorners 等同级兄弟节。
     const bool saved = config.mergePatch({
         {"gesture", {
             {"profiles", profilesJson},

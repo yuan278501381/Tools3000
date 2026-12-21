@@ -15,6 +15,7 @@ mod i18n;
 mod integration;
 mod panorama;
 mod physics;
+mod print;
 mod renderer;
 mod types;
 mod ui_layout;

@@ -62,7 +62,10 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.isGrayscale = self->isGrayscale();
     snap.isClickThrough = self->isClickThrough();
     snap.isAlwaysOnTop = self->isAlwaysOnTop();
+    snap.showBorder = self->showBorder() && (PinWindow::pinBorderStyle() != PinBorderStyle::None);
     snap.showShadow = self->showShadow();
+    snap.doubleClickAction = PinWindow::doubleClickActionToString(PinWindow::parseDoubleClickAction(
+        tools3000::core::ConfigManager::instance().get<std::string>("/capture/pinDoubleClickAction", "edit")));
     snap.isTextSelectionMode = self->isTextSelectionMode();
     snap.hasSelectedText = (self->selectedTextBlockCount() > 0);
     snap.hasPinnedSourceText = !self->pinnedSourceText().empty();
@@ -205,72 +208,31 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
                 savePinnedImage(hwnd, self->activeDisplayImage(), self->noteUtf8());
             }
             break;
-        case PinMenuAction::ResetScale:
-            self->resetScale();
-            break;
-        case PinMenuAction::RotateRight90:
-            self->rotate(PinInteractionConstants::kRotateClockwiseDeg);
-            break;
-        case PinMenuAction::RotateLeft90:
-            self->rotate(PinInteractionConstants::kRotateCounterClockwiseDeg);
-            break;
-        case PinMenuAction::FlipHorizontal:
-            self->flip(true);
-            break;
-        case PinMenuAction::FlipVertical:
-            self->flip(false);
-            break;
-        case PinMenuAction::ToggleInvert:
-            self->invertColors();
-            break;
-        case PinMenuAction::ToggleGrayscale:
-            self->toggleGrayscale();
-            break;
-        case PinMenuAction::ToggleFold:
-            self->toggleFold();
-            break;
-        case PinMenuAction::ToggleClickThrough:
-            self->setClickThrough(!self->isClickThrough());
-            break;
-        case PinMenuAction::ToggleAlwaysOnTop:
-            self->setAlwaysOnTop(!self->isAlwaysOnTop());
-            break;
-        case PinMenuAction::ToggleShadow:
-            self->setShowShadow(!self->showShadow());
-            break;
-        case PinMenuAction::ArrangeAllPins:
-            PinWindow::arrangeAll();
-            break;
-        case PinMenuAction::MergeAllPinsToCollage:
-            PinWindow::openCollageFromVisiblePins();
-            break;
-        case PinMenuAction::ToggleHideAllPins:
-            PinWindow::toggleHideAll();
-            break;
-        case PinMenuAction::CloseOtherPins:
-            PinWindow::closeAllExcept(self);
-            break;
-        case PinMenuAction::CloseAllPins:
-            PinWindow::closeAll();
-            break;
-        case PinMenuAction::ClosePin:
-            self->close();
-            break;
-        case PinMenuAction::UndoClosePin:
-            PinWindow::undoLastClosed();
-            break;
-        case PinMenuAction::PickPixelColor:
-            self->pickColorAtClientPoint(self->lastRightClickClientPt(), cmd.param != 0);
-            break;
-        case PinMenuAction::StartCropMode:
-            self->startCropMode();
-            break;
-        case PinMenuAction::ToggleGifPlayback:
-            self->toggleGifPlayback();
-            break;
-        case PinMenuAction::DragOutFile:
-            self->startDragOutFile();
-            break;
+        case PinMenuAction::ResetScale: self->resetScale(); break;
+        case PinMenuAction::RotateRight90: self->rotate(PinInteractionConstants::kRotateClockwiseDeg); break;
+        case PinMenuAction::RotateLeft90: self->rotate(PinInteractionConstants::kRotateCounterClockwiseDeg); break;
+        case PinMenuAction::FlipHorizontal: self->flip(true); break;
+        case PinMenuAction::FlipVertical: self->flip(false); break;
+        case PinMenuAction::ToggleInvert: self->invertColors(); break;
+        case PinMenuAction::ToggleGrayscale: self->toggleGrayscale(); break;
+        case PinMenuAction::ToggleFold: self->toggleFold(); break;
+        case PinMenuAction::ToggleClickThrough: self->setClickThrough(!self->isClickThrough()); break;
+        case PinMenuAction::ToggleAlwaysOnTop: self->setAlwaysOnTop(!self->isAlwaysOnTop()); break;
+        case PinMenuAction::ToggleBorder: self->toggleSingleBorderWithFeedback(); break;
+        case PinMenuAction::ToggleShadow: self->setShowShadow(!self->showShadow()); break;
+        case PinMenuAction::ToggleBorderlessPure: self->toggleBorderlessPureMode(true); break;
+        case PinMenuAction::SetDoubleClickAction: PinWindow::applyDoubleClickActionPreference(cmd.param); break;
+        case PinMenuAction::ArrangeAllPins: PinWindow::arrangeAll(); break;
+        case PinMenuAction::MergeAllPinsToCollage: PinWindow::openCollageFromVisiblePins(); break;
+        case PinMenuAction::ToggleHideAllPins: PinWindow::toggleHideAll(); break;
+        case PinMenuAction::CloseOtherPins: PinWindow::closeAllExcept(self); break;
+        case PinMenuAction::CloseAllPins: PinWindow::closeAll(); break;
+        case PinMenuAction::ClosePin: self->close(); break;
+        case PinMenuAction::UndoClosePin: PinWindow::undoLastClosed(); break;
+        case PinMenuAction::PickPixelColor: self->pickColorAtClientPoint(self->lastRightClickClientPt(), cmd.param != 0); break;
+        case PinMenuAction::StartCropMode: self->startCropMode(); break;
+        case PinMenuAction::ToggleGifPlayback: self->toggleGifPlayback(); break;
+        case PinMenuAction::DragOutFile: self->startDragOutFile(); break;
 
         case PinMenuAction::GroupAssign:
             self->toggleAssignGroup(cmd.param);
@@ -1277,7 +1239,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (self) {
                 self->m_focused = false;
                 self->endResizeDrag();
-                if (!PinWindow::isPinBorderEnabled() && !self->m_showShadow && !self->m_clickThrough) {
+                if (self->shouldHideBorderChromeOnBlur()) {
                     PinBorderChromeWindow::instance().hideIfOwnedBy(hwnd);
                 }
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
@@ -1459,9 +1421,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 case PinShortcutAction::ToggleClickThrough:
                     self->setClickThrough(!self->m_clickThrough);
                     return 0;
-                case PinShortcutAction::ToggleAlwaysOnTop:
-                    self->setAlwaysOnTop(!self->m_alwaysOnTop);
-                    return 0;
+                case PinShortcutAction::ToggleAlwaysOnTop: self->setAlwaysOnTop(!self->m_alwaysOnTop); return 0;
+                case PinShortcutAction::ToggleBorderlessPure: self->toggleBorderlessPureMode(true); return 0;
                 case PinShortcutAction::PasteHistoryOrClipboard:
                     PinWindow::pasteNextHistoryOrClipboard();
                     return 0;
@@ -2688,6 +2649,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     if (self->selectWordAtClientPoint(dblX, dblY)) {
                         return 0;
                     }
+                    PinWindow::notifyFirstDoubleClickEditHintIfNeeded(configuredDbl);
                     self->editMarkup();
                 }
             }

@@ -1418,7 +1418,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     m_enabled.store(clamped.enabled, std::memory_order_release);
     m_pasteQueueHijackCtrlVFast.store(clamped.pasteQueueHijackCtrlV, std::memory_order_release);
 
-    auto& cfg = tools3000::core::ConfigManager::instance();
+    auto& cfg = tools3000::core::ConfigManager::instance(); // Issue #416 审计：全固定标量且双键同步，RFC 7396 mergePatch 语义安全
     const bool saved = cfg.mergePatch({
         {"clipboard", {
             {"enabled", clamped.enabled},

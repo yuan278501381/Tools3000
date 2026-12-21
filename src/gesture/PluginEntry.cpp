@@ -83,6 +83,7 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
     }
 
     static const std::unordered_set<std::string> allowedKeys = {
+        "schemaInitialized",
         "enabled", "autoBypassFullscreen", "delay", "triggerDelay",
         "showZoneIndicator", "ignoreSharedEdges",
         "corners", "shared", "monitors",
@@ -94,6 +95,9 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
         if (!allowedKeys.contains(key)) {
             return {{"success", false}, {"error", "unsupported setting: " + key}};
         }
+    }
+    if (params.contains("schemaInitialized") && !params["schemaInitialized"].is_boolean()) {
+        return {{"success", false}, {"error", "schemaInitialized must be boolean"}};
     }
 
     auto& engine = HotCornerEngine::instance();
@@ -305,8 +309,9 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
     const json storageSection = hotcorner_codec::buildStorageSectionJson(
         shared, monitors, enabled, autoBypassFullscreen, triggerDelay, showZoneIndicator, ignoreSharedEdges);
 
-    // Issue #399: shared 与 monitors 属于动态键紧凑 Map（清空的热区/模态或回归 inherit 的显示器会省略对应键）；
-    // 必须使用整节原子替换 setJsonValue 而非 RFC 7396 mergePatch，避免已删除的默认配置在重启后幽灵复活。
+    // Issue #399 / #416: shared 与 monitors 属于动态键紧凑 Map（清空的热区/模态或回归 inherit 的显示器会省略对应键）；
+    // 必须使用整节原子替换 ConfigManager::set 而非 RFC 7396 mergePatch，并配合 schemaInitialized=true
+    // 彻底杜绝已删除默认配置或云同步剥离空对象后的幽灵复活。
     if (!tools3000::core::ConfigManager::instance().set<nlohmann::json>(
             "/gesture/hotCorners", storageSection)) {
         return {{"success", false}, {"error", "failed to persist hot-corner settings"}};
@@ -1219,11 +1224,14 @@ public:
                 "volumeFeedbackSound",
                 config.get<bool>("/general/volumeFeedbackSound", false));
             if (params.contains("volumeFeedbackSound")) {
+                // RFC 7396 语义安全（Issue #416 审计）：仅更新单个固定布尔标量，不涉及动态键 Map。
                 if (!config.mergePatch({{"general", {{"volumeFeedbackSound", volumeFeedbackSound}}}}, "/general")) {
                     return {{"success", false}, {"error", "failed to persist volumeFeedbackSound"}};
                 }
                 tools3000::core::BuiltinCommandBus::instance().setVolumeFeedbackSoundEnabled(volumeFeedbackSound);
             }
+            // RFC 7396 语义安全（Issue #416 审计）：patch 仅包含固定标量设置键，无动态键 Map，
+            // 并且刻意保留 /gesture 下的 hotCorners/profiles/customShapes/scopeRules 兄弟节点。
             if (!config.mergePatch({{"gesture", patch}}, "/gesture")) {
                 return {{"success", false}, {"error", "failed to persist gesture settings"}};
             }

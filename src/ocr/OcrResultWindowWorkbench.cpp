@@ -11,6 +11,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "OcrResultWindow.h"
+#include "OcrResultGeometryPolicy.h"
 #include "OcrResultStyle.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrModelGuidePolicy.h"
@@ -18,6 +19,8 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/text/ChineseScriptConverter.h"
+#include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DWriteLayoutUtils.h"
 #include "core/utils/OutOfProcessFileDialog.h"
@@ -1107,15 +1110,58 @@ void OcrResultWindow::setViewMode(OcrViewMode mode, bool persist) {
 
 void OcrResultWindow::resetSavedWindowSizeToAdaptive() {
     tools3000::core::ConfigManager::instance().mergePatch(
-        {{"ocr", {{"resultWindowWidthDip", 0}, {"resultWindowHeightDip", 0}}}}, "/ocr");
+        {{"ocr",
+          {{"resultWindowWidthDip", 0},
+           {"resultWindowHeightDip", 0},
+           {"resultWindowPosValid", false},
+           {"resultWindowMonitor", ""}}}},
+        "/ocr");
     updatePlacement(/*isModeSwitch=*/false);
     const bool zh = tools3000::core::isUiLanguageChinese();
     setTransientNotice(
-        tools3000::core::trWCstrFor(zh, L"已恢复自适应窗口尺寸", L"Restored adaptive window size"),
+        tools3000::core::trWCstrFor(
+            zh,
+            L"已恢复自适应尺寸并居中",
+            L"Restored adaptive size and centered"),
         CopyStateDurationMsWb);
     if (m_hwnd && IsWindowVisible(m_hwnd)) {
         render();
     }
+}
+
+void OcrResultWindow::persistWindowGeometryDelta(int startX, int startY, int startW, int startH) {
+    if (!m_hwnd || m_updatingPlacement || IsZoomed(m_hwnd)) return;
+    RECT wr{};
+    if (!GetWindowRect(m_hwnd, &wr)) return;
+
+    HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!mon) mon = tools3000::core::dpi::activeMonitor();
+    const RECT workArea = tools3000::core::dpi::workArea(mon);
+    const float scale = (m_scale > 0.25f)
+        ? m_scale
+        : tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+    const int margin = tools3000::core::dpi::scaleMetric(OcrResultStyle::BaseScreenMargin, scale);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool rememberSize = cfg.get<bool>(OcrResultGeometryPolicy::kRememberSizeKey, true);
+    const OcrResultPlacementMode placementMode = OcrResultGeometryPolicy::parsePlacementMode(
+        cfg.get<std::string>(OcrResultGeometryPolicy::kPlacementModeKey, "remember"));
+    const OcrGeometryDelta delta = OcrResultGeometryPolicy::computeGeometryDelta(
+        rememberSize, placementMode, startX, startY, startW, startH, wr, workArea, scale, margin, mon);
+    if (delta.empty()) return;
+
+    nlohmann::json ocrPatch = nlohmann::json::object();
+    if (delta.hasSize) {
+        ocrPatch["resultWindowWidthDip"] = delta.widthDip;
+        ocrPatch["resultWindowHeightDip"] = delta.heightDip;
+    }
+    if (delta.hasPosition) {
+        ocrPatch["resultWindowPosValid"] = true;
+        ocrPatch["resultWindowPosXRatio"] = delta.posXRatio;
+        ocrPatch["resultWindowPosYRatio"] = delta.posYRatio;
+        ocrPatch["resultWindowMonitor"] = delta.monitorDevice;
+    }
+    cfg.mergePatch({{"ocr", ocrPatch}}, "/ocr");
 }
 
 void OcrResultWindow::setInPlaceStyle(OcrInPlaceStyle style, bool persist) {
@@ -1477,6 +1523,27 @@ bool OcrResultWindow::applyTextCleanup(bool stripBlankLines, bool collapseSpaces
         stripBlankLines && !collapseSpaces
             ? tools3000::core::trWCstrFor(zh, L"已去除空行", L"Blank lines stripped")
             : tools3000::core::trWCstrFor(zh, L"已去除多余空格", L"Extra spaces collapsed"),
+        1800ULL);
+    return true;
+}
+
+bool OcrResultWindow::applyChineseScriptConvert() {
+    if (m_document.textUtf8().empty()) return false;
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    const auto profileStr = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/translate/zhConvertProfile", "standard");
+    const auto profile = tools3000::core::text::ChineseScriptConverter::parseProfile(profileStr);
+    const auto outcome = m_document.convertChineseScript(profile);
+    if (!outcome.changed) {
+        setTransientNotice(tools3000::core::trWCstrFor(zh, L"文本无需简繁转换", L"No script conversion needed"), 1800ULL);
+        return false;
+    }
+    clearSelection();
+    rebuildTextLayout();
+    setTransientNotice(
+        outcome.toTraditional
+            ? tools3000::core::trWCstrFor(zh, L"已转换为繁体中文", L"Converted to Traditional Chinese")
+            : tools3000::core::trWCstrFor(zh, L"已转换为简体中文", L"Converted to Simplified Chinese"),
         1800ULL);
     return true;
 }

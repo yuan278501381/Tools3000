@@ -688,6 +688,7 @@ pub fn show_native_context_menu(
     const CMD_COPY_IMG: usize = 1007;
     const CMD_COPY_PATH: usize = 1008;
     const CMD_SAVE_PNG: usize = 1009;
+    const CMD_PRINT_IMAGE: usize = 1028;
     const CMD_WALLPAPER: usize = 1010;
     const CMD_BACKDROP: usize = 1011;
     const CMD_INFO: usize = 1012;
@@ -812,6 +813,7 @@ pub fn show_native_context_menu(
             },
             false,
         );
+        add_item(CMD_PRINT_IMAGE, s.menu_print_image, false);
         add_item(CMD_WALLPAPER, s.menu_set_wallpaper, false);
         add_sep();
         add_item(CMD_BACKDROP, s.menu_cycle_backdrop, false);
@@ -872,6 +874,7 @@ pub fn show_native_context_menu(
             CMD_COPY_IMG => Some(ToolbarAction::CopyImage),
             CMD_COPY_PATH => Some(ToolbarAction::CopyPath),
             CMD_SAVE_PNG => Some(ToolbarAction::SaveCurrentFramePng),
+            CMD_PRINT_IMAGE => Some(ToolbarAction::PrintImage),
             CMD_WALLPAPER => Some(ToolbarAction::SetAsWallpaper),
             CMD_BACKDROP => Some(ToolbarAction::CycleBackdrop),
             CMD_INFO => Some(ToolbarAction::ToggleInfo),

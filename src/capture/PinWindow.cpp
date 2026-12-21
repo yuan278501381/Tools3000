@@ -98,6 +98,7 @@ namespace {
 std::atomic<uint64_t> s_nextPinInstanceId{1};
 std::atomic<uint64_t> s_hotPixelBudgetOverrideBytes{0};
 std::atomic<bool> s_globalShowShadow{true};
+std::atomic<bool> s_globalShowBorder{true};
 
 uint64_t effectiveHotPixelBudgetBytes() noexcept {
     const uint64_t overrideVal = s_hotPixelBudgetOverrideBytes.load(std::memory_order_acquire);
@@ -438,6 +439,7 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
     }
     pin->m_cardCornerRadius = (std::max)(0.0f, cardCornerRadius);
     pin->m_showShadow = globalShowShadow();
+    pin->m_showBorder = defaultShowBorderForNewPin();
     pin->m_pinnedSourceText = std::move(sourceText);
     pin->m_contentFingerprint = PinPasteCoordinator::computeContentFingerprint(pin->m_sourceImage, pin->m_pinnedSourceText);
     if (s_activeGroupFilter >= PinGroupConstants::kMinGroupId &&
@@ -795,6 +797,187 @@ void PinWindow::setShowShadow(bool show) {
 
 bool PinWindow::showShadow() const {
     return m_showShadow;
+}
+
+bool PinWindow::defaultShowBorderForNewPin() noexcept {
+    return isPinBorderEnabled() && pinBorderStyle() != PinBorderStyle::None;
+}
+
+void PinWindow::setGlobalShowBorder(bool show) {
+    const bool effectiveShow = show && (pinBorderStyle() != PinBorderStyle::None);
+    const bool prevBorder = s_globalShowBorder.load(std::memory_order_acquire);
+    const bool anyPinDiffers = std::any_of(s_instances.begin(), s_instances.end(), [effectiveShow](const auto& pin) {
+        return pin && pin->isAlive() && pin->m_showBorder != effectiveShow;
+    });
+    if (prevBorder == show && isPinBorderEnabled() == show && !anyPinDiffers) return;
+    s_globalShowBorder.store(show, std::memory_order_release);
+    tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowBorder", show);
+    for (auto& pin : s_instances) {
+        if (!pin || !pin->isAlive()) continue;
+        pin->m_showBorder = effectiveShow;
+        if (pin->m_hwnd && IsWindow(pin->m_hwnd) && IsWindowVisible(pin->m_hwnd)) {
+            if (pin->m_zoomStageActive && pin->m_zoomStage && pin->m_zoomStage->isActive()) {
+                pin->renderCurrentZoomStageFrame();
+            } else {
+                pin->render();
+            }
+        }
+    }
+    syncPinZOrderPool();
+    LOG_INFO("PinWindow: global showBorder set to {} (effective={})",
+             show ? "true" : "false", effectiveShow ? "true" : "false");
+}
+
+void PinWindow::syncGlobalBorderStyle() {
+    const PinBorderStyle style = pinBorderStyle();
+    const bool effectiveShow = isPinBorderEnabled() && (style != PinBorderStyle::None);
+    for (auto& pin : s_instances) {
+        if (!pin || !pin->isAlive()) continue;
+        pin->m_showBorder = effectiveShow;
+        if (pin->m_hwnd && IsWindow(pin->m_hwnd) && IsWindowVisible(pin->m_hwnd)) {
+            if (pin->m_zoomStageActive && pin->m_zoomStage && pin->m_zoomStage->isActive()) {
+                pin->renderCurrentZoomStageFrame();
+            } else {
+                pin->render();
+            }
+        }
+    }
+    syncPinZOrderPool();
+    LOG_INFO("PinWindow: synced global borderStyle='{}' (effectiveShowBorder={})",
+             pinBorderStyleToString(style), effectiveShow ? "true" : "false");
+}
+
+void PinWindow::syncGlobalVisualsFromConfig(bool syncShadow, bool syncBorder, bool syncBorderStyle) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    if (syncShadow) {
+        setGlobalShowShadow(cfg.get<bool>("/capture/pinShowShadow", true));
+    }
+    if (syncBorder) {
+        setGlobalShowBorder(cfg.get<bool>("/capture/pinShowBorder", true));
+    }
+    if (syncBorderStyle) {
+        syncGlobalBorderStyle();
+    }
+    refreshAllVisualsAndGroupBar();
+}
+
+void PinWindow::setShowBorder(bool show) {
+    if (m_showBorder == show) return;
+    m_showBorder = show;
+    if (m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
+        if (m_zoomStageActive && m_zoomStage && m_zoomStage->isActive()) {
+            renderCurrentZoomStageFrame();
+        } else {
+            render();
+        }
+        syncPinZOrderPool();
+    }
+    PinSessionStore::instance().scheduleSave();
+}
+
+bool PinWindow::isBorderlessPureMode() const noexcept {
+    return PinBorderVisualFlags{m_showBorder, m_showShadow}.isBorderlessPure(pinBorderStyle());
+}
+
+bool PinWindow::toggleBorderlessPureMode(bool showFeedback) {
+    const PinBorderStyle style = pinBorderStyle();
+    const PinBorderVisualFlags next = togglePinBorderlessPureState(
+        PinBorderVisualFlags{m_showBorder, m_showShadow},
+        style,
+        isPinBorderEnabled(),
+        globalShowShadow());
+    const bool changed = (m_showBorder != next.showBorder) || (m_showShadow != next.showShadow);
+    m_showBorder = next.showBorder;
+    m_showShadow = next.showShadow;
+    if (changed && m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
+        if (m_zoomStageActive && m_zoomStage && m_zoomStage->isActive()) {
+            renderCurrentZoomStageFrame();
+        } else {
+            render();
+        }
+        syncPinZOrderPool();
+    }
+    if (changed) {
+        PinSessionStore::instance().scheduleSave();
+    }
+    const bool nowPure = next.isBorderlessPure(style);
+    if (showFeedback) {
+        const bool isZh = tools3000::core::isUiLanguageChinese();
+        const std::wstring msg = nowPure
+            ? std::wstring(tools3000::core::trWCstrFor(
+                  isZh,
+                  L"已切换纯净无边框模式（可配合方向键 1px 对齐）",
+                  L"Borderless pure mode enabled (use arrow keys for 1px alignment)"))
+            : std::wstring(tools3000::core::trWCstrFor(
+                  isZh,
+                  L"已恢复贴图边框与阴影",
+                  L"Pin border and shadow restored"));
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+    }
+    LOG_INFO("PinWindow: toggled borderless pure mode -> pure={}, showBorder={}, showShadow={}",
+             nowPure ? "true" : "false",
+             m_showBorder ? "true" : "false",
+             m_showShadow ? "true" : "false");
+    return nowPure;
+}
+
+void PinWindow::toggleSingleBorderWithFeedback() {
+    const bool currentlyShowing = m_showBorder && (pinBorderStyle() != PinBorderStyle::None);
+    const bool wantShow = !currentlyShowing;
+    if (wantShow && pinBorderStyle() == PinBorderStyle::None) {
+        const bool zh = tools3000::core::isUiLanguageChinese();
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(
+                zh,
+                L"当前全局边框风格为「无边框」，请在设置中切换风格后开启边框",
+                L"Global border style is set to \"None\". Switch style in Settings to show borders.")});
+        return;
+    }
+    setShowBorder(wantShow);
+}
+
+bool PinWindow::shouldHideBorderChromeOnBlur() const noexcept {
+    const PinBorderStyle style = pinBorderStyle();
+    const bool borderStrokeVisible =
+        m_showBorder && style != PinBorderStyle::None && style != PinBorderStyle::ShadowOnly;
+    return !borderStrokeVisible && !m_showShadow && !m_clickThrough;
+}
+
+void PinWindow::applyDoubleClickActionPreference(int actionParam) {
+    const char* modeStr = PinDoubleClickActionParam::toConfigString(actionParam);
+    tools3000::core::ConfigManager::instance().set<std::string>("/capture/pinDoubleClickAction", modeStr);
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    std::wstring toastMsg;
+    if (actionParam == PinDoubleClickActionParam::kClose) {
+        toastMsg = tools3000::core::trWCstrFor(
+            zh, L"已设置双击贴图：直接关闭贴图", L"Double-click pin action set to: Close Pin");
+    } else if (actionParam == PinDoubleClickActionParam::kFold) {
+        toastMsg = tools3000::core::trWCstrFor(
+            zh, L"已设置双击贴图：折叠/展开缩略", L"Double-click pin action set to: Fold / Expand");
+    } else {
+        toastMsg = tools3000::core::trWCstrFor(
+            zh, L"已设置双击贴图：进入标注编辑", L"Double-click pin action set to: Edit Markup");
+    }
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toastMsg});
+    LOG_INFO("PinWindow: updated pinDoubleClickAction to '{}' via context menu", modeStr);
+}
+
+void PinWindow::notifyFirstDoubleClickEditHintIfNeeded(DoubleClickAction configuredAction) {
+    if (configuredAction != DoubleClickAction::Edit) {
+        return;
+    }
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    if (cfg.get<bool>("/capture/pinDblClickHintShown", false)) {
+        return;
+    }
+    cfg.set<bool>("/capture/pinDblClickHintShown", true);
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+        tools3000::core::trWCstrFor(
+            zh,
+            L"双击贴图默认进入标注，可在右键菜单或设置中改为「双击直接关闭」",
+            L"Double-clicking a pin enters markup by default. Switch to \"Close Pin\" via right-click menu or Settings.")});
+    LOG_INFO("PinWindow: shown one-time double-click action discoverability hint");
 }
 
 void PinWindow::setAlwaysOnTop(bool alwaysOnTop) {
@@ -2659,6 +2842,8 @@ void PinWindow::pushSnapshotToRecycleBin() {
     snap.cardCornerRadius = m_cardCornerRadius;
     snap.inverted = m_inverted;
     snap.grayscale = m_grayscale;
+    snap.showShadow = m_showShadow;
+    snap.showBorder = m_showBorder;
     snap.groupId = m_groupId;
     snap.sourceText = m_pinnedSourceText;
     snap.markupElements = m_markupElements;
@@ -2826,6 +3011,12 @@ std::shared_ptr<PinWindow> PinWindow::undoLastClosed() {
     }
     if (snap.grayscale) {
         restored->toggleGrayscale();
+    }
+    if (restored->showShadow() != snap.showShadow) {
+        restored->setShowShadow(snap.showShadow);
+    }
+    if (restored->showBorder() != snap.showBorder) {
+        restored->setShowBorder(snap.showBorder);
     }
 
     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{

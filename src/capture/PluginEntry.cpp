@@ -39,6 +39,7 @@
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
 #include "capture/OcrPresentationCoordinator.h"
+#include "capture/RegionWorkflowBridge.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureBindings.h"
 #include "capture/CaptureActionShortcutsConfig.h"
@@ -145,9 +146,9 @@ CaptureOptions configuredCaptureOptions() {
     options.autoBypassFullscreen = config.get<bool>("/capture/autoBypassFullscreen", true);
     options.filenameTemplate = config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}");
     options.afterSelectionAction = config.get<std::string>("/capture/afterSelectionAction", "toolbar");
-    if (options.afterSelectionAction != "toolbar" &&
-        options.afterSelectionAction != "copy" &&
-        options.afterSelectionAction != "pin") {
+    if (options.afterSelectionAction != "toolbar" && options.afterSelectionAction != "copy" &&
+        options.afterSelectionAction != "pin" && options.afterSelectionAction != "ocr" &&
+        options.afterSelectionAction != "translate") {
         options.afterSelectionAction = "toolbar";
     }
     options.captureDelaySeconds = std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10);
@@ -1352,8 +1353,8 @@ public:
     bool initialize() override {
         LOG_INFO("CapturePlugin: 初始化截图/录屏引擎");
         PinWindow::resetModuleShutdown();
-        PinWindow::setGlobalShowShadow(
-            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
+        PinWindow::setGlobalShowShadow(tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
+        PinWindow::setGlobalShowBorder(tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true));
         CaptureHistory::instance().setPersistEnabled(
             tools3000::core::ConfigManager::instance().get<bool>("/capture/persistHistory", true));
         CaptureHistory::instance().loadFromDiskIfNeeded();
@@ -1493,15 +1494,11 @@ public:
                 key == "/capture/pinToolbarShowTranslate" ||
                 key == "/capture/pinInteractionMode") {
                 const bool syncShadow = (key == "*" || key == "/capture/pinShowShadow");
-                if (key == "*" || key.starts_with("/capture/pinGroups")) {
-                    PinGroupPalette::reloadFromConfig();
-                }
-                runOnUiThread([syncShadow]() {
-                    if (syncShadow) {
-                        PinWindow::setGlobalShowShadow(
-                            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
-                    }
-                    PinWindow::refreshAllVisualsAndGroupBar();
+                const bool syncBorder = (key == "*" || key == "/capture/pinShowBorder");
+                const bool syncBorderStyle = (key == "*" || key == "/capture/pinBorderStyle");
+                if (key == "*" || key.starts_with("/capture/pinGroups")) PinGroupPalette::reloadFromConfig();
+                runOnUiThread([syncShadow, syncBorder, syncBorderStyle]() {
+                    PinWindow::syncGlobalVisualsFromConfig(syncShadow, syncBorder, syncBorderStyle);
                 });
             }
             if (key == "*" || key == "/capture/persistHistory") {
@@ -1619,6 +1616,7 @@ public:
             });
             return {{"success", true}};
         });
+        registerRegionWorkflowHandlers(mb);
 
         mb.registerHandler("capture.toggleRecording", [runOnUiThread](const nlohmann::json&) -> nlohmann::json {
             runOnUiThread([]() {
@@ -1754,18 +1752,16 @@ public:
                 (void)tools3000::capture::ScreenCapture::instance().captureWindow(fg, opts);
             });
         });
-        hotkeys.registerHotkey("Quick Pin Capture", configuredHotkey("Quick Pin Capture", {}), []() {
-            g_ocrPending.store(false);
-            auto opts = configuredCaptureOptionsForHotkey("Quick Pin Capture");
-            opts.afterSelectionAction = "pin";
-            tools3000::capture::ScreenCapture::instance().startCapture(opts);
-        });
-        hotkeys.registerHotkey("Quick Copy Capture", configuredHotkey("Quick Copy Capture", {}), []() {
-            g_ocrPending.store(false);
-            auto opts = configuredCaptureOptionsForHotkey("Quick Copy Capture");
-            opts.afterSelectionAction = "copy";
-            tools3000::capture::ScreenCapture::instance().startCapture(opts);
-        });
+        for (const auto& [hkName, relAct] : std::initializer_list<std::pair<const char*, const char*>>{
+                 {"Quick Pin Capture", "pin"}, {"Quick Copy Capture", "copy"},
+                 {"Quick OCR Capture", "ocr"}, {"Quick Translate Capture", "translate"}}) {
+            hotkeys.registerHotkey(hkName, configuredHotkey(hkName, {}), [hkName, relAct]() {
+                g_ocrPending.store(false);
+                auto opts = configuredCaptureOptionsForHotkey(hkName);
+                opts.afterSelectionAction = relAct;
+                tools3000::capture::ScreenCapture::instance().startCapture(opts);
+            });
+        }
         hotkeys.registerHotkey("Record", configuredHotkey("Record", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'R'}), []() {
             toggleRecording(isModifierChordFullscreenAllowedForHotkey("Record"));
         });
@@ -2063,9 +2059,9 @@ public:
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
             // 上游新增：贴图窗口边框样式与顶部贴图分组栏显示模式枚举
-            static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only"};
+            static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only", "none"};
             static const std::unordered_set<std::string> pinGroupBarModes = {"off", "auto_peek", "always"};
-            static const std::unordered_set<std::string> afterSelectionActions = {"toolbar", "copy", "pin"};
+            static const std::unordered_set<std::string> afterSelectionActions = {"toolbar", "copy", "pin", "ocr", "translate"};
             // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
@@ -2268,15 +2264,13 @@ public:
                 // 截图流程音效开关变更后立即热重载（音效目录缓存也要清空）
                 tools3000::capture::reloadCaptureFeedbackSoundConfig();
                 const bool shadowPatched = normalizedParams.contains("pinShowShadow");
-                const bool pinVisualPatched = shadowPatched || normalizedParams.contains("pinGroupBarMode") ||
-                    normalizedParams.contains("pinShowBorder") || normalizedParams.contains("pinBorderStyle") ||
+                const bool borderPatched = normalizedParams.contains("pinShowBorder");
+                const bool borderStylePatched = normalizedParams.contains("pinBorderStyle");
+                if (shadowPatched || borderPatched || borderStylePatched || normalizedParams.contains("pinGroupBarMode") ||
                     normalizedParams.contains("pinToolbarShowAnnotate") || normalizedParams.contains("pinToolbarShowOcr") ||
-                    normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinInteractionMode");
-                if (pinVisualPatched) {
-                    const bool showShadow = shadowPatched ? normalizedParams.at("pinShowShadow").get<bool>() : false;
-                    runOnUiThread([shadowPatched, showShadow]() {
-                        if (shadowPatched) PinWindow::setGlobalShowShadow(showShadow);
-                        PinWindow::refreshAllVisualsAndGroupBar();
+                    normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinInteractionMode")) {
+                    runOnUiThread([shadowPatched, borderPatched, borderStylePatched]() {
+                        PinWindow::syncGlobalVisualsFromConfig(shadowPatched, borderPatched, borderStylePatched);
                     });
                 }
                 if (normalizedParams.contains("persistHistory")) {
@@ -2694,6 +2688,7 @@ public:
                 {"resultViewMode", config.get<std::string>("/ocr/resultViewMode", "inplace")},
                 {"inPlaceCanvasStyle", config.get<std::string>("/ocr/inPlaceCanvasStyle", "overlay")},
                 {"rememberResultWindowSize", config.get<bool>("/ocr/rememberResultWindowSize", true)},
+                {"resultWindowPlacementMode", [&]() { const auto m = config.get<std::string>("/ocr/resultWindowPlacementMode", "remember"); return (m == "remember" || m == "center" || m == "near_anchor") ? m : std::string("remember"); }()},
                 {"customVlmEnabled", vlmOwn.enabled},
                 {"customVlmBaseUrl", vlmOwn.baseUrl},
                 {"customVlmModel", vlmOwn.model},
@@ -2803,6 +2798,11 @@ public:
                     if (st != "overlay" && st != "clean")
                         return {{"success", false}, {"error", "unsupported OCR inPlaceCanvasStyle: " + st}};
                     normalized["inPlaceCanvasStyle"] = st;
+                } else if (key == "resultWindowPlacementMode") {
+                    if (!value.is_string()) return {{"success", false}, {"error", "invalid OCR resultWindowPlacementMode"}};
+                    const std::string pm = value.get<std::string>();
+                    if (pm != "remember" && pm != "center" && pm != "near_anchor") return {{"success", false}, {"error", "unsupported OCR resultWindowPlacementMode: " + pm}};
+                    normalized["resultWindowPlacementMode"] = pm;
                 } else if (key == "language") {
                     if (!value.is_string() || value.get<std::string>().empty())
                         return {{"success", false}, {"error", "invalid OCR language"}};
@@ -4384,6 +4384,9 @@ public:
                     {"borderChromeVisible", borderActiveForPin},
                     {"borderChromeCaptureExcluded", borderActiveForPin && borderChrome.isCaptureExcluded()},
                     {"borderChromeTopStripBottom", static_cast<int>(borderTopStrip.bottom)},
+                    {"showBorder", pin->showBorder()},
+                    {"showShadow", pin->showShadow()},
+                    {"isBorderlessPure", pin->isBorderlessPureMode()},
                     {"copyFloatingCenterX", static_cast<int>(std::lround((copyFloatingRect.left + copyFloatingRect.right) * 0.5f))},
                     {"copyFloatingCenterY", static_cast<int>(std::lround((copyFloatingRect.top + copyFloatingRect.bottom) * 0.5f))},
                     {"pressedToolbarBtn", pin->pressedToolbarBtn()},
@@ -4739,7 +4742,7 @@ public:
 
         auto& hotkeys = tools3000::core::HotkeyManager::instance();
         for (const char* name : {"Screenshot", "Repeat Last Capture", "Delayed Capture", "Quick Fullscreen Capture", "Quick Window Capture",
-                                 "Quick Pin Capture", "Quick Copy Capture",
+                                 "Quick Pin Capture", "Quick Copy Capture", "Quick OCR Capture", "Quick Translate Capture",
                                  "Record", "Quick Fullscreen Record", "Record Pause", "Record Snapshot", "OCR", "Pin Toggle",
                                  "Pin Paste", "Pin Undo Close", "Pin Hide All", "Pin Arrange",
                                  "Mute System Audio", "Mute Microphone"}) {
@@ -4788,6 +4791,7 @@ public:
         tools3000::core::MainThreadDispatcher::instance().drain();
         ScrollCaptureOverlay::instance().hide();
         PinFloatingBarWindow::instance().shutdown();
+        PinNotePopup::instance().shutdown();
         PinNoteCaptionWindow::instance().shutdown();
         PinBorderChromeWindow::instance().shutdown();
         PinContextMenu::instance().shutdown();

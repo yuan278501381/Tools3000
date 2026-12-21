@@ -21,6 +21,7 @@
 #include "core/plugin/PluginManager.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/PathOperations.h"
+#include "search/EverythingIpcBridge.h"
 #include "search/SearchPropertyExtractor.h"
 #include "search/ServiceStartupPolicy.h"
 #include "service/PipeEndpoint.h"
@@ -60,6 +61,348 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "test_search.inc"
+
+namespace {
+
+struct OwnedIpcTestRecord {
+    std::wstring name;
+    std::wstring normName;
+    std::wstring fullPath;
+    wchar_t drive = L'D';
+    bool isDir = false;
+    uint64_t size = 0;
+
+    FileRecord view() const noexcept {
+        FileRecord r{};
+        r.fileName = name;
+        r.normalizedName = normName;
+        r.isDirectory = isDir;
+        r.fileSize = size;
+        return r;
+    }
+};
+
+OwnedIpcTestRecord makeOwnedIpcRecord(const std::wstring& fullPath,
+                                      bool isDir = false,
+                                      uint64_t size = 0) {
+    OwnedIpcTestRecord out{};
+    out.fullPath = fullPath;
+    out.isDir = isDir;
+    out.size = size;
+    if (fullPath.size() >= 2 && fullPath[1] == L':') {
+        out.drive = fullPath[0];
+    }
+    const size_t slash = fullPath.find_last_of(L"\\/");
+    out.name = (slash == std::wstring::npos) ? fullPath : fullPath.substr(slash + 1);
+    out.normName = SearchExpression::normalize(out.name);
+    return out;
+}
+
+} // namespace
+
+TEST(EverythingIpcBridgeTest, DirectoryOpusQueryTranslationAndModifierStacking) {
+    using namespace tools3000::search;
+    using namespace EverythingIpcConstants;
+
+    auto runTranslate = [](const std::wstring& raw, uint32_t flags = 0) {
+        EverythingIpcQuery q{};
+        q.searchString = raw;
+        q.searchFlags = flags;
+        std::string outQ;
+        bool outMatchPath = false;
+        bool outCase = false;
+        EverythingIpcBridge::translateExternalQuery(q, outQ, outMatchPath, outCase);
+        return std::tuple<std::string, bool, bool>{outQ, outMatchPath, outCase};
+    };
+
+    // 1. Directory Opus 13 局部目录 + <*open*> / <open> / <foo|bar> 分组剥离
+    {
+        const auto [q1, mp1, cs1] = runTranslate(
+            L"\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" <*open*>");
+        EXPECT_EQ(q1, "\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" *open*");
+        EXPECT_FALSE(mp1);
+        EXPECT_FALSE(cs1);
+
+        const auto [q2, mp2, cs2] = runTranslate(L"\"D:\\Download\\Tools3000\\\" <open>");
+        EXPECT_EQ(q2, "\"D:\\Download\\Tools3000\\\" open");
+        EXPECT_FALSE(mp2);
+        EXPECT_FALSE(cs2);
+
+        const auto [q3, mp3, cs3] = runTranslate(L"<foo|bar>");
+        EXPECT_EQ(q3, "foo | bar");
+        EXPECT_FALSE(mp3);
+        EXPECT_FALSE(cs3);
+
+        const auto [q4, mp4, cs4] = runTranslate(L"path:\"D:\\Download\\\" <*open*>");
+        EXPECT_EQ(q4, "path:\"D:\\Download\\\" *open*");
+        EXPECT_FALSE(mp4);
+        EXPECT_FALSE(cs4);
+    }
+
+    // 2. 多修饰符堆叠 + infolder:/nosubfolders:/startwith:path:/path:startwith:/nowildcards:/child:
+    {
+        const auto [q1, mp1, cs1] = runTranslate(
+            L"path:\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" nopath:nocase:wildcards:*open*");
+        EXPECT_EQ(q1, "path:\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" nopath:*open*");
+        EXPECT_FALSE(mp1);
+        EXPECT_FALSE(cs1);
+
+        const auto [q2, mp2, cs2] = runTranslate(L"startwith:path:\"D:\\Download\\\" open");
+        EXPECT_EQ(q2, "path:\"D:\\Download\\*\" open");
+        EXPECT_FALSE(mp2);
+
+        const auto [q3, mp3, cs3] = runTranslate(L"path:startwith:\"D:\\Download\\\" open");
+        EXPECT_EQ(q3, "path:\"D:\\Download\\*\" open");
+        EXPECT_FALSE(mp3);
+
+        const auto [q4, mp4, cs4] = runTranslate(L"infolder:\"D:\\Download\\Tools3000\" open");
+        EXPECT_EQ(q4, "parent:\"D:\\Download\\Tools3000\" open");
+        EXPECT_FALSE(mp4);
+
+        const auto [q5, mp5, cs5] = runTranslate(L"nosubfolders:\"D:\\Download\\Tools3000\" *open*");
+        EXPECT_EQ(q5, "parent:\"D:\\Download\\Tools3000\" *open*");
+        EXPECT_FALSE(mp5);
+
+        const auto [q6, mp6, cs6] = runTranslate(
+            L"nocase:nowfn:noww:nodiacritics:noascii:utf8:noregex:open");
+        EXPECT_EQ(q6, "open");
+        EXPECT_FALSE(mp6);
+        EXPECT_FALSE(cs6);
+
+        const auto [q7, mp7, cs7] = runTranslate(L"nowildcards:*open*");
+        EXPECT_EQ(q7, "nowildcards:*open*");
+        EXPECT_FALSE(mp7);
+
+        const auto [q8, mp8, cs8] = runTranslate(L"file:nopath:nocase:wildcards:*open*");
+        EXPECT_EQ(q8, "file: nopath:*open*");
+        EXPECT_FALSE(mp8);
+
+        const auto [q9, mp9, cs9] = runTranslate(L"\"D:\\Download\\\" child:readme.txt");
+        EXPECT_EQ(q9, "\"D:\\Download\\\" folder:");
+        EXPECT_FALSE(mp9);
+    }
+
+    // 3. 比较运算符 (< / >) 与正则具名捕获组不受分组剥离误伤
+    {
+        const auto [q1, mp1, cs1] = runTranslate(L"size:>10mb dm:<=2026-10-01 <*open*>");
+        EXPECT_EQ(q1, "size:>10mb dm:<=2026-10-01 *open*");
+        EXPECT_FALSE(mp1);
+
+        const auto [q2, mp2, cs2] = runTranslate(L"(?<word>open\\d+)", kFlagRegex);
+        EXPECT_EQ(q2, "regex:(?<word>open\\d+)");
+        EXPECT_FALSE(mp2);
+    }
+
+    // 4. searchFlags (kFlagMatchWholeWord / kFlagMatchPath / kFlagMatchCase) 与纯路径/空查询
+    {
+        const auto [q1, mp1, cs1] = runTranslate(L"\"D:\\Download\\\" open", kFlagMatchWholeWord);
+        EXPECT_EQ(q1, "\"D:\\Download\\\" ww:open");
+        EXPECT_FALSE(mp1);
+        EXPECT_FALSE(cs1);
+
+        const auto [q2, mp2, cs2] = runTranslate(L"\"D:\\Download\\\" noww:open", kFlagMatchWholeWord);
+        EXPECT_EQ(q2, "\"D:\\Download\\\" open");
+
+        const auto [q3, mp3, cs3] = runTranslate(L"\"D:\\Download\\\"", kFlagMatchPath | kFlagMatchCase);
+        EXPECT_EQ(q3, "\"D:\\Download\\\"");
+        EXPECT_TRUE(mp3);
+        EXPECT_TRUE(cs3);
+
+        const auto [q4, mp4, cs4] = runTranslate(L"   ");
+        EXPECT_EQ(q4, "*");
+        EXPECT_FALSE(mp4);
+        EXPECT_FALSE(cs4);
+    }
+}
+
+TEST(EverythingIpcBridgeTest, SearchExpressionMatchesDirectoryOpusQueriesWithMatchPathFalse) {
+    using namespace tools3000::search;
+    using namespace EverythingIpcConstants;
+
+    const auto opencv = makeOwnedIpcRecord(
+        L"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\opencv_core4.dll", false, 20ULL * 1024ULL * 1024ULL);
+    const auto openh264 = makeOwnedIpcRecord(
+        L"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\openh264-7.dll", false, 2ULL * 1024ULL * 1024ULL);
+    const auto nestedOpen = makeOwnedIpcRecord(
+        L"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\sub\\open_nested.dll", false, 4096ULL);
+    const auto openDirReadme = makeOwnedIpcRecord(
+        L"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\open_dir\\readme.txt", false, 1024ULL);
+    const auto otherOpen = makeOwnedIpcRecord(
+        L"D:\\Other\\open.txt", false, 512ULL);
+    const auto siblingDownloads = makeOwnedIpcRecord(
+        L"D:\\Downloads\\open.txt", false, 512ULL);
+
+    SearchParseOptions opts{};
+    opts.pinyinEnabled = false;
+    opts.matchPath = false;
+    opts.caseSensitive = false;
+
+    auto matchAllViaDirectAndBridge = [&](const std::wstring& queryStr,
+                                          bool expectOpencv,
+                                          bool expectOpenh264,
+                                          bool expectNested,
+                                          bool expectOpenDirReadme,
+                                          bool expectOther,
+                                          bool expectSiblingDownloads) {
+        // 链路 A：直接由 SearchExpression::parse 解析
+        {
+            const SearchExpression expr = SearchExpression::parse(queryStr, opts);
+            EXPECT_EQ(expr.matches(opencv.view(), opencv.drive, opencv.fullPath), expectOpencv);
+            EXPECT_EQ(expr.matches(openh264.view(), openh264.drive, openh264.fullPath), expectOpenh264);
+            EXPECT_EQ(expr.matches(nestedOpen.view(), nestedOpen.drive, nestedOpen.fullPath), expectNested);
+            EXPECT_EQ(expr.matches(openDirReadme.view(), openDirReadme.drive, openDirReadme.fullPath), expectOpenDirReadme);
+            EXPECT_EQ(expr.matches(otherOpen.view(), otherOpen.drive, otherOpen.fullPath), expectOther);
+            EXPECT_EQ(expr.matches(siblingDownloads.view(), siblingDownloads.drive, siblingDownloads.fullPath), expectSiblingDownloads);
+        }
+        // 链路 B：先经 EverythingIpcBridge::translateExternalQuery 再交给 SearchExpression::parse
+        {
+            EverythingIpcQuery ipcQ{};
+            ipcQ.searchString = queryStr;
+            ipcQ.searchFlags = 0;
+            std::string translatedUtf8;
+            bool outMatchPath = false;
+            bool outCase = false;
+            EverythingIpcBridge::translateExternalQuery(ipcQ, translatedUtf8, outMatchPath, outCase);
+            SearchParseOptions bridgedOpts = opts;
+            bridgedOpts.matchPath = outMatchPath;
+            bridgedOpts.caseSensitive = outCase;
+            const SearchExpression expr = SearchExpression::parse(
+                tools3000::core::WinUtils::utf8ToWstring(translatedUtf8), bridgedOpts);
+            EXPECT_EQ(expr.matches(opencv.view(), opencv.drive, opencv.fullPath), expectOpencv);
+            EXPECT_EQ(expr.matches(openh264.view(), openh264.drive, openh264.fullPath), expectOpenh264);
+            EXPECT_EQ(expr.matches(nestedOpen.view(), nestedOpen.drive, nestedOpen.fullPath), expectNested);
+            EXPECT_EQ(expr.matches(openDirReadme.view(), openDirReadme.drive, openDirReadme.fullPath), expectOpenDirReadme);
+            EXPECT_EQ(expr.matches(otherOpen.view(), otherOpen.drive, otherOpen.fullPath), expectOther);
+            EXPECT_EQ(expr.matches(siblingDownloads.view(), siblingDownloads.drive, siblingDownloads.fullPath), expectSiblingDownloads);
+        }
+    };
+
+    // 1. DOpus 13 典型局部搜索："D:\Download\Tools3000-v1.6.34-win-x64-portable\" <*open*> / open / *open*
+    matchAllViaDirectAndBridge(
+        L"\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" <*open*>",
+        /*opencv=*/true, /*openh264=*/true, /*nested=*/true,
+        /*openDirReadme=*/true, /*other=*/false, /*siblingDownloads=*/false);
+    matchAllViaDirectAndBridge(
+        L"\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" open",
+        /*opencv=*/true, /*openh264=*/true, /*nested=*/true,
+        /*openDirReadme=*/false, /*other=*/false, /*siblingDownloads=*/false);
+    matchAllViaDirectAndBridge(
+        L"path:\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" <*open*>",
+        /*opencv=*/true, /*openh264=*/true, /*nested=*/true,
+        /*openDirReadme=*/true, /*other=*/false, /*siblingDownloads=*/false);
+
+    // 2. 多修饰符堆叠 nopath:nocase:wildcards:*open*：严格仅匹配文件名，排除 open_dir\readme.txt 与 D:\Other\open.txt
+    matchAllViaDirectAndBridge(
+        L"path:\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" nopath:nocase:wildcards:*open*",
+        /*opencv=*/true, /*openh264=*/true, /*nested=*/true,
+        /*openDirReadme=*/false, /*other=*/false, /*siblingDownloads=*/false);
+
+    // 3. startwith:path:"D:\Download\" open & path:startwith:"D:\Download\" open：严格前缀匹配，排除 D:\Downloads 与 D:\Other
+    matchAllViaDirectAndBridge(
+        L"startwith:path:\"D:\\Download\\\" open",
+        /*opencv=*/true, /*openh264=*/true, /*nested=*/true,
+        /*openDirReadme=*/false, /*other=*/false, /*siblingDownloads=*/false);
+    matchAllViaDirectAndBridge(
+        L"path:startwith:\"D:\\Download\\\" open",
+        /*opencv=*/true, /*openh264=*/true, /*nested=*/true,
+        /*openDirReadme=*/false, /*other=*/false, /*siblingDownloads=*/false);
+
+    // 4. infolder: / nosubfolders: 仅命中直接子项，严格排除 sub\open_nested.dll 与 D:\Other\open.txt
+    matchAllViaDirectAndBridge(
+        L"infolder:\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\" open",
+        /*opencv=*/true, /*openh264=*/true, /*nested=*/false,
+        /*openDirReadme=*/false, /*other=*/false, /*siblingDownloads=*/false);
+    matchAllViaDirectAndBridge(
+        L"nosubfolders:\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\" *open*",
+        /*opencv=*/true, /*openh264=*/true, /*nested=*/false,
+        /*openDirReadme=*/false, /*other=*/false, /*siblingDownloads=*/false);
+
+    // 5. 显式 path:Download open（无 '\' 且 matchPath = false）必须无条件走全路径匹配并兼容 dirMask 预过滤
+    {
+        const SearchExpression expr = SearchExpression::parse(L"path:Download open", opts);
+        EXPECT_TRUE(expr.requiresFullPath());
+        EXPECT_TRUE(expr.matches(opencv.view(), opencv.drive, opencv.fullPath));
+        EXPECT_TRUE(expr.matches(openh264.view(), openh264.drive, openh264.fullPath));
+        EXPECT_FALSE(expr.matches(otherOpen.view(), otherOpen.drive, otherOpen.fullPath));
+
+        const uint64_t maskDownload =
+            expr.computeDirectorySegmentMask(L"D") |
+            expr.computeDirectorySegmentMask(L"Download") |
+            expr.computeDirectorySegmentMask(L"Tools3000-v1.6.34-win-x64-portable");
+        const uint64_t maskOther =
+            expr.computeDirectorySegmentMask(L"D") |
+            expr.computeDirectorySegmentMask(L"Other");
+        EXPECT_TRUE(expr.matchesWithDirMask(
+            opencv.view(), opencv.drive, maskDownload, [&]() { return opencv.fullPath; }));
+        EXPECT_FALSE(expr.matchesWithDirMask(
+            otherOpen.view(), otherOpen.drive, maskOther, [&]() { return otherOpen.fullPath; }));
+    }
+
+    // 6. size:>10mb <*open*>：确保分组展开保留比较符，仅命中 20MB 的 opencv_core4.dll
+    {
+        const SearchExpression expr = SearchExpression::parse(
+            L"\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" size:>10mb <*open*>", opts);
+        EXPECT_TRUE(expr.matches(opencv.view(), opencv.drive, opencv.fullPath));
+        EXPECT_FALSE(expr.matches(openh264.view(), openh264.drive, openh264.fullPath));
+        EXPECT_FALSE(expr.matches(otherOpen.view(), otherOpen.drive, otherOpen.fullPath));
+    }
+
+    // 7. 分组与顶层管道符混合 (foo|<bar> / <opencv>|<openh264>)：防解析死循环并保留 OR 语义
+    {
+        const SearchExpression expr = SearchExpression::parse(
+            L"\"D:\\Download\\Tools3000-v1.6.34-win-x64-portable\\\" <*opencv*>|<*openh264*>", opts);
+        EXPECT_TRUE(expr.matches(opencv.view(), opencv.drive, opencv.fullPath));
+        EXPECT_TRUE(expr.matches(openh264.view(), openh264.drive, openh264.fullPath));
+        EXPECT_FALSE(expr.matches(nestedOpen.view(), nestedOpen.drive, nestedOpen.fullPath));
+        EXPECT_FALSE(expr.matches(otherOpen.view(), otherOpen.drive, otherOpen.fullPath));
+    }
+}
+
+TEST(EverythingIpcBridgeTest, ExtendedWmUserCapabilityProbesPreserveDemandStart) {
+    using namespace tools3000::search;
+    using namespace EverythingIpcConstants;
+
+    const std::wstring testClass =
+        L"TOOLS3000_EVERYTHING_CAPS_TEST_" + std::to_wstring(GetCurrentProcessId());
+    EverythingIpcBridge bridge;
+    std::atomic<int> queryInvocations{0};
+
+    ASSERT_TRUE(bridge.start(
+        [&](const EverythingIpcQuery&) -> EverythingIpcQueryReply {
+            queryInvocations.fetch_add(1, std::memory_order_acq_rel);
+            return {};
+        },
+        []() { return false; },
+        testClass.c_str()));
+
+    ASSERT_TRUE(bridge.status().active);
+    ASSERT_NE(bridge.hwnd(), nullptr);
+
+    // Everything 1.4 快速排序能力探测命令 (409..415) 必须全部返回 1
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFastSort, kSortNameAsc), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFastPathSort, 0), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFastSizeSort, 0), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFastExtensionSort, 0), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFastDateCreatedSort, 0), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFastDateModifiedSort, 0), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFastDateAccessedSort, 0), 1);
+
+    // Everything 1.4 索引元数据字段探测命令 (419)：文件大小/时间/属性返回 1，文件夹大小与未知项返回 0
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFileInfoIndexed, kFileInfoFileSize), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFileInfoIndexed, kFileInfoFolderSize), 0);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFileInfoIndexed, kFileInfoDateCreated), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFileInfoIndexed, kFileInfoDateModified), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFileInfoIndexed, kFileInfoDateAccessed), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFileInfoIndexed, kFileInfoAttributes), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsFileInfoIndexed, 99), 0);
+
+    // 严格遵守 DEMAND_START：任意 WM_USER 能力探测绝不得触发后端 QueryHandler 唤醒搜索服务
+    EXPECT_EQ(queryInvocations.load(std::memory_order_acquire), 0);
+
+    bridge.stop();
+    EXPECT_FALSE(bridge.status().active);
+}

@@ -276,9 +276,9 @@ impl ViewerUiLayout {
             });
         }
 
-        // 左侧 4 键：[360°] [+] [-] [1:1]
-        // 左侧四键稍宽，保持与右侧五键相同的总宽和间距。
-        let left_bw = bw + (2.0 * bw - actual_bw + gap + group_gap) / 3.0;
+        // 左侧 5 键：[打印] | [360°] | [+] [-] [1:1]
+        // 左侧与右侧均为 5 键且分组间距相同，精准配平宽窄屏对称总宽，彻底消除窄窗拥挤。
+        let left_bw = (5.0 * bw - actual_bw) / 4.0;
         let actual_right = layout.center_pod_rect.left - pod_gap;
         let actual_left = actual_right - actual_bw;
         layout.buttons.push(ToolbarButtonLayout {
@@ -317,6 +317,16 @@ impl ViewerUiLayout {
             active: input.is_panorama,
             emphasized_circle: false,
             hint_dot: input.panorama_detected && !input.is_panorama,
+        });
+
+        let print_right = pano_left - gap - group_gap;
+        let print_left = print_right - left_bw;
+        layout.buttons.push(ToolbarButtonLayout {
+            action: ToolbarAction::PrintImage,
+            rect: RectF::new(print_left, btn_top, print_right, btn_bottom),
+            active: false,
+            emphasized_circle: false,
+            hint_dot: false,
         });
 
         // 右侧 5 键：[↺ 逆时针旋转] [↻ 顺时针旋转] | [水平翻转] [垂直翻转] | [文字识别 OCR]
@@ -365,7 +375,7 @@ impl ViewerUiLayout {
             hint_dot: false,
         });
 
-        layout.control_band_rect = RectF::new(pano_left, btn_top, ocr_left + bw, btn_bottom);
+        layout.control_band_rect = RectF::new(print_left, btn_top, ocr_left + bw, btn_bottom);
 
         // 4. 底栏正上方：动图专属轻量胶囊 + 共享微文件名/操作提示文字 (ss/statustext)
         // （幻灯片放映态全屏纯黑净空，不渲染底部栏与文件名）
@@ -549,6 +559,7 @@ impl ViewerUiLayout {
                     ToolbarAction::FlipHorizontal => Some(s.tip_flip_h),
                     ToolbarAction::FlipVertical => Some(s.tip_flip_v),
                     ToolbarAction::OcrImage => Some(s.tip_ocr_image),
+                    ToolbarAction::PrintImage => Some(s.tip_print_image),
                     ToolbarAction::TogglePanorama => Some(if is_active {
                         s.tip_panorama_exit
                     } else {
@@ -926,6 +937,56 @@ mod tests {
                 .hovered_status_tip(HitTarget::ToolbarButton(ToolbarAction::OcrImage), lang)
                 .expect("全部 16 语种均应返回 OCR 按钮悬停提示");
             assert!(!tip.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn print_toolbar_button_is_symmetric_hit_testable_and_localized() {
+        for view_w in [480.0f32, 540.0, 640.0, 1280.0, 1920.0] {
+            let mut input = sample_input();
+            input.view_w = view_w;
+            input.view_h = 600.0;
+            let layout = ViewerUiLayout::compute(&input);
+
+            let print_btn = layout
+                .buttons
+                .iter()
+                .find(|b| b.action == ToolbarAction::PrintImage)
+                .expect("底部工具栏应包含打印按钮");
+            let pano_btn = layout
+                .buttons
+                .iter()
+                .find(|b| b.action == ToolbarAction::TogglePanorama)
+                .expect("应存在 360° 全景按钮");
+
+            assert!(
+                print_btn.rect.right < pano_btn.rect.left,
+                "view_w={view_w}: 打印按钮应位于 360° 按钮左侧且零重叠"
+            );
+            assert!(
+                print_btn.rect.left >= 6.0,
+                "view_w={view_w}: 打印按钮不得溢出左边界 (left={:.1})",
+                print_btn.rect.left
+            );
+            assert!(
+                (layout.control_band_rect.center_x() - view_w * 0.5).abs() < 0.01,
+                "view_w={view_w}: 加入打印按钮后左右控制条仍须严格水平居中对称"
+            );
+
+            let img_rc = RectF::new(100.0, 60.0, view_w - 100.0, 500.0);
+            assert_eq!(
+                layout.hit_test(print_btn.rect.center_x(), print_btn.rect.center_y(), img_rc, true),
+                HitTarget::ToolbarButton(ToolbarAction::PrintImage)
+            );
+        }
+
+        let layout = ViewerUiLayout::compute(&sample_input());
+        for lang in ViewerLanguage::ALL {
+            let tip = layout
+                .hovered_status_tip(HitTarget::ToolbarButton(ToolbarAction::PrintImage), lang)
+                .expect("全部 16 语种均应返回打印按钮悬停提示");
+            assert!(!tip.trim().is_empty());
+            assert!(tip.contains("Ctrl+P"));
         }
     }
 }

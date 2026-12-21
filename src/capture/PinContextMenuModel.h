@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tools3000::capture {
@@ -126,7 +127,10 @@ enum class PinMenuAction {
     ToggleFold,
     ToggleClickThrough,
     ToggleAlwaysOnTop,
+    ToggleBorder,
     ToggleShadow,
+    ToggleBorderlessPure,
+    SetDoubleClickAction,   // param = PinDoubleClickActionParam (0=edit, 1=fold, 2=close)
     ArrangeAllPins,
     MergeAllPinsToCollage,
     ToggleHideAllPins,
@@ -254,6 +258,28 @@ namespace PinTranslateTargetParam {
     std::string loadPersistedTargetLang();
 } // namespace PinTranslateTargetParam
 
+/// 贴图右键「双击贴图动作」强类型命令参数常量（零魔术字面量，Issue #413）
+namespace PinDoubleClickActionParam {
+    inline constexpr int kEdit = 0;
+    inline constexpr int kFold = 1;
+    inline constexpr int kClose = 2;
+
+    [[nodiscard]] inline constexpr const char* toConfigString(int param) noexcept {
+        switch (param) {
+            case kFold:  return "fold";
+            case kClose: return "close";
+            case kEdit:
+            default:     return "edit";
+        }
+    }
+
+    [[nodiscard]] inline constexpr int fromConfigString(std::string_view raw) noexcept {
+        if (raw == "fold")  return kFold;
+        if (raw == "close") return kClose;
+        return kEdit;
+    }
+} // namespace PinDoubleClickActionParam
+
 /// 强类型菜单指令载荷
 struct PinMenuCommand {
     PinMenuAction action = PinMenuAction::None;
@@ -273,7 +299,9 @@ struct PinContextMenuSnapshot {
     bool isGrayscale = false;
     bool isClickThrough = false;
     bool isAlwaysOnTop = true;
+    bool showBorder = true;
     bool showShadow = true;
+    std::string doubleClickAction = "edit";
     bool isTextSelectionMode = false;
     bool hasSelectedText = false;
     bool hasPinnedSourceText = false;
@@ -448,6 +476,12 @@ public:
 
     /// 构建纯「翻译目标语言」弹出菜单（与右键级联子菜单 100% 同源，供底部翻译微晶条直弹复用）
     static PinContextMenuData buildTranslateTargetMenu(const PinContextMenuSnapshot& snap);
+
+    /// 构建纯「双击贴图动作」三选菜单（与右键级联子菜单 100% 同源）
+    static PinContextMenuData buildDoubleClickActionMenu(const PinContextMenuSnapshot& snap);
+
+    /// 解析当前「双击贴图动作」短微标（标注 / 折叠 / 关闭）
+    static std::wstring resolveDoubleClickActionShortLabel(const PinContextMenuSnapshot& snap);
 
     /// 解析当前「识别语言 (OCR)」短微标（供右键微标与底部翻译微晶条 100% 同源复用）
     static std::wstring resolveOcrScriptShortLabel(const PinContextMenuSnapshot& snap);

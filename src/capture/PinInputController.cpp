@@ -89,6 +89,7 @@ constexpr SimpleKeyRule kActionTable[] = {
     {VK_F4,     false, true,  false, true,  PinShortcutAction::ToggleClickThrough},
     {'P',       false, true,  false, true,  PinShortcutAction::ToggleAlwaysOnTop},
     {'P',       true,  false, false, true,  PinShortcutAction::ToggleAlwaysOnTop},
+    {'B',       false, true,  false, true,  PinShortcutAction::ToggleBorderlessPure},
     {'L',       false, true,  false, false, PinShortcutAction::RotateCounterClockwise90},
     {'1',       false, true,  false, true,  PinShortcutAction::RotateCounterClockwise90},
     {VK_NUMPAD1,false, true,  false, true,  PinShortcutAction::RotateCounterClockwise90},
@@ -219,6 +220,9 @@ PinShortcutDecision PinInputController::resolveKeyDown(WPARAM wParam,
             }
             if (wParam == 'U') {
                 decision.action = PinShortcutAction::AnnotateSelectedUnderline;
+                return decision;
+            }
+            if (wParam == 'B') {
                 return decision;
             }
         }

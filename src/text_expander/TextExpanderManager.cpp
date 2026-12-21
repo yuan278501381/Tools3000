@@ -772,6 +772,8 @@ void TextExpanderManager::saveSettingsToConfigLocked() const {
             {"excludedProcesses", m_settings.excludedProcesses},
         }},
     };
+    // RFC 7396 语义安全（Issue #416 审计）：仅写入固定布尔标量与 excludedProcesses JSON 数组
+    // （RFC 7396 对数组整数组替换），且双键 enabled 同步落盘，无动态键 Map。
     cfg.mergePatch(patch, "/textExpander");
 }
 
