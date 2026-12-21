@@ -414,8 +414,24 @@ public:
         std::string reason;
     };
 
+    /// 更新信任策略所需的宿主/目标 Authenticode 分级探测结果（供 UpdateTrustPolicy 单调棘轮裁决）
+    struct AuthenticodePolicyInspection {
+        int hostTier = 0;          // 0=Unsigned, 1=SelfSigned, 2=PublicCaTrusted
+        int targetState = 0;       // 0=NotApplicable, 1=Unsigned, 2=SelfSignedMatchedHost, 3=SelfSignedMismatch, 4=PublicCaTrusted, 5=TamperedOrInvalid
+        long targetStatus = 0;
+        long hostStatus = 0;
+        std::string targetThumbPrefix;
+        std::string hostThumbPrefix;
+        std::string reason;
+    };
+
     /// 校验目标可执行文件签名并返回结构化诊断结果（含目标/宿主 WinVerifyTrust 状态码、叶证书 SHA-256 前 8 位前缀与判定原因）
     static AuthenticodeVerifyDiagnostics verifyTrustedOrMatchingAuthenticodeSignature(
+        const std::filesystem::path& filePath,
+        const std::filesystem::path& referenceHostPath = {});
+
+    /// 面向更新信任棘轮的宿主与目标 Authenticode 分级探测（不直接拒绝无签名目标，将分级交给 UpdateTrustPolicy 裁决）
+    static AuthenticodePolicyInspection inspectAuthenticodeForUpdatePolicy(
         const std::filesystem::path& filePath,
         const std::filesystem::path& referenceHostPath = {});
 

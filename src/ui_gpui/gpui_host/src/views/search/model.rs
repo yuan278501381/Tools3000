@@ -932,8 +932,7 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
         s.index_exclude_drives = ex_arr
             .iter()
             .filter_map(Value::as_str)
-            .map(|x| x.trim().trim_end_matches(':').to_ascii_uppercase())
-            .filter(|x| !x.is_empty())
+            .filter_map(normalize_exclude_volume_key)
             .collect();
     }
     if let Some(arr) = val.get("customExcludedPaths").and_then(Value::as_array) {
@@ -1580,5 +1579,120 @@ pub(super) fn visual_for_category(cat: &str, dark: bool) -> (&'static str, u32, 
 pub(super) fn is_initializing_error_text(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("initializing") || lower.contains("starting")
+}
+
+/// 规范化排除卷键（与 C++ `VolumeMountPolicy::normalizeExcludeVolumeToken` 同构）：
+/// - 单字母盘符："D" / "d:" / "D:\\" / "D:/" -> "D"
+/// - 无盘符目录挂载卷："C:\\Users\\alice\\work\\" -> "c:\\users\\alice\\work"
+pub(super) fn normalize_exclude_volume_key(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[0].is_ascii_alphabetic() {
+        let up = (b[0] as char).to_ascii_uppercase().to_string();
+        if b.len() == 1
+            || (b.len() == 2 && matches!(b[1], b':' | b'\\' | b'/'))
+            || (b.len() == 3 && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        {
+            return Some(up);
+        }
+    }
+    if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
+        let rest = &s[4..];
+        if rest.as_bytes().get(..7).is_some_and(|h| h.eq_ignore_ascii_case(b"Volume{")) {
+            return None;
+        }
+        s = rest;
+    }
+    let sb = s.as_bytes();
+    if sb.len() < 2 || !sb[0].is_ascii_alphabetic() || sb[1] != b':' {
+        return None;
+    }
+    if sb.len() > 2 && !matches!(sb[2], b'\\' | b'/') {
+        return None;
+    }
+    let mut norm = String::with_capacity(s.len());
+    norm.push((sb[0] as char).to_ascii_uppercase());
+    norm.push(':');
+    let mut prev_slash = false;
+    for ch in s[2..].chars() {
+        let c = if ch == '/' { '\\' } else { ch };
+        if c == '\\' {
+            if !prev_slash {
+                norm.push('\\');
+                prev_slash = true;
+            }
+        } else {
+            norm.push(c);
+            prev_slash = false;
+        }
+    }
+    while norm.len() > 3 && norm.ends_with('\\') {
+        norm.pop();
+    }
+    if norm.len() == 2 || (norm.len() == 3 && norm.ends_with('\\')) {
+        return Some((sb[0] as char).to_ascii_uppercase().to_string());
+    }
+    Some(norm.to_lowercase())
+}
+
+#[cfg(test)]
+mod exclude_volume_key_tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_drive_letters_and_mount_points_without_truncation() {
+        assert_eq!(normalize_exclude_volume_key("d"), Some("D".into()));
+        assert_eq!(normalize_exclude_volume_key("d:"), Some("D".into()));
+        assert_eq!(normalize_exclude_volume_key(r"D:\"), Some("D".into()));
+        assert_eq!(normalize_exclude_volume_key("D:/"), Some("D".into()));
+        assert_eq!(
+            normalize_exclude_volume_key(r"C:\Users\alice\work\"),
+            Some(r"c:\users\alice\work".into())
+        );
+        assert_eq!(
+            normalize_exclude_volume_key("c:/Users//Alice Smith/work/"),
+            Some(r"c:\users\alice smith\work".into())
+        );
+        assert_eq!(
+            normalize_exclude_volume_key(r"\\?\C:\Users\alice\work\"),
+            Some(r"c:\users\alice\work".into())
+        );
+        assert_eq!(
+            normalize_exclude_volume_key(r"\\?\C:\中文\工作区\"),
+            Some(r"c:\中文\工作区".into())
+        );
+        assert_eq!(
+            normalize_exclude_volume_key(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\"),
+            None
+        );
+        assert_eq!(normalize_exclude_volume_key("C:relative"), None);
+        assert_eq!(normalize_exclude_volume_key("   "), None);
+    }
+
+    #[test]
+    fn apply_remote_settings_preserves_mount_point_exclusions() {
+        let mut s = SearchUserSettings::default();
+        apply_remote_settings_to_struct(
+            &mut s,
+            &json!({
+                "indexExcludeDrives": [
+                    "e:",
+                    r"C:\Users\alice\work\",
+                    r"D:\Mount\Data Disk"
+                ]
+            }),
+        );
+        assert_eq!(
+            s.index_exclude_drives,
+            vec![
+                "E".to_string(),
+                r"c:\users\alice\work".to_string(),
+                r"d:\mount\data disk".to_string(),
+            ]
+        );
+    }
 }
 

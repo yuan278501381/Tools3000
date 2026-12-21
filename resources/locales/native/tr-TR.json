@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Kipsiz sabitleme notu. Tam yakalama araç çubuğunu kullanın; Enter onaylar, Esc iptal eder.",
   "Pin Note": "Sabitleme Notu",
   "Used automatically as export and drag filename": "Dışa aktarma ve sürükleme dosya adı olarak otomatik kullanılır",
-  "Edit Note (F2)": "Notu Düzenle (F2)"
+  "Edit Note (F2)": "Notu Düzenle (F2)",
+  "Group Bar: Auto-Peek": "Grup Çubuğu: Gerektiğinde Göster",
+  "Hide Top Pin Group Bar": "Üst Sabitleme Grup Çubuğunu Gizle",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "Üst sabitleme grup çubuğu gizlendi. Ayarlar > Yakalama > Sabitleme bölümünden yeniden açabilirsiniz",
+  "Top pin group bar set to Auto-Peek": "Üst sabitleme grup çubuğu Gerektiğinde Göster moduna alındı",
+  "Top pin group bar set to Always Visible": "Üst sabitleme grup çubuğu Her Zaman Görünür olarak ayarlandı",
+  "Auto-Peek (Group Action / Top Edge)": "Gerektiğinde Göster (Grup İşlemi / Üst Kenar)",
+  "Always Visible": "Her Zaman Görünür",
+  "Fine": "Hassas"
 }

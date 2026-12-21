@@ -1487,18 +1487,20 @@ public:
                 key == "/capture/pinShowBorder" ||
                 key == "/capture/pinShowShadow" ||
                 key == "/capture/pinBorderStyle" ||
+                key == "/capture/pinGroupBarMode" ||
                 key == "/capture/pinToolbarShowAnnotate" ||
                 key == "/capture/pinToolbarShowOcr" ||
                 key == "/capture/pinToolbarShowTranslate" ||
                 key == "/capture/pinInteractionMode") {
-                if (key == "*" || key == "/capture/pinShowShadow") {
-                    PinWindow::setGlobalShowShadow(
-                        tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
-                }
+                const bool syncShadow = (key == "*" || key == "/capture/pinShowShadow");
                 if (key == "*" || key.starts_with("/capture/pinGroups")) {
                     PinGroupPalette::reloadFromConfig();
                 }
-                runOnUiThread([]() {
+                runOnUiThread([syncShadow]() {
+                    if (syncShadow) {
+                        PinWindow::setGlobalShowShadow(
+                            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
+                    }
                     PinWindow::refreshAllVisualsAndGroupBar();
                 });
             }
@@ -1832,6 +1834,7 @@ public:
                 {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
                 {"saveAsFilenameTemplate", config.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}")},
                 {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
+                {"copyColorAutoExit", config.get<bool>("/capture/copyColorAutoExit", true)},
                 {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", true)},
                 {"captureDelaySeconds", std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10)},
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
@@ -1899,6 +1902,8 @@ public:
                 {"persistHistory", config.get<bool>("/capture/persistHistory", true)},
                 {"pinBorderStyle", pinBorderStyleToString(parsePinBorderStyle(
                     config.get<std::string>("/capture/pinBorderStyle", "soft_glow")))},
+                {"pinGroupBarMode", PinGroupBarOverlay::displayModeToString(
+                    PinGroupBarOverlay::loadConfiguredDisplayMode())},
                 {"contextMenuPinImage", PinImageContextMenu::isExplorerContextMenuRegistered()},
                 {"toolbarOrder", tools3000::capture::loadCaptureToolbarOrderFromConfig()},
                 {"toolbarHidden", tools3000::capture::loadCaptureToolbarHiddenFromConfig()},
@@ -2057,14 +2062,15 @@ public:
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
-            // 上游新增：贴图窗口边框样式枚举
+            // 上游新增：贴图窗口边框样式与顶部贴图分组栏显示模式枚举
             static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only"};
+            static const std::unordered_set<std::string> pinGroupBarModes = {"off", "auto_peek", "always"};
             static const std::unordered_set<std::string> afterSelectionActions = {"toolbar", "copy", "pin"};
             // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
                     "saveToFile", "copyToClipboard", "copyAsDropFile", "includeCursor", "showCrosshair", "autoDetectWindow",
-                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
+                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "copyColorAutoExit",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit", "scrollAutoStart",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
                     "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
@@ -2113,7 +2119,7 @@ public:
                     return {{"success", false}, {"error", "invalid watermark text"}};
                 if (key == "watermarkScale" && (!value.is_number() || value.get<double>() < 0.30 || value.get<double>() > 3.0))
                     return {{"success", false}, {"error", "invalid watermark scale"}};
-                if (key == "watermarkOpacity" && (!value.is_number() || value.get<double>() < 0.03 || value.get<double>() > 1.0))
+                if (key == "watermarkOpacity" && (!value.is_number() || value.get<double>() < 0.04 || value.get<double>() > 1.0))
                     return {{"success", false}, {"error", "invalid watermark opacity"}};
                 if (key == "sizeUnit" && (!value.is_string() || !sizeUnits.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid size unit"}};
@@ -2163,6 +2169,8 @@ public:
                     return {{"success", false}, {"error", "invalid pinInteractionMode"}};
                 if (key == "pinBorderStyle" && (!value.is_string() || !pinBorderStyles.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinBorderStyle"}};
+                if (key == "pinGroupBarMode" && (!value.is_string() || !pinGroupBarModes.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid pinGroupBarMode"}};
                 if (key == "afterSelectionAction" && (!value.is_string() || !afterSelectionActions.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid afterSelectionAction"}};
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
@@ -2186,6 +2194,7 @@ public:
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
                     key != "pinInteractionMode" && key != "pinBorderStyle" &&
+                    key != "pinGroupBarMode" &&
                     key != "afterSelectionAction" &&
                     key != "toolbarOrder" && key != "toolbarHidden" &&
                     !captureActionShortcutKeys.contains(key) &&
@@ -2258,9 +2267,15 @@ public:
             if (saved) {
                 // 截图流程音效开关变更后立即热重载（音效目录缓存也要清空）
                 tools3000::capture::reloadCaptureFeedbackSoundConfig();
-                if (normalizedParams.contains("pinShowShadow")) {
-                    PinWindow::setGlobalShowShadow(normalizedParams.at("pinShowShadow").get<bool>());
-                    runOnUiThread([]() {
+                const bool shadowPatched = normalizedParams.contains("pinShowShadow");
+                const bool pinVisualPatched = shadowPatched || normalizedParams.contains("pinGroupBarMode") ||
+                    normalizedParams.contains("pinShowBorder") || normalizedParams.contains("pinBorderStyle") ||
+                    normalizedParams.contains("pinToolbarShowAnnotate") || normalizedParams.contains("pinToolbarShowOcr") ||
+                    normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinInteractionMode");
+                if (pinVisualPatched) {
+                    const bool showShadow = shadowPatched ? normalizedParams.at("pinShowShadow").get<bool>() : false;
+                    runOnUiThread([shadowPatched, showShadow]() {
+                        if (shadowPatched) PinWindow::setGlobalShowShadow(showShadow);
                         PinWindow::refreshAllVisualsAndGroupBar();
                     });
                 }
@@ -2564,7 +2579,7 @@ public:
                     continue;
                 }
                 if (key == "studioWatermarkOpacity") {
-                    if (!value.is_number() || value.get<double>() < 0.03 || value.get<double>() > 1.0)
+                    if (!value.is_number() || value.get<double>() < 0.04 || value.get<double>() > 1.0)
                         return {{"success", false}, {"error", "invalid studioWatermarkOpacity"}};
                     curStudioWm.opacity = std::clamp(static_cast<float>(value.get<double>()), 0.04f, 1.00f);
                     studioWmChanged = true;
@@ -2862,19 +2877,22 @@ public:
                 saved = tools3000::core::ConfigManager::instance().set(
                     "/translate/zhConvertProfile", params["zhConvertProfile"].get<std::string>());
             }
+            const auto reloaded = tools3000::core::translate::TranslationService::instance().loadSettings();
+            const auto serialized = translate_bridge::serializeTranslateSettings(reloaded);
             if (saved) {
-                const auto reloaded = tools3000::core::translate::TranslationService::instance().loadSettings();
                 tools3000::core::EventBus::instance().publish(
                     tools3000::core::TranslateSettingsChangedEvent{
                         reloaded.selectionIconEnabled,
                         reloaded.selectionIconBlacklist,
                         reloaded.tripleSpaceTranslateEnabled});
+                tools3000::core::MessageBridge::instance().pushEvent("translate:settingsChanged", {
+                    {"settings", serialized}
+                });
             }
             return {
                 {"success", saved},
                 {"error", saved ? "" : "failed to persist translation settings"},
-                {"settings", translate_bridge::serializeTranslateSettings(
-                    tools3000::core::translate::TranslationService::instance().loadSettings())}
+                {"settings", serialized}
             };
         });
 
@@ -2910,6 +2928,7 @@ public:
                 engines = settings.compareEngines;
             }
             const std::string uiLang = tools3000::core::UiI18n::getEffectiveLanguageTag();
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_tr_win");
             const auto multi = TranslationService::instance().translateMultiEngine(
                 text, engines, sourceLang, targetLang, uiLang, promptPreset);
 
@@ -2932,12 +2951,17 @@ public:
                 });
             }
             if (recordHistory && !firstOkText.empty()) {
-                TranslateVault::instance().addHistory(
+                const uint64_t historyId = TranslateVault::instance().addHistory(
                     text, firstOkText,
                     multi.detectedSourceLang.empty() ? sourceLang : multi.detectedSourceLang,
                     multi.effectiveTargetLang.empty() ? targetLang : multi.effectiveTargetLang,
                     firstOkProvider,
                     promptPreset.empty() ? settings.promptPreset : promptPreset);
+                if (historyId != 0) {
+                    tools3000::core::MessageBridge::instance().pushEvent("translate:historyChanged", {
+                        {"action", "add"}, {"id", historyId}
+                    });
+                }
             }
             return {
                 {"success", multi.anySuccess},
@@ -3012,6 +3036,11 @@ public:
 
         mb.registerHandler("translate.clearHistory", [](const nlohmann::json&) -> nlohmann::json {
             const bool ok = tools3000::core::translate::TranslateVault::instance().clearHistory();
+            if (ok) {
+                tools3000::core::MessageBridge::instance().pushEvent("translate:historyChanged", {
+                    {"action", "clear"}
+                });
+            }
             return {{"success", ok}};
         });
 
@@ -3047,6 +3076,12 @@ public:
             const bool ok = tools3000::core::translate::TranslateVault::instance().toggleVocab(
                 word, phonetic, translation, note, &saved);
             const auto total = tools3000::core::translate::TranslateVault::instance().listVocab().size();
+            if (ok) {
+                tools3000::core::MessageBridge::instance().pushEvent("translate:vocabChanged", {
+                    {"action", saved ? "add" : "remove"}, {"word", word},
+                    {"saved", saved}, {"count", static_cast<uint64_t>(total)}
+                });
+            }
             return {{"success", ok}, {"saved", saved}, {"count", static_cast<uint64_t>(total)}};
         });
 
@@ -4447,6 +4482,14 @@ public:
                 if (params.contains("dissolveGroup") && params["dissolveGroup"].is_number_integer()) {
                     affectedCount = tools3000::capture::PinWindow::dissolveGroup(params["dissolveGroup"].get<int>());
                 }
+                if (params.contains("setGroupBarMode") && params["setGroupBarMode"].is_string()) {
+                    const auto mode = tools3000::capture::PinGroupBarOverlay::parseDisplayMode(
+                        params["setGroupBarMode"].get<std::string>());
+                    tools3000::core::ConfigManager::instance().set(
+                        "/capture/pinGroupBarMode",
+                        std::string(tools3000::capture::PinGroupBarOverlay::displayModeToString(mode)));
+                    tools3000::capture::PinWindow::refreshAllVisualsAndGroupBar();
+                }
                 if (params.contains("closeGroup") && params["closeGroup"].is_number_integer()) {
                     affectedCount = tools3000::capture::PinWindow::closeGroup(params["closeGroup"].get<int>());
                 }
@@ -4533,6 +4576,8 @@ public:
                     {"activeFilter", activeFilter},
                     {"allHidden", tools3000::capture::PinWindow::isAllHidden()},
                     {"groupBarVisible", tools3000::capture::PinGroupBarOverlay::instance().isVisible()},
+                    {"groupBarMode", tools3000::capture::PinGroupBarOverlay::displayModeToString(
+                        tools3000::capture::PinGroupBarOverlay::loadConfiguredDisplayMode())},
                     {"latestGroupId", latest ? latest->groupId() : 0},
                     {"latestHwnd", latest ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(latest->hwnd())) : 0ULL},
                     {"autoAssignedGroup", autoAssignedGroup},

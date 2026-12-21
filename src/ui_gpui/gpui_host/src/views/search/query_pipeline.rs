@@ -1702,7 +1702,7 @@ impl SearchAppView {
             self.db_stats.db_size_bytes = db_sz;
         }
         if let Some(arr) = val.get("excludedDrives").and_then(Value::as_array) {
-            self.db_stats.excluded_drives = arr.iter().filter_map(Value::as_str).map(|x| x.trim().trim_end_matches(':').to_ascii_uppercase()).filter(|x| !x.is_empty()).collect();
+            self.db_stats.excluded_drives = arr.iter().filter_map(Value::as_str).filter_map(super::model::normalize_exclude_volume_key).collect();
         }
     }
 
@@ -2433,6 +2433,16 @@ impl SearchAppView {
                     cx,
                 );
             } else {
+                // 空查询全量浏览（如开启「未输入时显示全部文件」）耗时可能较长，非静默触发前
+                // 先 0ms 释放旧虚拟视口并清空旧结果以立即切入加载态，绝不滞留上一次搜索结果
+                if !silent && backend_q.is_empty() {
+                    self.close_active_viewport_session();
+                    self.results.clear();
+                    self.selected_idx = None;
+                    self.vscroll_row_pos = 0.0;
+                    self.var_vscroll_px = 0.0;
+                    self.elapsed_ms = 0;
+                }
                 let payload = self.build_viewport_open_payload(&backend_q);
                 let q_slot = self.async_queue.clone();
                 self.ensure_async_pump(cx);

@@ -183,6 +183,9 @@ public:
 
     void setDriveLetter(char driveLetter) noexcept { m_driveLetter = driveLetter; }
     char driveLetter() const noexcept { return m_driveLetter; }
+    void setMountRoot(std::wstring mountRoot) { m_mountRoot = std::move(mountRoot); }
+    const std::wstring& mountRoot() const noexcept { return m_mountRoot; }
+    bool isMountPointVolume() const noexcept { return m_driveLetter == 0 && !m_mountRoot.empty(); }
 
     void reserve(size_t records);
     void clear();
@@ -377,6 +380,7 @@ private:
     bool m_pendingFullHierarchyRecompute = false;
     std::unordered_set<uint64_t> m_deferredSubtreeDirs;
     char m_driveLetter = 'C';
+    std::wstring m_mountRoot;
 };
 
 }  // namespace tools3000::service

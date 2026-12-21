@@ -1173,4 +1173,15 @@ mod control_page_tests {
         assert_eq!(gesture_required_trigger_key("TopEdge+WheelUp"), "edge_top_wheel");
         assert_eq!(gesture_required_trigger_key("Middle+U"), "middle");
     }
+
+    #[test]
+    fn normalize_prog_run_mode_handles_all_three_states_and_defaults() {
+        use super::keyboard_remapper::normalize_prog_run_mode;
+        assert_eq!(normalize_prog_run_mode(None), "activate_or_run");
+        assert_eq!(normalize_prog_run_mode(Some("")), "activate_or_run");
+        assert_eq!(normalize_prog_run_mode(Some("unknown")), "activate_or_run");
+        assert_eq!(normalize_prog_run_mode(Some("activate_or_run")), "activate_or_run");
+        assert_eq!(normalize_prog_run_mode(Some("toggle_or_run")), "toggle_or_run");
+        assert_eq!(normalize_prog_run_mode(Some("always_new")), "always_new");
+    }
 }

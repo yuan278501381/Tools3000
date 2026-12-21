@@ -880,14 +880,15 @@ void TextExpanderManager::startRuntimeWorkers() {
 
     // 统一复用宿主唯一高优先级 KeyboardHook 独立输入线程，彻底消除进程内第 2 条 WH_KEYBOARD_LL 钩子
     auto& kbHook = tools3000::core::KeyboardHook::instance();
-    kbHook.setTextExpanderObserver([this](const KBDLLHOOKSTRUCT& data, WPARAM wParam) {
+    kbHook.setTextExpanderObserver([this](const KBDLLHOOKSTRUCT& data, WPARAM wParam) -> bool {
         if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
             m_enabled.load(std::memory_order_acquire) &&
             !m_expanding.load(std::memory_order_acquire) &&
             (data.flags & LLKHF_INJECTED) == 0 &&
             data.dwExtraInfo != kInjectedExtraInfoTag) {
-            handleLowLevelKeyDown(data);
+            return handleLowLevelKeyDown(data);
         }
+        return false;
     });
     if (!kbHook.isInstalled()) {
         if (!kbHook.install()) {
@@ -972,18 +973,18 @@ bool TextExpanderManager::evaluateForegroundWindowExcluded(HWND fgHwnd) {
     return isProcessExcluded(toLowerAscii(exeName));
 }
 
-void TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
+bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     // 1. 快捷键录制态、全屏游戏静默态或远控直通态自动让位并清空缓冲
     auto& hk = tools3000::core::HotkeyManager::instance();
     if (hk.isPaused() || hk.isFullscreenSuspended() || hk.isRemoteSuspended()) {
         std::lock_guard lock(m_matcherMutex);
         m_matcher.clear();
-        return;
+        return false;
     }
 
     const DWORD vk = data.vkCode;
     if (isModifierVirtualKey(vk)) {
-        return;
+        return false;
     }
 
     // 2. 检测鼠标点击、窗口切换、或长时间打字停顿，及时清空旧缓冲防串词
@@ -1013,7 +1014,7 @@ void TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     }
 
     if (m_lastHwndExcluded) {
-        return;
+        return false;
     }
 
     // 3. 修饰键组合检测（Ctrl / Alt / Win 快捷键清空缓冲；兼容欧洲键盘 AltGr = Ctrl+Alt）
@@ -1025,19 +1026,19 @@ void TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     if (winDown || ((ctrlDown || altDown) && !isAltGr)) {
         std::lock_guard lock(m_matcherMutex);
         m_matcher.clear();
-        return;
+        return false;
     }
 
     // 4. 退格修正与导航/控制键清空
     if (vk == VK_BACK) {
         std::lock_guard lock(m_matcherMutex);
         m_matcher.backspace();
-        return;
+        return false;
     }
     if (isNavigationOrResetKey(vk)) {
         std::lock_guard lock(m_matcherMutex);
         m_matcher.clear();
-        return;
+        return false;
     }
 
     // 5. 虚拟键码 -> Unicode 字符无副作用翻译（ToUnicodeEx flags=0x04 不破坏死键状态）
@@ -1077,7 +1078,7 @@ void TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     }
 
     if (translatedLen <= 0) {
-        return;
+        return false;
     }
 
     std::optional<MatchResult> match;
@@ -1092,7 +1093,7 @@ void TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     }
 
     if (!match.has_value()) {
-        return;
+        return false;
     }
 
     bool restoreClip = true;
@@ -1101,9 +1102,15 @@ void TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
         restoreClip = m_settings.restoreClipboard;
     }
 
+    // Delimiter 模式下仅同步吞掉 Tab / Enter（杜绝表单跳焦、提前提交或发消息）；
+    // Space 保持放行，避免误吞中文/日文 IME 候选词空格选词。
+    const bool consumeDelimiter =
+        match->triggeredByDelimiter && (vk == VK_TAB || vk == VK_RETURN);
+
     ExpansionJob job;
     job.ruleId = match->rule.id;
-    job.eraseCount = match->eraseCount;
+    job.delimiterConsumed = consumeDelimiter;
+    job.eraseCount = TextExpanderMatcher::computeEffectiveEraseCount(*match, consumeDelimiter);
     job.replacementW = detail::utf8ToUtf16(match->rule.replacement);
     job.restoreClipboard = restoreClip;
     job.triggeredByDelimiter = match->triggeredByDelimiter;
@@ -1118,6 +1125,7 @@ void TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
         }
     }
     m_jobCv.notify_one();
+    return consumeDelimiter;
 }
 
 void TextExpanderManager::expansionWorkerLoop() {
@@ -1150,8 +1158,8 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
         }
     } guard(m_expanding);
 
-    // 1. 短暂让步 12ms 等待触发尾字符到达目标应用，并等待 Shift 等修饰键自然抬起
-    Sleep(12);
+    // 1. 若触发分隔键已被钩子同步吞掉，仅需极短 4ms 确保触发词尾字符入队；否则让步 12ms 等待尾字符落地，再等待修饰键自然抬起
+    Sleep(job.delimiterConsumed ? 4 : 12);
     waitModifiersReleased(120);
 
     // 2. 若模板需要剪贴板类宏或文本变换函数（{{clipboard}} / {{upper:clipboard}} / {{lower:clipboard}} 等），
@@ -1196,8 +1204,10 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
         const uint64_t expansionNonce = g_textExpanderClipboardNonce.fetch_add(1, std::memory_order_acq_rel) + 1;
         const bool wroteClip = writeExpansionToClipboardWithNonce(expanded.text, expansionNonce);
         if (wroteClip) {
-            sendBackspaces(job.eraseCount);
-            Sleep(10);
+            if (job.eraseCount > 0) {
+                sendBackspaces(job.eraseCount);
+                Sleep(14);
+            }
             sendPasteShortcutForWindow(job.targetFgHwnd);
             if (expanded.moveLeftSteps > 0) {
                 Sleep(18);
@@ -1525,33 +1535,38 @@ void TextExpanderManager::sendDirectUnicodeExpansion(
     size_t backspaces,
     std::wstring_view text,
     size_t moveLeftSteps) {
-    std::vector<INPUT> inputs;
-    inputs.reserve((backspaces + text.size() + moveLeftSteps) * 2);
-
-    for (size_t i = 0; i < backspaces; ++i) {
-        inputs.push_back(makeVkInput(VK_BACK, false));
-        inputs.push_back(makeVkInput(VK_BACK, true));
+    // 分阶段投递，严禁将 VK_BACK 与 KEYEVENTF_UNICODE 混入同一次 SendInput 零间隔砸出，
+    // 根治 Win10/Electron/浏览器输入框吞退格与字符乱序问题。
+    // 阶段 1：先发送全部退格并短暂让步 12ms，待目标控件完成删字与选区刷新
+    if (backspaces > 0) {
+        sendBackspaces(backspaces);
+        Sleep(12);
     }
+
+    // 阶段 2：独立构建并发送展开正文
+    std::vector<INPUT> textInputs;
+    textInputs.reserve(text.size() * 2);
     for (wchar_t ch : text) {
         if (ch == L'\r') continue;
         if (ch == L'\n') {
-            inputs.push_back(makeVkInput(VK_RETURN, false));
-            inputs.push_back(makeVkInput(VK_RETURN, true));
+            textInputs.push_back(makeVkInput(VK_RETURN, false));
+            textInputs.push_back(makeVkInput(VK_RETURN, true));
         } else if (ch == L'\t') {
-            inputs.push_back(makeVkInput(VK_TAB, false));
-            inputs.push_back(makeVkInput(VK_TAB, true));
+            textInputs.push_back(makeVkInput(VK_TAB, false));
+            textInputs.push_back(makeVkInput(VK_TAB, true));
         } else {
-            inputs.push_back(makeUnicodeInput(ch, false));
-            inputs.push_back(makeUnicodeInput(ch, true));
+            textInputs.push_back(makeUnicodeInput(ch, false));
+            textInputs.push_back(makeUnicodeInput(ch, true));
         }
     }
-    for (size_t i = 0; i < moveLeftSteps; ++i) {
-        inputs.push_back(makeVkInput(VK_LEFT, false, true));
-        inputs.push_back(makeVkInput(VK_LEFT, true, true));
+    if (!textInputs.empty()) {
+        SendInput(static_cast<UINT>(textInputs.size()), textInputs.data(), sizeof(INPUT));
     }
 
-    if (!inputs.empty()) {
-        SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+    // 阶段 3：短暂让步 8ms 后独立发送 {{cursor}} 左移方向键
+    if (moveLeftSteps > 0) {
+        Sleep(8);
+        sendLeftArrows(moveLeftSteps);
     }
 }
 

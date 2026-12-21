@@ -25,15 +25,13 @@ uint64_t fileTimeToUint64(const FILETIME& value) noexcept {
     return raw.QuadPart;
 }
 
-HANDLE openVolumeDeviceHandle(char driveLetter) noexcept {
-    std::wstring volumePath = L"\\\\.\\";
-    volumePath += static_cast<wchar_t>(driveLetter);
-    volumePath += L":";
-    HANDLE h = CreateFileW(volumePath.c_str(), GENERIC_READ | GENERIC_WRITE,
+HANDLE openVolumeDeviceHandle(const std::wstring& devicePath) noexcept {
+    if (devicePath.empty()) return INVALID_HANDLE_VALUE;
+    HANDLE h = CreateFileW(devicePath.c_str(), GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        h = CreateFileW(volumePath.c_str(), GENERIC_READ,
+        h = CreateFileW(devicePath.c_str(), GENERIC_READ,
                         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     }
@@ -66,11 +64,9 @@ struct VolumeStorageTopology {
     uint32_t diskNumber = 0;
 };
 
-VolumeStorageTopology detectVolumeStorageTopology(char driveLetter) noexcept {
+VolumeStorageTopology detectVolumeStorageTopology(const std::wstring& volPath) noexcept {
     VolumeStorageTopology topo{};
-    std::wstring volPath = L"\\\\.\\";
-    volPath += static_cast<wchar_t>(driveLetter);
-    volPath += L":";
+    if (volPath.empty()) return topo;
 
     // 使用 0 访问权限（仅查询元数据）即可读取驱动器拓扑与寻道惩罚属性，非管理员也能工作
     HANDLE hVol = CreateFileW(
@@ -1148,7 +1144,9 @@ void MftParser::BackgroundHydrateLoop() {
     };
 
     if (hydrateDriveRoot && !shouldAbort()) {
-        const std::wstring rootDir{static_cast<wchar_t>(m_DriveLetter), L':', L'\\'};
+        const std::wstring rootDir = !m_RootPath.empty()
+            ? m_RootPath
+            : std::wstring{static_cast<wchar_t>(getHostDriveLetter()), L':', L'\\'};
         HANDLE hRoot = CreateFileW(
             rootDir.c_str(),
             FILE_LIST_DIRECTORY | SYNCHRONIZE,
@@ -1282,7 +1280,7 @@ HANDLE MftParser::getVolumeHandle() const noexcept {
 
 bool MftParser::reopenVolumeHandleAndResume() {
     StopListening();
-    if (m_DriveLetter == 0) return false;
+    if (m_DriveLetter == 0 && m_DevicePath.empty()) return false;
     m_VolumeRemoved.store(false, std::memory_order_release);
     resetStopRequest();
     if (!reopenVolumeHandleForScan()) {
@@ -1304,10 +1302,23 @@ bool MftParser::isDriveRotationalDisk(char driveLetter) noexcept {
     const char upperDrive = (driveLetter >= 'a' && driveLetter <= 'z')
         ? static_cast<char>(driveLetter - 'a' + 'A')
         : driveLetter;
-    return detectVolumeStorageTopology(upperDrive).isRotational;
+    const std::wstring volPath = std::wstring(L"\\\\.\\") + static_cast<wchar_t>(upperDrive) + L":";
+    return detectVolumeStorageTopology(volPath).isRotational;
 }
 
 bool MftParser::Initialize(char driveLetter) {
+    auto desc = tools3000::common::volume_mount::makeDriveVolumeDescriptor(driveLetter);
+    if (desc.mountRoot.empty()) {
+        desc.driveLetter = driveLetter;
+        desc.hostDriveLetter = driveLetter;
+        desc.mountRoot = {static_cast<wchar_t>(driveLetter), L':', L'\\'};
+        desc.devicePath = std::wstring(L"\\\\.\\") + static_cast<wchar_t>(driveLetter) + L":";
+        desc.volumeKey = (driveLetter != 0) ? std::string(1, driveLetter) : std::string();
+    }
+    return Initialize(desc);
+}
+
+bool MftParser::Initialize(const tools3000::common::volume_mount::VolumeDescriptor& desc) {
     StopListening();
     {
         std::unique_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
@@ -1323,33 +1334,53 @@ bool MftParser::Initialize(char driveLetter) {
     m_InitialScanDone.store(false, std::memory_order_release);
     m_LastEnumerateFailed.store(false, std::memory_order_release);
     m_ScanStartTickMs.store(0, std::memory_order_release);
-    m_DriveLetter = driveLetter;
-    m_Store.setDriveLetter(driveLetter);
+    m_DriveLetter = desc.driveLetter;
+    m_RootPath = !desc.mountRoot.empty()
+        ? tools3000::common::volume_mount::normalizeMountRoot(desc.mountRoot)
+        : std::wstring{static_cast<wchar_t>(desc.driveLetter), L':', L'\\'};
+    m_HostDriveLetter = (desc.hostDriveLetter != 0)
+        ? desc.hostDriveLetter
+        : ((!m_RootPath.empty()) ? tools3000::common::volume_mount::toUpperAsciiDrive(m_RootPath[0]) : m_DriveLetter);
+    m_VolumeGuid = desc.volumeGuid;
+    m_DevicePath = !desc.devicePath.empty()
+        ? desc.devicePath
+        : ((!m_VolumeGuid.empty()) ? tools3000::common::volume_mount::volumeGuidToDevicePath(m_VolumeGuid)
+                                   : (std::wstring(L"\\\\.\\") + static_cast<wchar_t>(m_DriveLetter) + L":"));
+    m_VolumeKey = !desc.volumeKey.empty()
+        ? desc.volumeKey
+        : tools3000::common::volume_mount::makeVolumeKey(m_DriveLetter, m_RootPath);
+    m_VolumeGuidBytes = desc.guidBytes;
+    m_HasVolumeGuidBytes = desc.hasGuidBytes;
+    m_Store.setDriveLetter(m_DriveLetter);
+    m_Store.setMountRoot(m_RootPath);
     m_VolumeSerial = getVolumeSerialNumber();
     m_Initialized = true;
-    const std::wstring root{static_cast<wchar_t>(driveLetter), L':', L'\\'};
-    m_DriveType = GetDriveTypeW(root.c_str());
+    const std::wstring queryRoot = !m_VolumeGuid.empty() ? m_VolumeGuid : m_RootPath;
+    m_DriveType = GetDriveTypeW(queryRoot.c_str());
+    if (m_DriveType == DRIVE_UNKNOWN || m_DriveType == DRIVE_NO_ROOT_DIR) {
+        m_DriveType = GetDriveTypeW(m_RootPath.c_str());
+    }
     {
-        const auto topo = detectVolumeStorageTopology(driveLetter);
+        const auto topo = detectVolumeStorageTopology(m_DevicePath);
         m_IsRotationalDisk = topo.isRotational;
         m_HasPhysicalDiskNumber = topo.hasDiskNumber;
         m_PhysicalDiskNumber = topo.diskNumber;
-        spdlog::info("Drive {}: storage topology detected (rotationalHdd={}, physicalDisk={})",
-                     driveLetter,
+        spdlog::info("Volume {} storage topology detected (rotationalHdd={}, physicalDisk={})",
+                     m_VolumeKey,
                      m_IsRotationalDisk ? "true" : "false",
                      m_HasPhysicalDiskNumber ? std::to_string(m_PhysicalDiskNumber) : "unknown");
     }
     {
         wchar_t labelBuf[MAX_PATH + 1]{};
-        if (GetVolumeInformationW(root.c_str(), labelBuf, MAX_PATH, nullptr, nullptr, nullptr, nullptr, 0)) {
+        if (GetVolumeInformationW(queryRoot.c_str(), labelBuf, MAX_PATH, nullptr, nullptr, nullptr, nullptr, 0)) {
             m_VolumeLabel.assign(labelBuf);
         } else {
             m_VolumeLabel.clear();
         }
     }
 
-    // 优先尝试以直接 NTFS 卷设备句柄打开以实现 100ms 级 MFT 全盘枚举
-    HANDLE hOpened = openVolumeDeviceHandle(driveLetter);
+    // 优先尝试以直接 NTFS 卷设备句柄打开以实现 100ms 级 MFT 全盘枚举（无盘符卷直连 \\?\Volume{GUID}）
+    HANDLE hOpened = openVolumeDeviceHandle(m_DevicePath);
     {
         std::unique_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
         m_hVolume = hOpened;
@@ -1365,10 +1396,10 @@ bool MftParser::Initialize(char driveLetter) {
             }
             m_RawVolumeHandleForCancel.store(INVALID_HANDLE_VALUE, std::memory_order_release);
         }
-        // 当以非管理员或便携模式运行时，自动启用极速目录树遍历作为优雅回退
+        // 当以非管理员或便携模式运行时，自动启用极速目录树遍历作为优雅回退（独立以挂载根 m_RootPath 启动）
         m_IsFallbackDirectoryWalk = true;
-        spdlog::warn("Volume handle unavailable (Error: {}). Enabled DirectoryWalk fallback mode for drive {}:",
-                     GetLastError(), driveLetter);
+        spdlog::warn("Volume handle unavailable (Error: {}). Enabled DirectoryWalk fallback mode for volume {}",
+                     GetLastError(), m_VolumeKey);
         return true;
     }
 
@@ -1377,16 +1408,19 @@ bool MftParser::Initialize(char driveLetter) {
 }
 
 bool MftParser::reopenVolumeHandleForScan() {
-    if (m_DriveLetter == 0 ||
+    if ((m_DriveLetter == 0 && m_DevicePath.empty()) ||
         m_StopRequested.load(std::memory_order_acquire) ||
         m_VolumeRemoved.load(std::memory_order_acquire)) {
         return false;
     }
-    HANDLE hNew = openVolumeDeviceHandle(m_DriveLetter);
+    const std::wstring devPath = !m_DevicePath.empty()
+        ? m_DevicePath
+        : (std::wstring(L"\\\\.\\") + static_cast<wchar_t>(m_DriveLetter) + L":");
+    HANDLE hNew = openVolumeDeviceHandle(devPath);
     if (hNew == INVALID_HANDLE_VALUE) {
         const DWORD openErr = GetLastError();
-        spdlog::warn("Drive {}: reopenVolumeHandleForScan CreateFileW failed (err={})",
-                     m_DriveLetter, openErr);
+        spdlog::warn("Volume {}: reopenVolumeHandleForScan CreateFileW failed (err={})",
+                     m_VolumeKey, openErr);
         SetLastError(openErr);
         return false;
     }
@@ -1478,10 +1512,10 @@ void MftParser::EnumerateFilesViaDirectoryWalk(char driveLetter) {
     m_ScanStartTickMs.store(GetTickCount64(), std::memory_order_release);
     m_ScannedRecords.store(0, std::memory_order_release);
     m_EstimatedRecords.store(0, std::memory_order_release);
-    spdlog::info("Starting high-speed directory walk enumeration for drive {}: ...", driveLetter);
-    std::wstring rootPath;
-    rootPath += static_cast<wchar_t>(driveLetter);
-    rootPath += L":\\";
+    spdlog::info("Starting high-speed directory walk enumeration for volume {} ...", m_VolumeKey);
+    std::wstring rootPath = !m_RootPath.empty()
+        ? m_RootPath
+        : std::wstring{static_cast<wchar_t>(driveLetter), L':', L'\\'};
 
     uint64_t nextId = 1;
     {
@@ -1577,7 +1611,7 @@ void MftParser::EnumerateFilesViaDirectoryWalk(char driveLetter) {
 
     flushBatch();
     if (m_StopRequested.load(std::memory_order_acquire)) {
-        spdlog::info("Directory walk enumeration cancelled on drive {}:", driveLetter);
+        spdlog::info("Directory walk enumeration cancelled on volume {}", m_VolumeKey);
         return;
     }
     m_ScanPhase.store(static_cast<uint8_t>(ScanPhase::BuildingHierarchy), std::memory_order_release);
@@ -1587,7 +1621,7 @@ void MftParser::EnumerateFilesViaDirectoryWalk(char driveLetter) {
         m_Store.releaseBuildScratch();
         m_Store.shrinkExcessCapacity();
     }
-    spdlog::info("Directory walk enumeration completed. Indexed {} files on drive {}:", count, driveLetter);
+    spdlog::info("Directory walk enumeration completed. Indexed {} files on volume {}", count, m_VolumeKey);
 }
 
 void MftParser::EnumerateFiles() {
@@ -1601,6 +1635,7 @@ void MftParser::EnumerateFiles() {
     const bool hadHealthyIndex =
         m_InitialScanDone.load(std::memory_order_acquire) && previousFileCount > 0;
     auto isRootAccessible = [this]() noexcept -> bool {
+        if (!m_RootPath.empty()) return GetFileAttributesW(m_RootPath.c_str()) != INVALID_FILE_ATTRIBUTES;
         if (m_DriveLetter == 0) return false;
         const std::wstring root{static_cast<wchar_t>(m_DriveLetter), L':', L'\\'};
         return GetFileAttributesW(root.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -1611,6 +1646,7 @@ void MftParser::EnumerateFiles() {
         if (clearReadyFlag) m_InitialScanDone.store(false, std::memory_order_release);
         m_Store.clear();
         m_Store.setDriveLetter(m_DriveLetter);
+        m_Store.setMountRoot(m_RootPath);
         if (reserveCount > 0) m_Store.reserve(reserveCount);
         m_FileCount.store(0, std::memory_order_release);
     };
@@ -1909,16 +1945,19 @@ std::wstring MftParser::buildFullPath(DWORDLONG fileReferenceNumber) const {
     }
     if (chainLen == 0) return L"";
 
-    size_t estimatedLen = 3;
+    const std::wstring prefix = !m_RootPath.empty()
+        ? m_RootPath
+        : std::wstring{static_cast<wchar_t>(getHostDriveLetter()), L':', L'\\'};
+    size_t estimatedLen = prefix.size();
     for (size_t i = 0; i < chainLen; ++i) {
         estimatedLen += chain[i]->nameLength() + 1;
     }
     std::wstring path;
     path.reserve(estimatedLen);
-    path += static_cast<wchar_t>(m_DriveLetter);
-    path += L":\\";
+    path.append(prefix);
+    const size_t baseLen = path.size();
     for (size_t i = chainLen; i > 0; --i) {
-        if (path.size() > 3 && path.back() != L'\\') path += L'\\';
+        if (path.size() > baseLen && path.back() != L'\\') path += L'\\';
         m_Store.appendNameTo(*chain[i - 1], path);
     }
     return path;
@@ -1934,11 +1973,11 @@ uint64_t MftParser::getCurrentUsn() const {
 }
 
 uint32_t MftParser::getVolumeSerialNumber() const {
-    std::wstring root;
-    root += static_cast<wchar_t>(m_DriveLetter);
-    root += L":\\";
+    const std::wstring queryRoot = !m_VolumeGuid.empty()
+        ? m_VolumeGuid
+        : (!m_RootPath.empty() ? m_RootPath : std::wstring{static_cast<wchar_t>(m_DriveLetter), L':', L'\\'});
     DWORD serial = 0;
-    GetVolumeInformationW(root.c_str(), nullptr, 0, &serial, nullptr, nullptr, nullptr, 0);
+    GetVolumeInformationW(queryRoot.c_str(), nullptr, 0, &serial, nullptr, nullptr, nullptr, 0);
     return serial;
 }
 

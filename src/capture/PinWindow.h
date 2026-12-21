@@ -165,11 +165,11 @@ public:
         return configured;
     }
 
-    /// 设置透明度 (0.0~1.0)
-    void setOpacity(float opacity);
+    /// 设置透明度 (0.0~1.0；fineMode=true 时 HUD 展示精细微调标识)
+    void setOpacity(float opacity, bool fineMode = false);
 
-    /// 设置缩放比例
-    void setScale(float scale);
+    /// 设置缩放比例 (fineMode=true 时 HUD 展示精细微调标识)
+    void setScale(float scale, bool fineMode = false);
 
     /// 旋转贴图（90, 180, 270 度）
     void rotate(int angleDeg);
@@ -616,7 +616,7 @@ private:
     bool hitTestOcrBlockAtClientPoint(int x, int y) const;
     void applyLayeredOpacity();  // 按 opacity × 穿透提示系数 应用分层透明度
     void handleMouseWheel(WPARAM wParam, LPARAM lParam);
-    void handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorPt);
+    void handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorPt, bool fineMode = false);
     void handleZoomStageMouseInterrupt(UINT msg, WPARAM wParam, POINT screenPt);
     void stopZoomAnimation(bool renderFinalSharpness = false, bool snapToTarget = false);
     void finishZoomAnimationAtScale(double finalScale, bool updateHudBadge);
@@ -653,6 +653,7 @@ private:
     float m_scale = 1.0f;
     bool m_zoomAnimating = false;
     bool m_zoomStageActive = false;
+    bool m_zoomFineMode = false;
     double m_zoomCurScale = 1.0;
     double m_zoomTargetScale = 1.0;
     double m_zoomCurLeft = 0.0;

@@ -19,7 +19,8 @@ pub use ledger::{
     unresolved_alert_entries, unresolved_error_count, unresolved_pending_count, LedgerReportParams,
 };
 pub use model::{
-    build_month_calendar, days_in_month, describe_due_date, describe_due_date_for_task,
+    build_month_calendar, compare_sidebar_top_key_desc, compute_between_position_key,
+    compute_position_key_before, days_in_month, describe_due_date, describe_due_date_for_task,
     extract_hashtags, format_recurrence_summary_zh, format_reminder_display,
     format_reminder_local_input, normalize_line_breaks, now_unix_ms, offset_iso_date,
     parse_reminder_local_dt, parse_reminder_unix_ms, shift_reminder_for_next_due,

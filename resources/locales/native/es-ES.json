@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Anotación no modal del pin. Usa la barra completa de captura; Enter para confirmar; Esc para cancelar.",
   "Pin Note": "Nota del pin",
   "Used automatically as export and drag filename": "Se usa automáticamente como nombre de archivo al guardar o arrastrar",
-  "Edit Note (F2)": "Editar nota (F2)"
+  "Edit Note (F2)": "Editar nota (F2)",
+  "Group Bar: Auto-Peek": "Barra de grupos: aparición automática",
+  "Hide Top Pin Group Bar": "Ocultar barra superior de grupos",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "Barra superior de grupos oculta. Puedes reactivarla en Configuración > Captura > Pines",
+  "Top pin group bar set to Auto-Peek": "Barra superior de grupos configurada en aparición automática",
+  "Top pin group bar set to Always Visible": "Barra superior de grupos configurada como siempre visible",
+  "Auto-Peek (Group Action / Top Edge)": "Aparición automática (Cambio de grupo / Borde superior)",
+  "Always Visible": "Siempre visible",
+  "Fine": "Fino"
 }

@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Niemodalna adnotacja przypięcia. Użyj pełnego paska narzędzi zrzutu; Enter potwierdza, Esc anuluje.",
   "Pin Note": "Notatka przypięcia",
   "Used automatically as export and drag filename": "Automatycznie używana jako nazwa pliku przy zapisie i przeciąganiu",
-  "Edit Note (F2)": "Edytuj notatkę (F2)"
+  "Edit Note (F2)": "Edytuj notatkę (F2)",
+  "Group Bar: Auto-Peek": "Pasek grup: na żądanie",
+  "Hide Top Pin Group Bar": "Ukryj górny pasek grup",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "Ukryto górny pasek grup. Włącz ponownie w Ustawienia > Zrzuty > Przypięcia",
+  "Top pin group bar set to Auto-Peek": "Górny pasek grup ustawiono na tryb na żądanie",
+  "Top pin group bar set to Always Visible": "Górny pasek grup ustawiono jako zawsze widoczny",
+  "Auto-Peek (Group Action / Top Edge)": "Na żądanie (Zmiana grupy / Górna krawędź)",
+  "Always Visible": "Zawsze widoczny",
+  "Fine": "Precyzyjnie"
 }

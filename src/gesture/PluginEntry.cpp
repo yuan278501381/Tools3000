@@ -304,8 +304,10 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
     const json storageSection = hotcorner_codec::buildStorageSectionJson(
         shared, monitors, enabled, autoBypassFullscreen, triggerDelay, showZoneIndicator, ignoreSharedEdges);
 
-    if (!tools3000::core::ConfigManager::instance().mergePatch(
-            {{"gesture", {{"hotCorners", storageSection}}}}, "/gesture/hotCorners")) {
+    // Issue #399: shared 与 monitors 属于动态键紧凑 Map（清空的热区/模态或回归 inherit 的显示器会省略对应键）；
+    // 必须使用整节原子替换 setJsonValue 而非 RFC 7396 mergePatch，避免已删除的默认配置在重启后幽灵复活。
+    if (!tools3000::core::ConfigManager::instance().set<nlohmann::json>(
+            "/gesture/hotCorners", storageSection)) {
         return {{"success", false}, {"error", "failed to persist hot-corner settings"}};
     }
 

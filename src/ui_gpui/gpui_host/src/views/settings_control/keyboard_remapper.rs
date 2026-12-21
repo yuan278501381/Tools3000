@@ -4,6 +4,15 @@
 
 use super::*;
 
+/// 规范化键盘映射「启动程序」的窗口激活策略（缺失或非法值默认 `activate_or_run`）
+pub(super) fn normalize_prog_run_mode(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim) {
+        Some("toggle_or_run") => "toggle_or_run",
+        Some("always_new") => "always_new",
+        _ => "activate_or_run",
+    }
+}
+
 /// 键盘映射目标类型中文徽章文案
 pub(super) fn remap_target_type_label(t: &str) -> String {
     match t {
@@ -1376,6 +1385,7 @@ impl SettingsAppView {
                                         this.rm_new_only_no_mod = false;
                                         this.rm_new_prog_hide = true;
                                         this.rm_new_prog_admin = false;
+                                        this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
                                         this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value("", window, cx));
                                         this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value("", window, cx));
                                         lbl_toggle.update(cx, |s, cx| s.set_value("", window, cx));
@@ -1884,128 +1894,171 @@ impl SettingsAppView {
                                         )
                                         .when_some(rm_builtin_picker_el, |c, el| c.child(el))
                                         .into_any_element(),
-                                    "program" => v_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .gap(px(8.0))
-                                        .child(
-                                            h_dir()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap(px(6.0))
-                                                .items_center()
-                                                .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_path_inp).cleanable(true)))
-                                                .child(
-                                                    std_button("rm-prog-browse", i18n::tr_zh_str("浏览..."), BTN_H_STANDARD)
-                                                        .flex_shrink_0()
-                                                        .outline()
-                                                        .icon(t3k_btn_icon("folder-open"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if !is_ipc_connected() {
-                                                                this.toast_text = Some((i18n::tr_zh_str("请从主程序启动以浏览选择可执行程序"), true));
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                            let q = this.pending_action_results.clone();
-                                                            let dirty = this.async_dirty.clone();
-                                                            call_rpc("settings", "keyboardRemapper.browseProgram", json!({}), move |v| {
-                                                                if let Ok(mut g) = q.lock() {
-                                                                    g.push(("rm_browse_program".to_string(), v));
+                                    "program" => {
+                                        let rm_prog_run_mode_now = normalize_prog_run_mode(
+                                            self.ui_strings.get("rm_new_prog_run_mode").map(String::as_str),
+                                        );
+                                        let rm_prog_run_modes: [(&'static str, String); 3] = [
+                                            ("activate_or_run", i18n::tr_zh_str("激活已有窗口或启动")),
+                                            ("toggle_or_run", i18n::tr_zh_str("显隐切换（已前台则最小化）")),
+                                            ("always_new", i18n::tr_zh_str("每次新建实例")),
+                                        ];
+                                        v_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap(px(8.0))
+                                            .child(
+                                                h_dir()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_path_inp).cleanable(true)))
+                                                    .child(
+                                                        std_button("rm-prog-browse", i18n::tr_zh_str("浏览..."), BTN_H_STANDARD)
+                                                            .flex_shrink_0()
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("folder-open"))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if !is_ipc_connected() {
+                                                                    this.toast_text = Some((i18n::tr_zh_str("请从主程序启动以浏览选择可执行程序"), true));
+                                                                    cx.notify();
+                                                                    return;
                                                                 }
-                                                                dirty.store(true, Ordering::Release);
-                                                            });
-                                                            this.notify_async_dirty();
-                                                        })),
-                                                )
-                                                .child(
-                                                    std_button("rm-prog-test", i18n::tr_zh_str("测试启动"), BTN_H_STANDARD)
-                                                        .flex_shrink_0()
-                                                        .outline()
-                                                        .icon(t3k_btn_icon("play"))
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            let path = ppath_test.read(cx).value().trim().to_string();
-                                                            if path.is_empty() {
-                                                                this.toast_text = Some((i18n::tr_zh_str("请先填写或浏览选择要启动的程序路径"), true));
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                            let args = pargs_test.read(cx).value().trim().to_string();
-                                                            let workdir = pdir_test.read(cx).value().trim().to_string();
-                                                            this.invoke_host_action(
-                                                                "keyboardRemapper.testLaunchProgram",
-                                                                json!({
-                                                                    "program": {
-                                                                        "path": path,
-                                                                        "args": args,
-                                                                        "workingDir": workdir,
-                                                                        "hideWindow": this.rm_new_prog_hide,
-                                                                        "runAsAdmin": this.rm_new_prog_admin,
+                                                                let q = this.pending_action_results.clone();
+                                                                let dirty = this.async_dirty.clone();
+                                                                call_rpc("settings", "keyboardRemapper.browseProgram", json!({}), move |v| {
+                                                                    if let Ok(mut g) = q.lock() {
+                                                                        g.push(("rm_browse_program".to_string(), v));
                                                                     }
-                                                                }),
-                                                                i18n::tr_zh_str("测试启动程序成功"),
-                                                                cx,
-                                                            );
+                                                                    dirty.store(true, Ordering::Release);
+                                                                });
+                                                                this.notify_async_dirty();
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        std_button("rm-prog-test", i18n::tr_zh_str("测试启动"), BTN_H_STANDARD)
+                                                            .flex_shrink_0()
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("play"))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                let path = ppath_test.read(cx).value().trim().to_string();
+                                                                if path.is_empty() {
+                                                                    this.toast_text = Some((i18n::tr_zh_str("请先填写或浏览选择要启动的程序路径"), true));
+                                                                    cx.notify();
+                                                                    return;
+                                                                }
+                                                                let args = pargs_test.read(cx).value().trim().to_string();
+                                                                let workdir = pdir_test.read(cx).value().trim().to_string();
+                                                                let run_mode = normalize_prog_run_mode(
+                                                                    this.ui_strings.get("rm_new_prog_run_mode").map(String::as_str),
+                                                                );
+                                                                this.invoke_host_action(
+                                                                    "keyboardRemapper.testLaunchProgram",
+                                                                    json!({
+                                                                        "program": {
+                                                                            "path": path,
+                                                                            "args": args,
+                                                                            "workingDir": workdir,
+                                                                            "hideWindow": this.rm_new_prog_hide,
+                                                                            "runAsAdmin": this.rm_new_prog_admin,
+                                                                            "runMode": run_mode,
+                                                                        }
+                                                                    }),
+                                                                    i18n::tr_zh_str("测试启动程序成功"),
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .when(is_narrow, |d| d.flex_col())
+                                                    .when(!is_narrow, |d| d.flex_row_dir())
+                                                    .gap(px(8.0))
+                                                    .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_args_inp).cleanable(true)))
+                                                    .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_dir_inp).cleanable(true))),
+                                            )
+                                            .child(
+                                                h_dir()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(
+                                                        div()
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_muted)
+                                                            .child(i18n::tr_zh_str("窗口激活策略：")),
+                                                    )
+                                                    .child(
+                                                        segmented_track(pal).flex_wrap().children(rm_prog_run_modes.iter().map(|(mid, mlbl)| {
+                                                            let next_m = (*mid).to_string();
+                                                            segmented_item(
+                                                                SharedString::from(format!("rm-prog-rmode-{mid}")),
+                                                                mlbl.clone(),
+                                                                rm_prog_run_mode_now == *mid,
+                                                                24.0,
+                                                                pal,
+                                                            )
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.ui_strings.insert("rm_new_prog_run_mode".into(), next_m.clone());
+                                                                cx.notify();
+                                                            }))
                                                         })),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .min_w_0()
-                                                .flex()
-                                                .when(is_narrow, |d| d.flex_col())
-                                                .when(!is_narrow, |d| d.flex_row_dir())
-                                                .gap(px(8.0))
-                                                .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_args_inp).cleanable(true)))
-                                                .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_dir_inp).cleanable(true))),
-                                        )
-                                        .child(
-                                            h_dir()
-                                                .gap(px(14.0))
-                                                .flex_wrap()
-                                                .items_center()
-                                                .child(
-                                                    h_dir()
-                                                        .gap(px(6.0))
-                                                        .items_center()
-                                                        .child(
-                                                            Switch::new("rm-prog-hide")
-                                                                .checked(self.rm_new_prog_hide)
-                                                                .on_change(cx.listener(|this, v, _, cx| {
-                                                                    this.rm_new_prog_hide = *v;
-                                                                    cx.notify();
-                                                                })),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_secondary)
-                                                                .child(i18n::tr_zh_str("静默隐藏命令行黑框窗口")),
-                                                        ),
-                                                )
-                                                .child(
-                                                    h_dir()
-                                                        .gap(px(6.0))
-                                                        .items_center()
-                                                        .child(
-                                                            Switch::new("rm-prog-admin")
-                                                                .checked(self.rm_new_prog_admin)
-                                                                .on_change(cx.listener(|this, v, _, cx| {
-                                                                    this.rm_new_prog_admin = *v;
-                                                                    cx.notify();
-                                                                })),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_secondary)
-                                                                .child(i18n::tr_zh_str("以管理员身份运行此程序")),
-                                                        ),
-                                                ),
-                                        )
-                                        .into_any_element(),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_dir()
+                                                    .gap(px(14.0))
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(6.0))
+                                                            .items_center()
+                                                            .child(
+                                                                Switch::new("rm-prog-hide")
+                                                                    .checked(self.rm_new_prog_hide)
+                                                                    .on_change(cx.listener(|this, v, _, cx| {
+                                                                        this.rm_new_prog_hide = *v;
+                                                                        cx.notify();
+                                                                    })),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_secondary)
+                                                                    .child(i18n::tr_zh_str("静默隐藏命令行黑框窗口")),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(6.0))
+                                                            .items_center()
+                                                            .child(
+                                                                Switch::new("rm-prog-admin")
+                                                                    .checked(self.rm_new_prog_admin)
+                                                                    .on_change(cx.listener(|this, v, _, cx| {
+                                                                        this.rm_new_prog_admin = *v;
+                                                                        cx.notify();
+                                                                    })),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_secondary)
+                                                                    .child(i18n::tr_zh_str("以管理员身份运行此程序")),
+                                                            ),
+                                                    ),
+                                            )
+                                            .into_any_element()
+                                    }
                                     "text" => v_flex()
                                         .w_full()
                                         .min_w_0()
@@ -2133,6 +2186,9 @@ impl SettingsAppView {
                                                         }
                                                         let pargs = pargs_save.read(cx).value().trim().to_string();
                                                         let pdir = pdir_save.read(cx).value().trim().to_string();
+                                                        let prun_mode = normalize_prog_run_mode(
+                                                            this.ui_strings.get("rm_new_prog_run_mode").map(String::as_str),
+                                                        );
                                                         let lbl = if raw_label.is_empty() { ppath.clone() } else { raw_label };
                                                         json!({
                                                             "trigger": trigger,
@@ -2144,6 +2200,7 @@ impl SettingsAppView {
                                                                 "workingDir": pdir,
                                                                 "hideWindow": this.rm_new_prog_hide,
                                                                 "runAsAdmin": this.rm_new_prog_admin,
+                                                                "runMode": prun_mode,
                                                             },
                                                             "label": lbl,
                                                             "enabled": true,
@@ -2238,6 +2295,7 @@ impl SettingsAppView {
 
                                                 this.rm_editing_rule_id = None;
                                                 this.ui_strings.remove("rm_editing_idx");
+                                                this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
                                                 this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value("", window, cx));
                                                 this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value("", window, cx));
                                                 lbl_save.update(cx, |s, cx| s.set_value("", window, cx));
@@ -2346,6 +2404,7 @@ impl SettingsAppView {
                                                 this.rm_new_only_no_mod = false;
                                                 this.rm_new_prog_hide = true;
                                                 this.rm_new_prog_admin = false;
+                                                this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
                                                 this.lazy_input(super::LazyInputSlot::RmFromKey)
                                                     .update(cx, |s, cx| s.set_value("", window, cx));
                                                 this.lazy_input(super::LazyInputSlot::RmToVal)
@@ -2379,6 +2438,7 @@ impl SettingsAppView {
                                                     this.rm_new_only_no_mod = true;
                                                     this.rm_new_prog_hide = true;
                                                     this.rm_new_prog_admin = false;
+                                                    this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
                                                     this.lazy_input(super::LazyInputSlot::RmFromKey)
                                                         .update(cx, |s, cx| s.set_value("Insert", window, cx));
                                                     this.lazy_input(super::LazyInputSlot::RmToVal)
@@ -2454,6 +2514,9 @@ impl SettingsAppView {
                                 let prog_dir = rule.pointer("/program/workingDir").and_then(Value::as_str).unwrap_or("").to_string();
                                 let prog_hide = rule.pointer("/program/hideWindow").and_then(Value::as_bool).unwrap_or(true);
                                 let prog_admin = rule.pointer("/program/runAsAdmin").and_then(Value::as_bool).unwrap_or(false);
+                                let prog_run_mode = normalize_prog_run_mode(
+                                    rule.pointer("/program/runMode").and_then(Value::as_str),
+                                );
                                 let only_no_mod = rule.get("onlyWithoutModifiers").and_then(Value::as_bool).unwrap_or(false);
                                 let label = rule.get("label").and_then(Value::as_str).unwrap_or("").trim().to_string();
                                 let enabled = rule.get("enabled").and_then(Value::as_bool).unwrap_or(true);
@@ -2517,6 +2580,16 @@ impl SettingsAppView {
                                                 .max_w(px(360.0))
                                                 .into_any_element()
                                             })
+                                            .when(ttype == "program" && prog_run_mode == "toggle_or_run", |r| {
+                                                r.child(micro_tag(
+                                                    i18n::t_or_str("", "显隐切换", "Toggle Window"),
+                                                    false,
+                                                    pal,
+                                                ))
+                                            })
+                                            .when(ttype == "program" && prog_run_mode == "always_new", |r| {
+                                                r.child(micro_tag(i18n::tr_zh_str("每次新建实例"), false, pal))
+                                            })
                                             .when(ttype == "program" && prog_hide, |r| r.child(micro_tag(i18n::tr_zh_str("无黑框"), false, pal)))
                                             .when(ttype == "program" && prog_admin, |r| r.child(micro_tag(i18n::tr_zh_str("管理员"), false, pal)))
                                             .when(show_label, |r| {
@@ -2574,6 +2647,7 @@ impl SettingsAppView {
                                                     this.rm_new_only_no_mod = only_no_mod;
                                                     this.rm_new_prog_hide = prog_hide;
                                                     this.rm_new_prog_admin = prog_admin;
+                                                    this.ui_strings.insert("rm_new_prog_run_mode".into(), prog_run_mode.into());
                                                     this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value(trig_ed.clone(), window, cx));
                                                     this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value(tval_ed.clone(), window, cx));
                                                     lbl_ed.update(cx, |s, cx| s.set_value(label_ed.clone(), window, cx));
@@ -2613,6 +2687,4 @@ impl SettingsAppView {
             )
             .into_any_element()
     }
-
-
 }

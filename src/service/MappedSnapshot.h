@@ -17,8 +17,10 @@
 #endif
 #include <windows.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,6 +38,7 @@ inline constexpr uint32_t kDbVersionV3 = 3u;
 inline constexpr uint64_t kSectionAlignment = 8ULL;
 inline constexpr uint32_t kMaxVolumesV3 = 64u;
 inline constexpr uint32_t kStoredFileRecordBytesV3 = 40u;
+inline constexpr uint64_t kVolumeFlagHasGuid = 1ULL << 0;
 
 inline constexpr uint64_t alignUp8(uint64_t value) noexcept {
     return (value + (kSectionAlignment - 1ULL)) & ~(kSectionAlignment - 1ULL);
@@ -81,11 +84,27 @@ struct alignas(8) DbVolumeDirectoryV3 {
     uint64_t widePoolOffset = 0;
     uint64_t volumeFlags = 0;
     uint64_t usnJournalId = 0;  // 复用原 reserved2 槽位持久化 NTFS UsnJournalID（旧快照为 0 保持兼容）
-    uint64_t reserved3[2] = {};
+    uint64_t reserved3[2] = {}; // 16 字节复用为 128-bit Volume GUID（volumeFlags & kVolumeFlagHasGuid 时有效）
 };
 static_assert(sizeof(DbVolumeDirectoryV3) == 128, "DbVolumeDirectoryV3 must remain 128 bytes");
 static_assert(offsetof(DbVolumeDirectoryV3, usnJournalId) == 104,
               "DbVolumeDirectoryV3::usnJournalId must occupy original reserved2 slot");
+static_assert(sizeof(DbVolumeDirectoryV3::reserved3) == 16,
+              "DbVolumeDirectoryV3::reserved3 must hold 128-bit Volume GUID");
+
+inline void setDirectoryVolumeGuid(DbVolumeDirectoryV3& dir, const std::array<uint8_t, 16>& guid) noexcept {
+    std::memcpy(dir.reserved3, guid.data(), 16);
+    dir.volumeFlags |= kVolumeFlagHasGuid;
+}
+
+inline bool readDirectoryVolumeGuid(const DbVolumeDirectoryV3& dir, std::array<uint8_t, 16>& outGuid) noexcept {
+    if ((dir.volumeFlags & kVolumeFlagHasGuid) == 0ULL) {
+        outGuid.fill(0);
+        return false;
+    }
+    std::memcpy(outGuid.data(), dir.reserved3, 16);
+    return true;
+}
 
 struct alignas(4) MappedPinyinEntry {
     uint32_t initialsOffset = 0;
@@ -111,6 +130,8 @@ struct MappedVolumeBaseline {
     char driveLetter = 0;
     uint32_t volumeSerial = 0;
     uint64_t lastUsn = 0;
+    std::array<uint8_t, 16> volumeGuidBytes{};
+    bool hasVolumeGuid = false;
 
     const StoredFileRecord* records = nullptr;
     uint32_t recordCount = 0;
@@ -145,6 +166,8 @@ struct MappedVolumeBaseline {
         driveLetter = 0;
         volumeSerial = 0;
         lastUsn = 0;
+        volumeGuidBytes.fill(0);
+        hasVolumeGuid = false;
         records = nullptr;
         recordCount = 0;
         hashSlots = nullptr;
@@ -203,6 +226,20 @@ public:
         return 0ULL;
     }
 
+    /// 按 128-bit Volume GUID 提取该卷持久化的 NTFS UsnJournalID（支持无盘符目录挂载卷）
+    uint64_t volumeUsnJournalIdByGuid(const std::array<uint8_t, 16>& guidBytes) const noexcept {
+        std::array<uint8_t, 16> dirGuid{};
+        for (const auto& dir : m_volumes) {
+            if (snapshot_v3::readDirectoryVolumeGuid(dir, dirGuid) && dirGuid == guidBytes) {
+                return dir.usnJournalId;
+            }
+        }
+        return 0ULL;
+    }
+
+    /// 按 128-bit Volume GUID 提取该卷的只读零拷贝基线视图（支持无盘符目录挂载卷）
+    bool getVolumeBaselineByGuid(const std::array<uint8_t, 16>& guidBytes, MappedVolumeBaseline& outView) const noexcept;
+
     /// 按盘符（大小写不敏感）提取该卷的只读零拷贝基线视图
     bool getVolumeBaseline(char driveLetter, MappedVolumeBaseline& outView) const noexcept;
 
@@ -222,7 +259,12 @@ private:
 };
 
 inline uint64_t MappedVolumeBaseline::usnJournalId() const noexcept {
-    return owner ? owner->volumeUsnJournalId(driveLetter) : 0ULL;
+    if (!owner) return 0ULL;
+    if (hasVolumeGuid) {
+        const uint64_t byGuid = owner->volumeUsnJournalIdByGuid(volumeGuidBytes);
+        if (byGuid != 0ULL) return byGuid;
+    }
+    return (driveLetter != 0) ? owner->volumeUsnJournalId(driveLetter) : 0ULL;
 }
 
 /// 判定快照记录的 UsnJournalID 与当前卷实时 UsnJournalID 是否发生重建不匹配（旧快照 0 保持兼容）

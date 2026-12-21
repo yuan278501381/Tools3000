@@ -45,12 +45,16 @@ struct SourceAppMetadata {
 inline constexpr int kMinClipboardMaxItems = 20;
 inline constexpr int kMaxClipboardMaxItems = 5000;
 inline constexpr int kDefaultClipboardMaxItems = 5000;
+inline constexpr int kDefaultClipboardTrashRetentionDays = 7;
+inline constexpr int kMaxClipboardTrashRetentionDays = 30;
+inline constexpr int kDefaultClipboardTrashMaxItems = 100;
 
 struct ClipboardSettings {
     bool enabled = true;
     std::string hotkey = "Alt+V";
     int maxItems = kDefaultClipboardMaxItems;
     int maxDays = 30;
+    int trashRetentionDays = kDefaultClipboardTrashRetentionDays;
     int maxImageMb = 16;
     bool autoPaste = true;
     bool plainTextByDefault = false;
@@ -157,6 +161,17 @@ public:
     uint32_t setNoteByContentHash(const std::string& contentHash, const std::string& noteUtf8);
     uint32_t clearHistory(bool keepPinned);
     nlohmann::json getStats() const;
+
+    /// 剪贴板回收站（软删除后悔药）查询、还原、彻底删除与撤销批次接口（实现于 ClipboardTrashBridge.cpp）
+    nlohmann::json queryTrash(const std::string& query = "", uint32_t offset = 0, uint32_t limit = 100) const;
+    std::string queryTrashRawJson(const std::string& query = "", uint32_t offset = 0, uint32_t limit = 100) const;
+    uint32_t restoreTrashItems(const std::vector<uint64_t>& ids);
+    uint32_t restoreAllTrash();
+    uint32_t purgeTrashItems(const std::vector<uint64_t>& ids);
+    uint32_t emptyTrash();
+    std::vector<uint64_t> deleteItemReturningTrashedIds(uint64_t id);
+    std::vector<uint64_t> deleteItemsReturningTrashedIds(const std::vector<uint64_t>& ids, bool skipPinned = false);
+    std::vector<uint64_t> clearHistoryReturningTrashedIds(bool keepPinned);
 
     /// 自定义收藏分组管理接口
     nlohmann::json listGroups() const;
@@ -369,6 +384,8 @@ private:
     static LRESULT CALLBACK listenerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     void ensureListenerRegistered(bool shouldListen);
     void registerNoteSyncListener();
+    void syncTrashSettingsOnLoad(ClipboardSettings& loaded) const;
+    void applyTrashPolicyFromSettings(int retentionDays) const;
     bool loadStoreOnCurrentThread(bool useBackgroundIo);
     void handleClipboardUpdateDebounced();
     void enqueueTask(PendingCaptureTask&& task);

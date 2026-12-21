@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" id="metaThemeColor" content="#090d16" />
   <title>Tools3000 — Open Public Stats &amp; Live Gateway Transparency</title>
-  <meta name="description" content="Real-time zero-PII aggregate statistics and open gateway status for Tools3000. Zero IP logs, zero device IDs, three physically decoupled low-entropy slots auditable by packet capture." />
+  <meta name="description" content="Real-time zero-PII aggregate statistics and open gateway status for Tools3000. Zero IP logs, zero device IDs, four physically decoupled low-entropy slots auditable by packet capture." />
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <style>
     :root {
@@ -956,7 +956,7 @@
     }
     .audit-slots {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 12px;
     }
     .audit-slot {
@@ -1135,7 +1135,7 @@
           </div>
           <h1 data-i18n="pageTitle">Open Public Stats &amp; Radical Transparency</h1>
           <p class="hero-sub" data-i18n="pageSub">
-            Every aggregate number Tools3000 collects is published right here in public — zero IP storage, zero device IDs, and three physically decoupled GET requests that anyone can verify with Wireshark.
+            Every aggregate number Tools3000 collects is published right here in public — zero IP storage, zero device IDs, and four physically decoupled GET requests that anyone can verify with Wireshark.
           </p>
         </div>
         <div class="status-meta">
@@ -1167,6 +1167,10 @@
         <a class="jump-pill" href="#environment" data-jump="environment">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M20 15h2"/></svg>
           <span data-i18n="navSecEnv">Hardware &amp; Env</span>
+        </a>
+        <a class="jump-pill" href="#preferences" data-jump="preferences">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <span data-i18n="navSecPref">Defaults &amp; Region</span>
         </a>
         <a class="jump-pill" href="#audit" data-jump="audit">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
@@ -1355,7 +1359,7 @@
           <div class="mod-grid" id="bdWmSubmodules"></div>
         </div>
         <div class="wm-panel" id="featureUsageSection">
-          <div class="bd-subhead"><span data-i18n="subFeatureUsage">Granular Sub-Feature Monthly Activity (6 Built-in Capabilities · Catalog Rev c&gt;=4)</span></div>
+          <div class="bd-subhead"><span data-i18n="subFeatureUsage">Granular Sub-Feature Monthly Activity (17 Built-in Capabilities · Catalog Rev c&gt;=4 / c&gt;=5)</span></div>
           <div class="card-sub num" id="featureUsageDenominatorSub">--</div>
           <div class="mod-grid" id="bdFeatureUsage"></div>
         </div>
@@ -1414,12 +1418,63 @@
         </article>
       </section>
 
+      <div class="section-head anchor-target" id="preferences">
+        <h2 data-i18n="secPref">Slot 4 · Core Default Preferences &amp; Coarse Region (72h+)</h2>
+        <span class="section-tag num" id="prefSampleTag">GET /v1/pref</span>
+      </div>
+
+      <section class="bd-grid" id="prefGrid">
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardPrefSearch">Search Home &amp; Background Memory Policy</h2></div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead"><span data-i18n="subPrefSh">Search Empty-State Home (sh)</span></div>
+            <div id="bdPrefSh"></div>
+          </div>
+          <div class="bd-subgroup bd-subgroup--sep">
+            <div class="bd-subhead"><span data-i18n="subPrefSm">Search Service Memory Policy (sm)</span></div>
+            <div id="bdPrefSm"></div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardPrefCaptureWinS">Capture Post-Action &amp; Win+S Takeover</h2></div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead"><span data-i18n="subPrefCp">Capture Post-Selection Action (cp)</span></div>
+            <div id="bdPrefCp"></div>
+          </div>
+          <div class="bd-subgroup bd-subgroup--sep">
+            <div class="bd-subhead"><span data-i18n="subPrefSw">System Win+S Shortcut Takeover (sw)</span></div>
+            <div id="bdPrefSw"></div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardPrefTranslate">Translation Engine Mode</h2></div>
+          <div class="card-sub num" id="prefTranslateSub" data-i18n="prefTranslateNote">Routing mode only — never transmits API keys, endpoints, or user text.</div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead"><span data-i18n="subPrefTm">Translation Engine Mode (tm)</span></div>
+            <div id="bdPrefTm"></div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2 data-i18n="cardPrefRegion">Windows Region Distribution (Top-20 + other)</h2>
+            <span class="bd-subhead-meta num" id="prefRegionTotalBadge"></span>
+          </div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead"><span data-i18n="subPrefRg">OS Region Coarse Buckets (rg · Zero IP)</span></div>
+            <div id="bdPrefRg"></div>
+          </div>
+        </article>
+      </section>
+
       <section class="card audit-card anchor-target" id="audit">
         <div class="card-head">
-          <h2 data-i18n="auditTitle">100% Verifiable Wire Protocol (Three Physically Decoupled Slots)</h2>
+          <h2 data-i18n="auditTitle">100% Verifiable Wire Protocol (Four Physically Decoupled Slots)</h2>
         </div>
         <p class="hero-sub" data-i18n="auditDesc">
-          Why can nobody build a device fingerprint from these numbers? Each slot strips cross-slot fields and the open-source Worker immediately splits every query into independent single-dimension integer counters before discarding the request. You can inspect your machine's exact live URLs or turn all counters off in 1 click inside Settings -&gt; System -&gt; General.
+          Why can nobody build a device fingerprint from these numbers? Each of the four slots strips cross-slot fields and the open-source Worker immediately splits every query into independent single-dimension integer counters before discarding the request. You can inspect your machine's exact live URLs or turn all counters off in 1 click inside Settings -&gt; System -&gt; General.
         </p>
         <div class="audit-slots">
           <div class="audit-slot">
@@ -1436,7 +1491,7 @@
           <div class="audit-slot">
             <div class="audit-slot-top">
               <div class="audit-slot-title" data-i18n="slot2Title">Slot 2 · Static Hardware (1x / Month)</div>
-              <div class="audit-slot-desc" data-i18n="slot2Desc">Strips version, OS, language &amp; modules; coarse buckets only.</div>
+              <div class="audit-slot-desc" data-i18n="slot2Desc">Strips version, OS, language, modules &amp; preferences; coarse buckets only.</div>
               <div class="audit-url" id="auditUrlSlot2"><span class="m">GET</span>https://api.tools3000.org/v1/env?s=mix&amp;m=2&amp;dpi=125_150&amp;ram=32&amp;th=dark&amp;adm=1</div>
             </div>
             <div class="audit-slot-actions">
@@ -1447,12 +1502,23 @@
           <div class="audit-slot">
             <div class="audit-slot-top">
               <div class="audit-slot-title" data-i18n="slot3Title">Slot 3 · Steady-State Modules (72h+, 1x / Month)</div>
-              <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version &amp; all hardware; never wakes Search Service or loads OCR models. Catalog rev c=4 (with optional cu=1 same-month delta) isolates new sub-module &amp; monthly-active sub-feature denominators.</div>
-              <div class="audit-url" id="auditUrlSlot3"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,td,te,use_cap,use_ocr,wm,wm_sz&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=4</div>
+              <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version, preferences &amp; all hardware; never wakes Search Service or loads OCR models. Catalog rev c=5 (with optional cu=1 same-month delta) isolates new sub-module &amp; 17 monthly-active sub-feature denominators.</div>
+              <div class="audit-url" id="auditUrlSlot3"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,td,te,use_cap,use_ocr,use_pin,use_sch_ft,wm,wm_sz&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=5</div>
             </div>
             <div class="audit-slot-actions">
               <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot3" data-copy-mode="url"></button>
               <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot3" data-copy-mode="curl"></button>
+            </div>
+          </div>
+          <div class="audit-slot">
+            <div class="audit-slot-top">
+              <div class="audit-slot-title" data-i18n="slot4Title">Slot 4 · Core Defaults &amp; Region (72h+, 1x / Month)</div>
+              <div class="audit-slot-desc" data-i18n="slot4Desc">Strips version, hardware &amp; modules; records only 5 core preference buckets plus coarse Windows Region (Top-20 + other), zero IP &amp; zero behavior logs.</div>
+              <div class="audit-url" id="auditUrlSlot4"><span class="m">GET</span>https://api.tools3000.org/v1/pref?sh=files&amp;cp=toolbar&amp;sw=0&amp;tm=free&amp;sm=trim&amp;rg=cn</div>
+            </div>
+            <div class="audit-slot-actions">
+              <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot4" data-copy-mode="url"></button>
+              <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot4" data-copy-mode="curl"></button>
             </div>
           </div>
         </div>
@@ -1507,7 +1573,19 @@
       'te', 'wm', 'cl', 'ql', 'rb', 'fl', 'pv', 'td',
     ];
     const WM_SUBMODULE_CODES = ['wm_sz', 'wm_ws', 'wm_qs', 'wm_top', 'wm_op', 'wm_drag', 'wm_fb', 'wm_mm'];
-    const FEATURE_USAGE_CODES = ['use_cap', 'use_rec', 'use_ocr', 'use_tr', 'use_pq', 'use_fm_3p', 'use_draw', 'use_wf'];
+    const FEATURE_USAGE_CODES = [
+      'use_cap', 'use_rec', 'use_ocr', 'use_tr', 'use_pq', 'use_fm_3p', 'use_draw', 'use_wf',
+      'use_pin', 'use_scroll', 'use_collage', 'use_sch_ft', 'use_sch_pin', 'use_hc',
+      'use_tr_win', 'use_cli_mcp', 'use_clp_trash',
+    ];
+    const FEATURE_USAGE_V5_SET = new Set([
+      'use_pin', 'use_scroll', 'use_collage', 'use_sch_ft', 'use_sch_pin', 'use_hc',
+      'use_tr_win', 'use_cli_mcp', 'use_clp_trash',
+    ]);
+    const PREF_REGION_BUCKETS = [
+      'cn', 'us', 'tw', 'hk', 'jp', 'kr', 'de', 'fr', 'gb', 'ru',
+      'br', 'es', 'it', 'pl', 'tr', 'vn', 'id', 'in', 'ca', 'au', 'other',
+    ];
 
     const ICONS = {
       arrowUp: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>',
@@ -1526,12 +1604,12 @@
       en: {
         navHome: 'Home', navCompare: 'Compare', navStats: 'Public Stats', navPrivacy: 'Privacy Policy', navWorkerSrc: 'Gateway Source',
         navSecOverview: 'Overview', navSecTrends: 'Activity Trends', navSecCore: 'Versions & Languages',
-        navSecModules: 'Module Adoption', navSecEnv: 'Hardware & Env', navSecAudit: 'Wire Protocol',
+        navSecModules: 'Module Adoption', navSecEnv: 'Hardware & Env', navSecPref: 'Defaults & Region', navSecAudit: 'Wire Protocol',
         statusChecking: 'Checking api.tools3000.org...',
         statusOnline: 'Gateway Online · Zero-PII Verified (5m Edge Cache)',
         statusDegraded: 'Public stats endpoint unavailable — retrying later',
         pageTitle: 'Open Public Stats & Radical Transparency',
-        pageSub: 'Every aggregate number Tools3000 collects is published right here in public — zero IP storage, zero device IDs, and three physically decoupled GET requests that anyone can verify with Wireshark.',
+        pageSub: 'Every aggregate number Tools3000 collects is published right here in public — zero IP storage, zero device IDs, and four physically decoupled GET requests that anyone can verify with Wireshark.',
         refreshBtn: 'Refresh',
         rawJsonBtn: 'Raw JSON Endpoint',
         workerCodeBtn: 'Inspect Worker Source',
@@ -1548,8 +1626,8 @@
         kpiActiveAvgFmt: 'Active-day avg: {avg}/day',
         kpiSampleCovFmt: '{pct}% of MAU',
         kpiRampNote: 'Early growth ramp-up period',
-        samplesSubFmt: 'Env: {env} · 72h Modules: {mod}',
-        earlySampleFmt: 'Early small sample (env={env}, 72h={mod} < 50; shares stabilize as adoption grows)',
+        samplesSubFmt: 'Env: {env} · 72h Mod: {mod} · Pref: {pref}',
+        earlySampleFmt: 'Early small sample (env={env}, 72h={mod}, pref={pref} < 50; shares stabilize as adoption grows)',
         trendDaily: '30-Day DAU Trend',
         trendMonthly: '12-Month MAU Trend',
         trendTabActive: 'Active Window',
@@ -1605,9 +1683,9 @@
         subWmModules: 'Window Manager Sub-Modules (8 Built-in Toggles · Catalog Rev c>=2)',
         wmSubDenomFmt: 'Eligible catalog-rev c>=2 steady-state denominator: {n} installs (counted only when Window Manager master switch is ON; zero cross-version dilution)',
         wmSubPendingMsg: 'Accumulating from v1.6.9+ (catalog rev c=2) once installs reach the 72h steady-state threshold — older installs are never mixed into this denominator.',
-        subFeatureUsage: 'Granular Sub-Feature Monthly Activity (6 Built-in Capabilities · Catalog Rev c>=4)',
-        featureUsageDenomFmt: 'Eligible catalog-rev c>=4 steady-state denominator: {n} installs (boolean monthly trigger only; zero counts, zero content, zero timestamps)',
-        featureUsagePendingMsg: 'Accumulating once installs on catalog rev c>=4 reach the 72h steady-state threshold — older installs are never mixed into this denominator.',
+        subFeatureUsage: 'Granular Sub-Feature Monthly Activity (17 Built-in Capabilities · Catalog Rev c>=4 / c>=5)',
+        featureUsageDenomFmt: 'Eligible steady-state denominators: c>=4 ({n4} installs) · c>=5 ({n5} installs) — each capability uses its own catalog denominator (boolean monthly trigger only; zero counts, zero content, zero timestamps)',
+        featureUsagePendingMsg: 'Accumulating once installs on catalog rev c>=4 / c>=5 reach the 72h steady-state threshold — older installs are never mixed into these denominators.',
         cardDiskIdx: 'Fixed Disk Topology & Local Search Index Scale',
         subDisk: 'Fixed Drives Only (DRIVE_FIXED · USB Excluded)',
         subIdx: 'Local Snapshot Index Size (Read-Only Header Peek)',
@@ -1620,14 +1698,35 @@
         cardThemeOcr: 'Appearance Theme & Offline OCR Backend',
         subTheme: 'UI Theme Preference',
         subOcr: 'Active Offline OCR Execution Backend',
-        auditTitle: '100% Verifiable Wire Protocol (Three Physically Decoupled Slots)',
-        auditDesc: 'Why can nobody build a device fingerprint from these numbers? Each slot strips cross-slot fields and the open-source Worker immediately splits every query into independent single-dimension integer counters before discarding the request. You can inspect your machine\'s exact live URLs or turn all counters off in 1 click inside Settings -> System -> General.',
+        secPref: 'Slot 4 · Core Default Preferences & Coarse Region (72h+)',
+        cardPrefSearch: 'Search Home & Background Memory Policy',
+        subPrefSh: 'Search Empty-State Home (sh)',
+        subPrefSm: 'Search Service Memory Policy (sm)',
+        cardPrefCaptureWinS: 'Capture Post-Action & Win+S Takeover',
+        subPrefCp: 'Capture Post-Selection Action (cp)',
+        subPrefSw: 'System Win+S Shortcut Takeover (sw)',
+        cardPrefTranslate: 'Translation Engine Mode',
+        prefTranslateNote: 'Routing mode only — never transmits API keys, endpoints, or user text.',
+        subPrefTm: 'Translation Engine Mode (tm)',
+        cardPrefRegion: 'Windows Region Distribution (Top-20 + other)',
+        subPrefRg: 'OS Region Coarse Buckets (rg · Zero IP)',
+        prefPendingMsg: 'Accumulating from Slot 4 (/v1/pref) once installs reach the 72h steady-state threshold.',
+        prefRegionPendingBadge: 'Slot 4 Ready · 72h+',
+        prefRegionPendingTitle: '21 Coarse Windows Region Buckets Ready (Zero IP)',
+        prefRegionPendingDesc: 'Mapped strictly from local Windows regional settings into Top-20 ISO codes plus other (never inferred from IP geolocation). Accumulates once installs reach the 72h steady-state threshold.',
+        prefRegionPreviewLabel: 'Allowed Coarse Region Codes (Top-20 + other)',
+        prefRegionOthersRowFmt: 'Other {n} region buckets',
+        expandAllRegionFmt: 'Show all {n} regions',
+        auditTitle: '100% Verifiable Wire Protocol (Four Physically Decoupled Slots)',
+        auditDesc: 'Why can nobody build a device fingerprint from these numbers? Each of the four slots strips cross-slot fields and the open-source Worker immediately splits every query into independent single-dimension integer counters before discarding the request. You can inspect your machine\'s exact live URLs or turn all counters off in 1 click inside Settings -> System -> General.',
         slot1Title: 'Slot 1 · Update Check & Version',
         slot1Desc: 'Local UTC day/week/month flags prevent double counting without any device ID; same-day upgrades refresh live version via stateless vu=1&pv=... net migration (DAU unchanged).',
         slot2Title: 'Slot 2 · Static Hardware (1x / Month)',
-        slot2Desc: 'Strips version, OS, language & modules; coarse buckets only.',
+        slot2Desc: 'Strips version, OS, language, modules & preferences; coarse buckets only.',
         slot3Title: 'Slot 3 · Steady-State Modules (72h+, 1x / Month)',
-        slot3Desc: 'Strips version & all hardware; never wakes Search Service or loads OCR models. Catalog rev c=4 (with optional cu=1 same-month delta) isolates new sub-module & monthly-active sub-feature denominators.',
+        slot3Desc: 'Strips version, preferences & all hardware; never wakes Search Service or loads OCR models. Catalog rev c=5 (with optional cu=1 same-month delta) isolates new sub-module & 17 monthly-active sub-feature denominators.',
+        slot4Title: 'Slot 4 · Core Defaults & Region (72h+, 1x / Month)',
+        slot4Desc: 'Strips version, hardware & modules; records only 5 core preference buckets plus coarse Windows Region (Top-20 + other), zero IP & zero behavior logs.',
         copyUrlBtn: 'Copy URL',
         copyCurlBtn: 'Copy curl',
         copyEndpointBtn: 'Copy Stats URL',
@@ -1650,6 +1749,11 @@
             use_ocr: 'OCR Text Recognition (use_ocr)', use_tr: 'In-Place & Capture Translate (use_tr)',
             use_pq: 'Clipboard Paste Queue (use_pq)', use_fm_3p: '3rd-Party File Manager Integration (use_fm_3p)',
             use_draw: 'Screen Drawing & Annotation (use_draw)', use_wf: 'Workflows & Super Panel (use_wf)',
+            use_pin: 'Desktop Pin (F3) (use_pin)', use_scroll: 'Scrolling & 2D Pan Capture (use_scroll)',
+            use_collage: 'Collage Workbench (use_collage)', use_sch_ft: 'Full-Text Content Search (use_sch_ft)',
+            use_sch_pin: 'Search Quick-Launch Pins (use_sch_pin)', use_hc: 'Hot Corners & Edges (use_hc)',
+            use_tr_win: 'Standalone Multi-Engine Translator (use_tr_win)', use_cli_mcp: 'External CLI & AI MCP Pipe (use_cli_mcp)',
+            use_clp_trash: 'Clipboard Trash Restore (use_clp_trash)',
           },
           lang: {
             zh: 'Simplified Chinese (zh)', 'zh-tw': 'Traditional Chinese (zh-tw)',
@@ -1676,17 +1780,30 @@
           adm: { '1': 'Elevated Admin (1)', '0': 'Standard User (0)' },
           ocr: { winml_gpu: 'WinML DirectML GPU', winml_cpu: 'WinML CPU SIMD', opencv: 'OpenCV DNN Fallback', none: 'Unused / Not Installed' },
           idx: { off: 'Off / Unindexed (off)', lt500k: '< 500K Records', '500k_2m': '500K - 2M Records', gt2m: '> 2M Records' },
+          prefSh: { files: 'File Search View (files)', launcher: 'Quick Launcher View (launcher)' },
+          prefCp: { toolbar: 'Annotation Toolbar (toolbar)', pin: 'Pin to Desktop (pin)', copy: 'Copy to Clipboard (copy)' },
+          prefSw: { '1': 'Win+S Takeover Enabled (1)', '0': 'Keep Windows Default (0)' },
+          prefTm: { free: 'Built-in Free Public Engines (free)', byok: 'Custom API Key BYOK (byok)', local: 'Local Offline Ollama (local)' },
+          prefSm: { full: 'Full Resident Index (full)', trim: 'Idle Auto-Trim Working Set (trim)', stop: 'Idle Auto-Stop Service (stop)' },
+          prefRg: {
+            cn: 'Mainland China (cn)', us: 'United States (us)', tw: 'Taiwan (tw)', hk: 'Hong Kong (hk)',
+            jp: 'Japan (jp)', kr: 'South Korea (kr)', de: 'Germany (de)', fr: 'France (fr)',
+            gb: 'United Kingdom (gb)', ru: 'Russia (ru)', br: 'Brazil (br)', es: 'Spain (es)',
+            it: 'Italy (it)', pl: 'Poland (pl)', tr: 'Turkey (tr)', vn: 'Vietnam (vn)',
+            id: 'Indonesia (id)', in: 'India (in)', ca: 'Canada (ca)', au: 'Australia (au)',
+            other: 'Other Regions (other)',
+          },
         },
       },
       zh: {
         navHome: '首页', navCompare: '同类对比', navStats: '公开统计', navPrivacy: '隐私原则', navWorkerSrc: '网关源码',
         navSecOverview: '概览', navSecTrends: '活跃趋势', navSecCore: '版本与语言',
-        navSecModules: '模块采用率', navSecEnv: '硬件环境', navSecAudit: '抓包协议验证',
+        navSecModules: '模块采用率', navSecEnv: '硬件环境', navSecPref: '默认偏好与地区', navSecAudit: '抓包协议验证',
         statusChecking: '正在连接 api.tools3000.org...',
         statusOnline: '边缘网关运行正常 · 零隐私已验证（5 分钟边缘缓存）',
         statusDegraded: '公开统计接口暂不可达 — 请稍后重试',
         pageTitle: '公开透明聚合统计与实时状态',
-        pageSub: 'Tools3000 统计到的每一项聚合数字都在此向全体用户公开展示 —— 零 IP 存储、零设备 ID，三条物理脱钩的极简 GET 请求支持随时抓包验证。',
+        pageSub: 'Tools3000 统计到的每一项聚合数字都在此向全体用户公开展示 —— 零 IP 存储、零设备 ID，四条物理脱钩的极简 GET 请求支持随时抓包验证。',
         refreshBtn: '立即刷新',
         rawJsonBtn: '查看原始 JSON',
         workerCodeBtn: '审计网关源码',
@@ -1703,8 +1820,8 @@
         kpiActiveAvgFmt: '有效活跃日均: {avg} 台/天',
         kpiSampleCovFmt: '占本月 MAU {pct}%',
         kpiRampNote: '上线初期爬坡阶段',
-        samplesSubFmt: '环境样本: {env} · 满 72h 模块样本: {mod}',
-        earlySampleFmt: '早期小样本参考 (环境 {env} / 满 72h {mod}，满 50 台后趋于稳定)',
+        samplesSubFmt: '环境: {env} · 72h 模块: {mod} · 偏好: {pref}',
+        earlySampleFmt: '早期小样本参考 (环境 {env} / 72h 模块 {mod} / 偏好 {pref}，满 50 台后趋于稳定)',
         trendDaily: '近 30 天 DAU 趋势',
         trendMonthly: '近 12 个月 MAU 趋势',
         trendTabActive: '活跃期聚焦',
@@ -1760,9 +1877,9 @@
         subWmModules: '窗口管理套件细分子模块（8 项内置开关 · 目录修订 c>=2）',
         wmSubDenomFmt: '有效稳态基数 (目录修订 c>=2，满 72h): {n} 台设备 · 仅在窗口管理总开关开启时计入，绝不被旧版本样本稀释',
         wmSubPendingMsg: '自 v1.6.9+（目录修订 c=2）设备满 72h 稳态后自动开始累积；旧版设备不会混入该分母，确保比例严谨准确。',
-        subFeatureUsage: '细粒度子功能真实月活分布（6 项内置能力 · 目录修订 c>=4）',
-        featureUsageDenomFmt: '有效稳态基数 (目录修订 c>=4，满 72h): {n} 台设备 · 仅记录当月是否真实触发过（零次数、零路径、零内容、零时间戳）',
-        featureUsagePendingMsg: '自目录修订 c>=4 设备满 72h 稳态后自动开始累积；旧版设备不会混入该分母，确保比例严谨准确。',
+        subFeatureUsage: '细粒度子功能真实月活分布（17 项内置能力 · 目录修订 c>=4 / c>=5）',
+        featureUsageDenomFmt: '有效稳态基数 (满 72h): c>=4 ({n4} 台) · c>=5 ({n5} 台) · 各项按对应目录修订基数独立计算，仅记录当月是否真实触发过（零次数、零路径、零内容、零时间戳）',
+        featureUsagePendingMsg: '自目录修订 c>=4 / c>=5 设备满 72h 稳态后自动开始累积；旧版设备不会混入对应分母，确保比例严谨准确。',
         cardDiskIdx: '固定磁盘介质与本地搜索索引规模',
         subDisk: '本机固定盘拓扑（仅 DRIVE_FIXED · 排除 U 盘与移动盘）',
         subIdx: '本地索引快照条数规模（只读文件头 · 绝不唤醒服务）',
@@ -1775,14 +1892,35 @@
         cardThemeOcr: '外观主题与离线 OCR 推理后端',
         subTheme: '界面主题偏好',
         subOcr: '离线 OCR 实际运行后端',
-        auditTitle: '100% 可抓包验证：三槽物理脱钩完整明文协议',
-        auditDesc: '为什么这些数字不可能拼出任何单机指纹？因为三个槽位互相剥离了交叉字段，且开源 Cloudflare Worker 收到后当场拆散为独立的单维整数计数并丢弃原报文。你也可以在软件「设置 -> 系统总控 -> 通用设置」里随时查看本机实时明文或一键彻底关闭。',
+        secPref: '槽 4 · 核心默认偏好与 Windows 区域粗桶（满 72h 稳态）',
+        cardPrefSearch: '搜索启动页与后台内存策略',
+        subPrefSh: '搜索空态默认启动页 (sh)',
+        subPrefSm: '搜索后台服务内存策略 (sm)',
+        cardPrefCaptureWinS: '截图框选后默认动作与 Win+S 接管',
+        subPrefCp: '截图框选后默认动作 (cp)',
+        subPrefSw: '接管系统 Win+S 快捷键 (sw)',
+        cardPrefTranslate: '翻译引擎路由模式',
+        prefTranslateNote: '仅统计路由模式，绝不采集任何 API 密钥、接口地址或翻译内容。',
+        subPrefTm: '翻译引擎模式 (tm)',
+        cardPrefRegion: 'Windows 区域 Top-20 粗桶分布',
+        subPrefRg: '系统国家/地区粗桶（rg · 零 IP 地理定位）',
+        prefPendingMsg: '自 Slot 4 (/v1/pref) 上线且设备安装满 72h 稳态后自动开始累积。',
+        prefRegionPendingBadge: '槽 4 已就绪 · 满 72h',
+        prefRegionPendingTitle: '21 个 Windows 系统区域粗桶已就绪（零 IP）',
+        prefRegionPendingDesc: '仅从本机 Windows 区域设置映射到 Top-20 白名单与 other，绝不通过 IP 地理定位推断；设备安装满 72h 稳态后每月最多采样 1 次。',
+        prefRegionPreviewLabel: '允许的粗粒度地区白名单（Top-20 + other）',
+        prefRegionOthersRowFmt: '其余 {n} 个地区粗桶',
+        expandAllRegionFmt: '展开全部 {n} 个地区',
+        auditTitle: '100% 可抓包验证：四槽物理脱钩完整明文协议',
+        auditDesc: '为什么这些数字不可能拼出任何单机指纹？因为四个槽位互相剥离了交叉字段，且开源 Cloudflare Worker 收到后当场拆散为独立的单维整数计数并丢弃原报文。你也可以在软件「设置 -> 系统总控 -> 通用设置」里随时查看本机实时明文或一键彻底关闭。',
         slot1Title: '槽 1 · 更新检查与活跃计数',
         slot1Desc: '由本机 UTC 日/周/月去重标记防止重复计数，零设备 ID；同日升级可通过 vu=1&pv=... 无状态净迁移实时刷新今日版本（不增 DAU）。',
         slot2Title: '槽 2 · 静态硬件粗桶（每月 1 次）',
-        slot2Desc: '彻底剥离版本、系统、语言与模块列表，仅留 6 项粗档位。',
+        slot2Desc: '彻底剥离版本、系统、语言、模块列表与偏好开关，仅留 6 项粗档位。',
         slot3Title: '槽 3 · 稳态模块与引擎（满 72h 后每月 1 次）',
-        slot3Desc: '彻底剥离版本与所有硬件信息；绝不唤醒搜索服务或加载 OCR 模型。目录修订 c=4（支持同月 cu=1 增量补报）确保新增子模块与细粒度子功能月活分母零稀释。',
+        slot3Desc: '彻底剥离版本、偏好与所有硬件信息；绝不唤醒搜索服务或加载 OCR 模型。目录修订 c=5（支持同月 cu=1 增量补报）确保新增子模块与 17 项细粒度子功能月活分母零稀释。',
+        slot4Title: '槽 4 · 核心默认偏好与地区粗桶（满 72h 后每月 1 次）',
+        slot4Desc: '彻底剥离版本、硬件与模块列表；仅采集 5 项核心默认偏好与 Top-20 粗粒度系统区域（+ other），零 IP、零行为日志。',
         copyUrlBtn: '复制 URL',
         copyCurlBtn: '复制 curl',
         copyEndpointBtn: '复制统计 URL',
@@ -1806,6 +1944,11 @@
             use_ocr: 'OCR 文字识别 (use_ocr)', use_tr: '划词与截屏原位翻译 (use_tr)',
             use_pq: '剪贴板粘贴队列 (use_pq)', use_fm_3p: '第三方文件管理器适配 (use_fm_3p)',
             use_draw: '屏幕实时画图与标注 (use_draw)', use_wf: '动作流与超级面板 (use_wf)',
+            use_pin: '桌面贴图 (F3) (use_pin)', use_scroll: '长截图与全向拼接 (use_scroll)',
+            use_collage: '多图拼图工作台 (use_collage)', use_sch_ft: '正文全文检索 (content:) (use_sch_ft)',
+            use_sch_pin: '搜索快捷启动固定项 (use_sch_pin)', use_hc: '屏幕触发角与贴边 (use_hc)',
+            use_tr_win: '独立多引擎翻译工作台 (use_tr_win)', use_cli_mcp: '外部 CLI 与 AI MCP 管道 (use_cli_mcp)',
+            use_clp_trash: '剪贴板回收站还原 (use_clp_trash)',
           },
           lang: {
             zh: '简体中文 (zh)', 'zh-tw': '繁體中文 (zh-tw)',
@@ -1832,6 +1975,19 @@
           adm: { '1': '管理员提权运行 (1)', '0': '标准用户权限 (0)' },
           ocr: { winml_gpu: 'WinML DirectML GPU', winml_cpu: 'WinML CPU SIMD', opencv: 'OpenCV DNN 回退', none: '未启用或尚未运行' },
           idx: { off: '未开启或未建索引 (off)', lt500k: '< 50 万条记录', '500k_2m': '50 万 ~ 200 万条', gt2m: '> 200 万条记录' },
+          prefSh: { files: '文件搜索视图 (files)', launcher: '快捷启动页 (launcher)' },
+          prefCp: { toolbar: '展开标注工具栏 (toolbar)', pin: '直接贴图到桌面 (pin)', copy: '直接复制到剪贴板 (copy)' },
+          prefSw: { '1': '接管系统 Win+S (1)', '0': '保留系统默认 Win+S (0)' },
+          prefTm: { free: '内置免费公共引擎 (free)', byok: '自定义 API 密钥 BYOK (byok)', local: '本地离线 Ollama (local)' },
+          prefSm: { full: '全量常驻极速响应 (full)', trim: '闲置自动收缩工作集 (trim)', stop: '闲置自动停服释放 (stop)' },
+          prefRg: {
+            cn: '中国大陆 (cn)', us: '美国 (us)', tw: '中国台湾 (tw)', hk: '中国香港 (hk)',
+            jp: '日本 (jp)', kr: '韩国 (kr)', de: '德国 (de)', fr: '法国 (fr)',
+            gb: '英国 (gb)', ru: '俄罗斯 (ru)', br: '巴西 (br)', es: '西班牙 (es)',
+            it: '意大利 (it)', pl: '波兰 (pl)', tr: '土耳其 (tr)', vn: '越南 (vn)',
+            id: '印度尼西亚 (id)', in: '印度 (in)', ca: '加拿大 (ca)', au: '澳大利亚 (au)',
+            other: '其他国家/地区 (other)',
+          },
         },
       },
     };
@@ -1894,6 +2050,12 @@
           ...(pack.labels || {}),
           lang: { ...I18N.en.labels.lang, ...((pack.labels && pack.labels.lang) || {}) },
           mod: { ...I18N.en.labels.mod, ...((pack.labels && pack.labels.mod) || {}) },
+          prefSh: { ...I18N.en.labels.prefSh, ...((pack.labels && pack.labels.prefSh) || {}) },
+          prefCp: { ...I18N.en.labels.prefCp, ...((pack.labels && pack.labels.prefCp) || {}) },
+          prefSw: { ...I18N.en.labels.prefSw, ...((pack.labels && pack.labels.prefSw) || {}) },
+          prefTm: { ...I18N.en.labels.prefTm, ...((pack.labels && pack.labels.prefTm) || {}) },
+          prefSm: { ...I18N.en.labels.prefSm, ...((pack.labels && pack.labels.prefSm) || {}) },
+          prefRg: { ...I18N.en.labels.prefRg, ...((pack.labels && pack.labels.prefRg) || {}) },
         },
       };
     }
@@ -1942,7 +2104,7 @@
     let dailyTrendScope = 'auto'; // 'auto' | 'active' | 'full'
     let moduleSortMode = 'rate'; // 'rate' | 'catalog'
     let detectedLatestSemVer = FALLBACK_LATEST_VERSION;
-    const expandedPanels = { version: false, uiLang: false, osLang: false };
+    const expandedPanels = { version: false, uiLang: false, osLang: false, prefRegion: false };
     const copyResetTimers = new WeakMap();
 
     function esc(str) {
@@ -2022,7 +2184,10 @@
         return `${API_BASE}/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1`;
       }
       if (slotKey === 'slot3') {
-        return `${API_BASE}/v1/mod?f=cap,clp,sch,td,te,use_cap,use_ocr,wm,wm_sz&ocr=winml_gpu&idx=500k_2m&c=4`;
+        return `${API_BASE}/v1/mod?f=cap,clp,sch,td,te,use_cap,use_ocr,use_pin,use_sch_ft,wm,wm_sz&ocr=winml_gpu&idx=500k_2m&c=5`;
+      }
+      if (slotKey === 'slot4') {
+        return `${API_BASE}/v1/pref?sh=files&cp=toolbar&sw=0&tm=free&sm=trim&rg=cn`;
       }
       return `${API_BASE}/v1/public-stats`;
     }
@@ -2800,12 +2965,19 @@
       const sortRows = (rows, fallbackDenom, catalogOrder) => {
         const mapped = rows.map((it) => {
           const count = Number(it.count) || 0;
-          const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom;
+          const denom = it.hasExplicitDenom
+            ? Math.max(0, Number(it.eligibleSamples) || 0)
+            : ((Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom);
           const rate = denom > 0 ? Math.min(100, (count / denom) * 100) : 0;
           return { ...it, count, denom, rate };
         });
         // Precompute adoption rank for Top 3 badges regardless of display sort mode
-        const byRate = [...mapped].sort((a, b) => b.rate - a.rate || b.count - a.count || a.label.localeCompare(b.label));
+        const byRate = [...mapped].sort((a, b) => {
+          const aHasDenom = a.denom > 0 ? 1 : 0;
+          const bHasDenom = b.denom > 0 ? 1 : 0;
+          if (aHasDenom !== bHasDenom) return bHasDenom - aHasDenom;
+          return b.rate - a.rate || b.count - a.count || a.label.localeCompare(b.label);
+        });
         const rankMap = new Map();
         byRate.forEach((it, i) => {
           if (i < 3 && it.count > 0) rankMap.set(it.label, i + 1);
@@ -2887,21 +3059,126 @@
           : [];
         const targetUsageCodes = usageCodes.length > 0 ? usageCodes : FEATURE_USAGE_CODES;
         const usageCountMap = new Map(list.map((it) => [it.label, Number(it.count) || 0]));
-        const usageEligible = targetUsageCodes.reduce((mx, code) => {
-          const v = Number(moduleMeta && moduleMeta[code] && moduleMeta[code].eligibleSamples) || 0;
-          return Math.max(mx, v);
+        const usageV4Eligible = targetUsageCodes.reduce((mx, code) => {
+          const meta = moduleMeta && moduleMeta[code];
+          const since = Number(meta && meta.since) || (FEATURE_USAGE_V5_SET.has(code) ? 5 : 4);
+          if (since >= 5) return mx;
+          return Math.max(mx, Number(meta && meta.eligibleSamples) || 0);
         }, 0);
-        usageDenomEl.textContent = fmtTemplate(dict.featureUsageDenomFmt, { n: fmtNum(usageEligible) });
+        const usageV5Eligible = targetUsageCodes.reduce((mx, code) => {
+          const meta = moduleMeta && moduleMeta[code];
+          const since = Number(meta && meta.since) || (FEATURE_USAGE_V5_SET.has(code) ? 5 : 4);
+          if (since < 5) return mx;
+          return Math.max(mx, Number(meta && meta.eligibleSamples) || 0);
+        }, 0);
+        const usageEligible = Math.max(usageV4Eligible, usageV5Eligible);
+        usageDenomEl.textContent = fmtTemplate(dict.featureUsageDenomFmt, {
+          n: fmtNum(usageEligible),
+          n4: fmtNum(usageV4Eligible),
+          n5: fmtNum(usageV5Eligible),
+        });
         if (usageEligible <= 0) {
           usageEl.innerHTML = `<p class="empty-msg">${esc(dict.featureUsagePendingMsg)}</p>`;
         } else {
-          const usageRaw = targetUsageCodes.map((code) => ({
-            label: code,
-            count: usageCountMap.get(code) || 0,
-            eligibleSamples: usageEligible,
-          }));
+          const usageRaw = targetUsageCodes.map((code) => {
+            const meta = moduleMeta && moduleMeta[code];
+            const since = Number(meta && meta.since) || (FEATURE_USAGE_V5_SET.has(code) ? 5 : 4);
+            const hasMetaDenom = meta && Number.isFinite(Number(meta.eligibleSamples));
+            const itemDenom = hasMetaDenom
+              ? Number(meta.eligibleSamples)
+              : (since >= 5 ? usageV5Eligible : usageV4Eligible);
+            return {
+              label: code,
+              count: usageCountMap.get(code) || 0,
+              eligibleSamples: itemDenom,
+              hasExplicitDenom: true,
+            };
+          });
           const sortedUsage = sortRows(usageRaw, usageEligible, FEATURE_USAGE_CODES);
           usageEl.innerHTML = renderRows(sortedUsage, false);
+        }
+      }
+    }
+
+    function formatRegionLabel(code) {
+      const normalized = String(code || '').toLowerCase();
+      const map = (getDict().labels && getDict().labels.prefRg) || {};
+      if (map[normalized]) return map[normalized];
+      return normalized;
+    }
+
+    function formatShortRegionName(code) {
+      const full = formatRegionLabel(code);
+      return full.replace(/\s*\([^)]+\)\s*$/, '').trim() || code;
+    }
+
+    function renderPrefRegionPendingPanel(containerEl) {
+      const dict = getDict();
+      const chips = PREF_REGION_BUCKETS.map((code) => {
+        const shortName = formatShortRegionName(code);
+        const isOther = code === 'other';
+        return `<span class="bucket-chip ${isOther ? '' : 'bucket-chip--supported'}"><span>${esc(shortName)}</span><span class="bucket-chip__code">${esc(code)}</span></span>`;
+      }).join('');
+      containerEl.innerHTML = `<div class="pending-panel">
+        <div class="pending-panel__head">
+          <span class="pending-panel__title">${esc(dict.prefRegionPendingTitle)}</span>
+          <span class="micro-badge micro-badge--accent">${ICONS.clock}<span>${esc(dict.prefRegionPendingBadge)}</span></span>
+        </div>
+        <p class="pending-panel__desc">${esc(dict.prefRegionPendingDesc)}</p>
+        <div class="bucket-preview-group">
+          <div class="bucket-preview-label">${esc(dict.prefRegionPreviewLabel)}</div>
+          <div class="bucket-chip-list">${chips}</div>
+        </div>
+      </div>`;
+    }
+
+    function renderPrefSection(data) {
+      const dict = getDict();
+      const cur = data.currentBuckets || {};
+      const ins = data.insights || {};
+      const pref = ins.pref || {};
+      const prefN = Number(pref.sample ?? ins.prefSamplesThisMonth) || 0;
+
+      const tagEl = document.getElementById('prefSampleTag');
+      if (tagEl) {
+        tagEl.textContent = `GET /v1/pref · ${cur.month || ''} (n=${fmtNum(prefN)})`;
+      }
+
+      const renderPrefOrPending = (containerId, items, labelMap) => {
+        const list = (Array.isArray(items) ? items : []).filter((it) => (Number(it.count) || 0) > 0);
+        if (list.length === 0) {
+          const el = document.getElementById(containerId);
+          if (el) el.innerHTML = `<p class="empty-msg">${esc(dict.prefPendingMsg)}</p>`;
+          return;
+        }
+        renderBreakdown(containerId, list, labelMap);
+      };
+
+      renderPrefOrPending('bdPrefSh', pref.searchHome, dict.labels.prefSh);
+      renderPrefOrPending('bdPrefSm', pref.searchMem, dict.labels.prefSm);
+      renderPrefOrPending('bdPrefCp', pref.capturePost, dict.labels.prefCp);
+      renderPrefOrPending('bdPrefSw', pref.takeoverWinS, dict.labels.prefSw);
+      renderPrefOrPending('bdPrefTm', pref.translateMode, dict.labels.prefTm);
+
+      const rgList = (Array.isArray(pref.region) ? pref.region : []).filter((it) => (Number(it.count) || 0) > 0);
+      const rgTotal = rgList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+      const rgBadge = document.getElementById('prefRegionTotalBadge');
+      if (rgBadge) {
+        rgBadge.textContent = rgTotal > 0 ? `n=${fmtNum(rgTotal)}` : '';
+      }
+      const rgEl = document.getElementById('bdPrefRg');
+      if (rgEl) {
+        if (rgList.length === 0 || rgTotal === 0) {
+          renderPrefRegionPendingPanel(rgEl);
+        } else {
+          renderBreakdown('bdPrefRg', rgList, formatRegionLabel, {
+            shortSegLabel: formatShortRegionName,
+            maxCollapsed: TOP_LANG_LIMIT,
+            panelKey: 'prefRegion',
+            othersLabelFmt: dict.prefRegionOthersRowFmt,
+            expandLabelFmt: dict.expandAllRegionFmt,
+            onToggle: () => renderPrefSection(data),
+          });
         }
       }
     }
@@ -2976,11 +3253,13 @@
 
       const envN = Number(ins.envSamplesThisMonth) || 0;
       const modN = Number(ins.modSamplesThisMonth) || 0;
-      const samplePeak = Math.max(envN, modN);
+      const prefN = Number((ins.pref && ins.pref.sample) ?? ins.prefSamplesThisMonth) || 0;
+      const samplePeak = Math.max(envN, modN, prefN);
       document.getElementById('kpiSamplesVal').textContent = fmtNum(samplePeak);
       document.getElementById('kpiSamplesSub').textContent = fmtTemplate(dict.samplesSubFmt, {
         env: fmtNum(envN),
         mod: fmtNum(modN),
+        pref: fmtNum(prefN),
       });
       const sampleCovEl = document.getElementById('kpiSamplesCov');
       if (sampleCovEl) {
@@ -2999,9 +3278,10 @@
       const earlyHintEl = document.getElementById('earlySampleHint');
       if (earlyHintEl) {
         const isSmallSample = (envN > 0 && envN < EARLY_SMALL_SAMPLE_THRESHOLD) ||
-                              (modN > 0 && modN < EARLY_SMALL_SAMPLE_THRESHOLD);
+                              (modN > 0 && modN < EARLY_SMALL_SAMPLE_THRESHOLD) ||
+                              (prefN > 0 && prefN < EARLY_SMALL_SAMPLE_THRESHOLD);
         earlyHintEl.textContent = isSmallSample
-          ? fmtTemplate(dict.earlySampleFmt, { env: fmtNum(envN), mod: fmtNum(modN) })
+          ? fmtTemplate(dict.earlySampleFmt, { env: fmtNum(envN), mod: fmtNum(modN), pref: fmtNum(prefN) })
           : '';
         earlyHintEl.classList.toggle('is-visible', isSmallSample);
       }
@@ -3041,6 +3321,8 @@
       renderBreakdown('bdAdm', ins.admin, dict.labels.adm);
       renderBreakdown('bdTheme', ins.theme, dict.labels.theme);
       renderBreakdown('bdOcr', ins.ocr, dict.labels.ocr);
+
+      renderPrefSection(data);
     }
 
     async function loadStats() {

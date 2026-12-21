@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "Немодальная разметка закреплённого снимка. Используйте полную панель инструментов; Enter — подтвердить, Esc — отмена.",
   "Pin Note": "Заметка снимка",
   "Used automatically as export and drag filename": "Автоматически используется как имя файла при сохранении и перетаскивании",
-  "Edit Note (F2)": "Изменить заметку (F2)"
+  "Edit Note (F2)": "Изменить заметку (F2)",
+  "Group Bar: Auto-Peek": "Панель групп: по запросу",
+  "Hide Top Pin Group Bar": "Скрыть верхнюю панель групп",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "Верхняя панель групп скрыта. Включить снова можно в Настройки > Скриншоты > Закрепление",
+  "Top pin group bar set to Auto-Peek": "Для верхней панели групп включён режим «По запросу»",
+  "Top pin group bar set to Always Visible": "Для верхней панели групп включён режим «Всегда поверх»",
+  "Auto-Peek (Group Action / Top Edge)": "По запросу (смена группы / верхний край)",
+  "Always Visible": "Всегда поверх окон",
+  "Fine": "Точно"
 }

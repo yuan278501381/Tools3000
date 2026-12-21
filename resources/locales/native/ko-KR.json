@@ -1773,5 +1773,13 @@
   "Modeless pin annotation. Use full capture toolbar to annotate; Enter to confirm; Esc to cancel.": "비모달 핀 주석입니다. 전체 캡처 도구 모음으로 주석을 달고 Enter로 확인하거나 Esc로 취소하세요.",
   "Pin Note": "핀 메모",
   "Used automatically as export and drag filename": "저장 및 드래그 내보내기 파일 이름으로 자동 사용",
-  "Edit Note (F2)": "메모 편집 (F2)"
+  "Edit Note (F2)": "메모 편집 (F2)",
+  "Group Bar: Auto-Peek": "그룹 바: 필요 시 표시",
+  "Hide Top Pin Group Bar": "상단 핀 그룹 바 숨기기",
+  "Top pin group bar hidden. Re-enable anytime in Settings > Capture > Pin": "상단 핀 그룹 바가 숨겨졌습니다. 설정 > 캡처 > 핀에서 언제든 다시 켤 수 있습니다",
+  "Top pin group bar set to Auto-Peek": "상단 핀 그룹 바를 필요 시 표시로 전환했습니다",
+  "Top pin group bar set to Always Visible": "상단 핀 그룹 바를 항상 표시로 전환했습니다",
+  "Auto-Peek (Group Action / Top Edge)": "필요 시 표시 (그룹 변경 / 상단 가장자리)",
+  "Always Visible": "항상 위에 표시",
+  "Fine": "미세"
 }

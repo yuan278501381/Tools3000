@@ -1,6 +1,7 @@
 #include "core/plugin/IPlugin.h"
 #include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/i18n/UiI18n.h"
 #include "core/i18n/RegionPreferences.h"
@@ -15,6 +16,7 @@
 #include "search/EverythingIpcBridge.h"
 #include "search/InstalledAppIndex.h"
 #include "search/SearchInteractionHandlers.h"
+#include "search/SearchHotkeySettingsSync.h"
 #include "search/SearchPinnedItems.h"
 #include "search/SearchExclusionConfig.h"
 #include "search/SearchPropertyExtractor.h"
@@ -25,6 +27,7 @@
 #include "common/search_protocol/PipeEndpoint.h"
 #include "service/SearchHistoryProtocol.h"
 #include "common/search_protocol/SearchRequestLimits.h"
+#include "common/VolumeMountPolicy.h"
 #include <windows.h>
 #include <sddl.h>
 #include <shellapi.h>
@@ -999,27 +1002,48 @@ std::vector<std::string> readPortableAppDirsFromConfig() {
 }
 
 nlohmann::json normalizeDriveLettersJson(const nlohmann::json& raw) {
-    std::array<bool, 26> seen{};
-    auto addTok = [&seen](std::string_view tok) {
-        while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.front()))) tok.remove_prefix(1);
-        while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) tok.remove_suffix(1);
-        if (tok.empty() || !std::isalpha(static_cast<unsigned char>(tok.front()))) return;
-        if (tok.size() >= 2 && tok[1] != ':' && tok[1] != '\\' && tok[1] != '/') return;
-        seen[static_cast<size_t>(std::toupper(static_cast<unsigned char>(tok.front())) - 'A')] = true;
+    namespace vm = tools3000::common::volume_mount;
+    std::array<bool, 26> seenLetters{};
+    std::vector<std::string> mountKeys;
+    std::unordered_set<std::string> seenMounts;
+    auto addTok = [&](std::string_view tok) {
+        const auto norm = vm::normalizeExcludeVolumeToken(tok);
+        if (!norm.has_value() || norm->empty()) return;
+        if (vm::isDriveLetterVolumeKey(*norm)) {
+            seenLetters[static_cast<size_t>((*norm)[0] - 'A')] = true;
+        } else if (seenMounts.insert(*norm).second) {
+            mountKeys.push_back(*norm);
+        }
     };
     if (raw.is_string()) {
         const std::string_view sv = raw.get_ref<const std::string&>();
         for (size_t pos = 0; pos < sv.size();) {
-            const size_t sep = sv.find_first_of(",; \t\r\n", pos);
-            addTok(sep == std::string_view::npos ? sv.substr(pos) : sv.substr(pos, sep - pos));
+            const size_t sep = sv.find_first_of(",;\r\n", pos);
+            const std::string_view seg = sep == std::string_view::npos ? sv.substr(pos) : sv.substr(pos, sep - pos);
+            if (vm::normalizeExcludeVolumeToken(seg).has_value()) {
+                addTok(seg);
+            } else {
+                for (size_t sp = 0; sp < seg.size();) {
+                    const size_t ws = seg.find_first_of(" \t", sp);
+                    addTok(ws == std::string_view::npos ? seg.substr(sp) : seg.substr(sp, ws - sp));
+                    if (ws == std::string_view::npos) break;
+                    sp = ws + 1;
+                }
+            }
             if (sep == std::string_view::npos) break;
             pos = sep + 1;
         }
     } else if (raw.is_array()) {
-        for (const auto& item : raw) if (item.is_string()) addTok(item.get_ref<const std::string&>());
+        for (const auto& item : raw) {
+            if (item.is_string()) addTok(item.get_ref<const std::string&>());
+        }
     }
+    std::sort(mountKeys.begin(), mountKeys.end());
     nlohmann::json out = nlohmann::json::array();
-    for (size_t i = 0; i < 26u; ++i) if (seen[i]) out.push_back(std::string(1, static_cast<char>('A' + i)));
+    for (size_t i = 0; i < 26u; ++i) {
+        if (seenLetters[i]) out.push_back(std::string(1, static_cast<char>('A' + i)));
+    }
+    for (auto& mk : mountKeys) out.push_back(std::move(mk));
     return out;
 }
 nlohmann::json readIndexExcludeDrivesFromConfig() {
@@ -1917,6 +1941,9 @@ public:
             const uint64_t reqCursor = normalized.contains("cursor") && normalized["cursor"].is_number_unsigned()
                 ? normalized["cursor"].get<uint64_t>()
                 : 0u;
+            if (isContentSearch && !query.empty() && reqCursor == 0) {
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_sch_ft");
+            }
 
             // 辅助函数：将本地离线应用 / 系统命令 / 浏览器书签与可选服务端文件结果按 3 档策略融合。
             // 既用于服务就绪时的首页融合，也用于在服务刚唤醒 (initializing/starting) 时 0ms 秒出本地应用，
@@ -2373,17 +2400,39 @@ public:
         });
 
         mb.registerHandler("search.getDrives", [](const nlohmann::json&) -> nlohmann::json {
+            namespace vm = tools3000::common::volume_mount;
             auto drives = tools3000::core::WinUtils::getSystemDrives();
             nlohmann::json arr = nlohmann::json::array();
             for (const auto& d : drives) {
+                const char up = vm::toUpperAsciiDrive(d.letter);
+                const std::string letterStr = up ? std::string(1, up) : std::string(1, d.letter);
                 arr.push_back({
-                    {"letter", std::string(1, d.letter)},
+                    {"letter", letterStr},
                     {"path", tools3000::core::WinUtils::wstringToUtf8(d.path)},
+                    {"volumeKey", letterStr},
+                    {"hostDriveLetter", letterStr},
+                    {"isMountPoint", false},
                     {"volumeLabel", tools3000::core::WinUtils::wstringToUtf8(d.volumeLabel)},
                     {"fileSystem", tools3000::core::WinUtils::wstringToUtf8(d.fileSystem)},
                     {"type", tools3000::core::WinUtils::wstringToUtf8(d.typeStr)},
                     {"totalBytes", d.totalBytes},
                     {"freeBytes", d.freeBytes}
+                });
+            }
+            for (const auto& m : vm::enumerateMountPointFixedVolumes(/*populateStats=*/true)) {
+                arr.push_back({
+                    {"letter", ""},
+                    {"path", vm::wideToUtf8(m.mountRoot)},
+                    {"displayPath", vm::wideToUtf8(vm::formatMountDisplayPath(m.mountRoot))},
+                    {"volumeKey", m.volumeKey},
+                    {"volumeGuid", vm::wideToUtf8(m.volumeGuid)},
+                    {"hostDriveLetter", m.hostDriveLetter ? std::string(1, m.hostDriveLetter) : std::string()},
+                    {"isMountPoint", true},
+                    {"volumeLabel", vm::wideToUtf8(m.volumeLabel)},
+                    {"fileSystem", vm::wideToUtf8(m.fileSystem)},
+                    {"type", "Local Disk"},
+                    {"totalBytes", m.totalBytes},
+                    {"freeBytes", m.freeBytes}
                 });
             }
             return arr;
@@ -2627,6 +2676,7 @@ public:
             auto& cfg = tools3000::core::ConfigManager::instance();
             std::string hotkey = cfg.get<std::string>("/hotkeys/Toggle Search", "Alt+Space");
             std::string folderHotkey = cfg.get<std::string>("/hotkeys/Search In Current Folder", "");
+            bool takeoverWinS = cfg.get<bool>("/search/takeoverWinS", false);
             const std::string rawPreviewShortcut = cfg.get<std::string>(
                 "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut);
             const bool previewShortcutCustomized = cfg.get<bool>("/search/previewShortcutCustomized", false);
@@ -2780,6 +2830,7 @@ public:
                 {"portableAppDirs", portableAppDirs},
                 {"hotkey", hotkey},
                 {"folderHotkey", folderHotkey},
+                {"takeoverWinS", takeoverWinS},
                 {"previewShortcut", previewShortcut},
                 {"previewShortcutCustomized", previewShortcutCustomized},
                 {"maxResults", maxResults},
@@ -2839,163 +2890,13 @@ public:
             bool hasIndexExcludeDrivesUpdate = false;
             bool hasMemoryPolicyUpdate = false;
             bool hasPortableDirsUpdate = false;
-            bool hasPreviewShortcutUpdate = false;
-            std::string updatedPreviewShortcut;
             std::string updatedEnabledDrives;
             std::vector<std::string> updatedPortableDirs;
 
-            auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
-            const bool hasHotkeyUpdate = params.contains("hotkey") && params["hotkey"].is_string();
-            const bool hasFolderHotkeyUpdate = params.contains("folderHotkey") && params["folderHotkey"].is_string();
-            const bool hasPreviewShortcutField = params.contains("previewShortcut");
-
-            // 1. 严格前置校验热键与预览快捷键（非法/系统保留/冲突时直接拒绝，绝不静默写盘持久化）
-            std::optional<tools3000::core::HotkeyDef> parsedSearchHk;
-            std::optional<tools3000::core::HotkeyDef> parsedFolderHk;
-            const std::string rawSearchHk = hasHotkeyUpdate ? params["hotkey"].get<std::string>() : std::string{};
-            const std::string rawFolderHk = hasFolderHotkeyUpdate ? params["folderHotkey"].get<std::string>() : std::string{};
-
-            auto validateSearchHotkey = [&](const std::string& raw,
-                                            const std::string& regName,
-                                            const char* fieldName,
-                                            std::optional<tools3000::core::HotkeyDef>& outParsed) -> std::optional<nlohmann::json> {
-                if (raw.empty()) {
-                    outParsed = tools3000::core::HotkeyDef{};
-                    return std::nullopt;
-                }
-                const auto parsed = tools3000::core::HotkeyDef::fromString(raw);
-                if (!parsed || !parsed->isSafe()) {
-                    return nlohmann::json{
-                        {"success", false},
-                        {"error", "invalid hotkey"},
-                        {"conflictType", "unsafe"},
-                        {"field", fieldName},
-                        {"hotkey", raw}
-                    };
-                }
-                if (tools3000::core::HotkeyManager::classifySafety(*parsed) ==
-                    tools3000::core::HotkeySafetyLevel::HardBlocked) {
-                    return nlohmann::json{
-                        {"success", false},
-                        {"error", "system_reserved_hotkey"},
-                        {"safetyLevel", "hard_blocked"},
-                        {"conflictType", "unsafe"},
-                        {"field", fieldName},
-                        {"hotkey", raw}
-                    };
-                }
-                const auto conflict = hotkeyMgr.checkConflict(*parsed, regName);
-                if (conflict.hasConflict) {
-                    return nlohmann::json{
-                        {"success", false},
-                        {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
-                        {"conflictType", conflict.conflictType},
-                        {"conflictWith", conflict.conflictWith},
-                        {"field", fieldName},
-                        {"hotkey", parsed->toString()}
-                    };
-                }
-                outParsed = *parsed;
-                return std::nullopt;
-            };
-
-            if (hasHotkeyUpdate) {
-                if (auto err = validateSearchHotkey(rawSearchHk, "Toggle Search", "hotkey", parsedSearchHk)) {
-                    return *err;
-                }
-            }
-            if (hasFolderHotkeyUpdate) {
-                if (auto err = validateSearchHotkey(rawFolderHk, "Search In Current Folder", "folderHotkey", parsedFolderHk)) {
-                    return *err;
-                }
-            }
-            if (hasHotkeyUpdate && hasFolderHotkeyUpdate &&
-                parsedSearchHk.has_value() && parsedFolderHk.has_value() &&
-                !parsedSearchHk->isEmpty() && *parsedSearchHk == *parsedFolderHk) {
-                return {
-                    {"success", false},
-                    {"error", "hotkey conflict between Toggle Search and Search In Current Folder"},
-                    {"conflictType", "internal"},
-                    {"conflictWith", "Toggle Search"}
-                };
-            }
-
-            if (hasPreviewShortcutField) {
-                const auto activeSearchHk = (hasHotkeyUpdate && parsedSearchHk.has_value())
-                    ? std::optional<tools3000::core::HotkeyDef>(*parsedSearchHk)
-                    : hotkeyMgr.getHotkeyDef("Toggle Search");
-                if (const auto err = tools3000::core::HotkeyConflictValidator::validateSearchPreviewShortcut(
-                        params["previewShortcut"], activeSearchHk, updatedPreviewShortcut)) {
-                    return *err;
-                }
-                searchPatch["previewShortcut"] = updatedPreviewShortcut;
-                searchPatch["previewShortcutCustomized"] = true;
-                hasPreviewShortcutUpdate = true;
-            }
-
-            // 2. 原子重绑热键：仅当 rebindHotkey 真实成功时才落盘持久化，失败回滚且直接返回错误
-            const auto prevSearchHk = hotkeyMgr.getHotkeyDef("Toggle Search");
-            bool searchHkChanged = false;
-            if (hasHotkeyUpdate) {
-                if (!patch.contains("hotkeys") || !patch["hotkeys"].is_object()) {
-                    patch["hotkeys"] = nlohmann::json::object();
-                }
-                if (parsedSearchHk->isEmpty()) {
-                    if (!hotkeyMgr.clearHotkey("Toggle Search")) {
-                        return {{"success", false}, {"error", "failed to clear Toggle Search hotkey"}};
-                    }
-                    patch["hotkeys"]["Toggle Search"] = "";
-                    searchHkChanged = true;
-                } else {
-                    if (!hotkeyMgr.rebindHotkey("Toggle Search", *parsedSearchHk)) {
-                        const auto conflict = hotkeyMgr.checkConflict(*parsedSearchHk, "Toggle Search");
-                        return {
-                            {"success", false},
-                            {"error", conflict.conflictWith.empty() ? std::string("failed to rebind Toggle Search hotkey") : conflict.conflictWith},
-                            {"conflictType", conflict.conflictType},
-                            {"conflictWith", conflict.conflictWith},
-                            {"field", "hotkey"}
-                        };
-                    }
-                    patch["hotkeys"]["Toggle Search"] = parsedSearchHk->toString();
-                    searchHkChanged = true;
-                }
-            }
-            if (hasFolderHotkeyUpdate) {
-                if (!patch.contains("hotkeys") || !patch["hotkeys"].is_object()) {
-                    patch["hotkeys"] = nlohmann::json::object();
-                }
-                bool folderOk = false;
-                if (parsedFolderHk->isEmpty()) {
-                    folderOk = hotkeyMgr.clearHotkey("Search In Current Folder");
-                    if (folderOk) {
-                        patch["hotkeys"]["Search In Current Folder"] = "";
-                    }
-                } else {
-                    folderOk = hotkeyMgr.rebindHotkey("Search In Current Folder", *parsedFolderHk);
-                    if (folderOk) {
-                        patch["hotkeys"]["Search In Current Folder"] = parsedFolderHk->toString();
-                    }
-                }
-                if (!folderOk) {
-                    if (searchHkChanged && prevSearchHk.has_value()) {
-                        if (prevSearchHk->isEmpty()) {
-                            (void)hotkeyMgr.clearHotkey("Toggle Search");
-                        } else {
-                            (void)hotkeyMgr.rebindHotkey("Toggle Search", *prevSearchHk);
-                        }
-                    }
-                    const auto conflict = parsedFolderHk->isEmpty()
-                        ? tools3000::core::HotkeyConflictInfo{}
-                        : hotkeyMgr.checkConflict(*parsedFolderHk, "Search In Current Folder");
-                    return {
-                        {"success", false},
-                        {"error", conflict.conflictWith.empty() ? std::string("failed to rebind Search In Current Folder hotkey") : conflict.conflictWith},
-                        {"conflictType", conflict.conflictType},
-                        {"conflictWith", conflict.conflictWith},
-                        {"field", "folderHotkey"}
-                    };
-                }
+            // 1-2. 原子校验与重绑搜索域热键、Takeover Win+S 独立接管开关与预览快捷键（失败全量回滚）
+            tools3000::search::SearchHotkeySettingsTransaction hotkeyTx;
+            if (const auto err = hotkeyTx.validateAndApply(params, cfg, patch, searchPatch)) {
+                return *err;
             }
             if (params.contains("maxResults") && params["maxResults"].is_number()) {
                 const int mr = params["maxResults"].get<int>();
@@ -3243,7 +3144,11 @@ public:
             }
             bool hasEverythingIpcUpdate = false;
             if (params.contains("externalApiEnabled") && params["externalApiEnabled"].is_boolean()) {
-                searchPatch["externalApiEnabled"] = params["externalApiEnabled"].get<bool>();
+                const bool extEnabled = params["externalApiEnabled"].get<bool>();
+                searchPatch["externalApiEnabled"] = extEnabled;
+                if (extEnabled) {
+                    tools3000::core::StatsManager::instance().recordFeatureUsage("use_cli_mcp");
+                }
             }
             if (params.contains("everythingIpcCompat") && params["everythingIpcCompat"].is_boolean()) {
                 searchPatch["everythingIpcCompat"] = params["everythingIpcCompat"].get<bool>();
@@ -3370,7 +3275,8 @@ public:
             if (!searchPatch.empty()) {
                 patch["search"] = std::move(searchPatch);
             }
-            if (!patch.empty() && !cfg.mergePatch(patch)) {
+            if (!patch.empty() && !cfg.mergePatch(patch, "/search")) {
+                hotkeyTx.rollback();
                 return {{"success", false}, {"error", "failed to persist search settings"}};
             }
 
@@ -3424,8 +3330,8 @@ public:
             if (hasEverythingIpcUpdate) {
                 syncEverythingIpcBridgeFromConfig();
             }
-            if (hasPreviewShortcutUpdate) {
-                syncSearchPreviewShortcutToHook(updatedPreviewShortcut);
+            if (hotkeyTx.hasPreviewShortcutUpdate) {
+                syncSearchPreviewShortcutToHook(hotkeyTx.updatedPreviewShortcut);
             }
             if (!patch.empty()) {
                 nlohmann::json eventPayload = nlohmann::json::object();
@@ -3440,11 +3346,15 @@ public:
                         eventPayload["folderHotkey"] = patch["hotkeys"]["Search In Current Folder"];
                     }
                 }
-                if (hasPreviewShortcutUpdate) {
-                    eventPayload["previewShortcut"] = updatedPreviewShortcut;
+                if (hotkeyTx.hasPreviewShortcutUpdate) {
+                    eventPayload["previewShortcut"] = hotkeyTx.updatedPreviewShortcut;
                 }
                 tools3000::core::MessageBridge::instance().pushEvent(
                     "search:settingsChanged", std::move(eventPayload));
+            }
+            if (hotkeyTx.anyHotkeyChanged()) {
+                tools3000::core::MessageBridge::instance().pushEvent(
+                    "hotkeys:changed", {{"source", "search"}});
             }
 
             return {{"success", true}};
@@ -3458,7 +3368,7 @@ public:
                       : (params.contains("drives") ? params["drives"] : nlohmann::json::array())))
                 : nlohmann::json::array();
             const nlohmann::json clean = normalizeDriveLettersJson(raw);
-            if (!tools3000::core::ConfigManager::instance().mergePatch({{"search", {{"indexExcludeDrives", clean}}}})) {
+            if (!tools3000::core::ConfigManager::instance().mergePatch({{"search", {{"indexExcludeDrives", clean}}}}, "/search")) {
                 return {{"success", false}, {"error", "failed to persist indexExcludeDrives"}};
             }
             const bool synced = pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);

@@ -60,6 +60,7 @@ extern "C" {
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
+#include "capture/PinZoomPolicy.h"
 #include "capture/CaptureHudRimStyle.h"
 #include "capture/CaptureHudPalette.h"
 #include "ocr/OcrResultStyle.h"

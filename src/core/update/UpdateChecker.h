@@ -59,7 +59,9 @@ struct EnvInsightSnapshot {
 };
 
 /// 槽 3（/v1/mod）内置模块目录修订号单一事实源（随新增模块/子模块/子功能递增，供服务端分母精准统计零稀释）
-inline constexpr int kBuiltinModuleCatalogRev = 4;
+inline constexpr int kBuiltinModuleCatalogRev = 5;
+
+struct PrefInsightSnapshot;
 
 /// 更新包下载源并发探测结果（用于双源竞速选源与单元测试）
 struct DownloadSourceProbe {
@@ -194,6 +196,9 @@ public:
         const ModInsightSnapshot& mod,
         bool allowAnonymousPing,
         bool catalogUpgradeOnly = false);
+    static std::string buildGatewayPrefRequest(
+        const PrefInsightSnapshot& pref,
+        bool allowAnonymousPing);
     /// 检测当前进程是否处于自动化测试、E2E 沙盒或 CI 环境（用于抑制自动外联与匿名计数污染）
     static bool isAutomatedTestEnvironment() noexcept;
     /// 自动检查更新冷却策略单一事实源：
@@ -264,6 +269,20 @@ public:
         std::string_view expectedSha256Hex,
         bool requireAuthenticodeForExe,
         std::string& outFailReason);
+    /// 新版单调信任棘轮校验（支持 Ed25519 发布清单签名 + 公信 CA 防降级 + 确定性熔断判定）
+    static bool verifyDownloadedAssetWithPolicy(
+        const std::filesystem::path& filePath,
+        std::string_view assetName,
+        std::string_view expectedSha256Hex,
+        bool requireSignature,
+        bool ed25519SigPresent,
+        bool ed25519SigValid,
+        std::string_view ed25519FailReason,
+        std::string& outFailReason,
+        std::string& outDetail,
+        bool& outTerminalFailure,
+        std::string* outTrustMode = nullptr,
+        const std::filesystem::path& referenceHostPath = {});
     static std::string parseReleaseTagFromRedirectLocation(std::string_view location);
     static std::string parseLatestVersionFromScoopManifest(std::string_view manifestJson);
     static std::string buildStandardReleaseAssetName(std::string_view version, bool portableMode, bool arm64);
@@ -306,6 +325,10 @@ private:
         int progress = 0;
         std::string downloadedFilePath;
         std::string error;
+        std::string verificationDetail;
+        bool manualUpgradeRecommended = false;
+        std::string blockedLatestVersion;
+        std::string blockedLatestReleaseUrl;
     };
 
     UpdateChecker() = default;
@@ -335,6 +358,10 @@ private:
     int m_autoDownloadFailures = 0;
     int64_t m_nextAutoDownloadRetryUnix = 0;
     std::string m_downloadRetryVersion;
+    std::string m_terminalFailVersion;
+    std::string m_terminalFailSha256;
+    std::string m_terminalFailError;
+    std::string m_terminalFailDetail;
     std::atomic<bool> m_busy{false};
     std::atomic<bool> m_downloading{false};
     std::atomic<bool> m_launchingInstaller{false};

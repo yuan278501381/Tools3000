@@ -414,6 +414,7 @@ set(UI_OBJECT_SOURCES
     src/keyboard_remapper/KeyboardRemapper.cpp
     src/clipboard/ClipboardManager.cpp
     src/clipboard/ClipboardNoteSync.cpp
+    src/clipboard/ClipboardTrashBridge.cpp
     src/clipboard/ClipboardNativeDrag.cpp
     src/clipboard/PasteQueueEngine.cpp
     src/ui/PasteQueueOverlay.cpp

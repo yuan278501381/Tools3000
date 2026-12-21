@@ -12,6 +12,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 #include "ui/KeyboardPipeline.h"
 
@@ -123,6 +124,7 @@ void CollageEditorWindow::openWithImages(std::vector<cv::Mat> images, CollageLay
     ShowWindow(m_hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(m_hwnd);
     invalidate();
+    core::StatsManager::instance().recordFeatureUsage("use_collage");
     LOG_INFO("[CollageEditor] Opened workbench with {} tiles (mode={})",
              m_tiles.size(), static_cast<int>(m_opts.mode));
 }
