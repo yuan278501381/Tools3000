@@ -63,14 +63,19 @@ struct WorkflowDefinition {
     bool builtinPreset = false;
     /// 输入源: "selected_text" | "selected_files" | "clipboard" | "region_capture" | "smart_auto"
     std::string inputSource = "selected_text";
-    /// 有序处理步骤列表: "trim_text" | "clean_newlines" | "normalize_spaces" |
-    /// "to_uppercase" | "to_lowercase" | "to_camel_case" | "to_snake_case" |
-    /// "to_pascal_case" | "to_kebab_case" | "to_constant_case" |
-    /// "url_encode" | "url_decode" | "base64_encode" | "base64_decode" |
-    /// "extract_urls" | "translate" | "lua_inline" | "external_script" | "lua:<name>"
+    /// 有序处理步骤列表:
+    /// - 文本: "trim_text" | "clean_newlines" | "normalize_spaces" | "to_uppercase" | "to_lowercase" |
+    ///   "to_camel_case" | "to_snake_case" | "to_pascal_case" | "to_kebab_case" | "to_constant_case" |
+    ///   "url_encode" | "url_decode" | "base64_encode" | "base64_decode" | "extract_urls" |
+    ///   "json_format" | "json_minify" | "dedupe_lines" | "sort_lines" | "strip_markdown" |
+    ///   "timestamp_convert" | "word_count" | "normalize_punctuation" | "regex_replace" | "wrap_template" |
+    ///   "zh_convert" | "zh_to_traditional" | "zh_to_simplified" | "translate"
+    /// - 文件: "file_extract_paths" | "file_extract_names" | "file_sha256" | "file_md5"
+    /// - 视觉/图像: "ocr" | "ocr_extract" | "ocr_vlm" | "image_translate" | "qr_decode" | "image_copy" | "image_save"
+    /// - 脚本: "lua_inline" | "external_script" | "lua:<name>"
     std::vector<std::string> steps;
-    /// 输出动作: "replace_inplace" | "popup_translate" | "copy_clipboard" |
-    /// "web_search" | "pin_clipboard" | "send_to_todo" | "toast"
+    /// 输出动作: "replace_inplace" | "popup_translate" | "open_translator" | "copy_clipboard" |
+    /// "web_search" | "pin_clipboard" | "send_to_todo" | "save_file" | "toast" | "silent"
     std::string outputAction = "copy_clipboard";
     std::string targetLang = "auto";
     std::string hotkey;
@@ -80,6 +85,12 @@ struct WorkflowDefinition {
     std::string luaScript;
     /// 外部解释器脚本规范（当 steps 包含 "external_script" 时执行）
     ExternalScriptSpec externalScript;
+    /// 轻量透明直框鼠标拖拽触发器: "" | "alt+right" | "ctrl+right" | "shift+right" | "ctrl+alt+left" | "x1" | "x2"
+    std::string mouseDragTrigger;
+    /// 正则匹配模式（供 regex_replace 步骤使用）
+    std::string stepPattern;
+    /// 正则替换字符串或 wrap_template 模板（缺省为 Markdown 代码块 "```\n{{text}}\n```"）
+    std::string stepReplacement;
 };
 
 struct RecommendedActionChip {
@@ -102,6 +113,7 @@ class TOOLS3000CORE_API ActionPipelineEngine final {
 public:
     using TextStepFn = std::function<TextTransformResult(const std::string& input, const WorkflowDefinition& wf)>;
     using WorkflowDispatchSink = std::function<bool(const WorkflowDefinition& wf, const DetectedContextSnapshot& ctx)>;
+    using WorkflowsChangedCallback = std::function<void()>;
 
     static ActionPipelineEngine& instance();
 
@@ -110,6 +122,9 @@ public:
 
     /// 设置宿主端工作流执行落点（将输入采集与输出动作委派给宿主 UI/系统模块，保持 Core 零反向依赖）
     void setWorkflowDispatchSink(WorkflowDispatchSink sink);
+
+    /// 注册工作流增删改变更通知回调（供宿主自动热刷新直框触发器等）
+    void setWorkflowsChangedCallback(WorkflowsChangedCallback cb);
 
     /// 返回内置世界级预设动作流列表
     std::vector<WorkflowDefinition> getBuiltinPresets() const;
@@ -132,6 +147,9 @@ public:
     /// 序列化工作流列表及可用步骤/输入/输出目录（供设置页与超级面板 IPC）
     nlohmann::json buildCatalogJson() const;
 
+    /// 序列化动作流 2.0 统一强类型能力清单（含步骤分类/I/O 类型/参数及 mouseDragTriggers 合法值）
+    nlohmann::json getCapabilitiesJson() const;
+
     /// 校验工作流是否适用于当前前景进程名（支持白名单/黑名单大小写不敏感匹配）
     static bool isAppAllowedForWorkflow(
         const WorkflowDefinition& wf,
@@ -139,6 +157,11 @@ public:
 
     /// 顺序执行一条工作流的全部纯文本处理步骤（支持离线全覆盖单测）
     TextTransformResult runTextSteps(
+        const WorkflowDefinition& wf,
+        const std::string& initialInput) const;
+
+    /// runTextSteps 管线别名（供跨模块动作流桥接统一调用）
+    TextTransformResult runTextPipeline(
         const WorkflowDefinition& wf,
         const std::string& initialInput) const;
 
@@ -178,6 +201,14 @@ public:
     static bool looksLikeUrl(std::string_view text) noexcept;
     static bool looksLikeCodeOrJson(std::string_view text) noexcept;
     static std::string deriveSceneTag(std::string_view inputSource);
+    static std::string normalizeMouseDragTrigger(std::string_view raw);
+    static std::string dedupeLines(std::string_view input);
+    static std::string sortLines(std::string_view input);
+    static std::string stripMarkdown(std::string_view input);
+    static bool convertTimestampSmart(std::string_view input, std::string& outResult);
+    static std::string computeWordCountSummary(std::string_view input);
+    static std::string normalizePunctuation(std::string_view input);
+    static std::string applyWrapTemplate(std::string_view input, std::string_view templateStr);
     static WorkflowDefinition workflowFromJson(const nlohmann::json& obj);
     static nlohmann::json workflowToJson(const WorkflowDefinition& wf);
 
@@ -188,10 +219,12 @@ private:
     ActionPipelineEngine& operator=(const ActionPipelineEngine&) = delete;
 
     void registerDefaultSteps();
+    void notifyWorkflowsChanged() const;
 
     mutable std::mutex m_mutex;
     std::unordered_map<std::string, TextStepFn> m_steps;
     WorkflowDispatchSink m_dispatchSink;
+    WorkflowsChangedCallback m_workflowsChangedCb;
 };
 
 }  // namespace tools3000::core

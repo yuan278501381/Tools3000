@@ -755,6 +755,9 @@ void KeyboardRemapper::saveToConfigLocked() const {
     nlohmann::json patch = nlohmann::json::object();
     patch["keyboardRemapper"] = m_settings;
     patch["plugins"]["keyboard_remapper"]["enabled"] = m_settings.value("enabled", false);
+    // RFC 7396 语义安全（Issue #416 审计）：m_settings 中全部可变集合（excludedApps / passthroughShortcuts /
+    // keyRules / shortcutRules / capsLayer.rules / appProfiles）均为 JSON 数组（整数组替换），capsLayer 为固定
+    // 4 键 Schema 对象且双键 enabled 同步提交，无“省略键表示删除”的动态 Map。
     cfg.mergePatch(patch, "/keyboardRemapper");
 }
 

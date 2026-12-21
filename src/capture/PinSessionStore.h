@@ -108,6 +108,7 @@ struct PinSessionItem {
     bool clickThrough = false;
     bool alwaysOnTop = true;
     bool shadowEnabled = true;
+    std::optional<bool> borderEnabled; // 缺省时（旧会话文件缺失该字段）平滑继承全局边框设置
     bool inverted = false;
     bool grayscale = false;
     bool gifPlaying = true;

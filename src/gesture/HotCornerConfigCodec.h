@@ -424,9 +424,17 @@ inline void loadHotCornerSectionFromJson(
     outShowZoneIndicator = true;
     outIgnoreSharedEdges = true;
 
-    // 默认预设（仅当配置节未定义对应旧键且无新版 shared 时生效，与历史默认右上角截图/右下角搜索一致）
+    // Issue #399 / #416 防“默认右上角截图幽灵复活”：
+    // 只要存在显式 schemaInitialized == true（即便云同步/外部清洗工具剥离了空对象 shared:{} / monitors:{} 与空字符串）
+    // 或存在新版 shared / monitors 对象，就绝对禁止回填历史默认的 topRight="capture" / bottomRight="search"。
     const bool isObj = section.is_object();
+    const bool schemaInitialized =
+        isObj && section.contains("schemaInitialized") &&
+        section["schemaInitialized"].is_boolean() &&
+        section["schemaInitialized"].get<bool>();
     const bool hasShared = isObj && section.contains("shared") && section["shared"].is_object();
+    const bool hasMonitors = isObj && section.contains("monitors") && section["monitors"].is_object();
+    const bool allowLegacyDefaultFallback = !schemaInitialized && !hasShared && !hasMonitors;
     if (hasShared) {
         outShared = profileFromJson(section["shared"]);
     }
@@ -456,7 +464,7 @@ inline void loadHotCornerSectionFromJson(
                     }
                     outShared.set(zone, HotZoneTrigger::Hover, *parsed);
                 }
-            } else if (!defaultAct.empty()) {
+            } else if (allowLegacyDefaultFallback && !defaultAct.empty()) {
                 outShared.set(zone, HotZoneTrigger::Hover, HotCornerConfig{defaultAct, ""});
             }
         }
@@ -529,6 +537,7 @@ inline nlohmann::json buildStorageSectionJson(
     const auto& br = shared.get(HotZone::BottomRight, HotZoneTrigger::Hover);
 
     return {
+        {"schemaInitialized", true},
         {"enabled", enabled},
         {"autoBypassFullscreen", autoBypassFullscreen},
         {"triggerDelay", std::clamp(triggerDelay, 100, 2000)},

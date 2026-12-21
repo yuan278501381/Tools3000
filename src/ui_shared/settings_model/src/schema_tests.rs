@@ -115,6 +115,7 @@
             modified_only: false,
             view_mode: SettingsViewMode::Standard,
             page_advanced_expanded: false,
+            sticky_ids: None,
         };
         let out_mp4 = query_settings(&domains, &i18n, &rec_filter);
         assert!(!out_mp4.primary_items.iter().any(|d| d.id == "rec-gif-loop"));
@@ -135,6 +136,7 @@
             modified_only: false,
             view_mode: SettingsViewMode::Simple,
             page_advanced_expanded: false,
+            sticky_ids: None,
         };
         let out_gen = query_settings(&domains, &i18n, &gen_simple);
         assert!(out_gen.primary_items.iter().any(|d| d.id == "gen-log-level"));
@@ -255,6 +257,7 @@
                 modified_only: false,
                 view_mode: SettingsViewMode::Standard,
                 page_advanced_expanded: false,
+                sticky_ids: None,
             },
         );
         assert_eq!(svc_std.hidden_advanced_count, 0);
@@ -272,6 +275,7 @@
                 modified_only: false,
                 view_mode: SettingsViewMode::Standard,
                 page_advanced_expanded: false,
+                sticky_ids: None,
             },
         );
         assert_eq!(int_std.hidden_advanced_count, 0);
@@ -288,6 +292,7 @@
                 modified_only: false,
                 view_mode: SettingsViewMode::Standard,
                 page_advanced_expanded: false,
+                sticky_ids: None,
             },
         );
         assert_eq!(dlg_std.hidden_advanced_count, 0);
@@ -305,6 +310,7 @@
                 modified_only: false,
                 view_mode: SettingsViewMode::Standard,
                 page_advanced_expanded: false,
+                sticky_ids: None,
             },
         );
         assert!(gen_std.hidden_advanced_count >= 3);
@@ -567,6 +573,7 @@
                 modified_only: false,
                 view_mode: SettingsViewMode::Simple,
                 page_advanced_expanded: false,
+                sticky_ids: None,
             },
         );
         let standard = query_settings(
@@ -579,6 +586,7 @@
                 modified_only: false,
                 view_mode: SettingsViewMode::Standard,
                 page_advanced_expanded: false,
+                sticky_ids: None,
             },
         );
         let advanced = query_settings(
@@ -591,6 +599,7 @@
                 modified_only: false,
                 view_mode: SettingsViewMode::Advanced,
                 page_advanced_expanded: false,
+                sticky_ids: None,
             },
         );
         assert!(simple.primary_items.len() < standard.primary_items.len());
@@ -1078,4 +1087,228 @@
         assert_eq!((trash_days.min_val, trash_days.max_val), (0, 30));
         let (cm, cp) = build_domain_update_rpc(trash_days, json!(14)).unwrap();
         assert_eq!((cm.as_str(), cp), ("clipboard.updateSettings", json!({ "trashRetentionDays": 14 })));
+    }
+
+    #[test]
+    fn ordered_visible_items_locks_schema_order_and_sticky_prevents_evaporation() {
+        let i18n = SettingsI18n::from_tag("zh-CN");
+        let mut domains = HashMap::new();
+
+        // 1. 领域八支柱 1：展开「展开更多」后修改与重置任意 Advanced 项，ordered_visible_items 顺序 100% 锁定不动
+        // 以 capture/pin_region 为例：同一 Section「贴图选字与交互」内含标准项与高级项 cap-pin-mid
+        let expanded_filter = QueryFilter {
+            page_id: "capture",
+            sub_tab: "pin_region",
+            search_query: "",
+            modified_only: false,
+            view_mode: SettingsViewMode::Standard,
+            page_advanced_expanded: true,
+            sticky_ids: None,
+        };
+        let before = query_settings(&domains, &i18n, &expanded_filter);
+        let before_ids: Vec<&str> = before.ordered_visible_items.iter().map(|d| d.id).collect();
+        assert!(before_ids.contains(&"cap-pin-mid"));
+        assert!(before_ids.contains(&"cap-pin-tb-ann"));
+
+        // 修改高级项 cap-pin-mid（原本在 advanced_items，修改后转入 primary_items）
+        domains.insert("capture".into(), json!({ "pinMiddleClickAction": "close" }));
+        let after_modify = query_settings(&domains, &i18n, &expanded_filter);
+        let after_modify_ids: Vec<&str> = after_modify.ordered_visible_items.iter().map(|d| d.id).collect();
+        assert_eq!(
+            before_ids, after_modify_ids,
+            "modifying an advanced item must NEVER reorder ordered_visible_items"
+        );
+        assert!(after_modify.primary_items.iter().any(|d| d.id == "cap-pin-mid"));
+
+        // 2. 领域八支柱 2：会话级原地保活（Anti-Evaporation Sticky Pinning）
+        // 2a. 在 Standard 未展开态下，已修改高级项 cap-pin-mid 浮现；用户点击重置回默认后，
+        //     只要它在 sticky_ids 中，仍原地保留展示绝不从鼠标底下蒸发！
+        let mut sticky: HashSet<&'static str> = HashSet::new();
+        sticky.insert("cap-pin-mid");
+        domains.insert("capture".into(), json!({ "pinMiddleClickAction": "reset_scale" }));
+        let collapsed_sticky = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "pin_region",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+                sticky_ids: Some(&sticky),
+            },
+        );
+        assert!(collapsed_sticky.ordered_visible_items.iter().any(|d| d.id == "cap-pin-mid"));
+        assert!(collapsed_sticky.primary_items.iter().any(|d| d.id == "cap-pin-mid"));
+
+        // 清空 sticky_ids（如切页/切子页签）后恢复正常折叠
+        let collapsed_clean = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "pin_region",
+                search_query: "",
+                modified_only: false,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+                sticky_ids: None,
+            },
+        );
+        assert!(!collapsed_clean.ordered_visible_items.iter().any(|d| d.id == "cap-pin-mid"));
+
+        // 2b. 在「仅看已修改」模式下重置某项回默认：sticky_ids 保活使其原地保留不蒸发
+        let mod_only_sticky = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "pin_region",
+                search_query: "",
+                modified_only: true,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+                sticky_ids: Some(&sticky),
+            },
+        );
+        assert!(mod_only_sticky.ordered_visible_items.iter().any(|d| d.id == "cap-pin-mid"));
+        let mod_only_clean = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "pin_region",
+                search_query: "",
+                modified_only: true,
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+                sticky_ids: None,
+            },
+        );
+        assert!(mod_only_clean.ordered_visible_items.is_empty());
+    }
+
+    #[test]
+    fn folding_guard_stays_stable_when_modifying_one_of_three_advanced_items() {
+        let i18n = SettingsI18n::from_tag("zh-CN");
+        let mut domains = HashMap::new();
+
+        // 寻找任一在 Standard 下静态待藏高级项数恰好为 3 或 4 的页面/子页签（如 general）
+        // 验证修改其中 1~2 项使剩余未改高级项降到 <= 2 时，绝不触发 bypass_folding 导致其余项整批跳出！
+        let gen_filter = QueryFilter {
+            page_id: "general",
+            sub_tab: "",
+            search_query: "",
+            modified_only: false,
+            view_mode: SettingsViewMode::Standard,
+            page_advanced_expanded: false,
+            sticky_ids: None,
+        };
+        let base = query_settings(&domains, &i18n, &gen_filter);
+        assert!(base.hidden_advanced_count >= 3, "general should fold >= 3 advanced items");
+
+        // 取出所有被折叠的高级项 ID（展开一次查看），把除最后 2 项以外的高级项都改成非默认
+        let expanded = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_advanced_expanded: true,
+                ..gen_filter
+            },
+        );
+        assert!(expanded.advanced_items.len() >= 3);
+        let modify_count = expanded.advanced_items.len() - 2;
+        for def in expanded.advanced_items.iter().take(modify_count) {
+            let mut alt = match default_value(def) {
+                Value::Bool(b) => json!(!b),
+                Value::String(s) => {
+                    if let Some(other) = def.choices.iter().find(|c| c.value != s) {
+                        json!(other.value)
+                    } else {
+                        json!(format!("{s}_custom"))
+                    }
+                }
+                Value::Number(n) => {
+                    let cur = n.as_i64().unwrap_or(0);
+                    json!(cur + 1)
+                }
+                _ => json!("modified"),
+            };
+            if def.kind == ControlKind::Choice {
+                alt = normalize_setting_value(def, alt);
+            }
+            let dom = domains.entry(def.domain.to_string()).or_insert_with(|| json!({}));
+            write_dotted_value(dom, def.field_path, alt);
+        }
+
+        // 此时剩余未改高级项刚好只剩 2 项；按新法则 4 静态计数仍 >= 3，
+        // 绝不能因 3->2 临界翻转把最后 2 个未改高级项整批掀出来！
+        let after = query_settings(&domains, &i18n, &gen_filter);
+        assert_eq!(
+            after.hidden_advanced_count, 2,
+            "modifying advanced items down to 2 remaining must NOT trigger bypass_folding batch jitter"
+        );
+    }
+
+    #[test]
+    fn issue_417_413_and_shinelink_ocr_placement_schema_contracts() {
+        let domains = HashMap::new();
+        let i18n = SettingsI18n::from_tag("zh-CN");
+
+        // 1. #417 贴图无边框：cap-pin-bstyle 升至 Standard 级且含 "none" 选项
+        let bstyle = find_setting_by_id("cap-pin-bstyle").expect("cap-pin-bstyle must exist");
+        assert_eq!(bstyle.level, SettingLevel::Standard);
+        assert_eq!(bstyle.domain, "capture");
+        assert_eq!(bstyle.field_path, "pinBorderStyle");
+        assert!(
+            bstyle.choices.iter().any(|c| c.value == "none" && c.fallback_zh == "无边框（纯图）" && c.fallback_en == "None (Borderless)"),
+            "cap-pin-bstyle must include 'none' (borderless) choice"
+        );
+        let (bm, bp) = build_domain_update_rpc(bstyle, json!("none")).unwrap();
+        assert_eq!((bm.as_str(), bp), ("capture.updateSettings", json!({ "pinBorderStyle": "none" })));
+
+        let pin_border = find_setting_by_id("cap-pin-border").expect("cap-pin-border must exist");
+        assert!(pin_border.desc_fallback_zh.contains("B 键"));
+        assert!(bstyle.desc_fallback_zh.contains("B 键"));
+
+        // 2. #413 双击贴图搜索增强：搜「双击关闭」「双击截图」「关闭截图」全部精准命中 cap-pin-dbl
+        for query in ["双击关闭", "双击截图", "关闭截图", "shuangji guanbi", "close screenshot"] {
+            let res = query_settings(
+                &domains,
+                &i18n,
+                &QueryFilter {
+                    search_query: query,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                res.ordered_visible_items.iter().any(|d| d.id == "cap-pin-dbl"),
+                "query '{query}' must hit cap-pin-dbl"
+            );
+        }
+        let pin_mid = find_setting_by_id("cap-pin-mid").expect("cap-pin-mid must exist");
+        assert!(pin_mid.keywords.contains("zhongjian"));
+        assert!(pin_mid.keywords.contains("guanbi"));
+
+        // 3. @ShineLinQ OCR/翻译结果窗弹出位置策略设置项 + 尺寸记忆描述对齐
+        let placement = find_setting_by_id("ocr-result-placement-mode")
+            .expect("ocr-result-placement-mode must exist");
+        assert_eq!(placement.page_id, "ocr");
+        assert_eq!(placement.tab_id, "recognize");
+        assert_eq!(placement.level, SettingLevel::Standard);
+        assert_eq!(placement.kind, ControlKind::Choice);
+        assert_eq!(placement.domain, "ocr");
+        assert_eq!(placement.field_path, "resultWindowPlacementMode");
+        assert_eq!(placement.rpc_method, "ocr.updateSettings");
+        assert_eq!(default_value(placement), json!("remember"));
+        let pvals: Vec<&str> = placement.choices.iter().map(|c| c.value).collect();
+        assert_eq!(pvals, vec!["remember", "center", "near_anchor"]);
+        let (pm, pp) = build_domain_update_rpc(placement, json!("center")).unwrap();
+        assert_eq!((pm.as_str(), pp), ("ocr.updateSettings", json!({ "resultWindowPlacementMode": "center" })));
+
+        let rem_size = find_setting_by_id("ocr-remember-window-size")
+            .expect("ocr-remember-window-size must exist");
+        assert!(rem_size.desc_fallback_zh.contains("居中"));
+        assert!(rem_size.desc_fallback_en.to_ascii_lowercase().contains("center"));
     }

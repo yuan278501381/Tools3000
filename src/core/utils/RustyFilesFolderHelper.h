@@ -17,18 +17,19 @@
 #ifndef TOOLS3000_CORE_UTILS_RUSTYFILESFOLDERHELPER_H
 #define TOOLS3000_CORE_UTILS_RUSTYFILESFOLDERHELPER_H
 
+#include "core/utils/ActiveFolderDetector.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
 #include <knownfolders.h>
 #include <shlobj.h>
-#include <uiautomation.h>
-#include <wrl/client.h>
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <cwctype>
@@ -54,12 +55,20 @@ inline constexpr size_t kRustyFilesMaxRemoteEnvBytes = 128u * 1024u;
 inline constexpr size_t kRustyFilesMaxRemoteCwdBytes = 4096u;
 inline constexpr uintptr_t kWin32MinStringAtom = 0xC000u;
 inline constexpr uintptr_t kWin32MaxStringAtom = 0xFFFFu;
+inline constexpr size_t kRustyFilesMaxDirHandleInspectCount = 256u;
+inline constexpr uint32_t kRustyFilesDirHandleProbeBudgetMs = 25u;
+inline constexpr size_t kRustyFilesMaxTargetPidCollectedHandles = 2048u;
+inline constexpr size_t kRustyFilesInitialHandleInfoBytes = 1u * 1024u * 1024u;
+inline constexpr size_t kRustyFilesMaxHandleInfoBytes = 32u * 1024u * 1024u;
+inline constexpr int kRustyFilesMaxHandleQueryRetries = 4;
 
 /// 通道 2 解析后的单个会话/状态文件结构化快照
 struct RustyFilesParsedState {
     std::wstring explicitActivePathW;
+    std::wstring lastVisitedPathW;
     int activeTabIndex = -1;
     std::vector<std::wstring> tabPathsW;
+    std::vector<std::wstring> historyAndBookmarkPathsW;
     std::vector<std::wstring> allCandidatePathsW;
     bool isExplicitOpenProtocolFile = false;
 };
@@ -349,8 +358,30 @@ inline void stripUnmatchedClosingDelimiter(std::wstring& candidate, wchar_t prev
 inline bool isTitleSeparatorAt(std::wstring_view text, size_t idx) noexcept {
     if (idx + 2 >= text.size() || text[idx] != L' ') return false;
     const wchar_t mid = text[idx + 1];
-    return (mid == L'-' || mid == L'\u2014' || mid == L'\u2013' || mid == L'|' || mid == L'\u2022') &&
+    return (mid == L'-' || mid == L'\u2014' || mid == L'\u2013' || mid == L'|' ||
+            mid == L'\u00B7' || mid == L'\u2022' || mid == L'\u30FB') &&
            text[idx + 2] == L' ';
+}
+
+inline bool isTightTitleDelimiterChar(wchar_t ch) noexcept {
+    return ch == L'|' || ch == L'\u2014' || ch == L'\u00B7' || ch == L'\u2022' || ch == L'\u30FB';
+}
+
+inline std::string_view stripTomlKeyQuotesA(std::string_view key) noexcept {
+    key = trimViewA(key);
+    if (key.size() >= 2 &&
+        ((key.front() == '"' && key.back() == '"') ||
+         (key.front() == '\'' && key.back() == '\''))) {
+        return key.substr(1, key.size() - 2);
+    }
+    return key;
+}
+
+inline std::string extractTomlLeafKeyLowerA(std::string_view rawKey) {
+    const std::string_view trimmed = trimViewA(rawKey);
+    const size_t dot = trimmed.rfind('.');
+    const std::string_view leaf = (dot == std::string_view::npos) ? trimmed : trimmed.substr(dot + 1);
+    return toLowerA(stripTomlKeyQuotesA(leaf));
 }
 
 inline bool isDisallowedNonFolderKeyA(std::string_view keyLower) noexcept {
@@ -381,10 +412,21 @@ inline bool isExplicitActivePathKeyA(std::string_view keyLower) noexcept {
     return false;
 }
 
+inline bool isLastVisitedPathKeyA(std::string_view keyLower) noexcept {
+    static constexpr std::string_view kKeys[] = {
+        "last_path", "lastpath", "last_dir", "lastdir", "last_folder", "lastfolder",
+        "last_directory", "lastdirectory", "last_opened", "lastopened",
+        "last_visited", "lastvisited"
+    };
+    for (const auto& k : kKeys) {
+        if (keyLower == k) return true;
+    }
+    return false;
+}
+
 inline bool isGenericPathKeyA(std::string_view keyLower) noexcept {
     static constexpr std::string_view kKeys[] = {
         "path", "dir", "directory", "folder", "location", "url", "uri",
-        "last_path", "lastpath", "last_dir", "lastdir", "last_folder", "lastfolder",
         "default_path", "defaultpath", "default_dir", "defaultdir",
         "startup_dir", "startupdir", "startup_path", "startuppath", "root"
     };
@@ -415,7 +457,20 @@ inline bool isActiveBoolFlagKeyA(std::string_view keyLower) noexcept {
 
 inline bool isTabsArrayKeyA(std::string_view keyLower) noexcept {
     return keyLower == "tabs" || keyLower == "open_tabs" || keyLower == "opentabs" ||
-           keyLower == "tab_list" || keyLower == "tablist";
+           keyLower == "tab_list" || keyLower == "tablist" ||
+           keyLower == "sessions" || keyLower == "open_sessions" || keyLower == "session_tabs";
+}
+
+inline bool isHistoryOrBookmarkKeyA(std::string_view keyLower) noexcept {
+    static constexpr std::string_view kKeys[] = {
+        "recent", "recent_paths", "recentpaths", "recent_dirs", "recentdirs",
+        "recent_folders", "recentfolders", "history", "path_history", "pathhistory",
+        "bookmarks", "favorites", "favourites", "pinned", "pinned_folders", "pinned_dirs"
+    };
+    for (const auto& k : kKeys) {
+        if (keyLower == k) return true;
+    }
+    return false;
 }
 
 inline void appendUniquePathW(std::vector<std::wstring>& vec, const std::wstring& normalizedDir) {
@@ -480,166 +535,7 @@ inline StateCacheStore& stateCacheStore() {
     return s_store;
 }
 
-// ── 远程进程只读 PEB 查询（x64 / ARM64 同位宽安全，获取 RUSTYFILES_CONFIG_DIR 与 CWD） ─
-
-struct RemoteProcessHints {
-    std::wstring configDirW;
-    std::wstring cwdW;
-};
-
-inline RemoteProcessHints queryRemoteProcessHintsSafe(DWORD pid) {
-    RemoteProcessHints result{};
-    if (pid == 0) return result;
-
-    // 仅在 64 位原生宿主下对同位宽 64 位目标进程读取标准 PEB 结构（兼容 x64 与 ARM64）
-    if constexpr (sizeof(void*) == 8) {
-    using NtQueryInformationProcessFn = LONG(NTAPI*)(
-        HANDLE ProcessHandle,
-        ULONG ProcessInformationClass,
-        PVOID ProcessInformation,
-        ULONG ProcessInformationLength,
-        PULONG ReturnLength);
-
-    static const NtQueryInformationProcessFn pNtQuery = []() -> NtQueryInformationProcessFn {
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        if (!ntdll) return nullptr;
-        return reinterpret_cast<NtQueryInformationProcessFn>(
-            GetProcAddress(ntdll, "NtQueryInformationProcess"));
-    }();
-    if (!pNtQuery) return result;
-
-    HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
-    if (!hProcess) return result;
-
-    struct ScopedHandle {
-        HANDLE h = nullptr;
-        ~ScopedHandle() {
-            if (h) CloseHandle(h);
-        }
-    } guard{hProcess};
-
-    BOOL isWow64 = FALSE;
-    if (IsWow64Process(hProcess, &isWow64) && isWow64) {
-        return result;
-    }
-
-    struct ProcessBasicInfo64 {
-        uint64_t exitStatus = 0;
-        uint64_t pebBaseAddress = 0;
-        uint64_t affinityMask = 0;
-        uint64_t basePriority = 0;
-        uint64_t uniqueProcessId = 0;
-        uint64_t inheritedFromPid = 0;
-    };
-    ProcessBasicInfo64 pbi{};
-    ULONG retLen = 0;
-    constexpr ULONG kProcessBasicInformation = 0;
-    if (pNtQuery(hProcess, kProcessBasicInformation, &pbi, sizeof(pbi), &retLen) < 0 ||
-        pbi.pebBaseAddress == 0) {
-        return result;
-    }
-
-    // 64 位 PEB 偏移 0x20 为 ProcessParameters 指针
-    constexpr uintptr_t kPebProcessParametersOffset = 0x20u;
-    uint64_t procParamsAddr = 0;
-    SIZE_T bytesRead = 0;
-    if (!ReadProcessMemory(
-            hProcess,
-            reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(pbi.pebBaseAddress) + kPebProcessParametersOffset),
-            &procParamsAddr,
-            sizeof(procParamsAddr),
-            &bytesRead) ||
-        bytesRead != sizeof(procParamsAddr) || procParamsAddr == 0) {
-        return result;
-    }
-
-    // 64 位 RTL_USER_PROCESS_PARAMETERS:
-    //   0x38: CurrentDirectory.DosPath (UNICODE_STRING: Length[2], MaxLen[2], pad[4], Buffer[8])
-    //   0x80: Environment (PVOID[8])
-    struct UnicodeString64 {
-        uint16_t length = 0;
-        uint16_t maximumLength = 0;
-        uint32_t padding = 0;
-        uint64_t buffer = 0;
-    };
-    constexpr uintptr_t kParamsCwdOffset = 0x38u;
-    constexpr uintptr_t kParamsEnvOffset = 0x80u;
-
-    UnicodeString64 cwdUs{};
-    if (ReadProcessMemory(
-            hProcess,
-            reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(procParamsAddr) + kParamsCwdOffset),
-            &cwdUs,
-            sizeof(cwdUs),
-            &bytesRead) &&
-        bytesRead == sizeof(cwdUs) &&
-        cwdUs.buffer != 0 &&
-        cwdUs.length >= 4 &&
-        cwdUs.length <= kRustyFilesMaxRemoteCwdBytes &&
-        (cwdUs.length % sizeof(wchar_t)) == 0) {
-        std::wstring cwdBuf(cwdUs.length / sizeof(wchar_t), L'\0');
-        if (ReadProcessMemory(
-                hProcess,
-                reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(cwdUs.buffer)),
-                cwdBuf.data(),
-                cwdUs.length,
-                &bytesRead) &&
-            bytesRead == cwdUs.length) {
-            while (!cwdBuf.empty() && cwdBuf.back() == L'\0') cwdBuf.pop_back();
-            result.cwdW = std::move(cwdBuf);
-        }
-    }
-
-    uint64_t envAddr = 0;
-    if (ReadProcessMemory(
-            hProcess,
-            reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(procParamsAddr) + kParamsEnvOffset),
-            &envAddr,
-            sizeof(envAddr),
-            &bytesRead) &&
-        bytesRead == sizeof(envAddr) && envAddr != 0) {
-        MEMORY_BASIC_INFORMATION mbi{};
-        if (VirtualQueryEx(hProcess, reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(envAddr)), &mbi, sizeof(mbi)) == sizeof(mbi) &&
-            mbi.State == MEM_COMMIT) {
-            const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-            const uintptr_t envStart = static_cast<uintptr_t>(envAddr);
-            if (regionEnd > envStart) {
-                const size_t readableBytes = (std::min<size_t>)(regionEnd - envStart, kRustyFilesMaxRemoteEnvBytes);
-                const size_t wcharCap = readableBytes / sizeof(wchar_t);
-                if (wcharCap >= 4) {
-                    std::wstring envBlock(wcharCap, L'\0');
-                    if (ReadProcessMemory(
-                            hProcess,
-                            reinterpret_cast<LPCVOID>(envStart),
-                            envBlock.data(),
-                            wcharCap * sizeof(wchar_t),
-                            &bytesRead) &&
-                        bytesRead >= 4) {
-                        const size_t actualChars = bytesRead / sizeof(wchar_t);
-                        size_t pos = 0;
-                        while (pos < actualChars) {
-                            size_t nulPos = envBlock.find(L'\0', pos);
-                            if (nulPos == std::wstring::npos || nulPos >= actualChars) break;
-                            if (nulPos == pos) break;  // 双 NUL 结束环境块
-                            const std::wstring_view entry(envBlock.data() + pos, nulPos - pos);
-                            const size_t eqPos = entry.find(L'=');
-                            if (eqPos != std::wstring_view::npos && eqPos > 0) {
-                                if (equalsIgnoreCaseW(entry.substr(0, eqPos), L"RUSTYFILES_CONFIG_DIR")) {
-                                    result.configDirW = trimW(entry.substr(eqPos + 1));
-                                    break;
-                                }
-                            }
-                            pos = nulPos + 1;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    }  // if constexpr (sizeof(void*) == 8)
-
-    return result;
-}
+// 远程进程只读 PEB 查询实现下沉至 ActiveFolderDetector.cpp（由 ActiveFolderDetector.h 导出）
 
 inline std::wstring readEnvVarW(const wchar_t* name) {
     if (!name || !*name) return {};
@@ -1123,10 +1019,11 @@ inline std::wstring extractLastPathComponentW(std::wstring_view normalizedDir) {
 
 // ── 通道 1：窗口标题完整路径提取 & 文件夹名消歧提示提取 ───────────────────────
 
-/// 从窗口标题提取完整目录路径（支持前后缀装饰、括号路径、UNC、file:///；可选校验目录存在）
+/// 从窗口标题提取完整目录路径（支持前后缀装饰、括号路径、盘符相对样式、~/主目录展开、UNC、file:///；可选校验目录存在）
 inline std::wstring extractFullDirectoryPathFromTitleW(
     std::wstring_view rawTitle,
-    bool verifyExists = true) {
+    bool verifyExists = true,
+    std::wstring_view userHomeDirOverride = L"") {
     if (rawTitle.empty()) return {};
     const std::wstring text = rustyfiles_detail::stripBidiChars(rawTitle);
 
@@ -1192,13 +1089,86 @@ inline std::wstring extractFullDirectoryPathFromTitleW(
             if (!hit.empty()) return hit;
         }
     }
+
+    // 4. 盘符相对样式（如 D:Projects\Demo - RustyFiles -> D:\Projects\Demo；须含至少一个路径分隔符以防误伤时间/协议）
+    for (size_t i = 0; i + 3 < text.size(); ++i) {
+        if (std::iswalpha(text[i]) && text[i + 1] == L':' &&
+            text[i + 2] != L'\\' && text[i + 2] != L'/' && text[i + 2] != L':' && !std::iswspace(text[i + 2])) {
+            if (i > 0 && (std::iswalnum(text[i - 1]) || text[i - 1] == L'_' || text[i - 1] == L':')) {
+                continue;
+            }
+            const size_t end = scanCandidateEnd(i + 2);
+            const std::wstring_view body = std::wstring_view(text).substr(i + 2, end - (i + 2));
+            if (body.find(L'\\') == std::wstring_view::npos && body.find(L'/') == std::wstring_view::npos) {
+                continue;
+            }
+            std::wstring rewritten;
+            rewritten.reserve(body.size() + 3);
+            rewritten.push_back(text[i]);
+            rewritten.push_back(L':');
+            rewritten.push_back(L'\\');
+            rewritten.append(body);
+            const std::wstring hit = finalizeCandidate(std::move(rewritten), i > 0 ? text[i - 1] : L'\0');
+            if (!hit.empty()) return hit;
+        }
+    }
+
+    // 5. 用户主目录缩写（如 ~/Projects/Demo · RustyFiles 或 ~\Documents）
+    for (size_t i = 0; i + 1 < text.size(); ++i) {
+        if (text[i] == L'~' && (text[i + 1] == L'\\' || text[i + 1] == L'/')) {
+            if (i > 0 && (std::iswalnum(text[i - 1]) || text[i - 1] == L'_' || text[i - 1] == L'\\' || text[i - 1] == L'/')) {
+                continue;
+            }
+            std::wstring home = userHomeDirOverride.empty()
+                ? rustyfiles_detail::readEnvVarW(L"USERPROFILE")
+                : std::wstring(userHomeDirOverride);
+            home = normalizeRustyFilesDirectoryW(home);
+            if (!home.empty()) {
+                const size_t end = scanCandidateEnd(i + 2);
+                std::wstring expanded = home;
+                if (expanded.back() != L'\\') expanded.push_back(L'\\');
+                expanded.append(text.substr(i + 2, end - (i + 2)));
+                const std::wstring hit = finalizeCandidate(std::move(expanded), i > 0 ? text[i - 1] : L'\0');
+                if (!hit.empty()) return hit;
+            }
+        }
+    }
+
+    // 6. 独立盘符根兜底（如 "D: - RustyFiles" 或 "Local Disk (D:) | RustyFiles" -> "D:\"）
+    {
+        size_t segStart = 0;
+        auto checkSegment = [&](std::wstring_view seg) -> std::wstring {
+            const std::wstring driveRoot = rustyfiles_detail::extractDriveRootFromTokenW(seg);
+            if (driveRoot.empty()) return {};
+            const std::wstring norm = normalizeRustyFilesDirectoryW(driveRoot);
+            if (norm.empty()) return {};
+            if (verifyExists && !isRustyFilesDirectoryExistingW(norm)) return {};
+            return norm;
+        };
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (rustyfiles_detail::isTitleSeparatorAt(text, i)) {
+                const std::wstring hit = checkSegment(std::wstring_view(text).substr(segStart, i - segStart));
+                if (!hit.empty()) return hit;
+                i += 2;
+                segStart = i + 1;
+            } else if (rustyfiles_detail::isTightTitleDelimiterChar(text[i])) {
+                const std::wstring hit = checkSegment(std::wstring_view(text).substr(segStart, i - segStart));
+                if (!hit.empty()) return hit;
+                segStart = i + 1;
+            }
+        }
+        const std::wstring hit = checkSegment(std::wstring_view(text).substr(segStart));
+        if (!hit.empty()) return hit;
+    }
+
     return {};
 }
 
-/// 当窗口标题不含完整路径时，提取用于多标签消歧的文件夹名提示（如 "Tools3000 - RustyFiles" -> "Tools3000"）
-inline std::wstring extractFolderNameHintFromTitleW(std::wstring_view rawTitle) {
+/// 当窗口标题不含完整路径时，按多标签与常见分隔符（- / — / – / | / · / •）拆出全部非品牌目录名提示段
+inline std::vector<std::wstring> extractFolderNameHintsFromTitleW(std::wstring_view rawTitle) {
+    std::vector<std::wstring> hints;
     const std::wstring cleaned = rustyfiles_detail::trimW(rustyfiles_detail::stripBidiChars(rawTitle));
-    if (cleaned.empty()) return {};
+    if (cleaned.empty()) return hints;
 
     auto isAppBrandSegment = [](std::wstring_view seg) noexcept -> bool {
         const std::wstring_view t = rustyfiles_detail::trimViewW(seg);
@@ -1207,33 +1177,72 @@ inline std::wstring extractFolderNameHintFromTitleW(std::wstring_view rawTitle) 
                rustyfiles_detail::equalsIgnoreCaseW(t, L"Rusty Files");
     };
 
-    // 按标题常见分隔符拆分分段（" - " / " — " / " – " / " | " / " • "）
-    std::vector<std::wstring> parts;
+    auto pushSeg = [&](std::wstring_view seg) {
+        const std::wstring trimmed = rustyfiles_detail::trimW(seg);
+        if (isAppBrandSegment(trimmed)) return;
+        for (const auto& existing : hints) {
+            if (rustyfiles_detail::equalsIgnoreCaseW(existing, trimmed)) return;
+        }
+        hints.push_back(trimmed);
+    };
+
     size_t segStart = 0;
     for (size_t i = 0; i < cleaned.size(); ++i) {
         if (rustyfiles_detail::isTitleSeparatorAt(cleaned, i)) {
-            parts.push_back(rustyfiles_detail::trimW(std::wstring_view(cleaned).substr(segStart, i - segStart)));
+            pushSeg(std::wstring_view(cleaned).substr(segStart, i - segStart));
             i += 2;
+            segStart = i + 1;
+        } else if (rustyfiles_detail::isTightTitleDelimiterChar(cleaned[i])) {
+            pushSeg(std::wstring_view(cleaned).substr(segStart, i - segStart));
             segStart = i + 1;
         }
     }
-    parts.push_back(rustyfiles_detail::trimW(std::wstring_view(cleaned).substr(segStart)));
-
-    for (const auto& part : parts) {
-        if (!isAppBrandSegment(part)) {
-            return part;
-        }
-    }
-    return {};
+    pushSeg(std::wstring_view(cleaned).substr(segStart));
+    return hints;
 }
 
-/// 判断候选目录路径的末级目录名（或盘符）是否与标题文件夹名提示精确匹配（大小写无关）
+/// 当窗口标题不含完整路径时，提取首个用于多标签消歧的文件夹名提示（如 "Tools3000 - RustyFiles" -> "Tools3000"）
+inline std::wstring extractFolderNameHintFromTitleW(std::wstring_view rawTitle) {
+    const auto hints = extractFolderNameHintsFromTitleW(rawTitle);
+    return hints.empty() ? std::wstring{} : hints.front();
+}
+
+/// 判断规范化目录路径是否与多级相对路径提示尾缀对齐（如 "D:\Projects\Demo" 匹配 "Projects\Demo"）
+inline bool doesFolderPathMatchRelativeSuffixW(
+    std::wstring_view normalizedDir,
+    std::wstring_view rawRelativeHint) {
+    if (normalizedDir.empty() || rawRelativeHint.empty()) return false;
+    std::wstring suffix = rustyfiles_detail::trimW(rustyfiles_detail::stripBidiChars(rawRelativeHint));
+    for (wchar_t& ch : suffix) {
+        if (ch == L'/') ch = L'\\';
+    }
+    while (!suffix.empty() && suffix.front() == L'\\') suffix.erase(suffix.begin());
+    while (!suffix.empty() && suffix.back() == L'\\') suffix.pop_back();
+    if (suffix.empty() || suffix.find(L'\\') == std::wstring::npos) {
+        return false;
+    }
+
+    std::wstring dir(normalizedDir);
+    while (dir.size() > 3 && dir.back() == L'\\') dir.pop_back();
+    if (dir.size() < suffix.size()) return false;
+    const size_t offset = dir.size() - suffix.size();
+    if (offset > 0 && dir[offset - 1] != L'\\') {
+        return false;
+    }
+    return rustyfiles_detail::equalsIgnoreCaseW(std::wstring_view(dir).substr(offset), suffix);
+}
+
+/// 判断候选目录路径的末级目录名、多级尾缀或盘符是否与标题文件夹名提示精确匹配（大小写无关）
 inline bool doesFolderPathMatchTitleHintW(
     std::wstring_view normalizedDir,
     std::wstring_view titleFolderHint) {
     if (normalizedDir.empty() || titleFolderHint.empty()) return false;
     const std::wstring hint = rustyfiles_detail::trimW(titleFolderHint);
     if (hint.empty()) return false;
+
+    if (doesFolderPathMatchRelativeSuffixW(normalizedDir, hint)) {
+        return true;
+    }
 
     const std::wstring leaf = extractLastPathComponentW(normalizedDir);
     if (rustyfiles_detail::equalsIgnoreCaseW(leaf, hint)) {
@@ -1249,6 +1258,48 @@ inline bool doesFolderPathMatchTitleHintW(
         }
     }
     return false;
+}
+
+/// 纯函数：将窗口标题中的目录名/相对路径提示与最近历史目录列表反查匹配（多级尾缀优先，其次按历史新近顺序命中）
+inline std::wstring matchFolderNameHintAgainstHistoryW(
+    std::wstring_view rawTitle,
+    const std::vector<std::wstring>& historyDirs,
+    bool verifyExists = false) {
+    if (rawTitle.empty() || historyDirs.empty()) return {};
+    const auto hints = extractFolderNameHintsFromTitleW(rawTitle);
+    if (hints.empty()) return {};
+
+    std::vector<std::wstring> validDirs;
+    validDirs.reserve(historyDirs.size());
+    for (const auto& rawDir : historyDirs) {
+        const std::wstring norm = normalizeRustyFilesDirectoryW(rawDir);
+        if (norm.empty()) continue;
+        if (verifyExists && !isRustyFilesDirectoryExistingW(norm)) continue;
+        rustyfiles_detail::appendUniquePathW(validDirs, norm);
+    }
+    if (validDirs.empty()) return {};
+
+    // 第一轮：优先使用含路径分隔符的多级相对提示（如 "Projects\Demo"）做精确尾缀消歧
+    for (const auto& hint : hints) {
+        if (hint.find(L'\\') == std::wstring::npos && hint.find(L'/') == std::wstring::npos) {
+            continue;
+        }
+        for (const auto& dir : validDirs) {
+            if (doesFolderPathMatchRelativeSuffixW(dir, hint)) {
+                return dir;
+            }
+        }
+    }
+
+    // 第二轮：按多标签提示段顺序执行末级目录名/盘符匹配
+    for (const auto& hint : hints) {
+        for (const auto& dir : validDirs) {
+            if (doesFolderPathMatchTitleHintW(dir, hint)) {
+                return dir;
+            }
+        }
+    }
+    return {};
 }
 
 // ── 通道 2：多格式会话/状态文件解析器（纯文本 / JSON / TOML）与标题消歧 ────────
@@ -1341,8 +1392,14 @@ inline void walkRustyFilesJsonNode(
         if (norm.empty()) return;
         if (isExplicitActivePathKeyA(parentKeyLower) && out.explicitActivePathW.empty()) {
             out.explicitActivePathW = norm;
+        } else if (isLastVisitedPathKeyA(parentKeyLower) && out.lastVisitedPathW.empty()) {
+            out.lastVisitedPathW = norm;
         }
-        appendUniquePathW(out.allCandidatePathsW, norm);
+        if (isHistoryOrBookmarkKeyA(parentKeyLower)) {
+            appendUniquePathW(out.historyAndBookmarkPathsW, norm);
+        } else {
+            appendUniquePathW(out.allCandidatePathsW, norm);
+        }
         return;
     }
 
@@ -1371,6 +1428,14 @@ inline void walkRustyFilesJsonNode(
             if (!norm.empty()) {
                 if (out.explicitActivePathW.empty() && inActiveBranch) {
                     out.explicitActivePathW = norm;
+                }
+                appendUniquePathW(out.allCandidatePathsW, norm);
+            }
+        } else if (it.value().is_string() && isLastVisitedPathKeyA(kLower)) {
+            const std::wstring norm = normalizeRustyFilesDirectoryW(WinUtils::utf8ToWstring(it.value().get<std::string>()));
+            if (!norm.empty()) {
+                if (out.lastVisitedPathW.empty() && inActiveBranch) {
+                    out.lastVisitedPathW = norm;
                 }
                 appendUniquePathW(out.allCandidatePathsW, norm);
             }
@@ -1476,7 +1541,7 @@ inline RustyFilesParsedState parseRustyFilesJsonState(
     return state;
 }
 
-/// 零外部依赖健壮 TOML 解析器（支持 settings.toml / session.toml / [[tabs]] / 单双引号 / 多行数组）
+/// 零外部依赖健壮 TOML 解析器（支持 settings.toml / session.toml / [[tabs]] / [[sessions]] / [[bookmarks]] / [[recent]] / 点号键 / 内联表 / 多行数组）
 inline RustyFilesParsedState parseRustyFilesTomlState(
     std::string_view rawBytes,
     bool isOpenProtocolFile = false) {
@@ -1489,7 +1554,13 @@ inline RustyFilesParsedState parseRustyFilesTomlState(
     const std::string utf8 = rustyfiles_detail::decodeBytesToUtf8(rawBytes);
     if (utf8.empty()) return state;
 
-    bool inTabArrayTable = false;
+    enum class TomlTableRole : uint8_t {
+        General = 0,
+        TabOrSessionArray = 1,
+        HistoryOrBookmarkSection = 2,
+    };
+
+    TomlTableRole currentRole = TomlTableRole::General;
     bool currentTabMarkedActive = false;
     std::wstring currentTabPath;
     std::string pendingArrayKey;
@@ -1497,7 +1568,7 @@ inline RustyFilesParsedState parseRustyFilesTomlState(
     int bracketDepth = 0;
 
     auto flushTabTable = [&]() {
-        if (!inTabArrayTable) return;
+        if (currentRole != TomlTableRole::TabOrSessionArray) return;
         if (!currentTabPath.empty()) {
             rustyfiles_detail::appendUniquePathW(state.tabPathsW, currentTabPath);
             rustyfiles_detail::appendUniquePathW(state.allCandidatePathsW, currentTabPath);
@@ -1509,13 +1580,108 @@ inline RustyFilesParsedState parseRustyFilesTomlState(
         currentTabMarkedActive = false;
     };
 
+    auto recordPathForSemanticKey = [&](const std::string& leafKeyLower,
+                                        bool treatAsTabArray,
+                                        bool treatAsHistory,
+                                        bool inlineMarkedActive,
+                                        const std::wstring& norm) {
+        if (norm.empty()) return;
+        if (currentRole == TomlTableRole::TabOrSessionArray &&
+            (rustyfiles_detail::isGenericPathKeyA(leafKeyLower) ||
+             rustyfiles_detail::isExplicitActivePathKeyA(leafKeyLower) ||
+             rustyfiles_detail::isLastVisitedPathKeyA(leafKeyLower))) {
+            if (currentTabPath.empty()) {
+                currentTabPath = norm;
+            }
+        }
+        if ((rustyfiles_detail::isExplicitActivePathKeyA(leafKeyLower) || inlineMarkedActive) &&
+            state.explicitActivePathW.empty()) {
+            state.explicitActivePathW = norm;
+        } else if (rustyfiles_detail::isLastVisitedPathKeyA(leafKeyLower) &&
+                   state.lastVisitedPathW.empty()) {
+            state.lastVisitedPathW = norm;
+        }
+
+        if (treatAsTabArray) {
+            rustyfiles_detail::appendUniquePathW(state.tabPathsW, norm);
+            rustyfiles_detail::appendUniquePathW(state.allCandidatePathsW, norm);
+        } else if (treatAsHistory || currentRole == TomlTableRole::HistoryOrBookmarkSection) {
+            rustyfiles_detail::appendUniquePathW(state.historyAndBookmarkPathsW, norm);
+        } else {
+            rustyfiles_detail::appendUniquePathW(state.allCandidatePathsW, norm);
+        }
+    };
+
+    auto parseInlineTable = [&](std::string_view inlineTbl, bool isTabContainer, bool isHistoryContainer) {
+        bool tblActive = false;
+        std::vector<std::pair<std::string, std::wstring>> extractedPairs;
+
+        // 按顶层逗号切分内联表成员（尊重单双引号与嵌套括号）
+        size_t itemStart = 0;
+        bool inDouble = false;
+        bool inSingle = false;
+        bool esc = false;
+        int subBracket = 0;
+        auto handleEntry = [&](std::string_view entryView) {
+            const size_t eq = entryView.find('=');
+            if (eq == std::string_view::npos || eq == 0) return;
+            const std::string kLower = rustyfiles_detail::extractTomlLeafKeyLowerA(entryView.substr(0, eq));
+            const std::string_view vPart = rustyfiles_detail::trimViewA(entryView.substr(eq + 1));
+            if (kLower.empty() || vPart.empty() || rustyfiles_detail::isDisallowedNonFolderKeyA(kLower)) return;
+            if (rustyfiles_detail::isActiveBoolFlagKeyA(kLower)) {
+                if (rustyfiles_detail::equalsIgnoreCaseA(vPart, "true")) {
+                    tblActive = true;
+                }
+                return;
+            }
+            const auto strs = rustyfiles_detail::extractTomlStringsFromValue(vPart);
+            for (const auto& s : strs) {
+                const std::wstring norm = normalizeRustyFilesDirectoryW(s);
+                if (!norm.empty()) {
+                    extractedPairs.emplace_back(kLower, norm);
+                }
+            }
+        };
+
+        for (size_t i = 0; i <= inlineTbl.size(); ++i) {
+            const bool atEnd = (i == inlineTbl.size());
+            const char ch = atEnd ? ',' : inlineTbl[i];
+            if (!atEnd) {
+                if (inDouble) {
+                    if (esc) esc = false;
+                    else if (ch == '\\') esc = true;
+                    else if (ch == '"') inDouble = false;
+                    continue;
+                }
+                if (inSingle) {
+                    if (ch == '\'') inSingle = false;
+                    continue;
+                }
+                if (ch == '"') { inDouble = true; continue; }
+                if (ch == '\'') { inSingle = true; continue; }
+                if (ch == '[' || ch == '{') { ++subBracket; continue; }
+                if (ch == ']' || ch == '}') { if (subBracket > 0) --subBracket; continue; }
+            }
+            if ((atEnd || ch == ',') && subBracket == 0) {
+                handleEntry(rustyfiles_detail::trimViewA(inlineTbl.substr(itemStart, i - itemStart)));
+                itemStart = i + 1;
+            }
+        }
+
+        for (const auto& [kLower, norm] : extractedPairs) {
+            const bool entryIsTab = isTabContainer || rustyfiles_detail::isTabsArrayKeyA(kLower);
+            const bool entryIsHist = isHistoryContainer || rustyfiles_detail::isHistoryOrBookmarkKeyA(kLower);
+            recordPathForSemanticKey(kLower, entryIsTab, entryIsHist, tblActive && !entryIsHist, norm);
+        }
+    };
+
     auto processKeyValue = [&](std::string_view rawKey, std::string_view rawVal) {
-        const std::string keyLower = rustyfiles_detail::toLowerA(rustyfiles_detail::trimViewA(rawKey));
+        const std::string keyLower = rustyfiles_detail::extractTomlLeafKeyLowerA(rawKey);
         if (keyLower.empty() || rustyfiles_detail::isDisallowedNonFolderKeyA(keyLower)) return;
         const std::string_view val = rustyfiles_detail::trimViewA(rawVal);
         if (val.empty()) return;
 
-        if (inTabArrayTable && rustyfiles_detail::isActiveBoolFlagKeyA(keyLower)) {
+        if (currentRole == TomlTableRole::TabOrSessionArray && rustyfiles_detail::isActiveBoolFlagKeyA(keyLower)) {
             if (rustyfiles_detail::equalsIgnoreCaseA(val, "true")) {
                 currentTabMarkedActive = true;
             }
@@ -1530,51 +1696,28 @@ inline RustyFilesParsedState parseRustyFilesTomlState(
             return;
         }
 
-        const auto strs = rustyfiles_detail::extractTomlStringsFromValue(val);
-        if (strs.empty()) return;
-
-        // 兼容内联表数组如 tabs = [ { path = 'C:\foo', active = true }, ... ]
         const bool isTabArray = rustyfiles_detail::isTabsArrayKeyA(keyLower);
-        if (isTabArray && val.find('{') != std::string_view::npos) {
+        const bool isHistoryKey = rustyfiles_detail::isHistoryOrBookmarkKeyA(keyLower);
+
+        // 兼容内联表与内联表数组（如 session = { active_path = ... }、tabs = [{ path = '...', active = true }]、bookmarks = [{ name = '...', path = '...' }]）
+        if (val.find('{') != std::string_view::npos) {
             size_t bracePos = 0;
             while ((bracePos = val.find('{', bracePos)) != std::string_view::npos) {
                 const size_t closeBrace = val.find('}', bracePos + 1);
                 if (closeBrace == std::string_view::npos) break;
                 const std::string_view inlineTbl = val.substr(bracePos + 1, closeBrace - bracePos - 1);
-                const std::string tblLower = rustyfiles_detail::toLowerA(inlineTbl);
-                const bool tblActive = tblLower.find("active") != std::string::npos &&
-                                       tblLower.find("true") != std::string::npos;
-                const auto tblStrs = rustyfiles_detail::extractTomlStringsFromValue(inlineTbl);
-                for (const auto& s : tblStrs) {
-                    const std::wstring norm = normalizeRustyFilesDirectoryW(s);
-                    if (norm.empty()) continue;
-                    rustyfiles_detail::appendUniquePathW(state.tabPathsW, norm);
-                    rustyfiles_detail::appendUniquePathW(state.allCandidatePathsW, norm);
-                    if (tblActive && state.explicitActivePathW.empty()) {
-                        state.explicitActivePathW = norm;
-                    }
-                }
+                parseInlineTable(inlineTbl, isTabArray, isHistoryKey);
                 bracePos = closeBrace + 1;
             }
             return;
         }
+
+        const auto strs = rustyfiles_detail::extractTomlStringsFromValue(val);
+        if (strs.empty()) return;
         for (const auto& rawStr : strs) {
             const std::wstring norm = normalizeRustyFilesDirectoryW(rawStr);
             if (norm.empty()) continue;
-
-            if (inTabArrayTable && (rustyfiles_detail::isGenericPathKeyA(keyLower) ||
-                                    rustyfiles_detail::isExplicitActivePathKeyA(keyLower))) {
-                if (currentTabPath.empty()) {
-                    currentTabPath = norm;
-                }
-            }
-            if (rustyfiles_detail::isExplicitActivePathKeyA(keyLower) && state.explicitActivePathW.empty()) {
-                state.explicitActivePathW = norm;
-            }
-            if (isTabArray) {
-                rustyfiles_detail::appendUniquePathW(state.tabPathsW, norm);
-            }
-            rustyfiles_detail::appendUniquePathW(state.allCandidatePathsW, norm);
+            recordPathForSemanticKey(keyLower, isTabArray, isHistoryKey, /*inlineMarkedActive=*/false, norm);
         }
     };
 
@@ -1598,6 +1741,23 @@ inline RustyFilesParsedState parseRustyFilesTomlState(
             }
         }
         return delta;
+    };
+
+    auto classifyTableHeaderRole = [](std::string_view headerLower, bool isArrayTable) -> TomlTableRole {
+        if (headerLower == "bookmarks" || headerLower == "recent" || headerLower == "recent_paths" ||
+            headerLower == "history" || headerLower == "favorites" || headerLower == "favourites" ||
+            headerLower == "pinned" || headerLower.ends_with(".bookmarks") ||
+            headerLower.ends_with(".recent") || headerLower.ends_with(".history")) {
+            return TomlTableRole::HistoryOrBookmarkSection;
+        }
+        if (isArrayTable &&
+            (headerLower == "tabs" || headerLower == "open_tabs" || headerLower == "panes" ||
+             headerLower == "sessions" || headerLower == "windows" ||
+             headerLower.ends_with(".tabs") || headerLower.ends_with(".panes") ||
+             headerLower.ends_with(".sessions"))) {
+            return TomlTableRole::TabOrSessionArray;
+        }
+        return TomlTableRole::General;
     };
 
     size_t pos = 0;
@@ -1632,15 +1792,16 @@ inline RustyFilesParsedState parseRustyFilesTomlState(
             flushTabTable();
             const std::string header = rustyfiles_detail::toLowerA(
                 rustyfiles_detail::trimViewA(line.substr(2, line.size() - 4)));
-            inTabArrayTable = (header == "tabs" || header == "open_tabs" || header == "panes" ||
-                               header.ends_with(".tabs") || header.ends_with(".panes"));
+            currentRole = classifyTableHeaderRole(header, /*isArrayTable=*/true);
             continue;
         }
 
         // [table]
         if (line.size() >= 2 && line.front() == '[' && line.back() == ']') {
             flushTabTable();
-            inTabArrayTable = false;
+            const std::string header = rustyfiles_detail::toLowerA(
+                rustyfiles_detail::trimViewA(line.substr(1, line.size() - 2)));
+            currentRole = classifyTableHeaderRole(header, /*isArrayTable=*/false);
             continue;
         }
 
@@ -1666,7 +1827,7 @@ inline RustyFilesParsedState parseRustyFilesTomlState(
     return state;
 }
 
-/// 多状态融合 + 标题文件夹名消歧纯函数（按开放协作 -> 标题消歧 -> 显式字段 -> 活动索引 -> 首个有效候选裁决）
+/// 多状态融合 + 标题文件夹名消歧纯函数（按开放协作 -> 标题消歧 -> 显式字段 -> 活动索引 -> last_path -> 首个有效候选裁决）
 inline RustyFilesFolderSnapshot selectBestRustyFilesSnapshot(
     const std::vector<RustyFilesParsedState>& orderedStates,
     std::wstring_view windowTitle,
@@ -1678,9 +1839,9 @@ inline RustyFilesFolderSnapshot selectBestRustyFilesSnapshot(
         return !verifyExists || isRustyFilesDirectoryExistingW(dir);
     };
 
-    const std::wstring titleHint = extractFolderNameHintFromTitleW(windowTitle);
+    const auto titleHints = extractFolderNameHintsFromTitleW(windowTitle);
 
-    // 汇总全部真实存在的候选目录（保持文件优先级顺序并去重）
+    // 汇总全部真实存在的候选目录（保持文件与语义优先级顺序并去重）
     for (const auto& st : orderedStates) {
         if (isAcceptable(st.explicitActivePathW)) {
             rustyfiles_detail::appendUniquePathW(snap.allOpenFoldersW, st.explicitActivePathW);
@@ -1690,7 +1851,15 @@ inline RustyFilesFolderSnapshot selectBestRustyFilesSnapshot(
                 rustyfiles_detail::appendUniquePathW(snap.allOpenFoldersW, p);
             }
         }
+        if (isAcceptable(st.lastVisitedPathW)) {
+            rustyfiles_detail::appendUniquePathW(snap.allOpenFoldersW, st.lastVisitedPathW);
+        }
         for (const auto& p : st.allCandidatePathsW) {
+            if (isAcceptable(p)) {
+                rustyfiles_detail::appendUniquePathW(snap.allOpenFoldersW, p);
+            }
+        }
+        for (const auto& p : st.historyAndBookmarkPathsW) {
             if (isAcceptable(p)) {
                 rustyfiles_detail::appendUniquePathW(snap.allOpenFoldersW, p);
             }
@@ -1706,11 +1875,11 @@ inline RustyFilesFolderSnapshot selectBestRustyFilesSnapshot(
         }
     }
 
-    // 2. 若未由开放协议文件直接锁定，按各状态文件优先级依次裁决（结合标题文件夹名消歧）
+    // 2. 若未由开放协议文件直接锁定，按各状态文件优先级依次裁决（结合多标签标题文件夹名消歧）
     if (!snap.valid) {
         for (const auto& st : orderedStates) {
-            // 2a. 若窗口标题有文件夹名提示，优先找与标题提示精确匹配的候选路径
-            if (!titleHint.empty()) {
+            // 2a. 若窗口标题有文件夹名提示，优先找与任意提示段精确匹配的候选路径
+            for (const auto& titleHint : titleHints) {
                 if (isAcceptable(st.explicitActivePathW) &&
                     doesFolderPathMatchTitleHintW(st.explicitActivePathW, titleHint)) {
                     snap.activeFolderW = st.explicitActivePathW;
@@ -1725,6 +1894,20 @@ inline RustyFilesFolderSnapshot selectBestRustyFilesSnapshot(
                     }
                 }
                 if (snap.valid) break;
+                if (isAcceptable(st.lastVisitedPathW) &&
+                    doesFolderPathMatchTitleHintW(st.lastVisitedPathW, titleHint)) {
+                    snap.activeFolderW = st.lastVisitedPathW;
+                    snap.valid = true;
+                    break;
+                }
+                for (const auto& histPath : st.historyAndBookmarkPathsW) {
+                    if (isAcceptable(histPath) && doesFolderPathMatchTitleHintW(histPath, titleHint)) {
+                        snap.activeFolderW = histPath;
+                        snap.valid = true;
+                        break;
+                    }
+                }
+                if (snap.valid) break;
                 for (const auto& candPath : st.allCandidatePathsW) {
                     if (isAcceptable(candPath) && doesFolderPathMatchTitleHintW(candPath, titleHint)) {
                         snap.activeFolderW = candPath;
@@ -1734,8 +1917,9 @@ inline RustyFilesFolderSnapshot selectBestRustyFilesSnapshot(
                 }
                 if (snap.valid) break;
             }
+            if (snap.valid) break;
 
-            // 2b. 无标题匹配时：优先显式活动字段 -> active_tab 索引 -> 首个有效 tab -> 首个有效候选
+            // 2b. 无标题匹配时：显式活动字段 -> active_tab 索引 -> last_path -> 首个有效 tab -> 常规候选 -> 历史/书签
             if (isAcceptable(st.explicitActivePathW)) {
                 snap.activeFolderW = st.explicitActivePathW;
                 snap.valid = true;
@@ -1745,6 +1929,11 @@ inline RustyFilesFolderSnapshot selectBestRustyFilesSnapshot(
                 static_cast<size_t>(st.activeTabIndex) < st.tabPathsW.size() &&
                 isAcceptable(st.tabPathsW[static_cast<size_t>(st.activeTabIndex)])) {
                 snap.activeFolderW = st.tabPathsW[static_cast<size_t>(st.activeTabIndex)];
+                snap.valid = true;
+                break;
+            }
+            if (isAcceptable(st.lastVisitedPathW)) {
+                snap.activeFolderW = st.lastVisitedPathW;
                 snap.valid = true;
                 break;
             }
@@ -1759,6 +1948,14 @@ inline RustyFilesFolderSnapshot selectBestRustyFilesSnapshot(
             for (const auto& candPath : st.allCandidatePathsW) {
                 if (isAcceptable(candPath)) {
                     snap.activeFolderW = candPath;
+                    snap.valid = true;
+                    break;
+                }
+            }
+            if (snap.valid) break;
+            for (const auto& histPath : st.historyAndBookmarkPathsW) {
+                if (isAcceptable(histPath)) {
+                    snap.activeFolderW = histPath;
                     snap.valid = true;
                     break;
                 }
@@ -1797,7 +1994,8 @@ inline RustyFilesFolderSnapshot queryRustyFilesSessionFromDirs(
     auto classifyFileTier = [](std::wstring_view fileNameLower) -> int {
         static constexpr std::wstring_view kTier0[] = {
             L"active_folder.txt", L"active_path.txt", L"current_folder.txt", L"current_dir.txt",
-            L"active_folder.json", L"active_path.json", L"current_dir.json"
+            L"active_folder.json", L"active_path.json", L"current_dir.json",
+            L"active_folder.toml", L"active_path.toml", L"current_dir.toml"
         };
         for (const auto& name : kTier0) {
             if (fileNameLower == name) return 0;
@@ -1805,8 +2003,10 @@ inline RustyFilesFolderSnapshot queryRustyFilesSessionFromDirs(
         static constexpr std::wstring_view kTier1[] = {
             L"session.json", L"last_session.json", L"state.json", L"tabs.json",
             L"workspace.json", L"workspaces.json", L"window_state.json",
-            L"session.toml", L"state.toml", L"tabs.toml",
-            L"recent.json", L"history.json", L"recent_paths.json"
+            L"session.toml", L"sessions.toml", L"last_session.toml", L"state.toml",
+            L"tabs.toml", L"workspace.toml", L"window_state.toml",
+            L"recent.json", L"history.json", L"recent_paths.json",
+            L"recent.toml", L"history.toml", L"recent_paths.toml"
         };
         for (const auto& name : kTier1) {
             if (fileNameLower == name) return 1;
@@ -1945,7 +2145,8 @@ inline RustyFilesFolderSnapshot queryRustyFilesSessionFromDirs(
             };
         }
 
-        if (!parsed.explicitActivePathW.empty() || !parsed.tabPathsW.empty() ||
+        if (!parsed.explicitActivePathW.empty() || !parsed.lastVisitedPathW.empty() ||
+            !parsed.tabPathsW.empty() || !parsed.historyAndBookmarkPathsW.empty() ||
             !parsed.allCandidatePathsW.empty()) {
             orderedStates.push_back(std::move(parsed));
         }
@@ -2118,151 +2319,9 @@ inline std::wstring assemblePathFromBreadcrumbTokens(
         titleFolderHint);
 }
 
-/// 通道 3：扩展有界 UIA 探测（面向 GPUI AccessKit / ModernThirdParty，调用线程须已初始化 STA COM）
-inline std::wstring queryModernManagerFolderViaUiaBounded(
-    HWND topHwnd,
-    bool includeBreadcrumbControls = true,
-    int maxElements = kRustyFilesMaxUiaScanElements,
-    uint32_t uiaTimeoutMs = kRustyFilesUiaTimeoutMs,
-    std::wstring_view titleFolderHint = L"") {
-    if (!topHwnd || !IsWindow(topHwnd)) return {};
+// 通道 3 有界 UIA 探测实现已下沉至 ActiveFolderDetector.cpp（由 ActiveFolderDetector.h 导出）
 
-    using Microsoft::WRL::ComPtr;
-    ComPtr<IUIAutomation> uia;
-    HRESULT hr = CoCreateInstance(
-        __uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
-        __uuidof(IUIAutomation), reinterpret_cast<void**>(uia.GetAddressOf()));
-    if (FAILED(hr) || !uia) {
-        hr = CoCreateInstance(
-            __uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
-            __uuidof(IUIAutomation), reinterpret_cast<void**>(uia.GetAddressOf()));
-    }
-    if (FAILED(hr) || !uia) return {};
-
-    ComPtr<IUIAutomation2> uia2;
-    if (SUCCEEDED(uia.As(&uia2)) && uia2) {
-        (void)uia2->put_ConnectionTimeout(uiaTimeoutMs);
-        (void)uia2->put_TransactionTimeout(uiaTimeoutMs);
-    }
-
-    ComPtr<IUIAutomationElement> root;
-    if (FAILED(uia->ElementFromHandle(topHwnd, &root)) || !root) {
-        return {};
-    }
-
-    auto makeTypeCond = [&](CONTROLTYPEID ctlType) -> ComPtr<IUIAutomationCondition> {
-        VARIANT var{};
-        VariantInit(&var);
-        var.vt = VT_I4;
-        var.lVal = ctlType;
-        ComPtr<IUIAutomationCondition> c;
-        (void)uia->CreatePropertyCondition(UIA_ControlTypePropertyId, var, &c);
-        return c;
-    };
-    auto orCond = [&](const ComPtr<IUIAutomationCondition>& a,
-                      const ComPtr<IUIAutomationCondition>& b) -> ComPtr<IUIAutomationCondition> {
-        if (!b) return a;
-        if (!a) return b;
-        ComPtr<IUIAutomationCondition> merged;
-        if (SUCCEEDED(uia->CreateOrCondition(a.Get(), b.Get(), &merged)) && merged) {
-            return merged;
-        }
-        return a;
-    };
-
-    ComPtr<IUIAutomationCondition> cond = makeTypeCond(UIA_EditControlTypeId);
-    cond = orCond(cond, makeTypeCond(UIA_ComboBoxControlTypeId));
-    if (includeBreadcrumbControls) {
-        cond = orCond(cond, makeTypeCond(UIA_TextControlTypeId));
-        cond = orCond(cond, makeTypeCond(UIA_ButtonControlTypeId));
-    }
-    if (!cond) return {};
-
-    ComPtr<IUIAutomationElementArray> matched;
-    if (FAILED(root->FindAll(TreeScope_Descendants, cond.Get(), &matched)) || !matched) {
-        return {};
-    }
-
-    int count = 0;
-    matched->get_Length(&count);
-    const int capped = (std::min)(count, (std::max)(maxElements, 1));
-    const auto deadline = std::chrono::steady_clock::now() +
-        std::chrono::milliseconds(uiaTimeoutMs + 35u);
-
-    std::vector<std::wstring> breadcrumbTokens;
-    std::wstring driveRootFallback;
-    if (includeBreadcrumbControls) {
-        breadcrumbTokens.reserve(static_cast<size_t>(capped));
-    }
-
-    for (int i = 0; i < capped; ++i) {
-        if (std::chrono::steady_clock::now() >= deadline) {
-            break;
-        }
-        ComPtr<IUIAutomationElement> elem;
-        if (FAILED(matched->GetElement(i, &elem)) || !elem) continue;
-
-        auto inspectText = [&](std::wstring_view rawText) -> std::wstring {
-            if (rawText.empty()) return {};
-            const std::wstring dir = extractFullDirectoryPathFromTitleW(rawText, /*verifyExists=*/true);
-            if (!dir.empty()) {
-                if (!includeBreadcrumbControls || !isDriveRootOnlyW(dir)) {
-                    return dir;
-                }
-                if (driveRootFallback.empty()) {
-                    driveRootFallback = dir;
-                }
-            }
-            if (includeBreadcrumbControls && rawText.size() <= 160u) {
-                const std::wstring trimmed = rustyfiles_detail::trimW(rawText);
-                if (!trimmed.empty()) {
-                    breadcrumbTokens.push_back(trimmed);
-                }
-            }
-            return {};
-        };
-
-        ComPtr<IUIAutomationValuePattern> valPat;
-        if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
-            BSTR bstr = nullptr;
-            if (SUCCEEDED(valPat->get_CurrentValue(&bstr)) && bstr) {
-                std::wstring val(bstr);
-                SysFreeString(bstr);
-                const std::wstring hit = inspectText(val);
-                if (!hit.empty()) return hit;
-            }
-        }
-
-        BSTR nameBstr = nullptr;
-        if (SUCCEEDED(elem->get_CurrentName(&nameBstr)) && nameBstr) {
-            std::wstring name(nameBstr);
-            SysFreeString(nameBstr);
-            const std::wstring hit = inspectText(name);
-            if (!hit.empty()) return hit;
-        }
-
-        ComPtr<IUIAutomationLegacyIAccessiblePattern> legacyPat;
-        if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId, IID_PPV_ARGS(&legacyPat))) && legacyPat) {
-            BSTR legacyVal = nullptr;
-            if (SUCCEEDED(legacyPat->get_CurrentValue(&legacyVal)) && legacyVal) {
-                std::wstring val(legacyVal);
-                SysFreeString(legacyVal);
-                const std::wstring hit = inspectText(val);
-                if (!hit.empty()) return hit;
-            }
-        }
-    }
-
-    if (includeBreadcrumbControls && !breadcrumbTokens.empty()) {
-        const std::wstring assembled = assemblePathFromBreadcrumbTokens(breadcrumbTokens, titleFolderHint);
-        if (!assembled.empty()) {
-            return assembled;
-        }
-    }
-    return driveRootFallback;
-}
-
-// ── 通道 4：开放窗口 GlobalAtom 属性与进程 CWD 兜底 ──────────────────────────
+// ── 通道 4 & 通道 5 (L3)：开放窗口 GlobalAtom 属性、进程 CWD 与受控进程目录句柄兜底 ──
 
 /// 纯函数守卫：过滤目标进程自身安装目录与 Windows 系统目录，避免将默认启动 CWD 误报为浏览目录
 inline bool shouldAcceptProcessCwdFallbackW(
@@ -2290,6 +2349,8 @@ inline bool shouldAcceptProcessCwdFallbackW(
     return true;
 }
 
+// L3 进程目录句柄噪声过滤、候选择优与 NtQuerySystemInformation 兜底实现下沉至 ActiveFolderDetector.cpp（由 ActiveFolderDetector.h 导出）
+
 /// 读取顶层窗口通过标准 Win32 GlobalAtom 窗口属性暴露的活动目录（开放上游无缝扩展协议）
 inline std::wstring queryRustyFilesWindowPropertyPathW(HWND topHwnd, bool verifyExists = true) {
     if (!topHwnd || !IsWindow(topHwnd)) return {};
@@ -2316,8 +2377,10 @@ inline std::wstring queryRustyFilesWindowPropertyPathW(HWND topHwnd, bool verify
     return {};
 }
 
-/// 通道 4 综合兜底：先查开放窗口 GlobalAtom 属性，再查目标进程非默认 CWD
-inline std::wstring queryRustyFilesFallbackFolderForWindow(HWND topHwnd) {
+/// 通道 4 & 5 综合兜底：开放窗口 GlobalAtom 属性 -> 目标进程非默认 CWD -> L3 受控进程目录句柄探测
+inline std::wstring queryRustyFilesFallbackFolderForWindow(
+    HWND topHwnd,
+    std::wstring_view windowTitle = L"") {
     if (!topHwnd || !IsWindow(topHwnd)) return {};
 
     const std::wstring propDir = queryRustyFilesWindowPropertyPathW(topHwnd, /*verifyExists=*/true);
@@ -2330,30 +2393,36 @@ inline std::wstring queryRustyFilesFallbackFolderForWindow(HWND topHwnd) {
     if (pid == 0) return {};
 
     const auto hints = rustyfiles_detail::queryRemoteProcessHintsSafe(pid);
-    if (hints.cwdW.empty()) return {};
+    if (!hints.cwdW.empty()) {
+        const std::wstring cwd = normalizeRustyFilesDirectoryW(hints.cwdW);
+        if (!cwd.empty() && isRustyFilesDirectoryExistingW(cwd)) {
+            std::wstring exeDir;
+            const std::wstring exePath = WinUtils::getProcessPathFromWindow(topHwnd);
+            if (!exePath.empty()) {
+                const size_t sep = exePath.find_last_of(L"\\/");
+                if (sep != std::wstring::npos) {
+                    exeDir = exePath.substr(0, sep);
+                }
+            }
 
-    const std::wstring cwd = normalizeRustyFilesDirectoryW(hints.cwdW);
-    if (cwd.empty() || !isRustyFilesDirectoryExistingW(cwd)) return {};
+            wchar_t winDirBuf[MAX_PATH]{};
+            const UINT winLen = GetWindowsDirectoryW(winDirBuf, static_cast<UINT>(std::size(winDirBuf)));
+            const std::wstring winDir = (winLen > 0 && winLen < std::size(winDirBuf))
+                ? std::wstring(winDirBuf, winLen)
+                : std::wstring{};
 
-    std::wstring exeDir;
-    const std::wstring exePath = WinUtils::getProcessPathFromWindow(topHwnd);
-    if (!exePath.empty()) {
-        const size_t sep = exePath.find_last_of(L"\\/");
-        if (sep != std::wstring::npos) {
-            exeDir = exePath.substr(0, sep);
+            if (shouldAcceptProcessCwdFallbackW(cwd, exeDir, winDir)) {
+                return cwd;
+            }
         }
     }
 
-    wchar_t winDirBuf[MAX_PATH]{};
-    const UINT winLen = GetWindowsDirectoryW(winDirBuf, static_cast<UINT>(std::size(winDirBuf)));
-    const std::wstring winDir = (winLen > 0 && winLen < std::size(winDirBuf))
-        ? std::wstring(winDirBuf, winLen)
-        : std::wstring{};
-
-    if (!shouldAcceptProcessCwdFallbackW(cwd, exeDir, winDir)) {
-        return {};
+    // L3 最终只读兜底：有界进程目录句柄探测（仅检查 FILE_TYPE_DISK 且带噪声过滤）
+    const std::wstring fromHandle = queryProcessDirectoryHandleFallbackW(topHwnd, windowTitle);
+    if (!fromHandle.empty() && isRustyFilesDirectoryExistingW(fromHandle)) {
+        return fromHandle;
     }
-    return cwd;
+    return {};
 }
 
 // ── 单元测试辅助接口（隔离状态文件解析缓存） ──────────────────────────────────

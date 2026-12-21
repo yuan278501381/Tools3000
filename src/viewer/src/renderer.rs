@@ -267,6 +267,7 @@ struct StaticGeometries {
     flip_v_top: Option<ID2D1PathGeometry>,
     flip_v_bot: Option<ID2D1PathGeometry>,
     ocr_frame: Option<ID2D1PathGeometry>,
+    printer_icon: Option<ID2D1PathGeometry>,
 }
 
 pub struct ViewerRenderer {
@@ -3222,6 +3223,35 @@ impl ViewerRenderer {
         self.d2d_ctx.SetTransform(&prev_mat);
     }
 
+    /// 极简高辨识度纯矢量打印机图标（复用预烘焙几何体：进纸盒 + 圆角机身 + 出纸页 + 状态指示圆点）
+    unsafe fn draw_printer_icon(&self, cx: f32, cy: f32) {
+        let mut prev_mat = Matrix3x2::identity();
+        self.d2d_ctx.GetTransform(&mut prev_mat);
+        self.d2d_ctx
+            .SetTransform(&(Matrix3x2::translation(cx, cy) * prev_mat));
+        if let Some(geom) = self.geoms.printer_icon.as_ref() {
+            self.d2d_ctx
+                .DrawGeometry(geom, &self.brush, 1.45, &self.stroke_round);
+        }
+        // 右侧面板状态指示微圆点与出纸页纹理横线
+        self.d2d_ctx.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: p2(4.0, -0.2),
+                radiusX: 0.85,
+                radiusY: 0.85,
+            },
+            &self.brush,
+        );
+        self.d2d_ctx.DrawLine(
+            p2(-1.9, 3.6),
+            p2(1.9, 3.6),
+            &self.brush,
+            1.2,
+            &self.stroke_round,
+        );
+        self.d2d_ctx.SetTransform(&prev_mat);
+    }
+
     unsafe fn draw_vector_icon(
         &self,
         action: ToolbarAction,
@@ -3269,6 +3299,9 @@ impl ViewerRenderer {
             }
             ToolbarAction::OcrImage => {
                 self.draw_ocr_icon(cx, cy);
+            }
+            ToolbarAction::PrintImage => {
+                self.draw_printer_icon(cx, cy);
             }
             ToolbarAction::TogglePanorama => {
                 // 极简高精矢量经纬球面图标（外球环 + 中心经线椭圆 + 赤道纬线）
@@ -4150,6 +4183,71 @@ unsafe fn build_ocr_frame_geometry(factory: &ID2D1Factory1) -> Option<ID2D1PathG
     Some(geom.into())
 }
 
+/// 预烘焙极简高辨识度打印机矢量路径（中心原点，总宽 12.8 x 高 12.0 DIP，致敬 Lucide printer 轮廓）
+unsafe fn build_printer_icon_geometry(factory: &ID2D1Factory1) -> Option<ID2D1PathGeometry> {
+    let geom = factory.CreatePathGeometry().ok()?;
+    let sink = geom.Open().ok()?;
+    let body_r = 1.6f32;
+    let body_arc = D2D_SIZE_F {
+        width: body_r,
+        height: body_r,
+    };
+
+    // 1. 顶部进纸盒（三边开放下接机身顶沿 y = -2.2）
+    sink.BeginFigure(p2(-3.7, -2.2), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink.AddLine(p2(-3.7, -5.8));
+    sink.AddLine(p2(3.7, -5.8));
+    sink.AddLine(p2(3.7, -2.2));
+    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+    // 2. 圆角主体机身（底边中央为出纸页留出干净缺口 -3.7..3.7）
+    sink.BeginFigure(p2(-3.7, 3.2), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink.AddLine(p2(-6.4 + body_r, 3.2));
+    sink.AddArc(&D2D1_ARC_SEGMENT {
+        point: p2(-6.4, 3.2 - body_r),
+        size: body_arc,
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    });
+    sink.AddLine(p2(-6.4, -2.2 + body_r));
+    sink.AddArc(&D2D1_ARC_SEGMENT {
+        point: p2(-6.4 + body_r, -2.2),
+        size: body_arc,
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    });
+    sink.AddLine(p2(6.4 - body_r, -2.2));
+    sink.AddArc(&D2D1_ARC_SEGMENT {
+        point: p2(6.4, -2.2 + body_r),
+        size: body_arc,
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    });
+    sink.AddLine(p2(6.4, 3.2 - body_r));
+    sink.AddArc(&D2D1_ARC_SEGMENT {
+        point: p2(6.4 - body_r, 3.2),
+        size: body_arc,
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    });
+    sink.AddLine(p2(3.7, 3.2));
+    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+    // 3. 底部出纸页（闭合精致矩形，横跨机身下口至 y = 5.9）
+    sink.BeginFigure(p2(-3.7, 1.0), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink.AddLine(p2(3.7, 1.0));
+    sink.AddLine(p2(3.7, 5.9));
+    sink.AddLine(p2(-3.7, 5.9));
+    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+
+    sink.Close().ok()?;
+    Some(geom.into())
+}
+
 unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
     let play_tri_unit = build_polygon_geometry_with(
         factory,
@@ -4222,6 +4320,7 @@ unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
     let flip_v_bot =
         build_polygon_geometry_with(factory, &[p2(-5.2, 2.2), p2(5.0, 7.0), p2(5.0, 2.2)]);
     let ocr_frame = build_ocr_frame_geometry(factory);
+    let printer_icon = build_printer_icon_geometry(factory);
 
     StaticGeometries {
         play_tri_unit,
@@ -4237,6 +4336,7 @@ unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
         flip_v_top,
         flip_v_bot,
         ocr_frame,
+        printer_icon,
     }
 }
 
@@ -5061,6 +5161,120 @@ mod tests {
         assert!(
             bright_pixels >= 24,
             "OCR 按钮内部应清晰渲染矢量扫描框与文字横线，实际亮像素仅 {bright_pixels}"
+        );
+    }
+
+    #[test]
+    fn print_toolbar_button_renders_crisp_vector_glyph_pixels() {
+        let view_w = 800u32;
+        let view_h = 600u32;
+        let mut renderer = ViewerRenderer::new_offscreen(view_w, view_h, 96.0, ViewerLanguage::ZhCN)
+            .expect("离屏渲染器初始化成功");
+        assert!(
+            renderer.geoms.printer_icon.is_some(),
+            "预烘焙矢量打印机图标几何体必须成功创建"
+        );
+        let img = solid_opaque_image(200, 200, 80, 100, 120);
+        let mut cam = ViewportCamera::default();
+        cam.reset_to_fit_with_mode(200.0, 200.0, view_w as f32, view_h as f32, FitLayoutMode::Overlay);
+        let siblings = vec![img.path.clone()];
+        let layout = ViewerUiLayout::compute(&LayoutInput {
+            view_w: view_w as f32,
+            view_h: view_h as f32,
+            sibling_count: 1,
+            current_index: 0,
+            filmstrip_scroll_offset: 0.0,
+            is_animated: false,
+            anim_playing: false,
+            is_slideshow: false,
+            is_windowed: false,
+            is_actual_zoom: false,
+            is_flipped_h: false,
+            is_flipped_v: false,
+            is_panorama: false,
+            panorama_detected: false,
+            show_info: false,
+            show_minimap: false,
+            img_eff_w: 200.0,
+            img_eff_h: 200.0,
+            exif_line_count: 3,
+        });
+        let print_btn = layout
+            .buttons
+            .iter()
+            .find(|b| b.action == ToolbarAction::PrintImage)
+            .expect("底部工具栏应存在打印按钮");
+
+        let open_at = Instant::now();
+        let pano_cam = PanoramaCamera::new();
+        let params = RenderFrameParams {
+            now: open_at + Duration::from_secs(2),
+            open_started_at: open_at,
+            lang: ViewerLanguage::ZhCN,
+            view_w: view_w as f32,
+            view_h: view_h as f32,
+            dpi: 96.0,
+            backdrop_open_progress: 1.0,
+            open_anim_armed: true,
+            open_progress: 1.0,
+            close_progress: 0.0,
+            close_snapshot: None,
+            slide_progress: 1.0,
+            slide_dir: 0.0,
+            slide_is_crossfade: false,
+            slide_fast_repeat: false,
+            cinema_dim: 0.0,
+            slideshow_portal: None,
+            close_hover_anim: 0.0,
+            play_hover_anim: 0.0,
+            backdrop: BackdropMode::PicasaGlass,
+            simulated_desktop_bg: Some([0.1, 0.1, 0.1, 1.0]),
+            camera: &cam,
+            image: Some(&img),
+            fallback_thumb_path: None,
+            frame_index: 0,
+            error: None,
+            loading_name: None,
+            show_loading_box: false,
+            current_index: 0,
+            sibling_paths: &siblings,
+            is_slideshow: false,
+            is_windowed: false,
+            layout: &layout,
+            hovered: HitTarget::ToolbarButton(ToolbarAction::PrintImage),
+            anim_speed: 1.0,
+            selection_box: None,
+            toast_text: None,
+            show_info: false,
+            zoom_badge_alpha: 0.0,
+            panorama_mode: false,
+            panorama_camera: &pano_cam,
+        };
+        renderer
+            .render(&params)
+            .expect("含打印按钮悬停态渲染必须成功");
+        let fb = renderer.readback_offscreen_frame().expect("回读帧成功");
+
+        let x0 = (print_btn.rect.left + 6.0).floor() as u32;
+        let x1 = (print_btn.rect.right - 6.0).ceil() as u32;
+        let y0 = (print_btn.rect.top + 4.0).floor() as u32;
+        let y1 = (print_btn.rect.bottom - 4.0).ceil() as u32;
+        let mut bright_pixels = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = ((y * view_w + x) * 4) as usize;
+                let luma = (fb.bgra_premul[off] as u32
+                    + fb.bgra_premul[off + 1] as u32
+                    + fb.bgra_premul[off + 2] as u32)
+                    / 3;
+                if luma > 160 {
+                    bright_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            bright_pixels >= 28,
+            "打印按钮内部应清晰渲染矢量打印机路径与状态圆点，实际亮像素仅 {bright_pixels}"
         );
     }
 }

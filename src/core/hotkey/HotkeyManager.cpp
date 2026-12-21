@@ -703,6 +703,8 @@ const std::vector<std::string>& HotkeyManager::captureFamilyHotkeyNames() {
         "Quick Window Capture",
         "Quick Pin Capture",
         "Quick Copy Capture",
+        "Quick OCR Capture",
+        "Quick Translate Capture",
         "Delayed Capture",
         "OCR",
         "Pin Paste",
@@ -840,12 +842,37 @@ void HotkeyManager::syncFullscreenSuspensionLocked() {
     KeyboardHook::instance().setFullscreenSuspended(anyFullscreenActive);
 }
 
+const char* HotkeyManager::fullscreenSuspendScopeToString(FullscreenSuspendScope scope) noexcept {
+    switch (scope) {
+        case FullscreenSuspendScope::BareSingleKeysOnly: return "BareSingleKeysOnly";
+        case FullscreenSuspendScope::SmartFullscreen:    return "SmartFullscreen";
+        case FullscreenSuspendScope::StrictAll:          return "StrictAll";
+        case FullscreenSuspendScope::None:
+        default:                                         return "None";
+    }
+}
+
 void HotkeyManager::setFullscreenSuspendScope(FullscreenSuspendScope scope) {
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
         dispatchToHotkeyThread(ownerThreadId, "setFullscreenSuspendScope",
                                [this, scope]() { setFullscreenSuspendScope(scope); });
         return;
+    }
+
+    // 快速无锁路径：避免重复传入相同粒度时触发任何前景诊断查询
+    if (m_fullscreenSuspendScope.load(std::memory_order_acquire) == static_cast<int>(scope)) {
+        return;
+    }
+
+    // 在获取 m_mutex 前读取结构化场景诊断快照（零持锁跨进程 Win32 调用，且脱敏仅保留文件名与规则名）
+    FullscreenSceneDiagnostics sceneDiag{};
+    if (scope != FullscreenSuspendScope::None) {
+        const HWND fg = GetForegroundWindow();
+        sceneDiag = WinUtils::getLastWindowSceneDiagnostics(fg, 500);
+        if (sceneDiag.scene == FullscreenScene::None && fg) {
+            sceneDiag = WinUtils::diagnoseWindowScene(fg);
+        }
     }
 
     std::lock_guard lock(m_mutex);
@@ -858,10 +885,44 @@ void HotkeyManager::setFullscreenSuspendScope(FullscreenSuspendScope scope) {
 
     syncFullscreenSuspensionLocked();
     if (scope != FullscreenSuspendScope::None) {
-        LOG_INFO("[FullscreenHotkey] Updated fullscreen suspend scope={} (exemptCount={})",
-                 static_cast<int>(scope), m_fullscreenExemptHotkeys.size());
+        size_t suspendedCount = 0;
+        for (const auto& [name, entry] : m_hotkeys) {
+            (void)name;
+            if (entry.suspendedByFullscreen) {
+                ++suspendedCount;
+            }
+        }
+        size_t totalExemptCount = m_fullscreenExemptHotkeys.size();
+        for (const auto& userExempt : m_userFullscreenExemptHotkeys) {
+            if (!m_fullscreenExemptHotkeys.contains(userExempt)) {
+                ++totalExemptCount;
+            }
+        }
+        const char* reasonStr = (sceneDiag.reason && sceneDiag.reason[0] != '\0' &&
+                                 sceneDiag.scene != FullscreenScene::None)
+            ? sceneDiag.reason
+            : "direct_api";
+        const std::string procStr = !sceneDiag.processName.empty()
+            ? sceneDiag.processName
+            : (!m_activeForegroundProcessLower.empty() ? m_activeForegroundProcessLower : std::string("<none>"));
+        const std::string classStr = !sceneDiag.className.empty()
+            ? sceneDiag.className
+            : std::string("<none>");
+        LOG_INFO("[FullscreenHotkey] Updated fullscreen suspend: scope={} prev={} reason={} proc={} class={} suspended={} exempt={}",
+                 fullscreenSuspendScopeToString(scope),
+                 fullscreenSuspendScopeToString(prevScope),
+                 reasonStr,
+                 procStr,
+                 classStr,
+                 suspendedCount,
+                 totalExemptCount);
     } else {
-        LOG_INFO("[FullscreenHotkey] Cleared fullscreen suspend scope; hotkeys restored");
+        const std::string procStr = !m_activeForegroundProcessLower.empty()
+            ? m_activeForegroundProcessLower
+            : std::string("<none>");
+        LOG_INFO("[FullscreenHotkey] Cleared fullscreen suspend: prev={} proc={}",
+                 fullscreenSuspendScopeToString(prevScope),
+                 procStr);
     }
 }
 

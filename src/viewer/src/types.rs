@@ -462,6 +462,7 @@ pub enum ToolbarAction {
     AnimNextFrame,
     AnimCycleSpeed,
     SaveCurrentFramePng,
+    PrintImage,
     CopyImage,
     CopyPath,
     SetAsWallpaper,

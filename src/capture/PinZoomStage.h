@@ -77,6 +77,7 @@ struct PinZoomStageFrameParams {
     float dpiScale = 1.0f;
     bool focused = true;
     bool clickThrough = false;
+    bool showBorder = true;
     bool showShadow = true;
     int groupId = 0;
     HWND ownerHwnd = nullptr;
@@ -641,7 +642,8 @@ public:
 
         auto drawPinBorder = [&](float borderAlphaMul) {
             if (!m_sharedBrush) return;
-            if (frame.focused) {
+            if (!frame.showBorder && !frame.clickThrough) return;
+            if (frame.focused && frame.showBorder) {
                 const auto themeRgb = FloatingGlassBar::effectiveAccentRGB();
                 D2D1_COLOR_F focusCol = (frame.groupId >= PinGroupConstants::kMinGroupId)
                     ? PinGroupPalette::accentColor(frame.groupId, 0.96f)

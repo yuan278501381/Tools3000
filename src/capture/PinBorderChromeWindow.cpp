@@ -189,6 +189,9 @@ PinBorderStyle parsePinBorderStyle(std::string_view raw) noexcept {
     if (lower == "shadow_only" || lower == "shadow" || lower == "minimal") {
         return PinBorderStyle::ShadowOnly;
     }
+    if (lower == "none" || lower == "borderless") {
+        return PinBorderStyle::None;
+    }
     return PinBorderStyle::SoftGlow;
 }
 
@@ -196,6 +199,7 @@ const char* pinBorderStyleToString(PinBorderStyle style) noexcept {
     switch (style) {
         case PinBorderStyle::VividGlow:  return "vivid_glow";
         case PinBorderStyle::ShadowOnly: return "shadow_only";
+        case PinBorderStyle::None:       return "none";
         case PinBorderStyle::SoftGlow:
         default:                         return "soft_glow";
     }

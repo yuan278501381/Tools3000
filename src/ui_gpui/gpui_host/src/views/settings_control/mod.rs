@@ -90,6 +90,7 @@ mod search;
 mod spotlight;
 mod trigger_corners;
 mod trigger_corners_model;
+mod trigger_corners_stage;
 mod window_manager;
 mod wm_layout_preview;
 mod wm_layout_support;

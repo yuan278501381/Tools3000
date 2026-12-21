@@ -271,6 +271,7 @@ void MouseHook::reclaimRetiredCallbacksLocked() noexcept {
         m_retiredActivityCallbacks.clear();
         m_retiredOverlayWheelInterceptors.clear();
         m_retiredHotZoneInterceptors.clear();
+        m_retiredRegionDragInterceptors.clear();
         m_retiredPreInterceptors.clear();
         m_retiredInterceptors.clear();
         m_retiredRawMoveCallbacks.clear();
@@ -287,6 +288,8 @@ void MouseHook::uninstall() {
         m_overlayWheelInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasHotZoneInterceptor.store(false, std::memory_order_release);
         m_hotZoneInterceptor.store(nullptr, std::memory_order_seq_cst);
+        m_hasRegionDragInterceptor.store(false, std::memory_order_release);
+        m_regionDragInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasPreInterceptor.store(false, std::memory_order_release);
         m_preInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasInterceptor.store(false, std::memory_order_release);
@@ -320,6 +323,9 @@ void MouseHook::uninstall() {
         }
         if (m_hotZoneInterceptorHolder) {
             m_retiredHotZoneInterceptors.push_back(std::move(m_hotZoneInterceptorHolder));
+        }
+        if (m_regionDragInterceptorHolder) {
+            m_retiredRegionDragInterceptors.push_back(std::move(m_regionDragInterceptorHolder));
         }
         if (m_preInterceptorHolder) {
             m_retiredPreInterceptors.push_back(std::move(m_preInterceptorHolder));
@@ -411,6 +417,22 @@ void MouseHook::setHotZoneInterceptor(MouseHookRawCallback interceptor) {
     } else {
         m_hasHotZoneInterceptor.store(false, std::memory_order_release);
         m_hotZoneInterceptor.store(nullptr, std::memory_order_seq_cst);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
+void MouseHook::setRegionDragInterceptor(MouseHookRawCallback interceptor) {
+    std::lock_guard lock(m_callbackMutex);
+    if (m_regionDragInterceptorHolder) {
+        m_retiredRegionDragInterceptors.push_back(std::move(m_regionDragInterceptorHolder));
+    }
+    if (interceptor) {
+        m_regionDragInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
+        m_regionDragInterceptor.store(m_regionDragInterceptorHolder.get(), std::memory_order_seq_cst);
+        m_hasRegionDragInterceptor.store(true, std::memory_order_release);
+    } else {
+        m_hasRegionDragInterceptor.store(false, std::memory_order_release);
+        m_regionDragInterceptor.store(nullptr, std::memory_order_seq_cst);
     }
     reclaimRetiredCallbacksLocked();
 }
@@ -585,6 +607,22 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
                 counter.fetch_sub(1, std::memory_order_release);
             }
         } callGuard{self.m_activeHookCalls};
+
+        // -1. 动作流轻量透明直框鼠标拖拽拦截器（无绑定规则时单次原子读短路，热路径 0 开销）
+        if (self.m_hasRegionDragInterceptor.load(std::memory_order_relaxed)) {
+            auto* regionDrag = self.m_regionDragInterceptor.load(std::memory_order_acquire);
+            if (regionDrag && *regionDrag) {
+                try {
+                    if ((*regionDrag)(nCode, wParam, *data)) {
+                        return 1;
+                    }
+                } catch (const std::exception& e) {
+                    LOG_ERROR("MouseHook region-drag interceptor exception: {}", e.what());
+                } catch (...) {
+                    LOG_ERROR("MouseHook region-drag interceptor unknown exception");
+                }
+            }
+        }
 
         // 0. 高优先级前置拦截器（如电影放大活跃期 Ctrl+滚轮 调倍，平时单次原子读短路）
         if (self.m_hasPreInterceptor.load(std::memory_order_relaxed)) {
