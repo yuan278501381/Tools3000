@@ -68,6 +68,7 @@ function parseCliArgs(argv) {
     pruneAll: false,
     includeNightlyE2e: false,
     failFast: false,
+    excludeUnits: [],
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -87,6 +88,9 @@ function parseCliArgs(argv) {
       case '--all': opts.pruneAll = true; break;
       case '--include-nightly-e2e': opts.includeNightlyE2e = true; break;
       case '--fail-fast': opts.failFast = true; break;
+      case '--exclude-units':
+        opts.excludeUnits = String(argv[++i] || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+        break;
       default: break;
     }
   }
@@ -674,6 +678,10 @@ async function main() {
   // 默认过滤掉仅用于 nightly/manual 的 E2E
   if (!opts.includeNightlyE2e) {
     units = units.filter((u) => u.kind !== 'e2e' || u.e2eTier === 'release');
+  }
+  if (opts.excludeUnits.length > 0) {
+    const excluded = new Set(opts.excludeUnits);
+    units = units.filter((u) => !excluded.has(String(u.id || '').toLowerCase()));
   }
 
   // 2. 分析 Git 变更集与 TIA 影响面 + Fail-Closed 守卫（基于全仓完整映射评估未覆盖文件）
