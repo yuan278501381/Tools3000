@@ -42,6 +42,9 @@ jobs:
           if [ -f docs/images/social-preview-1280x640.png ]; then
             cp docs/images/social-preview-1280x640.png _site/images/social-preview-1280x640.png
           fi
+          if [ -f docs/images/qq-group-1057244703.png ]; then
+            cp docs/images/qq-group-1057244703.png _site/images/qq-group-1057244703.png
+          fi
           if ls docs/images/compare/*.svg >/dev/null 2>&1; then
             cp docs/images/compare/*.svg _site/images/compare/
           fi
