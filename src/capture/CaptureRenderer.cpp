@@ -304,7 +304,7 @@ void drawNumberGhostCursorPreviewD2D(
     ctx.isNumberToolActive = true;
     ctx.isSelectionReady =
         (ovState == OverlayState::Selected || ovState == OverlayState::Marking) &&
-        state.mode != OverlayMode::RecordRegion && !state.historyMode &&
+        state.mode != OverlayMode::RecordRegion &&
         (selectionRect.right - selectionRect.left >= 4.0f) && (selectionRect.bottom - selectionRect.top >= 4.0f);
     ctx.isBusyInteracting =
         state.dragging || state.isMarking || state.isManipulating ||
@@ -337,6 +337,7 @@ void drawNumberGhostCursorPreviewD2D(
         inScreenRect(state.selectionSideRect) || inScreenRect(state.sizeHudRect) ||
         (!state.detectedQrText.empty() && inScreenRect(state.qrChipRect)) ||
         (state.qrResultPopup.visible && inScreenRect(state.qrResultPopup.panelRect)) ||
+        (state.historyMode && inScreenRect(state.historyRecall.panelRect)) ||
         (state.isLongImageMode() && (inScreenRect(state.longCanvas.topHeaderRect) || inScreenRect(state.longCanvas.minimapPanelRect)));
     if (!ctx.isCursorInSelection || ctx.isCursorOverUiChrome) return;
 

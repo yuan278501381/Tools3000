@@ -8,6 +8,7 @@
 #include "capture/CaptureInputInternal.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/PinWindow.h"
 #include "capture/ScrollCapture.h"
@@ -312,6 +313,11 @@ void CaptureInput::updateHoverCursor(POINT point) {
     if (m_state->toolbarCustomizer.visible) {
         ensureCursorVisible();
         SetCursor(LoadCursorW(nullptr, toolbarPanelCursor(m_state->toolbarCustomizer, point)));
+        return;
+    }
+    if (m_state->historyMode && capture_history_recall::isPointInHistoryRecallBar(*m_state, point)) {
+        ensureCursorVisible();
+        SetCursor(LoadCursor(nullptr, capture_history_recall::hitTestHistoryRecallBarButton(*m_state, point) >= 0 ? IDC_HAND : IDC_ARROW));
         return;
     }
     HCURSOR cur = nullptr;
@@ -811,14 +817,12 @@ void CaptureInput::adjustSelectionFromSnapshot(const RECT& startRect, HitArea ha
     const float minSize = m_state->isLongImageMode()
         ? static_cast<float>(ScrollCaptureEditorOverlay::kMinCropDimensionPx)
         : 8.0f;
-    const RECT adjusted = resolveAdjustedSelectionRect(
-        startRect, handle, totalDx, totalDy, m_state->aspectRatio, maxW, maxH, minSize);
+    const RECT adjusted = m_state->historyMode
+        ? capture_history_recall::clampSelectionAdjustToHistoryBounds(*m_state, startRect, handle, totalDx, totalDy)
+        : resolveAdjustedSelectionRect(startRect, handle, totalDx, totalDy, m_state->aspectRatio, maxW, maxH, minSize);
 
     m_state->dragStart = { adjusted.left, adjusted.top };
     m_state->dragEnd   = { adjusted.right, adjusted.bottom };
-
-
-
     m_state->toolbarLayoutValid = false;
 
     if (m_state->markup.hasAnyMarkup()) {

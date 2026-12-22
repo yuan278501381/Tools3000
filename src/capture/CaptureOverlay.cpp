@@ -12,6 +12,7 @@
 #include "core/utils/WinUtils.h"
 #include "core/events/EventBus.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/ScrollCapture.h"
@@ -34,11 +35,9 @@
 
 #include <opencv2/imgproc.hpp>
 #include <dwmapi.h>
-
 #ifndef DWMWA_CLOAKED
 #define DWMWA_CLOAKED 14
 #endif
-
 #include <algorithm>
 #include <chrono>
 #include <format>
@@ -347,7 +346,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.loupeToastUntil = 0;
     m_state.currentTool = MarkupTool::Rectangle;
     m_state.isMarkupToolActive = false;
-    m_state.historyMode = false;
+    m_state.historyMode = false; m_state.historyRecall.reset();
     m_state.shiftTapCandidate = false;
     m_state.isFadingOut = false;
     m_state.fadeOutStart = 0;
@@ -1438,7 +1437,7 @@ bool CaptureOverlay::freezeScreen() {
 }
 
 void CaptureOverlay::releaseFrozenSurface() {
-    m_state.frozenScreen.release();
+    m_state.frozenScreen.release(); m_state.historyRecall.reset();
     ++m_state.selectionOcrRequestSeq;
     m_state.selectionOcrBlocks.clear();
     m_state.selectionOcrCachedRect = {0, 0, 0, 0};
@@ -2110,7 +2109,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
             }
             cropped = m_state.markup.getCompositeImage();
         } else {
-            cropped = cropOffsetMarkupBase(activeBase, activeOrigin, targetRect);
+            cropped = cropOffsetMarkupBase(activeBase, activeOrigin, targetRect); capture_history_recall::resolveFullResIfUnedited(m_state, targetRect, cropped);
         }
 
         if (m_editPinnedMarkupCallback) {
@@ -2172,7 +2171,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     auto rcb = m_state.recordCallback;
     auto mode = m_state.mode;
 
-    if (!collage && !editPinnedCb && !editPinnedMarkupCb && !editLongCb) {
+    if (!collage && !editPinnedCb && !editPinnedMarkupCb && !editLongCb && !m_state.historyMode) {
         auto& regionHistory = CaptureRegionHistory::instance();
         if (regionHistory.record(RECT{
                 region.x,

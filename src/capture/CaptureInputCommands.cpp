@@ -11,6 +11,7 @@
 #include "capture/CaptureInputInternal.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/PinWindow.h"
@@ -1958,7 +1959,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
 
                 cv::Mat cropped;
                 if (m_state->markup.elementCount() > 0) cropped = m_state->markup.getCompositeImage();
-                else cropped = cropOffsetMarkupBase(m_state->activeBaseImage(), m_state->activeBaseOrigin(), cv::Rect(x1, y1, w, h));
+                else { cropped = cropOffsetMarkupBase(m_state->activeBaseImage(), m_state->activeBaseOrigin(), cv::Rect(x1, y1, w, h)); capture_history_recall::resolveFullResIfUnedited(*m_state, cv::Rect(x1, y1, w, h), cropped); }
 
                 int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN);
                 int offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -1968,7 +1969,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     offsetY = winRc.top;
                 }
                 CaptureRegion region{x1 + offsetX, y1 + offsetY, w, h};
-                if (!m_state->isLongImageMode() && !CaptureOverlay::instance().isEditingPinned()) {
+                if (!m_state->isLongImageMode() && !m_state->historyMode && !CaptureOverlay::instance().isEditingPinned()) {
                     CaptureRegionHistory::instance().record(RECT{
                         region.x, region.y, region.x + region.width, region.y + region.height});
                 }
@@ -1998,7 +1999,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
 
                 cv::Mat cropped;
                 if (m_state->markup.elementCount() > 0) cropped = m_state->markup.getCompositeImage();
-                else cropped = cropOffsetMarkupBase(m_state->activeBaseImage(), m_state->activeBaseOrigin(), cv::Rect(x1, y1, w, h));
+                else { cropped = cropOffsetMarkupBase(m_state->activeBaseImage(), m_state->activeBaseOrigin(), cv::Rect(x1, y1, w, h)); capture_history_recall::resolveFullResIfUnedited(*m_state, cv::Rect(x1, y1, w, h), cropped); }
 
                 int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN);
                 int offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -2008,7 +2009,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     offsetY = winRc.top;
                 }
                 CaptureRegion region{x1 + offsetX, y1 + offsetY, w, h};
-                if (!m_state->isLongImageMode() && !CaptureOverlay::instance().isEditingPinned()) {
+                if (!m_state->isLongImageMode() && !m_state->historyMode && !CaptureOverlay::instance().isEditingPinned()) {
                     CaptureRegionHistory::instance().record(RECT{
                         region.x, region.y, region.x + region.width, region.y + region.height});
                 }
@@ -2051,6 +2052,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
             prepareMarkupBase();
 
             cv::Mat cleanBase = cropMarkupBase(m_state->frozenScreen, cv::Rect(x1, y1, w, h));
+            capture_history_recall::resolveFullResIfUnedited(*m_state, cv::Rect(x1, y1, w, h), cleanBase);
             std::vector<MarkupElement> initialElements = m_state->markup.exportElements();
             cv::Mat cropped;
             if (m_state->markup.elementCount() > 0) cropped = m_state->markup.getCompositeImage();
@@ -2063,8 +2065,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                 offsetY = winRc.top;
             }
             CaptureRegion reg{x1 + offsetX, y1 + offsetY, w, h, m_state->cornerRadius};
-            CaptureRegionHistory::instance().record(RECT{
-                reg.x, reg.y, reg.x + reg.width, reg.y + reg.height});
+            if (!m_state->historyMode) CaptureRegionHistory::instance().record(RECT{reg.x, reg.y, reg.x + reg.width, reg.y + reg.height});
 
             const bool bakedDecorations =
                 (m_state->beautyShell.enabled || m_state->cornerRadius > 0.5f) && !cropped.empty();
@@ -2139,6 +2140,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         }
 
         case ToolbarCommand::ScrollCapture: {
+            if (m_state->historyMode) { exitHistoryRecallToLive(m_hwnd); return; }
             // 1 键直入长截图（彻底移除前置悬停下拉菜单）：默认进入纵向手动就绪态，
             // 仅当用户在设置中显式开启 /capture/scrollAutoStart 时入场自动滚轮；
             // 方向切换与自动滚动开关统一收口至长截图悬浮控制栏，保留 Alt/Shift 快捷手势。
