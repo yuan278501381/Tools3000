@@ -62,7 +62,16 @@
     "kernelCompareBtn": "完整 40 次實測比較 ->",
     "openCompareBtn": "28 項功能對照與記憶體試算器 ->",
     "stat4Val": "16 語系",
-    "replacesPrefix": "可取代："
+    "replacesPrefix": "可取代：",
+    "communityTitle": "加入官方使用者交流社群",
+    "communityDesc": "歡迎加入 Tools3000 官方 QQ 交流群 1 群或 GitHub Discussions，交流高效玩法、動作流／滑鼠手勢規則並回饋建議。",
+    "communityQqName": "Tools3000 交流群1",
+    "communityQqLabel": "官方 QQ 群 1",
+    "communityCopyQq": "複製群號",
+    "communityQrBtn": "掃碼入群",
+    "communityDiscussions": "GitHub 討論區",
+    "footerQqLink": "QQ 交流群 (1057244703)",
+    "qqModalHint": "開啟手機 QQ 掃碼入群，或點擊下方按鈕一鍵複製群號搜尋加入。"
   },
   "filterCats": {
     "all": "全部 16 個模組（28 項工具）",
