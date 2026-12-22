@@ -2837,9 +2837,12 @@ begin
   try
     ShellObj := CreateOleObject('WScript.Shell');
     ShortcutObj := ShellObj.CreateShortcut(ShortcutPath);
-    CurTarget := Trim(ShortcutObj.TargetPath);
-    CurWorkDir := RemoveBackslashUnlessRoot(Trim(ShortcutObj.WorkingDirectory));
-    CurIcon := Trim(ShortcutObj.IconLocation);
+    CurTarget := ShortcutObj.TargetPath;
+    CurTarget := Trim(CurTarget);
+    CurWorkDir := ShortcutObj.WorkingDirectory;
+    CurWorkDir := RemoveBackslashUnlessRoot(Trim(CurWorkDir));
+    CurIcon := ShortcutObj.IconLocation;
+    CurIcon := Trim(CurIcon);
     // 若目标路径、工作目录与图标位置均已指向最新安装目录，跳过冗余 WSH Save 以保留既有 AppUserModelID 属性
     if (CompareText(CurTarget, TargetExe) = 0) and
        (CompareText(CurWorkDir, TargetDir) = 0) and
