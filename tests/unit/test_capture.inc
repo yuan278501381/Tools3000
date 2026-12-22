@@ -10600,7 +10600,7 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
         std::filesystem::remove(exportPath, ec);
     }
 
-    // 3. C6: 长截图悬浮控制台多语言与高分屏动态按钮布局零重叠、键帽精确为 Ctrl+T / Ctrl+S
+    // 3. C6: 长截图紧凑纯图标悬浮控制台多语言与高分屏 9 钮动态布局零重叠、表面零键帽
     for (float scale : {1.0f, 1.5f, 2.0f}) {
         for (bool isZh : {true, false}) {
             const auto bar = invokeRpc(720, "capture.inspectScrollControlBar", {
@@ -10609,11 +10609,9 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
             ASSERT_TRUE(bar.value("success", false));
             ASSERT_TRUE(bar.contains("buttons"));
             const auto& buttons = bar["buttons"];
-            ASSERT_EQ(buttons.size(), 6u);
-            EXPECT_EQ(buttons.back().value("keycap", ""), "");
-            EXPECT_EQ(bar["buttons"][1].value("keycap", ""), "Ctrl+T");
-            EXPECT_EQ(bar["buttons"][2].value("keycap", ""), "Ctrl+S");
+            ASSERT_EQ(buttons.size(), 9u);
             for (size_t i = 0; i < buttons.size(); ++i) {
+                EXPECT_EQ(bar["buttons"][i].value("keycap", ""), "");
                 const float l = bar["buttons"][i].value("left", 0.0f);
                 const float r = bar["buttons"][i].value("right", 0.0f);
                 EXPECT_LT(l, r);
@@ -23676,16 +23674,18 @@ TEST(CaptureActionShortcutsTest, ParseNormalizeRoutingAndFullChainDynamicSync) {
         }
         EXPECT_TRUE(foundPinSpec);
         const auto barLayout = ScrollCaptureOverlay::buildControlBarLayout(1.0f, true, false, 0);
-        EXPECT_EQ(barLayout.keycaps[1], L"Alt+P");
+        EXPECT_TRUE(barLayout.keycaps[4].empty());
+        EXPECT_NE(barLayout.tooltips[4].find(L"Alt+P"), std::wstring::npos);
 
-        // 清空贴图快捷键后，长截图不再注册贴图瞬态热键且控制栏隐藏键帽
+        // 清空贴图快捷键后，长截图不再注册贴图瞬态热键且悬停 Tooltip 同步剥离旧键位
         cfg.set<std::string>("/capture/shortcutPin", "");
         const auto unboundSpecs = ScrollCaptureOverlay::transientHotkeySpecs(true);
         for (const auto& sp : unboundSpecs) {
             EXPECT_NE(sp.id, ScrollCaptureHotkeyIds::kPin);
         }
         const auto unboundBar = ScrollCaptureOverlay::buildControlBarLayout(1.0f, true, false, 0);
-        EXPECT_TRUE(unboundBar.keycaps[1].empty());
+        EXPECT_TRUE(unboundBar.keycaps[4].empty());
+        EXPECT_EQ(unboundBar.tooltips[4].find(L"Alt+P"), std::wstring::npos);
     }
 }
 

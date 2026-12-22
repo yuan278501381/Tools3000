@@ -97,9 +97,10 @@ TEST(CaptureBindingsTest, RebindingRefreshesDrawnKeysAccessibilityAndDispatch) {
     }
     EXPECT_TRUE(hasSave);
     const auto bar=ScrollCaptureOverlay::buildControlBarLayout(1.5f,true,false,0);
-    EXPECT_EQ(bar.keycaps[2],L"Alt+J");
-    EXPECT_LE(bar.buttonRects[4].right,bar.buttonRects[5].left);
-    EXPECT_LE(bar.buttonRects[5].right,bar.barWidth);
+    EXPECT_TRUE(bar.keycaps[5].empty());
+    EXPECT_NE(bar.tooltips[5].find(L"Alt+J"),std::wstring::npos);
+    EXPECT_LE(bar.buttonRects[7].right,bar.buttonRects[8].left);
+    EXPECT_LE(bar.buttonRects[8].right,bar.barWidth);
 }
 
 TEST(CaptureBindingsScopeArbiterTest, AllowsGlobalF3PinWithoutFalseConflictAndBlocksRealCollisions) {
