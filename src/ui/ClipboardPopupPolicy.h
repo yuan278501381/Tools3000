@@ -490,6 +490,11 @@ struct ClipboardPopupPolicy {
         if (!ctrl && !alt && !shift && vk == VK_F2) return {"EditNote", 0, true, false};
         if (ctrl && !alt && !shift && vk == 'F') return {"FocusSearch", 0, true, false};
         if (ctrl && !alt && !shift && vk == 'P') return {"TogglePin", 0, false, false};
+        if (alt && !ctrl && !shift && (vk == VK_UP || vk == VK_DOWN || vk == VK_HOME)) {
+            const char* navKey = (vk == VK_UP) ? "PinMoveUp"
+                : ((vk == VK_DOWN) ? "PinMoveDown" : "PinMoveTop");
+            return {navKey, 0, false, true};
+        }
         if (alt && !ctrl && ((vk >= '1' && vk <= '9') || (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9))) {
             const int d = (vk >= '1' && vk <= '9')
                 ? static_cast<int>(vk - '0')

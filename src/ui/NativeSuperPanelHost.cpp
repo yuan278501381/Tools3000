@@ -613,6 +613,7 @@ void NativeSuperPanelHost::toggleAtCursor(POINT cursorPt, HWND preferredHwnd) {
             if (client.sendCommand("superpanel", "show", payload)) {
                 m_visible.store(true, std::memory_order_release);
                 tools3000::core::StatsManager::instance().recordFeatureUsage("use_wf");
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_superpanel");
             }
         } catch (const std::exception& ex) {
             LOG_ERROR("NativeSuperPanelHost: failed to show super panel: {}", ex.what());
@@ -1064,7 +1065,11 @@ void NativeSuperPanelHost::executeActionId(
         std::error_code ec;
         if (std::filesystem::is_regular_file(viewerExe, ec) && !ec) {
             const std::wstring arg = L"\"" + fileW + L"\"";
-            ShellExecuteW(nullptr, L"open", viewerExe.c_str(), arg.c_str(), viewerExe.parent_path().c_str(), SW_SHOWNORMAL);
+            const HINSTANCE hInst = ShellExecuteW(
+                nullptr, L"open", viewerExe.c_str(), arg.c_str(), viewerExe.parent_path().c_str(), SW_SHOWNORMAL);
+            if (reinterpret_cast<intptr_t>(hInst) > 32) {
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_pv");
+            }
         } else {
             tools3000::core::WinUtils::openFile(fileW);
         }

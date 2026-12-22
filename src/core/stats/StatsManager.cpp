@@ -18,25 +18,85 @@ namespace {
 constexpr const char* kFeatureUsageHistoryKey = "_featureUsage";
 constexpr size_t kMaxRetainedFeatureUsageMonths = 24;
 
-constexpr std::array<std::string_view, 17> kWhitelistedFeatureUsageCodes = {
+// 单一事实源：按 ASCII 字典序严格升序排列的 36 个白名单月活短码（c=4 8 项 + c=5 9 项 + c=6 19 项）
+constexpr std::array<std::string_view, 36> kWhitelistedFeatureUsageCodes = {
+    "use_backup",
     "use_cap",
-    "use_rec",
-    "use_ocr",
-    "use_tr",
-    "use_pq",
-    "use_fm_3p",
-    "use_draw",
-    "use_wf",
-    "use_pin",
-    "use_scroll",
+    "use_cap_beauty",
+    "use_cl",
+    "use_cli_mcp",
+    "use_clp",
+    "use_clp_trash",
     "use_collage",
+    "use_dlg",
+    "use_draw",
+    "use_ev_ipc",
+    "use_fl",
+    "use_fm_3p",
+    "use_gst",
+    "use_hc",
+    "use_inpaint",
+    "use_kc",
+    "use_ocr",
+    "use_pin",
+    "use_pin_live",
+    "use_pq",
+    "use_pv",
+    "use_ql",
+    "use_rb",
+    "use_rec",
+    "use_sch",
     "use_sch_ft",
     "use_sch_pin",
-    "use_hc",
+    "use_scroll",
+    "use_sp",
+    "use_superpanel",
+    "use_td",
+    "use_te",
+    "use_tr",
     "use_tr_win",
-    "use_cli_mcp",
-    "use_clp_trash",
+    "use_wf",
 };
+
+constexpr bool areFeatureCodesStrictlySorted() noexcept {
+    for (size_t i = 1; i < kWhitelistedFeatureUsageCodes.size(); ++i) {
+        if (!(kWhitelistedFeatureUsageCodes[i - 1] < kWhitelistedFeatureUsageCodes[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(areFeatureCodesStrictlySorted(),
+              "kWhitelistedFeatureUsageCodes must remain strictly sorted for O(log N) lookup");
+static_assert(kWhitelistedFeatureUsageCodes.size() <= 64,
+              "kWhitelistedFeatureUsageCodes must fit in 64-bit atomic dedup mask");
+
+int findWhitelistedFeatureIndex(std::string_view featureCode) noexcept {
+    const auto it = std::lower_bound(
+        kWhitelistedFeatureUsageCodes.begin(),
+        kWhitelistedFeatureUsageCodes.end(),
+        featureCode);
+    if (it != kWhitelistedFeatureUsageCodes.end() && *it == featureCode) {
+        return static_cast<int>(it - kWhitelistedFeatureUsageCodes.begin());
+    }
+    return -1;
+}
+
+uint32_t queryCurrentUtcMonthCompactSystem() noexcept {
+    SYSTEMTIME st{};
+    ::GetSystemTime(&st);
+    return static_cast<uint32_t>(st.wYear) * 100u + static_cast<uint32_t>(st.wMonth);
+}
+
+std::string formatMonthCompact(uint32_t compact) {
+    const unsigned year = compact / 100u;
+    const unsigned month = compact % 100u;
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%04u-%02u", year, month);
+    return std::string(buf);
+}
+
+constexpr uint64_t kUtcMonthCacheTtlMs = 60000ULL;
 
 bool isValidMonthKeyFormat(std::string_view monthKey) noexcept {
     if (monthKey.size() != 7 || monthKey[4] != '-') {
@@ -166,6 +226,9 @@ void StatsManager::shutdown() {
 void StatsManager::loadFromFile() {
     m_todayStats = DailyStats();
     m_featureUsageByMonth.clear();
+    m_pendingFeatureMask.store(0ULL, std::memory_order_release);
+    m_recordedFeatureMask.store(0ULL, std::memory_order_release);
+    m_recordedMonthCompact.store(0u, std::memory_order_release);
 
     std::error_code ec;
     const auto dir = WinUtils::getAppDataDirectory() / L"stats";
@@ -229,6 +292,7 @@ void StatsManager::loadFromFile() {
         m_historyData = nlohmann::json::object();
         m_featureUsageByMonth.clear();
     }
+    syncCurrentMonthFeatureMaskLocked();
 }
 
 bool StatsManager::saveToFile() {
@@ -247,6 +311,7 @@ bool StatsManager::saveToFile() {
         m_historyData[m_currentDate] = m_todayStats.toJson();
     }
 
+    drainPendingFeatureUsageLocked();
     pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
     if (!m_featureUsageByMonth.empty()) {
         nlohmann::json featureJson = nlohmann::json::object();
@@ -330,12 +395,7 @@ void StatsManager::recordMouseDistance(double pixels) {
 }
 
 bool StatsManager::isWhitelistedFeatureUsageCode(std::string_view featureCode) noexcept {
-    for (const auto allowed : kWhitelistedFeatureUsageCodes) {
-        if (allowed == featureCode) {
-            return true;
-        }
-    }
-    return false;
+    return findWhitelistedFeatureIndex(featureCode) >= 0;
 }
 
 std::vector<std::string> StatsManager::whitelistedFeatureUsageCodes() {
@@ -348,34 +408,132 @@ std::vector<std::string> StatsManager::whitelistedFeatureUsageCodes() {
 }
 
 std::string StatsManager::currentUtcMonthKey() {
-    const auto now = std::chrono::system_clock::now();
-    const std::time_t rawTime = std::chrono::system_clock::to_time_t(now);
-    std::tm utcTm{};
-    gmtime_s(&utcTm, &rawTime);
-    char buf[16]{};
-    std::snprintf(buf, sizeof(buf), "%04d-%02d", utcTm.tm_year + 1900, utcTm.tm_mon + 1);
-    return std::string(buf);
+    return formatMonthCompact(queryCurrentUtcMonthCompactSystem());
+}
+
+uint32_t StatsManager::currentUtcMonthCompactCached() noexcept {
+    const uint64_t nowTick = ::GetTickCount64();
+    const uint64_t lastTick = m_cachedUtcMonthTickMs.load(std::memory_order_relaxed);
+    const uint32_t cached = m_cachedUtcMonthCompact.load(std::memory_order_acquire);
+    if (cached != 0u && nowTick >= lastTick && (nowTick - lastTick) < kUtcMonthCacheTtlMs) {
+        return cached;
+    }
+    const uint32_t fresh = queryCurrentUtcMonthCompactSystem();
+    m_cachedUtcMonthCompact.store(fresh, std::memory_order_release);
+    m_cachedUtcMonthTickMs.store(nowTick, std::memory_order_relaxed);
+    return fresh;
+}
+
+void StatsManager::syncCurrentMonthFeatureMaskLocked() {
+    const uint32_t monthCompact = queryCurrentUtcMonthCompactSystem();
+    m_cachedUtcMonthCompact.store(monthCompact, std::memory_order_release);
+    m_cachedUtcMonthTickMs.store(::GetTickCount64(), std::memory_order_relaxed);
+
+    uint64_t mask = 0ULL;
+    const std::string monthKey = formatMonthCompact(monthCompact);
+    const auto it = m_featureUsageByMonth.find(monthKey);
+    if (it != m_featureUsageByMonth.end()) {
+        for (const auto& [code, cnt] : it->second) {
+            if (cnt == 0u) continue;
+            const int idx = findWhitelistedFeatureIndex(code);
+            if (idx >= 0) {
+                mask |= (1ULL << static_cast<unsigned>(idx));
+            }
+        }
+    }
+    m_recordedFeatureMask.store(mask, std::memory_order_release);
+    m_recordedMonthCompact.store(monthCompact, std::memory_order_release);
+}
+
+void StatsManager::drainPendingFeatureUsageLocked() {
+    const uint64_t pending = m_pendingFeatureMask.exchange(0ULL, std::memory_order_acq_rel);
+    if (pending == 0ULL) {
+        return;
+    }
+    const uint32_t monthCompact = queryCurrentUtcMonthCompactSystem();
+    const std::string monthKey = formatMonthCompact(monthCompact);
+    auto& monthBucket = m_featureUsageByMonth[monthKey];
+    bool addedNew = false;
+    for (size_t i = 0; i < kWhitelistedFeatureUsageCodes.size(); ++i) {
+        if ((pending & (1ULL << i)) == 0ULL) {
+            continue;
+        }
+        auto& counter = monthBucket[std::string(kWhitelistedFeatureUsageCodes[i])];
+        if (counter == 0u) {
+            counter = 1u;
+            addedNew = true;
+        }
+    }
+    if (addedNew) {
+        pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
+        m_dirty = true;
+    }
+    syncCurrentMonthFeatureMaskLocked();
 }
 
 void StatsManager::recordFeatureUsage(std::string_view featureCode) {
-    if (!isWhitelistedFeatureUsageCode(featureCode)) {
+    const int idx = findWhitelistedFeatureIndex(featureCode);
+    if (idx < 0) {
         return;
     }
-    recordFeatureUsageForMonth(featureCode, currentUtcMonthKey());
+    const uint64_t bit = 1ULL << static_cast<unsigned>(idx);
+    const uint32_t monthCompact = currentUtcMonthCompactCached();
+    // 纳秒级无锁当月去重快路径：同一自然月已登记短码直接返回，零锁竞争、零堆分配、零反复置脏刷盘
+    if (m_recordedMonthCompact.load(std::memory_order_acquire) == monthCompact &&
+        (m_recordedFeatureMask.load(std::memory_order_acquire) & bit) != 0ULL) {
+        return;
+    }
+
+    const std::string monthKey = formatMonthCompact(monthCompact);
+    std::lock_guard lock(m_mutex);
+    auto& monthBucket = m_featureUsageByMonth[monthKey];
+    auto& counter = monthBucket[std::string(kWhitelistedFeatureUsageCodes[static_cast<size_t>(idx)])];
+    if (counter == 0u) {
+        counter = 1u;
+        pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
+        m_dirty = true;
+    }
+    if (m_recordedMonthCompact.load(std::memory_order_relaxed) == monthCompact) {
+        m_recordedFeatureMask.fetch_or(bit, std::memory_order_release);
+    } else {
+        syncCurrentMonthFeatureMaskLocked();
+    }
+}
+
+void StatsManager::recordFeatureUsageLockFree(std::string_view featureCode) noexcept {
+    const int idx = findWhitelistedFeatureIndex(featureCode);
+    if (idx < 0) {
+        return;
+    }
+    const uint64_t bit = 1ULL << static_cast<unsigned>(idx);
+    const uint32_t cachedMonth = m_cachedUtcMonthCompact.load(std::memory_order_acquire);
+    if (cachedMonth != 0u &&
+        m_recordedMonthCompact.load(std::memory_order_acquire) == cachedMonth &&
+        (m_recordedFeatureMask.load(std::memory_order_acquire) & bit) != 0ULL) {
+        return;
+    }
+    if ((m_pendingFeatureMask.load(std::memory_order_relaxed) & bit) != 0ULL) {
+        return;
+    }
+    m_pendingFeatureMask.fetch_or(bit, std::memory_order_release);
 }
 
 void StatsManager::recordFeatureUsageForMonth(std::string_view featureCode, std::string_view monthKey) {
-    if (!isWhitelistedFeatureUsageCode(featureCode) || !isValidMonthKeyFormat(monthKey)) {
+    const int idx = findWhitelistedFeatureIndex(featureCode);
+    if (idx < 0 || !isValidMonthKeyFormat(monthKey)) {
         return;
     }
     std::lock_guard lock(m_mutex);
     auto& monthBucket = m_featureUsageByMonth[std::string(monthKey)];
-    auto& counter = monthBucket[std::string(featureCode)];
+    auto& counter = monthBucket[std::string(kWhitelistedFeatureUsageCodes[static_cast<size_t>(idx)])];
     if (counter < (std::numeric_limits<uint64_t>::max)()) {
         ++counter;
     }
     pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
     m_dirty = true;
+    if (monthKey == formatMonthCompact(queryCurrentUtcMonthCompactSystem())) {
+        syncCurrentMonthFeatureMaskLocked();
+    }
 }
 
 std::vector<std::string> StatsManager::getMonthlyUsedFeatures(const std::string& monthKey) {
@@ -386,6 +544,7 @@ std::vector<std::string> StatsManager::getMonthlyUsedFeatures(const std::string&
     std::vector<std::string> used;
     {
         std::lock_guard lock(m_mutex);
+        drainPendingFeatureUsageLocked();
         const auto it = m_featureUsageByMonth.find(resolvedMonth);
         if (it != m_featureUsageByMonth.end()) {
             used.reserve(it->second.size());
@@ -406,6 +565,7 @@ std::unordered_map<std::string, uint64_t> StatsManager::getAllFeatureUsageCounts
         return {};
     }
     std::lock_guard lock(m_mutex);
+    drainPendingFeatureUsageLocked();
     const auto it = m_featureUsageByMonth.find(resolvedMonth);
     if (it == m_featureUsageByMonth.end()) {
         return {};
@@ -415,10 +575,14 @@ std::unordered_map<std::string, uint64_t> StatsManager::getAllFeatureUsageCounts
 
 void StatsManager::clearFeatureUsage(const std::string& monthKey) {
     std::lock_guard lock(m_mutex);
+    m_pendingFeatureMask.store(0ULL, std::memory_order_release);
     if (monthKey.empty()) {
         m_featureUsageByMonth.clear();
+        m_recordedFeatureMask.store(0ULL, std::memory_order_release);
+        m_recordedMonthCompact.store(0u, std::memory_order_release);
     } else {
         m_featureUsageByMonth.erase(monthKey);
+        syncCurrentMonthFeatureMaskLocked();
     }
     m_dirty = true;
     if (m_initialized.load(std::memory_order_acquire)) {
@@ -529,6 +693,7 @@ void StatsManager::flushPending(bool forceSave) {
         deltaScrolls > 0 || deltaDist > 0.0 || anyKeyDelta) {
         m_dirty = true;
     }
+    drainPendingFeatureUsageLocked();
 
     const uint64_t now = GetTickCount64();
     const uint64_t saveIntervalMs = static_cast<uint64_t>(

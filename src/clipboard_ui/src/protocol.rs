@@ -146,6 +146,7 @@ pub struct ClipboardItemDto {
     pub created_at: u64,
     pub updated_at: u64,
     pub pinned: bool,
+    pub pin_order: i64,
     pub copy_count: u32,
     pub deleted_at_ms: i64,
 }

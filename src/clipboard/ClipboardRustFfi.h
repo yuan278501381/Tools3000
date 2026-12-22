@@ -36,6 +36,15 @@ char* t3k_clip_query_json(
 
 char* t3k_clip_get_item_json(uint64_t id);
 int32_t t3k_clip_toggle_pin(uint64_t id);
+int32_t t3k_clip_move_pinned_item(
+    uint64_t id,
+    int32_t action,
+    const uint64_t* visible_pinned_ids,
+    uint32_t visible_count);
+int32_t t3k_clip_reorder_pinned_item(
+    uint64_t drag_id,
+    uint64_t target_id,
+    int32_t insert_after);
 int32_t t3k_clip_delete_item(uint64_t id);
 uint32_t t3k_clip_delete_items_batch(const uint64_t* ids, uint32_t count, int32_t skip_pinned);
 int32_t t3k_clip_update_item_text(uint64_t id, const char* new_text_utf8);

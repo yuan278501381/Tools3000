@@ -8,6 +8,7 @@
 #include "capture/MarkupBaseHelper.h"
 #include "capture/CaptureModelessPinHelper.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 #include "core/events/EventBus.h"
 #include "capture/CaptureHistory.h"
@@ -2130,7 +2131,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         const bool bakedDecorations =
             (m_state.beautyShell.enabled || m_state.cornerRadius > 0.5f) && !cropped.empty();
         if (m_state.beautyShell.enabled && !cropped.empty()) {
-            cropped = applyBeautyShell(cropped, m_state.beautyShell);
+            cropped = applyBeautyShell(cropped, m_state.beautyShell); tools3000::core::StatsManager::instance().recordFeatureUsage("use_cap_beauty");
         } else if (m_state.cornerRadius > 0.5f && !cropped.empty()) {
             cropped = applyRoundedCorners(cropped, m_state.cornerRadius);
         }

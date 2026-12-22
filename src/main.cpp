@@ -5632,6 +5632,7 @@ bool openTodoWindowForView(const std::string& view, const std::string& taskId, s
                 payload["taskId"] = taskId;
             }
             (void)gpui.sendCommand("todo", "show", payload);
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_td");
             return true;
         }
     }
@@ -5694,6 +5695,7 @@ void showSearchWindowForActiveEngine(const std::string& initialQuery, bool allow
             "search",
             allowToggleMinimize ? "toggle" : "show",
             {{"initialQuery", initialQuery}});
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_sch");
     }
 }
 

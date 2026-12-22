@@ -522,6 +522,7 @@ impl StoreInner {
                     let active = &mut self.entries[active_pos];
                     if cand.pinned {
                         active.pinned = true;
+                        active.pin_order = active.pin_order.max(cand.pin_order);
                     }
                     if active.group_id.is_empty()
                         && !cand.group_id.is_empty()
@@ -868,6 +869,7 @@ mod tests {
             created_ms: (now - 10 * MS_PER_DAY) as u64,
             updated_ms: (now - 10 * MS_PER_DAY) as u64,
             pinned: false,
+            pin_order: 0,
             copy_count: 1,
             group_id: String::new(),
             html_rel_path: String::new(),

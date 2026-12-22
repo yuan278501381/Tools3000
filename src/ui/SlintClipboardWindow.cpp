@@ -6,6 +6,7 @@
 #include "ui/ClipboardHoverPreviewWindow.h"
 #include "ui/ClipboardPopupPolicy.h"
 #include "clipboard/ClipboardManager.h"
+#include "core/stats/StatsManager.h"
 #include "clipboard/ClipboardNativeDrag.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
@@ -1369,6 +1370,7 @@ void SlintClipboardWindow::completeShowOnMainThread() {
     m_inSizeMove.store(false, std::memory_order_release);
     m_focusActivated.store(false, std::memory_order_release);
     m_visible.store(true, std::memory_order_release);
+    tools3000::core::StatsManager::instance().recordFeatureUsage("use_clp");
 
     const HMONITOR activeMon = tools3000::core::dpi::activeMonitor();
     const float uiScale = tools3000::core::WinUtils::getUserUiScaleMultiplierForMonitor(activeMon);
@@ -2247,14 +2249,10 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         return;
     }
     if (action == "togglePin") { (void)mgr.togglePin(msg.value("id", static_cast<uint64_t>(0))); return; }
-    if (action == "deleteItem") {
-        pushUndoToastIfTrashed(mgr.deleteItemReturningTrashedIds(msg.value("id", static_cast<uint64_t>(0))));
-        return;
-    }
-    if (action == "deleteItems") {
-        pushUndoToastIfTrashed(mgr.deleteItemsReturningTrashedIds(extractUint64Array(msg, "ids"), msg.value("skipPinned", false)));
-        return;
-    }
+    if (action == "movePinnedItem") { (void)mgr.movePinnedItem(msg.value("id", static_cast<uint64_t>(0)), msg.value("moveAction", 0), extractUint64Array(msg, "visiblePinnedIds")); return; }
+    if (action == "reorderPinnedItem") { (void)mgr.reorderPinnedItem(msg.value("dragId", static_cast<uint64_t>(0)), msg.value("targetId", static_cast<uint64_t>(0)), msg.value("insertAfter", false)); return; }
+    if (action == "deleteItem") { pushUndoToastIfTrashed(mgr.deleteItemReturningTrashedIds(msg.value("id", static_cast<uint64_t>(0)))); return; }
+    if (action == "deleteItems") { pushUndoToastIfTrashed(mgr.deleteItemsReturningTrashedIds(extractUint64Array(msg, "ids"), msg.value("skipPinned", false))); return; }
     if (action == "clearHistory") {
         const bool keepPinned = msg.value("keepPinned", true);
         const auto trashed = mgr.clearHistoryReturningTrashedIds(keepPinned);

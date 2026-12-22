@@ -119,6 +119,7 @@ pub struct ClipboardEntry {
     pub created_ms: u64,
     pub updated_ms: u64,
     pub pinned: bool,
+    pub pin_order: i64,
     pub copy_count: u32,
     pub group_id: String,      // 所属收藏分组 ID（空串表示未分组）
     pub html_rel_path: String, // 相对 blobs/ 的富文本 HTML 文件（惰性按需读取）
@@ -222,6 +223,8 @@ impl ClipboardEntry {
         out.push_str(&self.updated_ms.to_string());
         out.push_str(",\"pinned\":");
         out.push_str(if self.pinned { "true" } else { "false" });
+        out.push_str(",\"pinOrder\":");
+        out.push_str(&self.pin_order.to_string());
         out.push_str(",\"copyCount\":");
         out.push_str(&self.copy_count.to_string());
         out.push_str(",\"deletedAtMs\":");
@@ -598,6 +601,13 @@ impl JsonValue {
     pub fn as_u64(&self) -> Option<u64> {
         match self {
             JsonValue::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as u64),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            JsonValue::Number(n) if n.is_finite() => Some(*n as i64),
             _ => None,
         }
     }

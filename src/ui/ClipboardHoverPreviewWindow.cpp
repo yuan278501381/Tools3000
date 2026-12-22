@@ -9,6 +9,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/DpiUtils.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/utils/OutOfProcessFileDialog.h"
@@ -1046,14 +1047,18 @@ void ClipboardHoverPreviewWindow::openImageBlobWithViewerPreference(uint64_t ite
         // 系统打开失败（如无关联 SE_ERR_NOASSOC / 关联损坏）时平滑回退内置 Picasa
         if (viewerExists) {
             const std::wstring arg = L"\"" + blobPath.wstring() + L"\"";
-            (void)tools3000::core::WinUtils::openProgram(viewerExe.wstring(), arg);
+            if (tools3000::core::WinUtils::openProgram(viewerExe.wstring(), arg)) {
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_pv");
+            }
         }
         return;
     }
 
     if (viewerExists) {
         const std::wstring arg = L"\"" + blobPath.wstring() + L"\"";
-        (void)tools3000::core::WinUtils::openProgram(viewerExe.wstring(), arg);
+        if (tools3000::core::WinUtils::openProgram(viewerExe.wstring(), arg)) {
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_pv");
+        }
     } else {
         (void)tools3000::core::WinUtils::openFile(blobPath.wstring());
     }

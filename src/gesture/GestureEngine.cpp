@@ -6,6 +6,7 @@
 #include "gesture/BuiltinCommands.h"
 #include "gesture/GestureDispatchWorker.h"
 #include "gesture/GestureTrailOverlay.h"
+#include "core/stats/StatsManager.h"
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/MonitorBrightnessController.h"
 #include "core/logger/Logger.h"
@@ -4394,6 +4395,7 @@ void GestureEngine::executeActionInternal(
                     LOG_DEBUG("手势动作开始执行(输入线程): action={}, type={}, targetHwnd=0x{:X}",
                               act.name, static_cast<int>(act.type), 0);
                     try {
+                        tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
                         act.execute(nullptr);
                         LOG_DEBUG("手势动作执行完毕: action={}", act.name);
                     } catch (const std::exception& e) {
@@ -4451,6 +4453,7 @@ void GestureEngine::executeActionInternal(
                           reinterpret_cast<uintptr_t>(hwnd));
             }
             try {
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
                 act.execute(hwnd);
                 LOG_DEBUG("手势动作执行完毕: action={}", act.name);
             } catch (const std::exception& e) {
@@ -4688,6 +4691,7 @@ void GestureEngine::actionWorkerLoop(std::stop_token stopToken) {
                   job.action.name, static_cast<int>(job.action.type),
                   reinterpret_cast<uintptr_t>(job.targetWindow));
         try {
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
             job.action.execute(job.targetWindow);
             LOG_DEBUG("手势动作执行完毕: action={}", job.action.name);
         } catch (const std::exception& e) {

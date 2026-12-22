@@ -800,3 +800,114 @@ TEST(ResilienceHungWindowAntiBlockingTest, UiReplacerAndSuperPanelNeverBlockOnHu
         << "UI/SuperPanel context probes must never stall on a real hung Win32 window (elapsed="
         << elapsedMs << "ms)";
 }
+
+extern "C" {
+uint64_t t3k_clip_add_item(
+    uint8_t kind,
+    const char* text_utf8,
+    const char* image_file_utf8,
+    uint32_t image_width,
+    uint32_t image_height,
+    const char* content_hash_utf8,
+    const char* source_app_utf8,
+    uint64_t byte_size,
+    uint32_t max_items,
+    uint32_t max_days,
+    const char* html_file_utf8,
+    const char* rtf_file_utf8);
+int32_t t3k_clip_touch_item(void* handle, uint64_t id, uint64_t now_ms);
+}
+
+TEST(ClipboardPopupPolicyTest, OverlayNavResolvesAltArrowAndAltHomeForPinReorderWithAltMenuSuppressed) {
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    const auto up = ClipboardPopupPolicy::resolveOverlayNavCommand(VK_UP, false, true, false, false, false);
+    ASSERT_TRUE(up.valid());
+    EXPECT_STREQ(up.navKey, "PinMoveUp");
+    EXPECT_FALSE(up.needInteractiveFocus);
+    EXPECT_TRUE(up.suppressAltMenu);
+
+    const auto down = ClipboardPopupPolicy::resolveOverlayNavCommand(VK_DOWN, false, true, false, false, true);
+    ASSERT_TRUE(down.valid());
+    EXPECT_STREQ(down.navKey, "PinMoveDown");
+    EXPECT_FALSE(down.needInteractiveFocus);
+    EXPECT_TRUE(down.suppressAltMenu);
+
+    const auto top = ClipboardPopupPolicy::resolveOverlayNavCommand(VK_HOME, false, true, false, false, true);
+    ASSERT_TRUE(top.valid());
+    EXPECT_STREQ(top.navKey, "PinMoveTop");
+    EXPECT_FALSE(top.needInteractiveFocus);
+    EXPECT_TRUE(top.suppressAltMenu);
+
+    // 带 Ctrl / Shift / Win 修饰键严禁误触置顶调序
+    EXPECT_FALSE(ClipboardPopupPolicy::resolveOverlayNavCommand(VK_UP, true, true, false, false, false).valid());
+    EXPECT_FALSE(ClipboardPopupPolicy::resolveOverlayNavCommand(VK_DOWN, false, true, true, false, false).valid());
+    EXPECT_FALSE(ClipboardPopupPolicy::resolveOverlayNavCommand(VK_HOME, false, true, false, true, false).valid());
+}
+
+TEST(ClipboardPinOrderBridgeTest, MoveAndReorderPinnedItemsPersistAcrossRestartAndStayStableOnReuse) {
+    using tools3000::clipboard::ClipboardManager;
+
+    const auto tempDir = std::filesystem::temp_directory_path() /
+                         (L"tools3000_clip_pin_order_ffi_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+
+    auto& mgr = ClipboardManager::instance();
+    mgr.shutdown();
+
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            ClipboardManager::instance().shutdown();
+            std::error_code ignoreEc;
+            std::filesystem::remove_all(dir, ignoreEc);
+        }
+    } guard{tempDir};
+
+    auto extractPinnedIds = [&mgr]() -> std::vector<uint64_t> {
+        const auto res = mgr.queryItems("", "pinned", 50, 0, "", false);
+        std::vector<uint64_t> ids;
+        if (res.is_object() && res.contains("items") && res["items"].is_array()) {
+            for (const auto& it : res["items"]) {
+                ids.push_back(it.value("id", static_cast<uint64_t>(0)));
+            }
+        }
+        return ids;
+    };
+
+    ASSERT_TRUE(mgr.initialize(GetModuleHandleW(nullptr), tempDir, /*deferDiskLoad=*/false));
+    const uint64_t id1 = t3k_clip_add_item(0, "Pin FFI Alpha", "", 0, 0, "", "Code.exe", 0, 100, 30, "", "");
+    const uint64_t id2 = t3k_clip_add_item(0, "Pin FFI Beta", "", 0, 0, "", "Code.exe", 0, 100, 30, "", "");
+    const uint64_t id3 = t3k_clip_add_item(0, "Pin FFI Gamma", "", 0, 0, "", "Code.exe", 0, 100, 30, "", "");
+    ASSERT_GT(id1, 0u);
+    ASSERT_GT(id2, 0u);
+    ASSERT_GT(id3, 0u);
+
+    EXPECT_EQ(mgr.togglePin(id1), 1);
+    EXPECT_EQ(mgr.togglePin(id2), 1);
+    EXPECT_EQ(mgr.togglePin(id3), 1);
+    EXPECT_EQ(extractPinnedIds(), (std::vector<uint64_t>{id3, id2, id1}));
+
+    // 1. 一键移至最顶：把末位 id1 移至第 1 位 -> [id1, id3, id2]
+    EXPECT_TRUE(mgr.movePinnedItem(id1, -2, {id3, id2, id1}));
+    EXPECT_EQ(extractPinnedIds(), (std::vector<uint64_t>{id1, id3, id2}));
+
+    // 2. 下移一位：id1 下移 -> [id3, id1, id2]
+    EXPECT_TRUE(mgr.movePinnedItem(id1, 1, {id1, id3, id2}));
+    EXPECT_EQ(extractPinnedIds(), (std::vector<uint64_t>{id3, id1, id2}));
+
+    // 3. 拖拽跨多位重排：id2 拖到 id3 之前 -> [id2, id3, id1]
+    EXPECT_TRUE(mgr.reorderPinnedItem(id2, id3, /*insertAfter=*/false));
+    EXPECT_EQ(extractPinnedIds(), (std::vector<uint64_t>{id2, id3, id1}));
+
+    // 4. 复用/触达已置顶的 id1（模拟粘贴或再次复制命中），顺序必须纹丝不动
+    EXPECT_EQ(t3k_clip_touch_item(nullptr, id1, 0), 1);
+    EXPECT_EQ(t3k_clip_add_item(0, "Pin FFI Alpha", "", 0, 0, "", "Code.exe", 0, 100, 30, "", ""), id1);
+    EXPECT_EQ(extractPinnedIds(), (std::vector<uint64_t>{id2, id3, id1}));
+
+    // 5. 模拟进程重启：关闭并重新初始化同一数据目录，验证顺序 100% 持久化保持
+    mgr.shutdown();
+    ASSERT_TRUE(mgr.initialize(GetModuleHandleW(nullptr), tempDir, /*deferDiskLoad=*/false));
+    EXPECT_EQ(extractPinnedIds(), (std::vector<uint64_t>{id2, id3, id1}));
+}

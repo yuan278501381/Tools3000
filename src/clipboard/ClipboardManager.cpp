@@ -18,6 +18,7 @@ extern "C" void t3k_clip_set_dedup_enabled(int32_t enabled);
 #include "core/backup/ConfigBackupService.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
+#include "core/stats/StatsManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/i18n/UiI18n.h"
@@ -3663,9 +3664,7 @@ bool ClipboardManager::activateItem(uint64_t id, bool plainTextOnly, bool autoPa
         }
     }
 
-    if (ok && autoPaste) {
-        sendCtrlVPasteAsync(targetHwnd, recoveredFromFocusLoss);
-    }
+    if (ok) { tools3000::core::StatsManager::instance().recordFeatureUsage("use_clp"); if (autoPaste) sendCtrlVPasteAsync(targetHwnd, recoveredFromFocusLoss); }
     return ok;
 }
 
@@ -3712,9 +3711,7 @@ bool ClipboardManager::activateItemsBatch(
             notifyChanged({{"batchTouched", true}});
         }
     }
-    if (ok && autoPaste) {
-        sendCtrlVPasteAsync(targetHwnd, recoveredFromFocusLoss);
-    }
+    if (ok) { tools3000::core::StatsManager::instance().recordFeatureUsage("use_clp"); if (autoPaste) sendCtrlVPasteAsync(targetHwnd, recoveredFromFocusLoss); }
     return ok;
 }
 

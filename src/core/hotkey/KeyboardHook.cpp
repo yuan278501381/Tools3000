@@ -1249,9 +1249,15 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
             const uint8_t testMods = s_allowInjectedCapture
                 ? self.m_testModifierMask.load(std::memory_order_relaxed)
                 : 0;
-            const bool hasCtrl  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0);
-            const bool hasAlt   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    || ((testMods & 0x02) != 0);
-            const bool hasShift = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   || ((testMods & 0x04) != 0);
+            const bool hasCtrl  = isUnitTestSyntheticCapture
+                ? ((testMods & 0x01) != 0)
+                : (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0));
+            const bool hasAlt   = isUnitTestSyntheticCapture
+                ? ((testMods & 0x02) != 0)
+                : (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & 0x02) != 0));
+            const bool hasShift = isUnitTestSyntheticCapture
+                ? ((testMods & 0x04) != 0)
+                : (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & 0x04) != 0));
 
             // 系统动作快捷键录制模式（触发角 / 手势发送快捷键）：支持单按 Win 键与 Win+* 无弹窗直录
             if (allowSystemCombos && (vk == VK_LWIN || vk == VK_RWIN)) {
@@ -1304,10 +1310,12 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     return 1;
                 }
             } else if (isKeyDown && !KeyTranslator::isModifierKey(vk)) {
-                const bool hasWin = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
-                                    ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
-                                    (self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) != 0) ||
-                                    ((testMods & 0x08) != 0);
+                const bool hasWin = isUnitTestSyntheticCapture
+                    ? ((self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) != 0) || ((testMods & 0x08) != 0))
+                    : (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                       ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                       (self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) != 0) ||
+                       ((testMods & 0x08) != 0));
 
                 const bool soloSafeWithoutMods =
                     HotkeyDef{ModKey::None, static_cast<UINT>(vk), false}.isSafe();
@@ -1581,12 +1589,20 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 const uint8_t ctxTestMods = s_allowInjectedKeyboard
                                     ? self.m_testModifierMask.load(std::memory_order_relaxed)
                                     : 0;
-                                const bool ctxCtrl  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((ctxTestMods & kModMaskCtrl) != 0);
-                                const bool ctxAlt   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    || ((ctxTestMods & kModMaskAlt) != 0);
-                                const bool ctxShift = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   || ((ctxTestMods & kModMaskShift) != 0);
-                                const bool ctxWin   = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
-                                                      ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
-                                                      ((ctxTestMods & kModMaskWin) != 0);
+                                const bool ctxCtrl  = isUnitTestSynthetic
+                                    ? ((ctxTestMods & kModMaskCtrl) != 0)
+                                    : (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((ctxTestMods & kModMaskCtrl) != 0));
+                                const bool ctxAlt   = isUnitTestSynthetic
+                                    ? ((ctxTestMods & kModMaskAlt) != 0)
+                                    : (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((ctxTestMods & kModMaskAlt) != 0));
+                                const bool ctxShift = isUnitTestSynthetic
+                                    ? ((ctxTestMods & kModMaskShift) != 0)
+                                    : (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((ctxTestMods & kModMaskShift) != 0));
+                                const bool ctxWin   = isUnitTestSynthetic
+                                    ? ((ctxTestMods & kModMaskWin) != 0)
+                                    : (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                       ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                                       ((ctxTestMods & kModMaskWin) != 0));
                                 ModKey ctxMods = ModKey::None;
                                 if (ctxCtrl)  ctxMods = ctxMods | ModKey::Ctrl;
                                 if (ctxAlt)   ctxMods = ctxMods | ModKey::Alt;
@@ -1638,13 +1654,13 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 ? self.m_testModifierMask.load(std::memory_order_relaxed)
                                 : 0;
                             uint8_t liveMask = 0;
-                            if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0)) {
+                            if (isUnitTestSynthetic ? ((testMods & 0x01) != 0) : (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0))) {
                                 liveMask |= DoubleTapConstants::kCtrlMask;
                             }
-                            if (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & 0x02) != 0)) {
+                            if (isUnitTestSynthetic ? ((testMods & 0x02) != 0) : (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & 0x02) != 0))) {
                                 liveMask |= DoubleTapConstants::kAltMask;
                             }
-                            if (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & 0x04) != 0)) {
+                            if (isUnitTestSynthetic ? ((testMods & 0x04) != 0) : (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & 0x04) != 0))) {
                                 liveMask |= DoubleTapConstants::kShiftMask;
                             }
                             self.m_doubleTapDetector.syncPhysicalModifiers(liveMask, nowMs);
@@ -1745,18 +1761,20 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     ? self.m_testModifierMask.load(std::memory_order_relaxed)
                                     : 0;
                                 uint8_t logicalMask = 0;
-                                if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & kModMaskCtrl) != 0)) {
+                                if (isUnitTestSynthetic ? ((testMods & kModMaskCtrl) != 0) : (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & kModMaskCtrl) != 0))) {
                                     logicalMask |= kModMaskCtrl;
                                 }
-                                if (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & kModMaskAlt) != 0)) {
+                                if (isUnitTestSynthetic ? ((testMods & kModMaskAlt) != 0) : (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & kModMaskAlt) != 0))) {
                                     logicalMask |= kModMaskAlt;
                                 }
-                                if (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & kModMaskShift) != 0)) {
+                                if (isUnitTestSynthetic ? ((testMods & kModMaskShift) != 0) : (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & kModMaskShift) != 0))) {
                                     logicalMask |= kModMaskShift;
                                 }
-                                if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
-                                    ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
-                                    ((testMods & kModMaskWin) != 0)) {
+                                if (isUnitTestSynthetic
+                                        ? ((testMods & kModMaskWin) != 0)
+                                        : (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                           ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                                           ((testMods & kModMaskWin) != 0))) {
                                     logicalMask |= kModMaskWin;
                                 }
 
@@ -2067,12 +2085,20 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     const uint8_t testMods = s_allowInjectedKeyboard
                         ? self.m_testModifierMask.load(std::memory_order_relaxed)
                         : 0;
-                    bool hasCtrl  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0);
-                    bool hasAlt   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    || ((testMods & 0x02) != 0);
-                    bool hasShift = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   || ((testMods & 0x04) != 0);
-                    bool hasWin   = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
-                                    ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
-                                    ((testMods & 0x08) != 0);
+                    bool hasCtrl  = isUnitTestSynthetic
+                        ? ((testMods & 0x01) != 0)
+                        : (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0));
+                    bool hasAlt   = isUnitTestSynthetic
+                        ? ((testMods & 0x02) != 0)
+                        : (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & 0x02) != 0));
+                    bool hasShift = isUnitTestSynthetic
+                        ? ((testMods & 0x04) != 0)
+                        : (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & 0x04) != 0));
+                    bool hasWin   = isUnitTestSynthetic
+                        ? ((testMods & 0x08) != 0)
+                        : (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                           ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                           ((testMods & 0x08) != 0));
 
                     // 1. 处理 KeyDown 事件
                     if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {

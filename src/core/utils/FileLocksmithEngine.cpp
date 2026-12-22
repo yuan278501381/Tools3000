@@ -1,4 +1,5 @@
 #include "core/utils/FileLocksmithEngine.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -674,7 +675,11 @@ bool FileLocksmithEngine::launchUnlockWindowProcess(const std::wstring& targetPa
         sei.lpParameters = args.c_str();
         sei.lpDirectory = exePath.parent_path().wstring().c_str();
         sei.nShow = SW_SHOWNORMAL;
-        return ShellExecuteExW(&sei) != FALSE;
+        const bool ok = ShellExecuteExW(&sei) != FALSE;
+        if (ok) {
+            StatsManager::instance().recordFeatureUsage("use_fl");
+        }
+        return ok;
     }
 
     STARTUPINFOW si{};
@@ -696,6 +701,7 @@ bool FileLocksmithEngine::launchUnlockWindowProcess(const std::wstring& targetPa
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    StatsManager::instance().recordFeatureUsage("use_fl");
     return true;
 }
 

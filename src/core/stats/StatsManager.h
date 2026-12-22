@@ -47,6 +47,8 @@ public:
     static std::vector<std::string> whitelistedFeatureUsageCodes();
     static std::string currentUtcMonthKey();
     void recordFeatureUsage(std::string_view featureCode);
+    // 钩子/极端高频热路径专用无锁月活登记（单条原子位掩码，0 锁、0 分配、0 系统调用）
+    void recordFeatureUsageLockFree(std::string_view featureCode) noexcept;
     void recordFeatureUsageForMonth(std::string_view featureCode, std::string_view monthKey);
     std::vector<std::string> getMonthlyUsedFeatures(const std::string& monthKey = "");
     std::unordered_map<std::string, uint64_t> getAllFeatureUsageCounts(const std::string& monthKey = "");
@@ -68,6 +70,9 @@ private:
     void checkDateRollover(); // 检查是否跨天并清空内存或保存上一天
     void flushPending(bool forceSave);
     void flushLoop();
+    uint32_t currentUtcMonthCompactCached() noexcept;
+    void drainPendingFeatureUsageLocked();
+    void syncCurrentMonthFeatureMaskLocked();
 
     std::mutex m_lifecycleMutex;
     std::mutex m_mutex;
@@ -79,6 +84,14 @@ private:
 
     // 按 UTC 自然月 (YYYY-MM) 记录的白名单子功能使用次数（仅用于本地诊断与月度匿名白名单去重）
     std::unordered_map<std::string, std::unordered_map<std::string, uint64_t>> m_featureUsageByMonth;
+
+    // 当月子功能月活无锁去重位图快路径（最多覆盖 64 个白名单短码，重复调用约数纳秒且绝不反复置脏刷盘）
+    static constexpr size_t kMaxFastTrackedFeatures = 64;
+    std::atomic<uint64_t> m_cachedUtcMonthTickMs{0};
+    std::atomic<uint32_t> m_cachedUtcMonthCompact{0};  // YYYY * 100 + MM
+    std::atomic<uint32_t> m_recordedMonthCompact{0};   // m_recordedFeatureMask 对应的 UTC 年月
+    std::atomic<uint64_t> m_recordedFeatureMask{0};    // 当月已落内存的白名单短码位图
+    std::atomic<uint64_t> m_pendingFeatureMask{0};     // 无锁热路径待合并白名单短码位图
     
     std::atomic<bool> m_initialized{false};
     uint64_t m_lastSaveTick = 0;

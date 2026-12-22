@@ -98,6 +98,8 @@ export component ClipListCard inherits Rectangle {
     in property <bool> editing-active: false;
     in property <bool> is-scrolling: false;
     in property <bool> trash-mode: false;
+    in property <bool> can-reorder-pinned: false;
+    in property <int> pin-drag-source-row: -1;
 
     callback card-pointer-down(int);
     callback card-clicked(int);
@@ -108,6 +110,10 @@ export component ClipListCard inherits Rectangle {
     callback card-inline-action(int, string); // "copy" | "pinImage" | "pin" | "delete"
     callback card-hover-changed(int, bool, length);
     callback hover-tooltip(string, length, length);
+    callback pin-drag-start(int, length);
+    callback pin-drag-move(int, length);
+    callback pin-drag-end(int, length);
+    callback pin-drag-cancel();
 
     property <bool> is-compact: root.list-density == "compact";
     property <bool> is-standard: root.list-density == "standard";
@@ -125,7 +131,11 @@ export component ClipListCard inherits Rectangle {
             || act-pin-ta.has-hover
             || act-del-ta.has-hover
             || act-restore-ta.has-hover
-            || act-purge-ta.has-hover;
+            || act-purge-ta.has-hover
+            || pin-handle-ta.has-hover;
+        property <bool> show-pin-handle: root.can-reorder-pinned && root.item.pinned;
+        property <bool> is-pin-dragging: root.pin-drag-source-row >= 0 && root.pin-drag-source-row == root.item.index;
+        property <length> handle-slot-w: round((root.is-compact ? 18.0 : 20.0) * ThemeTokens.ui-scale) * 1px;
         property <bool> card-hovered: !root.is-scrolling && (card-ta.has-hover || self.inline-btn-hovered);
         // 以 (悬停态 + 条目唯一 ID) 组合键驱动悬停预览通知：
         // 除常规移入/移出跳变外，当虚拟滚动池同槽位因新增/置顶/筛选/删除原地换入不同条目且光标未移出时，
@@ -140,6 +150,7 @@ export component ClipListCard inherits Rectangle {
         }
         property <bool> show-inline-actions: !root.multi-select-active
             && !root.item.dragging
+            && root.pin-drag-source-row < 0
             && !root.is-scrolling
             && (root.item.selected || self.card-hovered);
 
@@ -159,7 +170,7 @@ export component ClipListCard inherits Rectangle {
             ? parent.height - 4px
             : (root.is-standard ? parent.height - 6px : parent.height - 8px);
         border-radius: self.outer-radius;
-        opacity: root.item.dragging ? 0.72 : 1.0;
+        opacity: (root.item.dragging || self.is-pin-dragging) ? 0.65 : 1.0;
         // 外层同心包边壳：选中/勾选态呈现顺滑弯曲包裹的圆角包边色，未选中时呈现 1px 中性细边
         background: root.item.selected
             ? ThemeTokens.card-active-rim
@@ -239,8 +250,10 @@ export component ClipListCard inherits Rectangle {
         // 档位 1：舒适卡片视图 (116px，100% 保持原精美三行卡片质感)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-comfortable : VerticalLayout {
-            padding-left: round((ThemeTokens.is-rtl ? 11.0 : 12.0) * ThemeTokens.ui-scale) * 1px;
-            padding-right: round((ThemeTokens.is-rtl ? 12.0 : 11.0) * ThemeTokens.ui-scale) * 1px;
+            padding-left: round((ThemeTokens.is-rtl ? 11.0 : 12.0) * ThemeTokens.ui-scale) * 1px
+                + (!ThemeTokens.is-rtl && card-box.show-pin-handle ? card-box.handle-slot-w : 0px);
+            padding-right: round((ThemeTokens.is-rtl ? 12.0 : 11.0) * ThemeTokens.ui-scale) * 1px
+                + (ThemeTokens.is-rtl && card-box.show-pin-handle ? card-box.handle-slot-w : 0px);
             padding-top: round(7.0 * ThemeTokens.ui-scale) * 1px;
             padding-bottom: round(7.0 * ThemeTokens.ui-scale) * 1px;
             spacing: round(5.0 * ThemeTokens.ui-scale) * 1px;
@@ -458,7 +471,7 @@ export component ClipListCard inherits Rectangle {
                         icon-color: ThemeTokens.accent;
                     }
 
-                    if !card-box.show-inline-actions && !root.trash-mode : VectorIcon {
+                    if !card-box.show-inline-actions && !root.trash-mode && !card-box.show-pin-handle : VectorIcon {
                         y: (parent.height - self.height) / 2;
                         icon-source: LucideIcons.grip-vertical;
                         icon-size: round(14.0 * ThemeTokens.ui-scale) * 1px;
@@ -601,8 +614,10 @@ export component ClipListCard inherits Rectangle {
         // 档位 2：标准双行卡片视图 (68px，内盒 62px：Row1 32px + 4px + Row2 18px)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-standard : VerticalLayout {
-            padding-left: round((ThemeTokens.is-rtl ? 10.0 : 11.0) * ThemeTokens.ui-scale) * 1px;
-            padding-right: round((ThemeTokens.is-rtl ? 11.0 : 10.0) * ThemeTokens.ui-scale) * 1px;
+            padding-left: round((ThemeTokens.is-rtl ? 10.0 : 11.0) * ThemeTokens.ui-scale) * 1px
+                + (!ThemeTokens.is-rtl && card-box.show-pin-handle ? card-box.handle-slot-w : 0px);
+            padding-right: round((ThemeTokens.is-rtl ? 11.0 : 10.0) * ThemeTokens.ui-scale) * 1px
+                + (ThemeTokens.is-rtl && card-box.show-pin-handle ? card-box.handle-slot-w : 0px);
             padding-top: round(4.0 * ThemeTokens.ui-scale) * 1px;
             padding-bottom: round(4.0 * ThemeTokens.ui-scale) * 1px;
             spacing: round(4.0 * ThemeTokens.ui-scale) * 1px;
@@ -768,7 +783,7 @@ export component ClipListCard inherits Rectangle {
                         text: root.item.copy-count-label;
                     }
 
-                    if !root.trash-mode : VectorIcon {
+                    if !root.trash-mode && !card-box.show-pin-handle : VectorIcon {
                         y: (parent.height - self.height) / 2;
                         icon-source: LucideIcons.grip-vertical;
                         icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
@@ -926,8 +941,10 @@ export component ClipListCard inherits Rectangle {
         // 档位 3：紧凑单行高密度视图 (34px，内盒 30px，700px 视口轻松呈现 20-21 条)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-compact : HorizontalLayout {
-            padding-left: round((ThemeTokens.is-rtl ? 8.0 : 10.0) * ThemeTokens.ui-scale) * 1px;
-            padding-right: round((ThemeTokens.is-rtl ? 10.0 : 8.0) * ThemeTokens.ui-scale) * 1px;
+            padding-left: round((ThemeTokens.is-rtl ? 8.0 : 10.0) * ThemeTokens.ui-scale) * 1px
+                + (!ThemeTokens.is-rtl && card-box.show-pin-handle ? card-box.handle-slot-w : 0px);
+            padding-right: round((ThemeTokens.is-rtl ? 10.0 : 8.0) * ThemeTokens.ui-scale) * 1px
+                + (ThemeTokens.is-rtl && card-box.show-pin-handle ? card-box.handle-slot-w : 0px);
             spacing: round(6.0 * ThemeTokens.ui-scale) * 1px;
             alignment: stretch;
 
@@ -1095,6 +1112,79 @@ export component ClipListCard inherits Rectangle {
                     font-weight: root.trash-mode ? 600 : 500;
                     color: root.trash-mode ? ThemeTokens.warning : ThemeTokens.text-secondary;
                     vertical-alignment: center;
+                }
+            }
+        }
+
+        // 左侧独立置顶拖拽排序把手（置于 card-ta 上层，与右侧快捷操作条 & 卡片主体拖外粘贴 100% 物理分离；RTL 自动镜像）
+        pin-reorder-handle := Rectangle {
+            property <length> lead-offset: card-box.lead-inset + round(2.0 * ThemeTokens.ui-scale) * 1px;
+            visible: card-box.show-pin-handle;
+            clip: true;
+            x: ThemeTokens.is-rtl
+                ? (parent.width - self.width - self.lead-offset)
+                : self.lead-offset;
+            y: root.is-compact ? 3px : (root.is-standard ? 6px : 10px);
+            width: card-box.show-pin-handle
+                ? max(14px, card-box.handle-slot-w - round(2.0 * ThemeTokens.ui-scale) * 1px)
+                : 0px;
+            height: max(18px, parent.height - (root.is-compact ? 6px : (root.is-standard ? 12px : 20px)));
+            border-radius: root.is-compact ? 4px : 5px;
+            background: (pin-handle-ta.pressed || card-box.is-pin-dragging)
+                ? ThemeTokens.accent-pill-bg
+                : (pin-handle-ta.has-hover ? ThemeTokens.accent-soft-bg : transparent);
+
+            VectorIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                icon-source: LucideIcons.grip-vertical;
+                icon-size: round((root.is-compact ? 12.0 : 14.0) * ThemeTokens.ui-scale) * 1px;
+                icon-color: (pin-handle-ta.has-hover || pin-handle-ta.pressed || card-box.is-pin-dragging)
+                    ? ThemeTokens.accent
+                    : ThemeTokens.text-muted;
+                opacity: (pin-handle-ta.has-hover || pin-handle-ta.pressed || card-box.is-pin-dragging)
+                    ? 1.0
+                    : (card-box.card-hovered || root.item.selected ? 0.85 : 0.55);
+            }
+
+            pin-handle-ta := TouchArea {
+                enabled: card-box.show-pin-handle;
+                width: 100%;
+                height: 100%;
+                mouse-cursor: self.pressed ? grabbing : grab;
+
+                changed has-hover => {
+                    root.hover-tooltip(
+                        self.has-hover && !self.pressed && root.pin-drag-source-row < 0
+                            ? I18nStrings.tip-drag-reorder-pinned
+                            : "",
+                        self.absolute-position.x + self.width / 2,
+                        self.absolute-position.y + self.height + 6px
+                    );
+                }
+
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                        root.hover-tooltip("", 0px, 0px);
+                        root.card-context-menu(
+                            root.item.index,
+                            self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y
+                        );
+                    } else if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        root.hover-tooltip("", 0px, 0px);
+                        root.pin-drag-start(root.item.index, self.absolute-position.y + self.mouse-y);
+                    } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                        root.pin-drag-end(root.item.index, self.absolute-position.y + self.mouse-y);
+                    } else if (ev.kind == PointerEventKind.cancel) {
+                        root.pin-drag-cancel();
+                    }
+                }
+
+                moved => {
+                    if (self.pressed) {
+                        root.pin-drag-move(root.item.index, self.absolute-position.y + self.mouse-y);
+                    }
                 }
             }
         }
@@ -1354,6 +1444,9 @@ export component ClipListPane inherits Rectangle {
     in property <bool> editing-active: false;
     in property <bool> is-scrolling: false;
     in property <bool> trash-mode: false;
+    in property <bool> can-reorder-pinned: false;
+    in property <int> pin-drag-source-row: -1;
+    in property <int> pin-drop-indicator-slot: -1;
 
     callback card-pointer-down(int);
     callback card-clicked(int);
@@ -1366,6 +1459,10 @@ export component ClipListPane inherits Rectangle {
     callback list-scrolled(int);
     callback pane-interacted();
     callback hover-tooltip(string, length, length);
+    callback pin-drag-start(int, float, float, float);
+    callback pin-drag-move(int, float, float, float);
+    callback pin-drag-end(int, float, float, float);
+    callback pin-drag-cancel();
 
     // 路线 B 模锚定虚拟池单一事实源几何参数（48 常驻槽位 + 顶部 2 行 overscan，彻底消除顶部条目闪烁）
     property <length> row-h: root.list-density == "compact"
@@ -1482,6 +1579,8 @@ export component ClipListPane inherits Rectangle {
             editing-active: root.editing-active;
             is-scrolling: root.is-scrolling;
             trash-mode: root.trash-mode;
+            can-reorder-pinned: root.can-reorder-pinned;
+            pin-drag-source-row: root.pin-drag-source-row;
             card-pointer-down(i) => { root.card-pointer-down(i); }
             card-clicked(i) => { root.card-clicked(i); }
             card-double-clicked(i) => { root.card-double-clicked(i); }
@@ -1491,6 +1590,46 @@ export component ClipListPane inherits Rectangle {
             card-inline-action(i, act) => { root.card-inline-action(i, act); }
             card-hover-changed(i, hov, cy) => { root.card-hover-changed(i, hov, cy); }
             hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
+            pin-drag-start(i, gy) => {
+                root.pin-drag-start(i, (gy - list-view.absolute-position.y) / 1px, list-view.content-y / 1px, root.row-h / 1px);
+            }
+            pin-drag-move(i, gy) => {
+                let local-y = gy - list-view.absolute-position.y;
+                let max-scroll = max(0px, list-view.content-height - list-view.height);
+                if (max-scroll > 0px) {
+                    if (local-y < 20px && list-view.content-y < 0px) {
+                        list-view.content-y = min(0px, list-view.content-y + 10px);
+                    } else if (local-y > list-view.height - 20px && -list-view.content-y < max-scroll) {
+                        list-view.content-y = max(-max-scroll, list-view.content-y - 10px);
+                    }
+                }
+                root.pin-drag-move(i, local-y / 1px, list-view.content-y / 1px, root.row-h / 1px);
+            }
+            pin-drag-end(i, gy) => {
+                root.pin-drag-end(i, (gy - list-view.absolute-position.y) / 1px, list-view.content-y / 1px, root.row-h / 1px);
+            }
+            pin-drag-cancel => { root.pin-drag-cancel(); }
+        }
+    }
+
+    // 置顶拖拽重排 2px 主题强调色插入指示线（配起始端 6px 锚点圆珠，纯视觉零事件遮挡）
+    if root.pin-drop-indicator-slot >= 0 : Rectangle {
+        property <length> raw-y: list-view.y + list-view.content-y + root.pin-drop-indicator-slot * root.row-h;
+        visible: self.raw-y >= list-view.y - 2px && self.raw-y <= list-view.y + list-view.height + 2px;
+        x: ThemeTokens.is-rtl ? (list-view.x + 18px) : (list-view.x + 4px);
+        y: clamp(self.raw-y - 1px, list-view.y, list-view.y + list-view.height - 2px);
+        width: max(80px, list-view.width - 22px);
+        height: 2px;
+        border-radius: 1px;
+        background: ThemeTokens.accent;
+
+        Rectangle {
+            x: ThemeTokens.is-rtl ? (parent.width - 5px) : -2px;
+            y: -2px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: ThemeTokens.accent;
         }
     }
 

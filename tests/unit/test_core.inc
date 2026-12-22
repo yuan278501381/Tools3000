@@ -15655,14 +15655,17 @@ TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serializ
     auto& stats = StatsManager::instance();
     stats.clearFeatureUsage();
 
-    // 1. 严格白名单验证（17 项合法：c=4 原有 8 项 + c=5 新增 9 项，任意非法/隐私输入零接纳）
-    constexpr const char* kAll17Codes[] = {
-        "use_cap", "use_rec", "use_ocr", "use_tr", "use_pq", "use_fm_3p", "use_draw", "use_wf",
-        "use_pin", "use_scroll", "use_collage", "use_sch_ft", "use_sch_pin",
-        "use_hc", "use_tr_win", "use_cli_mcp", "use_clp_trash"
+    // 1. 严格白名单验证（36 项合法：c=4 原有 8 项 + c=5 新增 9 项 + c=6 新增 19 项，任意非法/隐私输入零接纳）
+    constexpr const char* kAll36Codes[] = {
+        "use_backup", "use_cap", "use_cap_beauty", "use_cl", "use_cli_mcp", "use_clp",
+        "use_clp_trash", "use_collage", "use_dlg", "use_draw", "use_ev_ipc", "use_fl",
+        "use_fm_3p", "use_gst", "use_hc", "use_inpaint", "use_kc", "use_ocr",
+        "use_pin", "use_pin_live", "use_pq", "use_pv", "use_ql", "use_rb",
+        "use_rec", "use_sch", "use_sch_ft", "use_sch_pin", "use_scroll", "use_sp",
+        "use_superpanel", "use_td", "use_te", "use_tr", "use_tr_win", "use_wf"
     };
-    EXPECT_EQ(StatsManager::whitelistedFeatureUsageCodes().size(), 17u);
-    for (const char* validCode : kAll17Codes) {
+    EXPECT_EQ(StatsManager::whitelistedFeatureUsageCodes().size(), 36u);
+    for (const char* validCode : kAll36Codes) {
         EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode(validCode)) << validCode;
     }
     for (const char* invalidCode : {"", "cap", "USE_CAP", "USE_PIN", "use_unknown", "C:\\Users\\Alice\\file.txt", "evil,use_cap"}) {
@@ -15702,24 +15705,52 @@ TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serializ
     const auto totals = stats.getTotalStats();
     EXPECT_TRUE(totals.contains("totalKeystrokes"));
 
-    // 4. MODULE_CATALOG v5 序列化与同月增量补报 (cu=1) 断言
-    EXPECT_EQ(tools3000::core::kBuiltinModuleCatalogRev, 5);
-    EXPECT_EQ(UpdateChecker::BuiltinModuleCatalogRev, 5);
-    ModInsightSnapshot modV5{};
-    modV5.enabledModuleCodes = {
-        "cap", "sch", "use_ocr", "use_cap", "use_fm_3p", "use_pq", "use_rec", "use_tr", "use_draw", "use_wf",
-        "use_pin", "use_scroll", "use_collage", "use_sch_ft", "use_sch_pin",
-        "use_hc", "use_tr_win", "use_cli_mcp", "use_clp_trash", "evil_code"
+    // 3.5 当月无锁去重快路径与 recordFeatureUsageLockFree 原子合并回归验证
+    const std::string curMonth = StatsManager::currentUtcMonthKey();
+    stats.clearFeatureUsage(curMonth);
+    stats.recordFeatureUsage("use_sch");
+    stats.recordFeatureUsage("use_sch");
+    stats.recordFeatureUsage("use_sch");
+    stats.recordFeatureUsage("use_inpaint");
+    stats.recordFeatureUsageLockFree("use_cl");
+    stats.recordFeatureUsageLockFree("use_cl");
+    stats.recordFeatureUsageLockFree("evil_hook_injection");
+    const auto curUsed = stats.getMonthlyUsedFeatures(curMonth);
+    EXPECT_EQ(curUsed, (std::vector<std::string>{"use_cl", "use_inpaint", "use_sch"}));
+    const auto curCounts = stats.getAllFeatureUsageCounts(curMonth);
+    // 生产月活快路径当月去重仅记 1，避免高频调用反复置脏写盘
+    EXPECT_EQ(curCounts.at("use_sch"), 1u);
+    EXPECT_EQ(curCounts.at("use_cl"), 1u);
+    // clearFeatureUsage 后当月缓存位图立即失效，重新记录可再次生效
+    stats.clearFeatureUsage(curMonth);
+    EXPECT_TRUE(stats.getMonthlyUsedFeatures(curMonth).empty());
+    stats.recordFeatureUsage("use_sch");
+    EXPECT_EQ(stats.getMonthlyUsedFeatures(curMonth), (std::vector<std::string>{"use_sch"}));
+    stats.clearFeatureUsage(curMonth);
+
+    // 4. MODULE_CATALOG v6 序列化与同月增量补报 (cu=1) 断言
+    EXPECT_EQ(tools3000::core::kBuiltinModuleCatalogRev, 6);
+    EXPECT_EQ(UpdateChecker::BuiltinModuleCatalogRev, 6);
+    ModInsightSnapshot modV6{};
+    modV6.enabledModuleCodes = {
+        "cap", "sch", "use_backup", "use_cap", "use_cap_beauty", "use_cl", "use_cli_mcp",
+        "use_clp", "use_clp_trash", "use_collage", "use_dlg", "use_draw", "use_ev_ipc",
+        "use_fl", "use_fm_3p", "use_gst", "use_hc", "use_inpaint", "use_kc", "use_ocr",
+        "use_pin", "use_pin_live", "use_pq", "use_pv", "use_ql", "use_rb", "use_rec",
+        "use_sch", "use_sch_ft", "use_sch_pin", "use_scroll", "use_sp", "use_superpanel",
+        "use_td", "use_te", "use_tr", "use_tr_win", "use_wf", "evil_code"
     };
-    modV5.ocrBackend = "winml_gpu";
-    modV5.indexScale = "lt500k";
-    modV5.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
-    const std::string expectedV5Base =
-        "/v1/mod?f=cap,sch,use_cap,use_cli_mcp,use_clp_trash,use_collage,use_draw,use_fm_3p,use_hc,"
-        "use_ocr,use_pin,use_pq,use_rec,use_sch_ft,use_sch_pin,use_scroll,use_tr,use_tr_win,use_wf"
-        "&ocr=winml_gpu&idx=lt500k&c=5";
-    EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modV5, true, false), expectedV5Base);
-    EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modV5, true, true), expectedV5Base + "&cu=1");
+    modV6.ocrBackend = "winml_gpu";
+    modV6.indexScale = "lt500k";
+    modV6.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
+    const std::string expectedV6Base =
+        "/v1/mod?f=cap,sch,use_backup,use_cap,use_cap_beauty,use_cl,use_cli_mcp,use_clp,"
+        "use_clp_trash,use_collage,use_dlg,use_draw,use_ev_ipc,use_fl,use_fm_3p,use_gst,"
+        "use_hc,use_inpaint,use_kc,use_ocr,use_pin,use_pin_live,use_pq,use_pv,use_ql,"
+        "use_rb,use_rec,use_sch,use_sch_ft,use_sch_pin,use_scroll,use_sp,use_superpanel,"
+        "use_td,use_te,use_tr,use_tr_win,use_wf&ocr=winml_gpu&idx=lt500k&c=6";
+    EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modV6, true, false), expectedV6Base);
+    EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modV6, true, true), expectedV6Base + "&cu=1");
 
     stats.clearFeatureUsage();
     EXPECT_TRUE(stats.getMonthlyUsedFeatures("2026-12").empty());
@@ -15732,12 +15763,46 @@ TEST(UpdateCheckerTest, Slot4PrefInsightLowEntropyAndCatalogV5Contracts) {
     using tools3000::core::UpdateChecker;
     using tools3000::core::buildPrefInsightPath;
     using tools3000::core::classifyTranslateEngineMode;
+    using tools3000::core::collectLocalPrefInsightSnapshot;
+    using tools3000::core::normalizePrefCaptureGranularity;
+    using tools3000::core::normalizePrefCapturePost;
+    using tools3000::core::normalizePrefSearchHome;
+    using tools3000::core::normalizePrefSurfaceMaterial;
     using tools3000::core::normalizeWindowsRegionBucket;
 
-    // 0. 槽 3 c=5 白名单基数快速守卫
-    EXPECT_EQ(StatsManager::whitelistedFeatureUsageCodes().size(), 17u);
+    // 0. 槽 3 c=6 白名单基数快速守卫
+    EXPECT_EQ(StatsManager::whitelistedFeatureUsageCodes().size(), 36u);
     EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode("use_clp_trash"));
+    EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode("use_backup"));
+    EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode("use_superpanel"));
     EXPECT_FALSE(StatsManager::isWhitelistedFeatureUsageCode("use_nonexistent"));
+
+    // 0.5 Slot 4 2.0 新增枚举归一化全面校验 (sh 3 态 / cp 5 态 / cg 3 态 / mat 3 态)
+    EXPECT_EQ(normalizePrefSearchHome("files"), "files");
+    EXPECT_EQ(normalizePrefSearchHome("launcher"), "launcher");
+    EXPECT_EQ(normalizePrefSearchHome("recent"), "recent");
+    EXPECT_EQ(normalizePrefSearchHome("RECENT"), "recent");
+    EXPECT_EQ(normalizePrefSearchHome("unknown"), "files");
+
+    EXPECT_EQ(normalizePrefCapturePost("toolbar"), "toolbar");
+    EXPECT_EQ(normalizePrefCapturePost("pin"), "pin");
+    EXPECT_EQ(normalizePrefCapturePost("copy"), "copy");
+    EXPECT_EQ(normalizePrefCapturePost("ocr"), "ocr");
+    EXPECT_EQ(normalizePrefCapturePost("translate"), "translate");
+    EXPECT_EQ(normalizePrefCapturePost("bad"), "toolbar");
+
+    EXPECT_EQ(normalizePrefCaptureGranularity("standard"), "std");
+    EXPECT_EQ(normalizePrefCaptureGranularity("std"), "std");
+    EXPECT_EQ(normalizePrefCaptureGranularity("fine"), "fine");
+    EXPECT_EQ(normalizePrefCaptureGranularity("off"), "off");
+    EXPECT_EQ(normalizePrefCaptureGranularity("weird"), "std");
+
+    EXPECT_EQ(normalizePrefSurfaceMaterial("mica"), "mica");
+    EXPECT_EQ(normalizePrefSurfaceMaterial("mica_alt"), "mica");
+    EXPECT_EQ(normalizePrefSurfaceMaterial("acrylic"), "acrylic");
+    EXPECT_EQ(normalizePrefSurfaceMaterial("solid"), "solid");
+    EXPECT_EQ(normalizePrefSurfaceMaterial("warm"), "solid");
+    EXPECT_EQ(normalizePrefSurfaceMaterial("unknown"), "mica");
 
     // 1. Windows Region Top-20 粗粒度白名单与小国/非法输入折叠校验
     constexpr const char* kTop20[] = {
@@ -15770,38 +15835,42 @@ TEST(UpdateCheckerTest, Slot4PrefInsightLowEntropyAndCatalogV5Contracts) {
     EXPECT_EQ(classifyTranslateEngineMode("claude", "https://api.anthropic.com/v1"), "byok");
     EXPECT_EQ(classifyTranslateEngineMode("baidu", ""), "byok");
 
-    // 3. Slot 4 (/v1/pref) URL 固定参数顺序、关闭门控、脏值归一化与零跨槽维度断言
+    // 3. Slot 4 (/v1/pref) 8 维 URL 固定参数顺序、关闭门控、脏值归一化与零跨槽维度断言
     PrefInsightSnapshot pref{};
-    pref.searchHome = "launcher";
-    pref.capturePost = "pin";
+    pref.searchHome = "recent";
+    pref.capturePost = "ocr";
+    pref.captureGranularity = "fine";
     pref.takeoverWinS = true;
     pref.translateMode = "local";
     pref.searchMemMode = "full_resident";
+    pref.surfaceMaterial = "acrylic";
     pref.winRegion = "JP";
 
     EXPECT_EQ(buildPrefInsightPath(pref, false), "");
     EXPECT_EQ(UpdateChecker::buildGatewayPrefRequest(pref, false), "");
     const std::string prefPath = buildPrefInsightPath(pref, true);
-    EXPECT_EQ(prefPath, "/v1/pref?sh=launcher&cp=pin&sw=1&tm=local&sm=full&rg=jp");
+    EXPECT_EQ(prefPath, "/v1/pref?sh=recent&cp=ocr&cg=fine&sw=1&tm=local&sm=full&mat=acrylic&rg=jp");
     EXPECT_EQ(UpdateChecker::buildGatewayPrefRequest(pref, true), prefPath);
 
     // 严防跨槽维度污染与任意非白名单字符串注入
     PrefInsightSnapshot dirty{};
     dirty.searchHome = "evil&v=1.8.0";
     dirty.capturePost = "copy_bad&a=x64";
+    dirty.captureGranularity = "bad_cg&f=cap";
     dirty.takeoverWinS = false;
     dirty.translateMode = "secret_key&o=w11";
     dirty.searchMemMode = "unknown&ram=32";
+    dirty.surfaceMaterial = "bad_mat&th=dark";
     dirty.winRegion = "sg&f=cap";
     const std::string sanitizedPref = buildPrefInsightPath(dirty, true);
-    EXPECT_EQ(sanitizedPref, "/v1/pref?sh=files&cp=toolbar&sw=0&tm=free&sm=trim&rg=other");
+    EXPECT_EQ(sanitizedPref, "/v1/pref?sh=files&cp=toolbar&cg=std&sw=0&tm=free&sm=trim&mat=mica&rg=other");
     for (const char* forbidden : {"&v=", "?v=", "&a=", "&o=", "&l=", "&ol=", "&p=", "&f=",
                                   "&ocr=", "&idx=", "&s=", "&m=", "&dpi=", "&ram=", "&th=", "&adm="}) {
         EXPECT_EQ(sanitizedPref.find(forbidden), std::string::npos) << forbidden;
         EXPECT_EQ(prefPath.find(forbidden), std::string::npos) << forbidden;
     }
 
-    // 4. 隔离配置实测：c=4 -> c=5 同月 cu=1 增量升级 + Slot 3 稳态布尔特征 + Slot 4 透明明文预览闭环
+    // 4. 隔离配置实测：c=5 -> c=6 同月 cu=1 增量升级 + Slot 3 稳态布尔特征(含 use_backup) + Slot 4 8 维透明预览闭环
     const auto tempCfgDir = std::filesystem::temp_directory_path() /
         (L"tools3000_pref_slot4_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
     struct ScopedCfgGuard {
@@ -15822,13 +15891,22 @@ TEST(UpdateCheckerTest, Slot4PrefInsightLowEntropyAndCatalogV5Contracts) {
     cfg.set<bool>("/general/checkUpdates", true);
     cfg.set<bool>("/general/anonymousUpdatePing", true);
     cfg.set<std::string>("/update/lastModPingMonth", curMonth);
-    cfg.set<int>("/update/lastModPingCatalogRev", 4);
+    cfg.set<int>("/update/lastModPingCatalogRev", 5);
     cfg.set<nlohmann::json>("/search/pinnedItems", nlohmann::json::array({
         {{"title", "PrivateSecretApp"}, {"target", "C:\\Secret\\App.exe"}}
     }));
     cfg.set<bool>("/search/externalApiEnabled", true);
+    cfg.set<bool>("/backup/enabled", true);
+    cfg.set<std::string>("/backup/webdavUrl", "https://private.webdav.example/secret-vault");
     cfg.set<bool>("/search/uiPreferences/emptyQueryShowAll", false);
-    cfg.set<std::string>("/capture/afterSelectionAction", "copy");
+    cfg.set<bool>("/search/uiPreferences/showHistoryOnEmpty", true);
+    cfg.set<nlohmann::json>("/search/uiPreferences/homeSectionOrder", nlohmann::json::array({
+        "recentHistory", "pinnedItems", "pinnedSearches"
+    }));
+    cfg.set<std::string>("/capture/afterSelectionAction", "translate");
+    cfg.set<bool>("/capture/autoDetectWindow", true);
+    cfg.set<std::string>("/capture/elementDetectGranularity", "fine");
+    cfg.set<std::string>("/general/surfaceMaterial", "warm");
     cfg.set<bool>("/search/takeoverWinS", true);
     cfg.set<std::string>("/search/memoryMode", "idle_stop");
     cfg.set<std::string>("/translate/provider", "openai_compatible");
@@ -15840,9 +15918,12 @@ TEST(UpdateCheckerTest, Slot4PrefInsightLowEntropyAndCatalogV5Contracts) {
     const std::string modUrl = preview["slots"]["mod"].value("url", "");
     EXPECT_NE(modUrl.find("use_sch_pin"), std::string::npos);
     EXPECT_NE(modUrl.find("use_cli_mcp"), std::string::npos);
-    EXPECT_NE(modUrl.find("&c=5&cu=1"), std::string::npos);
+    EXPECT_NE(modUrl.find("use_backup"), std::string::npos);
+    EXPECT_NE(modUrl.find("&c=6&cu=1"), std::string::npos);
     EXPECT_EQ(modUrl.find("PrivateSecretApp"), std::string::npos);
     EXPECT_EQ(modUrl.find("Secret"), std::string::npos);
+    EXPECT_EQ(modUrl.find("webdav"), std::string::npos);
+    EXPECT_EQ(modUrl.find("secret-vault"), std::string::npos);
 
     ASSERT_TRUE(preview["slots"].contains("pref"));
     const auto& prefSlot = preview["slots"]["pref"];
@@ -15852,9 +15933,23 @@ TEST(UpdateCheckerTest, Slot4PrefInsightLowEntropyAndCatalogV5Contracts) {
     EXPECT_FALSE(prefSlot.value("sentThisMonth", true));
     EXPECT_FALSE(prefSlot.value("cadence", "").empty());
     EXPECT_FALSE(prefSlot.value("privacyNote", "").empty());
+    EXPECT_EQ(prefSlot["fields"].value("sh", ""), "recent");
+    EXPECT_EQ(prefSlot["fields"].value("cp", ""), "translate");
+    EXPECT_EQ(prefSlot["fields"].value("cg", ""), "fine");
+    EXPECT_EQ(prefSlot["fields"].value("mat", ""), "solid");
     const std::string prefUrl = prefSlot.value("url", "");
-    EXPECT_NE(prefUrl.find("https://api.tools3000.org/v1/pref?sh=launcher&cp=copy&sw=1&tm=local&sm=stop&rg="),
+    EXPECT_NE(prefUrl.find("https://api.tools3000.org/v1/pref?sh=recent&cp=translate&cg=fine&sw=1&tm=local&sm=stop&mat=solid&rg="),
               std::string::npos);
+
+    // 验证 autoDetectWindow=false -> cg=off，且 showHistoryOnEmpty=false -> sh=launcher
+    cfg.set<bool>("/capture/autoDetectWindow", false);
+    cfg.set<bool>("/search/uiPreferences/showHistoryOnEmpty", false);
+    cfg.set<std::string>("/general/surfaceMaterial", "mica_alt");
+    ASSERT_TRUE(cfg.flush());
+    const auto snap2 = collectLocalPrefInsightSnapshot(cfg);
+    EXPECT_EQ(snap2.searchHome, "launcher");
+    EXPECT_EQ(snap2.captureGranularity, "off");
+    EXPECT_EQ(snap2.surfaceMaterial, "mica");
 
     // 验证 /update/lastPrefInsightMonth 记录本月后 sentThisMonth 变为 true
     cfg.set<std::string>("/update/lastPrefInsightMonth", curMonth);
