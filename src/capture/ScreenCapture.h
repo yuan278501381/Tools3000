@@ -361,6 +361,9 @@ private:
     /// 统一完成长截图最终交付（剪贴板复制、自动落盘、历史记录、贴图或另存为对话框）
     void finishScrollCaptureDelivery(const cv::Mat& finalImage, int finishActionCode, int frameCount);
 
+    /// 统一对任意捕获图像执行 OCR 识别并按用户配置呈现结果（截图选区与长截图共用单一事实源）
+    void runOcrOnCapturedImage(const CaptureRegion& region, const cv::Mat& cropped);
+
     CaptureCallback m_callback;
     std::atomic<bool> m_capturing{false};
     std::atomic<bool> m_delayedCaptureActive{false};

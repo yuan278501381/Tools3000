@@ -731,6 +731,178 @@ TEST(GestureInputPolicyTest, CtrlWPassthroughForNonBrowserTabbedAppsIssue341) {
     }
 }
 
+TEST(GestureInputPolicyTest, CloseTabFallbackPolicyParseSerializeAndSmartCloseIssue435) {
+    // 1. 解析、序列化与白名单校验（默认安全回落 Passthrough）
+    EXPECT_EQ(parseCloseTabFallbackPolicy("passthrough"), CloseTabFallbackPolicy::Passthrough);
+    EXPECT_EQ(parseCloseTabFallbackPolicy("smart_close"), CloseTabFallbackPolicy::SmartClose);
+    EXPECT_EQ(parseCloseTabFallbackPolicy("SMART_CLOSE"), CloseTabFallbackPolicy::SmartClose);
+    EXPECT_EQ(parseCloseTabFallbackPolicy("smartclose"), CloseTabFallbackPolicy::SmartClose);
+    EXPECT_EQ(parseCloseTabFallbackPolicy(""), CloseTabFallbackPolicy::Passthrough);
+    EXPECT_EQ(parseCloseTabFallbackPolicy("invalid_policy"), CloseTabFallbackPolicy::Passthrough);
+
+    EXPECT_STREQ(closeTabFallbackPolicyToString(CloseTabFallbackPolicy::Passthrough), "passthrough");
+    EXPECT_STREQ(closeTabFallbackPolicyToString(CloseTabFallbackPolicy::SmartClose), "smart_close");
+    EXPECT_TRUE(isValidCloseTabFallbackPolicyString("passthrough"));
+    EXPECT_TRUE(isValidCloseTabFallbackPolicyString("smart_close"));
+    EXPECT_FALSE(isValidCloseTabFallbackPolicyString("smartclose"));
+    EXPECT_FALSE(isValidCloseTabFallbackPolicyString(""));
+    EXPECT_FALSE(isValidCloseTabFallbackPolicyString("auto"));
+
+    // 2. SmartClose 模式：现代多标签浏览器 / 文件管理器 / IDE / 终端 / 文档阅读器 / Win11 记事本 -> 忠实透传 Ctrl+W
+    struct MultiTabCase {
+        std::wstring_view cls;
+        std::string_view exe;
+    };
+    constexpr MultiTabCase kMultiTabCases[] = {
+        // 浏览器（含 Chrome_WidgetWin_1 + 浏览器进程名、MozillaWindowClass 与大写/完整路径）
+        {L"Chrome_WidgetWin_1", "chrome.exe"},
+        {L"Chrome_WidgetWin_1", "CHROME.EXE"},
+        {L"Chrome_WidgetWin_1", "msedge.exe"},
+        {L"MozillaWindowClass", "firefox.exe"},
+        {L"MozillaWindowClass", ""},
+        {L"Chrome_WidgetWin_1", "brave.exe"},
+        {L"Chrome_WidgetWin_1", "vivaldi.exe"},
+        {L"Chrome_WidgetWin_1", "opera.exe"},
+        {L"Chrome_WidgetWin_1", "arc.exe"},
+        {L"MozillaWindowClass", "waterfox.exe"},
+        {L"MozillaWindowClass", "librewolf.exe"},
+        {L"MozillaWindowClass", "zen.exe"},
+        {L"Chrome_WidgetWin_1", "360chrome.exe"},
+        {L"Chrome_WidgetWin_1", "360chromex.exe"},
+        {L"Chrome_WidgetWin_1", "360se.exe"},
+        {L"Chrome_WidgetWin_1", "qqbrowser.exe"},
+        {L"Chrome_WidgetWin_1", "sogouexplorer.exe"},
+        {L"Chrome_WidgetWin_1", "centbrowser.exe"},
+        {L"Chrome_WidgetWin_1", "thorium.exe"},
+        {L"MozillaWindowClass", "floorp.exe"},
+        {L"Chrome_WidgetWin_1", "yandex.exe"},
+        // 多标签文件管理器（Explorer 仅限 CabinetWClass）
+        {L"CabinetWClass", "explorer.exe"},
+        {L"CabinetWClass", ""},
+        {L"dopus.lister", "dopus.exe"},
+        {L"TTOTAL_CMD", "totalcmd64.exe"},
+        {L"HwndWrapper", "onecommander.exe"},
+        {L"WinUIDesktopWin32WindowClass", "files.exe"},
+        {L"T3K_RustyFiles", "rustyfiles.exe"},
+        {L"ThunderRT6FormDC", "xyplorer.exe"},
+        {L"QDirWindow", "q-dir.exe"},
+        {L"Window", "doublecmd.exe"},
+        // 现代 IDE / 编辑器 / 终端 / 文档 / 设计软件 / Win11 记事本
+        {L"Chrome_WidgetWin_1", "code.exe"},
+        {L"Chrome_WidgetWin_1", "C:\\Program Files\\Microsoft VS Code\\Code.exe"},
+        {L"Chrome_WidgetWin_1", "code - insiders.exe"},
+        {L"Chrome_WidgetWin_1", "cursor.exe"},
+        {L"Chrome_WidgetWin_1", "windsurf.exe"},
+        {L"Chrome_WidgetWin_1", "antigravity.exe"},
+        {L"Zed::Window", "zed.exe"},
+        {L"PX_WINDOW_CLASS", "sublime_text.exe"},
+        {L"Notepad++", "notepad++.exe"},
+        {L"CASCADIA_HOSTING_WINDOW_CLASS", "windowsterminal.exe"},
+        {L"org.wezfurlong.wezterm", "wezterm-gui.exe"},
+        {L"Window Class", "alacritty.exe"},
+        {L"Chrome_WidgetWin_1", "tabby.exe"},
+        {L"TMobaXtermForm", "mobaxterm.exe"},
+        {L"Xshell6_MainWnd", "xshell.exe"},
+        {L"SunAwtFrame", "finalshell.exe"},
+        {L"SUMATRA_PDF_FRAME", "sumatrapdf.exe"},
+        {L"AcrobatSDIWindow", "acrobat.exe"},
+        {L"AcrobatSDIWindow", "acrord32.exe"},
+        {L"classFoxitReader", "foxitpdfreader.exe"},
+        {L"classFoxitPhantom", "foxitpdfeditor.exe"},
+        {L"OpusApp", "wps.exe"},
+        {L"XLMAIN", "et.exe"},
+        {L"PPTFrameClass", "wpp.exe"},
+        {L"OpusApp", "winword.exe"},
+        {L"XLMAIN", "excel.exe"},
+        {L"PPTFrameClass", "powerpnt.exe"},
+        {L"Chrome_WidgetWin_1", "obsidian.exe"},
+        {L"SunAwtFrame", "idea64.exe"},
+        {L"SunAwtFrame", "pycharm64.exe"},
+        {L"SunAwtFrame", "clion64.exe"},
+        {L"SunAwtFrame", "webstorm64.exe"},
+        {L"SunAwtFrame", "goland64.exe"},
+        {L"SunAwtFrame", "rider64.exe"},
+        {L"SunAwtFrame", "datagrip64.exe"},
+        {L"SunAwtFrame", "phpstorm64.exe"},
+        {L"SunAwtFrame", "studio64.exe"},
+        {L"HwndWrapper", "devenv.exe"},
+        {L"Notepad", "notepad.exe"},
+        {L"Chrome_WidgetWin_1", "typora.exe"},
+        {L"Chrome_WidgetWin_1", "figma.exe"},
+        {L"Photoshop", "photoshop.exe"},
+    };
+    for (const auto& c : kMultiTabCases) {
+        EXPECT_TRUE(isKnownMultiTabWindow(c.cls, c.exe));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(
+            MOD_CONTROL, 'W', c.cls, CloseTabFallbackPolicy::Passthrough, c.exe));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(
+            MOD_CONTROL, 'W', c.cls, CloseTabFallbackPolicy::SmartClose, c.exe));
+        EXPECT_FALSE(shouldCloseWindowForCloseTabAction(
+            c.cls, CloseTabFallbackPolicy::SmartClose, c.exe));
+        EXPECT_TRUE(keyStrokeShouldCloseWindow(
+            MOD_ALT, VK_F4, c.cls, CloseTabFallbackPolicy::SmartClose, c.exe));
+    }
+
+    // 3. 非多标签单窗应用（含单窗 Electron/CEF 宿主、系统小工具、对话框与通用 Qt 窗）：
+    //    - Passthrough (#341 默认)：忠实透传 Ctrl+W（false）
+    //    - SmartClose：自动升格关闭窗口（true）
+    constexpr MultiTabCase kNonTabbedSingleWindowCases[] = {
+        {L"Chrome_WidgetWin_1", "qqmusic.exe"},
+        {L"Chrome_WidgetWin_1", "cloudmusic.exe"},
+        {L"Chrome_WidgetWin_1", "discord.exe"},
+        {L"ApplicationFrameWindow", "calculatorapp.exe"},
+        {L"MSPaintApp", "mspaint.exe"},
+        {L"#32770", "explorer.exe"},
+        {L"Qt51514QWindowIcon", "single_qt_tool.exe"},
+        {L"TaskManagerWindow", "taskmgr.exe"},
+        {L"SingleWindowCustomClass", "custom_tool.exe"},
+    };
+    for (const auto& c : kNonTabbedSingleWindowCases) {
+        EXPECT_FALSE(isKnownMultiTabWindow(c.cls, c.exe));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(
+            MOD_CONTROL, 'W', c.cls, CloseTabFallbackPolicy::Passthrough, c.exe));
+        EXPECT_TRUE(keyStrokeShouldCloseWindow(
+            MOD_CONTROL, 'W', c.cls, CloseTabFallbackPolicy::SmartClose, c.exe));
+        EXPECT_TRUE(shouldCloseWindowForCloseTabAction(
+            c.cls, CloseTabFallbackPolicy::SmartClose, c.exe));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(
+            MOD_CONTROL | MOD_SHIFT, 'W', c.cls, CloseTabFallbackPolicy::SmartClose, c.exe));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(
+            MOD_CONTROL, 'T', c.cls, CloseTabFallbackPolicy::SmartClose, c.exe));
+    }
+
+    // 4. Desktop / Taskbar / Shell 窗口在 Passthrough 与 SmartClose 下均 100% 严禁关窗
+    constexpr std::wstring_view kShellClasses[] = {
+        L"Progman",
+        L"WorkerW",
+        L"Shell_TrayWnd",
+        L"Shell_SecondaryTrayWnd",
+        L"SHELLDLL_DefView",
+        L"NotifyIconOverflowWindow",
+        L"#32768",
+    };
+    for (const auto cls : kShellClasses) {
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(
+            MOD_CONTROL, 'W', cls, CloseTabFallbackPolicy::SmartClose, "explorer.exe"));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(
+            MOD_ALT, VK_F4, cls, CloseTabFallbackPolicy::SmartClose, "explorer.exe"));
+        EXPECT_FALSE(shouldCloseWindowForCloseTabAction(
+            cls, CloseTabFallbackPolicy::SmartClose, "explorer.exe"));
+    }
+
+    // 5. Tools3000 自身无标签原生窗与显式单窗黑名单在两种策略下均升格关窗；双空上下文保守不关窗
+    EXPECT_TRUE(keyStrokeShouldCloseWindow(
+        MOD_CONTROL, 'W', L"Tools3000_SettingsWindow", CloseTabFallbackPolicy::Passthrough, "tools3000.exe"));
+    EXPECT_TRUE(keyStrokeShouldCloseWindow(
+        MOD_CONTROL, 'W', L"Tools3000_SettingsWindow", CloseTabFallbackPolicy::SmartClose, "tools3000.exe"));
+    EXPECT_TRUE(keyStrokeShouldCloseWindow(
+        MOD_CONTROL, 'W', L"OrpheusBrowserHost", CloseTabFallbackPolicy::SmartClose, "cloudmusic.exe"));
+    EXPECT_TRUE(keyStrokeShouldCloseWindow(
+        MOD_CONTROL, 'W', L"WeChatMainWndForPC", CloseTabFallbackPolicy::SmartClose, "wechat.exe"));
+    EXPECT_FALSE(keyStrokeShouldCloseWindow(
+        MOD_CONTROL, 'W', L"", CloseTabFallbackPolicy::SmartClose, ""));
+}
+
 TEST(GestureInputPolicyTest, ResultToastRequiresRecognitionOrExcessive) {
     EXPECT_TRUE(shouldShowGestureResultToast(true, true, false));
     EXPECT_FALSE(shouldShowGestureResultToast(false, true, false));
@@ -11590,4 +11762,67 @@ TEST(GestureIssue291Test, NamedShape32PointLibraryRecognitionRejectionAndPersist
     ASSERT_TRUE(std::any_of(reloadedShapes.begin(), reloadedShapes.end(),
                             [](const CustomGestureShape& s) { return s.id == "custom_bolt"; }));
     EXPECT_TRUE(engine.deleteCustomShape("custom_bolt", true));
+}
+
+TEST(GestureCloseTabPolicyPersistenceTest, CloseTabFallbackPolicyConfigRoundTripAndCommandBusSync) {
+    using namespace tools3000::gesture;
+    auto& config = tools3000::core::ConfigManager::instance();
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000CloseTabPolicyPersist_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    auto& engine = GestureEngine::instance();
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+    struct ScopedPolicyCleanup {
+        tools3000::core::ConfigManager& cfg;
+        GestureEngine& eng;
+        std::filesystem::path dir;
+        ~ScopedPolicyCleanup() {
+            eng.setCloseTabFallbackPolicy("passthrough");
+            tools3000::gesture::MouseHook::instance().setBypassStateMask(false, 0u, false, RECT{0, 0, 0, 0}, false);
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{config, engine, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+
+    // 默认值为 passthrough (#341 安全默认)
+    engine.loadFromConfig();
+    EXPECT_EQ(engine.closeTabFallbackPolicy(), "passthrough");
+    EXPECT_EQ(engine.closeTabFallbackPolicyEnum(), CloseTabFallbackPolicy::Passthrough);
+    EXPECT_EQ(bus.closeTabFallbackPolicy(), CloseTabFallbackPolicy::Passthrough);
+
+    // 切换至 smart_close -> 同步至 BuiltinCommandBus 并磁盘持久化往返
+    engine.setCloseTabFallbackPolicy("smart_close");
+    EXPECT_EQ(engine.closeTabFallbackPolicy(), "smart_close");
+    EXPECT_EQ(engine.closeTabFallbackPolicyEnum(), CloseTabFallbackPolicy::SmartClose);
+    EXPECT_EQ(bus.closeTabFallbackPolicy(), CloseTabFallbackPolicy::SmartClose);
+    ASSERT_TRUE(engine.saveToConfig());
+    ASSERT_TRUE(config.flush());
+    EXPECT_EQ(config.get<std::string>("/gesture/closeTabFallbackPolicy", ""), "smart_close");
+
+    // 模拟冷重启：重置内存为 passthrough 后从磁盘重载 -> 恢复 smart_close 并同步至总线
+    engine.setCloseTabFallbackPolicy("passthrough");
+    EXPECT_EQ(bus.closeTabFallbackPolicy(), CloseTabFallbackPolicy::Passthrough);
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+    engine.loadFromConfig();
+    EXPECT_EQ(engine.closeTabFallbackPolicy(), "smart_close");
+    EXPECT_EQ(bus.closeTabFallbackPolicy(), CloseTabFallbackPolicy::SmartClose);
+
+    // BuiltinCommandBus::reloadCloseTabFallbackPolicyFromConfig 独立同步校验
+    bus.setCloseTabFallbackPolicy(CloseTabFallbackPolicy::Passthrough);
+    EXPECT_EQ(bus.closeTabFallbackPolicy(), CloseTabFallbackPolicy::Passthrough);
+    bus.reloadCloseTabFallbackPolicyFromConfig();
+    EXPECT_EQ(bus.closeTabFallbackPolicy(), CloseTabFallbackPolicy::SmartClose);
+
+    // 非法值安全回退默认 passthrough
+    engine.setCloseTabFallbackPolicy("unknown_value");
+    EXPECT_EQ(engine.closeTabFallbackPolicy(), "passthrough");
+    EXPECT_EQ(bus.closeTabFallbackPolicy(), CloseTabFallbackPolicy::Passthrough);
 }

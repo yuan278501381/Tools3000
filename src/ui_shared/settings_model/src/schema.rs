@@ -294,11 +294,12 @@ pub fn default_active_plugins() -> HashSet<String> {
 }
 
 pub const PAGES: &[PageDef] = &[
-    // ── 系统设置 (4 页，含动作流) ────────────────────────────────────────────
-    PageDef { id: "general", label_key: "nav.settings", subtitle_key: "navSubtitle.general", fallback_zh: "常规设置", fallback_en: "General", sub_fallback_zh: "启动权限、外观语言、默认文件管理器、云端备份与日志诊断", sub_fallback_en: "Startup, appearance, file manager, cloud backup & logs", category: PageCategory::System, icon_id: "settings", tone_hex: "#64748b", requires_plugin: None },
+    // ── 系统设置 (5 页，含动作流与备份同步) ──────────────────────────────────
+    PageDef { id: "general", label_key: "nav.settings", subtitle_key: "navSubtitle.general", fallback_zh: "常规设置", fallback_en: "General", sub_fallback_zh: "启动权限、外观语言、默认文件管理器与日志诊断", sub_fallback_en: "Startup, appearance, file manager & diagnostic logs", category: PageCategory::System, icon_id: "settings", tone_hex: "#64748b", requires_plugin: None },
     PageDef { id: "plugins", label_key: "nav.plugins", subtitle_key: "navSubtitle.plugins", fallback_zh: "功能模块", fallback_en: "Modules", sub_fallback_zh: "自由启用或停用各项工具模块，停用模块零后台占用并自动隐藏侧栏入口", sub_fallback_en: "Enable or disable modules freely; disabled modules hide from sidebar", category: PageCategory::System, icon_id: "boxes", tone_hex: "#6366f1", requires_plugin: None },
     PageDef { id: "hotkeys", label_key: "nav.hotkeys", subtitle_key: "navSubtitle.hotkeys", fallback_zh: "快捷键一览", fallback_en: "Shortcuts", sub_fallback_zh: "统一管理全站 38+ 条全局快捷键、单键排除应用与功能内热键", sub_fallback_en: "Manage all global shortcuts, per-hotkey exclusions & contextual keys", category: PageCategory::System, icon_id: "command", tone_hex: "#0ea5e9", requires_plugin: None },
     PageDef { id: "workflows", label_key: "", subtitle_key: "", fallback_zh: "动作流与超级面板", fallback_en: "Workflows & Super Panel", sub_fallback_zh: "自由编排 4 段式多模态动作流、静默原位翻译替换与上下文超级面板", sub_fallback_en: "Compose custom multi-step action pipelines & context-aware Super Panel", category: PageCategory::System, icon_id: "zap", tone_hex: "#8b5cf6", requires_plugin: None },
+    PageDef { id: "backup", label_key: "nav.backup", subtitle_key: "navSubtitle.backup", fallback_zh: "备份与同步", fallback_en: "Backup & Sync", sub_fallback_zh: "本地备份包 (.t3kpack)、三通道云同步、端到端加密与跨设备迁移", sub_fallback_en: "Local .t3kpack bundles, 3-channel cloud sync, E2EE & migration", category: PageCategory::System, icon_id: "cloud", tone_hex: "#0ea5e9", requires_plugin: None },
     // ── 核心效率工具 (17 页，停用自动隐藏) ───────────────────────────────────
     PageDef { id: "capture", label_key: "nav.capture", subtitle_key: "navSubtitle.capture", fallback_zh: "截图与录屏", fallback_en: "Capture & Record", sub_fallback_zh: "截图输出、美化外壳、贴图分组、固定选区、录屏音频与演播室水印", sub_fallback_en: "Screenshot, beauty shell, pins, regions, recording & studio watermark", category: PageCategory::CoreTools, icon_id: "camera", tone_hex: "#f43f5e", requires_plugin: Some("capture") },
     PageDef { id: "history", label_key: "nav.history", subtitle_key: "navSubtitle.history", fallback_zh: "截图历史", fallback_en: "Capture History", sub_fallback_zh: "浏览近期截图缩略图，一键重新贴图、复制、另存或清理", sub_fallback_en: "Browse recent screenshots to pin, copy, save or remove", category: PageCategory::CoreTools, icon_id: "history", tone_hex: "#06b6d4", requires_plugin: Some("capture") },
@@ -818,6 +819,21 @@ const GESTURE_BYPASS_MOD_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "shift", label_key: "", fallback_zh: "Shift", fallback_en: "Shift" },
     ChoiceOption { value: "ctrl", label_key: "", fallback_zh: "Ctrl", fallback_en: "Ctrl" },
 ];
+/// 后端 gesture.updateSettings 枚举：关闭标签页手势 (Ctrl+W / CloseTab) 策略 (Issue #435)
+const GESTURE_CLOSE_TAB_POLICY_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption {
+        value: "passthrough",
+        label_key: "gesture.closeTabPolicyPassthrough",
+        fallback_zh: "仅关闭标签页 (Ctrl+W)",
+        fallback_en: "Close Tab Only (Ctrl+W)",
+    },
+    ChoiceOption {
+        value: "smart_close",
+        label_key: "gesture.closeTabPolicySmartClose",
+        fallback_zh: "智能关闭 (非多标签直关窗口)",
+        fallback_en: "Smart Close (Close Non-Tabbed)",
+    },
+];
 /// 后端 gesture.updateSettings 整型字段：0 | 300 | 500 | 800 | 1200 | 2000
 const GESTURE_INIT_TIMEOUT_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "0", label_key: "", fallback_zh: "不限时", fallback_en: "Off" },
@@ -1078,11 +1094,15 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("gen-changelog-upd", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "showChangelogOnUpdate", "general.updateSettings", "true", "更新后弹出版本更新日志", "Show Release Notes After Update", "升级后首次启动展示本版新特性摘要", "Show What's New dialog after upgrade", "changelog whatsnew"),
     def_toggle!("gen-privacy-ping", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "anonymousUpdatePing", "general.updateSettings", "true", "匿名版本统计心跳（零设备 ID）", "Anonymous Version Ping", "仅统计大版本号与架构，不含任何设备标识或个人隐私", "Aggregate version stats only with zero personal IDs", "privacy ping telemetry yinsi"),
 
-    def_choice!("gen-log-level", "general", "", "诊断日志与本地迁移", "Diagnostics & Local Backup", SettingLevel::Advanced, "general", "logLevel", "general.updateSettings", "\"info\"", LOG_LEVEL_CHOICES, "日志记录级别", "Log Level", "排查疑难问题时可临时切换至 DEBUG 或 TRACE", "Adjust diagnostic log verbosity", "log level debug trace rizhi"),
-    def_choice!("gen-log-days", "general", "", "诊断日志与本地迁移", "Diagnostics & Local Backup", SettingLevel::Advanced, "general", "logRetentionDays", "general.updateSettings", "7", LOG_DAYS_CHOICES, "日志自动保留天数", "Log Retention Days", "过期历史日志将在启动时自动清理释放空间", "Automatically prune old diagnostic logs", "log retention days"),
-    def_action!("gen-act-config-io", "general", "", "诊断日志与本地迁移", "Diagnostics & Local Backup", SettingLevel::Standard, "导出配置", "导入配置", false, "本地配置导出与导入", "Export / Import Local Config", "将全部个人设置、热键与规则导出为 JSON 文件或从备份恢复", "Export or import full JSON configuration", "export import config backup daochu daoru"),
-    def_action!("gen-act-logs", "general", "", "诊断日志与本地迁移", "Diagnostics & Local Backup", SettingLevel::Standard, "导出诊断日志", "打开日志目录", false, "诊断日志导出与目录定位", "Diagnostic Logs", "一键打包脱敏运行日志与环境信息用于排障反馈", "Export diagnostic logs or open log folder", "export logs folder zhenduan"),
+    def_choice!("gen-log-level", "general", "", "诊断日志与维护", "Diagnostics & Maintenance", SettingLevel::Advanced, "general", "logLevel", "general.updateSettings", "\"info\"", LOG_LEVEL_CHOICES, "日志记录级别", "Log Level", "排查疑难问题时可临时切换至 DEBUG 或 TRACE", "Adjust diagnostic log verbosity", "log level debug trace rizhi"),
+    def_choice!("gen-log-days", "general", "", "诊断日志与维护", "Diagnostics & Maintenance", SettingLevel::Advanced, "general", "logRetentionDays", "general.updateSettings", "7", LOG_DAYS_CHOICES, "日志自动保留天数", "Log Retention Days", "过期历史日志将在启动时自动清理释放空间", "Automatically prune old diagnostic logs", "log retention days"),
+    def_action!("gen-act-logs", "general", "", "诊断日志与维护", "Diagnostics & Maintenance", SettingLevel::Standard, "导出诊断日志", "打开日志目录", false, "诊断日志导出与目录定位", "Diagnostic Logs", "一键打包脱敏运行日志与环境信息用于排障反馈", "Export diagnostic logs or open log folder", "export logs folder zhenduan"),
     def_action!("gen-act-reset", "general", "", "重置与恢复", "Danger Zone", SettingLevel::Advanced, "重置所有设置", "", true, "恢复全部出厂默认设置", "Reset All Settings", "危险操作：将清空所有自定义配置并还原出厂默认值（需二次确认）", "Reset all settings back to factory defaults", "reset default danger chongzhi"),
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // 1b. 备份与同步 (backup) — 进阶旧版纯 JSON 导入导出兼容入口
+    // ═══════════════════════════════════════════════════════════════════════════
+    def_action!("gen-act-config-io", "backup", "", "进阶与兼容迁移", "Advanced & Legacy Migration", SettingLevel::Advanced, "导出配置", "导入配置", false, "旧版纯 JSON 配置导出与导入", "Legacy Raw JSON Config Export / Import", "仅导出或导入单份 config.json 设置文本（不含待办、Lua 脚本与剪贴板；日常跨机迁移推荐使用上方 .t3kpack 备份包）", "Export or import raw config.json only (excludes To Do, Lua scripts & clipboard; use .t3kpack above for full migration)", "export import config backup sync webdav s3 r2 oss onedrive dropbox t3kpack t3kbak snapshot encrypt daochu daoru beifen tongbu qianyi"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 2. 截图与录屏 (capture) — 4 页签全量真实 RPC (capture.* + recording.* + ocr.*)
@@ -1115,7 +1135,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_text!("cap-saveas-tmpl", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "saveAsFilenameTemplate", "capture.updateSettings", "\"Tools3000_{datetime}\"", "另存为默认文件名模板", "Save-As Default Filename Template", "截图、长截图与无备注贴图点击另存为时的默认命名规则（默认含时间戳防覆盖，支持 {datetime}、{date}、{time}、{app}、{window}、{seq}，留空沿用自动保存模板）", "Default filename template for Save As dialogs across screenshots, scrolling captures, and untitled pins (includes timestamp by default; leave blank to inherit auto-save template)", "saveAsFilenameTemplate save as filename template timestamp lingcunwei wenjianming"),
     def_choice!("cap-after-select", "capture", "screenshot", "选区与交互行为", "Selection & Behavior", SettingLevel::Essential, "capture", "afterSelectionAction", "capture.updateSettings", "\"toolbar\"", CAP_AFTER_SELECT_CHOICES, "选区完成后动作（松手即触发）", "Action on Selection Release", "默认停留在工具栏便于标注；设为「立即复制并退出」或「立即贴图」后松手秒交付（按住 Alt 松手可临时留工具栏，按住 Ctrl 直入拼图）", "Default stays on toolbar for annotation; switch to instant copy or instant pin on mouse release (hold Alt to keep toolbar, Ctrl for collage)", "afterSelectionAction release pin copy toolbar songshou tietu fuzhi"),
     def_toggle!("cap-copy-color-exit", "capture", "screenshot", "选区与交互行为", "Selection & Behavior", SettingLevel::Standard, "capture", "copyColorAutoExit", "capture.updateSettings", "true", "取色复制后自动退出截图", "Auto-Exit After Copying Color", "未框选状态按 C 复制当前像素色值后自动收起截图层（已框选标注时按 C 仍留在画布吸取画笔色）", "Automatically exit capture overlay after pressing C to copy a pixel color before selecting a region (keeps canvas open when annotating)", "copyColorAutoExit color picker c copy exit quse se zhi tuichu"),
-    def_toggle!("cap-scroll-auto", "capture", "screenshot", "选区与交互行为", "Selection & Behavior", SettingLevel::Standard, "capture", "scrollAutoStart", "capture.updateSettings", "true", "长截图进入后自动向下滚动", "Auto-Scroll on Scrolling Capture Start", "开启后点长截图立即自动滚轮采集；关闭则默认进入手动模式，配合滚轮或方向键平移抓帧（适合地图、Figma 与 CAD）", "Automatically send wheel scrolls when starting vertical scrolling capture; turn off to start in manual wheel/arrow-key mode for maps, Figma, and CAD", "scrollAutoStart long capture manual arrow key changjietu"),
+    def_toggle!("cap-scroll-auto", "capture", "screenshot", "选区与交互行为", "Selection & Behavior", SettingLevel::Standard, "capture", "scrollAutoStart", "capture.updateSettings", "false", "长截图进入后自动向下滚动", "Auto-Scroll on Scrolling Capture Start", "默认关闭：点长截图即刻进入手动就绪态，可随时手滚或在悬浮栏一键开启纵向/横向自动滚动；开启后进入纵向长截图时立即自动向下滚轮采集", "Off by default: clicking Scrolling Capture enters manual-ready mode so you can scroll manually or toggle vertical/horizontal auto-scroll from the floating bar; turn on to auto-scroll downward immediately on start", "scrollAutoStart long capture manual arrow key changjietu"),
     def_toggle!("cap-persist-history", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "persistHistory", "capture.updateSettings", "true", "重启后保留截图历史", "Persist Capture History Across Restarts", "本地内部缓存近期截图历史（上限 120MB），退出或重启仍可找回并一键贴图；关闭后立即清理磁盘缓存且退出不留痕（若自动复制与自动保存均关闭，常规确认截图不记入历史）", "Cache recent capture history locally (up to 120 MB) across restarts for one-click re-pinning; turning off clears cached files immediately with zero disk trace (plain confirms are not recorded when both Auto-Copy and Auto-Save are off)", "persistHistory history capture restart chongqi jietulishi"),
     def_choice!("cap-format", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "format", "capture.updateSettings", "\"png\"", CAP_FORMAT_CHOICES, "默认图片格式", "Image Format", "无损 PNG 或高压缩 JPG / WebP", "Image encoding format", "format png jpg webp bmp"),
     def_int!("cap-quality", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "quality", "capture.updateSettings", "90", 70, 100, 5, "%", "JPG / WebP 压缩质量", "Compression Quality", "数值越高画质越清晰，体积略增（仅 JPG / WebP 生效）", "Lossy compression quality", "quality jpg webp")
@@ -1369,6 +1389,36 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
 
     def_toggle!("gst-bypass-fs", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Essential, "gesture", "autoBypassFullscreen", "gesture.updateSettings", "true", "全屏应用自动避让手势", "Auto-Bypass Fullscreen", "游戏与全屏视频中自动放行原始鼠标操作", "Disable gestures in fullscreen apps", "gesture fullscreen"),
     def_toggle!("gst-pro-cad", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Essential, "gesture", "autoBypassProRightClickApps", "gesture.updateSettings", "true", "CAD / 3D 专业软件自动让位右键", "Auto-Bypass CAD/3D Right-Click", "在 AutoCAD / SolidWorks / Blender / KiCad 等中自动放行原生右键视角旋转", "Yield right-click orbit in pro CAD/3D apps", "cad 3d blender solidworks"),
+    SettingDef {
+        id: "gst-close-tab-policy",
+        page_id: "gesture",
+        tab_id: "algorithm",
+        section_zh: "全局避让与兼容护栏",
+        section_en: "Global Bypass & Compatibility",
+        level: SettingLevel::Essential,
+        kind: ControlKind::Choice,
+        domain: "gesture",
+        field_path: "closeTabFallbackPolicy",
+        rpc_method: "gesture.updateSettings",
+        default_json: "\"passthrough\"",
+        label_key: "gesture.closeTabFallbackPolicy",
+        desc_key: "gesture.closeTabFallbackPolicyDesc",
+        fallback_zh: "关闭标签页手势策略",
+        fallback_en: "Close-Tab Gesture Policy",
+        desc_fallback_zh: "默认仅透传 Ctrl+W 保障多标签应用安全不误关整窗；选择「智能关闭」后，非多标签普通窗口将直接关闭窗口，单个应用例外也可在「应用规则」中单独覆盖",
+        desc_fallback_en: "Defaults to safe Ctrl+W passthrough so multi-tab apps never close the entire window; Smart Close closes non-tabbed windows directly, and per-app exceptions can still be overridden in App Rules",
+        keywords: "closeTabFallbackPolicy close tab smart close smart_close passthrough ctrl+w 关闭标签页 智能关闭 关闭窗口 单窗口 多标签 应用规则",
+        min_val: 0,
+        max_val: 0,
+        step_val: 1,
+        unit: "",
+        choices: GESTURE_CLOSE_TAB_POLICY_CHOICES,
+        hotkey_or_action: "",
+        secondary_action: "",
+        danger_action: false,
+        depends_on: None,
+        locked_by_flag: None,
+    },
     def_choice!("gst-bypass-mod", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Standard, "gesture", "bypassModifier", "gesture.updateSettings", "\"none\"", GESTURE_BYPASS_MOD_CHOICES, "按住修饰键临时放行单次手势", "Hold Modifier to Bypass Gesture", "按住指定修饰键拖动鼠标时临时放行单次原生操作，松开后自动恢复", "Temporarily bypass mouse gestures for a single drag while holding this modifier", "bypassModifier alt shift ctrl bypass modifier"),
     def_toggle!("gst-rocker", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Standard, "gesture", "enableRockerGestures", "gesture.updateSettings", "true", "启用双键摇杆手势（按住右键点左键 / 按住左键点右键）", "Enable Rocker Gestures (R+LClick / L+RClick)", "无需移动光标，按住一侧鼠标键同时轻点另一侧按键即可毫秒触发绑定的摇杆手势", "Trigger bound rocker gestures by holding one mouse button and clicking the other", "enableRockerGestures rocker RButton+LClick LButton+RClick RButton+MClick LButton+MClick"),
     def_hotkey!("gst-hk-pause", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Standard, "Pause Gestures", "暂停 / 恢复手势快捷键", "Pause Gestures Shortcut", "临时暂停鼠标手势，再按恢复", "Temporarily pause mouse gestures", "pause gesture hotkey"),
@@ -2303,3 +2353,65 @@ pub fn query_settings(
 #[cfg(test)]
 #[path = "schema_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod close_tab_policy_tests {
+    use super::*;
+
+    #[test]
+    fn gesture_close_tab_fallback_policy_schema_contract_search_and_i18n() {
+        let def = find_setting_by_id("gst-close-tab-policy")
+            .expect("gst-close-tab-policy must exist in SETTINGS_SCHEMA");
+        assert_eq!(def.page_id, "gesture");
+        assert_eq!(def.tab_id, "algorithm");
+        assert_eq!(def.level, SettingLevel::Essential);
+        assert_eq!(def.kind, ControlKind::Choice);
+        assert_eq!(def.domain, "gesture");
+        assert_eq!(def.field_path, "closeTabFallbackPolicy");
+        assert_eq!(def.rpc_method, "gesture.updateSettings");
+        assert_eq!(default_value(def), json!("passthrough"));
+        assert_eq!(def.label_key, "gesture.closeTabFallbackPolicy");
+        assert_eq!(def.desc_key, "gesture.closeTabFallbackPolicyDesc");
+
+        let vals: Vec<&str> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vals, vec!["passthrough", "smart_close"]);
+
+        let (method, payload) = build_domain_update_rpc(def, json!("smart_close")).unwrap();
+        assert_eq!(
+            (method.as_str(), payload),
+            ("gesture.updateSettings", json!({ "closeTabFallbackPolicy": "smart_close" }))
+        );
+
+        let domains = HashMap::new();
+        let zh_i18n = SettingsI18n::from_tag("zh-CN");
+        for query in ["关闭标签页", "智能关闭", "closeTabFallbackPolicy", "smart_close", "Ctrl+W"] {
+            let res = query_settings(
+                &domains,
+                &zh_i18n,
+                &QueryFilter {
+                    search_query: query,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                res.ordered_visible_items.iter().any(|d| d.id == "gst-close-tab-policy"),
+                "query '{query}' must hit gst-close-tab-policy"
+            );
+        }
+
+        for lang in ["zh", "zh-TW", "en", "ja", "ko", "de", "fr", "ar", "ru"] {
+            let i18n = SettingsI18n::from_tag(lang);
+            let lbl = i18n.t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en);
+            let desc = i18n.t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en);
+            assert!(!lbl.is_empty(), "empty label for {lang}");
+            assert!(!desc.is_empty(), "empty desc for {lang}");
+            for opt in def.choices {
+                let olbl = i18n.t_or_bilingual(opt.label_key, opt.fallback_zh, opt.fallback_en);
+                assert!(!olbl.is_empty(), "empty choice {} for {lang}", opt.value);
+            }
+            if lang != "zh" && lang != "zh-TW" {
+                assert_ne!(lbl, def.fallback_zh, "non-Chinese locale {lang} fell back to zh");
+            }
+        }
+    }
+}

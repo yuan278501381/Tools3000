@@ -552,4 +552,137 @@ mod tests {
             "sync_all_state_to_window must sync can_reorder_pinned for cold-start popups"
         );
     }
+
+    /// 与 list_pane.slint 同构的静态蓝图钉与行内操作条几何求解模型（防回退验证 <= 1px 空间不变性）
+    fn eval_inline_pin_anchor_geometry(
+        card_w: f32,
+        density: &str,
+        ui_scale: f32,
+        is_rtl: bool,
+        can_pin_screen: bool,
+    ) -> ((f32, f32), (f32, f32), f32) {
+        let btn_w = (22.0 * ui_scale).round();
+        let pad_x = 2.0_f32;
+        let gap = 2.0_f32;
+        let sep_w = 7.0_f32;
+        let (trail_pad, bar_h, static_cy, bar_y) = match density {
+            "compact" => {
+                let card_h = (34.0 * ui_scale).round() - 4.0;
+                let bh = (22.0 * ui_scale).round();
+                ((8.0 * ui_scale).round(), bh, card_h * 0.5, (card_h - bh) * 0.5)
+            }
+            "standard" => {
+                let bh = (24.0 * ui_scale).round();
+                let r1_top = (4.0 * ui_scale).round();
+                let r1_h = (32.0 * ui_scale).round();
+                ((10.0 * ui_scale).round(), bh, r1_top + r1_h * 0.5, r1_top + (r1_h - bh) * 0.5)
+            }
+            _ => {
+                let bh = (24.0 * ui_scale).round();
+                let r1_top = (7.0 * ui_scale).round();
+                let r1_h = (22.0 * ui_scale).round();
+                ((11.0 * ui_scale).round(), bh, r1_top + r1_h * 0.5, r1_top + (r1_h - bh) * 0.5)
+            }
+        };
+        let bar_inset = trail_pad - pad_x;
+        let normal_content_w =
+            btn_w + sep_w + btn_w + if can_pin_screen { gap + btn_w } else { 0.0 } + gap + btn_w;
+        let bar_w = normal_content_w + pad_x * 2.0;
+        let bar_x = if is_rtl { bar_inset } else { card_w - bar_w - bar_inset };
+
+        let static_cx = if is_rtl {
+            trail_pad + btn_w * 0.5
+        } else {
+            card_w - trail_pad - btn_w * 0.5
+        };
+
+        let act_pin_x = if is_rtl {
+            bar_x + pad_x
+        } else {
+            bar_x + bar_w - pad_x - btn_w
+        };
+        let act_del_x = if is_rtl {
+            bar_x + bar_w - pad_x - btn_w
+        } else {
+            bar_x + pad_x
+        };
+        let act_pin_cx = act_pin_x + btn_w * 0.5;
+        let act_pin_cy = bar_y + bar_h * 0.5;
+        let act_del_cx = act_del_x + btn_w * 0.5;
+
+        ((static_cx, static_cy), (act_pin_cx, act_pin_cy), (act_pin_cx - act_del_cx).abs())
+    }
+
+    #[test]
+    fn inline_pin_anchor_aligns_within_1px_and_separates_delete_across_scales_and_rtl() {
+        for ui_scale in [0.85_f32, 1.0, 1.12, 1.25, 1.5] {
+            for is_rtl in [false, true] {
+                for can_pin_screen in [true, false] {
+                    for density in ["comfortable", "compact"] {
+                        let ((sx, sy), (ax, ay), del_dist) = eval_inline_pin_anchor_geometry(
+                            412.0,
+                            density,
+                            ui_scale,
+                            is_rtl,
+                            can_pin_screen,
+                        );
+                        assert!(
+                            (sx - ax).abs() <= 0.001 && (sy - ay).abs() <= 0.001,
+                            "pin anchor drift detected: density={density}, scale={ui_scale}, rtl={is_rtl}, static=({sx},{sy}), act_pin=({ax},{ay})"
+                        );
+                        let min_expected_dist = if can_pin_screen {
+                            65.0 * ui_scale
+                        } else {
+                            45.0 * ui_scale
+                        };
+                        assert!(
+                            del_dist >= min_expected_dist,
+                            "delete button too close to pin anchor: dist={del_dist} < {min_expected_dist}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slint_list_pane_enforces_pin_spatial_invariance_unambiguous_grip_and_handle_breathing_gap() {
+        let list_src = include_str!("../ui/list_pane.slint");
+
+        // 1. 6 点拖拽图标 grip-vertical 全文件仅允许用于左侧 pin-reorder-handle，绝不在未置顶卡片右侧出现歧义图标
+        assert_eq!(
+            list_src.matches("LucideIcons.grip-vertical").count(),
+            1,
+            "LucideIcons.grip-vertical must ONLY appear on the left pin-reorder-handle"
+        );
+
+        // 2. 左侧置顶拖拽把手预留独立视觉宽与额外呼吸间距（handle-slot-w = handle-visual-w + handle-gap-w）
+        assert!(list_src.contains("property <length> handle-visual-w:"));
+        assert!(list_src.contains("property <length> handle-gap-w:"));
+        assert!(list_src.contains("property <length> handle-slot-w: self.handle-visual-w + self.handle-gap-w;"));
+
+        // 3. 行内快捷操作条严格按 [删除] | 1px分隔线 | [仅复制] [贴图] [置顶/取消置顶] 顺序声明且对置顶项保留删除能力
+        let bar_start = list_src
+            .find("inline-actions-bar := Rectangle")
+            .expect("inline-actions-bar");
+        let bar_src = &list_src[bar_start..];
+        let del_pos = bar_src.find("act-del-ta := TouchArea").expect("act-del-ta");
+        let copy_pos = bar_src.find("act-copy-ta := TouchArea").expect("act-copy-ta");
+        let pin_img_pos = bar_src.find("act-pin-img-ta := TouchArea").expect("act-pin-img-ta");
+        let pin_pos = bar_src.find("act-pin-ta := TouchArea").expect("act-pin-ta");
+        assert!(
+            del_pos < copy_pos && copy_pos < pin_img_pos && pin_img_pos < pin_pos,
+            "inline actions bar must declare Delete | Copy | PinToScreen | Pin(anchor) order"
+        );
+        assert!(
+            bar_src.contains("width: 1px;") && bar_src.contains("inline-actions-bar.sep-w"),
+            "inline actions bar must include a 1px vertical separator isolating Delete"
+        );
+        // 确认置顶条目依旧允许行内删除（不受 !root.item.pinned 禁用）
+        assert!(
+            bar_src.contains("act-del-ta := TouchArea {\n                    enabled: card-box.show-inline-actions && !root.trash-mode;")
+                || bar_src.contains("act-del-ta := TouchArea {\r\n                    enabled: card-box.show-inline-actions && !root.trash-mode;"),
+            "inline Delete must remain enabled for pinned items"
+        );
+    }
 }

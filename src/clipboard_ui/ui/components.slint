@@ -174,7 +174,7 @@ export component FilterPill inherits Rectangle {
     }
 }
 
-/// 详情区动作按钮（对齐截图圆角微晶卡片质感）
+/// 详情区动作按钮（对齐截图圆角微晶卡片质感，支持紧凑内边距、超窄自适应纯图标回退与悬浮提示）
 export component ActionButton inherits Rectangle {
     in property <string> label;
     in property <image> icon-source;
@@ -182,12 +182,22 @@ export component ActionButton inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> active: false;
     in property <bool> disabled: false;
+    in property <bool> icon-only: false;
+    in property <bool> compact-pad: false;
+    in property <string> tooltip-text: "";
+    in property <bool> tooltip-above: false;
     in property <length> btn-height: ThemeTokens.action-btn-height;
     callback clicked();
+    callback hover-tooltip(string, length, length);
 
     property <bool> has-icon: root.icon-source.width > 0;
+    property <bool> effective-icon-only: root.icon-only && self.has-icon;
+    property <string> effective-tooltip: root.tooltip-text != ""
+        ? root.tooltip-text
+        : (self.effective-icon-only ? root.label : "");
 
     height: root.btn-height;
+    min-width: self.effective-icon-only ? root.btn-height : 0px;
     border-radius: round(9.0 * ThemeTokens.ui-scale) * 1px;
     opacity: root.disabled ? 0.5 : 1.0;
     background: root.danger
@@ -205,9 +215,15 @@ export component ActionButton inherits Rectangle {
             : (ta.has-hover ? ThemeTokens.border-strong : ThemeTokens.border-subtle);
 
     HorizontalLayout {
-        padding-left: round(10.0 * ThemeTokens.ui-scale) * 1px;
-        padding-right: round(11.0 * ThemeTokens.ui-scale) * 1px;
-        spacing: round(5.0 * ThemeTokens.ui-scale) * 1px;
+        padding-left: root.effective-icon-only
+            ? 0px
+            : round((root.compact-pad ? 7.0 : 10.0) * ThemeTokens.ui-scale) * 1px;
+        padding-right: root.effective-icon-only
+            ? 0px
+            : round((root.compact-pad ? 8.0 : 11.0) * ThemeTokens.ui-scale) * 1px;
+        spacing: root.effective-icon-only
+            ? 0px
+            : round((root.compact-pad ? 4.0 : 5.0) * ThemeTokens.ui-scale) * 1px;
         alignment: center;
 
         if root.has-icon : VectorIcon {
@@ -221,7 +237,7 @@ export component ActionButton inherits Rectangle {
                     : ThemeTokens.text-primary;
         }
 
-        Text {
+        if !root.effective-icon-only : Text {
             text: root.label;
             font-size: ThemeTokens.font-small;
             font-weight: root.primary ? 650 : 600;
@@ -238,7 +254,23 @@ export component ActionButton inherits Rectangle {
     ta := TouchArea {
         enabled: !root.disabled;
         mouse-cursor: root.disabled ? default : pointer;
-        clicked => { root.clicked(); }
+        changed has-hover => {
+            if (root.effective-tooltip != "") {
+                root.hover-tooltip(
+                    self.has-hover ? root.effective-tooltip : "",
+                    self.absolute-position.x + self.width / 2,
+                    root.tooltip-above
+                        ? (self.absolute-position.y - ThemeTokens.action-btn-compact-height - 6px)
+                        : (self.absolute-position.y + self.height + 6px)
+                );
+            }
+        }
+        clicked => {
+            if (root.effective-tooltip != "") {
+                root.hover-tooltip("", 0px, 0px);
+            }
+            root.clicked();
+        }
     }
 }
 

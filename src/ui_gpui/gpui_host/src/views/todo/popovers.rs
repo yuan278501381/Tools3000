@@ -6,8 +6,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use chrono::{Datelike, Duration, Local};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
@@ -29,8 +28,8 @@ use crate::i18n::{
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::typography::TypographyExt as _;
 use crate::ui_primitives::{
-    flat_divider, floating_shadows, kbd_cap_compact, menu_shortcut_hint, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CONTROL,
+    flat_divider, floating_shadows, fpx, kbd_cap_compact, menu_shortcut_hint, spx, t3k_button,
+    t3k_input, t3k_input_bare, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL, TYPE_CAPTION,
 };
 
 use super::theme::{
@@ -70,7 +69,7 @@ impl TodoAppView {
         let vh: f32 = vp.height.into();
 
         let popover_max_h = (vh - 104.0).clamp(180.0, 560.0);
-        let card_shell = || v_flex().w_full().min_w_0();
+        let card_shell = || v_flex().w_full().min_w_0().flex_shrink_0();
         let wrap_card_inner = |id: &'static str, width: f32, content: gpui_kit::AnyElement| {
             v_flex()
                 .id(id)
@@ -499,11 +498,10 @@ impl TodoAppView {
                             .items_center()
                             .justify_between()
                             .child(
-                                Button::new("rem-day-prev")
+                                t3k_button("rem-day-prev", i18n::tr_zh("-1天"), BTN_H_COMPACT)
                                     .outline()
-                                    .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .px(crate::typography::spx(7.0))
-                                    .label(i18n::tr_zh("-1天"))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .px(spx(7.0))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.rem_custom_date -= Duration::days(1);
                                         this.sync_reminder_inputs_from_draft(window, cx);
@@ -514,25 +512,25 @@ impl TodoAppView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(6.0))
+                                    .h(spx(BTN_H_COMPACT))
+                                    .px(spx(6.0))
                                     .rounded(px(5.0))
                                     .bg(opaque_popover_sub_bg(pal))
                                     .border_1()
                                     .border_color(pal.border_subtle)
                                     .flex()
                                     .items_center()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                    .font_weight(FontWeight::SEMIBOLD)
                                     .tabular_nums()
-                                    .child(Input::new(&self.rem_date_input).appearance(false)),
+                                    .child(
+                                        t3k_input_bare(&self.rem_date_input)
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    ),
                             )
                             .child(
-                                Button::new("rem-day-next")
+                                t3k_button("rem-day-next", i18n::tr_zh("+1天"), BTN_H_COMPACT)
                                     .outline()
-                                    .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .px(crate::typography::spx(7.0))
-                                    .label(i18n::tr_zh("+1天"))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .px(spx(7.0))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.rem_custom_date += Duration::days(1);
                                         this.sync_reminder_inputs_from_draft(window, cx);
@@ -554,11 +552,10 @@ impl TodoAppView {
                                     .flex_shrink_0()
                                     .items_center()
                                     .child(
-                                        Button::new("rem-h-dec")
+                                        t3k_button("rem-h-dec", i18n::tr_zh("-1时"), BTN_H_COMPACT)
                                             .outline()
-                                            .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .px(crate::typography::spx(6.0))
-                                            .label(i18n::tr_zh("-1时"))
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .px(spx(6.0))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.rem_custom_hour = (this.rem_custom_hour + 23) % 24;
                                                 this.sync_reminder_inputs_from_draft(window, cx);
@@ -566,11 +563,10 @@ impl TodoAppView {
                                             })),
                                     )
                                     .child(
-                                        Button::new("rem-h-inc")
+                                        t3k_button("rem-h-inc", i18n::tr_zh("+1时"), BTN_H_COMPACT)
                                             .outline()
-                                            .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .px(crate::typography::spx(6.0))
-                                            .label(i18n::tr_zh("+1时"))
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .px(spx(6.0))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.rem_custom_hour = (this.rem_custom_hour + 1) % 24;
                                                 this.sync_reminder_inputs_from_draft(window, cx);
@@ -582,18 +578,19 @@ impl TodoAppView {
                                 div()
                                     .flex_1()
                                     .min_w(px(66.0))
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(6.0))
+                                    .h(spx(BTN_H_COMPACT))
+                                    .px(spx(6.0))
                                     .rounded(px(5.0))
                                     .bg(opaque_popover_sub_bg(pal))
                                     .border_1()
                                     .border_color(pal.border_subtle)
                                     .flex()
                                     .items_center()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                    .font_weight(FontWeight::SEMIBOLD)
                                     .tabular_nums()
-                                    .child(Input::new(&self.rem_time_input).appearance(false)),
+                                    .child(
+                                        t3k_input_bare(&self.rem_time_input)
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    ),
                             )
                             .child(
                                 h_dir()
@@ -601,11 +598,10 @@ impl TodoAppView {
                                     .flex_shrink_0()
                                     .items_center()
                                     .child(
-                                        Button::new("rem-m-dec")
+                                        t3k_button("rem-m-dec", i18n::tr_zh("-15分"), BTN_H_COMPACT)
                                             .outline()
-                                            .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .px(crate::typography::spx(6.0))
-                                            .label(i18n::tr_zh("-15分"))
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .px(spx(6.0))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.rem_custom_minute = (this.rem_custom_minute + 45) % 60;
                                                 this.sync_reminder_inputs_from_draft(window, cx);
@@ -613,11 +609,10 @@ impl TodoAppView {
                                             })),
                                     )
                                     .child(
-                                        Button::new("rem-m-inc")
+                                        t3k_button("rem-m-inc", i18n::tr_zh("+15分"), BTN_H_COMPACT)
                                             .outline()
-                                            .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .px(crate::typography::spx(6.0))
-                                            .label(i18n::tr_zh("+15分"))
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .px(spx(6.0))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.rem_custom_minute = (this.rem_custom_minute + 15) % 60;
                                                 this.sync_reminder_inputs_from_draft(window, cx);
@@ -698,21 +693,18 @@ impl TodoAppView {
                             .w_full()
                             .gap(px(6.0))
                             .child(
-                                Button::new("rem-apply-custom")
+                                t3k_button("rem-apply-custom", i18n::tr_zh("保存提醒"), BTN_H_COMPACT)
                                     .primary()
                                     .flex_1()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .label(i18n::tr_zh("保存提醒"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.apply_custom_reminder_from_inputs(window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("rem-clear-btn")
+                                t3k_button("rem-clear-btn", i18n::tr_zh("清除"), BTN_H_COMPACT)
                                     .ghost()
-                                    .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .px(crate::typography::spx(9.0))
-                                    .label(i18n::tr_zh("清除"))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .px(spx(9.0))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(tid) = this.selected_task_id.clone() {
                                             let _ = this.store.set_task_reminder(&tid, "");
@@ -752,12 +744,10 @@ impl TodoAppView {
 
         let apply_due_btn =
             |id: &'static str, lbl: SharedString, iso: String, cx: &mut Context<Self>| {
-                Button::new(id)
+                t3k_button(id, lbl, BTN_H_COMPACT)
                     .outline()
                     .flex_1()
-                    .h(crate::typography::spx(BTN_H_COMPACT))
-                    .px(crate::typography::spx(6.0))
-                    .label(lbl)
+                    .px(spx(6.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(tid) = this.selected_task_id.clone() {
                             let _ = this.store.update_task_details(&tid, None, None, Some(&iso), None);
@@ -933,11 +923,10 @@ impl TodoAppView {
                     )
                     .child(flat_divider(pal))
                     .child(
-                        Button::new("cal-clear")
+                        t3k_button("cal-clear", i18n::tr_zh("清除截止日期"), BTN_H_COMPACT)
                             .ghost()
                             .w_full()
-                            .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .label(i18n::tr_zh("清除截止日期"))
+                            .text_size(fpx(TYPE_CAPTION))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(tid) = this.selected_task_id.clone() {
                                     let _ = this.store.update_task_details(&tid, None, None, Some(""), None);
@@ -1072,11 +1061,10 @@ impl TodoAppView {
                                     .child(i18n::tr_zh("每")),
                             )
                             .child(
-                                Button::new("rec-int-dec")
+                                t3k_button("rec-int-dec", "-", BTN_H_COMPACT)
                                     .outline()
-                                    .h(px(26.0))
-                                    .px(px(7.0))
-                                    .label("-")
+                                    .w(spx(BTN_H_COMPACT))
+                                    .px(px(0.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.rec_custom_interval =
                                             this.rec_custom_interval.saturating_sub(1).max(1);
@@ -1093,11 +1081,10 @@ impl TodoAppView {
                                     .child(self.rec_custom_interval.to_string()),
                             )
                             .child(
-                                Button::new("rec-int-inc")
+                                t3k_button("rec-int-inc", "+", BTN_H_COMPACT)
                                     .outline()
-                                    .h(px(26.0))
-                                    .px(px(7.0))
-                                    .label("+")
+                                    .w(spx(BTN_H_COMPACT))
+                                    .px(px(0.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.rec_custom_interval =
                                             (this.rec_custom_interval + 1).min(99);
@@ -1212,11 +1199,10 @@ impl TodoAppView {
                         )
                     })
                     .child(
-                        Button::new("rec-apply-custom")
+                        t3k_button("rec-apply-custom", i18n::tr_zh("应用自定义周期"), BTN_H_COMPACT)
                             .primary()
                             .w_full()
-                            .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .label(i18n::tr_zh("应用自定义周期"))
+                            .text_size(fpx(TYPE_CAPTION))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(tid) = this.selected_task_id.clone() {
                                     let rule = if this.rec_custom_rule == RecurrenceRule::None {
@@ -1276,19 +1262,18 @@ impl TodoAppView {
                     .child(
                         h_dir()
                             .w_full()
+                            .items_center()
                             .gap(px(6.0))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(&self.assignee_input)),
+                                    .child(t3k_input(&self.assignee_input, BTN_H_STANDARD)),
                             )
                             .child(
-                                Button::new("assignee-save-btn")
+                                t3k_button("assignee-save-btn", i18n::tr_zh("确定"), BTN_H_STANDARD)
                                     .primary()
-                                    .h(crate::typography::spx(BTN_H_STANDARD)).text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                    .px(crate::typography::spx(11.0))
-                                    .label(i18n::tr_zh("确定"))
+                                    .px(spx(11.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let name = this.assignee_input.read(cx).value().trim().to_string();
                                         if let Some(tid) = this.selected_task_id.clone() {
@@ -1396,11 +1381,10 @@ impl TodoAppView {
                     })
                     .when(!current_assignee.is_empty(), |col| {
                         col.child(div().w_full().child(flat_divider(pal))).child(
-                            Button::new("assignee-clear-pop")
+                            t3k_button("assignee-clear-pop", i18n::tr_zh("清除当前跟进人"), BTN_H_COMPACT)
                                 .ghost()
                                 .w_full()
-                                .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .label(i18n::tr_zh("清除当前跟进人"))
+                                .text_size(fpx(TYPE_CAPTION))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(tid) = this.selected_task_id.clone() {
                                         let _ = this.store.set_task_assignee(&tid, "");
@@ -1435,6 +1419,7 @@ impl TodoAppView {
             h_dir()
                 .id(SharedString::from(id_key))
                 .h(px(32.0))
+                .flex_shrink_0()
                 .px(px(10.0))
                 .rounded(px(R_CONTROL))
                 .items_center()
@@ -1543,6 +1528,7 @@ impl TodoAppView {
             h_dir()
                 .id(id)
                 .h(px(34.0))
+                .flex_shrink_0()
                 .px(px(12.0))
                 .gap(px(10.0))
                 .items_center()
@@ -2017,54 +2003,58 @@ impl TodoAppView {
                                         )),
                                 )
                                 .child(
-                                    Button::new("confirm-del-keep")
-                                        .outline()
-                                        .w_full()
-                                        .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .label(i18n::tr_zh("仅删清单（任务移入收集箱）"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let _ = this
-                                                .store
-                                                .delete_list_with_options(&vid_del_keep, false);
-                                            this.active_view = LIST_MY_DAY.to_string();
-                                            this.active_popover = ActivePopover::None;
-                                            this.more_menu_delete_confirm = false;
-                                            this.status_notice = Some(i18n::tr_zh_str(
-                                                "已删除清单，原有任务已安全保留至「收集箱」",
-                                            ));
-                                            cx.notify();
-                                        })),
+                                    t3k_button(
+                                        "confirm-del-keep",
+                                        i18n::tr_zh("仅删清单（任务移入收集箱）"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .w_full()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this
+                                            .store
+                                            .delete_list_with_options(&vid_del_keep, false);
+                                        this.active_view = LIST_MY_DAY.to_string();
+                                        this.active_popover = ActivePopover::None;
+                                        this.more_menu_delete_confirm = false;
+                                        this.status_notice = Some(i18n::tr_zh_str(
+                                            "已删除清单，原有任务已安全保留至「收集箱」",
+                                        ));
+                                        cx.notify();
+                                    })),
                                 )
                                 .when(total_tasks_in_list > 0, |c2| {
                                     c2.child(
-                                        Button::new("confirm-del-all")
-                                            .danger()
-                                            .w_full()
-                                            .h(crate::typography::spx(BTN_H_COMPACT))
-                                            .label(i18n::tr_zh_fmt(
+                                        t3k_button(
+                                            "confirm-del-all",
+                                            i18n::tr_zh_fmt(
                                                 "连同 {{count}} 项任务一并删除",
                                                 &[("count", count_str.as_str())],
-                                            ))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let _ = this
-                                                    .store
-                                                    .delete_list_with_options(&vid_del_all, true);
-                                                this.active_view = LIST_MY_DAY.to_string();
-                                                this.selected_task_id = None;
-                                                this.active_popover = ActivePopover::None;
-                                                this.more_menu_delete_confirm = false;
-                                                this.status_notice =
-                                                    Some(i18n::tr_zh_str("已删除清单及内部任务"));
-                                                cx.notify();
-                                            })),
+                                            ),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .danger()
+                                        .w_full()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let _ = this
+                                                .store
+                                                .delete_list_with_options(&vid_del_all, true);
+                                            this.active_view = LIST_MY_DAY.to_string();
+                                            this.selected_task_id = None;
+                                            this.active_popover = ActivePopover::None;
+                                            this.more_menu_delete_confirm = false;
+                                            this.status_notice =
+                                                Some(i18n::tr_zh_str("已删除清单及内部任务"));
+                                            cx.notify();
+                                        })),
                                     )
                                 })
                                 .child(
-                                    Button::new("confirm-del-cancel")
+                                    t3k_button("confirm-del-cancel", i18n::tr_zh("取消"), BTN_H_COMPACT)
                                         .ghost()
                                         .w_full()
-                                        .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .label(i18n::tr_zh("取消"))
+                                        .text_size(fpx(TYPE_CAPTION))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.more_menu_delete_confirm = false;
                                             cx.notify();
@@ -2116,6 +2106,7 @@ impl TodoAppView {
             h_dir()
                 .id(id)
                 .h(px(33.0))
+                .flex_shrink_0()
                 .px(px(12.0))
                 .gap(px(9.0))
                 .items_center()
@@ -2411,54 +2402,58 @@ impl TodoAppView {
                                 )),
                         )
                         .child(
-                            Button::new("ctx-del-keep")
-                                .outline()
-                                .w_full()
-                                .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .label(i18n::tr_zh("仅删清单（保留任务）"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.store.delete_list_with_options(&lid_del_keep, false);
-                                    if this.active_view == lid_del_keep {
-                                        this.active_view = LIST_MY_DAY.to_string();
-                                    }
-                                    this.active_popover = ActivePopover::None;
-                                    this.more_menu_delete_confirm = false;
-                                    this.status_notice = Some(i18n::tr_zh_str(
-                                        "已删除清单，任务已安全移入「收集箱」",
-                                    ));
-                                    cx.notify();
-                                })),
+                            t3k_button(
+                                "ctx-del-keep",
+                                i18n::tr_zh("仅删清单（保留任务）"),
+                                BTN_H_COMPACT,
+                            )
+                            .outline()
+                            .w_full()
+                            .text_size(fpx(TYPE_CAPTION))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.store.delete_list_with_options(&lid_del_keep, false);
+                                if this.active_view == lid_del_keep {
+                                    this.active_view = LIST_MY_DAY.to_string();
+                                }
+                                this.active_popover = ActivePopover::None;
+                                this.more_menu_delete_confirm = false;
+                                this.status_notice = Some(i18n::tr_zh_str(
+                                    "已删除清单，任务已安全移入「收集箱」",
+                                ));
+                                cx.notify();
+                            })),
                         )
                         .when(total_tasks_in_list > 0, |c| {
                             c.child(
-                                Button::new("ctx-del-all")
-                                    .danger()
-                                    .w_full()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .label(i18n::tr_zh_fmt(
+                                t3k_button(
+                                    "ctx-del-all",
+                                    i18n::tr_zh_fmt(
                                         "连同 {{count}} 项任务一并删",
                                         &[("count", count_str.as_str())],
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let _ = this.store.delete_list_with_options(&lid_del_all, true);
-                                        if this.active_view == lid_del_all {
-                                            this.active_view = LIST_MY_DAY.to_string();
-                                        }
-                                        this.selected_task_id = None;
-                                        this.active_popover = ActivePopover::None;
-                                        this.more_menu_delete_confirm = false;
-                                        this.status_notice =
-                                            Some(i18n::tr_zh_str("已删除清单及内部任务"));
-                                        cx.notify();
-                                    })),
+                                    ),
+                                    BTN_H_COMPACT,
+                                )
+                                .danger()
+                                .w_full()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.store.delete_list_with_options(&lid_del_all, true);
+                                    if this.active_view == lid_del_all {
+                                        this.active_view = LIST_MY_DAY.to_string();
+                                    }
+                                    this.selected_task_id = None;
+                                    this.active_popover = ActivePopover::None;
+                                    this.more_menu_delete_confirm = false;
+                                    this.status_notice =
+                                        Some(i18n::tr_zh_str("已删除清单及内部任务"));
+                                    cx.notify();
+                                })),
                             )
                         })
                         .child(
-                            Button::new("ctx-del-cancel")
+                            t3k_button("ctx-del-cancel", i18n::tr_zh("取消"), BTN_H_COMPACT)
                                 .ghost()
                                 .w_full()
-                                .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .label(i18n::tr_zh("取消"))
+                                .text_size(fpx(TYPE_CAPTION))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.more_menu_delete_confirm = false;
                                     cx.notify();
@@ -2604,6 +2599,7 @@ impl TodoAppView {
             h_dir()
                 .id(id)
                 .h(px(33.0))
+                .flex_shrink_0()
                 .px(px(12.0))
                 .gap(px(9.0))
                 .items_center()
@@ -2841,6 +2837,7 @@ impl TodoAppView {
             h_dir()
                 .id(SharedString::from(id_key))
                 .h(px(31.0))
+                .flex_shrink_0()
                 .px(px(10.0))
                 .rounded(px(R_CONTROL))
                 .items_center()
@@ -2912,17 +2909,15 @@ impl TodoAppView {
         shell
             .child(
                 h_dir()
-                    .px(px(9.0))
-                    .py(px(7.0))
-                    .gap(px(6.0))
+                    .h(spx(34.0))
+                    .px(spx(9.0))
+                    .gap(spx(6.0))
                     .items_center()
                     .bg(opaque_popover_sub_bg(pal))
                     .child(lucide_svg("search", 13.0).flex_shrink_0().text_color(pal.text_muted))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.move_list_search_input)
-                                .appearance(false)
-                                .cleanable(true),
+                        div().flex_1().min_w_0().h_full().child(
+                            t3k_input_bare(&self.move_list_search_input).cleanable(true),
                         ),
                     ),
             )

@@ -566,6 +566,7 @@ public:
                 }
             });
         commandBus.reloadVolumeFeedbackSoundFromConfig();
+        commandBus.reloadCloseTabFallbackPolicyFromConfig();
         commandBus.setFeedbackToastSink([](const std::string& textUtf8, int durationMs) -> bool {
             if (tools3000::gesture::GestureTrailOverlay::instance().isInitialized()) {
                 tools3000::gesture::GestureTrailOverlay::instance().showStandaloneToast(textUtf8, durationMs);
@@ -746,6 +747,7 @@ public:
                 {"enableRockerGestures", engine.enableRockerGestures()},
                 {"bypassModifier", engine.bypassModifier()},
                 {"hudPosition", engine.hudPosition()},
+                {"closeTabFallbackPolicy", engine.closeTabFallbackPolicy()},
                 {"trailColorMode", config.get<std::string>("/gesture/trailColorMode", "auto")},
                 {"trailColor", config.get<std::string>("/gesture/trailColor", "#3B82F6")},
                 {"trailWidth", config.get<float>("/gesture/trailWidth", 2.5f)},
@@ -1068,6 +1070,7 @@ public:
                 "targetMode", "initialTimeoutMs", "minSegmentDistance",
                 "shapeMatchThreshold",
                 "enableRockerGestures", "bypassModifier", "hudPosition",
+                "closeTabFallbackPolicy",
                 "pauseCancelEnabled", "pauseCancelMs",
                 "trailColorMode", "trailColor", "trailWidth", "trailOutlineWidth",
                 "enableScribbleCancel", "webSearchEngine", "replaceSimilarTracks",
@@ -1095,6 +1098,7 @@ public:
                 (params.contains("targetMode") && !params["targetMode"].is_string()) ||
                 (params.contains("bypassModifier") && !params["bypassModifier"].is_string()) ||
                 (params.contains("hudPosition") && !params["hudPosition"].is_string()) ||
+                (params.contains("closeTabFallbackPolicy") && !params["closeTabFallbackPolicy"].is_string()) ||
                 (params.contains("initialTimeoutMs") && !params["initialTimeoutMs"].is_number_integer()) ||
                 (params.contains("minSegmentDistance") && !params["minSegmentDistance"].is_number_integer()) ||
                 (params.contains("shapeMatchThreshold") && !params["shapeMatchThreshold"].is_number_integer()) ||
@@ -1166,6 +1170,12 @@ public:
             if (!isValidHudPositionString(hudPosition)) {
                 return {{"success", false}, {"error", "invalid hudPosition"}};
             }
+            std::string closeTabFallbackPolicy = params.value("closeTabFallbackPolicy", engine.closeTabFallbackPolicy());
+            std::transform(closeTabFallbackPolicy.begin(), closeTabFallbackPolicy.end(), closeTabFallbackPolicy.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!isValidCloseTabFallbackPolicyString(closeTabFallbackPolicy)) {
+                return {{"success", false}, {"error", "invalid closeTabFallbackPolicy"}};
+            }
 
             std::string trailColorMode = params.value("trailColorMode", config.get<std::string>("/gesture/trailColorMode", "auto"));
             if (trailColorMode != "auto" && trailColorMode != "custom") {
@@ -1213,6 +1223,7 @@ public:
                 {"enableRockerGestures", enableRockerGestures},
                 {"bypassModifier", bypassModifier},
                 {"hudPosition", hudPosition},
+                {"closeTabFallbackPolicy", closeTabFallbackPolicy},
                 {"trailColorMode", trailColorMode},
                 {"trailColor", trailColor},
                 {"trailWidth", trailWidth},
@@ -1253,6 +1264,7 @@ public:
             engine.setEnableRockerGestures(enableRockerGestures);
             engine.setBypassModifier(bypassModifier);
             engine.setHudPosition(hudPosition);
+            engine.setCloseTabFallbackPolicy(closeTabFallbackPolicy);
             tools3000::gesture::RecognizerConfig recConfig = engine.recognizerConfig();
             recConfig.minSegmentDistance = engine.minSegmentDistance();
             recConfig.enableScribbleCancel = enableScribbleCancel;
@@ -1315,6 +1327,7 @@ public:
                 {"enableRockerGestures", engine.enableRockerGestures()},
                 {"bypassModifier", engine.bypassModifier()},
                 {"hudPosition", engine.hudPosition()},
+                {"closeTabFallbackPolicy", engine.closeTabFallbackPolicy()},
                 {"trailColorMode", trailColorMode},
                 {"trailColor", trailColor},
                 {"trailWidth", trailWidth},

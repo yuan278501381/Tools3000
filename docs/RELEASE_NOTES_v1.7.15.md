@@ -6,7 +6,7 @@
 
 ## English Release Highlights
 
-Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability, precision, and onboarding release resolves high-impact real-world crashes and usability pain points across multi-monitor WindowKit switching, Picasa Viewer printing, Directory Opus 13.19 subfolder search, in-place image translation layouts, translation key UTF-8 safety, elevated drag-and-drop, Pin annotation clipboard insertion, and Action Workflows scripting—while introducing a **non-intrusive First-Run Contextual Micro-Guide system** and a **4-layer Anti-Cascading & Anti-Blocking quality gate** across the release pipeline:
+Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability, precision, and UX overhaul release resolves high-impact real-world crashes and daily workflow pain points across multi-monitor WindowKit switching, Picasa Viewer printing, Directory Opus 13.19 subfolder search, in-place image translation layouts, Scrolling Capture stitching & floating controls, To Do & GPUI form ergonomics, Clipboard Pin interaction safety, Gesture CloseTab fallback policy, and standalone Backup & Sync navigation—while introducing a **non-intrusive First-Run Contextual Micro-Guide system** and a **4-layer Anti-Cascading & Anti-Blocking quality gate** across the release pipeline:
 
 1. **Multi-Monitor WindowKit Crash Fix & Full-Crate Zero-Panic Clamp Hardening (`#430`)**
    - **No More Dual-Monitor Switcher Crashes or Freezes**: Fixed a fatal `f32::clamp(0.10, 0.08)` panic triggered when switching or previewing minimized windows on secondary monitors, corrected minimized window monitor attribution via `GetWindowPlacement` normal bounds before normalizing coordinates, and replaced dynamic `.clamp()` expressions across `window_kit` with finite, inversion-safe math primitives.
@@ -16,7 +16,7 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
 
 3. **Non-Intrusive Contextual Micro-Guide System (First-Run Screenshot & Search Home)**
    - **First-Run `F1` Capture Micro-Crystal Capsule**: On your first regular screenshot, a non-blocking Direct2D glass bar at the top center lets you tune **Element Snap** (`Standard` vs `Fine`) and **After Select** (`Annotate` / `Copy` / `Direct OCR` / `Direct Translate`) live with zero modal interruption, auto-graduating after 3 uses or one click on **Got it**.
-   - **First-Run Search Home Preference Bar**: Instantly preview and switch between **Pinned**, **All Files**, and **Recent Searches** directly inside the Search window without stealing search box focus. Reset all first-run tips anytime from `Settings -> Guide`.
+   - **First-Run Search Home Preference Bar**: Instantly preview and switch between **Quick Start Page** (with clear **Quick Launch** drag-and-drop apps/shortcuts/files + **Saved Searches** sections), **All Files**, and **Recent Searches** directly inside the Search window without stealing search box focus. Reset all first-run tips anytime from `Settings -> Guide`.
 
 4. **Directory Opus 13.19 Subfolder In-Folder Search Fix (`#408`, thanks `@EyoungShieh1992`)**
    - **Subfolders Work Just Like Drive Roots**: Fixed elevated Tools3000 -> medium-integrity `dopus.exe` UIPI communication by launching `dopusrt.exe` with an aligned non-elevated user token, upgraded DOpus 13 XML parsing for `tab_state="1"/"2"` and dual-pane `active_tab="2"` plus nested `<lister>` tags, and wired full UIA breadcrumb assembly with dual-pane title disambiguation and Bidi control-character stripping.
@@ -33,9 +33,19 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
    - **Translation Settings UTF-8 Isolation (`#425`)**: Fixed multi-byte UTF-8 truncation in `maskApiKeyForUi` (`type_error.316`) that prevented saving custom translation services, guarded accidental masked-key overwrites, and isolated corrupt profile entries so one bad record never resets the page.
    - **Idempotent Single Desktop Shortcut Across Upgrades (`#429`)**: Deduplicated shortcuts across user desktop (including OneDrive redirection) and public desktop while respecting user-deleted icons during silent auto-updates.
    - **Elevated UIPI Drag-and-Drop Across To Do & Settings (`#424`)**: Enabled dragging local files from standard-privilege Explorer/Arke directly into elevated To Do (attaching to selected tasks or quick-creating a task) and Settings drop zones.
-   - **Zero-Reflow Stats Chart Hover, Studio Glass Hot Corners Stage & Clipboard Pinned Reordering (`#421`, `#81`, thanks `@idesign2018`)**: Eliminated vertical jitter when hovering the 7-day trend chart in Stats Studio (plus two similar hover reflows found across GPUI views); redesigned the Hot Corners monitor stage into a floating aluminum-glass display with aurora desktop ambience, pure geometric glowing corner/edge rails, and truncation-free outer callout pills; and added full custom reordering for multiple pinned clipboard entries across all three density modes (Comfortable / Standard / Compact) via left-side drag grip handles (physically isolated from right-side action buttons and external drag-to-paste), context menu (**Move to Top / Move Up / Move Down**), and `Alt+Up`/`Alt+Down`/`Alt+Home` shortcuts with persistent V4 snapshot order that never shuffles on reuse.
+   - **Zero-Reflow Stats Chart Hover, Studio Glass Hot Corners Stage & Clipboard Pinned Reordering (`#421`, `#81`, thanks `@idesign2018`)**: Eliminated vertical jitter when hovering the 7-day trend chart in Stats Studio (plus two similar hover reflows found across GPUI views); redesigned the Hot Corners monitor stage into a floating aluminum-glass display with aurora desktop ambience, pure geometric glowing corner/edge rails, and truncation-free outer callout pills; added full custom reordering for multiple pinned clipboard entries across all three density modes (Comfortable / Standard / Compact) via left-side drag grip handles, context menu (**Move to Top / Move Up / Move Down**), and `Alt+Up`/`Alt+Down`/`Alt+Home` shortcuts with persistent V4 snapshot order; and enforced **0px spatial invariance** on Comfortable cards (hovering the blue Pin morphs in-place into Unpin while expanding inline actions leftward, preventing accidental clicks on Delete, and eliminating truncation in the preview footer).
    - **Open Public Stats 2.0 & Zero-PII Fine-Grained Insights (`catalogRev=6`, `Slot 4 v2`)**: Expanded zero-PII steady-state insights with 19 lock-free boolean monthly activity codes (13 core tool true-usage counterparts plus AI Inpaint, Beauty Frame, Pin Live Text, Everything IPC Bridge, Super Panel, and Auto Backup) and 2 low-entropy preference dimensions (Screenshot Element Snap Granularity `std/fine/off` and UI Surface Material `mica/acrylic/solid`), while redesigning `tools3000.org/stats.html` with smooth SVG area curves, interactive Donut charts, Enablement vs. Real Monthly Usage dual-track comparisons, and in-progress day/week badges (eliminating false red intraday drop warnings).
    - **4-Layer Anti-Cascading & Anti-Blocking Release Gates**: Added static hook/blocking/clamp/UTF-8 resilience scanning (`check-resilience.mjs`), cross-domain poison-pill isolation contracts, real Win32 hung-window anti-blocking tests (eliminating a blocking `GetWindowTextW` call in `NativeSuperPanelHost`), and a live Win32 UI Heartbeat Watchdog inside the packaged smoke gate.
+
+8. **Scrolling Capture UX Overhaul, 4-Edge Frozen-Pane Stitching & Zero-Flicker Crop (`#434`, thanks `@its-lis`)**
+   - **Direct 1-Click Entry & Compact Pure-Icon Floating Bar**: Removed the pre-entry 4-item dropdown—clicking Scrolling Capture now enters **Vertical Manual-Ready** mode immediately with a sleek single-row icon bar (`W × H` live counter, 3-way **Vertical / Horizontal / Omni** switcher, independent **Auto-Scroll** toggle supporting Vertical downward and Dual-Channel Horizontal rightward auto-scroll, plus `Annotate / OCR / Pin / Save / Cancel / Finish` and `···` speed menu; all shortcuts tucked cleanly into hover tooltips).
+   - **3-Layer Dynamic-Core Frozen-Pane Stitching (`#434`)**: Detects static frozen row-number columns, frozen headers, sidebars, and scrollbars across all 4 edges in Horizontal and 2D Omni modes (zero duplication in spreadsheets like Excel/WPS while guaranteeing 0px cropping on 100% scrollable pages), paired with bounded 8-step `Ctrl+Z` undo and amber overlap-lost guidance.
+   - **Unified Studio Aesthetics & Zero-Flicker 4-Edge 1:1 Cut Loupe**: Removed the redundant 2×2 button grid from the right filmstrip dock, hid `0px` crop badges, added Light/Dark theme-adaptive translucent glass Cut Loupe with zero text-occluding pills and locked cross-axis anti-flicker, upgraded the capture perimeter to viewfinder corner brackets, and enabled 4-edge trimming (`Shift` fine drag + arrow-key 1px nudge) across Vertical, Horizontal, and Omni modes.
+
+9. **To Do Layout Breathing Room, Gesture CloseTab Policy & Standalone Backup & Sync Page (`#432`, `#435`, thanks `@LiangDongXing-cn`, `@GH-HYL`)**
+   - **To Do & GPUI Form/Sidebar Overhaul (`#432`)**: Fixed Taffy scroll-container `flex-shrink` crushing when 48+ lists are imported into To Do, upgraded the bottom task composer into a substantial Floating Glass Task Composer, and unified `T3kButton` / `t3k_input` vertical centering across To Do and Settings.
+   - **Mouse Gesture CloseTab Fallback Policy (`#435`)**: Kept safe `Ctrl+W` passthrough as the default while adding a one-click **Smart Close (Close Non-Tabbed Windows)** policy option under `Settings -> Mouse Gestures` for users who prefer closing single-window apps with their CloseTab gesture.
+   - **Dedicated `Backup & Sync` Top-Level Settings Page**: Promoted local `.t3kpack` migration, 3-channel cloud sync (Sync Folder / WebDAV / S3-R2-OSS), E2EE, snapshots, and drag-and-drop bundle preview out of General into a standalone **Backup & Sync** page under System Settings with a live status hero strip.
 
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.15-Setup.exe` / `Tools3000-v1.7.15-win-x64-portable.zip`, or run `scoop update tools3000`.
 
@@ -43,7 +53,7 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
 
 ## 本次重点更新与体验改进
 
-欢迎升级至 **Tools3000 v1.7.15**（以已正式发布的 **v1.7.14** 为对比基线）。本次版本聚焦**高频实机崩溃与体验痛点彻底根治**、**通用上下文微引导体系**以及**发版流水线 4 层防连坐与防阻塞质量门禁**，全面覆盖多屏窗口切换、Picasa 看图器打印、Directory Opus 13.19 子目录搜索、截屏原位译图排版、翻译凭据 UTF-8 安全、管理员态拖放、贴图标注调用剪贴板与动作流脚本体验：
+欢迎升级至 **Tools3000 v1.7.15**（以已正式发布的 **v1.7.14** 为对比基线）。本次版本聚焦**高频实机崩溃与日常痛点彻底根治**、**滚动长截图全景交互与画质重塑**、**通用上下文微引导体系**以及**发版流水线 4 层防连坐与防阻塞质量门禁**，全面覆盖多屏窗口切换、Picasa 看图器打印、Directory Opus 13.19 子目录搜索、截屏原位译图排版、长截图冻结窗格拼接与零闪烁裁切、待办清单与表单布局、剪贴板置顶防误删、手势关闭标签策略与独立「备份与同步」页面：
 
 ### 1. 双屏窗口管理切换必崩根治与全仓防崩溃加固（`#430`）
 - **根治双屏最小化窗口切换崩溃与卡顿**：修复副屏最小化窗口因坐标归一边界反转触发 `f32::clamp(0.10, 0.08)` 导致 `WindowKit` 进程崩溃熔断的问题；改为先提取 `GetWindowPlacement` 真实还原矩形再匹配归属显示器，并对 `src/window_kit/` 全仓动态 `clamp` 统一升级为有限值零 panic 安全原语。
@@ -53,7 +63,7 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
 
 ### 3. 全新非阻断上下文微引导底座与首批 2 大高频场景
 - **首次 `F1` 截图顶部微晶引导胶囊**：普通截图首次触发时在屏幕顶部中央非阻断浮现微晶玻璃胶囊（0 抢焦、自适应深浅主题/高 DPI/全 16 语种），支持一键即时切换**元素吸附**（`标准区块` / `精细控件`）与**框选松手后动作**（`截图标注` / `截图并复制` / `直接 OCR` / `直接翻译`）；点「知道了」永久关闭，正常使用 3 次后自动静默毕业。
-- **搜索首页启动态微引导条**：首次呼出搜索时原地提供 `常用固定` / `全部文件` / `最近搜索` 所见即所得实时切换，全程保持搜索框输入焦点不打断敲键；在 `设置 -> 引导` 弹窗可随时一键重置全部首次微引导。
+- **搜索首页启动态微引导条与清晰命名体系**：首次呼出搜索时原地提供 **`快捷启动页`** / **`全部文件`** / **`最近搜索`** 所见即所得实时切换，全程保持搜索框输入焦点不打断敲键；同步将启动页两大区块清晰梳理为 **`快速启动`**（明确引导支持直接拖入软件、快捷方式、文件或文件夹）与 **`常用搜索`**，彻底消除命名歧义；在 `设置 -> 引导` 弹窗可随时一键重置全部首次微引导。
 
 ### 4. Directory Opus 13.19 子目录文件夹内搜索全线打通（`#408`，感谢 `@EyoungShieh1992`）
 - **盘符根与深层子目录同样稳准**：根治高权限 Tools3000 调标准权限 `dopus.exe` 时 `dopusrt.exe /info` 被 Windows UIPI 拦截的底层问题（自动对齐非提权令牌运行）；完整兼容 DOpus 13 官方 XML 的 `tab_state="1"/"2"`、双栏右窗 `active_tab="2"` 与嵌套 `<lister>` 结构，并补齐 UIA 面包屑组装、双栏标题消歧与 Bidi 隐形控制符清洗兜底。
@@ -70,10 +80,20 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
 - **翻译服务配置 UTF-8 防截断连坐（`#425`）**：修复 `maskApiKeyForUi` 按字节截断劈断中文/全角/掩码点触发 `type_error.316` 导致整页设置无法保存退回默认 3 勾的缺陷，并加固坏槽位隔离与防误覆盖真实密钥守卫。
 - **跨双桌面快捷方式去重与静默更新幂等（`#429`）**：安装与更新时跨用户桌面（含 OneDrive 重定向）与公共桌面自动去重，原地刷新现有图标并尊重用户已删除桌面图标的选择，彻底杜绝升级出现双图标。
 - **管理员权限下 To Do 与设置中心无缝拖放文件（`#424`）**：全面接入 UIPI 拖放穿透桥，管理员态运行 Tools3000 也可直接从普通权限资源管理器/Arke 拖拽文件挂载至待办任务（未选中任务时自动建任务挂载）及设置页各拖放区。
-- **剪贴板多条置顶自定义上下排序（`#81`，感谢 `@idesign2018`）**：全面支持多条置顶内容自由调序与持久化保存（V4 快照无缝兼容旧数据），再次粘贴/复用置顶条目绝不打乱已排顺序；提供**三重零遮挡交互**，全兼容「舒适卡片 / 标准双行 / 紧凑单行」——卡片最左侧独立 6 点拖拽排序把手（与右侧 4 个操作按钮及拖往外部软件粘贴彻底物理分离）、右键菜单「移至最顶 / 上移一位 / 下移一位」、以及无焦点态同样零蜂鸣直达的 `Alt+↑` / `Alt+↓` / `Alt+Home` 快捷键。
+- **剪贴板多条置顶自定义上下排序与防误删空间不变性（`#81`，感谢 `@idesign2018`）**：全面支持多条置顶内容自由调序与持久化保存（V4 快照无缝兼容旧数据），再次粘贴/复用置顶条目绝不打乱已排顺序；提供**三重零遮挡交互**（最左侧独立 6 点拖拽排序把手 + 右键菜单移至最顶/上移/下移 + 无焦点零蜂鸣 `Alt+↑/↓/Home`）；同步重塑舒适卡片悬停交互，确保鼠标移至蓝色置顶图钉时原地 0px 零位移切换为「取消置顶」、操作条向左展开并保留行内删除（彻底杜绝手快点偏误删），清理未置顶卡片右侧歧义把手并修复预览底栏窄宽截断。
 - **数据统计趋势图零抖动 & 触发角现代悬浮玻璃显示器舞台（`#421`）**：锁定统计页趋势图头部与 X 轴定高消除悬停跳动并修复全仓审计检出的 2 处同类抖动；同步将「触发角」显示器模拟器全面重塑为**悬浮星光钛银/深空石墨窄边玻璃屏 + 极光氛围桌面 + 屏内纯几何发光折角与贴边光轨 + 屏外四向无截断标注胶囊**，彻底告别厚黑框、T 字灰杠与角内省略号截断。
 - **零隐私公开数据统计 2.0 五端升级与 `stats.html` 2.0 全面重构**：在严守零 PII、零设备 ID、零频次、四槽物理脱钩与可抓包审计红线的前提下，将 Slot 3 稳态目录升级至 `catalogRev=6`（新增 19 项纳秒去重/无锁纯布尔月活，补齐核心工具真实月活与 AI 无痕擦除、美化外壳、贴图实况选字、Everything 协议桥、超级面板与自动备份），Slot 4 升级至 8 项低熵枚举（补齐框选后 `ocr`/`translate`、搜索启动页 `recent`，新增**截图元素探测粒度 `std/fine/off`** 与**界面材质 `mica/acrylic/solid`**）；同步重构公开看板 [tools3000.org/stats.html](https://tools3000.org/stats.html)（消灭进行中时段假红跌与空白月活沙漠，升级纯 SVG 平滑面积曲线、环形图 Donut、「启用率 vs 真实月活」双轨对照与底部抓包审计实验室）。
 - **4 层「防连坐 & 防阻塞」质量门禁接入发版流水线**：新增第 9 重并发静态门禁 `check-resilience.mjs`（钩子热路径零阻塞、跨进程 `SendMessageW` / `INFINITE` 等待棘轮、Rust 浮点安全 `clamp` 守卫、锁内外部回调 ABBA 防死锁、UTF-8 防连坐守护）、跨端毒丸隔离合约单测、真实 Win32 假死窗口抗阻塞实测（已顺手根治超级面板抓取标题的 `GetWindowTextW` 阻塞隐患），并在本地与云端发版实机冒烟中植入 Win32 UI 消息泵心跳看门狗。
+
+### 8. 滚动长截图交互与视觉全面重塑、4 边冻结窗格无损拼接与零闪烁四边裁切（`#434`，感谢 `@its-lis`）
+- **一步直入 + 极简纯图标单行悬浮控制栏**：取消截图工具栏长截图前置 4 项下拉菜单，点击即直入「纵向 · 手动就绪态」；全新设计极简纯图标控制栏（彻底清理表面快捷键键帽与双行冗长状态字，快捷键全收进悬停 Tooltip），内置 **`纵向 / 横向 / 全向`** 3 选 1 方向切换胶囊、独立 **`自动滚动`** 矢量图标开关（默认关闭；纵向自动下滚、横向双通道 `HWHEEL` + `Shift+Wheel` 自动右滚、全向自动优雅置灰提示），以及标注 / OCR / 贴图 / 保存 / 取消 / 完成复制与 `···` 速度菜单。
+- **横向/全向 4 边静态栏剥离与 3 层动态核心无损合成（`#434`）**：自动识别 Excel / WPS 左侧行号列、冻结列、顶部冻结表头与右侧滚动条，动态核心区独立拼接彻底杜绝固定栏重复印章，纯可滚动页面与空白表格严格 0px 误裁；同步支持横向/全向最多 8 步 `Ctrl+Z` 撤回与超速失配琥珀回滚提示。
+- **电影级长截图视觉重塑 + 零闪烁四边 1:1 裁切放大带**：砍掉右侧胶片舱底部重复的 2×2 大按钮区（统一收口至底部单一控制栏，预览面积大幅提升）、未裁切时不显示刺眼黑药丸；根治 1:1 裁切放大带 3 重闪烁根因（拖拽期锁定跨轴锚点、缓存窗口/画刷、防低清图闪切），跟随明暗主题渲染微晶玻璃外框、彻底移除遮挡文字的红绿膏药、采用 1px 标尺刀锋裁切线，截选框升级取景器角标，并全线打通纵向/横向/全向四边实时裁切与 `Shift` 精细拖拽 / 方向键逐像素微调。
+
+### 9. 待办清单与表单布局全面升级、鼠标手势关闭标签页策略与独立「备份与同步」一级页面（`#432`、`#435`，感谢 `@LiangDongXing-cn`、`@GH-HYL`）
+- **待办清单与 GPUI 表单/侧栏布局重塑（`#432`）**：根治 Taffy 滚动容器子项 `flex-shrink` 压扁通病（导入 48+ 清单时左上角智能清单始终保持饱满呼吸感），将待办底部 `+ 添加任务` 栏升级为高质感悬浮玻璃录入舱，统一全站 `T3kButton` 与 `t3k_input` 垂直居中对齐与组件高度。
+- **鼠标手势「关闭标签页」可切换策略（`#435`）**：默认保持安全稳妥的 `仅关闭标签页 (Ctrl+W)`，同时在 `设置 -> 鼠标手势 -> 防误触与兼容` 新增 **`智能关闭（非多标签直关窗口）`** 选项，精准识别现代多标签应用，满足不同操作习惯。
+- **「备份与同步」升级为独立一级设置页**：将本地 `.t3kpack` 迁移包导入导出、三通道云端同步（同步盘 / WebDAV / S3·R2·OSS）、AES-256-GCM 端到端加密、云端快照与整页拖拽预检还原从「通用设置」中正式独立为左侧 `系统设置` 下的 **`备份与同步`** 一级工作台（顶部配齐实时状态与数据目录速览条，通用设置同步减负 40%）。
 
 ---
 

@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn all_24_nav_pages_resolve_to_embedded_svg() {
         let pages = [
-            "general", "plugins", "hotkeys", "workflows", "todo", "capture", "history",
+            "general", "plugins", "hotkeys", "workflows", "backup", "todo", "capture", "history",
             "ocr", "clipboard", "gesture", "hotcorner", "text_expander", "window_manager",
             "keyboard_remapper", "search", "dialog_enhancer", "file_locksmith", "picasa_viewer",
             "keycast", "spotlight", "remote_boost", "stats", "performance", "about",

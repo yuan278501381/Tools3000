@@ -1176,6 +1176,9 @@ ScrollSpeedPreset ScrollCapture::cycleScrollSpeed() noexcept {
 }
 
 bool ScrollCapture::canUndoLastSegment() const noexcept {
+    if (isPanCapture()) {
+        return m_panCanUndo.load(std::memory_order_acquire);
+    }
     std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
     const std::size_t segCount = !m_spilledSegments.empty()
         ? m_spilledSegments.size()
@@ -1184,6 +1187,23 @@ bool ScrollCapture::canUndoLastSegment() const noexcept {
 }
 
 bool ScrollCapture::undoLastSegment() {
+    if (isPanCapture()) {
+        if (!m_running.load(std::memory_order_acquire) || !m_panCanUndo.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (m_runtimeState.load(std::memory_order_acquire) == ScrollRuntimeState::AutoScrolling) {
+            pause();
+        }
+        std::unique_lock<std::mutex> ul(m_panUndoMutex);
+        const std::uint64_t beforeSeq = m_panUndoSeq;
+        m_panUndoRequested.fetch_add(1, std::memory_order_acq_rel);
+        m_panUndoCv.notify_all();
+        const bool completed = m_panUndoCv.wait_for(
+            ul, std::chrono::milliseconds(250),
+            [&]() { return m_panUndoSeq != beforeSeq || !m_running.load(std::memory_order_acquire); });
+        return completed && m_panUndoLastResult;
+    }
+
     ScrollProgressCallback progressCb;
     cv::Mat recentPreview;
     int newFrameCount = 0;
@@ -1285,103 +1305,6 @@ bool ScrollCapture::undoLastSegment() {
     return true;
 }
 
-bool ScrollCapture::copySourceBandAroundRow(int centerRow,
-                                            int halfBandRows,
-                                            cv::Mat& outBgra,
-                                            int& outStartRow,
-                                            int* outFullWidth,
-                                            int* outFullHeight) const {
-    outBgra.release();
-    outStartRow = 0;
-    if (halfBandRows <= 0) {
-        return false;
-    }
-
-    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
-    const int fullW = m_segmentWidth.load(std::memory_order_acquire);
-    const int fullH = m_totalRows.load(std::memory_order_acquire);
-    if (outFullWidth) *outFullWidth = fullW;
-    if (outFullHeight) *outFullHeight = fullH;
-
-    if (fullW <= 0 || fullH <= 0 || m_segmentType < 0 ||
-        (m_segments.empty() && m_spilledSegments.empty())) {
-        return false;
-    }
-
-    const int r0 = std::clamp(centerRow - halfBandRows, 0, fullH);
-    const int r1 = std::clamp(centerRow + halfBandRows, r0, fullH);
-    const int sliceRows = r1 - r0;
-    if (sliceRows <= 0) {
-        return false;
-    }
-
-    cv::Mat raw(sliceRows, fullW, m_segmentType);
-    int writtenRows = 0;
-
-    if (!m_spilledSegments.empty()) {
-        if (m_spillPath.empty()) return false;
-        std::ifstream input(m_spillPath, std::ios::binary);
-        if (!input) return false;
-        const std::size_t rowBytes = static_cast<std::size_t>(fullW) * raw.elemSize();
-        int segStart = 0;
-        for (const auto& seg : m_spilledSegments) {
-            if (seg.rows <= 0) continue;
-            const int segEnd = segStart + seg.rows;
-            if (segEnd > r0 && segStart < r1) {
-                const int copyStart = (std::max)(segStart, r0);
-                const int copyEnd = (std::min)(segEnd, r1);
-                const int localStart = copyStart - segStart;
-                const int count = copyEnd - copyStart;
-                const std::uint64_t byteOff = seg.offset + static_cast<std::uint64_t>(localStart) * rowBytes;
-                input.seekg(static_cast<std::streamoff>(byteOff), std::ios::beg);
-                for (int i = 0; i < count; ++i) {
-                    if (!scroll_storage::readExact(input, raw.ptr(writtenRows + i), rowBytes)) {
-                        return false;
-                    }
-                }
-                writtenRows += count;
-            }
-            segStart = segEnd;
-            if (segStart >= r1) break;
-        }
-    } else {
-        int segStart = 0;
-        for (const auto& seg : m_segments) {
-            if (seg.rows <= 0) continue;
-            const int segEnd = segStart + seg.rows;
-            if (segEnd > r0 && segStart < r1) {
-                const int copyStart = (std::max)(segStart, r0);
-                const int copyEnd = (std::min)(segEnd, r1);
-                const int localStart = copyStart - segStart;
-                const int count = copyEnd - copyStart;
-                seg.rowRange(localStart, localStart + count).copyTo(raw.rowRange(writtenRows, writtenRows + count));
-                writtenRows += count;
-            }
-            segStart = segEnd;
-            if (segStart >= r1) break;
-        }
-    }
-
-    if (writtenRows <= 0) {
-        return false;
-    }
-    if (writtenRows < sliceRows) {
-        raw = raw.rowRange(0, writtenRows);
-    }
-
-    if (raw.channels() == 4) {
-        outBgra = raw.isContinuous() ? raw : raw.clone();
-    } else if (raw.channels() == 3) {
-        cv::cvtColor(raw, outBgra, cv::COLOR_BGR2BGRA);
-    } else if (raw.channels() == 1) {
-        cv::cvtColor(raw, outBgra, cv::COLOR_GRAY2BGRA);
-    } else {
-        return false;
-    }
-    outStartRow = r0;
-    return !outBgra.empty();
-}
-
 bool ScrollCapture::copyFilmstripSnapshot(ScrollFilmstripSnapshot& outSnapshot, std::uint64_t knownRevision) const {
     std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
     if (m_filmstripBgra.empty() || m_filmstripRevision == 0) {
@@ -1395,18 +1318,6 @@ bool ScrollCapture::copyFilmstripSnapshot(ScrollFilmstripSnapshot& outSnapshot, 
     outSnapshot.fullHeight = m_totalRows.load(std::memory_order_acquire);
     outSnapshot.revision = m_filmstripRevision;
     return true;
-}
-
-void ScrollCapture::setPendingCropRows(int topRow, int bottomRow) noexcept {
-    m_pendingCropTopRow.store((std::max)(0, topRow), std::memory_order_release);
-    m_pendingCropBottomRow.store((std::max)(0, bottomRow), std::memory_order_release);
-}
-
-std::pair<int, int> ScrollCapture::pendingCropRows() const noexcept {
-    return {
-        m_pendingCropTopRow.load(std::memory_order_acquire),
-        m_pendingCropBottomRow.load(std::memory_order_acquire)
-    };
 }
 
 void ScrollCapture::appendFilmstripSegmentLocked(const cv::Mat& segment, int trimPrevRows, int totalRowsAfter) {
@@ -1503,7 +1414,12 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
     m_finishAction.store(ScrollFinishAction::Confirm, std::memory_order_release);
     m_resumeNudgeCursor.store(false, std::memory_order_release);
     m_mode.store(options.mode, std::memory_order_release);
-    const bool startAuto = options.mode != ScrollMode::Manual;
+    m_directionGen.store(0, std::memory_order_release);
+    m_panCanUndo.store(false, std::memory_order_release);
+    m_panUndoRequested.store(0, std::memory_order_release);
+    const bool startAuto = (options.mode == ScrollMode::FreePan)
+        ? false
+        : options.startAutoScroll.value_or(options.mode == ScrollMode::Auto);
     m_autoScrolling.store(startAuto, std::memory_order_release);
     m_workerInLoop.store(false, std::memory_order_release);
     m_runtimeState.store(
@@ -1538,14 +1454,15 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
 
     const bool isMemoryBackend = (m_captureBackend && isSyntheticMemoryBackendId(m_captureBackend->info().id));
     const bool launchWorker = startAuto ||
+        isPanCapture() ||
+        (options.mode == ScrollMode::Auto) ||
         (options.mode == ScrollMode::Manual && options.manualBackgroundPolling &&
          (!isMemoryBackend || options.forceManualPollForMemoryTest));
 
     if (launchWorker) {
         m_workerInLoop.store(true, std::memory_order_release);
         m_scrollThread = std::thread([this]() {
-            if (isPanCapture()) panCaptureLoop();
-            else autoScrollLoop();
+            workerLoop();
         });
     }
 
@@ -1605,18 +1522,38 @@ void ScrollCapture::pause() {
 }
 
 void ScrollCapture::resume() {
-    if (!m_running.load(std::memory_order_acquire)) return;
-    if (isPanCapture() && runtimeState() == ScrollRuntimeState::HoldAtBottom) return;
+    (void)setAutoScrollEnabled(true);
+}
+
+bool ScrollCapture::setAutoScrollEnabled(bool enabled) noexcept {
+    if (!m_running.load(std::memory_order_acquire)) return false;
+    if (!enabled) {
+        pause();
+        return true;
+    }
+    if (m_mode.load(std::memory_order_acquire) == ScrollMode::FreePan) {
+        return false;
+    }
+    if (m_frameCount.load(std::memory_order_acquire) >= (std::max)(1, m_options.maxFrames)) {
+        return false;
+    }
     m_pausedByUserWheel.store(false, std::memory_order_release);
     m_overlapLost.store(false, std::memory_order_release);
     m_lastTooFastTickMs.store(0, std::memory_order_release);
     m_resumeNudgeCursor.store(true, std::memory_order_release);
     m_autoScrolling.store(true, std::memory_order_release);
     m_runtimeState.store(ScrollRuntimeState::AutoScrolling, std::memory_order_release);
+    m_panUndoCv.notify_all();
+    return true;
+}
+
+bool ScrollCapture::toggleAutoScroll() noexcept {
+    if (!m_running.load(std::memory_order_acquire)) return false;
+    const auto cur = m_runtimeState.load(std::memory_order_acquire);
+    return setAutoScrollEnabled(cur != ScrollRuntimeState::AutoScrolling);
 }
 
 void ScrollCapture::notifyUserManualWheelInput() noexcept {
-    if (isPanCapture()) return;
     if (!m_running.load(std::memory_order_acquire)) return;
     ScrollRuntimeState expected = ScrollRuntimeState::AutoScrolling;
     if (m_runtimeState.compare_exchange_strong(
@@ -1630,13 +1567,7 @@ void ScrollCapture::notifyUserManualWheelInput() noexcept {
 }
 
 void ScrollCapture::togglePause() {
-    if (!m_running.load(std::memory_order_acquire)) return;
-    const auto cur = m_runtimeState.load(std::memory_order_acquire);
-    if (cur == ScrollRuntimeState::AutoScrolling) {
-        pause();
-    } else {
-        resume();
-    }
+    (void)toggleAutoScroll();
 }
 
 bool ScrollCapture::isPaused() const {
@@ -1690,7 +1621,7 @@ void ScrollCapture::captureCurrentFrame() {
 // 自动滚动 + 手动滚轮混合工作循环（运动沉降门禁 + 亚刻度闭环 + 超调自动回滚补帧）
 // ─────────────────────────────────────────────────────────────────────────────
 
-void ScrollCapture::autoScrollLoop() {
+void ScrollCapture::autoScrollLoop(std::uint64_t directionGen, std::string& outError) {
     tools3000::core::TraceId::Scope scope;
     POINT originalCursor{};
     GetCursorPos(&originalCursor);
@@ -1699,6 +1630,11 @@ void ScrollCapture::autoScrollLoop() {
 
     const bool isMemoryTestBackend =
         (m_captureBackend && isSyntheticMemoryBackendId(m_captureBackend->info().id));
+
+    auto stillInDirection = [&]() -> bool {
+        return m_running.load(std::memory_order_acquire) &&
+               m_directionGen.load(std::memory_order_acquire) == directionGen;
+    };
 
     auto restoreCursorIfUntouched = [&]() {
         if (!movedCursorProgrammatically || m_options.interactiveHoldAtBottom) return;
@@ -1712,7 +1648,7 @@ void ScrollCapture::autoScrollLoop() {
 
     auto sleepInterruptible = [&](int totalMs, bool breakOnStateChange, ScrollRuntimeState expectedState) {
         int waited = 0;
-        while (waited < totalMs && m_running.load(std::memory_order_acquire)) {
+        while (waited < totalMs && stillInDirection()) {
             if (breakOnStateChange && m_runtimeState.load(std::memory_order_acquire) != expectedState) {
                 break;
             }
@@ -1847,10 +1783,11 @@ void ScrollCapture::autoScrollLoop() {
             m_lastTooFastTickMs.store(0, std::memory_order_release);
         };
 
-        while (m_running.load(std::memory_order_acquire)) {
+        while (stillInDirection()) {
             if (!m_options.interactiveHoldAtBottom && !isMemoryTestBackend &&
                 (GetAsyncKeyState(VK_ESCAPE) & 1)) {
                 LOG_INFO("用户按 Esc 结束长截图, frame={}", m_frameCount.load());
+                m_running.store(false, std::memory_order_release);
                 break;
             }
 
@@ -1861,7 +1798,7 @@ void ScrollCapture::autoScrollLoop() {
             if (state == ScrollRuntimeState::PausedManual || state == ScrollRuntimeState::HoldAtBottom) {
                 stagnantProbes = 0;
                 sleepInterruptible(isMemoryTestBackend ? 5 : kManualPollIntervalMs, true, state);
-                if (!m_running.load(std::memory_order_acquire)) break;
+                if (!stillInDirection()) break;
                 if (m_runtimeState.load(std::memory_order_acquire) != state) continue;
 
                 cv::Mat frame = captureRegion(m_options.captureRect);
@@ -1948,23 +1885,31 @@ void ScrollCapture::autoScrollLoop() {
                     (void)tryEnterHoldAtBottomFromAuto();
                     continue;
                 }
+                m_running.store(false, std::memory_order_release);
                 break;
             }
 
             if (!isMemoryTestBackend) {
                 POINT cur{};
                 if (GetCursorPos(&cur)) {
+                    const int inset = std::min(12, std::min(capW, capH) / 6);
+                    if (m_resumeNudgeCursor.exchange(false, std::memory_order_acq_rel) &&
+                        (!isPointInsideRect(cur, r, inset) || (m_options.isUiHotZone && m_options.isUiHotZone(cur)))) {
+                        POINT safePt{centerX, safeScrollY};
+                        if (m_options.isUiHotZone && m_options.isUiHotZone(safePt)) {
+                            const POINT altPt{r.left + std::clamp((capW * 35) / 100, inset, std::max(inset, capW - inset)),
+                                              r.top + std::clamp((capH * 35) / 100, inset, std::max(inset, capH - inset))};
+                            if (!m_options.isUiHotZone(altPt)) safePt = altPt;
+                        }
+                        SetCursorPos(safePt.x, safePt.y);
+                        lastProgrammaticCursor = safePt;
+                        movedCursorProgrammatically = true;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                        cur = safePt;
+                    }
                     if (m_options.isUiHotZone && m_options.isUiHotZone(cur)) {
                         sleepInterruptible(80, true, ScrollRuntimeState::AutoScrolling);
                         continue;
-                    }
-                    const int inset = std::min(12, std::min(capW, capH) / 6);
-                    if (m_resumeNudgeCursor.exchange(false, std::memory_order_acq_rel) &&
-                        !isPointInsideRect(cur, r, inset)) {
-                        SetCursorPos(centerX, safeScrollY);
-                        lastProgrammaticCursor = {centerX, safeScrollY};
-                        movedCursorProgrammatically = true;
-                        std::this_thread::sleep_for(std::chrono::milliseconds(30));
                     }
                 }
 
@@ -1975,12 +1920,13 @@ void ScrollCapture::autoScrollLoop() {
                         (void)tryEnterHoldAtBottomFromAuto();
                         continue;
                     }
+                    m_running.store(false, std::memory_order_release);
                     break;
                 }
 
                 const ScrollSpeedProfile sp = speedProfileFor(scrollSpeedPreset(), m_options.scrollDelayMs);
                 sleepInterruptible(sp.delayMs, true, ScrollRuntimeState::AutoScrolling);
-                if (!m_running.load(std::memory_order_acquire)) break;
+                if (!stillInDirection()) break;
                 if (m_runtimeState.load(std::memory_order_acquire) != ScrollRuntimeState::AutoScrolling) {
                     continue;
                 }
@@ -2125,38 +2071,27 @@ void ScrollCapture::autoScrollLoop() {
                         stagnantProbes = 0;
                         continue;
                     }
+                    m_running.store(false, std::memory_order_release);
                     break;
                 }
             }
         }
 
-        m_autoScrolling.store(false, std::memory_order_release);
-        m_running.store(false, std::memory_order_release);
-        m_runtimeState.store(ScrollRuntimeState::Idle, std::memory_order_release);
         restoreCursorIfUntouched();
-        std::string err;
-        {
+        if (m_directionGen.load(std::memory_order_acquire) == directionGen) {
             std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
-            err = m_terminalError;
+            outError = m_terminalError;
         }
-        deliverCompletion(err);
-        m_workerInLoop.store(false, std::memory_order_release);
     } catch (const std::exception& e) {
-        m_autoScrolling.store(false, std::memory_order_release);
         m_running.store(false, std::memory_order_release);
-        m_runtimeState.store(ScrollRuntimeState::Idle, std::memory_order_release);
         restoreCursorIfUntouched();
         LOG_ERROR("长截图线程异常, 已停止: {}", e.what());
-        deliverCompletion(e.what());
-        m_workerInLoop.store(false, std::memory_order_release);
+        outError = e.what();
     } catch (...) {
-        m_autoScrolling.store(false, std::memory_order_release);
         m_running.store(false, std::memory_order_release);
-        m_runtimeState.store(ScrollRuntimeState::Idle, std::memory_order_release);
         restoreCursorIfUntouched();
         LOG_ERROR("长截图线程未知异常, 已停止");
-        deliverCompletion(tools3000::core::trUtf8Cstr("未知错误", "Unknown error"));
-        m_workerInLoop.store(false, std::memory_order_release);
+        outError = tools3000::core::trUtf8Cstr("未知错误", "Unknown error");
     }
 }
 
@@ -2540,6 +2475,11 @@ void ScrollCapture::clearStorage() {
     m_filmstripRevision = 0;
     m_pendingCropTopRow.store(0, std::memory_order_release);
     m_pendingCropBottomRow.store(0, std::memory_order_release);
+    m_pendingCropLeftCol.store(0, std::memory_order_release);
+    m_pendingCropRightCol.store(0, std::memory_order_release);
+    m_panStickyLeftCols.store(0, std::memory_order_release);
+    m_panStickyTopRows.store(0, std::memory_order_release);
+    m_panCanUndo.store(false, std::memory_order_release);
     if (!m_spillPath.empty()) {
         std::error_code error;
         std::filesystem::remove(m_spillPath, error);
@@ -2640,26 +2580,34 @@ void ScrollCapture::deliverCompletion(const std::string& error) {
         std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
         const int pendingTop = m_pendingCropTopRow.load(std::memory_order_acquire);
         const int pendingBottom = m_pendingCropBottomRow.load(std::memory_order_acquire);
+        const int pendingLeft = m_pendingCropLeftCol.load(std::memory_order_acquire);
+        const int pendingRight = m_pendingCropRightCol.load(std::memory_order_acquire);
         if (!result.cancelled && (!m_segments.empty() || !m_spilledSegments.empty())) {
             result.stitchedImage = buildStitchedImage();
         }
         if (!result.cancelled && !result.stitchedImage.empty()) {
+            const int fullW = result.stitchedImage.cols;
             const int fullH = result.stitchedImage.rows;
             const int effBottom = (pendingBottom > 0 && pendingBottom <= fullH) ? pendingBottom : fullH;
             const int effTop = std::clamp(pendingTop, 0, (std::max)(0, fullH - 1));
-            const int minKeep = (std::min)(24, fullH);
-            if (effBottom - effTop >= minKeep && (effTop > 0 || effBottom < fullH)) {
-                result.cropTopRow = effTop;
-                result.cropBottomRow = effBottom;
-                // 非 Annotate 交付路径直接原地应用无损首尾裁切零切屏直出；
-                // Annotate 路径保留完整未破坏原图，把首尾裁切坐标带入精修工作台供用户自由回调。
-                if (result.action != ScrollFinishAction::Annotate) {
-                    result.stitchedImage = result.stitchedImage(
-                        cv::Rect(0, effTop, result.stitchedImage.cols, effBottom - effTop)).clone();
-                }
-            } else {
-                result.cropTopRow = 0;
-                result.cropBottomRow = fullH;
+            const int effRight = (pendingRight > 0 && pendingRight <= fullW) ? pendingRight : fullW;
+            const int effLeft = std::clamp(pendingLeft, 0, (std::max)(0, fullW - 1));
+            const int minKeepH = (std::min)(24, fullH);
+            const int minKeepW = (std::min)(24, fullW);
+            const bool validV = (effBottom - effTop >= minKeepH);
+            const bool validH = (effRight - effLeft >= minKeepW);
+            const int finalTop = validV ? effTop : 0;
+            const int finalBottom = validV ? effBottom : fullH;
+            const int finalLeft = validH ? effLeft : 0;
+            const int finalRight = validH ? effRight : fullW;
+            result.cropTopRow = finalTop;
+            result.cropBottomRow = finalBottom;
+            result.cropLeftCol = finalLeft;
+            result.cropRightCol = finalRight;
+            const bool anyModified = (finalTop > 0 || finalBottom < fullH || finalLeft > 0 || finalRight < fullW);
+            if (anyModified && result.action != ScrollFinishAction::Annotate) {
+                result.stitchedImage = result.stitchedImage(
+                    cv::Rect(finalLeft, finalTop, finalRight - finalLeft, finalBottom - finalTop)).clone();
             }
         }
         result.success = !result.cancelled && !result.stitchedImage.empty();

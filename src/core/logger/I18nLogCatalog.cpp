@@ -2349,6 +2349,22 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] OcrEngine: 自定义多模态 OCR 识别失败 (model={}, error={}, fallbackLocal={})",
             "[{}] OcrEngine: Custom VLM OCR recognition failed (model={}, error={}, fallbackLocal={})"
         }},
+        {"长截图会话内热切换方向: mode={}, resetCanvas={}", {
+            "[{}] 长截图会话内热切换方向: mode={}, resetCanvas={}",
+            "[{}] Scrolling capture switched direction live: mode={}, resetCanvas={}"
+        }},
+        {"横向自动滚动输入失败: error={}", {
+            "[{}] 横向自动滚动输入失败: error={}",
+            "[{}] Horizontal auto-scroll input failed: error={}"
+        }},
+        {"横向自动滚动主通道未响应，自动切换至 Shift+滚轮 兼容通道", {
+            "[{}] 横向自动滚动主通道未响应，自动切换至 Shift+滚轮 兼容通道",
+            "[{}] Horizontal auto-scroll primary HWHEEL channel did not move; switching to Shift+Wheel fallback"
+        }},
+        {"横向自动滚动已到达右边界, frame={}", {
+            "[{}] 横向自动滚动已到达右边界, frame={}",
+            "[{}] Horizontal auto-scroll reached right boundary, frame={}"
+        }},
     };
     return catalog;
 }

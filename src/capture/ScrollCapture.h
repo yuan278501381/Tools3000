@@ -22,6 +22,8 @@
 #include <thread>
 #include <memory>
 #include <mutex>
+#include <condition_variable>
+#include <optional>
 #include <filesystem>
 
 #include "capture/CaptureBackend.h"
@@ -72,7 +74,16 @@ enum class ScrollFinishAction {
     SaveAs,     // 完成并弹出另存为对话框 (Ctrl+S)
     QuickSave,  // 一键快速保存到默认目录 (Ctrl+Shift+S)
     Cancelled,  // 用户主动取消并丢弃本次采集 (Esc)
-    Annotate,   // 按需打开全功能长图精修与标注工作台（保留完整原图与当前首尾裁切点）
+    Annotate,   // 按需打开全功能长图精修与标注工作台（保留完整原图与当前四边裁切点）
+    Ocr,        // 完成裁切后直接送入 OCR 文字识别窗口
+};
+
+/// 四边无损裁切区间（原图像素坐标，0 表示该边未修改）
+struct ScrollCropRect {
+    int topRow = 0;
+    int bottomRow = 0;
+    int leftCol = 0;
+    int rightCol = 0;
 };
 
 /// 长截图选项
@@ -93,6 +104,8 @@ struct ScrollCaptureOptions {
     int overlapPercent = 20;        // 兜底默认重叠区域百分比
     bool manualBackgroundPolling = true; // 纵向手动模式下自动起 30Hz 后台抓帧线程紧跟用户滚轮/方向键（仅纯同步单步 memory 单测跳过）
     bool forceManualPollForMemoryTest = false; // 仅供单元测试在 memory 后端上验证 Manual 后台抓帧线程
+    // 显式指定进入会话时是否立即开启自动滚动；未指定时保持兼容（Auto=true，Manual/Horizontal/FreePan=false）
+    std::optional<bool> startAutoScroll;
     RECT captureRect{};             // 截图区域（屏幕物理坐标）
     // 判断指定屏幕坐标是否位于悬浮控制台热区（解耦 UI 层，避免反向依赖与光标抢夺）
     std::function<bool(POINT)> isUiHotZone;
@@ -105,8 +118,10 @@ struct ScrollCaptureResult {
     ScrollFinishAction action = ScrollFinishAction::Confirm;
     cv::Mat stitchedImage;          // 拼接后的最终图像（Annotate 模式保留完整未裁切原图）
     int frameCount = 0;             // 实际捕获帧数
-    int cropTopRow = 0;             // 实时胶片舱原位首尾裁切起始行（0 表示未修改顶部）
-    int cropBottomRow = 0;          // 实时胶片舱原位首尾裁切结束行（0 表示完整到底部）
+    int cropTopRow = 0;             // 实时胶片舱原位顶部裁切起始行（0 表示未修改顶部）
+    int cropBottomRow = 0;          // 实时胶片舱原位底部裁切结束行（0 表示完整到底部）
+    int cropLeftCol = 0;            // 实时胶片舱原位左侧裁切起始列（0 表示未修改左侧）
+    int cropRightCol = 0;           // 实时胶片舱原位右侧裁切结束列（0 表示完整到右侧）
     std::string errorMessage;
 };
 
@@ -153,11 +168,17 @@ public:
     /// 异步请求取消长截图（不阻塞 UI 线程）
     void requestCancel();
 
-    /// 暂停/继续自动滚动（暂停期间自动开启手动滚轮检测补截）
+    /// 暂停/继续自动滚动（暂停期间自动开启手动滚轮检测补截；横向模式支持双通道自动右滚，全向模式保持纯手动）
     void pause();
     void resume();
     void togglePause();
     bool isPaused() const;
+    bool setAutoScrollEnabled(bool enabled) noexcept;
+    bool toggleAutoScroll() noexcept;
+
+    /// 会话内无感热切换拼接方向（纵向 Auto / 横向 Horizontal / 全向 FreePan）：
+    /// 保持选区 captureRect 与覆盖层零闪烁；若之前已采 >1 帧则重置画布至当前画面并经 outCanvasWasReset 告知 UI。
+    bool switchDirection(ScrollMode targetMode, bool* outCanvasWasReset = nullptr);
 
     /// 通知引擎检测到用户真实物理滚轮输入（无锁原子，安全可从低级鼠标钩子或测试直接调用）：
     /// 若当前处于自动滚动态，立即无感交棒至手动补截态，彻底杜绝人机双滚叠撞与反向回滚拔河。
@@ -218,9 +239,23 @@ public:
                                  int* outFullWidth = nullptr,
                                  int* outFullHeight = nullptr) const;
 
-    /// 同步侧边胶片舱原位顶/底裁切区间（原图像素行号，[0, 0] 表示未裁切）
+    /// 零整图克隆：按需提取当前拼接原图以 cutCol 为中心左右各 halfBandCols 列的 1:1 原始像素条带 (BGRA)，
+    /// 支持横向/全向左右裁切放大带实时绘制；可选传入 centerRow/halfBandRows 限定垂直窗口避免超长图全高读盘。
+    bool copySourceBandAroundCol(int cutCol,
+                                 int halfBandCols,
+                                 cv::Mat& outBgra,
+                                 int& outStartCol,
+                                 int* outFullWidth = nullptr,
+                                 int* outFullHeight = nullptr,
+                                 int centerRow = -1,
+                                 int halfBandRows = 0,
+                                 int* outStartRow = nullptr) const;
+
+    /// 同步侧边胶片舱原位顶/底或四边裁切区间（原图像素坐标，0 表示未修改）
     void setPendingCropRows(int topRow, int bottomRow) noexcept;
     std::pair<int, int> pendingCropRows() const noexcept;
+    void setPendingCropRect(int topRow, int bottomRow, int leftCol, int rightCol) noexcept;
+    ScrollCropRect pendingCropRect() const noexcept;
 
 private:
     ScrollCapture() = default;
@@ -230,9 +265,11 @@ private:
         if (m_scrollThread.joinable()) m_scrollThread.join();
     }
 
-    /// 自动滚动 + 手动补截混合工作线程
-    void autoScrollLoop();
-    void panCaptureLoop();
+    /// 统一工作线程调度（支持会话内热切换纵向 / 横向 / 全向而不退出线程）
+    void workerLoop();
+    /// 自动滚动 + 手动补截混合工作循环
+    void autoScrollLoop(std::uint64_t directionGen, std::string& outError);
+    void panCaptureLoop(std::uint64_t directionGen, std::string& outError);
 
     /// 截取当前区域
     cv::Mat captureRegion(const RECT& rect);
@@ -301,6 +338,17 @@ private:
     std::atomic<ScrollSpeedPreset> m_speedPreset{ScrollSpeedPreset::Normal};
     std::atomic<int> m_pendingCropTopRow{0};
     std::atomic<int> m_pendingCropBottomRow{0};
+    std::atomic<int> m_pendingCropLeftCol{0};
+    std::atomic<int> m_pendingCropRightCol{0};
+    std::atomic<std::uint64_t> m_directionGen{0};
+    std::atomic<int> m_panStickyLeftCols{0};
+    std::atomic<int> m_panStickyTopRows{0};
+    std::atomic<bool> m_panCanUndo{false};
+    std::atomic<int> m_panUndoRequested{0};
+    std::mutex m_panUndoMutex;
+    std::condition_variable m_panUndoCv;
+    std::uint64_t m_panUndoSeq = 0;
+    bool m_panUndoLastResult = false;
     ScrollProgressCallback m_progressCb;
     std::function<void(const ScrollCaptureResult&)> m_completionCb;
     std::atomic<ScrollMode> m_mode{ScrollMode::Auto};

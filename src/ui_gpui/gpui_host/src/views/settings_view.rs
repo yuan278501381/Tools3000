@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
@@ -65,7 +65,8 @@ use crate::ui_primitives::{
     hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt,
     kbd_combo,
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
-    segmented_track, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
+    segmented_track, t3k_btn_icon, t3k_button, t3k_input, t3k_input_bare,
+    truncated_text_with_tooltip, T3kButton,
     TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD,
     TITLEBAR_H,
 };
@@ -3026,10 +3027,14 @@ impl SettingsAppView {
                 self.fetch_rpc_into("_autostart", "autoStart.get", json!({}), cx);
                 self.fetch_rpc_into("_system_info", "app.getSystemInfo", json!({}), cx);
                 self.fetch_rpc_into("_file_manager", "general.getFileManagerConfig", json!({}), cx);
-                self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
                 self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
                 self.fetch_rpc_into("_privacy_ping", "general.getPrivacyPingPreview", json!({}), cx);
                 self.fetch_rpc_into("_custom_lang_packs", "i18n.listCustomPacks", json!({}), cx);
+            }
+            "backup" => {
+                self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
+                self.fetch_rpc_into("_system_info", "app.getSystemInfo", json!({}), cx);
+                self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
             }
             "plugins" => {
                 self.fetch_rpc_into("_plugins", "plugins.getAll", json!({}), cx);
@@ -6052,7 +6057,7 @@ impl SettingsAppView {
                         .items_center()
                         .child(
                             div().flex_1().min_w_0().child(
-                                Input::new(&inp_entity)
+                                t3k_input(&inp_entity, BTN_H_STANDARD)
                                     .cleanable(true)
                                     .when(is_secret, |i| i.mask_toggle()),
                             ),
@@ -6094,7 +6099,7 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w(px(220.0))
-                            .child(Input::new(&inp_entity).cleanable(true)),
+                            .child(t3k_input(&inp_entity, BTN_H_STANDARD).cleanable(true)),
                     )
                     .child(
                         std_button(
@@ -6268,7 +6273,7 @@ impl SettingsAppView {
                         h_dir()
                             .gap(px(4.0))
                             .items_center()
-                            .child(div().w(px(108.0)).child(Input::new(&hex_inp)))
+                            .child(div().w(px(108.0)).child(t3k_input(&hex_inp, BTN_H_COMPACT)))
                             .child(
                                 std_button(
                                     SharedString::from(format!("col-apply-{}", def.id)),
@@ -6613,20 +6618,12 @@ impl SettingsAppView {
                 .gap(px(6.0))
                 .items_center()
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .w_full()
-                        .items_center()
-                        .gap(px(2.0))
-                        .children(visible_pages.into_iter().map(|page| {
+                    v_flex().flex_1().min_h_0().w_full().child(
+                        v_flex().w_full().flex_shrink_0().items_center().gap(px(2.0)).children(visible_pages.into_iter().map(|page| {
                             let pid = page.id.to_string();
                             let active = self.active_page == page.id && self.search_query.trim().is_empty();
-                            let tip_text =
-                                i18n::t_or(page.label_key, page.fallback_zh, page.fallback_en);
-                            div()
-                                .id(SharedString::from(format!("rail-{}", page.id)))
-                                .relative()
-                                .size(px(32.0))
+                            let tip_text = i18n::t_or(page.label_key, page.fallback_zh, page.fallback_en);
+                            div().id(SharedString::from(format!("rail-{}", page.id))).relative().size(px(32.0)).flex_shrink_0()
                                 .rounded(px(R_CONTROL))
                                 .flex()
                                 .items_center()
@@ -6659,8 +6656,9 @@ impl SettingsAppView {
                                             .bg(pal.accent),
                                     )
                                 })
-                                .child(mono_nav_icon(nav_icon_name(page.id), active, pal, 14.5))
-                        }))
+                                        .child(mono_nav_icon(nav_icon_name(page.id), active, pal, 14.5))
+                                })),
+                        )
                         .overflow_y_scrollbar(),
                 )
                 .child(flat_divider(pal))
@@ -6747,8 +6745,8 @@ impl SettingsAppView {
                         .border_color(pal.border_subtle)
                         .child(lucide_svg("search", scale_dim(13.5)).text_color(pal.text_muted))
                         .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.search_input).appearance(false),
+                            div().flex_1().min_w_0().h_full().child(
+                                t3k_input_bare(&self.search_input),
                             ),
                         )
                         .when(!self.search_query.trim().is_empty(), |row| {
@@ -6788,19 +6786,10 @@ impl SettingsAppView {
             )
             // 2. 24 页世界级黄金排版导航列表（支持全语种截断 + 悬停完整标题 Tooltip）
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(10.0))
-                    .pb(px(10.0))
-                    .children(groups.into_iter().enumerate().map(|(g_idx, (grp, title))| {
-                        let items: Vec<_> = visible_pages
-                            .iter()
-                            .copied()
-                            .filter(|p| p.category == grp)
-                            .collect();
-                        v_flex()
-                            .gap(px(2.0))
+                v_flex().flex_1().min_h_0().child(
+                    v_flex().w_full().flex_shrink_0().px(px(10.0)).pb(px(10.0)).children(groups.into_iter().enumerate().map(|(g_idx, (grp, title))| {
+                        let items: Vec<_> = visible_pages.iter().copied().filter(|p| p.category == grp).collect();
+                        v_flex().flex_shrink_0().gap(px(2.0))
                             .when(g_idx > 0, |c| {
                                 c.mt(px(12.0))
                                     .child(
@@ -6832,6 +6821,7 @@ impl SettingsAppView {
                                     .id(SharedString::from(format!("nav-{}", page.id)))
                                     .relative()
                                     .h(spx(34.0))
+                                    .flex_shrink_0()
                                     .px(spx(12.0))
                                     .rounded(spx(8.0))
                                     .items_center()
@@ -6883,7 +6873,8 @@ impl SettingsAppView {
                                             .child(page_title),
                                     )
                             }))
-                    }))
+                            })),
+                    )
                     .overflow_y_scrollbar(),
             )
             // 3. 贴合侧栏底部的单行极简透明工具条
@@ -7006,6 +6997,7 @@ impl SettingsAppView {
             "plugins" => Some(self.render_plugins_page(pal, is_narrow, window, cx).into_any_element()),
             "hotkeys" => Some(self.render_hotkeys_page(pal, is_narrow, window, cx).into_any_element()),
             "workflows" => Some(self.render_workflows_page(pal, is_narrow, window, cx).into_any_element()),
+            "backup" => Some(self.render_backup_page(pal, is_narrow, window, cx).into_any_element()),
             "stats" => Some(self.render_stats_page(pal, is_narrow, window, cx).into_any_element()),
             "performance" => Some(self.render_performance_page(pal, is_narrow, window, cx).into_any_element()),
             "about" => Some(self.render_about_page(pal, is_narrow, window, cx).into_any_element()),

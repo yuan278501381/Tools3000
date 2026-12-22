@@ -298,3 +298,49 @@ fn paste_action_two_phase_fast_hide_emits_paste_before_heavy_cleanup_and_attache
         cleanup_pos
     );
 }
+
+#[test]
+fn detail_pane_bottom_action_bar_prevents_four_button_truncation_and_wires_icon_only_fallback() {
+    let detail_src = include_str!("../ui/detail_pane.slint");
+    let comp_src = include_str!("../ui/components.slint");
+    let root_src = include_str!("../ui/clipboard.slint");
+
+    // 1. 禁止未按 ui-scale 缩放的 340px 阈值把 4 枚按钮硬塞同一行导致 "贴图 ... / 取消..." 截断
+    assert!(
+        !detail_src.contains("root.width >= 340px") && !detail_src.contains("root.width < 340px"),
+        "detail_pane.slint must not use unscaled 340px threshold to cram 4 action buttons onto one row"
+    );
+    assert!(
+        detail_src.contains("property <float> norm-inner-w:")
+            && detail_src.contains("property <bool> merge-four-text-actions:")
+            && detail_src.contains("self.norm-inner-w >= 480.0")
+            && detail_src.contains("property <bool> ultra-narrow-actions: self.norm-inner-w < 205.0;"),
+        "detail_pane.slint must use ui-scale-normalized breakpoints with >=480px 4-button merge and <205px icon-only fallback"
+    );
+
+    // 2. ActionButton 支持 icon-only、compact-pad 与 tooltip-above，并由 clipboard.slint 接管悬浮提示
+    assert!(
+        comp_src.contains("in property <bool> icon-only: false;")
+            && comp_src.contains("in property <bool> compact-pad: false;")
+            && comp_src.contains("in property <bool> tooltip-above: false;")
+            && comp_src.contains("callback hover-tooltip(string, length, length);"),
+        "ActionButton must expose icon-only, compact-pad, tooltip-above, and hover-tooltip"
+    );
+    assert!(
+        detail_src.contains("callback hover-tooltip(string, length, length);")
+            && detail_src.contains("icon-source: LucideIcons.plus;"),
+        "ClipDetailPane must forward hover-tooltip and use pure vector LucideIcons.plus for Add-to-Queue"
+    );
+    let detail_inst = root_src
+        .find("detail-pane := ClipDetailPane")
+        .expect("detail-pane instantiation missing in clipboard.slint");
+    let footer_marker = root_src[detail_inst..]
+        .find("7. 底栏快捷键提示")
+        .map(|off| detail_inst + off)
+        .unwrap_or(root_src.len());
+    let detail_block = &root_src[detail_inst..footer_marker];
+    assert!(
+        detail_block.contains("hover-tooltip(t, tx, ty) =>"),
+        "clipboard.slint must wire detail-pane hover-tooltip into global tooltip state"
+    );
+}

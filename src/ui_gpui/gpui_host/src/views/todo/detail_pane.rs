@@ -12,10 +12,10 @@
 use std::path::PathBuf;
 
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Weekday};
-use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::input::Textarea;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, img, px, Context, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
@@ -29,7 +29,10 @@ use tools3000_todo_engine::{
 use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
-use crate::ui_primitives::{flat_divider, BTN_H_STANDARD, R_CARD, R_CONTROL};
+use crate::ui_primitives::{
+    flat_divider, fpx, lh_subhead_px, spx, t3k_input_bare, BTN_H_STANDARD, R_CARD, R_CONTROL,
+    TYPE_SUBHEAD,
+};
 
 use super::{
     format_file_size, localized_weekday_short, localized_weekday_single, ActivePopover,
@@ -658,11 +661,15 @@ impl TodoAppView {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.detail_scroll_handle)
-                            .pt(px(12.0))
-                            .pb(px(12.0))
-                            .pl(px(if is_rtl() { 16.0 } else { 12.0 }))
-                            .pr(px(if is_rtl() { 12.0 } else { 16.0 }))
-                            .gap(px(10.0))
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .pt(px(12.0))
+                                    .pb(px(12.0))
+                                    .pl(px(if is_rtl() { 16.0 } else { 12.0 }))
+                                    .pr(px(if is_rtl() { 12.0 } else { 16.0 }))
+                                    .gap(px(10.0))
                     // 0. 顶置未解决异常与待定告警卡（仅存在未解决 Error/Pending 时展示）
                     .children(self.render_detail_unresolved_alerts(task, pal, cx))
                     // 1. 任务主体与强关联子步骤融合主卡（标题 + 紧贴其下的步骤拆解与「+ 添加步骤」）+ 快捷标记
@@ -682,7 +689,11 @@ impl TodoAppView {
                                             .py(px(7.0))
                                             .child(
                                                 Textarea::new(&self.detail_title_input)
-                                                    .appearance(false),
+                                                    .appearance(false)
+                                                    .xsmall()
+                                                    .text_size(fpx(TYPE_SUBHEAD))
+                                                    .line_height(lh_subhead_px())
+                                                    .font_weight(FontWeight::SEMIBOLD),
                                             ),
                                     )
                                     .child(div().px(px(11.0)).child(flat_divider(pal)))
@@ -857,10 +868,9 @@ impl TodoAppView {
                                     // 1c. 紧贴任务/已有步骤下方的「+ 添加步骤」无缝输入行
                                     .child(
                                         h_dir()
-                                            .min_h(px(36.0))
-                                            .px(px(11.0))
-                                            .py(px(3.0))
-                                            .gap(px(7.0))
+                                            .h(spx(36.0))
+                                            .px(spx(11.0))
+                                            .gap(spx(7.0))
                                             .items_center()
                                             .hover(|s| s.bg(pal.wash))
                                             .child(
@@ -869,9 +879,8 @@ impl TodoAppView {
                                                     .text_color(pal.accent_text),
                                             )
                                             .child(
-                                                div().flex_1().min_w_0().child(
-                                                    Input::new(&self.new_step_input)
-                                                        .appearance(false),
+                                                div().flex_1().min_w_0().h_full().child(
+                                                    t3k_input_bare(&self.new_step_input),
                                                 ),
                                             ),
                                     )
@@ -1595,6 +1604,7 @@ impl TodoAppView {
                     })
                     // 6. 人机协同「来龙去脉与记账本」时间线卡片
                     .child(self.render_detail_ledger_card(task, pal, cx)),
+                            ),
                 )
                 .child(
                     div().absolute().inset_0().child(
