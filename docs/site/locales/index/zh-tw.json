@@ -71,7 +71,9 @@
     "communityQrBtn": "掃碼入群",
     "communityDiscussions": "GitHub 討論區",
     "footerQqLink": "QQ 交流群 (1057244703)",
-    "qqModalHint": "開啟手機 QQ 掃碼入群，或點擊下方按鈕一鍵複製群號搜尋加入。"
+    "qqModalHint": "開啟手機 QQ 掃碼入群，或點擊下方按鈕一鍵複製群號搜尋加入。",
+    "communitySponsor": "贊助支持 (愛發電)",
+    "footerSponsorLink": "贊助支持 (愛發電)"
   },
   "filterCats": {
     "all": "全部 16 個模組（28 項工具）",

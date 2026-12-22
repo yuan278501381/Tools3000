@@ -62,7 +62,9 @@
     "kernelCompareBtn": "40회 전체 비교 보기 ->",
     "openCompareBtn": "28개 기능 비교 및 RAM 계산기 ->",
     "stat4Val": "16개 언어",
-    "replacesPrefix": "대체 가능: "
+    "replacesPrefix": "대체 가능: ",
+    "communitySponsor": "후원하기 (Afdian)",
+    "footerSponsorLink": "후원하기 (Afdian)"
   },
   "filterCats": {
     "all": "전체 16개 모듈 (28개 도구)",

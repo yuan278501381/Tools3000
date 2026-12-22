@@ -364,4 +364,5 @@ Tools3000 は以下のオープンソースプロジェクト・モデルコミ�
 - **開発・セキュリティ**：ビルド手順と SDK は **[開発者ガイド](../DEVELOPER.md)**、セキュリティポリシーは **[SECURITY.md](../../.github/SECURITY.md)**、変更履歴は **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)** をご覧ください。
 - **適正利用について**：テキスト編集・画像修復機能はドキュメント作成、翻訳、デモ用プライバシーマスキング等の正当な用途限定です。領収書・チャット履歴・公文書の改ざんや著作権表示の除去には使用しないでください（詳細は **[SECURITY.md](../../.github/SECURITY.md)**）。
 - **ライセンス**：**[GNU GPL v3.0](../../LICENSE)** の下で公開されています（[Windows / WebView2 リンク例外](../../LICENSE-EXCEPTION.md) 付き）。
+- **スポンサー・支援**：Tools3000 は 100% 無料・GPL-3.0 オープンソース・広告ゼロ・オフライン優先です。日々の作業に役立っている場合、**[Afdian](https://ifdian.net/a/tools3000)** からドメイン・インフラ・継続開発を任意で支援いただけます（クレジットカード・PayPal・Alipay・WeChat Pay 対応）。
 - **著作権**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

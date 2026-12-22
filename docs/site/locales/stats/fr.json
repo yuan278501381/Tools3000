@@ -222,5 +222,6 @@
   "copyCurlBtn": "Copier curl",
   "copyEndpointBtn": "Copier l'URL des stats",
   "copiedFeedback": "Copié",
-  "segOtherLabel": "Autres"
+  "segOtherLabel": "Autres",
+  "footerSponsorLink": "Soutenir (Afdian)"
 }

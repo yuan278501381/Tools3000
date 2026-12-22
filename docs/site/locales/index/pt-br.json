@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Comparativo completo de 40 execuções ->",
     "openCompareBtn": "Paridade dos 28 recursos e calculadora de RAM ->",
     "stat4Val": "16 idiomas",
-    "replacesPrefix": "Substitui: "
+    "replacesPrefix": "Substitui: ",
+    "communitySponsor": "Apoiar (Afdian)",
+    "footerSponsorLink": "Apoiar (Afdian)"
   },
   "filterCats": {
     "all": "Todos os 16 módulos (28 ferramentas)",

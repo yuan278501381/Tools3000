@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Tam 40 Çalıştırmalık Karşılaştırma ->",
     "openCompareBtn": "28 Özellik Eşdeğerliği ve RAM Hesaplayıcısı ->",
     "stat4Val": "16 Dil",
-    "replacesPrefix": "Yerini aldıkları: "
+    "replacesPrefix": "Yerini aldıkları: ",
+    "communitySponsor": "Destek Ol (Afdian)",
+    "footerSponsorLink": "Destek Ol (Afdian)"
   },
   "filterCats": {
     "all": "Tüm 16 Modül (28 Araç)",

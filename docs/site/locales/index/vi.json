@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Xem đầy đủ so sánh 40 lượt chạy ->",
     "openCompareBtn": "Đối chiếu 28 tính năng & Bộ tính RAM ->",
     "stat4Val": "16 ngôn ngữ",
-    "replacesPrefix": "Thay thế: "
+    "replacesPrefix": "Thay thế: ",
+    "communitySponsor": "Ủng hộ (Afdian)",
+    "footerSponsorLink": "Ủng hộ (Afdian)"
   },
   "filterCats": {
     "all": "Tất cả 16 mô-đun (28 công cụ)",

@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Confronto completo su 40 esecuzioni ->",
     "openCompareBtn": "Parità 28 funzioni e calcolatore RAM ->",
     "stat4Val": "16 lingue",
-    "replacesPrefix": "Sostituisce: "
+    "replacesPrefix": "Sostituisce: ",
+    "communitySponsor": "Sostieni (Afdian)",
+    "footerSponsorLink": "Sostieni (Afdian)"
   },
   "filterCats": {
     "all": "Tutti i 16 moduli (28 strumenti)",

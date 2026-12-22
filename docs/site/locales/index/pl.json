@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Pełne porównanie 40 pomiarów ->",
     "openCompareBtn": "Porównanie 28 funkcji i kalkulator RAM ->",
     "stat4Val": "16 języków",
-    "replacesPrefix": "Zastępuje: "
+    "replacesPrefix": "Zastępuje: ",
+    "communitySponsor": "Wesprzyj (Afdian)",
+    "footerSponsorLink": "Wesprzyj (Afdian)"
   },
   "filterCats": {
     "all": "Wszystkie 16 modułów (28 narzędzi)",

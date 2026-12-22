@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Полное сравнение из 40 прогонов ->",
     "openCompareBtn": "Таблица 28 функций и калькулятор ОЗУ ->",
     "stat4Val": "16 языков",
-    "replacesPrefix": "Заменяет: "
+    "replacesPrefix": "Заменяет: ",
+    "communitySponsor": "Поддержать (Afdian)",
+    "footerSponsorLink": "Поддержать (Afdian)"
   },
   "filterCats": {
     "all": "Все 16 модулей (28 утилит)",
