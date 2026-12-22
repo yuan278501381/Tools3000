@@ -133,14 +133,41 @@ struct ScrollFilmstripSnapshot {
     std::uint64_t revision = 0;     // 增量变更代际号
 };
 
+/// 纵向滚动中检测到的左右静态侧栏几何信息（支持离线单测）
+struct ScrollStaticHorizontalMargins {
+    int leftCols = 0;               // 左侧静态侧栏宽度（含紧贴正文边界的分隔线）
+    int rightCols = 0;              // 右侧静态侧栏宽度（含紧贴正文边界的分隔线）
+    int leftDividerCols = 0;        // 左侧栏紧贴正文边界需保留的分隔线列数 (0..2)
+    int rightDividerCols = 0;       // 右侧栏紧贴正文边界需保留的分隔线列数 (0..2)
+    bool leftHasStrongEvidence = false;  // 左侧具备独立底色或明确竖分隔线等强证据
+    bool rightHasStrongEvidence = false; // 右侧具备独立底色或明确竖分隔线等强证据
+    double dynamicMeanDiff = 0.0;   // 剔除静态侧栏后的动态主内容区前后帧差异均值
+};
+
+/// 迷你地图 / 胶片舱实时视口雷达快照（只读线程安全）
+struct ScrollViewportRadar {
+    int canvasWidth = 0;
+    int canvasHeight = 0;
+    int viewX = 0;                  // 当前视口在拼接画布中的归一化像素坐标 (0 <= viewX <= canvasWidth - viewWidth)
+    int viewY = 0;
+    int viewWidth = 0;
+    int viewHeight = 0;
+    bool valid = false;
+    bool extendedEdgeFlash = false; // 最近刚发生向上/向左等反向扩展
+};
+
 /// 相邻两帧滚动过渡分析结果
 struct ScrollFrameTransition {
     bool isUnchanged = false;       // 动态内容核心区静止（未滚动或已到底部）
     bool isBackwardScroll = false;  // 检测到反向向上回滚（手动回滚或触底弹性回弹）
-    bool matched = false;           // 多频带共识匹配成功
+    bool matched = false;           // 多频带共识正向匹配成功
     int scrollDelta = 0;            // 内容向上滚动的像素位移 (> 0)
+    int signedScrollDelta = 0;      // 有符号像素位移（正=内容上移/视口向下，负=内容下移/视口向上）
+    int topRevealRows = 0;          // 向上回滚揭示的新增顶部行数（单帧视角 >= 0）
     int stickyTopRows = 0;          // 顶部固定栏像素高度
     int stickyBottomRows = 0;       // 底部固定栏像素高度
+    int stickyLeftCols = 0;         // 左侧静态侧栏像素宽度
+    int stickyRightCols = 0;        // 右侧静态侧栏像素宽度
     int trimPrevBottomRows = 0;     // 拼接前需从上一分段尾部裁除的固定底栏行数
     int lowerStartRow = 0;          // 新帧参与拼接的起始行号 (offset)
     double confidence = 0.0;        // 共识置信度
@@ -193,8 +220,16 @@ public:
     /// 离线多帧拼接辅助接口（供算法测试与批处理复用，具备固定栏剥离与共识匹配能力）
     cv::Mat stitchFrames(const std::vector<cv::Mat>& frames, int overlapPercent = 20) const;
 
-    /// 分析相邻两帧的滚动位移与上下固定栏高度
+    /// 分析相邻两帧的滚动位移与上下左右固定栏尺寸（正向与反向均精确测距）
     ScrollFrameTransition analyzeFrameTransition(const cv::Mat& upper, const cv::Mat& lower) const;
+
+    /// 纯函数：检测纵向滚动场景下的左右静态侧栏（IDE/微信/飞书固定列表与固定滚动条），支持离线单测
+    static ScrollStaticHorizontalMargins detectStaticHorizontalMargins(
+        const cv::Mat& upper, const cv::Mat& lower,
+        int stickyTop = 0, int stickyBottom = 0);
+
+    /// 获取当前实时视口在整张拼接画布中的只读雷达快照（线程安全，供迷你地图/胶片舱渲染）
+    ScrollViewportRadar viewportRadar() const noexcept;
 
     /// 设置进度回调
     void setProgressCallback(ScrollProgressCallback cb) { m_progressCb = std::move(cb); }
@@ -283,20 +318,36 @@ private:
     void appendFrame(const cv::Mat& frame,
                      const ScrollFrameTransition* precomputed = nullptr,
                      int forceResyncStartRow = -1);
+    void handleBackwardVerticalFrame(const cv::Mat& frame, const ScrollFrameTransition& tr);
+    void prependFrame(const cv::Mat& frame, const ScrollFrameTransition& tr, int prependRows);
+    int firstSegmentRows() const;
     int lastSegmentRows() const;
+    void trimFirstSegmentTopRows(int trimRows, std::size_t rowBytes);
     void trimLastSegmentBottomRows(int trimRows, std::size_t rowBytes);
     void featherSpilledBoundary(const cv::Mat& fullCurrFrame, int currOffset, std::size_t rowBytes);
+    void featherSpilledTopBoundary(cv::Mat& newHeadSegment, const cv::Mat& fullCurrFrame,
+                                   int seamRowInFrame, std::size_t rowBytes);
     bool isDuplicateOfStitchedTail(const cv::Mat& newDynamic, int trimPrevRows) const;
     cv::Mat buildStitchedImage() const;
     cv::Mat buildRecentPreview(int maxRows) const;
     void deliverCompletion(const std::string& error = {});
     bool spillResidentSegments();
     bool appendSpilledSegment(const cv::Mat& segment);
+    bool prependSpilledSegment(const cv::Mat& segment);
     void appendFilmstripSegmentLocked(const cv::Mat& segment, int trimPrevRows, int totalRowsAfter);
+    void prependFilmstripSegmentLocked(const cv::Mat& segment, int trimTopRows, int totalRowsAfter);
+    void updateStaticSidebarsLocked(const cv::Mat& prevFrame, const cv::Mat& currFrame,
+                                    const ScrollFrameTransition& tr);
+    void applySidebarSuppressionToSegmentLocked(cv::Mat& segment, bool isPrepend, bool firstTransitionBlend);
+    void updateVerticalRadarLocked(bool extendedEdgeFlash);
+    void updatePanRadar(int canvasW, int canvasH, int viewX, int viewY, int viewW, int viewH,
+                        bool extendedEdgeFlash);
+    void resetViewportRadar();
     void clearStorage();
 
     static constexpr int kFilmstripMaxWidthPx = 420;
     static constexpr int kFilmstripMaxHeightPx = 6144;
+    static constexpr std::uint64_t kRadarEdgeFlashDurationMs = 650ULL;
 
     struct SpilledSegment {
         std::uint64_t offset = 0;
@@ -312,17 +363,47 @@ private:
     std::atomic<bool> m_resumeNudgeCursor{false};
     std::thread m_scrollThread;
     ScrollCaptureOptions m_options;
-    std::vector<cv::Mat> m_segments;
+    std::vector<cv::Mat> m_headSegments;         // 向上越顶前插分段（倒序存储：back() 为逻辑最顶段）
+    std::vector<cv::Mat> m_segments;             // 首帧及向下追加分段（正序存储：back() 为逻辑最底段）
     std::size_t m_segmentBytes = 0;
     std::size_t m_residentSegmentBytes = 0;
+    std::vector<SpilledSegment> m_spilledHeadSegments; // 磁盘溢出态顶部前插分段（倒序存储）
     std::vector<SpilledSegment> m_spilledSegments;
+    std::vector<bool> m_segmentWasPrepended;     // 每次新增段的方向记录（true=头插，false=尾追），供精准撤回
     std::filesystem::path m_spillPath;
     std::uint64_t m_spillWriteOffset = 0;
     std::atomic<int> m_segmentWidth{0};
     std::atomic<int> m_totalRows{0};
     int m_segmentType = -1;
+    int m_knownStickyTop = 0;
+    int m_knownStickyTopHits = 0;
     int m_knownStickyBottom = 0;
     int m_knownStickyBottomHits = 0;
+    // 纵向双向世界坐标追踪状态（以首帧顶边为 y = 0）
+    bool m_worldInitialized = false;
+    int m_worldMinY = 0;
+    int m_worldMaxY = 0;
+    int m_currentViewTopY = 0;
+    int m_currentViewHeight = 0;
+    // 纵向静态左右侧栏无痕抑制状态
+    int m_knownStickyLeftCols = 0;
+    int m_knownStickyLeftDivider = 0;
+    int m_knownStickyLeftHits = 0;
+    cv::Vec3b m_knownStickyLeftBg{0, 0, 0};
+    bool m_hasStickyLeftBg = false;
+    int m_knownStickyRightCols = 0;
+    int m_knownStickyRightDivider = 0;
+    int m_knownStickyRightHits = 0;
+    cv::Vec3b m_knownStickyRightBg{0, 0, 0};
+    bool m_hasStickyRightBg = false;
+    cv::Mat m_firstFrameTopRow;
+    cv::Mat m_firstFrameBottomRow;
+    bool m_firstDownwardSidebarBlended = false;
+    bool m_firstUpwardSidebarBlended = false;
+    // 实时迷你地图视口雷达状态（独立轻量互斥锁，UI 高频只读零阻塞）
+    mutable std::mutex m_radarMutex;
+    ScrollViewportRadar m_viewportRadar{};
+    std::uint64_t m_radarEdgeFlashUntilMs = 0;
     std::string m_terminalError;
     cv::Mat m_lastFrame;
     std::unique_ptr<ICaptureBackend> m_captureBackend;

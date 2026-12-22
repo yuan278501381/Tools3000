@@ -841,21 +841,25 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                 } else if (m_state->sliderPopup.type == SliderPopupType::TextFontSize ||
                            effectiveTool == MarkupTool::Text ||
                            effectiveTool == MarkupTool::TextReplace) {
-                    const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
+                    const float curDpi = resolveElementDpiScale(m_state->dpiScale);
                     if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
                         pushCoalescedElementUndo(*m_state, 450);
-                        const float newPhysSize = std::clamp(
-                            m_state->activeElement->fontSize + static_cast<float>(delta * 2),
-                            10.0f, 144.0f * curDpi);
-                        m_state->activeElement->fontSize = newPhysSize;
+                        const float elemDpi = resolveElementDpiScale(
+                            m_state->activeElement->dpiScale > 0.0f ? m_state->activeElement->dpiScale : curDpi);
+                        const float curLogical = resolveLogicalFontSizeFromPhysical(m_state->activeElement->fontSize, elemDpi);
+                        const float newLogical = std::clamp(std::round(curLogical) + static_cast<float>(delta * 2), 10.0f, 144.0f);
+                        m_state->activeElement->fontSize = resolvePhysicalFontSizeFromLogical(newLogical, elemDpi);
+                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
                         ensureActiveTextBoundsAfterEdit(*m_state->activeElement);
-                        const double logicalSize = std::clamp(static_cast<double>(newPhysSize / curDpi), 10.0, 144.0);
+                        const int logicalInt = static_cast<int>(std::lround(newLogical));
+                        m_state->currentStrokeWidth = logicalInt;
+                        m_state->familyText.strokeWidth = logicalInt;
                         tools3000::core::ConfigManager::instance().set<double>(
-                            "/capture/markup/text/fontSize", logicalSize);
+                            "/capture/markup/text/fontSize", static_cast<double>(logicalInt));
                         if (showWheelToast) {
                             showWheelFeedbackToast(
                                 (tools3000::core::trWCstrFor(zh, L"文字字号: ", L"Font Size: ")) +
-                                std::to_wstring(static_cast<int>(std::lround(logicalSize))) + L" px");
+                                std::to_wstring(logicalInt) + L" px");
                         }
                     } else if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::TextReplace) {
                         pushCoalescedElementUndo(*m_state, 450);
@@ -870,10 +874,14 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         }
                     } else {
                         const float curLogical = static_cast<float>(
-                            tools3000::core::ConfigManager::instance().get<double>("/capture/markup/text/fontSize", 18.0));
-                        const float newLogical = std::clamp(curLogical + static_cast<float>(delta * 2), 10.0f, 144.0f);
+                            tools3000::core::ConfigManager::instance().get<double>(
+                                "/capture/markup/text/fontSize", static_cast<double>(kDefaultTextLogicalFontSize)));
+                        const float newLogical = std::clamp(std::round(curLogical) + static_cast<float>(delta * 2), 10.0f, 144.0f);
+                        const int logicalInt = static_cast<int>(std::lround(newLogical));
+                        m_state->currentStrokeWidth = logicalInt;
+                        m_state->familyText.strokeWidth = logicalInt;
                         tools3000::core::ConfigManager::instance().set<double>(
-                            "/capture/markup/text/fontSize", static_cast<double>(newLogical));
+                            "/capture/markup/text/fontSize", static_cast<double>(logicalInt));
                     }
                 } else if (effectiveTool == MarkupTool::Eraser) {
                     const int step = (zDelta > 0) ? 2 : -2;

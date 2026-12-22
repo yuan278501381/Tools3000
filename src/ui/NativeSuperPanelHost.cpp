@@ -939,7 +939,7 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
             const std::wstring url = tools3000::core::buildWebSearchUrl(
                 tools3000::core::WinUtils::utf8ToWstring(res.output));
             if (!url.empty()) {
-                ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                (void)tools3000::core::WinUtils::openUrl(url);
             }
             return;
         }

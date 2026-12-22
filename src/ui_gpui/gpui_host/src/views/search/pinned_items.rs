@@ -783,6 +783,14 @@ impl SearchAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !try_acquire_pinned_launch_guard(
+            &mut self.last_pinned_launch_guard,
+            &item.id,
+            reveal_in_folder,
+            Instant::now(),
+        ) {
+            return;
+        }
         let result_type = if item.kind == "folder" {
             "file".to_string()
         } else {

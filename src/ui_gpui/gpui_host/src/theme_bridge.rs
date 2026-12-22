@@ -897,10 +897,37 @@ pub struct GpuiPalette {
     pub keycap_slot_hover_bg: Hsla,
 }
 
+/// 纯函数：裁决单个窗口当前是否允许依赖 Win11 DWM 半透材质（`Mica` / `MicaAlt` / `Acrylic`）。
+/// 正常窗口态与标准工作区最大化态保持原生硬件半透质感；一旦窗口通过任何路径进入真全屏或覆盖整块显示器物理边界
+/// （Win11 DWM 可能撤销 SystemBackdrop 暴露 DirectComposition `(0,0,0,0)` 纯黑底色），自动降级为同明暗不透明色板，
+/// 100% 杜绝浅色模式下露出 `#000000` 纯黑吞掉深灰文字。
+#[inline]
+pub const fn resolve_effective_translucent_for_window(
+    supports_win11_backdrop: bool,
+    fullscreen_or_full_monitor: bool,
+) -> bool {
+    supports_win11_backdrop && !fullscreen_or_full_monitor
+}
+
 impl GpuiPalette {
-    /// 读取进程当前激活材质并构建完整光学色板（零侵入兼容全部 5 窗既有调用点）
+    /// 读取进程当前激活材质并构建完整光学色板（零侵入兼容全部既有调用点）
     pub fn from_tokens(dark: bool, accent_id: &str) -> Self {
         Self::from_tokens_with_material(dark, accent_id, current_surface_material())
+    }
+
+    /// 面向主应用窗口的防黑底安全色板构建入口：
+    /// 正常态与标准工作区最大化态完整保留 5 档材质；若窗口覆盖整块显示器物理边界或进入真全屏，
+    /// 立即回退为同明暗不透明瓷纸/暖纸色板，彻底封死浅色黑底错觉。
+    pub fn from_tokens_with_fullscreen_guard(
+        dark: bool,
+        accent_id: &str,
+        fullscreen_or_full_monitor: bool,
+    ) -> Self {
+        let material = current_surface_material();
+        let supports_dwm = probe_backdrop_capabilities().supports_win11_backdrop;
+        let allow_translucent =
+            resolve_effective_translucent_for_window(supports_dwm, fullscreen_or_full_monitor);
+        Self::build_palette(dark, accent_id, material, allow_translucent)
     }
 
     /// 显式指定材质与主机能力构建色板（供材质预览卡与确定性单元测试复用）
@@ -2141,5 +2168,35 @@ mod tests {
             desired_gpui_background_appearance_for_capability(SurfaceMaterial::Mica, false),
             WindowBackgroundAppearance::Opaque
         );
+    }
+
+    #[test]
+    fn fullscreen_backdrop_safety_guard_prevents_black_void_across_all_materials_and_modes() {
+        assert!(resolve_effective_translucent_for_window(true, false));
+        assert!(!resolve_effective_translucent_for_window(true, true));
+        assert!(!resolve_effective_translucent_for_window(false, false));
+        assert!(!resolve_effective_translucent_for_window(false, true));
+
+        // 浅色/深色 × 全部 5 档材质在触发全屏边界安全保底 (fullscreen_or_full_monitor = true) 时：
+        // 1. 根底板、顶栏、侧边栏、状态栏必须 100% 不透明 (alpha == 1.0)，绝不透出 DirectComposition (0,0,0,0) 纯黑；
+        // 2. 浅色模式下底板亮度 (l > 0.85) 保持浅亮瓷纸/暖纸，深色模式下保持深邃暗底 (l < 0.15)，绝不串明暗！
+        for spec in MATERIAL_PRESETS {
+            let allow_fs = resolve_effective_translucent_for_window(true, true);
+            let light_fs = GpuiPalette::build_palette(false, "blue", spec.material, allow_fs);
+            assert!(!light_fs.translucent_active);
+            assert!((light_fs.window_bg.a - 1.0).abs() < 0.001, "light fullscreen window_bg must be opaque for {}", spec.id);
+            assert!((light_fs.titlebar_bg.a - 1.0).abs() < 0.001, "light fullscreen titlebar_bg must be opaque for {}", spec.id);
+            assert!((light_fs.sidebar_bg.a - 1.0).abs() < 0.001, "light fullscreen sidebar_bg must be opaque for {}", spec.id);
+            assert!((light_fs.status_bar_bg.a - 1.0).abs() < 0.001, "light fullscreen status_bar_bg must be opaque for {}", spec.id);
+            assert!(light_fs.window_bg.l > 0.85, "light fullscreen window_bg must remain bright for {}", spec.id);
+
+            let dark_fs = GpuiPalette::build_palette(true, "blue", spec.material, allow_fs);
+            assert!(!dark_fs.translucent_active);
+            assert!((dark_fs.window_bg.a - 1.0).abs() < 0.001, "dark fullscreen window_bg must be opaque for {}", spec.id);
+            assert!((dark_fs.titlebar_bg.a - 1.0).abs() < 0.001, "dark fullscreen titlebar_bg must be opaque for {}", spec.id);
+            assert!((dark_fs.sidebar_bg.a - 1.0).abs() < 0.001, "dark fullscreen sidebar_bg must be opaque for {}", spec.id);
+            assert!((dark_fs.status_bar_bg.a - 1.0).abs() < 0.001, "dark fullscreen status_bar_bg must be opaque for {}", spec.id);
+            assert!(dark_fs.window_bg.l < 0.15, "dark fullscreen window_bg must remain dark for {}", spec.id);
+        }
     }
 }

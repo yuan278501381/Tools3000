@@ -56,6 +56,8 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
         case ToolbarCommand::CycleBeautyBg: return tools3000::core::trWCstrFor(zh, L"切换美化外壳背景", L"Switch Beauty Shell Background");
         case ToolbarCommand::CycleBeautyPadding: return tools3000::core::trWCstrFor(zh, L"调节美化外壳边距", L"Adjust Beauty Shell Padding");
         case ToolbarCommand::CycleBeautyRadius: return tools3000::core::trWCstrFor(zh, L"调节美化外壳圆角", L"Adjust Beauty Shell Radius");
+        case ToolbarCommand::CycleBeautyTornEdges: return tools3000::core::trWCstrFor(zh, L"撕裂边缘", L"Torn Edge");
+        case ToolbarCommand::CycleBeautyMinimalStyle: return tools3000::core::trWCstrFor(zh, L"极简边影", L"Minimal Frame");
         case ToolbarCommand::CycleStrokeWidth:
             if (button.tool == MarkupTool::Text) return tools3000::core::trWCstrFor(zh, L"调节文本字号", L"Adjust Font Size");
             if (button.tool == MarkupTool::Mosaic) return tools3000::core::trWCstrFor(zh, L"调节马赛克粒度", L"Adjust Mosaic Size");

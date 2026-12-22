@@ -96,8 +96,37 @@ enum class ArrowStyle {
     DoubleEnded = 3,      // 双向对称箭头 (Double-ended Arrow)
     SweepFade = 4,        // 弧形渐隐扫掠箭头 (Quadratic Bezier Sweep-Fade Arrow，宽尾渐窄渐隐 + 单柄弧度)
     CubicRibbon = 5,      // S 形双柄丝带燕尾箭头 (Cubic Bezier Ribbon Swallowtail Arrow，双绿柄防自交丝带)
-    HollowTapered = 6     // PixPin 同款空心渐变锥形尖尾箭头 (6 顶点尖尾渐宽倒钩闭合描边，内部 100% 镂空透明)
+    HollowTapered = 6,    // PixPin 同款空心渐变锥形尖尾箭头 (6 顶点尖尾渐宽倒钩闭合描边，内部 100% 镂空透明)
+    SolidTapered = 7      // 实心渐变锥形尖尾箭头 (6 顶点尖尾渐宽倒钩轮廓，100% 实心填充 + 可选柔和投影与外描边)
 };
+
+/// 是否为锥形尖尾闭合轮廓箭头（空心锥形 / 实心锥形）
+inline constexpr bool isTaperedArrowStyle(ArrowStyle style) noexcept {
+    return style == ArrowStyle::HollowTapered || style == ArrowStyle::SolidTapered;
+}
+
+/// 截图标注逻辑/物理 DPI 换算单一事实源 (SSOT)：
+///   - UI 工具栏、滑块与 config.json 始终保存 DPI 无关的逻辑 DIP 值；
+///   - 画布渲染与命中测试按元素捕获时的 dpiScale 等比映射为物理像素，100% 屏为 1:1，150%/200% 屏等比饱满清晰。
+inline constexpr float kDefaultTextLogicalFontSize = 22.0f;
+
+inline float resolveElementDpiScale(float dpiScale) noexcept {
+    return std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+}
+
+inline float resolvePhysicalStrokeWidth(float logicalThickness, float dpiScale, float minPx = 1.0f) noexcept {
+    return (std::max)(minPx, logicalThickness * resolveElementDpiScale(dpiScale));
+}
+
+inline float resolveLogicalFontSizeFromPhysical(float physicalFontSize, float dpiScale) noexcept {
+    const float eff = resolveElementDpiScale(dpiScale);
+    return std::clamp(physicalFontSize / eff, 10.0f, 144.0f);
+}
+
+inline float resolvePhysicalFontSizeFromLogical(float logicalFontSize, float dpiScale) noexcept {
+    const float eff = resolveElementDpiScale(dpiScale);
+    return std::clamp(logicalFontSize, 10.0f, 144.0f) * eff;
+}
 
 /// 局部放大镜引出线样式（对标 Nature / CVPR / ISO 工程图谱四大经典范式）
 enum class MagnifierCalloutStyle {

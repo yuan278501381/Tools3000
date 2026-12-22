@@ -283,6 +283,28 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
+        // ── 5.4 实心渐变锥形尖尾箭头 (SolidTapered：与空心锥形共享 6 顶点尖尾渐宽倒钩轮廓，100% 实心饱满填充) ─
+        case CaptureIconId::ToolArrowSolidTapered: {
+            auto solidGeo = createPath({
+                p(2.6f, 12.0f),   // tail
+                p(14.2f, 9.6f),   // leftNeck
+                p(12.2f, 5.4f),   // leftWing (后掠倒钩)
+                p(21.4f, 12.0f),  // tip
+                p(12.2f, 18.6f),  // rightWing
+                p(14.2f, 14.4f)   // rightNeck
+            }, true);
+            if (solidGeo) {
+                rt->FillGeometry(solidGeo.Get(), brush);
+                rt->DrawGeometry(solidGeo.Get(), brush, stroke * 0.35f, roundStroke.Get());
+            } else {
+                drawPolyline({
+                    p(2.6f, 12.0f), p(14.2f, 9.6f), p(12.2f, 5.4f),
+                    p(21.4f, 12.0f), p(12.2f, 18.6f), p(14.2f, 14.4f)
+                }, true, stroke * 0.96f);
+            }
+            break;
+        }
+
         // ── 6. 现代绘图画笔 (流线型笔身 + 平滑 S 型贝塞尔墨迹) ─────────────────────
         case CaptureIconId::ToolPen: {
             drawPolyline({
@@ -870,49 +892,57 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 20. 实线样式 ───────────────────────────────────────────────────────────
+        // ── 20. 实线样式（严格几何居中、细腻匀称） ────────────────────────────────
         case CaptureIconId::PropSolidLine: {
-            float lx1 = rect.left + 4.5f * scale;
-            float lx2 = rect.right - 4.5f * scale;
-            rt->DrawLine(D2D1::Point2F(lx1, cy), D2D1::Point2F(lx2, cy), brush, stroke, roundStroke.Get());
+            const float availW = (std::max)(8.0f * scale, (rect.right - rect.left) - 10.0f * scale);
+            const float lineW = (std::min)(availW, 20.0f * scale);
+            const float lx1 = cx - lineW * 0.5f;
+            const float lx2 = cx + lineW * 0.5f;
+            rt->DrawLine(D2D1::Point2F(lx1, cy), D2D1::Point2F(lx2, cy), brush, (std::max)(1.45f * scale, stroke * 0.92f), roundStroke.Get());
             break;
         }
 
-        // ── 21. 长虚线样式 ─────────────────────────────────────────────────────────
+        // ── 21. 长虚线样式（三段黄金对称居中） ───────────────────────────────────
         case CaptureIconId::PropDashedLine: {
-            float lx1 = rect.left + 4.0f * scale;
-            float lx2 = rect.right - 4.0f * scale;
-            float seg = 4.8f * scale, sp = 2.8f * scale;
-            for (float sx = lx1; sx < lx2; sx += seg + sp) {
-                rt->DrawLine(D2D1::Point2F(sx, cy), D2D1::Point2F((std::min)(lx2, sx + seg), cy), brush, stroke, roundStroke.Get());
+            const float availW = (std::max)(10.0f * scale, (rect.right - rect.left) - 10.0f * scale);
+            const float lineW = (std::min)(availW, 20.0f * scale);
+            const float gap = lineW * 0.16f;
+            const float seg = (lineW - gap * 2.0f) / 3.0f;
+            const float x0 = cx - lineW * 0.5f;
+            const float lw = (std::max)(1.45f * scale, stroke * 0.92f);
+            for (int i = 0; i < 3; ++i) {
+                const float sx = x0 + static_cast<float>(i) * (seg + gap);
+                rt->DrawLine(D2D1::Point2F(sx, cy), D2D1::Point2F(sx + seg, cy), brush, lw, roundStroke.Get());
             }
             break;
         }
 
-        // ── 22. 点虚线样式 ─────────────────────────────────────────────────────────
+        // ── 22. 点虚线样式（五枚晶润圆点等距对称居中） ───────────────────────────
         case CaptureIconId::PropDottedLine: {
-            float lx1 = rect.left + 4.0f * scale;
-            float lx2 = rect.right - 4.0f * scale;
-            float seg = 1.6f * scale, sp = 2.6f * scale;
-            for (float sx = lx1; sx < lx2; sx += seg + sp) {
-                rt->DrawLine(D2D1::Point2F(sx, cy), D2D1::Point2F((std::min)(lx2, sx + seg), cy), brush, stroke, roundStroke.Get());
+            const float availW = (std::max)(10.0f * scale, (rect.right - rect.left) - 10.0f * scale);
+            const float span = (std::min)(availW, 18.0f * scale);
+            constexpr int kDots = 5;
+            const float step = span / static_cast<float>(kDots - 1);
+            const float x0 = cx - span * 0.5f;
+            const float dotR = (std::max)(1.05f * scale, stroke * 0.56f);
+            for (int i = 0; i < kDots; ++i) {
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x0 + static_cast<float>(i) * step, cy), dotR, dotR), brush);
             }
             break;
         }
 
-        // ── 23. 点划线样式 ─────────────────────────────────────────────────────────
+        // ── 23. 点划线样式（短划-圆点-短划严格镜像对称） ─────────────────────────
         case CaptureIconId::PropDashDotLine: {
-            float lx1 = rect.left + 4.0f * scale;
-            float lx2 = rect.right - 4.0f * scale;
-            float sx = lx1;
-            while (sx < lx2) {
-                rt->DrawLine(D2D1::Point2F(sx, cy), D2D1::Point2F((std::min)(lx2, sx + 4.8f * scale), cy), brush, stroke, roundStroke.Get());
-                sx += 7.2f * scale;
-                if (sx < lx2) {
-                    rt->DrawLine(D2D1::Point2F(sx, cy), D2D1::Point2F((std::min)(lx2, sx + 1.6f * scale), cy), brush, stroke, roundStroke.Get());
-                    sx += 3.8f * scale;
-                }
-            }
+            const float availW = (std::max)(10.0f * scale, (rect.right - rect.left) - 10.0f * scale);
+            const float lineW = (std::min)(availW, 20.0f * scale);
+            const float xL = cx - lineW * 0.5f;
+            const float xR = cx + lineW * 0.5f;
+            const float dashLen = lineW * 0.30f;
+            const float lw = (std::max)(1.45f * scale, stroke * 0.92f);
+            const float dotR = (std::max)(1.05f * scale, stroke * 0.56f);
+            rt->DrawLine(D2D1::Point2F(xL, cy), D2D1::Point2F(xL + dashLen, cy), brush, lw, roundStroke.Get());
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), dotR, dotR), brush);
+            rt->DrawLine(D2D1::Point2F(xR - dashLen, cy), D2D1::Point2F(xR, cy), brush, lw, roundStroke.Get());
             break;
         }
 
@@ -1683,18 +1713,22 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 47. 手绘宽舒波浪线型图标 (1.65 周期舒展马克笔波浪，告别 Word 锯齿) ──────
+        // ── 47. 平滑零锯齿双周期正弦波浪线型图标（严格居中对称，告别锯齿毛刺） ──────
         case CaptureIconId::PropWavyLine: {
+            const float availW = (std::max)(10.0f * scale, (rect.right - rect.left) - 10.0f * scale);
+            const float lineW = (std::min)(availW, 20.0f * scale);
+            const float x0 = cx - lineW * 0.5f;
+            const float amp = (std::min)(2.6f * scale, (rect.bottom - rect.top) * 0.16f);
+            constexpr int kSamples = 36;
             std::vector<D2D1_POINT_2F> wavePts;
-            wavePts.reserve(25);
-            for (int i = 0; i <= 24; ++i) {
-                const float t = static_cast<float>(i) / 24.0f;
-                const float x = 2.8f + t * 18.4f;
-                const float arch = -std::sin(t * 3.14159265f) * 0.55f;
-                const float y = 12.2f + arch + std::sin(t * 1.65f * 6.2831853f) * 2.85f;
-                wavePts.push_back(p(x, y));
+            wavePts.reserve(kSamples + 1);
+            for (int i = 0; i <= kSamples; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(kSamples);
+                const float x = x0 + t * lineW;
+                const float y = cy + std::sin(t * 2.0f * 6.2831853f) * amp;
+                wavePts.push_back(D2D1::Point2F(x, y));
             }
-            drawPolyline(wavePts, false, stroke * 1.24f, decBrush);
+            drawPolyline(wavePts, false, (std::max)(1.45f * scale, stroke * 0.94f), decBrush);
             break;
         }
 

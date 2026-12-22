@@ -466,7 +466,7 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
         size_t skippedPendingVolumes = 0;
         bool anyVolumeFailedRebuild = false;
         for (auto* parser : parsers) {
-            if (!parser) continue;
+            if (!parser || parser->isExternalFolderVolume()) continue;
             if (parser->lastEnumerateFailed()) {
                 anyVolumeFailedRebuild = true;
             }
@@ -1109,7 +1109,7 @@ bool DatabaseManager::saveDeltaSidecar(const std::vector<MftParser*>& parsers, u
     std::vector<MftParser*> activeParsers;
     activeParsers.reserve(parsers.size());
     for (auto* parser : parsers) {
-        if (!parser) continue;
+        if (!parser || parser->isExternalFolderVolume()) continue;
         if (parser->lastEnumerateFailed() || !parser->isInitialScanDone()) {
             continue;
         }
@@ -1380,7 +1380,8 @@ bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers,
                 MftParser* targetParser = nullptr;
                 if (volView.hasVolumeGuid) {
                     for (auto* parser : parsers) {
-                        if (parser && parser->hasVolumeGuidBytes() &&
+                        if (parser && !parser->isExternalFolderVolume() &&
+                            parser->hasVolumeGuidBytes() &&
                             parser->getVolumeGuidBytes() == volView.volumeGuidBytes) {
                             targetParser = parser;
                             break;
@@ -1389,7 +1390,8 @@ bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers,
                 }
                 if (!targetParser && drive != L'\0') {
                     for (auto* parser : parsers) {
-                        if (parser && toUpperDriveChar(parser->getDriveLetter()) == drive) {
+                        if (parser && !parser->isExternalFolderVolume() &&
+                            toUpperDriveChar(parser->getDriveLetter()) == drive) {
                             targetParser = parser;
                             break;
                         }

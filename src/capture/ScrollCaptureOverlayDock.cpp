@@ -128,10 +128,26 @@ void ScrollCaptureOverlay::resetDockStateForDirectionSwitch() {
     m_activeCropEdge.store(0, std::memory_order_release);
     m_dockDraggingScroll = false;
     m_dockDirty = true;
+    m_lastRenderedRadar = {};
 }
 
 void ScrollCaptureOverlay::syncFilmstripFromEngine() {
     m_dockOrientation = scrollModeToDockOrientation(ScrollCapture::instance().mode());
+
+    // 检测视口雷达位置或反向扩展脉冲变化：即便在画布内回看未产生新帧，也即时刷新迷你地图视口追踪框
+    const ScrollViewportRadar curRadar = ScrollCapture::instance().viewportRadar();
+    const bool radarChanged =
+        curRadar.valid != m_lastRenderedRadar.valid ||
+        curRadar.canvasWidth != m_lastRenderedRadar.canvasWidth ||
+        curRadar.canvasHeight != m_lastRenderedRadar.canvasHeight ||
+        curRadar.viewX != m_lastRenderedRadar.viewX ||
+        curRadar.viewY != m_lastRenderedRadar.viewY ||
+        curRadar.viewWidth != m_lastRenderedRadar.viewWidth ||
+        curRadar.viewHeight != m_lastRenderedRadar.viewHeight ||
+        curRadar.extendedEdgeFlash != m_lastRenderedRadar.extendedEdgeFlash;
+    if (radarChanged) {
+        m_dockDirty = true;
+    }
 
     ScrollFilmstripSnapshot snap{};
     if (!ScrollCapture::instance().copyFilmstripSnapshot(snap, m_dockFilmstripRevision)) {
@@ -166,6 +182,17 @@ void ScrollCaptureOverlay::syncFilmstripFromEngine() {
         m_dockCropLeftCol = 0;
         m_dockCropRightCol = m_dockFullImgW;
     } else {
+        // 同步引擎顶部前插平移后的原位裁切点，确保用户裁切线稳固锚定在原内容行
+        if (m_dockDraggingHandle == 0) {
+            const ScrollCropRect engineCrop = ScrollCapture::instance().pendingCropRect();
+            if (engineCrop.topRow > 0 || engineCrop.bottomRow > 0 ||
+                engineCrop.leftCol > 0 || engineCrop.rightCol > 0) {
+                m_dockCropTopRow = engineCrop.topRow;
+                if (engineCrop.bottomRow > 0) m_dockCropBottomRow = engineCrop.bottomRow;
+                m_dockCropLeftCol = engineCrop.leftCol;
+                if (engineCrop.rightCol > 0) m_dockCropRightCol = engineCrop.rightCol;
+            }
+        }
         if (m_dockCropBottomRow >= prevFullH && prevFullH > 0) {
             m_dockCropBottomRow = m_dockFullImgH;
         }
@@ -292,12 +319,40 @@ void ScrollCaptureOverlay::renderDock(bool forceRedraw) {
     const int effRight = (m_dockCropRightCol > 0 && m_dockCropRightCol <= fullW) ? m_dockCropRightCol : fullW;
     const bool canUndo = ScrollCapture::instance().canUndoLastSegment();
 
+    const ScrollViewportRadar radar = ScrollCapture::instance().viewportRadar();
+    m_lastRenderedRadar = radar;
+
     const auto prelim = computeScrollDockLayout(
         w, h, fullW, fullH, m_dockCropTopRow, effBottom, m_dockScrollOffsetPx, m_dockCropModified, s,
         canUndo, m_dockCropLeftCol, effRight, m_dockScrollOffsetXPx, m_dockOrientation);
     if (m_dockAutoFollowBottom && m_dockDraggingHandle == 0 && !m_dockDraggingScroll) {
-        m_dockScrollOffsetPx = prelim.maxScrollPx;
-        m_dockScrollOffsetXPx = prelim.maxScrollXPx;
+        // 自动跟随策略：常规贴底/贴右；若用户正向上或向左回头补帧，自动揭示当前视口雷达所在区
+        if (radar.valid && radar.canvasHeight > radar.viewHeight + 2 && prelim.maxScrollPx > 1.0f) {
+            const int radarCenterY = radar.viewY + radar.viewHeight / 2;
+            if (radar.viewY <= 8) {
+                m_dockScrollOffsetPx = 0.0f;
+            } else if (radar.viewY + radar.viewHeight >= radar.canvasHeight - 8) {
+                m_dockScrollOffsetPx = prelim.maxScrollPx;
+            } else {
+                m_dockScrollOffsetPx = computeDockScrollToRevealRow(
+                    radarCenterY, radar.canvasHeight, prelim, false, false);
+            }
+        } else {
+            m_dockScrollOffsetPx = prelim.maxScrollPx;
+        }
+        if (radar.valid && radar.canvasWidth > radar.viewWidth + 2 && prelim.maxScrollXPx > 1.0f) {
+            const int radarCenterX = radar.viewX + radar.viewWidth / 2;
+            if (radar.viewX <= 8) {
+                m_dockScrollOffsetXPx = 0.0f;
+            } else if (radar.viewX + radar.viewWidth >= radar.canvasWidth - 8) {
+                m_dockScrollOffsetXPx = prelim.maxScrollXPx;
+            } else {
+                m_dockScrollOffsetXPx = computeDockScrollToRevealCol(
+                    radarCenterX, radar.canvasWidth, prelim, false, false);
+            }
+        } else {
+            m_dockScrollOffsetXPx = prelim.maxScrollXPx;
+        }
     } else {
         m_dockScrollOffsetPx = prelim.clampedScrollPx;
         m_dockScrollOffsetXPx = prelim.clampedScrollXPx;
@@ -396,6 +451,49 @@ void ScrollCaptureOverlay::renderDock(bool forceRedraw) {
     }
     if (layout.enableHorizontalCrop && layout.rightCropLineX < layout.imageContentRect.right - 0.5f) {
         drawCroppedScrim({layout.rightCropLineX, keptTopY, layout.imageContentRect.right, keptBotY});
+    }
+
+    // 实时视口雷达框（Live Viewport Radar）：在迷你地图上精准标注当前屏幕视口位置与反向扩展脉冲
+    const bool canvasLargerThanViewport =
+        radar.valid && (radar.canvasWidth > radar.viewWidth + 2 || radar.canvasHeight > radar.viewHeight + 2);
+    if (canvasLargerThanViewport || (radar.valid && radar.extendedEdgeFlash)) {
+        const ScrollRadarOverlayRect radarOv = computeDockViewportRadarRect(layout, radar);
+        if (radarOv.visible) {
+            const D2D1_RECT_F& rr = radarOv.rect;
+            const float rw = rr.right - rr.left;
+            const float rh = rr.bottom - rr.top;
+            ID2D1Brush* fillBr = radarOv.extendedEdgeFlash
+                ? m_dockRadarFlashFillBrush.Get()
+                : m_dockRadarFillBrush.Get();
+            ID2D1Brush* strokeBr = radarOv.extendedEdgeFlash
+                ? m_dockRadarFlashStrokeBrush.Get()
+                : m_dockRadarStrokeBrush.Get();
+            if (!strokeBr) strokeBr = m_dockAccentBrush.Get();
+
+            if (fillBr) {
+                m_dockRenderTarget->FillRectangle(rr, fillBr);
+            }
+            if (strokeBr) {
+                const float fineStroke = (radarOv.extendedEdgeFlash ? 1.35f : 1.05f) * s;
+                m_dockRenderTarget->DrawRectangle(rr, strokeBr, fineStroke);
+
+                // 四角 L 型微晶角标（精密仪器取景视觉锚点，零遮挡）
+                const float arm = (std::min)({7.5f * s, rw * 0.28f, rh * 0.28f});
+                if (arm >= 2.0f) {
+                    const float cornerStroke = 2.0f * s;
+                    auto drawRadarCorner = [&](float cx, float cy, float dx, float dy) {
+                        m_dockRenderTarget->DrawLine({cx, cy}, {cx + dx * arm, cy},
+                                                     strokeBr, cornerStroke, m_roundStrokeStyle.Get());
+                        m_dockRenderTarget->DrawLine({cx, cy}, {cx, cy + dy * arm},
+                                                     strokeBr, cornerStroke, m_roundStrokeStyle.Get());
+                    };
+                    drawRadarCorner(rr.left, rr.top, +1.0f, +1.0f);
+                    drawRadarCorner(rr.right, rr.top, -1.0f, +1.0f);
+                    drawRadarCorner(rr.left, rr.bottom, +1.0f, -1.0f);
+                    drawRadarCorner(rr.right, rr.bottom, -1.0f, -1.0f);
+                }
+            }
+        }
     }
 
     // 精工低矮外凸裁切柄 + 1px 细裁切线 + 主题自适应磨砂角标（0px 时绝不显示角标！）

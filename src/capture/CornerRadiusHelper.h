@@ -133,11 +133,11 @@ public:
     /// 获取或生成高分屏感知、黄金比例 (22 DIP 统一视觉跨度) 的圆角调节专用硬件光标
     static HCURSOR getLiveCursor(int cornerIndex, float dpiScale = 1.0f, bool isDragging = false);
 
-    /// 获取或生成高分屏与辅助功能指针大小自适应的 4 轴矢量双向缩放硬件光标
-    /// @param axisMode 0=NWSE (↖↘), 1=NESW (↗↙), 2=WE (↔), 3=NS (↕)
+    /// 获取或生成高分屏与辅助功能指针大小自适应的 4 轴实心锐利几何矢量双向缩放硬件光标（Figma / macOS 风格）
+    /// @param axisMode 0=NWSE, 1=NESW, 2=WE, 3=NS
     static HCURSOR getResizeCursor(int axisMode, float dpiScale = 1.0f);
 
-    /// 获取或生成高分屏自适应的 270 度循环弧线矢量旋转硬件光标（悬停深曜岩 / 拖拽紫晶微光）
+    /// 获取或生成高分屏自适应的实心锐利弧形双向旋转硬件光标（悬停深曜石黑 / 拖拽湛蓝微光）
     static HCURSOR getRotateCursor(float dpiScale = 1.0f, bool isDragging = false);
 };
 

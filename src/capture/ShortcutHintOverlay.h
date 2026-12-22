@@ -8,8 +8,10 @@
 #include "core/accessibility/OverlayUiaProvider.h"
 
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace tools3000::capture {
@@ -32,6 +34,17 @@ struct ShortcutHintItem {
     std::wstring label;
 };
 
+/// 快捷键 HUD 几何避让障碍物优先级分层（方案 H1）
+enum class ShortcutAvoidPriority : std::uint8_t {
+    Soft = 0, // 截图选区本体等软避让区（尽量不盖，但必要时可让步；支持全屏四角覆盖豁免）
+    Hard = 1, // 活跃交互浮层（stylePopover / sliderPopup / dropdownMenu / openSubmenu / sizeMenu / toolbarCustomizer / historyRecall / firstRunGuide / qrResultPopup / 主副侧工具栏 / 录屏底座 / 取色放大镜 / 光标缓冲），绝对优先避让且永不全局豁免
+};
+
+struct ShortcutAvoidObstacle {
+    RECT rect{};
+    ShortcutAvoidPriority priority = ShortcutAvoidPriority::Hard;
+};
+
 /// Click-through contextual shortcut HUD anchored to the lower-left of the
 /// active monitor. Defaults to a razor-thin Obsidian Ink single-row capsule
 /// (compact mode) with on-demand '?' expansion to the full cheat-sheet matrix,
@@ -40,13 +53,25 @@ class ShortcutHintOverlay {
 public:
     static constexpr BYTE kOpaqueLayeredAlpha = 255;
     static constexpr BYTE kGhostLayeredAlpha = 30;
+    static constexpr BYTE kHiddenLayeredAlpha = 0;
     static constexpr float kCursorFadeBufferDip = 24.0f;
 
     static ShortcutHintOverlay& instance();
 
     void show(ShortcutHintContext context, POINT anchor = {LONG_MIN, LONG_MIN},
               const std::vector<RECT>& avoidRects = {});
+    template <typename Obstacles = std::vector<ShortcutAvoidObstacle>,
+              std::enable_if_t<std::is_same_v<Obstacles, std::vector<ShortcutAvoidObstacle>>, int> = 0>
+    void show(ShortcutHintContext context, POINT anchor, const Obstacles& obstacles) {
+        showObstacles(context, anchor, obstacles);
+    }
+
     void updateAvoidance(const std::vector<RECT>& avoidRects);
+    template <typename Obstacles = std::vector<ShortcutAvoidObstacle>,
+              std::enable_if_t<std::is_same_v<Obstacles, std::vector<ShortcutAvoidObstacle>>, int> = 0>
+    void updateAvoidance(const Obstacles& obstacles) {
+        updateAvoidanceObstacles(obstacles);
+    }
     void setExpanded(bool expanded);
     void refreshBindings();
     void toggleExpanded();
@@ -74,6 +99,14 @@ public:
     static POINT computeOptimalPosition(int width, int height, const RECT& workArea, float scale,
                                         const std::vector<RECT>& avoidRects);
 
+    /// 计算分级障碍物下的最佳布局点位（硬冲突绝对压倒软冲突，Hard 障碍物永不全局豁免）
+    template <typename Obstacles = std::vector<ShortcutAvoidObstacle>,
+              std::enable_if_t<std::is_same_v<Obstacles, std::vector<ShortcutAvoidObstacle>>, int> = 0>
+    static POINT computeOptimalPosition(int width, int height, const RECT& workArea, float scale,
+                                        const Obstacles& obstacles) {
+        return computeOptimalPositionObstacles(width, height, workArea, scale, obstacles);
+    }
+
     /// 判断避让矩形是否覆盖工作区全部 4 个角落（如全屏截图、最大化窗口选区或全屏录屏区，SSOT）
     static bool isGlobalCoverageObstacle(const RECT& avoid, const RECT& workArea,
                                          int width, int height, float scale) noexcept;
@@ -92,6 +125,32 @@ public:
                                    POINT cursorPos,
                                    bool hasCursor,
                                    float scale) noexcept;
+
+    /// 分级障碍物目标透明度计算：
+    /// 1. 与任意 Hard 活跃交互浮层实际相交 -> 返回 0 (kHiddenLayeredAlpha) 彻底零灰雾淡出；
+    /// 2. 无 Hard 撞车但鼠标进入 24px 近场缓冲带 -> 返回 kGhostLayeredAlpha (30)；
+    /// 3. 无 Hard 撞车且光标远离，与非全局 Soft 局部选区相交 -> 返回 kGhostLayeredAlpha (30)；
+    /// 4. 全屏/覆盖四角 Soft 选区或无重叠 -> 保持 kOpaqueLayeredAlpha (255)。
+    template <typename Obstacles = std::vector<ShortcutAvoidObstacle>,
+              std::enable_if_t<std::is_same_v<Obstacles, std::vector<ShortcutAvoidObstacle>>, int> = 0>
+    static BYTE computeTargetAlpha(const RECT& hudBounds,
+                                   const RECT& workArea,
+                                   const Obstacles& obstacles,
+                                   POINT cursorPos,
+                                   bool hasCursor,
+                                   float scale) noexcept {
+        return computeTargetAlphaObstacles(hudBounds, workArea, obstacles, cursorPos, hasCursor, scale);
+    }
+
+    template <typename Obstacles = std::vector<ShortcutAvoidObstacle>,
+              std::enable_if_t<std::is_same_v<Obstacles, std::vector<ShortcutAvoidObstacle>>, int> = 0>
+    static BYTE computeTargetAlpha(const RECT& hudBounds,
+                                   const Obstacles& obstacles,
+                                   POINT cursorPos,
+                                   bool hasCursor,
+                                   float scale) noexcept {
+        return computeTargetAlphaObstacles(hudBounds, RECT{0, 0, 0, 0}, obstacles, cursorPos, hasCursor, scale);
+    }
 
 private:
     struct PositionedItem {
@@ -122,8 +181,19 @@ private:
                         int workWidth, float scale, int& width, int& height);
     void render(int retryDepth = 0);
     void discardResources();
-    std::vector<RECT> effectiveAvoidRects() const;
-    std::vector<RECT> rawAvoidRectsSnapshot() const;
+    void showObstacles(ShortcutHintContext context, POINT anchor,
+                       const std::vector<ShortcutAvoidObstacle>& obstacles);
+    void updateAvoidanceObstacles(const std::vector<ShortcutAvoidObstacle>& obstacles);
+    static POINT computeOptimalPositionObstacles(int width, int height, const RECT& workArea, float scale,
+                                                 const std::vector<ShortcutAvoidObstacle>& obstacles);
+    static BYTE computeTargetAlphaObstacles(const RECT& hudBounds,
+                                            const RECT& workArea,
+                                            const std::vector<ShortcutAvoidObstacle>& obstacles,
+                                            POINT cursorPos,
+                                            bool hasCursor,
+                                            float scale) noexcept;
+    std::vector<ShortcutAvoidObstacle> effectiveAvoidObstacles() const;
+    std::vector<ShortcutAvoidObstacle> rawAvoidObstaclesSnapshot() const;
     void syncPosition();
     void updateProximityFadeTarget(bool allowAnimate);
     void applyLayeredPositionAndAlpha(int x, int y, BYTE alpha);
@@ -152,7 +222,7 @@ private:
     std::atomic<bool> m_animating{false};
     ULONGLONG m_lastAnimTick = 0;
     mutable std::mutex m_avoidMutex;
-    std::vector<RECT> m_avoidRects;
+    std::vector<ShortcutAvoidObstacle> m_avoidObstacles;
     POINT m_initialCursorPos{LONG_MIN, LONG_MIN};
     POINT m_trackedCursorPos{LONG_MIN, LONG_MIN};
     bool m_hasTrackedCursor = false;

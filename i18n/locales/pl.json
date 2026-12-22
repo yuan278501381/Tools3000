@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Zaufany lokalny skrypt Lua (glowna przestrzen nazw t3k.*, np. t3k.toast(...); zgodnosc z easy.* / tools3000.*)",
       "placeholder": "-- Przyklad skryptu Lua dla naroznika (zgodny z easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Edycja:",
+    "stageSelectedLegend": "Wybrano",
+    "stageConfiguredLegend": "Skonfigurowano",
+    "stageSharedSeamLegend": "Wspólna krawędź",
+    "stageSharedAllMonitors": "Wspólne (wszystkie monitory)",
+    "stageUnboundClickTip": "Nieprzypisane · kliknij, aby ustawić",
+    "stageSharedSeamBypassed": "Na styku monitorów (pominięto)"
   },
   "gestureEditor": {
     "titleEdit": "Edytuj gest",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Zarządzaj kolumnami i kolejnością…",
       "autoFitAllMenu": "Automatycznie dopasuj wszystkie kolumny",
       "resetDefaultColsMenu": "Przywróć domyślne 7 kolumn i kolejność"
-    }
+    },
+    "nasDriveBadge": "Dysk sieciowy",
+    "nasOnlineBadge": "Online",
+    "nasOfflineBadge": "Offline",
+    "nasSyncNow": "Synchronizuj teraz",
+    "nasEnableIndex": "Włącz indeks",
+    "nasCardTitle": "Ścieżki sieciowe (UNC / NAS) i własne foldery",
+    "nasCardDesc": "Obsługuje udziały Synology / QNAP / fnOS / Samba (\\\\server\\share), dyski sieciowe i własne foldery",
+    "nasSyncAllNow": "Synchronizuj wszystko",
+    "nasAddIndex": "Dodaj indeks",
+    "nasStatusWatching": "Monitorowanie",
+    "nasStatusScanning": "Skanowanie...",
+    "nasStatusLoadingCache": "Wczytywanie pamięci...",
+    "nasStatusOfflineCached": "Offline · pamięć dostępna",
+    "nasStatusOfflineWaiting": "Offline · oczekiwanie",
+    "nasNotSyncedYet": "Jeszcze nie zsynchronizowano",
+    "nasScheduleManual": "Tylko ręcznie",
+    "nasSchedule1h": "Co 1 godz.",
+    "nasSchedule6h": "Co 6 godz.",
+    "nasSchedule24h": "Co 24 godz.",
+    "nasScheduleCustomMins": "Co {{mins}} min",
+    "nasFooterNote": "Bezpieczne skanowanie w sesji użytkownika z pamięcią offline; rozłączenie nie usuwa indeksu, a ponowne połączenie wznawia go automatycznie.",
+    "nasEmptyHint": "Nie dodano jeszcze ścieżek sieciowych ani folderów. Zaznacz dysk powyżej, wpisz \\\\NAS\\Share lub przeglądaj.",
+    "nasInputPlaceholder": "Wpisz ścieżkę UNC (np. \\\\192.168.1.10\\Media) lub ścieżkę folderu...",
+    "nasScanningCount": "Skanowanie · {{count}} elem.",
+    "nasWatchingCount": "Monitorowanie · {{count}} elem.",
+    "nasOfflineCachedCount": "Offline · pamięć ({{count}})",
+    "nasSyncedAt": "Zsynchronizowano {{time}}",
+    "nasRemoveFolderTooltip": "Usuń indeksowany folder"
   },
   "searchPage": {
     "tabSettings": "Ustawienia i skróty",

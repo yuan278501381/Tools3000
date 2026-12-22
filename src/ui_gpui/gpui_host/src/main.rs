@@ -819,6 +819,10 @@ fn open_or_focus_settings(
             guard.settings = Some(pair);
             drop(guard);
 
+            let _ = window_shell::register_main_window_hwnd_by_title(
+                handle.window_id(),
+                TITLE_SETTINGS,
+            );
             // 隐藏态精准落位 + 首帧同步揭幕，杜绝居中闪现再跳位及浅色亚克力灰白惨雾
             let (_restored, want_max) =
                 restore_settings_window_placement_and_check_maximized(TITLE_SETTINGS);
@@ -1002,6 +1006,10 @@ fn open_or_focus_search(
             }
         };
         if let Some((handle, view)) = pair_opt {
+            let _ = window_shell::register_main_window_hwnd_by_title(
+                handle.window_id(),
+                TITLE_SEARCH,
+            );
             // 读取建窗完成瞬间的权威逻辑态与最新 epoch（完美支持冷启期间 1/2/3 次连续翻转：
             // 偶数次 -> desired_visible=false 立即静默隐藏；奇数次 -> 以最新 reveal_epoch 进入首帧揭幕校验）
             let (want_visible_now, reveal_epoch) = gate_for_task
@@ -1180,6 +1188,10 @@ fn open_or_focus_quicklook(
             let handle = pair.0;
             guard.quicklook = Some(pair);
             drop(guard);
+            let _ = window_shell::register_main_window_hwnd_by_title(
+                handle.window_id(),
+                QUICKLOOK_WINDOW_TITLE,
+            );
             reveal_and_focus_own_window(QUICKLOOK_WINDOW_TITLE);
             if window_shell::sync_color_profile_for_window_title(QUICKLOOK_WINDOW_TITLE) {
                 let _ = cx.update(|cx| {
@@ -1305,6 +1317,10 @@ fn open_or_focus_translator(
             guard.translator = Some(pair);
             drop(guard);
 
+            let _ = window_shell::register_main_window_hwnd_by_title(
+                handle.window_id(),
+                TRANSLATOR_WINDOW_TITLE,
+            );
             let (_restored, want_max) =
                 restore_translator_window_placement_and_check_maximized(TRANSLATOR_WINDOW_TITLE);
             window_placement::reveal_remembered_window_after_first_frame(
@@ -1421,6 +1437,10 @@ fn open_or_focus_todo(
             let (handle, view) = pair.clone();
             guard.todo = Some(pair);
             drop(guard);
+            let _ = window_shell::register_main_window_hwnd_by_title(
+                handle.window_id(),
+                TITLE_TODO,
+            );
             reveal_and_focus_own_window(TITLE_TODO);
             sync_own_window_backdrop_by_title_force(
                 TITLE_TODO,
@@ -2022,6 +2042,7 @@ fn main() {
                     if is_translator {
                         save_translator_window_placement(TRANSLATOR_WINDOW_TITLE);
                     }
+                    window_shell::unregister_main_window_hwnd(closed_id);
                     wins_closed.borrow_mut().clear_closed(closed_id);
                 })
                 .detach();

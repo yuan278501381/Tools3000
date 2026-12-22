@@ -306,13 +306,190 @@ struct VolumeDescriptor {
     return {};
 }
 
-/// 将规范化挂载根拆分为有序目录段（供 MftParserQuery 折叠 rootClauseMask）：
-///   "C:\" -> ["C"]
+/// 判断原始路径是否为 UNC 网络路径（支持 \\server\share、//server/share、\\?\UNC\server\share）
+[[nodiscard]] inline bool isUncPath(std::wstring_view raw) noexcept {
+    while (!raw.empty() && std::iswspace(raw.front())) raw.remove_prefix(1);
+    while (!raw.empty() && std::iswspace(raw.back())) raw.remove_suffix(1);
+    if (raw.size() >= 8 &&
+        (raw.starts_with(L"\\\\?\\UNC\\") || raw.starts_with(L"\\\\?\\unc\\") ||
+         raw.starts_with(L"\\\\.\\UNC\\") || raw.starts_with(L"\\\\.\\unc\\"))) {
+        return true;
+    }
+    if (raw.size() >= 3 &&
+        ((raw[0] == L'\\' && raw[1] == L'\\') || (raw[0] == L'/' && raw[1] == L'/'))) {
+        const wchar_t third = raw[2];
+        return third != L'?' && third != L'.' && third != L'\\' && third != L'/';
+    }
+    return false;
+}
+
+/// 判断规范化后的根路径是否为 UNC 根路径（形如 "\\server\share\..."）
+[[nodiscard]] inline bool isUncNormalizedRoot(std::wstring_view normalizedRoot) noexcept {
+    return normalizedRoot.size() >= 5 &&
+           normalizedRoot[0] == L'\\' &&
+           normalizedRoot[1] == L'\\' &&
+           normalizedRoot[2] != L'\\' &&
+           normalizedRoot[2] != L'?' &&
+           normalizedRoot[2] != L'.';
+}
+
+/// 统一规范化网络盘/UNC/自定义目录索引根路径（始终以单个 '\' 结尾）：
+///   - "z:" / "Z:\" / "\\?\Z:\"        -> "Z:\"
+///   - "D:/Work/Proj"                  -> "D:\Work\Proj\"
+///   - "\\192.168.1.10\Media"          -> "\\192.168.1.10\Media\"
+///   - "//nas/share/sub/"              -> "\\nas\share\sub\"
+///   - "\\?\UNC\nas\share\sub"         -> "\\nas\share\sub\"
+/// 拒绝相对路径、裸服务器名（无共享名）、包含 "."/".." 遍历段或非法路径。
+[[nodiscard]] inline std::wstring normalizeFolderRoot(std::wstring_view raw) {
+    while (!raw.empty() && std::iswspace(raw.front())) raw.remove_prefix(1);
+    while (!raw.empty() && std::iswspace(raw.back())) raw.remove_suffix(1);
+    if (raw.empty()) return {};
+
+    // 1. UNC 网络路径分支
+    if (isUncPath(raw)) {
+        std::wstring_view body = raw;
+        if (body.size() >= 8 &&
+            (_wcsnicmp(body.data(), L"\\\\?\\UNC\\", 8) == 0 ||
+             _wcsnicmp(body.data(), L"\\\\.\\UNC\\", 8) == 0)) {
+            body.remove_prefix(8);
+        } else {
+            body.remove_prefix(2);
+        }
+
+        std::vector<std::wstring> parts;
+        std::wstring cur;
+        for (wchar_t ch : body) {
+            if (ch == L'/' || ch == L'\\') {
+                if (!cur.empty()) {
+                    if (cur == L"." || cur == L"..") return {};
+                    parts.push_back(std::move(cur));
+                    cur.clear();
+                }
+            } else {
+                cur.push_back(ch);
+            }
+        }
+        if (!cur.empty()) {
+            if (cur == L"." || cur == L"..") return {};
+            parts.push_back(std::move(cur));
+        }
+        // UNC 必须至少包含 <server> 和 <share> 两段
+        if (parts.size() < 2) return {};
+
+        std::wstring out = L"\\\\";
+        for (const auto& seg : parts) {
+            out.append(seg);
+            out.push_back(L'\\');
+        }
+        return out;
+    }
+
+    // 2. 本地盘符或映射网络盘符分支（复用 normalizeMountRoot 并校验无 '.'/'..' 遍历段）
+    const std::wstring norm = normalizeMountRoot(raw);
+    if (norm.empty()) return {};
+    size_t pos = 3;
+    while (pos < norm.size()) {
+        const size_t slash = norm.find(L'\\', pos);
+        const size_t end = (slash == std::wstring::npos) ? norm.size() : slash;
+        const std::wstring_view seg(norm.data() + pos, end - pos);
+        if (seg == L"." || seg == L"..") return {};
+        if (slash == std::wstring::npos) break;
+        pos = slash + 1;
+    }
+    return norm;
+}
+
+/// 格式化文件夹根路径供 UI 与外部卷键使用：
+///   - "Z:\" -> "Z:\"
+///   - "D:\Work\" -> "D:\Work"
+///   - "\\nas\media\" -> "\\nas\media"
+///   - "\\nas\media\sub\" -> "\\nas\media\sub"
+[[nodiscard]] inline std::wstring formatFolderDisplayPath(std::wstring_view normalizedRoot) {
+    if (normalizedRoot.empty()) return {};
+    if (isDriveLetterRoot(normalizedRoot)) {
+        return std::wstring(normalizedRoot);
+    }
+    std::wstring s(normalizedRoot);
+    while (s.size() > 2 && s.back() == L'\\') {
+        s.pop_back();
+    }
+    return s;
+}
+
+/// 从规范化 UNC 路径提取主机名与共享名（如 "\\192.168.1.10\Media\Sub\" -> server="192.168.1.10", share="Media"）
+[[nodiscard]] inline bool extractUncServerAndShare(
+    std::wstring_view normalizedRoot,
+    std::wstring& outServer,
+    std::wstring& outShare) {
+    outServer.clear();
+    outShare.clear();
+    if (!isUncNormalizedRoot(normalizedRoot)) return false;
+    const size_t firstSlash = normalizedRoot.find(L'\\', 2);
+    if (firstSlash == std::wstring_view::npos || firstSlash <= 2) return false;
+    const size_t secondSlash = normalizedRoot.find(L'\\', firstSlash + 1);
+    const size_t shareEnd = (secondSlash == std::wstring_view::npos) ? normalizedRoot.size() : secondSlash;
+    if (shareEnd <= firstSlash + 1) return false;
+    outServer.assign(normalizedRoot.substr(2, firstSlash - 2));
+    outShare.assign(normalizedRoot.substr(firstSlash + 1, shareEnd - firstSlash - 1));
+    return true;
+}
+
+/// 生成外部文件夹 / 网络盘 / UNC 索引卷的全球唯一稳定卷键（固定 "ext:" 前缀，彻底隔离于本地 NTFS 卷键）：
+///   - "Z:\"                 -> "ext:z:"
+///   - "D:\Projects\"        -> "ext:d:\projects"
+///   - "\\NAS\Media\Movies\" -> "ext:\\nas\media\movies"
+[[nodiscard]] inline std::string makeExternalFolderVolumeKey(std::wstring_view rawOrNormalizedRoot) {
+    const std::wstring norm = normalizeFolderRoot(rawOrNormalizedRoot);
+    if (norm.empty()) return {};
+    std::wstring keyBody;
+    if (isDriveLetterRoot(norm)) {
+        keyBody.push_back(static_cast<wchar_t>(std::towlower(norm[0])));
+        keyBody.push_back(L':');
+    } else {
+        keyBody = formatFolderDisplayPath(norm);
+        for (wchar_t& ch : keyBody) {
+            ch = static_cast<wchar_t>(std::towlower(ch));
+        }
+    }
+    return std::string("ext:") + wideToUtf8(keyBody);
+}
+
+[[nodiscard]] inline bool isExternalFolderVolumeKey(std::string_view volumeKey) noexcept {
+    return volumeKey.size() > 4 && volumeKey.starts_with("ext:");
+}
+
+/// 判定规范化根 childRoot 是否位于 ancestorRoot 之内（相同或为其子目录，大小写不敏感）
+[[nodiscard]] inline bool isPathWithinRoot(
+    std::wstring_view childNormalizedRoot,
+    std::wstring_view ancestorNormalizedRoot) noexcept {
+    if (childNormalizedRoot.empty() || ancestorNormalizedRoot.empty()) return false;
+    if (childNormalizedRoot.size() < ancestorNormalizedRoot.size()) return false;
+    return _wcsnicmp(childNormalizedRoot.data(),
+                     ancestorNormalizedRoot.data(),
+                     ancestorNormalizedRoot.size()) == 0;
+}
+
+/// 将规范化挂载根或 UNC 根拆分为有序目录段（供 MftParserQuery 折叠 rootClauseMask）：
+///   "C:\"                  -> ["C"]
 ///   "C:\Users\alice\work\" -> ["C", "Users", "alice", "work"]
+///   "\\NAS\Media\Movies\"  -> ["NAS", "Media", "Movies"]
 [[nodiscard]] inline std::vector<std::wstring> splitMountRootSegments(std::wstring_view mountRoot) {
     std::vector<std::wstring> segs;
-    const std::wstring norm = normalizeMountRoot(mountRoot);
+    const std::wstring norm = normalizeFolderRoot(mountRoot);
     if (norm.empty()) return segs;
+    if (isUncNormalizedRoot(norm)) {
+        size_t pos = 2;
+        while (pos < norm.size()) {
+            const size_t slash = norm.find(L'\\', pos);
+            const size_t end = (slash == std::wstring::npos) ? norm.size() : slash;
+            if (end > pos) {
+                segs.emplace_back(norm.substr(pos, end - pos));
+            }
+            if (slash == std::wstring::npos) break;
+            pos = slash + 1;
+        }
+        return segs;
+    }
     // 首段保持与旧 driveW 一致的单字母盘符（不含 ':'）
     segs.emplace_back(1, norm[0]);
     size_t pos = 3;  // 跳过 "X:\"

@@ -277,5 +277,6 @@ inline constexpr bool shouldRebuildForUsnJournalIdMismatch(
 /// 查询/更新 MftParser 实例当前已知的 NTFS UsnJournalID（由 MftParser.cpp 实现）
 uint64_t getMftParserUsnJournalId(const MftParser* parser) noexcept;
 void setMftParserSnapshotUsnJournalId(const MftParser* parser, uint64_t journalId) noexcept;
+void resetMftParserUsnJournalId(const MftParser* parser) noexcept;
 
 }  // namespace tools3000::service

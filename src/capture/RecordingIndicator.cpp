@@ -424,7 +424,6 @@ void RecordingIndicator::show() {
         m_countdownDigitTick = now64;
         m_countdownInitialTotal = (std::max)(1, m_countdownRemaining);
         m_countdownLastDigit = m_countdownRemaining;
-        m_countdownPrevDigit = 0;
         updateCountdownWindow();
     } else {
         destroyCountdownWindow();
@@ -785,6 +784,8 @@ void RecordingIndicator::releaseRenderResources() {
     m_btnTextFormat.Reset();
     m_subTextFormat.Reset();
     m_textFormat.Reset();
+    m_countdownDigitTypography.Reset();
+    m_countdownDigitFormat.Reset();
     m_countdownDCRT.Reset();
     m_renderTarget.Reset();
     m_dwriteFactory.Reset();
@@ -1792,9 +1793,6 @@ void RecordingIndicator::renderCountdownLayered() {
     int count = ScreenRecorder::instance().stats().countdownRemaining;
     if (count <= 0) count = 1;
     if (count != m_countdownLastDigit) {
-        if (m_countdownLastDigit > 0) {
-            m_countdownPrevDigit = m_countdownLastDigit;
-        }
         m_countdownLastDigit = count;
         m_countdownDigitTick = nowTick;
     }
@@ -1803,23 +1801,8 @@ void RecordingIndicator::renderCountdownLayered() {
     }
 
     const float subSecMs = static_cast<float>(nowTick >= m_countdownDigitTick ? (nowTick - m_countdownDigitTick) : 0ULL);
-    const float subSecFrac = std::clamp(subSecMs / 1000.0f, 0.0f, 0.996f);
-
-    // 1) 球体阻尼弹簧心跳呼吸（切拍瞬间微微充盈膨胀并弹性落稳，赋予真实物理体量感）
-    const float beatT = std::clamp(subSecMs / 380.0f, 0.0f, 1.0f);
-    const float orbSpring = 1.0f + 0.036f * std::exp(-5.4f * beatT) * std::sin(beatT * 6.2831853f * 0.95f);
-
-    // 2) 中心数字电影焦段弹性入场（0.70 -> 1.07 -> 1.00 欠阻尼回弹，饱满有力）
-    const float digitT = std::clamp(subSecMs / 320.0f, 0.0f, 1.0f);
-    const float digitSpring = (digitT < 1.0f)
-        ? (1.0f - 0.30f * std::exp(-6.8f * digitT) * std::cos(digitT * 5.2f))
-        : 1.0f;
-    const float digitAlpha = std::clamp(0.20f + 0.80f * (1.0f - (1.0f - std::min(1.0f, subSecMs / 150.0f)) *
-                                                              (1.0f - std::min(1.0f, subSecMs / 150.0f))),
-                                        0.0f, 1.0f);
-
-    // 3) 呼吸光核强度（切拍时明亮绽放后柔和回落）
-    const float coreBeatGlow = 0.22f + 0.16f * std::exp(-3.4f * subSecFrac);
+    const float totalElapsedMs = static_cast<float>(nowTick >= m_countdownStartTick ? (nowTick - m_countdownStartTick) : 0ULL);
+    const CountdownFrameMotion motion = evaluateCountdownMotion(subSecMs, totalElapsedMs);
 
     HDC screenDC = GetDC(nullptr);
     if (!screenDC) return;
@@ -1848,7 +1831,8 @@ void RecordingIndicator::renderCountdownLayered() {
     const RECT bindRc{0, 0, physW, physH};
     if (SUCCEEDED(m_countdownDCRT->BindDC(memDC, &bindRc))) {
         m_countdownDCRT->BeginDraw();
-        m_countdownDCRT->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+        const D2D1::Matrix3x2F baseScaleXf = D2D1::Matrix3x2F::Scale(scale, scale);
+        m_countdownDCRT->SetTransform(baseScaleXf);
         m_countdownDCRT->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
         const bool isZh = isChineseLanguagePreferred();
@@ -1857,623 +1841,433 @@ void RecordingIndicator::renderCountdownLayered() {
 
         const float logicalW = static_cast<float>(physW) / scale;
         const float cx = logicalW * 0.5f;
-        const float cy = hasEffectTip ? 108.0f : 112.0f;
-        const float discR = 82.0f;
-        const float ringR = 67.5f;
-
-        // 逐拍能量色谱：常规拍遵循全局主题色，最后一秒（count == 1）柔和融进暖琥珀金流光，蓄势开录
-        const auto accent = FloatingGlassBar::effectiveAccentRGB();
+        const float cy = CountdownVisualMetrics::kCardCenterY;
+        const float halfCard = CountdownVisualMetrics::kCardSize * 0.5f;
+        const float cardR = CountdownVisualMetrics::kCardCornerRadius;
+        const float cardLeft = cx - halfCard;
+        const float cardTop = cy - halfCard;
+        const float cardRight = cx + halfCard;
+        const float cardBottom = cy + halfCard;
+        const D2D1_RECT_F cardRect = D2D1::RectF(cardLeft, cardTop, cardRight, cardBottom);
+        const D2D1_ROUNDED_RECT cardRounded = D2D1::RoundedRect(cardRect, cardR, cardR);
         const bool isFinalBeat = (count == 1);
-        const auto lerpChan = [](float a, float b, float t) noexcept {
-            return std::clamp(a + (b - a) * t, 0.0f, 1.0f);
-        };
-        const D2D1_COLOR_F energyStart = isFinalBeat
-            ? D2D1::ColorF(1.00f, 0.87f, 0.45f, 1.0f)  // 晨露暖金高光
-            : D2D1::ColorF(lerpChan(accent.r, 0.72f, 0.48f),
-                           lerpChan(accent.g, 0.90f, 0.48f),
-                           lerpChan(accent.b, 1.00f, 0.48f),
-                           1.0f);
-        const D2D1_COLOR_F energyMain = isFinalBeat
-            ? D2D1::ColorF(lerpChan(accent.r, 0.98f, 0.64f),
-                           lerpChan(accent.g, 0.68f, 0.64f),
-                           lerpChan(accent.b, 0.24f, 0.64f),
-                           1.0f)
-            : D2D1::ColorF(accent.r, accent.g, accent.b, 1.0f);
-        const D2D1_COLOR_F energyDeep = isFinalBeat
-            ? D2D1::ColorF(0.95f, 0.44f, 0.34f, 1.0f)  // 暖珊瑚尾韵
-            : D2D1::ColorF(lerpChan(accent.r, 0.48f, 0.30f),
-                           lerpChan(accent.g, 0.36f, 0.30f),
-                           lerpChan(accent.b, 0.96f, 0.30f),
-                           1.0f);
 
-        const D2D1::Matrix3x2F baseScaleXf = D2D1::Matrix3x2F::Scale(scale, scale);
-        const D2D1::Matrix3x2F orbXf =
-            D2D1::Matrix3x2F::Scale(orbSpring, orbSpring, D2D1::Point2F(cx, cy)) * baseScaleXf;
+        const D2D1::Matrix3x2F cardXf =
+            D2D1::Matrix3x2F::Scale(motion.cardScale, motion.cardScale, D2D1::Point2F(cx, cy)) * baseScaleXf;
 
-        // 1. 双层空气悬浮立体投影（深空柔影 + 底部主题色柔和环境漫反射底光）
+        // 1. 极克制自然贴地 3 层柔和投影（弥散外影 + 主落影 + 紧贴接触影）
         {
-            for (int s = 6; s >= 1; --s) {
-                const float expand = static_cast<float>(s) * 3.6f;
-                const float yOff = static_cast<float>(s) * 1.9f;
-                const float a = 0.022f + 0.016f * static_cast<float>(7 - s);
+            struct ShadowLayer {
+                float expand;
+                float yOff;
+                float alpha;
+            };
+            static constexpr ShadowLayer kShadowLayers[3] = {
+                {9.0f, 12.0f, 0.055f},
+                {4.5f, 6.5f, 0.115f},
+                {1.0f, 2.0f, 0.220f},
+            };
+            m_countdownDCRT->SetTransform(cardXf);
+            for (const auto& layer : kShadowLayers) {
                 ComPtr<ID2D1SolidColorBrush> shBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(0.01f, 0.02f, 0.05f, a), &shBrush))) {
-                    m_countdownDCRT->FillEllipse(
-                        D2D1::Ellipse(D2D1::Point2F(cx, cy + yOff), discR + expand, discR + expand),
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(0.01f, 0.02f, 0.04f, layer.alpha), &shBrush))) {
+                    const float r = cardR + layer.expand * 0.75f;
+                    m_countdownDCRT->FillRoundedRectangle(
+                        D2D1::RoundedRect(
+                            D2D1::RectF(
+                                cardLeft - layer.expand,
+                                cardTop - layer.expand * 0.35f + layer.yOff,
+                                cardRight + layer.expand,
+                                cardBottom + layer.expand + layer.yOff),
+                            r, r),
                         shBrush.Get());
                 }
             }
+            m_countdownDCRT->SetTransform(baseScaleXf);
+        }
 
-            // 底部微光漫反射投影（让深色光学球具有真实的彩色体量浮空感）
-            D2D1_GRADIENT_STOP ambStops[2] = {
-                {0.0f, D2D1::ColorF(energyMain.r, energyMain.g, energyMain.b, 0.22f)},
-                {1.0f, D2D1::ColorF(energyMain.r, energyMain.g, energyMain.b, 0.0f)}
-            };
-            ComPtr<ID2D1GradientStopCollection> ambCol;
-            ComPtr<ID2D1RadialGradientBrush> ambBrush;
-            if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(ambStops, 2, &ambCol)) &&
-                SUCCEEDED(m_countdownDCRT->CreateRadialGradientBrush(
-                    D2D1::RadialGradientBrushProperties(
-                        D2D1::Point2F(cx, cy + 14.0f),
-                        D2D1::Point2F(0.0f, 0.0f),
-                        discR + 24.0f,
-                        discR + 18.0f),
-                    ambCol.Get(),
-                    &ambBrush))) {
-                m_countdownDCRT->FillEllipse(
-                    D2D1::Ellipse(D2D1::Point2F(cx, cy + 14.0f), discR + 24.0f, discR + 18.0f),
-                    ambBrush.Get());
+        // 2. 切拍单圈极克制同形微光涟漪（1.25 -> 0.9px 细线，快速柔和消散，后半拍绝对静谧）
+        if (motion.pulseAlpha > 0.004f) {
+            const float exp = motion.pulseExpand;
+            const float r = cardR + exp;
+            const D2D1_COLOR_F pulseColor = isFinalBeat
+                ? D2D1::ColorF(1.00f, 0.86f, 0.86f, motion.pulseAlpha)
+                : D2D1::ColorF(1.00f, 1.00f, 1.00f, motion.pulseAlpha);
+            ComPtr<ID2D1SolidColorBrush> pulseBrush;
+            if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pulseColor, &pulseBrush))) {
+                m_countdownDCRT->DrawRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(cardLeft - exp, cardTop - exp, cardRight + exp, cardBottom + exp),
+                        r, r),
+                    pulseBrush.Get(),
+                    motion.pulseStroke);
             }
         }
 
-        // 2. 双波错相声呐呼吸光环（主波 + 180ms 滞后次波，带柔焦羽化晕边 + 清晰光丝）
+        // 应用徽章切拍微脉冲矩阵绘制主体微晶卡片与内部要素
+        m_countdownDCRT->SetTransform(cardXf);
+
+        // 3. 高定曜石微晶磨砂圆角方徽章主体（全背景高对比 #11151E 微晶玻璃体 + 1px 顶部折射高光边）
         {
-            const auto drawSonarWave = [&](float frac, float maxExpand, float alphaScale) {
-                if (frac <= 0.0f || frac >= 1.0f) return;
-                const float ease = 1.0f - (1.0f - frac) * (1.0f - frac) * (1.0f - frac);
-                const float fade = (1.0f - ease) * (1.0f - ease * 0.25f) * alphaScale;
-                if (fade <= 0.008f) return;
-                const float r = discR + 1.5f + ease * maxExpand;
-
-                ComPtr<ID2D1SolidColorBrush> haloBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                        D2D1::ColorF(energyMain.r, energyMain.g, energyMain.b, fade * 0.38f), &haloBrush))) {
-                    m_countdownDCRT->DrawEllipse(
-                        D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r),
-                        haloBrush.Get(),
-                        6.5f * (1.0f - 0.35f * ease));
-                }
-                ComPtr<ID2D1SolidColorBrush> coreBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                        D2D1::ColorF(energyStart.r, energyStart.g, energyStart.b, fade * 0.85f), &coreBrush))) {
-                    m_countdownDCRT->DrawEllipse(
-                        D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r),
-                        coreBrush.Get(),
-                        1.9f * (1.0f - 0.45f * ease));
-                }
-            };
-            drawSonarWave(subSecFrac, 22.0f, 0.48f);
-            const float secondWaveFrac = std::clamp((subSecMs - 175.0f) / 825.0f, 0.0f, 1.0f);
-            drawSonarWave(secondWaveFrac, 17.5f, 0.30f);
-        }
-
-        // 应用球体心跳弹性矩阵绘制完整光学晶球本体
-        m_countdownDCRT->SetTransform(orbXf);
-
-        // 3. 饱满立体微晶光学晶球本体 (Multi-Layer Volumetric Glass Orb)
-        {
-            // 3.1 偏心球面径向体量主底（中心偏上温润透亮，边缘沉稳聚敛，彻底告别扁平贴纸感）
+            // 3.1 深邃曜石垂直微渐变底面（中心 alpha 0.935 保障纯白/纯黑双背景高清晰与预乘清洁）
             D2D1_GRADIENT_STOP bodyStops[3] = {
-                {0.00f, D2D1::ColorF(0.16f, 0.20f, 0.31f, 0.96f)},
-                {0.58f, D2D1::ColorF(0.08f, 0.11f, 0.19f, 0.98f)},
-                {1.00f, D2D1::ColorF(0.04f, 0.06f, 0.11f, 0.99f)}
+                {0.00f, D2D1::ColorF(0.090f, 0.110f, 0.157f, 0.925f)},
+                {0.50f, D2D1::ColorF(0.067f, 0.082f, 0.118f, 0.935f)},
+                {1.00f, D2D1::ColorF(0.043f, 0.055f, 0.082f, 0.945f)},
             };
             ComPtr<ID2D1GradientStopCollection> bodyCol;
-            ComPtr<ID2D1RadialGradientBrush> bodyGrad;
+            ComPtr<ID2D1LinearGradientBrush> bodyBrush;
             if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(bodyStops, 3, &bodyCol)) &&
-                SUCCEEDED(m_countdownDCRT->CreateRadialGradientBrush(
-                    D2D1::RadialGradientBrushProperties(
-                        D2D1::Point2F(cx, cy),
-                        D2D1::Point2F(-10.0f, -24.0f),
-                        discR,
-                        discR),
-                    bodyCol.Get(),
-                    &bodyGrad))) {
-                m_countdownDCRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), discR, discR), bodyGrad.Get());
-            }
-
-            // 3.2 内腔核心聚光氛围球（随节拍呼吸律动，从内部照亮整颗晶球，赋予温润饱足感）
-            D2D1_GRADIENT_STOP innerGlowStops[3] = {
-                {0.00f, D2D1::ColorF(energyMain.r, energyMain.g, energyMain.b, coreBeatGlow)},
-                {0.52f, D2D1::ColorF(energyDeep.r, energyDeep.g, energyDeep.b, coreBeatGlow * 0.42f)},
-                {1.00f, D2D1::ColorF(energyDeep.r, energyDeep.g, energyDeep.b, 0.0f)}
-            };
-            ComPtr<ID2D1GradientStopCollection> innerCol;
-            ComPtr<ID2D1RadialGradientBrush> innerGlow;
-            if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(innerGlowStops, 3, &innerCol)) &&
-                SUCCEEDED(m_countdownDCRT->CreateRadialGradientBrush(
-                    D2D1::RadialGradientBrushProperties(
-                        D2D1::Point2F(cx, cy + 6.0f),
-                        D2D1::Point2F(0.0f, 0.0f),
-                        discR * 0.88f,
-                        discR * 0.88f),
-                    innerCol.Get(),
-                    &innerGlow))) {
-                m_countdownDCRT->FillEllipse(
-                    D2D1::Ellipse(D2D1::Point2F(cx, cy), discR - 2.0f, discR - 2.0f),
-                    innerGlow.Get());
-            }
-
-            // 3.3 顶部光学凸面穹顶镜面弧光 (Specular Glass Dome Highlight)
-            ComPtr<ID2D1EllipseGeometry> clipOrb;
-            ComPtr<ID2D1Layer> domeLayer;
-            if (SUCCEEDED(m_d2dFactory->CreateEllipseGeometry(
-                    D2D1::Ellipse(D2D1::Point2F(cx, cy), discR - 1.4f, discR - 1.4f), &clipOrb)) &&
-                SUCCEEDED(m_countdownDCRT->CreateLayer(&domeLayer))) {
-                D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
-                    D2D1::InfiniteRect(),
-                    clipOrb.Get(),
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    D2D1::IdentityMatrix(),
-                    1.0f,
-                    nullptr,
-                    D2D1_LAYER_OPTIONS_NONE);
-                m_countdownDCRT->PushLayer(&lp, domeLayer.Get());
-
-                D2D1_GRADIENT_STOP domeStops[3] = {
-                    {0.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.17f)},
-                    {0.48f, D2D1::ColorF(0.92f, 0.96f, 1.0f, 0.055f)},
-                    {1.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}
-                };
-                ComPtr<ID2D1GradientStopCollection> domeCol;
-                ComPtr<ID2D1LinearGradientBrush> domeBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(domeStops, 3, &domeCol)) &&
-                    SUCCEEDED(m_countdownDCRT->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(
-                            D2D1::Point2F(cx, cy - discR),
-                            D2D1::Point2F(cx, cy + 4.0f)),
-                        domeCol.Get(),
-                        &domeBrush))) {
-                    m_countdownDCRT->FillEllipse(
-                        D2D1::Ellipse(D2D1::Point2F(cx, cy - discR * 0.46f), discR * 0.92f, discR * 0.64f),
-                        domeBrush.Get());
-                }
-
-                // 底部反光弧月（微弱能量色彩从球底折射回弹）
-                D2D1_GRADIENT_STOP bottomBounceStops[2] = {
-                    {0.0f, D2D1::ColorF(energyStart.r, energyStart.g, energyStart.b, 0.14f)},
-                    {1.0f, D2D1::ColorF(energyStart.r, energyStart.g, energyStart.b, 0.0f)}
-                };
-                ComPtr<ID2D1GradientStopCollection> bbCol;
-                ComPtr<ID2D1RadialGradientBrush> bbBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(bottomBounceStops, 2, &bbCol)) &&
-                    SUCCEEDED(m_countdownDCRT->CreateRadialGradientBrush(
-                        D2D1::RadialGradientBrushProperties(
-                            D2D1::Point2F(cx, cy + discR * 0.85f),
-                            D2D1::Point2F(0.0f, 0.0f),
-                            discR * 0.65f,
-                            discR * 0.36f),
-                        bbCol.Get(),
-                        &bbBrush))) {
-                    m_countdownDCRT->FillEllipse(
-                        D2D1::Ellipse(D2D1::Point2F(cx, cy + discR * 0.72f), discR * 0.72f, discR * 0.40f),
-                        bbBrush.Get());
-                }
-
-                m_countdownDCRT->PopLayer();
-            }
-
-            // 3.4 双层精密微晶倒角外框（顶部亮银 -> 中部过渡 -> 底部能量色柔和反光 + 内缩玻璃厚壁暗线）
-            D2D1_GRADIENT_STOP bezelStops[3] = {
-                {0.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f)},
-                {0.52f, D2D1::ColorF(0.86f, 0.91f, 1.0f, 0.12f)},
-                {1.00f, D2D1::ColorF(energyStart.r, energyStart.g, energyStart.b, 0.28f)}
-            };
-            ComPtr<ID2D1GradientStopCollection> bezelCol;
-            ComPtr<ID2D1LinearGradientBrush> bezelBrush;
-            if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(bezelStops, 3, &bezelCol)) &&
                 SUCCEEDED(m_countdownDCRT->CreateLinearGradientBrush(
                     D2D1::LinearGradientBrushProperties(
-                        D2D1::Point2F(cx, cy - discR),
-                        D2D1::Point2F(cx, cy + discR)),
-                    bezelCol.Get(),
-                    &bezelBrush))) {
-                m_countdownDCRT->DrawEllipse(
-                    D2D1::Ellipse(D2D1::Point2F(cx, cy), discR - 0.8f, discR - 0.8f),
-                    bezelBrush.Get(),
-                    1.6f);
+                        D2D1::Point2F(cx, cardTop),
+                        D2D1::Point2F(cx, cardBottom)),
+                    bodyCol.Get(),
+                    &bodyBrush))) {
+                m_countdownDCRT->FillRoundedRectangle(cardRounded, bodyBrush.Get());
             }
-            ComPtr<ID2D1SolidColorBrush> innerRimShadow;
-            if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.34f), &innerRimShadow))) {
-                m_countdownDCRT->DrawEllipse(
-                    D2D1::Ellipse(D2D1::Point2F(cx, cy), discR - 2.6f, discR - 2.6f),
-                    innerRimShadow.Get(),
+
+            // 3.2 极淡顶部哑光微晶柔光面（仅上方薄层漫反射，克制通透不油腻）
+            D2D1_GRADIENT_STOP sheenStops[2] = {
+                {0.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.055f)},
+                {1.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.000f)},
+            };
+            ComPtr<ID2D1GradientStopCollection> sheenCol;
+            ComPtr<ID2D1LinearGradientBrush> sheenBrush;
+            if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(sheenStops, 2, &sheenCol)) &&
+                SUCCEEDED(m_countdownDCRT->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(
+                        D2D1::Point2F(cx, cardTop),
+                        D2D1::Point2F(cx, cardTop + CountdownVisualMetrics::kCardSize * 0.44f)),
+                    sheenCol.Get(),
+                    &sheenBrush))) {
+                m_countdownDCRT->FillRoundedRectangle(cardRounded, sheenBrush.Get());
+            }
+
+            // 3.3 极细暗色外嵌边（保障在纯白壁纸上边界依然利落清晰）
+            ComPtr<ID2D1SolidColorBrush> outerAnchorBrush;
+            if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                    D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.34f), &outerAnchorBrush))) {
+                m_countdownDCRT->DrawRoundedRectangle(cardRounded, outerAnchorBrush.Get(), 0.8f);
+            }
+
+            // 3.4 内沿 1px 顶部微亮玻璃折射高光边（Top Specular Hairline）
+            D2D1_GRADIENT_STOP rimStops[4] = {
+                {0.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f)},
+                {0.22f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)},
+                {0.60f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f)},
+                {1.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.03f)},
+            };
+            ComPtr<ID2D1GradientStopCollection> rimCol;
+            ComPtr<ID2D1LinearGradientBrush> rimBrush;
+            if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(rimStops, 4, &rimCol)) &&
+                SUCCEEDED(m_countdownDCRT->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(
+                        D2D1::Point2F(cx, cardTop),
+                        D2D1::Point2F(cx, cardBottom)),
+                    rimCol.Get(),
+                    &rimBrush))) {
+                m_countdownDCRT->DrawRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(cardLeft + 0.55f, cardTop + 0.55f, cardRight - 0.55f, cardBottom - 0.55f),
+                        cardR - 0.55f, cardR - 0.55f),
+                    rimBrush.Get(),
+                    1.0f);
+            }
+
+            // 顶边中段一线光学折射丝光（两端渐隐贴合圆角，复刻 macOS / Screen Studio 玻璃顶边）
+            D2D1_GRADIENT_STOP topHighlightStops[3] = {
+                {0.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.00f)},
+                {0.50f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.30f)},
+                {1.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.00f)},
+            };
+            ComPtr<ID2D1GradientStopCollection> topHlCol;
+            ComPtr<ID2D1LinearGradientBrush> topHlBrush;
+            const float hlLeft = cardLeft + cardR * 0.85f;
+            const float hlRight = cardRight - cardR * 0.85f;
+            const float hlY = cardTop + 0.9f;
+            if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(topHighlightStops, 3, &topHlCol)) &&
+                SUCCEEDED(m_countdownDCRT->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(
+                        D2D1::Point2F(hlLeft, hlY),
+                        D2D1::Point2F(hlRight, hlY)),
+                    topHlCol.Get(),
+                    &topHlBrush))) {
+                m_countdownDCRT->DrawLine(
+                    D2D1::Point2F(hlLeft, hlY),
+                    D2D1::Point2F(hlRight, hlY),
+                    topHlBrush.Get(),
                     1.0f);
             }
         }
 
-        // 4. 精密仪器 36 枚表盘微刻度 + 饱满 3D 霓虹玻璃光管扫秒进度环
+        // 4. 电影焦段级中心超大等宽无衬线数字 + 底部极简节拍指示珠
         {
-            const float remainRatio = std::clamp(1.0f - subSecFrac, 0.012f, 0.999f);
-            const float startRad = -1.5707963f; // 12 点钟方向
-            const float sweepRad = remainRatio * 6.2831853f;
-            const float endRad = startRad + sweepRad;
-
-            // 4.1 精密微刻度环（位于能量环内侧，已点亮区间微亮，带来精密光学仪表饱足感）
-            ComPtr<ID2D1SolidColorBrush> tickDimBrush, tickLitBrush;
-            m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f), &tickDimBrush);
-            m_countdownDCRT->CreateSolidColorBrush(
-                D2D1::ColorF(energyStart.r, energyStart.g, energyStart.b, 0.42f), &tickLitBrush);
-            if (tickDimBrush && tickLitBrush) {
-                constexpr int kTickCount = 36;
-                for (int i = 0; i < kTickCount; ++i) {
-                    const float frac = static_cast<float>(i) / static_cast<float>(kTickCount);
-                    const float ang = startRad + frac * 6.2831853f;
-                    const bool isMajor = (i % 9 == 0);
-                    const bool isLit = (frac <= remainRatio);
-                    const float rOut = ringR - 8.2f;
-                    const float rIn = rOut - (isMajor ? 4.8f : 2.6f);
-                    const float ca = std::cos(ang);
-                    const float sa = std::sin(ang);
-                    m_countdownDCRT->DrawLine(
-                        D2D1::Point2F(cx + rIn * ca, cy + rIn * sa),
-                        D2D1::Point2F(cx + rOut * ca, cy + rOut * sa),
-                        isLit ? tickLitBrush.Get() : tickDimBrush.Get(),
-                        isMajor ? 1.5f : 0.95f);
+            if (!m_countdownDigitFormat) {
+                const wchar_t* numFontName = resolveCountdownDigitFontFamily(m_dwriteFactory.Get());
+                if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
+                        numFontName,
+                        nullptr,
+                        DWRITE_FONT_WEIGHT_BOLD,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        CountdownVisualMetrics::kDigitFontSize,
+                        L"en-US",
+                        m_countdownDigitFormat.ReleaseAndGetAddressOf()))) {
+                    m_countdownDigitFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    m_countdownDigitFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    m_countdownDigitFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                }
+            }
+            if (!m_countdownDigitTypography) {
+                if (SUCCEEDED(m_dwriteFactory->CreateTypography(m_countdownDigitTypography.ReleaseAndGetAddressOf())) &&
+                    m_countdownDigitTypography) {
+                    DWRITE_FONT_FEATURE tnumFeature{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
+                    m_countdownDigitTypography->AddFontFeature(tnumFeature);
                 }
             }
 
-            // 4.2 嵌入式深沉轨道凹槽（立体凹槽暗底 + 柔和微光边）
-            ComPtr<ID2D1SolidColorBrush> grooveDark, grooveRim;
-            if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(0.01f, 0.02f, 0.05f, 0.46f), &grooveDark))) {
-                m_countdownDCRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ringR, ringR), grooveDark.Get(), 8.8f);
-            }
-            if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.085f), &grooveRim))) {
-                m_countdownDCRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ringR + 4.3f, ringR + 4.3f), grooveRim.Get(), 0.7f);
-                m_countdownDCRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ringR - 4.3f, ringR - 4.3f), grooveRim.Get(), 0.7f);
-            }
-
-            // 4.3 饱满三层渐层流光宽能量弧 (15.5px 柔焦辉光 + 7.6px 线性渐层主光管 + 2.2px 亮白高光芯)
-            const D2D1_POINT_2F startPt = D2D1::Point2F(cx + ringR * std::cos(startRad), cy + ringR * std::sin(startRad));
-            const D2D1_POINT_2F endPt = D2D1::Point2F(cx + ringR * std::cos(endRad), cy + ringR * std::sin(endRad));
-
-            ComPtr<ID2D1Factory> rtFactory;
-            m_countdownDCRT->GetFactory(&rtFactory);
-            if (!rtFactory) rtFactory = m_d2dFactory;
-
-            D2D1_STROKE_STYLE_PROPERTIES strokeProps = D2D1::StrokeStyleProperties(
-                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
-            ComPtr<ID2D1StrokeStyle> roundStroke;
-            if (rtFactory) {
-                rtFactory->CreateStrokeStyle(strokeProps, nullptr, 0, &roundStroke);
-            }
-
-            ComPtr<ID2D1PathGeometry> arcPath;
-            if (rtFactory && SUCCEEDED(rtFactory->CreatePathGeometry(&arcPath))) {
-                ComPtr<ID2D1GeometrySink> sink;
-                if (SUCCEEDED(arcPath->Open(&sink))) {
-                    sink->BeginFigure(startPt, D2D1_FIGURE_BEGIN_HOLLOW);
-                    sink->AddArc(D2D1::ArcSegment(
-                        endPt,
-                        D2D1::SizeF(ringR, ringR),
-                        0.0f,
-                        D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                        remainRatio > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                    sink->Close();
-                }
-
-                // 宽柔焦能量氛围辉光
-                ComPtr<ID2D1SolidColorBrush> outerGlowArc;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                        D2D1::ColorF(energyMain.r, energyMain.g, energyMain.b, 0.24f), &outerGlowArc))) {
-                    m_countdownDCRT->DrawGeometry(arcPath.Get(), outerGlowArc.Get(), 15.5f, roundStroke.Get());
-                }
-
-                // 饱满双色线性渐变主能量光管 (7.6px)
-                D2D1_GRADIENT_STOP arcStops[3] = {
-                    {0.00f, energyStart},
-                    {0.52f, energyMain},
-                    {1.00f, energyDeep}
-                };
-                ComPtr<ID2D1GradientStopCollection> arcCol;
-                ComPtr<ID2D1LinearGradientBrush> arcGrad;
-                if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(arcStops, 3, &arcCol)) &&
-                    SUCCEEDED(m_countdownDCRT->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(
-                            D2D1::Point2F(cx - ringR, cy - ringR),
-                            D2D1::Point2F(cx + ringR, cy + ringR)),
-                        arcCol.Get(),
-                        &arcGrad))) {
-                    m_countdownDCRT->DrawGeometry(arcPath.Get(), arcGrad.Get(), 7.6f, roundStroke.Get());
-                }
-
-                // 3D 玻璃管内芯镜面高光丝线 (2.1px)
-                ComPtr<ID2D1SolidColorBrush> specCoreBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                        D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f), &specCoreBrush))) {
-                    m_countdownDCRT->DrawGeometry(arcPath.Get(), specCoreBrush.Get(), 2.1f, roundStroke.Get());
-                }
-            }
-
-            // 4.4 前锋三层星芒宝石光核（径向柔焦辉光 + 亮彩球 + 纯白焦点芯）
-            D2D1_GRADIENT_STOP gemStops[3] = {
-                {0.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f)},
-                {0.42f, D2D1::ColorF(energyStart.r, energyStart.g, energyStart.b, 0.68f)},
-                {1.00f, D2D1::ColorF(energyMain.r, energyMain.g, energyMain.b, 0.0f)}
-            };
-            ComPtr<ID2D1GradientStopCollection> gemCol;
-            ComPtr<ID2D1RadialGradientBrush> gemAura;
-            if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(gemStops, 3, &gemCol)) &&
-                SUCCEEDED(m_countdownDCRT->CreateRadialGradientBrush(
-                    D2D1::RadialGradientBrushProperties(endPt, D2D1::Point2F(0.0f, 0.0f), 11.5f, 11.5f),
-                    gemCol.Get(),
-                    &gemAura))) {
-                m_countdownDCRT->FillEllipse(D2D1::Ellipse(endPt, 11.5f, 11.5f), gemAura.Get());
-            }
-            ComPtr<ID2D1SolidColorBrush> gemCore;
-            if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f), &gemCore))) {
-                m_countdownDCRT->FillEllipse(D2D1::Ellipse(endPt, 3.1f, 3.1f), gemCore.Get());
-            }
-        }
-
-        // 5. 电影级焦段切换中心超大饱满数字 + 底部精密节拍进度珠
-        {
-            const wchar_t* numFontName = L"Segoe UI";
-            {
-                ComPtr<IDWriteFontCollection> sysFonts;
-                UINT32 famIdx = 0;
-                BOOL hasVarDisplay = FALSE;
-                if (SUCCEEDED(m_dwriteFactory->GetSystemFontCollection(&sysFonts, FALSE)) && sysFonts &&
-                    SUCCEEDED(sysFonts->FindFamilyName(L"Segoe UI Variable Display", &famIdx, &hasVarDisplay)) &&
-                    hasVarDisplay) {
-                    numFontName = L"Segoe UI Variable Display";
-                }
-            }
-            ComPtr<IDWriteTextFormat> numFmt;
-            if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
-                    numFontName,
-                    nullptr,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    74.0f,
-                    L"en-US",
-                    &numFmt))) {
-                numFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                numFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                numFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-
-                const D2D1_POINT_2F numCenter = D2D1::Point2F(cx, cy - 4.0f);
-                const D2D1_RECT_F numRect = D2D1::RectF(cx - 58.0f, cy - 52.0f, cx + 58.0f, cy + 42.0f);
-
-                // 5.1 上一秒数字轻盈退场残影（切拍前 180ms 轻微上浮收缩消隐）
-                if (m_countdownPrevDigit > 0 && m_countdownPrevDigit != count && subSecMs < 185.0f) {
-                    const float outT = std::clamp(subSecMs / 185.0f, 0.0f, 1.0f);
-                    const float outEase = 1.0f - (1.0f - outT) * (1.0f - outT);
-                    const float outScale = 1.0f - 0.28f * outEase;
-                    const float outAlpha = 0.36f * (1.0f - outEase);
-                    const std::wstring prevStr = std::to_wstring(m_countdownPrevDigit);
-                    m_countdownDCRT->SetTransform(
-                        D2D1::Matrix3x2F::Scale(outScale, outScale, numCenter) *
-                        D2D1::Matrix3x2F::Translation(0.0f, -10.0f * outEase) *
-                        orbXf);
-                    ComPtr<ID2D1SolidColorBrush> prevBrush;
-                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                            D2D1::ColorF(0.86f, 0.92f, 1.0f, outAlpha), &prevBrush))) {
-                        m_countdownDCRT->DrawText(
-                            prevStr.c_str(), static_cast<UINT32>(prevStr.size()),
-                            numFmt.Get(), numRect, prevBrush.Get());
-                    }
-                }
-
-                // 5.2 当前数字欠阻尼弹簧饱满绽放（柔和下沉微影 + 上白下微银立体渐变字身）
+            if (m_countdownDigitFormat) {
                 const std::wstring numStr = std::to_wstring(count);
-                m_countdownDCRT->SetTransform(
-                    D2D1::Matrix3x2F::Scale(digitSpring, digitSpring, numCenter) * orbXf);
+                constexpr float kNumBoxW = 104.0f;
+                constexpr float kNumBoxH = 76.0f;
+                const D2D1_POINT_2F numCenter = D2D1::Point2F(cx, cy - 7.0f);
+                const D2D1_POINT_2F numOrigin = D2D1::Point2F(cx - kNumBoxW * 0.5f, numCenter.y - kNumBoxH * 0.5f);
 
-                ComPtr<ID2D1SolidColorBrush> numShadow;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                        D2D1::ColorF(0.0f, 0.01f, 0.04f, 0.44f * digitAlpha), &numShadow))) {
-                    const D2D1_RECT_F shRect = D2D1::RectF(
-                        numRect.left, numRect.top + 3.0f, numRect.right, numRect.bottom + 3.0f);
-                    m_countdownDCRT->DrawText(
-                        numStr.c_str(), static_cast<UINT32>(numStr.size()),
-                        numFmt.Get(), shRect, numShadow.Get());
+                ComPtr<IDWriteTextLayout> numLayout;
+                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                        numStr.c_str(),
+                        static_cast<UINT32>(numStr.size()),
+                        m_countdownDigitFormat.Get(),
+                        kNumBoxW,
+                        kNumBoxH,
+                        &numLayout)) && numLayout) {
+                    if (m_countdownDigitTypography) {
+                        const DWRITE_TEXT_RANGE fullRange{0u, static_cast<UINT32>(numStr.size())};
+                        numLayout->SetTypography(m_countdownDigitTypography.Get(), fullRange);
+                    }
+
+                    m_countdownDCRT->SetTransform(
+                        D2D1::Matrix3x2F::Scale(motion.digitScale, motion.digitScale, numCenter) *
+                        D2D1::Matrix3x2F::Translation(0.0f, motion.digitOffsetY) *
+                        cardXf);
+
+                    // 极克制立体微影
+                    ComPtr<ID2D1SolidColorBrush> numShadow;
+                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                            D2D1::ColorF(0.0f, 0.01f, 0.03f, 0.34f * motion.digitAlpha), &numShadow))) {
+                        m_countdownDCRT->DrawTextLayout(
+                            D2D1::Point2F(numOrigin.x, numOrigin.y + 1.8f),
+                            numLayout.Get(),
+                            numShadow.Get());
+                    }
+
+                    // 纯白高定主字身
+                    ComPtr<ID2D1SolidColorBrush> numFill;
+                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                            D2D1::ColorF(0.985f, 0.990f, 1.000f, motion.digitAlpha), &numFill))) {
+                        m_countdownDCRT->DrawTextLayout(numOrigin, numLayout.Get(), numFill.Get());
+                    }
+
+                    m_countdownDCRT->SetTransform(cardXf);
                 }
-
-                D2D1_GRADIENT_STOP numStops[2] = {
-                    {0.0f, D2D1::ColorF(1.00f, 1.00f, 1.00f, digitAlpha)},
-                    {1.0f, isFinalBeat
-                        ? D2D1::ColorF(1.00f, 0.93f, 0.78f, digitAlpha)
-                        : D2D1::ColorF(0.84f, 0.90f, 0.99f, digitAlpha)}
-                };
-                ComPtr<ID2D1GradientStopCollection> numCol;
-                ComPtr<ID2D1LinearGradientBrush> numGrad;
-                if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(numStops, 2, &numCol)) &&
-                    SUCCEEDED(m_countdownDCRT->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(
-                            D2D1::Point2F(cx, cy - 38.0f),
-                            D2D1::Point2F(cx, cy + 32.0f)),
-                        numCol.Get(),
-                        &numGrad))) {
-                    m_countdownDCRT->DrawText(
-                        numStr.c_str(), static_cast<UINT32>(numStr.size()),
-                        numFmt.Get(), numRect, numGrad.Get());
-                }
-
-                m_countdownDCRT->SetTransform(orbXf);
             }
 
-            // 5.3 底部弧内精密节拍能量珠（3 -> 2 -> 1 剩余拍可视化点亮，一眼感知倒计时总节奏）
+            // 4.2 数字正下方收纳极简多点节拍指示珠（3 -> 2 -> 1 柔和点亮）
             const int totalBeats = std::clamp(m_countdownInitialTotal, 1, 5);
             const int activeBeats = std::clamp(count, 1, totalBeats);
-            const float dotGap = 10.5f;
-            const float startDotX = cx - static_cast<float>(totalBeats - 1) * dotGap * 0.5f;
-            const float dotY = cy + 42.0f;
+            constexpr float kDotGap = 9.5f;
+            const float startDotX = cx - static_cast<float>(totalBeats - 1) * kDotGap * 0.5f;
+            const float dotY = cardBottom - 17.0f;
             for (int i = 0; i < totalBeats; ++i) {
                 const bool lit = (i < activeBeats);
                 const bool isLead = (i == activeBeats - 1);
-                const D2D1_POINT_2F pt = D2D1::Point2F(startDotX + static_cast<float>(i) * dotGap, dotY);
+                const D2D1_POINT_2F pt = D2D1::Point2F(startDotX + static_cast<float>(i) * kDotGap, dotY);
+                D2D1_COLOR_F dotColor = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f);
+                float dotR = 1.8f;
                 if (lit) {
-                    ComPtr<ID2D1SolidColorBrush> dotGlow, dotFill;
-                    if (isLead && SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                            D2D1::ColorF(energyMain.r, energyMain.g, energyMain.b, 0.42f), &dotGlow))) {
-                        m_countdownDCRT->FillEllipse(D2D1::Ellipse(pt, 5.4f, 5.4f), dotGlow.Get());
+                    if (isLead) {
+                        dotColor = isFinalBeat
+                            ? D2D1::ColorF(0.937f, 0.267f, 0.267f, 0.95f) // 最后一秒柔亮珊瑚红 #EF4444
+                            : D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.92f);
+                        dotR = isFinalBeat ? 2.4f : 2.3f;
+                    } else {
+                        dotColor = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.56f);
+                        dotR = 2.0f;
                     }
-                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                            isLead ? energyStart : D2D1::ColorF(energyMain.r, energyMain.g, energyMain.b, 0.78f),
-                            &dotFill))) {
-                        m_countdownDCRT->FillEllipse(
-                            D2D1::Ellipse(pt, isLead ? 2.8f : 2.3f, isLead ? 2.8f : 2.3f),
-                            dotFill.Get());
-                    }
-                } else {
-                    ComPtr<ID2D1SolidColorBrush> dotDim;
-                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), &dotDim))) {
-                        m_countdownDCRT->FillEllipse(D2D1::Ellipse(pt, 2.0f, 2.0f), dotDim.Get());
-                    }
+                }
+                ComPtr<ID2D1SolidColorBrush> dotBrush;
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(dotColor, &dotBrush))) {
+                    m_countdownDCRT->FillEllipse(D2D1::Ellipse(pt, dotR, dotR), dotBrush.Get());
                 }
             }
         }
 
-        // 恢复标准 DPI 坐标系绘制圆盘下方精致悬浮微晶胶囊（不侵占圆盘一丝视觉空间）
+        // 恢复标准 DPI 坐标系绘制徽章下方极简状态微提示条
         m_countdownDCRT->SetTransform(baseScaleXf);
 
-        // 6. 圆盘正下方一体化微晶玻璃提示胶囊 ([Space] 跳过  |  演播室特效提示)
+        // 5. 徽章下方一行极简状态微提示（柔和珊瑚红微呼吸圆点 + Space 跳过 [· 演播室提示]）
         {
             const wchar_t* fontFamily = resolveIndicatorFontFamily(m_dwriteFactory.Get());
-            ComPtr<IDWriteTextFormat> pillFmt;
+            const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
+            ComPtr<IDWriteTextFormat> hintFmt;
+            ComPtr<IDWriteTextFormat> keyFmt;
             if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
+                    fontFamily,
+                    nullptr,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    CountdownVisualMetrics::kHintFontSize,
+                    localeName,
+                    &hintFmt)) &&
+                SUCCEEDED(m_dwriteFactory->CreateTextFormat(
                     fontFamily,
                     nullptr,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    11.8f,
-                    tools3000::core::resolveInstalledUiLocaleNameW(),
-                    &pillFmt))) {
-                pillFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                pillFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                pillFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                tools3000::core::applyUiReadingDirection(pillFmt.Get());
+                    CountdownVisualMetrics::kHintKeyFontSize,
+                    L"en-US",
+                    &keyFmt))) {
+                hintFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                hintFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                tools3000::core::applyUiReadingDirection(hintFmt.Get());
 
-                const auto measureStr = [&](const std::wstring& s) -> float {
-                    if (s.empty()) return 0.0f;
+                keyFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                keyFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                keyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+                const auto measureWithFmt = [&](IDWriteTextFormat* fmt, const std::wstring& s) -> float {
+                    if (s.empty() || !fmt) return 0.0f;
                     ComPtr<IDWriteTextLayout> lo;
                     if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                            s.c_str(), static_cast<UINT32>(s.size()), pillFmt.Get(), 560.0f, 26.0f, &lo)) && lo) {
+                            s.c_str(), static_cast<UINT32>(s.size()), fmt, 560.0f, 26.0f, &lo)) && lo) {
                         DWRITE_TEXT_METRICS tm{};
                         if (SUCCEEDED(lo->GetMetrics(&tm))) {
                             return std::ceil(tm.widthIncludingTrailingWhitespace);
                         }
                     }
-                    return static_cast<float>(s.size()) * 9.5f;
+                    return static_cast<float>(s.size()) * 9.0f;
                 };
 
                 const std::wstring keyLabel = L"Space";
                 const std::wstring skipWord = tools3000::core::trWCstrFor(isZh, L"跳过", L"Skip");
-                const float keyW = std::max(44.0f, measureStr(keyLabel) + 12.0f);
-                const float skipW = measureStr(skipWord);
-                const float tipW = hasEffectTip ? measureStr(effectTip) : 0.0f;
-                const float dividerExtra = hasEffectTip ? (16.0f + tipW) : 0.0f;
+                const float keyW = (std::max)(44.0f, measureWithFmt(keyFmt.Get(), keyLabel) + 12.0f);
+                const float skipW = measureWithFmt(hintFmt.Get(), skipWord);
+                const float tipW = hasEffectTip ? measureWithFmt(hintFmt.Get(), effectTip) : 0.0f;
+                const float dividerExtra = hasEffectTip ? (15.0f + tipW) : 0.0f;
 
-                const float pillH = 28.0f;
+                constexpr float kPadLeft = 10.0f;
+                constexpr float kPadRight = 12.0f;
+                constexpr float kDotDia = 6.4f;
+                constexpr float kDotGap = 7.0f;
+                constexpr float kKeyGap = 6.0f;
+                const float pillH = CountdownVisualMetrics::kHintPillHeight;
                 const float pillR = pillH * 0.5f;
-                const float rawPillW = 10.0f + keyW + 6.0f + skipW + dividerExtra + 12.0f;
-                const float pillW = std::clamp(rawPillW, 108.0f, (std::max)(108.0f, logicalW - 14.0f));
+                const float rawPillW = kPadLeft + kDotDia + kDotGap + keyW + kKeyGap + skipW + dividerExtra + kPadRight;
+                const float pillW = std::clamp(rawPillW, 118.0f, (std::max)(118.0f, logicalW - 12.0f));
                 const float pillLeft = cx - pillW * 0.5f;
                 const float pillRight = cx + pillW * 0.5f;
-                const float pillTop = cy + discR + 13.0f;
+                const float pillTop = cardBottom + CountdownVisualMetrics::kHintTopGap;
                 const float pillBottom = pillTop + pillH;
+                const float pillMidY = (pillTop + pillBottom) * 0.5f;
 
-                const auto pillTheme = FloatingGlassBar::resolveThemePalette();
-                const bool pillDark = pillTheme.isDark;
-
-                // 轻柔悬浮投影
+                // 轻柔贴地微影
                 ComPtr<ID2D1SolidColorBrush> shBrush;
                 if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
-                        D2D1::ColorF(0.0f, 0.0f, 0.0f, pillDark ? 0.24f : 0.12f), &shBrush))) {
+                        D2D1::ColorF(0.01f, 0.02f, 0.04f, 0.20f), &shBrush))) {
                     m_countdownDCRT->FillRoundedRectangle(
                         D2D1::RoundedRect(
-                            D2D1::RectF(pillLeft - 1.0f, pillTop + 2.0f, pillRight + 1.0f, pillBottom + 4.0f),
-                            pillR + 1.0f, pillR + 1.0f),
+                            D2D1::RectF(pillLeft - 0.5f, pillTop + 2.0f, pillRight + 0.5f, pillBottom + 3.5f),
+                            pillR + 0.5f, pillR + 0.5f),
                         shBrush.Get());
                 }
 
-                // 明暗自适应微晶玻璃胶囊底（跟随系统雪瓷磨砂 / 黑曜石）
-                D2D1_GRADIENT_STOP capStops[2] = {
-                    {0.0f, pillDark ? D2D1::ColorF(0.12f, 0.14f, 0.20f, 0.92f)
-                                    : D2D1::ColorF(1.00f, 1.00f, 1.00f, 0.96f)},
-                    {1.0f, pillDark ? D2D1::ColorF(0.07f, 0.09f, 0.14f, 0.95f)
-                                    : D2D1::ColorF(0.96f, 0.97f, 0.99f, 0.95f)}
-                };
-                ComPtr<ID2D1GradientStopCollection> capCol;
-                ComPtr<ID2D1LinearGradientBrush> capBg;
+                // 与主徽章一脉相承的克制曜石微晶胶囊
                 const D2D1_ROUNDED_RECT capRc = D2D1::RoundedRect(
                     D2D1::RectF(pillLeft, pillTop, pillRight, pillBottom), pillR, pillR);
-                if (SUCCEEDED(m_countdownDCRT->CreateGradientStopCollection(capStops, 2, &capCol)) &&
-                    SUCCEEDED(m_countdownDCRT->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(
-                            D2D1::Point2F(cx, pillTop), D2D1::Point2F(cx, pillBottom)),
-                        capCol.Get(), &capBg))) {
+                ComPtr<ID2D1SolidColorBrush> capBg, capRim;
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(0.067f, 0.082f, 0.118f, 0.86f), &capBg))) {
                     m_countdownDCRT->FillRoundedRectangle(capRc, capBg.Get());
                 }
-
-                // 顶亮底柔微晶边框
-                ComPtr<ID2D1SolidColorBrush> capRim;
-                const D2D1_COLOR_F rimCol = pillDark
-                    ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f)
-                    : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.12f);
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(rimCol, &capRim))) {
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f), &capRim))) {
                     m_countdownDCRT->DrawRoundedRectangle(
-                        D2D1::RoundedRect(D2D1::RectF(pillLeft + 0.5f, pillTop + 0.5f, pillRight - 0.5f, pillBottom - 0.5f), pillR - 0.5f, pillR - 0.5f),
-                        capRim.Get(), 0.9f);
+                        D2D1::RoundedRect(
+                            D2D1::RectF(pillLeft + 0.5f, pillTop + 0.5f, pillRight - 0.5f, pillBottom - 0.5f),
+                            pillR - 0.5f, pillR - 0.5f),
+                        capRim.Get(),
+                        0.85f);
                 }
 
-                // 左侧立体按键微帽 [Space]
-                const float keyX = pillLeft + 8.0f, keyTop = pillTop + 4.5f, keyBot = pillBottom - 4.5f;
-                const D2D1_ROUNDED_RECT keyCapRc = D2D1::RoundedRect(D2D1::RectF(keyX, keyTop, keyX + keyW, keyBot), 5.5f, 5.5f);
+                // 左侧柔和珊瑚红微呼吸圆点 (#EF4444)
+                const D2D1_POINT_2F dotPt = D2D1::Point2F(pillLeft + kPadLeft + kDotDia * 0.5f, pillMidY);
+                ComPtr<ID2D1SolidColorBrush> recHalo, recCore;
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(0.937f, 0.267f, 0.267f, 0.18f * motion.recDotAlpha), &recHalo))) {
+                    m_countdownDCRT->FillEllipse(D2D1::Ellipse(dotPt, 5.0f, 5.0f), recHalo.Get());
+                }
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(0.937f, 0.267f, 0.267f, motion.recDotAlpha), &recCore))) {
+                    m_countdownDCRT->FillEllipse(D2D1::Ellipse(dotPt, 3.1f, 3.1f), recCore.Get());
+                }
+
+                // 极简按键微帽 [Space]
+                const float keyX = pillLeft + kPadLeft + kDotDia + kDotGap;
+                const float keyTop = pillTop + 4.0f;
+                const float keyBot = pillBottom - 4.0f;
+                const D2D1_ROUNDED_RECT keyCapRc = D2D1::RoundedRect(
+                    D2D1::RectF(keyX, keyTop, keyX + keyW, keyBot), 4.5f, 4.5f);
                 ComPtr<ID2D1SolidColorBrush> keyCapBg, keyCapBorder, keyCapTxt;
-                const D2D1_COLOR_F kcBg = pillDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f) : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.06f);
-                const D2D1_COLOR_F kcBr = pillDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f) : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.12f);
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(kcBg, &keyCapBg))) m_countdownDCRT->FillRoundedRectangle(keyCapRc, keyCapBg.Get());
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(kcBr, &keyCapBorder))) m_countdownDCRT->DrawRoundedRectangle(keyCapRc, keyCapBorder.Get(), 0.8f);
-                pillFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pillTheme.textPrimary, &keyCapTxt))) {
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f), &keyCapBg))) {
+                    m_countdownDCRT->FillRoundedRectangle(keyCapRc, keyCapBg.Get());
+                }
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.17f), &keyCapBorder))) {
+                    m_countdownDCRT->DrawRoundedRectangle(keyCapRc, keyCapBorder.Get(), 0.75f);
+                }
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f), &keyCapTxt))) {
                     m_countdownDCRT->DrawText(
                         keyLabel.c_str(), static_cast<UINT32>(keyLabel.size()),
-                        pillFmt.Get(), keyCapRc.rect, keyCapTxt.Get());
+                        keyFmt.Get(), keyCapRc.rect, keyCapTxt.Get());
                 }
 
-                // 紧随键帽的「跳过 / Skip」动作标签
-                pillFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                const float skipX = keyX + keyW + 6.0f;
+                // 动作文案「跳过 / Skip」
+                const float skipX = keyX + keyW + kKeyGap;
                 ComPtr<ID2D1SolidColorBrush> skipTxtBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pillTheme.textSecondary, &skipTxtBrush))) {
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(0.92f, 0.94f, 0.98f, 0.80f), &skipTxtBrush))) {
                     m_countdownDCRT->DrawText(
                         skipWord.c_str(), static_cast<UINT32>(skipWord.size()),
-                        pillFmt.Get(),
+                        hintFmt.Get(),
                         D2D1::RectF(skipX, pillTop, skipX + skipW + 4.0f, pillBottom),
                         skipTxtBrush.Get());
                 }
 
-                // 若有演播室自动运镜提示，柔和竖线分隔并优雅承接
+                // 演播室/动效提示（极淡细竖线分隔）
                 if (hasEffectTip) {
-                    const float sepX = skipX + skipW + 8.0f;
+                    const float sepX = skipX + skipW + 7.5f;
                     ComPtr<ID2D1SolidColorBrush> sepBrush, tipTxtBrush;
-                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pillTheme.divider, &sepBrush))) {
+                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), &sepBrush))) {
                         m_countdownDCRT->DrawLine(
                             D2D1::Point2F(sepX, pillTop + 7.0f),
                             D2D1::Point2F(sepX, pillBottom - 7.0f),
-                            sepBrush.Get(), 1.0f);
+                            sepBrush.Get(),
+                            0.9f);
                     }
-                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pillTheme.textMuted, &tipTxtBrush))) {
+                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                            D2D1::ColorF(0.84f, 0.88f, 0.95f, 0.66f), &tipTxtBrush))) {
                         m_countdownDCRT->DrawText(
                             effectTip.c_str(), static_cast<UINT32>(effectTip.size()),
-                            pillFmt.Get(),
-                            D2D1::RectF(sepX + 8.0f, pillTop, pillRight - 10.0f, pillBottom),
+                            hintFmt.Get(),
+                            D2D1::RectF(sepX + 7.5f, pillTop, pillRight - 10.0f, pillBottom),
                             tipTxtBrush.Get(),
                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     }
@@ -2541,8 +2335,10 @@ RECT RecordingIndicator::computeTargetCountdownRect(float& outDpiScale) const {
     }
 
     const bool hasEffectTip = !resolveCountdownEffectTip(isChineseLanguagePreferred()).empty();
-    const int winW = scaledIndicatorMetric(hasEffectTip ? 360 : 264, outDpiScale);
-    const int winH = scaledIndicatorMetric(hasEffectTip ? 260 : 264, outDpiScale);
+    const int winW = scaledIndicatorMetric(
+        hasEffectTip ? CountdownVisualMetrics::kWindowWidthWithTip : CountdownVisualMetrics::kWindowWidthCompact,
+        outDpiScale);
+    const int winH = scaledIndicatorMetric(CountdownVisualMetrics::kWindowHeight, outDpiScale);
     int x = anchor.x - winW / 2;
     int y = anchor.y - winH / 2;
 
@@ -2593,7 +2389,7 @@ bool RecordingIndicator::createCountdownWindow(HINSTANCE hInstance) {
     m_countdownStartTick = now64;
     m_countdownDigitTick = now64;
     m_countdownLastDigit = (std::max)(1, ScreenRecorder::instance().stats().countdownRemaining);
-    m_countdownPrevDigit = 0;
+    m_countdownInitialTotal = (std::max)(1, m_countdownLastDigit);
 
     // 先通过 UpdateLayeredWindow 提交首帧非透明预乘位图，再置顶显示，杜绝空帧与首帧隐身
     renderCountdownLayered();
@@ -2608,9 +2404,10 @@ void RecordingIndicator::destroyCountdownWindow() {
         DestroyWindow(m_countdownHwnd);
         m_countdownHwnd = nullptr;
     }
+    m_countdownDigitTypography.Reset();
+    m_countdownDigitFormat.Reset();
     m_countdownDCRT.Reset();
     m_countdownLastDigit = 0;
-    m_countdownPrevDigit = 0;
 }
 
 void RecordingIndicator::updateCountdownWindow() {

@@ -512,30 +512,36 @@ void FloatingGlassBar::drawButtonPill(
     auto rr = D2D1::RoundedRect(rect, radius, radius);
 
     if (isConfirm) {
-        const D2D1_COLOR_F base = effectiveAccentColor(alpha);
-        const float hoverBoost = isHovered ? 0.055f : 0.0f;
+        const D2D1_COLOR_F rawBase = effectiveAccentColor(alpha);
+        // 温和收敛饱和度与微辉光，使确认按钮清润轻盈、与工具栏视觉体量和谐平衡
+        const D2D1_COLOR_F base = D2D1::ColorF(
+            clamp01(rawBase.r * 0.92f + 0.08f * 0.30f),
+            clamp01(rawBase.g * 0.94f + 0.06f * 0.45f),
+            clamp01(rawBase.b * 0.96f + 0.04f * 0.85f),
+            alpha);
+        const float hoverBoost = isHovered ? 0.05f : 0.0f;
         const D2D1_COLOR_F topCol = D2D1::ColorF(
-            clamp01(base.r + (1.0f - base.r) * (0.11f + hoverBoost)),
-            clamp01(base.g + (1.0f - base.g) * (0.11f + hoverBoost)),
-            clamp01(base.b + (1.0f - base.b) * (0.11f + hoverBoost)),
+            clamp01(base.r + (1.0f - base.r) * (0.09f + hoverBoost)),
+            clamp01(base.g + (1.0f - base.g) * (0.09f + hoverBoost)),
+            clamp01(base.b + (1.0f - base.b) * (0.09f + hoverBoost)),
             alpha);
         const D2D1_COLOR_F botCol = D2D1::ColorF(
-            clamp01(base.r * (0.94f + hoverBoost * 0.6f)),
-            clamp01(base.g * (0.94f + hoverBoost * 0.6f)),
-            clamp01(base.b * (0.96f + hoverBoost * 0.4f)),
+            clamp01(base.r * (0.95f + hoverBoost * 0.5f)),
+            clamp01(base.g * (0.95f + hoverBoost * 0.5f)),
+            clamp01(base.b * (0.97f + hoverBoost * 0.35f)),
             alpha);
 
-        // 极轻同色微辉光（取代旧式黑块下移投影与粗蓝描边）
+        // 克制贴边同色微辉光（轻盈通透不厚重）
         const float unit = (std::max)(0.5f, (rect.bottom - rect.top) / 32.0f);
         ComPtr<ID2D1SolidColorBrush> glowBrush;
         rt->CreateSolidColorBrush(
-            D2D1::ColorF(base.r, base.g, base.b, alpha * (isHovered ? 0.30f : 0.20f)),
+            D2D1::ColorF(base.r, base.g, base.b, alpha * (isHovered ? 0.22f : 0.13f)),
             glowBrush.GetAddressOf());
         if (glowBrush) {
             auto glowRect = D2D1::RectF(
-                rect.left - 0.6f * unit, rect.top + 1.0f * unit,
-                rect.right + 0.6f * unit, rect.bottom + 2.0f * unit);
-            rt->FillRoundedRectangle(D2D1::RoundedRect(glowRect, radius + 0.6f * unit, radius + 0.6f * unit), glowBrush.Get());
+                rect.left - 0.3f * unit, rect.top + 0.7f * unit,
+                rect.right + 0.3f * unit, rect.bottom + 1.4f * unit);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(glowRect, radius + 0.3f * unit, radius + 0.3f * unit), glowBrush.Get());
         }
 
         D2D1_GRADIENT_STOP stops[2] = { { 0.0f, topCol }, { 1.0f, botCol } };
@@ -589,23 +595,37 @@ void FloatingGlassBar::drawButtonPill(
     }
 
     if (isActive) {
+        // 高级克制微晶胶囊选中态（CleanShot / Apple 级轻凸纯白卡片微晕，告别生硬淡蓝紫块与厚重边框）
         const tools3000::core::AccentColorRGB themeRgb = effectiveAccentRGB();
-        ComPtr<ID2D1SolidColorBrush> activeBg, activeBorder;
+        const float unit = (std::max)(0.5f, (rect.bottom - rect.top) / 32.0f);
+        ComPtr<ID2D1SolidColorBrush> liftShadow, activeBg, activeTint, activeBorder, topSheen;
         if (isDark) {
-            rt->CreateSolidColorBrush(D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.22f * alpha), activeBg.GetAddressOf());
-            rt->CreateSolidColorBrush(
-                D2D1::ColorF(
-                    std::min(1.0f, themeRgb.r * 0.72f + 0.28f),
-                    std::min(1.0f, themeRgb.g * 0.72f + 0.28f),
-                    std::min(1.0f, themeRgb.b * 0.72f + 0.28f),
-                    0.38f * alpha),
-                activeBorder.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.11f * alpha), activeBg.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.14f * alpha), activeTint.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f * alpha), activeBorder.GetAddressOf());
         } else {
-            rt->CreateSolidColorBrush(D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.12f * alpha), activeBg.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.24f * alpha), activeBorder.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.055f * alpha), liftShadow.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f * alpha), activeBg.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.075f * alpha), activeTint.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(themeRgb.r * 0.55f + 0.45f * (15.0f / 255.0f),
+                                                   themeRgb.g * 0.55f + 0.45f * (23.0f / 255.0f),
+                                                   themeRgb.b * 0.55f + 0.45f * (42.0f / 255.0f),
+                                                   0.18f * alpha), activeBorder.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.82f * alpha), topSheen.GetAddressOf());
+        }
+        if (liftShadow) {
+            const auto shRc = D2D1::RectF(rect.left, rect.top + 0.7f * unit, rect.right, rect.bottom + 1.0f * unit);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(shRc, radius, radius), liftShadow.Get());
         }
         if (activeBg) rt->FillRoundedRectangle(rr, activeBg.Get());
-        if (activeBorder) rt->DrawRoundedRectangle(rr, activeBorder.Get(), 0.85f);
+        if (activeTint) rt->FillRoundedRectangle(rr, activeTint.Get());
+        if (activeBorder) rt->DrawRoundedRectangle(rr, activeBorder.Get(), 0.85f * unit);
+        if (topSheen && (rect.right - rect.left) > radius * 1.4f) {
+            const float yLine = rect.top + 0.85f * unit;
+            rt->DrawLine(D2D1::Point2F(rect.left + radius * 0.65f, yLine),
+                         D2D1::Point2F(rect.right - radius * 0.65f, yLine),
+                         topSheen.Get(), 0.75f * unit);
+        }
         return;
     }
 

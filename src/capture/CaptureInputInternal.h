@@ -49,6 +49,20 @@ ImageFormat formatForSavePath(const std::filesystem::path& path, DWORD filterInd
 void pushCoalescedElementUndo(CaptureState& state, DWORD coalesceWindowMs = 450);
 void resetCoalescedUndo(CaptureState& state) noexcept;
 
+// 唯一定义位于 CaptureInputBeautyAndPopovers.cpp
+bool applyDropdownEmbeddedPaddingSlider(CaptureState& state, float px) noexcept;
+bool handleDropdownMenuMouseMove(CaptureState& state, CaptureRenderer* renderer, WPARAM wParam);
+void applySliderPopupPointerDownValue(CaptureState& state,
+                                      CaptureRenderer* renderer,
+                                      float px,
+                                      const std::function<void()>& onPrepareMarkupBase,
+                                      const std::function<void(MarkupElement&)>& onEnsureTextBounds);
+void applySliderPopupPointerDragValue(CaptureState& state,
+                                      CaptureRenderer* renderer,
+                                      float px,
+                                      const std::function<void()>& onPrepareMarkupBase,
+                                      const std::function<void(MarkupElement&)>& onEnsureTextBounds);
+
 } // namespace tools3000::capture::input_detail
 
 #endif // TOOLS3000_CAPTURE_CAPTUREINPUTINTERNAL_H

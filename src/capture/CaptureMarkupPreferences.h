@@ -201,7 +201,7 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
         {"arrowOutlineWidth", std::clamp(state.currentArrowOutlineWidth, 0, 12)},
         {"arrowOutlineColor", formatMarkupColorRgbaHex(state.currentArrowOutlineColor)},
         {"families", std::move(familiesObj)},
-        {"arrowStyle", std::clamp(static_cast<int>(state.currentArrowStyle), 0, 6)},
+        {"arrowStyle", std::clamp(static_cast<int>(state.currentArrowStyle), 0, 7)},
         {"startCap", std::clamp(static_cast<int>(state.currentStartCap), 0, 9)},
         {"endCap", std::clamp(static_cast<int>(state.currentEndCap), 0, 9)},
         {"lineArrowEnabled", state.currentLineArrowEnabled},
@@ -275,7 +275,7 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     state.familyPrivacyBrush.strokeWidth = std::clamp(
         config.get<int>("/capture/markup/families/privacyBrush/strokeWidth", 16), 2, 40);
     const int legacyFontSize = std::clamp(
-        static_cast<int>(std::lround(config.get<double>("/capture/markup/text/fontSize", 18.0))), 10, 144);
+        static_cast<int>(std::lround(config.get<double>("/capture/markup/text/fontSize", static_cast<double>(kDefaultTextLogicalFontSize)))), 10, 144);
     state.familyText.color = parseMarkupColorRgbaHex(
         config.get<std::string>("/capture/markup/families/text/color", ""), MarkupColor::White(), false);
     state.familyText.strokeWidth = std::clamp(
@@ -285,7 +285,7 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
 
     // 2. 箭头与端点系统
     state.currentArrowStyle = static_cast<ArrowStyle>(
-        std::clamp(config.get<int>("/capture/markup/arrowStyle", static_cast<int>(ArrowStyle::Tech)), 0, 6));
+        std::clamp(config.get<int>("/capture/markup/arrowStyle", static_cast<int>(ArrowStyle::Tech)), 0, 7));
     state.currentStartCap = static_cast<LineCapStyle>(
         std::clamp(config.get<int>("/capture/markup/startCap", static_cast<int>(LineCapStyle::None)), 0, 9));
     state.currentEndCap = static_cast<LineCapStyle>(
@@ -370,6 +370,96 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
             state.hasCustomColor = true;
         }
     }
+}
+
+/// 将画布渐变预设枚举转换为持久化配置键名（严格保留原有 8 套预设契约）
+inline const char* beautyBackgroundThemeKey(BeautyBackgroundType bgType) noexcept {
+    switch (bgType) {
+        case BeautyBackgroundType::StudioSlate:      return "aurora_purple";
+        case BeautyBackgroundType::PaperChalk:       return "sunrise_coral";
+        case BeautyBackgroundType::SilkMist:         return "emerald_sea";
+        case BeautyBackgroundType::MidnightGraphite: return "obsidian_dark";
+        case BeautyBackgroundType::PureMinimal:      return "minimal_light";
+        case BeautyBackgroundType::AiryGlacier:      return "airy_glacier";
+        case BeautyBackgroundType::DuskMountains:    return "dusk_mountains";
+        case BeautyBackgroundType::MistyLakeDawn:    return "misty_lake_dawn";
+        default:                                     return "sunrise_coral";
+    }
+}
+
+/// 解析持久化画布渐变配置键名（向下兼容新旧命名）
+inline BeautyBackgroundType parseBeautyBackgroundThemeKey(std::string_view raw) noexcept {
+    if (raw == "studio_slate" || raw == "aurora_purple") return BeautyBackgroundType::StudioSlate;
+    if (raw == "paper_chalk" || raw == "sunrise_coral") return BeautyBackgroundType::PaperChalk;
+    if (raw == "silk_mist" || raw == "emerald_sea") return BeautyBackgroundType::SilkMist;
+    if (raw == "midnight_graphite" || raw == "obsidian_dark") return BeautyBackgroundType::MidnightGraphite;
+    if (raw == "pure_minimal" || raw == "minimal_light") return BeautyBackgroundType::PureMinimal;
+    if (raw == "airy_glacier") return BeautyBackgroundType::AiryGlacier;
+    if (raw == "dusk_mountains") return BeautyBackgroundType::DuskMountains;
+    if (raw == "misty_lake_dawn") return BeautyBackgroundType::MistyLakeDawn;
+    return BeautyBackgroundType::SunriseCoral;
+}
+
+/// 原子持久化全部美化外壳参数至 ConfigManager（单次 mergePatch，不覆盖其他 /capture/* 键）
+inline void saveBeautyShellPreferences(const BeautyShellOptions& shell) {
+    const int clampedPad = (shell.padding == kBeautyPaddingAuto)
+        ? kBeautyPaddingAuto
+        : std::clamp(shell.padding, 0, 128);
+    const int clampedRadius = std::clamp(static_cast<int>(std::lround(shell.cornerRadius)), 0, 64);
+    const int clampedTornMask = static_cast<int>(normalizeBeautyTornEdgesMask(shell.tornEdgesMask));
+    nlohmann::json patch = {
+        {"capture", {
+            {"beautyShellEnabled", shell.enabled},
+            {"beautyShellStyle", beautyShellStyleToString(shell.style)},
+            {"beautyShellMacTheme", beautyMacThemeToString(shell.macTheme)},
+            {"beautyShellTheme", beautyBackgroundThemeKey(shell.bgType)},
+            {"beautyShellPadding", clampedPad},
+            {"beautyShellRadius", clampedRadius},
+            {"beautyShellTornEdges", clampedTornMask},
+            {"beautyShellMinimalShadow", shell.minimalFrameShowShadow},
+            {"beautyShellMinimalBorder", shell.minimalFrameBorder},
+        }}
+    };
+    tools3000::core::ConfigManager::instance().mergePatch(patch, "/capture");
+}
+
+/// 从 ConfigManager 无损恢复全部美化外壳参数（兼容旧版已有配置，默认不破坏 enabled = false 契约）
+inline void loadBeautyShellPreferencesFromConfig(BeautyShellOptions& shell, bool restoreEnabled) {
+    auto& config = tools3000::core::ConfigManager::instance();
+    if (config.get<int>("/capture/beautyShellDefaultsVersion", 0) < 2) {
+        const std::string curShellTheme = config.get<std::string>("/capture/beautyShellTheme", "");
+        if (curShellTheme.empty() || curShellTheme == "aurora_purple" || curShellTheme == "studio_slate") {
+            config.set<std::string>("/capture/beautyShellTheme", "sunrise_coral");
+        }
+        config.set<int>("/capture/beautyShellDefaultsVersion", 2);
+    }
+
+    shell.bgType = parseBeautyBackgroundThemeKey(
+        config.get<std::string>("/capture/beautyShellTheme", "sunrise_coral"));
+    shell.style = parseBeautyShellStyle(
+        config.get<std::string>("/capture/beautyShellStyle", "canvas"));
+    shell.macTheme = parseBeautyMacTheme(
+        config.get<std::string>("/capture/beautyShellMacTheme", "auto"));
+
+    const int rawPad = config.get<int>("/capture/beautyShellPadding", kBeautyPaddingAuto);
+    shell.padding = (rawPad <= kBeautyPaddingAuto)
+        ? kBeautyPaddingAuto
+        : std::clamp(rawPad, 0, 128);
+
+    shell.cornerRadius = static_cast<float>(
+        std::clamp(config.get<int>("/capture/beautyShellRadius", 12), 0, 64));
+
+    const int rawTorn = config.get<int>("/capture/beautyShellTornEdges", static_cast<int>(kBeautyTornBottom));
+    shell.tornEdgesMask = normalizeBeautyTornEdgesMask(static_cast<uint8_t>(rawTorn & 0xFF));
+    shell.minimalFrameShowShadow = config.get<bool>("/capture/beautyShellMinimalShadow", true);
+    shell.minimalFrameBorder = config.get<bool>("/capture/beautyShellMinimalBorder", true);
+    if (!shell.minimalFrameShowShadow && !shell.minimalFrameBorder) {
+        shell.minimalFrameBorder = true;
+    }
+
+    shell.enabled = restoreEnabled
+        ? config.get<bool>("/capture/beautyShellEnabled", false)
+        : false;
 }
 
 }  // namespace tools3000::capture

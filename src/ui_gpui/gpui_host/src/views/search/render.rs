@@ -26,7 +26,7 @@ impl Render for SearchAppView {
         }
         // The window material may be transparent. Mount only the active page
         // so the search controls cannot paint or receive input below the editor.
-        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        let pal = crate::window_shell::palette_for_main_window(self.dark, &self.accent, window);
         if let Some(batch) = self.batch.as_ref() {
             return v_flex()
                 .id("search-batch-root")

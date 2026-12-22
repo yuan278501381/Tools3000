@@ -457,6 +457,10 @@ void ScrollCaptureOverlay::handleDockTargetDeviceLost() noexcept {
     m_dockBadgeBorder.Reset();
     m_dockBadgeFg.Reset();
     m_dockScrollTrackBrush.Reset();
+    m_dockRadarFillBrush.Reset();
+    m_dockRadarStrokeBrush.Reset();
+    m_dockRadarFlashFillBrush.Reset();
+    m_dockRadarFlashStrokeBrush.Reset();
     tools3000::core::gpu::trimD2DRenderTargetResources(m_dockRenderTarget.Get());
     m_dockRenderTarget.Reset();
     m_dockBitmapDirty = true;
@@ -574,6 +578,7 @@ void ScrollCaptureOverlay::hide() {
     m_dockPressed = ScrollDockHitTarget::None;
     m_dockTrackingMouseLeave = false;
     m_dockDirty = true;
+    m_lastRenderedRadar = {};
     m_hoveredBtn = ControlButtonId::None;
     m_pressedBtn = ControlButtonId::None;
     m_hoveredGrip = false;
@@ -791,6 +796,10 @@ bool ScrollCaptureOverlay::createResources() {
     m_dockBadgeBorder.Reset();
     m_dockBadgeFg.Reset();
     m_dockScrollTrackBrush.Reset();
+    m_dockRadarFillBrush.Reset();
+    m_dockRadarStrokeBrush.Reset();
+    m_dockRadarFlashFillBrush.Reset();
+    m_dockRadarFlashStrokeBrush.Reset();
 
     if (m_dockRenderTarget) {
         const float accentLum = 0.2126f * pal.accent.r + 0.7152f * pal.accent.g + 0.0722f * pal.accent.b;
@@ -861,6 +870,18 @@ bool ScrollCaptureOverlay::createResources() {
         m_dockRenderTarget->CreateSolidColorBrush(
             pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.05f, 0.08f, 0.15f, 0.08f),
             &m_dockScrollTrackBrush);
+        const D2D1_COLOR_F radarFill = D2D1::ColorF(
+            pal.accent.r, pal.accent.g, pal.accent.b, pal.isDark ? 0.14f : 0.11f);
+        const D2D1_COLOR_F radarStroke = D2D1::ColorF(
+            pal.accent.r, pal.accent.g, pal.accent.b, 0.86f);
+        const D2D1_COLOR_F radarFlashFill = D2D1::ColorF(
+            0.13f, 0.80f, 0.44f, pal.isDark ? 0.19f : 0.14f);
+        const D2D1_COLOR_F radarFlashStroke = D2D1::ColorF(
+            0.13f, 0.80f, 0.44f, 0.94f);
+        m_dockRenderTarget->CreateSolidColorBrush(radarFill, &m_dockRadarFillBrush);
+        m_dockRenderTarget->CreateSolidColorBrush(radarStroke, &m_dockRadarStrokeBrush);
+        m_dockRenderTarget->CreateSolidColorBrush(radarFlashFill, &m_dockRadarFlashFillBrush);
+        m_dockRenderTarget->CreateSolidColorBrush(radarFlashStroke, &m_dockRadarFlashStrokeBrush);
         m_dockDirty = true;
     }
 
@@ -1014,6 +1035,7 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     m_dockHovered = ScrollDockHitTarget::None;
     m_dockPressed = ScrollDockHitTarget::None;
     m_dockDirty = true;
+    m_lastRenderedRadar = {};
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);

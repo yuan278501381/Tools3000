@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Доверенный локальный скрипт Lua (основное пространство имён t3k.*, например t3k.toast(...); совместимо с easy.* / tools3000.*)",
       "placeholder": "-- Пример Lua-скрипта для активного угла (совместимо с easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Редактирование:",
+    "stageSelectedLegend": "Выбрано",
+    "stageConfiguredLegend": "Настроено",
+    "stageSharedSeamLegend": "Общий стык",
+    "stageSharedAllMonitors": "Общий (все мониторы)",
+    "stageUnboundClickTip": "Не задано · нажмите для настройки",
+    "stageSharedSeamBypassed": "На общем стыке мониторов (отключено)"
   },
   "gestureEditor": {
     "titleEdit": "Изменить жест",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Управление столбцами и порядком…",
       "autoFitAllMenu": "Автоподбор ширины всех столбцов",
       "resetDefaultColsMenu": "Вернуть 7 столбцов и порядок по умолчанию"
-    }
+    },
+    "nasDriveBadge": "Сетевой диск",
+    "nasOnlineBadge": "В сети",
+    "nasOfflineBadge": "Не в сети",
+    "nasSyncNow": "Синхронизировать",
+    "nasEnableIndex": "Включить индекс",
+    "nasCardTitle": "Сетевые пути (UNC / NAS) и пользовательские папки",
+    "nasCardDesc": "Поддержка Synology / QNAP / fnOS / Samba (\\\\server\\share), сетевых дисков и локальных папок в реальном времени",
+    "nasSyncAllNow": "Синхронизировать все",
+    "nasAddIndex": "Добавить индекс",
+    "nasStatusWatching": "Отслеживание",
+    "nasStatusScanning": "Сканирование...",
+    "nasStatusLoadingCache": "Загрузка кэша...",
+    "nasStatusOfflineCached": "Офлайн · кэш доступен",
+    "nasStatusOfflineWaiting": "Офлайн · ожидание",
+    "nasNotSyncedYet": "Ещё не синхронизировано",
+    "nasScheduleManual": "Только вручную",
+    "nasSchedule1h": "Каждый 1 ч",
+    "nasSchedule6h": "Каждые 6 ч",
+    "nasSchedule24h": "Каждые 24 ч",
+    "nasScheduleCustomMins": "Каждые {{mins}} мин",
+    "nasFooterNote": "Безопасное сканирование в сеансе пользователя с офлайн-кэшем: отключение не стирает индекс, а при переподключении он автоматически восстанавливается.",
+    "nasEmptyHint": "Сетевые пути и папки ещё не добавлены. Выберите сетевой диск выше, введите \\\\NAS\\Share или нажмите обзор.",
+    "nasInputPlaceholder": "Введите UNC-путь (напр. \\\\192.168.1.10\\Media) или путь к папке...",
+    "nasScanningCount": "Сканирование · {{count}}",
+    "nasWatchingCount": "Отслеживание · {{count}}",
+    "nasOfflineCachedCount": "Офлайн · кэш ({{count}})",
+    "nasSyncedAt": "Синхр. {{time}}",
+    "nasRemoveFolderTooltip": "Удалить папку из индекса"
   },
   "searchPage": {
     "tabSettings": "Основные и клавиша",

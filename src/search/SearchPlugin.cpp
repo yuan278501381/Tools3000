@@ -22,6 +22,8 @@
 #include "search/SearchPropertyExtractor.h"
 #include "search/SearchQueryConfigUtils.h"
 #include "search/SystemCommandCatalog.h"
+#include "search/SearchFolderIndexBridge.h"
+#include "search/UserFolderIndexWorker.h"
 #include "core/ipc/WindowKitController.h"
 #include "common/search_protocol/PipeProtocol.h"
 #include "common/search_protocol/PipeEndpoint.h"
@@ -983,81 +985,25 @@ bool isPreferChineseLanguageFromConfig() {
            lang == tools3000::core::UiLanguage::ZhTW;
 }
 
-std::vector<std::string> readPortableAppDirsFromConfig() {
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    const auto raw = cfg.get<nlohmann::json>("/search/portableAppDirs", nlohmann::json::array());
-    std::vector<std::string> out;
-    if (raw.is_array()) {
-        for (const auto& item : raw) {
-            if (item.is_string()) {
-                std::string dir = expandClientUserEnvUtf8(
-                    item.get<std::string>(),
-                    tools3000::service::search_limits::MaxPathUtf8Bytes);
-                if (!dir.empty() && out.size() < 32) {
-                    out.push_back(std::move(dir));
-                }
-            }
-        }
-    }
-    return out;
-}
+bool pushMemoryPolicyToRunningService(bool force);
 
-nlohmann::json normalizeDriveLettersJson(const nlohmann::json& raw) {
-    namespace vm = tools3000::common::volume_mount;
-    std::array<bool, 26> seenLetters{};
-    std::vector<std::string> mountKeys;
-    std::unordered_set<std::string> seenMounts;
-    auto addTok = [&](std::string_view tok) {
-        const auto norm = vm::normalizeExcludeVolumeToken(tok);
-        if (!norm.has_value() || norm->empty()) return;
-        if (vm::isDriveLetterVolumeKey(*norm)) {
-            seenLetters[static_cast<size_t>((*norm)[0] - 'A')] = true;
-        } else if (seenMounts.insert(*norm).second) {
-            mountKeys.push_back(*norm);
+tools3000::search::FolderIndexBridgeCallbacks makeFolderIndexBridgeCallbacks() {
+    return tools3000::search::FolderIndexBridgeCallbacks{
+        []() { return g_searchPluginShuttingDown.load(std::memory_order_acquire); },
+        []() { return !g_searchPipe.empty() && isAnySearchPipeReady(1); },
+        []() {
+            g_searchWindowExplicitlyShown.store(true, std::memory_order_release);
+            if (!ensureSearchServiceRunning()) return false;
+            (void)pushMemoryPolicyToRunningService(false);
+            return true;
+        },
+        [](const std::string& payload, DWORD timeoutMs) -> std::optional<std::string> {
+            DWORD err = ERROR_SUCCESS;
+            return querySearchService(payload, err, /*autoStart=*/false, timeoutMs);
         }
     };
-    if (raw.is_string()) {
-        const std::string_view sv = raw.get_ref<const std::string&>();
-        for (size_t pos = 0; pos < sv.size();) {
-            const size_t sep = sv.find_first_of(",;\r\n", pos);
-            const std::string_view seg = sep == std::string_view::npos ? sv.substr(pos) : sv.substr(pos, sep - pos);
-            if (vm::normalizeExcludeVolumeToken(seg).has_value()) {
-                addTok(seg);
-            } else {
-                for (size_t sp = 0; sp < seg.size();) {
-                    const size_t ws = seg.find_first_of(" \t", sp);
-                    addTok(ws == std::string_view::npos ? seg.substr(sp) : seg.substr(sp, ws - sp));
-                    if (ws == std::string_view::npos) break;
-                    sp = ws + 1;
-                }
-            }
-            if (sep == std::string_view::npos) break;
-            pos = sep + 1;
-        }
-    } else if (raw.is_array()) {
-        for (const auto& item : raw) {
-            if (item.is_string()) addTok(item.get_ref<const std::string&>());
-        }
-    }
-    std::sort(mountKeys.begin(), mountKeys.end());
-    nlohmann::json out = nlohmann::json::array();
-    for (size_t i = 0; i < 26u; ++i) {
-        if (seenLetters[i]) out.push_back(std::string(1, static_cast<char>('A' + i)));
-    }
-    for (auto& mk : mountKeys) out.push_back(std::move(mk));
-    return out;
 }
-nlohmann::json readIndexExcludeDrivesFromConfig() {
-    return normalizeDriveLettersJson(tools3000::core::ConfigManager::instance().get<nlohmann::json>("/search/indexExcludeDrives", nlohmann::json::array()));
-}
-bool pushIndexExcludeDrivesToRunningService(bool onlyIfConfigured) {
-    if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) return false;
-    if (onlyIfConfigured && !tools3000::core::ConfigManager::instance().has("/search/indexExcludeDrives")) return true;
-    nlohmann::json req = {{"action", "updateIndexExcludeDrives"}, {"excludeDrives", readIndexExcludeDrivesFromConfig()}};
-    DWORD err = ERROR_SUCCESS;
-    auto resp = querySearchService(req.dump(), err, /*autoStart=*/false, 2500);
-    return resp && !resp->empty();
-}
+
 // 严格遵守 DEMAND_START：绝不拉起未运行的服务，仅向当前已在线服务推送策略。
 bool pushMemoryPolicyToRunningService(bool force) {
     if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) return false;
@@ -1069,7 +1015,7 @@ bool pushMemoryPolicyToRunningService(bool force) {
     auto resp = querySearchService(req.dump(), err, /*autoStart=*/false, 2000);
     if (!resp || resp->empty()) return false;
     // 以用户配置为单一事实源，启动/建连时即使未显式配置也推送空列表以清除服务侧残留排除项
-    (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);
+    (void)tools3000::search::pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false, makeFolderIndexBridgeCallbacks());
     g_memoryPolicySynced.store(true, std::memory_order_release);
     return true;
 }
@@ -1085,13 +1031,6 @@ bool isNonFileLauncherUri(std::string_view path) noexcept {
     return tools3000::search::BrowserBookmarkIndex::isSafeHttpUrl(path);
 }
 
-static const std::unordered_map<std::string, std::vector<std::string>> CONTENT_CATEGORY_EXTS = {
-    {"doc", {"doc", "dot", "docx", "docm", "dotx", "xls", "xlt", "xlsx", "xlsm", "xltx", "ppt", "pot", "pptx", "pptm", "potx", "wps", "wpt", "et", "ett", "dps", "dpt", "odt", "ods", "odp", "eml", "msg", "chm", "one", "pdf", "txt", "md", "markdown", "rtf", "csv", "tsv", "log", "epub", "tex", "bib", "rst", "adoc"}},
-    {"code", {"c", "cpp", "cc", "cxx", "h", "hpp", "hxx", "cs", "rs", "go", "zig", "nim", "java", "kt", "kts", "scala", "groovy", "dart", "swift", "m", "mm", "js", "jsx", "mjs", "cjs", "ts", "tsx", "vue", "svelte", "astro", "html", "htm", "css", "scss", "sass", "less", "proto", "graphql", "gql", "thrift", "prisma", "json", "jsonc", "json5", "xml", "xaml", "yaml", "yml", "toml", "ini", "cfg", "conf", "config", "properties", "env", "reg", "lock", "plist", "prefs", "py", "pyw", "rb", "php", "pl", "pm", "lua", "sh", "bash", "zsh", "ps1", "psm1", "psd1", "bat", "cmd", "vbs", "ahk", "au3", "sql", "prc", "fnc", "trg", "pks", "pkb", "pls", "ch", "pld", "asm", "s", "glsl", "hlsl", "vert", "frag", "geom", "comp", "shader", "wgsl"}},
-    {"design", {"dxf", "psd", "ai"}},
-    {"archive", {"zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso"}}
-};
-
 using tools3000::search::normalizeFormatListJson;
 using tools3000::search::normalizeExcludedPathListJson;
 using tools3000::search::normalizeSingleExcludedFilePattern;
@@ -1099,80 +1038,9 @@ using tools3000::search::normalizeExcludedFilePatternListJson;
 using tools3000::search::encodeFileExclusionRuleForMatcher;
 using tools3000::search::getCustomExcludedFilePatternsFromConfig;
 using tools3000::search::getCustomExcludedPathsFromConfig;
-
-static std::vector<std::string> getCustomContentExtsFromConfig() {
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    if (cfg.has("/search/customContentFormats")) {
-        return normalizeFormatListJson(
-            cfg.get<nlohmann::json>("/search/customContentFormats", nlohmann::json::array()));
-    }
-    if (cfg.has("/search/contentExtensions")) {
-        return normalizeFormatListJson(
-            cfg.get<nlohmann::json>("/search/contentExtensions", nlohmann::json::array()));
-    }
-    const auto uiPrefs = cfg.get<nlohmann::json>("/search/uiPreferences", nlohmann::json::object());
-    if (uiPrefs.is_object() && uiPrefs.contains("customContentFormats")) {
-        return normalizeFormatListJson(uiPrefs["customContentFormats"]);
-    }
-    return {};
-}
-
-static std::vector<std::string> getDisabledContentExtsFromConfig() {
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    // 单一事实源读取优先级：顶层 /search/disabledContentFormats 优先；顶层缺失时回退 uiPreferences；
-    // 仅当两者均缺失（未迁移历史配置）时才兼容旧版 contentCategory_* 开关。
-    if (cfg.has("/search/disabledContentFormats")) {
-        return normalizeFormatListJson(
-            cfg.get<nlohmann::json>("/search/disabledContentFormats", nlohmann::json::array()));
-    }
-    const auto uiPrefs = cfg.get<nlohmann::json>("/search/uiPreferences", nlohmann::json::object());
-    if (uiPrefs.is_object() && uiPrefs.contains("disabledContentFormats")) {
-        return normalizeFormatListJson(uiPrefs["disabledContentFormats"]);
-    }
-
-    std::vector<std::string> disabled;
-    for (const auto& [cat, exts] : CONTENT_CATEGORY_EXTS) {
-        const std::string key = "/search/contentCategory_" + cat;
-        const bool enabled = cfg.get<bool>(key, true);
-        if (!enabled) {
-            for (const auto& ext : exts) {
-                if (std::find(disabled.begin(), disabled.end(), ext) == disabled.end()) {
-                    disabled.push_back(ext);
-                }
-            }
-        }
-    }
-    return disabled;
-}
-
-static std::vector<std::pair<std::string, double>> getDialogPriorityPathsFromConfig() {
-    std::vector<std::pair<std::string, double>> result;
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    auto favs = cfg.get<std::vector<std::string>>("/dialog/favorites", {});
-    for (const auto& path : favs) {
-        if (!path.empty()) result.emplace_back(path, 4500.0);
-    }
-    auto recents = cfg.get<std::vector<std::string>>("/dialog/recentPaths", {});
-    for (std::size_t idx = 0; idx < recents.size(); ++idx) {
-        const auto& path = recents[idx];
-        if (!path.empty()) {
-            const double decayed = (std::max)(2600.0, 4800.0 - static_cast<double>(idx) * 180.0);
-            result.emplace_back(path, decayed);
-        }
-    }
-    auto appMem = cfg.get<nlohmann::json>("/dialog/appMemories", nlohmann::json::object());
-    if (appMem.is_object()) {
-        for (const auto& [_, item] : appMem.items()) {
-            if (item.is_object()) {
-                std::string p = item.value("path", "");
-                if (!p.empty()) result.emplace_back(p, 5200.0);
-                std::string fw = item.value("fixedWorkspace", "");
-                if (!fw.empty()) result.emplace_back(fw, 5500.0);
-            }
-        }
-    }
-    return result;
-}
+using tools3000::search::getCustomContentExtsFromConfig;
+using tools3000::search::getDisabledContentExtsFromConfig;
+using tools3000::search::getDialogPriorityPathsFromConfig;
 
 /// 单一事实源：融合进程内离线应用 / 系统命令 / 工作区 / 浏览器书签与可选服务端文件列表。
 static std::vector<std::string> normalizeStringListJson(const nlohmann::json& raw, size_t maxItems = 64) {
@@ -1758,7 +1626,8 @@ public:
         g_memoryPolicySynced.store(false, std::memory_order_release);
         if (!initializePipeEndpoint()) return false;
         g_searchWindowExplicitlyShown.store(false);
-        tools3000::search::InstalledAppIndex::instance().setPortableAppDirs(readPortableAppDirsFromConfig());
+        tools3000::search::InstalledAppIndex::instance().setPortableAppDirs(
+            tools3000::search::readPortableAppDirsFromConfig());
         {
             auto& cfg = tools3000::core::ConfigManager::instance();
             const std::string rawPreview = cfg.get<std::string>(
@@ -1774,6 +1643,9 @@ public:
             syncSearchPreviewShortcutToHook(effectivePreview);
         }
         syncEverythingIpcBridgeFromConfig();
+        // 仅加载配置进入休眠态，严守 DEMAND_START：0 线程、0 网络探测、0 服务唤醒
+        tools3000::search::UserFolderIndexWorker::instance().setConfigs(
+            tools3000::search::readIndexedFoldersFromConfig(), /*deleteSnapshotsForRemoved=*/false);
 
         auto& mb = tools3000::core::MessageBridge::instance();
         
@@ -2043,6 +1915,9 @@ public:
                         g_serviceConfirmedReady.store(true, std::memory_order_relaxed);
                         if (!g_memoryPolicySynced.load(std::memory_order_acquire)) {
                             (void)pushMemoryPolicyToRunningService(false);
+                        }
+                        if (!tools3000::search::UserFolderIndexWorker::instance().isActive()) {
+                            tools3000::search::activateUserFolderWorkerIfServiceOnline(makeFolderIndexBridgeCallbacks());
                         }
                     }
                     result["available"] = !isInit;
@@ -2322,6 +2197,9 @@ public:
                         if (!g_memoryPolicySynced.load(std::memory_order_acquire)) {
                             (void)pushMemoryPolicyToRunningService(false);
                         }
+                        if (!tools3000::search::UserFolderIndexWorker::instance().isActive()) {
+                            tools3000::search::activateUserFolderWorkerIfServiceOnline(makeFolderIndexBridgeCallbacks());
+                        }
                     }
                     result["available"] = !isInit;
                     result["status"] = isInit ? "starting" : "ready";
@@ -2477,45 +2355,7 @@ public:
             return {{"success", false}};
         });
 
-        mb.registerHandler("search.getDrives", [](const nlohmann::json&) -> nlohmann::json {
-            namespace vm = tools3000::common::volume_mount;
-            auto drives = tools3000::core::WinUtils::getSystemDrives();
-            nlohmann::json arr = nlohmann::json::array();
-            for (const auto& d : drives) {
-                const char up = vm::toUpperAsciiDrive(d.letter);
-                const std::string letterStr = up ? std::string(1, up) : std::string(1, d.letter);
-                arr.push_back({
-                    {"letter", letterStr},
-                    {"path", tools3000::core::WinUtils::wstringToUtf8(d.path)},
-                    {"volumeKey", letterStr},
-                    {"hostDriveLetter", letterStr},
-                    {"isMountPoint", false},
-                    {"volumeLabel", tools3000::core::WinUtils::wstringToUtf8(d.volumeLabel)},
-                    {"fileSystem", tools3000::core::WinUtils::wstringToUtf8(d.fileSystem)},
-                    {"type", tools3000::core::WinUtils::wstringToUtf8(d.typeStr)},
-                    {"totalBytes", d.totalBytes},
-                    {"freeBytes", d.freeBytes}
-                });
-            }
-            for (const auto& m : vm::enumerateMountPointFixedVolumes(/*populateStats=*/true)) {
-                arr.push_back({
-                    {"letter", ""},
-                    {"path", vm::wideToUtf8(m.mountRoot)},
-                    {"displayPath", vm::wideToUtf8(vm::formatMountDisplayPath(m.mountRoot))},
-                    {"volumeKey", m.volumeKey},
-                    {"volumeGuid", vm::wideToUtf8(m.volumeGuid)},
-                    {"hostDriveLetter", m.hostDriveLetter ? std::string(1, m.hostDriveLetter) : std::string()},
-                    {"isMountPoint", true},
-                    {"volumeLabel", vm::wideToUtf8(m.volumeLabel)},
-                    {"fileSystem", vm::wideToUtf8(m.fileSystem)},
-                    {"type", "Local Disk"},
-                    {"totalBytes", m.totalBytes},
-                    {"freeBytes", m.freeBytes}
-                });
-            }
-            return arr;
-        });
-
+        registerSearchFolderIndexHandlers(mb, makeFolderIndexBridgeCallbacks());
         registerSearchInteractionHandlers(mb);
 
         // 只报告状态与实时内存观测，绝不拉起服务（100% DEMAND_START + autoStart=false）。
@@ -2551,7 +2391,8 @@ public:
                 {"scmServiceInstalled", scmState.installed},
                 {"scmBinaryMatches", scmState.binaryPathMatches},
                 {"isPortableMode", isPortable}, {"isElevated", isElevated}, {"indexing", false},
-                {"excludedDrives", readIndexExcludeDrivesFromConfig()}, {"volumes", nlohmann::json::array()},
+                {"excludedDrives", tools3000::search::readIndexExcludeDrivesFromConfig()}, {"volumes", nlohmann::json::array()},
+                {"indexedFolderStatuses", tools3000::search::UserFolderIndexWorker::instance().getStatusSnapshotJson()},
                 {"everythingIpc", ipcJson}
             };
             if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) {
@@ -2624,6 +2465,7 @@ public:
 
         // 手动停止搜索服务（先刷盘最新 NextUsn 快照再优雅退出归零内存，autoStart=false）。
         mb.registerHandler("search.stopService", [](const nlohmann::json&) -> nlohmann::json {
+            tools3000::search::UserFolderIndexWorker::instance().shutdown();
             if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) {
                 closeAllPooledPipes();
                 g_serviceConfirmedReady.store(false, std::memory_order_release);
@@ -2681,6 +2523,7 @@ public:
                 if (!g_memoryPolicySynced.load(std::memory_order_acquire)) {
                     (void)pushMemoryPolicyToRunningService(false);
                 }
+                tools3000::search::activateUserFolderWorkerIfServiceOnline(makeFolderIndexBridgeCallbacks());
                 return {{"available", true}};
             }
             if (!g_warmupInFlight.exchange(true, std::memory_order_acq_rel)) {
@@ -2692,6 +2535,7 @@ public:
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     if (ensureSearchServiceRunning()) {
                         (void)pushMemoryPolicyToRunningService(true);
+                        tools3000::search::activateUserFolderWorkerIfServiceOnline(makeFolderIndexBridgeCallbacks());
                     }
                     g_warmupInFlight.store(false, std::memory_order_release);
                 });
@@ -2790,7 +2634,7 @@ public:
             const auto disabledResultTypes = readDisabledResultTypesFromConfig();
             auto webSearchCfg = readWebSearchConfigFromConfig();
             const auto memPolicy = readMemoryPolicyFromConfig();
-            const auto portableAppDirs = readPortableAppDirsFromConfig();
+            const auto portableAppDirs = tools3000::search::readPortableAppDirsFromConfig();
             bool externalApiEnabled = cfg.get<bool>("/search/externalApiEnabled", false);
             bool everythingIpcCompat = cfg.get<bool>("/search/everythingIpcCompat", false);
             std::string externalApiExcludePaths = cfg.get<std::string>("/search/externalApiExcludePaths", "");
@@ -2918,7 +2762,8 @@ public:
                 {"matchPath", matchPath},
                 {"pinyinEnabled", pinyinEnabled},
                 {"enabledDrives", enabledDrives},
-                {"indexExcludeDrives", readIndexExcludeDrivesFromConfig()},
+                {"indexExcludeDrives", tools3000::search::readIndexExcludeDrivesFromConfig()},
+                {"indexedFolders", tools3000::search::indexedFoldersToJson(tools3000::search::readIndexedFoldersFromConfig())},
                 {"excludePatterns", excludePatterns},
                 {"customExcludedPaths", customExcludedPaths},
                 {"customExcludedFilePatterns", customExcludedFilePatterns},
@@ -2966,10 +2811,12 @@ public:
             nlohmann::json uiPrefPatch = nlohmann::json::object();
             bool hasEnabledDrivesUpdate = false;
             bool hasIndexExcludeDrivesUpdate = false;
+            bool hasIndexedFoldersUpdate = false;
             bool hasMemoryPolicyUpdate = false;
             bool hasPortableDirsUpdate = false;
             std::string updatedEnabledDrives;
             std::vector<std::string> updatedPortableDirs;
+            std::vector<tools3000::search::IndexedFolderConfig> updatedIndexedFolders;
 
             // 1-2. 原子校验与重绑搜索域热键、Takeover Win+S 独立接管开关与预览快捷键（失败全量回滚）
             tools3000::search::SearchHotkeySettingsTransaction hotkeyTx;
@@ -3009,8 +2856,13 @@ public:
                 hasEnabledDrivesUpdate = true;
             }
             if (params.contains("indexExcludeDrives")) {
-                searchPatch["indexExcludeDrives"] = normalizeDriveLettersJson(params["indexExcludeDrives"]);
+                searchPatch["indexExcludeDrives"] = tools3000::search::normalizeDriveLettersJson(params["indexExcludeDrives"]);
                 hasIndexExcludeDrivesUpdate = true;
+            }
+            if (params.contains("indexedFolders") && params["indexedFolders"].is_array()) {
+                updatedIndexedFolders = tools3000::search::parseAndSanitizeIndexedFoldersJson(params["indexedFolders"]);
+                searchPatch["indexedFolders"] = tools3000::search::indexedFoldersToJson(updatedIndexedFolders);
+                hasIndexedFoldersUpdate = true;
             }
             if (params.contains("excludePatterns") && params["excludePatterns"].is_string()) {
                 searchPatch["excludePatterns"] = params["excludePatterns"].get<std::string>();
@@ -3387,22 +3239,15 @@ public:
                 });
             }
 
-            if (hasIndexExcludeDrivesUpdate) (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);
+            const auto folderBridgeCb = makeFolderIndexBridgeCallbacks();
+            if (hasIndexExcludeDrivesUpdate) {
+                (void)tools3000::search::pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false, folderBridgeCb);
+            }
+            if (hasIndexedFoldersUpdate) {
+                tools3000::search::applyIndexedFoldersConfigUpdate(updatedIndexedFolders, folderBridgeCb);
+            }
             if (hasEnabledDrivesUpdate) {
-                nlohmann::json drivesArr = normalizeDriveLettersJson(updatedEnabledDrives);
-                if (drivesArr.empty() && std::all_of(updatedEnabledDrives.begin(), updatedEnabledDrives.end(),
-                        [](unsigned char c) { return std::isspace(c) != 0; })) {
-                    std::unordered_set<char> seenDrives;
-                    for (const auto& d : tools3000::core::WinUtils::getSystemDrives()) {
-                        const unsigned char lch = static_cast<unsigned char>(d.letter);
-                        if (d.typeStr == L"fixed" && std::isalpha(lch) && seenDrives.insert(static_cast<char>(std::toupper(lch))).second)
-                            drivesArr.push_back(std::string(1, static_cast<char>(std::toupper(lch))));
-                    }
-                }
-                if (!drivesArr.empty()) {
-                    DWORD syncErr = ERROR_SUCCESS;
-                    (void)querySearchService(nlohmann::json({{"action", "syncVolumes"}, {"drives", std::move(drivesArr)}}).dump(), syncErr, false, 2500);
-                }
+                tools3000::search::syncEnabledDrivesToRunningService(updatedEnabledDrives, folderBridgeCb);
             }
 
             if (hasEverythingIpcUpdate) {
@@ -3439,43 +3284,6 @@ public:
         };
         mb.registerHandler("search.saveSettings", saveSearchSettingsHandler);
         mb.registerHandler("search.updateSettings", saveSearchSettingsHandler);
-        mb.registerHandler("search.setIndexExcludeDrives", [](const nlohmann::json& params) -> nlohmann::json {
-            const nlohmann::json raw = params.is_object()
-                ? (params.contains("indexExcludeDrives") ? params["indexExcludeDrives"]
-                   : (params.contains("excludeDrives") ? params["excludeDrives"]
-                      : (params.contains("drives") ? params["drives"] : nlohmann::json::array())))
-                : nlohmann::json::array();
-            const nlohmann::json clean = normalizeDriveLettersJson(raw);
-            if (!tools3000::core::ConfigManager::instance().mergePatch({{"search", {{"indexExcludeDrives", clean}}}}, "/search")) {
-                return {{"success", false}, {"error", "failed to persist indexExcludeDrives"}};
-            }
-            const bool synced = pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);
-            tools3000::core::MessageBridge::instance().pushEvent("search:settingsChanged", {{"indexExcludeDrives", clean}});
-            return {{"success", true}, {"indexExcludeDrives", clean}, {"serviceSynced", synced}};
-        });
-
-        mb.registerHandler("search.getExternalCliInfo", [](const nlohmann::json&) -> nlohmann::json {
-            const std::filesystem::path exeDir = tools3000::core::WinUtils::getExeDirectory();
-            const std::filesystem::path companion = exeDir / L"tools3000-cli.exe";
-            std::error_code ec;
-            bool installed = std::filesystem::exists(companion, ec);
-            std::filesystem::path resolved = companion;
-            if (!installed) {
-                // 开发态回退探测 build/bin/Release 与 Cargo 产物路径
-                const std::filesystem::path parent2 = exeDir.parent_path().parent_path();
-                const std::filesystem::path devCargo =
-                    parent2 / L"src" / L"cli" / L"target" / L"x86_64-pc-windows-msvc" / L"release" / L"tools3000-cli.exe";
-                if (std::filesystem::exists(devCargo, ec)) {
-                    resolved = devCargo;
-                    installed = true;
-                }
-            }
-            return {
-                {"installed", installed},
-                {"executablePath", tools3000::core::WinUtils::wstringToUtf8(resolved.wstring())},
-                {"version", tools3000::version::string()}
-            };
-        });
 
         auto resolveIconDataUri = [](const std::string& extIn,
                                      bool isDir,
@@ -3670,6 +3478,8 @@ public:
                  "search.getSettings",
                  "search.updateSettings",
                  "search.setIndexExcludeDrives",
+                 "search.getIndexedFoldersStatus",
+                 "search.syncIndexedFolder",
                  "search.sync",
                  "search.rebuildIndex",
                  "search.getServiceStatus",
@@ -3696,6 +3506,7 @@ public:
 
     void shutdown() override {
         LOG_INFO("SearchPlugin: 关闭");
+        tools3000::search::UserFolderIndexWorker::instance().shutdown();
         {
             std::lock_guard<std::mutex> lock(g_warmupThreadMutex);
             if (g_warmupWorker.joinable()) {

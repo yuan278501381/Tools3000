@@ -9,23 +9,27 @@
 //   - 多屏混合 DPI 两阶段精准落位与任务栏/溢出区外点白名单裁决。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    point, px, size, App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions,
+    point, px, size, App, Bounds, Window, WindowBackgroundAppearance, WindowBounds, WindowId,
+    WindowKind, WindowOptions,
 };
 use serde::Serialize;
 pub use crate::window_placement::*;
 use tools3000_win32_shell::{
     apply_dwm_popup_surface_backdrop, apply_dwm_popup_surface_backdrop_force,
     apply_dwm_surface_backdrop, apply_dwm_surface_backdrop_force, apply_window_rect_two_stage,
-    cleanup_dwm_backdrop_cache, force_foreground_window, force_hide_hwnd, is_any_mouse_button_down,
-    is_cursor_outside_hwnd, probe_windows_gpu_environment, set_window_topmost, window_dpi_scale,
-    GpuAdapterClass, GpuEnvironmentReport, RenderFallbackPolicy,
+    cleanup_dwm_backdrop_cache, force_foreground_window, force_hide_hwnd,
+    install_gpui_maximize_backdrop_guard, is_any_mouse_button_down, is_cursor_outside_hwnd,
+    is_hwnd_flagged_full_monitor, probe_windows_gpu_environment, set_window_topmost,
+    window_dpi_scale, DwmBackdropMode, GpuAdapterClass, GpuEnvironmentReport, RenderFallbackPolicy,
 };
 use crate::theme_bridge::{
     current_surface_material, desired_gpui_background_appearance,
-    desired_gpui_popup_background_appearance, SurfaceMaterial,
+    desired_gpui_popup_background_appearance, GpuiPalette, SurfaceMaterial,
 };
 use crate::typography::{current_ui_scale_factor, sync_ui_scale_for_monitor};
 use tools3000_design_tokens::ui_scale::clamp_user_scale;
@@ -176,25 +180,101 @@ pub fn find_own_window_by_title(expected_title: &str) -> Option<HWND> {
     ctx.found
 }
 
-/// 为单个主应用窗句柄应用 Win11 官方 DWM 材质与深浅色同步
+/// 全站支持 5 档 DWM 材质与最大化安全工作区守护的 5 大主应用窗口（单一事实源）
+pub const MAIN_APP_WINDOW_TITLES: &[&str] = &[
+    "Tools3000 设置中心",
+    "Tools3000 搜索",
+    "Tools3000 To Do",
+    "Tools3000 QuickLook",
+    "Tools3000 翻译",
+];
+
+/// 全站支持 5 档 DWM 材质与硬件圆角的 3 大悬浮弹窗（单一事实源）
+pub const MATERIAL_POPUP_WINDOW_TITLES: &[&str] = &[
+    "Tools3000 托盘菜单",
+    "Tools3000 超级面板",
+    "Tools3000 极速待办",
+];
+
+static MAIN_WINDOW_HWND_BY_ID: OnceLock<Mutex<HashMap<WindowId, isize>>> = OnceLock::new();
+
+fn main_window_hwnd_map() -> &'static Mutex<HashMap<WindowId, isize>> {
+    MAIN_WINDOW_HWND_BY_ID.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 登记主应用窗口 `WindowId -> HWND` 并幂等挂载最大化工作区与 DWM 材质守护子类（供渲染热路径 O(1) 零 syscall 查询）
+pub fn register_main_window_hwnd_by_title(window_id: WindowId, expected_title: &str) -> bool {
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    let _ = install_gpui_maximize_backdrop_guard(hwnd);
+    if let Ok(mut map) = main_window_hwnd_map().lock() {
+        map.insert(window_id, hwnd.0 as isize);
+    }
+    true
+}
+
+/// 窗口关闭时释放 `WindowId -> HWND` 映射，防止长期驻留进程累积失效条目
+pub fn unregister_main_window_hwnd(window_id: WindowId) {
+    if let Ok(mut map) = main_window_hwnd_map().lock() {
+        map.remove(&window_id);
+    }
+}
+
+/// O(1) 零 Win32 syscall 探测主窗口当前是否处于真全屏或覆盖整块显示器物理边界
+#[inline]
+pub fn is_main_window_covering_full_monitor_fast(window: &Window) -> bool {
+    if window.is_fullscreen() {
+        return true;
+    }
+    let wid = window.window_handle().window_id();
+    let raw_hwnd = main_window_hwnd_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&wid).copied())
+        .unwrap_or(0);
+    if raw_hwnd == 0 {
+        return false;
+    }
+    is_hwnd_flagged_full_monitor(HWND(raw_hwnd as *mut core::ffi::c_void))
+}
+
+/// 全部 5 大 GPUI 主窗口统一的渲染期色板构建入口（零 syscall 热路径）：
+/// - 正常窗口态与标准工作区最大化态完整保留 5 档硬件材质；
+/// - 若窗口通过任何非常规方式进入真全屏/覆盖物理整屏（存在 DWM 撤销 Mica 暴露纯黑底色风险），
+///   自动回退同明暗 100% 不透明色板，彻底杜绝“浅色黑底黑字”错觉！
+#[inline]
+pub fn palette_for_main_window(dark: bool, accent_id: &str, window: &Window) -> GpuiPalette {
+    let mat = current_surface_material();
+    let fullscreen_guard = if mat.dwm_mode() != DwmBackdropMode::None {
+        is_main_window_covering_full_monitor_fast(window)
+    } else {
+        false
+    };
+    GpuiPalette::from_tokens_with_fullscreen_guard(dark, accent_id, fullscreen_guard)
+}
+
+/// 为单个主应用窗句柄应用 Win11 官方 DWM 材质与深浅色同步，并自动幂等挂载最大化安全工作区守护子类
 pub fn sync_own_window_backdrop_by_title(
     expected_title: &str,
     dark: bool,
     material: SurfaceMaterial,
 ) -> bool {
     if let Some(hwnd) = find_own_window_by_title(expected_title) {
+        let _ = install_gpui_maximize_backdrop_guard(hwnd);
         return apply_dwm_surface_backdrop(hwnd, dark, material.dwm_mode());
     }
     false
 }
 
-/// 强制为单个主应用窗句柄全量重刷 Win11 DWM 沉浸暗色与表面材质（忽略旧 HWND 缓存）
+/// 强制为单个主应用窗句柄全量重刷 Win11 DWM 沉浸暗色与表面材质（忽略旧 HWND 缓存），并自动幂等挂载最大化守护子类
 pub fn sync_own_window_backdrop_by_title_force(
     expected_title: &str,
     dark: bool,
     material: SurfaceMaterial,
 ) -> bool {
     if let Some(hwnd) = find_own_window_by_title(expected_title) {
+        let _ = install_gpui_maximize_backdrop_guard(hwnd);
         return apply_dwm_surface_backdrop_force(hwnd, dark, material.dwm_mode());
     }
     false
@@ -207,7 +287,7 @@ pub fn cleanup_own_window_backdrop_cache_by_title(expected_title: &str) {
     }
 }
 
-/// 为单个全窗悬浮弹窗（托盘右键菜单 / 超级面板）应用 Win11 硬件圆角与官方 DWM 材质同步
+/// 为单个全窗悬浮弹窗（托盘右键菜单 / 超级面板 / 极速待办）应用 Win11 硬件圆角与官方 DWM 材质同步
 pub fn sync_own_popup_backdrop_by_title(
     expected_title: &str,
     dark: bool,
@@ -231,18 +311,13 @@ pub fn sync_own_popup_backdrop_by_title_force(
     false
 }
 
-/// 一次性同步全站全部支持硬件材质的 6 个窗口（4 个主窗 + 托盘菜单 + 超级面板）的 Win11 DWM 表面材质；
+/// 一次性同步全站全部支持硬件材质的 8 个窗口（5 大主窗 + 托盘菜单 + 超级面板 + 极速待办）的 Win11 DWM 表面材质；
 /// 全站严格统一跟随用户选中的 5 档材质，确保每处视觉材质零割裂。
 pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
-    for title in [
-        "Tools3000 设置中心",
-        "Tools3000 搜索",
-        "Tools3000 To Do",
-        "Tools3000 QuickLook",
-    ] {
+    for &title in MAIN_APP_WINDOW_TITLES {
         let _ = sync_own_window_backdrop_by_title(title, dark, material);
     }
-    for popup_title in ["Tools3000 托盘菜单", "Tools3000 超级面板"] {
+    for &popup_title in MATERIAL_POPUP_WINDOW_TITLES {
         let _ = sync_own_popup_backdrop_by_title(popup_title, dark, material);
     }
 }
@@ -1156,6 +1231,7 @@ pub fn toggle_own_window_maximized(expected_title: &str) -> bool {
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return false;
     };
+    let _ = install_gpui_maximize_backdrop_guard(hwnd);
     unsafe {
         if !IsWindow(hwnd).as_bool() {
             return false;
@@ -1617,6 +1693,32 @@ mod tests {
                 1000, 600, 0, 0, 1920, 1040, 392.0, 430.0, bad_scale, 1.0, false,
             );
             assert!(fx.is_finite() && fy.is_finite());
+        }
+    }
+
+    #[test]
+    fn backdrop_sync_registry_covers_all_five_main_windows_and_all_material_popups() {
+        for required_main in [
+            "Tools3000 设置中心",
+            "Tools3000 搜索",
+            "Tools3000 To Do",
+            "Tools3000 QuickLook",
+            "Tools3000 翻译",
+        ] {
+            assert!(
+                MAIN_APP_WINDOW_TITLES.contains(&required_main),
+                "missing main window in backdrop & maximize guard registry: {required_main}"
+            );
+        }
+        for required_popup in [
+            "Tools3000 托盘菜单",
+            "Tools3000 超级面板",
+            "Tools3000 极速待办",
+        ] {
+            assert!(
+                MATERIAL_POPUP_WINDOW_TITLES.contains(&required_popup),
+                "missing material popup in backdrop registry: {required_popup}"
+            );
         }
     }
 }

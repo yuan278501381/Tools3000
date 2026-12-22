@@ -418,6 +418,7 @@ private:
     bool m_dockTrackingMouseLeave = false;
     bool m_dockDirty = true;
     ScrollDockLayout m_lastDockLayout{};
+    ScrollViewportRadar m_lastRenderedRadar{};
 
     // ── 零闪烁 1:1 裁切放大镜持久化状态与缓存 ──────────────────────────────
     RECT m_lastLoupePlacedRect{};
@@ -579,6 +580,10 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockBadgeBorder;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockBadgeFg;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockScrollTrackBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockRadarFillBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockRadarStrokeBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockRadarFlashFillBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockRadarFlashStrokeBrush;
 
     // 1:1 裁切放大镜预创建复用画刷（严禁每拖拽像素重新 CreateSolidColorBrush）
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeBgBr;

@@ -77,11 +77,14 @@ namespace tools3000::capture::CaptureHudPalette {
     inline constexpr D2D1_COLOR_F kToggleOnBg          = { 0.118f, 0.161f, 0.231f, 0.95f }; // #1E293B 深石墨激活胶囊
     inline constexpr D2D1_COLOR_F kToggleOffBg         = { 0.796f, 0.835f, 0.882f, 0.92f }; // #CBD5E1 柔和云灰关闭轨道
 
-    // --- 6. 选区边框与辅助导引线：全天候双层无色偏微晶光学框 ---
-    inline constexpr D2D1_COLOR_F kSelectionOuterFrame = { 0.059f, 0.090f, 0.165f, 0.52f }; // 外层高反差深石板衬边
-    inline constexpr D2D1_COLOR_F kSelectionInnerFrame = { 1.000f, 1.000f, 1.000f, 0.96f }; // 内层纯净白晶主线
-    inline constexpr D2D1_COLOR_F kHandleFill          = { 1.000f, 1.000f, 1.000f, 1.00f }; // 纯白控制锚点圆心
-    inline constexpr D2D1_COLOR_F kHandleBorder        = { 0.118f, 0.161f, 0.231f, 0.92f }; // 深石板锚点外环
+    // --- 6. 选区边框与辅助导引线：Apple / CleanShot 级极简微晶双线流（双层贴边柔影 + 晶润细白主线） ---
+    inline constexpr D2D1_COLOR_F kSelectionSoftHalo   = { 0.059f, 0.090f, 0.165f, 0.13f }; // 极细腻外层扩散柔暗影（纯白网页清晰辨界）
+    inline constexpr D2D1_COLOR_F kSelectionOuterFrame = { 0.059f, 0.090f, 0.165f, 0.27f }; // 紧贴边缘柔暗影衬托（通透不发脏）
+    inline constexpr D2D1_COLOR_F kSelectionInnerFrame = { 1.000f, 1.000f, 1.000f, 0.97f }; // 纤细清脆晶润纯白微光主线（零色偏）
+    inline constexpr D2D1_COLOR_F kHandleShadow        = { 0.059f, 0.090f, 0.165f, 0.19f }; // 极轻控制锚点贴边柔影
+    inline constexpr D2D1_COLOR_F kHandleFill          = { 1.000f, 1.000f, 1.000f, 0.99f }; // 圆润纯白微点圆心
+    inline constexpr D2D1_COLOR_F kHandleBorder        = { 0.118f, 0.161f, 0.231f, 0.56f }; // 低反差纤细石板柔环
+    inline constexpr D2D1_COLOR_F kHandleBorderHover   = { 0.059f, 0.090f, 0.165f, 0.84f }; // 悬停/拖拽态微提亮柔环
     inline constexpr D2D1_COLOR_F kCornerGuideArrow    = { 0.118f, 0.161f, 0.231f, 0.90f }; // 圆角内拉参考弧色
     inline constexpr D2D1_COLOR_F kSmartAlignmentGuide = { 0.231f, 0.510f, 0.965f, 0.78f }; // 居中对齐辅助虚线
 

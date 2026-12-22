@@ -29,6 +29,7 @@ extern "C" {
 #include "capture/CursorOverlay.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/RecordingIndicator.h"
+#include "capture/RecordingIndicatorMetrics.h"
 #include "capture/FloatingGlassBar.h"
 #include "capture/ScrollCapture.h"
 #include "capture/ScrollCaptureStorage.h"
@@ -773,3 +774,7 @@ TEST(ScrollWatermarkResilienceTest, VerticalScrollCapturesCleanlyUnderFullScreen
     EXPECT_TRUE(trLarge.matched);
     EXPECT_NEAR(trLarge.scrollDelta, 240, 2);
 }
+
+#include "test_hud_avoidance_h1.inc"
+#include "test_scroll_capture_v2.inc"
+#include "test_beauty_shell_443.inc"

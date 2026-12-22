@@ -151,6 +151,8 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         button.command != ToolbarCommand::CycleBeautyBg &&
         button.command != ToolbarCommand::CycleBeautyPadding &&
         button.command != ToolbarCommand::CycleBeautyRadius &&
+        button.command != ToolbarCommand::CycleBeautyTornEdges &&
+        button.command != ToolbarCommand::CycleBeautyMinimalStyle &&
         button.command != ToolbarCommand::SideCycleAspectRatio &&
         button.command != ToolbarCommand::SideInvertSelection &&
         button.command != ToolbarCommand::RecordToggleKeycast &&
@@ -1339,6 +1341,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                 case ArrowStyle::SweepFade:
                 case ArrowStyle::CubicRibbon:
                 case ArrowStyle::HollowTapered:
+                case ArrowStyle::SolidTapered:
                     m_state->currentStartCap = LineCapStyle::None;
                     m_state->currentEndCap = LineCapStyle::StealthArrow;
                     break;
@@ -1382,7 +1385,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                             m_state->activeElement->endPt
                         };
                     }
-                } else if (m_state->currentArrowStyle == ArrowStyle::HollowTapered) {
+                } else if (isTaperedArrowStyle(m_state->currentArrowStyle)) {
                     m_state->activeElement->smoothCurve = false;
                     m_state->activeElement->penPoints.clear();
                 } else if (m_state->activeElement->penPoints.size() == 4) {
@@ -1540,14 +1543,15 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         case ToolbarCommand::ToggleBeautyShell: {
             m_state->beautyShell.enabled = !m_state->beautyShell.enabled;
             if (m_state->beautyShell.enabled) m_state->isMarkupToolActive = false;
-            tools3000::core::ConfigManager::instance().set<bool>(
-                "/capture/beautyShellEnabled", m_state->beautyShell.enabled);
+            saveBeautyShellPreferences(m_state->beautyShell);
             if (!m_state->beautyShell.enabled &&
                 (m_state->dropdownMenu.type == DropdownType::BeautyShellStyle ||
                  m_state->dropdownMenu.type == DropdownType::BeautyShellMacTheme ||
                  m_state->dropdownMenu.type == DropdownType::BeautyShellBg ||
                  m_state->dropdownMenu.type == DropdownType::BeautyShellPadding ||
-                 m_state->dropdownMenu.type == DropdownType::BeautyShellRadius)) {
+                 m_state->dropdownMenu.type == DropdownType::BeautyShellRadius ||
+                 m_state->dropdownMenu.type == DropdownType::BeautyShellTornEdges ||
+                 m_state->dropdownMenu.type == DropdownType::BeautyShellMinimalStyle)) {
                 closeDropdownMenu(*m_state, false);
             }
             const bool zh = tools3000::core::isUiLanguageChinese();
@@ -1582,6 +1586,16 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
 
         case ToolbarCommand::CycleBeautyRadius: {
             openDropdownMenu(DropdownType::BeautyShellRadius, button.rect);
+            break;
+        }
+
+        case ToolbarCommand::CycleBeautyTornEdges: {
+            openDropdownMenu(DropdownType::BeautyShellTornEdges, button.rect);
+            break;
+        }
+
+        case ToolbarCommand::CycleBeautyMinimalStyle: {
+            openDropdownMenu(DropdownType::BeautyShellMinimalStyle, button.rect);
             break;
         }
 
@@ -1926,8 +1940,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     size_t nextIdx = (std::distance(radiuses.begin(), it) + 1) % radiuses.size();
                     m_state->beautyShell.cornerRadius = radiuses[nextIdx];
                 }
-                tools3000::core::ConfigManager::instance().set<int>(
-                    "/capture/beautyShellRadius", static_cast<int>(std::round(m_state->beautyShell.cornerRadius)));
+                saveBeautyShellPreferences(m_state->beautyShell);
             } else {
                 float cfgMaxRadius = static_cast<float>(tools3000::core::ConfigManager::instance().get<double>("/screenshot/maxCornerRadius", 60.0));
                 static const std::array<float, 6> radiuses = {0.0f, 8.0f, 14.0f, 24.0f, 40.0f, 60.0f};
@@ -2227,304 +2240,6 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
     }
 }
 
-void CaptureInput::cancelHoverMenuTimers(HWND hwnd) noexcept {
-    if (hwnd && IsWindow(hwnd)) {
-        KillTimer(hwnd, HOVER_MENU_TIMER_ID);
-    }
-    if (m_state) {
-        m_state->hoverMenu.pendingOpen = false;
-        m_state->hoverMenu.pendingClose = false;
-    }
-}
-
-void CaptureInput::triggerHoverExpandableButton(const ToolbarButton& btn, bool openedByHover) {
-    if (!m_state || !isHoverExpandableToolbarButton(btn, *m_state)) return;
-
-    const auto spType = resolveStylePopoverForButton(btn, *m_state);
-    if (spType != StylePopoverType::None) {
-        openStylePopover(*m_state, spType, btn.rect, openedByHover);
-    } else {
-        switch (btn.command) {
-            case ToolbarCommand::ToggleLineStyleDropdown:
-                closeAllCapturePopups(*m_state, false);
-                m_state->openSubmenu = SubmenuType::LineStyle;
-                break;
-            case ToolbarCommand::ToggleArrowStyleDropdown:
-                closeAllCapturePopups(*m_state, false);
-                m_state->openSubmenu = SubmenuType::ArrowStyle;
-                break;
-            case ToolbarCommand::ToggleStartCapDropdown:
-                closeAllCapturePopups(*m_state, false);
-                m_state->openSubmenu = SubmenuType::StartCapStyle;
-                break;
-            case ToolbarCommand::ToggleEndCapDropdown:
-                closeAllCapturePopups(*m_state, false);
-                m_state->openSubmenu = SubmenuType::EndCapStyle;
-                break;
-            case ToolbarCommand::ToggleTextFontDropdown:
-                openDropdownMenu(DropdownType::TextFontFamily, btn.rect);
-                break;
-            case ToolbarCommand::ToggleTextStyleDropdown:
-                openDropdownMenu(DropdownType::TextStylePanel, btn.rect);
-                break;
-            case ToolbarCommand::ToggleArrowAppearanceDropdown:
-                openDropdownMenu(DropdownType::ArrowAppearancePanel, btn.rect);
-                break;
-            case ToolbarCommand::ToggleNumberFormatDropdown:
-                openDropdownMenu(DropdownType::NumberFormat, btn.rect);
-                break;
-            case ToolbarCommand::ToggleMagnifierCalloutStyleDropdown:
-                openDropdownMenu(DropdownType::MagnifierCalloutStyle, btn.rect);
-                break;
-            case ToolbarCommand::CycleBeautyStyle:
-                openDropdownMenu(DropdownType::BeautyShellStyle, btn.rect);
-                break;
-            case ToolbarCommand::CycleBeautyMacTheme:
-                openDropdownMenu(DropdownType::BeautyShellMacTheme, btn.rect);
-                break;
-            case ToolbarCommand::CycleBeautyBg:
-                openDropdownMenu(DropdownType::BeautyShellBg, btn.rect);
-                break;
-            case ToolbarCommand::CycleBeautyPadding:
-                openDropdownMenu(DropdownType::BeautyShellPadding, btn.rect);
-                break;
-            case ToolbarCommand::CycleBeautyRadius:
-                openDropdownMenu(DropdownType::BeautyShellRadius, btn.rect);
-                break;
-            case ToolbarCommand::CycleStrokeWidth:
-                closeAllCapturePopups(*m_state, false);
-                m_state->sliderPopup.popupRect = {};
-                m_state->sliderPopup.isDragging = false;
-                m_state->sliderPopup.type = (m_state->currentTool == MarkupTool::Mosaic || m_state->currentTool == MarkupTool::Blur)
-                    ? SliderPopupType::MosaicBlockSize
-                    : (m_state->currentTool == MarkupTool::Text)
-                    ? SliderPopupType::TextFontSize
-                    : SliderPopupType::StrokeWidth;
-                break;
-            case ToolbarCommand::CycleElementCornerRadius:
-                closeAllCapturePopups(*m_state, false);
-                m_state->sliderPopup.popupRect = {};
-                m_state->sliderPopup.isDragging = false;
-                m_state->sliderPopup.type = SliderPopupType::CornerRadius;
-                break;
-            case ToolbarCommand::SideToggleCornerRadius:
-                closeAllCapturePopups(*m_state, false);
-                m_state->sliderPopup.popupRect = {};
-                m_state->sliderPopup.isDragging = false;
-                m_state->sliderPopup.type = SliderPopupType::SelectionCornerRadius;
-                break;
-            case ToolbarCommand::CycleSpotlightDim:
-                closeAllCapturePopups(*m_state, false);
-                m_state->sliderPopup.popupRect = {};
-                m_state->sliderPopup.isDragging = false;
-                m_state->sliderPopup.type = SliderPopupType::SpotlightDim;
-                break;
-            case ToolbarCommand::RecordToggleFormat:
-                openDropdownMenu(DropdownType::RecordFormat, btn.rect);
-                break;
-            case ToolbarCommand::RecordCycleFps:
-                openDropdownMenu(DropdownType::RecordFps, btn.rect);
-                break;
-            case ToolbarCommand::RecordCycleQuality:
-                openDropdownMenu(DropdownType::RecordQuality, btn.rect);
-                break;
-            case ToolbarCommand::RecordCycleClickEffect:
-                openDropdownMenu(DropdownType::RecordClickEffect, btn.rect);
-                break;
-            case ToolbarCommand::RecordToggleSettingsMenu:
-                openDropdownMenu(DropdownType::RecordMoreSettings, btn.rect);
-                break;
-            case ToolbarCommand::RecordSelectMicSource: {
-                if (m_state->recordSetup.format == RecordFormat::GIF) return;
-                D2D1_RECT_F splitAnchor = btn.rect;
-                for (const auto& tb : m_state->toolbarButtons) {
-                    if (tb.command == ToolbarCommand::RecordToggleMicrophone) {
-                        splitAnchor.left = (std::min)(splitAnchor.left, tb.rect.left);
-                        splitAnchor.right = (std::max)(splitAnchor.right, tb.rect.right);
-                        break;
-                    }
-                }
-                openDropdownMenu(DropdownType::RecordMicSource, splitAnchor);
-                break;
-            }
-            default:
-                return;
-        }
-    }
-
-    const DWORD now = GetTickCount();
-    m_state->hoverMenu.active = true;
-    m_state->hoverMenu.openedByHover = openedByHover;
-    m_state->hoverMenu.openedTick = now;
-    m_state->hoverMenu.triggerCommand = btn.command;
-    m_state->hoverMenu.triggerIntParam = btn.intParam;
-    m_state->hoverMenu.triggerTool = btn.tool;
-    m_state->hoverMenu.triggerRect = btn.rect;
-    m_state->hoverMenu.pendingOpen = false;
-    m_state->hoverMenu.pendingClose = false;
-    m_state->toolbarLayoutValid = false;
-    if (m_renderer) m_renderer->invalidate();
-}
-
-void CaptureInput::updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isAnyDragActive) {
-    if (!m_state || m_state->hoverMenu.modalDialogActive) return;
-    const auto ovState = m_state->state.load();
-    if (ovState != OverlayState::Selected && ovState != OverlayState::Marking) {
-        cancelHoverMenuTimers(hwnd);
-        return;
-    }
-    if (isAnyDragActive || m_state->sliderPopup.isDragging ||
-        (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
-        cancelHoverMenuTimers(hwnd);
-        return;
-    }
-
-    auto& hm = m_state->hoverMenu;
-    const float rawScale = (m_state->toolbarLayoutScale > 0.1f) ? m_state->toolbarLayoutScale : m_state->dpiScale;
-    const float scale = std::clamp(rawScale > 0.0f ? rawScale : 1.0f, 0.85f, 6.0f);
-
-    // 1. 探测当前悬停的工具栏按钮（若按钮为多项二级菜单触发器，支持 95ms 防误扫展开或 0ms 跨菜单瞬切）
-    ToolbarButton* hoveredBtn = hitTestToolbar(pt);
-    const bool onExpandableBtn = hoveredBtn && isHoverExpandableToolbarButton(*hoveredBtn, *m_state);
-
-    const bool anyHoverManagedPopupOpen =
-        (m_state->stylePopover.type != StylePopoverType::None) ||
-        (m_state->dropdownMenu.type != DropdownType::None) ||
-        (m_state->openSubmenu != SubmenuType::None) ||
-        (m_state->sliderPopup.type != SliderPopupType::None);
-
-    if (onExpandableBtn) {
-        if (isHoverMenuCurrentlyOpenForButton(*m_state, *hoveredBtn)) {
-            hm.active = true;
-            hm.triggerRect = hoveredBtn->rect;
-            hm.pendingOpen = false;
-            if (hm.pendingClose) {
-                hm.pendingClose = false;
-                if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, HOVER_MENU_TIMER_ID);
-            }
-            return;
-        }
-
-        // 已有其他多项菜单/滑块面板展开时：0ms 立即无缝切换（类似 macOS 菜单栏丝滑体验）
-        if (anyHoverManagedPopupOpen) {
-            if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, HOVER_MENU_TIMER_ID);
-            triggerHoverExpandableButton(*hoveredBtn, true);
-            return;
-        }
-
-        // 当前无弹窗（尺寸菜单正在打开时不打扰）
-        if (!m_state->isSizeMenuOpen) {
-            const bool alreadyPendingSame = hm.pendingOpen &&
-                isSameHoverMenuTrigger(*hoveredBtn, hm.pendingOpenCmd, hm.pendingOpenIntParam, hm.pendingOpenTool);
-            if (!alreadyPendingSame) {
-                hm.pendingOpen = true;
-                hm.pendingClose = false;
-                hm.pendingOpenCmd = hoveredBtn->command;
-                hm.pendingOpenIntParam = hoveredBtn->intParam;
-                hm.pendingOpenTool = hoveredBtn->tool;
-                hm.pendingOpenRect = hoveredBtn->rect;
-                if (hwnd && IsWindow(hwnd)) {
-                    SetTimer(hwnd, HOVER_MENU_TIMER_ID, HoverMenuTiming::kOpenDelayMs, nullptr);
-                }
-            } else {
-                hm.pendingOpenRect = hoveredBtn->rect;
-            }
-        }
-        return;
-    }
-
-    // 离开多项触发按钮：取消待展开定时器
-    if (hm.pendingOpen) {
-        hm.pendingOpen = false;
-        if (!hm.pendingClose && hwnd && IsWindow(hwnd)) {
-            KillTimer(hwnd, HOVER_MENU_TIMER_ID);
-        }
-    }
-
-    // 2. 若当前有多项二级菜单处于展开态，检测是否位于「触发按钮 + 弹出面板 + 级联子面板 + 桥接走廊」安全区内
-    if (anyHoverManagedPopupOpen && hm.active) {
-        D2D1_RECT_F popupRc{}, childRc{};
-        resolveActiveHoverMenuBounds(*m_state, popupRc, childRc);
-        // 刚刚展开但尚未完成首帧绘制导致 popupRect 为空时，仅看触发按钮容差，不误关
-        if (popupRc.right <= popupRc.left &&
-            pt.x >= hm.triggerRect.left - 8.0f * scale && pt.x <= hm.triggerRect.right + 8.0f * scale &&
-            pt.y >= hm.triggerRect.top - 8.0f * scale && pt.y <= hm.triggerRect.bottom + 8.0f * scale) {
-            hm.pendingClose = false;
-            return;
-        }
-        if (isPointInHoverMenuSafeZone(pt, hm.triggerRect, popupRc, childRc, scale)) {
-            if (hm.pendingClose) {
-                hm.pendingClose = false;
-                if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, HOVER_MENU_TIMER_ID);
-            }
-        } else if (!hm.pendingClose) {
-            hm.pendingClose = true;
-            if (hwnd && IsWindow(hwnd)) {
-                SetTimer(hwnd, HOVER_MENU_TIMER_ID, HoverMenuTiming::kCloseDelayMs, nullptr);
-            }
-        }
-    }
-}
-
-void CaptureInput::handleHoverMenuTimer(HWND hwnd) {
-    if (hwnd && IsWindow(hwnd)) {
-        KillTimer(hwnd, HOVER_MENU_TIMER_ID);
-    }
-    if (!m_state || m_state->hoverMenu.modalDialogActive) return;
-
-    auto& hm = m_state->hoverMenu;
-    const POINT pt = m_state->currentCursor;
-    const float rawScale = (m_state->toolbarLayoutScale > 0.1f) ? m_state->toolbarLayoutScale : m_state->dpiScale;
-    const float scale = std::clamp(rawScale > 0.0f ? rawScale : 1.0f, 0.85f, 6.0f);
-
-    if (hm.pendingOpen) {
-        hm.pendingOpen = false;
-        if (m_state->isMarking || m_state->isManipulating || m_state->dragging ||
-            m_state->isAdjustingSelection || m_state->isAdjustingCornerRadius ||
-            m_state->isDraggingToolbar || m_state->isSelectingText ||
-            (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
-            return;
-        }
-        ToolbarButton* hoveredBtn = hitTestToolbar(pt);
-        if (hoveredBtn &&
-            isHoverExpandableToolbarButton(*hoveredBtn, *m_state) &&
-            isSameHoverMenuTrigger(*hoveredBtn, hm.pendingOpenCmd, hm.pendingOpenIntParam, hm.pendingOpenTool)) {
-            triggerHoverExpandableButton(*hoveredBtn, true);
-        }
-        return;
-    }
-
-    if (hm.pendingClose) {
-        hm.pendingClose = false;
-        if (m_state->sliderPopup.isDragging || (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
-            return;
-        }
-        const bool anyHoverManagedPopupOpen =
-            (m_state->stylePopover.type != StylePopoverType::None) ||
-            (m_state->dropdownMenu.type != DropdownType::None) ||
-            (m_state->openSubmenu != SubmenuType::None) ||
-            (m_state->sliderPopup.type != SliderPopupType::None);
-        if (!anyHoverManagedPopupOpen || !hm.active) return;
-
-        D2D1_RECT_F popupRc{}, childRc{};
-        resolveActiveHoverMenuBounds(*m_state, popupRc, childRc);
-        if (!isPointInHoverMenuSafeZone(pt, hm.triggerRect, popupRc, childRc, scale)) {
-            if (m_state->stylePopover.type != StylePopoverType::None) {
-                closeStylePopover(*m_state);
-            }
-            if (m_state->dropdownMenu.type != DropdownType::None) {
-                closeDropdownMenu(*m_state, true);
-            }
-            m_state->openSubmenu = SubmenuType::None;
-            m_state->sliderPopup.type = SliderPopupType::None;
-            m_state->sliderPopup.isDragging = false;
-            hm.active = false;
-            hm.openedByHover = false;
-            if (m_renderer) m_renderer->invalidate();
-        }
-    }
-}
-
 void CaptureInput::commitPendingMarkupForDelivery() {
     if (!m_state) return;
     if (m_state->isDrawingMultiPointLine) {
@@ -2617,12 +2332,6 @@ void CaptureInput::triggerSaveSelectionAs(HWND hwnd) {
 }
 
 
-void CaptureInput::openDropdownMenu(DropdownType type, const D2D1_RECT_F& anchorRect) {
-    if (!m_state) return;
-    tools3000::capture::openDropdownMenu(*m_state, type, anchorRect);
-    if (m_renderer) m_renderer->invalidate();
-}
-
 void CaptureInput::launchScrollCaptureWithMode(ScrollMode mode, std::optional<bool> startAutoScrollOverride) {
     if (!m_state) return;
     int x1 = std::min(m_state->dragStart.x, m_state->dragEnd.x), y1 = std::min(m_state->dragStart.y, m_state->dragEnd.y);
@@ -2643,30 +2352,6 @@ void CaptureInput::launchScrollCaptureWithMode(ScrollMode mode, std::optional<bo
     ScrollCaptureOverlay::instance().show(capRect);
     ScrollCapture::instance().start(opts);
     if (!ScrollCapture::instance().isRunning()) ScrollCaptureOverlay::instance().hide();
-}
-
-void CaptureInput::commitDropdownSelection(DropdownType type, int id) {
-    if (!m_state) return;
-    if (type==DropdownType::RecordMoreSettings && id==9001) {
-        const auto r = m_state->primaryToolbarRect;
-        RECT anchor{LONG(r.left),LONG(r.top),LONG(r.right),LONG(r.bottom)};
-        MapWindowPoints(m_hwnd,nullptr,reinterpret_cast<POINT*>(&anchor),2);
-        closeDropdownMenu(*m_state,false);
-        m_renderer->invalidate();
-        bindings::open(m_hwnd,bindings::Scope::Record,anchor);
-        return;
-    }
-    tools3000::capture::commitDropdownSelection(*m_state, type, id);
-    if (m_renderer) {
-        if ((type == DropdownType::MagnifierCalloutStyle ||
-             type == DropdownType::TextFontFamily ||
-             type == DropdownType::TextStylePanel ||
-             type == DropdownType::ArrowAppearancePanel) &&
-            m_state->activeElement) {
-            m_renderer->markMarkupDirty();
-        }
-        m_renderer->invalidate();
-    }
 }
 
 } // namespace tools3000::capture

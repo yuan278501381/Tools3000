@@ -142,6 +142,36 @@ public:
 
     bool Initialize(char driveLetter);
     bool Initialize(const tools3000::common::volume_mount::VolumeDescriptor& desc);
+
+    /// 外部文件夹 / 映射网络盘 / UNC 网络路径卷描述符（由用户会话 UserFolderIndexWorker 采集同步，0 Session 0 网络阻塞）
+    struct ExternalFolderDescriptor {
+        std::string folderId;
+        std::wstring rootPath;
+        std::wstring displayLabel;
+        std::wstring remoteUnc;
+        bool isNetworkDrive = false;
+        bool online = true;
+        uint64_t lastSyncEpochSec = 0;
+    };
+
+    /// 初始化为外部文件夹 / 网络盘 / UNC 索引卷（零设备句柄、零网络探测）
+    bool InitializeExternalFolder(const ExternalFolderDescriptor& desc);
+    /// 原子整表替换外部文件夹索引记录（全量标记 metadataHydrated=true，搜索热路径零网络 I/O）
+    bool replaceExternalRecords(std::vector<FileRecordInit>&& records,
+                                bool online,
+                                uint64_t lastSyncEpochSec);
+    /// 批量应用外部文件夹实时增量变更（删除 + 新增/重命名/修改）
+    size_t applyExternalDelta(const std::vector<uint64_t>& deletedIds,
+                              const std::vector<FileRecordInit>& upserts,
+                              bool online,
+                              uint64_t lastSyncEpochSec);
+    /// 更新外部文件夹在线/离线缓存状态（绝不清空已有缓存索引）
+    void setExternalOnlineState(bool online,
+                                uint64_t lastSyncEpochSec = 0,
+                                const std::string& phase = {},
+                                uint64_t scannedCount = 0,
+                                const std::string& lastError = {});
+
     void EnumerateFiles();
     void requestStop() noexcept {
         m_StopRequested.store(true, std::memory_order_release);
@@ -377,7 +407,21 @@ public:
 
     char getDriveLetter() const { return m_DriveLetter; }
     char getHostDriveLetter() const noexcept { return m_HostDriveLetter != 0 ? m_HostDriveLetter : m_DriveLetter; }
-    bool isMountPointVolume() const noexcept { return m_DriveLetter == 0 && !m_RootPath.empty(); }
+    bool isMountPointVolume() const noexcept { return !m_IsExternalFolderVolume && m_DriveLetter == 0 && !m_RootPath.empty(); }
+    bool isExternalFolderVolume() const noexcept { return m_IsExternalFolderVolume; }
+    bool isNetworkVolume() const noexcept { return m_IsNetworkVolume; }
+    const std::string& getExternalFolderId() const noexcept { return m_ExternalFolderId; }
+    const std::wstring& getRemoteUnc() const noexcept { return m_RemoteUnc; }
+    bool isExternalOnline() const noexcept { return m_ExternalOnline.load(std::memory_order_acquire); }
+    uint64_t getLastExternalSyncEpochSec() const noexcept { return m_LastExternalSyncEpochSec.load(std::memory_order_acquire); }
+    std::string getExternalPhase() const {
+        std::lock_guard<std::mutex> lk(m_ExternalStateMutex);
+        return m_ExternalPhase;
+    }
+    std::string getExternalLastError() const {
+        std::lock_guard<std::mutex> lk(m_ExternalStateMutex);
+        return m_ExternalLastError;
+    }
     const std::wstring& getRootPath() const noexcept { return m_RootPath; }
     const std::wstring& getVolumeGuid() const noexcept { return m_VolumeGuid; }
     const std::string& getVolumeKey() const noexcept { return m_VolumeKey; }
@@ -483,6 +527,8 @@ private:
     void clearPendingUsnQueue();
     size_t applyUsnEventBatchLocked(const std::vector<tools3000::service::PendingUsnEvent>& events);
     std::wstring buildFullPath(DWORDLONG fileReferenceNumber) const;
+    bool isExternalFolderExplicitlyTargeted(const std::wstring& normQuery) const;
+    static int hydrateSearchResultProperties(SearchResult& result);
 
     // 冷态 USN 攒批队列（锁顺序铁律：m_UsnApplyMutex -> m_PendingUsnMutex(短持 swap 即放) -> m_MapMutex -> m_SearchCacheMutex）
     std::atomic<bool> m_ColdUsnBatching{false};
@@ -503,6 +549,15 @@ private:
     ) const noexcept;
 
     bool m_IsFallbackDirectoryWalk{false};
+    bool m_IsExternalFolderVolume{false};
+    bool m_IsNetworkVolume{false};
+    std::string m_ExternalFolderId;
+    std::wstring m_RemoteUnc;
+    std::atomic<bool> m_ExternalOnline{true};
+    std::atomic<uint64_t> m_LastExternalSyncEpochSec{0};
+    mutable std::mutex m_ExternalStateMutex;
+    std::string m_ExternalPhase;
+    std::string m_ExternalLastError;
     bool m_Initialized{false};
     bool m_IsRotationalDisk{false};
     bool m_HasPhysicalDiskNumber{false};

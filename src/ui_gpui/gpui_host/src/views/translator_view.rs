@@ -3822,7 +3822,7 @@ impl Render for TranslatorAppView {
             });
         }
 
-        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        let pal = crate::window_shell::palette_for_main_window(self.dark, &self.accent, window);
         let vp_w = window.viewport_size().width;
         let compact_titlebar = vp_w < px(580.0);
 

@@ -391,3 +391,129 @@ TEST(WinUtilsTest, Issue415WindowSceneDiagnosticsCacheAndRealWindowInspection) {
         UnregisterClassW(wcex.lpszClassName, wcex.hInstance);
     }
 }
+
+namespace {
+
+bool createRealWindowsShortcutForTest(const std::filesystem::path& lnkPath,
+                                      const std::wstring& targetPath,
+                                      const std::wstring& arguments = L"") {
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool needUninit = (comHr == S_OK || comHr == S_FALSE);
+    bool ok = false;
+    {
+        IShellLinkW* psl = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl))) && psl) {
+            if (SUCCEEDED(psl->SetPath(targetPath.c_str()))) {
+                if (!arguments.empty()) {
+                    psl->SetArguments(arguments.c_str());
+                }
+                IPersistFile* ppf = nullptr;
+                if (SUCCEEDED(psl->QueryInterface(IID_PPV_ARGS(&ppf))) && ppf) {
+                    ok = SUCCEEDED(ppf->Save(lnkPath.wstring().c_str(), TRUE));
+                    ppf->Release();
+                }
+            }
+            psl->Release();
+        }
+    }
+    if (needUninit) {
+        CoUninitialize();
+    }
+    return ok;
+}
+
+}  // namespace
+
+TEST(WinUtilsShellLnkTest, ResolvesLocalDirectoryShortcutWithoutArgsAndRejectsInvalidCases) {
+    using tools3000::core::WinUtils;
+
+    std::error_code ec;
+    const auto tempRoot = std::filesystem::temp_directory_path(ec) /
+                          (L"Tools3000_LnkParserTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempRoot, ec);
+    ec.clear();
+
+    const auto targetDir = tempRoot / L"Chosen";
+    const auto unicodeDir = tempRoot / L"项目目录_中文测试";
+    const auto targetFile = tempRoot / L"readme.txt";
+    ASSERT_TRUE(std::filesystem::create_directories(targetDir, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(unicodeDir, ec));
+    {
+        std::ofstream ofs(targetFile, std::ios::binary);
+        ofs << "hello tools3000";
+    }
+
+    const auto dirLnk = tempRoot / L"Chosen.lnk";
+    const auto unicodeDirLnk = tempRoot / L"中文快捷方式.lnk";
+    const auto dirWithArgsLnk = tempRoot / L"ChosenWithArgs.lnk";
+    const auto fileLnk = tempRoot / L"Readme.lnk";
+    const auto missingTargetDir = tempRoot / L"DeletedFolder";
+    ASSERT_TRUE(std::filesystem::create_directories(missingTargetDir, ec));
+    const auto brokenTargetLnk = tempRoot / L"BrokenTarget.lnk";
+    const auto corruptLnk = tempRoot / L"Corrupt.lnk";
+    const auto truncatedLnk = tempRoot / L"Truncated.lnk";
+    const auto notALnk = tempRoot / L"Plain.txt";
+
+    ASSERT_TRUE(createRealWindowsShortcutForTest(dirLnk, targetDir.wstring()));
+    ASSERT_TRUE(createRealWindowsShortcutForTest(unicodeDirLnk, unicodeDir.wstring()));
+    ASSERT_TRUE(createRealWindowsShortcutForTest(dirWithArgsLnk, targetDir.wstring(), L"--flag 123"));
+    ASSERT_TRUE(createRealWindowsShortcutForTest(fileLnk, targetFile.wstring()));
+    ASSERT_TRUE(createRealWindowsShortcutForTest(brokenTargetLnk, missingTargetDir.wstring()));
+    std::filesystem::remove_all(missingTargetDir, ec);
+    ec.clear();
+
+    {
+        std::ofstream ofs(corruptLnk, std::ios::binary);
+        const std::string garbage(128, 'X');
+        ofs.write(garbage.data(), static_cast<std::streamsize>(garbage.size()));
+    }
+    {
+        std::ofstream ofs(truncatedLnk, std::ios::binary);
+        const uint32_t magic = 0x0000004Cu;
+        ofs.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+    }
+    {
+        std::ofstream ofs(notALnk, std::ios::binary);
+        ofs << "not a shortcut";
+    }
+
+    // 1. 合法无参本地目录快捷方式（ASCII 路径）：精准解析并毫秒返回
+    std::wstring resolved;
+    const auto t0 = std::chrono::steady_clock::now();
+    EXPECT_TRUE(WinUtils::tryResolveLocalLnkDirectoryTarget(dirLnk.wstring(), resolved));
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    EXPECT_LT(elapsedMs, 50);
+    EXPECT_EQ(_wcsicmp(resolved.c_str(), targetDir.wstring().c_str()), 0)
+        << "Expected: " << WinUtils::wstringToUtf8(targetDir.wstring())
+        << ", Actual: " << WinUtils::wstringToUtf8(resolved);
+
+    // 2. 合法无参本地目录快捷方式（Unicode 中文路径）：精准解析
+    resolved.clear();
+    EXPECT_TRUE(WinUtils::tryResolveLocalLnkDirectoryTarget(unicodeDirLnk.wstring(), resolved));
+    EXPECT_EQ(_wcsicmp(resolved.c_str(), unicodeDir.wstring().c_str()), 0)
+        << "Expected: " << WinUtils::wstringToUtf8(unicodeDir.wstring())
+        << ", Actual: " << WinUtils::wstringToUtf8(resolved);
+
+    // 3. 带命令行参数的目录快捷方式必须拒绝（保留给原程序逻辑）
+    resolved = L"should_be_cleared";
+    EXPECT_FALSE(WinUtils::tryResolveLocalLnkDirectoryTarget(dirWithArgsLnk.wstring(), resolved));
+    EXPECT_TRUE(resolved.empty());
+
+    // 4. 指向普通文件的快捷方式必须拒绝
+    EXPECT_FALSE(WinUtils::tryResolveLocalLnkDirectoryTarget(fileLnk.wstring(), resolved));
+    EXPECT_TRUE(resolved.empty());
+
+    // 5. 指向已删除目录的断链快捷方式必须拒绝
+    EXPECT_FALSE(WinUtils::tryResolveLocalLnkDirectoryTarget(brokenTargetLnk.wstring(), resolved));
+    EXPECT_TRUE(resolved.empty());
+
+    // 6. 损坏文件、截断文件、非 .lnk 文件、不存在文件一律零崩溃安全返回 false
+    EXPECT_FALSE(WinUtils::tryResolveLocalLnkDirectoryTarget(corruptLnk.wstring(), resolved));
+    EXPECT_FALSE(WinUtils::tryResolveLocalLnkDirectoryTarget(truncatedLnk.wstring(), resolved));
+    EXPECT_FALSE(WinUtils::tryResolveLocalLnkDirectoryTarget(notALnk.wstring(), resolved));
+    EXPECT_FALSE(WinUtils::tryResolveLocalLnkDirectoryTarget((tempRoot / L"Missing.lnk").wstring(), resolved));
+    EXPECT_FALSE(WinUtils::tryResolveLocalLnkDirectoryTarget(L"", resolved));
+
+    std::filesystem::remove_all(tempRoot, ec);
+}

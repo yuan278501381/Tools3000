@@ -105,6 +105,13 @@ struct ScrollDockPlacement {
     bool dockedInsideCapture = false;
 };
 
+/// 实时视口雷达在胶片舱客户端坐标中的映射结果（纯几何契约，支持离线单测）
+struct ScrollRadarOverlayRect {
+    D2D1_RECT_F rect{};
+    bool visible = false;
+    bool extendedEdgeFlash = false;
+};
+
 /// 1:1 高清裁切放大带的逻辑对称切片窗口与原图有效行/列范围
 struct CutLoupeSliceRange {
     int windowTopRow = 0;      // 对称逻辑窗口起始坐标（可能 < 0，对应图片边缘以外的留白）
@@ -506,6 +513,43 @@ inline int mapDockViewportXToImageCol(
     if (w <= 0.5f) return 0;
     const float norm = std::clamp((x - layout.imageContentRect.left) / w, 0.0f, 1.0f);
     return std::clamp(static_cast<int>(std::lround(norm * static_cast<float>(fullImgW))), 0, fullImgW);
+}
+
+/// 将引擎实时视口雷达像素坐标精确映射到胶片舱内容空间（供迷你地图追踪框绘制与离线单测）
+inline ScrollRadarOverlayRect computeDockViewportRadarRect(
+    const ScrollDockLayout& layout,
+    const ScrollViewportRadar& radar) noexcept {
+    ScrollRadarOverlayRect out{};
+    if (!radar.valid || radar.canvasWidth <= 0 || radar.canvasHeight <= 0 ||
+        radar.viewWidth <= 0 || radar.viewHeight <= 0) {
+        return out;
+    }
+    const float contentW = layout.imageContentRect.right - layout.imageContentRect.left;
+    const float contentH = layout.imageContentRect.bottom - layout.imageContentRect.top;
+    if (contentW <= 1.0f || contentH <= 1.0f) {
+        return out;
+    }
+
+    const float scaleX = contentW / static_cast<float>(radar.canvasWidth);
+    const float scaleY = contentH / static_cast<float>(radar.canvasHeight);
+    constexpr float kMinRadarDimPx = 6.0f;
+
+    float rx0 = layout.imageContentRect.left + static_cast<float>(radar.viewX) * scaleX;
+    float ry0 = layout.imageContentRect.top + static_cast<float>(radar.viewY) * scaleY;
+    float rw = (std::max)(kMinRadarDimPx, static_cast<float>(radar.viewWidth) * scaleX);
+    float rh = (std::max)(kMinRadarDimPx, static_cast<float>(radar.viewHeight) * scaleY);
+    if (rw > contentW) rw = contentW;
+    if (rh > contentH) rh = contentH;
+
+    rx0 = std::clamp(rx0, layout.imageContentRect.left,
+                     (std::max)(layout.imageContentRect.left, layout.imageContentRect.right - rw));
+    ry0 = std::clamp(ry0, layout.imageContentRect.top,
+                     (std::max)(layout.imageContentRect.top, layout.imageContentRect.bottom - rh));
+
+    out.rect = D2D1::RectF(rx0, ry0, rx0 + rw, ry0 + rh);
+    out.visible = true;
+    out.extendedEdgeFlash = radar.extendedEdgeFlash;
+    return out;
 }
 
 inline ScrollCropRange applyDockCropDrag(

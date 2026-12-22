@@ -1,12 +1,13 @@
 /**
  * check-resilience.mjs — Tools3000 防连坐（Blast-Radius Isolation）与防阻塞（Anti-Blocking）静态门禁
  *
- * 强制守护 5 重稳定性与抗阻塞底线（零外部 npm 依赖，纯 ASCII 状态输出，0 Emoji）：
+ * 强制守护 6 重稳定性与抗阻塞底线（零外部 npm 依赖，纯 ASCII 状态输出，0 Emoji）：
  *   1. [Rule-R1] 底层键鼠钩子热路径零阻塞红线：禁止 SendMessageW / INFINITE 等待 / Sleep / CreateProcess / COM 激活 / trimWorkingSet
  *   2. [Rule-R2] 全仓跨进程无超时 SendMessageW 与 WaitFor* INFINITE 单向棘轮（只降不升，新文件/未登记文件 0 容忍）
  *   3. [Rule-R3] Rust window_kit 浮点动态 .clamp() 防连坐崩溃红线（严禁未护栏动态界 .clamp，统一走 clamp_finite_f32/f64 或显式守卫）
  *   4. [Rule-R4] C++ 锁内外部回调/跨进程消息 ABBA 死锁扫描（std::lock_guard/unique_lock 同块直调 EventBus::publish / MessageBridge::invokeHandler / SendMessage）
  *   5. [Rule-R5] 翻译与 IPC UTF-8 防连坐契约守卫（守护 #425：error_handler_t::replace 与按码点安全脱敏绝不回退）
+ *   6. [Rule-R6] 严禁在含 COM/Shell 语义的线程或函数块中调用 .detach()（0 容忍零豁免，根治游离 STA 线程引发 FAST_FAIL_SET_CONTEXT_DENIED 崩溃）
  */
 
 import fs from 'node:fs';
@@ -68,6 +69,88 @@ const LEGACY_WAIT_INFINITE_CEILINGS = {
   'src/service/main.cpp': 1,
   'src/ui/NativeUiHostClient.cpp': 1,
 };
+
+// ── Rule-R6: 零容忍禁令 — COM / Shell 语义线程块严禁 .detach()（不允许任何棘轮豁免）──
+const COM_OR_SHELL_SEMANTICS_RE =
+  /\b(?:CoInitialize(?:Ex)?|ScopedStaComGuard|ShellExecute(?:Ex)?[AW]?|IShellDispatch\d*|IShellWindows|SHOpenFolder(?:AndSelectItems)?|SHParseDisplayName|SHGetFileInfo[AW]?|IContextMenu\d*)\b/;
+
+function scanDetachedComThreads(rel, clean, violations) {
+  if (!/\.detach\s*\(\s*\)/.test(clean)) return 0;
+
+  const isShellLaunchModule =
+    rel === 'src/core/utils/WinUtilsShell.cpp' ||
+    rel === 'src/core/utils/WinUtilsShellWorkers.h';
+
+  const reDetach = /\.detach\s*\(\s*\)/g;
+  let m;
+  let hits = 0;
+  while ((m = reDetach.exec(clean)) !== null) {
+    const pos = m.index;
+    const lineNo = clean.slice(0, pos).split('\n').length;
+
+    if (isShellLaunchModule) {
+      hits++;
+      violations.push(
+        `[Rule-R6-NoDetachedComThread] ${rel}:${lineNo} Shell 启动核心模块严禁调用 .detach()（请统一收敛至受控有界工作队列）`,
+      );
+      continue;
+    }
+
+    const before = clean.slice(Math.max(0, pos - 8), pos).trim();
+    let scopeText = '';
+    if (before.endsWith('})')) {
+      // 匿名 std::thread([...] { ... }).detach()：精确匹配对应 lambda 花括号体
+      const closeBrace = clean.lastIndexOf('}', pos);
+      if (closeBrace !== -1) {
+        let depth = 0;
+        let openBrace = closeBrace;
+        for (let k = closeBrace; k >= 0; k--) {
+          if (clean[k] === '}') depth++;
+          else if (clean[k] === '{') {
+            depth--;
+            if (depth === 0) {
+              openBrace = k;
+              break;
+            }
+          }
+        }
+        scopeText = clean.slice(openBrace, pos);
+      }
+    } else {
+      // 具名线程变量 <var>.detach()：回溯到所属函数内该 std::thread 构造体及同作用域代码
+      const lookbackStart = Math.max(0, pos - 8000);
+      const lookback = clean.slice(lookbackStart, pos);
+      const stIdx = lookback.lastIndexOf('std::thread');
+      if (stIdx !== -1) {
+        scopeText = lookback.slice(stIdx);
+      } else {
+        // 无同窗 std::thread 声明时，退回到最近外层函数块
+        let depth = 0;
+        let blockStart = lookbackStart;
+        for (let k = pos - 1; k >= lookbackStart; k--) {
+          if (clean[k] === '}') depth++;
+          else if (clean[k] === '{') {
+            if (depth === 0) {
+              blockStart = k;
+              break;
+            }
+            depth--;
+          }
+        }
+        scopeText = clean.slice(blockStart, pos);
+      }
+    }
+
+    const comHit = scopeText.match(COM_OR_SHELL_SEMANTICS_RE);
+    if (comHit) {
+      hits++;
+      violations.push(
+        `[Rule-R6-NoDetachedComThread] ${rel}:${lineNo} 严禁在含 COM/Shell 语义 (${comHit[0]}) 的线程或函数块中调用 .detach()（零容忍，请改用受控有界工作队列或 WinUtils 隔离启动通道）`,
+      );
+    }
+  }
+  return hits;
+}
 
 function walkFiles(dir, exts, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -182,6 +265,7 @@ function main() {
   let scannedCpp = 0;
   let totalSendMsg = 0;
   let totalWaitInf = 0;
+  let totalDetachedCom = 0;
 
   for (const abs of cppFiles) {
     scannedCpp++;
@@ -190,6 +274,9 @@ function main() {
     const lines = clean.split(/\r?\n/);
     let sendMsgCount = 0;
     let waitInfCount = 0;
+
+    // ── 6. Rule-R6: 零容忍禁止含 COM/Shell 语义的线程/函数块调用 .detach() ──────
+    totalDetachedCom += scanDetachedComThreads(rel, clean, violations);
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -330,7 +417,7 @@ function main() {
   }
 
   console.log(
-    `[OK] 防连坐与防阻塞静态门禁通过 (${elapsed}ms): hooks=${HOOK_HOT_PATH_FILES.length}文件(0阻塞), cpp=${scannedCpp}文件(SendMessage棘轮=${totalSendMsg}/3, WaitInf棘轮=${totalWaitInf}/8, 0锁内回调), window_kit=${wkRustFiles.length}文件(0不安全动态clamp), utf8_isolation=OK`,
+    `[OK] 防连坐与防阻塞静态门禁通过 (${elapsed}ms): hooks=${HOOK_HOT_PATH_FILES.length}文件(0阻塞), cpp=${scannedCpp}文件(SendMessage棘轮=${totalSendMsg}/3, WaitInf棘轮=${totalWaitInf}/8, 0锁内回调, detachedCom=${totalDetachedCom}/0), window_kit=${wkRustFiles.length}文件(0不安全动态clamp), utf8_isolation=OK`,
   );
 }
 

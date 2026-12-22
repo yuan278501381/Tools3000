@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Vertrauenswurdiges lokales Lua-Skript (Haupt-Namespace t3k.*, z. B. t3k.toast(...); kompatibel mit easy.* / tools3000.*)",
       "placeholder": "-- Lua-Beispiel fur Aktive Ecke (kompatibel mit easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Bearbeitung:",
+    "stageSelectedLegend": "Ausgewählt",
+    "stageConfiguredLegend": "Konfiguriert",
+    "stageSharedSeamLegend": "Naht umgangen",
+    "stageSharedAllMonitors": "Geteilt (alle Monitore)",
+    "stageUnboundClickTip": "Unbelegt · zum Konfigurieren klicken",
+    "stageSharedSeamBypassed": "An Monitor-Nahtstelle (übersprungen)"
   },
   "gestureEditor": {
     "titleEdit": "Geste bearbeiten",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Spalten und Reihenfolge verwalten…",
       "autoFitAllMenu": "Alle Spaltenbreiten anpassen",
       "resetDefaultColsMenu": "Standard 7 Spalten und Reihenfolge wiederherstellen"
-    }
+    },
+    "nasDriveBadge": "Netzlaufwerk",
+    "nasOnlineBadge": "Online",
+    "nasOfflineBadge": "Offline",
+    "nasSyncNow": "Jetzt synchronisieren",
+    "nasEnableIndex": "Indizieren",
+    "nasCardTitle": "Netzwerkpfade (UNC / NAS) & benutzerdefinierte Ordner",
+    "nasCardDesc": "Unterstützt Synology / QNAP / fnOS / Samba-Freigaben (\\\\server\\share), Netzlaufwerke und eigene Ordner",
+    "nasSyncAllNow": "Alle synchronisieren",
+    "nasAddIndex": "Index hinzufügen",
+    "nasStatusWatching": "Überwachung aktiv",
+    "nasStatusScanning": "Wird gescannt...",
+    "nasStatusLoadingCache": "Cache wird geladen...",
+    "nasStatusOfflineCached": "Offline · Cache verfügbar",
+    "nasStatusOfflineWaiting": "Offline · Warten",
+    "nasNotSyncedYet": "Noch nicht synchronisiert",
+    "nasScheduleManual": "Nur manuell",
+    "nasSchedule1h": "Alle 1 Std.",
+    "nasSchedule6h": "Alle 6 Std.",
+    "nasSchedule24h": "Alle 24 Std.",
+    "nasScheduleCustomMins": "Alle {{mins}} Min.",
+    "nasFooterNote": "Scannt sicher in Ihrer Benutzersitzung mit Offline-Cache; Trennen löscht den Index nicht und beim Wiederverbinden wird automatisch fortgesetzt.",
+    "nasEmptyHint": "Noch keine Netzwerkpfade oder Ordner hinzugefügt. Wählen Sie oben ein Netzlaufwerk, geben Sie \\\\NAS\\Share ein oder durchsuchen Sie.",
+    "nasInputPlaceholder": "UNC-Pfad (z. B. \\\\192.168.1.10\\Media) oder Ordnerpfad eingeben...",
+    "nasScanningCount": "Scannen · {{count}} Elemente",
+    "nasWatchingCount": "Aktiv · {{count}} Elemente",
+    "nasOfflineCachedCount": "Offline · Cache ({{count}})",
+    "nasSyncedAt": "Synchronisiert {{time}}",
+    "nasRemoveFolderTooltip": "Indizierten Ordner entfernen"
   },
   "searchPage": {
     "tabSettings": "Einstellungen & Tastenkürzel",

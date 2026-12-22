@@ -236,8 +236,18 @@ namespace {
             maxBoxWidth, safeFontSize);
         const auto layout = tools3000::capture::CaptureTextEditor::buildLayout(
             measureStr, safeFontSize, maxContentW, typo);
-        const auto [w, h] = tools3000::capture::CaptureTextEditor::computeBoxSize(
+        auto [w, h] = tools3000::capture::CaptureTextEditor::computeBoxSize(
             layout, safeFontSize, maxBoxWidth, fixedBoxWidth, minBoxHeight);
+        if (text.empty()) {
+            // 空文本框初始最小可视宽高按物理字号等比舒展，彻底消除高分屏与常规屏下的初始局促感
+            int minEmptyW = static_cast<int>(std::ceil(safeFontSize * 8.2f)) + padW;
+            if (maxBoxWidth > 0.0f) {
+                minEmptyW = (std::min)(minEmptyW, static_cast<int>(std::ceil(maxBoxWidth)));
+            }
+            const int minEmptyH = static_cast<int>(std::ceil(safeFontSize * 1.48f)) + padH;
+            w = (std::max)(w, minEmptyW);
+            h = (std::max)(h, minEmptyH);
+        }
         return cv::Size(w, h);
     }
 
@@ -3207,7 +3217,7 @@ public:
         const int y2 = (std::max)(element.startPt.y, element.endPt.y);
         if (x2 <= x1 || y2 <= y1) return;
 
-        const int thick = (std::max)(1, static_cast<int>(std::lround(element.thickness)));
+        const int thick = (std::max)(1, static_cast<int>(std::lround(resolvePhysicalStrokeWidth(element.thickness, element.dpiScale, 1.0f))));
         const cv::Scalar col = element.color.toCvScalar();
         const cv::Rect localBox(x1, y1, x2 - x1, y2 - y1);
         const bool rotated = transform2d::isRotated(element.rotationDeg);

@@ -23,9 +23,14 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use crate::hardware_probe::{probe_windows_gpu_environment, GpuAdapterClass, RenderFallbackPolicy};
+use crate::maximize_guard::{
+    clamp_maximized_windowpos_rect, compute_minmax_maximize_bounds, is_immersive_color_set_lparam,
+    is_window_covering_full_monitor, query_maximized_bounds_for_monitor,
+    set_hwnd_full_monitor_covered, window_resize_frame_thickness, PhysicalRect,
+};
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    CreateRoundRectRgn, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, SetWindowRgn,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::MARGINS;
@@ -42,17 +47,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsZoomed,
     SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
     SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
-    SHOW_WINDOW_CMD, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, MINMAXINFO,
+    NCCALCSIZE_PARAMS, SHOW_WINDOW_CMD, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_BLOCK,
     SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, WM_DWMCOMPOSITIONCHANGED,
-    WM_DPICHANGED, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCDESTROY, WM_NCPAINT, WM_NULL, WM_SIZE,
-    WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, WINDOWPOS, WM_DPICHANGED,
+    WM_DWMCOMPOSITIONCHANGED, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT,
+    WM_NULL, WM_SETTINGCHANGE, WM_SIZE, WM_WINDOWPOSCHANGING, WS_CAPTION, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const UNIVERSAL_SUBCLASS_ID: usize = 0x7330_0057;
+const GPUI_MAXIMIZE_GUARD_SUBCLASS_ID: usize = 0x7330_0058;
 
 /// 跨线程 `AttachThreadInput` 探活超时上限（毫秒）：超过此阈值视为目标线程繁忙或挂起，严禁挂载输入队列
 pub const ATTACH_THREAD_PROBE_TIMEOUT_MS: u32 = 50;
@@ -88,10 +95,17 @@ struct SubclassState {
     cfg: UniversalWindowChromeConfig,
     using_win10_rgn: bool,
     ime_composing: bool,
+    was_maximized: bool,
+}
+
+struct GpuiGuardState {
+    was_maximized: bool,
+    was_full_monitor: bool,
 }
 
 thread_local! {
     static SUBCLASS_STATES: RefCell<HashMap<isize, SubclassState>> = RefCell::new(HashMap::new());
+    static GPUI_GUARD_STATES: RefCell<HashMap<isize, GpuiGuardState>> = RefCell::new(HashMap::new());
 }
 
 #[inline]
@@ -309,8 +323,85 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
 ) -> LRESULT {
     let raw = hwnd.0 as isize;
     match msg {
+        WM_GETMINMAXINFO => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let is_popup = SUBCLASS_STATES.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|m| m.get(&raw).map(|s| s.cfg.is_popup_style))
+                    .unwrap_or(false)
+            });
+            if !is_popup && lparam.0 != 0 {
+                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let preserve_backdrop = has_active_translucent_backdrop(hwnd);
+                if let Some((monitor, _work, target_client, _is_primary)) =
+                    query_maximized_bounds_for_monitor(hmon, preserve_backdrop)
+                {
+                    let (px, py, sx, sy) =
+                        compute_minmax_maximize_bounds(monitor, target_client, 0, 0);
+                    let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                    mmi.ptMaxPosition.x = px;
+                    mmi.ptMaxPosition.y = py;
+                    mmi.ptMaxSize.x = sx;
+                    mmi.ptMaxSize.y = sy;
+                    if mmi.ptMaxTrackSize.x > 0 && mmi.ptMaxTrackSize.x < sx {
+                        mmi.ptMaxTrackSize.x = sx;
+                    }
+                    if mmi.ptMaxTrackSize.y > 0 && mmi.ptMaxTrackSize.y < sy {
+                        mmi.ptMaxTrackSize.y = sy;
+                    }
+                }
+            }
+            return res;
+        }
+        WM_WINDOWPOSCHANGING => {
+            let is_popup = SUBCLASS_STATES.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|m| m.get(&raw).map(|s| s.cfg.is_popup_style))
+                    .unwrap_or(false)
+            });
+            if !is_popup && lparam.0 != 0 && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                let ignore_geom = wp.flags.contains(SWP_NOMOVE) && wp.flags.contains(SWP_NOSIZE);
+                if !ignore_geom && wp.cx > 0 && wp.cy > 0 {
+                    let proposed = PhysicalRect::new(wp.x, wp.y, wp.x + wp.cx, wp.y + wp.cy);
+                    let proposed_rc: RECT = proposed.into();
+                    let hmon = MonitorFromRect(&proposed_rc, MONITOR_DEFAULTTONEAREST);
+                    let preserve_backdrop = has_active_translucent_backdrop(hwnd);
+                    if let Some((_mon, _work, target_client, _)) =
+                        query_maximized_bounds_for_monitor(hmon, preserve_backdrop)
+                    {
+                        if let Some(clamped) =
+                            clamp_maximized_windowpos_rect(proposed, target_client)
+                        {
+                            wp.x = clamped.left;
+                            wp.y = clamped.top;
+                            wp.cx = clamped.width();
+                            wp.cy = clamped.height();
+                        }
+                    }
+                }
+            }
+        }
         WM_NCCALCSIZE => {
-            // 无论 wParam 真假一律返回 0，让整个窗口矩形归客户区绘制，消除系统标题栏残影
+            // 根治 Issue #444：最大化态必须将 rgrc[0] 精确收敛至显示器安全工作区（含自动隐藏任务栏避让），
+            // 绝不无条件归零放任窗口溢出覆盖任务栏或触发 Win11 DWM 全屏撤销 Mica Backdrop！
+            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let hmon = MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONEAREST);
+                let eff_mon = if hmon.0.is_null() {
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                } else {
+                    hmon
+                };
+                let preserve_backdrop = has_active_translucent_backdrop(hwnd);
+                if let Some((_mon, _work, target_client, _)) =
+                    query_maximized_bounds_for_monitor(eff_mon, preserve_backdrop)
+                {
+                    params.rgrc[0] = target_client.into();
+                }
+            }
             return LRESULT(0);
         }
         WM_NCACTIVATE => {
@@ -371,16 +462,61 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
             if let Some(cfg) = cfg_opt {
                 apply_universal_chrome(hwnd, &cfg);
             }
+            let _ = reassert_dwm_surface_backdrop(hwnd, true);
+        }
+        WM_SETTINGCHANGE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if is_immersive_color_set_lparam(lparam) {
+                let _ = reassert_dwm_surface_backdrop(hwnd, false);
+            }
+            return res;
         }
         WM_SIZE => {
-            let (using_rgn, radius_dip) = SUBCLASS_STATES.with(|cell| {
+            let (using_rgn, radius_dip, prev_maximized) = SUBCLASS_STATES.with(|cell| {
                 cell.try_borrow()
                     .ok()
-                    .and_then(|m| m.get(&raw).map(|s| (s.using_win10_rgn, s.cfg.radius_dip)))
-                    .unwrap_or((false, 12.0))
+                    .and_then(|m| {
+                        m.get(&raw)
+                            .map(|s| (s.using_win10_rgn, s.cfg.radius_dip, s.was_maximized))
+                    })
+                    .unwrap_or((false, 12.0, false))
             });
-            if using_rgn && wparam.0 != SIZE_MINIMIZED as usize && !IsZoomed(hwnd).as_bool() {
-                apply_win10_round_region(hwnd, radius_dip);
+            if wparam.0 != SIZE_MINIMIZED as usize {
+                let now_maximized = IsZoomed(hwnd).as_bool();
+                if now_maximized != prev_maximized {
+                    SUBCLASS_STATES.with(|cell| {
+                        if let Ok(mut map) = cell.try_borrow_mut() {
+                            if let Some(st) = map.get_mut(&raw) {
+                                st.was_maximized = now_maximized;
+                            }
+                        }
+                    });
+                    let dwm_enabled = DwmIsCompositionEnabled().map(|b| b.as_bool()).unwrap_or(false);
+                    if dwm_enabled {
+                        let pref: DWM_WINDOW_CORNER_PREFERENCE = if now_maximized {
+                            DWMWCP_DONOTROUND
+                        } else {
+                            DWMWCP_ROUND
+                        };
+                        let _ = DwmSetWindowAttribute(
+                            hwnd,
+                            DWMWA_WINDOW_CORNER_PREFERENCE,
+                            (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                        );
+                    }
+                    if using_rgn {
+                        if now_maximized {
+                            let _ = SetWindowRgn(hwnd, None, false);
+                        } else {
+                            apply_win10_round_region(hwnd, radius_dip);
+                        }
+                    }
+                    let _ = reassert_dwm_surface_backdrop(hwnd, false);
+                } else if using_rgn && !now_maximized {
+                    apply_win10_round_region(hwnd, radius_dip);
+                }
+                set_hwnd_full_monitor_covered(hwnd, is_window_covering_full_monitor(hwnd));
             }
         }
         WM_IME_STARTCOMPOSITION => {
@@ -413,6 +549,7 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
         }
         WM_NCDESTROY => {
             cleanup_dwm_backdrop_cache(hwnd);
+            set_hwnd_full_monitor_covered(hwnd, false);
             SUBCLASS_STATES.with(|cell| {
                 if let Ok(mut map) = cell.try_borrow_mut() {
                     map.remove(&raw);
@@ -425,12 +562,228 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
+unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uid: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    let raw = hwnd.0 as isize;
+    match msg {
+        WM_GETMINMAXINFO => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if lparam.0 != 0 {
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let has_caption = (style & (WS_CAPTION.0 as isize)) == (WS_CAPTION.0 as isize);
+                let preserve_backdrop = has_active_translucent_backdrop(hwnd);
+                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if let Some((monitor, work, target_client, is_primary)) =
+                    query_maximized_bounds_for_monitor(hmon, preserve_backdrop)
+                {
+                    // 仅当无 WS_CAPTION（OS 默认填 rcMonitor 会盖没任务栏），或主屏工作区需内缩避让
+                    // 自动隐藏任务栏/DWM 全屏保护时改写 ptMaxPosition/ptMaxSize；
+                    // 带 WS_CAPTION 的副屏交由 WM_WINDOWPOSCHANGING + WM_NCCALCSIZE 直接按物理坐标收敛，
+                    // 彻底规避 Windows 内核对副屏 ptMaxSize 参照主屏做二次缩放的历史暗坑！
+                    if !has_caption || (is_primary && target_client != work) {
+                        let (fx, fy) = if has_caption {
+                            window_resize_frame_thickness(hwnd)
+                        } else {
+                            (0, 0)
+                        };
+                        let (px, py, sx, sy) =
+                            compute_minmax_maximize_bounds(monitor, target_client, fx, fy);
+                        let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                        mmi.ptMaxPosition.x = px;
+                        mmi.ptMaxPosition.y = py;
+                        mmi.ptMaxSize.x = sx;
+                        mmi.ptMaxSize.y = sy;
+                        if mmi.ptMaxTrackSize.x > 0 && mmi.ptMaxTrackSize.x < sx {
+                            mmi.ptMaxTrackSize.x = sx;
+                        }
+                        if mmi.ptMaxTrackSize.y > 0 && mmi.ptMaxTrackSize.y < sy {
+                            mmi.ptMaxTrackSize.y = sy;
+                        }
+                    }
+                }
+            }
+            return res;
+        }
+        WM_WINDOWPOSCHANGING => {
+            if lparam.0 != 0 && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                let ignore_geom = wp.flags.contains(SWP_NOMOVE) && wp.flags.contains(SWP_NOSIZE);
+                if !ignore_geom && wp.cx > 0 && wp.cy > 0 {
+                    let proposed = PhysicalRect::new(wp.x, wp.y, wp.x + wp.cx, wp.y + wp.cy);
+                    let proposed_rc: RECT = proposed.into();
+                    let hmon = MonitorFromRect(&proposed_rc, MONITOR_DEFAULTTONEAREST);
+                    let preserve_backdrop = has_active_translucent_backdrop(hwnd);
+                    if let Some((_mon, _work, target_client, _)) =
+                        query_maximized_bounds_for_monitor(hmon, preserve_backdrop)
+                    {
+                        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                        let has_caption =
+                            (style & (WS_CAPTION.0 as isize)) == (WS_CAPTION.0 as isize);
+                        let (fx, fy) = if has_caption {
+                            window_resize_frame_thickness(hwnd)
+                        } else {
+                            (0, 0)
+                        };
+                        let desired_outer = PhysicalRect::new(
+                            target_client.left - fx,
+                            target_client.top - fy,
+                            target_client.right + fx,
+                            target_client.bottom + fy,
+                        );
+                        if let Some(clamped) =
+                            clamp_maximized_windowpos_rect(proposed, desired_outer)
+                        {
+                            wp.x = clamped.left;
+                            wp.y = clamped.top;
+                            wp.cx = clamped.width();
+                            wp.cy = clamped.height();
+                        }
+                    }
+                }
+            }
+        }
+        WM_NCCALCSIZE => {
+            // 仅在最大化非最小化态介入：直接将 rgrc[0] 精确收敛至目标显示器安全工作区（支持异构 DPI 与多屏负坐标），
+            // 既杜绝覆盖任务栏与 8px 溢出裁切，又解决 GPUI WM_DPICHANGED 跨屏最大化多扣一圈边框的缺陷；
+            // 非最大化态 100% 透传给 GPUI 原生处理，零干扰窗口圆角、TitleBar 拖拽与 Snap Layouts。
+            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let hmon = MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONEAREST);
+                let eff_mon = if hmon.0.is_null() {
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                } else {
+                    hmon
+                };
+                let preserve_backdrop = has_active_translucent_backdrop(hwnd);
+                if let Some((_mon, _work, target_client, _)) =
+                    query_maximized_bounds_for_monitor(eff_mon, preserve_backdrop)
+                {
+                    params.rgrc[0] = target_client.into();
+                    return LRESULT(0);
+                }
+            }
+        }
+        WM_SIZE => {
+            if wparam.0 != SIZE_MINIMIZED as usize {
+                // 先更新全屏覆盖标志，确保后续 GPUI 同步重绘首帧即命中安全保底色板
+                set_hwnd_full_monitor_covered(hwnd, is_window_covering_full_monitor(hwnd));
+            }
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if wparam.0 != SIZE_MINIMIZED as usize {
+                let now_maximized = IsZoomed(hwnd).as_bool();
+                let now_full_monitor = is_window_covering_full_monitor(hwnd);
+                set_hwnd_full_monitor_covered(hwnd, now_full_monitor);
+                let edge_changed = GPUI_GUARD_STATES.with(|cell| {
+                    if let Ok(mut map) = cell.try_borrow_mut() {
+                        if let Some(st) = map.get_mut(&raw) {
+                            let changed = st.was_maximized != now_maximized
+                                || st.was_full_monitor != now_full_monitor;
+                            st.was_maximized = now_maximized;
+                            st.was_full_monitor = now_full_monitor;
+                            return changed;
+                        }
+                    }
+                    false
+                });
+                if edge_changed {
+                    let _ = reassert_dwm_surface_backdrop(hwnd, false);
+                }
+            }
+            return res;
+        }
+        WM_DWMCOMPOSITIONCHANGED => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let _ = reassert_dwm_surface_backdrop(hwnd, true);
+            return res;
+        }
+        WM_SETTINGCHANGE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            // GPUI 在收到系统 ImmersiveColorSet 广播后会按系统明暗覆写 DWMWA_USE_IMMERSIVE_DARK_MODE；
+            // 此处立即以 Tools3000 权威明暗态与材质重申 DWM 属性，杜绝锁浅/锁深模式被系统广播冲翻！
+            if is_immersive_color_set_lparam(lparam) {
+                let _ = reassert_dwm_surface_backdrop(hwnd, false);
+            }
+            return res;
+        }
+        WM_NCDESTROY => {
+            cleanup_dwm_backdrop_cache(hwnd);
+            set_hwnd_full_monitor_covered(hwnd, false);
+            GPUI_GUARD_STATES.with(|cell| {
+                if let Ok(mut map) = cell.try_borrow_mut() {
+                    map.remove(&raw);
+                }
+            });
+            let _ = RemoveWindowSubclass(
+                hwnd,
+                Some(gpui_maximize_backdrop_guard_proc),
+                GPUI_MAXIMIZE_GUARD_SUBCLASS_ID,
+            );
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// 为 GPUI 无边框主应用窗幂等挂载「最大化安全工作区 + DWM 材质与明暗保活」零干扰守护子类：
+/// - 绝不剥离 `WS_CAPTION`、绝不干扰正常窗口态的 GPUI `WM_NCHITTEST` / TitleBar / Snap Layouts / 圆角；
+/// - 最大化时严格将外框与客户区收敛至目标显示器安全工作区（含自动隐藏任务栏 2px 避让与半透材质全屏 1px 防护），
+///   彻底杜绝覆盖任务栏、4 边 8px 溢出裁切及 Win11 DWM 撤销 Mica/Acrylic 暴露 `(0,0,0,0)` 纯黑底色；
+/// - 监听最大化/还原边沿、`WM_DWMCOMPOSITIONCHANGED` 与系统 `ImmersiveColorSet` 广播，实时重申权威明暗与材质。
+pub fn install_gpui_maximize_backdrop_guard(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+    let raw = hwnd.0 as isize;
+    let already_installed = GPUI_GUARD_STATES.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .map(|map| map.contains_key(&raw))
+            .unwrap_or(false)
+    });
+    if already_installed {
+        return true;
+    }
+    let init_max = unsafe { IsZoomed(hwnd).as_bool() };
+    let init_full = is_window_covering_full_monitor(hwnd);
+    set_hwnd_full_monitor_covered(hwnd, init_full);
+    let ok = unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(gpui_maximize_backdrop_guard_proc),
+            GPUI_MAXIMIZE_GUARD_SUBCLASS_ID,
+            0,
+        )
+        .as_bool()
+    };
+    if ok {
+        GPUI_GUARD_STATES.with(|cell| {
+            if let Ok(mut map) = cell.try_borrow_mut() {
+                map.insert(
+                    raw,
+                    GpuiGuardState {
+                        was_maximized: init_max,
+                        was_full_monitor: init_full,
+                    },
+                );
+            }
+        });
+    }
+    ok
+}
+
 /// 为任意无边框 HWND 挂载通用 Win32 8 向缩放/圆角/防闪框/IME 追踪 Subclass
 pub fn install_universal_frameless_subclass(hwnd: HWND, cfg: UniversalWindowChromeConfig) -> bool {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return false;
     }
     let raw = hwnd.0 as isize;
+    let init_max = unsafe { IsZoomed(hwnd).as_bool() };
     SUBCLASS_STATES.with(|cell| {
         if let Ok(mut map) = cell.try_borrow_mut() {
             map.insert(
@@ -439,6 +792,7 @@ pub fn install_universal_frameless_subclass(hwnd: HWND, cfg: UniversalWindowChro
                     cfg: cfg.clone(),
                     using_win10_rgn: false,
                     ime_composing: false,
+                    was_maximized: init_max,
                 },
             );
         }
@@ -1000,6 +1354,79 @@ pub fn cleanup_dwm_backdrop_cache(hwnd: HWND) {
     if let Ok(mut map) = dwm_backdrop_cache().lock() {
         map.remove(&(hwnd.0 as isize));
     }
+    set_hwnd_full_monitor_covered(hwnd, false);
+}
+
+/// 查询指定 HWND 当前是否处于有效的 Win11 硬件半透材质态 (`Mica` / `MicaAlt` / `Acrylic`)
+pub fn has_active_translucent_backdrop(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    dwm_backdrop_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(hwnd.0 as isize)).copied())
+        .map(|st| st.mode != DwmBackdropMode::None)
+        .unwrap_or(false)
+}
+
+/// 从每 HWND 权威缓存重申 DWM 沉浸明暗、边框色与系统表面材质（零闪屏恢复，供最大化/还原边沿、
+/// `WM_DWMCOMPOSITIONCHANGED` 与系统 `ImmersiveColorSet` 广播后即时纠偏）
+pub fn reassert_dwm_surface_backdrop(hwnd: HWND, re_extend_margins: bool) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+    let Some(state) = dwm_backdrop_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(hwnd.0 as isize)).copied())
+    else {
+        return false;
+    };
+    let cap = probe_backdrop_capabilities();
+    let effective = resolve_effective_dwm_backdrop(state.mode, cap.supports_win11_backdrop);
+    unsafe {
+        let dark_val: i32 = if state.dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        let border_color: COLORREF = if state.dark {
+            COLORREF(0x0038_2E2B)
+        } else {
+            COLORREF(0x00DF_D7D4)
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border_color as *const COLORREF).cast(),
+            std::mem::size_of::<COLORREF>() as u32,
+        );
+
+        const DWMWA_SYSTEMBACKDROP_TYPE_ATTR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+        if cap.windows_build >= 22621 {
+            if re_extend_margins {
+                let zero_margins = MARGINS {
+                    cxLeftWidth: 0,
+                    cxRightWidth: 0,
+                    cyTopHeight: 0,
+                    cyBottomHeight: 0,
+                };
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &zero_margins);
+            }
+            let val = effective.dwmsbt_value();
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE_ATTR,
+                (&val as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+    true
 }
 
 /// 强制为指定顶层窗口全量重写 DWM 沉浸暗黑态、边框色与系统级表面材质（忽略旧缓存）
@@ -1302,5 +1729,191 @@ mod tests {
         assert_eq!(compute_foreground_show_cmd(false, true, false), SW_RESTORE);
         assert_eq!(compute_foreground_show_cmd(false, false, true), SW_RESTORE);
         assert_eq!(compute_foreground_show_cmd(false, false, false), SW_SHOW);
+    }
+
+    #[test]
+    fn gpui_maximize_guard_and_reassert_fail_closed_safely_on_null_hwnd() {
+        let null_hwnd = HWND(std::ptr::null_mut());
+        assert!(!install_gpui_maximize_backdrop_guard(null_hwnd));
+        assert!(!has_active_translucent_backdrop(null_hwnd));
+        assert!(!reassert_dwm_surface_backdrop(null_hwnd, false));
+        assert!(!reassert_dwm_surface_backdrop(null_hwnd, true));
+        assert!(!is_window_covering_full_monitor(null_hwnd));
+        assert!(!crate::maximize_guard::is_hwnd_flagged_full_monitor(null_hwnd));
+        cleanup_dwm_backdrop_cache(null_hwnd);
+    }
+
+    #[test]
+    fn live_win32_subclasses_clamp_maximized_nccalcsize_minmax_and_preserve_dwm_light_mica() {
+        use windows::core::w;
+        use windows::Win32::Foundation::HINSTANCE;
+        use windows::Win32::Graphics::Dwm::DwmGetWindowAttribute;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SendMessageW,
+            WINDOW_EX_STYLE, WNDCLASSW, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW,
+        };
+
+        unsafe extern "system" fn dummy_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        unsafe {
+            let hinst = HINSTANCE::default();
+            let cls = w!("Tools3000_Issue444_TestWnd");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(dummy_wnd_proc),
+                hInstance: hinst,
+                lpszClassName: cls,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+
+            // 1. 验证 GPUI 主窗守护子类：浅色 Mica 建窗 + WM_NCCALCSIZE 最大化收敛 + 系统 ImmersiveColorSet 广播防覆写
+            let hwnd_gpui = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                cls,
+                w!("Issue444_GpuiGuard"),
+                WS_OVERLAPPEDWINDOW,
+                100,
+                100,
+                900,
+                640,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW gpui");
+            assert!(install_gpui_maximize_backdrop_guard(hwnd_gpui));
+            // 幂等二次安装不重复挂载
+            assert!(install_gpui_maximize_backdrop_guard(hwnd_gpui));
+            let _ = apply_dwm_surface_backdrop_force(hwnd_gpui, false, DwmBackdropMode::Mica);
+
+            // 模拟窗口处于最大化态（保持隐藏，零屏幕闪烁），并传入覆盖整屏溢出矩形测试 WM_NCCALCSIZE 收敛
+            let prev_style = GetWindowLongPtrW(hwnd_gpui, GWL_STYLE);
+            SetWindowLongPtrW(hwnd_gpui, GWL_STYLE, prev_style | (WS_MAXIMIZE.0 as isize));
+
+            let hmon = MonitorFromWindow(hwnd_gpui, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            assert!(GetMonitorInfoW(hmon, &mut mi).as_bool());
+
+            let mut ncc = NCCALCSIZE_PARAMS::default();
+            ncc.rgrc[0] = RECT {
+                left: mi.rcMonitor.left - 12,
+                top: mi.rcMonitor.top - 12,
+                right: mi.rcMonitor.right + 12,
+                bottom: mi.rcMonitor.bottom + 12,
+            };
+            let lr = SendMessageW(
+                hwnd_gpui,
+                WM_NCCALCSIZE,
+                WPARAM(1),
+                LPARAM(&mut ncc as *mut NCCALCSIZE_PARAMS as isize),
+            );
+            assert_eq!(lr, LRESULT(0));
+            // 必须严格收敛在 rcWork 内（绝不覆盖任务栏，且绝不溢出 8~12px）
+            assert!(ncc.rgrc[0].left >= mi.rcWork.left);
+            assert!(ncc.rgrc[0].top >= mi.rcWork.top);
+            assert!(ncc.rgrc[0].right <= mi.rcWork.right);
+            assert!(ncc.rgrc[0].bottom <= mi.rcWork.bottom);
+
+            // 验证系统广播 ImmersiveColorSet 后，浅色 (dark=0) 与 Mica (2) 均被立即重申守住
+            let setting_name: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+            let _ = SendMessageW(
+                hwnd_gpui,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                LPARAM(setting_name.as_ptr() as isize),
+            );
+            let mut dark_attr: i32 = -1;
+            if DwmGetWindowAttribute(
+                hwnd_gpui,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&mut dark_attr as *mut i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+            .is_ok()
+            {
+                assert_eq!(dark_attr, 0, "浅色模式 DWMWA_USE_IMMERSIVE_DARK_MODE 绝不可被篡改为深色");
+            }
+            let _ = DestroyWindow(hwnd_gpui);
+            assert!(!has_active_translucent_backdrop(hwnd_gpui));
+
+            // 2. 验证 universal_frameless_subclass_proc（无 WS_CAPTION）：WM_GETMINMAXINFO + WM_NCCALCSIZE 均严格受限于 rcWork
+            let hwnd_uni = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                cls,
+                w!("Issue444_Universal"),
+                WS_OVERLAPPEDWINDOW,
+                120,
+                120,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW universal");
+            assert!(install_universal_frameless_subclass(
+                hwnd_uni,
+                UniversalWindowChromeConfig {
+                    dark: false,
+                    ..Default::default()
+                }
+            ));
+            let mut mmi = MINMAXINFO::default();
+            let _ = SendMessageW(
+                hwnd_uni,
+                WM_GETMINMAXINFO,
+                WPARAM(0),
+                LPARAM(&mut mmi as *mut MINMAXINFO as isize),
+            );
+            let expected_work_w = mi.rcWork.right - mi.rcWork.left;
+            let expected_work_h = mi.rcWork.bottom - mi.rcWork.top;
+            assert!(
+                mmi.ptMaxSize.x > 0 && mmi.ptMaxSize.x <= expected_work_w,
+                "无 WS_CAPTION 最大化宽 {} 不得超出工作区宽 {}",
+                mmi.ptMaxSize.x,
+                expected_work_w
+            );
+            assert!(
+                mmi.ptMaxSize.y > 0 && mmi.ptMaxSize.y <= expected_work_h,
+                "无 WS_CAPTION 最大化高 {} 不得超出工作区高 {}",
+                mmi.ptMaxSize.y,
+                expected_work_h
+            );
+
+            let uni_style = GetWindowLongPtrW(hwnd_uni, GWL_STYLE);
+            SetWindowLongPtrW(hwnd_uni, GWL_STYLE, uni_style | (WS_MAXIMIZE.0 as isize));
+            let mut ncc2 = NCCALCSIZE_PARAMS::default();
+            ncc2.rgrc[0] = RECT {
+                left: mi.rcMonitor.left - 8,
+                top: mi.rcMonitor.top - 8,
+                right: mi.rcMonitor.right + 8,
+                bottom: mi.rcMonitor.bottom + 8,
+            };
+            let lr2 = SendMessageW(
+                hwnd_uni,
+                WM_NCCALCSIZE,
+                WPARAM(1),
+                LPARAM(&mut ncc2 as *mut NCCALCSIZE_PARAMS as isize),
+            );
+            assert_eq!(lr2, LRESULT(0));
+            assert!(ncc2.rgrc[0].left >= mi.rcWork.left);
+            assert!(ncc2.rgrc[0].top >= mi.rcWork.top);
+            assert!(ncc2.rgrc[0].right <= mi.rcWork.right);
+            assert!(ncc2.rgrc[0].bottom <= mi.rcWork.bottom);
+
+            let _ = DestroyWindow(hwnd_uni);
+        }
     }
 }

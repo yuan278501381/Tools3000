@@ -254,7 +254,7 @@ private:
     bool m_hasRecordingRegion = false;
     float m_borderPulse = 0.0f;
 
-    // 视口居中 60FPS 纯圆形光学倒计时圆盘窗口 (UpdateLayeredWindow + Direct2D 预乘抗锯齿)
+    // 视口居中 60FPS 极简磨砂数字脉冲倒计时窗口 (UpdateLayeredWindow + Direct2D 预乘抗锯齿)
     RECT computeTargetCountdownRect(float& outDpiScale) const;
     bool createCountdownWindow(HINSTANCE hInstance);
     void destroyCountdownWindow();
@@ -267,9 +267,10 @@ private:
     ULONGLONG m_countdownDigitTick = 0;
     int m_countdownInitialTotal = 3;
     int m_countdownLastDigit = 0;
-    int m_countdownPrevDigit = 0;
     bool m_highFreqCountdownTimer = false;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_countdownDCRT;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_countdownDigitFormat;
+    Microsoft::WRL::ComPtr<IDWriteTypography> m_countdownDigitTypography;
     std::atomic<std::uint32_t> m_lastCountdownCenterAlpha{0};
     std::atomic<std::uint32_t> m_countdownPresentedFrames{0};
 };

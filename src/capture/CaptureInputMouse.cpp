@@ -225,92 +225,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 resetCoalescedUndo(*m_state);
                             }
                             m_state->sliderPopup.isDragging = true;
-                            float pct = std::clamp((px - tr.left) / (tr.right - tr.left), 0.0f, 1.0f);
-                            int val = m_state->sliderPopup.minValue + static_cast<int>(std::round(pct * (m_state->sliderPopup.maxValue - m_state->sliderPopup.minValue)));
-                            if (m_state->sliderPopup.type == SliderPopupType::SelectionCornerRadius) {
-                                if (m_state->beautyShell.enabled) {
-                                    m_state->beautyShell.cornerRadius = static_cast<float>(val);
-                                    tools3000::core::ConfigManager::instance().set<int>("/capture/beautyShellRadius", val);
-                                } else {
-                                    m_state->cornerRadius = static_cast<float>(val);
-                                    tools3000::core::ConfigManager::instance().set<double>("/screenshot/cornerRadius", static_cast<double>(val));
-                                }
-                                prepareMarkupBase();
-                            } else if (m_state->sliderPopup.type == SliderPopupType::CornerRadius) {
-                                m_state->currentElementCornerRadius = static_cast<float>(val);
-                            } else if (m_state->sliderPopup.type == SliderPopupType::SpotlightDim) {
-                                m_state->currentSpotlightDimAlpha = static_cast<float>(std::clamp(val, 15, 85)) / 100.0f;
-                                tools3000::core::ConfigManager::instance().set<int>("/capture/markup/spotlightDim", std::clamp(val, 15, 85));
-                            } else if (m_state->sliderPopup.type == SliderPopupType::TextFontSize) {
-                                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
-                                    m_state->activeElement->fontSize = static_cast<float>(val);
-                                    ensureActiveTextBoundsAfterEdit(*m_state->activeElement);
-                                }
-                                const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
-                                tools3000::core::ConfigManager::instance().set<double>("/capture/markup/text/fontSize", static_cast<double>(val) / curDpi);
-                            } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                                const int clampedW = std::clamp(val, 0, 12);
-                                if (m_state->currentTool == MarkupTool::Arrow) {
-                                    m_state->currentArrowOutlineWidth = clampedW;
-                                } else if (m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse) {
-                                    m_state->currentShapeBorderWidth = clampedW;
-                                } else {
-                                    m_state->currentOutlineWidth = clampedW;
-                                    if (m_state->currentTool == MarkupTool::Text) {
-                                        m_state->currentTextOutline = (clampedW > 0);
-                                    }
-                                }
-                            } else {
-                                m_state->currentStrokeWidth = val;
-                            }
-                            if (m_state->activeElement) {
-                                if (m_state->sliderPopup.type == SliderPopupType::CornerRadius) {
-                                    m_state->activeElement->cornerRadius = static_cast<float>(val);
-                                } else if (m_state->sliderPopup.type == SliderPopupType::SpotlightDim) {
-                                    if (m_state->activeElement->tool == MarkupTool::Spotlight) {
-                                        m_state->activeElement->spotlightDimAlpha = m_state->currentSpotlightDimAlpha;
-                                    }
-                                } else if (m_state->sliderPopup.type == SliderPopupType::TextFontSize) {
-                                    m_state->activeElement->fontSize = static_cast<float>(val);
-                                    m_state->activeElement->textRenderSize = cv::Size(0, 0);
-                                } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                                    const int clampedW = std::clamp(val, 0, 12);
-                                    m_state->activeElement->outlineThickness = static_cast<float>(clampedW);
-                                    if (m_state->activeElement->tool == MarkupTool::Arrow) {
-                                        m_state->activeElement->hasCustomOutline = (clampedW > 0);
-                                        if (clampedW > 0 && m_state->activeElement->textOutlineColor.isAuto()) {
-                                            m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
-                                        }
-                                    } else {
-                                        m_state->activeElement->hasCustomOutline = true;
-                                        if (m_state->activeElement->tool == MarkupTool::Text) {
-                                            m_state->activeElement->textOutline = (clampedW > 0);
-                                            m_state->activeElement->textRenderSize = cv::Size(0, 0);
-                                        }
-                                    }
-                                } else if (m_state->sliderPopup.type != SliderPopupType::SelectionCornerRadius) {
-                                    m_state->activeElement->thickness = static_cast<float>(val);
-                                    if ((m_state->activeElement->tool == MarkupTool::Rectangle ||
-                                         m_state->activeElement->tool == MarkupTool::Ellipse) &&
-                                        m_state->activeElement->fill && m_state->currentShapeBorderEnabled) {
-                                        m_state->activeElement->hasCustomOutline = true;
-                                        m_state->activeElement->outlineThickness = static_cast<float>(val);
-                                    } else if (m_state->activeElement->tool == MarkupTool::Mosaic) {
-                                        m_state->activeElement->mosaicBlockSize = (std::max)(4, val * 2);
-                                    } else if (m_state->activeElement->tool == MarkupTool::Blur) {
-                                        m_state->activeElement->mosaicBlockSize = (std::max)(5, val * 3);
-                                    } else if (m_state->activeElement->tool == MarkupTool::Inpaint) {
-                                        m_state->activeElement->inpaintRadius = std::clamp(val, 2, 16);
-                                    } else if (m_state->activeElement->tool == MarkupTool::Watermark) {
-                                        const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
-                                        m_state->activeElement->fontSize = std::clamp(12.0f + static_cast<float>(val) * 1.5f, 12.0f, 64.0f) * curDpi;
-                                    }
-                                }
-                                m_state->saveCurrentToToolFamily(m_state->currentTool);
-                                m_renderer->markMarkupDirty();
-                            }
-                            m_state->toolbarLayoutValid = false;
-                            m_renderer->invalidate();
+                            applySliderPopupPointerDownValue(
+                                *m_state, m_renderer, px,
+                                [this]() { prepareMarkupBase(); },
+                                [this](MarkupElement& elem) { ensureActiveTextBoundsAfterEdit(elem); });
                             return 0;
                         }
                         return 0;
@@ -592,6 +510,24 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 py >= cmRect.top && py <= cmRect.bottom) {
                                 return 0;
                             }
+                        }
+                    }
+
+                    if (m_state->dropdownMenu.hasEmbeddedSlider &&
+                        m_state->dropdownMenu.type == DropdownType::BeautyShellPadding) {
+                        const auto& sr = m_state->dropdownMenu.sliderSectionRect;
+                        const auto& tr = m_state->dropdownMenu.sliderTrackRect;
+                        const bool hitSliderSection =
+                            (sr.right > sr.left && px >= sr.left && px <= sr.right && py >= sr.top && py <= sr.bottom) ||
+                            (tr.right > tr.left && px >= tr.left - 10.0f && px <= tr.right + 10.0f &&
+                             py >= tr.top - 12.0f && py <= tr.bottom + 12.0f);
+                        if (hitSliderSection) {
+                            m_state->dropdownMenu.isDraggingSlider = true;
+                            m_state->hoverMenu.openedByHover = false;
+                            applyDropdownEmbeddedPaddingSlider(*m_state, px);
+                            saveBeautyShellPreferences(m_state->beautyShell);
+                            m_renderer->invalidate();
+                            return 0;
                         }
                     }
 
@@ -1190,6 +1126,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                     break;
                                 case ArrowStyle::Tech:
                                 case ArrowStyle::HollowTapered:
+                                case ArrowStyle::SolidTapered:
                                     m_state->currentStartCap = LineCapStyle::None;
                                     m_state->currentEndCap = LineCapStyle::StealthArrow;
                                     break;
@@ -1758,65 +1695,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 }
             }
 
-            if (m_state->dropdownMenu.type != DropdownType::None) {
-                const float mx = static_cast<float>(m_state->currentCursor.x);
-                const float my = static_cast<float>(m_state->currentCursor.y);
-                const auto cmRect = m_state->dropdownMenu.childMenuRect;
-                const bool inChildMenu =
-                    cmRect.right > cmRect.left &&
-                    mx >= cmRect.left && mx <= cmRect.right &&
-                    my >= cmRect.top && my <= cmRect.bottom;
-                if (inChildMenu &&
-                    m_state->dropdownMenu.activeParentIndex >= 0 &&
-                    m_state->dropdownMenu.activeParentIndex < static_cast<int>(m_state->dropdownMenu.items.size())) {
-                    int hoverChild = -1;
-                    const auto& cItems = m_state->dropdownMenu.items[m_state->dropdownMenu.activeParentIndex].childItems;
-                    for (int c = 0; c < static_cast<int>(cItems.size()); ++c) {
-                        const auto& ci = cItems[c];
-                        if (mx >= ci.rect.left && mx <= ci.rect.right &&
-                            my >= ci.rect.top && my <= ci.rect.bottom) {
-                            hoverChild = c;
-                            break;
-                        }
-                    }
-                    m_state->dropdownMenu.hoveredChildIndex = hoverChild;
-                    tools3000::capture::updateDropdownHover(*m_state, m_state->dropdownMenu.activeParentIndex);
-                } else {
-                    int hoverItem = -1;
-                    for (int i = 0; i < static_cast<int>(m_state->dropdownMenu.items.size()); ++i) {
-                        const auto& item = m_state->dropdownMenu.items[i];
-                        if (item.isSeparator || item.rect.right <= item.rect.left) continue;
-                        if (mx >= item.rect.left && mx <= item.rect.right &&
-                            my >= item.rect.top && my <= item.rect.bottom) {
-                            hoverItem = i;
-                            break;
-                        }
-                    }
-                    if (hoverItem >= 0) {
-                        m_state->dropdownMenu.hoveredChildIndex = -1;
-                        m_state->dropdownMenu.activeParentIndex =
-                            m_state->dropdownMenu.items[hoverItem].hasChildMenu ? hoverItem : -1;
-                        tools3000::capture::updateDropdownHover(*m_state, hoverItem);
-                    } else {
-                        // 主菜单与子菜单之间的横向跨越桥接防抖走廊，避免移向子菜单途中闪断收起
-                        bool inBridgeGap = false;
-                        if (cmRect.right > cmRect.left && m_state->dropdownMenu.activeParentIndex >= 0) {
-                            const auto dmRect = m_state->dropdownMenu.menuRect;
-                            const float gapLeft = (std::min)(dmRect.left, cmRect.left) - 4.0f;
-                            const float gapRight = (std::max)(dmRect.right, cmRect.right) + 4.0f;
-                            const float gapTop = (std::min)(dmRect.top, cmRect.top) - 4.0f;
-                            const float gapBottom = (std::max)(dmRect.bottom, cmRect.bottom) + 4.0f;
-                            if (mx >= gapLeft && mx <= gapRight && my >= gapTop && my <= gapBottom) {
-                                inBridgeGap = true;
-                            }
-                        }
-                        if (!inBridgeGap) {
-                            m_state->dropdownMenu.hoveredChildIndex = -1;
-                            tools3000::capture::updateDropdownHover(*m_state, -1);
-                        }
-                    }
-                }
-                m_renderer->invalidate();
+            if (handleDropdownMenuMouseMove(*m_state, m_renderer, wParam)) {
+                return 0;
             }
 
             if (m_state->stylePopover.isDraggingSlider) {
@@ -1836,94 +1716,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
 
             if (m_state->sliderPopup.isDragging) {
-                float px = static_cast<float>(m_state->currentCursor.x);
-                auto tr = m_state->sliderPopup.trackRect;
-                float pct = std::clamp((px - tr.left) / (tr.right - tr.left), 0.0f, 1.0f);
-                int val = m_state->sliderPopup.minValue + static_cast<int>(std::round(pct * (m_state->sliderPopup.maxValue - m_state->sliderPopup.minValue)));
-                if (m_state->sliderPopup.type == SliderPopupType::SelectionCornerRadius) {
-                    if (m_state->beautyShell.enabled) {
-                        m_state->beautyShell.cornerRadius = static_cast<float>(val);
-                        tools3000::core::ConfigManager::instance().set<int>("/capture/beautyShellRadius", val);
-                    } else {
-                        m_state->cornerRadius = static_cast<float>(val);
-                        tools3000::core::ConfigManager::instance().set<double>("/screenshot/cornerRadius", static_cast<double>(val));
-                    }
-                    prepareMarkupBase();
-                } else if (m_state->sliderPopup.type == SliderPopupType::CornerRadius) {
-                    m_state->currentElementCornerRadius = static_cast<float>(val);
-                } else if (m_state->sliderPopup.type == SliderPopupType::SpotlightDim) {
-                    m_state->currentSpotlightDimAlpha = static_cast<float>(std::clamp(val, 15, 85)) / 100.0f;
-                    tools3000::core::ConfigManager::instance().set<int>("/capture/markup/spotlightDim", std::clamp(val, 15, 85));
-                } else if (m_state->sliderPopup.type == SliderPopupType::TextFontSize) {
-                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
-                        m_state->activeElement->fontSize = static_cast<float>(val);
-                        ensureActiveTextBoundsAfterEdit(*m_state->activeElement);
-                    }
-                    const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
-                    tools3000::core::ConfigManager::instance().set<double>("/capture/markup/text/fontSize", static_cast<double>(val) / curDpi);
-                } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                    const int clampedW = std::clamp(val, 0, 12);
-                    if (m_state->currentTool == MarkupTool::Arrow) {
-                        m_state->currentArrowOutlineWidth = clampedW;
-                    } else if (m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse) {
-                        m_state->currentShapeBorderWidth = clampedW;
-                    } else {
-                        m_state->currentOutlineWidth = clampedW;
-                        if (m_state->currentTool == MarkupTool::Text) {
-                            m_state->currentTextOutline = (clampedW > 0);
-                        }
-                    }
-                } else {
-                    m_state->currentStrokeWidth = val;
-                    m_state->saveCurrentToToolFamily(m_state->currentTool);
-                }
-                if (m_state->activeElement) {
-                    if (m_state->sliderPopup.type == SliderPopupType::CornerRadius) {
-                        m_state->activeElement->cornerRadius = static_cast<float>(val);
-                    } else if (m_state->sliderPopup.type == SliderPopupType::SpotlightDim) {
-                        if (m_state->activeElement->tool == MarkupTool::Spotlight) {
-                            m_state->activeElement->spotlightDimAlpha = m_state->currentSpotlightDimAlpha;
-                        }
-                    } else if (m_state->sliderPopup.type == SliderPopupType::TextFontSize) {
-                        m_state->activeElement->fontSize = static_cast<float>(val);
-                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
-                    } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                        const int clampedW = std::clamp(val, 0, 12);
-                        m_state->activeElement->outlineThickness = static_cast<float>(clampedW);
-                        if (m_state->activeElement->tool == MarkupTool::Arrow) {
-                            m_state->activeElement->hasCustomOutline = (clampedW > 0);
-                            if (clampedW > 0 && m_state->activeElement->textOutlineColor.isAuto()) {
-                                m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
-                            }
-                        } else {
-                            m_state->activeElement->hasCustomOutline = true;
-                            if (m_state->activeElement->tool == MarkupTool::Text) {
-                                m_state->activeElement->textOutline = (clampedW > 0);
-                                m_state->activeElement->textRenderSize = cv::Size(0, 0);
-                            }
-                        }
-                    } else if (m_state->sliderPopup.type != SliderPopupType::SelectionCornerRadius) {
-                        m_state->activeElement->thickness = static_cast<float>(val);
-                        if ((m_state->activeElement->tool == MarkupTool::Rectangle ||
-                             m_state->activeElement->tool == MarkupTool::Ellipse) &&
-                            m_state->activeElement->fill && m_state->currentShapeBorderEnabled) {
-                            m_state->activeElement->hasCustomOutline = true;
-                            m_state->activeElement->outlineThickness = static_cast<float>(val);
-                        } else if (m_state->activeElement->tool == MarkupTool::Mosaic) {
-                            m_state->activeElement->mosaicBlockSize = (std::max)(4, val * 2);
-                        } else if (m_state->activeElement->tool == MarkupTool::Blur) {
-                            m_state->activeElement->mosaicBlockSize = (std::max)(5, val * 3);
-                        } else if (m_state->activeElement->tool == MarkupTool::Inpaint) {
-                            m_state->activeElement->inpaintRadius = std::clamp(val, 2, 16);
-                        } else if (m_state->activeElement->tool == MarkupTool::Watermark) {
-                            const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
-                            m_state->activeElement->fontSize = std::clamp(12.0f + static_cast<float>(val) * 1.5f, 12.0f, 64.0f) * curDpi;
-                        }
-                    }
-                    m_renderer->markMarkupDirty();
-                }
-                m_state->toolbarLayoutValid = false;
-                m_renderer->invalidate();
+                applySliderPopupPointerDragValue(
+                    *m_state, m_renderer, static_cast<float>(m_state->currentCursor.x),
+                    [this]() { prepareMarkupBase(); },
+                    [this](MarkupElement& elem) { ensureActiveTextBoundsAfterEdit(elem); });
                 return 0;
             }
 
@@ -2405,6 +2201,19 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
 
+            if (m_state->dropdownMenu.isDraggingSlider) {
+                m_state->dropdownMenu.isDraggingSlider = false;
+                saveBeautyShellPreferences(m_state->beautyShell);
+                const std::wstring padStr = std::to_wstring(m_state->beautyShell.padding);
+                m_state->loupeToastUntil = GetTickCount() + 1200;
+                m_state->loupeToastMessage = tools3000::core::trFmtW(
+                    L"外壳留白: {0} px", L"Shell Padding: {0} px", {padStr});
+                updateHoverMenuStateOnMouseMove(hwnd, m_state->currentCursor, false);
+                m_renderer->invalidate();
+                updateHoverCursor(m_state->currentCursor);
+                return 0;
+            }
+
             if (m_state->stylePopover.isDraggingSlider) {
                 m_state->stylePopover.isDraggingSlider = false;
                 saveUserMarkupPreferences(*m_state);
@@ -2442,8 +2251,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (m_state->isAdjustingCornerRadius) {
                 m_state->isAdjustingCornerRadius = false;
                 if (m_state->beautyShell.enabled) {
-                    tools3000::core::ConfigManager::instance().set<int>(
-                        "/capture/beautyShellRadius", static_cast<int>(std::round(m_state->beautyShell.cornerRadius)));
+                    saveBeautyShellPreferences(m_state->beautyShell);
                 } else {
                     tools3000::core::ConfigManager::instance().set<double>(
                         "/screenshot/cornerRadius", static_cast<double>(m_state->cornerRadius));
@@ -2995,6 +2803,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                         break;
                                     case ArrowStyle::Tech:
                                     case ArrowStyle::HollowTapered:
+                                    case ArrowStyle::SolidTapered:
                                         m_state->currentStartCap = LineCapStyle::None;
                                         m_state->currentEndCap = LineCapStyle::StealthArrow;
                                         break;
@@ -3250,26 +3059,6 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-void CaptureInput::handleToolbarRightClick(HWND hwnd, POINT rpt) {
-    (void)hwnd;
-    D2D1_RECT_F anchorRc = m_state->primaryToolbarRect;
-    for (const auto& btn : m_state->toolbarButtons) {
-        if (!isPointInsideRectF(rpt, btn.rect)) continue;
-        const auto rightAction = resolveToolbarCompletionAction(btn.command, /*isRightClick=*/true);
-        if (rightAction == CaptureCompletionAction::QuickSave) { triggerQuickSave(); return; }
-        anchorRc = btn.rect; break;
-    }
-    if (m_state->mode != OverlayMode::Screenshot) return;
-    {
-        closeAllCapturePopups(*m_state, false);
-        const D2D1_SIZE_F surf = (m_renderer && m_renderer->getRenderTarget()) ? m_renderer->getRenderTarget()->GetSize() : D2D1::SizeF(1920.0f, 1080.0f);
-        const D2D1_RECT_F vp = resolveCaptureViewportBounds(*m_state, anchorRc, surf);
-        openToolbarCustomizerPopover(*m_state, anchorRc, surf, &vp);
-        updateHoverCursor(rpt);
-    }
-    if (m_renderer) m_renderer->invalidate();
 }
 
 } // namespace tools3000::capture

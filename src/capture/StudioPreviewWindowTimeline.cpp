@@ -190,8 +190,9 @@ void renderLuxuryCoachCardScene(
     }
 
     // 2. 丝绸渐变画廊外壳 + 底部指向圆润导角
-    const D2D1_COLOR_F shellTop = dark ? rgba(0.098f, 0.125f, 0.192f, 0.99f) : rgba(1.000f, 1.000f, 1.000f, 0.995f);
-    const D2D1_COLOR_F shellBot = dark ? rgba(0.068f, 0.088f, 0.140f, 0.99f) : rgba(0.965f, 0.976f, 0.992f, 0.995f);
+    const StudioUiPalette pal = resolveStudioUiPalette(dark);
+    const D2D1_COLOR_F shellTop = dark ? rgba(0.106f, 0.122f, 0.168f, 0.99f) : rgba(0.988f, 0.990f, 0.994f, 0.995f);
+    const D2D1_COLOR_F shellBot = dark ? rgba(0.078f, 0.090f, 0.125f, 0.99f) : rgba(0.953f, 0.961f, 0.973f, 0.995f);
     fillVGradRounded(cardRc, 14.5f, shellTop, shellBot);
 
     const float tipX = std::clamp(anchorTipX, cardRc.left + 24.0f, cardRc.right - 24.0f);
@@ -223,8 +224,8 @@ void renderLuxuryCoachCardScene(
 
     // 3. 上舱：Apple / Figma 级深浅自适应微缩剧场画布 (312 x 112)
     const D2D1_RECT_F stageRc = D2D1::RectF(cardRc.left + 11.0f, cardRc.top + 11.0f, cardRc.right - 11.0f, cardRc.top + 123.0f);
-    const D2D1_COLOR_F stTop = dark ? rgba(0.048f, 0.068f, 0.118f, 1.0f) : rgba(0.933f, 0.953f, 0.980f, 1.0f);
-    const D2D1_COLOR_F stBot = dark ? rgba(0.075f, 0.105f, 0.176f, 1.0f) : rgba(0.890f, 0.922f, 0.965f, 1.0f);
+    const D2D1_COLOR_F stTop = dark ? rgba(0.043f, 0.051f, 0.075f, 1.0f) : rgba(0.914f, 0.929f, 0.953f, 1.0f);
+    const D2D1_COLOR_F stBot = dark ? rgba(0.063f, 0.075f, 0.110f, 1.0f) : rgba(0.886f, 0.906f, 0.937f, 1.0f);
     fillVGradRounded(stageRc, 10.5f, stTop, stBot);
 
     const float stL = stageRc.left;
@@ -798,9 +799,9 @@ void renderLuxuryCoachCardScene(
     const float txtR = cardRc.right - 15.0f;
     const float hdrY = cardRc.top + 131.0f;
 
-    const D2D1_COLOR_F colPrimary = dark ? rgba(0.96f, 0.97f, 0.99f, 1.0f) : rgba(0.06f, 0.09f, 0.16f, 1.0f);
-    const D2D1_COLOR_F colSecondary = dark ? rgba(0.68f, 0.74f, 0.84f, 1.0f) : rgba(0.32f, 0.38f, 0.48f, 1.0f);
-    const D2D1_COLOR_F colAccent = rgba(accentR, accentG, accentB, 1.0f);
+    const D2D1_COLOR_F colPrimary = rgba(pal.textPrimary.r, pal.textPrimary.g, pal.textPrimary.b, 1.0f);
+    const D2D1_COLOR_F colSecondary = rgba(pal.textSecondary.r, pal.textSecondary.g, pal.textSecondary.b, 1.0f);
+    const D2D1_COLOR_F colAccent = rgba(pal.refinedAccent.r, pal.refinedAccent.g, pal.refinedAccent.b, 1.0f);
 
     float estKbdW = 0.0f;
     for (wchar_t wc : shortcutTxt) {
@@ -808,11 +809,11 @@ void renderLuxuryCoachCardScene(
     }
     const float kbdW = std::clamp(estKbdW + 16.0f, 36.0f, 98.0f);
     const D2D1_RECT_F kbdPill = D2D1::RectF(txtR - kbdW, hdrY + 1.0f, txtR, hdrY + 21.0f);
-    setBrush(rgba(accentR, accentG, accentB, dark ? 0.20f : 0.10f));
+    setBrush(dark ? rgba(1.0f, 1.0f, 1.0f, 0.08f) : rgba(0.06f, 0.09f, 0.16f, 0.065f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(kbdPill, 5.5f, 5.5f), brush);
-    setBrush(rgba(accentR, accentG, accentB, dark ? 0.42f : 0.24f));
-    rt->DrawRoundedRectangle(D2D1::RoundedRect(kbdPill, 5.5f, 5.5f), brush, 0.9f);
-    drawTextClip(shortcutTxt, fonts.monoFmt, kbdPill, colAccent, DWRITE_TEXT_ALIGNMENT_CENTER);
+    setBrush(dark ? rgba(1.0f, 1.0f, 1.0f, 0.14f) : rgba(0.06f, 0.09f, 0.16f, 0.12f));
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(kbdPill, 5.5f, 5.5f), brush, 0.85f);
+    drawTextClip(shortcutTxt, fonts.monoFmt, kbdPill, colPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
 
     drawTextClip(titleTxt, fonts.sectionFmt,
                  D2D1::RectF(txtL, hdrY, kbdPill.left - 8.0f, hdrY + 22.0f), colPrimary);
@@ -888,9 +889,9 @@ cv::Mat StudioPreviewWindow::renderCoachCardPreviewForTest(int coachSlot, float 
     const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     ComPtr<IDWriteTextFormat> secFmt, capFmt, wrapFmt, monoFmt;
     dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.8f, localeName, secFmt.GetAddressOf());
-    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, capFmt.GetAddressOf());
-    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, wrapFmt.GetAddressOf());
-    dw->CreateTextFormat(monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"en-US", monoFmt.GetAddressOf());
+    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, localeName, capFmt.GetAddressOf());
+    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, localeName, wrapFmt.GetAddressOf());
+    dw->CreateTextFormat(monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", monoFmt.GetAddressOf());
     tools3000::core::applyUiReadingDirection(secFmt.Get());
     tools3000::core::applyUiReadingDirection(capFmt.Get());
     if (wrapFmt) {
@@ -1117,10 +1118,13 @@ TransportConsoleLayout renderIntegratedTransportConsole(
     const D2D1_COLOR_F& colPrimary,
     const D2D1_COLOR_F& colSecondary,
     const D2D1_COLOR_F& colBorder,
-    ID2D1StrokeStyle* roundStroke) {
+    ID2D1StrokeStyle* roundStroke,
+    bool useAccentPlayFill) {
+    (void)colBorder;
     TransportConsoleLayout lo{};
     if (!rt || !brush) return lo;
 
+    const StudioUiPalette pal = resolveStudioUiPalette(dark);
     auto setBrush = [&](const D2D1_COLOR_F& c) { brush->SetColor(c); };
     const std::wstring curStr = formatTimecodeMmSs(shownKeptSec);
     const std::wstring totStr = L"/ " + formatTimecodeMmSs(totalKeptSec);
@@ -1129,88 +1133,93 @@ TransportConsoleLayout renderIntegratedTransportConsole(
     const float totTxtW = wideTime ? 76.0f : 64.0f;
 
     const float availSpan = maxRightX - minLeftX;
-    lo.hasFrameStepButtons = (availSpan >= 228.0f);
-    const float btnsW = lo.hasFrameStepButtons ? (22.0f + 2.0f + 22.0f + 3.0f + 28.0f + 3.0f + 22.0f) : (22.0f + 3.0f + 28.0f);
-    const float totalPodW = 5.0f + btnsW + 8.0f + curTxtW + 6.0f + totTxtW + 8.0f;
+    lo.hasFrameStepButtons = (availSpan >= 234.0f);
+    constexpr float kPlayDiam = 30.0f;
+    const float btnsW = lo.hasFrameStepButtons
+        ? (22.0f + 3.0f + 22.0f + 6.0f + kPlayDiam + 6.0f + 22.0f)
+        : (22.0f + 5.0f + kPlayDiam);
+    const float totalPodW = 4.0f + btnsW + 10.0f + curTxtW + 6.0f + totTxtW + 4.0f;
     const float podLeft = std::clamp(centerTargetX - totalPodW * 0.5f, minLeftX, (std::max)(minLeftX, maxRightX - totalPodW));
-    lo.podRect = D2D1::RectF(podLeft, topY, podLeft + totalPodW, topY + 28.0f);
+    lo.podRect = D2D1::RectF(podLeft, topY, podLeft + totalPodW, topY + 34.0f);
 
-    // 沉降微晶玻璃控制台底舱
-    setBrush(dark ? D2D1::ColorF(0.048f, 0.060f, 0.094f, 0.96f)
-                  : D2D1::ColorF(0.925f, 0.940f, 0.965f, 1.0f));
-    rt->FillRoundedRectangle(D2D1::RoundedRect(lo.podRect, 7.5f, 7.5f), brush);
-    setBrush(colBorder);
-    rt->DrawRoundedRectangle(D2D1::RoundedRect(lo.podRect, 7.5f, 7.5f), brush, 0.85f);
+    // 通透一体式 NLE 走带中枢（彻底废除套娃灰圆角底盒）
+    float bx = lo.podRect.left + 2.0f;
+    const float cy = topY + 17.0f;
+    const float miniT = cy - 12.0f;
+    const float miniB = cy + 12.0f;
 
-    float bx = lo.podRect.left + 3.0f;
-    const float btnT = topY + 2.2f;
-    const float btnB = topY + 25.8f;
-    const float cy = (btnT + btnB) * 0.5f;
-
-    auto drawMiniKeyBg = [&](const D2D1_RECT_F& r, bool hov) -> D2D1_COLOR_F {
+    auto drawFlatTransportBtn = [&](const D2D1_RECT_F& r, bool hov) -> D2D1_COLOR_F {
         if (hov) {
-            fillLinearVGradRounded(
-                rt, r, 5.2f,
-                dark ? D2D1::ColorF(0.175f, 0.215f, 0.310f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
-                dark ? D2D1::ColorF(0.138f, 0.172f, 0.254f, 1.0f) : D2D1::ColorF(0.972f, 0.984f, 1.0f, 1.0f));
-            setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f) : D2D1::ColorF(0.06f, 0.10f, 0.20f, 0.09f));
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(r, 5.2f, 5.2f), brush, 0.85f);
-            return colAccent;
+            setBrush(pal.hoverBg);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f, 6.0f), brush);
+            return colPrimary;
         }
-        return dark ? D2D1::ColorF(0.80f, 0.86f, 0.95f, 0.88f) : D2D1::ColorF(0.22f, 0.28f, 0.38f, 0.88f);
+        return colSecondary;
     };
 
     // 1) [ |< ] 跳回片头
-    lo.jumpStartBtn = D2D1::RectF(bx, btnT, bx + 22.0f, btnB);
+    lo.jumpStartBtn = D2D1::RectF(bx, miniT, bx + 22.0f, miniB);
     {
-        const D2D1_COLOR_F ic = drawMiniKeyBg(lo.jumpStartBtn, hoveredHitId == Hit_TransportJumpStart);
+        const D2D1_COLOR_F ic = drawFlatTransportBtn(lo.jumpStartBtn, hoveredHitId == Hit_TransportJumpStart);
         const float cx = (lo.jumpStartBtn.left + lo.jumpStartBtn.right) * 0.5f;
         setBrush(ic);
         rt->DrawLine({cx - 3.8f, cy - 4.0f}, {cx - 3.8f, cy + 4.0f}, brush, 1.45f, roundStroke);
         rt->DrawLine({cx + 3.4f, cy - 3.8f}, {cx - 1.8f, cy}, brush, 1.45f, roundStroke);
         rt->DrawLine({cx - 1.8f, cy}, {cx + 3.4f, cy + 3.8f}, brush, 1.45f, roundStroke);
     }
-    bx = lo.jumpStartBtn.right + (lo.hasFrameStepButtons ? 2.0f : 3.0f);
+    bx = lo.jumpStartBtn.right + (lo.hasFrameStepButtons ? 3.0f : 5.0f);
 
     // 2) [ < ] 后退一帧
     if (lo.hasFrameStepButtons) {
-        lo.prevFrameBtn = D2D1::RectF(bx, btnT, bx + 22.0f, btnB);
-        const D2D1_COLOR_F ic = drawMiniKeyBg(lo.prevFrameBtn, hoveredHitId == Hit_TransportPrevFrame);
+        lo.prevFrameBtn = D2D1::RectF(bx, miniT, bx + 22.0f, miniB);
+        const D2D1_COLOR_F ic = drawFlatTransportBtn(lo.prevFrameBtn, hoveredHitId == Hit_TransportPrevFrame);
         const float cx = (lo.prevFrameBtn.left + lo.prevFrameBtn.right) * 0.5f;
         setBrush(ic);
         rt->DrawLine({cx + 1.8f, cy - 3.8f}, {cx - 2.4f, cy}, brush, 1.5f, roundStroke);
         rt->DrawLine({cx - 2.4f, cy}, {cx + 1.8f, cy + 3.8f}, brush, 1.5f, roundStroke);
-        bx = lo.prevFrameBtn.right + 3.0f;
+        bx = lo.prevFrameBtn.right + 6.0f;
     }
 
-    // 3) [ > / || ] 立体主题蓝核心播放键
-    lo.playPauseBtn = D2D1::RectF(bx, btnT, bx + 28.0f, btnB);
+    // 3) [ > / || ] 精致 30px 正圆高定主播放/暂停钮（高对比墨曜/钛白质感，彻底告别蓝方块）
+    lo.playPauseBtn = D2D1::RectF(bx, cy - kPlayDiam * 0.5f, bx + kPlayDiam, cy + kPlayDiam * 0.5f);
     {
         const bool hovPlay = (hoveredHitId == Hit_PlayPauseBtn);
-        const float lift = hovPlay ? 0.06f : 0.0f;
-        fillLinearVGradRounded(
-            rt, lo.playPauseBtn, 6.2f,
-            D2D1::ColorF((std::min)(1.0f, colAccent.r + 0.08f + lift),
-                         (std::min)(1.0f, colAccent.g + 0.08f + lift),
-                         (std::min)(1.0f, colAccent.b + 0.08f + lift), 1.0f),
-            D2D1::ColorF((std::max)(0.0f, colAccent.r - 0.04f + lift),
-                         (std::max)(0.0f, colAccent.g - 0.04f + lift),
-                         (std::max)(0.0f, colAccent.b - 0.02f + lift), 1.0f));
-        setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
         const float pcx = (lo.playPauseBtn.left + lo.playPauseBtn.right) * 0.5f;
+        const float pr = kPlayDiam * 0.5f;
+
+        // 柔和贴地接触投影
+        setBrush(D2D1::ColorF(0.02f, 0.03f, 0.07f, dark ? 0.42f : 0.17f));
+        rt->FillEllipse(D2D1::Ellipse({pcx, cy + 1.2f}, pr + 0.3f, pr + 0.3f), brush);
+
+        if (useAccentPlayFill) {
+            const float lift = hovPlay ? 0.06f : 0.0f;
+            setBrush(D2D1::ColorF((std::min)(1.0f, colAccent.r + lift),
+                                  (std::min)(1.0f, colAccent.g + lift),
+                                  (std::min)(1.0f, colAccent.b + lift), 1.0f));
+            rt->FillEllipse(D2D1::Ellipse({pcx, cy}, pr, pr), brush);
+            setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+        } else {
+            setBrush(hovPlay ? pal.primaryBtnHover : pal.primaryBtnBg);
+            rt->FillEllipse(D2D1::Ellipse({pcx, cy}, pr, pr), brush);
+            // 极细腻玻璃轮廓微高光
+            setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.45f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f));
+            rt->DrawEllipse(D2D1::Ellipse({pcx, cy}, pr - 0.5f, pr - 0.5f), brush, 0.85f);
+            setBrush(pal.primaryBtnFg);
+        }
+
         if (playing) {
             rt->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(pcx - 4.0f, cy - 4.6f, pcx - 1.3f, cy + 4.6f), 1.1f, 1.1f), brush);
+                D2D1::RoundedRect(D2D1::RectF(pcx - 4.1f, cy - 4.8f, pcx - 1.4f, cy + 4.8f), 1.1f, 1.1f), brush);
             rt->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(pcx + 1.3f, cy - 4.6f, pcx + 4.0f, cy + 4.6f), 1.1f, 1.1f), brush);
+                D2D1::RoundedRect(D2D1::RectF(pcx + 1.4f, cy - 4.8f, pcx + 4.1f, cy + 4.8f), 1.1f, 1.1f), brush);
         } else if (d2dFactory) {
             ComPtr<ID2D1PathGeometry> tri;
             if (SUCCEEDED(d2dFactory->CreatePathGeometry(tri.GetAddressOf())) && tri) {
                 ComPtr<ID2D1GeometrySink> sink;
                 if (SUCCEEDED(tri->Open(sink.GetAddressOf())) && sink) {
-                    sink->BeginFigure({pcx - 2.8f, cy - 4.8f}, D2D1_FIGURE_BEGIN_FILLED);
-                    sink->AddLine({pcx + 4.6f, cy});
-                    sink->AddLine({pcx - 2.8f, cy + 4.8f});
+                    sink->BeginFigure({pcx - 2.6f, cy - 5.1f}, D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine({pcx + 5.1f, cy});
+                    sink->AddLine({pcx - 2.6f, cy + 5.1f});
                     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                     sink->Close();
                     rt->FillGeometry(tri.Get(), brush);
@@ -1218,37 +1227,37 @@ TransportConsoleLayout renderIntegratedTransportConsole(
             }
         }
     }
-    bx = lo.playPauseBtn.right + 3.0f;
+    bx = lo.playPauseBtn.right + 6.0f;
 
     // 4) [ > ] 前进一帧
     if (lo.hasFrameStepButtons) {
-        lo.nextFrameBtn = D2D1::RectF(bx, btnT, bx + 22.0f, btnB);
-        const D2D1_COLOR_F ic = drawMiniKeyBg(lo.nextFrameBtn, hoveredHitId == Hit_TransportNextFrame);
+        lo.nextFrameBtn = D2D1::RectF(bx, miniT, bx + 22.0f, miniB);
+        const D2D1_COLOR_F ic = drawFlatTransportBtn(lo.nextFrameBtn, hoveredHitId == Hit_TransportNextFrame);
         const float cx = (lo.nextFrameBtn.left + lo.nextFrameBtn.right) * 0.5f;
         setBrush(ic);
         rt->DrawLine({cx - 1.8f, cy - 3.8f}, {cx + 2.4f, cy}, brush, 1.5f, roundStroke);
         rt->DrawLine({cx + 2.4f, cy}, {cx - 1.8f, cy + 3.8f}, brush, 1.5f, roundStroke);
-        bx = lo.nextFrameBtn.right + 4.5f;
+        bx = lo.nextFrameBtn.right + 6.0f;
     } else {
-        bx += 2.5f;
+        bx += 2.0f;
     }
 
-    // 舱内微分隔线 + 高对比双色防抖时间码 (主色当前秒 / 冷灰总时长)
-    setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f) : D2D1::ColorF(0.08f, 0.12f, 0.22f, 0.10f));
-    rt->DrawLine({bx, topY + 6.5f}, {bx, topY + 21.5f}, brush, 0.9f);
-    bx += 5.5f;
+    // 极细 1px 发丝分隔竖线 + 高对比等宽双色时间码
+    setBrush(pal.hairlineStrong);
+    rt->DrawLine({bx, cy - 7.0f}, {bx, cy + 7.0f}, brush, 0.9f);
+    bx += 7.0f;
 
     if (monoFmt) {
         monoFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         monoFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
         setBrush(colPrimary);
         rt->DrawText(curStr.c_str(), static_cast<UINT32>(curStr.size()), monoFmt,
-                     D2D1::RectF(bx, topY, bx + curTxtW, topY + 28.0f), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                     D2D1::RectF(bx, topY, bx + curTxtW, topY + 34.0f), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
         monoFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        setBrush(D2D1::ColorF(colSecondary.r, colSecondary.g, colSecondary.b, 0.86f));
+        setBrush(D2D1::ColorF(colSecondary.r, colSecondary.g, colSecondary.b, 0.88f));
         rt->DrawText(totStr.c_str(), static_cast<UINT32>(totStr.size()), monoFmt,
-                     D2D1::RectF(bx + curTxtW + 6.0f, topY, lo.podRect.right - 5.0f, topY + 28.0f), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                     D2D1::RectF(bx + curTxtW + 6.0f, topY, lo.podRect.right - 2.0f, topY + 34.0f), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
     return lo;
@@ -1428,14 +1437,14 @@ void renderCinemaFilmstripAndMountainWaveformClip(
         }
     }
 
-    // ── 下舱：Sculpted Acoustic Mountain Waveform（随时间轴放大自动展开亚秒级声波细节） ──
+    // ── 下舱：Sculpted Acoustic Mountain Waveform（低饱和优雅高定冷灰/柔靛山峦声波） ──
     const D2D1_RECT_F waveBox = D2D1::RectF(boundedClipRc.left, splitY, boundedClipRc.right, clipRc.bottom);
     fillLinearVGradRounded(
         rt, waveBox, 0.0f,
-        dark ? D2D1::ColorF(0.045f, 0.068f, 0.118f, 1.0f) : D2D1::ColorF(0.948f, 0.968f, 0.994f, 1.0f),
-        dark ? D2D1::ColorF(0.032f, 0.048f, 0.088f, 1.0f) : D2D1::ColorF(0.898f, 0.932f, 0.980f, 1.0f));
+        dark ? D2D1::ColorF(0.075f, 0.094f, 0.137f, 1.0f) : D2D1::ColorF(0.933f, 0.949f, 0.973f, 1.0f),
+        dark ? D2D1::ColorF(0.055f, 0.070f, 0.106f, 1.0f) : D2D1::ColorF(0.886f, 0.914f, 0.953f, 1.0f));
 
-    setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.08f, 0.16f, 0.30f, 0.12f));
+    setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.10f));
     rt->DrawLine({boundedClipRc.left, splitY}, {boundedClipRc.right, splitY}, brush, 0.85f);
 
     const float waveLeft = visL + 0.5f;
@@ -1560,11 +1569,11 @@ void renderCinemaFilmstripAndMountainWaveformClip(
             };
 
             const auto playedGrad = makeMountainGrad(
-                dark ? D2D1::ColorF(0.24f, 0.62f, 1.00f, 0.86f) : D2D1::ColorF(0.14f, 0.44f, 0.95f, 0.80f),
-                dark ? D2D1::ColorF(0.12f, 0.36f, 0.82f, 0.18f) : D2D1::ColorF(0.22f, 0.56f, 0.98f, 0.16f));
+                dark ? D2D1::ColorF(0.42f, 0.64f, 0.92f, 0.78f) : D2D1::ColorF(0.18f, 0.32f, 0.52f, 0.76f),
+                dark ? D2D1::ColorF(0.24f, 0.42f, 0.68f, 0.16f) : D2D1::ColorF(0.26f, 0.42f, 0.64f, 0.14f));
             const auto futureGrad = makeMountainGrad(
-                dark ? D2D1::ColorF(0.46f, 0.58f, 0.76f, 0.48f) : D2D1::ColorF(0.32f, 0.48f, 0.72f, 0.46f),
-                dark ? D2D1::ColorF(0.32f, 0.42f, 0.58f, 0.10f) : D2D1::ColorF(0.42f, 0.56f, 0.78f, 0.10f));
+                dark ? D2D1::ColorF(0.42f, 0.50f, 0.64f, 0.42f) : D2D1::ColorF(0.36f, 0.44f, 0.56f, 0.40f),
+                dark ? D2D1::ColorF(0.30f, 0.36f, 0.48f, 0.08f) : D2D1::ColorF(0.42f, 0.50f, 0.64f, 0.08f));
 
             auto paintHalfZone = [&](float zLeft, float zRight, bool isPlayed) {
                 if (zRight <= zLeft + 0.2f) return;
@@ -1573,8 +1582,8 @@ void renderCinemaFilmstripAndMountainWaveformClip(
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 if (crestGeo) {
                     setBrush(isPlayed
-                        ? (dark ? D2D1::ColorF(0.38f, 0.74f, 1.0f, 0.20f) : D2D1::ColorF(0.18f, 0.52f, 0.96f, 0.18f))
-                        : (dark ? D2D1::ColorF(0.56f, 0.68f, 0.84f, 0.12f) : D2D1::ColorF(0.36f, 0.50f, 0.72f, 0.12f)));
+                        ? (dark ? D2D1::ColorF(0.52f, 0.74f, 0.98f, 0.18f) : D2D1::ColorF(0.20f, 0.34f, 0.56f, 0.16f))
+                        : (dark ? D2D1::ColorF(0.52f, 0.60f, 0.74f, 0.10f) : D2D1::ColorF(0.38f, 0.46f, 0.58f, 0.10f)));
                     rt->FillGeometry(crestGeo.Get(), brush);
                 }
                 if (bodyGeo) {
@@ -1582,15 +1591,15 @@ void renderCinemaFilmstripAndMountainWaveformClip(
                     if (g) {
                         rt->FillGeometry(bodyGeo.Get(), g);
                     } else {
-                        setBrush(D2D1::ColorF(0.22f, 0.50f, 0.94f, isPlayed ? 0.65f : 0.32f));
+                        setBrush(D2D1::ColorF(0.22f, 0.36f, 0.58f, isPlayed ? 0.62f : 0.28f));
                         rt->FillGeometry(bodyGeo.Get(), brush);
                     }
                 }
                 if (ridgeGeo) {
                     setBrush(isPlayed
-                        ? (dark ? D2D1::ColorF(0.58f, 0.86f, 1.0f, 0.96f) : D2D1::ColorF(0.10f, 0.38f, 0.90f, 0.94f))
-                        : (dark ? D2D1::ColorF(0.64f, 0.76f, 0.92f, 0.64f) : D2D1::ColorF(0.28f, 0.44f, 0.68f, 0.66f)));
-                    rt->DrawGeometry(ridgeGeo.Get(), brush, isPlayed ? 1.40f : 1.20f, roundStroke);
+                        ? (dark ? D2D1::ColorF(0.66f, 0.84f, 1.0f, 0.90f) : D2D1::ColorF(0.14f, 0.25f, 0.44f, 0.90f))
+                        : (dark ? D2D1::ColorF(0.60f, 0.68f, 0.82f, 0.54f) : D2D1::ColorF(0.32f, 0.40f, 0.54f, 0.56f)));
+                    rt->DrawGeometry(ridgeGeo.Get(), brush, isPlayed ? 1.35f : 1.15f, roundStroke);
                 }
                 rt->PopAxisAlignedClip();
             };
@@ -1670,15 +1679,15 @@ void renderCinemaFilmstripAndMountainWaveformClip(
     }
 
     // 卡片顶部镜面内亮丝与精密外边框
-    setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, dark ? 0.14f : 0.35f));
+    setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, dark ? 0.16f : 0.40f));
     rt->DrawLine({boundedClipRc.left + 7.0f, boundedClipRc.top + 0.8f},
-                 {boundedClipRc.right - 7.0f, boundedClipRc.top + 0.8f}, brush, 0.85f);
+                 {boundedClipRc.right - 7.0f, boundedClipRc.top + 0.8f}, brush, 0.9f);
     if (multiClipSel) {
-        setBrush(dark ? D2D1::ColorF(0.36f, 0.66f, 1.0f, 0.96f) : D2D1::ColorF(0.14f, 0.40f, 0.94f, 0.92f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(boundedClipRc, 6.5f, 6.5f), brush, 1.5f);
+        setBrush(dark ? D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.92f) : D2D1::ColorF(0.094f, 0.110f, 0.149f, 0.88f));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(boundedClipRc, 6.5f, 6.5f), brush, 1.6f);
     } else {
-        setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f) : D2D1::ColorF(0.10f, 0.18f, 0.32f, 0.18f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(boundedClipRc, 6.5f, 6.5f), brush, 1.0f);
+        setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.14f));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(boundedClipRc, 6.5f, 6.5f), brush, 0.9f);
     }
 }
 
@@ -1705,10 +1714,10 @@ cv::Mat StudioPreviewWindow::renderTimelineStripPreviewForTest(
     const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     ComPtr<IDWriteTextFormat> capFmt, monoFmt;
     dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, capFmt.GetAddressOf());
+                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, localeName, capFmt.GetAddressOf());
     tools3000::core::applyUiReadingDirection(capFmt.Get());
     dw->CreateTextFormat(monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"en-US", monoFmt.GetAddressOf());
+                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", monoFmt.GetAddressOf());
 
     constexpr float kScale = 1.5f;
     constexpr int kLogW = 980;
@@ -1772,103 +1781,87 @@ cv::Mat StudioPreviewWindow::renderTimelineStripPreviewForTest(
             singleClip.srcEndMs = totalMs;
             singleClip.speed = 1.0f;
 
-            const D2D1_COLOR_F colPrimary = dark ? D2D1::ColorF(0.96f, 0.97f, 0.99f, 1.0f) : D2D1::ColorF(0.059f, 0.090f, 0.165f, 1.0f);
-            const D2D1_COLOR_F colSecondary = dark ? D2D1::ColorF(0.62f, 0.68f, 0.78f, 1.0f) : D2D1::ColorF(0.32f, 0.38f, 0.47f, 1.0f);
-            const D2D1_COLOR_F colBorder = dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.11f);
+            const StudioUiPalette pal = resolveStudioUiPalette(dark);
+            const D2D1_COLOR_F colPrimary = pal.textPrimary;
+            const D2D1_COLOR_F colSecondary = pal.textSecondary;
+            const D2D1_COLOR_F colBorder = pal.hairline;
             const D2D1_COLOR_F colAccent = D2D1::ColorF(0.15f, 0.44f, 0.96f, 1.0f);
 
             rt->BeginDraw();
-            rt->Clear(dark ? D2D1::ColorF(0.092f, 0.114f, 0.165f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+            // 浅色采用柔暖铝灰 #F5F7FA（均亮 247 >= 244，与标尺刻度清晰对比），深色采用 #141720
+            rt->Clear(dark ? pal.chromeBg : D2D1::ColorF(0.961f, 0.969f, 0.980f, 1.0f));
             ComPtr<ID2D1SolidColorBrush> br;
             rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), br.GetAddressOf());
             if (br) {
-                // 1) 左·中·右黄金三段式控制栏预览（左翼创作三舱 + 居中走带中枢 + 右翼视野缩放舱）
-                auto drawPreviewPod = [&](float pl, float pr) {
-                    const D2D1_RECT_F prc = D2D1::RectF(pl, 6.0f, pr, 34.0f);
-                    br->SetColor(dark ? D2D1::ColorF(0.048f, 0.060f, 0.094f, 0.96f) : D2D1::ColorF(0.925f, 0.940f, 0.965f, 1.0f));
-                    rt->FillRoundedRectangle(D2D1::RoundedRect(prc, 7.5f, 7.5f), br.Get());
-                    br->SetColor(colBorder);
-                    rt->DrawRoundedRectangle(D2D1::RoundedRect(prc, 7.5f, 7.5f), br.Get(), 0.85f);
-                };
+                // 1) 通透一体式三段 NLE 走带栏预览（零灰色套娃框）
                 auto drawPreviewDiv = [&](float dx) {
-                    br->SetColor(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.08f, 0.12f, 0.22f, 0.09f));
-                    rt->DrawLine({dx, 12.0f}, {dx, 28.0f}, br.Get(), 0.9f);
+                    br->SetColor(pal.hairlineStrong);
+                    rt->DrawLine({dx, 14.0f}, {dx, 28.0f}, br.Get(), 0.9f);
                 };
-                drawPreviewPod(10.0f, 211.0f);
-                drawPreviewDiv(85.5f);
-                drawPreviewDiv(146.5f);
-                drawPreviewPod(218.0f, 340.5f);
-                drawPreviewDiv(278.0f);
-                drawPreviewPod(347.5f, 472.5f);
-                drawPreviewDiv(407.5f);
+                drawPreviewDiv(208.0f);
+                drawPreviewDiv(334.0f);
                 if (capFmt && monoFmt) {
                     capFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     capFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     monoFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     monoFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    const D2D1_COLOR_F icCol = dark ? D2D1::ColorF(0.84f, 0.89f, 0.96f, 1.0f) : D2D1::ColorF(0.20f, 0.26f, 0.36f, 1.0f);
-                    br->SetColor(icCol);
-                    drawScissorsIcon(rt.Get(), br.Get(), 26.0f, 20.0f, roundSt.Get());
-                    drawCrispSpeedIcon(rt.Get(), br.Get(), 162.0f, 20.0f, roundSt.Get());
-                    drawCrispPenIcon(d2d.Get(), rt.Get(), br.Get(), 363.5f, 20.0f, roundSt.Get());
-                    drawCrispCameraFocusIcon(rt.Get(), br.Get(), 423.5f, 20.0f, roundSt.Get());
-                    br->SetColor(D2D1::ColorF(icCol.r, icCol.g, icCol.b, 0.36f));
-                    drawCrispTrashIcon(rt.Get(), br.Get(), 101.0f, 20.0f, roundSt.Get());
-                    drawCrispUndoRedoIcon(d2d.Get(), rt.Get(), br.Get(), 234.0f, 20.0f, true, roundSt.Get());
-                    drawCrispUndoRedoIcon(d2d.Get(), rt.Get(), br.Get(), 293.0f, 20.0f, false, roundSt.Get());
+                    br->SetColor(colSecondary);
+                    drawScissorsIcon(rt.Get(), br.Get(), 26.0f, 21.0f, roundSt.Get());
+                    drawCrispSpeedIcon(rt.Get(), br.Get(), 160.0f, 21.0f, roundSt.Get());
+                    drawCrispPenIcon(d2d.Get(), rt.Get(), br.Get(), 358.0f, 21.0f, roundSt.Get());
+                    drawCrispCameraFocusIcon(rt.Get(), br.Get(), 418.0f, 21.0f, roundSt.Get());
+                    br->SetColor(D2D1::ColorF(colSecondary.r, colSecondary.g, colSecondary.b, 0.36f));
+                    drawCrispTrashIcon(rt.Get(), br.Get(), 99.0f, 21.0f, roundSt.Get());
+                    drawCrispUndoRedoIcon(d2d.Get(), rt.Get(), br.Get(), 230.0f, 21.0f, true, roundSt.Get());
+                    drawCrispUndoRedoIcon(d2d.Get(), rt.Get(), br.Get(), 289.0f, 21.0f, false, roundSt.Get());
 
                     br->SetColor(colPrimary);
                     const wchar_t* s1 = tools3000::core::trWCstrFor(isZh, L"拆分(S)", L"Split(S)");
                     const wchar_t* s2 = tools3000::core::trWCstrFor(isZh, L"标注", L"Mark");
                     const wchar_t* s3 = tools3000::core::trWCstrFor(isZh, L"运镜", L"Zoom");
-                    rt->DrawText(s1, static_cast<UINT32>(wcslen(s1)), capFmt.Get(), D2D1::RectF(34.0f, 8.0f, 84.0f, 32.0f), br.Get());
-                    rt->DrawText(L"1.0x", 4, monoFmt.Get(), D2D1::RectF(170.0f, 8.0f, 209.0f, 32.0f), br.Get());
-                    rt->DrawText(s2, static_cast<UINT32>(wcslen(s2)), capFmt.Get(), D2D1::RectF(371.0f, 8.0f, 406.0f, 32.0f), br.Get());
-                    rt->DrawText(s3, static_cast<UINT32>(wcslen(s3)), capFmt.Get(), D2D1::RectF(431.0f, 8.0f, 470.0f, 32.0f), br.Get());
+                    rt->DrawText(s1, static_cast<UINT32>(wcslen(s1)), capFmt.Get(), D2D1::RectF(34.0f, 9.0f, 84.0f, 33.0f), br.Get());
+                    rt->DrawText(L"1.0x", 4, monoFmt.Get(), D2D1::RectF(168.0f, 9.0f, 204.0f, 33.0f), br.Get());
+                    rt->DrawText(s2, static_cast<UINT32>(wcslen(s2)), capFmt.Get(), D2D1::RectF(366.0f, 9.0f, 402.0f, 33.0f), br.Get());
+                    rt->DrawText(s3, static_cast<UINT32>(wcslen(s3)), capFmt.Get(), D2D1::RectF(426.0f, 9.0f, 466.0f, 33.0f), br.Get());
 
                     br->SetColor(D2D1::ColorF(colPrimary.r, colPrimary.g, colPrimary.b, 0.35f));
                     const wchar_t* d1 = tools3000::core::trWCstrFor(isZh, L"删除", L"Delete");
                     const wchar_t* d2 = tools3000::core::trWCstrFor(isZh, L"撤销", L"Undo");
                     const wchar_t* d3 = tools3000::core::trWCstrFor(isZh, L"重做", L"Redo");
-                    rt->DrawText(d1, static_cast<UINT32>(wcslen(d1)), capFmt.Get(), D2D1::RectF(109.0f, 8.0f, 145.0f, 32.0f), br.Get());
-                    rt->DrawText(d2, static_cast<UINT32>(wcslen(d2)), capFmt.Get(), D2D1::RectF(242.0f, 8.0f, 276.0f, 32.0f), br.Get());
-                    rt->DrawText(d3, static_cast<UINT32>(wcslen(d3)), capFmt.Get(), D2D1::RectF(301.0f, 8.0f, 338.0f, 32.0f), br.Get());
+                    rt->DrawText(d1, static_cast<UINT32>(wcslen(d1)), capFmt.Get(), D2D1::RectF(107.0f, 9.0f, 145.0f, 33.0f), br.Get());
+                    rt->DrawText(d2, static_cast<UINT32>(wcslen(d2)), capFmt.Get(), D2D1::RectF(238.0f, 9.0f, 274.0f, 33.0f), br.Get());
+                    rt->DrawText(d3, static_cast<UINT32>(wcslen(d3)), capFmt.Get(), D2D1::RectF(297.0f, 9.0f, 332.0f, 33.0f), br.Get());
                 }
 
                 const float zoomPodLeft = kLogW - 166.0f;
                 const float zoomPodRight = kLogW - 12.0f;
                 renderIntegratedTransportConsole(
                     d2d.Get(), rt.Get(), br.Get(), monoFmt.Get(),
-                    (476.0f + zoomPodLeft) * 0.5f, 480.0f, zoomPodLeft - 8.0f, 6.0f,
+                    (476.0f + zoomPodLeft) * 0.5f, 480.0f, zoomPodLeft - 8.0f, 4.0f,
                     playheadSec, safeDur, false, 0, dark,
-                    colAccent, colPrimary, colSecondary, colBorder, roundSt.Get());
+                    colAccent, colPrimary, colSecondary, colBorder, roundSt.Get(),
+                    /*useAccentPlayFill=*/true);
 
-                drawPreviewPod(zoomPodLeft, zoomPodRight);
-                drawPreviewDiv(zoomPodLeft + 48.0f);
+                drawPreviewDiv(zoomPodLeft + 46.0f);
                 if (capFmt) {
                     capFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     const wchar_t* zTxt = tools3000::core::trWCstrFor(isZh, L"全览", L"Fit");
                     br->SetColor(colSecondary);
                     rt->DrawText(zTxt, static_cast<UINT32>(wcslen(zTxt)), capFmt.Get(),
-                                 D2D1::RectF(zoomPodLeft + 3.0f, 6.0f, zoomPodLeft + 47.0f, 34.0f), br.Get());
+                                 D2D1::RectF(zoomPodLeft + 2.0f, 7.0f, zoomPodLeft + 44.0f, 35.0f), br.Get());
                 }
                 // [-] ──o── [+]
                 br->SetColor(colSecondary);
-                rt->DrawLine({zoomPodLeft + 56.5f, 20.0f}, {zoomPodLeft + 63.5f, 20.0f}, br.Get(), 1.45f, roundSt.Get());
-                const D2D1_RECT_F zTrk = D2D1::RectF(zoomPodLeft + 74.0f, 18.7f, zoomPodRight - 28.0f, 21.3f);
-                br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.12f) : D2D1::ColorF(0.08f, 0.14f, 0.24f, 0.12f));
-                rt->FillRoundedRectangle(D2D1::RoundedRect(zTrk, 1.3f, 1.3f), br.Get());
-                br->SetColor(D2D1::ColorF(1, 1, 1, 1));
-                rt->FillEllipse(D2D1::Ellipse({zTrk.left, 20.0f}, 4.4f, 4.4f), br.Get());
-                br->SetColor(colAccent);
-                rt->DrawEllipse(D2D1::Ellipse({zTrk.left, 20.0f}, 4.4f, 4.4f), br.Get(), 1.3f);
+                rt->DrawLine({zoomPodLeft + 55.5f, 21.0f}, {zoomPodLeft + 62.5f, 21.0f}, br.Get(), 1.45f, roundSt.Get());
+                const D2D1_RECT_F zTrk = D2D1::RectF(zoomPodLeft + 72.0f, 19.2f, zoomPodRight - 28.0f, 22.8f);
+                drawPrecisionSlider(rt.Get(), br.Get(), zTrk, 0.0f, false, false, dark, pal, true);
                 br->SetColor(colSecondary);
                 const float plusCx = zoomPodRight - 12.5f;
-                rt->DrawLine({plusCx - 3.6f, 20.0f}, {plusCx + 3.6f, 20.0f}, br.Get(), 1.45f, roundSt.Get());
-                rt->DrawLine({plusCx, 16.4f}, {plusCx, 23.6f}, br.Get(), 1.45f, roundSt.Get());
+                rt->DrawLine({plusCx - 3.6f, 21.0f}, {plusCx + 3.6f, 21.0f}, br.Get(), 1.45f, roundSt.Get());
+                rt->DrawLine({plusCx, 17.4f}, {plusCx, 24.6f}, br.Get(), 1.45f, roundSt.Get());
 
                 br->SetColor(colBorder);
-                rt->DrawLine({10.0f, 38.0f}, {static_cast<float>(kLogW) - 10.0f, 38.0f}, br.Get(), 0.85f);
+                rt->DrawLine({0.0f, 39.0f}, {static_cast<float>(kLogW), 39.0f}, br.Get(), 1.0f);
 
                 // 2) 瑞士腕表级三级长·中·短精密游标卡尺刻度
                 const float laneLeft = 80.0f;
@@ -1880,8 +1873,8 @@ cv::Mat StudioPreviewWindow::renderTimelineStripPreviewForTest(
 
                 // 3) 电影胶片画廊 + 雕刻声学山峦主轨
                 const D2D1_RECT_F laneRc = D2D1::RectF(laneLeft, 62.0f, laneRight, 126.0f);
-                br->SetColor(dark ? D2D1::ColorF(0.036f, 0.048f, 0.076f, 0.94f) : D2D1::ColorF(0.928f, 0.942f, 0.964f, 0.92f));
-                rt->FillRoundedRectangle(D2D1::RoundedRect(laneRc, 7.5f, 7.5f), br.Get());
+                br->SetColor(pal.timelineWellBg);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(laneRc, 7.0f, 7.0f), br.Get());
 
                 if (capFmt) {
                     capFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -1900,8 +1893,8 @@ cv::Mat StudioPreviewWindow::renderTimelineStripPreviewForTest(
                     clipRc, laneLeft, laneRight, 0, 1, singleClip, totalMs, playX, false, dark, isZh,
                     strips, audioPeaks, waveProf, roundSt.Get());
 
-                br->SetColor(D2D1::ColorF(0.88f, 0.14f, 0.28f, 0.98f));
-                rt->DrawLine({playX, laneRc.top - 4.0f}, {playX, laneRc.bottom + 4.0f}, br.Get(), 1.4f);
+                br->SetColor(pal.playheadCoral);
+                rt->DrawLine({playX, laneRc.top - 4.0f}, {playX, laneRc.bottom + 4.0f}, br.Get(), 1.5f);
             }
             rt->EndDraw();
             cv::Mat bgra(kPhysH, kPhysW, CV_8UC4, bits);

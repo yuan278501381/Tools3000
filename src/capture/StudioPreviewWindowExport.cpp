@@ -404,23 +404,14 @@ std::string StudioPreviewWindow::buildFinalExportPathUtf8() const {
 void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, bool isZh, ID2D1SolidColorBrush* brush) {
     m_hitZones.clear();
 
-    const auto accentRgb = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
-    const D2D1_COLOR_F colAccent = D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 1.0f);
-    const D2D1_COLOR_F colModalBg = dark
-        ? D2D1::ColorF(0.082f, 0.094f, 0.133f, 0.985f)
-        : D2D1::ColorF(0.992f, 0.995f, 1.000f, 0.990f);
-    const D2D1_COLOR_F colFieldBg = dark
-        ? D2D1::ColorF(0.118f, 0.137f, 0.192f, 1.0f)
-        : D2D1::ColorF(0.949f, 0.961f, 0.980f, 1.0f);
-    const D2D1_COLOR_F colBorder = dark
-        ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
-        : D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.14f);
-    const D2D1_COLOR_F colPrimary = dark
-        ? D2D1::ColorF(0.96f, 0.97f, 0.99f, 1.0f)
-        : D2D1::ColorF(0.059f, 0.090f, 0.165f, 1.0f);
-    const D2D1_COLOR_F colSecondary = dark
-        ? D2D1::ColorF(0.64f, 0.70f, 0.80f, 1.0f)
-        : D2D1::ColorF(0.35f, 0.41f, 0.51f, 1.0f);
+    const StudioUiPalette pal = resolveStudioUiPalette(dark);
+    const D2D1_COLOR_F colAccent = pal.refinedAccent;
+    const D2D1_COLOR_F colModalBg = dark ? pal.inspectorBg : pal.surfaceElevated;
+    const D2D1_COLOR_F colFieldBg = pal.surfaceSubtle;
+    const D2D1_COLOR_F colBorder = pal.hairlineStrong;
+    const D2D1_COLOR_F colPrimary = pal.textPrimary;
+    const D2D1_COLOR_F colSecondary = pal.textSecondary;
+    const ComPtr<ID2D1StrokeStyle> roundStroke = createRoundStrokeStyle(m_d2dFactory.Get());
 
     auto setBrush = [&](const D2D1_COLOR_F& c) { brush->SetColor(c); };
     auto drawTxt = [&](const std::wstring& txt, IDWriteTextFormat* fmt, const D2D1_RECT_F& r,
@@ -439,7 +430,7 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
     if (!exporting) {
         m_hitZones.push_back({Hit_ModalBackdrop, fullRc, -1});
     }
-    setBrush(D2D1::ColorF(0.02f, 0.03f, 0.06f, dark ? 0.68f : 0.45f));
+    setBrush(D2D1::ColorF(0.02f, 0.03f, 0.06f, dark ? 0.66f : 0.42f));
     m_renderTarget->FillRectangle(fullRc, brush);
 
     const bool isAnimatedFormat =
@@ -455,20 +446,32 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
     const D2D1_RECT_F cardRc = D2D1::RectF(cardL, cardT, cardL + cardW, cardT + cardH);
     m_hitZones.push_back({Hit_ModalCardBody, cardRc, -1});
 
+    // 柔雾悬浮阴影层 + S2 精密无框磨砂平面
+    setBrush(D2D1::ColorF(0.01f, 0.02f, 0.05f, dark ? 0.46f : 0.16f));
+    m_renderTarget->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(cardL, cardT + 8.0f, cardL + cardW, cardT + cardH + 12.0f), 16.0f, 16.0f),
+        brush);
     setBrush(colModalBg);
-    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(cardRc, 16.0f, 16.0f), brush);
+    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(cardRc, 14.0f, 14.0f), brush);
+    setBrush(pal.innerHighlight);
+    m_renderTarget->DrawLine({cardL + 16.0f, cardT + 0.7f}, {cardRc.right - 16.0f, cardT + 0.7f}, brush, 0.9f);
     setBrush(colBorder);
-    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(cardRc, 16.0f, 16.0f), brush, 1.2f);
+    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(cardRc, 14.0f, 14.0f), brush, 1.0f);
 
     const D2D1_RECT_F mCloseRc = D2D1::RectF(cardRc.right - 40.0f, cardT + 14.0f, cardRc.right - 14.0f, cardT + 40.0f);
     if (!exporting) {
         m_hitZones.push_back({Hit_ModalCloseBtn, mCloseRc, -1});
     }
-    setBrush(m_hoveredHitId == Hit_ModalCloseBtn ? D2D1::ColorF(0.94f, 0.27f, 0.27f, 1.0f) : colSecondary);
+    const bool hovModalClose = (!exporting && m_hoveredHitId == Hit_ModalCloseBtn);
+    if (hovModalClose) {
+        setBrush(D2D1::ColorF(pal.danger.r, pal.danger.g, pal.danger.b, dark ? 0.22f : 0.14f));
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(mCloseRc, 6.0f, 6.0f), brush);
+    }
+    setBrush(hovModalClose ? pal.danger : colSecondary);
     const float mcx = (mCloseRc.left + mCloseRc.right) * 0.5f;
     const float mcy = (mCloseRc.top + mCloseRc.bottom) * 0.5f;
-    m_renderTarget->DrawLine({mcx - 4.5f, mcy - 4.5f}, {mcx + 4.5f, mcy + 4.5f}, brush, 1.6f);
-    m_renderTarget->DrawLine({mcx + 4.5f, mcy - 4.5f}, {mcx - 4.5f, mcy + 4.5f}, brush, 1.6f);
+    m_renderTarget->DrawLine({mcx - 4.5f, mcy - 4.5f}, {mcx + 4.5f, mcy + 4.5f}, brush, 1.6f, roundStroke.Get());
+    m_renderTarget->DrawLine({mcx + 4.5f, mcy - 4.5f}, {mcx - 4.5f, mcy + 4.5f}, brush, 1.6f, roundStroke.Get());
 
     if (!exporting && m_exportCompletedCard) {
         const float inL = cardL + 26.0f;
@@ -476,11 +479,11 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
 
         // 顶部翠绿矢量对勾圆徽 + 导出成功标题
         const D2D1_POINT_2F badgePt{cardL + cardW * 0.5f - 54.0f, cardT + 31.0f};
-        setBrush(D2D1::ColorF(0.13f, 0.77f, 0.44f, dark ? 0.20f : 0.14f));
+        setBrush(D2D1::ColorF(pal.emerald.r, pal.emerald.g, pal.emerald.b, dark ? 0.20f : 0.14f));
         m_renderTarget->FillEllipse(D2D1::Ellipse(badgePt, 11.5f, 11.5f), brush);
-        setBrush(D2D1::ColorF(0.13f, 0.77f, 0.44f, 1.0f));
-        m_renderTarget->DrawLine({badgePt.x - 4.4f, badgePt.y + 0.2f}, {badgePt.x - 1.2f, badgePt.y + 3.6f}, brush, 2.0f);
-        m_renderTarget->DrawLine({badgePt.x - 1.2f, badgePt.y + 3.6f}, {badgePt.x + 5.0f, badgePt.y - 3.2f}, brush, 2.0f);
+        setBrush(pal.emerald);
+        m_renderTarget->DrawLine({badgePt.x - 4.4f, badgePt.y + 0.2f}, {badgePt.x - 1.2f, badgePt.y + 3.6f}, brush, 2.0f, roundStroke.Get());
+        m_renderTarget->DrawLine({badgePt.x - 1.2f, badgePt.y + 3.6f}, {badgePt.x + 5.0f, badgePt.y - 3.2f}, brush, 2.0f, roundStroke.Get());
 
         drawTxt(tools3000::core::trWCstrFor(isZh, L"导出完成", L"Export Completed"), m_titleFmt.Get(),
                 D2D1::RectF(badgePt.x + 17.0f, cardT + 14.0f, cardRc.right - 46.0f, cardT + 48.0f),
@@ -494,13 +497,13 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
 
         const D2D1_RECT_F infoBox = D2D1::RectF(inL, cardT + 58.0f, inR, cardT + 150.0f);
         setBrush(colFieldBg);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(infoBox, 10.0f, 10.0f), brush);
-        setBrush(colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(infoBox, 10.0f, 10.0f), brush, 1.0f);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(infoBox, 9.0f, 9.0f), brush);
+        setBrush(pal.hairline);
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(infoBox, 9.0f, 9.0f), brush, 1.0f);
 
         // 体积微晶胶囊徽章
         const D2D1_RECT_F sizePill = D2D1::RectF(infoBox.right - 92.0f, infoBox.top + 11.0f, infoBox.right - 12.0f, infoBox.top + 35.0f);
-        setBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.22f : 0.12f));
+        setBrush(pal.refinedAccentSoft);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sizePill, 6.0f, 6.0f), brush);
         drawTxt(sizeW, m_monoFmt.Get(), sizePill, colAccent, DWRITE_TEXT_ALIGNMENT_CENTER);
 
@@ -512,7 +515,7 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
                 colSecondary);
         drawTxt(parentDirW, m_captionFmt.Get(),
                 D2D1::RectF(infoBox.left + 14.0f, infoBox.top + 64.0f, infoBox.right - 14.0f, infoBox.top + 86.0f),
-                colSecondary);
+                pal.textMuted);
 
         // 快捷文件操作栏：复制文件 / [GIF 专属: 贴图播放] / 直接打开预览 / 打开所在文件夹
         const bool exportedIsGif =
@@ -533,20 +536,15 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
             m_hitZones.push_back({hitId, brc, -1});
             const bool hov = (m_hoveredHitId == hitId);
             if (highlightGreen) {
-                setBrush(D2D1::ColorF(0.13f, 0.77f, 0.44f, dark ? 0.24f : 0.16f));
-            } else if (hov) {
-                setBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.24f : 0.14f));
-            } else if (accentTint) {
-                setBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.14f : 0.08f));
+                setBrush(D2D1::ColorF(pal.emerald.r, pal.emerald.g, pal.emerald.b, dark ? 0.22f : 0.14f));
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(brc, 8.0f, 8.0f), brush);
+                setBrush(D2D1::ColorF(pal.emerald.r, pal.emerald.g, pal.emerald.b, 0.72f));
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(brc, 8.0f, 8.0f), brush, 0.9f);
             } else {
-                setBrush(colFieldBg);
+                drawPrecisionChip(m_renderTarget.Get(), brush, brc, 8.0f, accentTint, hov, dark, pal);
             }
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(brc, 8.0f, 8.0f), brush);
-            setBrush(highlightGreen ? D2D1::ColorF(0.13f, 0.77f, 0.44f, 0.85f)
-                                    : ((hov || accentTint) ? colAccent : colBorder));
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(brc, 8.0f, 8.0f), brush, 1.0f);
             drawTxt(label, m_bodyFmt.Get(), brc,
-                    highlightGreen ? D2D1::ColorF(0.16f, 0.82f, 0.48f, 1.0f)
+                    highlightGreen ? pal.emerald
                                    : (accentTint ? colAccent : colPrimary),
                     DWRITE_TEXT_ALIGNMENT_CENTER);
         };
@@ -582,21 +580,15 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
         m_hitZones.push_back({Hit_ModalResultExportMoreBtn, moreBtnRc, -1});
         m_hitZones.push_back({Hit_ModalResultFinishCloseBtn, doneBtnRc, -1});
 
-        setBrush(m_hoveredHitId == Hit_ModalResultExportMoreBtn
-            ? D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.20f : 0.12f)
-            : colFieldBg);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(moreBtnRc, 8.0f, 8.0f), brush);
-        setBrush(m_hoveredHitId == Hit_ModalResultExportMoreBtn ? colAccent : colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(moreBtnRc, 8.0f, 8.0f), brush, 1.2f);
+        const bool hovMore = (m_hoveredHitId == Hit_ModalResultExportMoreBtn);
+        drawPrecisionChip(m_renderTarget.Get(), brush, moreBtnRc, 8.0f, false, hovMore, dark, pal);
         drawTxt(tools3000::core::trWCstrFor(isZh, L"继续导出其他格式", L"Export Another Format"),
                 m_sectionFmt.Get(), moreBtnRc, colPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-        setBrush(m_hoveredHitId == Hit_ModalResultFinishCloseBtn
-            ? D2D1::ColorF((std::min)(1.0f, accentRgb.r + 0.07f), (std::min)(1.0f, accentRgb.g + 0.07f), (std::min)(1.0f, accentRgb.b + 0.07f), 1.0f)
-            : colAccent);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(doneBtnRc, 8.0f, 8.0f), brush);
+        const bool hovDone = (m_hoveredHitId == Hit_ModalResultFinishCloseBtn);
+        drawPrecisionPrimaryButton(m_renderTarget.Get(), brush, doneBtnRc, 8.0f, hovDone, dark, pal);
         drawTxt(tools3000::core::trWCstrFor(isZh, L"完成并关闭 (Enter)", L"Done & Close (Enter)"),
-                m_sectionFmt.Get(), doneBtnRc, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+                m_sectionFmt.Get(), doneBtnRc, pal.primaryBtnFg, DWRITE_TEXT_ALIGNMENT_CENTER);
         return;
     }
 
@@ -617,7 +609,7 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
     setBrush(colFieldBg);
     m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(nameBox, 8.0f, 8.0f), brush);
     setBrush(m_editingExportName ? colAccent : colBorder);
-    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(nameBox, 8.0f, 8.0f), brush, m_editingExportName ? 1.5f : 1.0f);
+    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(nameBox, 8.0f, 8.0f), brush, m_editingExportName ? 1.4f : 0.9f);
 
     const std::wstring extHint = tools3000::core::WinUtils::utf8ToWstring(
         StudioVideoCompositor::extensionForExportFormat(m_exportOpts.format));
@@ -634,7 +626,7 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
         colPrimary,
         colSecondary,
         colAccent);
-    drawTxt(extHint, m_monoFmt.Get(), D2D1::RectF(inR - 54.0f, y, inR - 12.0f, y + 38.0f), colSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    drawTxt(extHint, m_monoFmt.Get(), D2D1::RectF(inR - 54.0f, y, inR - 12.0f, y + 38.0f), pal.textMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
     y += 48.0f;
     drawTxt(tools3000::core::trWCstrFor(isZh, L"保存至", L"Save To"), m_captionFmt.Get(), D2D1::RectF(inL, y, inR, y + 20.0f), colSecondary);
@@ -644,10 +636,10 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
     if (!exporting) {
         m_hitZones.push_back({Hit_ModalBrowseDirBtn, dirBox, -1});
     }
-    setBrush(colFieldBg);
+    setBrush(m_hoveredHitId == Hit_ModalBrowseDirBtn ? pal.hoverBg : colFieldBg);
     m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(dirBox, 8.0f, 8.0f), brush);
     setBrush(m_hoveredHitId == Hit_ModalBrowseDirBtn ? colAccent : colBorder);
-    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(dirBox, 8.0f, 8.0f), brush, 1.0f);
+    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(dirBox, 8.0f, 8.0f), brush, 0.9f);
     drawTxt(m_exportDirectoryWide, m_bodyFmt.Get(), D2D1::RectF(inL + 12.0f, y, inR - 42.0f, y + 38.0f), colPrimary);
     setBrush(m_hoveredHitId == Hit_ModalBrowseDirBtn ? colAccent : colSecondary);
     drawFolderIcon(m_renderTarget.Get(), brush, (dirBtn.left + dirBtn.right) * 0.5f, (dirBtn.top + dirBtn.bottom) * 0.5f);
@@ -663,12 +655,12 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
         if (!exporting) {
             m_hitZones.push_back({hitId, box, -1});
         }
-        setBrush(colFieldBg);
+        setBrush((!activeOpen && m_hoveredHitId == hitId) ? pal.hoverBg : colFieldBg);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(box, 8.0f, 8.0f), brush);
         setBrush((activeOpen || m_hoveredHitId == hitId) ? colAccent : colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(box, 8.0f, 8.0f), brush, activeOpen ? 1.5f : 1.0f);
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(box, 8.0f, 8.0f), brush, activeOpen ? 1.4f : 0.9f);
         drawTxt(val, m_bodyFmt.Get(), D2D1::RectF(box.left + 12.0f, box.top, box.right - 28.0f, box.bottom), colPrimary);
-        setBrush(colSecondary);
+        setBrush(activeOpen ? colAccent : colSecondary);
         drawChevronDown(m_renderTarget.Get(), brush, box.right - 15.0f, (box.top + box.bottom) * 0.5f);
         return box;
     };
@@ -699,16 +691,16 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
             }
             const D2D1_RECT_F boxRc = D2D1::RectF(cxLeft, y + 7.5f, cxLeft + 17.0f, y + 24.5f);
             if (checked) {
-                setBrush(colAccent);
+                setBrush(pal.toggleOn);
                 m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush);
                 setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
-                m_renderTarget->DrawLine({boxRc.left + 3.8f, boxRc.top + 8.8f}, {boxRc.left + 7.4f, boxRc.top + 12.4f}, brush, 1.85f);
-                m_renderTarget->DrawLine({boxRc.left + 7.4f, boxRc.top + 12.4f}, {boxRc.left + 13.6f, boxRc.top + 4.8f}, brush, 1.85f);
+                m_renderTarget->DrawLine({boxRc.left + 3.8f, boxRc.top + 8.8f}, {boxRc.left + 7.4f, boxRc.top + 12.4f}, brush, 1.85f, roundStroke.Get());
+                m_renderTarget->DrawLine({boxRc.left + 7.4f, boxRc.top + 12.4f}, {boxRc.left + 13.6f, boxRc.top + 4.8f}, brush, 1.85f, roundStroke.Get());
             } else {
                 setBrush(colFieldBg);
                 m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush);
                 setBrush(m_hoveredHitId == hitId ? colAccent : colBorder);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush, 1.2f);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush, 1.0f);
             }
             drawTxt(label, m_bodyFmt.Get(),
                     D2D1::RectF(boxRc.right + 7.5f, y, cxRight, y + 32.0f), colPrimary);
@@ -734,8 +726,10 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
             fmtTip = tools3000::core::trWCstrFor(isZh, L"提示：现代网页 24-bit 真彩动图/视频容器，无 256 色限制，适合嵌入文档、GitHub 与技术博客。", L"Note: 24-bit true-color web media container without 256-color limits, ideal for docs, GitHub & blogs.");
         }
         const D2D1_RECT_F tipBox = D2D1::RectF(inL, y, inR, y + 42.0f);
-        setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.045f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.038f));
+        setBrush(pal.troughBg);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tipBox, 7.0f, 7.0f), brush);
+        setBrush(pal.hairline);
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(tipBox, 7.0f, 7.0f), brush, 0.8f);
         drawTxt(fmtTip, m_captionWrapFmt.Get(),
                 D2D1::RectF(tipBox.left + 10.0f, tipBox.top + 3.0f, tipBox.right - 10.0f, tipBox.bottom - 3.0f),
                 colSecondary);
@@ -749,16 +743,16 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
         }
         const D2D1_RECT_F boxRc = D2D1::RectF(cxLeft, y + 9.0f, cxLeft + 17.0f, y + 26.0f);
         if (checked) {
-            setBrush(colAccent);
+            setBrush(pal.toggleOn);
             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush);
             setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
-            m_renderTarget->DrawLine({boxRc.left + 3.8f, boxRc.top + 8.8f}, {boxRc.left + 7.4f, boxRc.top + 12.4f}, brush, 1.85f);
-            m_renderTarget->DrawLine({boxRc.left + 7.4f, boxRc.top + 12.4f}, {boxRc.left + 13.6f, boxRc.top + 4.8f}, brush, 1.85f);
+            m_renderTarget->DrawLine({boxRc.left + 3.8f, boxRc.top + 8.8f}, {boxRc.left + 7.4f, boxRc.top + 12.4f}, brush, 1.85f, roundStroke.Get());
+            m_renderTarget->DrawLine({boxRc.left + 7.4f, boxRc.top + 12.4f}, {boxRc.left + 13.6f, boxRc.top + 4.8f}, brush, 1.85f, roundStroke.Get());
         } else {
             setBrush(colFieldBg);
             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush);
             setBrush(m_hoveredHitId == hitId ? colAccent : colBorder);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush, 1.2f);
+            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush, 1.0f);
         }
         drawTxt(label, m_captionFmt.Get(),
                 D2D1::RectF(boxRc.right + 6.5f, y, cxRight, y + 36.0f), colSecondary);
@@ -781,24 +775,24 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
 
     if (exporting) {
         const float prog = static_cast<float>(std::clamp(m_exportProgress.load(std::memory_order_relaxed), 0.0, 1.0));
-        setBrush(colFieldBg);
+        setBrush(pal.troughBg);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(expBtn, 8.0f, 8.0f), brush);
+        setBrush(pal.hairline);
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(expBtn, 8.0f, 8.0f), brush, 0.9f);
         const D2D1_RECT_F fillRc = D2D1::RectF(
             expBtn.left, expBtn.top,
             expBtn.left + (std::max)(10.0f, (expBtn.right - expBtn.left) * prog), expBtn.bottom);
-        setBrush(colAccent);
+        setBrush(pal.toggleOn);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(fillRc, 8.0f, 8.0f), brush);
         wchar_t pTxt[64]{};
         std::swprintf(pTxt, std::size(pTxt), tools3000::core::trWCstrFor(isZh, L"正在合成 %d%%...", L"Exporting %d%%..."),
                       static_cast<int>(std::round(prog * 100.0f)));
         drawTxt(pTxt, m_sectionFmt.Get(), expBtn, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
-        setBrush(m_hoveredHitId == Hit_ModalConfirmExportBtn
-            ? D2D1::ColorF((std::min)(1.0f, accentRgb.r + 0.07f), (std::min)(1.0f, accentRgb.g + 0.07f), (std::min)(1.0f, accentRgb.b + 0.07f), 1.0f)
-            : colAccent);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(expBtn, 8.0f, 8.0f), brush);
+        const bool hovConfirm = (m_hoveredHitId == Hit_ModalConfirmExportBtn);
+        drawPrecisionPrimaryButton(m_renderTarget.Get(), brush, expBtn, 8.0f, hovConfirm, dark, pal);
         const std::wstring btnTxt = (tools3000::core::trWCstrFor(isZh, L"导出  (~", L"Export (~")) + estStr + L")";
-        drawTxt(btnTxt, m_sectionFmt.Get(), expBtn, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        drawTxt(btnTxt, m_sectionFmt.Get(), expBtn, pal.primaryBtnFg, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
     if (!exporting && m_openDropdown != ExportDropdownKind::None) {
@@ -855,10 +849,14 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
                 menuTop = (std::max)(10.0f, anchor.top - menuH - 4.0f);
             }
             const D2D1_RECT_F menuRc = D2D1::RectF(anchor.left, menuTop, anchor.right, menuTop + menuH);
-            setBrush(dark ? D2D1::ColorF(0.10f, 0.12f, 0.17f, 0.99f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+            setBrush(pal.contactShadow);
+            m_renderTarget->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(menuRc.left, menuRc.top + 3.0f, menuRc.right, menuRc.bottom + 5.0f), 9.0f, 9.0f),
+                brush);
+            setBrush(pal.surfaceElevated);
             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(menuRc, 8.0f, 8.0f), brush);
-            setBrush(colAccent);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(menuRc, 8.0f, 8.0f), brush, 1.2f);
+            setBrush(colBorder);
+            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(menuRc, 8.0f, 8.0f), brush, 1.0f);
 
             for (size_t i = 0; i < items.size(); ++i) {
                 const float iy = menuTop + 4.0f + static_cast<float>(i) * rowH;
@@ -866,9 +864,7 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
                 const int itemHitId = Hit_ModalDropdownItemBase + static_cast<int>(i);
                 m_hitZones.push_back({itemHitId, itemRc, items[i].payload});
                 if (items[i].selected || m_hoveredHitId == itemHitId) {
-                    setBrush(items[i].selected
-                        ? D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.28f : 0.16f)
-                        : (dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.06f)));
+                    setBrush(items[i].selected ? pal.refinedAccentSoft : pal.hoverBg);
                     m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(itemRc, 5.0f, 5.0f), brush);
                 }
                 drawTxt(items[i].text, m_bodyFmt.Get(),
@@ -885,22 +881,14 @@ void StudioPreviewWindow::renderUnsavedCloseModalOverlay(
 
     m_hitZones.clear();
 
-    const auto accentRgb = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
-    const D2D1_COLOR_F colAccent = D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 1.0f);
-    const D2D1_COLOR_F colModalBg = dark
-        ? D2D1::ColorF(0.082f, 0.094f, 0.133f, 0.988f)
-        : D2D1::ColorF(0.994f, 0.996f, 1.000f, 0.992f);
-    const D2D1_COLOR_F colBorder = dark
-        ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
-        : D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.14f);
-    const D2D1_COLOR_F colPrimary = dark
-        ? D2D1::ColorF(0.96f, 0.97f, 0.99f, 1.0f)
-        : D2D1::ColorF(0.059f, 0.090f, 0.165f, 1.0f);
-    const D2D1_COLOR_F colSecondary = dark
-        ? D2D1::ColorF(0.66f, 0.72f, 0.82f, 1.0f)
-        : D2D1::ColorF(0.35f, 0.41f, 0.51f, 1.0f);
+    const StudioUiPalette pal = resolveStudioUiPalette(dark);
+    const D2D1_COLOR_F colAccent = pal.refinedAccent;
+    const D2D1_COLOR_F colModalBg = dark ? pal.inspectorBg : pal.surfaceElevated;
+    const D2D1_COLOR_F colBorder = pal.hairlineStrong;
+    const D2D1_COLOR_F colPrimary = pal.textPrimary;
+    const D2D1_COLOR_F colSecondary = pal.textSecondary;
     const D2D1_COLOR_F colWarn = D2D1::ColorF(0.95f, 0.62f, 0.14f, 1.0f);
-    const D2D1_COLOR_F colDanger = D2D1::ColorF(0.92f, 0.28f, 0.30f, 1.0f);
+    const D2D1_COLOR_F colDanger = pal.danger;
     const ComPtr<ID2D1StrokeStyle> roundStroke = createRoundStrokeStyle(m_d2dFactory.Get());
 
     auto setBrush = [&](const D2D1_COLOR_F& c) { brush->SetColor(c); };
@@ -927,24 +915,26 @@ void StudioPreviewWindow::renderUnsavedCloseModalOverlay(
     const D2D1_RECT_F cardRc = D2D1::RectF(cardL, cardT, cardL + cardW, cardT + cardH);
     m_hitZones.push_back({Hit_CloseConfirmCard, cardRc, -1});
 
-    // 柔雾悬浮阴影层
-    setBrush(D2D1::ColorF(0.01f, 0.02f, 0.05f, dark ? 0.44f : 0.18f));
+    // 柔雾悬浮阴影层 + S2 精密无框磨砂平面
+    setBrush(D2D1::ColorF(0.01f, 0.02f, 0.05f, dark ? 0.46f : 0.16f));
     m_renderTarget->FillRoundedRectangle(
-        D2D1::RoundedRect(D2D1::RectF(cardL, cardT + 8.0f, cardL + cardW, cardT + cardH + 12.0f), 18.0f, 18.0f),
+        D2D1::RoundedRect(D2D1::RectF(cardL, cardT + 8.0f, cardL + cardW, cardT + cardH + 12.0f), 16.0f, 16.0f),
         brush);
 
     setBrush(colModalBg);
-    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(cardRc, 16.0f, 16.0f), brush);
+    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(cardRc, 14.0f, 14.0f), brush);
+    setBrush(pal.innerHighlight);
+    m_renderTarget->DrawLine({cardL + 16.0f, cardT + 0.7f}, {cardRc.right - 16.0f, cardT + 0.7f}, brush, 0.9f);
     setBrush(colBorder);
-    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(cardRc, 16.0f, 16.0f), brush, 1.15f);
+    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(cardRc, 14.0f, 14.0f), brush, 1.0f);
 
     // 右上角矢量 [×] 取消并返回编辑
     const D2D1_RECT_F cancelRc = D2D1::RectF(cardRc.right - 40.0f, cardT + 14.0f, cardRc.right - 14.0f, cardT + 40.0f);
     m_hitZones.push_back({Hit_CloseConfirmCancelBtn, cancelRc, -1});
     const bool hovCancel = (m_hoveredHitId == Hit_CloseConfirmCancelBtn);
     if (hovCancel) {
-        setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.08f));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(cancelRc, 7.0f, 7.0f), brush);
+        setBrush(pal.hoverBg);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(cancelRc, 6.0f, 6.0f), brush);
     }
     setBrush(hovCancel ? colPrimary : colSecondary);
     {
@@ -987,12 +977,12 @@ void StudioPreviewWindow::renderUnsavedCloseModalOverlay(
     m_hitZones.push_back({Hit_CloseConfirmSkipStudioCheck, checkRowRc, -1});
     const bool hovCheck = (m_hoveredHitId == Hit_CloseConfirmSkipStudioCheck);
     if (hovCheck) {
-        setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.04f));
+        setBrush(pal.hoverBg);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(checkRowRc, 7.0f, 7.0f), brush);
     }
     const D2D1_RECT_F boxRc = D2D1::RectF(inL + 4.0f, checkRowRc.top + 7.0f, inL + 20.0f, checkRowRc.top + 23.0f);
     if (m_confirmSkipStudioNextTime) {
-        setBrush(colAccent);
+        setBrush(pal.toggleOn);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush);
         setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
         m_renderTarget->DrawLine({boxRc.left + 3.8f, boxRc.top + 8.3f}, {boxRc.left + 6.9f, boxRc.top + 11.4f},
@@ -1000,19 +990,19 @@ void StudioPreviewWindow::renderUnsavedCloseModalOverlay(
         m_renderTarget->DrawLine({boxRc.left + 6.9f, boxRc.top + 11.4f}, {boxRc.right - 3.5f, boxRc.top + 4.8f},
                                  brush, 1.85f, roundStroke.Get());
     } else {
-        setBrush(dark ? D2D1::ColorF(0.14f, 0.17f, 0.24f, 0.92f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+        setBrush(pal.surfaceSubtle);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush);
         setBrush(hovCheck ? colAccent : colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush, 1.15f);
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush, 1.0f);
     }
     drawTxt(tools3000::core::trWCstrFor(isZh, L"下次录屏直接原样保存（跳过演播室，记住设置）", L"Skip Studio and save raw recording next time (remember)"),
             m_captionFmt.Get(),
             D2D1::RectF(boxRc.right + 9.0f, checkRowRc.top, checkRowRc.right - 4.0f, checkRowRc.bottom),
             m_confirmSkipStudioNextTime ? colPrimary : colSecondary);
 
-    // 底部柔和分割线与双操作按钮：[不保存退出]  [保存后退出]
-    setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.08f));
-    m_renderTarget->DrawLine({inL, cardRc.bottom - 66.0f}, {inR, cardRc.bottom - 66.0f}, brush, 0.9f);
+    // 底部 1px CNC 发丝分割线与双操作按钮：[不保存退出]  [保存后退出]
+    setBrush(pal.hairline);
+    m_renderTarget->DrawLine({inL, cardRc.bottom - 66.0f}, {inR, cardRc.bottom - 66.0f}, brush, 1.0f);
 
     const float btnH = 36.0f;
     const float btnY = cardRc.bottom - 52.0f;
@@ -1026,36 +1016,27 @@ void StudioPreviewWindow::renderUnsavedCloseModalOverlay(
     // 次级警示按钮：不保存退出
     {
         const bool hovDisc = (m_hoveredHitId == Hit_CloseConfirmDiscardBtn);
-        setBrush(hovDisc
-            ? D2D1::ColorF(colDanger.r, colDanger.g, colDanger.b, dark ? 0.22f : 0.11f)
-            : (dark ? D2D1::ColorF(0.145f, 0.170f, 0.235f, 0.92f) : D2D1::ColorF(0.956f, 0.966f, 0.984f, 1.0f)));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(discardRc, 8.5f, 8.5f), brush);
-        setBrush(hovDisc ? D2D1::ColorF(colDanger.r, colDanger.g, colDanger.b, 0.78f) : colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(discardRc, 8.5f, 8.5f), brush, hovDisc ? 1.2f : 1.0f);
+        if (hovDisc) {
+            setBrush(D2D1::ColorF(colDanger.r, colDanger.g, colDanger.b, dark ? 0.20f : 0.11f));
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(discardRc, 8.0f, 8.0f), brush);
+            setBrush(D2D1::ColorF(colDanger.r, colDanger.g, colDanger.b, 0.72f));
+            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(discardRc, 8.0f, 8.0f), brush, 1.0f);
+        } else {
+            drawPrecisionChip(m_renderTarget.Get(), brush, discardRc, 8.0f, false, false, dark, pal);
+        }
         drawTxt(tools3000::core::trWCstrFor(isZh, L"不保存退出", L"Exit Without Saving"),
                 m_sectionFmt.Get(), discardRc,
                 hovDisc ? colDanger : colPrimary,
                 DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
-    // 主按钮：保存后退出（动态主题色双色渐变 + 顶部镜面亮边）
+    // 主按钮：保存后退出（S2 高定墨曜炭黑 / 深空钛白精密主钮）
     {
         const bool hovSave = (m_hoveredHitId == Hit_CloseConfirmSaveBtn);
-        const float lift = hovSave ? 0.06f : 0.0f;
-        setBrush(D2D1::ColorF(accentRgb.r * 0.4f, accentRgb.g * 0.4f, accentRgb.b * 0.5f, dark ? 0.36f : 0.20f));
-        m_renderTarget->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(saveRc.left, saveRc.top + 1.5f, saveRc.right, saveRc.bottom + 2.0f), 8.5f, 8.5f),
-            brush);
-        fillLinearVGradRounded(
-            m_renderTarget.Get(), saveRc, 8.5f,
-            D2D1::ColorF((std::min)(1.0f, accentRgb.r + 0.08f + lift), (std::min)(1.0f, accentRgb.g + 0.08f + lift), (std::min)(1.0f, accentRgb.b + 0.08f + lift), 1.0f),
-            D2D1::ColorF((std::max)(0.0f, accentRgb.r - 0.05f + lift), (std::max)(0.0f, accentRgb.g - 0.05f + lift), (std::max)(0.0f, accentRgb.b - 0.02f + lift), 1.0f));
-        setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f));
-        m_renderTarget->DrawLine({saveRc.left + 8.0f, saveRc.top + 0.8f},
-                                 {saveRc.right - 8.0f, saveRc.top + 0.8f}, brush, 0.9f);
+        drawPrecisionPrimaryButton(m_renderTarget.Get(), brush, saveRc, 8.0f, hovSave, dark, pal);
         drawTxt(tools3000::core::trWCstrFor(isZh, L"保存后退出", L"Save & Exit"),
                 m_sectionFmt.Get(), saveRc,
-                D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
+                pal.primaryBtnFg,
                 DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 }

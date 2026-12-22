@@ -16,26 +16,26 @@ namespace tools3000::capture {
 namespace {
 
 const std::array<MarkupColor, 9> kPopoverPresetColors = {{
-    MarkupColor::Red(),               // 珊瑚红 #F43F5E
-    MarkupColor::Orange(),            // 曜石橙 #F59E0B
-    MarkupColor::Yellow(),            // 明快黄 #EAB308
-    MarkupColor::Green(),             // 薄荷绿 #10B981
-    MarkupColor{6, 182, 212, 255},    // 晴空青 #06B6D4
-    MarkupColor::Blue(),              // 科技蓝 #3B82F6
-    MarkupColor::Purple(),            // 典雅紫 #8B5CF6
-    MarkupColor::White(),             // 纯洁白 #FFFFFF
-    MarkupColor::Black(),             // 极客黑 #1E293B
+    MarkupColor{239, 68, 68, 255},    // 珊瑚绯红 #EF4444
+    MarkupColor{249, 115, 22, 255},   // 暖日橙   #F97316
+    MarkupColor{245, 158, 11, 255},   // 琥珀金   #F59E0B
+    MarkupColor{16, 185, 129, 255},   // 翡翠绿   #10B981
+    MarkupColor{14, 165, 233, 255},   // 冰川青   #0EA5E9
+    MarkupColor{59, 130, 246, 255},   // 皇家蓝   #3B82F6
+    MarkupColor{139, 92, 246, 255},   // 丁香紫   #8B5CF6
+    MarkupColor{255, 255, 255, 255},  // 雪瓷白   #FFFFFF
+    MarkupColor{24, 24, 27, 255},     // 曜石黑   #18181B
 }};
 
 const std::array<MarkupColor, 8> kOutlinePresetColors = {{
-    MarkupColor::White(),             // 纯洁白
-    MarkupColor::Black(),             // 极客黑
-    MarkupColor::Red(),               // 珊瑚红
-    MarkupColor::Orange(),            // 曜石橙
-    MarkupColor::Yellow(),            // 明快黄
-    MarkupColor::Green(),             // 薄荷绿
-    MarkupColor::Blue(),              // 科技蓝
-    MarkupColor::Purple(),            // 典雅紫
+    MarkupColor{255, 255, 255, 255},  // 雪瓷白   #FFFFFF
+    MarkupColor{24, 24, 27, 255},     // 曜石黑   #18181B
+    MarkupColor{239, 68, 68, 255},    // 珊瑚绯红 #EF4444
+    MarkupColor{249, 115, 22, 255},   // 暖日橙   #F97316
+    MarkupColor{245, 158, 11, 255},   // 琥珀金   #F59E0B
+    MarkupColor{16, 185, 129, 255},   // 翡翠绿   #10B981
+    MarkupColor{59, 130, 246, 255},   // 皇家蓝   #3B82F6
+    MarkupColor{139, 92, 246, 255},   // 丁香紫   #8B5CF6
 }};
 
 bool sameRgb(const MarkupColor& a, const MarkupColor& b) noexcept {
@@ -537,10 +537,10 @@ void layoutStylePopover(CaptureState& state, D2D1_SIZE_F surfaceSize, float scal
     const float leftX = pop.popupRect.left + padX;
     float curY = pop.popupRect.top + padY;
 
-    // 1. 顶栏：左侧属性标题 + 右侧显式 ON/OFF 拨动开关
+    // 1. 顶栏：左侧属性标题 + 右侧精致瘦身 ON/OFF 拨动开关（32x18 与主工具栏轻盈体量协调一致）
     pop.headerRect = D2D1::RectF(leftX, curY, leftX + innerW, curY + headerH);
-    const float swW = 36.0f * s;
-    const float swH = 20.0f * s;
+    const float swW = 32.0f * s;
+    const float swH = 18.0f * s;
     if (hasSwitch) {
         pop.titleRect = D2D1::RectF(leftX, curY, leftX + innerW - swW - 8.0f * s, curY + headerH);
         const float swY = curY + (headerH - swH) * 0.5f;

@@ -947,139 +947,6 @@ ToolbarButton* CaptureInput::hitTestToolbar(POINT point) {
     return nullptr;
 }
 
-void CaptureInput::rebuildToolbarButtons(const D2D1_RECT_F& selectionRect) {
-    if (!m_renderer->getRenderTarget()) return;
-    rebuildCaptureToolbar(*m_state, m_state->toolbarAnchorRect(selectionRect),
-                          m_renderer->getRenderTarget()->GetSize());
-}
-
-void CaptureInput::beginToolbarButtonPress(HWND hwnd, const ToolbarButton& button, int buttonIndex,
-                                           bool isSubmenu, bool openShapeModeDropdown) {
-    if (!m_state) return;
-    const bool alreadyCaptured = (hwnd && GetCapture() == hwnd);
-    m_state->pressedToolbarButton.beginPress(button, buttonIndex, isSubmenu, openShapeModeDropdown, !alreadyCaptured);
-    if (!alreadyCaptured && hwnd && IsWindow(hwnd)) SetCapture(hwnd);
-    if (m_renderer) m_renderer->invalidate();
-}
-
-void CaptureInput::completeToolbarButtonPress(HWND hwnd, POINT releasePt) {
-    if (!m_state) return;
-    // 必须先快照并复位按压态，且仅释放本次临时申请的捕获，严禁破坏 CaptureOverlay 常驻窗口级鼠标捕获
-    const auto snap = m_state->pressedToolbarButton.takeAndReset();
-    if (snap.acquiredCapture && hwnd && GetCapture() == hwnd) ReleaseCapture();
-    if (!snap.active) return;
-
-    const ToolbarButton* strictHit = nullptr;
-    if (snap.isSubmenu) {
-        if (m_state->openSubmenu == SubmenuType::None) {
-            if (m_renderer) m_renderer->invalidate();
-            return;
-        }
-        for (const auto& sbtn : m_state->submenuButtons) {
-            if (isPointInsideRectF(releasePt, sbtn.rect)) { strictHit = &sbtn; break; }
-        }
-    } else {
-        strictHit = hitTestToolbar(releasePt);
-    }
-
-    const float hitScale = (m_state->toolbarLayoutScale > 0.1f) ? m_state->toolbarLayoutScale : m_state->dpiScale;
-    if (CaptureToolbarPressState::shouldTriggerOnRelease(snap, releasePt, hitScale, strictHit)) {
-        if (snap.openShapeModeDropdown) {
-            openDropdownMenu(DropdownType::ShapeMode, snap.button.rect);
-            if (m_renderer) m_renderer->invalidate();
-        } else {
-            if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text &&
-                m_state->activeElement->isEditing &&
-                CaptureToolbarPressState::requiresTextEditExit(snap.button.command)) {
-                m_state->activeElement->isEditing = false;
-                m_state->isSelectingText = false;
-                if (m_state->activeElement->text.empty()) {
-                    m_state->markup.removeElement(m_state->activeElement->id);
-                    m_state->activeElement = nullptr;
-                }
-                if (m_renderer) m_renderer->markMarkupDirty();
-                syncShortcutHintContext();
-            }
-            if (isTerminalToolbarCommand(snap.button.command)) {
-                m_state->lastTerminalToolbarTriggerTick = GetTickCount();
-                m_state->lastTerminalToolbarCommand = snap.button.command;
-            }
-            executeToolbarCommand(snap.button, true);
-            if (snap.isSubmenu && m_renderer) m_renderer->invalidate();
-        }
-    } else if (m_renderer) {
-        m_renderer->invalidate();
-    }
-    if (m_state->state.load() != OverlayState::Idle) {
-        m_state->currentCursor = releasePt;
-        updateHoverCursor(releasePt);
-    }
-}
-
-void CaptureInput::cancelToolbarButtonPress() {
-    if (m_state && m_state->pressedToolbarButton.cancel() && m_renderer) {
-        m_renderer->invalidate();
-    }
-}
-
-bool CaptureInput::applyToolbarInPlaceToggle(bool restoreAll, std::string_view hideCustomId) {
-    nlohmann::json nextHidden = nlohmann::json::array();
-    if (restoreAll) {
-        if (loadCaptureToolbarHiddenFromConfig().empty()) return false;
-    } else {
-        if (!isCustomizableCaptureToolbarToolId(hideCustomId)) return false;
-        auto hidden = loadCaptureToolbarHiddenFromConfig();
-        if (std::find(hidden.begin(), hidden.end(), hideCustomId) != hidden.end()) return false;
-        hidden.emplace_back(hideCustomId);
-        nextHidden = nlohmann::json(normalizeCaptureToolbarHidden(hidden));
-    }
-    if (!tools3000::core::ConfigManager::instance().set(kCaptureToolbarHiddenConfigKey, nextHidden)) return false;
-    tools3000::core::MessageBridge::instance().pushEvent("capture:toolbarConfigChanged", {
-        {"toolbarOrder", loadCaptureToolbarOrderFromConfig()},
-        {"toolbarHidden", nextHidden}
-    });
-    closeAllCapturePopups(*m_state, false);
-    m_state->toolbarLayoutValid = false;
-    m_state->hasLockedToolbarAnchor = false;
-    rebuildToolbarButtons(currentSelectionRect());
-    if (m_renderer) m_renderer->invalidate();
-    const bool isZh = tools3000::core::isUiLanguageChinese();
-    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-        restoreAll
-            ? tools3000::core::trWCstrFor(isZh, L"已恢复全部截图工具栏按钮", L"All screenshot toolbar buttons restored")
-            : tools3000::core::trWCstrFor(isZh,
-                L"已隐藏该工具栏按钮（中键点击拖拽柄可恢复，右键工具栏打开定制）",
-                L"Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)")});
-    return true;
-}
-
-void CaptureInput::handleToolbarMiddleClick(POINT mpt) {
-    rebuildToolbarButtons(currentSelectionRect());
-    for (const auto& btn : m_state->toolbarButtons) {
-        if (!isPointInsideRectF(mpt, btn.rect)) continue;
-        const std::string_view customId = resolveCaptureToolbarCustomId(btn);
-        if (!customId.empty() && applyToolbarInPlaceToggle(false, customId)) return;
-        break;
-    }
-    (void)applyToolbarInPlaceToggle(true);
-}
-
-bool CaptureInput::invokeToolbarButton(std::size_t index) {
-    if (!m_state || !m_renderer ||
-        (m_state->state != OverlayState::Selected && m_state->state != OverlayState::Marking)) {
-        return false;
-    }
-    rebuildToolbarButtons(currentSelectionRect());
-    if (index >= m_state->toolbarButtons.size()) return false;
-
-    // Copy before execution: confirm/cancel callbacks may synchronously change
-    // the overlay state and invalidate the backing vector.
-    const ToolbarButton button = m_state->toolbarButtons[index];
-    executeToolbarCommand(button);
-    if (m_renderer) m_renderer->invalidate();
-    return true;
-}
-
 void CaptureInput::setCurrentTool(MarkupTool tool) {
     if (m_state->isDrawingMultiPointLine) {
         finalizeMultiPointLine(true);
@@ -1418,9 +1285,12 @@ void CaptureInput::beginMarkup(POINT point) {
             m_state->state = OverlayState::Marking;
             return;
         }
-        float defaultFontSize = static_cast<float>(tools3000::core::ConfigManager::instance().get<double>("/capture/markup/text/fontSize", 18.0));
-        if (defaultFontSize < 10.0f || defaultFontSize > 144.0f) defaultFontSize = 18.0f;
-        const float physFontSize = defaultFontSize * currentDpiScale;
+        float defaultFontSize = static_cast<float>(tools3000::core::ConfigManager::instance().get<double>(
+            "/capture/markup/text/fontSize", static_cast<double>(kDefaultTextLogicalFontSize)));
+        if (defaultFontSize < 10.0f || defaultFontSize > 144.0f) defaultFontSize = kDefaultTextLogicalFontSize;
+        const float physFontSize = resolvePhysicalFontSizeFromLogical(defaultFontSize, currentDpiScale);
+        m_state->currentStrokeWidth = static_cast<int>(std::lround(defaultFontSize));
+        m_state->familyText.strokeWidth = m_state->currentStrokeWidth;
         // 贴近截图右/底边界点击创建文字框时温和礼让，避免首行被压成单字宽列或掉出底边
         const auto [smartX, smartY] = CaptureTextEditor::computeSmartTextStartPoint(
             local.x, local.y,
@@ -1913,7 +1783,7 @@ void CaptureInput::finishMarkup(POINT point) {
                         cv::Point(static_cast<int>(std::lround(cpts[2].x)), static_cast<int>(std::lround(cpts[2].y))),
                         end
                     };
-                } else if (elem->arrowStyle == ArrowStyle::HollowTapered) {
+                } else if (isTaperedArrowStyle(elem->arrowStyle)) {
                     elem->smoothCurve = false;
                     elem->penPoints.clear();
                 }
@@ -2189,9 +2059,12 @@ void CaptureInput::finishMarkup(POINT point) {
 
         case MarkupTool::Text: {
             if (m_state->currentCurvedTextMode) {
-                float defaultFontSize = static_cast<float>(tools3000::core::ConfigManager::instance().get<double>("/capture/markup/text/fontSize", 18.0));
-                if (defaultFontSize < 10.0f || defaultFontSize > 144.0f) defaultFontSize = 18.0f;
-                const float physFontSize = (std::max)(16.0f, defaultFontSize) * currentDpiScale;
+                float defaultFontSize = static_cast<float>(tools3000::core::ConfigManager::instance().get<double>(
+                    "/capture/markup/text/fontSize", static_cast<double>(kDefaultTextLogicalFontSize)));
+                if (defaultFontSize < 10.0f || defaultFontSize > 144.0f) defaultFontSize = kDefaultTextLogicalFontSize;
+                const float physFontSize = resolvePhysicalFontSizeFromLogical((std::max)(16.0f, defaultFontSize), currentDpiScale);
+                m_state->currentStrokeWidth = static_cast<int>(std::lround(defaultFontSize));
+                m_state->familyText.strokeWidth = m_state->currentStrokeWidth;
                 const auto cp = curved_text::buildDefaultCurvedTextPoints(
                     {static_cast<float>(start.x), static_cast<float>(start.y)},
                     {static_cast<float>(end.x), static_cast<float>(end.y)},

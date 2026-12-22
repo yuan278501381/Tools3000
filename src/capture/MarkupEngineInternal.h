@@ -12,7 +12,9 @@
 #define TOOLS3000_CAPTURE_MARKUPENGINEINTERNAL_H
 
 #include "capture/MarkupEngine.h"
+#include "capture/MarkupCurveGeometry.h"
 #include <opencv2/core.hpp>
+#include <array>
 #include <vector>
 
 namespace tools3000::capture::markup_detail {
@@ -23,6 +25,7 @@ void ensureGdiplusStartup();
 bool isGdiplusStarted() noexcept;
 
 // 唯一定义位于 MarkupEngineShapes.cpp
+void blendGdiPlusOverlayOntoCanvas(cv::Mat& canvas, const cv::Rect& roiRect, const cv::Mat& overlayBgra);
 void drawPatternedLine(cv::Mat& canvas, cv::Point p1, cv::Point p2, const cv::Scalar& color, int thick, LineStyle style);
 void renderTextSpansHighlightImpl(cv::Mat& canvas,
                                   const std::vector<cv::Rect>& spans,
@@ -33,6 +36,12 @@ void renderTextSpansUnderlineImpl(cv::Mat& canvas,
                                   LineStyle style,
                                   float explicitThickness);
 void registerShapeMarkupHandlers(MarkupToolRegistry& registry);
+
+// 唯一定义位于 MarkupEngineArrows.cpp
+std::array<FloatPoint2D, 3> resolveSweepFadePoints(const MarkupElement& element) noexcept;
+std::array<FloatPoint2D, 4> resolveCubicRibbonPoints(const MarkupElement& element) noexcept;
+void renderAdvancedCurvedArrow(cv::Mat& canvas, const MarkupElement& element);
+void renderTaperedArrow(cv::Mat& canvas, const MarkupElement& element, bool solidFill);
 
 // 唯一定义位于 MarkupEngineEffects.cpp
 void renderUnifiedSpotlights(cv::Mat& canvas, const std::vector<const MarkupElement*>& spotlights);

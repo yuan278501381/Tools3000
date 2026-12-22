@@ -1860,6 +1860,10 @@ public:
                 {"beautyShellTheme", config.get<std::string>("/capture/beautyShellTheme", "sunrise_coral")},
                 {"beautyShellPadding", config.get<int>("/capture/beautyShellPadding", kBeautyPaddingAuto)},
                 {"beautyShellRadius", config.get<int>("/capture/beautyShellRadius", 12)},
+                {"beautyShellTornEdges", static_cast<int>(normalizeBeautyTornEdgesMask(
+                    static_cast<uint8_t>(config.get<int>("/capture/beautyShellTornEdges", static_cast<int>(kBeautyTornBottom)) & 0xFF)))},
+                {"beautyShellMinimalShadow", config.get<bool>("/capture/beautyShellMinimalShadow", true)},
+                {"beautyShellMinimalBorder", config.get<bool>("/capture/beautyShellMinimalBorder", true)},
                 {"watermarkEnabled", wmCfg.enabled},
                 {"watermarkMode", static_cast<int>(wmCfg.mode)},
                 {"watermarkImagePath", wmCfg.imagePathUtf8},
@@ -2059,7 +2063,9 @@ public:
                 "aurora_purple", "sunrise_coral", "emerald_sea", "obsidian_dark", "minimal_light",
                 "airy_glacier", "dusk_mountains", "misty_lake_dawn"
             };
-            static const std::unordered_set<std::string> beautyStyles = {"canvas", "macos_window"};
+            static const std::unordered_set<std::string> beautyStyles = {
+                "canvas", "macos_window", "minimal_frame", "torn_edge"
+            };
             static const std::unordered_set<std::string> beautyMacThemes = {"auto", "light", "dark"};
             static const std::unordered_set<std::string> sizeUnits = {"px", "dp"};
             static const std::unordered_set<std::string> regionKeys = {"", "R", "`", "F2", "F4"};
@@ -2078,7 +2084,7 @@ public:
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
                     "saveToFile", "copyToClipboard", "copyAsDropFile", "includeCursor", "showCrosshair", "autoDetectWindow",
-                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "copyColorAutoExit",
+                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "beautyShellMinimalShadow", "beautyShellMinimalBorder", "copyColorAutoExit",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit", "scrollAutoStart",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
                     "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
@@ -2115,6 +2121,8 @@ public:
                     return {{"success", false}, {"error", "beauty shell padding must be -1 (auto) or between 0 and 128"}};
                 if (key == "beautyShellRadius" && (!value.is_number_integer() || value.get<int>() < 0 || value.get<int>() > 64))
                     return {{"success", false}, {"error", "beauty shell radius must be between 0 and 64"}};
+                if (key == "beautyShellTornEdges" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > static_cast<int>(kBeautyTornAll)))
+                    return {{"success", false}, {"error", "beauty shell torn edges mask must be between 1 and 15"}};
                 if (key == "watermarkEnabled" && currentWm.policyForced && value.is_boolean() && !value.get<bool>())
                     return {{"success", false}, {"error", "watermark is enforced by enterprise policy"}};
                 if (key == "watermarkMode" && (!value.is_number_integer() || value.get<int>() < 0 || value.get<int>() > 2))
@@ -2196,7 +2204,7 @@ public:
                 if (key != "format" && key != "quality" && key != "saveDirectory" &&
                     key != "filenameTemplate" && key != "saveAsFilenameTemplate" && key != "captureDelaySeconds" &&
                     key != "beautyShellTheme" && key != "beautyShellStyle" && key != "beautyShellMacTheme" &&
-                    key != "beautyShellPadding" && key != "beautyShellRadius" &&
+                    key != "beautyShellPadding" && key != "beautyShellRadius" && key != "beautyShellTornEdges" &&
                     key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
