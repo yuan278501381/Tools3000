@@ -6,6 +6,7 @@
 #include "capture/MarkupInpaintPipeline.h"
 #include "core/logger/Logger.h"
 #include "core/network/ResilientModelDownloader.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 
@@ -2293,6 +2294,9 @@ bool AiInpaintEngine::inpaintRegion(const cv::Mat& bgrCanvas,
             }
         }
         m_lastUsedTick.store(GetTickCount64(), std::memory_order_release);
+    }
+    if (ok) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_inpaint");
     }
     if (isSessionLoaded()) {
         ensureIdleReaperStarted();

@@ -2,6 +2,7 @@
 #include "ui/CinemaZoomEngine.h"
 #include "ui/ScreenAnnotatorOverlay.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -97,12 +98,16 @@ void SpotlightOverlay::trigger(POINT pt, bool autoFetch, bool allowCinemaZoom) {
 
             LOG_INFO("SpotlightOverlay: 聚光灯已触发, pos=({},{})", pt.x, pt.y);
             wakeRenderThread();
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_sp");
             return;
         }
     }
 
     if (useCinemaZoom) {
         const bool engaged = CinemaZoomEngine::instance().toggle(pt, zoomCfg);
+        if (engaged) {
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_sp");
+        }
         std::lock_guard lock(m_mutex);
         if (engaged && useRingCompanion) {
             m_targetPos = pt;
@@ -865,6 +870,8 @@ void SpotlightOverlay::tickAnimation() {
     }
 
     if (shouldRender) {
+        // 位于独立渲染线程且仅在真实绘制聚光灯/点击水波纹/流光帧时触发，当月去重快路径约数纳秒零阻塞
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_sp");
         renderSnapshot(snapshot);
     }
 }

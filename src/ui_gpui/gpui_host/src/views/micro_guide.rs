@@ -131,6 +131,7 @@ impl MicroGuideStore {
     }
 
     /// 重置全部微引导状态
+    #[allow(dead_code)]
     pub fn reset_all(&mut self) {
         self.entries.clear();
     }

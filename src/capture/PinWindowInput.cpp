@@ -10,6 +10,7 @@
 #include "capture/PinWindowInternal.h"
 #include "capture/PinFoldThumbnailPolicy.h"
 #include "core/i18n/UiI18n.h"
+#include "core/stats/StatsManager.h"
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/PinContextMenu.h"
@@ -2544,6 +2545,14 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_isCharStreamSelecting = false;
                     self->m_showCrossRegionRectGuide = false;
                     ReleaseCapture();
+                    bool hasLiveSel = false;
+                    {
+                        std::lock_guard<std::mutex> lock(self->m_ocrMutex);
+                        hasLiveSel = !self->m_selectedBlockIndices.empty();
+                    }
+                    if (hasLiveSel) {
+                        tools3000::core::StatsManager::instance().recordFeatureUsage("use_pin_live");
+                    }
                     self->render();
                     return 0;
                 }

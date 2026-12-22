@@ -28,6 +28,12 @@
   - `#421` + 全仓 GPUI Hover 审计 & 触发角舞台重塑：修复数据统计 7 日趋势图悬停表头/X 轴回流及另外 2 处全仓悬停抖动；将 `trigger_corners_stage.rs` 重塑为 Studio Glass 悬浮星光钛银/深空石墨极窄玻璃屏 + 极光氛围桌面 + 屏内纯几何精密光学折角/贴边光轨 + 屏外四向无截断指向标注胶囊（全悬停零抖动、宽窄屏自适应）；
   - `#424` 管理员提权态 UIPI 拖拽放行桥 (`settings_system/drop_bridge.rs`、`todo/attachments.rs`) 全覆盖 To Do 与设置页；
   - `#404` 动作流脚本与超级面板演进：PowerShell 5.1 显式透传 `$LASTEXITCODE`、脚本失败真实 Toast、外置解释器路径校验、未保存草稿 `workflow.dryRun` 试跑、动作流分类与 22 项超级面板内置项配置 (`workflows_superpanel.rs`)；同步补齐 16 语种 + 14 原生语言包与 6 处架构行数棘轮模块化拆分。
+- **4. Issue `#81`（`@idesign2018`）剪贴板多条置顶自定义排序 + 实机 E2E (`rust_clipboard/src/{model,storage,pin_order,store,ffi}.rs`, `ClipboardPinOrderBridge.cpp`, `ClipboardPopupPolicy.h`, `clipboard_ui/src/pin_order.rs`, `clipboard_ui/ui/{list_pane,clipboard}.slint`, `scripts/test_v1_7_15_clipboard_pin_order_e2e.ps1`)**:
+  - V4 快照持久化 `pin_order: i64`（100% 向下兼容 V1~V3），统一排序器 `pinned DESC -> pin_order DESC -> updated_ms DESC -> id DESC`，首次调序步长 `1000` 归一化确保复用/粘贴/重复制置顶项永不乱序；
+  - 三档密度（舒适 `116px` / 标准 `68px` / 紧凑 `34px`）最左侧独立 6 点拖拽把手（与右侧 4 按钮及卡片外部拖放粘贴彻底物理分离）+ 右键菜单「移至最顶/上移/下移」+ 无焦点零蜂鸣 `Alt+↑/↓/Home`；实机 E2E 提前捕获并根治冷启建窗漏调 `sync_can_reorder_pinned` 竞态缺陷，18s 全通过并纳入 CAT-TIA 自发现。
+- **5. 零 PII 公开统计 2.0 五端闭环 (`catalogRev=6` + `Slot 4 v2`) 与 `docs/site/stats.html` 2.0 重构 + `KeyboardHook` 测试按键物理隔离 (`StatsManager.{h,cpp}`, `PrefInsightPolicy.h`, `UpdateChecker.{h,cpp}`, `infra/update-worker/src/index.js`, `docs/PRIVACY.md`, `docs/site/stats.html`, `scripts/gates/check-module-insights-sync.mjs`, `KeyboardHook.cpp`)**:
+  - `StatsManager` 引入 64-bit 原子位图纳秒去重快路径与纯无锁 `recordFeatureUsageLockFree`，新增 19 项零阻塞纯布尔真实月活（全仓 59 项），Slot 4 扩充至 8 维低熵枚举（补 `cp` 5 态、`sh` 3 态、新增截图探测粒度 `cg` 与界面材质 `mat`）；Worker 新增 `weeklySeries` 与前日/上上周完整基准；`stats.html` 2.0 以纯 SVG Fritsch-Carlson 单调面积曲线、Donut 环形图、启用率 vs 真实月活双轨对照消灭假暴跌红字与 12 月空沙漠；
+  - `KeyboardHook.cpp` 全部 5 处合成按键修饰键读取处彻底隔离 `isUnitTestSynthetic` 与物理 `GetAsyncKeyState`，杜绝本地开发边按快捷键边跑单测触发串味误报。
 
 ### [2026-12-21] v1.7.14 重大领域演进：动作流 2.0 & 方案 B 透明直框、`#420` 更新 `.sig` 超时保包与双路验签、贴图二次编辑右键防黑框、配置回调排空屏障、触发角等比空间舞台、`#418` DOpus Everything 1.4 IPC 4 重根治、Picasa 原生打印、`#417` 贴图无边框、`@ShineLinQ` 几何记忆与设置页防跳动 (`fix/pin-fine-zoom-ux`)
 - **1. 社区 PR `#375` 独立看板工作台决策保留独立分支 (`feat/todo-kanban`)**:

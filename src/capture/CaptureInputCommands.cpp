@@ -5,6 +5,7 @@
 #include "capture/CaptureBindings.h"
 #include <algorithm>
 #include "core/i18n/UiI18n.h"
+#include "core/stats/StatsManager.h"
 #include "capture/CaptureFeedbackSound.h"
 #include <windowsx.h>
 #include "capture/CaptureInputInternal.h"
@@ -2069,6 +2070,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                 (m_state->beautyShell.enabled || m_state->cornerRadius > 0.5f) && !cropped.empty();
             if (m_state->beautyShell.enabled && !cropped.empty()) {
                 cropped = applyBeautyShell(cropped, m_state->beautyShell);
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_cap_beauty");
             } else if (m_state->cornerRadius > 0.5f && !cropped.empty()) {
                 cropped = applyRoundedCorners(cropped, m_state->cornerRadius);
             }

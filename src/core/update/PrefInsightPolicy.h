@@ -1,11 +1,11 @@
 #pragma once
 // ─────────────────────────────────────────────────────────────────────────────
-// PrefInsightPolicy.h — 槽 4 (/v1/pref) 低熵偏好快照与槽 3 v5 稳态采集策略 (SSOT)
+// PrefInsightPolicy.h — 槽 4 (/v1/pref) 低熵偏好快照与槽 3 v6 稳态采集策略 (SSOT)
 //
 // 隐私与低熵物理隔离红线（可源码与抓包 100% 审计）：
 //   1. 与 Slot 1 (/v1/latest)、Slot 2 (/v1/env)、Slot 3 (/v1/mod) 物理独立，
 //      绝不携带 v/a/o/l/ol/p/f/ocr/idx/s/m/dpi/ram/th/adm 等跨槽维度；
-//   2. 仅输出 6 个极低熵固定白名单枚举/Top-20 国家区域粗桶，零设备 ID、零频次、
+//   2. 仅输出 8 个极低熵固定白名单枚举/Top-20 国家区域粗桶，零设备 ID、零频次、
 //      零时间戳、零用户内容、零应用名/路径/自定义 URL；
 //   3. 受 /general/anonymousUpdatePing 总开关与 72 小时稳态门控双重保护，每月最多 1 次。
 // ─────────────────────────────────────────────────────────────────────────────
@@ -27,14 +27,16 @@
 
 namespace tools3000::core {
 
-/// 槽 4（/v1/pref）72h 稳态核心默认偏好与粗粒度 Windows 区域快照
+/// 槽 4（/v1/pref）72h 稳态核心默认偏好与粗粒度 Windows 区域快照（8 维低熵白名单）
 struct PrefInsightSnapshot {
-    std::string searchHome;      // sh: "files" | "launcher"
-    std::string capturePost;     // cp: "toolbar" | "pin" | "copy"
-    bool takeoverWinS = false;   // sw: "0" | "1"
-    std::string translateMode;   // tm: "free" | "byok" | "local"
-    std::string searchMemMode;   // sm: "full" | "trim" | "stop"
-    std::string winRegion;       // rg: Top-20 ISO 2-letter lowercase or "other"
+    std::string searchHome;          // sh: "files" | "launcher" | "recent"
+    std::string capturePost;         // cp: "toolbar" | "pin" | "copy" | "ocr" | "translate"
+    std::string captureGranularity;  // cg: "std" | "fine" | "off"
+    bool takeoverWinS = false;       // sw: "0" | "1"
+    std::string translateMode;       // tm: "free" | "byok" | "local"
+    std::string searchMemMode;       // sm: "full" | "trim" | "stop"
+    std::string surfaceMaterial;     // mat: "mica" | "acrylic" | "solid"
+    std::string winRegion;           // rg: Top-20 ISO 2-letter lowercase or "other"
 };
 
 namespace detail {
@@ -134,19 +136,43 @@ inline std::string normalizeWindowsRegionBucket(std::string_view rawIso2) {
     return "other";
 }
 
-/// 槽 4 搜索启动页白名单归一化（"files" | "launcher"，默认 "files"）
+/// 槽 4 搜索启动页白名单归一化（"files" | "launcher" | "recent"，默认 "files"）
 inline std::string normalizePrefSearchHome(std::string_view raw) {
     const std::string low = detail::trimLowerAsciiPref(raw);
-    return (low == "launcher") ? "launcher" : "files";
+    if (low == "launcher" || low == "recent") {
+        return low;
+    }
+    return "files";
 }
 
-/// 槽 4 截图选区完成后动作白名单归一化（"toolbar" | "pin" | "copy"，默认 "toolbar"）
+/// 槽 4 截图选区完成后动作白名单归一化（"toolbar" | "pin" | "copy" | "ocr" | "translate"，默认 "toolbar"）
 inline std::string normalizePrefCapturePost(std::string_view raw) {
     const std::string low = detail::trimLowerAsciiPref(raw);
-    if (low == "pin" || low == "copy") {
+    if (low == "pin" || low == "copy" || low == "ocr" || low == "translate") {
         return low;
     }
     return "toolbar";
+}
+
+/// 槽 4 截图元素探测模式与粒度白名单归一化（"std" | "fine" | "off"，默认 "std"）
+inline std::string normalizePrefCaptureGranularity(std::string_view raw) {
+    const std::string low = detail::trimLowerAsciiPref(raw);
+    if (low == "fine" || low == "off") {
+        return low;
+    }
+    return "std";
+}
+
+/// 槽 4 界面渲染材质偏好白名单归一化（"mica" | "acrylic" | "solid"，默认 "mica"）
+inline std::string normalizePrefSurfaceMaterial(std::string_view raw) {
+    const std::string low = detail::trimLowerAsciiPref(raw);
+    if (low == "acrylic") {
+        return "acrylic";
+    }
+    if (low == "solid" || low == "warm") {
+        return "solid";
+    }
+    return "mica";
 }
 
 /// 槽 4 翻译引擎模式白名单归一化（"free" | "byok" | "local"，默认 "free"）
@@ -242,47 +268,78 @@ inline std::string detectWindowsRegionBucket() {
     return normalizeWindowsRegionBucket(ascii);
 }
 
-/// 严格按固定顺序构造槽 4 脱钩路径：/v1/pref?sh=<sh>&cp=<cp>&sw=<0|1>&tm=<tm>&sm=<sm>&rg=<rg>
+/// 严格按固定顺序构造槽 4 脱钩路径：/v1/pref?sh=<sh>&cp=<cp>&cg=<cg>&sw=<0|1>&tm=<tm>&sm=<sm>&mat=<mat>&rg=<rg>
 inline std::string buildPrefInsightPath(const PrefInsightSnapshot& pref, bool allowAnonymousPing) {
     if (!allowAnonymousPing) {
         return {};
     }
     const std::string sh = normalizePrefSearchHome(pref.searchHome);
     const std::string cp = normalizePrefCapturePost(pref.capturePost);
+    const std::string cg = normalizePrefCaptureGranularity(pref.captureGranularity);
     const char* sw = pref.takeoverWinS ? "1" : "0";
     const std::string tm = normalizePrefTranslateMode(pref.translateMode);
     const std::string sm = normalizePrefSearchMemMode(pref.searchMemMode);
+    const std::string mat = normalizePrefSurfaceMaterial(pref.surfaceMaterial);
     const std::string rg = normalizeWindowsRegionBucket(pref.winRegion);
 
     return "/v1/pref?sh=" + sh +
            "&cp=" + cp +
+           "&cg=" + cg +
            "&sw=" + sw +
            "&tm=" + tm +
            "&sm=" + sm +
+           "&mat=" + mat +
            "&rg=" + rg;
 }
 
-/// 只读采集本地配置中的 6 个低熵默认偏好（不启服务、不写盘、不读任何密钥与内容）
+/// 只读采集本地配置中的 8 个低熵默认偏好（不启服务、不写盘、不读任何密钥与内容）
 inline PrefInsightSnapshot collectLocalPrefInsightSnapshot(const ConfigManager& cfg) {
     PrefInsightSnapshot snap{};
 
-    // 1. sh: 搜索启动页（优先 /search/uiPreferences/emptyQueryShowAll，回退 /search/emptyQueryShowAll，默认 true -> files）
+    // 1. sh: 搜索空态启动页（与 GPUI current_search_home_mode_key 对齐：files | recent | launcher）
     bool emptyQueryShowAll = true;
     if (cfg.has("/search/uiPreferences/emptyQueryShowAll")) {
         emptyQueryShowAll = cfg.get<bool>("/search/uiPreferences/emptyQueryShowAll", true);
     } else if (cfg.has("/search/emptyQueryShowAll")) {
         emptyQueryShowAll = cfg.get<bool>("/search/emptyQueryShowAll", true);
     }
-    snap.searchHome = emptyQueryShowAll ? "files" : "launcher";
+    if (emptyQueryShowAll) {
+        snap.searchHome = "files";
+    } else {
+        bool showHistoryOnEmpty = false;
+        if (cfg.has("/search/uiPreferences/showHistoryOnEmpty")) {
+            showHistoryOnEmpty = cfg.get<bool>("/search/uiPreferences/showHistoryOnEmpty", false);
+        } else if (cfg.has("/search/showHistoryOnEmpty")) {
+            showHistoryOnEmpty = cfg.get<bool>("/search/showHistoryOnEmpty", false);
+        }
+        nlohmann::json sectionOrder = nlohmann::json::array();
+        if (cfg.has("/search/uiPreferences/homeSectionOrder")) {
+            sectionOrder = cfg.get<nlohmann::json>("/search/uiPreferences/homeSectionOrder", nlohmann::json::array());
+        } else if (cfg.has("/search/homeSectionOrder")) {
+            sectionOrder = cfg.get<nlohmann::json>("/search/homeSectionOrder", nlohmann::json::array());
+        }
+        const bool firstIsRecentHistory =
+            sectionOrder.is_array() && !sectionOrder.empty() && sectionOrder[0].is_string() &&
+            sectionOrder[0].get<std::string>() == "recentHistory";
+        snap.searchHome = (showHistoryOnEmpty && firstIsRecentHistory) ? "recent" : "launcher";
+    }
 
     // 2. cp: 截图选区松手后默认动作（#348 精确配置键 /capture/afterSelectionAction）
     snap.capturePost = normalizePrefCapturePost(
         cfg.get<std::string>("/capture/afterSelectionAction", "toolbar"));
 
-    // 3. sw: 是否接管系统 Win+S
+    // 3. cg: 截图智能元素探测开关与粒度（/capture/autoDetectWindow + /capture/elementDetectGranularity）
+    if (!cfg.get<bool>("/capture/autoDetectWindow", true)) {
+        snap.captureGranularity = "off";
+    } else {
+        snap.captureGranularity = normalizePrefCaptureGranularity(
+            cfg.get<std::string>("/capture/elementDetectGranularity", "standard"));
+    }
+
+    // 4. sw: 是否接管系统 Win+S
     snap.takeoverWinS = cfg.get<bool>("/search/takeoverWinS", false);
 
-    // 4. tm: 翻译引擎模式（优先读取生效的多槽位 activeProfile，否则按顶层 /translate/provider + baseUrl 判定）
+    // 5. tm: 翻译引擎模式（优先读取生效的多槽位 activeProfile，否则按顶层 /translate/provider + baseUrl 判定）
     constexpr const char* kDefaultFreeIndexTranslateUrl = "https://index-translate.bilibili.com/v1";
     std::string effectiveProvider = cfg.get<std::string>("/translate/provider", "openai_compatible");
     std::string effectiveBaseUrl = cfg.get<std::string>("/translate/openaiBaseUrl", kDefaultFreeIndexTranslateUrl);
@@ -314,16 +371,20 @@ inline PrefInsightSnapshot collectLocalPrefInsightSnapshot(const ConfigManager& 
     }
     snap.translateMode = classifyTranslateEngineMode(effectiveProvider, effectiveBaseUrl, matchedProfileId);
 
-    // 5. sm: 搜索服务内存策略
+    // 6. sm: 搜索服务内存策略
     snap.searchMemMode = normalizePrefSearchMemMode(
         cfg.get<std::string>("/search/memoryMode", "idle_trim"));
 
-    // 6. rg: Windows 系统区域 Top-20 粗分桶
+    // 7. mat: 界面渲染材质偏好（/general/surfaceMaterial -> mica | acrylic | solid）
+    snap.surfaceMaterial = normalizePrefSurfaceMaterial(
+        cfg.get<std::string>("/general/surfaceMaterial", "mica"));
+
+    // 8. rg: Windows 系统区域 Top-20 粗分桶
     snap.winRegion = detectWindowsRegionBucket();
     return snap;
 }
 
-/// 槽 3 (c=5) 稳态纯布尔功能有无判断：绝不读取条目数量、应用名或路径
+/// 槽 3 (c=6) 稳态纯布尔功能有无判断：绝不读取条目数量、应用名、URL、路径或任何凭据
 inline void appendSteadyStateSlot3FeatureCodes(
     const ConfigManager& cfg,
     std::vector<std::string>& outCodes) {
@@ -333,6 +394,11 @@ inline void appendSteadyStateSlot3FeatureCodes(
     }
     if (cfg.get<bool>("/search/externalApiEnabled", false)) {
         outCodes.emplace_back("use_cli_mcp");
+    }
+    // 只读检测自动/云端备份总开关布尔态，绝不触碰任何目标目录、WebDAV URL、S3 端点或凭据字段
+    if (cfg.get<bool>("/backup/enabled", false) ||
+        cfg.get<bool>("/backup/autoBackupOnExit", false)) {
+        outCodes.emplace_back("use_backup");
     }
 }
 
@@ -349,16 +415,18 @@ inline nlohmann::json buildPrefPreviewSlotJson(
         {"endpoint", "/v1/pref"},
         {"url", prefUrl},
         {"cadence", "monthly_after_72h_steady_state"},
-        {"privacyNote", "Physically decoupled from version/OS/hardware/modules; coarse enums and Top-20 region whitelist only; zero device ID/IP/user content."},
+        {"privacyNote", "Physically decoupled from version/OS/hardware/modules; 8 coarse enum & Top-20 region whitelist fields only (sh/cp/cg/sw/tm/sm/mat/rg); zero device ID/IP/user content."},
         {"sentThisMonth", sentThisMonth},
         {"waitingSteadyState", waitingSteadyState},
         {"remainingHours", remainingHours},
         {"fields", {
             {"sh", normalizePrefSearchHome(prefSnap.searchHome)},
             {"cp", normalizePrefCapturePost(prefSnap.capturePost)},
+            {"cg", normalizePrefCaptureGranularity(prefSnap.captureGranularity)},
             {"sw", prefSnap.takeoverWinS ? "1" : "0"},
             {"tm", normalizePrefTranslateMode(prefSnap.translateMode)},
             {"sm", normalizePrefSearchMemMode(prefSnap.searchMemMode)},
+            {"mat", normalizePrefSurfaceMaterial(prefSnap.surfaceMaterial)},
             {"rg", normalizeWindowsRegionBucket(prefSnap.winRegion)},
         }},
     };

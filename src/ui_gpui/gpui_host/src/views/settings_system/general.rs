@@ -2199,19 +2199,27 @@ impl SettingsAppView {
                 .and_then(Value::as_array)
             {
                 for item in arr.iter().filter_map(Value::as_str).take(8) {
-                    s3_mods.push(item.to_string());
+                    s3_mods.push(ltr_isolate(item).to_string());
                 }
             } else if let Some(fields_obj) = s3_obj.get("fields").and_then(Value::as_object) {
-                if let Some(f_str) = fields_obj.get("f").and_then(Value::as_str) {
-                    for tok in f_str.split(',').map(str::trim).filter(|s| !s.is_empty()).take(6) {
-                        s3_mods.push(tok.to_string());
+                if let Some(f_arr) = fields_obj.get("f").and_then(Value::as_array) {
+                    let toks: Vec<&str> = f_arr.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect();
+                    for tok in toks.iter().take(8) {
+                        s3_mods.push(ltr_isolate(tok).to_string());
+                    }
+                    if toks.len() > 8 {
+                        s3_mods.push(ltr_isolate(&format!("+{}", toks.len() - 8)).to_string());
+                    }
+                } else if let Some(f_str) = fields_obj.get("f").and_then(Value::as_str) {
+                    for tok in f_str.split(',').map(str::trim).filter(|s| !s.is_empty()).take(8) {
+                        s3_mods.push(ltr_isolate(tok).to_string());
                     }
                 }
                 if let Some(ocr) = fields_obj.get("ocr").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    s3_mods.push(format!("ocr={ocr}"));
+                    s3_mods.push(ltr_isolate(&format!("ocr={ocr}")).to_string());
                 }
                 if let Some(idx) = fields_obj.get("idx").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    s3_mods.push(format!("idx={idx}"));
+                    s3_mods.push(ltr_isolate(&format!("idx={idx}")).to_string());
                 }
             }
         }
@@ -2241,16 +2249,49 @@ impl SettingsAppView {
         } else {
             i18n::tr_zh_str("独立低熵偏好与粗粒度系统区域桶（Top 20 + other），剥离版本/硬件/语言，每月仅汇总一次")
         };
+        let format_pref_chip = |k: &str, vs: &str| -> String {
+            let label = match (k, vs) {
+                ("sh", "files") => Some(i18n::tr_zh_str("全盘文件")),
+                ("sh", "launcher") => Some(i18n::tr_zh_str("启动器")),
+                ("sh", "recent") => Some(i18n::tr_zh_str("最近历史")),
+                ("cp", "toolbar") => Some(i18n::tr_zh_str("停在工具栏")),
+                ("cp", "pin") => Some(i18n::tr_zh_str("立即贴图")),
+                ("cp", "copy") => Some(i18n::tr_zh_str("立即复制")),
+                ("cp", "ocr") => Some(i18n::tr_zh_str("立即识字")),
+                ("cp", "translate") => Some(i18n::tr_zh_str("立即翻译")),
+                ("cg", "std") => Some(i18n::tr_zh_str("标准区块")),
+                ("cg", "fine") => Some(i18n::tr_zh_str("精细控件")),
+                ("cg", "off") => Some(i18n::tr_zh_str("关闭探测")),
+                ("sw", "1") => Some(i18n::tr_zh_str("接管 Win+S")),
+                ("sw", "0") => Some(i18n::tr_zh_str("不接管 Win+S")),
+                ("tm", "free") => Some(i18n::tr_zh_str("免费翻译")),
+                ("tm", "byok") => Some(i18n::tr_zh_str("自带密钥")),
+                ("tm", "local") => Some(i18n::tr_zh_str("本地翻译")),
+                ("sm", "full") => Some(i18n::tr_zh_str("内存常驻")),
+                ("sm", "trim") => Some(i18n::tr_zh_str("闲置收缩")),
+                ("sm", "stop") => Some(i18n::tr_zh_str("闲置停服")),
+                ("mat", "mica") => Some(i18n::tr_zh_str("云母材质")),
+                ("mat", "acrylic") => Some(i18n::tr_zh_str("亚克力材质")),
+                ("mat", "solid") => Some(i18n::tr_zh_str("实底纸面")),
+                ("rg", "other") => Some(i18n::tr_zh_str("其余区域")),
+                _ => None,
+            };
+            let kv = ltr_isolate(&format!("{k}={vs}"));
+            label.map(|txt| format!("{kv} · {txt}")).unwrap_or_else(|| kv.to_string())
+        };
         let s4_fields: Vec<String> = if !s4_active {
             vec![i18n::tr_zh_str("已停用 · 0 请求")]
         } else {
             s4.and_then(|o| o.get("fields").or_else(|| o.get("params")).and_then(Value::as_object))
                 .map(|obj| {
-                    obj.iter()
-                        .take(8)
-                        .map(|(k, v)| {
+                    const ORDER: [&str; 8] = ["sh", "cp", "cg", "sw", "tm", "sm", "mat", "rg"];
+                    let mut keys: Vec<&str> = ORDER.into_iter().filter(|k| obj.contains_key(*k)).collect();
+                    keys.extend(obj.keys().map(String::as_str).filter(|k| !ORDER.contains(k)));
+                    keys.into_iter()
+                        .map(|k| {
+                            let v = &obj[k];
                             let vs = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-                            format!("{k}={vs}")
+                            format_pref_chip(k, &vs)
                         })
                         .collect()
                 })
