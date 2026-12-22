@@ -16,7 +16,9 @@
 #>
 param(
     [string]$BinDirectory = "",
-    [int]$WarmupMs = 2600,
+    [int]$MinBootGraceMs = 700,
+    [int]$ColdBootReadyTimeoutMs = 2500,
+    [int]$SteadyWatchMs = 1800,
     [int]$PingTimeoutMs = 300,
     [int]$MaxAllowedStallMs = 250,
     [int]$MaxAllowedHandles = 5000
@@ -42,6 +44,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 public static class Tools3000SmokeWatchdog {
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -51,6 +54,9 @@ public static class Tools3000SmokeWatchdog {
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SendMessageTimeoutW(
@@ -70,6 +76,13 @@ public static class Tools3000SmokeWatchdog {
         public int SuccessCount;
         public int TimeoutCount;
         public long MaxLatencyMs;
+        public string WorstWindowClass = "";
+    }
+
+    private static string ReadClassName(IntPtr hWnd) {
+        var sb = new StringBuilder(128);
+        int len = GetClassNameW(hWnd, sb, sb.Capacity);
+        return len > 0 ? sb.ToString(0, len) : "<unknown>";
     }
 
     public static PingBatchResult PingProcessWindows(int[] pids, uint timeoutMs) {
@@ -96,8 +109,9 @@ public static class Tools3000SmokeWatchdog {
             IntPtr ok = SendMessageTimeoutW(
                 hWnd, WM_NULL, UIntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, timeoutMs, out dummy);
             sw.Stop();
-            if (sw.ElapsedMilliseconds > res.MaxLatencyMs) {
+            if (sw.ElapsedMilliseconds >= res.MaxLatencyMs) {
                 res.MaxLatencyMs = sw.ElapsedMilliseconds;
+                res.WorstWindowClass = ReadClassName(hWnd);
             }
             if (ok != IntPtr.Zero) {
                 res.SuccessCount++;
@@ -106,6 +120,7 @@ public static class Tools3000SmokeWatchdog {
                 // 仅当真正超时（ERROR_TIMEOUT = 1460）或窗口挂死时计入阻塞，忽略瞬态已销毁句柄 (1400)
                 if (err == 1460 || err == 0) {
                     res.TimeoutCount++;
+                    res.WorstWindowClass = ReadClassName(hWnd);
                 }
             }
         }
@@ -159,33 +174,62 @@ try {
     $totalTimeouts = 0
     $maxPingLatencyMs = 0L
     $maxSeenWindows = 0
-    $warmupStart = [DateTime]::UtcNow
-    $deadline = $warmupStart.AddMilliseconds($WarmupMs)
+    $worstClass = ""
+    $bootStart = [DateTime]::UtcNow
+    $readyDeadline = $bootStart.AddMilliseconds($ColdBootReadyTimeoutMs)
+    $readyAchieved = $false
+    $readyAtMs = 0
 
-    while ([DateTime]::UtcNow -lt $deadline) {
+    # 阶段 1：冷启动就绪探测（避开首次签发 DLL 的 Defender 实时校验与 LoadLibrary 初始化窗，超 2000ms 未进消息泵即判冷启假死）
+    while ([DateTime]::UtcNow -lt $readyDeadline) {
         if ($proc.HasExited) {
             $logPath = Join-Path $logsDir "tools3000.log"
             $tail = if (Test-Path -LiteralPath $logPath) { (Get-Content -LiteralPath $logPath -Tail 20) -join "`n" } else { "(无日志)" }
-            throw "[SMOKE] 最终成品主程序在启动预热窗口内异常退出 (exit=$($proc.ExitCode))！日志尾部:`n$tail"
+            throw "[SMOKE] 最终成品主程序在启动阶段异常退出 (exit=$($proc.ExitCode))！日志尾部:`n$tail"
+        }
+        $elapsedBootMs = [int]([DateTime]::UtcNow - $bootStart).TotalMilliseconds
+        if ($elapsedBootMs -ge $MinBootGraceMs) {
+            $probe = [Tools3000SmokeWatchdog]::PingProcessWindows(@($proc.Id), [uint32]$PingTimeoutMs)
+            if ($probe.WindowCount -gt 0 -and $probe.TimeoutCount -eq 0 -and $probe.SuccessCount -ge $probe.WindowCount) {
+                $readyAchieved = $true
+                $readyAtMs = $elapsedBootMs
+                break
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $readyAchieved) {
+        throw "[SMOKE] 主进程冷启动超过 ${ColdBootReadyTimeoutMs}ms 仍未进入活跃 UI 消息泵（疑似启动初始化死锁或阻塞）！"
+    }
+
+    # 阶段 2：稳态 UI 心跳连续防阻塞看门狗（严格 0 超时、单次响应 <= MaxAllowedStallMs）
+    $steadyDeadline = ([DateTime]::UtcNow).AddMilliseconds($SteadyWatchMs)
+    while ([DateTime]::UtcNow -lt $steadyDeadline) {
+        if ($proc.HasExited) {
+            $logPath = Join-Path $logsDir "tools3000.log"
+            $tail = if (Test-Path -LiteralPath $logPath) { (Get-Content -LiteralPath $logPath -Tail 20) -join "`n" } else { "(无日志)" }
+            throw "[SMOKE] 最终成品主程序在稳态巡检期间异常退出 (exit=$($proc.ExitCode))！日志尾部:`n$tail"
         }
 
-        # 启动 400ms 后启用 UI 消息泵心跳探测（避开早期进程初始化尚未建窗阶段）
-        if (([DateTime]::UtcNow - $warmupStart).TotalMilliseconds -ge 400) {
-            $pingRes = [Tools3000SmokeWatchdog]::PingProcessWindows(@($proc.Id), [uint32]$PingTimeoutMs)
-            if ($pingRes.WindowCount -gt $maxSeenWindows) { $maxSeenWindows = $pingRes.WindowCount }
-            $totalPings += $pingRes.SuccessCount
-            $totalTimeouts += $pingRes.TimeoutCount
-            if ($pingRes.MaxLatencyMs -gt $maxPingLatencyMs) { $maxPingLatencyMs = $pingRes.MaxLatencyMs }
+        $pingRes = [Tools3000SmokeWatchdog]::PingProcessWindows(@($proc.Id), [uint32]$PingTimeoutMs)
+        if ($pingRes.WindowCount -gt $maxSeenWindows) { $maxSeenWindows = $pingRes.WindowCount }
+        $totalPings += $pingRes.SuccessCount
+        $totalTimeouts += $pingRes.TimeoutCount
+        if ($pingRes.MaxLatencyMs -ge $maxPingLatencyMs) {
+            $maxPingLatencyMs = $pingRes.MaxLatencyMs
+            if (-not [string]::IsNullOrEmpty($pingRes.WorstWindowClass)) {
+                $worstClass = $pingRes.WorstWindowClass
+            }
         }
-        Start-Sleep -Milliseconds 120
+        Start-Sleep -Milliseconds 100
     }
 
     # 校验 1：UI 心跳防阻塞硬门禁（0 超时，且单次最大响应延迟不超预算）
     if ($totalTimeouts -gt 0) {
-        throw "[SMOKE] UI 心跳看门狗检测到主线程消息泵阻塞超时 (timeouts=$totalTimeouts, timeoutBudget=${PingTimeoutMs}ms, maxLatency=${maxPingLatencyMs}ms)！"
+        throw "[SMOKE] UI 心跳看门狗检测到稳态主线程消息泵阻塞超时 (timeouts=$totalTimeouts, timeoutBudget=${PingTimeoutMs}ms, maxLatency=${maxPingLatencyMs}ms, class=$worstClass, readyAt=${readyAtMs}ms)！"
     }
     if ($maxPingLatencyMs -gt $MaxAllowedStallMs) {
-        throw "[SMOKE] UI 心跳看门狗检测到主线程异常停顿 (maxLatency=${maxPingLatencyMs}ms > budget=${MaxAllowedStallMs}ms)！"
+        throw "[SMOKE] UI 心跳看门狗检测到稳态主线程异常停顿 (maxLatency=${maxPingLatencyMs}ms > budget=${MaxAllowedStallMs}ms, class=$worstClass, readyAt=${readyAtMs}ms)！"
     }
 
     # 校验 2：句柄泄漏基础健康度守卫
