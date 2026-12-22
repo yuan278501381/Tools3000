@@ -1312,3 +1312,32 @@
         assert!(rem_size.desc_fallback_zh.contains("居中"));
         assert!(rem_size.desc_fallback_en.to_ascii_lowercase().contains("center"));
     }
+
+    #[test]
+    fn cap_element_detect_granularity_schema_contract() {
+        let def = find_setting_by_id("cap-detect-granularity")
+            .expect("cap-detect-granularity must exist");
+        assert_eq!(def.page_id, "capture");
+        assert_eq!(def.tab_id, "screenshot");
+        assert_eq!(def.level, SettingLevel::Standard);
+        assert_eq!(def.kind, ControlKind::Choice);
+        assert_eq!(def.domain, "capture");
+        assert_eq!(def.field_path, "elementDetectGranularity");
+        assert_eq!(def.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(def), json!("standard"));
+
+        let vals: Vec<&str> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vals, vec!["standard", "fine"]);
+
+        let (m, p) = build_domain_update_rpc(def, json!("fine")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("capture.updateSettings", json!({ "elementDetectGranularity": "fine" }))
+        );
+
+        let mut domains = HashMap::new();
+        domains.insert("capture".into(), json!({ "autoDetectWindow": false }));
+        assert_eq!(evaluate_dependency(&domains, def), DependencyEval::Hidden);
+        domains.insert("capture".into(), json!({ "autoDetectWindow": true }));
+        assert_eq!(evaluate_dependency(&domains, def), DependencyEval::Met);
+    }

@@ -232,6 +232,23 @@ public:
     void setCaptureModalSuspended(bool suspended);
     bool isCaptureModalSuspended() const;
 
+    /// 贴图/截图文字标注输入子模态：文字框处于编辑态时精细放行剪贴板历史快捷键，其余无关热键继续挂起
+    void setCaptureTextEditingActive(bool active);
+    bool isCaptureTextEditingActive() const;
+
+    /// 依赖倒置跨模块契约：活跃截图/贴图标注文字框原地插入与归焦目标（由 CaptureOverlay 注册，SlintClipboardWindow 消费）
+    struct CaptureTextInsertTarget {
+        HWND overlayHwnd = nullptr;
+        std::function<bool(const std::wstring&)> insertText;
+        std::function<void()> restoreFocus;
+    };
+    void setActiveCaptureTextTarget(CaptureTextInsertTarget target);
+    void clearActiveCaptureTextTarget(HWND overlayHwnd = nullptr);
+    bool hasActiveCaptureTextTarget() const;
+    HWND activeCaptureTextOverlayHwnd() const;
+    bool tryInsertIntoActiveCaptureTextTarget(const std::wstring& text) const;
+    void restoreActiveCaptureTextTargetFocus() const;
+
     /// 进程名规范化与热键按前台应用避让判定（纯静态逻辑，支持离线单测）
     static std::string normalizeProcessName(std::string_view raw);
     static bool isProcessExcluded(
@@ -283,6 +300,7 @@ private:
     bool shouldSuspendForCaptureModalLocked(const HotkeyEntry& entry) const noexcept;
     void syncFullscreenSuspensionLocked();
     void syncAppExclusionsLocked();
+    void syncCaptureModalSuspensionLocked();
     bool applyHotkeyFeatureEnabledLocked(const std::string& name, bool enabled);
     std::string checkExternalDoubleTapConflictLocked(const HotkeyDef& def) const;
     HotkeyConflictInfo checkInternalConflictLocked(const HotkeyDef& def, const std::string& currentName) const;
@@ -300,6 +318,8 @@ private:
     std::function<std::string(ModKey)> m_externalDoubleTapConflictChecker;
     std::function<bool(ModKey)> m_externalDoubleTapYieldHandler;
     std::function<bool()> m_contextualPinPasteHandler;
+    CaptureTextInsertTarget m_activeCaptureTextTarget;
+    mutable std::mutex m_captureTextTargetMutex;
     mutable std::mutex m_mutex;
     std::atomic<int> m_nextId{1};
     std::atomic<bool> m_paused{false};
@@ -307,6 +327,7 @@ private:
     std::atomic<int> m_fullscreenSuspendScope{static_cast<int>(FullscreenSuspendScope::None)};
     std::atomic<bool> m_remoteSuspended{false};
     std::atomic<bool> m_captureModalSuspended{false};
+    std::atomic<bool> m_captureTextEditingActive{false};
 };
 
 }  // namespace tools3000::core

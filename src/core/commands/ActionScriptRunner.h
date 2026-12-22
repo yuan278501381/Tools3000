@@ -60,6 +60,8 @@ struct ExternalScriptSpec {
     std::string args;
     /// 执行超时毫秒数（强制钳位在 [500, 30000]）
     int timeoutMs = kExternalScriptDefaultTimeoutMs;
+    /// 顶层兼容别名：自定义解释器本地绝对路径（非空时优先于系统 PATH）
+    std::string externalInterpreterPath;
 };
 
 /// 本机已安装解释器探测结果
@@ -396,12 +398,101 @@ inline int clampExternalScriptTimeoutMs(int timeoutMs) noexcept {
     return timeoutMs;
 }
 
-/// JSON -> ExternalScriptSpec（100% 向后兼容缺失字段）
+/// 提取外部脚本规范中的有效自定义解释器路径（优先 externalInterpreterPath，回退 interpreterPath）
+inline std::string effectiveExternalInterpreterPath(const ExternalScriptSpec& spec) {
+    const std::string ext = detail::scriptRunnerTrimAscii(spec.externalInterpreterPath);
+    if (!ext.empty()) return ext;
+    return detail::scriptRunnerTrimAscii(spec.interpreterPath);
+}
+
+/// 校验解释器路径中是否包含命令注入元字符或控制字符
+inline bool hasUnsafeInterpreterPathChars(std::wstring_view rawPath) noexcept {
+    if (rawPath.empty()) return true;
+    size_t start = 0;
+    size_t end = rawPath.size();
+    while (start < end && std::iswspace(rawPath[start])) ++start;
+    while (end > start && std::iswspace(rawPath[end - 1])) --end;
+    if (start >= end) return true;
+    if (end - start >= 2 && rawPath[start] == L'"' && rawPath[end - 1] == L'"') {
+        ++start;
+        --end;
+    }
+    if (start >= end) return true;
+    for (size_t i = start; i < end; ++i) {
+        const wchar_t ch = rawPath[i];
+        if (ch < 0x20 || ch == 0x7F) return true;
+        if (ch == L'&' || ch == L'|' || ch == L';' || ch == L'<' || ch == L'>' ||
+            ch == L'^' || ch == L'`' || ch == L'$' || ch == L'"' || ch == L'\'' ||
+            ch == L'*' || ch == L'?' || ch == L'!') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 校验路径格式是否属于安全本地可执行路径（无命令注入元字符、非 UNC、无 .. 穿越、扩展名为 .exe/.com）
+inline bool isSafeExecutablePathSyntaxW(const std::wstring& expandedUnquoted) {
+    if (expandedUnquoted.size() < 6) return false;
+    if (hasUnsafeInterpreterPathChars(expandedUnquoted)) return false;
+    // 禁止 UNC 网络路径
+    if ((expandedUnquoted[0] == L'\\' && expandedUnquoted[1] == L'\\') ||
+        (expandedUnquoted[0] == L'/' && expandedUnquoted[1] == L'/')) {
+        return false;
+    }
+    // 要求本地绝对盘符路径（如 C:\... 或 D:/...）
+    const bool hasDrive =
+        ((expandedUnquoted[0] >= L'A' && expandedUnquoted[0] <= L'Z') ||
+         (expandedUnquoted[0] >= L'a' && expandedUnquoted[0] <= L'z')) &&
+        expandedUnquoted[1] == L':' &&
+        (expandedUnquoted[2] == L'\\' || expandedUnquoted[2] == L'/');
+    if (!hasDrive) return false;
+    // 禁止路径穿越段 ".."
+    std::error_code ec;
+    const std::filesystem::path p(expandedUnquoted);
+    for (const auto& part : p) {
+        if (part == L"..") return false;
+    }
+    const std::wstring ext = detail::scriptRunnerToLowerW(p.extension().wstring());
+    if (ext != L".exe" && ext != L".com") return false;
+    return true;
+}
+
+/// 完整安全校验：检查路径安全格式且对应本地常规可执行文件真实存在
+inline bool isSafeLocalExecutablePath(std::string_view utf8Path) {
+    const std::string trimmed = detail::scriptRunnerTrimAscii(utf8Path);
+    if (trimmed.empty()) return false;
+    const std::wstring rawW = WinUtils::utf8ToWstring(trimmed);
+    if (hasUnsafeInterpreterPathChars(rawW)) return false;
+    const std::wstring expanded = detail::scriptRunnerUnquoteW(detail::scriptRunnerExpandEnvW(rawW));
+    if (!isSafeExecutablePathSyntaxW(expanded)) return false;
+    return detail::isRegularFileW(expanded) && !detail::isWindowsAppsAliasStub(expanded);
+}
+
+inline std::string inferInterpreterIdFromExePath(const std::wstring& exePathW) {
+    const std::wstring fname = detail::scriptRunnerToLowerW(std::filesystem::path(exePathW).filename().wstring());
+    if (fname == L"pwsh.exe") return "pwsh";
+    if (fname == L"powershell.exe") return "powershell";
+    if (fname == L"node.exe") return "node";
+    if (fname == L"python.exe" || fname == L"python3.exe" || fname == L"py.exe" ||
+        fname.rfind(L"python3", 0) == 0) {
+        return "python";
+    }
+    if (fname.rfind(L"autohotkey", 0) == 0) return "ahk";
+    return "custom";
+}
+
+/// JSON -> ExternalScriptSpec（100% 向后兼容缺失字段，双兼容 interpreterPath / externalInterpreterPath）
 inline ExternalScriptSpec externalScriptSpecFromJson(const nlohmann::json& obj) {
     ExternalScriptSpec spec;
     if (!obj.is_object()) return spec;
     spec.interpreter = normalizeExternalInterpreter(obj.value("interpreter", std::string{"auto"}));
     spec.interpreterPath = detail::scriptRunnerTrimAscii(obj.value("interpreterPath", std::string{}));
+    spec.externalInterpreterPath = detail::scriptRunnerTrimAscii(obj.value("externalInterpreterPath", std::string{}));
+    if (spec.externalInterpreterPath.empty() && !spec.interpreterPath.empty()) {
+        spec.externalInterpreterPath = spec.interpreterPath;
+    } else if (spec.interpreterPath.empty() && !spec.externalInterpreterPath.empty()) {
+        spec.interpreterPath = spec.externalInterpreterPath;
+    }
     spec.scriptPath = detail::scriptRunnerTrimAscii(obj.value("scriptPath", std::string{}));
     spec.scriptCode = obj.value("scriptCode", std::string{});
     spec.args = obj.value("args", std::string{});
@@ -411,9 +502,11 @@ inline ExternalScriptSpec externalScriptSpecFromJson(const nlohmann::json& obj) 
 
 /// ExternalScriptSpec -> JSON
 inline nlohmann::json externalScriptSpecToJson(const ExternalScriptSpec& spec) {
+    const std::string effPath = effectiveExternalInterpreterPath(spec);
     return nlohmann::json{
         {"interpreter", normalizeExternalInterpreter(spec.interpreter)},
-        {"interpreterPath", spec.interpreterPath},
+        {"interpreterPath", effPath},
+        {"externalInterpreterPath", effPath},
         {"scriptPath", spec.scriptPath},
         {"scriptCode", spec.scriptCode},
         {"args", spec.args},
@@ -498,42 +591,42 @@ inline std::vector<DetectedInterpreter> detectInstalledInterpreters() {
 inline bool resolveExternalInterpreter(
     const ExternalScriptSpec& spec,
     std::string& outInterpreterId,
-    std::wstring& outExePath) {
+    std::wstring& outExePath,
+    std::string* outErrorCode = nullptr) {
     outInterpreterId.clear();
     outExePath.clear();
+    if (outErrorCode) outErrorCode->clear();
 
     const std::string requested = normalizeExternalInterpreter(spec.interpreter);
-    const std::wstring explicitPathW = detail::scriptRunnerUnquoteW(
-        detail::scriptRunnerExpandEnvW(WinUtils::utf8ToWstring(spec.interpreterPath)));
+    const std::string effPathUtf8 = effectiveExternalInterpreterPath(spec);
 
-    if (requested == "custom") {
-        if (explicitPathW.empty()) return false;
-        if (detail::isRegularFileW(explicitPathW)) {
-            outInterpreterId = "custom";
+    // 若显式指定了自定义解释器路径（externalInterpreterPath / interpreterPath），
+    // 严格校验为安全存在的本地可执行路径并优先使用（覆盖系统 PATH）
+    if (!effPathUtf8.empty()) {
+        const std::wstring rawW = WinUtils::utf8ToWstring(effPathUtf8);
+        if (hasUnsafeInterpreterPathChars(rawW)) {
+            if (outErrorCode) *outErrorCode = "invalid_interpreter_path";
+            return false;
+        }
+        const std::wstring explicitPathW = detail::scriptRunnerUnquoteW(detail::scriptRunnerExpandEnvW(rawW));
+        if (!isSafeExecutablePathSyntaxW(explicitPathW)) {
+            if (outErrorCode) *outErrorCode = "invalid_interpreter_path";
+            return false;
+        }
+        if (detail::isRegularFileW(explicitPathW) && !detail::isWindowsAppsAliasStub(explicitPathW)) {
+            outInterpreterId = (requested == "auto")
+                ? inferInterpreterIdFromExePath(explicitPathW)
+                : requested;
             outExePath = explicitPathW;
             return true;
         }
-        const std::wstring searched = detail::searchExeOnPathW(explicitPathW.c_str());
-        if (!searched.empty()) {
-            outInterpreterId = "custom";
-            outExePath = searched;
-            return true;
-        }
+        if (outErrorCode) *outErrorCode = "interpreter_not_found:" + requested;
         return false;
     }
 
-    if (!explicitPathW.empty() && requested != "auto") {
-        if (detail::isRegularFileW(explicitPathW)) {
-            outInterpreterId = requested;
-            outExePath = explicitPathW;
-            return true;
-        }
-        const std::wstring searched = detail::searchExeOnPathW(explicitPathW.c_str());
-        if (!searched.empty()) {
-            outInterpreterId = requested;
-            outExePath = searched;
-            return true;
-        }
+    if (requested == "custom") {
+        if (outErrorCode) *outErrorCode = "interpreter_not_found:custom";
+        return false;
     }
 
     const auto detected = detectInstalledInterpreters();
@@ -553,6 +646,7 @@ inline bool resolveExternalInterpreter(
             outExePath = p;
             return true;
         }
+        if (outErrorCode) *outErrorCode = "interpreter_not_found:" + requested;
         return false;
     }
 
@@ -579,6 +673,7 @@ inline bool resolveExternalInterpreter(
             return true;
         }
     }
+    if (outErrorCode) *outErrorCode = "interpreter_not_found:auto";
     return false;
 }
 
@@ -604,8 +699,11 @@ inline ExternalScriptRunResult runExternalScriptWithPipe(
 
     std::string interpId;
     std::wstring exePathW;
-    if (!resolveExternalInterpreter(spec, interpId, exePathW)) {
-        result.error = "interpreter_not_found:" + normalizeExternalInterpreter(spec.interpreter);
+    std::string resolveErr;
+    if (!resolveExternalInterpreter(spec, interpId, exePathW, &resolveErr)) {
+        result.error = resolveErr.empty()
+            ? ("interpreter_not_found:" + normalizeExternalInterpreter(spec.interpreter))
+            : resolveErr;
         finishElapsed();
         return result;
     }
@@ -680,6 +778,9 @@ inline ExternalScriptRunResult runExternalScriptWithPipe(
         if (!extraArgsW.empty()) {
             psCmd += L" " + extraArgsW;
         }
+        // Windows PowerShell 5.1 在 -Command 中执行 "& 'script.ps1'" 后默认不透传脚本内的 exit N 退出码，
+        // 显式透传 $LASTEXITCODE 并在未设置退出码但 $? 为假时返回 1
+        psCmd += L"; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }";
         cmdLine = L"\"" + exePathW + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" +
                   psCmd + L"\"";
     } else if (interpId == "python") {

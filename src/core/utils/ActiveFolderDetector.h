@@ -84,6 +84,17 @@ TOOLS3000CORE_API std::string normalizeFolderScopePath(std::wstring_view rawPath
 /// 从第三方文件管理器地址栏/标题文本中提取目录路径（供核心探测器与单元测试复用）
 TOOLS3000CORE_API std::wstring extractDirectoryPathFromText(std::wstring_view rawText);
 
+/// 从文件管理器窗口标题提取去除应用品牌名后的末级目录名提示（支持 Directory Opus / RustyFiles 等）
+TOOLS3000CORE_API std::wstring extractFolderHintFromManagerTitleW(
+    std::wstring_view rawTitle,
+    FileManagerKind kind);
+
+/// 纯函数：清洗并组装面包屑文本片段为最深真实存在目录（支持单行箭头串联、重复镜像节点容错、折叠前缀续接与标题消歧）
+TOOLS3000CORE_API std::wstring assembleBreadcrumbDirectoryPathW(
+    const std::vector<std::wstring>& rawTokens,
+    const std::function<bool(std::wstring_view)>& existsFn,
+    std::wstring_view titleFolderHint = L"");
+
 /// 极速判断给定顶层窗口是否属于受支持的文件管理器（原生资源管理器或主流第三方管理器）
 TOOLS3000CORE_API bool isSupportedFileManagerWindow(HWND hwnd) noexcept;
 

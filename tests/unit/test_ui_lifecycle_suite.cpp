@@ -479,6 +479,117 @@ TEST(WorkflowV2TypedStepsTest, JsonRoundTripPersistenceAndCapabilitiesCatalog) {
     }
 }
 
+TEST(WorkflowV2TypedStepsTest, Issue404PreciseFailureToastAndSuperPanelBuiltinsIpcContract) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ConfigManager;
+    using tools3000::core::MessageBridge;
+    using tools3000::core::TextTransformResult;
+    using tools3000::ui::InPlaceTextReplacer;
+    using tools3000::ui::NativeSuperPanelHost;
+
+    // 1. 告别误报「静默翻译失败」：外部脚本与 Lua 失败必须优先展示真实错误/stderr/退出码
+    {
+        TextTransformResult scriptErr;
+        scriptErr.success = false;
+        scriptErr.error = "external_script_failed: SyntaxError: unexpected token";
+        scriptErr.stderrOutput = "SyntaxError: unexpected token at line 3";
+        scriptErr.exitCode = 2;
+        scriptErr.failedStep = "external_script";
+
+        const std::wstring zhToast = InPlaceTextReplacer::formatTransformFailureToastW(scriptErr, false, true);
+        EXPECT_NE(zhToast.find(L"外部脚本执行失败"), std::wstring::npos);
+        EXPECT_NE(zhToast.find(L"SyntaxError"), std::wstring::npos);
+        EXPECT_NE(zhToast.find(L"exit 2"), std::wstring::npos);
+        EXPECT_EQ(zhToast.find(L"静默翻译失败"), std::wstring::npos);
+
+        const std::wstring enToast = InPlaceTextReplacer::formatTransformFailureToastW(scriptErr, false, false);
+        EXPECT_NE(enToast.find(L"External script failed"), std::wstring::npos);
+        EXPECT_NE(enToast.find(L"SyntaxError"), std::wstring::npos);
+    }
+
+    {
+        TextTransformResult badPathErr;
+        badPathErr.success = false;
+        badPathErr.error = "invalid_interpreter_path";
+        badPathErr.failedStep = "external_script";
+        const std::wstring msg = InPlaceTextReplacer::formatTransformFailureToastW(badPathErr, false, true);
+        EXPECT_NE(msg.find(L"自定义解释器路径无效"), std::wstring::npos);
+        EXPECT_EQ(msg.find(L"静默翻译失败"), std::wstring::npos);
+    }
+
+    {
+        TextTransformResult luaErr;
+        luaErr.success = false;
+        luaErr.error = "lua_runtime_error: attempt to index nil";
+        luaErr.failedStep = "lua_inline";
+        const std::wstring msg = InPlaceTextReplacer::formatTransformFailureToastW(luaErr, false, true);
+        EXPECT_NE(msg.find(L"Lua 脚本执行失败"), std::wstring::npos);
+        EXPECT_NE(msg.find(L"attempt to index nil"), std::wstring::npos);
+    }
+
+    // 仅在纯翻译场景且错误详情为空时才回退通用翻译失败提示
+    {
+        TextTransformResult emptyErr;
+        emptyErr.success = false;
+        const std::wstring trFallback = InPlaceTextReplacer::formatTransformFailureToastW(emptyErr, true, true);
+        EXPECT_FALSE(trFallback.empty());
+        const std::wstring wfFallback = InPlaceTextReplacer::formatTransformFailureToastW(emptyErr, false, true);
+        EXPECT_NE(wfFallback, trFallback);
+    }
+
+    // 2. NativeSuperPanelHost 注册的 workflow.dryRun 与 workflow.setSuperPanelBuiltins IPC 端到端契约
+    {
+        auto& cfg = ConfigManager::instance();
+        const auto prevCfgPath = cfg.configFilePath();
+        std::error_code ec;
+        const auto cfgTmpDir = std::filesystem::temp_directory_path(ec) /
+                               (L"t3k_issue404_sp_ipc_" + std::to_wstring(GetCurrentProcessId()));
+        std::filesystem::remove_all(cfgTmpDir, ec);
+        std::filesystem::create_directories(cfgTmpDir, ec);
+        ASSERT_TRUE(cfg.initialize(cfgTmpDir));
+        struct ScopedCleanup {
+            std::filesystem::path prevPath;
+            std::filesystem::path tmpDir;
+            ~ScopedCleanup() {
+                NativeSuperPanelHost::instance().destroy();
+                if (!prevPath.empty()) {
+                    (void)ConfigManager::instance().initialize(prevPath.parent_path());
+                } else {
+                    ConfigManager::instance().shutdown();
+                }
+                std::error_code rmEc;
+                std::filesystem::remove_all(tmpDir, rmEc);
+            }
+        } cleanup{prevCfgPath, cfgTmpDir};
+
+        NativeSuperPanelHost::instance().initialize();
+        auto& bridge = MessageBridge::instance();
+        ASSERT_TRUE(bridge.hasHandler("workflow.dryRun"));
+        ASSERT_TRUE(bridge.hasHandler("workflow.setSuperPanelBuiltins"));
+
+        const auto setResp = bridge.invokeHandler(
+            "workflow.setSuperPanelBuiltins",
+            nlohmann::json{{"hiddenBuiltinIds", {"sp.tool.todo", "sp.ctx.quick_translate"}}});
+        ASSERT_TRUE(setResp.value("success", false));
+        ASSERT_TRUE(setResp.contains("hiddenBuiltinIds") && setResp["hiddenBuiltinIds"].is_array());
+        EXPECT_EQ(setResp["hiddenBuiltinIds"].size(), 2u);
+        ASSERT_TRUE(setResp.contains("superPanelBuiltins") && setResp["superPanelBuiltins"].is_array());
+
+        const auto dryResp = bridge.invokeHandler(
+            "workflow.dryRun",
+            nlohmann::json{
+                {"steps", {"trim_text", "to_snake_case"}},
+                {"sampleInput", "  SuperPanelBuiltinTest  "},
+            });
+        ASSERT_TRUE(dryResp.value("success", false));
+        EXPECT_EQ(dryResp.value("output", ""), "super_panel_builtin_test");
+        EXPECT_EQ(dryResp.value("exitCode", -1), 0);
+        EXPECT_EQ(dryResp.value("failedStep", "x"), "");
+        EXPECT_TRUE(dryResp.contains("stderr"));
+        EXPECT_TRUE(dryResp.contains("elapsedMs"));
+    }
+}
+
 TEST(RegionDragTriggerMachineTest, ParseMouseDragTriggerCoversAllValidAndRejectsInvalid) {
     using tools3000::ui::MouseDragButton;
     using tools3000::ui::ParsedMouseDragTrigger;
@@ -634,4 +745,58 @@ TEST(RegionDragTriggerMachineTest, DeadzonePassthroughDragActivationEscCancelAnd
         EXPECT_FALSE(hook.injectRawEventForTesting(HC_ACTION, WM_RBUTTONDOWN, ev));
         EXPECT_EQ(hits, 1);
     }
+}
+
+TEST(ResilienceHungWindowAntiBlockingTest, UiReplacerAndSuperPanelNeverBlockOnHungTargetWindow) {
+    HANDLE readyEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE releaseEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ASSERT_NE(readyEv, nullptr);
+    ASSERT_NE(releaseEv, nullptr);
+
+    std::atomic<HWND> hungHwnd{nullptr};
+    std::thread hungThread([&]() {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"Tools3000ResilienceHungUiStubClass";
+        RegisterClassExW(&wc);
+
+        HWND h = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            wc.lpszClassName,
+            L"Hung UI Target Stub",
+            WS_OVERLAPPEDWINDOW,
+            -30000, -30000, 320, 200,
+            nullptr, nullptr, wc.hInstance, nullptr);
+        hungHwnd.store(h, std::memory_order_release);
+        SetEvent(readyEv);
+        WaitForSingleObject(releaseEv, 10000);
+        if (h && IsWindow(h)) {
+            DestroyWindow(h);
+        }
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    });
+
+    ASSERT_EQ(WaitForSingleObject(readyEv, 3000), WAIT_OBJECT_0);
+    HWND target = hungHwnd.load(std::memory_order_acquire);
+    ASSERT_NE(target, nullptr);
+
+    const auto start = std::chrono::steady_clock::now();
+    bool confirmedRo = false;
+    (void)tools3000::ui::InPlaceTextReplacer::probeFocusedControlEditable(nullptr, &confirmedRo);
+    const auto snap = tools3000::ui::NativeSuperPanelHost::captureContextSnapshot(
+        POINT{100, 100}, target, false);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+
+    SetEvent(releaseEv);
+    hungThread.join();
+    CloseHandle(readyEv);
+    CloseHandle(releaseEv);
+
+    EXPECT_FALSE(snap.foregroundProcess.empty());
+    EXPECT_LT(elapsedMs, 800)
+        << "UI/SuperPanel context probes must never stall on a real hung Win32 window (elapsed="
+        << elapsedMs << "ms)";
 }

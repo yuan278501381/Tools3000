@@ -19,6 +19,7 @@
 #include "capture/CaptureToolbarConfig.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureDetectionMotion.h"
+#include "capture/ElementHierarchyPolicy.h"
 #include "capture/CaptureSelectionGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureColorFormatter.h"
@@ -637,6 +638,12 @@ void CaptureInput::updateHoverCursor(POINT point) {
                 cur = LoadCursor(nullptr, IDC_HAND);
             }
         }
+        if (!cur && (int)st == (int)OverlayState::Selecting && m_state->mode == OverlayMode::Screenshot && !m_state->dragging) {
+            const auto guideHit = hitTestFirstRunGuide(m_state->firstRunGuide, static_cast<float>(point.x), static_cast<float>(point.y));
+            if (guideHit != FirstRunGuideHit::None) {
+                cur = LoadCursor(nullptr, guideHit == FirstRunGuideHit::PanelBody ? IDC_ARROW : IDC_HAND);
+            }
+        }
         if (!cur && (int)st == (int)OverlayState::Selecting) {
             cur = getBeautifulCrosshairCursor(effDpi);
         } else if (!cur && (int)st == (int)OverlayState::Idle) {
@@ -1183,6 +1190,11 @@ void CaptureInput::stepDetectedWindowHierarchy(HWND hwnd, int delta) {
         m_state->detectedWindowHierarchyIndex = std::max(prevIdx - 1, 0);
     }
     if (m_state->detectedWindowHierarchyIndex != prevIdx) {
+        m_state->detectedWindowHierarchyUserLocked = true;
+        m_state->detectedWindowHierarchyLockAnchorScreenPt = {
+            m_state->currentCursor.x + GetSystemMetrics(SM_XVIRTUALSCREEN),
+            m_state->currentCursor.y + GetSystemMetrics(SM_YVIRTUALSCREEN)
+        };
         const RECT targetRc = m_state->detectedWindowHierarchy[m_state->detectedWindowHierarchyIndex];
         m_state->detectedWindow = targetRc;
         if (m_state->detectedWindowHierarchyIndex >= 0 &&
@@ -1314,11 +1326,20 @@ bool CaptureInput::isTextInputActive() const noexcept {
 
 void CaptureInput::syncImeState(HWND hwnd, bool force) noexcept {
     HWND target = hwnd ? hwnd : m_hwnd;
-    m_imeGuard.sync(target, isTextInputActive(), force);
+    const bool active = isTextInputActive();
+    m_imeGuard.sync(target, active, force);
+    if (m_textEditingChangedCb && (force || active != m_lastNotifiedTextEditing)) {
+        m_lastNotifiedTextEditing = active;
+        m_textEditingChangedCb(active);
+    }
 }
 
 void CaptureInput::resetImeState() noexcept {
     m_imeGuard.reset();
+    if (m_textEditingChangedCb && m_lastNotifiedTextEditing) {
+        m_lastNotifiedTextEditing = false;
+        m_textEditingChangedCb(false);
+    }
 }
 
 void CaptureInput::syncImeCompositionWindow(HWND hwnd) const {
@@ -2514,7 +2535,7 @@ void CaptureInput::beginDetectionSession(
     m_lastDetectScreenPt = {INT_MIN, INT_MIN};
     m_hasAsyncRefinedActive = false;
     m_awaitingCrossWindowFirstAsync = false;
-    m_lastHierarchyAnimQpc = 0;
+    m_lastHierarchyAnimQpc = 0; m_lastHoverProbeMs = 0.0;
     m_elementDetector.beginSession(m_hwnd, originX, originY, width, height, frozenScreen);
 }
 
@@ -2525,45 +2546,32 @@ void CaptureInput::endDetectionSession() {
     m_lastDetectScreenPt = {INT_MIN, INT_MIN};
     m_hasAsyncRefinedActive = false;
     m_awaitingCrossWindowFirstAsync = false;
-    m_lastHierarchyAnimQpc = 0;
+    m_lastHierarchyAnimQpc = 0; m_lastHoverProbeMs = 0.0;
     m_elementDetector.endSession();
 }
 
 void CaptureInput::cancelPendingCoarseDetection(HWND hwnd) noexcept {
-    if (m_hasPendingCoarseCandidates) {
-        m_pendingCoarseCandidates.clear();
-        m_hasPendingCoarseCandidates = false;
-    }
+    if (m_hasPendingCoarseCandidates) { m_pendingCoarseCandidates.clear(); m_hasPendingCoarseCandidates = false; }
     HWND targetHwnd = hwnd ? hwnd : m_hwnd;
-    if (targetHwnd && IsWindow(targetHwnd)) {
-        KillTimer(targetHwnd, COARSE_DETECT_DEFER_TIMER_ID);
-    }
+    if (targetHwnd && IsWindow(targetHwnd)) KillTimer(targetHwnd, COARSE_DETECT_DEFER_TIMER_ID);
 }
 
 void CaptureInput::cancelPendingExpansionDwell(HWND hwnd) noexcept {
-    if (m_hasPendingExpansionCandidates) {
-        m_pendingExpansionCandidates.clear();
-        m_hasPendingExpansionCandidates = false;
-    }
+    if (m_hasPendingExpansionCandidates) { m_pendingExpansionCandidates.clear(); m_hasPendingExpansionCandidates = false; }
     m_expansionDwellStartMs = 0.0;
     HWND targetHwnd = hwnd ? hwnd : m_hwnd;
-    if (targetHwnd && IsWindow(targetHwnd)) {
-        KillTimer(targetHwnd, DETECT_EXPANSION_DWELL_TIMER_ID);
-    }
+    if (targetHwnd && IsWindow(targetHwnd)) KillTimer(targetHwnd, DETECT_EXPANSION_DWELL_TIMER_ID);
 }
 
 void CaptureInput::cancelPendingFastSweepProbe(HWND hwnd) noexcept {
     m_hasPendingFastSweepProbe = false;
     HWND targetHwnd = hwnd ? hwnd : m_hwnd;
-    if (targetHwnd && IsWindow(targetHwnd)) {
-        KillTimer(targetHwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID);
-    }
+    if (targetHwnd && IsWindow(targetHwnd)) KillTimer(targetHwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID);
 }
 
 void CaptureInput::cancelAllDetectionStabilizers(HWND hwnd) noexcept {
-    cancelPendingCoarseDetection(hwnd);
-    cancelPendingExpansionDwell(hwnd);
-    cancelPendingFastSweepProbe(hwnd);
+    cancelPendingCoarseDetection(hwnd); cancelPendingExpansionDwell(hwnd);
+    cancelPendingFastSweepProbe(hwnd); cancelPendingHoverDebounce(hwnd);
 }
 
 void CaptureInput::scheduleDeferredExpansion(
@@ -2590,7 +2598,7 @@ void CaptureInput::handleExpansionDwellTimer(HWND hwnd) {
     if (!m_hasPendingExpansionCandidates || !m_state ||
         m_state->state.load() != OverlayState::Selecting ||
         m_state->dragging || !m_state->options.autoDetectWindow ||
-        m_state->detectedWindowHierarchyIndex > 0) {
+        m_state->detectedWindowHierarchyUserLocked) {
         cancelPendingExpansionDwell(hwnd);
         return;
     }
@@ -2629,7 +2637,7 @@ void CaptureInput::handleFastSweepSettleTimer(HWND hwnd) {
     if (!m_hasPendingFastSweepProbe || !m_state ||
         m_state->state.load() != OverlayState::Selecting ||
         m_state->dragging || !m_state->options.autoDetectWindow ||
-        m_state->detectedWindowHierarchyIndex > 0) {
+        m_state->detectedWindowHierarchyUserLocked) {
         m_hasPendingFastSweepProbe = false;
         return;
     }
@@ -2696,7 +2704,7 @@ void CaptureInput::handleCoarseDetectDeferTimer(HWND hwnd) {
     if (!m_hasPendingCoarseCandidates || !m_state ||
         m_state->state.load() != OverlayState::Selecting ||
         m_state->dragging || !m_state->options.autoDetectWindow ||
-        m_state->detectedWindowHierarchyIndex > 0) {
+        m_state->detectedWindowHierarchyUserLocked) {
         m_pendingCoarseCandidates.clear();
         m_hasPendingCoarseCandidates = false;
         return;
@@ -2714,34 +2722,31 @@ void CaptureInput::applyDetectedCandidates(
     const RECT prevRect = m_state->detectedWindow;
     const bool hadPrev = (prevRect.right > prevRect.left && prevRect.bottom > prevRect.top);
 
-    m_state->detectedWindowHierarchy.clear();
-    m_state->detectedWindowHierarchyDescriptions.clear();
-    m_state->detectedWindowHierarchyRadii.clear();
+    m_state->detectedWindowHierarchy.clear(); m_state->detectedWindowHierarchyDescriptions.clear(); m_state->detectedWindowHierarchyRadii.clear();
+    m_state->detectedWindowCandidates = candidates;
     m_state->detectedWindowHierarchy.reserve(candidates.size());
     m_state->detectedWindowHierarchyDescriptions.reserve(candidates.size());
     m_state->detectedWindowHierarchyRadii.reserve(candidates.size());
-
     for (const auto& cand : candidates) {
         m_state->detectedWindowHierarchy.push_back(cand.rect);
         m_state->detectedWindowHierarchyDescriptions.push_back(cand.description);
         m_state->detectedWindowHierarchyRadii.push_back(cand.cornerRadius);
     }
-
-    m_state->detectedWindowHierarchyIndex = 0;
+    const int defaultIdx = resolveDefaultHierarchyIndex(
+        candidates, parseElementDetectGranularity(m_state->options.elementDetectGranularity), m_state->dpiScale);
+    m_state->detectedWindowHierarchyIndex = defaultIdx;
+    m_state->detectedWindowHierarchyUserLocked = false;
+    m_state->detectedWindowHierarchyLockAnchorScreenPt = {INT_MIN, INT_MIN};
     if (m_state->detectedWindowHierarchy.empty()) {
-        m_state->detectedWindow = {};
-        m_state->detectedWindowCornerRadius = 0.0f;
-        m_state->animDetectedWindowRect = {};
-        m_state->targetDetectedWindowRect = {};
-        m_state->animVelocity = D2D1::RectF(0, 0, 0, 0);
-        m_state->isHierarchyAnimating = false;
-        m_lastHierarchyAnimQpc = 0;
+        m_state->detectedWindow = {}; m_state->detectedWindowCornerRadius = 0.0f;
+        m_state->animDetectedWindowRect = {}; m_state->targetDetectedWindowRect = {};
+        m_state->animVelocity = D2D1::RectF(0, 0, 0, 0); m_state->isHierarchyAnimating = false; m_lastHierarchyAnimQpc = 0;
         return;
     }
 
-    const RECT nextRect = m_state->detectedWindowHierarchy.front();
+    const RECT nextRect = m_state->detectedWindowHierarchy[defaultIdx];
     m_state->detectedWindow = nextRect;
-    m_state->detectedWindowCornerRadius = m_state->detectedWindowHierarchyRadii.front();
+    m_state->detectedWindowCornerRadius = m_state->detectedWindowHierarchyRadii[defaultIdx];
 
     const D2D1_RECT_F targetF = D2D1::RectF(
         static_cast<float>(nextRect.left),
@@ -2859,7 +2864,7 @@ void CaptureInput::handleAsyncElementRefined(HWND hwnd) {
         return;
     }
     // 若用户已通过滚轮或 Tab 手动锁定至高层级，则不打断用户当前层级选择
-    if (m_state->detectedWindowHierarchyIndex > 0) {
+    if (m_state->detectedWindowHierarchyUserLocked) {
         return;
     }
     AsyncRefinedHierarchyResult result{};
@@ -2948,10 +2953,8 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 cancelPendingExpansionDwell(hwnd);
                 return 0;
             }
-            if (wParam == DETECT_FAST_SWEEP_SETTLE_TIMER_ID) {
-                cancelPendingFastSweepProbe(hwnd);
-                return 0;
-            }
+            if (wParam == DETECT_FAST_SWEEP_SETTLE_TIMER_ID) { cancelPendingFastSweepProbe(hwnd); return 0; }
+            if (wParam == DETECT_HOVER_DEBOUNCE_TIMER_ID) { cancelPendingHoverDebounce(hwnd); return 0; }
         }
         switch (msg) {
             case WM_SETCURSOR:

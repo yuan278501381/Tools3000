@@ -39,6 +39,9 @@ public:
     bool isTextInputActive() const noexcept;
     void syncImeState(HWND hwnd, bool force = false) noexcept;
     void resetImeState() noexcept;
+    bool insertTextIntoActiveTextEditor(HWND hwnd, const std::wstring& rawText);
+    void setTextEditingStateChangedCallback(std::function<void(bool)> cb) { m_textEditingChangedCb = std::move(cb); }
+    void reapplyDetectionGranularity(HWND hwnd);
     static void ensureCursorVisible();
     static HCURSOR getBeautifulCrosshairCursor(float dpiScale = 1.0f);
     static HCURSOR getCornerRadiusLiveCursor(int cornerIndex = 0, float dpiScale = 1.0f, bool isDragging = false);
@@ -102,6 +105,7 @@ private:
     void cancelPendingCoarseDetection(HWND hwnd) noexcept;
     void cancelPendingExpansionDwell(HWND hwnd) noexcept;
     void cancelPendingFastSweepProbe(HWND hwnd) noexcept;
+    void cancelPendingHoverDebounce(HWND hwnd) noexcept;
     void cancelAllDetectionStabilizers(HWND hwnd) noexcept;
     void scheduleDeferredExpansion(HWND hwnd, const std::vector<DetectedElementCandidate>& candidates,
                                    UINT dwellDelayMs = kExpansionDwellMs);
@@ -109,6 +113,7 @@ private:
     void handleCoarseDetectDeferTimer(HWND hwnd);
     void handleExpansionDwellTimer(HWND hwnd);
     void handleFastSweepSettleTimer(HWND hwnd);
+    void handleHoverDebounceTimer(HWND hwnd);
     static double steadyClockNowMs() noexcept;
     void triggerHoverExpandableButton(const ToolbarButton& btn, bool openedByHover);
     void updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isAnyDragActive);
@@ -147,9 +152,14 @@ private:
     CursorVelocityTracker m_cursorVelocity{};
     bool m_hasPendingFastSweepProbe = false;
     POINT m_pendingFastSweepScreenPt{0, 0};
+    bool m_hasPendingHoverDebounce = false;
+    POINT m_pendingHoverDebounceScreenPt{0, 0};
+    double m_lastHoverProbeMs = 0.0;
     int64_t m_lastHierarchyAnimQpc = 0;
-    
+
     tools3000::core::WindowImeGuard m_imeGuard;
+    std::function<void(bool)> m_textEditingChangedCb;
+    bool m_lastNotifiedTextEditing = false;
     bool m_lastTextCaretVisible = true;
     uint32_t m_lastEditedElementId = 0;
 };

@@ -9,6 +9,127 @@ use crate::core::constants::{
 };
 use crate::core::json::JsonValue;
 
+/// 零 panic `f32` 有限值钳制（单一事实源）：
+/// - 处理 `NaN` / `±INFINITY`：`-∞` 与 `NaN` 收敛到安全下界，`+∞` 收敛到安全上界；
+/// - 处理上下界反转（`hi < lo`）或非有限边界：自动收敛到安全下界，永不触发 Rust `clamp` panic。
+#[inline]
+pub fn clamp_finite_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    let safe_lo = if lo.is_finite() {
+        lo
+    } else if hi.is_finite() {
+        hi
+    } else {
+        0.0
+    };
+    let safe_hi = if hi.is_finite() && hi >= safe_lo {
+        hi
+    } else {
+        safe_lo
+    };
+    if !v.is_finite() {
+        return if v.is_infinite() && v.is_sign_positive() {
+            safe_hi
+        } else {
+            safe_lo
+        };
+    }
+    if v < safe_lo {
+        safe_lo
+    } else if v > safe_hi {
+        safe_hi
+    } else {
+        v
+    }
+}
+
+/// 零 panic `f64` 有限值钳制（单一事实源）：
+/// - 处理 `NaN` / `±INFINITY` 与 `hi < lo` 上下界反转，输出恒为有限值且永不 panic。
+#[inline]
+pub fn clamp_finite_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    let safe_lo = if lo.is_finite() {
+        lo
+    } else if hi.is_finite() {
+        hi
+    } else {
+        0.0
+    };
+    let safe_hi = if hi.is_finite() && hi >= safe_lo {
+        hi
+    } else {
+        safe_lo
+    };
+    if !v.is_finite() {
+        return if v.is_infinite() && v.is_sign_positive() {
+            safe_hi
+        } else {
+            safe_lo
+        };
+    }
+    if v < safe_lo {
+        safe_lo
+    } else if v > safe_hi {
+        safe_hi
+    } else {
+        v
+    }
+}
+
+/// 零 panic `i32` 安全钳制（单一事实源）：当 `hi < lo` 时自动收敛到 `lo`，永不触发 `min > max` panic。
+#[inline]
+pub const fn clamp_i32_safe(v: i32, lo: i32, hi: i32) -> i32 {
+    if hi < lo {
+        return lo;
+    }
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+/// 将单个轴上的归一化起点与尺寸收敛至数学闭合不变量区间：
+/// - `0.0 <= origin <= 1.0 - min_sz`
+/// - `min_sz <= span <= 1.0 - origin`
+/// - `origin + span <= 1.0`
+/// 同时防御 IEEE 754 `f32` 1-ULP 舍入（例如 `min_sz = 0.03` 时 `1.0 - (1.0 - 0.03) < 0.03`）。
+#[inline]
+fn normalize_axis_span_f32(raw_origin: f32, raw_span: f32, min_sz: f32) -> (f32, f32) {
+    let max_origin = clamp_finite_f32(1.0 - min_sz, 0.0, 1.0);
+    let mut origin = clamp_finite_f32(raw_origin, 0.0, max_origin);
+    if 1.0 - origin < min_sz && origin > 0.0 {
+        origin = f32::from_bits(origin.to_bits().saturating_sub(1)).max(0.0);
+    }
+    let max_span = clamp_finite_f32(1.0 - origin, 0.0, 1.0);
+    let eff_min = min_sz.min(max_span);
+    let span = clamp_finite_f32(raw_span, eff_min, max_span);
+    (origin, span)
+}
+
+/// 纯函数：计算窗口矩形 `wr` 相对显示器工作区 `work` 的归一化投影 `(nx, ny, nw, nh)`。
+///
+/// 数学不变量（对任意合法/退化/溢出/负坐标输入均 100% 成立且零 panic）：
+/// - `0.0 <= nx <= 1.0 - clamped_min`、`0.0 <= ny <= 1.0 - clamped_min`
+/// - `clamped_min <= nw <= 1.0 - nx`、`clamped_min <= nh <= 1.0 - ny`
+/// - `nx + nw <= 1.0`、`ny + nh <= 1.0`
+pub fn compute_normalized_window_rect(wr: RectI, work: RectI, min_size: f32) -> (f32, f32, f32, f32) {
+    let min_sz = clamp_finite_f32(min_size, 0.0, 1.0);
+    if !work.is_valid() {
+        return (0.0, 0.0, 1.0, 1.0);
+    }
+    let ww = (work.right as i64 - work.left as i64).max(1) as f64;
+    let wh = (work.bottom as i64 - work.top as i64).max(1) as f64;
+    let raw_x = ((wr.left as i64 - work.left as i64) as f64 / ww) as f32;
+    let raw_y = ((wr.top as i64 - work.top as i64) as f64 / wh) as f32;
+    let raw_w = ((wr.right as i64 - wr.left as i64).max(0) as f64 / ww) as f32;
+    let raw_h = ((wr.bottom as i64 - wr.top as i64).max(0) as f64 / wh) as f32;
+
+    let (nx, nw) = normalize_axis_span_f32(raw_x, raw_w, min_sz);
+    let (ny, nh) = normalize_axis_span_f32(raw_y, raw_h, min_sz);
+    (nx, ny, nw, nh)
+}
+
 /// 物理像素矩形（左闭右开，与 Win32 RECT 完全一致）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RectI {
@@ -231,10 +352,12 @@ pub fn resolve_canvas_zones(
 
     let mut out = Vec::with_capacity(zones.len());
     for (seq, z) in zones.iter().enumerate() {
-        let nx = z.x.clamp(0.0, 1.0);
-        let ny = z.y.clamp(0.0, 1.0);
-        let nw = z.width.clamp(0.01, 1.0 - nx);
-        let nh = z.height.clamp(0.01, 1.0 - ny);
+        let nx = clamp_finite_f64(z.x, 0.0, 0.99);
+        let ny = clamp_finite_f64(z.y, 0.0, 0.99);
+        let max_w = clamp_finite_f64(1.0 - nx, 0.01, 1.0);
+        let max_h = clamp_finite_f64(1.0 - ny, 0.01, 1.0);
+        let nw = clamp_finite_f64(z.width, 0.01, max_w);
+        let nh = clamp_finite_f64(z.height, 0.01, max_h);
 
         let raw_left = work_area.left + (nx * w).round() as i32;
         let raw_top = work_area.top + (ny * h).round() as i32;
@@ -321,8 +444,8 @@ pub fn hit_test_zones(
     // 若光标正好落在 gap 缝隙内，但 allow_multi_span 关闭，回退至中心距离最近的分区
     let mut best: Option<(i64, usize)> = None;
     for z in zones {
-        let clamped_x = cursor_x.clamp(z.rect.left, z.rect.right);
-        let clamped_y = cursor_y.clamp(z.rect.top, z.rect.bottom);
+        let clamped_x = clamp_i32_safe(cursor_x, z.rect.left, z.rect.right);
+        let clamped_y = clamp_i32_safe(cursor_y, z.rect.top, z.rect.bottom);
         let dx = (cursor_x - clamped_x) as i64;
         let dy = (cursor_y - clamped_y) as i64;
         let dist2 = dx * dx + dy * dy;
@@ -376,23 +499,29 @@ pub fn transform_rect_between_monitors(
         let rel_w = (src_window.width() as f64) / (src_work.width() as f64);
         let rel_h = (src_window.height() as f64) / (src_work.height() as f64);
         (
-            ((rel_w * dst_work.width() as f64).round() as i32)
-                .clamp(160.min(dst_work.width()), dst_work.width()),
-            ((rel_h * dst_work.height() as f64).round() as i32)
-                .clamp(100.min(dst_work.height()), dst_work.height()),
+            clamp_i32_safe(
+                (rel_w * dst_work.width() as f64).round() as i32,
+                160.min(dst_work.width()),
+                dst_work.width(),
+            ),
+            clamp_i32_safe(
+                (rel_h * dst_work.height() as f64).round() as i32,
+                100.min(dst_work.height()),
+                dst_work.height(),
+            ),
         )
     } else {
         (
-            src_window.width().clamp(160.min(dst_work.width()), dst_work.width()),
-            src_window.height().clamp(100.min(dst_work.height()), dst_work.height()),
+            clamp_i32_safe(src_window.width(), 160.min(dst_work.width()), dst_work.width()),
+            clamp_i32_safe(src_window.height(), 100.min(dst_work.height()), dst_work.height()),
         )
     };
 
     let raw_left = dst_work.left + (rel_x * dst_work.width() as f64).round() as i32;
     let raw_top = dst_work.top + (rel_y * dst_work.height() as f64).round() as i32;
 
-    let clamped_left = raw_left.clamp(dst_work.left, (dst_work.right - new_w).max(dst_work.left));
-    let clamped_top = raw_top.clamp(dst_work.top, (dst_work.bottom - new_h).max(dst_work.top));
+    let clamped_left = clamp_i32_safe(raw_left, dst_work.left, (dst_work.right - new_w).max(dst_work.left));
+    let clamped_top = clamp_i32_safe(raw_top, dst_work.top, (dst_work.bottom - new_h).max(dst_work.top));
 
     RectI::from_xywh(clamped_left, clamped_top, new_w, new_h)
 }
@@ -431,8 +560,8 @@ pub fn rescue_rect_into_work_area(win_rect: RectI, target_work: RectI) -> RectI 
     if !target_work.is_valid() {
         return win_rect;
     }
-    let w = win_rect.width().clamp(240.min(target_work.width()), target_work.width());
-    let h = win_rect.height().clamp(160.min(target_work.height()), target_work.height());
+    let w = clamp_i32_safe(win_rect.width(), 240.min(target_work.width()), target_work.width());
+    let h = clamp_i32_safe(win_rect.height(), 160.min(target_work.height()), target_work.height());
     let left = target_work.left + (target_work.width() - w) / 2;
     let top = target_work.top + (target_work.height() - h) / 2;
     RectI::from_xywh(left, top, w, h)
@@ -468,8 +597,8 @@ pub fn resolve_focus_zones(work_area: RectI, count: usize, gap: i32) -> Vec<Reso
 
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let x = (origin_x + (i as i32) * max_step_x).clamp(work_area.left, work_area.right - 1);
-        let y = (origin_y + (i as i32) * max_step_y).clamp(work_area.top, work_area.bottom - 1);
+        let x = clamp_i32_safe(origin_x + (i as i32) * max_step_x, work_area.left, work_area.right - 1);
+        let y = clamp_i32_safe(origin_y + (i as i32) * max_step_y, work_area.top, work_area.bottom - 1);
         let r = RectI::new(
             x,
             y,
@@ -740,5 +869,130 @@ mod tests {
             merged_01.bottom - 2,
         );
         assert_eq!(detect_strict_snapped_zone_indices(tight_multi, &zones), vec![0, 1]);
+    }
+
+    #[test]
+    fn safe_clamp_helpers_never_panic_on_inverted_bounds_or_non_finite_values() {
+        // 1. f32: 正常区间、反转区间 (min > max)、NaN、±INF
+        assert_eq!(clamp_finite_f32(0.5, 0.0, 1.0), 0.5);
+        assert_eq!(clamp_finite_f32(-1.0, 0.0, 1.0), 0.0);
+        assert_eq!(clamp_finite_f32(2.0, 0.0, 1.0), 1.0);
+        assert_eq!(clamp_finite_f32(0.5, 0.10, 0.08), 0.10);
+        assert_eq!(clamp_finite_f32(f32::NAN, 0.10, 0.90), 0.10);
+        assert_eq!(clamp_finite_f32(f32::INFINITY, 0.10, 0.90), 0.90);
+        assert_eq!(clamp_finite_f32(f32::NEG_INFINITY, 0.10, 0.90), 0.10);
+        assert_eq!(clamp_finite_f32(0.5, f32::NAN, 0.8), 0.8);
+        assert_eq!(clamp_finite_f32(0.5, 0.2, f32::NAN), 0.2);
+        assert_eq!(clamp_finite_f32(f32::NAN, f32::NAN, f32::INFINITY), 0.0);
+
+        // 2. f64: 正常区间、反转区间、NaN、±INF
+        assert_eq!(clamp_finite_f64(0.5, 0.0, 1.0), 0.5);
+        assert_eq!(clamp_finite_f64(0.5, 0.01, 0.0), 0.01);
+        assert_eq!(clamp_finite_f64(f64::NAN, 0.01, 0.99), 0.01);
+        assert_eq!(clamp_finite_f64(f64::INFINITY, 0.01, 0.99), 0.99);
+        assert_eq!(clamp_finite_f64(f64::NEG_INFINITY, 0.01, 0.99), 0.01);
+        assert_eq!(clamp_finite_f64(0.5, f64::NAN, f64::NAN), 0.0);
+
+        // 3. i32: 正常区间、反转区间与极值
+        assert_eq!(clamp_i32_safe(50, 10, 100), 50);
+        assert_eq!(clamp_i32_safe(5, 10, 100), 10);
+        assert_eq!(clamp_i32_safe(150, 10, 100), 100);
+        assert_eq!(clamp_i32_safe(50, 100, 10), 100);
+        assert_eq!(clamp_i32_safe(i32::MIN, 0, -5), 0);
+    }
+
+    #[test]
+    fn compute_normalized_window_rect_holds_invariants_across_extreme_cases() {
+        let primary = RectI::new(0, 0, 2560, 1400);
+
+        // 1. 复现 #430：窗口位于右侧副屏坐标 (left=2600 > 主屏宽 2560)，即使错配到主屏也绝不 panic
+        let overflow_right = RectI::from_xywh(2600, 100, 1200, 800);
+        let (nx, ny, nw, nh) = compute_normalized_window_rect(overflow_right, primary, 0.10);
+        assert!(nx.is_finite() && ny.is_finite() && nw.is_finite() && nh.is_finite());
+        assert!(nx >= 0.0 && nx <= 0.90 + 1e-6);
+        assert!(nw >= 0.10 - 1e-6 && nx + nw <= 1.0 + 1e-6);
+        assert!(ny >= 0.0 && nh >= 0.10 - 1e-6 && ny + nh <= 1.0 + 1e-6);
+
+        // 2. 左侧负坐标副屏正常窗口
+        let left_secondary = RectI::new(-1920, 0, 0, 1040);
+        let left_win = RectI::new(-1440, 260, -480, 780);
+        let (nx, ny, nw, nh) = compute_normalized_window_rect(left_win, left_secondary, 0.10);
+        assert!((nx - 0.25).abs() < 1e-4);
+        assert!((ny - 0.25).abs() < 1e-4);
+        assert!((nw - 0.50).abs() < 1e-4);
+        assert!((nh - 0.50).abs() < 1e-4);
+
+        // 3. 零宽高窗口与反向无效窗口矩形
+        let zero_win = RectI::new(500, 500, 500, 500);
+        let (nx, ny, nw, nh) = compute_normalized_window_rect(zero_win, primary, 0.10);
+        assert!(nw >= 0.10 && nh >= 0.10 && nx + nw <= 1.0 && ny + nh <= 1.0);
+        let inverted_win = RectI::new(800, 600, 200, 100);
+        let (nx, ny, nw, nh) = compute_normalized_window_rect(inverted_win, primary, 0.10);
+        assert!(nw >= 0.10 && nh >= 0.10 && nx + nw <= 1.0 && ny + nh <= 1.0);
+
+        // 4. 退化/零宽高工作区不除零不 panic
+        let zero_work = RectI::new(0, 0, 0, 0);
+        assert_eq!(compute_normalized_window_rect(overflow_right, zero_work, 0.10), (0.0, 0.0, 1.0, 1.0));
+
+        // 5. IEEE 754 1-ULP 敏感最小尺寸 (0.03) 与非有限 min_size (NaN / +INF / -1.0)
+        for ms in [0.03_f32, 0.08, 0.10, 0.99, 1.0, 2.5, -0.5, f32::NAN, f32::INFINITY] {
+            let (nx, ny, nw, nh) = compute_normalized_window_rect(overflow_right, primary, ms);
+            assert!(nx.is_finite() && ny.is_finite() && nw.is_finite() && nh.is_finite());
+            assert!(nx >= 0.0 && ny >= 0.0 && nw >= 0.0 && nh >= 0.0);
+            assert!(nx + nw <= 1.0 + 1e-6, "ms={ms}, nx={nx}, nw={nw}");
+            assert!(ny + nh <= 1.0 + 1e-6, "ms={ms}, ny={ny}, nh={nh}");
+        }
+    }
+
+    #[test]
+    fn resolve_canvas_zones_handles_edge_x_0999_and_nan_without_panic() {
+        let work = RectI::new(0, 0, 2560, 1440);
+        let zones = vec![
+            // 同源隐患：x = 0.999 / 1.0 时 1.0 - nx < 0.01，旧代码直接 panic
+            NormalizedZone { index: 0, x: 0.999, y: 0.999, width: 0.5, height: 0.5 },
+            NormalizedZone { index: 1, x: 1.0, y: 1.2, width: 0.2, height: 0.2 },
+            NormalizedZone { index: 2, x: f64::NAN, y: f64::INFINITY, width: f64::NAN, height: f64::NEG_INFINITY },
+        ];
+        let resolved = resolve_canvas_zones(work, &zones, 8);
+        assert_eq!(resolved.len(), 3);
+        for z in &resolved {
+            assert!(z.rect.is_valid());
+        }
+    }
+
+    #[test]
+    fn resilience_poison_pill_contract_never_panics_across_extreme_matrix() {
+        let poison_f32s = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1e9, -0.0, 0.0, 0.03, 0.5, 0.9999999, 1.0, 1e9];
+        for &v in &poison_f32s {
+            for &lo in &poison_f32s {
+                for &hi in &poison_f32s {
+                    let c = clamp_finite_f32(v, lo, hi);
+                    assert!(c.is_finite(), "clamp_finite_f32({v}, {lo}, {hi}) must stay finite");
+                }
+            }
+        }
+        let poison_rects = [
+            RectI::new(0, 0, 0, 0),
+            RectI::new(500, 500, 100, 100),
+            RectI::new(-32000, -32000, -31840, -31972),
+            RectI::new(i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2),
+            RectI::new(4000, 2000, 5000, 3000),
+        ];
+        let work_rects = [
+            RectI::new(0, 0, 0, 0),
+            RectI::new(100, 100, 50, 50),
+            RectI::new(0, 0, 1920, 1040),
+            RectI::new(-2560, 0, 0, 1440),
+        ];
+        for &wr in &poison_rects {
+            for &wk in &work_rects {
+                for &ms in &[0.0_f32, 0.03, 0.10, 0.99, 1.0, 2.0, f32::NAN, f32::INFINITY] {
+                    let (nx, ny, nw, nh) = compute_normalized_window_rect(wr, wk, ms);
+                    assert!(nx.is_finite() && ny.is_finite() && nw.is_finite() && nh.is_finite());
+                    assert!(nx >= 0.0 && ny >= 0.0 && nw >= 0.0 && nh >= 0.0);
+                    assert!(nx + nw <= 1.0 + 1e-5 && ny + nh <= 1.0 + 1e-5);
+                }
+            }
+        }
     }
 }

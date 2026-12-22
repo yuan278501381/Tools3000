@@ -59,6 +59,7 @@ pub(in self) use crate::window_shell::current_working_set_mb;
 mod about;
 mod backup;
 mod backup_sync;
+mod drop_bridge;
 mod general;
 mod hotkeys;
 mod performance;
@@ -66,7 +67,9 @@ mod plugins;
 mod workflows;
 mod workflows_picker;
 mod workflows_script;
+mod workflows_superpanel;
 pub(in crate::views::settings_view) use workflows_script::WorkflowScriptUiState;
+pub(in crate::views::settings_view) use workflows_superpanel::parse_superpanel_builtins_state;
 
 pub(in crate::views::settings_view) use hotkeys::{
     is_bare_single_key_hotkey, sided_space_hotkey_suggestion,

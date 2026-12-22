@@ -17,6 +17,7 @@ const STATIC_GATE_SCRIPTS = [
   'check-module-insights-sync.mjs',
   'check-architecture-boundaries.mjs',
   'check-dpi-scale-ssot.mjs',
+  'check-resilience.mjs',
 ];
 
 function runGateScript(scriptName) {

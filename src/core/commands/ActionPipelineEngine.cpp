@@ -10,6 +10,7 @@
 #include "core/stats/StatsManager.h"
 #include "core/text/ChineseScriptConverter.h"
 #include "core/translate/TranslationService.h"
+#include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 
 #include <bcrypt.h>
@@ -420,175 +421,6 @@ std::string joinLinesWithLf(const std::vector<std::string>& lines) {
     return out;
 }
 
-std::vector<uint32_t> decodeUtf8Codepoints(std::string_view input) {
-    std::vector<uint32_t> cps;
-    cps.reserve(input.size());
-    const size_t n = input.size();
-    for (size_t i = 0; i < n;) {
-        const unsigned char b0 = static_cast<unsigned char>(input[i]);
-        auto cont = [&](size_t off) noexcept { return (static_cast<unsigned char>(input[i + off]) & 0xC0u) == 0x80u; };
-        auto val = [&](size_t off) noexcept { return static_cast<uint32_t>(static_cast<unsigned char>(input[i + off]) & 0x3Fu); };
-        if (b0 < 0x80u) {
-            cps.push_back(b0); ++i;
-        } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < n && cont(1)) {
-            cps.push_back(((b0 & 0x1Fu) << 6) | val(1)); i += 2;
-        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < n && cont(1) && cont(2)) {
-            cps.push_back(((b0 & 0x0Fu) << 12) | (val(1) << 6) | val(2)); i += 3;
-        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < n && cont(1) && cont(2) && cont(3)) {
-            cps.push_back(((b0 & 0x07u) << 18) | (val(1) << 12) | (val(2) << 6) | val(3)); i += 4;
-        } else {
-            cps.push_back(0xFFFDu); ++i;
-        }
-    }
-    return cps;
-}
-
-void appendCodepointUtf8(std::string& out, uint32_t cp) {
-    if (cp < 0x80u) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800u) {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp < 0x10000u) {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp <= 0x10FFFFu) {
-        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
-}
-
-bool isCjkCodepoint(uint32_t cp) noexcept {
-    return (cp >= 0x4E00u && cp <= 0x9FFFu) || (cp >= 0x3400u && cp <= 0x4DBFu) ||
-           (cp >= 0x3040u && cp <= 0x30FFu) || (cp >= 0xAC00u && cp <= 0xD7AFu) ||
-           (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0x20000u && cp <= 0x2A6DFu);
-}
-
-bool isSpaceCodepoint(uint32_t cp) noexcept {
-    return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f' || cp == '\v' || cp == 0x00A0u || cp == 0x3000u;
-}
-
-bool isWordAlnumCodepoint(uint32_t cp) noexcept {
-    return (cp < 0x80u) ? (std::isalnum(static_cast<unsigned char>(cp)) != 0 || cp == '_')
-                        : ((cp >= 0x00C0u && cp <= 0x024Fu) || (cp >= 0x0400u && cp <= 0x04FFu));
-}
-
-bool isCjkPunctCodepoint(uint32_t cp) noexcept {
-    return cp == 0xFF0Cu || cp == 0x3002u || cp == 0xFF01u || cp == 0xFF1Fu || cp == 0xFF1Bu ||
-           cp == 0xFF1Au || cp == 0xFF08u || cp == 0xFF09u || cp == 0x3001u || cp == 0x3010u || cp == 0x3011u;
-}
-
-void replaceAllInPlace(std::string& s, std::string_view from, std::string_view to) {
-    if (from.empty()) return;
-    for (size_t pos = 0; (pos = s.find(from, pos)) != std::string::npos; pos += to.size()) {
-        s.replace(pos, from.size(), to.data(), to.size());
-    }
-}
-
-std::string stripHtmlTagsAndEntities(std::string_view raw) {
-    std::string work;
-    work.reserve(raw.size());
-    for (size_t i = 0; i < raw.size(); ++i) {
-        if (raw[i] == '\r') { if (i + 1 < raw.size() && raw[i + 1] == '\n') ++i; work.push_back('\n'); }
-        else work.push_back(raw[i]);
-    }
-    for (size_t open = work.find("<!--"); open != std::string::npos; open = work.find("<!--")) {
-        const size_t close = work.find("-->", open + 4);
-        if (close == std::string::npos) { work.erase(open); break; }
-        work.erase(open, close + 3 - open);
-    }
-    std::string out;
-    out.reserve(work.size());
-    for (size_t i = 0, n = work.size(); i < n;) {
-        if (work[i] == '<' && i + 1 < n) {
-            size_t j = i + 1;
-            const bool isClose = (work[j] == '/');
-            if (isClose) ++j;
-            if (j < n && std::isalpha(static_cast<unsigned char>(work[j]))) {
-                const size_t ns = j;
-                while (j < n && (std::isalnum(static_cast<unsigned char>(work[j])) || work[j] == '-' || work[j] == ':')) ++j;
-                const std::string tag = toLowerAscii(std::string_view(work).substr(ns, j - ns));
-                const size_t gt = work.find('>', j);
-                if (gt != std::string::npos) {
-                    if (!isClose && (tag == "script" || tag == "style")) {
-                        const std::string needle = "</" + tag;
-                        const size_t rel = toLowerAscii(std::string_view(work).substr(gt + 1)).find(needle);
-                        if (rel != std::string::npos) {
-                            const size_t cgt = work.find('>', gt + 1 + rel + needle.size());
-                            i = (cgt != std::string::npos) ? (cgt + 1) : n;
-                            continue;
-                        }
-                    }
-                    if (tag == "br" || (isClose && (tag == "p" || tag == "div" || tag == "li" ||
-                        (tag.size() == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6')))) {
-                        out.push_back('\n');
-                    }
-                    i = gt + 1;
-                    continue;
-                }
-            }
-        }
-        out.push_back(work[i++]);
-    }
-    for (const auto& [ent, rep] : std::array<std::pair<std::string_view, std::string_view>, 7>{{
-            {"&nbsp;", " "}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""},
-            {"&#39;", "'"}, {"&apos;", "'"}, {"&amp;", "&"}}}) {
-        replaceAllInPlace(out, ent, rep);
-    }
-    return out;
-}
-
-std::string stripInlineMarkdown(std::string_view line) {
-    std::string pass1;
-    pass1.reserve(line.size());
-    for (size_t i = 0, n = line.size(); i < n;) {
-        if ((line[i] == '!' && i + 1 < n && line[i + 1] == '[') || line[i] == '[') {
-            const size_t ob = (line[i] == '!') ? (i + 1) : i;
-            const size_t cb = line.find(']', ob + 1);
-            if (cb != std::string_view::npos && cb + 1 < n && line[cb + 1] == '(') {
-                const size_t cp = line.find(')', cb + 2);
-                if (cp != std::string_view::npos) {
-                    pass1.append(line.data() + ob + 1, cb - ob - 1);
-                    i = cp + 1;
-                    continue;
-                }
-            }
-        }
-        pass1.push_back(line[i++]);
-    }
-    std::string out;
-    out.reserve(pass1.size());
-    for (size_t i = 0, m = pass1.size(); i < m;) {
-        if (pass1[i] == '\\' && i + 1 < m && std::string_view("\\`*_{}[]()#+-.!~").find(pass1[i + 1]) != std::string_view::npos) {
-            out.push_back(pass1[i + 1]); i += 2; continue;
-        }
-        if (pass1[i] == '`') {
-            size_t t = 0; while (i + t < m && pass1[i + t] == '`') ++t;
-            const size_t closePos = pass1.find(std::string(t, '`'), i + t);
-            if (closePos != std::string::npos) { out.append(pass1.data() + i + t, closePos - i - t); i = closePos + t; continue; }
-        }
-        auto tryDelim = [&](std::string_view d, bool wordBound) -> bool {
-            if (i + d.size() > m || pass1.compare(i, d.size(), d) != 0) return false;
-            if (wordBound && i > 0 && std::isalnum(static_cast<unsigned char>(pass1[i - 1]))) return false;
-            const size_t cs = i + d.size();
-            if (cs >= m || std::isspace(static_cast<unsigned char>(pass1[cs]))) return false;
-            const size_t cp = pass1.find(d, cs);
-            if (cp == std::string::npos || cp == cs) return false;
-            if (wordBound && cp + d.size() < m && std::isalnum(static_cast<unsigned char>(pass1[cp + d.size()]))) return false;
-            out += stripInlineMarkdown(std::string_view(pass1).substr(cs, cp - cs));
-            i = cp + d.size();
-            return true;
-        };
-        if (tryDelim("***", false) || tryDelim("___", true) || tryDelim("**", false) ||
-            tryDelim("__", true) || tryDelim("~~", false) || tryDelim("*", false) || tryDelim("_", true)) continue;
-        out.push_back(pass1[i++]);
-    }
-    return out;
-}
-
 std::vector<std::string> parseFilePathsInput(std::string_view input) {
     std::vector<std::string> paths;
     for (const auto& rawLine : splitLinesNormalized(input)) {
@@ -654,6 +486,99 @@ TextTransformResult runFileHashStep(const std::string& input, const wchar_t* bcr
     return {true, joinLinesWithLf(results), {}, "bcrypt"};
 }
 
+constexpr const char* kSuperPanelHiddenBuiltinsPath = "/superPanel/hiddenBuiltinIds";
+
+struct SuperPanelBuiltinCatalogEntry {
+    const char* id;
+    const char* actionId;
+    const char* group;
+    const char* icon;
+    const char* zhTitle;
+    const char* enTitle;
+    const char* zhDesc;
+    const char* enDesc;
+};
+
+constexpr std::array<SuperPanelBuiltinCatalogEntry, 22> kSuperPanelBuiltinCatalog = {{
+    {"sp.tool.screenshot", "builtin.screenshot", "tools", "camera",
+     "智能屏幕截图", "Smart Screenshot",
+     "标注、贴图、锤子长截图与录屏", "Capture, annotate, scroll or pin"},
+    {"sp.tool.capture_ocr", "preset.capture_ocr_copy", "tools", "scan-text",
+     "一步框选 OCR 识字", "One-Step Region OCR",
+     "框选即识别并自动复制", "Select region and copy text"},
+    {"sp.tool.capture_translate", "preset.capture_translate", "tools", "languages",
+     "一步框选原位译图", "One-Step Region Translate",
+     "框选即识别并翻译覆写", "Select region and translate"},
+    {"sp.tool.search", "builtin.toggle_search", "tools", "search",
+     "全局极速秒搜", "Instant Global Search",
+     "全盘文件、应用与快捷计算", "Files, apps, calculator & folders"},
+    {"sp.tool.clipboard", "builtin.clipboard_history", "tools", "clipboard-list",
+     "历史剪贴板", "Clipboard History",
+     "极速检索最近 5000 条记录", "Search recent 5000 clips"},
+    {"sp.tool.todo", "builtin.open_todo", "tools", "check-square",
+     "待办清单 To Do", "Open To Do",
+     "纯 Rust 极速独立任务中心", "Manage My Day & planned tasks"},
+    {"sp.tool.window_switch", "builtin.window_quick_switch", "tools", "layers",
+     "窗口极速切换器", "Window Quick Switch",
+     "跨桌面直达任意活跃窗口", "Jump across open windows"},
+    {"sp.ctx.open_url", "builtin.open_url", "context", "external-link",
+     "打开网页链接", "Open URL",
+     "浏览器直达当前网址", "Launch link in browser"},
+    {"sp.ctx.translate_replace", "preset.translate_replace", "context", "languages",
+     "无弹窗原位翻译替换", "Translate & Replace In-Place",
+     "选中文本智能翻译并静默原位替换", "Translate selected text silently in-place"},
+    {"sp.ctx.quick_translate", "builtin.quick_translate", "context", "sparkles",
+     "划词翻译浮窗", "Quick Translate Popup",
+     "光标旁即时译文、朗读查词与展开多引擎对照", "Instant popup with TTS, dictionary & multi-engine view"},
+    {"sp.ctx.zh_convert", "preset.zh_convert_replace", "context", "languages",
+     "离线简繁互转替换", "Convert Simplified / Traditional",
+     "OpenCC 离线词库静默原位简繁转换", "Offline OpenCC in-place script conversion"},
+    {"sp.ctx.clean_copy", "preset.clean_copy", "context", "clipboard-list",
+     "去除换行净化复制", "Clean Newlines & Copy",
+     "合并 PDF/网页折行后复制", "Join hard wraps and copy"},
+    {"sp.ctx.web_search", "builtin.web_search", "context", "search",
+     "网页搜索选中词", "Web Search Selection",
+     "使用默认搜索引擎直达", "Search selected text on web"},
+    {"sp.ctx.to_todo", "preset.send_to_todo", "context", "check-square",
+     "选中内容转待办", "Send Selection to To Do",
+     "立即加入今日待办清单", "Add to My Day tasks"},
+    {"sp.ctx.base64_encode", "builtin.base64_encode", "context", "code",
+     "Base64 编码复制", "Base64 Encode",
+     "编码选中文本并写入剪贴板", "Encode selection to Base64"},
+    {"sp.ctx.url_encode", "builtin.url_encode", "context", "link",
+     "URL 百分号编码", "URL Encode",
+     "RFC 3986 安全编码复制", "Percent-encode selection"},
+    {"sp.ctx.quicklook", "builtin.quicklook", "context", "eye",
+     "空格快速预览", "QuickLook Preview",
+     "独立零连坐原生预览窗口", "Open in isolated QuickLook sandbox"},
+    {"sp.ctx.pin_image_file", "builtin.pin_image_file", "context", "pin",
+     "悬浮贴图置顶", "Pin Image On Top",
+     "把选中图片直接贴在桌面", "Pin selected image on screen"},
+    {"sp.ctx.picasa_viewer", "builtin.picasa_viewer", "context", "image",
+     "极速看图打开", "Open in Picasa Viewer",
+     "纯 Rust GPU 极速看图", "View with native GPU image viewer"},
+    {"sp.ctx.file_locksmith", "builtin.file_locksmith", "context", "lock-open",
+     "查看文件占用", "File Locksmith",
+     "探测锁定进程并安全解除", "Inspect processes locking this file"},
+    {"sp.ctx.copy_file_paths", "builtin.copy_file_paths", "context", "copy",
+     "复制完整路径", "Copy Full Path",
+     "写入纯文本路径到剪贴板", "Copy absolute paths to clipboard"},
+    {"sp.ctx.paste_as_pin", "builtin.paste_as_pin", "context", "pin",
+     "剪贴板图片贴图", "Pin Clipboard Image",
+     "将截图悬浮置顶于屏幕", "Pin clipboard image on screen"},
+}};
+
+std::string canonicalizeSuperPanelBuiltinId(std::string_view rawId) {
+    const std::string trimmed = trimWhitespace(rawId);
+    if (trimmed.empty()) return {};
+    for (const auto& entry : kSuperPanelBuiltinCatalog) {
+        if (trimmed == entry.id || trimmed == entry.actionId) {
+            return entry.id;
+        }
+    }
+    return {};
+}
+
 }  // namespace
 
 ActionPipelineEngine& ActionPipelineEngine::instance() {
@@ -709,11 +634,25 @@ void ActionPipelineEngine::registerDefaultSteps() {
         }
         envVars["TOOLS3000_FG_PROCESS"] = fgProc;
         envVars["PYTHONIOENCODING"] = "utf-8";
-        const auto runRes = runExternalScriptWithPipe(wf.externalScript, input, envVars);
-        if (!runRes.success) {
-            return {false, {}, runRes.error, runRes.interpreterUsed};
+        ExternalScriptSpec spec = wf.externalScript;
+        const std::string topInterpPath = trimWhitespace(wf.externalInterpreterPath);
+        if (!topInterpPath.empty()) {
+            spec.externalInterpreterPath = topInterpPath;
+            if (trimWhitespace(spec.interpreterPath).empty()) {
+                spec.interpreterPath = topInterpPath;
+            }
         }
-        return {true, runRes.stdoutUtf8, {}, runRes.interpreterUsed};
+        const auto runRes = runExternalScriptWithPipe(spec, input, envVars);
+        TextTransformResult out;
+        out.success = runRes.success;
+        out.output = runRes.success ? runRes.stdoutUtf8 : std::string{};
+        out.error = runRes.success ? std::string{} : runRes.error;
+        out.providerUsed = runRes.interpreterUsed;
+        out.stderrOutput = runRes.stderrUtf8;
+        out.exitCode = static_cast<int>(runRes.exitCode);
+        out.elapsedMs = runRes.elapsedMs;
+        out.failedStep = runRes.success ? std::string{} : std::string{"external_script"};
+        return out;
     };
     m_steps["url_encode"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
         return {true, urlEncodeUtf8(input), {}, {}};
@@ -999,6 +938,15 @@ std::string ActionPipelineEngine::normalizeMouseDragTrigger(std::string_view raw
     return {};
 }
 
+std::string ActionPipelineEngine::normalizeCategory(std::string_view raw) {
+    std::string cleaned = trimWhitespace(WinUtils::sanitizeUtf8(raw));
+    if (cleaned.empty()) return {};
+    if (cleaned.size() > 32u) {
+        cleaned = WinUtils::truncateUtf8Head(cleaned, 32u);
+    }
+    return cleaned;
+}
+
 WorkflowDefinition ActionPipelineEngine::workflowFromJson(const nlohmann::json& obj) {
     WorkflowDefinition wf;
     if (!obj.is_object()) return wf;
@@ -1037,13 +985,52 @@ WorkflowDefinition ActionPipelineEngine::workflowFromJson(const nlohmann::json& 
     if (obj.contains("externalScript") && obj["externalScript"].is_object()) {
         wf.externalScript = externalScriptSpecFromJson(obj["externalScript"]);
     }
+    // 兼容顶层扁平外部脚本字段（编辑器草稿与新版持久化统一对齐）
+    if (obj.contains("externalInterpreter") && obj["externalInterpreter"].is_string()) {
+        wf.externalScript.interpreter = normalizeExternalInterpreter(obj["externalInterpreter"].get<std::string>());
+    }
+    if (obj.contains("externalScriptPath") && obj["externalScriptPath"].is_string()) {
+        wf.externalScript.scriptPath = trimWhitespace(obj["externalScriptPath"].get<std::string>());
+    }
+    if (obj.contains("externalScriptBody") && obj["externalScriptBody"].is_string()) {
+        wf.externalScript.scriptCode = obj["externalScriptBody"].get<std::string>();
+    } else if (obj.contains("externalScriptCode") && obj["externalScriptCode"].is_string()) {
+        wf.externalScript.scriptCode = obj["externalScriptCode"].get<std::string>();
+    }
+    if (obj.contains("externalScriptArgs") && obj["externalScriptArgs"].is_string()) {
+        wf.externalScript.args = obj["externalScriptArgs"].get<std::string>();
+    } else if (obj.contains("externalArgs") && obj["externalArgs"].is_string()) {
+        wf.externalScript.args = obj["externalArgs"].get<std::string>();
+    }
+    if (obj.contains("externalTimeoutMs") && obj["externalTimeoutMs"].is_number_integer()) {
+        wf.externalScript.timeoutMs = clampExternalScriptTimeoutMs(obj["externalTimeoutMs"].get<int>());
+    }
+    std::string topInterpPath;
+    if (obj.contains("externalInterpreterPath") && obj["externalInterpreterPath"].is_string()) {
+        topInterpPath = trimWhitespace(obj["externalInterpreterPath"].get<std::string>());
+    }
+    if (topInterpPath.empty()) {
+        topInterpPath = effectiveExternalInterpreterPath(wf.externalScript);
+    }
+    wf.externalInterpreterPath = topInterpPath;
+    wf.externalScript.externalInterpreterPath = topInterpPath;
+    wf.externalScript.interpreterPath = topInterpPath;
+
     wf.mouseDragTrigger = normalizeMouseDragTrigger(obj.value("mouseDragTrigger", std::string{}));
     wf.stepPattern = obj.value("stepPattern", std::string{});
     wf.stepReplacement = obj.value("stepReplacement", std::string{});
+    wf.category = normalizeCategory(obj.value("category", std::string{}));
     return wf;
 }
 
 nlohmann::json ActionPipelineEngine::workflowToJson(const WorkflowDefinition& wf) {
+    std::string effInterpPath = trimWhitespace(wf.externalInterpreterPath);
+    if (effInterpPath.empty()) {
+        effInterpPath = effectiveExternalInterpreterPath(wf.externalScript);
+    }
+    ExternalScriptSpec syncedExt = wf.externalScript;
+    syncedExt.externalInterpreterPath = effInterpPath;
+    syncedExt.interpreterPath = effInterpPath;
     return nlohmann::json{
         {"id", wf.id},
         {"name", wf.name},
@@ -1060,10 +1047,12 @@ nlohmann::json ActionPipelineEngine::workflowToJson(const WorkflowDefinition& wf
         {"appWhitelist", wf.appWhitelist},
         {"appBlacklist", wf.appBlacklist},
         {"luaScript", wf.luaScript},
-        {"externalScript", externalScriptSpecToJson(wf.externalScript)},
+        {"externalScript", externalScriptSpecToJson(syncedExt)},
+        {"externalInterpreterPath", effInterpPath},
         {"mouseDragTrigger", normalizeMouseDragTrigger(wf.mouseDragTrigger)},
         {"stepPattern", wf.stepPattern},
         {"stepReplacement", wf.stepReplacement},
+        {"category", normalizeCategory(wf.category)},
     };
 }
 
@@ -1112,6 +1101,9 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::listAllWorkflows() const {
             if (ov.contains("mouseDragTrigger") && ov["mouseDragTrigger"].is_string()) {
                 target.mouseDragTrigger = normalizeMouseDragTrigger(ov["mouseDragTrigger"].get<std::string>());
             }
+            if (ov.contains("category") && ov["category"].is_string()) {
+                target.category = normalizeCategory(ov["category"].get<std::string>());
+            }
         };
         for (auto& wf : result) {
             if (!wf.builtinPreset) continue;
@@ -1153,6 +1145,13 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
     wf.name = trimWhitespace(wf.name);
     wf.hotkey = trimWhitespace(wf.hotkey);
     wf.mouseDragTrigger = normalizeMouseDragTrigger(wf.mouseDragTrigger);
+    wf.category = normalizeCategory(wf.category);
+    wf.externalInterpreterPath = trimWhitespace(wf.externalInterpreterPath);
+    if (wf.externalInterpreterPath.empty()) {
+        wf.externalInterpreterPath = effectiveExternalInterpreterPath(wf.externalScript);
+    }
+    wf.externalScript.externalInterpreterPath = wf.externalInterpreterPath;
+    wf.externalScript.interpreterPath = wf.externalInterpreterPath;
     if (wf.id.empty()) {
         outError = "workflow_id_empty";
         return false;
@@ -1183,6 +1182,7 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
             {"enabled", wf.enabled},
             {"hotkey", wf.hotkey},
             {"mouseDragTrigger", wf.mouseDragTrigger},
+            {"category", wf.category},
         };
         cfg.set(presetOverridePointer(canonicalId), ov);
         if (isTranslateInPlacePresetId(canonicalId)) {
@@ -1280,6 +1280,7 @@ bool ActionPipelineEngine::setWorkflowHotkey(
             {"enabled", wf.enabled},
             {"hotkey", trimmedHotkey},
             {"mouseDragTrigger", normalizeMouseDragTrigger(wf.mouseDragTrigger)},
+            {"category", normalizeCategory(wf.category)},
         };
         cfg.set(presetOverridePointer(wf.id), ov);
         if (isTranslateInPlacePresetId(wf.id)) {
@@ -1422,6 +1423,7 @@ nlohmann::json ActionPipelineEngine::buildCatalogJson() const {
             {"available", interp.available},
         });
     }
+    const bool isZh = isUiLanguageChinese();
     return nlohmann::json{
         {"items", std::move(items)},
         {"inputs", {"selected_text", "selected_files", "clipboard", "region_capture", "smart_auto"}},
@@ -1442,6 +1444,8 @@ nlohmann::json ActionPipelineEngine::buildCatalogJson() const {
         {"mouseDragTriggers", {"", "alt+right", "ctrl+right", "shift+right", "ctrl+alt+left", "x1", "x2"}},
         {"capabilities", getCapabilitiesJson()},
         {"detectedInterpreters", std::move(interpreters)},
+        {"superPanelBuiltins", buildSuperPanelBuiltinsJson(isZh)},
+        {"hiddenBuiltinIds", getSuperPanelHiddenBuiltinIds()},
     };
 }
 
@@ -1471,8 +1475,16 @@ bool ActionPipelineEngine::isAppAllowedForWorkflow(
 TextTransformResult ActionPipelineEngine::runTextSteps(
     const WorkflowDefinition& wf,
     const std::string& initialInput) const {
+    const auto startedAt = std::chrono::steady_clock::now();
+    auto elapsedMsNow = [&]() -> int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startedAt).count();
+    };
+
     std::string current = initialInput;
     std::string lastProvider;
+    std::string lastStderr;
+    int lastExitCode = 0;
 
     for (const auto& stepName : wf.steps) {
         if (stepName.rfind("lua:", 0) == 0) {
@@ -1480,7 +1492,7 @@ TextTransformResult ActionPipelineEngine::runTextSteps(
             try {
                 auto& lua = LuaEngine::instance();
                 if (!lua.ensureInitialized()) {
-                    return {false, {}, "lua_not_initialized", lastProvider};
+                    return {false, {}, "lua_not_initialized", lastProvider, lastStderr, lastExitCode, elapsedMsNow(), stepName};
                 }
                 std::string escaped;
                 escaped.reserve(current.size() + 16);
@@ -1498,10 +1510,10 @@ TextTransformResult ActionPipelineEngine::runTextSteps(
                 }
                 const std::string wrapper = "__t3k_input = \"" + escaped + "\"; if type(" + scriptName + ") == 'function' then " + scriptName + "(__t3k_input) end";
                 if (!lua.executeScript(wrapper)) {
-                    return {false, {}, "lua_script_failed", lastProvider};
+                    return {false, {}, "lua_script_failed", lastProvider, lastStderr, lastExitCode, elapsedMsNow(), stepName};
                 }
             } catch (const std::exception& ex) {
-                return {false, {}, ex.what(), lastProvider};
+                return {false, {}, ex.what(), lastProvider, lastStderr, lastExitCode, elapsedMsNow(), stepName};
             }
             continue;
         }
@@ -1515,24 +1527,251 @@ TextTransformResult ActionPipelineEngine::runTextSteps(
             }
         }
         if (!fn) {
-            return {false, {}, "unknown_step:" + stepName, lastProvider};
+            return {false, {}, "unknown_step:" + stepName, lastProvider, lastStderr, lastExitCode, elapsedMsNow(), stepName};
         }
         TextTransformResult stepRes = fn(current, wf);
         if (!stepRes.success) {
+            if (stepRes.failedStep.empty()) {
+                stepRes.failedStep = stepName;
+            }
+            if (stepRes.elapsedMs <= 0) {
+                stepRes.elapsedMs = elapsedMsNow();
+            }
             return stepRes;
         }
         current = std::move(stepRes.output);
         if (!stepRes.providerUsed.empty()) {
             lastProvider = std::move(stepRes.providerUsed);
         }
+        if (!stepRes.stderrOutput.empty()) {
+            lastStderr = std::move(stepRes.stderrOutput);
+        }
+        lastExitCode = stepRes.exitCode;
     }
-    return {true, std::move(current), {}, std::move(lastProvider)};
+    return {true, std::move(current), {}, std::move(lastProvider), std::move(lastStderr), lastExitCode, elapsedMsNow(), {}};
 }
 
 TextTransformResult ActionPipelineEngine::runTextPipeline(
     const WorkflowDefinition& wf,
     const std::string& initialInput) const {
     return runTextSteps(wf, initialInput);
+}
+
+nlohmann::json ActionPipelineEngine::dryRunFromJson(const nlohmann::json& params) const {
+    auto strOr = [&](const char* key) -> std::string {
+        if (!params.is_object()) return {};
+        auto it = params.find(key);
+        if (it == params.end() || !it->is_string()) return {};
+        return it->get<std::string>();
+    };
+
+    const std::string id = trimWhitespace(strOr("id"));
+    std::string sampleInput;
+    if (params.is_object() && params.contains("sampleInput") && params["sampleInput"].is_string()) {
+        sampleInput = params["sampleInput"].get<std::string>();
+    } else {
+        sampleInput = strOr("sampleText");
+    }
+
+    const bool hasDraftFields = params.is_object() && (
+        params.contains("steps") ||
+        params.contains("workflow") ||
+        params.contains("luaScript") ||
+        params.contains("externalScript") ||
+        params.contains("externalInterpreter") ||
+        params.contains("externalInterpreterPath") ||
+        params.contains("externalScriptPath") ||
+        params.contains("externalScriptBody") ||
+        params.contains("externalScriptCode") ||
+        params.contains("externalTimeoutMs") ||
+        params.contains("stepPattern") ||
+        params.contains("stepReplacement"));
+
+    WorkflowDefinition wf;
+    if (hasDraftFields) {
+        // 若附带了已保存 id，先以已保存定义作为基础，再用未保存编辑器草稿字段增量覆盖
+        if (!id.empty()) {
+            (void)findWorkflowById(id, wf);
+        }
+        if (params.contains("workflow") && params["workflow"].is_object()) {
+            wf = workflowFromJson(params["workflow"]);
+        }
+        if (!id.empty()) wf.id = id;
+        if (wf.id.empty()) wf.id = "draft";
+        if (params.contains("name") && params["name"].is_string()) {
+            wf.name = params["name"].get<std::string>();
+        }
+        if (params.contains("input") && params["input"].is_string()) {
+            wf.inputSource = params["input"].get<std::string>();
+        } else if (params.contains("inputSource") && params["inputSource"].is_string()) {
+            wf.inputSource = params["inputSource"].get<std::string>();
+        }
+        if (params.contains("output") && params["output"].is_string()) {
+            wf.outputAction = params["output"].get<std::string>();
+        } else if (params.contains("outputAction") && params["outputAction"].is_string()) {
+            wf.outputAction = params["outputAction"].get<std::string>();
+        }
+        if (params.contains("steps") && params["steps"].is_array()) {
+            wf.steps.clear();
+            for (const auto& s : params["steps"]) {
+                if (s.is_string() && !s.get<std::string>().empty()) {
+                    wf.steps.push_back(s.get<std::string>());
+                }
+            }
+        }
+        if (params.contains("targetLang") && params["targetLang"].is_string()) {
+            wf.targetLang = params["targetLang"].get<std::string>();
+        }
+        if (params.contains("category") && params["category"].is_string()) {
+            wf.category = normalizeCategory(params["category"].get<std::string>());
+        }
+        if (params.contains("luaScript") && params["luaScript"].is_string()) {
+            wf.luaScript = params["luaScript"].get<std::string>();
+        }
+        if (params.contains("stepPattern") && params["stepPattern"].is_string()) {
+            wf.stepPattern = params["stepPattern"].get<std::string>();
+        }
+        if (params.contains("stepReplacement") && params["stepReplacement"].is_string()) {
+            wf.stepReplacement = params["stepReplacement"].get<std::string>();
+        }
+        if (params.contains("externalScript") && params["externalScript"].is_object()) {
+            wf.externalScript = externalScriptSpecFromJson(params["externalScript"]);
+        }
+        if (params.contains("externalInterpreter") && params["externalInterpreter"].is_string()) {
+            wf.externalScript.interpreter = normalizeExternalInterpreter(params["externalInterpreter"].get<std::string>());
+        }
+        if (params.contains("externalInterpreterPath") && params["externalInterpreterPath"].is_string()) {
+            const std::string p = trimWhitespace(params["externalInterpreterPath"].get<std::string>());
+            wf.externalInterpreterPath = p;
+            wf.externalScript.externalInterpreterPath = p;
+            wf.externalScript.interpreterPath = p;
+        } else {
+            const std::string p = effectiveExternalInterpreterPath(wf.externalScript);
+            wf.externalInterpreterPath = p;
+            wf.externalScript.externalInterpreterPath = p;
+            wf.externalScript.interpreterPath = p;
+        }
+        if (params.contains("externalScriptPath") && params["externalScriptPath"].is_string()) {
+            wf.externalScript.scriptPath = trimWhitespace(params["externalScriptPath"].get<std::string>());
+        }
+        if (params.contains("externalScriptBody") && params["externalScriptBody"].is_string()) {
+            wf.externalScript.scriptCode = params["externalScriptBody"].get<std::string>();
+        } else if (params.contains("externalScriptCode") && params["externalScriptCode"].is_string()) {
+            wf.externalScript.scriptCode = params["externalScriptCode"].get<std::string>();
+        }
+        if (params.contains("externalScriptArgs") && params["externalScriptArgs"].is_string()) {
+            wf.externalScript.args = params["externalScriptArgs"].get<std::string>();
+        } else if (params.contains("externalArgs") && params["externalArgs"].is_string()) {
+            wf.externalScript.args = params["externalArgs"].get<std::string>();
+        }
+        if (params.contains("externalTimeoutMs") && params["externalTimeoutMs"].is_number_integer()) {
+            wf.externalScript.timeoutMs = clampExternalScriptTimeoutMs(params["externalTimeoutMs"].get<int>());
+        }
+    } else {
+        if (!findWorkflowById(id, wf)) {
+            return {
+                {"success", false},
+                {"id", id},
+                {"input", sampleInput},
+                {"output", ""},
+                {"outputAction", ""},
+                {"providerUsed", ""},
+                {"error", "workflow_not_found"},
+                {"stderr", ""},
+                {"exitCode", 0},
+                {"elapsedMs", 0},
+                {"failedStep", ""},
+            };
+        }
+    }
+
+    const auto res = runTextSteps(wf, sampleInput);
+    return {
+        {"success", res.success},
+        {"id", wf.id},
+        {"input", sampleInput},
+        {"output", res.output},
+        {"outputAction", wf.outputAction},
+        {"providerUsed", res.providerUsed},
+        {"error", res.error},
+        {"stderr", res.stderrOutput},
+        {"exitCode", res.exitCode},
+        {"elapsedMs", res.elapsedMs},
+        {"failedStep", res.failedStep},
+    };
+}
+
+std::vector<std::string> ActionPipelineEngine::getSuperPanelHiddenBuiltinIds() const {
+    const auto raw = ConfigManager::instance().get<nlohmann::json>(
+        kSuperPanelHiddenBuiltinsPath, nlohmann::json::array());
+    std::vector<std::string> out;
+    if (!raw.is_array()) return out;
+    std::unordered_set<std::string> seen;
+    for (const auto& item : raw) {
+        if (!item.is_string()) continue;
+        const std::string canonical = canonicalizeSuperPanelBuiltinId(item.get<std::string>());
+        if (!canonical.empty() && seen.insert(canonical).second) {
+            out.push_back(canonical);
+        }
+    }
+    return out;
+}
+
+bool ActionPipelineEngine::setSuperPanelHiddenBuiltinIds(const std::vector<std::string>& hiddenIds) {
+    nlohmann::json cleaned = nlohmann::json::array();
+    std::unordered_set<std::string> seen;
+    for (const auto& rawId : hiddenIds) {
+        const std::string canonical = canonicalizeSuperPanelBuiltinId(rawId);
+        if (!canonical.empty() && seen.insert(canonical).second) {
+            cleaned.push_back(canonical);
+        }
+    }
+    return ConfigManager::instance().set(kSuperPanelHiddenBuiltinsPath, cleaned);
+}
+
+std::vector<SuperPanelBuiltinItem> ActionPipelineEngine::listSuperPanelBuiltins(bool isChineseUi) const {
+    const auto hiddenList = getSuperPanelHiddenBuiltinIds();
+    const std::unordered_set<std::string> hiddenSet(hiddenList.begin(), hiddenList.end());
+    std::vector<SuperPanelBuiltinItem> out;
+    out.reserve(kSuperPanelBuiltinCatalog.size());
+    for (const auto& entry : kSuperPanelBuiltinCatalog) {
+        out.push_back(SuperPanelBuiltinItem{
+            entry.id,
+            isChineseUi ? entry.zhTitle : entry.enTitle,
+            isChineseUi ? entry.zhDesc : entry.enDesc,
+            entry.group,
+            !hiddenSet.contains(entry.id),
+            entry.actionId,
+            entry.icon,
+        });
+    }
+    return out;
+}
+
+nlohmann::json ActionPipelineEngine::buildSuperPanelBuiltinsJson(bool isChineseUi) const {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& item : listSuperPanelBuiltins(isChineseUi)) {
+        arr.push_back(nlohmann::json{
+            {"id", item.id},
+            {"title", item.title},
+            {"desc", item.desc},
+            {"group", item.group},
+            {"visible", item.visible},
+            {"actionId", item.actionId},
+            {"icon", item.icon},
+        });
+    }
+    return arr;
+}
+
+std::string ActionPipelineEngine::resolveSuperPanelBuiltinActionId(std::string_view idOrActionId) {
+    const std::string trimmed = trimWhitespace(idOrActionId);
+    for (const auto& entry : kSuperPanelBuiltinCatalog) {
+        if (trimmed == entry.id) {
+            return entry.actionId;
+        }
+    }
+    return trimmed;
 }
 
 bool ActionPipelineEngine::dispatchWorkflow(
@@ -1593,12 +1832,17 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
     bool isChineseUi,
     std::string_view filterQuery) const {
     const ActionContextKind kind = classifyContext(ctx);
+    const auto hiddenList = getSuperPanelHiddenBuiltinIds();
+    const std::unordered_set<std::string> hiddenSet(hiddenList.begin(), hiddenList.end());
     std::vector<RecommendedActionChip> actions;
     actions.reserve(24);
 
-    auto add = [&](std::string id, std::string zhLabel, std::string enLabel,
+    auto add = [&](std::string builtinId, std::string id, std::string zhLabel, std::string enLabel,
                    std::string zhSub, std::string enSub,
                    std::string icon, std::string cat, int prio) {
+        if (!builtinId.empty() && hiddenSet.contains(builtinId)) {
+            return;
+        }
         actions.push_back(RecommendedActionChip{
             std::move(id),
             isChineseUi ? std::move(zhLabel) : std::move(enLabel),
@@ -1606,6 +1850,8 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
             std::move(icon),
             std::move(cat),
             prio,
+            std::move(builtinId),
+            {},
         });
     };
 
@@ -1614,83 +1860,86 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
         case ActionContextKind::UrlText:
         case ActionContextKind::CodeOrJsonText: {
             if (kind == ActionContextKind::UrlText) {
-                add("builtin.open_url", "打开网页链接", "Open URL", "浏览器直达当前网址", "Launch link in browser", "external-link", "context", 120);
+                add("sp.ctx.open_url", "builtin.open_url", "打开网页链接", "Open URL", "浏览器直达当前网址", "Launch link in browser", "external-link", "context", 120);
             }
-            add("preset.translate_replace", "无弹窗原位翻译替换", "Translate & Replace In-Place",
+            add("sp.ctx.translate_replace", "preset.translate_replace", "无弹窗原位翻译替换", "Translate & Replace In-Place",
                 ctx.isEditableFocus ? "5 护栏静默替换当前选字" : "只读区域自动降级轻量浮窗",
                 ctx.isEditableFocus ? "Silent 5-guard in-place replacement" : "Auto-fallback to popup on read-only",
                 "languages", "context", 110);
             // 划词即译：在光标附近弹出译文卡片（支持语种互译、朗读查词、生词本与展开多引擎对照独立窗口）
-            add("builtin.quick_translate", "划词翻译浮窗", "Quick Translate Popup",
+            add("sp.ctx.quick_translate", "builtin.quick_translate", "划词翻译浮窗", "Quick Translate Popup",
                 "光标旁即时译文、朗读查词与展开多引擎对照",
                 "Instant popup with TTS, dictionary & multi-engine view",
                 "sparkles", "context", 105);
             if (text::ChineseScriptConverter::containsHanCharacters(WinUtils::utf8ToWstring(ctx.selectedText))) {
-                add("preset.zh_convert_replace", "离线简繁互转替换", "Convert Simplified / Traditional",
+                add("sp.ctx.zh_convert", "preset.zh_convert_replace", "离线简繁互转替换", "Convert Simplified / Traditional",
                     ctx.isEditableFocus ? "OpenCC 离线词库静默原位简繁转换" : "OpenCC 离线词库预览简繁转换结果",
                     ctx.isEditableFocus ? "Offline OpenCC in-place script conversion" : "Offline OpenCC script conversion preview",
                     "languages", "context", 103);
             }
-            add("preset.clean_copy", "去除换行净化复制", "Clean Newlines & Copy", "合并 PDF/网页折行后复制", "Join hard wraps and copy", "clipboard-list", "context", 98);
-            add("builtin.web_search", "网页搜索选中词", "Web Search Selection", "使用默认搜索引擎直达", "Search selected text on web", "search", "context", 94);
-            add("preset.send_to_todo", "选中文本转待办", "Send Selection to To Do", "立即加入今日待办清单", "Add to My Day tasks", "check-square", "context", 90);
+            add("sp.ctx.clean_copy", "preset.clean_copy", "去除换行净化复制", "Clean Newlines & Copy", "合并 PDF/网页折行后复制", "Join hard wraps and copy", "clipboard-list", "context", 98);
+            add("sp.ctx.web_search", "builtin.web_search", "网页搜索选中词", "Web Search Selection", "使用默认搜索引擎直达", "Search selected text on web", "search", "context", 94);
+            add("sp.ctx.to_todo", "preset.send_to_todo", "选中文本转待办", "Send Selection to To Do", "立即加入今日待办清单", "Add to My Day tasks", "check-square", "context", 90);
             if (kind == ActionContextKind::CodeOrJsonText) {
-                add("builtin.base64_encode", "Base64 编码复制", "Base64 Encode", "编码选中文本并写入剪贴板", "Encode selection to Base64", "code", "context", 86);
-                add("builtin.url_encode", "URL 百分号编码", "URL Encode", "RFC 3986 安全编码复制", "Percent-encode selection", "link", "context", 84);
+                add("sp.ctx.base64_encode", "builtin.base64_encode", "Base64 编码复制", "Base64 Encode", "编码选中文本并写入剪贴板", "Encode selection to Base64", "code", "context", 86);
+                add("sp.ctx.url_encode", "builtin.url_encode", "URL 百分号编码", "URL Encode", "RFC 3986 安全编码复制", "Percent-encode selection", "link", "context", 84);
             }
             break;
         }
         case ActionContextKind::SelectedFiles: {
             const bool firstIsImage = !ctx.selectedFiles.empty() && isImageExtension(ctx.selectedFiles[0]);
-            add("builtin.quicklook", "空格快速预览", "QuickLook Preview", "独立零连坐原生预览窗口", "Open in isolated QuickLook sandbox", "eye", "context", 120);
+            add("sp.ctx.quicklook", "builtin.quicklook", "空格快速预览", "QuickLook Preview", "独立零连坐原生预览窗口", "Open in isolated QuickLook sandbox", "eye", "context", 120);
             if (firstIsImage) {
-                add("builtin.pin_image_file", "悬浮贴图置顶", "Pin Image On Top", "把选中图片直接贴在桌面", "Pin selected image on screen", "pin", "context", 112);
-                add("builtin.picasa_viewer", "极速看图打开", "Open in Picasa Viewer", "纯 Rust GPU 极速看图", "View with native GPU image viewer", "image", "context", 108);
+                add("sp.ctx.pin_image_file", "builtin.pin_image_file", "悬浮贴图置顶", "Pin Image On Top", "把选中图片直接贴在桌面", "Pin selected image on screen", "pin", "context", 112);
+                add("sp.ctx.picasa_viewer", "builtin.picasa_viewer", "极速看图打开", "Open in Picasa Viewer", "纯 Rust GPU 极速看图", "View with native GPU image viewer", "image", "context", 108);
             }
-            add("builtin.file_locksmith", "查看文件占用", "File Locksmith", "探测锁定进程并安全解除", "Inspect processes locking this file", "lock-open", "context", 102);
-            add("builtin.copy_file_paths", "复制完整路径", "Copy Full Path", "写入纯文本路径到剪贴板", "Copy absolute paths to clipboard", "copy", "context", 96);
-            add("preset.send_to_todo", "关联文件建待办", "Create Task with File", "带路径附件加入今日待办", "Add task linked to selected file", "check-square", "context", 92);
+            add("sp.ctx.file_locksmith", "builtin.file_locksmith", "查看文件占用", "File Locksmith", "探测锁定进程并安全解除", "Inspect processes locking this file", "lock-open", "context", 102);
+            add("sp.ctx.copy_file_paths", "builtin.copy_file_paths", "复制完整路径", "Copy Full Path", "写入纯文本路径到剪贴板", "Copy absolute paths to clipboard", "copy", "context", 96);
+            add("sp.ctx.to_todo", "preset.send_to_todo", "关联文件建待办", "Create Task with File", "带路径附件加入今日待办", "Add task linked to selected file", "check-square", "context", 92);
             break;
         }
         case ActionContextKind::ClipboardImage: {
-            add("builtin.paste_as_pin", "剪贴板图片贴图", "Pin Clipboard Image", "将截图悬浮置顶于屏幕", "Pin clipboard image on screen", "pin", "context", 120);
-            add("preset.capture_ocr_copy", "框选离线 OCR 识字", "Region OCR", "高精度提取屏幕文字", "Extract text from screen", "scan-text", "context", 102);
-            add("preset.capture_translate", "框选原位译图", "Region Translate", "截屏并自动覆盖双语译文", "Capture and translate in-place", "languages", "context", 98);
+            add("sp.ctx.paste_as_pin", "builtin.paste_as_pin", "剪贴板图片贴图", "Pin Clipboard Image", "将截图悬浮置顶于屏幕", "Pin clipboard image on screen", "pin", "context", 120);
+            add("sp.tool.capture_ocr", "preset.capture_ocr_copy", "框选离线 OCR 识字", "Region OCR", "高精度提取屏幕文字", "Extract text from screen", "scan-text", "context", 102);
+            add("sp.tool.capture_translate", "preset.capture_translate", "框选原位译图", "Region Translate", "截屏并自动覆盖双语译文", "Capture and translate in-place", "languages", "context", 98);
             break;
         }
         case ActionContextKind::General:
         default: {
-            add("builtin.screenshot", "智能屏幕截图", "Smart Screenshot", "标注、贴图、锤子长截图与录屏", "Capture, annotate, scroll or pin", "camera", "tools", 110);
-            add("preset.capture_ocr_copy", "一步框选 OCR 识字", "One-Step Region OCR", "框选即识别并自动复制", "Select region and copy text", "scan-text", "tools", 105);
-            add("preset.capture_translate", "一步框选原位译图", "One-Step Region Translate", "框选即识别并翻译覆写", "Select region and translate", "languages", "tools", 100);
-            add("builtin.toggle_search", "全局极速秒搜", "Instant Global Search", "全盘文件、应用与快捷计算", "Files, apps, calculator & folders", "search", "tools", 96);
-            add("builtin.clipboard_history", "历史剪贴板", "Clipboard History", "极速检索最近 5000 条记录", "Search recent 5000 clips", "clipboard-list", "tools", 92);
-            add("builtin.open_todo", "待办清单 To Do", "Open To Do", "纯 Rust 极速独立任务中心", "Manage My Day & planned tasks", "check-square", "tools", 88);
-            add("builtin.window_quick_switch", "窗口极速切换器", "Window Quick Switch", "跨桌面直达任意活跃窗口", "Jump across open windows", "layers", "tools", 84);
+            add("sp.tool.screenshot", "builtin.screenshot", "智能屏幕截图", "Smart Screenshot", "标注、贴图、锤子长截图与录屏", "Capture, annotate, scroll or pin", "camera", "tools", 110);
+            add("sp.tool.capture_ocr", "preset.capture_ocr_copy", "一步框选 OCR 识字", "One-Step Region OCR", "框选即识别并自动复制", "Select region and copy text", "scan-text", "tools", 105);
+            add("sp.tool.capture_translate", "preset.capture_translate", "一步框选原位译图", "One-Step Region Translate", "框选即识别并翻译覆写", "Select region and translate", "languages", "tools", 100);
+            add("sp.tool.search", "builtin.toggle_search", "全局极速秒搜", "Instant Global Search", "全盘文件、应用与快捷计算", "Files, apps, calculator & folders", "search", "tools", 96);
+            add("sp.tool.clipboard", "builtin.clipboard_history", "历史剪贴板", "Clipboard History", "极速检索最近 5000 条记录", "Search recent 5000 clips", "clipboard-list", "tools", 92);
+            add("sp.tool.todo", "builtin.open_todo", "待办清单 To Do", "Open To Do", "纯 Rust 极速独立任务中心", "Manage My Day & planned tasks", "check-square", "tools", 88);
+            add("sp.tool.window_switch", "builtin.window_quick_switch", "窗口极速切换器", "Window Quick Switch", "跨桌面直达任意活跃窗口", "Jump across open windows", "layers", "tools", 84);
             break;
         }
     }
 
-    // 追加用户自定义启用且通过应用白黑名单的工作流
+    // 追加用户自定义启用且通过应用白黑名单的工作流（透传用户自定义分组标签 category）
     for (const auto& wf : listAllWorkflows()) {
         if (!wf.enabled || wf.builtinPreset) continue;
         if (!isAppAllowedForWorkflow(wf, ctx.foregroundProcess)) continue;
+        const std::string wfCat = normalizeCategory(wf.category);
         actions.push_back(RecommendedActionChip{
             wf.id,
             wf.name,
             wf.description.empty() ? (isChineseUi ? "自定义多模态动作流" : "Custom Action Flow") : wf.description,
             wf.icon.empty() ? "zap" : wf.icon,
-            "workflow",
+            wfCat.empty() ? "workflow" : wfCat,
             75,
+            {},
+            wfCat,
         });
     }
 
-    // 追加常用兜底工具（便于超级面板搜索框随时检索执行）
+    // 追加常用兜底工具（受 /superPanel/hiddenBuiltinIds 统一控制）
     if (kind != ActionContextKind::General) {
-        add("builtin.screenshot", "屏幕截图", "Screenshot", "快速截屏与标注", "Capture screen region", "camera", "tools", 60);
-        add("builtin.toggle_search", "全局秒搜", "Global Search", "极速搜索文件与应用", "Search files and apps", "search", "tools", 56);
-        add("builtin.clipboard_history", "历史剪贴板", "Clipboard History", "打开原生剪贴板面板", "Open clipboard panel", "clipboard-list", "tools", 52);
-        add("builtin.open_todo", "待办清单 To Do", "Open To Do", "打开独立任务中心", "Open native To Do app", "check-square", "tools", 50);
+        add("sp.tool.screenshot", "builtin.screenshot", "屏幕截图", "Screenshot", "快速截屏与标注", "Capture screen region", "camera", "tools", 60);
+        add("sp.tool.search", "builtin.toggle_search", "全局秒搜", "Global Search", "极速搜索文件与应用", "Search files and apps", "search", "tools", 56);
+        add("sp.tool.clipboard", "builtin.clipboard_history", "历史剪贴板", "Clipboard History", "打开原生剪贴板面板", "Open clipboard panel", "clipboard-list", "tools", 52);
+        add("sp.tool.todo", "builtin.open_todo", "待办清单 To Do", "Open To Do", "打开独立任务中心", "Open native To Do app", "check-square", "tools", 50);
     }
 
     // 过滤查询与按优先级排序
@@ -1700,7 +1949,9 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
         if (q.empty() ||
             containsCaseInsensitive(item.label, q) ||
             containsCaseInsensitive(item.subtitle, q) ||
-            containsCaseInsensitive(item.actionId, q)) {
+            containsCaseInsensitive(item.actionId, q) ||
+            containsCaseInsensitive(item.category, q) ||
+            containsCaseInsensitive(item.workflowCategory, q)) {
             filtered.push_back(std::move(item));
         }
     }
@@ -1776,10 +2027,12 @@ nlohmann::json ActionPipelineEngine::buildSuperPanelPayload(
     for (const auto& c : chips) {
         actionsJson.push_back(nlohmann::json{
             {"id", c.actionId},
+            {"builtinId", c.builtinId},
             {"label", c.label},
             {"subtitle", c.subtitle},
             {"icon", c.icon},
             {"category", c.category},
+            {"workflowCategory", c.workflowCategory},
             {"priority", c.priority},
         });
     }
@@ -1878,389 +2131,6 @@ std::string ActionPipelineEngine::toKebabCase(std::string_view input) {
 
 std::string ActionPipelineEngine::toConstantCase(std::string_view input) {
     return transformMultiLineIdentifierCase(input, IdentifierCaseStyle::Constant);
-}
-
-std::string ActionPipelineEngine::base64Encode(std::string_view input) {
-    static constexpr char kTable[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((input.size() + 2) / 3) * 4);
-    size_t i = 0;
-    while (i < input.size()) {
-        const uint32_t a = static_cast<unsigned char>(input[i++]);
-        const bool hasB = i < input.size();
-        const uint32_t b = hasB ? static_cast<unsigned char>(input[i++]) : 0u;
-        const bool hasC = i < input.size();
-        const uint32_t c = hasC ? static_cast<unsigned char>(input[i++]) : 0u;
-        const uint32_t triple = (a << 16) | (b << 8) | c;
-        out.push_back(kTable[(triple >> 18) & 0x3F]);
-        out.push_back(kTable[(triple >> 12) & 0x3F]);
-        out.push_back(hasB ? kTable[(triple >> 6) & 0x3F] : '=');
-        out.push_back(hasC ? kTable[triple & 0x3F] : '=');
-    }
-    return out;
-}
-
-bool ActionPipelineEngine::base64Decode(std::string_view input, std::string& outDecoded) {
-    static constexpr auto buildDecodeTable = []() constexpr {
-        std::array<int8_t, 256> t{};
-        for (auto& v : t) v = -1;
-        for (int c = 'A'; c <= 'Z'; ++c) t[static_cast<size_t>(c)] = static_cast<int8_t>(c - 'A');
-        for (int c = 'a'; c <= 'z'; ++c) t[static_cast<size_t>(c)] = static_cast<int8_t>(c - 'a' + 26);
-        for (int c = '0'; c <= '9'; ++c) t[static_cast<size_t>(c)] = static_cast<int8_t>(c - '0' + 52);
-        t[static_cast<size_t>('+')] = 62;
-        t[static_cast<size_t>('/')] = 63;
-        return t;
-    };
-    static constexpr auto kDecode = buildDecodeTable();
-
-    outDecoded.clear();
-    uint32_t val = 0;
-    int valb = -8;
-    for (unsigned char c : input) {
-        if (std::isspace(c)) continue;
-        if (c == '=') break;
-        const int8_t d = kDecode[c];
-        if (d < 0) return false;
-        val = (val << 6) | static_cast<uint32_t>(d);
-        valb += 6;
-        if (valb >= 0) {
-            outDecoded.push_back(static_cast<char>((val >> valb) & 0xFF));
-            valb -= 8;
-        }
-    }
-    return !outDecoded.empty() || trimWhitespace(input).empty();
-}
-
-std::string ActionPipelineEngine::urlDecodeUtf8(std::string_view input) {
-    auto hexVal = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    std::string out;
-    out.reserve(input.size());
-    for (size_t i = 0; i < input.size(); ++i) {
-        if (input[i] == '%' && i + 2 < input.size()) {
-            const int hi = hexVal(input[i + 1]);
-            const int lo = hexVal(input[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                out.push_back(static_cast<char>((hi << 4) | lo));
-                i += 2;
-                continue;
-            }
-        } else if (input[i] == '+') {
-            out.push_back(' ');
-            continue;
-        }
-        out.push_back(input[i]);
-    }
-    return out;
-}
-
-std::string ActionPipelineEngine::extractUrls(std::string_view input) {
-    std::vector<std::string> urls;
-    size_t pos = 0;
-    while (pos < input.size()) {
-        const size_t h1 = input.find("https://", pos);
-        const size_t h2 = input.find("http://", pos);
-        const size_t next = (std::min)(h1, h2);
-        if (next == std::string_view::npos) break;
-        size_t end = next;
-        while (end < input.size()) {
-            const unsigned char ch = static_cast<unsigned char>(input[end]);
-            if (std::isspace(ch) || ch == '"' || ch == '\'' || ch == '<' || ch == '>' ||
-                ch == ')' || ch == ']') {
-                break;
-            }
-            ++end;
-        }
-        std::string u(input.substr(next, end - next));
-        while (!u.empty() && (u.back() == '.' || u.back() == ',' || u.back() == ';')) {
-            u.pop_back();
-        }
-        if (u.size() > 10) {
-            urls.push_back(std::move(u));
-        }
-        pos = end;
-    }
-    std::ostringstream oss;
-    for (size_t i = 0; i < urls.size(); ++i) {
-        if (i > 0) oss << '\n';
-        oss << urls[i];
-    }
-    return oss.str();
-}
-
-bool ActionPipelineEngine::looksLikeUrl(std::string_view text) noexcept {
-    if (text.size() < 8 || text.size() > 2048) return false;
-    for (unsigned char ch : text) {
-        if (std::isspace(ch)) return false;
-    }
-    const std::string low = toLowerAscii(text.substr(0, (std::min)(text.size(), size_t{10})));
-    return low.rfind("https://", 0) == 0 || low.rfind("http://", 0) == 0;
-}
-
-bool ActionPipelineEngine::looksLikeCodeOrJson(std::string_view text) noexcept {
-    if (text.size() < 2) return false;
-    if ((text.front() == '{' && text.back() == '}') ||
-        (text.front() == '[' && text.back() == ']')) {
-        return true;
-    }
-    int codeSignals = 0;
-    if (text.find("function ") != std::string_view::npos ||
-        text.find("const ") != std::string_view::npos ||
-        text.find("class ") != std::string_view::npos ||
-        text.find("fn ") != std::string_view::npos ||
-        text.find("#include") != std::string_view::npos ||
-        text.find("SELECT ") != std::string_view::npos) {
-        codeSignals += 2;
-    }
-    if (text.find("::") != std::string_view::npos ||
-        text.find("=>") != std::string_view::npos ||
-        text.find("->") != std::string_view::npos) {
-        codeSignals += 1;
-    }
-    if (text.find(';') != std::string_view::npos && text.find('(') != std::string_view::npos) {
-        codeSignals += 1;
-    }
-    return codeSignals >= 2;
-}
-
-std::string ActionPipelineEngine::dedupeLines(std::string_view input) {
-    const auto lines = splitLinesNormalized(input);
-    std::unordered_set<std::string> seen;
-    seen.reserve(lines.size());
-    std::vector<std::string> unique;
-    unique.reserve(lines.size());
-    for (const auto& line : lines) {
-        if (seen.insert(line).second) {
-            unique.push_back(line);
-        }
-    }
-    return joinLinesWithLf(unique);
-}
-
-std::string ActionPipelineEngine::sortLines(std::string_view input) {
-    auto lines = splitLinesNormalized(input);
-    std::sort(lines.begin(), lines.end());
-    return joinLinesWithLf(lines);
-}
-
-std::string ActionPipelineEngine::stripMarkdown(std::string_view input) {
-    if (input.empty()) return {};
-    const auto lines = splitLinesNormalized(stripHtmlTagsAndEntities(input));
-    std::vector<std::string> cleaned;
-    cleaned.reserve(lines.size());
-    for (const auto& rawLine : lines) {
-        const std::string trimmed = trimWhitespace(rawLine);
-        if (trimmed.rfind("```", 0) == 0 || trimmed.rfind("~~~", 0) == 0) continue;
-        if (trimmed.size() >= 3) {
-            char rCh = 0; size_t rCnt = 0; bool isHr = true;
-            for (char ch : trimmed) {
-                if (ch == ' ' || ch == '\t') continue;
-                if ((ch == '-' || ch == '*' || ch == '_') && (rCh == 0 || ch == rCh)) { rCh = ch; ++rCnt; }
-                else { isHr = false; break; }
-            }
-            if (isHr && rCnt >= 3) continue;
-        }
-        std::string_view cur = rawLine;
-        while (!cur.empty()) {
-            size_t p = 0; while (p < cur.size() && (cur[p] == ' ' || cur[p] == '\t')) ++p;
-            if (p < cur.size() && cur[p] == '>') { cur = cur.substr(p + 1 + (p + 1 < cur.size() && cur[p + 1] == ' ' ? 1 : 0)); }
-            else break;
-        }
-        size_t p = 0; while (p < cur.size() && (cur[p] == ' ' || cur[p] == '\t')) ++p;
-        size_t hashes = 0; while (p + hashes < cur.size() && cur[p + hashes] == '#' && hashes < 6) ++hashes;
-        if (hashes > 0 && p + hashes < cur.size() && (cur[p + hashes] == ' ' || cur[p + hashes] == '\t')) {
-            cur = cur.substr(p + hashes + 1);
-            while (!cur.empty() && (cur.back() == ' ' || cur.back() == '\t' || cur.back() == '#')) cur.remove_suffix(1);
-        } else if (p + 1 < cur.size() && (cur[p] == '-' || cur[p] == '*' || cur[p] == '+') && (cur[p + 1] == ' ' || cur[p + 1] == '\t')) {
-            cur = cur.substr(p + 2);
-            if (cur.size() >= 4 && cur[0] == '[' && (cur[1] == ' ' || cur[1] == 'x' || cur[1] == 'X') && cur[2] == ']' && cur[3] == ' ') cur = cur.substr(4);
-        } else {
-            size_t d = p; while (d < cur.size() && std::isdigit(static_cast<unsigned char>(cur[d]))) ++d;
-            if (d > p && d + 1 < cur.size() && (cur[d] == '.' || cur[d] == ')') && (cur[d + 1] == ' ' || cur[d + 1] == '\t')) cur = cur.substr(d + 2);
-        }
-        cleaned.push_back(stripInlineMarkdown(cur));
-    }
-    std::vector<std::string> compact;
-    compact.reserve(cleaned.size());
-    bool prevEmpty = true;
-    for (auto& l : cleaned) {
-        const bool isEmpty = trimWhitespace(l).empty();
-        if (!isEmpty) compact.push_back(std::move(l));
-        else if (!prevEmpty) compact.emplace_back();
-        prevEmpty = isEmpty;
-    }
-    while (!compact.empty() && compact.back().empty()) compact.pop_back();
-    return trimWhitespace(joinLinesWithLf(compact));
-}
-
-bool ActionPipelineEngine::convertTimestampSmart(std::string_view input, std::string& outResult) {
-    const std::string s = trimWhitespace(input);
-    if (s.empty()) return false;
-    size_t idx = (s[0] == '+' || s[0] == '-') ? 1u : 0u;
-    const size_t ds = idx;
-    while (idx < s.size() && std::isdigit(static_cast<unsigned char>(s[idx]))) ++idx;
-    if (idx == s.size() && (idx - ds) >= 1 && (idx - ds) <= 14) {
-        try {
-            const int64_t val = std::stoll(s);
-            const bool isMs = ((idx - ds) >= 12) || (std::abs(val) >= 100000000000LL);
-            int64_t sec = isMs ? (val / 1000LL) : val;
-            int64_t ms = isMs ? (val % 1000LL) : 0LL;
-            if (ms < 0) { ms += 1000LL; --sec; }
-            if (sec < 0 || sec > 32503680000LL) return false;
-            const std::time_t tt = static_cast<std::time_t>(sec);
-            std::tm localTm{};
-            if (localtime_s(&localTm, &tt) != 0) return false;
-            std::ostringstream oss;
-            oss << std::put_time(&localTm, "%Y-%m-%d %H:%M:%S");
-            if (isMs && ms != 0) oss << '.' << std::setfill('0') << std::setw(3) << ms;
-            outResult = oss.str();
-            return true;
-        } catch (...) { return false; }
-    }
-    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0, ms = 0;
-    bool hasMs = false;
-    size_t pos = 0;
-    auto readDigits = [&](size_t minL, size_t maxL, int& outVal) -> bool {
-        const size_t st = pos;
-        while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos])) && (pos - st) < maxL) ++pos;
-        if (pos - st < minL) return false;
-        outVal = std::stoi(s.substr(st, pos - st));
-        return true;
-    };
-    if (!readDigits(4, 4, year) || pos >= s.size() || (s[pos] != '-' && s[pos] != '/')) return false;
-    ++pos;
-    if (!readDigits(1, 2, month) || pos >= s.size() || (s[pos] != '-' && s[pos] != '/')) return false;
-    ++pos;
-    if (!readDigits(1, 2, day)) return false;
-    if (pos < s.size()) {
-        if (s[pos] != ' ' && s[pos] != 'T' && s[pos] != 't') return false;
-        while (pos < s.size() && (s[pos] == ' ' || s[pos] == 'T' || s[pos] == 't')) ++pos;
-        if (!readDigits(1, 2, hour) || pos >= s.size() || s[pos] != ':') return false;
-        ++pos;
-        if (!readDigits(1, 2, minute)) return false;
-        if (pos < s.size() && s[pos] == ':') { ++pos; if (!readDigits(1, 2, second)) return false; }
-        if (pos < s.size() && s[pos] == '.') {
-            ++pos;
-            const size_t msStart = pos;
-            while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) ++pos;
-            if (pos == msStart) return false;
-            std::string msStr = s.substr(msStart, (std::min)(pos - msStart, size_t{3}));
-            while (msStr.size() < 3) msStr.push_back('0');
-            ms = std::stoi(msStr);
-            hasMs = true;
-        }
-        if (pos != s.size()) return false;
-    }
-    if (year < 1970 || year > 3000 || month < 1 || month > 12 || day < 1 || day > 31 ||
-        hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || ms < 0 || ms > 999) return false;
-    std::tm tmVal{};
-    tmVal.tm_year = year - 1900; tmVal.tm_mon = month - 1; tmVal.tm_mday = day;
-    tmVal.tm_hour = hour; tmVal.tm_min = minute; tmVal.tm_sec = second; tmVal.tm_isdst = -1;
-    const std::time_t epoch = std::mktime(&tmVal);
-    if (epoch == static_cast<std::time_t>(-1)) return false;
-    outResult = hasMs ? std::to_string(static_cast<int64_t>(epoch) * 1000LL + ms) : std::to_string(static_cast<int64_t>(epoch));
-    return true;
-}
-
-std::string ActionPipelineEngine::computeWordCountSummary(std::string_view input) {
-    const auto cps = decodeUtf8Codepoints(input);
-    size_t totalChars = 0, nonSpaceChars = 0, words = 0;
-    bool inWord = false;
-    for (uint32_t cp : cps) {
-        if (cp == '\r') continue;
-        ++totalChars;
-        if (!isSpaceCodepoint(cp)) ++nonSpaceChars;
-        if (isCjkCodepoint(cp)) { ++words; inWord = false; }
-        else if (isWordAlnumCodepoint(cp)) { if (!inWord) { ++words; inWord = true; } }
-        else inWord = false;
-    }
-    std::ostringstream oss;
-    oss << "Words: " << words << " | Chars: " << totalChars << " (NoSpace: " << nonSpaceChars
-        << ") | Lines: " << (input.empty() ? 0 : splitLinesNormalized(input).size()) << " | Bytes: " << input.size();
-    return oss.str();
-}
-
-std::string ActionPipelineEngine::normalizePunctuation(std::string_view input) {
-    if (input.empty()) return {};
-    auto cps = decodeUtf8Codepoints(input);
-    size_t cjkCount = 0, latinCount = 0;
-    for (uint32_t& cp : cps) {
-        if (cp == 0x3000u || cp == 0x00A0u || cp == '\t') cp = ' ';
-        if (isCjkCodepoint(cp)) ++cjkCount;
-        else if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z')) ++latinCount;
-    }
-    const bool cjkDom = (cjkCount > 0 && cjkCount * 2 >= latinCount);
-    std::vector<uint32_t> mapped;
-    mapped.reserve(cps.size() + 16);
-    auto nextNonSp = [&](size_t idx) -> uint32_t {
-        for (size_t k = idx + 1; k < cps.size(); ++k) if (cps[k] != ' ') return cps[k];
-        return 0;
-    };
-    auto isDig = [](uint32_t cp) noexcept { return cp >= '0' && cp <= '9'; };
-    auto isAlp = [](uint32_t cp) noexcept { return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z'); };
-    for (size_t i = 0; i < cps.size(); ++i) {
-        uint32_t cp = cps[i];
-        if (cp == '\r') { if (i + 1 < cps.size() && cps[i + 1] == '\n') continue; cp = '\n'; }
-        if (cjkDom) {
-            const uint32_t prev = (i > 0) ? cps[i - 1] : 0, next = (i + 1 < cps.size()) ? cps[i + 1] : 0;
-            if (cp == ',' && !(isDig(prev) && isDig(next))) cp = 0xFF0Cu;
-            else if (cp == '.' && !isDig(prev) && !isDig(next) && !(isAlp(prev) && isAlp(next)) && prev != '.' && next != '.') cp = 0x3002u;
-            else if (cp == '!') cp = 0xFF01u;
-            else if (cp == '?') cp = 0xFF1Fu;
-            else if (cp == ';') cp = 0xFF1Bu;
-            else if (cp == ':' && !(isDig(prev) && isDig(next)) && !(next == '/' && i + 2 < cps.size() && cps[i + 2] == '/')) cp = 0xFF1Au;
-            else if (cp == '(') cp = 0xFF08u;
-            else if (cp == ')') cp = 0xFF09u;
-            if (isCjkPunctCodepoint(cp)) { while (!mapped.empty() && mapped.back() == ' ') mapped.pop_back(); mapped.push_back(cp); continue; }
-            if (cp == ' ' && (mapped.empty() || mapped.back() == ' ' || mapped.back() == '\n' || isCjkPunctCodepoint(mapped.back()) || nextNonSp(i) == '\n' || nextNonSp(i) == 0)) continue;
-            mapped.push_back(cp);
-        } else {
-            bool addSp = false, trimBefore = false;
-            switch (cp) {
-                case 0xFF0Cu: case 0x3001u: cp = ','; trimBefore = true; addSp = true; break;
-                case 0x3002u: cp = '.'; trimBefore = true; addSp = true; break;
-                case 0xFF01u: cp = '!'; trimBefore = true; addSp = true; break;
-                case 0xFF1Fu: cp = '?'; trimBefore = true; addSp = true; break;
-                case 0xFF1Bu: cp = ';'; trimBefore = true; addSp = true; break;
-                case 0xFF1Au: cp = ':'; trimBefore = true; addSp = true; break;
-                case 0xFF08u: cp = '('; break;
-                case 0xFF09u: cp = ')'; trimBefore = true; break;
-                case 0x3010u: cp = '['; break;
-                case 0x3011u: cp = ']'; trimBefore = true; break;
-                case 0x201Cu: case 0x201Du: cp = '"'; break;
-                case 0x2018u: case 0x2019u: cp = '\''; break;
-                default: break;
-            }
-            if (trimBefore) while (!mapped.empty() && mapped.back() == ' ') mapped.pop_back();
-            if (cp == ' ' && (mapped.empty() || mapped.back() == ' ' || mapped.back() == '\n' || nextNonSp(i) == '\n' || nextNonSp(i) == 0)) continue;
-            mapped.push_back(cp);
-            if (addSp) {
-                const uint32_t nxt = (i + 1 < cps.size()) ? cps[i + 1] : 0;
-                if (nxt != 0 && nxt != ' ' && nxt != '\n' && nxt != '\r' && nxt != ')' && nxt != ']' && nxt != '"' && nxt != '\'' && nxt != 0xFF09u && nxt != 0x3011u) mapped.push_back(' ');
-            }
-        }
-    }
-    std::string out;
-    out.reserve(input.size() + 16);
-    for (uint32_t cp : mapped) appendCodepointUtf8(out, cp);
-    return trimWhitespace(out);
-}
-
-std::string ActionPipelineEngine::applyWrapTemplate(std::string_view input, std::string_view templateStr) {
-    constexpr std::string_view kDefaultTemplate = "```\n{{text}}\n```";
-    std::string tpl = templateStr.empty() ? std::string(kDefaultTemplate) : std::string(templateStr);
-    constexpr std::string_view kPlaceholder = "{{text}}";
-    if (tpl.find(kPlaceholder) == std::string::npos) {
-        tpl.append(input.data(), input.size());
-        return tpl;
-    }
-    replaceAllInPlace(tpl, kPlaceholder, input);
-    return tpl;
 }
 
 }  // namespace tools3000::core

@@ -70,7 +70,15 @@ public:
         TransformFn transformFn,
         POINT cursorPt,
         HWND preferredHwnd = nullptr,
-        bool fallbackPopupOnReadOnly = true);
+        bool fallbackPopupOnReadOnly = true,
+        bool isPureTranslate = false);
+
+    /// 格式化动作流/脚本/翻译失败提示文案：优先展示具体错误/步骤/退出码/stderr 摘要，
+    /// 仅在纯翻译场景且错误详情为空时才回退通用翻译失败提示
+    static std::wstring formatTransformFailureToastW(
+        const tools3000::core::TextTransformResult& res,
+        bool isPureTranslate,
+        bool isChineseUi);
 
     /// 纯策略：计算粘贴 Ctrl+V 后还原剪贴板快照前的安全保持毫秒数（微信/企微/QQ/钉钉/飞书 1000ms，普通进程 200ms）
     static uint32_t pasteHoldMsForProcess(std::wstring_view exeFileName) noexcept;

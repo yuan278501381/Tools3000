@@ -1475,6 +1475,60 @@ impl SettingsAppView {
             .detach();
         }
 
+        // 管理员提权 UIPI 穿透文件拖放桥（WM_DROPFILES）：
+        // - 非管理员态：100% 保留 GPUI 原生 OLE `.on_drop::<ExternalPaths>` 零干扰；
+        // - 管理员提权态：从普通权限资源管理器/桌面/Arke 拖入文件穿透 UIPI 按当前弹窗与页面智能分发。
+        {
+            let (drop_tx, drop_rx) = std::sync::mpsc::channel::<Vec<std::path::PathBuf>>();
+            let drop_rx = Arc::new(Mutex::new(drop_rx));
+            let tx_bridge = drop_tx.clone();
+            let drop_win_handle = window.window_handle();
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let installed = crate::window_shell::install_elevated_uipi_drop_bridge(
+                    "Tools3000 设置中心",
+                    move |paths| {
+                        let _ = tx_bridge.send(paths);
+                    },
+                );
+                if !installed {
+                    return;
+                }
+                loop {
+                    let rx_clone = drop_rx.clone();
+                    let next = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rx_clone.lock().ok().and_then(|g| g.recv().ok())
+                        })
+                        .await;
+                    let Some(paths) = next else {
+                        break;
+                    };
+                    let Some(entity) = weak.upgrade() else {
+                        break;
+                    };
+                    let mut alive = false;
+                    let _ = cx.update(|app| {
+                        alive = drop_win_handle
+                            .update(app, |_, window, app| {
+                                entity.update(app, |view, cx| {
+                                    view.handle_elevated_dropped_paths(&paths, window, cx);
+                                });
+                            })
+                            .is_ok();
+                    });
+                    if !alive {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let _ = drop_tx;
+        }
+
         let initial_sidebar_collapsed = if std::env::args().any(|a| a == "--sidebar-collapsed") {
             Some(true)
         } else {
@@ -3494,10 +3548,21 @@ impl SettingsAppView {
                 "_workflows" => {
                     if let Some(arr) = v.get("items").and_then(Value::as_array) { self.workflows_catalog = arr.clone(); }
                     if let Some(ints) = v.get("detectedInterpreters").and_then(Value::as_array) { self.workflow_script_ui.detected_interpreters = ints.clone(); }
+                    if v.get("superPanelBuiltins").is_some() || v.get("hiddenBuiltinIds").is_some() {
+                        let (builtins, hidden) = pages_system::parse_superpanel_builtins_state(&v);
+                        if !builtins.is_empty() {
+                            self.workflow_script_ui.super_panel_builtins = builtins;
+                        }
+                        self.workflow_script_ui.super_panel_hidden_ids = hidden;
+                    }
                 }
                 "_wf_dry_run" => {
                     self.ui_flags.insert("wf_dry_run_loading".into(), false);
                     self.ui_values.insert("wf_dry_run_result".into(), v);
+                }
+                "_wf_script_dry_run" => {
+                    self.ui_flags.insert("wf_script_dry_run_loading".into(), false);
+                    self.ui_values.insert("wf_script_dry_run_result".into(), v);
                 }
                 "_pin_groups" => {
                     self.pin_group_state = v;
@@ -4091,6 +4156,9 @@ impl SettingsAppView {
             } else if tag == "wf_dry_run" || tag == "_wf_dry_run" {
                 self.ui_flags.insert("wf_dry_run_loading".into(), false);
                 self.ui_values.insert("wf_dry_run_result".into(), val);
+            } else if tag == "wf_script_dry_run" || tag == "_wf_script_dry_run" {
+                self.ui_flags.insert("wf_script_dry_run_loading".into(), false);
+                self.ui_values.insert("wf_script_dry_run_result".into(), val);
             } else if let Some(page_to_refresh) = tag.strip_prefix("_refresh_page:") {
                 self.fetch_domain_for_page(page_to_refresh, cx);
             }
@@ -6923,17 +6991,6 @@ impl SettingsAppView {
             )
             .into_any_element()
     }
-
-    pub(super) fn open_onboarding_modal(&mut self, cx: &mut Context<Self>) {
-        self.toast_text = None;
-        self.onboarding_view_mode = self.view_mode;
-        self.onboarding_theme = self.theme_mode.clone();
-        self.onboarding_accent = normalize_accent_id(&self.accent).to_string();
-        self.onboarding_material = self.surface_material;
-        self.active_modal = Some(ActiveModal::Onboarding { step: 0 });
-        cx.notify();
-    }
-
 
     // ── 页面专属工作台路由分发（全部 24 页 0 空屏） ────────────────────────
     fn render_page_workbench(

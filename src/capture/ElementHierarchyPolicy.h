@@ -73,11 +73,36 @@ inline constexpr int kHierarchyMinCandidateEdgePx = 10;
 inline constexpr int kHierarchyNearSameEdgeTolPx = 3;
 inline constexpr double kHierarchySignificantAreaGrowthRatio = 1.12;
 inline constexpr int kHierarchySignificantEdgeExpandPx = 8;
+inline constexpr double kHierarchyRedundantContainerAreaGrowthRatio = 1.15;
+inline constexpr int kHierarchyRedundantContainerMaxEdgeDeltaPx = 10;
 inline constexpr double kHierarchyOverlapIouForStepDedup = 0.80;
 inline constexpr double kHierarchyStrongMergeIou = 0.94;
 inline constexpr int kHierarchyDistinctBarEdgeDeltaPx = 20;
 inline constexpr int kHierarchyDualAxisClipMinVisiblePct = 35;
 inline constexpr std::size_t kHierarchyDefaultMaxLayers = 10;
+
+// #403 标准区块默认粒度阈值（逻辑 DIP，自动按 DPI 缩放，仅决定默认停靠层，完整栈仍保留供滚轮下钻）
+inline constexpr float kStandardMinBlockWidthDip = 56.0f;
+inline constexpr float kStandardMinBlockHeightDip = 32.0f;
+inline constexpr float kStandardMinWideEditWidthDip = 96.0f;
+inline constexpr float kStandardMinWideEditHeightDip = 24.0f;
+inline constexpr float kStandardInlineTextMaxWidthDip = 140.0f;
+inline constexpr float kStandardInlineTextMaxHeightDip = 40.0f;
+inline constexpr float kStandardMicroIconMaxSideDip = 52.0f;
+inline constexpr float kStandardMinLeafAreaDip2 = 2016.0f; // 56 x 36 DIP
+
+enum class ElementDetectGranularity : uint8_t {
+    Standard = 0, // 标准区块（默认）：跳过过小碎控件，优先停在语义卡片/图片/输入框/内容面板/列表项
+    Fine = 1,     // 精细控件（前端/设计师）：默认直接停在最细有效控件层 index 0
+};
+
+[[nodiscard]] inline ElementDetectGranularity parseElementDetectGranularity(std::string_view raw) noexcept {
+    return (raw == "fine") ? ElementDetectGranularity::Fine : ElementDetectGranularity::Standard;
+}
+
+[[nodiscard]] inline const char* elementDetectGranularityToString(ElementDetectGranularity g) noexcept {
+    return (g == ElementDetectGranularity::Fine) ? "fine" : "standard";
+}
 
 [[nodiscard]] inline int hierarchyRectWidth(const RECT& r) noexcept {
     return (r.right > r.left) ? static_cast<int>(r.right - r.left) : 0;
@@ -386,6 +411,17 @@ struct UiaPathNodePolicyDecision {
     const int dw = std::abs(hierarchyRectWidth(b.rect) - hierarchyRectWidth(a.rect));
     const int dh = std::abs(hierarchyRectHeight(b.rect) - hierarchyRectHeight(a.rect));
 
+    // #403 冗余套娃 div / Pane / Group 去重：若涉及通用布局容器包装且面积增幅 < 15% 且四边最大差 < 10px，
+    // 直接合并为语义权重更高的一层，使滚轮每格切换都有清晰可辨的阶梯跃迁。
+    const bool involvesWrapperContainer =
+        (a.isContainerFallback && a.kind == DetectedCandidateKind::UiaElement) ||
+        (b.isContainerFallback && b.kind == DetectedCandidateKind::UiaElement);
+    if (involvesWrapperContainer &&
+        areaRatio < kHierarchyRedundantContainerAreaGrowthRatio &&
+        maxEdgeDelta < kHierarchyRedundantContainerMaxEdgeDeltaPx) {
+        return true;
+    }
+
     return areaRatio < kHierarchySignificantAreaGrowthRatio &&
            dw < kHierarchySignificantEdgeExpandPx &&
            dh < kHierarchySignificantEdgeExpandPx;
@@ -552,6 +588,95 @@ struct DirectProbeSummary {
         return true;
     }
     return summary.validNodeCount >= 2 && areaFraction < 0.55;
+}
+
+/// #403 判断单个候选节点在「标准区块 (Standard)」模式下是否属于过小碎片叶节点：
+///   - 仅跳过无完整截图意义的碎小图标、单行短链接/短文本、过窄过矮叶控件；
+///   - 完整输入框、语义卡片、中等以上图片、列表项与内容面板返回 false（作为默认初始吸附层）；
+///   - 候选本身保留在层级栈中，用户向下滚轮仍可平滑下钻至这些小控件。
+[[nodiscard]] inline bool isFragmentCandidateForStandardMode(
+    const DetectedElementCandidate& cand,
+    float dpiScale = 1.0f) noexcept {
+    if (cand.kind != DetectedCandidateKind::UiaElement &&
+        cand.kind != DetectedCandidateKind::Win32Child) {
+        return false;
+    }
+    const float scale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+    const float dipW = static_cast<float>(hierarchyRectWidth(cand.rect)) / scale;
+    const float dipH = static_cast<float>(hierarchyRectHeight(cand.rect)) / scale;
+    if (dipW <= 0.0f || dipH <= 0.0f) {
+        return true;
+    }
+
+    const long ct = cand.uiaControlType;
+    // 完整文本输入框（如搜索栏 180x28 DIP）具备清晰截图语义，默认保留
+    if (ct == uia_control_type::kEdit &&
+        dipW >= kStandardMinWideEditWidthDip &&
+        dipH >= kStandardMinWideEditHeightDip) {
+        return false;
+    }
+
+    // 任一边低于 56x32 DIP 的微碎片一律跳过
+    if (dipW < kStandardMinBlockWidthDip || dipH < kStandardMinBlockHeightDip) {
+        return true;
+    }
+
+    // 纯行内短文本 / 短链接（例如导航项文字、小徽章标签）在标准模式下上浮到其按钮或卡片容器
+    if ((ct == uia_control_type::kText || ct == uia_control_type::kHyperlink) &&
+        dipH < kStandardInlineTextMaxHeightDip &&
+        dipW < kStandardInlineTextMaxWidthDip) {
+        return true;
+    }
+
+    // 近似正方形的微图标（例如 40x40 / 48x48 工具栏图标或小头像）
+    if (!cand.isContainerFallback &&
+        dipW <= kStandardMicroIconMaxSideDip &&
+        dipH <= kStandardMicroIconMaxSideDip) {
+        return true;
+    }
+
+    // 极小面积的非容器叶节点
+    if (!cand.isContainerFallback && (dipW * dipH) < kStandardMinLeafAreaDip2) {
+        return true;
+    }
+
+    return false;
+}
+
+/// #403 按粒度策略计算层级栈的默认初始选中索引（不裁剪底层精细候选，保留向下滚轮下钻能力）：
+///   - Fine 模式：恒停在 index 0（最细有效控件层）；
+///   - Standard 模式：跳过过小碎片叶节点，优先停在语义卡片/图片/输入框/内容面板/列表项；
+///     若跳过碎片后仅剩 Display/VirtualDesktop，则优先停在 WindowClient/WindowFrame 或回退 index 0。
+[[nodiscard]] inline int resolveDefaultHierarchyIndex(
+    const std::vector<DetectedElementCandidate>& candidates,
+    ElementDetectGranularity granularity,
+    float dpiScale = 1.0f) noexcept {
+    if (candidates.empty() || granularity == ElementDetectGranularity::Fine) {
+        return 0;
+    }
+    int fallbackStructuralIdx = -1;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto& c = candidates[i];
+        if (isFragmentCandidateForStandardMode(c, dpiScale)) {
+            continue;
+        }
+        if (c.kind == DetectedCandidateKind::MonitorDisplay ||
+            c.kind == DetectedCandidateKind::VirtualDesktop) {
+            if (fallbackStructuralIdx >= 0) {
+                return fallbackStructuralIdx;
+            }
+            return 0;
+        }
+        if (c.kind == DetectedCandidateKind::WindowClient ||
+            c.kind == DetectedCandidateKind::WindowFrame) {
+            if (fallbackStructuralIdx < 0) {
+                fallbackStructuralIdx = static_cast<int>(i);
+            }
+            return fallbackStructuralIdx;
+        }
+        return static_cast<int>(i);
+    }
+    return (fallbackStructuralIdx >= 0) ? fallbackStructuralIdx : 0;
 }
 
 } // namespace tools3000::capture

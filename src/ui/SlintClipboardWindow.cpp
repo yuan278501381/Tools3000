@@ -48,12 +48,26 @@ std::vector<uint64_t> extractUint64Array(const json& msg, const char* key) {
     std::vector<uint64_t> ids;
     if (msg.contains(key) && msg[key].is_array()) {
         for (const auto& v : msg[key]) {
-            if (v.is_number_unsigned() || v.is_number_integer()) {
-                ids.push_back(v.get<uint64_t>());
-            }
+            if (v.is_number_unsigned() || v.is_number_integer()) ids.push_back(v.get<uint64_t>());
         }
     }
     return ids;
+}
+
+std::wstring extractTextForCaptureEditor(
+    tools3000::clipboard::ClipboardManager& mgr, const std::vector<uint64_t>& ids, const std::string& sep) {
+    std::string combined; size_t added = 0;
+    for (uint64_t id : ids) {
+        const auto item = mgr.getItem(id);
+        if (!item.is_object()) continue;
+        const std::string kind = item.value("kind", "text");
+        if (kind == "image" || kind == "files") continue;
+        const std::string text = item.value("text", "");
+        if (text.empty()) continue;
+        if (added++ > 0) combined.append(sep);
+        combined.append(text);
+    }
+    return tools3000::core::WinUtils::utf8ToWstring(combined);
 }
 
 /// 纯内核 Z 序遮挡判定（绝对零跨线程 WM_NCHITTEST / SendMessage 阻塞风险，专为低级鼠标钩子线程设计）：
@@ -1427,9 +1441,12 @@ void SlintClipboardWindow::completeShowOnMainThread() {
         return;
     }
 
-    enterFocusPreservingMode();
-    installOverlayWheelInterceptor();
-    installForegroundTracker();
+    enterFocusPreservingMode(); installOverlayWheelInterceptor(); installForegroundTracker();
+    if (tools3000::core::HotkeyManager::instance().hasActiveCaptureTextTarget()) {
+        if (m_api.setTopmost) m_api.setTopmost(1);
+        if (HWND selfHwnd = m_hwnd.load(std::memory_order_acquire); selfHwnd && IsWindow(selfHwnd))
+            SetWindowPos(selfHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     if (autoFocusSearch) {
         requestInteractiveFocus();
         if (m_runtimeInitialized && m_api.focusSearch) {
@@ -1474,6 +1491,10 @@ void SlintClipboardWindow::hide() {
     }
     if (wasVisible) {
         LOG_INFO("SlintClipboardWindow: hidden (pinned={})", m_pinned);
+        if (tools3000::core::HotkeyManager::instance().hasActiveCaptureTextTarget()) {
+            if (!m_pinned && m_api.setTopmost) m_api.setTopmost(0);
+            tools3000::core::HotkeyManager::instance().restoreActiveCaptureTextTargetFocus();
+        }
     }
 }
 
@@ -1848,6 +1869,10 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
             const HWND hwnd = reinterpret_cast<HWND>(rawHwnd);
             m_hwnd.store(hwnd, std::memory_order_release);
             tools3000::clipboard::ClipboardManager::setActiveClipboardPopupHwnd(hwnd);
+            if (m_visible.load(std::memory_order_acquire) && tools3000::core::HotkeyManager::instance().hasActiveCaptureTextTarget()) {
+                if (m_api.setTopmost) m_api.setTopmost(1);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
             if (m_visible.load(std::memory_order_acquire) &&
                 m_focusActivated.load(std::memory_order_acquire) &&
                 !isForegroundActive()) {
@@ -2183,16 +2208,17 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         const bool plain = msg.value("plainTextOnly", s.plainTextByDefault);
         const bool autoPaste = msg.value("autoPaste", s.autoPaste);
         const bool hideAfter = msg.value("hideAfter", s.hideOnPaste && !m_pinned);
+        if (auto& hk = tools3000::core::HotkeyManager::instance(); hk.hasActiveCaptureTextTarget()) {
+            const std::wstring wtext = extractTextForCaptureEditor(mgr, {id}, "");
+            if (!wtext.empty()) { if (hideAfter) hide(); (void)hk.tryInsertIntoActiveCaptureTextTarget(wtext); }
+            return;
+        }
         const bool rustWasFocused = msg.value("wasFocused", false);
         const HWND target = resolveTargetForPaste(rustWasFocused);
-        const bool recoveredFromFocusLoss =
-            handoffForegroundAndHideForPaste(hideAfter, autoPaste, rustWasFocused, target);
+        const bool recoveredFromFocusLoss = handoffForegroundAndHideForPaste(hideAfter, autoPaste, rustWasFocused, target);
         std::thread([id, plain, autoPaste, target, recoveredFromFocusLoss]() {
-            if (!tools3000::clipboard::ClipboardManager::instance().activateItem(
-                    id, plain, autoPaste, target, recoveredFromFocusLoss)) {
-                LOG_WARN("SlintClipboardWindow: activateItem failed (id={}, plain={}, autoPaste={}, target=0x{:X})",
-                         id, plain, autoPaste, reinterpret_cast<uintptr_t>(target));
-            }
+            if (!tools3000::clipboard::ClipboardManager::instance().activateItem(id, plain, autoPaste, target, recoveredFromFocusLoss))
+                LOG_WARN("SlintClipboardWindow: activateItem failed (id={}, plain={}, autoPaste={}, target=0x{:X})", id, plain, autoPaste, reinterpret_cast<uintptr_t>(target));
         }).detach();
         return;
     }
@@ -2202,6 +2228,11 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         const std::string sep = msg.value("separator", "\n");
         const bool autoPaste = msg.value("autoPaste", s.autoPaste);
         const bool hideAfter = msg.value("hideAfter", s.hideOnPaste && !m_pinned);
+        if (auto& hk = tools3000::core::HotkeyManager::instance(); hk.hasActiveCaptureTextTarget()) {
+            const std::wstring wtext = extractTextForCaptureEditor(mgr, ids, sep);
+            if (!wtext.empty()) { if (hideAfter) hide(); (void)hk.tryInsertIntoActiveCaptureTextTarget(wtext); }
+            return;
+        }
         const bool rustWasFocused = msg.value("wasFocused", false);
         const HWND target = resolveTargetForPaste(rustWasFocused);
         const bool recoveredFromFocusLoss =

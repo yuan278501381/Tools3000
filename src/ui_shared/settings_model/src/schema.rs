@@ -557,6 +557,10 @@ const CAP_AFTER_SELECT_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "ocr", label_key: "", fallback_zh: "立即提取文字 (OCR)", fallback_en: "Extract Text (OCR) Immediately" },
     ChoiceOption { value: "translate", label_key: "", fallback_zh: "立即翻译选区", fallback_en: "Translate Selection Immediately" },
 ];
+const CAP_ELEMENT_DETECT_GRANULARITY_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "standard", label_key: "", fallback_zh: "标准区块（推荐，不抓小碎控件）", fallback_en: "Standard Blocks (Recommended)" },
+    ChoiceOption { value: "fine", label_key: "", fallback_zh: "精细控件（前端/设计）", fallback_en: "Fine Controls (Frontend / Design)" },
+];
 const BEAUTY_STYLE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "canvas", label_key: "", fallback_zh: "渐变美学画布", fallback_en: "Gradient Canvas" },
     ChoiceOption { value: "macos_window", label_key: "", fallback_zh: "macOS 窗口外壳", fallback_en: "macOS Window" },
@@ -1127,6 +1131,8 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关", "Enable shutter sound first"),
 
     def_toggle!("cap-detect-win", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "autoDetectWindow", "capture.updateSettings", "true", "智能窗口与 UI 控件自动吸附", "Auto-Detect Windows & Controls", "鼠标滑过自动高精度识别窗口边框与子元素", "Highlight windows and UI elements on hover", "autoDetectWindow window snap"),
+    def_choice!("cap-detect-granularity", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "elementDetectGranularity", "capture.updateSettings", "\"standard\"", CAP_ELEMENT_DETECT_GRANULARITY_CHOICES, "元素探测粒度", "Element Detection Granularity", "标准区块模式自动过滤微碎按钮与标签页碎片，更贴近日常截窗口/大区块直觉；精细控件模式适合前端与设计逐控件精准选框", "Standard mode filters tiny nested buttons for clean block capture; Fine mode exposes granular controls for frontend and UI design", "elementDetectGranularity detect granularity block control fine standard 探测粒度 区块 精细")
+        .with_dep("cap-detect-win", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启智能窗口与 UI 控件自动吸附", "Enable Auto-Detect Windows & Controls first"),
     def_toggle!("cap-crosshair", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "showCrosshair", "capture.updateSettings", "false", "显示像素放大镜与十字准星", "Show Magnifier & Crosshair", "辅助逐像素对齐与 HEX/RGB 取色", "Show pixel loupe and crosshair", "crosshair magnifier color picker"),
     def_toggle!("cap-cursor", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "includeCursor", "capture.updateSettings", "false", "截图中包含鼠标指针", "Include Mouse Cursor", "在最终截图画面中保留当前鼠标光标", "Include cursor in captured image", "cursor pointer"),
     def_toggle!("cap-hints", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "showShortcutHints", "capture.updateSettings", "true", "截图界面底部快捷键提示条", "Show Shortcut Hints", "在选区界面温和展示常用快捷键提示", "Display inline shortcut hints", "shortcut hints"),

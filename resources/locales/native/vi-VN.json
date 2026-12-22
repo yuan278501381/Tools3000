@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "Đã lưu ảnh vùng chọn vào thư mục ảnh chụp màn hình",
   "Region image copied to clipboard": "Đã sao chép ảnh vùng chọn vào bộ nhớ tạm",
   "Region Workflow": "Quy trình vùng chọn",
-  "Release: {0} · {1}x{2} · Esc to cancel": "Thả chuột: {0} · {1}×{2} · Esc để hủy"
+  "Release: {0} · {1}x{2} · Esc to cancel": "Thả chuột: {0} · {1}×{2} · Esc để hủy",
+  "Element Snap": "Bắt phần tử",
+  "After Select": "Sau khi chọn",
+  "Standard": "Tiêu chuẩn",
+  "Direct OCR": "OCR trực tiếp",
+  "Direct Translate": "Dịch trực tiếp",
+  "Got it": "Đã hiểu"
 }

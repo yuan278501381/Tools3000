@@ -8,6 +8,7 @@
 //   - 优先渲染宿主推送的上下文动作，缺省时无缝回退 workflow.getAll；失焦或外点自动收起。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -145,6 +146,11 @@ fn parse_action_item(v: &Value) -> Option<SuperPanelActionItem> {
     if id.is_empty() {
         return None;
     }
+    if v.get("hidden").and_then(Value::as_bool) == Some(true)
+        || v.get("visible").and_then(Value::as_bool) == Some(false)
+    {
+        return None;
+    }
     let raw_label = v
         .get("label")
         .or_else(|| v.get("name"))
@@ -165,11 +171,38 @@ fn parse_action_item(v: &Value) -> Option<SuperPanelActionItem> {
     } else {
         i18n::tr_zh_str(raw_subtitle)
     };
-    let category = v
-        .get("category")
+    let raw_cat = v
+        .get("workflowCategory")
         .and_then(Value::as_str)
-        .map(i18n::tr_zh_str)
-        .unwrap_or_else(|| i18n::tr_zh_str("动作流"));
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            v.get("category")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            v.get("group")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+    let category = match raw_cat.to_ascii_lowercase().as_str() {
+        "" | "default" => i18n::tr_zh_str("默认"),
+        "workflow" | "workflows" => i18n::tr_zh_str("动作流"),
+        "text" => i18n::tr_zh_str("文本处理"),
+        "files" | "file" => i18n::tr_zh_str("文件处理"),
+        "image" => i18n::tr_zh_str("图像与视觉"),
+        "tools" | "tool" => i18n::tr_zh_str("系统工具"),
+        "context" => i18n::tr_zh_str("上下文快捷"),
+        "dev" => i18n::tr_zh_str("开发类"),
+        "office" => i18n::tr_zh_str("办公类"),
+        "media" => i18n::tr_zh_str("媒体与识字"),
+        "system" => i18n::tr_zh_str("系统工具"),
+        _ => i18n::tr_zh_str(raw_cat),
+    };
     let raw_icon = v.get("icon").and_then(Value::as_str).unwrap_or("");
     let icon = resolve_action_lucide_icon(raw_icon, &id, &category);
     Some(SuperPanelActionItem {
@@ -182,6 +215,19 @@ fn parse_action_item(v: &Value) -> Option<SuperPanelActionItem> {
 }
 
 fn parse_actions_from_value(val: &Value) -> Vec<SuperPanelActionItem> {
+    let hidden_ids: HashSet<String> = val
+        .get("hiddenBuiltinIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+
     let arr_opt = val
         .get("actions")
         .or_else(|| val.get("items"))
@@ -190,7 +236,20 @@ fn parse_actions_from_value(val: &Value) -> Vec<SuperPanelActionItem> {
         .or_else(|| val.as_array());
 
     arr_opt
-        .map(|arr| arr.iter().filter_map(parse_action_item).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter(|raw| {
+                    let bid = raw
+                        .get("builtinId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    bid.is_empty() || !hidden_ids.contains(bid)
+                })
+                .filter_map(parse_action_item)
+                .filter(|item| !hidden_ids.contains(&item.id))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -333,6 +392,56 @@ pub fn filter_superpanel_actions<'a>(
         .collect()
 }
 
+/// 按动作流出现顺序动态提取去重分类列表及各项计数（供顶部分类过滤条与分组头共享 SSOT）
+pub fn extract_superpanel_categories(actions: &[SuperPanelActionItem]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for item in actions {
+        let cat = if item.category.trim().is_empty() {
+            i18n::tr_zh_str("默认")
+        } else {
+            item.category.clone()
+        };
+        if let Some((_, cnt)) = out.iter_mut().find(|(c, _)| c == &cat) {
+            *cnt += 1;
+        } else {
+            out.push((cat, 1));
+        }
+    }
+    out
+}
+
+/// 依据关键词、当前选定分类与折叠态计算屏幕上实际可见且可键盘选中的有序动作列表
+pub fn visible_superpanel_actions<'a>(
+    actions: &'a [SuperPanelActionItem],
+    query: &str,
+    active_category: Option<&str>,
+    collapsed_categories: &HashSet<String>,
+) -> Vec<&'a SuperPanelActionItem> {
+    let q = query.trim();
+    if !q.is_empty() {
+        return filter_superpanel_actions(actions, q);
+    }
+    if let Some(cat) = active_category {
+        return actions.iter().filter(|a| a.category == cat).collect();
+    }
+    let cats = extract_superpanel_categories(actions);
+    if cats.len() < 2 {
+        return actions.iter().collect();
+    }
+    let mut ordered = Vec::with_capacity(actions.len());
+    for (cat, _) in &cats {
+        if collapsed_categories.contains(cat) {
+            continue;
+        }
+        for item in actions {
+            if item.category == *cat {
+                ordered.push(item);
+            }
+        }
+    }
+    ordered
+}
+
 pub struct SuperPanelView {
     dark: bool,
     accent: String,
@@ -340,6 +449,8 @@ pub struct SuperPanelView {
     context: SuperPanelContextSummary,
     actions: Vec<SuperPanelActionItem>,
     filter_query: String,
+    active_category: Option<String>,
+    collapsed_categories: HashSet<String>,
     selected_idx: usize,
     shown_at: Instant,
     show_gen: u64,
@@ -392,6 +503,15 @@ impl SuperPanelView {
                     ent.update(cx, |view, cx| view.execute_selected(cx));
                 }
                 cx.stop_propagation();
+            } else if key.eq_ignore_ascii_case("tab") && !mods.control && !mods.alt && !mods.platform {
+                if let Some(ent) = weak_self.upgrade() {
+                    let switched = ent.update(cx, |view, cx| {
+                        view.cycle_category_tab(if mods.shift { -1 } else { 1 }, cx)
+                    });
+                    if switched {
+                        cx.stop_propagation();
+                    }
+                }
             }
         }));
 
@@ -421,6 +541,8 @@ impl SuperPanelView {
             context: SuperPanelContextSummary::default(),
             actions: Vec::new(),
             filter_query: String::new(),
+            active_category: None,
+            collapsed_categories: HashSet::new(),
             selected_idx: 0,
             shown_at: Instant::now(),
             show_gen: 0,
@@ -444,6 +566,8 @@ impl SuperPanelView {
         self.shown_at = Instant::now();
         self.show_gen = self.show_gen.wrapping_add(1);
         self.selected_idx = 0;
+        self.active_category = None;
+        self.collapsed_categories.clear();
         self.filter_query.clear();
         self.filter_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -572,8 +696,39 @@ impl SuperPanelView {
         false
     }
 
+    fn cycle_category_tab(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let cats = extract_superpanel_categories(&self.actions);
+        if cats.len() < 2 {
+            return false;
+        }
+        let total_tabs = cats.len() + 1; // 0 = 全部, 1..=len = 各分类
+        let cur_idx: usize = match self.active_category.as_deref() {
+            None => 0,
+            Some(c) => cats
+                .iter()
+                .position(|(name, _)| name == c)
+                .map(|i| i + 1)
+                .unwrap_or(0),
+        };
+        let next_idx = (cur_idx as isize + delta).rem_euclid(total_tabs as isize) as usize;
+        self.active_category = if next_idx == 0 {
+            None
+        } else {
+            cats.get(next_idx - 1).map(|(name, _)| name.clone())
+        };
+        self.selected_idx = 0;
+        cx.notify();
+        true
+    }
+
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = filter_superpanel_actions(&self.actions, &self.filter_query).len();
+        let len = visible_superpanel_actions(
+            &self.actions,
+            &self.filter_query,
+            self.active_category.as_deref(),
+            &self.collapsed_categories,
+        )
+        .len();
         if len == 0 {
             self.selected_idx = 0;
             return;
@@ -595,8 +750,13 @@ impl SuperPanelView {
     }
 
     fn execute_selected(&mut self, cx: &mut Context<Self>) {
-        let filtered = filter_superpanel_actions(&self.actions, &self.filter_query);
-        if let Some(item) = filtered.get(self.selected_idx) {
+        let visible = visible_superpanel_actions(
+            &self.actions,
+            &self.filter_query,
+            self.active_category.as_deref(),
+            &self.collapsed_categories,
+        );
+        if let Some(item) = visible.get(self.selected_idx) {
             let id = item.id.clone();
             self.execute_action_by_id(id, cx);
         }
@@ -626,14 +786,27 @@ impl Render for SuperPanelView {
         let _ = self.drain_pending_workflows();
 
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
-        let filtered: Vec<SuperPanelActionItem> =
-            filter_superpanel_actions(&self.actions, &self.filter_query)
-                .into_iter()
-                .cloned()
-                .collect();
+        let categories = extract_superpanel_categories(&self.actions);
+        let has_multi_categories = categories.len() >= 2;
+        if let Some(ref active_cat) = self.active_category {
+            if !categories.iter().any(|(c, _)| c == active_cat) {
+                self.active_category = None;
+            }
+        }
+        let filtered: Vec<SuperPanelActionItem> = visible_superpanel_actions(
+            &self.actions,
+            &self.filter_query,
+            self.active_category.as_deref(),
+            &self.collapsed_categories,
+        )
+        .into_iter()
+        .cloned()
+        .collect();
         if !filtered.is_empty() && self.selected_idx >= filtered.len() {
             self.selected_idx = filtered.len() - 1;
         }
+        let grouped_overview_mode =
+            has_multi_categories && self.active_category.is_none() && self.filter_query.trim().is_empty();
 
         let has_preview = !self.context.preview.is_empty();
         let has_source = !self.context.source_app.is_empty();
@@ -791,50 +964,131 @@ impl Render for SuperPanelView {
                                         })),
                                 )
                             }),
-                    ),
-            )
-            .child(flat_divider(pal))
-            // 2. 动作流列表区（34px 精密扁平项 + 14px 单色图标 + 逻辑起始侧 2.5px 强调条）
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .p(crate::typography::spx(6.0))
-                    .gap(crate::typography::spx(2.0))
-                    .when(filtered.is_empty(), |col| {
-                        let empty_msg = if self.loading_fallback {
-                            i18n::tr_zh("正在加载可用动作流...")
-                        } else {
-                            i18n::tr_zh("未找到匹配的动作流，试试精简关键词")
-                        };
-                        col.child(
-                            v_flex()
+                    )
+                    // 顶部紧凑动态分类过滤条（>= 2 个分类时展现，支持点击与 Tab/Shift+Tab 切换）
+                    .when(has_multi_categories, |hdr| {
+                        let all_active = self.active_category.is_none();
+                        let total_cnt = self.actions.len();
+                        hdr.child(
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
-                                .flex_1()
-                                .py(crate::typography::spx(28.0))
-                                .px(crate::typography::spx(12.0))
+                                .gap(crate::typography::spx(4.5))
+                                .flex_wrap()
                                 .items_center()
-                                .justify_center()
-                                .gap(crate::typography::spx(8.0))
-                                .child(lucide_svg("zap", crate::typography::scale_dim(20.0)).text_color(pal.text_muted))
                                 .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .text_center()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                        .text_color(pal.text_secondary)
-                                        .child(empty_msg),
-                                ),
+                                    h_dir()
+                                        .id("sp-cat-all")
+                                        .h(crate::typography::spx(22.0))
+                                        .px(crate::typography::spx(7.5))
+                                        .rounded(crate::typography::spx(R_CONTROL))
+                                        .gap(crate::typography::spx(4.0))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .bg(if all_active { pal.accent_soft } else { pal.control_track })
+                                        .border_1()
+                                        .border_color(if all_active {
+                                            pal.accent_border
+                                        } else {
+                                            pal.border_hairline
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.active_category = None;
+                                            this.selected_idx = 0;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(if all_active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(if all_active {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_secondary
+                                                })
+                                                .child(i18n::tr_zh("全部")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if all_active {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_muted
+                                                })
+                                                .child(total_cnt.to_string()),
+                                        ),
+                                )
+                                .children(categories.iter().enumerate().map(|(ci, (cat_name, cnt))| {
+                                    let active = self.active_category.as_deref() == Some(cat_name.as_str());
+                                    let cat_click = cat_name.clone();
+                                    h_dir()
+                                        .id(SharedString::from(format!("sp-cat-chip-{ci}")))
+                                        .h(crate::typography::spx(22.0))
+                                        .px(crate::typography::spx(7.5))
+                                        .rounded(crate::typography::spx(R_CONTROL))
+                                        .gap(crate::typography::spx(4.0))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .bg(if active { pal.accent_soft } else { pal.control_track })
+                                        .border_1()
+                                        .border_color(if active {
+                                            pal.accent_border
+                                        } else {
+                                            pal.border_hairline
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.active_category = Some(cat_click.clone());
+                                            this.collapsed_categories.remove(&cat_click);
+                                            this.selected_idx = 0;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .max_w(crate::typography::spx(96.0))
+                                                .truncate()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(if active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(if active {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_secondary
+                                                })
+                                                .child(cat_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if active {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_muted
+                                                })
+                                                .child(cnt.to_string()),
+                                        )
+                                })),
                         )
-                    })
-                    .children(filtered.into_iter().enumerate().map(|(idx, item)| {
+                    }),
+            )
+            .child(flat_divider(pal))
+            // 2. 动作流列表区（支持多级分组折叠/直达子分组 + 34px 精密扁平项 + 逻辑起始侧 2.5px 强调条）
+            .child({
+                let render_action_row =
+                    |idx: usize, item: SuperPanelActionItem, show_cat_hint: bool, cx: &mut Context<Self>| {
                         let selected = idx == self.selected_idx;
                         let action_id = item.id.clone();
                         let has_sub = !item.subtitle.is_empty();
-                        let has_cat = !item.category.is_empty();
+                        let has_cat = show_cat_hint && !item.category.is_empty();
                         h_dir()
                             .id(SharedString::from(format!("sp-act-{idx}")))
                             .relative()
@@ -946,9 +1200,173 @@ impl Render for SuperPanelView {
                                         .child(i18n::tr_zh(&item.category)),
                                 )
                             })
-                    }))
-                    .overflow_y_scrollbar(),
-            )
+                            .into_any_element()
+                    };
+
+                let mut list_rows: Vec<gpui_kit::AnyElement> = Vec::new();
+                if grouped_overview_mode {
+                    let mut vis_idx = 0usize;
+                    for (gi, (cat_name, cnt)) in categories.iter().enumerate() {
+                        let is_collapsed = self.collapsed_categories.contains(cat_name);
+                        let cat_toggle = cat_name.clone();
+                        let cat_enter = cat_name.clone();
+                        list_rows.push(
+                            h_dir()
+                                .id(SharedString::from(format!("sp-grp-hdr-{gi}")))
+                                .w_full()
+                                .h(crate::typography::spx(26.0))
+                                .px(crate::typography::spx(8.0))
+                                .mt(crate::typography::spx(if gi > 0 { 4.0 } else { 0.0 }))
+                                .rounded(crate::typography::spx(R_CONTROL))
+                                .items_center()
+                                .justify_between()
+                                .gap(crate::typography::spx(6.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(pal.wash))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.collapsed_categories.contains(&cat_toggle) {
+                                        this.collapsed_categories.remove(&cat_toggle);
+                                    } else {
+                                        this.collapsed_categories.insert(cat_toggle.clone());
+                                    }
+                                    this.selected_idx = 0;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    h_dir()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(crate::typography::spx(5.0))
+                                        .child(
+                                            lucide_svg(
+                                                if is_collapsed {
+                                                    icon_chevron_forward()
+                                                } else {
+                                                    "chevron-down"
+                                                },
+                                                crate::typography::scale_dim(12.0),
+                                            )
+                                            .flex_shrink_0()
+                                            .text_color(pal.text_muted),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_CAPTION,
+                                                ))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_secondary)
+                                                .child(cat_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_CAPTION,
+                                                ))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(format!("({cnt})")),
+                                        ),
+                                )
+                                .child(
+                                    h_dir()
+                                        .id(SharedString::from(format!("sp-grp-enter-{gi}")))
+                                        .flex_shrink_0()
+                                        .px(crate::typography::spx(6.0))
+                                        .py(crate::typography::spx(1.5))
+                                        .rounded(crate::typography::spx(4.0))
+                                        .gap(crate::typography::spx(2.5))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.accent_soft))
+                                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.active_category = Some(cat_enter.clone());
+                                            this.collapsed_categories.remove(&cat_enter);
+                                            this.selected_idx = 0;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_CAPTION,
+                                                ))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.accent_text)
+                                                .child(i18n::tr_zh("查看分组")),
+                                        )
+                                        .child(
+                                            lucide_svg(
+                                                icon_chevron_forward(),
+                                                crate::typography::scale_dim(11.0),
+                                            )
+                                            .text_color(pal.accent_text),
+                                        ),
+                                )
+                                .into_any_element(),
+                        );
+                        if !is_collapsed {
+                            let group_items: Vec<SuperPanelActionItem> = self
+                                .actions
+                                .iter()
+                                .filter(|a| a.category == *cat_name)
+                                .cloned()
+                                .collect();
+                            for item in group_items {
+                                list_rows.push(render_action_row(vis_idx, item, false, cx));
+                                vis_idx += 1;
+                            }
+                        }
+                    }
+                } else {
+                    for (idx, item) in filtered.into_iter().enumerate() {
+                        list_rows.push(render_action_row(idx, item, self.active_category.is_none(), cx));
+                    }
+                }
+
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p(crate::typography::spx(6.0))
+                    .gap(crate::typography::spx(2.0))
+                    .when(list_rows.is_empty(), |col| {
+                        let empty_msg = if self.loading_fallback {
+                            i18n::tr_zh("正在加载可用动作流...")
+                        } else {
+                            i18n::tr_zh("未找到匹配的动作流，试试精简关键词")
+                        };
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .flex_1()
+                                .py(crate::typography::spx(28.0))
+                                .px(crate::typography::spx(12.0))
+                                .items_center()
+                                .justify_center()
+                                .gap(crate::typography::spx(8.0))
+                                .child(lucide_svg("zap", crate::typography::scale_dim(20.0)).text_color(pal.text_muted))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_center()
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                        .text_color(pal.text_secondary)
+                                        .child(empty_msg),
+                                ),
+                        )
+                    })
+                    .children(list_rows)
+                    .overflow_y_scrollbar()
+            })
             // 3. 底部极简键盘指引栏（弹性换行防长语种重叠）
             .child(
                 desktop_status_bar(pal)
@@ -965,10 +1383,17 @@ impl Render for SuperPanelView {
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child(i18n::tr_zh_fmt(
-                                "{{arrows}} 选择 · {{enter}} 执行",
-                                &[("arrows", "↑↓"), ("enter", "Enter")],
-                            )),
+                            .child(if has_multi_categories {
+                                i18n::tr_zh_fmt(
+                                    "{{arrows}} 选择 · {{tab}} 分组 · {{enter}} 执行",
+                                    &[("arrows", "↑↓"), ("tab", "Tab"), ("enter", "Enter")],
+                                )
+                            } else {
+                                i18n::tr_zh_fmt(
+                                    "{{arrows}} 选择 · {{enter}} 执行",
+                                    &[("arrows", "↑↓"), ("enter", "Enter")],
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1013,5 +1438,43 @@ mod tests {
         assert_eq!(filter_superpanel_actions(&items, "翻译").len(), 1);
         assert_eq!(filter_superpanel_actions(&items, "copy").len(), 1);
         assert_eq!(filter_superpanel_actions(&items, "").len(), 2);
+    }
+
+    #[test]
+    fn superpanel_respects_hidden_builtins_and_multi_level_category_grouping() {
+        let payload = json!({
+            "hiddenBuiltinIds": ["builtin.screenshot"],
+            "actions": [
+                { "id": "builtin.screenshot", "label": "区域截图", "category": "系统工具" },
+                { "id": "wf.dev_1", "label": "JSON 格式化", "category": "开发类" },
+                { "id": "wf.dev_2", "label": "驼峰转换", "category": "开发类" },
+                { "id": "wf.office_1", "label": "清理换行", "category": "办公类" },
+                { "id": "wf.hidden_inline", "label": "隐藏项", "category": "系统工具", "hidden": true }
+            ]
+        });
+        let items = parse_actions_from_value(&payload);
+        assert_eq!(items.len(), 3);
+        assert!(!items.iter().any(|a| a.id == "builtin.screenshot"));
+        assert!(!items.iter().any(|a| a.id == "wf.hidden_inline"));
+
+        let cats = extract_superpanel_categories(&items);
+        assert_eq!(cats.len(), 2);
+        assert_eq!(cats[0], ("开发类".to_string(), 2));
+        assert_eq!(cats[1], ("办公类".to_string(), 1));
+
+        let mut collapsed = HashSet::new();
+        collapsed.insert("开发类".to_string());
+        let vis_collapsed = visible_superpanel_actions(&items, "", None, &collapsed);
+        assert_eq!(vis_collapsed.len(), 1);
+        assert_eq!(vis_collapsed[0].id, "wf.office_1");
+
+        // 搜索词非空时自动跨分组扁平匹配（无视折叠态）
+        let vis_search = visible_superpanel_actions(&items, "JSON", None, &collapsed);
+        assert_eq!(vis_search.len(), 1);
+        assert_eq!(vis_search[0].id, "wf.dev_1");
+
+        // 指定分组子视图过滤
+        let vis_cat = visible_superpanel_actions(&items, "", Some("开发类"), &collapsed);
+        assert_eq!(vis_cat.len(), 2);
     }
 }

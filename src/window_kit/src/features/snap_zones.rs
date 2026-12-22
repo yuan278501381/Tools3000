@@ -16,7 +16,7 @@ use crate::core::constants::{
     SNAP_UNSNAP_RESTORE_DRAG_PX, SNAP_ZONES_WINDOW_CLASS,
 };
 use crate::core::geometry::{
-    hit_test_zones, merge_zone_rects, resolve_zone_by_index, RectI, ResolvedZone,
+    clamp_finite_f32, hit_test_zones, merge_zone_rects, resolve_zone_by_index, RectI, ResolvedZone,
 };
 use crate::core::win_utils::{
     enumerate_monitors, get_window_class_name, get_window_process_info, get_window_visual_rect,
@@ -1266,7 +1266,7 @@ impl SnapZonesManager {
                                 .join(" + ");
                             (format!("{ind_text}  ·  {joined}"), 1.0f32, true)
                         }
-                        Some((ind_text, ind_a)) => (ind_text.to_string(), ind_a.clamp(0.0, 1.0), true),
+                        Some((ind_text, ind_a)) => (ind_text.to_string(), clamp_finite_f32(ind_a, 0.0, 1.0), true),
                         None if hovered.len() >= 2 => {
                             let mut nums: Vec<usize> = hovered.iter().map(|i| i + 1).collect();
                             nums.sort_unstable();
@@ -1283,8 +1283,11 @@ impl SnapZonesManager {
                         .measure_text_width(&banner_text, fmt)
                         .unwrap_or_else(|| banner_text.chars().count() as f32 * 8.6 * scale);
                     let pad_x = if emphasized { 42.0 } else { 36.0 } * scale;
-                    let bw = (measured_bw + pad_x)
-                        .clamp(180.0 * scale, (w as f32 - 32.0 * scale).max(180.0 * scale));
+                    let bw = clamp_finite_f32(
+                        measured_bw + pad_x,
+                        180.0 * scale,
+                        (w as f32 - 32.0 * scale).max(180.0 * scale),
+                    );
                     let bh = if emphasized { 34.0 } else { 30.0 } * scale;
                     let bx = (w as f32 - bw) * 0.5;
                     let by = 14.0 * scale;

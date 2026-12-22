@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "선택 영역 이미지를 스크린샷 폴더에 저장했습니다",
   "Region image copied to clipboard": "선택 영역 이미지를 클립보드에 복사했습니다",
   "Region Workflow": "영역 워크플로",
-  "Release: {0} · {1}x{2} · Esc to cancel": "놓으면 실행: {0} · {1}×{2} · Esc 취소"
+  "Release: {0} · {1}x{2} · Esc to cancel": "놓으면 실행: {0} · {1}×{2} · Esc 취소",
+  "Element Snap": "요소 스냅",
+  "After Select": "선택 후",
+  "Standard": "표준 블록",
+  "Direct OCR": "바로 OCR",
+  "Direct Translate": "바로 번역",
+  "Got it": "확인"
 }

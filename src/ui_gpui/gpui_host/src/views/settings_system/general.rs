@@ -1503,6 +1503,56 @@ impl SettingsAppView {
             })
     }
 
+    /// 统一处理拖入「常规设置」自定义语言包的文件路径（原生 OLE on_drop 与管理员 UIPI 穿透桥共享 SSOT）
+    pub(in crate::views::settings_view) fn handle_general_langpack_dropped_paths(
+        &mut self,
+        dropped: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        if dropped.is_empty() {
+            return;
+        }
+        let json_path = dropped.iter().find(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("json"))
+                .unwrap_or(false)
+        });
+        let Some(target) = json_path else {
+            self.toast_text = Some((
+                i18n::tr_zh_str("请拖入 .json 或 .t3klang.json 格式的自定义语言包文件"),
+                true,
+            ));
+            cx.notify();
+            return;
+        };
+        if !is_ipc_connected() {
+            self.toast_text = Some((i18n::tr_zh_str("独立预览模式无法导入本地语言包"), true));
+            cx.notify();
+            return;
+        }
+        let path_str = target.to_string_lossy().to_string();
+        let fname = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| i18n::tr_zh_str("语言包文件"));
+        self.toast_text = Some((
+            i18n::tr_zh_fmt_str(
+                "正在校验并导入语言包：{{fname}}...",
+                &[("fname", &format!("{}", fname))],
+            ),
+            false,
+        ));
+        self.fetch_rpc_into(
+            "__i18n_action_res",
+            "i18n.importLanguagePack",
+            json!({ "filePath": path_str, "activate": true }),
+            cx,
+        );
+        cx.notify();
+    }
+
     fn render_custom_lang_packs_card(
         &mut self,
         pal: GpuiPalette,
@@ -1543,43 +1593,7 @@ impl SettingsAppView {
             .gap(px(12.0))
             // 原生支持直接拖放 .json / .t3klang.json 自定义语言包文件安装并热切换
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                let dropped = paths.paths();
-                if dropped.is_empty() {
-                    return;
-                }
-                let json_path = dropped.iter().find(|p| {
-                    p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("json"))
-                        .unwrap_or(false)
-                });
-                let Some(target) = json_path else {
-                    this.toast_text = Some((
-                        i18n::tr_zh_str("请拖入 .json 或 .t3klang.json 格式的自定义语言包文件"),
-                        true,
-                    ));
-                    cx.notify();
-                    return;
-                };
-                if !is_ipc_connected() {
-                    this.toast_text = Some((i18n::tr_zh_str("独立预览模式无法导入本地语言包"), true));
-                    cx.notify();
-                    return;
-                }
-                let path_str = target.to_string_lossy().to_string();
-                let fname = target
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| i18n::tr_zh_str("语言包文件"));
-                this.toast_text = Some((i18n::tr_zh_fmt_str("正在校验并导入语言包：{{fname}}...", &[("fname", &format!("{}", fname))]), false));
-                this.fetch_rpc_into(
-                    "__i18n_action_res",
-                    "i18n.importLanguagePack",
-                    json!({ "filePath": path_str, "activate": true }),
-                    cx,
-                );
-                cx.notify();
+                this.handle_general_langpack_dropped_paths(paths.paths(), cx);
             }))
             .child(
                 h_dir()

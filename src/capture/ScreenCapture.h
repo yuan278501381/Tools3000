@@ -65,6 +65,8 @@ struct CaptureOptions {
     bool recordHistory = true;         // 是否写入截图历史记录 (快捷键 OCR 等瞬态捕获设为 false 防幽灵历史)
     std::string filenameTemplate = "Tools3000_{datetime}"; // 自定义自动保存文件名模板
     std::string afterSelectionAction = "toolbar";          // 选区松手即时动作: toolbar(停工具栏) | copy(立即复制并退出) | pin(立即贴图) | ocr(立即识字) | translate(立即翻译)
+    std::string elementDetectGranularity = "standard";     // 智能元素吸附默认粒度: standard(标准区块，默认跳过碎小控件) | fine(精细控件，停在最细叶节点)
+    bool suppressFirstRunGuide = false;                    // 快捷直达模式（Quick Pin/Copy/OCR/Translate 等）抑制首次截图引导胶囊
     int captureDelaySeconds = 3;       // 延时静态截图默认倒计时秒数 (1~30s)
     bool autoApplyLastRegion = false;  // 启动截图后自动套用最近一次历史选区（对应全局「复用上次区域截图」热键）
     bool hasInitialRegion = false;     // 启动截图后自动套用指定的固定选区（供设置页「按此选区立即截图」直达）

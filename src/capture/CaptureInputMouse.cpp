@@ -37,6 +37,7 @@
 #include "capture/TextAnnotationHelper.h"
 #include "ocr/OcrEngine.h"
 #include "core/config/ConfigManager.h"
+#include "core/config/MicroGuideState.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/accessibility/OverlayAnnouncement.h"
@@ -1478,10 +1479,29 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 }
             }
 
+            if (m_state->mode == OverlayMode::Screenshot && m_state->firstRunGuide.activeInSession) {
+                const auto hit = hitTestFirstRunGuide(m_state->firstRunGuide, static_cast<float>(point.x), static_cast<float>(point.y));
+                if (hit != FirstRunGuideHit::None) {
+                    const auto outcome = applyFirstRunGuideClick(hit, m_state->options, m_state->firstRunGuide, tools3000::core::isUiLanguageChinese());
+                    if (outcome.granularityChanged) {
+                        tools3000::core::ConfigManager::instance().set<std::string>("/capture/elementDetectGranularity", outcome.newGranularity);
+                        tools3000::core::MessageBridge::instance().pushEvent("capture:settingsChanged", {{"elementDetectGranularity", outcome.newGranularity}});
+                        reapplyDetectionGranularity(hwnd);
+                    } else if (outcome.afterActionChanged) {
+                        tools3000::core::ConfigManager::instance().set<std::string>("/capture/afterSelectionAction", outcome.newAfterAction);
+                        tools3000::core::MessageBridge::instance().pushEvent("capture:settingsChanged", {{"afterSelectionAction", outcome.newAfterAction}});
+                    } else if (outcome.dismissed) {
+                        (void)tools3000::core::MicroGuideState::markDismissed(kCaptureFirstRunGuideTipId);
+                    }
+                    if (!outcome.toastMessage.empty()) { m_state->loupeToastMessage = outcome.toastMessage; m_state->loupeToastUntil = GetTickCount() + 1800; }
+                    m_renderer->invalidate(); updateHoverCursor(point);
+                    return 0;
+                }
+            }
+
             // 若在 32ms 跨窗粗框宽限期内用户直接点击了新窗口，先把该粗框落位再进入拖拽/点选，防止误吸附旧窗口；
             // 同窗口 135ms 缝隙扩张滞后与高速扫屏探针直接取消，严格保证“眼前亮哪框就点哪框” (WYSIWYG)。
-            cancelPendingExpansionDwell(hwnd);
-            cancelPendingFastSweepProbe(hwnd);
+            cancelPendingExpansionDwell(hwnd); cancelPendingFastSweepProbe(hwnd); cancelPendingHoverDebounce(hwnd);
             flushPendingCoarseDetection(hwnd, /*requirePointMatch=*/true, point);
 
             // 防御性清除任何残留的非预选态交互标志，确保 Selecting 态按住左键 100% 可自由拖拉选区
@@ -2215,75 +2235,54 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             return 0;
                         }
                     }
+                    if (m_state->mode == OverlayMode::Screenshot && m_state->firstRunGuide.activeInSession) {
+                        const auto hit = hitTestFirstRunGuide(m_state->firstRunGuide, static_cast<float>(m_state->currentCursor.x), static_cast<float>(m_state->currentCursor.y));
+                        if (hit != m_state->firstRunGuide.hovered) { m_state->firstRunGuide.hovered = hit; m_renderer->invalidate(); }
+                        if (hit != FirstRunGuideHit::None) {
+                            m_state->lastMousePos = m_state->currentCursor; m_renderer->invalidate(); updateHoverCursor(m_state->currentCursor);
+                            return 0;
+                        }
+                    }
                     if (m_state->options.autoDetectWindow) {
-                        POINT screenPt = m_state->currentCursor;
-                        int offX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                        int offY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                        screenPt.x += offX;
-                        screenPt.y += offY;
-
-                        // 光标防抖锁定：
-                        // 1. 距离上次有效探测点微移 < 3px 时跳过重复探测，彻底消除 1~2px 手抖触发边缘高频跳变；
-                        // 2. 已处于滚轮/Tab 手动锁定的高层级且仍在选区包围盒内（含 6px 容差），保留当前层级。
-                        bool preserveHierarchy = false;
-                        const bool withinMicroJitter =
-                            !m_state->detectedWindowHierarchy.empty() &&
-                            m_lastDetectScreenPt.x != INT_MIN &&
-                            (std::abs(screenPt.x - m_lastDetectScreenPt.x) +
-                             std::abs(screenPt.y - m_lastDetectScreenPt.y)) < 3;
-                        if (withinMicroJitter ||
-                            (m_state->currentCursor.x == m_state->lastMousePos.x &&
-                             m_state->currentCursor.y == m_state->lastMousePos.y &&
-                             !m_state->detectedWindowHierarchy.empty())) {
-                            preserveHierarchy = true;
-                        } else if (m_state->detectedWindowHierarchyIndex > 0 &&
-                            m_state->detectedWindow.right > m_state->detectedWindow.left &&
-                            m_state->detectedWindow.bottom > m_state->detectedWindow.top) {
-                            RECT guardRect = m_state->detectedWindow;
-                            guardRect.left -= 6;
-                            guardRect.top -= 6;
-                            guardRect.right += 6;
-                            guardRect.bottom += 6;
-                            POINT clientPt = m_state->currentCursor;
-                            if (PtInRect(&guardRect, clientPt)) {
-                                preserveHierarchy = true;
-                            }
+                        POINT screenPt = {m_state->currentCursor.x + GetSystemMetrics(SM_XVIRTUALSCREEN), m_state->currentCursor.y + GetSystemMetrics(SM_YVIRTUALSCREEN)};
+                        const float effScale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
+                        const int microJitterPx = (std::max)(3, static_cast<int>(std::lround(kHoverMicroJitterDip * effScale)));
+                        const bool withinMicroJitter = !m_state->detectedWindowHierarchy.empty() && m_lastDetectScreenPt.x != INT_MIN &&
+                            (std::abs(screenPt.x - m_lastDetectScreenPt.x) + std::abs(screenPt.y - m_lastDetectScreenPt.y)) < microJitterPx;
+                        bool preserveHierarchy = withinMicroJitter ||
+                            (m_state->currentCursor.x == m_state->lastMousePos.x && m_state->currentCursor.y == m_state->lastMousePos.y && !m_state->detectedWindowHierarchy.empty());
+                        if (!preserveHierarchy && m_state->detectedWindowHierarchyUserLocked) {
+                            preserveHierarchy = shouldPreserveUserLockedHierarchy(
+                                true, m_state->currentCursor, m_state->detectedWindow, screenPt, m_state->detectedWindowHierarchyLockAnchorScreenPt, effScale);
+                            if (!preserveHierarchy) m_state->detectedWindowHierarchyUserLocked = false;
                         }
 
                         if (!preserveHierarchy) {
                             const double nowMs = steadyClockNowMs();
-                            m_cursorVelocity.update(screenPt, nowMs);
-                            const bool hasActiveVisualRect =
-                                (m_state->detectedWindow.right > m_state->detectedWindow.left &&
-                                 m_state->detectedWindow.bottom > m_state->detectedWindow.top);
+                            const float speed = m_cursorVelocity.update(screenPt, nowMs);
+                            const bool hasActiveVisualRect = (m_state->detectedWindow.right > m_state->detectedWindow.left && m_state->detectedWindow.bottom > m_state->detectedWindow.top);
                             if (m_cursorVelocity.fastSweeping && hasActiveVisualRect) {
-                                // 第 2 层高速扫屏节流：大跨度甩鼠标横穿密集 DOM 时暂停沿途逐帧抢切，
-                                // 仅保活 48ms 减速落地探针（不重置已有计时器防饥饿），停手即精准锁定。
+                                cancelPendingHoverDebounce(hwnd);
                                 const bool alreadyWaitingSettle = m_hasPendingFastSweepProbe;
-                                m_pendingFastSweepScreenPt = screenPt;
-                                m_hasPendingFastSweepProbe = true;
-                                m_lastDetectScreenPt = screenPt;
-                                if (!alreadyWaitingSettle && hwnd && IsWindow(hwnd)) {
-                                    SetTimer(hwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID, kFastSweepSettleMs, nullptr);
-                                }
-                            } else {
+                                m_pendingFastSweepScreenPt = screenPt; m_hasPendingFastSweepProbe = true; m_lastDetectScreenPt = screenPt;
+                                if (!alreadyWaitingSettle && hwnd && IsWindow(hwnd)) SetTimer(hwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID, kFastSweepSettleMs, nullptr);
+                            } else if (shouldDebounceHoverProbe(speed, effScale, hasActiveVisualRect, m_lastHoverProbeMs > 0.0 ? (nowMs - m_lastHoverProbeMs) : -1.0)) {
                                 cancelPendingFastSweepProbe(hwnd);
+                                m_pendingHoverDebounceScreenPt = screenPt; m_hasPendingHoverDebounce = true; m_lastDetectScreenPt = screenPt;
+                                if (hwnd && IsWindow(hwnd)) SetTimer(hwnd, DETECT_HOVER_DEBOUNCE_TIMER_ID, kHoverProbeDebounceMs, nullptr);
+                            } else {
+                                cancelPendingFastSweepProbe(hwnd); cancelPendingHoverDebounce(hwnd);
+                                m_lastHoverProbeMs = nowMs;
                                 updateWindowDetectionAtCursor(hwnd, screenPt, /*allowAsyncRefine=*/true);
                             }
                         }
                     } else {
-                        cancelAllDetectionStabilizers(hwnd);
-                        m_cursorVelocity.reset();
-                        m_state->detectedWindow = {};
-                        m_state->detectedWindowCornerRadius = 0.0f;
-                        m_state->animDetectedWindowRect = {};
-                        m_state->targetDetectedWindowRect = {};
-                        m_state->isHierarchyAnimating = false;
-                        m_state->hierarchyAnimFastExpansion = false;
-                        m_lastHierarchyAnimQpc = 0;
-                        m_state->detectedWindowHierarchy.clear();
-                        m_state->detectedWindowHierarchyDescriptions.clear();
-                        m_state->detectedWindowHierarchyRadii.clear();
+                        cancelAllDetectionStabilizers(hwnd); m_cursorVelocity.reset();
+                        m_state->detectedWindow = {}; m_state->detectedWindowCornerRadius = 0.0f;
+                        m_state->animDetectedWindowRect = {}; m_state->targetDetectedWindowRect = {};
+                        m_state->isHierarchyAnimating = false; m_state->hierarchyAnimFastExpansion = false; m_lastHierarchyAnimQpc = 0;
+                        m_state->detectedWindowHierarchy.clear(); m_state->detectedWindowHierarchyDescriptions.clear(); m_state->detectedWindowHierarchyRadii.clear(); m_state->detectedWindowCandidates.clear();
+                        m_state->detectedWindowHierarchyUserLocked = false;
                     }
                 }
 

@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "تم حفظ صورة المنطقة في مجلد لقطات الشاشة",
   "Region image copied to clipboard": "تم نسخ صورة المنطقة إلى الحافظة",
   "Region Workflow": "مسار عمل المنطقة",
-  "Release: {0} · {1}x{2} · Esc to cancel": "أفلت للتنفيذ: {0} · {1}×{2} · Esc للإلغاء"
+  "Release: {0} · {1}x{2} · Esc to cancel": "أفلت للتنفيذ: {0} · {1}×{2} · Esc للإلغاء",
+  "Element Snap": "التقاط العناصر",
+  "After Select": "بعد التحديد",
+  "Standard": "قياسي",
+  "Direct OCR": "OCR مباشر",
+  "Direct Translate": "ترجمة مباشرة",
+  "Got it": "حسناً"
 }

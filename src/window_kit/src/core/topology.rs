@@ -11,7 +11,7 @@
 //   4. 0 后台轮询线程：虚拟桌面注册表变更直接以 Win32 Event 挂入主线程消息循环。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::core::geometry::RectI;
+use crate::core::geometry::{clamp_finite_f64, clamp_i32_safe, RectI};
 use crate::core::json::JsonValue;
 use crate::core::win_utils::{from_wide_nul, to_wide, MonitorInfo};
 use std::ffi::c_void;
@@ -42,6 +42,68 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION
 pub const WIN10_1809_SERVER2019_BUILD: u32 = 17_763;
 pub const WIN10_20H1_BUILD: u32 = 19_041;
 pub const WIN11_21H2_BUILD: u32 = 22_000;
+
+/// 纯几何匹配窗口矩形归属显示器（优先最大交集面积，无交集时回退最近显示器；支持离线单测）：
+/// 用于已获知窗口真实/还原矩形（含最小化窗口 `GetWindowPlacement` 还原位置）时避开 `(-32000, -32000)` 误判。
+pub fn monitor_for_rect(rect: RectI, monitors: &[MonitorInfo]) -> Option<MonitorInfo> {
+    if monitors.is_empty() {
+        return None;
+    }
+    if !rect.is_valid() {
+        return monitors
+            .iter()
+            .find(|m| m.is_primary)
+            .or_else(|| monitors.first())
+            .cloned();
+    }
+
+    // 1. 优先选择与窗口矩形重叠面积最大的显示器（物理区优先，工作区作次级决胜）
+    let mut best_overlap: Option<(i64, i64, &MonitorInfo)> = None;
+    for mon in monitors {
+        let phys_area = rect.intersect(&mon.physical_rect).map_or(0, |r| r.area());
+        let work_area = rect.intersect(&mon.work_rect).map_or(0, |r| r.area());
+        if phys_area > 0 || work_area > 0 {
+            let better = match best_overlap {
+                None => true,
+                Some((bp, bw, _)) => phys_area > bp || (phys_area == bp && work_area > bw),
+            };
+            if better {
+                best_overlap = Some((phys_area, work_area, mon));
+            }
+        }
+    }
+    if let Some((_, _, mon)) = best_overlap {
+        return Some(mon.clone());
+    }
+
+    // 2. 无交集时按矩形中心点到各显示器物理区最近距离回退（i64 运算杜绝坐标溢出）
+    let cx = (rect.left as i64 + rect.right as i64) / 2;
+    let cy = (rect.top as i64 + rect.bottom as i64) / 2;
+    let mut best_dist: Option<(i128, &MonitorInfo)> = None;
+    for mon in monitors {
+        let r = mon.physical_rect;
+        let clamped_x = if r.left <= r.right {
+            cx.clamp(r.left as i64, r.right as i64)
+        } else {
+            r.left as i64
+        };
+        let clamped_y = if r.top <= r.bottom {
+            cy.clamp(r.top as i64, r.bottom as i64)
+        } else {
+            r.top as i64
+        };
+        let dx = (cx - clamped_x) as i128;
+        let dy = (cy - clamped_y) as i128;
+        let dist2 = dx * dx + dy * dy;
+        if best_dist.map_or(true, |(bd, _)| dist2 < bd) {
+            best_dist = Some((dist2, mon));
+        }
+    }
+    best_dist
+        .map(|(_, mon)| mon.clone())
+        .or_else(|| monitors.iter().find(|m| m.is_primary).cloned())
+        .or_else(|| monitors.first().cloned())
+}
 
 /// DWM 暗色标题栏属性编号分档（Win10 1809/Server 2019 为 19；Win10 20H1+/Server 2022+/Win11 为 20）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,10 +259,10 @@ impl NormalizedWorkRect {
         let ww = work.width().max(1) as f64;
         let wh = work.height().max(1) as f64;
         Some(Self {
-            rel_x: ((rect.left - work.left) as f64 / ww).clamp(0.0, 0.95),
-            rel_y: ((rect.top - work.top) as f64 / wh).clamp(0.0, 0.95),
-            rel_w: (rect.width() as f64 / ww).clamp(0.08, 1.0),
-            rel_h: (rect.height() as f64 / wh).clamp(0.08, 1.0),
+            rel_x: clamp_finite_f64((rect.left - work.left) as f64 / ww, 0.0, 0.95),
+            rel_y: clamp_finite_f64((rect.top - work.top) as f64 / wh, 0.0, 0.95),
+            rel_w: clamp_finite_f64(rect.width() as f64 / ww, 0.08, 1.0),
+            rel_h: clamp_finite_f64(rect.height() as f64 / wh, 0.08, 1.0),
         })
     }
 
@@ -211,12 +273,16 @@ impl NormalizedWorkRect {
         }
         let dw = dst_work.width();
         let dh = dst_work.height();
-        let w = ((self.rel_w * dw as f64).round() as i32).clamp(min_w.min(dw), dw);
-        let h = ((self.rel_h * dh as f64).round() as i32).clamp(min_h.min(dh), dh);
-        let raw_x = dst_work.left + (self.rel_x * dw as f64).round() as i32;
-        let raw_y = dst_work.top + (self.rel_y * dh as f64).round() as i32;
-        let x = raw_x.clamp(dst_work.left, (dst_work.right - w).max(dst_work.left));
-        let y = raw_y.clamp(dst_work.top, (dst_work.bottom - h).max(dst_work.top));
+        let safe_rel_x = clamp_finite_f64(self.rel_x, 0.0, 0.95);
+        let safe_rel_y = clamp_finite_f64(self.rel_y, 0.0, 0.95);
+        let safe_rel_w = clamp_finite_f64(self.rel_w, 0.08, 1.0);
+        let safe_rel_h = clamp_finite_f64(self.rel_h, 0.08, 1.0);
+        let w = clamp_i32_safe((safe_rel_w * dw as f64).round() as i32, min_w.min(dw), dw);
+        let h = clamp_i32_safe((safe_rel_h * dh as f64).round() as i32, min_h.min(dh), dh);
+        let raw_x = dst_work.left + (safe_rel_x * dw as f64).round() as i32;
+        let raw_y = dst_work.top + (safe_rel_y * dh as f64).round() as i32;
+        let x = clamp_i32_safe(raw_x, dst_work.left, (dst_work.right - w).max(dst_work.left));
+        let y = clamp_i32_safe(raw_y, dst_work.top, (dst_work.bottom - h).max(dst_work.top));
         RectI::from_xywh(x, y, w, h)
     }
 
@@ -238,10 +304,10 @@ impl NormalizedWorkRect {
             return None;
         }
         Some(Self {
-            rel_x: rel_x.clamp(0.0, 0.95),
-            rel_y: rel_y.clamp(0.0, 0.95),
-            rel_w: rel_w.clamp(0.08, 1.0),
-            rel_h: rel_h.clamp(0.08, 1.0),
+            rel_x: clamp_finite_f64(rel_x, 0.0, 0.95),
+            rel_y: clamp_finite_f64(rel_y, 0.0, 0.95),
+            rel_w: clamp_finite_f64(rel_w, 0.08, 1.0),
+            rel_h: clamp_finite_f64(rel_h, 0.08, 1.0),
         })
     }
 }
@@ -391,14 +457,19 @@ pub fn ensure_window_rect_on_live_monitors(
     };
 
     let work = target_mon.work_rect;
-    let clamped_w = desired_w.clamp(320.min(work.width()), work.width());
-    let clamped_h = desired_h.clamp(220.min(work.height()), work.height());
+    if !work.is_valid() {
+        return RectI::from_xywh(100, 100, desired_w.max(320), desired_h.max(240));
+    }
+    let clamped_w = clamp_i32_safe(desired_w, 320.min(work.width()), work.width());
+    let clamped_h = clamp_i32_safe(desired_h, 220.min(work.height()), work.height());
 
     if let Some(rel) = saved_rel {
-        let raw_x = work.left + (rel.rel_x * work.width() as f64).round() as i32;
-        let raw_y = work.top + (rel.rel_y * work.height() as f64).round() as i32;
-        let x = raw_x.clamp(work.left, (work.right - clamped_w).max(work.left));
-        let y = raw_y.clamp(work.top, (work.bottom - clamped_h).max(work.top));
+        let safe_rx = clamp_finite_f64(rel.rel_x, 0.0, 0.95);
+        let safe_ry = clamp_finite_f64(rel.rel_y, 0.0, 0.95);
+        let raw_x = work.left + (safe_rx * work.width() as f64).round() as i32;
+        let raw_y = work.top + (safe_ry * work.height() as f64).round() as i32;
+        let x = clamp_i32_safe(raw_x, work.left, (work.right - clamped_w).max(work.left));
+        let y = clamp_i32_safe(raw_y, work.top, (work.bottom - clamped_h).max(work.top));
         RectI::from_xywh(x, y, clamped_w, clamped_h)
     } else {
         let x = work.left + (work.width() - clamped_w) / 2;

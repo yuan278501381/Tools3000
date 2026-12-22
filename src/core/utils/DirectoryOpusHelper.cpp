@@ -15,13 +15,15 @@
 #include <mutex>
 #include <thread>
 #include <unordered_set>
+#include <vector>
 
 namespace tools3000::core {
 
 namespace {
 
 constexpr uint32_t kMinDopusQueryTimeoutMs = 40;
-constexpr uint32_t kMaxDopusQueryTimeoutMs = 600;
+constexpr uint32_t kMaxDopusQueryTimeoutMs = 1200;
+constexpr uint32_t kDopusBgRefreshTimeoutMs = 500;
 constexpr uint64_t kDopusCacheFreshTtlMs = 400;
 constexpr uint64_t kDopusCacheWarmTtlMs = 2500;
 constexpr uint64_t kDopusCacheBgRefreshThresholdMs = 900;
@@ -52,6 +54,23 @@ std::wstring trimW(std::wstring_view s) {
     size_t end = s.size();
     while (end > start && std::iswspace(s[end - 1])) --end;
     return std::wstring(s.substr(start, end - start));
+}
+
+bool isBidiControlCharW(wchar_t ch) noexcept {
+    return ch == 0x200E || ch == 0x200F ||
+           (ch >= 0x202A && ch <= 0x202E) ||
+           (ch >= 0x2066 && ch <= 0x2069);
+}
+
+std::wstring stripBidiCharsW(std::wstring_view raw) {
+    std::wstring out;
+    out.reserve(raw.size());
+    for (wchar_t ch : raw) {
+        if (!isBidiControlCharW(ch)) {
+            out.push_back(ch);
+        }
+    }
+    return out;
 }
 
 size_t findAsciiIgnoreCase(std::wstring_view haystack, std::wstring_view needle, size_t startPos) noexcept {
@@ -224,7 +243,58 @@ std::wstring extractXmlAttribute(std::wstring_view tagAttrs, std::wstring_view a
 }
 
 bool isAttrTruthy(std::wstring_view val) noexcept {
-    return val == L"1" || equalsAsciiIgnoreCase(val, L"true") || equalsAsciiIgnoreCase(val, L"yes");
+    const std::wstring trimmed = trimW(val);
+    return trimmed == L"1" ||
+           equalsAsciiIgnoreCase(trimmed, L"true") ||
+           equalsAsciiIgnoreCase(trimmed, L"yes");
+}
+
+/// Directory Opus 13 `/info paths` 的 active_tab 属性在左/上栏为 "1"、右/下栏为 "2"，非活动标签为 "0" 或省略
+bool isActiveTabAttrTruthy(std::wstring_view val) noexcept {
+    const std::wstring trimmed = trimW(val);
+    if (trimmed.empty()) return false;
+    if (equalsAsciiIgnoreCase(trimmed, L"true") || equalsAsciiIgnoreCase(trimmed, L"yes")) {
+        return true;
+    }
+    if (trimmed == L"0" || equalsAsciiIgnoreCase(trimmed, L"false") || equalsAsciiIgnoreCase(trimmed, L"no")) {
+        return false;
+    }
+    bool allDigits = true;
+    bool hasNonZero = false;
+    for (wchar_t ch : trimmed) {
+        if (ch < L'0' || ch > L'9') {
+            allDigits = false;
+            break;
+        }
+        if (ch != L'0') hasNonZero = true;
+    }
+    return allDigits && hasNonZero;
+}
+
+size_t findTagEndRespectingQuotes(std::wstring_view xml, size_t startPos) noexcept {
+    wchar_t activeQuote = L'\0';
+    for (size_t i = startPos; i < xml.size(); ++i) {
+        const wchar_t ch = xml[i];
+        if (activeQuote != L'\0') {
+            if (ch == activeQuote) {
+                activeQuote = L'\0';
+            }
+            continue;
+        }
+        if (ch == L'"' || ch == L'\'') {
+            activeQuote = ch;
+        } else if (ch == L'>') {
+            return i;
+        }
+    }
+    return std::wstring_view::npos;
+}
+
+bool isVirtualOpusUriW(std::wstring_view rawPath) noexcept {
+    const std::wstring cleaned = trimW(stripBidiCharsW(rawPath));
+    return cleaned.find(L"://") != std::wstring::npos ||
+           cleaned.rfind(L"::{", 0) == 0 ||
+           cleaned.rfind(L"/{", 0) == 0;
 }
 
 bool tryParseUnsigned(std::wstring_view digits, uint32_t base, uint64_t& out) noexcept {
@@ -293,7 +363,7 @@ bool matchesTargetHwndAttribute(std::wstring_view raw, uint64_t targetVal) noexc
 }
 
 std::wstring normalizeRealFilesystemPathW(std::wstring_view rawPath) {
-    std::wstring path = trimW(rawPath);
+    std::wstring path = trimW(stripBidiCharsW(rawPath));
     if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"') {
         path = trimW(std::wstring_view(path).substr(1, path.size() - 2));
     }
@@ -362,27 +432,212 @@ std::wstring readTopWindowTitleFast(HWND rootHwnd) noexcept {
     }
 }
 
-std::filesystem::path locateDopusRtBesideWindow(HWND dopusHwnd) noexcept {
+struct ScopedWinHandle {
+    HANDLE h = nullptr;
+    ScopedWinHandle() noexcept = default;
+    explicit ScopedWinHandle(HANDLE handle) noexcept : h(handle) {}
+    ~ScopedWinHandle() { reset(); }
+    ScopedWinHandle(const ScopedWinHandle&) = delete;
+    ScopedWinHandle& operator=(const ScopedWinHandle&) = delete;
+    void reset(HANDLE next = nullptr) noexcept {
+        if (h && h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+        h = next;
+    }
+    HANDLE get() const noexcept { return h; }
+    bool valid() const noexcept { return h != nullptr && h != INVALID_HANDLE_VALUE; }
+};
+
+struct DopusRtLocation {
+    std::filesystem::path path;
+    const char* source = "none";
+};
+
+bool isRegularFileFast(const std::filesystem::path& p) noexcept {
+    if (p.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(p.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+std::filesystem::path resolveDopusRtFromCandidatePath(std::wstring_view rawVal) {
+    std::wstring cleaned = trimW(rawVal);
+    if (cleaned.empty()) return {};
+    if (cleaned.front() == L'"') {
+        const size_t closeQ = cleaned.find(L'"', 1);
+        if (closeQ != std::wstring::npos && closeQ > 1) {
+            cleaned = cleaned.substr(1, closeQ - 1);
+        } else {
+            cleaned.erase(0, 1);
+        }
+    } else {
+        // 剥离 DisplayIcon 常见尾部 ",0" 索引
+        const size_t comma = cleaned.find(L',');
+        if (comma != std::wstring::npos) {
+            cleaned.resize(comma);
+        }
+    }
+    cleaned = trimW(cleaned);
+    if (cleaned.empty()) return {};
+
+    const std::filesystem::path cand(cleaned);
+    const DWORD attrs = GetFileAttributesW(cand.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return {};
+
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        const std::filesystem::path rt = cand / L"dopusrt.exe";
+        return isRegularFileFast(rt) ? rt : std::filesystem::path{};
+    }
+    if (equalsAsciiIgnoreCase(cand.filename().wstring(), L"dopusrt.exe")) {
+        return cand;
+    }
+    const std::filesystem::path siblingRt = cand.parent_path() / L"dopusrt.exe";
+    return isRegularFileFast(siblingRt) ? siblingRt : std::filesystem::path{};
+}
+
+std::wstring readRegistryStringValueW(HKEY root, const wchar_t* subKey, const wchar_t* valueName, REGSAM extraFlags) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(root, subKey, 0, KEY_READ | extraFlags, &hKey) != ERROR_SUCCESS || !hKey) {
+        return {};
+    }
+    DWORD type = 0;
+    DWORD byteLen = 0;
+    std::wstring result;
+    if (RegQueryValueExW(hKey, valueName, nullptr, &type, nullptr, &byteLen) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) &&
+        byteLen >= sizeof(wchar_t) && byteLen <= 4096) {
+        std::wstring buf(byteLen / sizeof(wchar_t) + 1, L'\0');
+        DWORD readLen = byteLen;
+        if (RegQueryValueExW(hKey, valueName, nullptr, &type,
+                             reinterpret_cast<LPBYTE>(buf.data()), &readLen) == ERROR_SUCCESS) {
+            buf.resize(wcslen(buf.c_str()));
+            if (type == REG_EXPAND_SZ && !buf.empty()) {
+                wchar_t expanded[1024]{};
+                const DWORD expLen = ExpandEnvironmentStringsW(buf.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+                if (expLen > 0 && expLen < std::size(expanded)) {
+                    buf.assign(expanded, expLen - 1);
+                }
+            }
+            result = std::move(buf);
+        }
+    }
+    RegCloseKey(hKey);
+    return result;
+}
+
+std::wstring readEnvVarW(const wchar_t* name) {
+    wchar_t buf[1024]{};
+    const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+    if (len == 0 || len >= std::size(buf)) return {};
+    return std::wstring(buf, len);
+}
+
+std::filesystem::path locateDopusRtFromRegistry() noexcept {
     try {
+        struct RegProbe {
+            HKEY root;
+            const wchar_t* subKey;
+            const wchar_t* valueName;
+        };
+        static const RegProbe kProbes[] = {
+            {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\dopusrt.exe", nullptr},
+            {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\dopus.exe", nullptr},
+            {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\dopus.exe", L"Path"},
+            {HKEY_CURRENT_USER,  L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\dopus.exe", nullptr},
+            {HKEY_LOCAL_MACHINE, L"SOFTWARE\\GPSoftware\\Directory Opus", L"InstallDir"},
+            {HKEY_LOCAL_MACHINE, L"SOFTWARE\\GPSoftware\\Directory Opus", L"Path"},
+            {HKEY_LOCAL_MACHINE, L"SOFTWARE\\GPSoftware\\Directory Opus", nullptr},
+            {HKEY_CURRENT_USER,  L"SOFTWARE\\GPSoftware\\Directory Opus", L"InstallDir"},
+            {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Directory Opus", L"InstallLocation"},
+            {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Directory Opus", L"DisplayIcon"},
+        };
+        static constexpr REGSAM kViews[] = {KEY_WOW64_64KEY, 0};
+        for (const auto& probe : kProbes) {
+            for (REGSAM view : kViews) {
+                const std::wstring val = readRegistryStringValueW(probe.root, probe.subKey, probe.valueName, view);
+                if (val.empty()) continue;
+                const std::filesystem::path hit = resolveDopusRtFromCandidatePath(val);
+                if (!hit.empty()) return hit;
+            }
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+std::filesystem::path locateDopusRtFromDefaultDirs() noexcept {
+    try {
+        const std::wstring progFiles = readEnvVarW(L"ProgramFiles");
+        const std::wstring progFiles86 = readEnvVarW(L"ProgramFiles(x86)");
+        const std::wstring localAppData = readEnvVarW(L"LOCALAPPDATA");
+        std::vector<std::filesystem::path> candidates;
+        if (!progFiles.empty()) candidates.push_back(std::filesystem::path(progFiles) / L"GPSoftware" / L"Directory Opus" / L"dopusrt.exe");
+        if (!progFiles86.empty()) candidates.push_back(std::filesystem::path(progFiles86) / L"GPSoftware" / L"Directory Opus" / L"dopusrt.exe");
+        if (!localAppData.empty()) candidates.push_back(std::filesystem::path(localAppData) / L"GPSoftware" / L"Directory Opus" / L"dopusrt.exe");
+        candidates.emplace_back(L"C:\\Program Files\\GPSoftware\\Directory Opus\\dopusrt.exe");
+        for (const auto& cand : candidates) {
+            if (isRegularFileFast(cand)) {
+                return cand;
+            }
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+std::mutex g_dopusRtCacheMutex;
+std::filesystem::path g_cachedFallbackDopusRtPath;
+
+DopusRtLocation locateDopusRtBesideWindow(HWND dopusHwnd) noexcept {
+    try {
+        // Tier 1（最权威 0 猜路径）：由活体窗口所属进程镜像直接定位同目录 dopusrt.exe
         DWORD pid = 0;
-        GetWindowThreadProcessId(dopusHwnd, &pid);
-        if (pid == 0) return {};
-        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (!hProc) return {};
-        wchar_t exeBuf[1024]{};
-        DWORD exeLen = static_cast<DWORD>(std::size(exeBuf));
-        const BOOL ok = QueryFullProcessImageNameW(hProc, 0, exeBuf, &exeLen);
-        CloseHandle(hProc);
-        if (!ok || exeLen == 0) return {};
+        if (dopusHwnd && IsWindow(dopusHwnd)) {
+            GetWindowThreadProcessId(dopusHwnd, &pid);
+        }
+        std::wstring exePathW;
+        if (pid != 0) {
+            ScopedWinHandle hProc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+            if (hProc.valid()) {
+                wchar_t exeBuf[1024]{};
+                DWORD exeLen = static_cast<DWORD>(std::size(exeBuf));
+                if (QueryFullProcessImageNameW(hProc.get(), 0, exeBuf, &exeLen) && exeLen > 0) {
+                    exePathW.assign(exeBuf, exeLen);
+                }
+            }
+            if (exePathW.empty()) {
+                // 回退至 WinUtils 免句柄 NtQuerySystemInformation(SystemProcessIdInformation) 查询
+                exePathW = WinUtils::getProcessPathFromWindow(dopusHwnd);
+            }
+        }
+        if (!exePathW.empty()) {
+            const std::filesystem::path exePath(exePathW);
+            const std::filesystem::path rtPath = exePath.parent_path() / L"dopusrt.exe";
+            if (isRegularFileFast(rtPath)) {
+                return DopusRtLocation{rtPath, "process_dir"};
+            }
+        }
 
-        const std::filesystem::path exePath(exeBuf, exeBuf + exeLen);
-        const std::wstring exeNameLower = toLowerW(exePath.filename().wstring());
-        if (exeNameLower != L"dopus.exe") return {};
+        // 先尝试进程级缓存的回退路径（免反复扫注册表）
+        {
+            std::lock_guard lock(g_dopusRtCacheMutex);
+            if (!g_cachedFallbackDopusRtPath.empty() && isRegularFileFast(g_cachedFallbackDopusRtPath)) {
+                return DopusRtLocation{g_cachedFallbackDopusRtPath, "cached_fallback"};
+            }
+        }
 
-        const std::filesystem::path rtPath = exePath.parent_path() / L"dopusrt.exe";
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(rtPath, ec)) {
-            return rtPath;
+        // Tier 2：官方注册表 App Paths / GPSoftware / Uninstall
+        if (const std::filesystem::path regRt = locateDopusRtFromRegistry(); !regRt.empty()) {
+            std::lock_guard lock(g_dopusRtCacheMutex);
+            g_cachedFallbackDopusRtPath = regRt;
+            return DopusRtLocation{regRt, "registry"};
+        }
+
+        // Tier 3：标准默认安装目录兜底
+        if (const std::filesystem::path defRt = locateDopusRtFromDefaultDirs(); !defRt.empty()) {
+            std::lock_guard lock(g_dopusRtCacheMutex);
+            g_cachedFallbackDopusRtPath = defRt;
+            return DopusRtLocation{defRt, "default_dir"};
         }
     } catch (...) {
     }
@@ -399,25 +654,209 @@ struct ScopedTempXmlFile {
     }
 };
 
+struct UserEnvFns {
+    using CreateEnvBlockFn = BOOL(WINAPI*)(LPVOID*, HANDLE, BOOL);
+    using DestroyEnvBlockFn = BOOL(WINAPI*)(LPVOID);
+    CreateEnvBlockFn createBlock = nullptr;
+    DestroyEnvBlockFn destroyBlock = nullptr;
+};
+
+const UserEnvFns& getUserEnvFns() noexcept {
+    static const UserEnvFns fns = []() {
+        UserEnvFns out{};
+        if (HMODULE mod = LoadLibraryW(L"userenv.dll")) {
+            out.createBlock = reinterpret_cast<UserEnvFns::CreateEnvBlockFn>(
+                GetProcAddress(mod, "CreateEnvironmentBlock"));
+            out.destroyBlock = reinterpret_cast<UserEnvFns::DestroyEnvBlockFn>(
+                GetProcAddress(mod, "DestroyEnvironmentBlock"));
+        }
+        return out;
+    }();
+    return fns;
+}
+
+std::wstring extractEnvDirFromBlock(const void* envBlock, const wchar_t* varName) {
+    if (!envBlock || !varName) return {};
+    const auto* ptr = static_cast<const wchar_t*>(envBlock);
+    const std::wstring_view target(varName);
+    while (*ptr != L'\0') {
+        const size_t len = wcslen(ptr);
+        const std::wstring_view entry(ptr, len);
+        const size_t eq = entry.find(L'=');
+        if (eq != std::wstring_view::npos && eq == target.size() &&
+            equalsAsciiIgnoreCase(entry.substr(0, eq), target)) {
+            return trimW(entry.substr(eq + 1));
+        }
+        ptr += len + 1;
+    }
+    return {};
+}
+
+HANDLE duplicatePrimaryTokenFromPid(DWORD pid) noexcept {
+    if (pid == 0) return nullptr;
+    ScopedWinHandle hProc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!hProc.valid()) return nullptr;
+    ScopedWinHandle rawToken;
+    {
+        HANDLE raw = nullptr;
+        if (!OpenProcessToken(hProc.get(), TOKEN_DUPLICATE | TOKEN_QUERY, &raw) || !raw) {
+            return nullptr;
+        }
+        rawToken.reset(raw);
+    }
+    HANDLE primaryToken = nullptr;
+    if (!DuplicateTokenEx(
+            rawToken.get(),
+            TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY |
+                TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+            nullptr,
+            SecurityImpersonation,
+            TokenPrimary,
+            &primaryToken)) {
+        return nullptr;
+    }
+    return primaryToken;
+}
+
+/// 当 Tools3000 提权 (High IL) 而目标 dopus.exe 运行在标准用户 (Medium IL) 时，
+/// 复制目标 dopus.exe（或回退桌面 explorer.exe）主令牌，以相同完整性级别运行 dopusrt.exe，彻底规避 UIPI 阻断 IPC。
+HANDLE acquireMatchingUnelevatedPrimaryToken(HWND dopusRootHwnd, const char*& outTokenSource) noexcept {
+    outTokenSource = "none";
+    DWORD dopusPid = 0;
+    if (dopusRootHwnd && IsWindow(dopusRootHwnd)) {
+        GetWindowThreadProcessId(dopusRootHwnd, &dopusPid);
+    }
+    if (dopusPid != 0 && dopusPid != GetCurrentProcessId()) {
+        if (HANDLE tok = duplicatePrimaryTokenFromPid(dopusPid)) {
+            outTokenSource = "dopus_process_token";
+            return tok;
+        }
+    }
+    if (HWND shellWnd = GetShellWindow()) {
+        DWORD shellPid = 0;
+        GetWindowThreadProcessId(shellWnd, &shellPid);
+        if (shellPid != 0) {
+            if (HANDLE tok = duplicatePrimaryTokenFromPid(shellPid)) {
+                outTokenSource = "shell_explorer_token";
+                return tok;
+            }
+        }
+    }
+    return nullptr;
+}
+
+std::filesystem::path preferSafeShortTempDir(const std::filesystem::path& rawDir) {
+    const std::wstring dirStr = rawDir.wstring();
+    bool needsShortening = false;
+    for (wchar_t ch : dirStr) {
+        if (std::iswspace(ch) || ch == L',' || ch == L'"' || static_cast<uint32_t>(ch) > 0x7Fu) {
+            needsShortening = true;
+            break;
+        }
+    }
+    if (!needsShortening) {
+        return rawDir;
+    }
+    wchar_t shortBuf[MAX_PATH + 32]{};
+    const DWORD shortLen = GetShortPathNameW(dirStr.c_str(), shortBuf, static_cast<DWORD>(std::size(shortBuf)));
+    if (shortLen > 0 && shortLen < std::size(shortBuf)) {
+        const std::wstring candidate(shortBuf, shortLen);
+        bool clean = true;
+        for (wchar_t ch : candidate) {
+            if (std::iswspace(ch) || ch == L',' || ch == L'"') {
+                clean = false;
+                break;
+            }
+        }
+        if (clean) {
+            const DWORD attrs = GetFileAttributesW(candidate.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                return std::filesystem::path(candidate);
+            }
+        }
+    }
+    return rawDir;
+}
+
 std::atomic<uint64_t> g_dopusTempSeq{0};
 
 std::string runDopusRtExportXml(HWND dopusRootHwnd, uint32_t timeoutMs, HANDLE stopEvent) noexcept {
     try {
-        const std::filesystem::path dopusRtPath = locateDopusRtBesideWindow(dopusRootHwnd);
-        if (dopusRtPath.empty()) return {};
+        const auto startClock = std::chrono::steady_clock::now();
+        const DopusRtLocation rtLoc = locateDopusRtBesideWindow(dopusRootHwnd);
+        if (rtLoc.path.empty()) {
+            LOG_DEBUG_L("Directory Opus 未找到 dopusrt.exe（进程目录/注册表/默认目录均未命中），回退控件与 UIA 探测",
+                        "Directory Opus dopusrt.exe not found (process_dir/registry/default_dir all missed); falling back to control and UIA probe");
+            return {};
+        }
 
-        wchar_t tempDirBuf[MAX_PATH + 1]{};
-        const DWORD tempLen = GetTempPathW(static_cast<DWORD>(std::size(tempDirBuf)), tempDirBuf);
-        if (tempLen == 0 || tempLen >= std::size(tempDirBuf)) return {};
+        const bool selfElevated = WinUtils::isCurrentProcessElevated();
+        const auto targetAccess = WinUtils::queryWindowProcessAccess(dopusRootHwnd);
+        const bool targetHigherThanSelf = !selfElevated && targetAccess.tokenQueryOk && targetAccess.tokenElevated;
+        if (targetHigherThanSelf) {
+            LOG_DEBUG_L("Directory Opus 进程处于高权限而当前 Tools3000 为标准权限，跨权限 dopusrt /info 可能受 UIPI 限制",
+                        "Directory Opus process is elevated while Tools3000 is standard user; cross-elevation dopusrt /info may be restricted by UIPI");
+        }
+
+        // 关键根治 (#408)：Tools3000 提权 (High IL) 而 dopus.exe 运行于标准用户 (Medium IL) 时，
+        // 必须以与 dopus.exe 对齐的非提权主令牌启动 dopusrt.exe，避免 Windows UIPI 拦截双向 IPC 导致超时或空文件。
+        const bool wantDeElevatedLaunch = selfElevated && (!targetAccess.tokenQueryOk || !targetAccess.tokenElevated);
+        ScopedWinHandle primaryToken;
+        const char* tokenSource = "none";
+        LPVOID envBlock = nullptr;
+        struct ScopedEnvBlock {
+            LPVOID* ptr;
+            ~ScopedEnvBlock() {
+                if (ptr && *ptr) {
+                    const auto& fns = getUserEnvFns();
+                    if (fns.destroyBlock) {
+                        fns.destroyBlock(*ptr);
+                    }
+                    *ptr = nullptr;
+                }
+            }
+        } envGuard{&envBlock};
+
+        if (wantDeElevatedLaunch) {
+            primaryToken.reset(acquireMatchingUnelevatedPrimaryToken(dopusRootHwnd, tokenSource));
+            if (primaryToken.valid()) {
+                const auto& fns = getUserEnvFns();
+                if (fns.createBlock) {
+                    (void)fns.createBlock(&envBlock, primaryToken.get(), FALSE);
+                }
+            }
+        }
+
+        // 优先选用目标令牌对应的 TEMP 目录（解决双账号 UAC 下标准用户 dopus.exe 无法写入管理员 %TEMP% 的问题）
+        std::filesystem::path tempBaseDir;
+        if (envBlock) {
+            std::wstring targetTemp = extractEnvDirFromBlock(envBlock, L"TEMP");
+            if (targetTemp.empty()) {
+                targetTemp = extractEnvDirFromBlock(envBlock, L"TMP");
+            }
+            if (!targetTemp.empty()) {
+                const DWORD attrs = GetFileAttributesW(targetTemp.c_str());
+                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    tempBaseDir = std::filesystem::path(targetTemp);
+                }
+            }
+        }
+        if (tempBaseDir.empty()) {
+            wchar_t tempDirBuf[MAX_PATH + 1]{};
+            const DWORD tempLen = GetTempPathW(static_cast<DWORD>(std::size(tempDirBuf)), tempDirBuf);
+            if (tempLen == 0 || tempLen >= std::size(tempDirBuf)) return {};
+            tempBaseDir = std::filesystem::path(tempDirBuf);
+        }
+        tempBaseDir = preferSafeShortTempDir(tempBaseDir);
 
         ScopedTempXmlFile tempXml{};
         const uint64_t seq = g_dopusTempSeq.fetch_add(1, std::memory_order_relaxed) + 1;
-        tempXml.path = std::filesystem::path(tempDirBuf) /
+        tempXml.path = tempBaseDir /
                        (L"t3k_dopus_" + std::to_wstring(GetCurrentProcessId()) +
                         L"_" + std::to_wstring(seq) + L".xml");
 
-        std::wstring cmdLine = L"\"" + dopusRtPath.wstring() + L"\" /info \"" +
-                               tempXml.path.wstring() + L"\",paths";
+        const std::wstring cmdLineTemplate =
+            buildDopusRtInfoPathsCommandLine(rtLoc.path.wstring(), tempXml.path.wstring());
 
         STARTUPINFOW si{};
         si.cb = sizeof(si);
@@ -425,20 +864,69 @@ std::string runDopusRtExportXml(HWND dopusRootHwnd, uint32_t timeoutMs, HANDLE s
         si.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION pi{};
 
-        // 使用常规优先级（避免 BELOW_NORMAL_PRIORITY_CLASS 在杀软扫描与系统负载下饥饿超时）
-        const BOOL created = CreateProcessW(
-            dopusRtPath.c_str(),
-            cmdLine.data(),
-            nullptr,
-            nullptr,
-            FALSE,
-            CREATE_NO_WINDOW,
-            nullptr,
-            dopusRtPath.parent_path().c_str(),
-            &si,
-            &pi);
+        const wchar_t* workDir = rtLoc.path.parent_path().c_str();
+        BOOL created = FALSE;
+        const char* launchMode = "direct";
+        DWORD lastErr = 0;
+
+        if (primaryToken.valid()) {
+            const DWORD flags = CREATE_NO_WINDOW | (envBlock ? CREATE_UNICODE_ENVIRONMENT : 0u);
+            std::wstring cmdCopy = cmdLineTemplate;
+            created = CreateProcessWithTokenW(
+                primaryToken.get(),
+                0,
+                rtLoc.path.c_str(),
+                cmdCopy.data(),
+                flags,
+                envBlock,
+                workDir,
+                &si,
+                &pi);
+            if (created) {
+                launchMode = "deelevated_token";
+            } else {
+                lastErr = GetLastError();
+                std::wstring cmdRetry = cmdLineTemplate;
+                created = CreateProcessWithTokenW(
+                    primaryToken.get(),
+                    LOGON_WITH_PROFILE,
+                    rtLoc.path.c_str(),
+                    cmdRetry.data(),
+                    flags,
+                    envBlock,
+                    workDir,
+                    &si,
+                    &pi);
+                if (created) {
+                    launchMode = "deelevated_token_profile";
+                } else {
+                    lastErr = GetLastError();
+                }
+            }
+        }
+
         if (!created) {
-            return {};
+            // 使用常规优先级（避免 BELOW_NORMAL_PRIORITY_CLASS 在杀软扫描与系统负载下饥饿超时）
+            std::wstring cmdDirect = cmdLineTemplate;
+            created = CreateProcessW(
+                rtLoc.path.c_str(),
+                cmdDirect.data(),
+                nullptr,
+                nullptr,
+                FALSE,
+                CREATE_NO_WINDOW,
+                nullptr,
+                workDir,
+                &si,
+                &pi);
+            if (!created) {
+                lastErr = GetLastError();
+                LOG_DEBUG_L("Directory Opus dopusrt 启动失败: source={}, mode={}, token={}, err={}",
+                            "Directory Opus dopusrt launch failed: source={}, mode={}, token={}, err={}",
+                            rtLoc.source, launchMode, tokenSource, lastErr);
+                return {};
+            }
+            launchMode = primaryToken.valid() ? "direct_after_token_fallback" : "direct";
         }
 
         const uint32_t boundedMs = std::clamp(timeoutMs, kMinDopusQueryTimeoutMs, kMaxDopusQueryTimeoutMs);
@@ -455,24 +943,36 @@ std::string runDopusRtExportXml(HWND dopusRootHwnd, uint32_t timeoutMs, HANDLE s
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
             if (waitRes == WAIT_TIMEOUT) {
-                LOG_DEBUG_L("Directory Opus 路径导出超时（{}ms），已安全回退至控件直读",
-                            "Directory Opus dopusrt /info timed out ({}ms); falling back to child control read",
-                            boundedMs);
+                LOG_DEBUG_L("Directory Opus 路径导出超时（{}ms, source={}, mode={}, token={}），已安全回退至控件/UIA 探测",
+                            "Directory Opus dopusrt /info timed out ({}ms, source={}, mode={}, token={}); falling back to control/UIA probe",
+                            boundedMs, rtLoc.source, launchMode, tokenSource);
             }
             return {};
         }
+        DWORD exitCode = 0;
+        (void)GetExitCodeProcess(pi.hProcess, &exitCode);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         if (waitRes != WAIT_OBJECT_0) return {};
 
         std::ifstream ifs(tempXml.path, std::ios::binary);
-        if (!ifs.is_open()) return {};
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startClock).count();
+        if (!ifs.is_open()) {
+            LOG_DEBUG_L("Directory Opus dopusrt 退出但未生成 XML 文件: exit={}, elapsed={}ms, source={}, mode={}",
+                        "Directory Opus dopusrt exited without XML file: exit={}, elapsed={}ms, source={}, mode={}",
+                        exitCode, elapsedMs, rtLoc.source, launchMode);
+            return {};
+        }
 
         std::string rawBytes;
         rawBytes.resize(kMaxDopusXmlBytes);
         ifs.read(rawBytes.data(), static_cast<std::streamsize>(kMaxDopusXmlBytes));
         rawBytes.resize(static_cast<size_t>(ifs.gcount()));
         ifs.close();
+        LOG_DEBUG_L("Directory Opus dopusrt 导出完成: bytes={}, elapsed={}ms, exit={}, source={}, mode={}",
+                    "Directory Opus dopusrt export finished: bytes={}, elapsed={}ms, exit={}, source={}, mode={}",
+                    rawBytes.size(), elapsedMs, exitCode, rtLoc.source, launchMode);
         return rawBytes;
     } catch (...) {
         return {};
@@ -516,7 +1016,7 @@ public:
                 }
             }
             if (scheduleBgRefresh) {
-                prewarmAsync(rootHwnd, 260);
+                prewarmAsync(rootHwnd, kDopusBgRefreshTimeoutMs);
             }
             return parseDirectoryOpusPathsXml(xmlCopy, rootHwnd);
         } catch (...) {
@@ -572,7 +1072,7 @@ public:
             }
 
             if (scheduleBgRefresh) {
-                prewarmAsync(rootHwnd, 260);
+                prewarmAsync(rootHwnd, kDopusBgRefreshTimeoutMs);
             }
             if (!xmlFromCache.empty()) {
                 return parseDirectoryOpusPathsXml(xmlFromCache, rootHwnd);
@@ -590,7 +1090,12 @@ public:
 
             const std::string freshXml = executeAndStore(rootHwnd, titleNow, execBudgetMs);
             if (freshXml.empty()) return {};
-            return parseDirectoryOpusPathsXml(freshXml, rootHwnd);
+            const auto parsed = parseDirectoryOpusPathsXml(freshXml, rootHwnd);
+            LOG_DEBUG_L("Directory Opus XML 解析结果: valid={}, hasActive={}, totalOpen={}, virtualOnly={}",
+                        "Directory Opus XML parse result: valid={}, hasActive={}, totalOpen={}, virtualOnly={}",
+                        parsed.valid, !parsed.activeFolderW.empty(), parsed.allOpenFoldersW.size(),
+                        parsed.targetListerMatchedVirtualOnly);
+            return parsed;
         } catch (...) {
             return {};
         }
@@ -836,6 +1341,33 @@ bool isDirectoryOpusWindow(HWND hwnd) noexcept {
     }
 }
 
+std::wstring buildDopusRtInfoPathsCommandLine(
+    std::wstring_view dopusRtExePath,
+    std::wstring_view outputXmlPath) {
+    std::wstring cmd;
+    cmd.reserve(dopusRtExePath.size() + outputXmlPath.size() + 24);
+    cmd.push_back(L'"');
+    cmd.append(dopusRtExePath);
+    cmd.append(L"\" /info ");
+
+    bool needsQuotes = false;
+    for (wchar_t ch : outputXmlPath) {
+        if (std::iswspace(ch) || ch == L',' || ch == L';') {
+            needsQuotes = true;
+            break;
+        }
+    }
+    if (needsQuotes) {
+        cmd.push_back(L'"');
+        cmd.append(outputXmlPath);
+        cmd.append(L"\",paths");
+    } else {
+        cmd.append(outputXmlPath);
+        cmd.append(L",paths");
+    }
+    return cmd;
+}
+
 DirectoryOpusSnapshot parseDirectoryOpusPathsXml(std::string_view rawBytes, HWND targetListerHwnd) {
     DirectoryOpusSnapshot snap{};
     const std::wstring xml = decodeXmlBytesToWide(rawBytes);
@@ -852,70 +1384,162 @@ DirectoryOpusSnapshot parseDirectoryOpusPathsXml(std::string_view rawBytes, HWND
     bool sawTargetListerTag = false;
     bool hasValidTargetListerPath = false;
 
+    // 兼容嵌套 <lister handle="0x..." active="1">...</lister> 与扁平 <path lister="0x..." ...> 两种结构
+    std::wstring currentListerHandle;
+    bool currentListerActive = false;
+
     size_t pos = 0;
     size_t seq = 0;
     while (pos < xml.size()) {
-        const size_t openPos = findAsciiIgnoreCase(xml, L"<path", pos);
-        if (openPos == std::wstring::npos) break;
-        const size_t afterName = openPos + 5;
-        if (afterName >= xml.size()) break;
-        const wchar_t nextCh = xml[afterName];
-        if (nextCh != L'>' && nextCh != L'/' && !std::iswspace(nextCh)) {
-            pos = afterName;
+        const size_t lt = xml.find(L'<', pos);
+        if (lt == std::wstring::npos || lt + 1 >= xml.size()) break;
+
+        // 跳过 XML 注释 <!-- ... -->
+        if (lt + 3 < xml.size() && xml[lt + 1] == L'!' && xml[lt + 2] == L'-' && xml[lt + 3] == L'-') {
+            const size_t commentEnd = xml.find(L"-->", lt + 4);
+            if (commentEnd == std::wstring::npos) break;
+            pos = commentEnd + 3;
             continue;
         }
-        const size_t tagEnd = xml.find(L'>', afterName);
-        if (tagEnd == std::wstring::npos) break;
-        if (tagEnd > afterName && xml[tagEnd - 1] == L'/') {
+        // 跳过处理指令 <?xml ...?> 或 <!DOCTYPE ...>
+        if (xml[lt + 1] == L'?' || xml[lt + 1] == L'!') {
+            const size_t gt = xml.find(L'>', lt + 2);
+            if (gt == std::wstring::npos) break;
+            pos = gt + 1;
+            continue;
+        }
+
+        const bool isClosingTag = (xml[lt + 1] == L'/');
+        const size_t nameStart = lt + (isClosingTag ? 2u : 1u);
+        size_t nameEnd = nameStart;
+        while (nameEnd < xml.size() && !std::iswspace(xml[nameEnd]) &&
+               xml[nameEnd] != L'>' && xml[nameEnd] != L'/') {
+            ++nameEnd;
+        }
+        const std::wstring_view tagName(xml.data() + nameStart, nameEnd - nameStart);
+        const size_t tagEnd = findTagEndRespectingQuotes(xml, nameEnd);
+        if (tagEnd == std::wstring_view::npos) break;
+
+        if (isClosingTag) {
+            if (equalsAsciiIgnoreCase(tagName, L"lister")) {
+                currentListerHandle.clear();
+                currentListerActive = false;
+            }
             pos = tagEnd + 1;
             continue;
         }
-        const size_t closePos = findAsciiIgnoreCase(xml, L"</path>", tagEnd + 1);
-        if (closePos == std::wstring::npos) break;
 
-        const std::wstring_view attrs(xml.data() + afterName, tagEnd - afterName);
-        const std::wstring_view body(xml.data() + tagEnd + 1, closePos - (tagEnd + 1));
-        pos = closePos + 7;
+        const bool isSelfClosing = (tagEnd > nameEnd && xml[tagEnd - 1] == L'/');
+        const size_t attrsEnd = isSelfClosing ? (tagEnd - 1) : tagEnd;
+        const std::wstring_view attrs(xml.data() + nameEnd, attrsEnd - nameEnd);
+
+        if (equalsAsciiIgnoreCase(tagName, L"lister")) {
+            if (!isSelfClosing) {
+                currentListerHandle = extractXmlAttribute(attrs, L"handle");
+                if (currentListerHandle.empty()) currentListerHandle = extractXmlAttribute(attrs, L"lister");
+                if (currentListerHandle.empty()) currentListerHandle = extractXmlAttribute(attrs, L"hwnd");
+                if (currentListerHandle.empty()) currentListerHandle = extractXmlAttribute(attrs, L"id");
+                currentListerActive = isAttrTruthy(extractXmlAttribute(attrs, L"active")) ||
+                                      isAttrTruthy(extractXmlAttribute(attrs, L"active_lister")) ||
+                                      isAttrTruthy(extractXmlAttribute(attrs, L"lister_active"));
+            }
+            pos = tagEnd + 1;
+            continue;
+        }
+
+        if (!equalsAsciiIgnoreCase(tagName, L"path")) {
+            pos = tagEnd + 1;
+            continue;
+        }
+
+        std::wstring_view body;
+        if (isSelfClosing) {
+            pos = tagEnd + 1;
+        } else {
+            const size_t closePos = findAsciiIgnoreCase(xml, L"</path>", tagEnd + 1);
+            if (closePos == std::wstring::npos) break;
+            body = std::wstring_view(xml.data() + tagEnd + 1, closePos - (tagEnd + 1));
+            pos = closePos + 7;
+        }
 
         std::wstring listerAttr = extractXmlAttribute(attrs, L"lister");
         if (listerAttr.empty()) listerAttr = extractXmlAttribute(attrs, L"lister_hwnd");
         if (listerAttr.empty()) listerAttr = extractXmlAttribute(attrs, L"hwnd");
+        if (listerAttr.empty()) listerAttr = currentListerHandle;
         const bool matchedTarget = matchesTargetHwndAttribute(listerAttr, targetVal);
         if (matchedTarget) {
             sawTargetListerTag = true;
         }
 
-        const std::wstring unescaped = unescapeXmlEntities(body);
-        const std::wstring normalized = normalizeRealFilesystemPathW(unescaped);
+        const std::wstring unescapedBody = unescapeXmlEntities(body);
+        std::wstring normalized = normalizeRealFilesystemPathW(unescapedBody);
+        if (normalized.empty() && !isVirtualOpusUriW(unescapedBody)) {
+            // 兼容自闭合 <path path="..." /> 或仅在 real_path / display_path 中提供物理路径的场景
+            const std::wstring pathAttr = extractXmlAttribute(attrs, L"path");
+            if (!pathAttr.empty() && !isVirtualOpusUriW(pathAttr)) {
+                normalized = normalizeRealFilesystemPathW(pathAttr);
+            }
+            if (normalized.empty()) {
+                const std::wstring realPathAttr = extractXmlAttribute(attrs, L"real_path");
+                if (!realPathAttr.empty() && !isVirtualOpusUriW(realPathAttr)) {
+                    normalized = normalizeRealFilesystemPathW(realPathAttr);
+                }
+            }
+            if (normalized.empty()) {
+                const std::wstring displayPathAttr = extractXmlAttribute(attrs, L"display_path");
+                if (!displayPathAttr.empty() && !isVirtualOpusUriW(displayPathAttr)) {
+                    normalized = normalizeRealFilesystemPathW(displayPathAttr);
+                }
+            }
+        }
         if (normalized.empty()) continue;
 
         if (matchedTarget) {
             hasValidTargetListerPath = true;
         }
 
-        const bool activeLister = isAttrTruthy(extractXmlAttribute(attrs, L"active_lister")) ||
+        const bool activeLister = currentListerActive ||
+                                  isAttrTruthy(extractXmlAttribute(attrs, L"active_lister")) ||
                                   isAttrTruthy(extractXmlAttribute(attrs, L"lister_active"));
-        const bool activeTab = isAttrTruthy(extractXmlAttribute(attrs, L"active_tab")) ||
-                               isAttrTruthy(extractXmlAttribute(attrs, L"tab_active")) ||
-                               isAttrTruthy(extractXmlAttribute(attrs, L"active"));
-        const std::wstring typeAttr = extractXmlAttribute(attrs, L"type");
-        const std::wstring sideAttr = extractXmlAttribute(attrs, L"side");
-        const bool isSource = equalsAsciiIgnoreCase(typeAttr, L"source") ||
-                              equalsAsciiIgnoreCase(typeAttr, L"src") ||
-                              (typeAttr.empty() &&
-                               (sideAttr == L"1" || equalsAsciiIgnoreCase(sideAttr, L"left")));
-        const bool isDest = equalsAsciiIgnoreCase(typeAttr, L"dest") ||
+        // 关键修复 (#408)：DOpus 13 官方 XML 中右/下栏激活标签的 active_tab="2"，必须与 "1" 同等识别为活动标签
+        const bool activeTab = isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"active_tab")) ||
+                               isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"tab_active")) ||
+                               isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"active"));
+
+        // 关键修复 (#408)：DOpus 13 官方 XML 使用 tab_state="1" 表示 Source、"2" 表示 Destination、"0" 表示 Off
+        const std::wstring tabStateAttr = trimW(extractXmlAttribute(attrs, L"tab_state"));
+        const std::wstring typeAttr = trimW(extractXmlAttribute(attrs, L"type"));
+        const std::wstring sideAttr = trimW(extractXmlAttribute(attrs, L"side"));
+        const bool isSource = tabStateAttr == L"1" ||
+                              equalsAsciiIgnoreCase(tabStateAttr, L"source") ||
+                              equalsAsciiIgnoreCase(tabStateAttr, L"src") ||
+                              equalsAsciiIgnoreCase(typeAttr, L"source") ||
+                              equalsAsciiIgnoreCase(typeAttr, L"src");
+        const bool isDest = tabStateAttr == L"2" ||
+                            equalsAsciiIgnoreCase(tabStateAttr, L"dest") ||
+                            equalsAsciiIgnoreCase(tabStateAttr, L"destination") ||
+                            equalsAsciiIgnoreCase(tabStateAttr, L"dst") ||
+                            equalsAsciiIgnoreCase(typeAttr, L"dest") ||
                             equalsAsciiIgnoreCase(typeAttr, L"destination") ||
                             equalsAsciiIgnoreCase(typeAttr, L"dst");
+        const bool hasExplicitRole = !tabStateAttr.empty() || !typeAttr.empty();
+        const bool isLeftSide = (sideAttr == L"1") || equalsAsciiIgnoreCase(sideAttr, L"left");
 
         int score = 0;
-        if (matchedTarget) score += 1000;
-        if (activeLister) score += 200;
-        if (activeTab) score += 80;
-        if (isSource) score += 40;
-        else if (!isDest) score += 10;
+        if (matchedTarget) score += 2000;
+        if (activeLister) score += 400;
+        if (activeTab) score += 150;
+        if (isSource) {
+            score += 100;
+        } else if (!isDest) {
+            score += (!hasExplicitRole && isLeftSide) ? 20 : 10;
+        }
 
         entries.push_back(ParsedEntry{normalized, score, seq++, matchedTarget});
+    }
+
+    if (targetVal != 0 && sawTargetListerTag && !hasValidTargetListerPath) {
+        snap.targetListerMatchedVirtualOnly = true;
     }
 
     if (entries.empty()) return snap;
@@ -936,7 +1560,7 @@ DirectoryOpusSnapshot parseDirectoryOpusPathsXml(std::string_view rawBytes, HWND
     if (!snap.allOpenFoldersW.empty()) {
         snap.valid = true;
         // 若目标 Lister 在 XML 中明确存在但其全部标签均为虚拟路径（如 coll://），绝不借用后台其他 Lister 路径
-        if (!(targetVal != 0 && sawTargetListerTag && !hasValidTargetListerPath)) {
+        if (!snap.targetListerMatchedVirtualOnly) {
             snap.activeFolderW = snap.allOpenFoldersW.front();
         }
     }

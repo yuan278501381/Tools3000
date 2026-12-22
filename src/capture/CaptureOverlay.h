@@ -112,6 +112,8 @@ private:
     bool m_inputIsolationActive = false;
 
     void setOverlayInputIsolation(bool active);
+    void syncCaptureTextEditingBridge(bool active);
+    void restoreFocusToActiveTextEditor();
     void realCancel();
     void cleanupAfterDelivery(bool trimMemory = true);
     void confirmSelection(CaptureCompletion completion = {});

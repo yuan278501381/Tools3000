@@ -6,6 +6,29 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-22] v1.7.15 全栈稳定性、多领域问题闭环、通用情景微引导底座与 4 层防连坐/防阻塞发布门禁 (`fix/v1715-stability-and-micro-guides`)
+- **1. 4 层「防连坐 & 防阻塞」自动化质量门禁接入发版流水线 (`scripts/gates/check-resilience.mjs`, `scripts/gates/run-static-gates.mjs`, `scripts/cat-tia/discovery.mjs`, `scripts/verify-packaged-smoke.ps1`, `.github/workflows/release.yml`, `tests/unit/test_core.inc`, `tests/unit/test_ui_lifecycle_suite.cpp`, `src/window_kit/src/core/geometry.rs`)**:
+  - *Layer 1 静态韧性门禁 (`check-resilience.mjs`)*：接入并发 9 重静态门禁与 CAT-TIA 发现图，扫描 C++ 裸同步窗体消息 / `SMTO_NOTIMEOUTIFNOTHUNG` / 无保护 `nlohmann::json::dump()` 以及 Rust 浮点 `clamp()` 危险模式与配置热路径 `unwrap()`。
+  - *Layer 2 跨域投毒隔离契约测试*：在 C++ (`ResiliencePoisonPillContractTest`) 与 Rust (`resilience_poison_pill_contract_never_panics_across_extreme_matrix`) 中构造非法 UTF-8、极值/NaN/退化几何矩形、恶意 JSON/XML 等投毒载荷，断言零 panic、零崩溃、单模块异常不连坐全局配置/服务。
+  - *Layer 3 真实 Win32 卡死窗口防阻塞回归测试*：构造真实阻塞消息泵的 Win32 挂死窗口 (`ResilienceHungWindowAntiBlockingTest`)，压测核心目录探测、进程探针、原位文本替换与超级面板标题查询；实测当场捕获并根治了 `src/ui/NativeSuperPanelHost.cpp::queryWindowTitleUtf8` 使用阻塞 `GetWindowTextW` 导致 10,005ms 卡死的隐蔽缺陷（改用 `SendMessageTimeoutW(..., WM_GETTEXT, SMTO_ABORTIFHUNG | SMTO_BLOCK, 80, &copied)`，耗时骤降至 123ms；铁律：严禁在有界超时探针中使用 `SMTO_NOTIMEOUTIFNOTHUNG`）。
+  - *Layer 4 打包成品实机 UI 心跳看门狗 (`verify-packaged-smoke.ps1` + `release.yml`)*：内嵌零依赖 C# Win32 探针持续以 `SendMessageTimeoutW(WM_NULL, SMTO_ABORTIFHUNG, 300ms)` 巡检打包成品所有顶层窗口（门限 `MaxAllowedStallMs <= 250ms`、句柄数 `< 5000`、严格守住 `DEMAND_START` 不被误唤醒、无主窗托盘实例正确处理 `CloseMainWindow() == false`），同步挂载至云端 `.github/workflows/release.yml` `package-and-release` Job。
+- **2. 通用情景微引导底座 (`/onboarding/microGuides/<tipId>`) + 双旗舰场景 (`src/core/config/MicroGuideState.h`, `src/capture/CaptureFirstRunGuide.h`, `src/ui_gpui/gpui_host/src/views/micro_guide.rs`, `views/search/*`, `views/settings_modals/onboarding.rs`)**:
+  - 统一 JSON 状态机支持 `dismissed` + `seenCount`（3 次自动毕业不打扰）+ 设置「引导」弹窗一键重置；
+  - *场景 A (`capture_first_run`)*：首次 `F1` 截图顶部居中原生 Direct2D 磨砂胶囊，支持实时切换「智能吸附：`标准区块`（默认）/ `精细控件`」与「框选松手后：`截图标注` / `截图并复制` / `直接 OCR` / `直接翻译`」+「知道了」；
+  - *场景 B (`search_home_mode`)*：首次搜索顶部零抢焦实时切换条，支持「`常用固定` / `全部文件` / `最近搜索`」即时预览。
+- **3. 11 项社区与领域根因闭环 (`#430`, `#429`, `#428`, `#425`, `#424`, `#423`, `#422`, `#421`, `#408`, `#404`, `#403`)**:
+  - `#430` WindowKit 跨屏切窗零 panic：统一 `clamp_finite_f32`/`f64`/`clamp_i32_safe`/`compute_normalized_window_rect`，最小化窗口改用 `GetWindowPlacement` 归属显示器（`monitor_for_rect` 迁入 `topology.rs`）；
+  - `#423` Picasa 原生打印向导报错 `ID 3006` 根治：反汇编 `photowiz.dll` 确认向导在独立 COM STA RPC 线程执行，若调用线程立即退出则宿主引用计数归零中止；通过 `SHSetInstanceExplorer` (`ShellProcessRefObject`) + `MsgWaitForMultipleObjects` STA 消息泵 + 文件头魔数嗅探 + 长路径/UNC/OneDrive 占位符安全短路径 PNG 落地 + 防自环打印守卫一次根治；
+  - `#408` Directory Opus 13.19 当前目录探测：3 级 `dopusrt.exe` 定位 + High-IL 向 Medium-IL 降权令牌启动 (`CreateProcessWithTokenW`) 绕过 UIPI + 兼容 DOpus 13 `tab_state="1"/"2"` / `active_tab="2"` 与嵌套 `<lister>` XML + UIA 面包屑拼接与 Bidi 控制符剥离；
+  - `#428` 原位翻译列表/日志布局护栏：抽出 `InPlaceTranslateLayoutRules.h`，隔离独立项目符号、ISO 日期/时间戳/Conventional Commits/`[Tag]`/`key: value` 结构化首尾分段与跨类型结构换段，并完整吸收/擦除行尾 PR/Commit 哈希胶囊；
+  - `#425` 翻译 API Key 脱敏安全：UTF-8 码点安全 `maskApiKeyForUi` + 脱敏态防误覆写保护 + `nlohmann::json::error_handler_t::replace` 容错；
+  - `#429` 安装包跨桌面（含 OneDrive 同步桌面 `{userdesktop}` 与 `{commondesktop}`）快捷方式去重与静默升级幂等；
+  - `#403` 智能吸附分层治理：`/capture/elementDetectGranularity` 默认 `"standard"`（可选 `"fine"`）、40ms 悬停迟滞防抖与滚轮父子层级锁定；
+  - `#422` 截图标注/贴图文本编辑子模式动态释放剪贴板历史快捷键，支持置顶浮窗与原位光标插入、`Esc` 精确还焦；
+  - `#421` + 全仓 GPUI Hover 审计：修复数据统计 7 日趋势图悬停表头/X 轴回流及另外 2 处全仓悬停抖动；
+  - `#424` 管理员提权态 UIPI 拖拽放行桥 (`settings_system/drop_bridge.rs`、`todo/attachments.rs`) 全覆盖 To Do 与设置页；
+  - `#404` 动作流脚本与超级面板演进：PowerShell 5.1 显式透传 `$LASTEXITCODE`、脚本失败真实 Toast、外置解释器路径校验、未保存草稿 `workflow.dryRun` 试跑、动作流分类与 22 项超级面板内置项配置 (`workflows_superpanel.rs`)；同步补齐 16 语种 + 14 原生语言包与 6 处架构行数棘轮模块化拆分。
+
 ### [2026-12-21] v1.7.14 重大领域演进：动作流 2.0 & 方案 B 透明直框、`#420` 更新 `.sig` 超时保包与双路验签、贴图二次编辑右键防黑框、配置回调排空屏障、触发角等比空间舞台、`#418` DOpus Everything 1.4 IPC 4 重根治、Picasa 原生打印、`#417` 贴图无边框、`@ShineLinQ` 几何记忆与设置页防跳动 (`fix/pin-fine-zoom-ux`)
 - **1. 社区 PR `#375` 独立看板工作台决策保留独立分支 (`feat/todo-kanban`)**:
   - 项目负责人实测后决定暂不将 PR `#375` 独立看板合入 `v1.7.14`，已完整保留在本地独立分支 `feat/todo-kanban`（含已解冲突的 `OpenKanban = 60` 与 `kanban_window_placement.json` 跨屏几何记忆）以备后续参考或重构；`fix/pin-fine-zoom-ux` 保持干净不含看板（`kMaxBuiltinCommand = CaptureRegionOcrSilentCopy = 59`）。

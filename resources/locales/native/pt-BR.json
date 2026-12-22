@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "Imagem da região salva na pasta de capturas de tela",
   "Region image copied to clipboard": "Imagem da região copiada para a área de transferência",
   "Region Workflow": "Fluxo de região",
-  "Release: {0} · {1}x{2} · Esc to cancel": "Solte: {0} · {1}×{2} · Esc para cancelar"
+  "Release: {0} · {1}x{2} · Esc to cancel": "Solte: {0} · {1}×{2} · Esc para cancelar",
+  "Element Snap": "Ajuste de elemento",
+  "After Select": "Após selecionar",
+  "Standard": "Padrão",
+  "Direct OCR": "OCR direto",
+  "Direct Translate": "Traduzir direto",
+  "Got it": "Entendi"
 }
