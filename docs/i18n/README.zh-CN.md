@@ -171,6 +171,12 @@ Tools3000 将**全盘毫秒搜索（含应用/命令/原站图标书签/网页�
 </details>
 
 - **反馈与共创**：在设置窗口左下角点击 **「问题反馈」** 即可体验双通道上报（**GitHub Issue** 或 **免登录一键直提**），支持 10 规则自动本地隐私脱敏与 `Ctrl+V` 多图附件；也可直接提交 **[Bug Report](https://github.com/yuan278501381/Tools3000/issues/new?template=bug_report.yml)** / **[Feature Request](https://github.com/yuan278501381/Tools3000/issues/new?template=feature_request.yml)**、加入 **[GitHub Discussions](https://github.com/yuan278501381/Tools3000/discussions)** 或前往 **[LINUX DO](https://linux.do/)** 社区交流。
+- **官方 QQ 交流群**：欢迎加入 **Tools3000 交流群1**（群号：`1057244703`），交流日常效率技巧、动作流/鼠标手势规则与问题反馈。
+  <details>
+  <summary><b>点击展开 QQ 群二维码（群号：1057244703）</b></summary>
+  <br />
+  <img src="../images/qq-group-1057244703.png" alt="Tools3000 交流群1（群号：1057244703）二维码" width="240" />
+  </details>
 - **开源致谢**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。核心基座感谢 **[GPUI](https://www.gpui.rs/)**、**[Slint](https://slint.dev/)**、**[FFmpeg](https://ffmpeg.org/)**、**[OpenCV](https://opencv.org/)**、**[Lua](https://www.lua.org/)** / **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**、**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**、**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**，以及 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** 的交互灵感。
 - **文档与协议**：**[全功能目录](FEATURES.zh-CN.md)** · **[开发者指南](../DEVELOPER.md)** · **[纯原生架构实录](../ARCHITECTURE_V2_NATIVE.md)** · **[隐私声明](../PRIVACY.md)** · **[安全披露](../../.github/SECURITY.md)** · **[贡献指南](../../.github/CONTRIBUTING.md)** · 基于 **[GNU GPL v3.0](../../LICENSE)** 开源（附 [Windows 系统链接豁免](../../LICENSE-EXCEPTION.md)）。
 
