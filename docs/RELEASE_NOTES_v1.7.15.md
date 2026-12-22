@@ -42,10 +42,11 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
    - **3-Layer Dynamic-Core Frozen-Pane Stitching (`#434`)**: Detects static frozen row-number columns, frozen headers, sidebars, and scrollbars across all 4 edges in Horizontal and 2D Omni modes (zero duplication in spreadsheets like Excel/WPS while guaranteeing 0px cropping on 100% scrollable pages), paired with bounded 8-step `Ctrl+Z` undo and amber overlap-lost guidance.
    - **Unified Studio Aesthetics & Zero-Flicker 4-Edge 1:1 Cut Loupe**: Removed the redundant 2×2 button grid from the right filmstrip dock, hid `0px` crop badges, added Light/Dark theme-adaptive translucent glass Cut Loupe with zero text-occluding pills and locked cross-axis anti-flicker, upgraded the capture perimeter to viewfinder corner brackets, and enabled 4-edge trimming (`Shift` fine drag + arrow-key 1px nudge) across Vertical, Horizontal, and Omni modes.
 
-9. **To Do Layout Breathing Room, Gesture CloseTab Policy & Standalone Backup & Sync Page (`#432`, `#435`, thanks `@LiangDongXing-cn`, `@GH-HYL`)**
+9. **To Do Layout Breathing Room, Gesture CloseTab Policy, Standalone Backup & Sync Page & Live-Canvas Screenshot History Recall (`#432`, `#435`, `#437`, thanks `@LiangDongXing-cn`, `@GH-HYL`, `@woniu2020-byte`)**
    - **To Do & GPUI Form/Sidebar Overhaul (`#432`)**: Fixed Taffy scroll-container `flex-shrink` crushing when 48+ lists are imported into To Do, upgraded the bottom task composer into a substantial Floating Glass Task Composer, and unified `T3kButton` / `t3k_input` vertical centering across To Do and Settings.
    - **Mouse Gesture CloseTab Fallback Policy (`#435`)**: Kept safe `Ctrl+W` passthrough as the default while adding a one-click **Smart Close (Close Non-Tabbed Windows)** policy option under `Settings -> Mouse Gestures` for users who prefer closing single-window apps with their CloseTab gesture.
    - **Dedicated `Backup & Sync` Top-Level Settings Page**: Promoted local `.t3kpack` migration, 3-channel cloud sync (Sync Folder / WebDAV / S3-R2-OSS), E2EE, snapshots, and drag-and-drop bundle preview out of General into a standalone **Backup & Sync** page under System Settings with a live status hero strip.
+   - **Live Editable Screenshot History Recall (`#437`, `,` / `.` / `/`)**: Upgraded `F1` screenshot history recall from a static read-only preview into a full live editable canvas (`OverlayState::Selected`)—pressing `,` / `.` / `/` immediately loads historical screenshots with the complete F1 toolbar, annotation tools, bounds-clamped 8-handle inward cropping, OCR, in-place translation, QR scan, Pin, Save, and Copy (`Enter` / `Ctrl+C` / `Ctrl+T` / `Ctrl+O` / `Ctrl+S`), paired with an interactive top-center glass recall capsule (`< | History Recall N / N | > | Live Screen`), lossless full-resolution delivery for oversized scroll captures, and zero-recapture return to the frozen desktop via `/`, `Esc`, right-click, or the capsule button.
 
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.15-Setup.exe` / `Tools3000-v1.7.15-win-x64-portable.zip`, or run `scoop update tools3000`.
 
@@ -90,10 +91,11 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
 - **横向/全向 4 边静态栏剥离与 3 层动态核心无损合成（`#434`）**：自动识别 Excel / WPS 左侧行号列、冻结列、顶部冻结表头与右侧滚动条，动态核心区独立拼接彻底杜绝固定栏重复印章，纯可滚动页面与空白表格严格 0px 误裁；同步支持横向/全向最多 8 步 `Ctrl+Z` 撤回与超速失配琥珀回滚提示。
 - **电影级长截图视觉重塑 + 零闪烁四边 1:1 裁切放大带**：砍掉右侧胶片舱底部重复的 2×2 大按钮区（统一收口至底部单一控制栏，预览面积大幅提升）、未裁切时不显示刺眼黑药丸；根治 1:1 裁切放大带 3 重闪烁根因（拖拽期锁定跨轴锚点、缓存窗口/画刷、防低清图闪切），跟随明暗主题渲染微晶玻璃外框、彻底移除遮挡文字的红绿膏药、采用 1px 标尺刀锋裁切线，截选框升级取景器角标，并全线打通纵向/横向/全向四边实时裁切与 `Shift` 精细拖拽 / 方向键逐像素微调。
 
-### 9. 待办清单与表单布局全面升级、鼠标手势关闭标签页策略与独立「备份与同步」一级页面（`#432`、`#435`，感谢 `@LiangDongXing-cn`、`@GH-HYL`）
+### 9. 待办清单与表单布局全面升级、鼠标手势关闭标签页策略、独立「备份与同步」一级页面与截图历史活画布回溯（`#432`、`#435`、`#437`，感谢 `@LiangDongXing-cn`、`@GH-HYL`、`@woniu2020-byte`）
 - **待办清单与 GPUI 表单/侧栏布局重塑（`#432`）**：根治 Taffy 滚动容器子项 `flex-shrink` 压扁通病（导入 48+ 清单时左上角智能清单始终保持饱满呼吸感），将待办底部 `+ 添加任务` 栏升级为高质感悬浮玻璃录入舱，统一全站 `T3kButton` 与 `t3k_input` 垂直居中对齐与组件高度。
 - **鼠标手势「关闭标签页」可切换策略（`#435`）**：默认保持安全稳妥的 `仅关闭标签页 (Ctrl+W)`，同时在 `设置 -> 鼠标手势 -> 防误触与兼容` 新增 **`智能关闭（非多标签直关窗口）`** 选项，精准识别现代多标签应用，满足不同操作习惯。
 - **「备份与同步」升级为独立一级设置页**：将本地 `.t3kpack` 迁移包导入导出、三通道云端同步（同步盘 / WebDAV / S3·R2·OSS）、AES-256-GCM 端到端加密、云端快照与整页拖拽预检还原从「通用设置」中正式独立为左侧 `系统设置` 下的 **`备份与同步`** 一级工作台（顶部配齐实时状态与数据目录速览条，通用设置同步减负 40%）。
+- **截图覆盖层历史回溯（`,` / `.` / `/`）升级为全功能活画布（`#437`）**：彻底告别旧版回放历史截图时“无工具栏、十字光标卡死、所有编辑/复制快捷键被屏蔽”的只读死胡同；在 `F1` 截屏态按 `,` / `.` / `/` 调出历史截图后直接进入真实可编辑选区态，完整开放全套标注、8 控点边界内二次裁切、美化外壳、OCR、原位翻译、扫码、贴图、另存与复制（`Enter` / `Ctrl+C` / `Ctrl+T` / `Ctrl+O` / `Ctrl+S` 全放行），配套顶部中央微晶玻璃回溯条（`< | 历史回溯 N / N | > | 返回实时截屏`）、超屏长图未裁未标直出 100% 无损原分辨率，以及按 `/`、`Esc`、右键或点按钮零重捕瞬间还原实时桌面。
 
 ---
 

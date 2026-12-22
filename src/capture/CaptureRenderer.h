@@ -128,6 +128,7 @@ private:
     void updateLongCanvasLayout(CaptureState& state);
     void renderLongImageStudio(CaptureState& state);
     void drawLongCanvasTopHeader(const D2D1_RECT_F& docSelRect, CaptureState& state);
+    void drawHistoryRecallBar(CaptureState& state);
     void drawLongCanvasMinimap(const D2D1_RECT_F& docSelRect, CaptureState& state);
 
     public:

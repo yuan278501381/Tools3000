@@ -52,6 +52,7 @@ extern "C" {
 #include "capture/PinAlphaUtils.h"
 #include "capture/PinZoomStage.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/StudioExportWorker.h"
 #include "capture/RecordEncodeWorker.h"
 #include "capture/StudioPreviewWindow.h"
@@ -474,4 +475,182 @@ TEST(CaptureAndOcrPluginBridgeTest, PinBorderStyleNoneAndOcrPlacementModeIpcRoun
 
     EXPECT_FALSE(invokeRpc(9915, "ocr.updateSettings", {{"resultWindowPlacementMode", "floating_invalid"}}).value("success", true));
     EXPECT_EQ(invokeRpc(9916, "ocr.getSettings", nlohmann::json::object()).value("resultWindowPlacementMode", ""), "near_anchor");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #437: 截图历史回溯（, / . / /）活画布可编辑架构回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(CaptureHistoryRecallTest, Issue437LiveEditableCanvasMountCropFullResAndRestore) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::capture_history_recall;
+
+    auto& history = CaptureHistory::instance();
+    const bool prevPersist = history.isPersistEnabled();
+    history.setPersistEnabled(false);
+
+    // 注入两条差异显著的历史截图：旧图=超屏长图 1200x3600 (绿)，新图=常规 320x200 (蓝)
+    cv::Mat tallImg(3600, 1200, CV_8UC3, cv::Scalar(40, 210, 60));
+    cv::Mat normalImg(200, 320, CV_8UC3, cv::Scalar(220, 80, 30));
+    history.push(tallImg, CaptureRegion{0, 0, 1200, 3600}, "", nullptr, "TallApp.exe", "TallDoc");
+    const auto tallMeta = history.getMetadata(0);
+    ASSERT_TRUE(tallMeta.has_value());
+    const uint64_t tallId = tallMeta->id;
+
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    history.push(normalImg, CaptureRegion{vx + 120, vy + 140, 320, 200}, "", nullptr, "Code.exe", "NormalDoc");
+    const auto normMeta = history.getMetadata(0);
+    ASSERT_TRUE(normMeta.has_value());
+    const uint64_t normId = normMeta->id;
+
+    struct ScopeGuard {
+        CaptureHistory& h;
+        uint64_t id1;
+        uint64_t id2;
+        bool persist;
+        ~ScopeGuard() {
+            h.removeById(id1);
+            h.removeById(id2);
+            h.setPersistEnabled(persist);
+        }
+    } cleanup{history, normId, tallId, prevPersist};
+
+    CaptureState state{};
+    state.mode = OverlayMode::Screenshot;
+    state.state = OverlayState::Selecting;
+    state.dpiScale = 1.0f;
+    state.currentCursor = {200, 200};
+    // 原始冻结桌面底色为暗红 (30, 30, 180, 255)
+    state.frozenScreen = cv::Mat(1080, 1920, CV_8UC4, cv::Scalar(30, 30, 180, 255));
+    const cv::Mat origSnapshot = state.frozenScreen.clone();
+
+    // 1. 载入最新历史（index=0）为活画布：原位 1:1 复现且进入 OverlayState::Selected
+    ASSERT_TRUE(mountHistoryEntryAsLiveCanvas(state, nullptr, 0));
+    EXPECT_TRUE(state.historyMode);
+    EXPECT_EQ(state.historyIndex, 0);
+    EXPECT_EQ(state.state.load(), OverlayState::Selected);
+    EXPECT_FALSE(state.historyRecall.isDownscaled);
+    EXPECT_EQ(state.dragStart.x, 120);
+    EXPECT_EQ(state.dragStart.y, 140);
+    EXPECT_EQ(state.dragEnd.x, 440);
+    EXPECT_EQ(state.dragEnd.y, 340);
+    EXPECT_EQ(state.sourceApp, "Code.exe");
+    EXPECT_TRUE(state.markupBaseReady);
+    // 选区内像素应已替换为蓝色历史图，选区外仍保持原始冻结桌面底色
+    const cv::Vec4b insidePx = state.frozenScreen.at<cv::Vec4b>(200, 200);
+    EXPECT_EQ(insidePx[0], 220);
+    EXPECT_EQ(insidePx[1], 80);
+    EXPECT_EQ(insidePx[2], 30);
+    const cv::Vec4b outsidePx = state.frozenScreen.at<cv::Vec4b>(10, 10);
+    EXPECT_EQ(outsidePx[2], 180);
+
+    // 2. 8 向控点二次裁剪严格夹取在历史图物理边界内，绝不越界露底桌面
+    const RECT fullBounds = state.historyRecall.imageBounds;
+    const RECT outwardAttempt = clampSelectionAdjustToHistoryBounds(state, fullBounds, HitArea::LT, -200, -200);
+    EXPECT_EQ(outwardAttempt.left, fullBounds.left);
+    EXPECT_EQ(outwardAttempt.top, fullBounds.top);
+    const RECT inwardCrop = clampSelectionAdjustToHistoryBounds(state, fullBounds, HitArea::LT, 40, 30);
+    EXPECT_EQ(inwardCrop.left, fullBounds.left + 40);
+    EXPECT_EQ(inwardCrop.top, fullBounds.top + 30);
+    EXPECT_EQ(inwardCrop.right, fullBounds.right);
+    EXPECT_EQ(inwardCrop.bottom, fullBounds.bottom);
+
+    // 3. 切换到超屏长图（index=1）：等比缩放预览、无上一张残影、未编辑确认自动无损直出 1200x3600 全分辨率原图
+    ASSERT_TRUE(mountHistoryEntryAsLiveCanvas(state, nullptr, 1));
+    EXPECT_EQ(state.historyIndex, 1);
+    EXPECT_TRUE(state.historyRecall.isDownscaled);
+    EXPECT_EQ(state.historyRecall.originalImage.cols, 1200);
+    EXPECT_EQ(state.historyRecall.originalImage.rows, 3600);
+    const int dispW = state.dragEnd.x - state.dragStart.x;
+    const int dispH = state.dragEnd.y - state.dragStart.y;
+    EXPECT_GT(dispW, 0);
+    EXPECT_LT(dispH, 1080);
+    EXPECT_NEAR(static_cast<double>(dispW) / static_cast<double>(dispH), 1200.0 / 3600.0, 0.03);
+
+    cv::Mat delivered(dispH, dispW, CV_8UC4, cv::Scalar(0, 0, 0, 255));
+    const cv::Rect fullDispRect(state.dragStart.x, state.dragStart.y, dispW, dispH);
+    resolveFullResIfUnedited(state, fullDispRect, delivered);
+    EXPECT_EQ(delivered.cols, 1200);
+    EXPECT_EQ(delivered.rows, 3600);
+
+    // 一旦发生内缩裁剪，交付裁剪后的局部图而不覆盖为整张原图
+    cv::Mat croppedDelivered(dispH - 40, dispW - 20, CV_8UC4, cv::Scalar(1, 2, 3, 255));
+    resolveFullResIfUnedited(state, cv::Rect(state.dragStart.x + 10, state.dragStart.y + 20, dispW - 20, dispH - 40), croppedDelivered);
+    EXPECT_EQ(croppedDelivered.cols, dispW - 20);
+    EXPECT_EQ(croppedDelivered.rows, dispH - 40);
+
+    // 4. 退出历史回溯：零重捕瞬间还原原始冻结桌面并清零大图缓存
+    ASSERT_TRUE(restoreLiveScreenFromHistoryRecall(state));
+    EXPECT_FALSE(state.historyMode);
+    EXPECT_EQ(state.state.load(), OverlayState::Selecting);
+    EXPECT_TRUE(state.historyRecall.originalImage.empty());
+    EXPECT_EQ(cv::norm(state.frozenScreen, origSnapshot, cv::NORM_INF), 0);
+}
+
+TEST(CaptureHistoryRecallTest, Issue437ShortcutsAllowFullEditingAndHierarchicalEscape) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::capture_history_recall;
+
+    CaptureKeyContext ctx{};
+    ctx.mode = OverlayMode::Screenshot;
+    ctx.overlayState = OverlayState::Selected;
+    ctx.historyMode = true;
+    const auto defaults = CaptureActionShortcuts::defaults();
+
+    // 历史活画布模式下，确认/复制/另存/贴图/OCR/翻译/标注快捷键 100% 放行，绝不再被 ConsumeInHistoryMode 吞掉
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, VK_RETURN, false, false, false, defaults).action,
+              CaptureShortcutAction::ConfirmOrCommitUi);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'C', true, false, false, defaults).action,
+              CaptureShortcutAction::CopySelectionAndFinish);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'S', true, false, false, defaults).action,
+              CaptureShortcutAction::SaveSelectionAs);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'T', true, false, false, defaults).action,
+              CaptureShortcutAction::PinSelection);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'O', true, false, false, defaults).action,
+              CaptureShortcutAction::ExtractTextFromSelection);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'T', true, true, false, defaults).action,
+              CaptureShortcutAction::TranslateSelection);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'R', false, false, false, defaults).action,
+              CaptureShortcutAction::ToggleMarkupTool);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, VK_OEM_COMMA, false, false, false, defaults).action,
+              CaptureShortcutAction::StepHistoryPrev);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, VK_OEM_PERIOD, false, false, false, defaults).action,
+              CaptureShortcutAction::StepHistoryNext);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, VK_OEM_2, false, false, false, defaults).action,
+              CaptureShortcutAction::ToggleHistoryMode);
+
+    // Esc 分级退出顺序：弹窗 > 文本编辑 > 已落笔标注工具 > 退出历史回溯到实时画面 > 取消截图
+    CaptureEscapeContext esc{};
+    esc.mode = OverlayMode::Screenshot;
+    esc.overlayState = OverlayState::Selected;
+    esc.historyMode = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ExitHistoryMode);
+
+    // 尚未落笔的空工具态不拖泥带水，直接退出历史回溯
+    esc.isMarkupToolActive = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ExitHistoryMode);
+
+    // 一旦已落笔标注，优先退回选区浏览态保住创作成果
+    esc.hasAnyMarkup = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ExitMarkupEditing);
+
+    esc.editingText = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ExitTextEdit);
+
+    esc.hasOpenPopup = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ClosePopups);
+
+    // 顶部交互式历史回溯条命中测试
+    CaptureState st{};
+    st.historyMode = true;
+    st.historyRecall.panelRect = D2D1::RectF(100, 10, 420, 48);
+    st.historyRecall.prevBtnRect = D2D1::RectF(110, 16, 136, 42);
+    st.historyRecall.nextBtnRect = D2D1::RectF(260, 16, 286, 42);
+    st.historyRecall.exitBtnRect = D2D1::RectF(300, 16, 410, 42);
+    EXPECT_TRUE(isPointInHistoryRecallBar(st, POINT{200, 25}));
+    EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{120, 25}), 0);
+    EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{270, 25}), 1);
+    EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{350, 25}), 2);
+    EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{200, 25}), -1);
 }

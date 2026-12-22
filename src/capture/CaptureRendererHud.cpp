@@ -80,6 +80,7 @@ void renderEraserAndBrushCursorOverlay(ID2D1RenderTarget* rt,
         inRect(state.secondaryToolbarRect) ||
         inRect(state.selectionSideRect) ||
         inRect(state.sizeHudRect) ||
+        (state.historyMode && inRect(state.historyRecall.panelRect)) ||
         (state.qrResultPopup.visible && inRect(state.qrResultPopup.panelRect))) {
         return;
     }
@@ -1615,6 +1616,79 @@ void CaptureRenderer::drawLongCanvasTopHeader(const D2D1_RECT_F& docSelRect, Cap
     drawActionChip(3, wZoom, lblZoom, true, state.longCanvas.btnZoomToggleRect);
 }
 
+void CaptureRenderer::drawHistoryRecallBar(CaptureState& state) {
+    if (!m_renderTarget || !state.historyMode) return;
+    const int total = (std::max)(1, CaptureHistory::instance().count());
+    const int idx = std::clamp(state.historyIndex, 0, total - 1);
+    const int displayNum = total - idx;
+    const bool canPrev = (idx < total - 1), canNext = (idx > 0), zh = isCaptureUiChinese();
+    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    D2D1_RECT_F monRect{}, workRect{};
+    resolveMonitorBoundsInCanvas(0.5f * static_cast<float>(state.dragStart.x + state.dragEnd.x),
+        0.5f * static_cast<float>(state.dragStart.y + state.dragEnd.y), m_renderTarget->GetSize(), monRect, workRect);
+    const D2D1_RECT_F hostRect = (workRect.right - workRect.left > 240.0f) ? workRect : monRect;
+
+    IDWriteTextFormat* labelFmt = m_hudBadgeFormat ? m_hudBadgeFormat.Get() : m_infoTextFormat.Get();
+    const std::wstring counterText = std::format(L"{}  {} / {}", tools3000::core::trWCstrFor(zh, L"历史回溯", L"History Recall"), displayNum, total);
+    const std::wstring exitText = tools3000::core::trWCstrFor(zh, L"返回实时截屏", L"Live Screen");
+    const float counterW = (std::max)(86.0f * scale, measureText(counterText, labelFmt, 360.0f * scale, 40.0f * scale).width + 16.0f * scale);
+    const float exitW = (std::max)(78.0f * scale, measureText(exitText, labelFmt, 240.0f * scale, 40.0f * scale).width + 18.0f * scale);
+    const float navSz = 26.0f * scale, padX = 10.0f * scale, gap = 5.0f * scale, barH = 38.0f * scale;
+    const float barW = padX * 2.0f + navSz * 2.0f + counterW + exitW + gap * 4.0f + 12.0f * scale;
+    const float barLeft = std::clamp(0.5f * (hostRect.left + hostRect.right - barW),
+        hostRect.left + 8.0f * scale, (std::max)(hostRect.left + 8.0f * scale, hostRect.right - barW - 8.0f * scale));
+    const float barTop = hostRect.top + 12.0f * scale, midY = barTop + barH * 0.5f;
+    const D2D1_RECT_F panel = D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH);
+    state.historyRecall.panelRect = panel;
+
+    const auto pal = FloatingGlassBar::resolveThemePalette();
+    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), panel, 11.0f * scale, pal.isDark, scale);
+    ComPtr<ID2D1SolidColorBrush> priBr, secBr, mutedBr, hovBg, accBg, accBorder, accText;
+    m_renderTarget->CreateSolidColorBrush(pal.primaryText, priBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.secondaryText, secBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.mutedText, mutedBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.hoverBg, hovBg.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentSoftBg, accBg.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentBorder, accBorder.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentText, accText.GetAddressOf());
+
+    float curX = barLeft + padX;
+    auto drawNavBtn = [&](int btnId, bool enabled, bool isLeft, D2D1_RECT_F& outRc) {
+        const D2D1_RECT_F rc = D2D1::RectF(curX, midY - navSz * 0.5f, curX + navSz, midY + navSz * 0.5f);
+        outRc = enabled ? rc : D2D1::RectF(0, 0, 0, 0);
+        const bool hov = enabled && state.historyRecall.hoveredBtn == btnId;
+        if (hov && hovBg) m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 6.5f * scale, 6.5f * scale), hovBg.Get());
+        if (ID2D1Brush* strokeBr = !enabled ? mutedBr.Get() : (hov ? priBr.Get() : secBr.Get())) {
+            const float cx = 0.5f * (rc.left + rc.right), cy = 0.5f * (rc.top + rc.bottom), arm = 4.2f * scale, dir = isLeft ? 1.0f : -1.0f, sw = 1.7f * scale;
+            m_renderTarget->DrawLine(D2D1::Point2F(cx + dir * arm * 0.6f, cy - arm), D2D1::Point2F(cx - dir * arm * 0.55f, cy), strokeBr, sw);
+            m_renderTarget->DrawLine(D2D1::Point2F(cx - dir * arm * 0.55f, cy), D2D1::Point2F(cx + dir * arm * 0.6f, cy + arm), strokeBr, sw);
+        }
+        curX += navSz + gap;
+    };
+
+    drawNavBtn(0, canPrev, true, state.historyRecall.prevBtnRect);
+    if (labelFmt && priBr) {
+        TextFormatScope s(labelFmt, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+        m_renderTarget->DrawTextW(counterText.c_str(), static_cast<UINT32>(counterText.size()), labelFmt,
+                                  D2D1::RectF(curX, barTop, curX + counterW, barTop + barH), priBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    curX += counterW + gap;
+    drawNavBtn(1, canNext, false, state.historyRecall.nextBtnRect);
+    curX += 2.0f * scale;
+    FloatingGlassBar::drawSeparator(m_renderTarget.Get(), curX, barTop + 9.0f * scale, barTop + barH - 9.0f * scale, 1.0f, pal.isDark);
+    curX += 8.0f * scale;
+
+    const D2D1_RECT_F exitRc = D2D1::RectF(curX, midY - navSz * 0.5f, curX + exitW, midY + navSz * 0.5f);
+    state.historyRecall.exitBtnRect = exitRc;
+    const bool exitHov = (state.historyRecall.hoveredBtn == 2);
+    if (exitHov ? hovBg : accBg) m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(exitRc, 6.5f * scale, 6.5f * scale), (exitHov ? hovBg : accBg).Get());
+    if (accBorder) m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(exitRc, 6.5f * scale, 6.5f * scale), accBorder.Get(), 0.9f * scale);
+    if (labelFmt && (exitHov ? priBr : accText)) {
+        TextFormatScope s(labelFmt, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+        m_renderTarget->DrawTextW(exitText.c_str(), static_cast<UINT32>(exitText.size()), labelFmt, exitRc, (exitHov ? priBr : accText).Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+}
+
 void CaptureRenderer::drawLongCanvasMinimap(const D2D1_RECT_F& docSelRect, CaptureState& state) {
     if (!m_renderTarget) return;
     const auto& panel = state.longCanvas.minimapPanelRect;
@@ -2009,9 +2083,6 @@ void CaptureRenderer::render(CaptureState& state) {
         if (!activeImg.empty()) {
             updateScreenBitmap(activeImg);
         }
-        if (state.historyMode) {
-            updateHistoryBitmap(state);
-        }
         m_markupCacheDirty = true;
     }
     if (!m_renderTarget) return;
@@ -2049,101 +2120,12 @@ void CaptureRenderer::render(CaptureState& state) {
         m_renderTarget->GetSize(),
     };
     const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
-        (m_blurredBackdropBitmap && !state.historyMode && !state.isLongImageMode())
+        (m_blurredBackdropBitmap && !state.isLongImageMode())
             ? &glassBackdropCtx
             : nullptr);
 
     if (state.isLongImageMode()) {
         renderLongImageStudio(state);
-        recoverFromDeviceLoss(m_renderTarget->EndDraw());
-        return;
-    }
-
-    if (state.historyMode) {
-        const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
-        const bool zh = isCaptureUiChinese();
-        auto size = m_renderTarget->GetSize();
-        m_renderTarget->FillRectangle(D2D1::RectF(0, 0, size.width, size.height), m_dimBrush.Get());
-
-        D2D1_RECT_F monRect{}, workRect{};
-        resolveMonitorBoundsInCanvas(
-            static_cast<float>(state.currentCursor.x),
-            static_cast<float>(state.currentCursor.y),
-            size, monRect, workRect);
-        const D2D1_RECT_F hostRect =
-            (workRect.right - workRect.left > 160.0f && workRect.bottom - workRect.top > 160.0f)
-            ? workRect
-            : monRect;
-        const float hostW = (std::max)(1.0f, hostRect.right - hostRect.left);
-        const float hostH = (std::max)(1.0f, hostRect.bottom - hostRect.top);
-        
-        if (hasHistoryContent()) {
-            float srcW = 0.0f;
-            float srcH = 0.0f;
-            if (m_historyBitmap) {
-                auto bmpSize = m_historyBitmap->GetSize();
-                srcW = bmpSize.width;
-                srcH = bmpSize.height;
-            } else {
-                srcW = static_cast<float>(m_historyTilesW);
-                srcH = static_cast<float>(m_historyTilesH);
-            }
-
-            const float maxDispW = (std::max)(64.0f, hostW * 0.88f);
-            const float maxDispH = (std::max)(64.0f, hostH * 0.88f);
-            float fitScale = 1.0f;
-            if (srcW > maxDispW || srcH > maxDispH) {
-                fitScale = (std::min)(maxDispW / (std::max)(1.0f, srcW),
-                                      maxDispH / (std::max)(1.0f, srcH));
-            }
-            const float dispW = (std::max)(1.0f, srcW * fitScale);
-            const float dispH = (std::max)(1.0f, srcH * fitScale);
-            float x = hostRect.left + (hostW - dispW) * 0.5f;
-            float y = hostRect.top + (hostH - dispH) * 0.5f;
-            D2D1_RECT_F dstRect = D2D1::RectF(x, y, x + dispW, y + dispH);
-            if (m_historyBitmap) {
-                m_renderTarget->DrawBitmap(
-                    m_historyBitmap.Get(), dstRect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-            } else {
-                const D2D1_RECT_F fullSrc = D2D1::RectF(0.0f, 0.0f, srcW, srcH);
-                drawTiledRegion(
-                    m_historyTiles, m_historyTilesW, m_historyTilesH,
-                    dstRect, fullSrc, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, true);
-            }
-            if (m_borderBrush) {
-                m_renderTarget->DrawRectangle(dstRect, m_borderBrush.Get(), 2.0f * scale);
-            }
-            
-            const std::wstring info = zh
-                ? std::format(L"历史回放: {} / {}", state.historyIndex + 1, CaptureHistory::instance().count())
-                : std::format(L"History: {} / {}", state.historyIndex + 1, CaptureHistory::instance().count());
-            const float textW = measureText(info, m_infoTextFormat.Get(), 1000.0f * scale, 64.0f * scale).width;
-            const float pillW = (std::max)(160.0f * scale, textW + 28.0f * scale);
-            const float pillH = 28.0f * scale;
-            const float margin = 8.0f * scale;
-            const float pillX = std::clamp(
-                x, hostRect.left + margin, (std::max)(hostRect.left + margin, hostRect.right - pillW - margin));
-            float pillY = y - pillH - 8.0f * scale;
-            if (pillY < hostRect.top + margin) {
-                pillY = (std::min)(y + 8.0f * scale, (std::max)(hostRect.top + margin, hostRect.bottom - pillH - margin));
-            }
-            const D2D1_RECT_F pillRect = D2D1::RectF(pillX, pillY, pillX + pillW, pillY + pillH);
-            drawGlassPanel(pillRect, 7.0f * scale, false);
-            if (m_infoTextFormat && m_infoTextBrush) {
-                TextFormatScope scope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-                m_renderTarget->DrawText(info.c_str(), static_cast<UINT32>(info.size()),
-                                         m_infoTextFormat.Get(), pillRect,
-                                         m_infoTextBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-        } else {
-            const std::wstring info = tools3000::core::trWCstrFor(zh, L"暂无历史截图", L"No capture history");
-            if (m_infoTextFormat && m_infoTextBrush) {
-                TextFormatScope scope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-                m_renderTarget->DrawText(info.c_str(), static_cast<UINT32>(info.size()), m_infoTextFormat.Get(),
-                                         hostRect, m_infoTextBrush.Get());
-            }
-        }
-        
         recoverFromDeviceLoss(m_renderTarget->EndDraw());
         return;
     }
@@ -2229,6 +2211,9 @@ void CaptureRenderer::render(CaptureState& state) {
         drawToolbar(selRect, state);
         drawSizeMenu(state.sizeHudRect, state);
         drawQrResultPopup(selRect, state);
+        if (state.historyMode) {
+            drawHistoryRecallBar(state);
+        }
     } else {
         // 防御纵深：非模态贴图编辑态始终为全透明穿透层，绝不允许在任何异常状态回落时铺绘 m_dimBrush 全屏/局部黑幕
         if (state.modelessPinEdit) {

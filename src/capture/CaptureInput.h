@@ -78,6 +78,8 @@ private:
     void finishMarkup(POINT point);
     void applyEraserStrokeStep(POINT screenPt);
     void applyExactSelectionDimensions(HWND hwnd, int targetW, int targetH);
+    void enterOrStepHistoryRecall(HWND hwnd, int delta);
+    void exitHistoryRecallToLive(HWND hwnd);
     void beginSizeInlineEdit(HWND hwnd);
     void commitSizeInlineEdit(HWND hwnd);
     void cancelSizeInlineEdit();

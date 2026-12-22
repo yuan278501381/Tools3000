@@ -10,6 +10,7 @@
 #include "capture/NumberBadgeMetrics.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/PinWindow.h"
@@ -1181,8 +1182,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             // 优先于 '/' 历史回放，且忽略长按自动连发以防闪烁抖动。
             if (!ctrl && !alt && !win && shift && wParam == VK_OEM_2 &&
                 keyCtx.overlayState != OverlayState::Idle &&
-                !keyCtx.editingText &&
-                !m_state->historyMode) {
+                !keyCtx.editingText) {
                 if (!isAutoRepeat && m_state->options.showShortcutHints) {
                     if (!ShortcutHintOverlay::instance().isVisible()) {
                         syncShortcutHintContext();
@@ -1195,13 +1195,13 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             }
             const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
             const bool bindable = hasSelection && keyCtx.mode==OverlayMode::Screenshot &&
-                !keyCtx.editingText && !keyCtx.historyMode && !m_state->isMarking &&
+                !keyCtx.editingText && !m_state->isMarking &&
                 !m_state->isManipulating && !m_state->isDrawingMultiPointLine &&
                 m_state->dropdownMenu.type==DropdownType::None;
             const auto* bound = bindable ? bindings::match(bindings::Scope::Shot,wParam,ctrl,shift,alt,win) : nullptr;
             const bool matchesSelectedCoreAction =
                 hasSelection && (keyCtx.mode == OverlayMode::Screenshot) &&
-                !keyCtx.editingText && !m_state->historyMode &&
+                !keyCtx.editingText &&
                 (bound || actionShortcuts.pin.matches(wParam, ctrl, shift, alt, win) ||
                  actionShortcuts.ocr.matches(wParam, ctrl, shift, alt, win) ||
                  actionShortcuts.translate.matches(wParam, ctrl, shift, alt, win) ||
@@ -1274,35 +1274,22 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
 
                 case CaptureShortcutAction::ToggleHistoryMode:
-                    m_state->historyMode = !m_state->historyMode;
                     if (m_state->historyMode) {
-                        m_state->historyIndex = 0;
-                        m_renderer->updateHistoryBitmap(*m_state);
+                        exitHistoryRecallToLive(hwnd);
+                    } else {
+                        enterOrStepHistoryRecall(hwnd, 0);
                     }
-                    m_renderer->invalidate();
                     return 0;
 
                 case CaptureShortcutAction::StepHistoryPrev:
-                case CaptureShortcutAction::StepHistoryNext: {
-                    const int total = CaptureHistory::instance().count();
-                    if (total > 0) {
-                        if (!m_state->historyMode) {
-                            m_state->historyMode = true;
-                            m_state->historyIndex = 0;
-                        } else if (decision.action == CaptureShortcutAction::StepHistoryPrev) {
-                            if (m_state->historyIndex < total - 1) m_state->historyIndex++;
-                        } else {
-                            if (m_state->historyIndex > 0) m_state->historyIndex--;
-                        }
-                        m_renderer->updateHistoryBitmap(*m_state);
-                        m_renderer->invalidate();
-                    }
+                case CaptureShortcutAction::StepHistoryNext:
+                    enterOrStepHistoryRecall(
+                        hwnd,
+                        decision.action == CaptureShortcutAction::StepHistoryPrev ? +1 : -1);
                     return 0;
-                }
 
                 case CaptureShortcutAction::ExitHistoryMode:
-                    m_state->historyMode = false;
-                    m_renderer->invalidate();
+                    exitHistoryRecallToLive(hwnd);
                     return 0;
 
                 case CaptureShortcutAction::MoveCursorPixels: {
@@ -1972,6 +1959,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     escCtx.isMarkupToolActive = m_state->isMarkupToolActive;
                     escCtx.dragging = m_state->dragging;
                     escCtx.isLongImageMode = m_state->isLongImageMode();
+                    escCtx.historyMode = m_state->historyMode;
 
                     switch (CaptureShortcutPolicy::resolveEscapeStep(escCtx)) {
                         case CaptureEscapeStep::ClosePopups:
@@ -2006,6 +1994,10 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             m_renderer->invalidate();
                             updateHoverCursor(m_state->currentCursor);
                             syncShortcutHintContext();
+                            break;
+
+                        case CaptureEscapeStep::ExitHistoryMode:
+                            exitHistoryRecallToLive(hwnd);
                             break;
 
                         case CaptureEscapeStep::CancelOverlay:
@@ -2421,6 +2413,53 @@ void CaptureInput::reapplyDetectionGranularity(HWND hwnd) {
     if (m_renderer) {
         m_renderer->invalidate();
     }
+}
+
+void CaptureInput::enterOrStepHistoryRecall(HWND hwnd, int delta) {
+    if (!m_state || !m_renderer || m_state->isLongImageMode() ||
+        m_state->modelessPinEdit || CaptureOverlay::instance().isEditingPinned()) {
+        return;
+    }
+    const int total = CaptureHistory::instance().count();
+    if (total <= 0) {
+        const bool zh = tools3000::core::isUiLanguageChinese();
+        m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"暂无历史截图", L"No capture history");
+        m_state->loupeToastUntil = GetTickCount() + 1800;
+        if (hwnd && IsWindow(hwnd)) SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
+        m_renderer->invalidate();
+        return;
+    }
+    const int targetIdx = m_state->historyMode
+        ? std::clamp(m_state->historyIndex + delta, 0, total - 1)
+        : 0;
+    if (m_state->historyMode && targetIdx == m_state->historyIndex) {
+        m_renderer->invalidate();
+        return;
+    }
+    cancelAllDetectionStabilizers(hwnd);
+    if (!capture_history_recall::mountHistoryEntryAsLiveCanvas(*m_state, hwnd, targetIdx)) {
+        return;
+    }
+    m_renderer->markMarkupDirty();
+    m_renderer->updateScreenBitmap(m_state->frozenScreen);
+    m_renderer->invalidate();
+    updateHoverCursor(m_state->currentCursor);
+    syncShortcutHintContext();
+}
+
+void CaptureInput::exitHistoryRecallToLive(HWND hwnd) {
+    if (!m_state || !m_renderer || !m_state->historyMode) {
+        return;
+    }
+    cancelAllDetectionStabilizers(hwnd);
+    if (!capture_history_recall::restoreLiveScreenFromHistoryRecall(*m_state)) {
+        return;
+    }
+    m_renderer->markMarkupDirty();
+    m_renderer->updateScreenBitmap(m_state->frozenScreen);
+    m_renderer->invalidate();
+    updateHoverCursor(m_state->currentCursor);
+    syncShortcutHintContext();
 }
 
 } // namespace tools3000::capture

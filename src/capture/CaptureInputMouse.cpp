@@ -8,6 +8,7 @@
 #include "capture/CaptureInputInternal.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/PinWindow.h"
 #include "capture/ScrollCapture.h"
@@ -204,6 +205,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
 
             if ((int)m_state->state.load() == (int)OverlayState::Selected || (int)m_state->state.load() == (int)OverlayState::Marking) {
+                if (m_state->historyMode && capture_history_recall::isPointInHistoryRecallBar(*m_state, point)) {
+                    const int hb = capture_history_recall::hitTestHistoryRecallBarButton(*m_state, point);
+                    if (hb == 0) enterOrStepHistoryRecall(hwnd, +1); else if (hb == 1) enterOrStepHistoryRecall(hwnd, -1); else if (hb == 2) exitHistoryRecallToLive(hwnd);
+                    return 0;
+                }
                 // 0. 如果滑块微浮岛弹窗处于展开状态，优先响应无级滑块轨道点击与拖拽
                 if (m_state->sliderPopup.type != SliderPopupType::None) {
                     float px = static_cast<float>(point.x);
@@ -1586,6 +1592,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 if (gripHover != m_state->isToolbarGripHovered) {
                     m_state->isToolbarGripHovered = gripHover;
                     m_renderer->invalidate();
+                }
+                if (m_state->historyMode) {
+                    const int nh = capture_history_recall::hitTestHistoryRecallBarButton(*m_state, m_state->currentCursor);
+                    if (nh != m_state->historyRecall.hoveredBtn) { m_state->historyRecall.hoveredBtn = nh; m_renderer->invalidate(); }
                 }
 
                 if (m_state->isLongImageMode()) {
@@ -3208,6 +3218,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                     return 0;
                 }
+                if (m_state->historyMode) { exitHistoryRecallToLive(hwnd); return 0; }
                 cancelPendingCoarseDetection(hwnd);
                 m_state->state = OverlayState::Selecting;
                 m_state->dragStart = {0, 0};
