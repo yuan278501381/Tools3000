@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Comparatif complet sur 40 exécutions ->",
     "openCompareBtn": "Équivalence des 28 fonctions & calculateur RAM ->",
     "stat4Val": "16 langues",
-    "replacesPrefix": "Remplace : "
+    "replacesPrefix": "Remplace : ",
+    "communitySponsor": "Soutenir (Afdian)",
+    "footerSponsorLink": "Soutenir (Afdian)"
   },
   "filterCats": {
     "all": "Les 16 modules (28 outils)",

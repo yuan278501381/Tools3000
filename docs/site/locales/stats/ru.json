@@ -222,5 +222,6 @@
   "copyCurlBtn": "Копировать curl",
   "copyEndpointBtn": "Копировать URL статистики",
   "copiedFeedback": "Скопировано",
-  "segOtherLabel": "Прочие"
+  "segOtherLabel": "Прочие",
+  "footerSponsorLink": "Поддержать (Afdian)"
 }

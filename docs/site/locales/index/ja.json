@@ -62,7 +62,9 @@
     "kernelCompareBtn": "40 回の全実測比較を見る ->",
     "openCompareBtn": "28 機能比較表と RAM 計算機 ->",
     "stat4Val": "16 言語",
-    "replacesPrefix": "置き換え対象："
+    "replacesPrefix": "置き換え対象：",
+    "communitySponsor": "スポンサー支援 (Afdian)",
+    "footerSponsorLink": "スポンサー支援 (Afdian)"
   },
   "filterCats": {
     "all": "全 16 モジュール（28 ツール）",

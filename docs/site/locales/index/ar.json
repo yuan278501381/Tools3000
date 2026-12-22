@@ -62,7 +62,9 @@
     "kernelCompareBtn": "المقارنة الكاملة لـ 40 جولة ->",
     "openCompareBtn": "تكافؤ 28 ميزة وحاسبة RAM ->",
     "stat4Val": "16 لغة",
-    "replacesPrefix": "يستبدل: "
+    "replacesPrefix": "يستبدل: ",
+    "communitySponsor": "الدعم والرعاية (Afdian)",
+    "footerSponsorLink": "الدعم والرعاية (Afdian)"
   },
   "filterCats": {
     "all": "جميع الوحدات الـ 16 (28 أداة)",

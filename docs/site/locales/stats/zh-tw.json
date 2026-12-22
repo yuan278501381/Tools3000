@@ -222,5 +222,6 @@
   "copyCurlBtn": "複製 curl",
   "copyEndpointBtn": "複製統計 URL",
   "copiedFeedback": "已複製",
-  "segOtherLabel": "其餘"
+  "segOtherLabel": "其餘",
+  "footerSponsorLink": "贊助支持 (愛發電)"
 }

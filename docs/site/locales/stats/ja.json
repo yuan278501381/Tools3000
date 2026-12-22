@@ -222,5 +222,6 @@
   "copyCurlBtn": "curl をコピー",
   "copyEndpointBtn": "統計 URL をコピー",
   "copiedFeedback": "コピー済み",
-  "segOtherLabel": "その他"
+  "segOtherLabel": "その他",
+  "footerSponsorLink": "スポンサー支援 (Afdian)"
 }

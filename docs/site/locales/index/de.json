@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Vollständiger 40-Run-Vergleich ->",
     "openCompareBtn": "28-Funktionen-Parität & RAM-Rechner ->",
     "stat4Val": "16 Sprachen",
-    "replacesPrefix": "Ersetzt: "
+    "replacesPrefix": "Ersetzt: ",
+    "communitySponsor": "Unterstützen (Afdian)",
+    "footerSponsorLink": "Unterstützen (Afdian)"
   },
   "filterCats": {
     "all": "Alle 16 Module (28 Tools)",

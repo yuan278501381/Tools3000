@@ -222,5 +222,6 @@
   "copyCurlBtn": "curl 복사",
   "copyEndpointBtn": "통계 URL 복사",
   "copiedFeedback": "복사됨",
-  "segOtherLabel": "기타"
+  "segOtherLabel": "기타",
+  "footerSponsorLink": "후원하기 (Afdian)"
 }

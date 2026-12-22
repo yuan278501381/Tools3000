@@ -177,6 +177,7 @@ Tools3000 将**全盘毫秒搜索（含应用/命令/原站图标书签/网页�
   <br />
   <img src="https://assets.tools3000.org/images/qq-group-1057244703.png" alt="Tools3000 交流群1（群号：1057244703）二维码" width="240" />
   </details>
+- **赞助支持**：Tools3000 坚持 GPL-3.0 免费开源、零广告、离线优先；如果它每天都在帮你省时间，欢迎自愿通过 **[爱发电 (Afdian)](https://ifdian.net/a/tools3000)** 请作者喝杯奶茶或给 AI 续点 Token（支持微信、支付宝、国际卡与 PayPal，不赞助同样可免费使用全部完整功能）。
 - **开源致谢**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。核心基座感谢 **[GPUI](https://www.gpui.rs/)**、**[Slint](https://slint.dev/)**、**[FFmpeg](https://ffmpeg.org/)**、**[OpenCV](https://opencv.org/)**、**[Lua](https://www.lua.org/)** / **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**、**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**、**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**，以及 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** 的交互灵感。
 - **文档与协议**：**[全功能目录](FEATURES.zh-CN.md)** · **[开发者指南](../DEVELOPER.md)** · **[纯原生架构实录](../ARCHITECTURE_V2_NATIVE.md)** · **[隐私声明](../PRIVACY.md)** · **[安全披露](../../.github/SECURITY.md)** · **[贡献指南](../../.github/CONTRIBUTING.md)** · 基于 **[GNU GPL v3.0](../../LICENSE)** 开源（附 [Windows 系统链接豁免](../../LICENSE-EXCEPTION.md)）。
 

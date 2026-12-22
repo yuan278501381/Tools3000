@@ -62,7 +62,9 @@
     "kernelCompareBtn": "Perbandingan Lengkap 40 Pengujian ->",
     "openCompareBtn": "Kesetaraan 28 Fitur & Kalkulator RAM ->",
     "stat4Val": "16 Bahasa",
-    "replacesPrefix": "Menggantikan: "
+    "replacesPrefix": "Menggantikan: ",
+    "communitySponsor": "Dukung (Afdian)",
+    "footerSponsorLink": "Dukung (Afdian)"
   },
   "filterCats": {
     "all": "Semua 16 Modul (28 Alat)",

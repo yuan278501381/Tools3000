@@ -364,4 +364,5 @@ Tools3000 感謝以下開源專案、開源模型社群與公益基礎設施的�
 - **開發與安全**：原始碼編譯與外掛 SDK 見 **[開發者指南](../DEVELOPER.md)**，安全驗證與漏洞揭露見 **[SECURITY.md](../../.github/SECURITY.md)**，版本更新紀錄見 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**。
 - **合法用途聲明**：內建截圖文字編輯與影像清理僅限合法文件排版、截圖翻譯與示範隱私脫敏，嚴禁用於偽造金融憑證、對話紀錄、公文證件或移除他人版權標示（詳見 **[SECURITY.md](../../.github/SECURITY.md)**）。
 - **開源授權**：本專案採用 **[GNU GPL v3.0](../../LICENSE)** 開源釋出（附 [Windows / WebView2 連結豁免](../../LICENSE-EXCEPTION.md)）。
+- **贊助支持**：Tools3000 堅持 GPL-3.0 免費開源、零廣告、離線優先；如果它每天都在幫你省時間，歡迎自願透過 **[愛發電 (Afdian)](https://ifdian.net/a/tools3000)** 支持專案網域、基礎設施與持續迭代（支援微信、支付寶、國際卡與 PayPal）。
 - **版權聲明**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
