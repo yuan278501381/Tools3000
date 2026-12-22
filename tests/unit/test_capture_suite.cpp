@@ -654,3 +654,122 @@ TEST(CaptureHistoryRecallTest, Issue437ShortcutsAllowFullEditingAndHierarchicalE
     EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{350, 25}), 2);
     EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{200, 25}), -1);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 全屏半透明企业水印 + 固定边栏 + 大步长横/纵/全向长截图鲁棒性回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+/// 在视口帧上叠加固定屏幕坐标的斜向半透明企业防泄密水印（1:1 复现真实办公桌面水印）
+void applyFixedScreenEnterpriseWatermark(cv::Mat& viewport) {
+    cv::Mat overlay = viewport.clone();
+    for (int y = -viewport.rows; y < viewport.rows * 2; y += 130) {
+        for (int x = -200; x < viewport.cols + 200; x += 280) {
+            cv::putText(overlay, "yuan2 - LAPTOP-YXXX - 2026-12-22",
+                        cv::Point(x, y + (x / 5)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.58, cv::Scalar(170, 174, 180), 1, cv::LINE_AA);
+        }
+    }
+    cv::addWeighted(overlay, 0.28, viewport, 0.72, 0.0, viewport);
+}
+} // namespace
+
+TEST(ScrollWatermarkResilienceTest, HorizontalAndOmniPanCaptureUnderFullScreenEnterpriseWatermark) {
+    using namespace tools3000::capture;
+
+    // 构造 2800x1600 稀疏白底多列表格世界文档（高度模拟真实 Excel / Web 宽表）
+    const int worldW = 2800;
+    const int worldH = 1600;
+    const int viewW = 900;
+    const int viewH = 540;
+    const int frozenLeftW = 88;
+    cv::Mat world(worldH, worldW, CV_8UC3, cv::Scalar(252, 253, 255));
+    for (int r = 0; r < worldH; r += 34) {
+        cv::line(world, {0, r}, {worldW, r}, cv::Scalar(235, 238, 242), 1);
+    }
+    for (int c = 0; c < worldW; c += 150) {
+        cv::line(world, {c, 0}, {c, worldH}, cv::Scalar(235, 238, 242), 1);
+    }
+    for (int r = 24; r < worldH - 12; r += 34) {
+        for (int c = 14; c < worldW - 120; c += 150) {
+            const std::string txt = "R" + std::to_string(r / 34) + "C" + std::to_string(c / 150) +
+                                    "#" + std::to_string(((r * 13 + c * 7) % 97));
+            cv::putText(world, txt, {c, r}, cv::FONT_HERSHEY_SIMPLEX, 0.48,
+                        cv::Scalar(36, 42, 52), 1, cv::LINE_AA);
+        }
+    }
+
+    auto renderView = [&](int wx, int wy, bool withFrozenLeft) {
+        cv::Mat vp = world(cv::Rect(wx, wy, viewW, viewH)).clone();
+        if (withFrozenLeft) {
+            cv::rectangle(vp, cv::Rect(0, 0, frozenLeftW, viewH), cv::Scalar(240, 242, 246), cv::FILLED);
+            cv::line(vp, {frozenLeftW - 1, 0}, {frozenLeftW - 1, viewH}, cv::Scalar(195, 200, 210), 2);
+            for (int r = 24; r < viewH - 12; r += 34) {
+                cv::putText(vp, std::to_string(1 + (wy + r) / 34), {18, r},
+                            cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(70, 76, 86), 1, cv::LINE_AA);
+            }
+        }
+        applyFixedScreenEnterpriseWatermark(vp);
+        return vp;
+    };
+
+    // 1. 横向模式：满屏企业水印 + 固定左侧行号列 + 大步长单次横滑 (240px / 520px / 620px > 68% 屏宽)
+    {
+        ScrollPanCanvas hCanvas;
+        constexpr size_t kBudget = 128u * 1024u * 1024u;
+        ASSERT_EQ(hCanvas.add(renderView(0, 0, true), true, kBudget), ScrollPanCanvas::Result::Updated);
+        ASSERT_EQ(hCanvas.add(renderView(240, 0, true), true, kBudget), ScrollPanCanvas::Result::Updated);
+        EXPECT_GT(hCanvas.stickyLeftCols(), 0);
+        ASSERT_EQ(hCanvas.add(renderView(760, 0, true), true, kBudget), ScrollPanCanvas::Result::Updated);
+        ASSERT_EQ(hCanvas.add(renderView(1380, 0, true), true, kBudget), ScrollPanCanvas::Result::Updated);
+        EXPECT_NEAR(hCanvas.image().cols, viewW + 1380, 16);
+        EXPECT_EQ(hCanvas.image().rows, viewH);
+    }
+
+    // 2. 全向 2D 模式：满屏企业水印下斜向自由平移（同时向右 + 向下滚动）
+    {
+        ScrollPanCanvas oCanvas;
+        constexpr size_t kBudget = 128u * 1024u * 1024u;
+        ASSERT_EQ(oCanvas.add(renderView(0, 0, false), false, kBudget), ScrollPanCanvas::Result::Updated);
+        ASSERT_EQ(oCanvas.add(renderView(220, 160, false), false, kBudget), ScrollPanCanvas::Result::Updated);
+        ASSERT_EQ(oCanvas.add(renderView(520, 380, false), false, kBudget), ScrollPanCanvas::Result::Updated);
+        EXPECT_NEAR(oCanvas.image().cols, viewW + 520, 12);
+        EXPECT_NEAR(oCanvas.image().rows, viewH + 380, 12);
+    }
+}
+
+TEST(ScrollWatermarkResilienceTest, VerticalScrollCapturesCleanlyUnderFullScreenEnterpriseWatermark) {
+    using namespace tools3000::capture;
+
+    // 构造稀疏白底纵向列表 + 满屏固定斜向企业水印，验证小步长 (68px) 与大步长 (240px) 均绝不被误判为静止
+    const int w = 960;
+    const int h = 640;
+    cv::Mat doc(1800, w, CV_8UC3, cv::Scalar(253, 253, 255));
+    for (int r = 32; r < 1760; r += 40) {
+        const std::string line = "Item #" + std::to_string(r / 40) +
+                                 "  Project_Module_Alpha_" + std::to_string((r * 19) % 1000) +
+                                 "  2026-12-22 20:09";
+        cv::putText(doc, line, {36, r}, cv::FONT_HERSHEY_SIMPLEX, 0.54,
+                    cv::Scalar(32, 36, 44), 1, cv::LINE_AA);
+    }
+
+    auto renderVert = [&](int yOff) {
+        cv::Mat vp = doc(cv::Rect(0, yOff, w, h)).clone();
+        applyFixedScreenEnterpriseWatermark(vp);
+        return vp;
+    };
+
+    const cv::Mat f0 = renderVert(0);
+    const cv::Mat fSmall = renderVert(68);
+    const cv::Mat fLarge = renderVert(240);
+
+    const auto trSmall = ScrollCapture::instance().analyzeFrameTransition(f0, fSmall);
+    EXPECT_FALSE(trSmall.isUnchanged);
+    EXPECT_TRUE(trSmall.matched);
+    EXPECT_NEAR(trSmall.scrollDelta, 68, 2);
+
+    const auto trLarge = ScrollCapture::instance().analyzeFrameTransition(f0, fLarge);
+    EXPECT_FALSE(trLarge.isUnchanged);
+    EXPECT_TRUE(trLarge.matched);
+    EXPECT_NEAR(trLarge.scrollDelta, 240, 2);
+}

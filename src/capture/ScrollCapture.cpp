@@ -601,17 +601,62 @@ OverlapVerification evaluateOverlapAtDelta(const cv::Mat& uInner, const cv::Mat&
             continue;
         }
 
-        // 有效纹理行：先计算该行亮度均值，用于分离前景墨迹像素并计算行级/全局 ZNCC
+        // 有效纹理行：先以 32-bin 众数锁定该行底色亮度，用于区分纯色底与半透明企业水印笔画；
+        // 当 d > 0 时仅豁免「同屏静止且显著偏离行底色」的水印/静态覆盖像素，绝不豁免白底/暗底防周期滑移！
+        const bool checkStaticOverlay = (d > 0 && lY < uInner.rows && uY < lInner.rows);
+        const auto* uSamePtr = checkStaticOverlay ? uInner.ptr<cv::Vec3b>(lY) : nullptr;
+        const auto* lSameAtUPtr = checkStaticOverlay ? lInner.ptr<cv::Vec3b>(uY) : nullptr;
+        auto calcLuma = [](const cv::Vec3b& p) noexcept -> double {
+            return (static_cast<int>(p[0]) * 29 + static_cast<int>(p[1]) * 150 + static_cast<int>(p[2]) * 77) / 256.0;
+        };
+        double rowBgLumaU = 0.0, rowBgLumaL = 0.0;
+        if (checkStaticOverlay) {
+            int histU[32]{}, histL[32]{};
+            for (int x = 0; x < cols; x += stepX) {
+                ++histU[static_cast<int>(calcLuma(uPtr[x])) >> 3];
+                ++histL[static_cast<int>(calcLuma(lPtr[x])) >> 3];
+            }
+            int bestU = 0, bestL = 0;
+            for (int b = 1; b < 32; ++b) {
+                if (histU[b] > histU[bestU]) bestU = b;
+                if (histL[b] > histL[bestL]) bestL = b;
+            }
+            rowBgLumaU = bestU * 8.0 + 4.0;
+            rowBgLumaL = bestL * 8.0 + 4.0;
+        }
+        auto isStaticWatermarkMismatch = [&](int x, const cv::Vec3b& up, const cv::Vec3b& lp, double ul, double ll) noexcept {
+            const cv::Vec3b& us = uSamePtr[x];
+            const cv::Vec3b& ls = lSameAtUPtr[x];
+            const int sameL = std::abs(static_cast<int>(us[0]) - static_cast<int>(lp[0])) +
+                              std::abs(static_cast<int>(us[1]) - static_cast<int>(lp[1])) +
+                              std::abs(static_cast<int>(us[2]) - static_cast<int>(lp[2]));
+            if (sameL <= 18 && std::abs(ll - rowBgLumaL) >= 6.0 && std::abs(calcLuma(us) - rowBgLumaL) >= 6.0) {
+                return true;
+            }
+            const int sameU = std::abs(static_cast<int>(up[0]) - static_cast<int>(ls[0])) +
+                              std::abs(static_cast<int>(up[1]) - static_cast<int>(ls[1])) +
+                              std::abs(static_cast<int>(up[2]) - static_cast<int>(ls[2]));
+            return sameU <= 18 && std::abs(ul - rowBgLumaU) >= 6.0 && std::abs(calcLuma(ls) - rowBgLumaU) >= 6.0;
+        };
+
         double rowSumU = 0.0, rowSumL = 0.0;
         double rowSumUU = 0.0, rowSumLL = 0.0, rowSumUL = 0.0;
+        int maskedWatermarkPx = 0;
+        const int maxMaskInRow = (cols / stepX) * 48 / 100;
         for (int x = 0; x < cols; x += stepX) {
             const cv::Vec3b& up = uPtr[x];
             const cv::Vec3b& lp = lPtr[x];
-            rSum += (std::abs(static_cast<int>(up[0]) - static_cast<int>(lp[0])) +
-                     std::abs(static_cast<int>(up[1]) - static_cast<int>(lp[1])) +
-                     std::abs(static_cast<int>(up[2]) - static_cast<int>(lp[2]))) / 3.0;
-            const double ul = (static_cast<int>(up[0]) * 29 + static_cast<int>(up[1]) * 150 + static_cast<int>(up[2]) * 77) / 256.0;
-            const double ll = (static_cast<int>(lp[0]) * 29 + static_cast<int>(lp[1]) * 150 + static_cast<int>(lp[2]) * 77) / 256.0;
+            const double ul = calcLuma(up);
+            const double ll = calcLuma(lp);
+            const double pErr = (std::abs(static_cast<int>(up[0]) - static_cast<int>(lp[0])) +
+                                 std::abs(static_cast<int>(up[1]) - static_cast<int>(lp[1])) +
+                                 std::abs(static_cast<int>(up[2]) - static_cast<int>(lp[2]))) / 3.0;
+            if (checkStaticOverlay && pErr > 9.0 && maskedWatermarkPx < maxMaskInRow &&
+                isStaticWatermarkMismatch(x, up, lp, ul, ll)) {
+                ++maskedWatermarkPx;
+                continue;
+            }
+            rSum += pErr;
             rowSumU += ul;
             rowSumL += ll;
             rowSumUU += ul * ul;
@@ -642,18 +687,25 @@ OverlapVerification evaluateOverlapAtDelta(const cv::Mat& uInner, const cv::Mat&
             ? (cov / std::sqrt(varU * varL))
             : ((rErr < 3.5) ? 1.0 : 0.0);
 
-        // 仅在偏离该行背景均值的真实前景像素上统计 MAD，彻底消除 85% 纯深灰/纯白背景对文字误差的稀释
+        // 仅在偏离该行背景均值的真实前景像素上统计 MAD（同步豁免全屏静态水印像素）
         double fgErrSum = 0.0;
         int fgCount = 0;
+        int maskedFgPx = 0;
         for (int x = 0; x < cols; x += stepX) {
             const cv::Vec3b& up = uPtr[x];
             const cv::Vec3b& lp = lPtr[x];
-            const double ul = (static_cast<int>(up[0]) * 29 + static_cast<int>(up[1]) * 150 + static_cast<int>(up[2]) * 77) / 256.0;
-            const double ll = (static_cast<int>(lp[0]) * 29 + static_cast<int>(lp[1]) * 150 + static_cast<int>(lp[2]) * 77) / 256.0;
+            const double ul = calcLuma(up);
+            const double ll = calcLuma(lp);
             if (std::abs(ul - meanU) >= 10.0 || std::abs(ll - meanL) >= 10.0) {
-                fgErrSum += (std::abs(static_cast<int>(up[0]) - static_cast<int>(lp[0])) +
-                             std::abs(static_cast<int>(up[1]) - static_cast<int>(lp[1])) +
-                             std::abs(static_cast<int>(up[2]) - static_cast<int>(lp[2]))) / 3.0;
+                const double pErr = (std::abs(static_cast<int>(up[0]) - static_cast<int>(lp[0])) +
+                                     std::abs(static_cast<int>(up[1]) - static_cast<int>(lp[1])) +
+                                     std::abs(static_cast<int>(up[2]) - static_cast<int>(lp[2]))) / 3.0;
+                if (checkStaticOverlay && pErr > 9.0 && maskedFgPx < maxMaskInRow &&
+                    isStaticWatermarkMismatch(x, up, lp, ul, ll)) {
+                    ++maskedFgPx;
+                    continue;
+                }
+                fgErrSum += pErr;
                 ++fgCount;
             }
         }
@@ -2724,14 +2776,29 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
     const OverlapVerification zeroEval = evaluateOverlapAtDelta(
         uWork, lWork, uAct, lAct, dynTop, dynBottom, 0);
 
-    // 双轨零位移门禁：无纹理极简帧回退旧阈值；富纹理帧严格要求有效纹理行本身也高度静止
+    // 统计动态核心区内真正发生显著帧间变化的纹理行数：防止满屏半透明企业水印把白底空行抬成高静止分，误杀小幅手动滚动！
+    int changedActiveRows = 0;
+    for (int y = dynTop; y < dynBottom; ++y) {
+        if ((static_cast<std::size_t>(y) < uAct.size() && uAct[static_cast<std::size_t>(y)]) ||
+            (static_cast<std::size_t>(y) < lAct.size() && lAct[static_cast<std::size_t>(y)])) {
+            const cv::Scalar rm = cv::mean(diffMat.row(y));
+            if ((rm[0] + rm[1] + rm[2]) / 3.0 >= 4.0) {
+                ++changedActiveRows;
+            }
+        }
+    }
+    const bool hasRealActiveRowMotion =
+        (changedActiveRows >= std::max(6, zeroEval.activeRows / 10)) && (dynMeanDiff >= 1.6);
+
+    // 双轨零位移门禁：无纹理极简帧回退旧阈值；富纹理帧仅在无显著动态行变化时早退
     if (zeroEval.activeRows < 6) {
         if (dynMeanDiff < 1.35 || (zeroShiftInlierRatio >= 0.85 && zeroShiftTrimmedMad < 2.2)) {
             tr.isUnchanged = true;
             tr.lowerStartRow = lower.rows;
             return tr;
         }
-    } else if (zeroEval.activeInlierRatio >= 0.84 &&
+    } else if (!hasRealActiveRowMotion &&
+               zeroEval.activeInlierRatio >= 0.84 &&
                zeroEval.activeNcc >= 0.92 &&
                zeroEval.activeTrimmedMad <= 6.5) {
         tr.isUnchanged = true;
@@ -2915,7 +2982,13 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
                 (ver.activeInlierRatio >= verifyZeroEval.activeInlierRatio + 0.14) &&
                 (ver.activeNcc >= 0.84) &&
                 (ver.activeTrimmedMad < verifyZeroEval.activeTrimmedMad * 0.85);
-            if (!clearlyBeatsZeroByNcc && !clearlyBeatsZeroByInlier) {
+            // 满屏半透明企业水印兼容放行：已有真实多行正文位移且新位移自身近乎完美对齐（activeNcc>=0.88 且 MAD<=8.5）
+            const bool strongWatermarkScroll =
+                hasRealActiveRowMotion &&
+                (ver.activeInlierRatio >= 0.80) &&
+                (ver.activeNcc >= 0.88) &&
+                (ver.activeTrimmedMad <= 8.5);
+            if (!clearlyBeatsZeroByNcc && !clearlyBeatsZeroByInlier && !strongWatermarkScroll) {
                 continue;
             }
         }

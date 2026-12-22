@@ -204,8 +204,7 @@ void ScrollCaptureOverlay::updateDockPlacement() {
         if (m_dockVisible) {
             ShowWindow(m_dockHwnd, SW_HIDE);
             m_dockVisible = false;
-            std::lock_guard<std::mutex> lock(m_controlRectMutex);
-            m_dockScreenRect = {};
+            m_dockScreenRect.store(RECT{});
         }
         return;
     }
@@ -214,23 +213,15 @@ void ScrollCaptureOverlay::updateDockPlacement() {
                           (m_captureRect.top + m_captureRect.bottom) / 2};
     const HMONITOR mon = MonitorFromPoint(capCenter, MONITOR_DEFAULTTONEAREST);
     const RECT work = tools3000::core::dpi::workArea(mon);
-    RECT ctrlRect{};
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        ctrlRect = m_controlScreenRect;
-    }
+    const RECT ctrlRect = m_controlScreenRect.load();
 
     const SIZE targetSz = computeScrollDockTargetSize(fullW, fullH, work, m_dpiScale, m_dockOrientation);
     const auto placement = computeScrollDockPlacement(
         m_captureRect, work, ctrlRect, targetSz.cx, targetSz.cy, m_dpiScale, m_dockOrientation);
     const RECT chosen = placement.dockRect;
 
-    RECT current{};
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        current = m_dockScreenRect;
-        m_dockScreenRect = chosen;
-    }
+    const RECT current = m_dockScreenRect.load();
+    m_dockScreenRect.store(chosen);
 
     const bool movedOrResized =
         current.left != chosen.left || current.top != chosen.top ||

@@ -316,13 +316,55 @@ private:
     HHOOK m_wheelHook = nullptr;
     HHOOK m_navKeyHook = nullptr;
 
+    struct LockFreeRect {
+        std::atomic<uint32_t> seq{0};
+        std::atomic<LONG> left{0};
+        std::atomic<LONG> top{0};
+        std::atomic<LONG> right{0};
+        std::atomic<LONG> bottom{0};
+
+        void store(const RECT& r) noexcept {
+            seq.fetch_add(1, std::memory_order_acq_rel);
+            left.store(r.left, std::memory_order_relaxed);
+            top.store(r.top, std::memory_order_relaxed);
+            right.store(r.right, std::memory_order_relaxed);
+            bottom.store(r.bottom, std::memory_order_relaxed);
+            seq.fetch_add(1, std::memory_order_release);
+        }
+
+        RECT load() const noexcept {
+            for (int tries = 0; tries < 8; ++tries) {
+                const uint32_t s1 = seq.load(std::memory_order_acquire);
+                if ((s1 & 1u) != 0u) continue;
+                const RECT r{
+                    left.load(std::memory_order_relaxed),
+                    top.load(std::memory_order_relaxed),
+                    right.load(std::memory_order_relaxed),
+                    bottom.load(std::memory_order_relaxed)
+                };
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if (seq.load(std::memory_order_relaxed) == s1) return r;
+            }
+            return RECT{
+                left.load(std::memory_order_relaxed),
+                top.load(std::memory_order_relaxed),
+                right.load(std::memory_order_relaxed),
+                bottom.load(std::memory_order_relaxed)
+            };
+        }
+    };
+
     RECT m_captureRect = {};
-    mutable std::mutex m_controlRectMutex;
-    RECT m_controlScreenRect = {};
-    RECT m_dockScreenRect = {};
-    RECT m_popoverScreenRect = {};
+    int m_overlayOriginX = 0;
+    int m_overlayOriginY = 0;
+    LockFreeRect m_controlScreenRect{};
+    LockFreeRect m_dockScreenRect{};
+    LockFreeRect m_popoverScreenRect{};
     RECT m_lastThumbScreenRect = {};
     bool m_hasThumbRect = false;
+    uint64_t m_lastTopmostCheckTickMs = 0;
+    HWND m_lastTopmostBlockerHwnd = nullptr;
+    std::vector<HWND> m_unbeatableTopmostHwnds;
 
     bool m_userDraggedControlBar = false;
     bool m_draggingControlBar = false;
@@ -459,6 +501,7 @@ private:
         m_lastOverlayClientW = 0;
         m_lastOverlayClientH = 0;
         m_lastOverlayHadFlash = false;
+        m_lastOverlayFlashStep = -1;
     }
 
     uint64_t m_lastFlashTime = 0;
@@ -468,6 +511,7 @@ private:
     int m_lastOverlayClientW = 0;
     int m_lastOverlayClientH = 0;
     bool m_lastOverlayHadFlash = false;
+    int m_lastOverlayFlashStep = -1;
 
     // ── Direct2D / DirectWrite 持久化对象 ────────────────────────────────────
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;

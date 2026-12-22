@@ -276,6 +276,8 @@ void ScrollCapture::panCaptureLoop(std::uint64_t directionGen, std::string& outE
         bool useShiftWheelFallback = false;
         bool channel1EverMoved = false;
         int autoUnchangedSteps = 0;
+        int autoConsecutiveLost = 0;
+        uint64_t lastLostLogTickMs = 0;
 
         auto processPendingUndo = [&]() -> bool {
             const int req = m_panUndoRequested.exchange(0, std::memory_order_acq_rel);
@@ -311,12 +313,26 @@ void ScrollCapture::panCaptureLoop(std::uint64_t directionGen, std::string& outE
             m_panStickyTopRows.store(canvas.stickyTopRows(), std::memory_order_release);
             if (result == ScrollPanCanvas::Result::Lost) {
                 m_overlapLost.store(true, std::memory_order_release);
-                m_lastTooFastTickMs.store(GetTickCount64(), std::memory_order_release);
+                const uint64_t nowMs = GetTickCount64();
+                m_lastTooFastTickMs.store(nowMs, std::memory_order_release);
+                if (nowMs >= lastLostLogTickMs + 1200ULL) {
+                    lastLostLogTickMs = nowMs;
+                    LOG_DEBUG("ScrollPan overlap lost: mode={}, frames={}, canvas={}x{}",
+                              horizontal ? "Horizontal" : "FreePan",
+                              m_frameCount.load(std::memory_order_acquire),
+                              canvas.image().cols, canvas.image().rows);
+                }
             } else if (result == ScrollPanCanvas::Result::Updated) {
                 m_overlapLost.store(false, std::memory_order_release);
                 m_lastTooFastTickMs.store(0, std::memory_order_release);
                 const int count = m_frameCount.fetch_add(1, std::memory_order_acq_rel) + 1;
                 publishCanvasImage(canvas.image(), count, canvas.canUndo());
+                if (count > 1) {
+                    LOG_DEBUG("ScrollPan stitched: mode={}, frames={}, canvas={}x{}, stickyL={}, stickyT={}",
+                              horizontal ? "Horizontal" : "FreePan", count,
+                              canvas.image().cols, canvas.image().rows,
+                              canvas.stickyLeftCols(), canvas.stickyTopRows());
+                }
                 if (count >= limit) {
                     m_autoScrolling.store(false, std::memory_order_release);
                     if (m_options.interactiveHoldAtBottom) {
@@ -401,7 +417,7 @@ void ScrollCapture::panCaptureLoop(std::uint64_t directionGen, std::string& outE
                     }
 
                     const ScrollSpeedProfile sp = speedProfileFor(scrollSpeedPreset(), m_options.scrollDelayMs);
-                    const int notches = (capW < 420) ? 1 : (std::min)(2, sp.maxWheelNotches);
+                    const int notches = (capW < 420 || autoConsecutiveLost > 0) ? 1 : (std::min)(2, sp.maxWheelNotches);
                     const int hUnits = notches * WHEEL_DELTA;
                     const bool sent = useShiftWheelFallback
                         ? sendShiftWheelHorizontalRightInput(hUnits)
@@ -440,10 +456,22 @@ void ScrollCapture::panCaptureLoop(std::uint64_t directionGen, std::string& outE
                 const auto res = consumeFrame(frame);
                 if (res == ScrollPanCanvas::Result::Updated) {
                     autoUnchangedSteps = 0;
+                    autoConsecutiveLost = 0;
                     if (!useShiftWheelFallback) {
                         channel1EverMoved = true;
                     }
+                } else if (res == ScrollPanCanvas::Result::Lost) {
+                    autoUnchangedSteps = 0;
+                    if (++autoConsecutiveLost >= 6) {
+                        LOG_WARN("Horizontal auto-scroll paused after consecutive overlap losses");
+                        m_autoScrolling.store(false, std::memory_order_release);
+                        autoConsecutiveLost = 0;
+                        ScrollRuntimeState expected = ScrollRuntimeState::AutoScrolling;
+                        m_runtimeState.compare_exchange_strong(expected, ScrollRuntimeState::PausedManual,
+                                                               std::memory_order_acq_rel, std::memory_order_acquire);
+                    }
                 } else if (res == ScrollPanCanvas::Result::Unchanged) {
+                    autoConsecutiveLost = 0;
                     ++autoUnchangedSteps;
                     if (!isMemoryBackend && !useShiftWheelFallback && !channel1EverMoved && autoUnchangedSteps >= 2) {
                         LOG_INFO("横向自动滚动主通道未响应，自动切换至 Shift+滚轮 兼容通道");
@@ -471,6 +499,7 @@ void ScrollCapture::panCaptureLoop(std::uint64_t directionGen, std::string& outE
 
             // 分支 2：手动平移 / 水平滚动实时抓帧轮询（PausedManual / HoldAtBottom / FreePan 全程保持就绪！）
             autoUnchangedSteps = 0;
+            autoConsecutiveLost = 0;
             const auto started = std::chrono::steady_clock::now();
             auto frame = captureRegion(m_options.captureRect);
             if (!stillInDirection()) break;
@@ -486,8 +515,8 @@ void ScrollCapture::panCaptureLoop(std::uint64_t directionGen, std::string& outE
             }
             const auto speed = scrollSpeedPreset();
             const int interval = isMemoryBackend ? 10 :
-                                 (speed == ScrollSpeedPreset::Fast ? 50 :
-                                  speed == ScrollSpeedPreset::Slow ? 130 : 80);
+                                 (speed == ScrollSpeedPreset::Fast ? 40 :
+                                  speed == ScrollSpeedPreset::Slow ? 90 : 55);
             const auto elapsed = static_cast<int>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
             if (interval > elapsed) {

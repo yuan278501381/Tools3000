@@ -361,8 +361,8 @@ impl SettingsAppView {
                     if let Some(inp) = self.try_lazy_input(LazyInputSlot::BackupRestorePass).cloned() {
                         inp.update(cx, |st, cx| st.set_value("", window, cx));
                     }
+                    self.fetch_domain_for_page("backup", cx);
                     self.fetch_domain_for_page("general", cx);
-                    self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
                 } else {
                     let err = val
                         .get("error")
@@ -1069,7 +1069,7 @@ impl SettingsAppView {
                                     "backup.saveSettings",
                                     payload,
                                     i18n::tr_zh_str("云端备份配置已保存"),
-                                    "general",
+                                    "backup",
                                     cx,
                                 );
                                 this.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
@@ -1252,7 +1252,7 @@ impl SettingsAppView {
                                                 "scope": scope_json,
                                             }),
                                             i18n::tr_zh_str("已从云端快照恢复配置"),
-                                            "general",
+                                            "backup",
                                             cx,
                                         );
                                     })),

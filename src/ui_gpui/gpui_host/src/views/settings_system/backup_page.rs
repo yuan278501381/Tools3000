@@ -184,3 +184,99 @@ impl SettingsAppView {
             .child(cloud_card)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_page_ensures_all_12_backup_lazy_inputs_across_all_view_modes() {
+        let all_backup_slots = [
+            LazyInputSlot::BackupFolder,
+            LazyInputSlot::BackupWebdavUrl,
+            LazyInputSlot::BackupWebdavUser,
+            LazyInputSlot::BackupWebdavPass,
+            LazyInputSlot::BackupS3Endpoint,
+            LazyInputSlot::BackupS3Region,
+            LazyInputSlot::BackupS3Bucket,
+            LazyInputSlot::BackupS3Prefix,
+            LazyInputSlot::BackupS3Ak,
+            LazyInputSlot::BackupS3Sk,
+            LazyInputSlot::BackupPassphrase,
+            LazyInputSlot::BackupRestorePass,
+        ];
+        for is_simple in [true, false] {
+            let needed = SettingsAppView::required_lazy_inputs_for_context(
+                "backup", is_simple, false, false, false,
+            );
+            for slot in all_backup_slots {
+                assert!(
+                    needed.contains(&slot),
+                    "backup page (is_simple={}) must ensure {:?}",
+                    is_simple,
+                    slot
+                );
+            }
+        }
+        // general 页解耦后不再冗余持有备份槽位，但仍持有全局排除输入
+        let gen_needed = SettingsAppView::required_lazy_inputs_for_context(
+            "general", false, false, false, false,
+        );
+        assert!(gen_needed.contains(&LazyInputSlot::GlobalExcl));
+        assert!(!gen_needed.contains(&LazyInputSlot::BackupFolder));
+    }
+
+    #[test]
+    fn all_settings_pages_lazy_input_references_are_covered_by_active_context_ssot() {
+        // 源码级防回退契约：确保任何页面调用 `.lazy_input(LazyInputSlot::X)` 都 100% 在
+        // `required_lazy_inputs_for_context` 中注册，彻底杜绝切页时 `.expect()` PANIC！
+        let views_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("views");
+        let page_files: &[(&str, &str, bool)] = &[
+            ("settings_system/general.rs", "general", false),
+            ("settings_system/backup.rs", "backup", false),
+            ("settings_system/backup_page.rs", "backup", false),
+            ("settings_system/workflows.rs", "workflows", false),
+            ("settings_system/workflows_picker.rs", "workflows", false),
+            ("settings_media/todo_settings.rs", "todo", false),
+            ("settings_media/capture.rs", "capture", false),
+            ("settings_media/capture_history.rs", "history", false),
+            ("settings_media/text_expander.rs", "text_expander", false),
+            ("settings_pages_wm_tabs.rs", "window_manager", false),
+            ("settings_control/trigger_corners.rs", "hotcorner", false),
+            ("settings_control/trigger_corners_stage.rs", "hotcorner", false),
+            ("settings_control/keyboard_remapper.rs", "keyboard_remapper", false),
+            ("settings_control/keyboard_remapper_macro.rs", "keyboard_remapper", false),
+            ("settings_control/search.rs", "search", false),
+            ("settings_control/dialog_enhancer.rs", "dialog_enhancer", false),
+            ("settings_control/remote_boost.rs", "remote_boost", false),
+            ("settings_modals/feedback.rs", "general", true),
+        ];
+
+        for &(rel, page, feedback_modal) in page_files {
+            let full = views_root.join(rel);
+            let raw = std::fs::read_to_string(&full)
+                .unwrap_or_else(|e| panic!("failed to read {}: {}", full.display(), e));
+            let src = raw.split("#[cfg(test)]").next().unwrap_or(raw.as_str());
+            let needed = SettingsAppView::required_lazy_inputs_for_context(
+                page, false, true, true, feedback_modal,
+            );
+            let needed_names: Vec<String> = needed.iter().map(|s| format!("{:?}", s)).collect();
+            let mut rest = src;
+            while let Some(pos) = rest.find(".lazy_input(") {
+                rest = &rest[pos + ".lazy_input(".len()..];
+                if let Some(slot_pos) = rest.find("LazyInputSlot::") {
+                    let after = &rest[slot_pos + "LazyInputSlot::".len()..];
+                    let slot_name: String = after
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    assert!(
+                        needed_names.contains(&slot_name),
+                        "文件 {} 引用了 .lazy_input(LazyInputSlot::{})，但页面 {:?} 未在 required_lazy_inputs_for_context 中注册 (已注册: {:?})",
+                        rel, slot_name, page, needed_names
+                    );
+                }
+            }
+        }
+    }
+}
