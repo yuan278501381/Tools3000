@@ -7,7 +7,7 @@
       "version": "1.7.15",
       "tag": "v1.7.15",
       "kind": "patch",
-      "publishedAt": "2026-12-22T19:50:41+08:00",
+      "publishedAt": "2026-12-22T20:42:33+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.15**（以已正式发布的 **v1.7.14** 为对比基线）。本次版本聚焦**高频实机崩溃与日常痛点彻底根治**、**滚动长截图全景交互与画质重塑**、**通用上下文微引导体系**以及**发版流水线 4 层防连坐与防阻塞质量门禁**，全面覆盖多屏窗口切换、Picasa 看图器打印、Directory Opus 13.19 子目录搜索、截屏原位译图排版、长截图冻结窗格拼接与零闪烁裁切、待办清单与表单布局、剪贴板置顶防误删、手势关闭标签策略与独立「备份与同步」页面：",
         "counts": {
@@ -108,7 +108,7 @@
             },
             "items": [
               "**一步直入 + 极简纯图标单行悬浮控制栏**：取消截图工具栏长截图前置 4 项下拉菜单，点击即直入「纵向 · 手动就绪态」；全新设计极简纯图标控制栏（彻底清理表面快捷键键帽与双行冗长状态字，快捷键全收进悬停 Tooltip），内置 **`纵向 / 横向 / 全向`** 3 选 1 方向切换胶囊、独立 **`自动滚动`** 矢量图标开关（默认关闭；纵向自动下滚、横向双通道 `HWHEEL` + `Shift+Wheel` 自动右滚、全向自动优雅置灰提示），以及标注 / OCR / 贴图 / 保存 / 取消 / 完成复制与 `···` 速度菜单。",
-              "**横向/全向 4 边静态栏剥离与 3 层动态核心无损合成（`#434`）**：自动识别 Excel / WPS 左侧行号列、冻结列、顶部冻结表头与右侧滚动条，动态核心区独立拼接彻底杜绝固定栏重复印章，纯可滚动页面与空白表格严格 0px 误裁；同步支持横向/全向最多 8 步 `Ctrl+Z` 撤回与超速失配琥珀回滚提示。",
+              "**横向/全向 4 边静态栏剥离、3 层动态核心合成与全屏企业水印抗干扰引擎（`#434`）**：自动识别 Excel / WPS 左侧行号列、冻结列、顶部冻结表头与右侧滚动条，动态核心区独立拼接彻底杜绝固定栏重复印章，纯可滚动页面与空白表格严格 0px 误裁；全面升级多峰互功率谱相位相关与非背景静态层自掩膜引擎，在**满屏斜向半透明企业防泄密水印**覆盖整个桌面的场景下依然精准捕捉手动/自动纵向、横向与全向大步长滚动（0 滑移、防周期错拼）；同步将长截图边框窗收缩为紧贴选区的最小包围盒、钩子热路径彻底无锁化并根治 4K 30FPS 重绘与系统置顶层乒乓卡顿，支持最多 8 步 `Ctrl+Z` 撤回。",
               "**电影级长截图视觉重塑 + 零闪烁四边 1:1 裁切放大带**：砍掉右侧胶片舱底部重复的 2×2 大按钮区（统一收口至底部单一控制栏，预览面积大幅提升）、未裁切时不显示刺眼黑药丸；根治 1:1 裁切放大带 3 重闪烁根因（拖拽期锁定跨轴锚点、缓存窗口/画刷、防低清图闪切），跟随明暗主题渲染微晶玻璃外框、彻底移除遮挡文字的红绿膏药、采用 1px 标尺刀锋裁切线，截选框升级取景器角标，并全线打通纵向/横向/全向四边实时裁切与 `Shift` 精细拖拽 / 方向键逐像素微调。"
             ]
           },
@@ -227,7 +227,7 @@
             },
             "items": [
               "**Direct 1-Click Entry & Compact Pure-Icon Floating Bar**: Removed the pre-entry 4-item dropdown—clicking Scrolling Capture now enters **Vertical Manual-Ready** mode immediately with a sleek single-row icon bar (`W × H` live counter, 3-way **Vertical / Horizontal / Omni** switcher, independent **Auto-Scroll** toggle supporting Vertical downward and Dual-Channel Horizontal rightward auto-scroll, plus `Annotate / OCR / Pin / Save / Cancel / Finish` and `···` speed menu; all shortcuts tucked cleanly into hover tooltips).",
-              "**3-Layer Dynamic-Core Frozen-Pane Stitching (`#434`)**: Detects static frozen row-number columns, frozen headers, sidebars, and scrollbars across all 4 edges in Horizontal and 2D Omni modes (zero duplication in spreadsheets like Excel/WPS while guaranteeing 0px cropping on 100% scrollable pages), paired with bounded 8-step `Ctrl+Z` undo and amber overlap-lost guidance.",
+              "**3-Layer Dynamic-Core Frozen-Pane Stitching & Full-Screen Watermark Resilience (`#434`)**: Detects static frozen row-number columns, frozen headers, sidebars, and scrollbars across all 4 edges in Horizontal and 2D Omni modes (zero duplication in spreadsheets like Excel/WPS while guaranteeing 0px cropping on 100% scrollable pages), paired with bounded 8-step `Ctrl+Z` undo, multi-peak cross-power-spectrum registration that cleanly captures manual/auto Vertical, Horizontal, and Omni scrolling even under full-screen semi-transparent enterprise desktop watermarks, and a minimal-bounding-box lock-free overlay that eliminates 4K repaint and Z-order contention stalls.",
               "**Unified Studio Aesthetics & Zero-Flicker 4-Edge 1:1 Cut Loupe**: Removed the redundant 2×2 button grid from the right filmstrip dock, hid `0px` crop badges, added Light/Dark theme-adaptive translucent glass Cut Loupe with zero text-occluding pills and locked cross-axis anti-flicker, upgraded the capture perimeter to viewfinder corner brackets, and enabled 4-edge trimming (`Shift` fine drag + arrow-key 1px nudge) across Vertical, Horizontal, and Omni modes."
             ]
           },
