@@ -264,11 +264,7 @@ void ScrollCaptureOverlay::updateAndRenderCutLoupe(int overrideEdge) {
         ? (std::max)(230, static_cast<int>(std::lround(310.0f * s)))
         : (std::max)(118, static_cast<int>(std::lround(142.0f * s)));
 
-    RECT dockScreen{};
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        dockScreen = m_dockScreenRect;
-    }
+    RECT dockScreen = m_dockScreenRect.load();
     if (dockScreen.right <= dockScreen.left || dockScreen.bottom <= dockScreen.top) {
         GetWindowRect(m_dockHwnd, &dockScreen);
     }

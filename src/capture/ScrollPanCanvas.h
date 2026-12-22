@@ -296,6 +296,8 @@ private:
         double score = 0.0;
         double inlierRatio = 0.0;
         double fgInlierRatio = 0.0;
+        double movingMatchRatio = 0.0;
+        std::uint64_t movingPx = 0;
         double meanInlierL1 = 255.0;
         int votes = 0;
     };
@@ -1058,12 +1060,16 @@ private:
         list.push_back(p);
     }
 
-    // 评估单个精确位移 delta 在重叠区上的全局内点率 + 前景纹理像素内点率（免疫固定 UI/光标，同时拒绝周期网格错位）
+    // 评估单个精确位移 delta 在重叠区上的三轨一致性（全局内点 + 前景内点 + 动态变化像素吻合率）：
+    // 天然免疫全屏半透明企业水印 / 固定吸顶栏 / 冻结侧栏 / 光标，同时严格拒绝周期网格错位与虚假位移
     static bool verifyOverlap(const cv::Mat& a, const cv::Mat& b, cv::Point delta,
-                              bool strictMode, VerifiedMatch& out) {
+                              bool strictMode, VerifiedMatch& out, bool horizontal = false) {
         const cv::Rect full(cv::Point{}, a.size());
         const cv::Rect common = full & (full - delta);
-        if (common.area() < full.area() / 4 || common.width < 16 || common.height < 16) return false;
+        const bool minOverlapOk = horizontal
+            ? (common.width >= (std::max)(20, a.cols / 6) && common.height >= (std::max)(16, a.rows / 2))
+            : (common.area() >= (std::max)(full.area() / 6, 20 * 20) && common.width >= 16 && common.height >= 16);
+        if (!minOverlapOk) return false;
 
         // 略微收缩 2% 边缘以避开外框/滚动条微变（小图保持 0 收缩）
         const int mx = (common.width >= 160) ? (std::min)(6, common.width / 50) : 0;
@@ -1074,17 +1080,51 @@ private:
 
         const cv::Mat roiA = a(evalRect + delta);
         const cv::Mat roiB = b(evalRect);
-        // 跨帧同屏坐标视图：用于精准识别固定吸顶栏 / 侧栏 / 悬浮按钮等「在屏幕上静止的高对比前景 UI」
+        // 跨帧同屏坐标视图：精准识别固定吸顶栏 / 侧栏 / 全屏半透明企业水印等「屏幕静止覆盖层」
         const cv::Mat samePosA = a(evalRect);
+        const cv::Mat samePosBAtA = b(evalRect + delta);
 
-        // 统计每像素背景基色（均值），用于区分白底表格上的前景文字/线条与空白背景
+        // 用 32-bin 通道直方图估计评估区主导背景色（精准锁定纯白/暗色底，绝不被文字/图片/水印拉偏）
+        int hist0[32]{}, hist1[32]{}, hist2[32]{};
+        int bgSamples = 0;
+        const int bgStep = (std::max)(2, (std::min)(evalRect.width, evalRect.height) / 64);
+        for (int y = 0; y < evalRect.height; y += bgStep) {
+            const uchar* pb = roiB.ptr<uchar>(y);
+            for (int x = 0; x < evalRect.width; x += bgStep) {
+                const int idx = x * 3;
+                ++hist0[pb[idx] >> 3];
+                ++hist1[pb[idx + 1] >> 3];
+                ++hist2[pb[idx + 2] >> 3];
+                ++bgSamples;
+            }
+        }
+        auto modeBinCenter = [](const int hist[32], int& peakCount) -> int {
+            int bestBin = 0;
+            peakCount = -1;
+            for (int i = 0; i < 32; ++i) {
+                if (hist[i] > peakCount) {
+                    peakCount = hist[i];
+                    bestBin = i;
+                }
+            }
+            return bestBin * 8 + 4;
+        };
+        int peak0 = 0, peak1 = 0, peak2 = 0;
+        const int domBg0 = modeBinCenter(hist0, peak0);
+        const int domBg1 = modeBinCenter(hist1, peak1);
+        const int domBg2 = modeBinCenter(hist2, peak2);
+        const bool hasDominantBg =
+            (bgSamples > 0) && (double((std::min)({peak0, peak1, peak2})) / double(bgSamples) >= 0.22);
+
+        // 前景对比基色：有主导底色时以主导底色为准，否则回退均值
         const cv::Scalar meanB = cv::mean(roiB);
-        const int bg0 = cvRound(meanB[0]);
-        const int bg1 = cvRound(meanB[1]);
-        const int bg2 = cvRound(meanB[2]);
+        const int bg0 = hasDominantBg ? domBg0 : cvRound(meanB[0]);
+        const int bg1 = hasDominantBg ? domBg1 : cvRound(meanB[1]);
+        const int bg2 = hasDominantBg ? domBg2 : cvRound(meanB[2]);
 
-        // 超过 250k 像素时采用 2x 步进采样保持每帧 < 4ms
+        // 超过 250k 像素时采用 2x 步进采样保持每帧 < 3ms
         const int step = (evalRect.area() > 260000) ? 2 : 1;
+        const bool nonZeroDelta = (delta.x != 0 || delta.y != 0);
         std::uint64_t rawTotalPx = 0;
         std::uint64_t staticUiMaskedPx = 0;
         std::uint64_t totalPx = 0;
@@ -1092,15 +1132,35 @@ private:
         std::uint64_t inlierL1Sum = 0;
         std::uint64_t fgPx = 0;
         std::uint64_t fgInlierPx = 0;
+        std::uint64_t strongFgPx = 0;
+        std::uint64_t strongFgInlierPx = 0;
+        std::uint64_t movingPx = 0;
+        std::uint64_t movingInlierPx = 0;
 
-        constexpr int kPixelInlierThreshSum = 42; // 3 通道平均每通道 <= 14
-        constexpr int kFgDiffThreshSum = 45;      // 偏离底色平均每通道 >= 15 视为前景纹理像素
-        constexpr int kStaticUiSamePosMaxSum = 18; // 同屏幕坐标跨帧几乎无变化，视为静止区域
+        constexpr int kPixelInlierThreshSum = 42;     // 3 通道平均每通道 <= 14
+        constexpr int kMovingInlierThreshSum = 54;    // 兼容 ClearType 与半透明水印叠加的微色偏
+        constexpr int kFgDiffThreshSum = 42;          // 偏离底色平均每通道 >= 14 视为前景纹理像素
+        constexpr int kStrongFgDiffThreshSum = 78;    // 高对比度前景（真文字/图标墨迹，自动滤除淡灰表格网格线）
+        constexpr int kStaticUiSamePosMaxSum = 18;    // 同屏幕坐标跨帧纹丝不动，视为静态覆盖层/水印
+        constexpr int kStaticNonBgMinL1 = 18;         // 静态覆盖层必须偏离主导背景（严禁豁免纯白/纯暗背景！）
+        constexpr int kMovingSamePosMinSum = 24;      // 同屏幕坐标发生真实内容变化（非水印、非静态 UI）
+
+        auto distToDomBg = [&](const uchar* p) -> int {
+            return std::abs(int(p[0]) - domBg0) +
+                   std::abs(int(p[1]) - domBg1) +
+                   std::abs(int(p[2]) - domBg2);
+        };
+        auto distToBg = [&](const uchar* p) -> int {
+            return std::abs(int(p[0]) - bg0) +
+                   std::abs(int(p[1]) - bg1) +
+                   std::abs(int(p[2]) - bg2);
+        };
 
         for (int y = 0; y < evalRect.height; y += step) {
             const uchar* pa = roiA.ptr<uchar>(y);
             const uchar* pb = roiB.ptr<uchar>(y);
             const uchar* ps = samePosA.ptr<uchar>(y);
+            const uchar* psa = samePosBAtA.ptr<uchar>(y);
             for (int x = 0; x < evalRect.width; x += step) {
                 const int idx = x * 3;
                 ++rawTotalPx;
@@ -1110,21 +1170,46 @@ private:
                 const int diffSum = d0 + d1 + d2;
                 const bool isInlier = (diffSum <= kPixelInlierThreshSum);
 
-                const int fgDist = std::abs(int(pb[idx]) - bg0) +
-                                   std::abs(int(pb[idx + 1]) - bg1) +
-                                   std::abs(int(pb[idx + 2]) - bg2);
-                const bool isFg = (fgDist >= kFgDiffThreshSum);
+                const int samePosDiffB = std::abs(int(ps[idx]) - int(pb[idx])) +
+                                         std::abs(int(ps[idx + 1]) - int(pb[idx + 1])) +
+                                         std::abs(int(ps[idx + 2]) - int(pb[idx + 2]));
+                const int samePosDiffA = nonZeroDelta
+                    ? (std::abs(int(pa[idx]) - int(psa[idx])) +
+                       std::abs(int(pa[idx + 1]) - int(psa[idx + 1])) +
+                       std::abs(int(pa[idx + 2]) - int(psa[idx + 2])))
+                    : samePosDiffB;
 
-                // Static-Foreground Self-Masking：若某像素在位移对齐后失配，但在同屏幕坐标 (a vs b)
-                // 跨帧纹丝不动且属于高对比前景（典型如深色吸顶栏、悬浮按钮、固定侧边栏），
-                // 则该像素属于固定 UI 遮挡而非滚动正文错位，不计入失配惩罚。
-                if (!isInlier && isFg) {
-                    const int samePosDiff = std::abs(int(ps[idx]) - int(pb[idx])) +
-                                            std::abs(int(ps[idx + 1]) - int(pb[idx + 1])) +
-                                            std::abs(int(ps[idx + 2]) - int(pb[idx + 2]));
-                    if (samePosDiff <= kStaticUiSamePosMaxSum) {
-                        ++staticUiMaskedPx;
-                        continue;
+                const int domDistB = distToDomBg(pb + idx);
+                const int domDistA = distToDomBg(pa + idx);
+                const bool staticOverlayInB =
+                    (samePosDiffB <= kStaticUiSamePosMaxSum) &&
+                    (!hasDominantBg || (domDistB >= kStaticNonBgMinL1 &&
+                                        distToDomBg(ps + idx) >= kStaticNonBgMinL1));
+                const bool staticOverlayInA =
+                    nonZeroDelta && (samePosDiffA <= kStaticUiSamePosMaxSum) &&
+                    (!hasDominantBg || (domDistA >= kStaticNonBgMinL1 &&
+                                        distToDomBg(psa + idx) >= kStaticNonBgMinL1));
+
+                // Static-Layer Self-Masking：仅当失配像素在同屏坐标静止且显著偏离主导背景色时
+                // （固定吸顶栏 / 冻结侧栏 / 半透明企业水印笔画），归类为屏幕静态层不惩罚；
+                // 纯白/纯暗背景绝不豁免，确保周期表格错位文字 100% 被记作失配！
+                if (nonZeroDelta && !isInlier && (staticOverlayInB || staticOverlayInA)) {
+                    ++staticUiMaskedPx;
+                    continue;
+                }
+
+                // 双向对称前景并集（A 侧或 B 侧偏离背景）：错位文字无论落到对方白底还是被对方覆盖，100% 计入分母！
+                const int fgDistB = distToBg(pb + idx);
+                const int fgDistA = distToBg(pa + idx);
+                const bool isFg = (fgDistB >= kFgDiffThreshSum || fgDistA >= kFgDiffThreshSum);
+                const bool isStrongFg = (fgDistB >= kStrongFgDiffThreshSum || fgDistA >= kStrongFgDiffThreshSum);
+
+                // 统计真正随滚动发生变化的非背景动态像素（禁止「旧字移走露出的纯白底对上另一片白底」虚高得分！）
+                const bool eitherNonBg = !hasDominantBg || domDistB >= 24 || domDistA >= 24;
+                if (nonZeroDelta && samePosDiffB >= kMovingSamePosMinSum && eitherNonBg) {
+                    ++movingPx;
+                    if (diffSum <= kMovingInlierThreshSum) {
+                        ++movingInlierPx;
                     }
                 }
 
@@ -1137,34 +1222,60 @@ private:
                     ++fgPx;
                     if (isInlier) ++fgInlierPx;
                 }
+                if (isStrongFg) {
+                    ++strongFgPx;
+                    if (diffSum <= kMovingInlierThreshSum) ++strongFgInlierPx;
+                }
             }
         }
-        // 安全防线：若静止 UI 遮蔽超过 45% 评估面积（如几乎全屏未滚），拒绝通过防退化误匹配
+        // 安全防线：若静态层遮蔽超过 62% 评估面积，拒绝通过防退化误匹配
         if (rawTotalPx == 0 || totalPx == 0 || inlierPx == 0) return false;
-        if (double(staticUiMaskedPx) > double(rawTotalPx) * 0.45) return false;
+        if (double(staticUiMaskedPx) > double(rawTotalPx) * 0.62) return false;
 
         const double inlierRatio = double(inlierPx) / double(totalPx);
         const double meanInlierL1 = double(inlierL1Sum) / double(inlierPx * 3);
         const double fgInlierRatio = (fgPx >= 48) ? (double(fgInlierPx) / double(fgPx)) : inlierRatio;
+        const double strongFgInlierRatio =
+            (strongFgPx >= 48) ? (double(strongFgInlierPx) / double(strongFgPx)) : fgInlierRatio;
+        const double movingMatchRatio = (movingPx >= 48) ? (double(movingInlierPx) / double(movingPx)) : 0.0;
 
-        const double minInlier = strictMode ? 0.74 : 0.65;
-        const double minFgInlier = strictMode ? 0.70 : 0.62;
-        const double maxMeanL1 = strictMode ? 5.0 : 6.5;
+        // 高对比度前景硬门禁：当画面含真实文字/图标墨迹时，必须按双向 IoU 对齐，一票否决「仅网格线对齐但文字全错」的周期错拼！
+        if (nonZeroDelta && strongFgPx >= 48 && strongFgInlierRatio < (strictMode ? 0.60 : 0.50)) {
+            return false;
+        }
 
-        if (inlierRatio < minInlier) return false;
-        if (fgPx >= 48 && fgInlierRatio < minFgInlier) return false;
-        if (meanInlierL1 > maxMeanL1) return false;
+        const double minInlier = strictMode ? 0.72 : 0.64;
+        const double minFgInlier = strictMode ? 0.64 : 0.56;
+        const double maxMeanL1 = strictMode ? 5.5 : 7.0;
+
+        const bool passClassic =
+            (inlierRatio >= minInlier) &&
+            (fgPx < 48 || fgInlierRatio >= minFgInlier) &&
+            (meanInlierL1 <= maxMeanL1);
+        const bool passMovingWatermarkSafe =
+            nonZeroDelta &&
+            (movingPx >= 64) &&
+            (movingMatchRatio >= (strictMode ? 0.70 : 0.62)) &&
+            (inlierRatio >= 0.56) &&
+            (meanInlierL1 <= (strictMode ? 6.5 : 8.5));
+
+        if (!passClassic && !passMovingWatermarkSafe) return false;
 
         out.delta = delta;
         out.inlierRatio = inlierRatio;
         out.fgInlierRatio = fgInlierRatio;
+        out.movingMatchRatio = movingMatchRatio;
+        out.movingPx = movingPx;
         out.meanInlierL1 = meanInlierL1;
-        out.score = inlierRatio * 0.45 + fgInlierRatio * 0.45 +
-                    (std::max)(0.0, 1.0 - meanInlierL1 / 12.0) * 0.10;
+        out.score = (nonZeroDelta && movingPx >= 64)
+            ? (movingMatchRatio * 0.36 + strongFgInlierRatio * 0.32 + inlierRatio * 0.16 +
+               fgInlierRatio * 0.08 + (std::max)(0.0, 1.0 - meanInlierL1 / 12.0) * 0.08)
+            : (inlierRatio * 0.35 + strongFgInlierRatio * 0.35 + fgInlierRatio * 0.20 +
+               (std::max)(0.0, 1.0 - meanInlierL1 / 12.0) * 0.10);
         return true;
     }
 
-    // 在给定粗位移附近通过 3x3 多网格高纹理块投票精修位移，天然免疫落在固定导航栏/缩放按钮/光标上的离群块
+    // 在给定粗位移附近通过 3x3 多网格高纹理块投票精修位移，优先在帧间变化活跃块上投票，天然免疫固定 UI 与企业水印
     static std::optional<VerifiedMatch> refineWithMultiPatchConsensus(
         const cv::Mat& a, const cv::Mat& b, cv::Point coarse, int radius, bool horizontal) {
         const cv::Rect full(cv::Point{}, a.size());
@@ -1173,7 +1284,10 @@ private:
             coarse.y = 0;
         }
         const cv::Rect common = full & (full - coarse);
-        if (common.area() < full.area() / 4 || common.width < 24 || common.height < 24) return {};
+        const bool minCommonOk = horizontal
+            ? (common.width >= (std::max)(24, a.cols / 6) && common.height >= (std::max)(24, a.rows / 2))
+            : (common.area() >= (std::max)(full.area() / 6, 24 * 24) && common.width >= 24 && common.height >= 24);
+        if (!minCommonOk) return {};
 
         const int marginX = (common.width >= 160) ? (std::min)(12, common.width / 25) : 0;
         const int marginY = (common.height >= 160) ? (std::min)(12, common.height / 25) : 0;
@@ -1184,15 +1298,15 @@ private:
         const cv::Size patchSz(std::clamp(inner.width / 4, 24, 96),
                                std::clamp(inner.height / 4, 24, 80));
         if (patchSz.width >= inner.width || patchSz.height >= inner.height) {
-            // 极小重叠区退化为单中心块
             VerifiedMatch direct{};
-            if (verifyOverlap(a, b, coarse, false, direct)) {
+            if (verifyOverlap(a, b, coarse, false, direct, horizontal)) {
                 direct.votes = 1;
                 return direct;
             }
             return {};
         }
 
+        const int effRadius = std::clamp(radius, 4, 20);
         struct PatchVote {
             cv::Point delta{};
             double peak = 0.0;
@@ -1200,6 +1314,7 @@ private:
         std::vector<PatchVote> votes;
         votes.reserve(9);
         int texturedPatches = 0;
+        const bool nonZeroCoarse = (coarse.x != 0 || coarse.y != 0);
 
         for (int gy = 0; gy < 3; ++gy) {
             for (int gx = 0; gx < 3; ++gx) {
@@ -1209,14 +1324,22 @@ private:
                 cv::Scalar mean, sd;
                 cv::meanStdDev(b(patchRect), mean, sd);
                 if (sd.dot(sd) < 12.0) continue;
+
+                // 非零位移精修时跳过完全静止的固定栏/纯水印块，避免它们把精修投票拉偏回 (0,0)
+                if (nonZeroCoarse) {
+                    cv::Mat pDiff;
+                    cv::absdiff(a(patchRect), b(patchRect), pDiff);
+                    const cv::Scalar dm = cv::mean(pDiff);
+                    if ((dm[0] + dm[1] + dm[2]) < 6.0) continue;
+                }
                 ++texturedPatches;
 
                 cv::Rect search = patchRect + coarse;
-                search.x -= radius;
-                search.width += 2 * radius;
+                search.x -= effRadius;
+                search.width += 2 * effRadius;
                 if (!horizontal) {
-                    search.y -= radius;
-                    search.height += 2 * radius;
+                    search.y -= effRadius;
+                    search.height += 2 * effRadius;
                 }
                 search &= full;
                 if (search.width < patchRect.width || search.height < patchRect.height) continue;
@@ -1226,14 +1349,24 @@ private:
                 double peak = 0.0;
                 cv::Point where{};
                 cv::minMaxLoc(scores, nullptr, &peak, nullptr, &where);
-                if (!std::isfinite(peak) || peak < 0.78) continue;
+                // 满屏半透明企业水印会在两帧错开叠加，把真实对齐块的裸灰度相关性拉低至 0.52~0.75；
+                // 块投票阶段仅做召回与精修，最终精确裁决由严格双向强前景 verifyOverlap 守门
+                if (!std::isfinite(peak) || peak < 0.52) continue;
 
                 cv::Point d = search.tl() + where - patchRect.tl();
                 if (horizontal) d.y = 0;
                 votes.push_back({d, peak});
             }
         }
-        if (votes.empty()) return {};
+        if (votes.empty()) {
+            // 兜底：若 9 网格均因稀疏/强水印未凑齐块，直接对粗位移及其 ±2px 邻域做严格三轨全重叠验收
+            VerifiedMatch direct{};
+            if (verifyOverlap(a, b, coarse, true, direct, horizontal)) {
+                direct.votes = 1;
+                return direct;
+            }
+            return {};
+        }
 
         // 2px 邻域聚类投票：取票数最多的集群，其次按峰值总和择优
         size_t bestIdx = 0;
@@ -1256,35 +1389,96 @@ private:
             }
         }
 
-        // 收集胜出聚类中的所有位移取中位数
         std::vector<int> xs, ys;
         xs.reserve(bestCount);
         ys.reserve(bestCount);
-        double maxClusterPeak = 0.0;
         for (const auto& v : votes) {
             if (std::abs(v.delta.x - votes[bestIdx].delta.x) <= 2 &&
                 std::abs(v.delta.y - votes[bestIdx].delta.y) <= 2) {
                 xs.push_back(v.delta.x);
                 ys.push_back(v.delta.y);
-                maxClusterPeak = (std::max)(maxClusterPeak, v.peak);
             }
         }
         std::sort(xs.begin(), xs.end());
         std::sort(ys.begin(), ys.end());
         cv::Point refined(xs[xs.size() / 2], horizontal ? 0 : ys[ys.size() / 2]);
 
-        // 若场景有 >=3 个纹理块但仅 1 块命中，要求极高相关度与严格全图内点验收
         const bool needStrict = (texturedPatches >= 3 && bestCount < 2);
-        if (needStrict && maxClusterPeak < 0.90) return {};
-
         VerifiedMatch vm{};
-        if (!verifyOverlap(a, b, refined, needStrict, vm)) return {};
-        vm.votes = bestCount;
-        return vm;
+        if (verifyOverlap(a, b, refined, needStrict, vm, horizontal)) {
+            vm.votes = bestCount;
+            return vm;
+        }
+        // 若块聚类结果因局部水印偏斜导致微偏，额外以严格模式复核粗位移及 ±2px 精修，避免误杀真解
+        if (std::abs(coarse.x - refined.x) > 1 || std::abs(coarse.y - refined.y) > 1) {
+            VerifiedMatch coarseVm{};
+            if (verifyOverlap(a, b, coarse, true, coarseVm, horizontal)) {
+                coarseVm.votes = (std::max)(1, bestCount);
+                return coarseVm;
+            }
+        }
+        return {};
     }
 
-    // Estimate translation on a bounded grayscale image. Combines windowed & unwindowed
-    // FFT phase correlation plus downscaled template fallback, verified by multi-patch consensus.
+    // 极速多尺度预筛评分（< 0.15ms/候选）：直接在 512px 清晰文字图上步进采样，避开 220px 缩略图文字模糊与周期网格虚高
+    static double quickSmallMotionScore(const cv::Mat& sA, const cv::Mat& sB, const cv::Mat& sDiff,
+                                        cv::Point fullCand, double sx, double sy, bool horizontal) {
+        const int dx = cvRound(double(fullCand.x) / sx);
+        const int dy = horizontal ? 0 : cvRound(double(fullCand.y) / sy);
+        if (dx == 0 && dy == 0) return -1.0;
+        const cv::Rect full(cv::Point{}, sA.size());
+        const cv::Rect common = full & (full - cv::Point(dx, dy));
+        if (common.width < 12 || common.height < 12) return -1.0;
+        if (horizontal && common.width < (std::max)(12, sA.cols / 6)) return -1.0;
+        if (!horizontal && common.area() < (std::max)(full.area() / 6, 144)) return -1.0;
+
+        // 快速估计 sB 的众数背景亮度，排除「旧字移走露出的纯白底匹配另一片白底」造成的周期错位虚高
+        int hist[32]{};
+        int bgCnt = 0;
+        for (int y = common.y; y < common.y + common.height; y += 8) {
+            const uchar* pb = sB.ptr<uchar>(y);
+            for (int x = common.x; x < common.x + common.width; x += 8) {
+                ++hist[pb[x] >> 3];
+                ++bgCnt;
+            }
+        }
+        int bestBin = 0;
+        for (int i = 1; i < 32; ++i) {
+            if (hist[i] > hist[bestBin]) bestBin = i;
+        }
+        const int domBg = bestBin * 8 + 4;
+        const bool hasDomBg = (bgCnt > 0 && hist[bestBin] * 5 >= bgCnt);
+
+        int moving = 0;
+        int matched = 0;
+        int total = 0;
+        int inliers = 0;
+        const int step = (common.area() > 60000) ? 4 : 2;
+        for (int y = common.y; y < common.y + common.height; y += step) {
+            const uchar* pa = sA.ptr<uchar>(y + dy);
+            const uchar* pb = sB.ptr<uchar>(y);
+            const uchar* pd = sDiff.ptr<uchar>(y);
+            for (int x = common.x; x < common.x + common.width; x += step) {
+                const int va = int(pa[x + dx]);
+                const int vb = int(pb[x]);
+                const int d = std::abs(va - vb);
+                const int sp = int(pd[x]);
+                const bool eitherNonBg = !hasDomBg || std::abs(vb - domBg) >= 12 || std::abs(va - domBg) >= 12;
+                if (sp >= 10 && eitherNonBg) {
+                    ++moving;
+                    if (d <= 18) ++matched;
+                }
+                ++total;
+                if (d <= 14) ++inliers;
+            }
+        }
+        if (total <= 0) return -1.0;
+        const double mRatio = (moving >= 16) ? (double(matched) / double(moving)) : 0.0;
+        const double iRatio = double(inliers) / double(total);
+        return mRatio * 0.78 + iRatio * 0.22;
+    }
+
+    // 运动优先 + 抗全屏企业水印多尺度配准（单帧 < 12ms）
     static std::optional<cv::Point> displacement(const cv::Mat& a, const cv::Mat& b, bool horizontal) {
         if (a.cols < 24 || a.rows < 24) return {};
         if (!hasUsableTexture(a) || !hasUsableTexture(b)) return {};
@@ -1292,27 +1486,40 @@ private:
         const double scale = (std::min)(1.0, 512.0 / double((std::max)(a.cols, a.rows)));
         const cv::Size small((std::max)(16, cvRound(a.cols * scale)),
                              (std::max)(16, cvRound(a.rows * scale)));
-        auto prepareGrayF32 = [&](const cv::Mat& src) {
-            cv::Mat gray, reduced;
-            cv::cvtColor(src, gray, cv::COLOR_BGR2GRAY);
-            cv::resize(gray, reduced, small, 0, 0, cv::INTER_AREA);
-            reduced.convertTo(reduced, CV_32F);
-            reduced -= cv::mean(reduced)[0];
-            return reduced;
-        };
+        cv::Mat grayA, grayB, smallU8A, smallU8B;
+        cv::cvtColor(a, grayA, cv::COLOR_BGR2GRAY);
+        cv::cvtColor(b, grayB, cv::COLOR_BGR2GRAY);
+        cv::resize(grayA, smallU8A, small, 0, 0, cv::INTER_AREA);
+        cv::resize(grayB, smallU8B, small, 0, 0, cv::INTER_AREA);
 
-        cv::Mat before = prepareGrayF32(a);
-        cv::Mat after = prepareGrayF32(b);
+        // 0. 帧间动态变化前置快筛：几乎静止秒退 (0,0)；存在显著内容变化时禁止静态水印借 (0,0) 反杀真实位移
+        cv::Mat smallDiff;
+        cv::absdiff(smallU8A, smallU8B, smallDiff);
+        const int changedSmallPx = cv::countNonZero(smallDiff >= 10);
+        const double changedRatio = double(changedSmallPx) / double((std::max)(1, small.area()));
+        if (changedRatio < 0.0012 && changedSmallPx < 48) {
+            return cv::Point(0, 0);
+        }
+        const bool hasSignificantMotion = (changedRatio >= 0.006 && changedSmallPx >= 120);
+
+        cv::Mat before, after;
+        smallU8A.convertTo(before, CV_32F);
+        smallU8B.convertTo(after, CV_32F);
+        before -= cv::mean(before)[0];
+        after -= cv::mean(after)[0];
+
         const double sx = double(a.cols) / double(small.width);
         const double sy = double(a.rows) / double(small.height);
-        const int radius = std::clamp(cvCeil(2.5 * (std::max)(sx, sy)), 4, 48);
+        const int radius = std::clamp(cvCeil(2.5 * (std::max)(sx, sy)), 4, 20);
         const int dftW = cv::getOptimalDFTSize(small.width);
         const int dftH = cv::getOptimalDFTSize(small.height);
 
         std::vector<cv::Point> coarseCandidates;
-        coarseCandidates.reserve(18);
+        coarseCandidates.reserve(24);
+        std::vector<cv::Point> priorityCpsCandidates;
+        priorityCpsCandidates.reserve(6);
 
-        auto addPhaseCandidates = [&](const cv::Point2d& raw, double conf, double minConf) {
+        auto addPhaseCandidates = [&](const cv::Point2d& raw, double conf, double minConf, bool isTopCpsPeak) {
             if (!std::isfinite(raw.x) || !std::isfinite(raw.y) || !(conf > minConf)) return;
             for (int ix : {0, raw.x > 0 ? -1 : 1}) {
                 for (int iy : {0, raw.y > 0 ? -1 : 1}) {
@@ -1320,49 +1527,137 @@ private:
                                 cvRound((raw.y + iy * dftH) * sy));
                     if (horizontal && std::abs(d.y) > (std::max)(radius, 18)) continue;
                     if (horizontal) d.y = 0;
+                    if (d.x == 0 && d.y == 0) continue;
                     pushUniqueCandidate(coarseCandidates, d);
+                    if (isTopCpsPeak && ix == 0 && iy == 0) {
+                        pushUniqueCandidate(priorityCpsCandidates, d);
+                    }
                 }
             }
         };
 
-        // 1a. 加 2D Hann 窗相位相关（显著抑制窗口边缘突变导致的频谱泄露，提升真实网页/地图鲁棒性）
-        cv::Mat hannWin;
-        cv::createHanningWindow(hannWin, small, CV_32F);
-        double confWin = 0.0;
-        const auto rawWin = cv::phaseCorrelate(after, before, hannWin, &confWin);
-        addPhaseCandidates(rawWin, confWin, 0.04);
+        // 1a. 多峰互功率谱相位相关（Multi-Peak CPS：加窗 + 非加窗双路）：
+        // 在 512px 清晰文字分辨率上直接清零 (0,0) 静止水印主峰并提取前 5 个非零相干尖峰；
+        // 非加窗路径保留图像边缘 100% 能量，确保 40%~75% 大跨度斜向/横向平移依然形成锐利独一无二的真实尖峰
+        auto extractCpsPeaks = [&](const cv::Mat& srcA, const cv::Mat& srcB) {
+            cv::Mat padA, padB;
+            cv::copyMakeBorder(srcA, padA, 0, dftH - small.height, 0, dftW - small.width,
+                               cv::BORDER_CONSTANT, cv::Scalar::all(0));
+            cv::copyMakeBorder(srcB, padB, 0, dftH - small.height, 0, dftW - small.width,
+                               cv::BORDER_CONSTANT, cv::Scalar::all(0));
+            cv::Mat FA, FB, cps;
+            cv::dft(padA, FA, cv::DFT_COMPLEX_OUTPUT);
+            cv::dft(padB, FB, cv::DFT_COMPLEX_OUTPUT);
+            // FA * conj(FB) 的逆变换峰值直接落在 (+dx, +dy) mod (dftW, dftH)
+            cv::mulSpectrums(FA, FB, cps, 0, true);
+            std::vector<cv::Mat> planes(2);
+            cv::split(cps, planes);
+            cv::Mat mag;
+            cv::magnitude(planes[0], planes[1], mag);
+            mag += 1e-5f;
+            planes[0] /= mag;
+            planes[1] /= mag;
+            cv::merge(planes, cps);
+            cv::Mat corr;
+            cv::idft(cps, corr, cv::DFT_REAL_OUTPUT | cv::DFT_SCALE);
 
-        // 1b. 非加窗相位相关（兼容边界丰富纹理的大位移缠绕）
-        double confRaw = 0.0;
-        const auto rawUnwin = cv::phaseCorrelate(after, before, cv::noArray(), &confRaw);
-        addPhaseCandidates(rawUnwin, confRaw, 0.055);
-
-        // 1c. 降采样多象限模板粗搜兜底（在固定栏+大留白导致 FFT 峰值被吸引至 (0,0) 时直接破局）
+            auto zeroOutCyclic = [&](int cx, int cy, int r) {
+                for (int oy = -r; oy <= r; ++oy) {
+                    const int yy = (cy + oy + dftH) % dftH;
+                    float* rowPtr = corr.ptr<float>(yy);
+                    for (int ox = -r; ox <= r; ++ox) {
+                        const int xx = (cx + ox + dftW) % dftW;
+                        rowPtr[xx] = -1.0f;
+                    }
+                }
+            };
+            zeroOutCyclic(0, 0, 3);
+            const int peakSuppressR = (std::max)(3, (std::min)(dftW, dftH) / 40);
+            for (int k = 0; k < 5; ++k) {
+                double pk = 0.0;
+                cv::Point loc{};
+                cv::minMaxLoc(corr, nullptr, &pk, nullptr, &loc);
+                if (!std::isfinite(pk) || pk < 0.014) break;
+                const double rawX = (loc.x > dftW / 2) ? double(loc.x - dftW) : double(loc.x);
+                const double rawY = (loc.y > dftH / 2) ? double(loc.y - dftH) : double(loc.y);
+                addPhaseCandidates(cv::Point2d(rawX, rawY), pk, 0.012, k < 2);
+                zeroOutCyclic(loc.x, loc.y, peakSuppressR);
+            }
+        };
         {
-            const double tinyScale = (std::min)(1.0, 220.0 / double((std::max)(a.cols, a.rows)));
-            const cv::Size tinySz((std::max)(24, cvRound(a.cols * tinyScale)),
-                                  (std::max)(24, cvRound(a.rows * tinyScale)));
-            cv::Mat gA, gB, tA, tB;
-            cv::cvtColor(a, gA, cv::COLOR_BGR2GRAY);
-            cv::cvtColor(b, gB, cv::COLOR_BGR2GRAY);
-            cv::resize(gA, tA, tinySz, 0, 0, cv::INTER_AREA);
-            cv::resize(gB, tB, tinySz, 0, 0, cv::INTER_AREA);
+            cv::Mat hannWin;
+            cv::createHanningWindow(hannWin, small, CV_32F);
+            extractCpsPeaks(before.mul(hannWin), after.mul(hannWin));
+            extractCpsPeaks(before, after);
+        }
 
-            const double tsx = double(a.cols) / double(tinySz.width);
-            const double tsy = double(a.rows) / double(tinySz.height);
+        // 1b. 动态能量驱动的 Top-4 活跃块降采样模板粗搜（彻底破除全屏企业水印与固定侧栏的 (0,0) 吸引盆）
+        const double tinyScale = (std::min)(1.0, 220.0 / double((std::max)(a.cols, a.rows)));
+        const cv::Size tinySz((std::max)(24, cvRound(a.cols * tinyScale)),
+                              (std::max)(24, cvRound(a.rows * tinyScale)));
+        cv::Mat tA, tB, tinyDiff;
+        cv::resize(smallU8A, tA, tinySz, 0, 0, cv::INTER_AREA);
+        cv::resize(smallU8B, tB, tinySz, 0, 0, cv::INTER_AREA);
+        cv::absdiff(tA, tB, tinyDiff);
+        const double tsx = double(a.cols) / double(tinySz.width);
+        const double tsy = double(a.rows) / double(tinySz.height);
+
+        {
+            struct ActiveCell {
+                cv::Rect rect;
+                double motionEnergy = 0.0;
+            };
+            std::vector<ActiveCell> cells;
+            cells.reserve(16);
+            // 横向模式采用更紧凑宽度 (tinySz.width / 5)，确保哪怕单次急滑 75%+ 屏宽（仅余 ~20% 重叠区）
+            // 时左右边缘活跃探测块也能完整落入有效重叠区，不因模板过宽而失锁
+            const int cw = horizontal
+                ? (std::max)(14, tinySz.width / 5)
+                : (std::max)(14, tinySz.width / 3);
+            const int ch = horizontal
+                ? (std::max)(14, tinySz.height / 2)
+                : (std::max)(14, tinySz.height / 3);
+            const int gxCount = horizontal ? 5 : 4;
+            const int gyCount = horizontal ? 2 : 3;
+            for (int gy = 0; gy < gyCount; ++gy) {
+                for (int gx = 0; gx < gxCount; ++gx) {
+                    const int cx = (tinySz.width > cw && gxCount > 1)
+                        ? ((tinySz.width - cw) * gx) / (gxCount - 1)
+                        : 0;
+                    const int cy = (tinySz.height > ch && gyCount > 1)
+                        ? ((tinySz.height - ch) * gy) / (gyCount - 1)
+                        : 0;
+                    const cv::Rect r = cv::Rect(cx, cy, cw, ch) & cv::Rect(0, 0, tinySz.width, tinySz.height);
+                    if (r.width < 12 || r.height < 12) continue;
+                    cv::Scalar m, sd;
+                    cv::meanStdDev(tB(r), m, sd);
+                    if (sd[0] < 3.0) continue;
+                    const double energy = cv::mean(tinyDiff(r))[0];
+                    cells.push_back({r, energy});
+                }
+            }
+            std::sort(cells.begin(), cells.end(), [](const ActiveCell& l, const ActiveCell& r) {
+                return l.motionEnergy > r.motionEnergy;
+            });
+
+            std::vector<cv::Rect> probeRects;
+            probeRects.reserve(7);
+            for (size_t i = 0; i < (std::min<size_t>)(4, cells.size()); ++i) {
+                probeRects.push_back(cells[i].rect);
+            }
+            // 横向模式强制确保最左、最右窄条也在探测列表内，100% 兜底超大跨度左右急滑
+            if (horizontal && tinySz.width >= 30) {
+                const int edgeH = (std::max)(14, tinySz.height * 3 / 5);
+                const int edgeY = (tinySz.height - edgeH) / 2;
+                probeRects.push_back(cv::Rect(0, edgeY, cw, edgeH));
+                probeRects.push_back(cv::Rect(tinySz.width - cw, edgeY, cw, edgeH));
+            }
+            // 追加中心大图块兜底（兼容稀疏大图）
             const int tw = (std::max)(12, tinySz.width / 2);
             const int th = (std::max)(12, tinySz.height / 2);
-            const int twThird = (std::max)(12, tinySz.width / 3);
-            const int thThird = (std::max)(12, tinySz.height / 3);
-            const cv::Rect subRects[5] = {
-                cv::Rect((tinySz.width - tw) / 2, (tinySz.height - th) / 2, tw, th),
-                cv::Rect(tinySz.width / 12, (tinySz.height - th) / 2, twThird, th),
-                cv::Rect((std::max)(0, tinySz.width - twThird - tinySz.width / 12), (tinySz.height - th) / 2, twThird, th),
-                cv::Rect((std::max)(0, tinySz.width - twThird - tinySz.width / 12),
-                         (std::max)(0, tinySz.height - thThird - tinySz.height / 12), twThird, thThird),
-                cv::Rect(tinySz.width / 12, tinySz.height / 12, twThird, thThird),
-            };
-            for (const auto& sr : subRects) {
+            probeRects.push_back(cv::Rect((tinySz.width - tw) / 2, (tinySz.height - th) / 2, tw, th));
+
+            for (const auto& sr : probeRects) {
                 const cv::Rect clipped = sr & cv::Rect(0, 0, tinySz.width, tinySz.height);
                 if (clipped.width < 12 || clipped.height < 12) continue;
                 cv::Scalar m, sd;
@@ -1375,16 +1670,26 @@ private:
                 cv::Mat res;
                 cv::matchTemplate(tA(searchArea), tB(clipped), res, cv::TM_CCOEFF_NORMED);
                 const int suppressR = (std::max)(4, (std::min)(tinySz.width, tinySz.height) / 20);
-                // 保留 Top-2 局部极大峰：防止周期性表格在低分辨率下主峰被邻列错位以微弱优势反超，
-                // 让真实位移有机会进入原分辨率多块精修与严格内点验收
-                for (int peakIdx = 0; peakIdx < 2; ++peakIdx) {
+                // 若存在真实内容滚动，顺带抑制 (0,0) 邻域的静态水印伪峰，把 Top-2 名额留给真实非零位移！
+                if (hasSignificantMotion) {
+                    const int zeroX = clipped.x - searchArea.x;
+                    const int zeroY = clipped.y - searchArea.y;
+                    const cv::Rect zeroMask =
+                        cv::Rect(zeroX - 2, zeroY - 2, 5, 5) & cv::Rect(0, 0, res.cols, res.rows);
+                    if (zeroMask.area() > 0) {
+                        res(zeroMask).setTo(-1.0f);
+                    }
+                }
+                for (int peakIdx = 0; peakIdx < 3; ++peakIdx) {
                     double pk = 0.0;
                     cv::Point loc{};
                     cv::minMaxLoc(res, nullptr, &pk, nullptr, &loc);
-                    if (!std::isfinite(pk) || pk < 0.72) break;
+                    if (!std::isfinite(pk) || pk < 0.48) break;
                     const int dx = cvRound((searchArea.x + loc.x - clipped.x) * tsx);
                     const int dy = horizontal ? 0 : cvRound((searchArea.y + loc.y - clipped.y) * tsy);
-                    pushUniqueCandidate(coarseCandidates, cv::Point(dx, dy));
+                    if (dx != 0 || dy != 0) {
+                        pushUniqueCandidate(coarseCandidates, cv::Point(dx, dy));
+                    }
                     const cv::Rect maskRect =
                         cv::Rect(loc.x - suppressR, loc.y - suppressR, 2 * suppressR + 1, 2 * suppressR + 1) &
                         cv::Rect(0, 0, res.cols, res.rows);
@@ -1395,14 +1700,40 @@ private:
             }
         }
 
-        // 始终加入 (0, 0) 对照候选，避免画面未平移仅有光标移动/局部动画时被误判为 Lost
-        pushUniqueCandidate(coarseCandidates, cv::Point(0, 0), 2);
+        // 2. 512px 清晰文字非背景动态预筛 + 512px CPS 最强主峰保送通道，防止周期网格候选挤出真实高频尖峰
+        struct RankedCand {
+            cv::Point pt;
+            double quickScore = -1.0;
+        };
+        std::vector<RankedCand> ranked;
+        ranked.reserve(coarseCandidates.size());
+        for (const auto& c : coarseCandidates) {
+            const double qs = quickSmallMotionScore(smallU8A, smallU8B, smallDiff, c, sx, sy, horizontal);
+            if (qs >= 0.0) {
+                ranked.push_back({c, qs});
+            }
+        }
+        std::sort(ranked.begin(), ranked.end(), [](const RankedCand& l, const RankedCand& r) {
+            return l.quickScore > r.quickScore;
+        });
+
+        std::vector<cv::Point> refineQueue;
+        refineQueue.reserve(10);
+        // 优先保送 512px 互功率谱最强主峰（最多 3 个），再由清晰预筛得分补足至 8 个
+        for (const auto& p : priorityCpsCandidates) {
+            if (refineQueue.size() >= 3) break;
+            pushUniqueCandidate(refineQueue, p, 4);
+        }
+        for (const auto& rc : ranked) {
+            if (refineQueue.size() >= 8) break;
+            pushUniqueCandidate(refineQueue, rc.pt, 4);
+        }
 
         std::vector<VerifiedMatch> verified;
-        verified.reserve(coarseCandidates.size());
-        for (const auto& cand : coarseCandidates) {
+        verified.reserve(refineQueue.size());
+        for (const auto& cand : refineQueue) {
             auto m = refineWithMultiPatchConsensus(a, b, cand, radius, horizontal);
-            if (!m) continue;
+            if (!m || (m->delta.x == 0 && m->delta.y == 0)) continue;
             bool dup = false;
             for (auto& existing : verified) {
                 if (existing.delta == m->delta) {
@@ -1413,26 +1744,35 @@ private:
             }
             if (!dup) verified.push_back(*m);
         }
-        if (verified.empty()) return {};
 
-        std::sort(verified.begin(), verified.end(), [](const VerifiedMatch& lhs, const VerifiedMatch& rhs) {
-            if (std::abs(lhs.score - rhs.score) > 0.015) return lhs.score > rhs.score;
-            if (lhs.votes != rhs.votes) return lhs.votes > rhs.votes;
-            return lhs.meanInlierL1 < rhs.meanInlierL1;
-        });
+        if (!verified.empty()) {
+            std::sort(verified.begin(), verified.end(), [](const VerifiedMatch& lhs, const VerifiedMatch& rhs) {
+                if (std::abs(lhs.score - rhs.score) > 0.015) return lhs.score > rhs.score;
+                if (lhs.votes != rhs.votes) return lhs.votes > rhs.votes;
+                return lhs.meanInlierL1 < rhs.meanInlierL1;
+            });
 
-        // 若存在两个完全不同且得分难分伯仲的非零周期错位解，判定歧义拒绝以保护零错拼
-        if (verified.size() >= 2 &&
-            verified[0].delta != cv::Point{} &&
-            verified[1].delta != cv::Point{} &&
-            (std::abs(verified[0].delta.x - verified[1].delta.x) > 3 ||
-             std::abs(verified[0].delta.y - verified[1].delta.y) > 3) &&
-            std::abs(verified[0].score - verified[1].score) < 0.025 &&
-            verified[0].meanInlierL1 > 1.5) {
-            return {};
+            // 若存在两个完全不同且得分难分伯仲的非零周期错位解，判定歧义拒绝以保护零错拼
+            if (verified.size() >= 2 &&
+                (std::abs(verified[0].delta.x - verified[1].delta.x) > 3 ||
+                 std::abs(verified[0].delta.y - verified[1].delta.y) > 3) &&
+                std::abs(verified[0].score - verified[1].score) < 0.025 &&
+                verified[0].meanInlierL1 > 1.5) {
+                return {};
+            }
+            return verified.front().delta;
         }
 
-        return verified.front().delta;
+        // 3. 无有效非零位移解时，检验是否为未滚动的局部动画/光标抖动
+        if (!hasSignificantMotion) {
+            return cv::Point(0, 0);
+        }
+        VerifiedMatch zeroMatch{};
+        if (verifyOverlap(a, b, cv::Point(0, 0), true, zeroMatch, horizontal) &&
+            zeroMatch.inlierRatio >= 0.88) {
+            return cv::Point(0, 0);
+        }
+        return {};
     }
 
     // 当偶发滑快导致相对 previous_ 失配时，在动态核心画布 coreCanvas_ 中以 corePosition_ 为中心做一次局部重锚

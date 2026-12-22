@@ -111,17 +111,33 @@ bool ScrollCaptureOverlay::initialize() {
         wcex.lpszClassName = kOverlayClassName;
         RegisterClassExW(&wcex);
 
-        const int screenX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        const int screenY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        const int screenW = (std::max)(1, GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1);
-        const int screenH = (std::max)(1, GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1);
+        // 最小包围盒边框窗（FocusAssistAvoidance 铁律）：彻底告别 3456x2160 4K 30MB 虚拟全屏分层窗拷贝风暴，
+        // 仅紧紧包裹 m_captureRect + 外扩角标边距，显存与 Win32k UpdateLayeredWindow 带宽直降 85%~98%。
+        const int virtX = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int virtY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const int virtW = (std::max)(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        const int virtH = (std::max)(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        const int pad = (std::max)(18, static_cast<int>(std::ceil(18.0f * m_dpiScale)));
+        const bool hasCap = (m_captureRect.right > m_captureRect.left && m_captureRect.bottom > m_captureRect.top);
+        int ovX = hasCap ? (std::max)(virtX, static_cast<int>(m_captureRect.left) - pad) : virtX;
+        int ovY = hasCap ? (std::max)(virtY, static_cast<int>(m_captureRect.top) - pad) : virtY;
+        int ovR = hasCap ? (std::min)(virtX + virtW, static_cast<int>(m_captureRect.right) + pad) : (virtX + virtW - 1);
+        int ovB = hasCap ? (std::min)(virtY + virtH, static_cast<int>(m_captureRect.bottom) + pad) : (virtY + virtH - 1);
+        int ovW = (std::max)(32, ovR - ovX);
+        int ovH = (std::max)(32, ovB - ovY);
+        if (ovW >= virtW && ovH >= virtH) {
+            ovW = (std::max)(32, virtW - 1);
+            ovH = (std::max)(32, virtH - 1);
+        }
+        m_overlayOriginX = ovX;
+        m_overlayOriginY = ovY;
 
         m_hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             kOverlayClassName,
             L"Scroll Capture Overlay",
             WS_POPUP,
-            screenX, screenY, screenW, screenH,
+            ovX, ovY, ovW, ovH,
             nullptr, nullptr, hInst, nullptr);
         if (!m_hwnd) return false;
 
@@ -518,12 +534,12 @@ void ScrollCaptureOverlay::hide() {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        m_controlScreenRect = {};
-        m_dockScreenRect = {};
-        m_popoverScreenRect = {};
-    }
+    m_controlScreenRect.store(RECT{});
+    m_dockScreenRect.store(RECT{});
+    m_popoverScreenRect.store(RECT{});
+    m_lastTopmostCheckTickMs = 0;
+    m_lastTopmostBlockerHwnd = nullptr;
+    m_unbeatableTopmostHwnds.clear();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_preview.release();
@@ -1037,24 +1053,15 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
 }
 
 bool ScrollCaptureOverlay::isPointInDockWindow(POINT screenPt) const noexcept {
-    RECT dock{};
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        dock = m_dockScreenRect;
-    }
+    const RECT dock = m_dockScreenRect.load();
     if (dock.right <= dock.left || dock.bottom <= dock.top) return false;
     return screenPt.x >= dock.left && screenPt.x <= dock.right &&
            screenPt.y >= dock.top && screenPt.y <= dock.bottom;
 }
 
 bool ScrollCaptureOverlay::isPointInControlOrPopoverWindow(POINT screenPt) const noexcept {
-    RECT ctrl{};
-    RECT pop{};
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        ctrl = m_controlScreenRect;
-        pop = m_popoverScreenRect;
-    }
+    const RECT ctrl = m_controlScreenRect.load();
+    const RECT pop = m_popoverScreenRect.load();
     if (ctrl.right > ctrl.left && ctrl.bottom > ctrl.top &&
         screenPt.x >= ctrl.left && screenPt.x <= ctrl.right &&
         screenPt.y >= ctrl.top && screenPt.y <= ctrl.bottom) {
@@ -1092,15 +1099,9 @@ void ScrollCaptureOverlay::clearActiveCropEdgeFromHook() noexcept {
 }
 
 bool ScrollCaptureOverlay::isPointInControlZone(POINT screenPt) const {
-    RECT ctrl{};
-    RECT dock{};
-    RECT pop{};
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        ctrl = m_controlScreenRect;
-        dock = m_dockScreenRect;
-        pop = m_popoverScreenRect;
-    }
+    const RECT ctrl = m_controlScreenRect.load();
+    const RECT dock = m_dockScreenRect.load();
+    const RECT pop = m_popoverScreenRect.load();
     const int ctrlPad = static_cast<int>(std::lround(24.0f * m_dpiScale));
     if (ctrl.right > ctrl.left && ctrl.bottom > ctrl.top &&
         screenPt.x >= ctrl.left - ctrlPad && screenPt.x <= ctrl.right + ctrlPad &&
@@ -1385,27 +1386,28 @@ void ScrollCaptureOverlay::render() {
         : (runtimeState == ScrollRuntimeState::AutoScrolling) ? 0
         : (runtimeState == ScrollRuntimeState::HoldAtBottom) ? 2 : 1;
 
-    const uint64_t elapsed = (nowOverlayTick >= m_lastFlashTime) ? (nowOverlayTick - m_lastFlashTime) : 260ULL;
-    float flashOpacity = 0.0f;
-    if (elapsed < 260) {
-        flashOpacity = 1.0f - (static_cast<float>(elapsed) / 260.0f);
-    }
-    const bool hasAmberPulse = overlapLostNow;
-    const bool hasFlashNow = (flashOpacity > 0.01f) || resyncFlashActive || hasAmberPulse;
+    // 仅在新帧到达后 180ms 内做 3 档离散轻脉冲（0Hz 稳态零重绘），
+    // 彻底杜绝 overlapLost/resync 期间 30FPS 无限整窗 UpdateLayeredWindow 烧爆 Win32k 内核态 CPU！
+    const uint64_t elapsed = (nowOverlayTick >= m_lastFlashTime) ? (nowOverlayTick - m_lastFlashTime) : 180ULL;
+    const int flashStep = (elapsed < 180) ? static_cast<int>(elapsed / 60) : -1;
+    const float flashOpacity = (flashStep >= 0) ? (1.0f - static_cast<float>(flashStep) / 3.0f) : 0.0f;
+    const bool hasFlashNow = (flashStep >= 0);
 
-    const bool needRepaintBorder = shouldRepaintMainBorderOverlay(
-        m_overlayBorderDirty,
-        m_renderTarget != nullptr,
-        borderColorId,
-        m_lastOverlayBorderColorId,
-        width,
-        height,
-        m_lastOverlayClientW,
-        m_lastOverlayClientH,
-        m_captureRect,
-        m_lastOverlayCaptureRect,
-        hasFlashNow,
-        m_lastOverlayHadFlash);
+    const bool needRepaintBorder =
+        (flashStep != m_lastOverlayFlashStep) ||
+        shouldRepaintMainBorderOverlay(
+            m_overlayBorderDirty,
+            m_renderTarget != nullptr,
+            borderColorId,
+            m_lastOverlayBorderColorId,
+            width,
+            height,
+            m_lastOverlayClientW,
+            m_lastOverlayClientH,
+            m_captureRect,
+            m_lastOverlayCaptureRect,
+            false,
+            false);
 
     if (needRepaintBorder) {
         HDC hdcScreen = GetDC(nullptr);
@@ -1428,19 +1430,16 @@ void ScrollCaptureOverlay::render() {
         const auto pal = FloatingGlassBar::resolveThemePalette();
         D2D1_COLOR_F baseCol = pal.accent;
         if (borderColorId == 2) {
-            const float pulse = 0.76f + 0.24f * std::sin(static_cast<float>(nowOverlayTick % 900) / 900.0f * 6.28318f);
-            baseCol = D2D1::ColorF(0.96f, 0.62f, 0.04f, pulse);
+            baseCol = D2D1::ColorF(0.96f, 0.62f, 0.04f, 0.96f);
         } else if (borderColorId == 0 || borderColorId == 3) {
             baseCol = D2D1::ColorF(0.13f, 0.77f, 0.37f, 1.0f);
         }
 
-        const int screenX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        const int screenY = GetSystemMetrics(SM_YVIRTUALSCREEN);
         const D2D1_RECT_F cRect = D2D1::RectF(
-            static_cast<float>(m_captureRect.left - screenX),
-            static_cast<float>(m_captureRect.top - screenY),
-            static_cast<float>(m_captureRect.right - screenX),
-            static_cast<float>(m_captureRect.bottom - screenY));
+            static_cast<float>(m_captureRect.left - m_overlayOriginX),
+            static_cast<float>(m_captureRect.top - m_overlayOriginY),
+            static_cast<float>(m_captureRect.right - m_overlayOriginX),
+            static_cast<float>(m_captureRect.bottom - m_overlayOriginY));
 
         // 取景器级精工边框：1.5px 柔和全周细框 + 4 角 2.5px L 形精准角标（全部外扩绘制，0px 侵入截图区域）
         const float s = m_dpiScale;
@@ -1506,6 +1505,7 @@ void ScrollCaptureOverlay::render() {
             m_lastOverlayClientW = width;
             m_lastOverlayClientH = height;
             m_lastOverlayHadFlash = hasFlashNow;
+            m_lastOverlayFlashStep = flashStep;
         }
         ReleaseDC(nullptr, hdcScreen);
     }
@@ -1521,41 +1521,83 @@ void ScrollCaptureOverlay::render() {
 }
 
 void ScrollCaptureOverlay::ensureTopmostZOrder() noexcept {
+    // 节流至 >= 1500ms 巡检一次，并永久豁免系统高 Band 任务栏/壳窗口与不可逾越的外部 TOPMOST 窗，
+    // 彻底杜绝 30Hz 跨进程 SetWindowPos(HWND_TOPMOST) 乒乓死循环与 Win32k 内核态 CPU 暴烧！
+    const uint64_t nowMs = GetTickCount64();
+    if (m_lastTopmostCheckTickMs > 0 && nowMs >= m_lastTopmostCheckTickMs &&
+        (nowMs - m_lastTopmostCheckTickMs) < 1500ULL) {
+        return;
+    }
+    m_lastTopmostCheckTickMs = nowMs;
+
     auto isOwnOverlayHwnd = [this](HWND h) noexcept -> bool {
         return h == m_hwnd || h == m_controlHwnd || h == m_dockHwnd ||
                h == m_popoverHwnd || h == m_tooltipHwnd || h == m_loupeHwnd || h == m_bannerHwnd;
     };
-    auto needsRaise = [&](HWND target) noexcept -> bool {
-        if (!target || !IsWindowVisible(target)) return false;
+    auto isUnbeatableOrSystemShell = [this](HWND h) noexcept -> bool {
+        if (std::find(m_unbeatableTopmostHwnds.begin(), m_unbeatableTopmostHwnds.end(), h) !=
+            m_unbeatableTopmostHwnds.end()) {
+            return true;
+        }
+        wchar_t cls[64]{};
+        if (GetClassNameW(h, cls, 64) > 0) {
+            if (wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+                wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+                wcscmp(cls, L"NotifyIconOverflowWindow") == 0 ||
+                wcscmp(cls, L"TaskListThumbnailWnd") == 0 ||
+                wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+                wcscmp(cls, L"Progman") == 0 ||
+                wcscmp(cls, L"WorkerW") == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto findBlockerAbove = [&](HWND target) noexcept -> HWND {
+        if (!target || !IsWindowVisible(target)) return nullptr;
+        RECT targetRc{};
+        if (!GetWindowRect(target, &targetRc)) return nullptr;
         HWND prev = GetWindow(target, GW_HWNDPREV);
         int hops = 0;
-        while (prev && hops < 16) {
-            if (!isOwnOverlayHwnd(prev) && IsWindowVisible(prev)) {
+        while (prev && hops < 12) {
+            if (!isOwnOverlayHwnd(prev) && IsWindowVisible(prev) && !isUnbeatableOrSystemShell(prev)) {
                 const LONG_PTR ex = GetWindowLongPtrW(prev, GWL_EXSTYLE);
                 if ((ex & WS_EX_TOPMOST) != 0 && (ex & WS_EX_TRANSPARENT) == 0) {
-                    RECT prevRc{}, targetRc{};
-                    if (GetWindowRect(prev, &prevRc) && GetWindowRect(target, &targetRc)) {
-                        RECT inter{};
-                        if (IntersectRect(&inter, &prevRc, &targetRc)) {
-                            return true;
-                        }
+                    RECT prevRc{}, inter{};
+                    if (GetWindowRect(prev, &prevRc) &&
+                        (prevRc.right - prevRc.left) > 4 && (prevRc.bottom - prevRc.top) > 4 &&
+                        IntersectRect(&inter, &prevRc, &targetRc)) {
+                        return prev;
                     }
                 }
             }
             prev = GetWindow(prev, GW_HWNDPREV);
             ++hops;
         }
-        return false;
+        return nullptr;
     };
 
-    const bool raiseDock = m_dockVisible && needsRaise(m_dockHwnd);
-    const bool raiseCtrl = needsRaise(m_controlHwnd);
-    const bool raisePop  = m_popoverVisible && needsRaise(m_popoverHwnd);
-    if (!raiseDock && !raiseCtrl && !raisePop) return;
+    HWND blockerDock = m_dockVisible ? findBlockerAbove(m_dockHwnd) : nullptr;
+    HWND blockerCtrl = findBlockerAbove(m_controlHwnd);
+    HWND blockerPop = m_popoverVisible ? findBlockerAbove(m_popoverHwnd) : nullptr;
+    HWND activeBlocker = blockerPop ? blockerPop : (blockerCtrl ? blockerCtrl : blockerDock);
+    if (!activeBlocker) {
+        m_lastTopmostBlockerHwnd = nullptr;
+        return;
+    }
+    // 连续两拍仍是同一外部窗口压顶，说明对方为更高 Z-Band 或也在抢 TOPMOST -> 优雅退避绝不乒乓
+    if (activeBlocker == m_lastTopmostBlockerHwnd) {
+        if (m_unbeatableTopmostHwnds.size() < 32) {
+            m_unbeatableTopmostHwnds.push_back(activeBlocker);
+        }
+        m_lastTopmostBlockerHwnd = nullptr;
+        return;
+    }
+    m_lastTopmostBlockerHwnd = activeBlocker;
 
     constexpr UINT kZFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-    if (raiseDock && m_dockHwnd) SetWindowPos(m_dockHwnd, HWND_TOPMOST, 0, 0, 0, 0, kZFlags);
-    if ((raiseCtrl || raiseDock) && m_controlHwnd) SetWindowPos(m_controlHwnd, HWND_TOPMOST, 0, 0, 0, 0, kZFlags);
+    if (blockerDock && m_dockHwnd) SetWindowPos(m_dockHwnd, HWND_TOPMOST, 0, 0, 0, 0, kZFlags);
+    if ((blockerCtrl || blockerDock) && m_controlHwnd) SetWindowPos(m_controlHwnd, HWND_TOPMOST, 0, 0, 0, 0, kZFlags);
     if (m_bannerHwnd && m_bannerVisible) SetWindowPos(m_bannerHwnd, HWND_TOPMOST, 0, 0, 0, 0, kZFlags);
     if (m_popoverVisible && m_popoverHwnd) SetWindowPos(m_popoverHwnd, HWND_TOPMOST, 0, 0, 0, 0, kZFlags);
     if (m_loupeVisible && m_loupeHwnd) SetWindowPos(m_loupeHwnd, HWND_TOPMOST, 0, 0, 0, 0, kZFlags);

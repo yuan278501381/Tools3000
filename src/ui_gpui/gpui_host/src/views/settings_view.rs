@@ -2007,38 +2007,39 @@ impl SettingsAppView {
         String::new()
     }
 
-    /// 依据当前激活页与模态窗按需懒创建本页输入实体，并自动回收非当前页的空闲输入实体与订阅
-    fn ensure_inputs_for_active_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 纯函数 SSOT：按页面/视图模式/模态状态计算必须保活的懒加载输入槽位集合
+    pub(super) fn required_lazy_inputs_for_context(
+        page: &str,
+        is_simple: bool,
+        open_excl: bool,
+        hotkey_exclusions_open: bool,
+        feedback_modal_open: bool,
+    ) -> Vec<LazyInputSlot> {
         let mut needed: Vec<LazyInputSlot> = Vec::with_capacity(14);
-        match self.active_page.as_str() {
+        match page {
             "general" => {
-                let is_simple = matches!(self.view_mode, SettingsViewMode::Simple);
-                let open_backup = !is_simple
-                    || self.ui_flags.get("gen_simple_open_backup").copied().unwrap_or(false);
-                let open_excl = !is_simple
-                    || self.ui_flags.get("gen_simple_open_excl").copied().unwrap_or(false);
-                if open_backup {
-                    needed.extend_from_slice(&[
-                        LazyInputSlot::BackupFolder,
-                        LazyInputSlot::BackupWebdavUrl,
-                        LazyInputSlot::BackupWebdavUser,
-                        LazyInputSlot::BackupWebdavPass,
-                        LazyInputSlot::BackupS3Endpoint,
-                        LazyInputSlot::BackupS3Region,
-                        LazyInputSlot::BackupS3Bucket,
-                        LazyInputSlot::BackupS3Prefix,
-                        LazyInputSlot::BackupS3Ak,
-                        LazyInputSlot::BackupS3Sk,
-                        LazyInputSlot::BackupPassphrase,
-                        LazyInputSlot::BackupRestorePass,
-                    ]);
-                }
-                if open_excl {
+                if !is_simple || open_excl {
                     needed.push(LazyInputSlot::GlobalExcl);
                 }
             }
+            "backup" => {
+                needed.extend_from_slice(&[
+                    LazyInputSlot::BackupFolder,
+                    LazyInputSlot::BackupWebdavUrl,
+                    LazyInputSlot::BackupWebdavUser,
+                    LazyInputSlot::BackupWebdavPass,
+                    LazyInputSlot::BackupS3Endpoint,
+                    LazyInputSlot::BackupS3Region,
+                    LazyInputSlot::BackupS3Bucket,
+                    LazyInputSlot::BackupS3Prefix,
+                    LazyInputSlot::BackupS3Ak,
+                    LazyInputSlot::BackupS3Sk,
+                    LazyInputSlot::BackupPassphrase,
+                    LazyInputSlot::BackupRestorePass,
+                ]);
+            }
             "hotkeys" => {
-                if self.hotkey_exclusions_open {
+                if hotkey_exclusions_open {
                     needed.push(LazyInputSlot::GlobalExcl);
                 }
             }
@@ -2049,18 +2050,10 @@ impl SettingsAppView {
                     LazyInputSlot::WfSampleText,
                 ]);
             }
-            "todo" => {
-                needed.push(LazyInputSlot::TodoQuickAdd);
-            }
-            "capture" => {
-                needed.push(LazyInputSlot::PinGroupName);
-            }
-            "history" => {
-                needed.push(LazyInputSlot::HistorySearch);
-            }
-            "hotcorner" => {
-                needed.push(LazyInputSlot::HotcornerKeystroke);
-            }
+            "todo" => { needed.push(LazyInputSlot::TodoQuickAdd); }
+            "capture" => { needed.push(LazyInputSlot::PinGroupName); }
+            "history" => { needed.push(LazyInputSlot::HistorySearch); }
+            "hotcorner" => { needed.push(LazyInputSlot::HotcornerKeystroke); }
             "text_expander" => {
                 needed.extend_from_slice(&[
                     LazyInputSlot::TeSearch,
@@ -2068,9 +2061,7 @@ impl SettingsAppView {
                     LazyInputSlot::TeLabel,
                 ]);
             }
-            "window_manager" => {
-                needed.push(LazyInputSlot::WorkspaceName);
-            }
+            "window_manager" => { needed.push(LazyInputSlot::WorkspaceName); }
             "keyboard_remapper" => {
                 needed.extend_from_slice(&[
                     LazyInputSlot::RmFromKey,
@@ -2078,26 +2069,36 @@ impl SettingsAppView {
                     LazyInputSlot::RmExcl,
                 ]);
             }
-            "search" => {
-                needed.push(LazyInputSlot::SearchExcl);
-            }
+            "search" => { needed.push(LazyInputSlot::SearchExcl); }
             "dialog_enhancer" => {
                 needed.extend_from_slice(&[
                     LazyInputSlot::DlgFavPath,
                     LazyInputSlot::DlgBlacklist,
                 ]);
             }
-            "remote_boost" => {
-                needed.push(LazyInputSlot::RemoteProc);
-            }
+            "remote_boost" => { needed.push(LazyInputSlot::RemoteProc); }
             _ => {}
         }
-        if matches!(self.active_modal, Some(ActiveModal::Feedback)) {
+        if feedback_modal_open {
             needed.extend_from_slice(&[
                 LazyInputSlot::FeedbackTitle,
                 LazyInputSlot::FeedbackContact,
             ]);
         }
+        needed
+    }
+
+    /// 依据当前激活页与模态窗按需懒创建本页输入实体，并自动回收非当前页的空闲输入实体与订阅
+    fn ensure_inputs_for_active_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_simple = matches!(self.view_mode, SettingsViewMode::Simple);
+        let open_excl = self.ui_flags.get("gen_simple_open_excl").copied().unwrap_or(false);
+        let needed = Self::required_lazy_inputs_for_context(
+            self.active_page.as_str(),
+            is_simple,
+            open_excl,
+            self.hotkey_exclusions_open,
+            matches!(self.active_modal, Some(ActiveModal::Feedback)),
+        );
 
         // 先淘汰不再属于当前页/弹窗的懒输入实体及其事件订阅
         self.lazy_inputs.retain(|slot, _| needed.contains(slot));

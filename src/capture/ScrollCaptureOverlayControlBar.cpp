@@ -578,12 +578,8 @@ void ScrollCaptureOverlay::updateControlPlacement(const RECT* thumbScreenRect) {
         }
     }
 
-    RECT current{};
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        current = m_controlScreenRect;
-        m_controlScreenRect = chosen;
-    }
+    const RECT current = m_controlScreenRect.load();
+    m_controlScreenRect.store(chosen);
 
     if (current.left != chosen.left || current.top != chosen.top ||
         current.right != chosen.right || current.bottom != chosen.bottom) {
@@ -627,13 +623,11 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
     if (m_finishRequested) {
         dotColor = D2D1::ColorF(0.22f, 0.74f, 0.97f, 1.0f);
     } else if (isScrollTooFast || state == ScrollRuntimeState::HoldAtBottom) {
-        const float pulse = 0.70f + 0.30f * std::sin(static_cast<float>(nowBarTick % 900) / 900.0f * 6.28318f);
-        pulseStep = static_cast<int>(std::lround(pulse * 12.0f));
-        dotColor = D2D1::ColorF(0.96f, 0.62f, 0.04f, static_cast<float>(pulseStep) / 12.0f);
+        dotColor = D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f);
     } else if (isAutoScrolling) {
-        const float pulse = 0.65f + 0.35f * std::sin(static_cast<float>(nowBarTick % 1200) / 1200.0f * 6.28318f);
-        pulseStep = static_cast<int>(std::lround(pulse * 12.0f));
-        dotColor = D2D1::ColorF(0.13f, 0.80f, 0.44f, static_cast<float>(pulseStep) / 12.0f);
+        const float pulse = 0.72f + 0.28f * std::sin(static_cast<float>(nowBarTick % 1200) / 1200.0f * 6.28318f);
+        pulseStep = static_cast<int>(std::lround(pulse * 4.0f));
+        dotColor = D2D1::ColorF(0.13f, 0.80f, 0.44f, 0.72f + 0.07f * static_cast<float>(pulseStep));
     }
 
     const SIZE dims = effectiveCroppedOutputDimensions();
@@ -1116,10 +1110,7 @@ void ScrollCaptureOverlay::openPopover(PopoverKind kind, const D2D1_RECT_F& anch
     py = std::clamp(py, static_cast<int>(work.top) + margin,
                     (std::max)(static_cast<int>(work.top) + margin, static_cast<int>(work.bottom) - popH - margin));
 
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        m_popoverScreenRect = RECT{px, py, px + popW, py + popH};
-    }
+    m_popoverScreenRect.store(RECT{px, py, px + popW, py + popH});
 
     SetWindowPos(m_popoverHwnd, HWND_TOPMOST, px, py, popW, popH, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     tools3000::core::WinUtils::applyUniversalRoundedCorners(
@@ -1141,10 +1132,7 @@ void ScrollCaptureOverlay::closePopover() noexcept {
     m_popoverKind = PopoverKind::None;
     m_popoverHoveredIdx = -1;
     m_popoverPressedIdx = -1;
-    {
-        std::lock_guard<std::mutex> lock(m_controlRectMutex);
-        m_popoverScreenRect = {};
-    }
+    m_popoverScreenRect.store(RECT{});
     if (wasOpen) {
         m_controlBarDirty = true;
         renderControlBar(true);
@@ -1656,8 +1644,7 @@ LRESULT CALLBACK ScrollCaptureOverlay::controlWndProc(HWND hwnd, UINT msg, WPARA
                     const int w = curRc.right - curRc.left;
                     const int h = curRc.bottom - curRc.top;
                     SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                    std::lock_guard<std::mutex> lock(self.m_controlRectMutex);
-                    self.m_controlScreenRect = RECT{nx, ny, nx + w, ny + h};
+                    self.m_controlScreenRect.store(RECT{nx, ny, nx + w, ny + h});
                 }
                 return 0;
             }
