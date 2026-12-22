@@ -67,7 +67,7 @@ inline HollowTaperedArrowMesh buildHollowTaperedArrowGeometry(FloatPoint2D tail,
     }
 
     mesh.vertices.fill(tail);
-    const float sw = std::clamp(std::isfinite(strokeWidth) ? strokeWidth : 2.0f, 1.0f, 32.0f);
+    const float sw = std::clamp(std::isfinite(strokeWidth) ? strokeWidth : 2.0f, 1.0f, 128.0f);
     mesh.strokeWidth = sw;
 
     const float dx = tip.x - tail.x;
@@ -120,6 +120,16 @@ inline HollowTaperedArrowMesh buildHollowTaperedArrowGeometry(FloatPoint2D tail,
     mesh.neckHalfWidth = neckHalfW;
     mesh.valid = true;
     return mesh;
+}
+
+/// 锥形尖尾闭合轮廓箭头统一别名（空心锥形 HollowTapered 与实心锥形 SolidTapered 共享 6 顶点 SSOT 轮廓）
+using TaperedArrowMesh = HollowTaperedArrowMesh;
+
+/// 构造「实心渐变锥形尖尾箭头 (SolidTapered)」精确 6 顶点闭合轮廓（直接复用 buildHollowTaperedArrowGeometry SSOT）
+inline TaperedArrowMesh buildSolidTaperedArrowGeometry(FloatPoint2D tail,
+                                                       FloatPoint2D tip,
+                                                       float strokeWidth) noexcept {
+    return buildHollowTaperedArrowGeometry(tail, tip, strokeWidth);
 }
 
 /// 评估点 pt 到 6 顶点闭合轮廓各边的最小距离，并判定 pt 是否位于闭合多边形包络内部

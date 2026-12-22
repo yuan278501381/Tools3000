@@ -4,6 +4,8 @@
 
 #include "core/utils/WinUtils.h"
 #include "core/utils/WinUtilsInternal.h"
+#include "core/utils/LnkBinaryParser.h"
+#include "core/utils/WinUtilsShellWorkers.h"
 #include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -13,22 +15,25 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
-#include <shldisp.h>
 #include <shlwapi.h>
-#include <exdisp.h>
 #include <gdiplus.h>
 #include <wrl/client.h>
 #include <propsys.h>
 #include <propkey.h>
 #include <propvarutil.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <cwctype>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -609,55 +614,8 @@ std::string WinUtils::getFileTypeIconBase64(const std::wstring& extension,
                         }
                     }
 
-                    // 通过进程级单例 GDI+ 导出为 32 位透明 PNG（避免多线程并发 GdiplusStartup/Shutdown 互踩）
-                    if (ensureGdiplusStarted()) {
-                        Gdiplus::Bitmap gdiBmp(width, height, width * 4, PixelFormat32bppARGB, static_cast<BYTE*>(pBits));
-                        if (gdiBmp.GetLastStatus() == Gdiplus::Ok) {
-                            CLSID pngClsid{};
-                            UINT num = 0, size = 0;
-                            Gdiplus::GetImageEncodersSize(&num, &size);
-                            if (size > 0) {
-                                auto pCodecsBuf = std::make_unique<uint8_t[]>(size);
-                                auto* pCodecs = reinterpret_cast<Gdiplus::ImageCodecInfo*>(pCodecsBuf.get());
-                                if (Gdiplus::GetImageEncoders(num, size, pCodecs) == Gdiplus::Ok) {
-                                    for (UINT j = 0; j < num; ++j) {
-                                        if (wcscmp(pCodecs[j].MimeType, L"image/png") == 0) {
-                                            pngClsid = pCodecs[j].Clsid;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (pngClsid != CLSID{}) {
-                                IStream* pStream = nullptr;
-                                if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &pStream)) && pStream) {
-                                    if (gdiBmp.Save(pStream, &pngClsid, nullptr) == Gdiplus::Ok) {
-                                        STATSTG statstg{};
-                                        HGLOBAL hMem = nullptr;
-                                        if (SUCCEEDED(pStream->Stat(&statstg, STATFLAG_NONAME)) &&
-                                            statstg.cbSize.QuadPart > 0 &&
-                                            SUCCEEDED(GetHGlobalFromStream(pStream, &hMem)) && hMem) {
-                                            const SIZE_T allocSize = GlobalSize(hMem);
-                                            const SIZE_T streamBytes = static_cast<SIZE_T>(
-                                                std::min<ULONGLONG>(statstg.cbSize.QuadPart, allocSize));
-                                            const void* pData = GlobalLock(hMem);
-                                            if (pData && streamBytes > 0) {
-                                                std::vector<uint8_t> buffer(
-                                                    static_cast<const uint8_t*>(pData),
-                                                    static_cast<const uint8_t*>(pData) + streamBytes);
-                                                GlobalUnlock(hMem);
-                                                base64 = "data:image/png;base64," + base64Encode(buffer);
-                                            } else if (pData) {
-                                                GlobalUnlock(hMem);
-                                            }
-                                        }
-                                    }
-                                    pStream->Release();
-                                }
-                            }
-                        }
-                    }
+                    // 通过进程级单例 GDI+ 导出为 32 位透明 PNG（复用统一无锁编码器）
+                    base64 = encodeBgraBufferToPngDataUri(static_cast<const BYTE*>(pBits), width, height);
 
                     SelectObject(hdcMem, hOldBmp);
                     DeleteObject(hDIB);
@@ -905,46 +863,161 @@ HWND findExternalLaunchTargetWindow(const std::unordered_set<HWND>& preExisting,
     return nullptr;
 }
 
-void spawnForegroundHandOffWatchdog(std::unordered_set<HWND> preExisting,
-                                    std::wstring assocExeLower,
-                                    std::wstring titleHintLower,
-                                    bool expectCabinetFolder) {
-    std::thread([preExisting = std::move(preExisting),
-                 assocExeLower = std::move(assocExeLower),
-                 titleHintLower = std::move(titleHintLower),
-                 expectCabinetFolder]() {
-        const DWORD selfPid = GetCurrentProcessId();
-        constexpr DWORD kStepMs = 25;
-        constexpr DWORD kMaxWatchMs = 650;
+constexpr DWORD kForegroundWatchStepMs = 25u;
+constexpr DWORD kForegroundWatchMaxMs = 650u;
+constexpr DWORD kForegroundWatchAllowExistingAfterMs = 75u;
 
-        for (DWORD elapsed = 0; elapsed <= kMaxWatchMs; elapsed += kStepMs) {
-            const HWND fg = GetForegroundWindow();
-            if (fg && IsWindow(fg) && !WinUtils::isDesktopWindow(fg) && !WinUtils::isTaskbarWindow(fg)) {
-                DWORD fgPid = 0;
-                GetWindowThreadProcessId(fg, &fgPid);
-                if (fgPid != 0 && fgPid != selfPid) {
-                    // 外部目标窗口已自然获得前台焦点，守护任务零干扰结束
-                    return;
-                }
-            }
+using shell_launch_detail::BoundedShellWorker;
+using shell_launch_detail::kArkeSelectMaxAttempts;
+using shell_launch_detail::kArkeSelectPollSleepMs;
+using shell_launch_detail::kArkeSelectRetrySleepMs;
+using shell_launch_detail::kArkeSelectWaitDeadlineMs;
+using shell_launch_detail::kBoundedShellQueueMaxDepth;
+using shell_launch_detail::kUiShellWaitBudgetMs;
+using shell_launch_detail::kWorkerShellWaitBudgetMs;
+using shell_launch_detail::kWorkerShutdownWaitMs;
+using shell_launch_detail::resolveSystemExplorerExePath;
+using shell_launch_detail::tryCreateProcessDirect;
+using shell_launch_detail::tryCreateProcessUnelevatedViaShellToken;
 
-            // 前 75ms 优先捕获新创建的顶层窗口；75ms 后同步放开对已运行单实例窗口（如 Win11 多标签记事本、
-            // VS Code、WPS、浏览器、已打开的资源管理器）的匹配拉起，彻底消除任务栏橙色闪烁！
-            const bool allowExisting = (elapsed >= 75);
-            const HWND candidate = findExternalLaunchTargetWindow(
-                preExisting, assocExeLower, titleHintLower, expectCabinetFolder, allowExisting);
-            if (candidate && IsWindow(candidate)) {
-                (void)WinUtils::activateWindowForeground(candidate);
-                const HWND fgAfter = GetForegroundWindow();
-                DWORD afterPid = 0;
-                if (fgAfter) GetWindowThreadProcessId(fgAfter, &afterPid);
-                if (afterPid != 0 && afterPid != selfPid) {
-                    return;
-                }
-            }
-            Sleep(kStepMs);
+/// 受控单通道前景交接守护器（纯 Win32 HWND 轮询、零 COM、零 detach；新启动自动覆盖抢占旧轮询）
+class ForegroundHandoffWorker {
+public:
+    static ForegroundHandoffWorker& instance() {
+        static ForegroundHandoffWorker s_worker;
+        return s_worker;
+    }
+
+    void schedule(std::unordered_set<HWND> preExisting,
+                  std::wstring assocExeLower,
+                  std::wstring titleHintLower,
+                  bool expectCabinetFolder) {
+        std::lock_guard<std::mutex> lock(m_state->mutex);
+        if (m_state->stopping) return;
+        ensureStartedLocked();
+        if (!m_thread) return;
+
+        ++m_state->generation;
+        m_state->hasJob = true;
+        m_state->preExisting = std::move(preExisting);
+        m_state->assocExeLower = std::move(assocExeLower);
+        m_state->titleHintLower = std::move(titleHintLower);
+        m_state->expectCabinetFolder = expectCabinetFolder;
+        m_state->cv.notify_one();
+    }
+
+    ~ForegroundHandoffWorker() {
+        HANDLE threadToClose = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            m_state->stopping = true;
+            threadToClose = m_thread;
+            m_thread = nullptr;
         }
-    }).detach();
+        m_state->cv.notify_all();
+        if (threadToClose) {
+            WaitForSingleObject(threadToClose, kWorkerShutdownWaitMs);
+            CloseHandle(threadToClose);
+        }
+    }
+
+private:
+    struct State {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool stopping = false;
+        bool hasJob = false;
+        uint64_t generation = 0;
+        std::unordered_set<HWND> preExisting;
+        std::wstring assocExeLower;
+        std::wstring titleHintLower;
+        bool expectCabinetFolder = false;
+    };
+
+    ForegroundHandoffWorker() : m_state(std::make_shared<State>()) {}
+    ForegroundHandoffWorker(const ForegroundHandoffWorker&) = delete;
+    ForegroundHandoffWorker& operator=(const ForegroundHandoffWorker&) = delete;
+
+    void ensureStartedLocked() {
+        if (m_thread) return;
+        auto* ctx = new std::shared_ptr<State>(m_state);
+        m_thread = CreateThread(nullptr, 0, &ForegroundHandoffWorker::threadProc, ctx, 0, nullptr);
+        if (!m_thread) delete ctx;
+    }
+
+    static DWORD WINAPI threadProc(LPVOID param) {
+        std::unique_ptr<std::shared_ptr<State>> stateHolder(
+            static_cast<std::shared_ptr<State>*>(param));
+        auto state = *stateHolder;
+        stateHolder.reset();
+
+        const DWORD selfPid = GetCurrentProcessId();
+        for (;;) {
+            uint64_t jobGen = 0;
+            std::unordered_set<HWND> preExisting;
+            std::wstring assocExeLower;
+            std::wstring titleHintLower;
+            bool expectCabinetFolder = false;
+
+            {
+                std::unique_lock<std::mutex> lock(state->mutex);
+                state->cv.wait(lock, [&state]() { return state->stopping || state->hasJob; });
+                if (state->stopping) return 0;
+                state->hasJob = false;
+                jobGen = state->generation;
+                preExisting = std::move(state->preExisting);
+                assocExeLower = std::move(state->assocExeLower);
+                titleHintLower = std::move(state->titleHintLower);
+                expectCabinetFolder = state->expectCabinetFolder;
+            }
+
+            for (DWORD elapsed = 0; elapsed <= kForegroundWatchMaxMs; elapsed += kForegroundWatchStepMs) {
+                {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    if (state->stopping) return 0;
+                    if (state->generation != jobGen) break;
+                }
+
+                const HWND fg = GetForegroundWindow();
+                if (fg && IsWindow(fg) && !WinUtils::isDesktopWindow(fg) && !WinUtils::isTaskbarWindow(fg)) {
+                    DWORD fgPid = 0;
+                    GetWindowThreadProcessId(fg, &fgPid);
+                    if (fgPid != 0 && fgPid != selfPid) break;
+                }
+
+                const bool allowExisting = (elapsed >= kForegroundWatchAllowExistingAfterMs);
+                const HWND candidate = findExternalLaunchTargetWindow(
+                    preExisting, assocExeLower, titleHintLower, expectCabinetFolder, allowExisting);
+                if (candidate && IsWindow(candidate)) {
+                    (void)WinUtils::activateWindowForeground(candidate);
+                    const HWND fgAfter = GetForegroundWindow();
+                    DWORD afterPid = 0;
+                    if (fgAfter) GetWindowThreadProcessId(fgAfter, &afterPid);
+                    if (afterPid != 0 && afterPid != selfPid) break;
+                }
+
+                std::unique_lock<std::mutex> lock(state->mutex);
+                state->cv.wait_for(
+                    lock,
+                    std::chrono::milliseconds(kForegroundWatchStepMs),
+                    [&state, jobGen]() { return state->stopping || state->generation != jobGen; });
+            }
+        }
+    }
+
+    std::shared_ptr<State> m_state;
+    HANDLE m_thread = nullptr;
+};
+
+void scheduleForegroundHandOffWatchdog(std::unordered_set<HWND> preExisting,
+                                       std::wstring assocExeLower,
+                                       std::wstring titleHintLower,
+                                       bool expectCabinetFolder) {
+    ForegroundHandoffWorker::instance().schedule(
+        std::move(preExisting),
+        std::move(assocExeLower),
+        std::move(titleHintLower),
+        expectCabinetFolder);
 }
 
 }  // namespace
@@ -1033,6 +1106,40 @@ std::wstring WinUtils::extractShellTargetTitleHint(const std::wstring& target,
 
 namespace {
 
+bool launchProcessPreferUnelevated(const std::wstring& appName,
+                                   const std::wstring& cmdLine,
+                                   const std::wstring& workingDir,
+                                   bool preferUnelevated,
+                                   DWORD* outLastError = nullptr) noexcept {
+    if (preferUnelevated && WinUtils::isCurrentProcessElevated()) {
+        DWORD tokenErr = ERROR_SUCCESS;
+        if (tryCreateProcessUnelevatedViaShellToken(appName, cmdLine, workingDir, SW_SHOWNORMAL, &tokenErr)) {
+            return true;
+        }
+        if (outLastError) *outLastError = tokenErr;
+        return false;
+    }
+    return tryCreateProcessDirect(appName, cmdLine, workingDir, SW_SHOWNORMAL, outLastError);
+}
+
+bool launchExplorerOutOfProcess(const std::wstring& explorerArgs, bool preferUnelevated) {
+    const std::wstring explorerExe = resolveSystemExplorerExePath();
+    std::wstring cmdLine = L"\"" + explorerExe + L"\"";
+    if (!explorerArgs.empty()) {
+        cmdLine += L" ";
+        cmdLine += explorerArgs;
+    }
+    DWORD err = ERROR_SUCCESS;
+    if (launchProcessPreferUnelevated(explorerExe, cmdLine, L"", preferUnelevated, &err)) {
+        return true;
+    }
+    if (preferUnelevated && WinUtils::isCurrentProcessElevated()) {
+        // 令牌降权失败（极罕见 explorer 重启空窗）时回退直接拉起 explorer.exe，仍零 COM
+        return tryCreateProcessDirect(explorerExe, cmdLine, L"", SW_SHOWNORMAL, &err);
+    }
+    return false;
+}
+
 bool launchFileManagerTarget(const std::wstring& filePath, FileManagerAction action) {
     if (filePath.empty()) return false;
 
@@ -1044,10 +1151,13 @@ bool launchFileManagerTarget(const std::wstring& filePath, FileManagerAction act
     if (cleanPath.empty()) return false;
 
     const DWORD preAttrs = GetFileAttributesW(cleanPath.c_str());
-    const bool preIsDir = (preAttrs != INVALID_FILE_ATTRIBUTES) && ((preAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    if (preAttrs == INVALID_FILE_ATTRIBUTES) {
+        LOG_WARN("WinUtils: openFolder target no longer exists: {}", WinUtils::wstringToUtf8(cleanPath));
+        return false;
+    }
+    const bool preIsDir = (preAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
 
-    // 统一经 FileManagerLauncher 策略引擎求解（支持 RustyFiles / Arke / Files / DOpus / TotalCmd / 自定义模板，
-    // 全程强制 SEE_MASK_FLAG_NO_UI 彻底杜绝因受损 DelegateExecute COM 类触发的「没有注册类」弹窗）
+    // 统一经 FileManagerLauncher 策略引擎求解（支持 RustyFiles / Arke / Files / DOpus / TotalCmd / 自定义模板）
     const auto fmCfg = FileManagerLauncher::loadConfig();
     const std::wstring sysDefaultExe = FileManagerLauncher::detectSystemDefaultExePath();
     const auto detectedFms = (fmCfg.mode == "preset")
@@ -1068,191 +1178,144 @@ bool launchFileManagerTarget(const std::wstring& filePath, FileManagerAction act
     }
 
     grantForegroundPermissionForLaunch(launchPlan.watchProcessName, callerOwnedFg);
+    AllowSetForegroundWindow(ASFW_ANY);
 
-    struct LocateTaskState {
-        std::wstring targetPath;
-        bool callerOwnedFg = false;
-        std::unordered_set<HWND> preExisting;
-        std::wstring folderHint;
-        FileManagerLaunchPlan plan;
-        std::mutex mutex;
-        std::condition_variable cv;
-        bool finished = false;
-        bool success = false;
+    bool located = false;
+    std::wstring watchProc = launchPlan.watchProcessName;
+    bool expectCabinet = launchPlan.expectCabinetFolder;
+
+    auto launchThirdPartyPlanDirect = [](const FileManagerLaunchPlan& plan) -> bool {
+        const std::wstring cleanExe = FileManagerLauncher::sanitizeExecutablePath(plan.exePath);
+        if (cleanExe.empty()) return false;
+        const DWORD exeAttrs = GetFileAttributesW(cleanExe.c_str());
+        if (exeAttrs != INVALID_FILE_ATTRIBUTES && (exeAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            std::wstring cmdLine = L"\"" + cleanExe + L"\"";
+            if (!plan.args.empty()) {
+                cmdLine += L" ";
+                cmdLine += plan.args;
+            }
+            if (launchProcessPreferUnelevated(cleanExe, cmdLine, L"", /*preferUnelevated=*/true)) {
+                return true;
+            }
+            if (WinUtils::isCurrentProcessElevated() &&
+                tryCreateProcessDirect(cleanExe, cmdLine, L"", SW_SHOWNORMAL)) {
+                return true;
+            }
+        }
+        // WindowsApps 别名等特殊目标回退有界单通道工作队列静默拉起，严禁 detach 游离线程
+        const bool onUiThread = MainThreadDispatcher::instance().isOwnerThread();
+        const auto waitBudget = std::chrono::milliseconds(
+            onUiThread ? kUiShellWaitBudgetMs : kWorkerShellWaitBudgetMs);
+        const auto outcome = BoundedShellWorker::instance().runBounded(
+            [plan](DWORD&) -> bool {
+                return FileManagerLauncher::executePlanSilently(plan);
+            },
+            waitBudget);
+        return outcome.success;
     };
 
-    auto state = std::make_shared<LocateTaskState>();
-    state->targetPath = cleanPath;
-    state->callerOwnedFg = callerOwnedFg;
-    state->preExisting = std::move(preExisting);
-    state->folderHint = std::move(folderHint);
-    state->plan = launchPlan;
-
-    // 全部磁盘属性探测、第三方管理器降权拉起、COM STA 定位及无弹窗降级均封装在独立 STA 线程内执行
-    std::thread staThread([state]() {
-        const std::wstring& path = state->targetPath;
-        bool located = false;
-        std::wstring watchProc = state->plan.watchProcessName;
-        bool expectCabinet = state->plan.expectCabinetFolder;
-
-        AllowSetForegroundWindow(ASFW_ANY);
-
-        auto shellExecSilent = [](const wchar_t* file, const wchar_t* params) -> bool {
-            SHELLEXECUTEINFOW sei{};
-            sei.cbSize = sizeof(sei);
-            sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
-            sei.lpVerb = L"open";
-            sei.lpFile = file;
-            sei.lpParameters = (params && params[0] != L'\0') ? params : nullptr;
-            sei.nShow = SW_SHOWNORMAL;
-            return ShellExecuteExW(&sei) != FALSE;
-        };
-
-        const DWORD attributes = GetFileAttributesW(path.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES) {
-            LOG_WARN("WinUtils: openFolder target no longer exists: {}", WinUtils::wstringToUtf8(path));
-        } else {
-            // Tier 0: 若命中第三方文件管理器策略（如自定义命令 / 预设 / 系统默认 RustyFiles/Arke/Files），优先无弹窗直启
-            if (!state->plan.useNativeShellSelect) {
-                const std::filesystem::path targetFs(path);
-                const std::wstring leafName = targetFs.filename().wstring();
-                const std::wstring parentDir = targetFs.parent_path().wstring();
-                if (ArkeIntegrationClient::shouldUseIntegrationSelect(
-                        state->plan.resolvedId, state->plan.revealInParent, leafName) &&
-                    !parentDir.empty()) {
-                    const std::string parentUtf8 = WinUtils::wstringToUtf8(parentDir);
-                    const std::vector<std::string> selectNames = {WinUtils::wstringToUtf8(leafName)};
-                    auto tryArkeSelect = [&](HWND hwnd) -> bool {
-                        if (!hwnd) return false;
-                        if (!ArkeIntegrationClient::openFolder(hwnd, parentUtf8, selectNames, /*newTab=*/false)) {
-                            return false;
-                        }
-                        if (IsIconic(hwnd)) {
-                            ShowWindow(hwnd, SW_RESTORE);
-                        }
-                        SetForegroundWindow(hwnd);
-                        return true;
-                    };
-                    HWND arkeHwnd = ArkeIntegrationClient::findMainWindow();
-                    if (tryArkeSelect(arkeHwnd)) {
-                        located = true;
-                    } else {
-                        const bool launchedDir = FileManagerLauncher::executePlanSilently(state->plan);
-                        if (launchedDir) {
-                            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1600);
-                            int sendAttempts = 0;
-                            while (std::chrono::steady_clock::now() < deadline && sendAttempts < 3) {
-                                Sleep(50);
-                                arkeHwnd = ArkeIntegrationClient::findMainWindow();
-                                if (arkeHwnd) {
-                                    ++sendAttempts;
-                                    if (tryArkeSelect(arkeHwnd)) {
-                                        break;
-                                    }
-                                    Sleep(80);
+    // Tier 0: 若命中第三方文件管理器策略，优先无 COM 进程外直启
+    if (!launchPlan.useNativeShellSelect) {
+        const std::filesystem::path targetFs(cleanPath);
+        const std::wstring leafName = targetFs.filename().wstring();
+        const std::wstring parentDir = targetFs.parent_path().wstring();
+        if (ArkeIntegrationClient::shouldUseIntegrationSelect(
+                launchPlan.resolvedId, launchPlan.revealInParent, leafName) &&
+            !parentDir.empty()) {
+            const std::string parentUtf8 = WinUtils::wstringToUtf8(parentDir);
+            const std::vector<std::string> selectNames = {WinUtils::wstringToUtf8(leafName)};
+            auto tryArkeSelect = [&parentUtf8, &selectNames](HWND hwnd) -> bool {
+                if (!hwnd) return false;
+                if (!ArkeIntegrationClient::openFolder(hwnd, parentUtf8, selectNames, /*newTab=*/false)) {
+                    return false;
+                }
+                if (IsIconic(hwnd)) {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+                return true;
+            };
+            HWND arkeHwnd = ArkeIntegrationClient::findMainWindow();
+            if (tryArkeSelect(arkeHwnd)) {
+                located = true;
+            } else if (launchThirdPartyPlanDirect(launchPlan)) {
+                located = true;
+                // 通过受控有界工作队列异步补发 Arke 选中消息，不阻塞当前调用方且零 detach
+                BoundedShellWorker::instance().enqueueFireAndForget([parentUtf8, selectNames]() {
+                    const auto deadline = std::chrono::steady_clock::now() +
+                                          std::chrono::milliseconds(kArkeSelectWaitDeadlineMs);
+                    int sendAttempts = 0;
+                    while (std::chrono::steady_clock::now() < deadline &&
+                           sendAttempts < kArkeSelectMaxAttempts) {
+                        Sleep(kArkeSelectPollSleepMs);
+                        HWND hwnd = ArkeIntegrationClient::findMainWindow();
+                        if (hwnd) {
+                            ++sendAttempts;
+                            if (ArkeIntegrationClient::openFolder(hwnd, parentUtf8, selectNames, /*newTab=*/false)) {
+                                if (IsIconic(hwnd)) {
+                                    ShowWindow(hwnd, SW_RESTORE);
                                 }
+                                SetForegroundWindow(hwnd);
+                                break;
                             }
-                            located = true;
+                            Sleep(kArkeSelectRetrySleepMs);
                         }
                     }
-                } else {
-                    located = FileManagerLauncher::executePlanSilently(state->plan);
+                });
+            }
+        } else {
+            located = launchThirdPartyPlanDirect(launchPlan);
+        }
+
+        if (!located) {
+            // 第三方管理器拉起失败时静默安全回退原生 Windows 资源管理器
+            watchProc = L"explorer.exe";
+            expectCabinet = true;
+        }
+    }
+
+    // Tier 1 ~ Tier 2: 原生 Windows 资源管理器（纯进程外 CreateProcessWithTokenW/CreateProcessW，
+    // 彻底告别 SHParseDisplayName / SHOpenFolderAndSelectItems 在主进程内加载 Shell 扩展 + 游离线程！）
+    if (!located) {
+        if (!launchPlan.revealInParent) {
+            const std::wstring dirArg = L"\"" + cleanPath + L"\"";
+            if (launchExplorerOutOfProcess(dirArg, /*preferUnelevated=*/true)) {
+                located = true;
+            } else {
+                LOG_WARN("WinUtils: failed to open directory via explorer.exe, path={}",
+                         WinUtils::wstringToUtf8(cleanPath));
+            }
+        } else {
+            const std::wstring selectArg = L"/select,\"" + cleanPath + L"\"";
+            if (launchExplorerOutOfProcess(selectArg, /*preferUnelevated=*/true)) {
+                located = true;
+            } else {
+                const std::filesystem::path parent = std::filesystem::path(cleanPath).parent_path();
+                if (!parent.empty()) {
+                    const std::wstring parentArg = L"\"" + parent.wstring() + L"\"";
+                    located = launchExplorerOutOfProcess(parentArg, /*preferUnelevated=*/true);
                 }
                 if (!located) {
-                    // 第三方管理器拉起失败时静默安全回退到原生 Windows 资源管理器
-                    watchProc = L"explorer.exe";
-                    expectCabinet = true;
-                }
-            }
-
-            // Tier 1 ~ Tier 3: 原生 Windows 资源管理器（全程零 UI 错误弹窗，绝不弹出「没有注册类」）
-            if (!located) {
-                if (!state->plan.revealInParent) {
-                    const std::wstring dirArg = L"\"" + path + L"\"";
-                    if (shellExecSilent(L"explorer.exe", dirArg.c_str())) {
-                        located = true;
-                    } else {
-                        LOG_WARN("WinUtils: failed to open directory via explorer.exe, path={}", WinUtils::wstringToUtf8(path));
-                    }
-                } else {
-                    HRESULT parseResult = E_FAIL;
-                    HRESULT selectResult = E_FAIL;
-                    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-                    PIDLIST_ABSOLUTE itemId = nullptr;
-                    parseResult = SHParseDisplayName(path.c_str(), nullptr, &itemId, 0, nullptr);
-                    if (SUCCEEDED(parseResult) && itemId) {
-                        selectResult = SHOpenFolderAndSelectItems(itemId, 0, nullptr, 0);
-                        CoTaskMemFree(itemId);
-                        if (SUCCEEDED(selectResult)) {
-                            located = true;
-                        }
-                    }
-                    if (SUCCEEDED(comResult)) CoUninitialize();
-
-                    if (!located) {
-                        const std::wstring arguments = L"/select,\"" + path + L"\"";
-                        if (shellExecSilent(L"explorer.exe", arguments.c_str())) {
-                            located = true;
-                        } else {
-                            const std::filesystem::path parent = std::filesystem::path(path).parent_path();
-                            if (!parent.empty()) {
-                                const std::wstring parentArg = L"\"" + parent.wstring() + L"\"";
-                                located = shellExecSilent(L"explorer.exe", parentArg.c_str());
-                            }
-                            if (!located) {
-                                LOG_WARN("WinUtils: failed to locate item silently, parseHr=0x{:08X}, selectHr=0x{:08X}, path={}",
-                                         static_cast<unsigned>(parseResult), static_cast<unsigned>(selectResult),
-                                         WinUtils::wstringToUtf8(path));
-                            }
-                        }
-                    }
+                    LOG_WARN("WinUtils: failed to locate item via explorer.exe, path={}",
+                             WinUtils::wstringToUtf8(cleanPath));
                 }
             }
         }
-
-        if (located && state->callerOwnedFg) {
-            spawnForegroundHandOffWatchdog(
-                state->preExisting, watchProc, state->folderHint, expectCabinet);
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->success = located;
-            state->finished = true;
-        }
-        state->cv.notify_all();
-    });
-
-    const bool onUiThread = MainThreadDispatcher::instance().isOwnerThread();
-    const auto waitBudget = onUiThread
-        ? std::chrono::milliseconds(180)
-        : std::chrono::milliseconds(2500);
-
-    bool completedInTime = false;
-    bool ok = false;
-    {
-        std::unique_lock<std::mutex> lock(state->mutex);
-        completedInTime = state->cv.wait_for(lock, waitBudget, [&state]() { return state->finished; });
-        if (completedInTime) {
-            ok = state->success;
-        }
     }
 
-    if (completedInTime) {
-        if (staThread.joinable()) staThread.join();
-        return ok;
+    if (located && callerOwnedFg) {
+        scheduleForegroundHandOffWatchdog(
+            std::move(preExisting), std::move(watchProc), std::move(folderHint), expectCabinet);
     }
-
-    // 慢速机械盘唤醒或离线 SMB 网络盘超时：立即脱离等待，由后台 STA 线程完成剩余定位，严禁冻结消息泵
-    if (staThread.joinable()) {
-        staThread.detach();
-    }
-    LOG_WARN("WinUtils: openFolderAndSelectItem exceeded {}ms wait budget on {} thread; detached background STA worker for {}",
-             waitBudget.count(), onUiThread ? "UI" : "worker", WinUtils::wstringToUtf8(filePath));
-    return true;
+    return located;
 }
 
 }  // namespace
+
+bool WinUtils::tryResolveLocalLnkDirectoryTarget(const std::wstring& lnkPath,
+                                                 std::wstring& outTargetDir) {
+    return lnk_detail::parseLocalLnkDirectoryTarget(stripWrappingQuotesW(lnkPath), outTargetDir);
+}
 
 bool WinUtils::openDirectory(const std::wstring& dirPath) {
     return launchFileManagerTarget(dirPath, FileManagerAction::OpenDirectory);
@@ -1268,123 +1331,65 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
 
 namespace {
 
-// 微软官方桌面 Explorer 降权启动协议（Raymond Chen / PowerToys Run 标配）：
-// 当 Tools3000 以管理员 (High IL) 运行时，直接 ShellExecuteW 拉起 Chrome/Edge/桌面应用会让子进程继承
-// 管理员令牌与 Job Object，引发已有普通权限 Chrome 单实例死锁、沙箱异常或拖放失效。
-// 委托给桌面 explorer.exe (Medium IL) 的 IShellDispatch2::ShellExecute 可彻底避免高权限传染与阻塞。
-bool tryShellExecuteViaDesktopExplorer(const std::wstring& target,
-                                       const std::wstring& args,
-                                       const std::wstring& workingDir,
-                                       const std::wstring& verb,
-                                       int showCmd) noexcept {
-    Microsoft::WRL::ComPtr<IShellWindows> shellWindows;
-    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_LOCAL_SERVER,
-                                IID_PPV_ARGS(&shellWindows))) || !shellWindows) {
-        return false;
-    }
+bool resolveDirectExecutablePath(const std::wstring& cleanTarget,
+                                 bool isHttpUrl,
+                                 bool isShellUri,
+                                 std::wstring& outExePath) {
+    outExePath.clear();
+    if (cleanTarget.empty() || isHttpUrl || isShellUri) return false;
 
-    VARIANT vEmpty{};
-    VariantInit(&vEmpty);
-    long hwndDesktop = 0;
-    Microsoft::WRL::ComPtr<IDispatch> dispDesktop;
-    if (FAILED(shellWindows->FindWindowSW(&vEmpty, &vEmpty, SWC_DESKTOP, &hwndDesktop,
-                                          SWFO_NEEDDISPATCH, &dispDesktop)) || !dispDesktop) {
-        return false;
-    }
-
-    // 显式将前台激活权限授予桌面 explorer.exe，确保其拉起的子进程可合法调用 SetForegroundWindow
-    AllowSetForegroundWindow(ASFW_ANY);
-    if (hwndDesktop != 0) {
-        DWORD explorerPid = 0;
-        GetWindowThreadProcessId(reinterpret_cast<HWND>(static_cast<intptr_t>(hwndDesktop)), &explorerPid);
-        if (explorerPid != 0) {
-            AllowSetForegroundWindow(explorerPid);
+    const std::filesystem::path p(cleanTarget);
+    const std::wstring extLower = WinUtils::toLower(p.extension().wstring());
+    const bool hasPathSep = (cleanTarget.find(L'\\') != std::wstring::npos ||
+                             cleanTarget.find(L'/') != std::wstring::npos ||
+                             (cleanTarget.size() >= 2 && cleanTarget[1] == L':'));
+    if (extLower == L".exe" || extLower == L".com" || extLower == L".scr") {
+        if (hasPathSep) {
+            const DWORD attrs = GetFileAttributesW(cleanTarget.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                outExePath = cleanTarget;
+                return true;
+            }
+            return false;
+        }
+        wchar_t foundBuf[MAX_PATH * 2]{};
+        const DWORD len = SearchPathW(
+            nullptr, cleanTarget.c_str(), nullptr,
+            static_cast<DWORD>(std::size(foundBuf)), foundBuf, nullptr);
+        if (len > 0 && len < std::size(foundBuf)) {
+            outExePath.assign(foundBuf, len);
+            return true;
         }
     }
-
-    Microsoft::WRL::ComPtr<IServiceProvider> serviceProvider;
-    if (FAILED(dispDesktop.As(&serviceProvider)) || !serviceProvider) {
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IShellBrowser> shellBrowser;
-    if (FAILED(serviceProvider->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shellBrowser))) ||
-        !shellBrowser) {
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IShellView> shellView;
-    if (FAILED(shellBrowser->QueryActiveShellView(&shellView)) || !shellView) {
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IDispatch> dispView;
-    if (FAILED(shellView->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&dispView))) || !dispView) {
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IShellFolderViewDual> folderView;
-    if (FAILED(dispView.As(&folderView)) || !folderView) {
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IDispatch> dispApp;
-    if (FAILED(folderView->get_Application(&dispApp)) || !dispApp) {
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IShellDispatch2> shellDispatch;
-    if (FAILED(dispApp.As(&shellDispatch)) || !shellDispatch) {
-        return false;
-    }
-
-    BSTR bstrFile = SysAllocString(target.c_str());
-    if (!bstrFile) return false;
-
-    VARIANT vArgs{};
-    VARIANT vDir{};
-    VARIANT vVerb{};
-    VARIANT vShow{};
-    VariantInit(&vArgs);
-    VariantInit(&vDir);
-    VariantInit(&vVerb);
-    VariantInit(&vShow);
-
-    if (!args.empty()) {
-        vArgs.vt = VT_BSTR;
-        vArgs.bstrVal = SysAllocString(args.c_str());
-    }
-    if (!workingDir.empty()) {
-        vDir.vt = VT_BSTR;
-        vDir.bstrVal = SysAllocString(workingDir.c_str());
-    }
-    if (!verb.empty()) {
-        vVerb.vt = VT_BSTR;
-        vVerb.bstrVal = SysAllocString(verb.c_str());
-    }
-    vShow.vt = VT_I4;
-    vShow.lVal = showCmd;
-
-    const HRESULT hr = shellDispatch->ShellExecute(bstrFile, vArgs, vDir, vVerb, vShow);
-
-    SysFreeString(bstrFile);
-    VariantClear(&vArgs);
-    VariantClear(&vDir);
-    VariantClear(&vVerb);
-    VariantClear(&vShow);
-    return SUCCEEDED(hr);
+    return false;
 }
 
-bool launchShellTargetBoundedSta(const std::wstring& target,
-                                 const std::wstring& args,
-                                 const std::wstring& workingDir,
-                                 const std::wstring& verb,
-                                 bool preferUnelevated,
-                                 bool suppressUiErrors) {
+/// 进程外隔离安全启动（彻底废除跨进程 COM IShellDispatch2 与 std::thread::detach() 游离线程）：
+///   1. 可执行文件 (.exe/.com/.scr) + 默认/open 动词 -> 管理员态走 Medium IL 令牌降权 CreateProcessWithTokenW，
+///      普通态直接 CreateProcessW（< 3ms，绝对零 COM、零第三方 Shell 扩展加载）；
+///   2. 文档 / .lnk / URL / shell: URI（无自定义非 open 动词且无额外参数）-> 启动独立进程外 explorer.exe "<target>"
+///      （管理员态走令牌降权，普通态直接 CreateProcessW），物理隔离第三方 Shell 扩展并零阻塞；
+///   3. 仅当遇到 runas 提权、ERROR_ELEVATION_REQUIRED、特殊 Shell 动词、带参脚本或上述通道失败时，
+///      投递到有界单通道常驻 STA 工作队列 (BoundedShellWorker) 执行 ShellExecuteExW，严禁 detach 游离线程。
+bool launchShellTargetIsolated(const std::wstring& target,
+                               const std::wstring& args,
+                               const std::wstring& workingDir,
+                               const std::wstring& verb,
+                               bool preferUnelevated,
+                               bool suppressUiErrors,
+                               bool hasExplicitWorkingDir = false) {
+    const std::wstring cleanTarget = stripWrappingQuotesW(target);
+    if (cleanTarget.empty()) return false;
+
     const bool callerOwnedFg = isCurrentProcessHoldingForeground();
-    const std::wstring assocExeLower = WinUtils::resolveShellTargetAssociatedExe(target, args);
-    const std::wstring titleHintLower = WinUtils::extractShellTargetTitleHint(target, args);
-    const DWORD targetAttrs = GetFileAttributesW(stripWrappingQuotesW(target).c_str());
+    const std::wstring assocExeLower = WinUtils::resolveShellTargetAssociatedExe(cleanTarget, args);
+    const std::wstring titleHintLower = WinUtils::extractShellTargetTitleHint(cleanTarget, args);
+    const bool isHttpUrl = startsWithAsciiCaseInsensitiveW(cleanTarget, L"http://") ||
+                           startsWithAsciiCaseInsensitiveW(cleanTarget, L"https://");
+    const bool isShellUri = startsWithAsciiCaseInsensitiveW(cleanTarget, L"shell:");
+    const DWORD targetAttrs = (!isHttpUrl && !isShellUri)
+        ? GetFileAttributesW(cleanTarget.c_str())
+        : INVALID_FILE_ATTRIBUTES;
     const bool isFolderTarget =
         (targetAttrs != INVALID_FILE_ATTRIBUTES && (targetAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
 
@@ -1392,104 +1397,87 @@ bool launchShellTargetBoundedSta(const std::wstring& target,
         ? snapshotExternalTopLevelWindows()
         : std::unordered_set<HWND>{};
     grantForegroundPermissionForLaunch(assocExeLower, callerOwnedFg);
+    AllowSetForegroundWindow(ASFW_ANY);
 
-    struct LaunchState {
-        std::mutex mutex;
-        std::condition_variable cv;
-        bool finished = false;
-        bool success = false;
-        DWORD lastError = ERROR_SUCCESS;
-        bool callerOwnedFg = false;
-        bool isFolderTarget = false;
-        std::unordered_set<HWND> preExisting;
-        std::wstring assocExeLower;
-        std::wstring titleHintLower;
-    };
+    const bool isDefaultOrOpenVerb = verb.empty() || _wcsicmp(verb.c_str(), L"open") == 0;
+    bool launched = false;
+    DWORD lastErr = ERROR_SUCCESS;
 
-    auto state = std::make_shared<LaunchState>();
-    state->callerOwnedFg = callerOwnedFg;
-    state->isFolderTarget = isFolderTarget;
-    state->preExisting = std::move(preExisting);
-    state->assocExeLower = assocExeLower;
-    state->titleHintLower = titleHintLower;
-    const bool useExplorerDeElevation = preferUnelevated && WinUtils::isCurrentProcessElevated();
-
-    std::thread staThread([state, target, args, workingDir, verb, useExplorerDeElevation, suppressUiErrors]() {
-        ScopedStaComGuard comGuard;
-        bool launched = false;
-        DWORD err = ERROR_SUCCESS;
-
-        AllowSetForegroundWindow(ASFW_ANY);
-
-        if (useExplorerDeElevation) {
-            launched = tryShellExecuteViaDesktopExplorer(target, args, workingDir, verb, SW_SHOWNORMAL);
-        }
-
-        if (!launched) {
-            SHELLEXECUTEINFOW sei{};
-            sei.cbSize = sizeof(sei);
-            sei.fMask = SEE_MASK_ASYNCOK | (suppressUiErrors ? SEE_MASK_FLAG_NO_UI : 0u);
-            sei.lpVerb = verb.empty() ? nullptr : verb.c_str();
-            sei.lpFile = target.c_str();
-            sei.lpParameters = args.empty() ? nullptr : args.c_str();
-            sei.lpDirectory = workingDir.empty() ? nullptr : workingDir.c_str();
-            sei.nShow = SW_SHOWNORMAL;
-            if (ShellExecuteExW(&sei) != FALSE) {
+    if (isDefaultOrOpenVerb) {
+        std::wstring directExe;
+        if (resolveDirectExecutablePath(cleanTarget, isHttpUrl, isShellUri, directExe)) {
+            std::wstring cmdLine = L"\"" + directExe + L"\"";
+            if (!args.empty()) {
+                cmdLine += L" ";
+                cmdLine += args;
+            }
+            if (launchProcessPreferUnelevated(directExe, cmdLine, workingDir, preferUnelevated, &lastErr)) {
                 launched = true;
-            } else {
-                err = GetLastError();
+            }
+        } else if (args.empty() &&
+                   !hasExplicitWorkingDir &&
+                   cleanTarget.find(L'"') == std::wstring::npos) {
+            // 对 URL / shell: URI / 已确认存在的本地文档或快捷方式，交由独立进程外 explorer.exe 执行关联打开
+            const bool localFileExists = (targetAttrs != INVALID_FILE_ATTRIBUTES);
+            if (isHttpUrl || isShellUri || localFileExists) {
+                const std::wstring explorerArg = L"\"" + cleanTarget + L"\"";
+                if (launchExplorerOutOfProcess(explorerArg, preferUnelevated)) {
+                    launched = true;
+                }
             }
         }
+    }
 
-        if (launched && state->callerOwnedFg) {
-            spawnForegroundHandOffWatchdog(
-                state->preExisting,
-                state->assocExeLower,
-                state->titleHintLower,
-                state->isFolderTarget);
+    if (!launched) {
+        const bool onUiThread = MainThreadDispatcher::instance().isOwnerThread();
+        const auto waitBudget = std::chrono::milliseconds(
+            onUiThread ? kUiShellWaitBudgetMs : kWorkerShellWaitBudgetMs);
+
+        const auto outcome = BoundedShellWorker::instance().runBounded(
+            [cleanTarget, args, workingDir, verb, suppressUiErrors](DWORD& outErr) -> bool {
+                AllowSetForegroundWindow(ASFW_ANY);
+                SHELLEXECUTEINFOW sei{};
+                sei.cbSize = sizeof(sei);
+                sei.fMask = SEE_MASK_ASYNCOK | (suppressUiErrors ? SEE_MASK_FLAG_NO_UI : 0u);
+                sei.lpVerb = verb.empty() ? nullptr : verb.c_str();
+                sei.lpFile = cleanTarget.c_str();
+                sei.lpParameters = args.empty() ? nullptr : args.c_str();
+                sei.lpDirectory = workingDir.empty() ? nullptr : workingDir.c_str();
+                sei.nShow = SW_SHOWNORMAL;
+                if (ShellExecuteExW(&sei) != FALSE) {
+                    return true;
+                }
+                outErr = GetLastError();
+                return false;
+            },
+            waitBudget);
+
+        if (outcome.queueFull) {
+            LOG_WARN("WinUtils: bounded shell worker queue saturated (limit={}), rejecting target={}",
+                     kBoundedShellQueueMaxDepth, WinUtils::wstringToUtf8(cleanTarget));
+            return false;
         }
-
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->success = launched;
-            state->lastError = err;
-            state->finished = true;
-        }
-        state->cv.notify_all();
-    });
-
-    const bool onUiThread = MainThreadDispatcher::instance().isOwnerThread();
-    const auto waitBudget = onUiThread
-        ? std::chrono::milliseconds(180)
-        : std::chrono::milliseconds(1500);
-
-    bool completedInTime = false;
-    bool ok = false;
-    DWORD err = ERROR_SUCCESS;
-    {
-        std::unique_lock<std::mutex> lock(state->mutex);
-        completedInTime = state->cv.wait_for(lock, waitBudget, [&state]() { return state->finished; });
-        if (completedInTime) {
-            ok = state->success;
-            err = state->lastError;
+        if (!outcome.completedInTime) {
+            LOG_WARN("WinUtils: bounded shell worker exceeded {}ms wait budget on {} thread for {}",
+                     waitBudget.count(), onUiThread ? "UI" : "worker", WinUtils::wstringToUtf8(cleanTarget));
+            launched = true;
+        } else {
+            launched = outcome.success;
+            lastErr = outcome.lastError;
         }
     }
 
-    if (completedInTime) {
-        if (staThread.joinable()) staThread.join();
-        if (!ok) {
-            LOG_WARN("WinUtils: shell launch failed, error={}, target={}",
-                     err, WinUtils::wstringToUtf8(target));
+    if (launched) {
+        if (callerOwnedFg) {
+            scheduleForegroundHandOffWatchdog(
+                std::move(preExisting), assocExeLower, titleHintLower, isFolderTarget);
         }
-        return ok;
+        return true;
     }
 
-    if (staThread.joinable()) {
-        staThread.detach();
-    }
-    LOG_WARN("WinUtils: shell launch exceeded {}ms wait budget on {} thread; detached STA worker for {}",
-             waitBudget.count(), onUiThread ? "UI" : "worker", WinUtils::wstringToUtf8(target));
-    return true;
+    LOG_WARN("WinUtils: isolated shell launch failed, error={}, target={}",
+             lastErr, WinUtils::wstringToUtf8(cleanTarget));
+    return false;
 }
 
 }  // namespace
@@ -1510,7 +1498,7 @@ bool WinUtils::openProgram(const std::wstring& filePath,
 
     const bool isShellUri = startsWithAsciiCaseInsensitiveW(trimmed, L"shell:");
     if (!isShellUri) {
-        // 仅对含路径分隔符或盘符的显式本地路径做存在性与目录路由预检；裸程序名（如 notepad.exe）交由 Shell/PATH 解析
+        // 仅对含路径分隔符或盘符的显式本地路径做存在性与目录路由预检；裸程序名（如 notepad.exe）交由 PATH/Shell 解析
         const bool looksExplicitPath =
             trimmed.find(L'\\') != std::wstring::npos ||
             trimmed.find(L'/') != std::wstring::npos ||
@@ -1524,9 +1512,16 @@ bool WinUtils::openProgram(const std::wstring& filePath,
             if (args.empty() && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
                 return openDirectory(trimmed);
             }
+            if (args.empty()) {
+                std::wstring resolvedLnkDir;
+                if (tryResolveLocalLnkDirectoryTarget(trimmed, resolvedLnkDir)) {
+                    return openDirectory(resolvedLnkDir);
+                }
+            }
         }
     }
 
+    const bool hasExplicitWorkingDir = !workingDir.empty();
     std::wstring effectiveDir = workingDir;
     if (effectiveDir.empty() && !isShellUri) {
         std::error_code ec;
@@ -1539,13 +1534,14 @@ bool WinUtils::openProgram(const std::wstring& filePath,
         }
     }
 
-    return launchShellTargetBoundedSta(
+    return launchShellTargetIsolated(
         trimmed,
         args,
         effectiveDir,
         isShellUri ? L"" : L"open",
         /*preferUnelevated=*/true,
-        /*suppressUiErrors=*/true);
+        /*suppressUiErrors=*/true,
+        hasExplicitWorkingDir);
 }
 
 bool WinUtils::openFile(const std::wstring& filePath) {
@@ -1570,6 +1566,11 @@ bool WinUtils::openFile(const std::wstring& filePath) {
         if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
             return openDirectory(trimmed);
         }
+        // 指向本地目录的无参 .lnk 快捷方式（如 Chosen.lnk -> D:\Chosen）纯二进制解析直达 openDirectory
+        std::wstring resolvedLnkDir;
+        if (tryResolveLocalLnkDirectoryTarget(trimmed, resolvedLnkDir)) {
+            return openDirectory(resolvedLnkDir);
+        }
     }
     return openProgram(trimmed);
 }
@@ -1590,7 +1591,7 @@ bool WinUtils::openUrl(const std::wstring& url) {
         LOG_WARN("WinUtils: openUrl rejected incomplete scheme: {}", wstringToUtf8(trimmed));
         return false;
     }
-    return launchShellTargetBoundedSta(
+    return launchShellTargetIsolated(
         trimmed,
         L"",
         L"",
@@ -1602,7 +1603,7 @@ bool WinUtils::openUrl(const std::wstring& url) {
 bool WinUtils::openWithNotepad(const std::wstring& filePath) {
     if (filePath.empty()) return false;
     const std::wstring args = L"\"" + filePath + L"\"";
-    return launchShellTargetBoundedSta(
+    return launchShellTargetIsolated(
         L"notepad.exe",
         args,
         L"",
@@ -1613,7 +1614,7 @@ bool WinUtils::openWithNotepad(const std::wstring& filePath) {
 
 bool WinUtils::openFileAsAdmin(const std::wstring& filePath) {
     if (filePath.empty()) return false;
-    return launchShellTargetBoundedSta(
+    return launchShellTargetIsolated(
         filePath,
         L"",
         L"",

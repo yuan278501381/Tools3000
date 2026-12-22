@@ -531,9 +531,9 @@ try {
     $textBoost = [Math]::Min(1.30, [Math]::Max(1.0, [double]$textScalePct / 100.0))
     $effectiveUiScale = [Math]::Min(6.0, [Math]::Max(0.85, $dpiScale * [Math]::Max($displayAutoScale, $textBoost)))
     $expectedCdW = [int][Math]::Round(360.0 * $effectiveUiScale)
-    $expectedCdH = [int][Math]::Round(260.0 * $effectiveUiScale)
+    $expectedCdH = [int][Math]::Round(204.0 * $effectiveUiScale) # 对齐 RecordingIndicatorMetrics.h::CountdownVisualMetrics::kWindowHeight
     if ([Math]::Abs($cdW - $expectedCdW) -gt 4 -or [Math]::Abs($cdH - $expectedCdH) -gt 4) {
-        throw "[3/6] 倒计时圆盘与下方微晶提示胶囊画布尺寸未对齐全栈 UI 缩放 ($cdDpi DPI, effScale=$effectiveUiScale): 实际=${cdW}x${cdH}, 期望=${expectedCdW}x${expectedCdH}"
+        throw "[3/6] 倒计时徽章与下方微晶提示胶囊画布尺寸未对齐全栈 UI 缩放 ($cdDpi DPI, effScale=$effectiveUiScale): 实际=${cdW}x${cdH}, 期望=${expectedCdW}x${expectedCdH}"
     }
     $cdCx = ($cdRect.Left + $cdRect.Right) / 2
     $cdCy = ($cdRect.Top + $cdRect.Bottom) / 2

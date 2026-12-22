@@ -4,7 +4,10 @@
 // 职责切分：
 //   - async_queue.rs       : 私有异步回包队列、窗口拾取与内联录键结果消费
 //   - builtin_commands.rs  : 57 项内置命令目录映射与交互式命令选择器
-//   - search.rs            : 全局快速搜索设置工作台（索引诊断 / 驱动器 / 排除 / MCP / 语法）
+//   - search.rs            : 全局快速搜索设置工作台（索引诊断 / 驱动器 / 排除 / 扩展名）
+//   - search_folders.rs    : 网络路径 (UNC / NAS) 与自定义目录索引卡片与辅助
+//   - search_integration.rs: CLI / MCP 接入工作台、访问白名单与 Everything IPC 状态卡
+//   - search_syntax.rs     : 3 大表全量搜索语法与正则表达式速查手册
 //   - gesture_helpers.rs   : 鼠标手势编码解析、冲突检测、摇杆预设与沙盒匹配
 //   - gesture_editor.rs    : 鼠标手势新建/编辑悬浮模态窗与规则导入导出
 //   - gesture_rules.rs     : 鼠标手势规则 Master-Detail 目标树与规则表
@@ -87,6 +90,9 @@ mod keyboard_remapper;
 mod keyboard_remapper_macro;
 mod remote_boost;
 mod search;
+mod search_folders;
+mod search_integration;
+mod search_syntax;
 mod spotlight;
 mod trigger_corners;
 mod trigger_corners_model;

@@ -847,6 +847,65 @@ void populateArrowAppearancePanelItems(CaptureState& state, bool isZh) {
     state.dropdownMenu.items.push_back(std::move(cParent));
 }
 
+void populateBeautyTornEdgesDropdownItems(CaptureState& state, bool isZh) {
+    state.dropdownMenu.items.clear();
+    const uint8_t curMask = normalizeBeautyTornEdgesMask(state.beautyShell.tornEdgesMask);
+
+    state.dropdownMenu.items.push_back({
+        100 + static_cast<int>(kBeautyTornBottom),
+        tools3000::core::trWCstrFor(isZh, L"底边撕裂", L"Bottom Edge"),
+        tools3000::core::trWCstrFor(isZh, L"长文截断", L"Article"),
+        curMask == kBeautyTornBottom
+    });
+    state.dropdownMenu.items.push_back({
+        100 + static_cast<int>(kBeautyTornTopBottom),
+        tools3000::core::trWCstrFor(isZh, L"上下撕裂", L"Top & Bottom"),
+        tools3000::core::trWCstrFor(isZh, L"中间节选", L"Excerpt"),
+        curMask == kBeautyTornTopBottom
+    });
+    state.dropdownMenu.items.push_back({
+        100 + static_cast<int>(kBeautyTornLeftRight),
+        tools3000::core::trWCstrFor(isZh, L"左右撕裂", L"Left & Right"),
+        L"",
+        curMask == kBeautyTornLeftRight
+    });
+    state.dropdownMenu.items.push_back({
+        100 + static_cast<int>(kBeautyTornAll),
+        tools3000::core::trWCstrFor(isZh, L"四边撕裂", L"All Edges"),
+        L"",
+        curMask == kBeautyTornAll
+    });
+
+    DropdownItem sep{};
+    sep.isSeparator = true;
+    state.dropdownMenu.items.push_back(sep);
+
+    state.dropdownMenu.items.push_back({
+        200,
+        tools3000::core::trWCstrFor(isZh, L"顶边", L"Top"),
+        (curMask & kBeautyTornTop) ? tools3000::core::trWCstrFor(isZh, L"开", L"On") : L"",
+        (curMask & kBeautyTornTop) != 0
+    });
+    state.dropdownMenu.items.push_back({
+        201,
+        tools3000::core::trWCstrFor(isZh, L"底边", L"Bottom"),
+        (curMask & kBeautyTornBottom) ? tools3000::core::trWCstrFor(isZh, L"开", L"On") : L"",
+        (curMask & kBeautyTornBottom) != 0
+    });
+    state.dropdownMenu.items.push_back({
+        202,
+        tools3000::core::trWCstrFor(isZh, L"左边", L"Left"),
+        (curMask & kBeautyTornLeft) ? tools3000::core::trWCstrFor(isZh, L"开", L"On") : L"",
+        (curMask & kBeautyTornLeft) != 0
+    });
+    state.dropdownMenu.items.push_back({
+        203,
+        tools3000::core::trWCstrFor(isZh, L"右边", L"Right"),
+        (curMask & kBeautyTornRight) ? tools3000::core::trWCstrFor(isZh, L"开", L"On") : L"",
+        (curMask & kBeautyTornRight) != 0
+    });
+}
+
 } // namespace
 
 void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F& anchorRect) {
@@ -891,6 +950,26 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
             }
             commitDropdownSelection(state, DropdownType::BeautyShellRadius, static_cast<int>(radiuses[nextIdx]));
             return;
+        } else if (type == DropdownType::BeautyShellTornEdges) {
+            static constexpr std::array<uint8_t, 4> kMasks = {
+                kBeautyTornBottom, kBeautyTornTopBottom, kBeautyTornLeftRight, kBeautyTornAll
+            };
+            const uint8_t cur = normalizeBeautyTornEdgesMask(state.beautyShell.tornEdgesMask);
+            uint8_t nextMask = kMasks[0];
+            for (size_t i = 0; i < kMasks.size(); ++i) {
+                if (kMasks[i] == cur) {
+                    nextMask = kMasks[(i + 1) % kMasks.size()];
+                    break;
+                }
+            }
+            commitDropdownSelection(state, DropdownType::BeautyShellTornEdges, 100 + static_cast<int>(nextMask));
+            return;
+        } else if (type == DropdownType::BeautyShellMinimalStyle) {
+            const int curMode = (state.beautyShell.minimalFrameBorder ? 1 : 0) |
+                                (state.beautyShell.minimalFrameShowShadow ? 2 : 0);
+            const int nextMode = (curMode == 3) ? 1 : (curMode == 1 ? 2 : 3);
+            commitDropdownSelection(state, DropdownType::BeautyShellMinimalStyle, nextMode);
+            return;
         } else if (type == DropdownType::NumberFormat) {
             int cur = static_cast<int>(state.currentNumberFormat);
             int next = (cur + 1) % static_cast<int>(NumberFormat::COUNT);
@@ -933,9 +1012,20 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
     state.dropdownMenu.scrollOffset = 0;
     state.dropdownMenu.visibleItemCount = 0;
     state.dropdownMenu.items.clear();
+    state.dropdownMenu.hasEmbeddedSlider = false;
+    state.dropdownMenu.sliderSectionRect = {};
+    state.dropdownMenu.sliderTrackRect = {};
+    state.dropdownMenu.sliderMin = kBeautyPaddingSliderMin;
+    state.dropdownMenu.sliderMax = kBeautyPaddingSliderMax;
+    state.dropdownMenu.sliderValue = 0;
+    state.dropdownMenu.isDraggingSlider = false;
     state.dropdownMenu.originalBgType = state.beautyShell.bgType;
     state.dropdownMenu.originalShellStyle = state.beautyShell.style;
     state.dropdownMenu.originalMacTheme = state.beautyShell.macTheme;
+    state.dropdownMenu.originalPadding = state.beautyShell.padding;
+    state.dropdownMenu.originalTornEdgesMask = normalizeBeautyTornEdgesMask(state.beautyShell.tornEdgesMask);
+    state.dropdownMenu.originalMinimalShadow = state.beautyShell.minimalFrameShowShadow;
+    state.dropdownMenu.originalMinimalBorder = state.beautyShell.minimalFrameBorder;
     const bool isZh = tools3000::core::isUiLanguageChinese();
     auto toD2dColor = [](BeautyRgbColor c) -> D2D1_COLOR_F {
         return D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f);
@@ -946,12 +1036,20 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
             state.dropdownMenu.items = {
                 { static_cast<int>(BeautyShellStyle::Canvas),
                   tools3000::core::trWCstrFor(isZh, L"画布衬底", L"Canvas Backdrop"),
-                  tools3000::core::trWCstrFor(isZh, L"适合大图 / 整窗", L"Best for large shots"),
+                  tools3000::core::trWCstrFor(isZh, L"渐变与细线衬边", L"Gradient & thin border"),
                   state.beautyShell.style == BeautyShellStyle::Canvas },
                 { static_cast<int>(BeautyShellStyle::MacOsWindow),
                   tools3000::core::trWCstrFor(isZh, L"macOS 窗口", L"macOS Window"),
                   tools3000::core::trWCstrFor(isZh, L"适合小图 / 卡片", L"Best for compact shots"),
-                  state.beautyShell.style == BeautyShellStyle::MacOsWindow }
+                  state.beautyShell.style == BeautyShellStyle::MacOsWindow },
+                { static_cast<int>(BeautyShellStyle::MinimalFrame),
+                  tools3000::core::trWCstrFor(isZh, L"极简边影", L"Minimal Frame"),
+                  tools3000::core::trWCstrFor(isZh, L"白底防粘连细框", L"Anti-blend hairline border"),
+                  state.beautyShell.style == BeautyShellStyle::MinimalFrame },
+                { static_cast<int>(BeautyShellStyle::TornEdge),
+                  tools3000::core::trWCstrFor(isZh, L"撕裂边缘", L"Torn Edge"),
+                  tools3000::core::trWCstrFor(isZh, L"纸张锯齿撕口", L"Paper torn cutout"),
+                  state.beautyShell.style == BeautyShellStyle::TornEdge }
             };
             break;
         }
@@ -1017,11 +1115,45 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
                 { kBeautyPaddingAuto, tools3000::core::trWCstrFor(isZh, L"智能", L"Auto"),
                   tools3000::core::trWCstrFor(isZh, L"按画幅", L"Adaptive"),
                   state.beautyShell.padding == kBeautyPaddingAuto },
-                { 12, tools3000::core::trWCstrFor(isZh, L"极窄", L"Micro"),    L"12 px", state.beautyShell.padding == 12 },
-                { 20, tools3000::core::trWCstrFor(isZh, L"紧凑", L"Compact"),  L"20 px", state.beautyShell.padding == 20 },
-                { 32, tools3000::core::trWCstrFor(isZh, L"标准", L"Standard"), L"32 px", state.beautyShell.padding == 32 },
-                { 48, tools3000::core::trWCstrFor(isZh, L"舒适", L"Relaxed"),  L"48 px", state.beautyShell.padding == 48 },
-                { 64, tools3000::core::trWCstrFor(isZh, L"宽阔", L"Wide"),     L"64 px", state.beautyShell.padding == 64 }
+                { 4,  tools3000::core::trWCstrFor(isZh, L"超细线", L"Hairline"), L"4 px",  state.beautyShell.padding == 4 },
+                { 6,  tools3000::core::trWCstrFor(isZh, L"细线", L"Thin"),       L"6 px",  state.beautyShell.padding == 6 },
+                { 12, tools3000::core::trWCstrFor(isZh, L"极窄", L"Micro"),      L"12 px", state.beautyShell.padding == 12 },
+                { 24, tools3000::core::trWCstrFor(isZh, L"紧凑", L"Compact"),    L"24 px", state.beautyShell.padding == 24 },
+                { 48, tools3000::core::trWCstrFor(isZh, L"舒适", L"Relaxed"),    L"48 px", state.beautyShell.padding == 48 },
+                { 64, tools3000::core::trWCstrFor(isZh, L"宽阔", L"Wide"),       L"64 px", state.beautyShell.padding == 64 }
+            };
+            // 内嵌 0 ~ 96px 手动连续微调滑块，兼顾一键细线预设与像素级自由调节
+            state.dropdownMenu.hasEmbeddedSlider = true;
+            state.dropdownMenu.sliderMin = kBeautyPaddingSliderMin;
+            state.dropdownMenu.sliderMax = kBeautyPaddingSliderMax;
+            if (state.beautyShell.padding == kBeautyPaddingAuto) {
+                const int selW = (std::max)(1, static_cast<int>(std::abs(state.dragEnd.x - state.dragStart.x)));
+                const int selH = (std::max)(1, static_cast<int>(std::abs(state.dragEnd.y - state.dragStart.y)));
+                state.dropdownMenu.sliderValue = std::clamp(
+                    resolveEffectiveBeautyPadding(kBeautyPaddingAuto, selW, selH),
+                    kBeautyPaddingSliderMin, kBeautyPaddingSliderMax);
+            } else {
+                state.dropdownMenu.sliderValue = std::clamp(
+                    state.beautyShell.padding, kBeautyPaddingSliderMin, kBeautyPaddingSliderMax);
+            }
+            break;
+        }
+
+        case DropdownType::BeautyShellTornEdges: {
+            populateBeautyTornEdgesDropdownItems(state, isZh);
+            break;
+        }
+
+        case DropdownType::BeautyShellMinimalStyle: {
+            const int curMode = (state.beautyShell.minimalFrameBorder ? 1 : 0) |
+                                (state.beautyShell.minimalFrameShowShadow ? 2 : 0);
+            state.dropdownMenu.items = {
+                { 3, tools3000::core::trWCstrFor(isZh, L"边框 + 柔影", L"Border + Shadow"),
+                  tools3000::core::trWCstrFor(isZh, L"推荐", L"Default"), curMode == 3 },
+                { 1, tools3000::core::trWCstrFor(isZh, L"仅发丝边框", L"Hairline Border"),
+                  tools3000::core::trWCstrFor(isZh, L"超紧凑", L"Compact"), curMode == 1 },
+                { 2, tools3000::core::trWCstrFor(isZh, L"仅悬浮柔影", L"Soft Shadow Only"),
+                  L"", curMode == 2 }
             };
             break;
         }
@@ -1222,12 +1354,22 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                 state.beautyShell.style = static_cast<BeautyShellStyle>(id);
                 state.beautyShell.enabled = true;
                 state.dropdownMenu.originalShellStyle = state.beautyShell.style;
-                tools3000::core::ConfigManager::instance().set<std::string>(
-                    "/capture/beautyShellStyle", beautyShellStyleToString(state.beautyShell.style));
-                tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
-                state.loupeToastMessage = (state.beautyShell.style == BeautyShellStyle::MacOsWindow)
-                    ? tools3000::core::trWCstrFor(isZh, L"外壳形态: macOS 窗口", L"Shell Style: macOS Window")
-                    : tools3000::core::trWCstrFor(isZh, L"外壳形态: 画布衬底", L"Shell Style: Canvas Backdrop");
+                saveBeautyShellPreferences(state.beautyShell);
+                switch (state.beautyShell.style) {
+                    case BeautyShellStyle::MacOsWindow:
+                        state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"外壳形态: macOS 窗口", L"Shell Style: macOS Window");
+                        break;
+                    case BeautyShellStyle::MinimalFrame:
+                        state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"外壳形态: 极简边影", L"Shell Style: Minimal Frame");
+                        break;
+                    case BeautyShellStyle::TornEdge:
+                        state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"外壳形态: 撕裂边缘", L"Shell Style: Torn Edge");
+                        break;
+                    case BeautyShellStyle::Canvas:
+                    default:
+                        state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"外壳形态: 画布衬底", L"Shell Style: Canvas Backdrop");
+                        break;
+                }
             }
             break;
         }
@@ -1238,10 +1380,7 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                 state.beautyShell.style = BeautyShellStyle::MacOsWindow;
                 state.beautyShell.enabled = true;
                 state.dropdownMenu.originalMacTheme = state.beautyShell.macTheme;
-                tools3000::core::ConfigManager::instance().set<std::string>(
-                    "/capture/beautyShellMacTheme", beautyMacThemeToString(state.beautyShell.macTheme));
-                tools3000::core::ConfigManager::instance().set<std::string>("/capture/beautyShellStyle", "macos_window");
-                tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
+                saveBeautyShellPreferences(state.beautyShell);
                 static const wchar_t* themeZh[] = { L"自动外观", L"浅色顶栏", L"深色顶栏" };
                 static const wchar_t* themeEn[] = { L"Auto Theme", L"Light Bar", L"Dark Bar" };
                 state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"窗口外观: ", L"Window Bar: ") +
@@ -1255,20 +1394,7 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                 state.beautyShell.bgType = static_cast<BeautyBackgroundType>(id);
                 state.beautyShell.enabled = true;
                 state.dropdownMenu.originalBgType = state.beautyShell.bgType;
-                const char* themeName = "sunrise_coral";
-                switch (state.beautyShell.bgType) {
-                    case BeautyBackgroundType::StudioSlate:      themeName = "aurora_purple"; break;
-                    case BeautyBackgroundType::PaperChalk:       themeName = "sunrise_coral"; break;
-                    case BeautyBackgroundType::SilkMist:         themeName = "emerald_sea"; break;
-                    case BeautyBackgroundType::MidnightGraphite: themeName = "obsidian_dark"; break;
-                    case BeautyBackgroundType::PureMinimal:      themeName = "minimal_light"; break;
-                    case BeautyBackgroundType::AiryGlacier:      themeName = "airy_glacier"; break;
-                    case BeautyBackgroundType::DuskMountains:    themeName = "dusk_mountains"; break;
-                    case BeautyBackgroundType::MistyLakeDawn:    themeName = "misty_lake_dawn"; break;
-                    default: break;
-                }
-                tools3000::core::ConfigManager::instance().set<std::string>("/capture/beautyShellTheme", themeName);
-                tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
+                saveBeautyShellPreferences(state.beautyShell);
                 static constexpr std::array<const wchar_t*, 8> bgNames = {
                     L"极光紫", L"日落珊瑚", L"翡翠海", L"曜石黑",
                     L"极简浅灰", L"晴空薄荷", L"暮色苍山", L"拂晓湖山"
@@ -1286,27 +1412,88 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
         }
 
         case DropdownType::BeautyShellPadding: {
-            state.beautyShell.padding = id;
+            const int normalizedPad = (id <= kBeautyPaddingAuto)
+                ? kBeautyPaddingAuto
+                : std::clamp(id, 0, 128);
+            state.beautyShell.padding = normalizedPad;
             state.beautyShell.enabled = true;
-            tools3000::core::ConfigManager::instance().set<int>("/capture/beautyShellPadding", id);
-            tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
-            if (id == kBeautyPaddingAuto) {
+            state.dropdownMenu.originalPadding = normalizedPad;
+            saveBeautyShellPreferences(state.beautyShell);
+            if (normalizedPad == kBeautyPaddingAuto) {
                 state.loupeToastMessage = tools3000::core::trWCstrFor(
                     isZh, L"外壳留白: 智能 (按画幅)", L"Shell Padding: Auto (Adaptive)");
             } else {
-                const std::wstring idStr = std::to_wstring(id);
+                const std::wstring idStr = std::to_wstring(normalizedPad);
                 state.loupeToastMessage = tools3000::core::trFmtW(L"外壳留白: {0} px", L"Shell Padding: {0} px", {idStr});
             }
             break;
         }
 
         case DropdownType::BeautyShellRadius: {
-            state.beautyShell.cornerRadius = static_cast<float>(id);
+            const int clampedR = std::clamp(id, 0, 64);
+            state.beautyShell.cornerRadius = static_cast<float>(clampedR);
             state.beautyShell.enabled = true;
-            tools3000::core::ConfigManager::instance().set<int>("/capture/beautyShellRadius", id);
-            tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
-            const std::wstring idStr = std::to_wstring(id);
+            saveBeautyShellPreferences(state.beautyShell);
+            const std::wstring idStr = std::to_wstring(clampedR);
             state.loupeToastMessage = tools3000::core::trFmtW(L"外壳圆角: {0} px", L"Shell Radius: {0} px", {idStr});
+            break;
+        }
+
+        case DropdownType::BeautyShellTornEdges: {
+            state.beautyShell.style = BeautyShellStyle::TornEdge;
+            state.beautyShell.enabled = true;
+            if (id >= 100 && id <= 100 + static_cast<int>(kBeautyTornAll)) {
+                const uint8_t mask = normalizeBeautyTornEdgesMask(static_cast<uint8_t>(id - 100));
+                state.beautyShell.tornEdgesMask = mask;
+                state.dropdownMenu.originalTornEdgesMask = mask;
+                saveBeautyShellPreferences(state.beautyShell);
+                if (mask == kBeautyTornBottom) {
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"撕裂边缘: 底边撕裂", L"Torn Edge: Bottom");
+                } else if (mask == kBeautyTornTopBottom) {
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"撕裂边缘: 上下撕裂", L"Torn Edge: Top & Bottom");
+                } else if (mask == kBeautyTornLeftRight) {
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"撕裂边缘: 左右撕裂", L"Torn Edge: Left & Right");
+                } else {
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"撕裂边缘: 四边撕裂", L"Torn Edge: All Edges");
+                }
+                break;
+            }
+            if (id >= 200 && id <= 203) {
+                const uint8_t bit = static_cast<uint8_t>(1u << (id - 200));
+                const uint8_t cur = normalizeBeautyTornEdgesMask(state.beautyShell.tornEdgesMask);
+                const uint8_t toggled = static_cast<uint8_t>(cur ^ bit);
+                if (toggled != kBeautyTornNone) {
+                    state.beautyShell.tornEdgesMask = toggled;
+                    state.dropdownMenu.originalTornEdgesMask = toggled;
+                    saveBeautyShellPreferences(state.beautyShell);
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"已更新撕裂边组合", L"Torn edges updated");
+                } else {
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"至少保留一条撕裂边", L"Keep at least one torn edge");
+                }
+                // 保持多选面板展开，方便连续组合四边
+                populateBeautyTornEdgesDropdownItems(state, isZh);
+                state.toolbarLayoutValid = false;
+                return;
+            }
+            break;
+        }
+
+        case DropdownType::BeautyShellMinimalStyle: {
+            const int mode = (id == 1 || id == 2 || id == 3) ? id : 3;
+            state.beautyShell.style = BeautyShellStyle::MinimalFrame;
+            state.beautyShell.enabled = true;
+            state.beautyShell.minimalFrameBorder = (mode & 1) != 0;
+            state.beautyShell.minimalFrameShowShadow = (mode & 2) != 0;
+            state.dropdownMenu.originalMinimalBorder = state.beautyShell.minimalFrameBorder;
+            state.dropdownMenu.originalMinimalShadow = state.beautyShell.minimalFrameShowShadow;
+            saveBeautyShellPreferences(state.beautyShell);
+            if (mode == 1) {
+                state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"极简边影: 仅发丝边框", L"Minimal Frame: Hairline Border");
+            } else if (mode == 2) {
+                state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"极简边影: 仅悬浮柔影", L"Minimal Frame: Soft Shadow");
+            } else {
+                state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"极简边影: 边框 + 柔影", L"Minimal Frame: Border + Shadow");
+            }
             break;
         }
 
@@ -1967,6 +2154,10 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
     state.dropdownMenu.items.clear();
     state.dropdownMenu.scrollOffset = 0;
     state.dropdownMenu.visibleItemCount = 0;
+    state.dropdownMenu.hasEmbeddedSlider = false;
+    state.dropdownMenu.sliderSectionRect = {};
+    state.dropdownMenu.sliderTrackRect = {};
+    state.dropdownMenu.isDraggingSlider = false;
     state.toolbarLayoutValid = false;
 }
 
@@ -1992,6 +2183,40 @@ void updateDropdownHover(CaptureState& state, int hoverIndex) {
         } else {
             state.beautyShell.macTheme = state.dropdownMenu.originalMacTheme;
         }
+    } else if (state.dropdownMenu.type == DropdownType::BeautyShellPadding && !state.dropdownMenu.isDraggingSlider) {
+        if (hoverIndex >= 0 && hoverIndex < static_cast<int>(state.dropdownMenu.items.size())) {
+            const int previewPad = state.dropdownMenu.items[hoverIndex].id;
+            state.beautyShell.padding = previewPad;
+            if (previewPad >= kBeautyPaddingSliderMin) {
+                state.dropdownMenu.sliderValue = std::clamp(previewPad, kBeautyPaddingSliderMin, kBeautyPaddingSliderMax);
+            }
+        } else {
+            state.beautyShell.padding = state.dropdownMenu.originalPadding;
+            if (state.dropdownMenu.originalPadding >= kBeautyPaddingSliderMin) {
+                state.dropdownMenu.sliderValue = std::clamp(
+                    state.dropdownMenu.originalPadding, kBeautyPaddingSliderMin, kBeautyPaddingSliderMax);
+            }
+        }
+    } else if (state.dropdownMenu.type == DropdownType::BeautyShellTornEdges) {
+        if (hoverIndex >= 0 && hoverIndex < static_cast<int>(state.dropdownMenu.items.size())) {
+            const int hid = state.dropdownMenu.items[hoverIndex].id;
+            if (hid >= 100 && hid <= 100 + static_cast<int>(kBeautyTornAll)) {
+                state.beautyShell.tornEdgesMask = normalizeBeautyTornEdgesMask(static_cast<uint8_t>(hid - 100));
+            } else {
+                state.beautyShell.tornEdgesMask = state.dropdownMenu.originalTornEdgesMask;
+            }
+        } else {
+            state.beautyShell.tornEdgesMask = state.dropdownMenu.originalTornEdgesMask;
+        }
+    } else if (state.dropdownMenu.type == DropdownType::BeautyShellMinimalStyle) {
+        if (hoverIndex >= 0 && hoverIndex < static_cast<int>(state.dropdownMenu.items.size())) {
+            const int mode = state.dropdownMenu.items[hoverIndex].id;
+            state.beautyShell.minimalFrameBorder = (mode & 1) != 0;
+            state.beautyShell.minimalFrameShowShadow = (mode & 2) != 0;
+        } else {
+            state.beautyShell.minimalFrameBorder = state.dropdownMenu.originalMinimalBorder;
+            state.beautyShell.minimalFrameShowShadow = state.dropdownMenu.originalMinimalShadow;
+        }
     }
 }
 
@@ -2003,6 +2228,13 @@ void closeDropdownMenu(CaptureState& state, bool restorePreview) {
             state.beautyShell.style = state.dropdownMenu.originalShellStyle;
         } else if (state.dropdownMenu.type == DropdownType::BeautyShellMacTheme) {
             state.beautyShell.macTheme = state.dropdownMenu.originalMacTheme;
+        } else if (state.dropdownMenu.type == DropdownType::BeautyShellPadding) {
+            state.beautyShell.padding = state.dropdownMenu.originalPadding;
+        } else if (state.dropdownMenu.type == DropdownType::BeautyShellTornEdges) {
+            state.beautyShell.tornEdgesMask = state.dropdownMenu.originalTornEdgesMask;
+        } else if (state.dropdownMenu.type == DropdownType::BeautyShellMinimalStyle) {
+            state.beautyShell.minimalFrameBorder = state.dropdownMenu.originalMinimalBorder;
+            state.beautyShell.minimalFrameShowShadow = state.dropdownMenu.originalMinimalShadow;
         }
     }
     state.dropdownMenu.type = DropdownType::None;
@@ -2013,6 +2245,10 @@ void closeDropdownMenu(CaptureState& state, bool restorePreview) {
     state.dropdownMenu.childMenuRect = {};
     state.dropdownMenu.scrollOffset = 0;
     state.dropdownMenu.visibleItemCount = 0;
+    state.dropdownMenu.hasEmbeddedSlider = false;
+    state.dropdownMenu.sliderSectionRect = {};
+    state.dropdownMenu.sliderTrackRect = {};
+    state.dropdownMenu.isDraggingSlider = false;
     state.toolbarLayoutValid = false;
 }
 

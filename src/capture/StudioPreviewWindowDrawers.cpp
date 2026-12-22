@@ -37,6 +37,270 @@ namespace tools3000::capture {
 using Microsoft::WRL::ComPtr;
 using namespace studio_detail;
 
+namespace studio_detail {
+
+StudioUiPalette resolveStudioUiPalette(bool dark) noexcept {
+    const auto accentRgb = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
+    auto mixF = [](float a, float b, float t) noexcept { return a + (b - a) * t; };
+
+    StudioUiPalette p{};
+    if (!dark) {
+        // Apple Keynote / Figma Light 柔暖铝灰精密美学（零冷白塑料套娃）
+        p.chromeBg        = D2D1::ColorF(0.965f, 0.969f, 0.976f, 1.0f); // #F6F7F9 顶栏
+        p.railBg          = D2D1::ColorF(0.949f, 0.957f, 0.969f, 1.0f); // #F2F4F7 左导轨
+        p.inspectorBg     = D2D1::ColorF(0.976f, 0.980f, 0.984f, 1.0f); // #F9FAFB 检查器工作面
+        p.stageWellBg     = D2D1::ColorF(0.910f, 0.925f, 0.949f, 1.0f); // #E8ECF2 哑光摄影棚舞台底槽
+        p.stageDot        = D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.062f);
+        p.timelineBg      = D2D1::ColorF(0.953f, 0.961f, 0.973f, 1.0f); // #F3F5F8 底部时间轴甲板
+        p.timelineWellBg  = D2D1::ColorF(0.922f, 0.941f, 0.961f, 1.0f); // #EBF0F5 轨道区底槽
+        p.surfaceElevated = D2D1::ColorF(1.000f, 1.000f, 1.000f, 1.0f); // #FFFFFF 实体微隆起胶囊
+        p.surfaceSubtle   = D2D1::ColorF(0.933f, 0.945f, 0.961f, 1.0f); // #EEF1F5 柔和瓦片/输入槽
+
+        p.hairline        = D2D1::ColorF(0.060f, 0.090f, 0.160f, 0.085f);
+        p.hairlineStrong  = D2D1::ColorF(0.060f, 0.090f, 0.160f, 0.145f);
+        p.innerHighlight  = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.86f);
+        p.contactShadow   = D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.105f);
+
+        p.troughBg        = D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.055f);
+        p.hoverBg         = D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.062f);
+        p.railActiveBg    = D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.072f);
+
+        p.textPrimary     = D2D1::ColorF(0.067f, 0.094f, 0.153f, 1.0f); // #111827
+        p.textSecondary   = D2D1::ColorF(0.310f, 0.365f, 0.447f, 1.0f); // #4F5D72
+        p.textMuted       = D2D1::ColorF(0.478f, 0.529f, 0.600f, 1.0f); // #7A8799
+
+        p.primaryBtnBg    = D2D1::ColorF(0.094f, 0.110f, 0.149f, 1.0f); // #181C26 高定墨曜炭黑
+        p.primaryBtnHover = D2D1::ColorF(0.145f, 0.169f, 0.224f, 1.0f); // #252B39 悬停微提
+        p.primaryBtnFg    = D2D1::ColorF(1.000f, 1.000f, 1.000f, 1.0f);
+
+        p.sliderTrack     = D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.105f);
+        p.sliderFill      = D2D1::ColorF(0.200f, 0.255f, 0.333f, 1.0f); // #334155 精密中性石墨
+        p.sliderFillActive= D2D1::ColorF(0.094f, 0.110f, 0.149f, 1.0f); // #181C26 拖动加墨
+        p.toggleOff       = D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.175f);
+        // 柔化系统强调色：与沉稳深石板 40/60 融合，保留系统个性同时彻底消除荧光塑料感
+        const float rRef = std::clamp(mixF(0.180f, accentRgb.r * 0.85f, 0.42f), 0.12f, 0.42f);
+        const float gRef = std::clamp(mixF(0.235f, accentRgb.g * 0.85f, 0.42f), 0.16f, 0.48f);
+        const float bRef = std::clamp(mixF(0.325f, accentRgb.b * 0.88f, 0.42f), 0.22f, 0.64f);
+        p.refinedAccent     = D2D1::ColorF(rRef, gRef, bRef, 1.0f);
+        p.refinedAccentSoft = D2D1::ColorF(rRef, gRef, bRef, 0.105f);
+        p.toggleOn          = D2D1::ColorF(mixF(0.135f, rRef, 0.55f),
+                                           mixF(0.165f, gRef, 0.55f),
+                                           mixF(0.225f, bRef, 0.55f), 1.0f);
+    } else {
+        // Screen Studio / Final Cut Pro 深空曜石暗房美学
+        p.chromeBg        = D2D1::ColorF(0.078f, 0.090f, 0.125f, 1.0f); // #141720 顶栏
+        p.railBg          = D2D1::ColorF(0.063f, 0.075f, 0.106f, 1.0f); // #10131B 左导轨
+        p.inspectorBg     = D2D1::ColorF(0.078f, 0.090f, 0.125f, 1.0f); // #141720 检查器
+        p.stageWellBg     = D2D1::ColorF(0.043f, 0.051f, 0.075f, 1.0f); // #0B0D13 纯粹暗房舞台底槽
+        p.stageDot        = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.048f);
+        p.timelineBg      = D2D1::ColorF(0.098f, 0.114f, 0.157f, 1.0f); // #191D28 底部时间轴与控件内槽
+        p.timelineWellBg  = D2D1::ColorF(0.067f, 0.082f, 0.118f, 1.0f); // #11151E 轨道区底槽
+        p.surfaceElevated = D2D1::ColorF(0.149f, 0.173f, 0.231f, 1.0f); // #262C3B 选中浮起石墨胶囊
+        p.surfaceSubtle   = D2D1::ColorF(0.110f, 0.129f, 0.180f, 1.0f); // #1C212E 柔和内嵌瓦片/输入槽
+
+        p.hairline        = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.080f);
+        p.hairlineStrong  = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.145f);
+        p.innerHighlight  = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.135f);
+        p.contactShadow   = D2D1::ColorF(0.000f, 0.000f, 0.000f, 0.42f);
+
+        p.troughBg        = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.060f);
+        p.hoverBg         = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.070f);
+        p.railActiveBg    = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.085f);
+
+        p.textPrimary     = D2D1::ColorF(0.945f, 0.957f, 0.980f, 1.0f); // #F1F4FA
+        p.textSecondary   = D2D1::ColorF(0.588f, 0.643f, 0.729f, 1.0f); // #96A4BA
+        p.textMuted       = D2D1::ColorF(0.416f, 0.471f, 0.561f, 1.0f); // #6A788F
+
+        p.primaryBtnBg    = D2D1::ColorF(0.945f, 0.957f, 0.976f, 1.0f); // #F1F4F9 高定钛白主钮
+        p.primaryBtnHover = D2D1::ColorF(1.000f, 1.000f, 1.000f, 1.0f);
+        p.primaryBtnFg    = D2D1::ColorF(0.067f, 0.082f, 0.118f, 1.0f); // #11151E 深曜黑字
+
+        p.sliderTrack     = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.125f);
+        const float rRef = std::clamp(mixF(0.520f, accentRgb.r * 0.95f + 0.10f, 0.45f), 0.36f, 0.80f);
+        const float gRef = std::clamp(mixF(0.620f, accentRgb.g * 0.95f + 0.10f, 0.45f), 0.42f, 0.86f);
+        const float bRef = std::clamp(mixF(0.840f, accentRgb.b * 0.95f + 0.12f, 0.45f), 0.56f, 0.94f);
+        p.refinedAccent     = D2D1::ColorF(rRef, gRef, bRef, 1.0f);
+        p.refinedAccentSoft = D2D1::ColorF(rRef, gRef, bRef, 0.18f);
+        p.sliderFill        = D2D1::ColorF(0.660f, 0.725f, 0.820f, 0.92f); // 柔银石墨激活轨
+        p.sliderFillActive  = D2D1::ColorF(0.910f, 0.940f, 0.985f, 1.0f);
+        p.toggleOff         = D2D1::ColorF(1.000f, 1.000f, 1.000f, 0.155f);
+        p.toggleOn          = D2D1::ColorF(mixF(0.360f, rRef, 0.65f),
+                                           mixF(0.490f, gRef, 0.65f),
+                                           mixF(0.760f, bRef, 0.65f), 1.0f);
+    }
+
+    p.playheadCoral = D2D1::ColorF(0.902f, 0.220f, 0.314f, 0.98f); // #E63850 徕卡珊瑚绯红激光针
+    p.emerald       = dark ? D2D1::ColorF(0.204f, 0.827f, 0.600f, 1.0f)
+                           : D2D1::ColorF(0.063f, 0.620f, 0.412f, 1.0f);
+    p.danger        = dark ? D2D1::ColorF(0.960f, 0.376f, 0.400f, 1.0f)
+                           : D2D1::ColorF(0.843f, 0.196f, 0.239f, 1.0f);
+    return p;
+}
+
+void drawPrecisionToggle(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                         const D2D1_RECT_F& rc, bool on, bool hovered, bool disabled,
+                         bool dark, const StudioUiPalette& pal) {
+    if (!rt || !brush) return;
+    const float h = rc.bottom - rc.top;
+    const float rad = h * 0.5f;
+    D2D1_COLOR_F trackCol = on ? pal.toggleOn : pal.toggleOff;
+    if (hovered && !disabled) {
+        if (on) {
+            trackCol.r = (std::min)(1.0f, trackCol.r + (dark ? 0.06f : -0.03f));
+            trackCol.g = (std::min)(1.0f, trackCol.g + (dark ? 0.06f : -0.03f));
+            trackCol.b = (std::min)(1.0f, trackCol.b + (dark ? 0.06f : -0.02f));
+        } else {
+            trackCol.a = (std::min)(1.0f, trackCol.a + 0.06f);
+        }
+    }
+    brush->SetColor(trackCol);
+    rt->FillRoundedRectangle(D2D1::RoundedRect(rc, rad, rad), brush);
+
+    if (!on) {
+        brush->SetColor(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.06f));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, rad, rad), brush, 0.75f);
+    }
+
+    const float knobR = (std::max)(5.2f, rad - 2.2f);
+    const float cy = (rc.top + rc.bottom) * 0.5f;
+    const float kx = on ? (rc.right - rad) : (rc.left + rad);
+
+    brush->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.09f, dark ? 0.34f : 0.18f));
+    rt->FillEllipse(D2D1::Ellipse({kx, cy + 0.85f}, knobR + 0.25f, knobR + 0.25f), brush);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, disabled ? 0.74f : 0.99f));
+    rt->FillEllipse(D2D1::Ellipse({kx, cy}, knobR, knobR), brush);
+}
+
+void drawPrecisionSlider(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                         const D2D1_RECT_F& trk, float norm01, bool hovered, bool active,
+                         bool dark, const StudioUiPalette& pal, bool compact) {
+    if (!rt || !brush || trk.right <= trk.left + 1.0f) return;
+    const float trkH = (std::max)(2.4f, trk.bottom - trk.top);
+    const float trkRad = trkH * 0.5f;
+    const float cl = std::clamp(norm01, 0.0f, 1.0f);
+    const float kx = trk.left + (trk.right - trk.left) * cl;
+    const float ky = (trk.top + trk.bottom) * 0.5f;
+
+    brush->SetColor(pal.sliderTrack);
+    rt->FillRoundedRectangle(D2D1::RoundedRect(trk, trkRad, trkRad), brush);
+
+    if (kx > trk.left + 0.5f) {
+        brush->SetColor(active ? pal.sliderFillActive : pal.sliderFill);
+        rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(trk.left, trk.top, (std::max)(trk.left + trkH, kx), trk.bottom), trkRad, trkRad),
+            brush);
+    }
+
+    const float baseR = compact ? 4.4f : 5.6f;
+    const float thumbR = (active || hovered) ? (compact ? 5.2f : 6.6f) : baseR;
+
+    if (active || hovered) {
+        brush->SetColor(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, active ? 0.14f : 0.09f)
+                             : D2D1::ColorF(0.06f, 0.09f, 0.16f, active ? 0.11f : 0.07f));
+        rt->FillEllipse(D2D1::Ellipse({kx, ky}, thumbR + (compact ? 2.4f : 3.2f), thumbR + (compact ? 2.4f : 3.2f)), brush);
+    }
+
+    brush->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.09f, dark ? 0.44f : 0.17f));
+    rt->FillEllipse(D2D1::Ellipse({kx, ky + 1.0f}, thumbR + 0.35f, thumbR + 0.35f), brush);
+
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+    rt->FillEllipse(D2D1::Ellipse({kx, ky}, thumbR, thumbR), brush);
+
+    brush->SetColor(active
+        ? (dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.65f) : D2D1::ColorF(0.09f, 0.12f, 0.18f, 0.38f))
+        : (dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.25f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.18f)));
+    rt->DrawEllipse(D2D1::Ellipse({kx, ky}, thumbR, thumbR), brush, 0.95f);
+}
+
+void drawPrecisionSegmentedTrough(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                                  const D2D1_RECT_F& trough, float radius,
+                                  bool dark, const StudioUiPalette& pal) {
+    if (!rt || !brush) return;
+    brush->SetColor(pal.troughBg);
+    rt->FillRoundedRectangle(D2D1::RoundedRect(trough, radius, radius), brush);
+    brush->SetColor(dark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.22f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.045f));
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(trough, radius, radius), brush, 0.75f);
+}
+
+void drawPrecisionSegmentedCell(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                                const D2D1_RECT_F& cellRc, float radius,
+                                bool active, bool hovered, bool dark, const StudioUiPalette& pal) {
+    if (!rt || !brush) return;
+    if (active) {
+        brush->SetColor(pal.contactShadow);
+        rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(cellRc.left, cellRc.top + 0.9f, cellRc.right, cellRc.bottom + 1.2f), radius, radius),
+            brush);
+        brush->SetColor(pal.surfaceElevated);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(cellRc, radius, radius), brush);
+        if (dark) {
+            brush->SetColor(pal.innerHighlight);
+            rt->DrawLine({cellRc.left + radius, cellRc.top + 0.6f},
+                         {cellRc.right - radius, cellRc.top + 0.6f}, brush, 0.85f);
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.07f));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(cellRc, radius, radius), brush, 0.75f);
+        } else {
+            brush->SetColor(D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.065f));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(cellRc, radius, radius), brush, 0.75f);
+        }
+    } else if (hovered) {
+        brush->SetColor(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.045f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.038f));
+        rt->FillRoundedRectangle(D2D1::RoundedRect(cellRc, radius, radius), brush);
+    }
+}
+
+void drawPrecisionChip(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                       const D2D1_RECT_F& rc, float radius, bool active, bool hovered,
+                       bool dark, const StudioUiPalette& pal) {
+    if (!rt || !brush) return;
+    if (active) {
+        brush->SetColor(pal.contactShadow);
+        rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(rc.left, rc.top + 0.8f, rc.right, rc.bottom + 1.1f), radius, radius),
+            brush);
+        brush->SetColor(pal.surfaceElevated);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), brush);
+        if (dark) {
+            brush->SetColor(pal.innerHighlight);
+            rt->DrawLine({rc.left + radius, rc.top + 0.6f}, {rc.right - radius, rc.top + 0.6f}, brush, 0.85f);
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), brush, 0.9f);
+        } else {
+            brush->SetColor(D2D1::ColorF(0.094f, 0.110f, 0.149f, 0.24f));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), brush, 1.0f);
+        }
+    } else {
+        brush->SetColor(hovered ? pal.hoverBg : pal.troughBg);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), brush);
+        brush->SetColor(hovered ? pal.hairlineStrong : pal.hairline);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), brush, 0.8f);
+    }
+}
+
+void drawPrecisionPrimaryButton(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                                const D2D1_RECT_F& rc, float radius, bool hovered,
+                                bool dark, const StudioUiPalette& pal) {
+    if (!rt || !brush) return;
+    brush->SetColor(D2D1::ColorF(0.02f, 0.03f, 0.07f, dark ? 0.36f : 0.16f));
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(rc.left, rc.top + 1.1f, rc.right, rc.bottom + 1.5f), radius, radius),
+        brush);
+    brush->SetColor(hovered ? pal.primaryBtnHover : pal.primaryBtnBg);
+    rt->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), brush);
+    brush->SetColor(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.65f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
+    rt->DrawLine({rc.left + radius, rc.top + 0.7f}, {rc.right - radius, rc.top + 0.7f}, brush, 0.85f);
+}
+
+void drawChevronLeftRight(ID2D1RenderTarget* rt, ID2D1Brush* brush,
+                          float cx, float cy, bool isRight, ID2D1StrokeStyle* roundSt) {
+    if (!rt || !brush) return;
+    const float dir = isRight ? 1.0f : -1.0f;
+    rt->DrawLine({cx - dir * 2.0f, cy - 3.6f}, {cx + dir * 2.2f, cy}, brush, 1.45f, roundSt);
+    rt->DrawLine({cx + dir * 2.2f, cy}, {cx - dir * 2.0f, cy + 3.6f}, brush, 1.45f, roundSt);
+}
+
+} // namespace studio_detail
+
 void StudioPreviewWindow::insertAnnotationCardPreset(int cardIndex, const float* dropNormX, const float* dropNormY) {
     m_playing = false;
     pushUndoSnapshot();
@@ -216,12 +480,12 @@ void StudioPreviewWindow::insertAnnotationCardPreset(int cardIndex, const float*
 void StudioPreviewWindow::renderAnnotationDrawer(
     float padL, float padR, float startY, float bottomLimit,
     bool dark, bool isZh, ID2D1SolidColorBrush* brush) {
-    const auto accentRgb = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
-    const D2D1_COLOR_F colAccent = D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 1.0f);
-    const D2D1_COLOR_F colPrimary = dark ? D2D1::ColorF(0.96f, 0.97f, 0.99f, 1.0f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 1.0f);
-    const D2D1_COLOR_F colSecondary = dark ? D2D1::ColorF(0.64f, 0.70f, 0.80f, 1.0f) : D2D1::ColorF(0.35f, 0.41f, 0.51f, 1.0f);
-    const D2D1_COLOR_F colTileBg = dark ? D2D1::ColorF(0.125f, 0.145f, 0.205f, 1.0f) : D2D1::ColorF(0.935f, 0.950f, 0.975f, 1.0f);
-    const D2D1_COLOR_F colBorder = dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.12f);
+    const StudioUiPalette pal = resolveStudioUiPalette(dark);
+    const D2D1_COLOR_F colAccent = pal.refinedAccent;
+    const D2D1_COLOR_F colPrimary = pal.textPrimary;
+    const D2D1_COLOR_F colSecondary = pal.textSecondary;
+    const D2D1_COLOR_F colTileBg = pal.surfaceSubtle;
+    const D2D1_COLOR_F colBorder = pal.hairline;
 
     auto setBrush = [&](const D2D1_COLOR_F& c) { brush->SetColor(c); };
     auto drawTxt = [&](const std::wstring& txt, IDWriteTextFormat* fmt, const D2D1_RECT_F& r,
@@ -232,6 +496,26 @@ void StudioPreviewWindow::renderAnnotationDrawer(
         fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         setBrush(col);
         m_renderTarget->DrawText(txt.c_str(), static_cast<UINT32>(txt.size()), fmt, r, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+    auto drawTileSurface = [&](const D2D1_RECT_F& rc, bool hov) {
+        if (hov) {
+            setBrush(pal.contactShadow);
+            m_renderTarget->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(rc.left, rc.top + 1.0f, rc.right, rc.bottom + 1.3f), 7.5f, 7.5f), brush);
+            setBrush(pal.surfaceElevated);
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 7.5f, 7.5f), brush);
+            if (dark) {
+                setBrush(pal.innerHighlight);
+                m_renderTarget->DrawLine({rc.left + 7.5f, rc.top + 0.6f}, {rc.right - 7.5f, rc.top + 0.6f}, brush, 0.85f);
+            }
+            setBrush(pal.hairlineStrong);
+            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, 7.5f, 7.5f), brush, 0.95f);
+        } else {
+            setBrush(colTileBg);
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 7.5f, 7.5f), brush);
+            setBrush(colBorder);
+            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, 7.5f, 7.5f), brush, 0.75f);
+        }
     };
 
     const float fullW = padR - padL;
@@ -255,10 +539,7 @@ void StudioPreviewWindow::renderAnnotationDrawer(
             const bool hov = (m_hoveredHitId == hId);
             m_hitZones.push_back({hId, rc, i});
 
-            setBrush(colTileBg);
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 6.5f, 6.5f), brush);
-            setBrush(hov ? colAccent : colBorder);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.5f, 6.5f), brush, hov ? 1.5f : 0.9f);
+            drawTileSurface(rc, hov);
 
             const float liftY = hov ? (-1.8f * std::abs(tileSin)) : 0.0f;
             const D2D1_RECT_F inner = D2D1::RectF(rc.left + 9.0f, rc.top + 6.5f + liftY, rc.right - 9.0f, rc.bottom - 6.5f + liftY);
@@ -331,10 +612,7 @@ void StudioPreviewWindow::renderAnnotationDrawer(
             const bool hov = (m_hoveredHitId == hId);
             m_hitZones.push_back({hId, rc, cardIdx});
 
-            setBrush(colTileBg);
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 6.5f, 6.5f), brush);
-            setBrush(hov ? colAccent : colBorder);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.5f, 6.5f), brush, hov ? 1.5f : 0.9f);
+            drawTileSurface(rc, hov);
 
             const float cx = (rc.left + rc.right) * 0.5f;
             const float cy = (rc.top + rc.bottom) * 0.5f;
@@ -479,10 +757,7 @@ void StudioPreviewWindow::renderAnnotationDrawer(
             const int hId = Hit_AnnCardBase + cardIdx;
             m_hitZones.push_back({hId, rc, cardIdx});
 
-            setBrush(colTileBg);
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 6.5f, 6.5f), brush);
-            setBrush(m_hoveredHitId == hId ? colAccent : colBorder);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.5f, 6.5f), brush, m_hoveredHitId == hId ? 1.5f : 0.9f);
+            drawTileSurface(rc, m_hoveredHitId == hId);
 
             const float cx = (rc.left + rc.right) * 0.5f;
             const float iy = rc.top + 15.0f;
@@ -537,22 +812,30 @@ void StudioPreviewWindow::renderAnnotationDrawer(
             const float dcx = padL + dotStep * (static_cast<float>(c) + 0.5f);
             const float dcy = y + 10.0f;
             const D2D1_RECT_F hitRc = D2D1::RectF(dcx - 11.0f, dcy - 11.0f, dcx + 11.0f, dcy + 11.0f);
-            m_hitZones.push_back({Hit_AnnColorBase + static_cast<int>(c), hitRc, static_cast<int>(c)});
+            const int cHitId = Hit_AnnColorBase + static_cast<int>(c);
+            m_hitZones.push_back({cHitId, hitRc, static_cast<int>(c)});
+            const bool isSel = (ann.colorHex == kAnnotationPaletteHex[c]);
             setBrush(hexToD2DColor(kAnnotationPaletteHex[c]));
-            m_renderTarget->FillEllipse(D2D1::Ellipse({dcx, dcy}, 8.5f, 8.5f), brush);
-            setBrush(ann.colorHex == kAnnotationPaletteHex[c] ? colAccent : colBorder);
-            m_renderTarget->DrawEllipse(D2D1::Ellipse({dcx, dcy}, 10.2f, 10.2f), brush,
-                                        ann.colorHex == kAnnotationPaletteHex[c] ? 2.0f : 1.0f);
+            m_renderTarget->FillEllipse(D2D1::Ellipse({dcx, dcy}, 8.0f, 8.0f), brush);
+            if (isSel) {
+                setBrush(pal.inspectorBg);
+                m_renderTarget->DrawEllipse(D2D1::Ellipse({dcx, dcy}, 9.4f, 9.4f), brush, 1.5f);
+                setBrush(pal.primaryBtnBg);
+                m_renderTarget->DrawEllipse(D2D1::Ellipse({dcx, dcy}, 10.6f, 10.6f), brush, 1.6f);
+            } else {
+                setBrush(m_hoveredHitId == cHitId ? pal.hairlineStrong : colBorder);
+                m_renderTarget->DrawEllipse(D2D1::Ellipse({dcx, dcy}, 8.4f, 8.4f), brush, 0.9f);
+            }
         }
         y += 26.0f;
 
         if (isTextLikeAnnotation(ann.kind) && y + 30.0f <= bottomLimit) {
             const D2D1_RECT_F txtBox = D2D1::RectF(padL, y, padR, y + 28.0f);
             m_hitZones.push_back({Hit_AnnTextInputBox, txtBox, -1});
-            setBrush(colTileBg);
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(txtBox, 6.0f, 6.0f), brush);
-            setBrush(m_editingAnnotationText ? colAccent : colBorder);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(txtBox, 6.0f, 6.0f), brush, m_editingAnnotationText ? 1.5f : 1.0f);
+            setBrush(m_editingAnnotationText ? pal.surfaceElevated : colTileBg);
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(txtBox, 6.5f, 6.5f), brush);
+            setBrush(m_editingAnnotationText ? pal.primaryBtnBg : pal.hairlineStrong);
+            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(txtBox, 6.5f, 6.5f), brush, m_editingAnnotationText ? 1.35f : 0.85f);
 
             const std::wstring annTextW = tools3000::core::WinUtils::utf8ToWstring(ann.text);
             const std::wstring placeholder = tools3000::core::trWCstrFor(isZh, L"点击输入文字...", L"Click to type...");
@@ -640,12 +923,12 @@ void StudioPreviewWindow::renderAnnotationDrawer(
 void StudioPreviewWindow::renderWatermarkDrawer(
     float padL, float padR, float startY, float bottomLimit,
     bool dark, bool isZh, ID2D1SolidColorBrush* brush) {
-    const auto accentRgb = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
-    const D2D1_COLOR_F colAccent = D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 1.0f);
-    const D2D1_COLOR_F colBorder = dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.11f) : D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.10f);
-    const D2D1_COLOR_F colPrimary = dark ? D2D1::ColorF(0.96f, 0.97f, 0.99f, 1.0f) : D2D1::ColorF(0.059f, 0.090f, 0.165f, 1.0f);
-    const D2D1_COLOR_F colSecondary = dark ? D2D1::ColorF(0.62f, 0.68f, 0.78f, 1.0f) : D2D1::ColorF(0.32f, 0.38f, 0.47f, 1.0f);
-    const D2D1_COLOR_F colFieldBg = dark ? D2D1::ColorF(0.065f, 0.082f, 0.122f, 0.96f) : D2D1::ColorF(0.948f, 0.960f, 0.980f, 1.0f);
+    const StudioUiPalette pal = resolveStudioUiPalette(dark);
+    const D2D1_COLOR_F colAccent = pal.refinedAccent;
+    const D2D1_COLOR_F colBorder = pal.hairline;
+    const D2D1_COLOR_F colPrimary = pal.textPrimary;
+    const D2D1_COLOR_F colSecondary = pal.textSecondary;
+    const D2D1_COLOR_F colFieldBg = pal.surfaceSubtle;
 
     auto setBrush = [&](const D2D1_COLOR_F& c) { brush->SetColor(c); };
     auto drawTxt = [&](const std::wstring& txt, IDWriteTextFormat* fmt, const D2D1_RECT_F& r,
@@ -664,19 +947,15 @@ void StudioPreviewWindow::renderWatermarkDrawer(
 
     // 1. 顶部开关行（支持企业组策略只读锁定徽章）
     drawTxt(tools3000::core::trWCstrFor(isZh, L"启用画面水印", L"Enable Watermark"), m_sectionFmt.Get(),
-            D2D1::RectF(padL, y, padR - 46.0f, y + 20.0f), colPrimary);
+            D2D1::RectF(padL, y, padR - 44.0f, y + 20.0f), colPrimary);
     {
-        const D2D1_RECT_F swRc = D2D1::RectF(padR - 36.0f, y + 0.5f, padR, y + 19.5f);
+        const D2D1_RECT_F swRc = D2D1::RectF(padR - 34.0f, y + 0.5f, padR, y + 19.5f);
         if (!wm.policyForced) {
             m_hitZones.push_back({Hit_WatermarkToggle, swRc, -1});
         }
-        setBrush(wm.enabled ? colAccent : (dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f) : D2D1::ColorF(0.75f, 0.80f, 0.86f, 1.0f)));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(swRc, 9.5f, 9.5f), brush);
-        const float kx = wm.enabled ? (swRc.right - 9.5f) : (swRc.left + 9.5f);
-        setBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.18f));
-        m_renderTarget->FillEllipse(D2D1::Ellipse({kx, y + 10.8f}, 7.0f, 7.0f), brush);
-        setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, wm.policyForced ? 0.78f : 1.0f));
-        m_renderTarget->FillEllipse(D2D1::Ellipse({kx, y + 10.0f}, 6.8f, 6.8f), brush);
+        drawPrecisionToggle(m_renderTarget.Get(), brush, swRc, wm.enabled,
+                            (!wm.policyForced && m_hoveredHitId == Hit_WatermarkToggle),
+                            wm.policyForced, dark, pal);
     }
     y += 25.0f;
 
@@ -686,35 +965,26 @@ void StudioPreviewWindow::renderWatermarkDrawer(
         y += 18.0f;
     }
 
-    // 2. 一体式凹槽分段器：图片 Logo | 文字角标 | 企业平铺
+    // 2. 一体式柔和凹槽分段器：图片 Logo | 文字角标 | 企业平铺
     {
         const D2D1_RECT_F trough = D2D1::RectF(padL, y, padR, y + 28.0f);
-        setBrush(dark ? D2D1::ColorF(0.045f, 0.058f, 0.090f, 0.95f) : D2D1::ColorF(0.918f, 0.935f, 0.962f, 1.0f));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trough, 7.5f, 7.5f), brush);
-        setBrush(colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trough, 7.5f, 7.5f), brush, 0.8f);
+        drawPrecisionSegmentedTrough(m_renderTarget.Get(), brush, trough, 7.5f, dark, pal);
 
         static const wchar_t* modeZh[3] = { L"图片 Logo", L"文字角标", L"企业平铺" };
         static const wchar_t* modeEn[3] = { L"Logo Img", L"Corner Txt", L"Tiled DLP" };
-        const float cellW = (fullW - 6.0f) / 3.0f;
+        const float innerPad = 2.5f;
+        const float cellW = (fullW - innerPad * 2.0f) / 3.0f;
         for (int m = 0; m < 3; ++m) {
             const D2D1_RECT_F crc = D2D1::RectF(
-                trough.left + 3.0f + m * cellW, trough.top + 2.5f,
-                trough.left + 3.0f + (m + 1) * cellW, trough.bottom - 2.5f);
-            m_hitZones.push_back({Hit_WatermarkModeBase + m, crc, m});
+                trough.left + innerPad + m * cellW, trough.top + innerPad,
+                trough.left + innerPad + (m + 1) * cellW, trough.bottom - innerPad);
+            const int hId = Hit_WatermarkModeBase + m;
+            m_hitZones.push_back({hId, crc, m});
             const bool act = (static_cast<int>(wm.mode) == m);
-            if (act) {
-                setBrush(D2D1::ColorF(0.02f, 0.04f, 0.10f, dark ? 0.36f : 0.09f));
-                m_renderTarget->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(crc.left, crc.top + 1.0f, crc.right, crc.bottom + 1.2f), 5.5f, 5.5f), brush);
-                fillLinearVGradRounded(m_renderTarget.Get(), crc, 5.5f,
-                    dark ? D2D1::ColorF(0.165f, 0.205f, 0.295f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
-                    dark ? D2D1::ColorF(0.130f, 0.165f, 0.245f, 1.0f) : D2D1::ColorF(0.975f, 0.985f, 1.0f, 1.0f));
-                setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.06f, 0.10f, 0.20f, 0.09f));
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(crc, 5.5f, 5.5f), brush, 0.9f);
-            }
+            const bool hov = (m_hoveredHitId == hId);
+            drawPrecisionSegmentedCell(m_renderTarget.Get(), brush, crc, 5.5f, act, hov, dark, pal);
             drawTxt(tools3000::core::trWCstrFor(isZh, modeZh[m], modeEn[m]), m_captionFmt.Get(), crc,
-                    act ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                    act ? colPrimary : (hov ? colPrimary : colSecondary), DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
     y += 35.0f;
@@ -724,11 +994,7 @@ void StudioPreviewWindow::renderWatermarkDrawer(
         const D2D1_RECT_F pickBtn = D2D1::RectF(padL, y, padR, y + 32.0f);
         m_hitZones.push_back({Hit_WatermarkPickImage, pickBtn, -1});
         const bool hovPick = (m_hoveredHitId == Hit_WatermarkPickImage);
-        fillLinearVGradRounded(m_renderTarget.Get(), pickBtn, 7.0f,
-            dark ? D2D1::ColorF(0.14f, 0.18f, 0.27f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
-            dark ? D2D1::ColorF(0.11f, 0.14f, 0.22f, 1.0f) : D2D1::ColorF(0.965f, 0.978f, 0.996f, 1.0f));
-        setBrush(hovPick ? colAccent : colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(pickBtn, 7.0f, 7.0f), brush, hovPick ? 1.4f : 1.0f);
+        drawPrecisionChip(m_renderTarget.Get(), brush, pickBtn, 7.5f, hovPick, hovPick, dark, pal);
 
         std::wstring btnText = tools3000::core::trWCstrFor(isZh, L"+ 导入透明图片 / 企业 Logo", L"+ Import Transparent Logo");
         if (!wm.imagePathUtf8.empty()) {
@@ -738,7 +1004,7 @@ void StudioPreviewWindow::renderWatermarkDrawer(
             }
         }
         drawTxt(btnText, m_captionFmt.Get(), D2D1::RectF(pickBtn.left + 10.0f, pickBtn.top, pickBtn.right - 10.0f, pickBtn.bottom),
-                hovPick ? colAccent : colPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                colPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
         y += 39.0f;
 
         // 历史常用 Logo 快捷缩略图宫格 (最多 6 张) 或空状态引导提示
@@ -755,19 +1021,27 @@ void StudioPreviewWindow::renderWatermarkDrawer(
                 m_hitZones.push_back({hId, trc, static_cast<int>(i)});
 
                 setBrush(colFieldBg);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trc, 6.0f, 6.0f), brush);
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trc, 7.0f, 7.0f), brush);
                 if (m_recentLogoThumbBitmaps[i]) {
                     const D2D1_RECT_F imgRc = D2D1::RectF(trc.left + 3.0f, trc.top + 3.0f, trc.right - 3.0f, trc.bottom - 3.0f);
                     m_renderTarget->DrawBitmap(m_recentLogoThumbBitmaps[i].Get(), imgRc, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 }
                 const bool sel = (wm.imagePathUtf8 == m_recentLogoPaths[i]);
-                setBrush(sel ? colAccent : (m_hoveredHitId == hId ? colAccent : colBorder));
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trc, 6.0f, 6.0f), brush, sel ? 1.8f : 1.0f);
+                if (sel) {
+                    setBrush(pal.inspectorBg);
+                    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trc, 7.0f, 7.0f), brush, 1.5f);
+                    setBrush(pal.primaryBtnBg);
+                    const D2D1_RECT_F outRc = D2D1::RectF(trc.left - 1.4f, trc.top - 1.4f, trc.right + 1.4f, trc.bottom + 1.4f);
+                    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(outRc, 8.2f, 8.2f), brush, 1.6f);
+                } else {
+                    setBrush(m_hoveredHitId == hId ? pal.hairlineStrong : colBorder);
+                    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trc, 7.0f, 7.0f), brush, 0.85f);
+                }
             }
             y += cellSz + 10.0f;
         } else if (wm.imagePathUtf8.empty()) {
             drawTxt(tools3000::core::trWCstrFor(isZh, L"[提示] 请先点击上方按钮选择 PNG / WebP 水印图片", L"[Info] Import a PNG / WebP image above first"),
-                    m_captionFmt.Get(), D2D1::RectF(padL, y, padR, y + 19.0f), colAccent);
+                    m_captionFmt.Get(), D2D1::RectF(padL, y, padR, y + 19.0f), colSecondary);
             y += 24.0f;
         }
     } else {
@@ -778,10 +1052,10 @@ void StudioPreviewWindow::renderWatermarkDrawer(
 
         const D2D1_RECT_F txtBox = D2D1::RectF(padL, y, padR, y + 30.0f);
         m_hitZones.push_back({Hit_WatermarkTextInput, txtBox, -1});
-        setBrush(colFieldBg);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(txtBox, 6.5f, 6.5f), brush);
-        setBrush(m_editingWatermarkText ? colAccent : colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(txtBox, 6.5f, 6.5f), brush, m_editingWatermarkText ? 1.5f : 1.0f);
+        setBrush(m_editingWatermarkText ? pal.surfaceElevated : colFieldBg);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(txtBox, 7.0f, 7.0f), brush);
+        setBrush(m_editingWatermarkText ? pal.primaryBtnBg : pal.hairlineStrong);
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(txtBox, 7.0f, 7.0f), brush, m_editingWatermarkText ? 1.35f : 0.85f);
 
         std::wstring wmTextW = tools3000::core::WinUtils::utf8ToWstring(wm.textTemplate);
         {
@@ -828,16 +1102,11 @@ void StudioPreviewWindow::renderWatermarkDrawer(
             m_hitZones.push_back({hId, krc, k});
             const bool tokOn = hasTokenInTemplate(k);
             const bool hov = (m_hoveredHitId == hId);
-            setBrush(tokOn
-                ? D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.24f : 0.13f)
-                : (hov ? D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 0.10f) : colFieldBg));
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(krc, 5.5f, 5.5f), brush);
-            setBrush((tokOn || hov) ? colAccent : colBorder);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(krc, 5.5f, 5.5f), brush, tokOn ? 1.2f : 0.9f);
+            drawPrecisionChip(m_renderTarget.Get(), brush, krc, 6.0f, tokOn, hov, dark, pal);
             const wchar_t* label = tokOn ? tools3000::core::trWCstrFor(isZh, tokActZh[k], tokActEn[k])
                                          : tools3000::core::trWCstrFor(isZh, tokLblZh[k], tokLblEn[k]);
             drawTxt(label, m_captionFmt.Get(), krc,
-                    (tokOn || hov) ? colAccent : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                    (tokOn || hov) ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
         y += 29.0f;
 
@@ -851,21 +1120,13 @@ void StudioPreviewWindow::renderWatermarkDrawer(
         const bool nlHov = (m_hoveredHitId == Hit_WatermarkNewLine);
         const bool dualHov = (m_hoveredHitId == Hit_WatermarkPresetDualLine);
 
-        setBrush(nlHov ? D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 0.10f) : colFieldBg);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(nlRc, 5.5f, 5.5f), brush);
-        setBrush(nlHov ? colAccent : colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(nlRc, 5.5f, 5.5f), brush, 0.9f);
+        drawPrecisionChip(m_renderTarget.Get(), brush, nlRc, 6.0f, false, nlHov, dark, pal);
         drawTxt(tools3000::core::trWCstrFor(isZh, L"+换行 (\\n)", L"+Newline (\\n)"), m_captionFmt.Get(), nlRc,
-                nlHov ? colAccent : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                nlHov ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-        setBrush(isDualLine
-            ? D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.24f : 0.13f)
-            : (dualHov ? D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 0.10f) : colFieldBg));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(dualRc, 5.5f, 5.5f), brush);
-        setBrush((isDualLine || dualHov) ? colAccent : colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(dualRc, 5.5f, 5.5f), brush, isDualLine ? 1.2f : 0.9f);
+        drawPrecisionChip(m_renderTarget.Get(), brush, dualRc, 6.0f, isDualLine, dualHov, dark, pal);
         drawTxt(tools3000::core::trWCstrFor(isZh, L"企业双行 (账号/时间)", L"2-Line (User / Time)"), m_captionFmt.Get(), dualRc,
-                (isDualLine || dualHov) ? colAccent : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                (isDualLine || dualHov) ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
         y += 31.0f;
     }
 
@@ -875,54 +1136,35 @@ void StudioPreviewWindow::renderWatermarkDrawer(
                 m_captionFmt.Get(), D2D1::RectF(padL, y, padR, y + 17.0f), colSecondary);
         y += 20.0f;
         const D2D1_RECT_F trough = D2D1::RectF(padL, y, padR, y + 26.0f);
-        setBrush(dark ? D2D1::ColorF(0.045f, 0.058f, 0.090f, 0.95f) : D2D1::ColorF(0.918f, 0.935f, 0.962f, 1.0f));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trough, 6.5f, 6.5f), brush);
+        drawPrecisionSegmentedTrough(m_renderTarget.Get(), brush, trough, 7.0f, dark, pal);
 
         static const wchar_t* posZh[5] = { L"左上", L"右上", L"左下", L"右下", L"居中" };
         static const wchar_t* posEn[5] = { L"TL", L"TR", L"BL", L"BR", L"Mid" };
-        const float pw = (fullW - 5.0f) / 5.0f;
+        const float innerPad = 2.4f;
+        const float pw = (fullW - innerPad * 2.0f) / 5.0f;
         for (int p = 0; p < 5; ++p) {
-            const D2D1_RECT_F prc = D2D1::RectF(trough.left + 2.5f + p * pw, trough.top + 2.2f,
-                                                trough.left + 2.5f + (p + 1) * pw, trough.bottom - 2.2f);
-            m_hitZones.push_back({Hit_WatermarkAnchorBase + p, prc, p});
+            const D2D1_RECT_F prc = D2D1::RectF(trough.left + innerPad + p * pw, trough.top + innerPad,
+                                                trough.left + innerPad + (p + 1) * pw, trough.bottom - innerPad);
+            const int hId = Hit_WatermarkAnchorBase + p;
+            m_hitZones.push_back({hId, prc, p});
             const bool act = (static_cast<int>(wm.anchor) == p);
-            if (act) {
-                fillLinearVGradRounded(m_renderTarget.Get(), prc, 4.8f,
-                    dark ? D2D1::ColorF(0.165f, 0.205f, 0.295f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
-                    dark ? D2D1::ColorF(0.130f, 0.165f, 0.245f, 1.0f) : D2D1::ColorF(0.975f, 0.985f, 1.0f, 1.0f));
-                setBrush(colBorder);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(prc, 4.8f, 4.8f), brush, 0.85f);
-            }
+            const bool hov = (m_hoveredHitId == hId);
+            drawPrecisionSegmentedCell(m_renderTarget.Get(), brush, prc, 5.0f, act, hov, dark, pal);
             drawTxt(tools3000::core::trWCstrFor(isZh, posZh[p], posEn[p]), m_captionFmt.Get(), prc,
-                    act ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                    (act || hov) ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
         y += 33.0f;
     }
 
-    // 4. 大小比例与不透明度滑块
+    // 4. 大小比例与不透明度精密滑块
     auto drawWmSlider = [&](SliderDragKind kind, int hitId, const std::wstring& lbl, float norm01, const std::wstring& vStr) {
         drawTxt(lbl, m_captionFmt.Get(), D2D1::RectF(padL, y, padL + 62.0f, y + 20.0f), colSecondary);
         const D2D1_RECT_F trk = D2D1::RectF(padL + 66.0f, y + 8.0f, padR - 48.0f, y + 12.0f);
         m_sliderTrackRects[static_cast<size_t>(kind)] = trk;
-        m_hitZones.push_back({hitId, D2D1::RectF(trk.left - 5.0f, y, trk.right + 5.0f, y + 20.0f), -1});
+        m_hitZones.push_back({hitId, D2D1::RectF(trk.left - 6.0f, y, trk.right + 6.0f, y + 20.0f), -1});
 
-        setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.09f));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trk, 2.0f, 2.0f), brush);
-        const float cl = std::clamp(norm01, 0.0f, 1.0f);
-        const float kx = trk.left + (trk.right - trk.left) * cl;
-        setBrush(colAccent);
-        m_renderTarget->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(trk.left, trk.top, (std::max)(trk.left + 2.0f, kx), trk.bottom), 2.0f, 2.0f), brush);
-
-        // 白瓷立体圆珠旋钮
-        const float ky = (trk.top + trk.bottom) * 0.5f;
-        setBrush(D2D1::ColorF(0.02f, 0.04f, 0.10f, 0.22f));
-        m_renderTarget->FillEllipse(D2D1::Ellipse({kx, ky + 1.0f}, 6.2f, 6.2f), brush);
-        setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
-        m_renderTarget->FillEllipse(D2D1::Ellipse({kx, ky}, 5.8f, 5.8f), brush);
-        setBrush(colAccent);
-        m_renderTarget->DrawEllipse(D2D1::Ellipse({kx, ky}, 5.8f, 5.8f), brush, 1.4f);
-
+        drawPrecisionSlider(m_renderTarget.Get(), brush, trk, norm01,
+                            m_hoveredHitId == hitId, m_activeSlider == kind, dark, pal, false);
         drawTxt(vStr, m_monoFmt.Get(), D2D1::RectF(padR - 44.0f, y, padR, y + 20.0f), colPrimary, DWRITE_TEXT_ALIGNMENT_TRAILING);
         y += 26.0f;
     };
@@ -941,22 +1183,17 @@ void StudioPreviewWindow::renderWatermarkDrawer(
         const std::wstring hint = (wm.mode == WatermarkMode::TiledTraceability)
             ? (tools3000::core::trWCstrFor(isZh, L"平铺水印可自动适应深色与浅色画面背景，始终保持清晰柔和，且固定在顶层不随镜头缩放晃动。", L"Tiled watermark automatically adapts to both light and dark backgrounds, staying clear, subtle, and fixed above camera zoom."))
             : (tools3000::core::trWCstrFor(isZh, L"可在右侧预览画面直接按住鼠标拖拽水印至任意位置，或拖拽水印右下角控制点无级缩放；导出 MP4 与 GIF 均完整保留。", L"Drag the watermark directly on the preview stage to reposition, or drag its bottom-right handle to resize."));
-        drawTxt(hint, m_captionWrapFmt.Get(), D2D1::RectF(padL, y, padR, bottomLimit), colSecondary);
+        drawTxt(hint, m_captionWrapFmt.Get(), D2D1::RectF(padL, y, padR, bottomLimit), pal.textMuted);
     }
 }
 
 void StudioPreviewWindow::renderLeftRailAndDrawer(
     const D2D1_RECT_F& railRc, const D2D1_RECT_F& drawerRc,
     bool dark, bool isZh, ID2D1SolidColorBrush* brush) {
-    const auto accentRgb = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
-    const D2D1_COLOR_F colAccent = D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 1.0f);
-    const D2D1_COLOR_F colAccentSoft = D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.20f : 0.11f);
-    const D2D1_COLOR_F colCardBg = dark ? D2D1::ColorF(0.092f, 0.114f, 0.165f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
-    const D2D1_COLOR_F colRailBg = dark ? D2D1::ColorF(0.068f, 0.084f, 0.125f, 1.0f) : D2D1::ColorF(0.942f, 0.955f, 0.978f, 1.0f);
-    const D2D1_COLOR_F colBorder = dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f) : D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.095f);
-    const D2D1_COLOR_F colPrimary = dark ? D2D1::ColorF(0.96f, 0.97f, 0.99f, 1.0f) : D2D1::ColorF(0.059f, 0.090f, 0.165f, 1.0f);
-    const D2D1_COLOR_F colSecondary = dark ? D2D1::ColorF(0.62f, 0.68f, 0.78f, 1.0f) : D2D1::ColorF(0.32f, 0.38f, 0.47f, 1.0f);
-    const D2D1_COLOR_F colChipBg = dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.055f) : D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.05f);
+    const StudioUiPalette pal = resolveStudioUiPalette(dark);
+    const D2D1_COLOR_F colPrimary = pal.textPrimary;
+    const D2D1_COLOR_F colSecondary = pal.textSecondary;
+    const D2D1_COLOR_F colBorder = pal.hairline;
 
     const ComPtr<ID2D1StrokeStyle> roundSt = createRoundStrokeStyle(m_d2dFactory.Get());
 
@@ -971,47 +1208,44 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
         m_renderTarget->DrawText(txt.c_str(), static_cast<UINT32>(txt.size()), fmt, r, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     };
 
-    setBrush(colRailBg);
-    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(railRc, 12.0f, 12.0f), brush);
-    setBrush(colBorder);
-    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(railRc, 12.0f, 12.0f), brush, 1.0f);
+    // 1. 无缝贴边左侧竖向导航导轨（取消圆角白壳套娃，1px CNC 发丝线衔接）
+    setBrush(pal.railBg);
+    m_renderTarget->FillRectangle(railRc, brush);
+    setBrush(pal.hairline);
+    m_renderTarget->DrawLine({railRc.right - 0.5f, railRc.top}, {railRc.right - 0.5f, railRc.bottom}, brush, 1.0f);
 
     static const wchar_t* tabShortZh[5] = { L"背景", L"标注", L"运镜", L"水印", L"字幕" };
     static const wchar_t* tabShortEn[5] = { L"Canvas", L"Mark", L"Cam", L"Brand", L"Sub" };
     for (int t = 0; t < 5; ++t) {
-        const float by = railRc.top + 8.0f + t * 53.0f;
-        const D2D1_RECT_F brc = D2D1::RectF(railRc.left + 4.0f, by, railRc.right - 4.0f, by + 46.0f);
+        const float by = railRc.top + 10.0f + t * 52.0f;
+        const D2D1_RECT_F brc = D2D1::RectF(railRc.left + 5.0f, by, railRc.right - 5.0f, by + 46.0f);
         const int hId = Hit_LeftRailTabBase + t;
         m_hitZones.push_back({hId, brc, t});
 
         const bool active = (static_cast<int>(m_activeTab) == t);
+        const bool hov = (m_hoveredHitId == hId);
         if (active) {
-            setBrush(D2D1::ColorF(0.02f, 0.04f, 0.10f, dark ? 0.34f : 0.08f));
+            setBrush(pal.railActiveBg);
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(brc, 8.0f, 8.0f), brush);
+            // 左侧 2.5px 精致垂直圆头指示短条
+            setBrush(pal.refinedAccent);
             m_renderTarget->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(brc.left, brc.top + 1.2f, brc.right, brc.bottom + 1.5f), 8.5f, 8.5f), brush);
-            fillLinearVGradRounded(m_renderTarget.Get(), brc, 8.5f,
-                dark ? D2D1::ColorF(0.155f, 0.195f, 0.285f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
-                dark ? D2D1::ColorF(0.120f, 0.155f, 0.235f, 1.0f) : D2D1::ColorF(0.975f, 0.985f, 1.0f, 1.0f));
-            setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f) : D2D1::ColorF(0.06f, 0.10f, 0.20f, 0.09f));
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(brc, 8.5f, 8.5f), brush, 0.9f);
-            // 左侧 Linear 级垂直发光指示胶囊条
-            setBrush(colAccent);
-            m_renderTarget->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(brc.left + 0.5f, brc.top + 11.0f, brc.left + 3.1f, brc.bottom - 11.0f), 1.3f, 1.3f), brush);
-        } else if (m_hoveredHitId == hId) {
-            setBrush(colChipBg);
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(brc, 8.5f, 8.5f), brush);
+                D2D1::RoundedRect(D2D1::RectF(railRc.left + 1.0f, brc.top + 12.0f, railRc.left + 3.5f, brc.bottom - 12.0f), 1.25f, 1.25f),
+                brush);
+        } else if (hov) {
+            setBrush(pal.hoverBg);
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(brc, 8.0f, 8.0f), brush);
         }
 
         const float icx = (brc.left + brc.right) * 0.5f;
-        const float icy = brc.top + 14.5f;
-        setBrush(active ? colAccent : colSecondary);
+        const float icy = brc.top + 15.0f;
+        setBrush(active ? colPrimary : (hov ? colPrimary : colSecondary));
         if (t == 0) {
             m_renderTarget->DrawRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(icx - 7.8f, icy - 6.2f, icx + 7.8f, icy + 6.2f), 2.5f, 2.5f), brush, 1.55f, roundSt.Get());
-            m_renderTarget->FillEllipse(D2D1::Ellipse({icx - 3.0f, icy - 2.0f}, 1.5f, 1.5f), brush);
-            m_renderTarget->DrawLine({icx - 5.8f, icy + 4.8f}, {icx - 0.8f, icy + 0.4f}, brush, 1.45f, roundSt.Get());
-            m_renderTarget->DrawLine({icx - 0.8f, icy + 0.4f}, {icx + 5.8f, icy + 4.8f}, brush, 1.45f, roundSt.Get());
+                D2D1::RoundedRect(D2D1::RectF(icx - 7.6f, icy - 6.0f, icx + 7.6f, icy + 6.0f), 2.4f, 2.4f), brush, 1.5f, roundSt.Get());
+            m_renderTarget->FillEllipse(D2D1::Ellipse({icx - 2.9f, icy - 2.0f}, 1.45f, 1.45f), brush);
+            m_renderTarget->DrawLine({icx - 5.6f, icy + 4.6f}, {icx - 0.8f, icy + 0.4f}, brush, 1.4f, roundSt.Get());
+            m_renderTarget->DrawLine({icx - 0.8f, icy + 0.4f}, {icx + 5.6f, icy + 4.6f}, brush, 1.4f, roundSt.Get());
         } else if (t == 1) {
             drawCrispPenIcon(m_d2dFactory.Get(), m_renderTarget.Get(), brush, icx, icy, roundSt.Get());
         } else if (t == 2) {
@@ -1022,93 +1256,66 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
             if (m_d2dFactory && SUCCEEDED(m_d2dFactory->CreatePathGeometry(&shGeo)) && shGeo) {
                 ComPtr<ID2D1GeometrySink> sk;
                 if (SUCCEEDED(shGeo->Open(&sk)) && sk) {
-                    sk->BeginFigure({icx, icy - 6.8f}, D2D1_FIGURE_BEGIN_HOLLOW);
-                    sk->AddLine({icx + 6.5f, icy - 4.2f});
-                    sk->AddLine({icx + 5.8f, icy + 1.8f});
-                    sk->AddLine({icx, icy + 6.8f});
-                    sk->AddLine({icx - 5.8f, icy + 1.8f});
-                    sk->AddLine({icx - 6.5f, icy - 4.2f});
+                    sk->BeginFigure({icx, icy - 6.6f}, D2D1_FIGURE_BEGIN_HOLLOW);
+                    sk->AddLine({icx + 6.3f, icy - 4.0f});
+                    sk->AddLine({icx + 5.6f, icy + 1.8f});
+                    sk->AddLine({icx, icy + 6.6f});
+                    sk->AddLine({icx - 5.6f, icy + 1.8f});
+                    sk->AddLine({icx - 6.3f, icy - 4.0f});
                     sk->EndFigure(D2D1_FIGURE_END_CLOSED);
                     sk->Close();
-                    m_renderTarget->DrawGeometry(shGeo.Get(), brush, 1.55f, roundSt.Get());
-                    m_renderTarget->DrawLine({icx - 2.4f, icy + 0.2f}, {icx - 0.4f, icy + 2.2f}, brush, 1.45f, roundSt.Get());
-                    m_renderTarget->DrawLine({icx - 0.4f, icy + 2.2f}, {icx + 2.8f, icy - 1.4f}, brush, 1.45f, roundSt.Get());
+                    m_renderTarget->DrawGeometry(shGeo.Get(), brush, 1.5f, roundSt.Get());
+                    m_renderTarget->DrawLine({icx - 2.3f, icy + 0.2f}, {icx - 0.4f, icy + 2.1f}, brush, 1.4f, roundSt.Get());
+                    m_renderTarget->DrawLine({icx - 0.4f, icy + 2.1f}, {icx + 2.7f, icy - 1.4f}, brush, 1.4f, roundSt.Get());
                 }
             }
             if (m_config.watermark.enabled) {
-                setBrush(D2D1::ColorF(0.10f, 0.78f, 0.52f, 1.0f));
-                m_renderTarget->FillEllipse(D2D1::Ellipse({brc.right - 7.0f, brc.top + 7.5f}, 2.6f, 2.6f), brush);
+                setBrush(pal.emerald);
+                m_renderTarget->FillEllipse(D2D1::Ellipse({brc.right - 6.5f, brc.top + 7.5f}, 2.4f, 2.4f), brush);
             }
         } else {
             m_renderTarget->DrawRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(icx - 7.8f, icy - 5.8f, icx + 7.8f, icy + 5.8f), 2.5f, 2.5f), brush, 1.5f, roundSt.Get());
-            m_renderTarget->DrawLine({icx - 4.5f, icy + 1.6f}, {icx + 4.5f, icy + 1.6f}, brush, 1.5f, roundSt.Get());
-            m_renderTarget->DrawLine({icx - 4.5f, icy - 1.6f}, {icx + 1.5f, icy - 1.6f}, brush, 1.4f, roundSt.Get());
+                D2D1::RoundedRect(D2D1::RectF(icx - 7.6f, icy - 5.6f, icx + 7.6f, icy + 5.6f), 2.4f, 2.4f), brush, 1.45f, roundSt.Get());
+            m_renderTarget->DrawLine({icx - 4.4f, icy + 1.6f}, {icx + 4.4f, icy + 1.6f}, brush, 1.45f, roundSt.Get());
+            m_renderTarget->DrawLine({icx - 4.4f, icy - 1.6f}, {icx + 1.5f, icy - 1.6f}, brush, 1.35f, roundSt.Get());
         }
         drawTxt(tools3000::core::trWCstrFor(isZh, tabShortZh[t], tabShortEn[t]), m_captionFmt.Get(),
-                D2D1::RectF(brc.left, brc.bottom - 17.5f, brc.right, brc.bottom - 1.5f),
-                active ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                D2D1::RectF(brc.left, brc.bottom - 18.0f, brc.right, brc.bottom - 1.5f),
+                active ? colPrimary : (hov ? colPrimary : colSecondary), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
-    setBrush(colCardBg);
-    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(drawerRc, 12.0f, 12.0f), brush);
-    setBrush(colBorder);
-    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(drawerRc, 12.0f, 12.0f), brush, 1.0f);
+    // 2. 无缝贴边检查器抽屉面板（温润极浅中性灰 #F9FAFB / 深空暖石墨 #141720 + 右缘 1px 发丝接缝）
+    setBrush(pal.inspectorBg);
+    m_renderTarget->FillRectangle(drawerRc, brush);
+    setBrush(pal.hairline);
+    m_renderTarget->DrawLine({drawerRc.right - 0.5f, drawerRc.top}, {drawerRc.right - 0.5f, drawerRc.bottom}, brush, 1.0f);
 
-    const float padL = drawerRc.left + 13.0f;
-    const float padR = drawerRc.right - 13.0f;
+    const float padL = drawerRc.left + 14.0f;
+    const float padR = drawerRc.right - 14.0f;
     const float fullW = padR - padL;
-    float curY = drawerRc.top + 11.0f;
+    float curY = drawerRc.top + 14.0f;
 
     auto drawTogglePill = [&](int hitId, float rightEdge, float topY, bool on) {
-        const D2D1_RECT_F rc = D2D1::RectF(rightEdge - 36.0f, topY, rightEdge, topY + 19.0f);
+        const D2D1_RECT_F rc = D2D1::RectF(rightEdge - 34.0f, topY, rightEdge, topY + 19.0f);
         m_hitZones.push_back({hitId, rc, -1});
-        setBrush(on ? colAccent : (dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f) : D2D1::ColorF(0.76f, 0.81f, 0.87f, 1.0f)));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 9.5f, 9.5f), brush);
-        const float knobX = on ? (rc.right - 9.5f) : (rc.left + 9.5f);
-        setBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.18f));
-        m_renderTarget->FillEllipse(D2D1::Ellipse({knobX, topY + 10.4f}, 7.0f, 7.0f), brush);
-        setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
-        m_renderTarget->FillEllipse(D2D1::Ellipse({knobX, topY + 9.5f}, 6.8f, 6.8f), brush);
+        drawPrecisionToggle(m_renderTarget.Get(), brush, rc, on, m_hoveredHitId == hitId, false, dark, pal);
     };
 
-    // 微晶陶瓷次级独立按钮 / 卡片
+    // 精密次级选择卡片（无荧光蓝塑料框）
     auto drawOptionChip = [&](int hitId, const D2D1_RECT_F& rc, const std::wstring& label, bool active) {
         m_hitZones.push_back({hitId, rc, -1});
         const bool hov = (m_hoveredHitId == hitId);
-        if (active) {
-            setBrush(D2D1::ColorF(0.02f, 0.04f, 0.10f, dark ? 0.30f : 0.07f));
-            m_renderTarget->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(rc.left, rc.top + 1.0f, rc.right, rc.bottom + 1.2f), 6.0f, 6.0f), brush);
-            fillLinearVGradRounded(m_renderTarget.Get(), rc, 6.0f,
-                dark ? D2D1::ColorF(accentRgb.r * 0.32f + 0.10f, accentRgb.g * 0.32f + 0.12f, accentRgb.b * 0.32f + 0.18f, 0.98f)
-                     : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
-                dark ? D2D1::ColorF(accentRgb.r * 0.24f + 0.08f, accentRgb.g * 0.24f + 0.10f, accentRgb.b * 0.24f + 0.15f, 0.98f)
-                     : D2D1::ColorF(0.965f, 0.978f, 1.0f, 1.0f));
-            setBrush(colAccent);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f, 6.0f), brush, 1.25f);
-        } else {
-            fillLinearVGradRounded(m_renderTarget.Get(), rc, 6.0f,
-                dark ? D2D1::ColorF(0.125f, 0.152f, 0.215f, hov ? 0.95f : 0.75f)
-                     : D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 1.0f : 0.85f),
-                dark ? D2D1::ColorF(0.102f, 0.125f, 0.182f, hov ? 0.95f : 0.75f)
-                     : D2D1::ColorF(0.960f, 0.970f, 0.986f, hov ? 1.0f : 0.85f));
-            setBrush(hov ? colAccent : colBorder);
-            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f, 6.0f), brush, 0.9f);
-        }
-        drawTxt(label, m_captionFmt.Get(), rc, active ? (dark ? colPrimary : colAccent) : (hov ? colPrimary : colSecondary),
+        drawPrecisionChip(m_renderTarget.Get(), brush, rc, 6.5f, active, hov, dark, pal);
+        drawTxt(label, m_captionFmt.Get(), rc, active ? colPrimary : (hov ? colPrimary : colSecondary),
                 DWRITE_TEXT_ALIGNMENT_CENTER);
     };
 
-    // macOS Sequoia / Linear 级一体式凹槽分段控制器 (Unified Recessed Segmented Control)
+    // Apple Keynote / Screen Studio 级一体式柔和凹槽分段控制器
     auto drawSegmentedGroup = [&](float topY, float height, int count,
                                   const int* hitIds, const wchar_t* const* labelsZh,
                                   const wchar_t* const* labelsEn, int activeIndex) {
         const D2D1_RECT_F trough = D2D1::RectF(padL, topY, padR, topY + height);
-        setBrush(dark ? D2D1::ColorF(0.048f, 0.060f, 0.094f, 0.96f) : D2D1::ColorF(0.922f, 0.938f, 0.964f, 1.0f));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trough, 7.0f, 7.0f), brush);
-        setBrush(colBorder);
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trough, 7.0f, 7.0f), brush, 0.8f);
+        drawPrecisionSegmentedTrough(m_renderTarget.Get(), brush, trough, 7.5f, dark, pal);
 
         const float innerPad = 2.4f;
         const float cellW = (fullW - innerPad * 2.0f) / static_cast<float>((std::max)(1, count));
@@ -1118,20 +1325,10 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
                 trough.left + innerPad + (i + 1) * cellW, trough.bottom - innerPad);
             m_hitZones.push_back({hitIds[i], crc, i});
             const bool act = (i == activeIndex);
-            if (act) {
-                setBrush(D2D1::ColorF(0.02f, 0.04f, 0.10f, dark ? 0.38f : 0.09f));
-                m_renderTarget->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(crc.left, crc.top + 1.0f, crc.right, crc.bottom + 1.2f), 5.2f, 5.2f), brush);
-                fillLinearVGradRounded(m_renderTarget.Get(), crc, 5.2f,
-                    dark ? D2D1::ColorF(0.172f, 0.214f, 0.308f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
-                    dark ? D2D1::ColorF(0.135f, 0.170f, 0.252f, 1.0f) : D2D1::ColorF(0.980f, 0.988f, 1.0f, 1.0f));
-                setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.06f, 0.10f, 0.20f, 0.085f));
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(crc, 5.2f, 5.2f), brush, 0.85f);
-            } else if (m_hoveredHitId == hitIds[i]) {
-                setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.045f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.45f));
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(crc, 5.2f, 5.2f), brush);
-            }
-            drawTxt(tools3000::core::trWCstrFor(isZh, labelsZh[i], labelsEn[i]), m_captionFmt.Get(), crc, act ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            const bool hov = (m_hoveredHitId == hitIds[i]);
+            drawPrecisionSegmentedCell(m_renderTarget.Get(), brush, crc, 5.2f, act, hov, dark, pal);
+            drawTxt(tools3000::core::trWCstrFor(isZh, labelsZh[i], labelsEn[i]), m_captionFmt.Get(), crc,
+                    (act || hov) ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     };
 
@@ -1144,33 +1341,19 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
             const float dcx = padL + 54.0f;
             const float dcy = topY + 10.0f;
             m_hitZones.push_back({Hit_CycleInsetBorderColor, D2D1::RectF(dcx - 9.0f, dcy - 9.0f, dcx + 9.0f, dcy + 9.0f), -1});
+            const bool hovDot = (m_hoveredHitId == Hit_CycleInsetBorderColor);
             setBrush(hexToD2DColor(m_config.insetBorderColorHex));
-            m_renderTarget->FillEllipse(D2D1::Ellipse({dcx, dcy}, 5.5f, 5.5f), brush);
-            setBrush(colBorder);
-            m_renderTarget->DrawEllipse(D2D1::Ellipse({dcx, dcy}, 6.6f, 6.6f), brush, 1.1f);
+            m_renderTarget->FillEllipse(D2D1::Ellipse({dcx, dcy}, 5.2f, 5.2f), brush);
+            setBrush(hovDot ? pal.primaryBtnBg : pal.hairlineStrong);
+            m_renderTarget->DrawEllipse(D2D1::Ellipse({dcx, dcy}, 6.4f, 6.4f), brush, hovDot ? 1.25f : 0.9f);
             trackL = padL + 68.0f;
         }
-        const D2D1_RECT_F trk = D2D1::RectF(trackL, topY + 8.2f, padR - 48.0f, topY + 11.8f);
+        const D2D1_RECT_F trk = D2D1::RectF(trackL, topY + 8.0f, padR - 48.0f, topY + 12.0f);
         m_sliderTrackRects[static_cast<size_t>(kind)] = trk;
-        m_hitZones.push_back({hitId, D2D1::RectF(trk.left - 5.0f, topY, trk.right + 5.0f, topY + 20.0f), -1});
+        m_hitZones.push_back({hitId, D2D1::RectF(trk.left - 6.0f, topY, trk.right + 6.0f, topY + 20.0f), -1});
 
-        setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.085f));
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trk, 1.8f, 1.8f), brush);
-        const float clamped = std::clamp(norm01, 0.0f, 1.0f);
-        const float kx = trk.left + (trk.right - trk.left) * clamped;
-        setBrush(colAccent);
-        m_renderTarget->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(trk.left, trk.top, (std::max)(trk.left + 1.8f, kx), trk.bottom), 1.8f, 1.8f), brush);
-
-        // 双层微投影白瓷圆珠旋钮 (White Porcelain Thumb)
-        const float ky = (trk.top + trk.bottom) * 0.5f;
-        setBrush(D2D1::ColorF(0.02f, 0.04f, 0.10f, dark ? 0.36f : 0.18f));
-        m_renderTarget->FillEllipse(D2D1::Ellipse({kx, ky + 1.0f}, 6.0f, 6.0f), brush);
-        setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
-        m_renderTarget->FillEllipse(D2D1::Ellipse({kx, ky}, 5.5f, 5.5f), brush);
-        setBrush(m_activeSlider == kind ? colAccent : (dark ? D2D1::ColorF(1, 1, 1, 0.45f) : D2D1::ColorF(0.10f, 0.16f, 0.28f, 0.24f)));
-        m_renderTarget->DrawEllipse(D2D1::Ellipse({kx, ky}, 5.5f, 5.5f), brush, m_activeSlider == kind ? 1.5f : 1.0f);
-
+        drawPrecisionSlider(m_renderTarget.Get(), brush, trk, norm01,
+                            m_hoveredHitId == hitId, m_activeSlider == kind, dark, pal, false);
         drawTxt(valStr, m_monoFmt.Get(), D2D1::RectF(padR - 44.0f, topY, padR, topY + 20.0f),
                 colPrimary, DWRITE_TEXT_ALIGNMENT_TRAILING);
     };
@@ -1316,9 +1499,14 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
         drawTxt(tools3000::core::trWCstrFor(isZh, L"离线语音字幕对齐", L"Offline Auto Captions"), m_sectionFmt.Get(),
                 D2D1::RectF(padL, curY, padR - 44.0f, curY + 20.0f), colPrimary);
         drawTogglePill(Hit_ToggleCaptions, padR, curY, m_config.autoCaptionsEnabled);
-        curY += 30.0f;
+        curY += 32.0f;
+        const D2D1_RECT_F infoCard = D2D1::RectF(padL, curY, padR, curY + 62.0f);
+        setBrush(pal.surfaceSubtle);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(infoCard, 8.0f, 8.0f), brush);
+        setBrush(pal.hairline);
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(infoCard, 8.0f, 8.0f), brush, 0.8f);
         drawTxt(tools3000::core::trWCstrFor(isZh, L"开启麦克风录制时，自动识别语音生成底部字幕并导出同名 .srt 文件。", L"Transcribes mic audio into synced bottom captions and .srt file."),
-                m_captionWrapFmt.Get(), D2D1::RectF(padL, curY, padR, curY + 46.0f), colSecondary);
+                m_captionWrapFmt.Get(), D2D1::RectF(infoCard.left + 10.0f, infoCard.top + 6.0f, infoCard.right - 10.0f, infoCard.bottom - 6.0f), colSecondary);
         return;
     }
 
@@ -1379,21 +1567,44 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
             }
         }
     }
-    const float bgHeaderRight = padR - (totalPages > 1 ? 136.0f : 60.0f);
+    const float bgHeaderRight = padR - (totalPages > 1 ? 132.0f : 58.0f);
     drawTxt(bgHeaderLabel, m_sectionFmt.Get(), D2D1::RectF(padL, curY, (std::max)(padL + 60.0f, bgHeaderRight), curY + 20.0f), colPrimary);
 
-    const D2D1_RECT_F pickRc = D2D1::RectF(padR - (totalPages > 1 ? 132.0f : 56.0f), curY + 1.0f,
-                                           padR - (totalPages > 1 ? 78.0f : 0.0f), curY + 20.0f);
-    drawOptionChip(Hit_WallPickCustom, pickRc, tools3000::core::trWCstrFor(isZh, L"+选图", L"+Img"), false);
+    // 精炼超轻盈 Ghost 微按钮：[+ 选图] 与矢量翻页 [< 1/2 >]
+    auto drawGhostMiniBtn = [&](int hitId, const D2D1_RECT_F& rc) -> bool {
+        m_hitZones.push_back({hitId, rc, -1});
+        const bool hov = (m_hoveredHitId == hitId);
+        if (hov) {
+            setBrush(pal.hoverBg);
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 5.5f, 5.5f), brush);
+        }
+        return hov;
+    };
+
+    const D2D1_RECT_F pickRc = D2D1::RectF(padR - (totalPages > 1 ? 128.0f : 54.0f), curY,
+                                           padR - (totalPages > 1 ? 76.0f : 0.0f), curY + 20.0f);
+    {
+        const bool hovPick = drawGhostMiniBtn(Hit_WallPickCustom, pickRc);
+        drawTxt(tools3000::core::trWCstrFor(isZh, L"+ 选图", L"+ Img"), m_captionFmt.Get(), pickRc,
+                hovPick ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
     if (totalPages > 1) {
-        const D2D1_RECT_F prevRc = D2D1::RectF(padR - 72.0f, curY + 1.0f, padR - 53.0f, curY + 20.0f);
-        const D2D1_RECT_F nextRc = D2D1::RectF(padR - 19.0f, curY + 1.0f, padR, curY + 20.0f);
-        drawOptionChip(Hit_WallPrevPage, prevRc, L"<", false);
-        drawOptionChip(Hit_WallNextPage, nextRc, L">", false);
+        const D2D1_RECT_F prevRc = D2D1::RectF(padR - 70.0f, curY, padR - 50.0f, curY + 20.0f);
+        const D2D1_RECT_F nextRc = D2D1::RectF(padR - 20.0f, curY, padR, curY + 20.0f);
+        const bool hovPrev = drawGhostMiniBtn(Hit_WallPrevPage, prevRc);
+        setBrush(hovPrev ? colPrimary : colSecondary);
+        drawChevronLeftRight(m_renderTarget.Get(), brush, (prevRc.left + prevRc.right) * 0.5f,
+                             (prevRc.top + prevRc.bottom) * 0.5f, false, roundSt.Get());
+
+        const bool hovNext = drawGhostMiniBtn(Hit_WallNextPage, nextRc);
+        setBrush(hovNext ? colPrimary : colSecondary);
+        drawChevronLeftRight(m_renderTarget.Get(), brush, (nextRc.left + nextRc.right) * 0.5f,
+                             (nextRc.top + nextRc.bottom) * 0.5f, true, roundSt.Get());
+
         wchar_t pgTxt[24]{};
         std::swprintf(pgTxt, std::size(pgTxt), L"%d/%d", m_wallpaperPage + 1, totalPages);
         drawTxt(pgTxt, m_monoFmt.Get(), D2D1::RectF(prevRc.right, curY, nextRc.left, curY + 20.0f),
-                colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                pal.textMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     curY += 24.0f;
 
@@ -1406,10 +1617,11 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
         static const wchar_t* catEn[6] = { L"All", L"Dark", L"Light", L"Scene", L"Mesh", L"Custom" };
         drawSegmentedGroup(curY, 24.0f, 6, catIds, catZh, catEn, m_wallpaperCategory);
     }
-    curY += 29.0f;
+    curY += 30.0f;
 
     {
-        const float gap = 5.5f;
+        constexpr float kThumbRadius = 8.0f;
+        const float gap = 6.0f;
         const float boxSize = (fullW - gap * static_cast<float>(kWallpaperCols - 1)) / static_cast<float>(kWallpaperCols);
         m_wallpaperGridRect = D2D1::RectF(padL, curY, padR, curY + boxSize * kWallpaperRows + gap * (kWallpaperRows - 1));
 
@@ -1424,11 +1636,12 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
 
             if (m_wallpaperCategory == 5 && slot == 0 && m_filteredWallpaperIndices.empty()) {
                 m_hitZones.push_back({Hit_WallPickCustom, trc, -1});
-                setBrush(colChipBg);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trc, 6.0f, 6.0f), brush);
-                setBrush(colAccent);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trc, 6.0f, 6.0f), brush, 1.2f);
-                drawTxt(L"+", m_titleFmt.Get(), trc, colAccent, DWRITE_TEXT_ALIGNMENT_CENTER);
+                const bool hovAdd = (m_hoveredHitId == Hit_WallPickCustom);
+                setBrush(hovAdd ? pal.hoverBg : pal.troughBg);
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(trc, kThumbRadius, kThumbRadius), brush);
+                setBrush(hovAdd ? pal.primaryBtnBg : pal.hairlineStrong);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trc, kThumbRadius, kThumbRadius), brush, 1.0f);
+                drawTxt(L"+", m_titleFmt.Get(), trc, hovAdd ? colPrimary : colSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
                 break;
             }
 
@@ -1439,26 +1652,33 @@ void StudioPreviewWindow::renderLeftRailAndDrawer(
 
             ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
             if (SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(
-                    D2D1::RoundedRect(trc, 6.0f, 6.0f), clipGeo.GetAddressOf())) && clipGeo && m_themeThumbBitmaps[slot]) {
+                    D2D1::RoundedRect(trc, kThumbRadius, kThumbRadius), clipGeo.GetAddressOf())) && clipGeo && m_themeThumbBitmaps[slot]) {
                 ComPtr<ID2D1Layer> clipLayer;
                 if (SUCCEEDED(m_renderTarget->CreateLayer(nullptr, clipLayer.GetAddressOf())) && clipLayer) {
                     m_renderTarget->PushLayer(D2D1::LayerParameters(trc, clipGeo.Get()), clipLayer.Get());
                     m_renderTarget->DrawBitmap(m_themeThumbBitmaps[slot].Get(), trc, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    // 1px 精致玻璃内描边，赋予每张壁纸精致微砖嵌件质感
+                    setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, dark ? 0.16f : 0.28f));
+                    const D2D1_RECT_F innerStroke = D2D1::RectF(trc.left + 0.6f, trc.top + 0.6f, trc.right - 0.6f, trc.bottom - 0.6f);
+                    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(innerStroke, kThumbRadius - 0.5f, kThumbRadius - 0.5f), brush, 1.0f);
                     m_renderTarget->PopLayer();
                 }
             }
             const bool selected = entry.isBuiltin
                 ? (m_config.customBackgroundPath.empty() && effectiveActivePresetKey == entry.presetKey)
                 : (!m_config.customBackgroundPath.empty() && m_config.customBackgroundPath == entry.filePathUtf8);
+            const bool hovered = (m_hoveredHitId == hId);
             if (selected) {
-                setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trc, 6.0f, 6.0f), brush, 2.5f);
-                setBrush(colAccent);
-                const D2D1_RECT_F outRc = D2D1::RectF(trc.left - 1.2f, trc.top - 1.2f, trc.right + 1.2f, trc.bottom + 1.2f);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(outRc, 7.0f, 7.0f), brush, 1.6f);
+                // 精致选中双环：内留 1.5px 检查器底色呼吸间隙 + 清晰高对比外环
+                setBrush(pal.inspectorBg);
+                const D2D1_RECT_F gapRc = D2D1::RectF(trc.left - 0.8f, trc.top - 0.8f, trc.right + 0.8f, trc.bottom + 0.8f);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(gapRc, kThumbRadius + 0.6f, kThumbRadius + 0.6f), brush, 1.8f);
+                setBrush(pal.primaryBtnBg);
+                const D2D1_RECT_F outRc = D2D1::RectF(trc.left - 2.3f, trc.top - 2.3f, trc.right + 2.3f, trc.bottom + 2.3f);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(outRc, kThumbRadius + 2.0f, kThumbRadius + 2.0f), brush, 1.75f);
             } else {
-                setBrush(m_hoveredHitId == hId ? colAccent : colBorder);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trc, 6.0f, 6.0f), brush, m_hoveredHitId == hId ? 1.5f : 0.9f);
+                setBrush(hovered ? pal.primaryBtnBg : pal.hairline);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(trc, kThumbRadius, kThumbRadius), brush, hovered ? 1.35f : 0.75f);
             }
         }
     }

@@ -55,6 +55,7 @@ mod folder_scope;
 mod model;
 mod pinned_categories;
 mod pinned_items;
+mod pinned_launch_guard;
 mod query_guards;
 mod query_pipeline;
 mod render;
@@ -79,6 +80,7 @@ pub(in self) use pinned_items::{
     infer_pinned_item_kind, normalize_home_section_order, HomeSectionDrag, PinnedItemCardDrag,
     PinnedItemContextMenuState, PinnedItemEditorModalState, DEFAULT_HOME_SECTIONS,
 };
+pub(in self) use pinned_launch_guard::try_acquire_pinned_launch_guard;
 pub use query_guards::{query_requests_path_match, should_dismiss_on_escape};
 
 #[cfg(test)]
@@ -345,6 +347,7 @@ pub struct SearchAppView {
     pending_pitem_target_from_picker: Option<String>,
     home_section_drag: Option<HomeSectionDrag>,
     pinned_item_card_drag: Option<PinnedItemCardDrag>,
+    last_pinned_launch_guard: Option<(String, Instant)>,
     active_pinned_category_id: String,
     pinned_category_drag: Option<PinnedCategoryDrag>,
     pinned_category_ctx_menu: Option<PinnedCategoryContextMenuState>,
@@ -1024,6 +1027,7 @@ impl SearchAppView {
             pending_pitem_target_from_picker: None,
             home_section_drag: None,
             pinned_item_card_drag: None,
+            last_pinned_launch_guard: None,
             active_pinned_category_id: String::new(),
             pinned_category_drag: None,
             pinned_category_ctx_menu: None,

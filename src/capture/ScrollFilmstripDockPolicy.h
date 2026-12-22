@@ -105,6 +105,13 @@ struct ScrollDockPlacement {
     bool dockedInsideCapture = false;
 };
 
+/// 实时视口雷达在胶片舱客户端坐标中的映射结果（纯几何契约，支持离线单测）
+struct ScrollRadarOverlayRect {
+    D2D1_RECT_F rect{};
+    bool visible = false;
+    bool extendedEdgeFlash = false;
+};
+
 /// 1:1 高清裁切放大带的逻辑对称切片窗口与原图有效行/列范围
 struct CutLoupeSliceRange {
     int windowTopRow = 0;      // 对称逻辑窗口起始坐标（可能 < 0，对应图片边缘以外的留白）
@@ -508,6 +515,92 @@ inline int mapDockViewportXToImageCol(
     return std::clamp(static_cast<int>(std::lround(norm * static_cast<float>(fullImgW))), 0, fullImgW);
 }
 
+/// 将引擎实时视口雷达像素坐标精确映射到胶片舱内容空间（供迷你地图追踪框绘制与离线单测）
+inline ScrollRadarOverlayRect computeDockViewportRadarRect(
+    const ScrollDockLayout& layout,
+    const ScrollViewportRadar& radar) noexcept {
+    ScrollRadarOverlayRect out{};
+    if (!radar.valid || radar.canvasWidth <= 0 || radar.canvasHeight <= 0 ||
+        radar.viewWidth <= 0 || radar.viewHeight <= 0) {
+        return out;
+    }
+    const float contentW = layout.imageContentRect.right - layout.imageContentRect.left;
+    const float contentH = layout.imageContentRect.bottom - layout.imageContentRect.top;
+    if (contentW <= 1.0f || contentH <= 1.0f) {
+        return out;
+    }
+
+    const float scaleX = contentW / static_cast<float>(radar.canvasWidth);
+    const float scaleY = contentH / static_cast<float>(radar.canvasHeight);
+    constexpr float kMinRadarDimPx = 6.0f;
+
+    float rx0 = layout.imageContentRect.left + static_cast<float>(radar.viewX) * scaleX;
+    float ry0 = layout.imageContentRect.top + static_cast<float>(radar.viewY) * scaleY;
+    float rw = (std::max)(kMinRadarDimPx, static_cast<float>(radar.viewWidth) * scaleX);
+    float rh = (std::max)(kMinRadarDimPx, static_cast<float>(radar.viewHeight) * scaleY);
+    if (rw > contentW) rw = contentW;
+    if (rh > contentH) rh = contentH;
+
+    rx0 = std::clamp(rx0, layout.imageContentRect.left,
+                     (std::max)(layout.imageContentRect.left, layout.imageContentRect.right - rw));
+    ry0 = std::clamp(ry0, layout.imageContentRect.top,
+                     (std::max)(layout.imageContentRect.top, layout.imageContentRect.bottom - rh));
+
+    out.rect = D2D1::RectF(rx0, ry0, rx0 + rw, ry0 + rh);
+    out.visible = true;
+    out.extendedEdgeFlash = radar.extendedEdgeFlash;
+    return out;
+}
+
+/// 胶片舱自动跟随视口偏移计算结果（纯几何契约，供 renderDock 与离线单测共用）
+struct ScrollDockAutoFollowResult {
+    float scrollOffsetXPx = 0.0f;
+    float scrollOffsetYPx = 0.0f;
+};
+
+/// 纯函数状态机：判断视口雷达是否发生真实视口平移或画布扩边（排除纯脉冲动画 extendedEdgeFlash 熄灭）
+inline bool hasDockRadarViewportMoved(
+    const ScrollViewportRadar& prev,
+    const ScrollViewportRadar& curr) noexcept {
+    return curr.valid && prev.valid &&
+           (curr.viewX != prev.viewX ||
+            curr.viewY != prev.viewY ||
+            curr.canvasWidth != prev.canvasWidth ||
+            curr.canvasHeight != prev.canvasHeight);
+}
+
+/// 纯函数裁切同步策略：当顶部/左侧前插导致画布增长且引擎已同步平移 pendingCropRect 时，
+/// 仅当更新前底/右裁切线原本就贴在旧边缘时才随画布扩展，绝不抹除用户已手动裁切的底/右边
+inline ScrollCropRange syncDockCropAfterEngineUpdate(
+    ScrollCropRange currentDockCrop,
+    int prevFullW,
+    int prevFullH,
+    int nextFullW,
+    int nextFullH,
+    const ScrollCropRect& engineCrop,
+    bool isDraggingHandle) noexcept {
+    const bool wasBottomAtEdge = (prevFullH > 0 && currentDockCrop.bottomRow >= prevFullH);
+    const bool wasRightAtEdge = (prevFullW > 0 && currentDockCrop.rightCol >= prevFullW);
+
+    ScrollCropRange next = currentDockCrop;
+    if (!isDraggingHandle &&
+        (engineCrop.topRow > 0 || engineCrop.bottomRow > 0 ||
+         engineCrop.leftCol > 0 || engineCrop.rightCol > 0)) {
+        next.topRow = engineCrop.topRow;
+        if (engineCrop.bottomRow > 0) next.bottomRow = engineCrop.bottomRow;
+        next.leftCol = engineCrop.leftCol;
+        if (engineCrop.rightCol > 0) next.rightCol = engineCrop.rightCol;
+    }
+    if (wasBottomAtEdge) {
+        next.bottomRow = nextFullH;
+    }
+    if (wasRightAtEdge) {
+        next.rightCol = nextFullW;
+    }
+    return ScrollCaptureEditorOverlay::clampScrollCropRange(
+        next, (std::max)(1, nextFullW), (std::max)(1, nextFullH));
+}
+
 inline ScrollCropRange applyDockCropDrag(
     int activeHandle, // 1=top, 2=bottom
     float pointerY,
@@ -633,6 +726,45 @@ inline float computeDockScrollToRevealCol(
     const float usableW = (std::max)(16.0f, (layout.viewportRect.right - layout.viewportRect.left) - layout.innerPadX * 2.0f);
     const float anchorFrac = alignToHead ? 0.28f : (alignToTail ? 0.72f : 0.50f);
     return std::clamp(colPosInContent - usableW * anchorFrac, 0.0f, layout.maxScrollXPx);
+}
+
+/// 根据最新视口雷达与初步布局计算自动跟随滚动偏移：
+/// - 雷达位于顶部/左侧边缘（<= 8px）时贴边显示，便于观察反向越顶/越左补帧；
+/// - 雷达位于底部/右侧边缘（距边 <= 8px）时贴底/贴右；
+/// - 雷达位于画布中部回看时平滑居中揭示雷达所在区；
+/// - 无有效雷达时回退贴底/贴右。
+inline ScrollDockAutoFollowResult computeDockAutoFollowScrollOffsets(
+    const ScrollDockLayout& prelim,
+    const ScrollViewportRadar& radar) noexcept {
+    ScrollDockAutoFollowResult out{};
+    if (radar.valid && radar.canvasHeight > radar.viewHeight + 2 && prelim.maxScrollPx > 1.0f) {
+        const int radarCenterY = radar.viewY + radar.viewHeight / 2;
+        if (radar.viewY <= 8) {
+            out.scrollOffsetYPx = 0.0f;
+        } else if (radar.viewY + radar.viewHeight >= radar.canvasHeight - 8) {
+            out.scrollOffsetYPx = prelim.maxScrollPx;
+        } else {
+            out.scrollOffsetYPx = computeDockScrollToRevealRow(
+                radarCenterY, radar.canvasHeight, prelim, false, false);
+        }
+    } else {
+        out.scrollOffsetYPx = prelim.maxScrollPx;
+    }
+
+    if (radar.valid && radar.canvasWidth > radar.viewWidth + 2 && prelim.maxScrollXPx > 1.0f) {
+        const int radarCenterX = radar.viewX + radar.viewWidth / 2;
+        if (radar.viewX <= 8) {
+            out.scrollOffsetXPx = 0.0f;
+        } else if (radar.viewX + radar.viewWidth >= radar.canvasWidth - 8) {
+            out.scrollOffsetXPx = prelim.maxScrollXPx;
+        } else {
+            out.scrollOffsetXPx = computeDockScrollToRevealCol(
+                radarCenterX, radar.canvasWidth, prelim, false, false);
+        }
+    } else {
+        out.scrollOffsetXPx = prelim.maxScrollXPx;
+    }
+    return out;
 }
 
 inline CutLoupeSliceRange computeCutLoupeSliceRange(

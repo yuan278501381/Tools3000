@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "撰寫可信本機 Lua 自動化腳本（主命名空間 t3k.*，如 t3k.toast(...)；相容舊版 easy.* / tools3000.*）",
       "placeholder": "-- 觸發角 Lua 腳本範例（相容舊版 easy.* / tools3000.*）\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "目前編輯：",
+    "stageSelectedLegend": "目前編輯",
+    "stageConfiguredLegend": "已設定",
+    "stageSharedSeamLegend": "接縫避讓",
+    "stageSharedAllMonitors": "全部顯示器共用",
+    "stageUnboundClickTip": "未綁定動作，點擊設定",
+    "stageSharedSeamBypassed": "位於多螢幕接縫，已啟用共享邊避讓"
   },
   "gestureEditor": {
     "titleEdit": "編輯手勢",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "管理表格欄位與順序…",
       "autoFitAllMenu": "自動調整所有欄寬（自適應）",
       "resetDefaultColsMenu": "恢復預設 7 欄與順序"
-    }
+    },
+    "nasDriveBadge": "網路磁碟",
+    "nasOnlineBadge": "線上",
+    "nasOfflineBadge": "離線",
+    "nasSyncNow": "立即同步",
+    "nasEnableIndex": "納入索引",
+    "nasCardTitle": "網路路徑 (UNC / NAS) 與自訂目錄索引",
+    "nasCardDesc": "支援 Synology / QNAP / fnOS / Samba 共享路徑（\\\\伺服器\\共享目錄）、對應網路磁碟與任意本機目錄即時監聽",
+    "nasSyncAllNow": "全部立即同步",
+    "nasAddIndex": "新增索引",
+    "nasStatusWatching": "即時監聽中",
+    "nasStatusScanning": "掃描中...",
+    "nasStatusLoadingCache": "載入快取...",
+    "nasStatusOfflineCached": "離線 · 快取可用",
+    "nasStatusOfflineWaiting": "離線 · 等待重連",
+    "nasNotSyncedYet": "尚未同步",
+    "nasScheduleManual": "僅手動同步",
+    "nasSchedule1h": "每 1 小時",
+    "nasSchedule6h": "每 6 小時",
+    "nasSchedule24h": "每 24 小時",
+    "nasScheduleCustomMins": "每 {{mins}} 分鐘",
+    "nasFooterNote": "使用目前使用者憑證在本機工作階段安全掃描並離線快取，斷網不清空索引、重連自動恢復。",
+    "nasEmptyHint": "尚未新增網路路徑或自訂目錄。可勾選上方對應網路磁碟，或在此輸入 \\\\NAS\\共享目錄 / 點擊「瀏覽目錄」加入。",
+    "nasInputPlaceholder": "輸入 UNC 網路路徑（如 \\\\192.168.1.10\\Media）或自訂本機目錄路徑...",
+    "nasScanningCount": "掃描中 · {{count}} 項",
+    "nasWatchingCount": "即時監聽中 · {{count}} 項",
+    "nasOfflineCachedCount": "離線 · 快取可用 ({{count}} 項)",
+    "nasSyncedAt": "上次同步 {{time}}",
+    "nasRemoveFolderTooltip": "刪除索引目錄"
   },
   "searchPage": {
     "tabSettings": "基礎與快速鍵",

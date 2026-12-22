@@ -800,22 +800,25 @@ OverlapVerification verifyCandidateOnFullOverlap(const cv::Mat& uInner, const cv
     return best;
 }
 
-// 反向滚动（向上回滚 / 弹性触底回弹）轻量探测器：返回最佳反向重叠验证结果，用于无匹配兜底及与擦边正向假匹配的对称对决
+// 反向滚动（向上回滚 / 弹性触底回弹）高精度探测器：
+// 互换帧序执行 8 频带模板共识 + 一维行梯度剖面 + 全重叠区双轨验证 + 零位移对抗门禁，
+// 返回精确反向像素位移 refinedDelta 与置信度，供双向世界坐标追踪与向上越顶补帧直接消费。
 OverlapVerification detectBackwardScroll(const cv::Mat& uInner, const cv::Mat& lInner,
                                          const std::vector<uint8_t>& uAct, const std::vector<uint8_t>& lAct,
                                          int dynTop, int dynBottom) {
     OverlapVerification bestRev;
     const int dynH = dynBottom - dynTop;
     const int refH = std::min(uInner.rows, lInner.rows);
-    if (dynH < 48 || refH < 64 || uInner.cols < 48) return bestRev;
+    if (dynH < 36 || refH < 48 || uInner.cols < 32) return bestRev;
 
-    const int tplH = std::clamp(dynH / 6, 18, 56);
-    if (dynH < tplH + 12) return bestRev;
+    const int tplH = std::clamp(dynH / 6, 16, 60);
+    if (dynH < tplH + 8) return bestRev;
 
     // 反向滚动时：lInner 较靠下的位置匹配到 uInner 较靠上的位置（等价于互换 lInner/uInner 寻找正位移）
     std::vector<BandVote> backVotes;
     std::vector<BandVote> tmpVotes;
-    constexpr int kProbeBands = 5;
+    constexpr int kProbeBands = 8;
+    constexpr int kMinBackwardDeltaPx = 2;
     const int sampleTop = std::max(0, dynTop);
     const int sampleBot = std::max(sampleTop + 1, std::min(refH - tplH - 2, dynBottom - tplH / 2));
 
@@ -829,17 +832,17 @@ OverlapVerification detectBackwardScroll(const cv::Mat& uInner, const cv::Mat& l
         const int searchBot = std::min(refH, y + tplH + 2);
         if (!matchSingleBand(lInner, uInner, y, tplH, searchTop, searchBot, tmpVotes)) continue;
         for (const auto& v : tmpVotes) {
-            if (v.delta >= 4 && v.score >= 0.82) {
+            if (v.delta >= kMinBackwardDeltaPx && v.score >= 0.80) {
                 backVotes.push_back(v);
             }
         }
     }
 
-    if (backVotes.empty()) return bestRev;
-
-    // 取权重前 3 簇依次执行全重叠区严格双轨核验，防止等行距代码/列表下假相位峰遮蔽真实回滚位移
+    // 收集候选反向位移簇（最多取权重前 4 簇 + 反向一维行梯度剖面全局候选）
+    std::vector<int> candidateSeeds;
+    candidateSeeds.reserve(5);
     std::vector<BandVote> remBack = backVotes;
-    for (int cIdx = 0; cIdx < 3 && !remBack.empty(); ++cIdx) {
+    for (int cIdx = 0; cIdx < 4 && !remBack.empty(); ++cIdx) {
         double bestWeight = -1.0;
         int bestSeed = 0;
         for (const auto& s : remBack) {
@@ -852,21 +855,61 @@ OverlapVerification detectBackwardScroll(const cv::Mat& uInner, const cv::Mat& l
                 bestSeed = s.delta;
             }
         }
-        if (bestWeight <= 0.0 || bestSeed < 4) break;
+        if (bestWeight <= 0.0 || bestSeed < kMinBackwardDeltaPx) break;
 
+        double weightedSum = 0.0;
+        double wSum = 0.0;
         std::vector<BandVote> nextRem;
         for (const auto& v : remBack) {
-            if (std::abs(v.delta - bestSeed) > 4) nextRem.push_back(v);
+            if (std::abs(v.delta - bestSeed) <= 4) {
+                weightedSum += static_cast<double>(v.delta) * v.weight;
+                wSum += v.weight;
+            } else {
+                nextRem.push_back(v);
+            }
         }
         remBack = std::move(nextRem);
+        const int refinedSeed = std::max(kMinBackwardDeltaPx, static_cast<int>(std::lround(weightedSum / std::max(1e-6, wSum))));
+        candidateSeeds.push_back(refinedSeed);
+    }
 
+    const int revProfileDelta = estimateRowProfileDelta(lInner, uInner, dynTop, dynBottom);
+    if (revProfileDelta >= 3) {
+        bool covered = false;
+        for (int s : candidateSeeds) {
+            if (std::abs(s - revProfileDelta) <= 3) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered) {
+            candidateSeeds.push_back(revProfileDelta);
+        }
+    }
+
+    if (candidateSeeds.empty()) return bestRev;
+
+    const OverlapVerification revZeroEval = evaluateOverlapAtDelta(
+        lInner, uInner, lAct, uAct, dynTop, dynBottom, 0);
+
+    for (int seed : candidateSeeds) {
         const OverlapVerification revVer = verifyCandidateOnFullOverlap(
-            lInner, uInner, lAct, uAct, dynTop, dynBottom, bestSeed);
+            lInner, uInner, lAct, uAct, dynTop, dynBottom, seed);
         if (!revVer.valid) continue;
         const bool passRev = (revVer.activeRows >= 6)
-            ? (revVer.activeNcc >= 0.80 && revVer.activeInlierRatio >= 0.70)
-            : (revVer.inlierRatio >= 0.75);
+            ? (revVer.activeNcc >= 0.78 && revVer.activeInlierRatio >= 0.68)
+            : (revVer.inlierRatio >= 0.74);
         if (!passRev) continue;
+
+        // 零位移对抗检验：确保反向滚动显著优于静止假设
+        if (revZeroEval.activeRows >= 6 &&
+            revZeroEval.activeInlierRatio >= 0.58 &&
+            revZeroEval.activeNcc >= 0.78) {
+            const bool beatsZero =
+                (revVer.activeNcc > revZeroEval.activeNcc + 0.04) &&
+                (revVer.activeTrimmedMad < revZeroEval.activeTrimmedMad * 0.78);
+            if (!beatsZero) continue;
+        }
 
         const double curQ = (revVer.activeRows >= 6)
             ? (revVer.activeNcc * 60.0 + revVer.activeInlierRatio * 60.0 - revVer.activeTrimmedMad * 1.5)
@@ -1117,49 +1160,6 @@ int refineStickyBottomWithDelta(const cv::Mat& uInner, const cv::Mat& lInner,
     return refinedBottom;
 }
 
-// 接缝处 3px 亚像素微羽化融合（仅当对应像素差异微小时平滑过渡 ClearType 抗锯齿误差，绝不产生重影）
-void blendSeamOverlap(const cv::Mat& frame, int offset, cv::Mat& newSegment) {
-    constexpr int kBlendRows = 3;
-    if (offset < kBlendRows || newSegment.rows < kBlendRows || frame.type() != CV_8UC3) return;
-    // newSegment 的第 0..kBlendRows-1 行本身来自 frame 的 offset..offset+kBlendRows-1 行；
-    // 此函数供双缓冲上下段交界调用，下面提供上下段直接微融版本
-    (void)frame;
-    (void)offset;
-    (void)newSegment;
-}
-
-void featherSegmentBoundary(cv::Mat& prevSegment, const cv::Mat& fullCurrFrame, int currOffset) {
-    constexpr int kFeatherRows = 3;
-    if (prevSegment.empty() || fullCurrFrame.empty() ||
-        prevSegment.type() != CV_8UC3 || fullCurrFrame.type() != CV_8UC3 ||
-        prevSegment.cols != fullCurrFrame.cols ||
-        prevSegment.rows < kFeatherRows || currOffset < kFeatherRows ||
-        currOffset > fullCurrFrame.rows) {
-        return;
-    }
-
-    // prevSegment 末尾 kFeatherRows 行与 fullCurrFrame 在 [currOffset - kFeatherRows, currOffset) 处于同一逻辑画面坐标
-    for (int i = 0; i < kFeatherRows; ++i) {
-        const int prevY = prevSegment.rows - kFeatherRows + i;
-        const int currY = currOffset - kFeatherRows + i;
-        auto* pRow = prevSegment.ptr<cv::Vec3b>(prevY);
-        const auto* cRow = fullCurrFrame.ptr<cv::Vec3b>(currY);
-        const float wCurr = static_cast<float>(i + 1) / static_cast<float>(kFeatherRows + 1);
-        const float wPrev = 1.0f - wCurr;
-
-        for (int x = 0; x < prevSegment.cols; ++x) {
-            const int db = std::abs(static_cast<int>(pRow[x][0]) - static_cast<int>(cRow[x][0]));
-            const int dg = std::abs(static_cast<int>(pRow[x][1]) - static_cast<int>(cRow[x][1]));
-            const int dr = std::abs(static_cast<int>(pRow[x][2]) - static_cast<int>(cRow[x][2]));
-            if (db + dg + dr <= 36) {
-                pRow[x][0] = static_cast<uint8_t>(std::lround(pRow[x][0] * wPrev + cRow[x][0] * wCurr));
-                pRow[x][1] = static_cast<uint8_t>(std::lround(pRow[x][1] * wPrev + cRow[x][1] * wCurr));
-                pRow[x][2] = static_cast<uint8_t>(std::lround(pRow[x][2] * wPrev + cRow[x][2] * wCurr));
-            }
-        }
-    }
-}
-
 bool isPointInsideRect(POINT pt, const RECT& rc, int inset) {
     return pt.x >= rc.left + inset && pt.x <= rc.right - inset &&
            pt.y >= rc.top + inset && pt.y <= rc.bottom - inset;
@@ -1225,221 +1225,6 @@ ScrollSpeedPreset ScrollCapture::cycleScrollSpeed() noexcept {
     } while (!m_speedPreset.compare_exchange_weak(
         cur, next, std::memory_order_acq_rel, std::memory_order_acquire));
     return next;
-}
-
-bool ScrollCapture::canUndoLastSegment() const noexcept {
-    if (isPanCapture()) {
-        return m_panCanUndo.load(std::memory_order_acquire);
-    }
-    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
-    const std::size_t segCount = !m_spilledSegments.empty()
-        ? m_spilledSegments.size()
-        : m_segments.size();
-    return segCount >= 2;
-}
-
-bool ScrollCapture::undoLastSegment() {
-    if (isPanCapture()) {
-        if (!m_running.load(std::memory_order_acquire) || !m_panCanUndo.load(std::memory_order_acquire)) {
-            return false;
-        }
-        if (m_runtimeState.load(std::memory_order_acquire) == ScrollRuntimeState::AutoScrolling) {
-            pause();
-        }
-        std::unique_lock<std::mutex> ul(m_panUndoMutex);
-        const std::uint64_t beforeSeq = m_panUndoSeq;
-        m_panUndoRequested.fetch_add(1, std::memory_order_acq_rel);
-        m_panUndoCv.notify_all();
-        const bool completed = m_panUndoCv.wait_for(
-            ul, std::chrono::milliseconds(250),
-            [&]() { return m_panUndoSeq != beforeSeq || !m_running.load(std::memory_order_acquire); });
-        return completed && m_panUndoLastResult;
-    }
-
-    ScrollProgressCallback progressCb;
-    cv::Mat recentPreview;
-    int newFrameCount = 0;
-
-    {
-        std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
-        const bool isSpilled = !m_spilledSegments.empty();
-        const std::size_t segCount = isSpilled ? m_spilledSegments.size() : m_segments.size();
-        if (segCount < 2) {
-            return false;
-        }
-
-        const int oldTotalRows = (std::max)(1, m_totalRows.load(std::memory_order_acquire));
-        const int segWidth = m_segmentWidth.load(std::memory_order_acquire);
-        const std::size_t elemSize = (m_segmentType >= 0) ? CV_ELEM_SIZE(m_segmentType) : 3u;
-        const std::size_t rowBytes = static_cast<std::size_t>((std::max)(0, segWidth)) * elemSize;
-
-        int poppedRows = 0;
-        if (isSpilled) {
-            poppedRows = (std::max)(0, m_spilledSegments.back().rows);
-            m_spilledSegments.pop_back();
-            const std::size_t cutBytes = static_cast<std::size_t>(poppedRows) * rowBytes;
-            m_segmentBytes = (m_segmentBytes > cutBytes) ? (m_segmentBytes - cutBytes) : 0;
-        } else {
-            const cv::Mat& back = m_segments.back();
-            poppedRows = (std::max)(0, back.rows);
-            const std::size_t cutBytes = back.total() * back.elemSize();
-            m_segments.pop_back();
-            m_segmentBytes = (m_segmentBytes > cutBytes) ? (m_segmentBytes - cutBytes) : 0;
-            m_residentSegmentBytes = (m_residentSegmentBytes > cutBytes) ? (m_residentSegmentBytes - cutBytes) : 0;
-        }
-
-        const int newTotalRows = (std::max)(1, oldTotalRows - poppedRows);
-        m_totalRows.store(newTotalRows, std::memory_order_release);
-
-        int prevCount = m_frameCount.load(std::memory_order_acquire);
-        newFrameCount = (std::max)(1, prevCount - 1);
-        m_frameCount.store(newFrameCount, std::memory_order_release);
-
-        // 同步回退缩略胶片至上一段边界
-        if (!m_filmstripBgra.empty()) {
-            int targetThumbRows = 0;
-            if (m_filmstripSegEndRows.size() >= 2) {
-                m_filmstripSegEndRows.pop_back();
-                targetThumbRows = m_filmstripSegEndRows.back();
-            } else {
-                const double ratio = static_cast<double>(newTotalRows) / static_cast<double>(oldTotalRows);
-                targetThumbRows = static_cast<int>(std::lround(static_cast<double>(m_filmstripBgra.rows) * ratio));
-            }
-            targetThumbRows = std::clamp(targetThumbRows, 1, m_filmstripBgra.rows);
-            if (targetThumbRows < m_filmstripBgra.rows) {
-                m_filmstripBgra = m_filmstripBgra.rowRange(0, targetThumbRows).clone();
-            }
-            ++m_filmstripRevision;
-        } else if (!m_filmstripSegEndRows.empty()) {
-            m_filmstripSegEndRows.pop_back();
-        }
-
-        // 重建 m_lastFrame 为剩余末尾视口帧，保证撤回后用户继续手动滚轮补截可无缝匹配
-        const int capH = static_cast<int>(m_options.captureRect.bottom - m_options.captureRect.top);
-        const int refRows = (m_lastFrame.rows > 0) ? m_lastFrame.rows : ((capH > 0) ? capH : (std::min)(newTotalRows, 600));
-        m_lastFrame = buildRecentPreview((std::min)(newTotalRows, (std::max)(1, refRows)));
-
-        // 夹紧原位裁切边界防止越过新总高度
-        const int curTop = m_pendingCropTopRow.load(std::memory_order_acquire);
-        const int curBot = m_pendingCropBottomRow.load(std::memory_order_acquire);
-        if (curTop > 0 || curBot > 0) {
-            const int minKeep = (std::min)(24, newTotalRows);
-            int nextBot = (curBot > 0) ? std::clamp(curBot, minKeep, newTotalRows) : newTotalRows;
-            int nextTop = std::clamp(curTop, 0, (std::max)(0, nextBot - minKeep));
-            if (nextTop == 0 && nextBot >= newTotalRows) {
-                m_pendingCropTopRow.store(0, std::memory_order_release);
-                m_pendingCropBottomRow.store(0, std::memory_order_release);
-            } else {
-                m_pendingCropTopRow.store(nextTop, std::memory_order_release);
-                m_pendingCropBottomRow.store(nextBot, std::memory_order_release);
-            }
-        }
-
-        // 若正在自动滚动，撤回瞬间自动暂停并清除失配告警，把控制权平稳交还用户
-        if (m_running.load(std::memory_order_acquire) &&
-            m_runtimeState.load(std::memory_order_acquire) == ScrollRuntimeState::AutoScrolling) {
-            m_autoScrolling.store(false, std::memory_order_release);
-            m_pausedByUserWheel.store(false, std::memory_order_release);
-            m_runtimeState.store(ScrollRuntimeState::PausedManual, std::memory_order_release);
-        }
-        m_overlapLost.store(false, std::memory_order_release);
-        m_lastTooFastTickMs.store(0, std::memory_order_release);
-
-        progressCb = m_progressCb;
-        if (progressCb) {
-            recentPreview = buildRecentPreview((std::max)(refRows, refRows * 2));
-        }
-    }
-
-    if (progressCb && !recentPreview.empty()) {
-        progressCb(recentPreview, newFrameCount);
-    }
-    return true;
-}
-
-bool ScrollCapture::copyFilmstripSnapshot(ScrollFilmstripSnapshot& outSnapshot, std::uint64_t knownRevision) const {
-    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
-    if (m_filmstripBgra.empty() || m_filmstripRevision == 0) {
-        return false;
-    }
-    if (knownRevision != 0 && knownRevision == m_filmstripRevision) {
-        return false;
-    }
-    outSnapshot.bgra = m_filmstripBgra.clone();
-    outSnapshot.fullWidth = m_segmentWidth.load(std::memory_order_acquire);
-    outSnapshot.fullHeight = m_totalRows.load(std::memory_order_acquire);
-    outSnapshot.revision = m_filmstripRevision;
-    return true;
-}
-
-void ScrollCapture::appendFilmstripSegmentLocked(const cv::Mat& segment, int trimPrevRows, int totalRowsAfter) {
-    if (segment.empty() || segment.cols <= 0 || segment.rows <= 0 || totalRowsAfter <= 0) {
-        return;
-    }
-    const int targetW = (std::min)(segment.cols, kFilmstripMaxWidthPx);
-    const double baseScale = static_cast<double>(targetW) / static_cast<double>(segment.cols);
-
-    // 若原图已触发尾部回退裁除，同步裁去缩略胶片末尾对应行数
-    if (trimPrevRows > 0 && !m_filmstripBgra.empty()) {
-        const int prevFullRows = (std::max)(1, totalRowsAfter - segment.rows + trimPrevRows);
-        const double curYScale = static_cast<double>(m_filmstripBgra.rows) / static_cast<double>(prevFullRows);
-        const int trimThumbRows = static_cast<int>(std::lround(static_cast<double>(trimPrevRows) * curYScale));
-        if (trimThumbRows > 0 && trimThumbRows < m_filmstripBgra.rows) {
-            m_filmstripBgra = m_filmstripBgra(cv::Rect(0, 0, m_filmstripBgra.cols, m_filmstripBgra.rows - trimThumbRows)).clone();
-            if (!m_filmstripSegEndRows.empty()) {
-                m_filmstripSegEndRows.back() = m_filmstripBgra.rows;
-            }
-        }
-    }
-
-    // 推算当前缩略带纵向比例（若曾因超长图纵向折半压缩，则新条带按最新压缩比例下采样保持上下等比）
-    double yScale = baseScale;
-    const int prevRowsAfterTrim = (std::max)(0, totalRowsAfter - segment.rows);
-    if (!m_filmstripBgra.empty() && prevRowsAfterTrim > 0) {
-        yScale = (std::min)(baseScale, static_cast<double>(m_filmstripBgra.rows) / static_cast<double>(prevRowsAfterTrim));
-    }
-    const int thumbH = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(segment.rows) * yScale)));
-
-    cv::Mat resized;
-    cv::resize(segment, resized, cv::Size(targetW, thumbH), 0.0, 0.0, cv::INTER_AREA);
-    cv::Mat stripBgra;
-    if (resized.channels() == 4) {
-        stripBgra = std::move(resized);
-    } else if (resized.channels() == 3) {
-        cv::cvtColor(resized, stripBgra, cv::COLOR_BGR2BGRA);
-    } else if (resized.channels() == 1) {
-        cv::cvtColor(resized, stripBgra, cv::COLOR_GRAY2BGRA);
-    } else {
-        return;
-    }
-
-    if (m_filmstripBgra.empty()) {
-        m_filmstripBgra = std::move(stripBgra);
-    } else if (m_filmstripBgra.cols == stripBgra.cols && m_filmstripBgra.type() == stripBgra.type()) {
-        cv::Mat combined;
-        cv::vconcat(m_filmstripBgra, stripBgra, combined);
-        m_filmstripBgra = std::move(combined);
-    }
-    m_filmstripSegEndRows.push_back(m_filmstripBgra.rows);
-
-    // 严守单 D2D 位图高度与低内存上限：超出 6144 缩略行时无损纵向 2:1 压缩，保持 100% 全景且高清锐利
-    if (m_filmstripBgra.rows > kFilmstripMaxHeightPx) {
-        const int oldRows = m_filmstripBgra.rows;
-        cv::Mat compacted;
-        const int halfH = (std::max)(1, oldRows / 2);
-        cv::resize(m_filmstripBgra, compacted, cv::Size(m_filmstripBgra.cols, halfH), 0.0, 0.0, cv::INTER_AREA);
-        m_filmstripBgra = std::move(compacted);
-        const double scaleRatio = static_cast<double>(halfH) / static_cast<double>((std::max)(1, oldRows));
-        int prevEnd = 1;
-        for (int& endRow : m_filmstripSegEndRows) {
-            endRow = std::clamp(static_cast<int>(std::lround(static_cast<double>(endRow) * scaleRatio)), prevEnd, halfH);
-            prevEnd = endRow;
-        }
-        if (!m_filmstripSegEndRows.empty()) {
-            m_filmstripSegEndRows.back() = halfH;
-        }
-    }
-    ++m_filmstripRevision;
 }
 
 void ScrollCapture::start(const ScrollCaptureOptions& options) {
@@ -1865,8 +1650,12 @@ void ScrollCapture::autoScrollLoop(std::uint64_t directionGen, std::string& outE
                     if (tr.matched && !tr.isUnchanged && !tr.isBackwardScroll && tr.scrollDelta >= kManualMinScrollDeltaPx) {
                         resetManualResyncState();
                         appendFrame(frame, &tr);
+                    } else if (tr.isBackwardScroll && tr.signedScrollDelta <= -kManualMinScrollDeltaPx) {
+                        // 双向世界坐标追踪：画布内回看静默追踪雷达，越过已知顶边时无损前置补帧！
+                        resetManualResyncState();
+                        handleBackwardVerticalFrame(frame, tr);
                     } else if (tr.isUnchanged || tr.isBackwardScroll) {
-                        // 用户停在原位或向上回滚找回衔接点：立刻解除告警并重置失配重锚候选，把最高优先级让给无损回接
+                        // 用户停在原位或微幅回滚：立刻解除告警并重置失配重锚候选
                         resetManualResyncState();
                     } else if (!tr.matched && !tr.isUnchanged) {
                         m_overlapLost.store(true, std::memory_order_release);
@@ -2147,76 +1936,6 @@ void ScrollCapture::autoScrollLoop(std::uint64_t directionGen, std::string& outE
     }
 }
 
-int ScrollCapture::lastSegmentRows() const {
-    if (!m_spilledSegments.empty()) {
-        return m_spilledSegments.back().rows;
-    }
-    if (!m_segments.empty()) {
-        return m_segments.back().rows;
-    }
-    return 0;
-}
-
-void ScrollCapture::trimLastSegmentBottomRows(int trimRows, std::size_t rowBytes) {
-    if (trimRows <= 0) return;
-    if (!m_spilledSegments.empty()) {
-        auto& back = m_spilledSegments.back();
-        const int actual = std::min(trimRows, std::max(0, back.rows - 1));
-        if (actual <= 0) return;
-        back.rows -= actual;
-        const std::size_t cutBytes = static_cast<std::size_t>(actual) * rowBytes;
-        m_segmentBytes = (m_segmentBytes > cutBytes) ? (m_segmentBytes - cutBytes) : 0;
-        m_totalRows.fetch_sub(actual, std::memory_order_acq_rel);
-        return;
-    }
-    if (!m_segments.empty()) {
-        cv::Mat& back = m_segments.back();
-        const int actual = std::min(trimRows, std::max(0, back.rows - 1));
-        if (actual <= 0) return;
-        back = back.rowRange(0, back.rows - actual).clone();
-        const std::size_t cutBytes = static_cast<std::size_t>(actual) * rowBytes;
-        m_segmentBytes = (m_segmentBytes > cutBytes) ? (m_segmentBytes - cutBytes) : 0;
-        m_residentSegmentBytes = (m_residentSegmentBytes > cutBytes) ? (m_residentSegmentBytes - cutBytes) : 0;
-        m_totalRows.fetch_sub(actual, std::memory_order_acq_rel);
-    }
-}
-
-void ScrollCapture::featherSpilledBoundary(const cv::Mat& fullCurrFrame, int currOffset, std::size_t rowBytes) {
-    constexpr int kFeatherRows = 3;
-    if (m_spilledSegments.empty() || m_spillPath.empty() ||
-        m_segmentType != CV_8UC3 || fullCurrFrame.empty() ||
-        fullCurrFrame.type() != CV_8UC3 ||
-        currOffset < kFeatherRows || currOffset > fullCurrFrame.rows ||
-        rowBytes == 0) {
-        return;
-    }
-
-    const auto& back = m_spilledSegments.back();
-    if (back.rows < kFeatherRows) return;
-
-    const std::uint64_t tailOffset =
-        back.offset + static_cast<std::uint64_t>(back.rows - kFeatherRows) * rowBytes;
-
-    std::fstream io(m_spillPath, std::ios::binary | std::ios::in | std::ios::out);
-    if (!io) return;
-
-    cv::Mat tail(kFeatherRows, fullCurrFrame.cols, CV_8UC3);
-    io.seekg(static_cast<std::streamoff>(tailOffset), std::ios::beg);
-    for (int row = 0; row < kFeatherRows; ++row) {
-        if (!scroll_storage::readExact(io, tail.ptr(row), rowBytes)) {
-            return;
-        }
-    }
-
-    featherSegmentBoundary(tail, fullCurrFrame, currOffset);
-
-    io.clear();
-    io.seekp(static_cast<std::streamoff>(tailOffset), std::ios::beg);
-    if (!io) return;
-    scroll_storage::writeMat(io, tail);
-    io.flush();
-}
-
 bool ScrollCapture::isDuplicateOfStitchedTail(const cv::Mat& newDynamic, int trimPrevRows) const {
     if (newDynamic.empty() || newDynamic.rows < 56) return false;
     const int curTotalRows = m_totalRows.load(std::memory_order_acquire);
@@ -2251,6 +1970,10 @@ void ScrollCapture::appendFrame(const cv::Mat& frame,
     int trimPrevRows = 0;
     bool hasVerifiedMatch = false;
     int effectiveStickyBottom = 0;
+    int verifiedNewBottomDelta = 0;
+    int verifiedNewViewTop = 0;
+    ScrollFrameTransition activeTr{};
+    bool hasActiveTr = false;
 
     if (m_lastFrame.empty()) {
         offset = 0;
@@ -2264,10 +1987,55 @@ void ScrollCapture::appendFrame(const cv::Mat& frame,
     } else {
         ScrollFrameTransition localTr;
         const ScrollFrameTransition& tr = precomputed ? *precomputed : (localTr = analyzeFrameTransition(m_lastFrame, frame));
-        if (tr.isUnchanged || tr.isBackwardScroll) {
+        activeTr = tr;
+        hasActiveTr = true;
+        if (tr.isUnchanged) {
+            return;
+        }
+        if (tr.isBackwardScroll) {
+            if (tr.signedScrollDelta < 0 && m_worldInitialized) {
+                lock.unlock();
+                handleBackwardVerticalFrame(frame, tr);
+            }
             return;
         }
         if (tr.matched && tr.scrollDelta > 0) {
+            updateStaticSidebarsLocked(m_lastFrame, frame, tr);
+
+            // 双向世界坐标追踪：若用户刚才回滚到画布中间再向下滚，直到真正越过 m_worldMaxY 才追加新条带！
+            int effectiveDelta = tr.scrollDelta;
+            if (m_worldInitialized) {
+                verifiedNewViewTop = m_currentViewTopY + tr.scrollDelta;
+                const int newViewBottom = verifiedNewViewTop + frame.rows;
+                if (newViewBottom <= m_worldMaxY) {
+                    // 纯画布内向下重定位：零重复拼接，仅同步当前视口位置与迷你雷达
+                    m_currentViewTopY = verifiedNewViewTop;
+                    m_currentViewHeight = frame.rows;
+                    m_lastFrame = frame.clone();
+                    updateVerticalRadarLocked(false);
+                    return;
+                }
+                effectiveDelta = std::min(tr.scrollDelta, newViewBottom - m_worldMaxY);
+                if (effectiveDelta <= 0) {
+                    m_currentViewTopY = verifiedNewViewTop;
+                    m_lastFrame = frame.clone();
+                    updateVerticalRadarLocked(false);
+                    return;
+                }
+            }
+            verifiedNewBottomDelta = effectiveDelta;
+
+            // 同步跟踪顶部固定栏稳定性，供后续向上越顶补帧使用
+            if (tr.stickyTopRows >= 12) {
+                if (m_knownStickyTop > 0 && std::abs(tr.stickyTopRows - m_knownStickyTop) <= 10) {
+                    m_knownStickyTop = (m_knownStickyTop + tr.stickyTopRows) / 2;
+                    ++m_knownStickyTopHits;
+                } else if (m_knownStickyTopHits < 2) {
+                    m_knownStickyTop = tr.stickyTopRows;
+                    m_knownStickyTopHits = 1;
+                }
+            }
+
             effectiveStickyBottom = tr.stickyBottomRows;
             // 会话级固定底栏稳定性保护：连续 >= 2 帧确认到高固定底栏后，防止单帧光标闪烁导致底栏高度骤降漏拼入正文
             if (effectiveStickyBottom >= 24) {
@@ -2301,16 +2069,18 @@ void ScrollCapture::appendFrame(const cv::Mat& frame,
             const int prevRows = lastSegmentRows();
             const int maxSafeTrim = std::clamp(
                 std::min({effectiveStickyBottom, std::max(0, prevRows - 1),
-                          frame.rows - tr.stickyTopRows - tr.scrollDelta}),
+                          frame.rows - tr.stickyTopRows - effectiveDelta}),
                 0, frame.rows - 1);
             trimPrevRows = maxSafeTrim;
-            offset = frame.rows - trimPrevRows - tr.scrollDelta;
+            offset = frame.rows - trimPrevRows - effectiveDelta;
             hasVerifiedMatch = true;
         } else {
             // 显式手动单帧追加兜底（保持与无纹理虚拟驱动单测契约兼容）
             offset = frame.rows * std::clamp(m_options.overlapPercent, 0, 95) / 100;
         }
     }
+    (void)activeTr;
+    (void)hasActiveTr;
 
     offset = std::clamp(offset, 0, frame.rows);
     const int remaining = frame.rows - offset;
@@ -2359,8 +2129,15 @@ void ScrollCapture::appendFrame(const cv::Mat& frame,
         return;
     }
 
+    const bool isFirstFrame = m_lastFrame.empty();
+    if (!isFirstFrame && !m_firstDownwardSidebarBlended && m_lastFrame.rows > trimPrevRows) {
+        m_firstFrameBottomRow = m_lastFrame.row(m_lastFrame.rows - 1 - trimPrevRows).clone();
+    }
+
     cv::Mat segment = frame(cv::Rect(0, offset, frame.cols, remaining)).clone();
-    blendSeamOverlap(frame, offset, segment);
+    if (!isFirstFrame && hasVerifiedMatch) {
+        applySidebarSuppressionToSegmentLocked(segment, /*isPrepend=*/false, !m_firstDownwardSidebarBlended);
+    }
 
     int expectedWidth = m_segmentWidth.load(std::memory_order_acquire);
     if (expectedWidth == 0) {
@@ -2379,11 +2156,12 @@ void ScrollCapture::appendFrame(const cv::Mat& frame,
         return;
     }
 
+    const bool alreadySpilled = (!m_spilledSegments.empty() || !m_spilledHeadSegments.empty());
     const std::size_t effectiveResidentBytes =
-        (m_spilledSegments.empty() && m_residentSegmentBytes > trimBytes)
+        (!alreadySpilled && m_residentSegmentBytes > trimBytes)
             ? (m_residentSegmentBytes - trimBytes)
             : m_residentSegmentBytes;
-    const bool mustSpill = !m_spilledSegments.empty() ||
+    const bool mustSpill = alreadySpilled ||
         (m_options.maxInMemoryStagingBytes > 0 &&
          (additionalBytes > m_options.maxInMemoryStagingBytes ||
           effectiveResidentBytes > m_options.maxInMemoryStagingBytes - additionalBytes));
@@ -2412,15 +2190,39 @@ void ScrollCapture::appendFrame(const cv::Mat& frame,
             trimLastSegmentBottomRows(trimPrevRows, rowBytes);
         }
         if (hasVerifiedMatch && !m_segments.empty()) {
-            featherSegmentBoundary(m_segments.back(), frame, offset);
+            scroll_storage::featherSegmentBoundary(m_segments.back(), frame, offset);
         }
         m_segments.push_back(segment);
         m_residentSegmentBytes += additionalBytes;
     }
 
+    m_segmentWasPrepended.push_back(false);
     m_segmentBytes += additionalBytes;
     const int totalRowsAfter = m_totalRows.fetch_add(remaining, std::memory_order_acq_rel) + remaining;
+
+    if (isFirstFrame) {
+        m_worldInitialized = true;
+        m_worldMinY = 0;
+        m_worldMaxY = frame.rows;
+        m_currentViewTopY = 0;
+        m_currentViewHeight = frame.rows;
+        if (frame.type() == CV_8UC3 && frame.rows > 0) {
+            m_firstFrameTopRow = frame.row(0).clone();
+            m_firstFrameBottomRow = frame.row(frame.rows - 1).clone();
+        }
+    } else if (hasVerifiedMatch && verifiedNewBottomDelta > 0) {
+        m_worldMaxY += verifiedNewBottomDelta;
+        m_currentViewTopY = verifiedNewViewTop;
+        m_currentViewHeight = frame.rows;
+    } else {
+        const int netDelta = std::max(0, remaining - trimPrevRows);
+        m_worldMaxY += netDelta;
+        m_currentViewTopY = m_worldMaxY - frame.rows;
+        m_currentViewHeight = frame.rows;
+    }
+
     appendFilmstripSegmentLocked(segment, trimPrevRows, totalRowsAfter);
+    updateVerticalRadarLocked(false);
     m_lastFrame = frame.clone();
     const int newCount = m_frameCount.fetch_add(1, std::memory_order_acq_rel) + 1;
 
@@ -2434,187 +2236,6 @@ void ScrollCapture::appendFrame(const cv::Mat& frame,
     if (progressCb) {
         progressCb(recentPreview, newCount);
     }
-}
-
-bool ScrollCapture::spillResidentSegments() {
-    if (!m_spilledSegments.empty()) return true;
-    std::filesystem::path stagingDirectory = m_options.stagingDirectory;
-    if (stagingDirectory.empty()) {
-        wchar_t tempDirectory[MAX_PATH]{};
-        const DWORD tempLength = GetTempPathW(MAX_PATH, tempDirectory);
-        if (tempLength == 0 || tempLength >= MAX_PATH) return false;
-        stagingDirectory = tempDirectory;
-    }
-    std::error_code directoryError;
-    if (!std::filesystem::is_directory(stagingDirectory, directoryError) || directoryError) return false;
-    wchar_t temporaryName[MAX_PATH]{};
-    if (!GetTempFileNameW(stagingDirectory.c_str(), L"EZT", 0, temporaryName)) return false;
-    const std::filesystem::path spillPath = temporaryName;
-    std::uint64_t writeOffset = 0;
-    std::vector<SpilledSegment> records;
-
-    std::ofstream output(spillPath, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        std::error_code error;
-        std::filesystem::remove(spillPath, error);
-        return false;
-    }
-    for (const cv::Mat& segment : m_segments) {
-        if (!segment.isContinuous()) {
-            output.close();
-            std::error_code error;
-            std::filesystem::remove(spillPath, error);
-            return false;
-        }
-        const std::size_t bytes = segment.total() * segment.elemSize();
-        if (!scroll_storage::writeMat(output, segment)) {
-            output.close();
-            std::error_code error;
-            std::filesystem::remove(spillPath, error);
-            return false;
-        }
-        records.push_back({writeOffset, segment.rows});
-        writeOffset += bytes;
-    }
-    output.close();
-    if (!output) {
-        std::error_code error;
-        std::filesystem::remove(spillPath, error);
-        return false;
-    }
-
-    m_spillPath = spillPath;
-    m_spilledSegments = std::move(records);
-    m_spillWriteOffset = writeOffset;
-    m_segments.clear();
-    m_residentSegmentBytes = 0;
-    return true;
-}
-
-bool ScrollCapture::appendSpilledSegment(const cv::Mat& segment) {
-    if (m_spillPath.empty() || !segment.isContinuous()) return false;
-    const std::size_t bytes = segment.total() * segment.elemSize();
-    std::ofstream output(m_spillPath, std::ios::binary | std::ios::app);
-    if (!output) return false;
-    output.seekp(0, std::ios::end);
-    const std::streampos endPos = output.tellp();
-    const std::uint64_t segOffset = (endPos >= 0) ? static_cast<std::uint64_t>(endPos) : m_spillWriteOffset;
-    if (!scroll_storage::writeMat(output, segment)) return false;
-    output.close();
-    if (!output) return false;
-    m_spilledSegments.push_back({segOffset, segment.rows});
-    m_spillWriteOffset = segOffset + bytes;
-    return true;
-}
-
-void ScrollCapture::clearStorage() {
-    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
-    m_segments.clear();
-    m_segments.shrink_to_fit();
-    m_lastFrame.release();
-    m_segmentBytes = 0;
-    m_residentSegmentBytes = 0;
-    m_spilledSegments.clear();
-    m_spilledSegments.shrink_to_fit();
-    m_spillWriteOffset = 0;
-    m_segmentWidth.store(0, std::memory_order_release);
-    m_totalRows.store(0, std::memory_order_release);
-    m_segmentType = -1;
-    m_knownStickyBottom = 0;
-    m_knownStickyBottomHits = 0;
-    m_filmstripBgra.release();
-    m_filmstripSegEndRows.clear();
-    m_filmstripRevision = 0;
-    m_pendingCropTopRow.store(0, std::memory_order_release);
-    m_pendingCropBottomRow.store(0, std::memory_order_release);
-    m_pendingCropLeftCol.store(0, std::memory_order_release);
-    m_pendingCropRightCol.store(0, std::memory_order_release);
-    m_panStickyLeftCols.store(0, std::memory_order_release);
-    m_panStickyTopRows.store(0, std::memory_order_release);
-    m_panCanUndo.store(false, std::memory_order_release);
-    if (!m_spillPath.empty()) {
-        std::error_code error;
-        std::filesystem::remove(m_spillPath, error);
-        if (error) LOG_WARN("无法删除长截图临时文件: {}", error.message());
-        m_spillPath.clear();
-    }
-}
-
-cv::Mat ScrollCapture::buildStitchedImage() const {
-    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
-    if (m_segments.empty() && m_spilledSegments.empty()) return {};
-    if (m_spilledSegments.empty()) {
-        if (isPanCapture() && m_segments.size() == 1) return m_segments.front();
-        cv::Mat stitched;
-        cv::vconcat(m_segments, stitched);
-        return stitched;
-    }
-    const int segWidth = m_segmentWidth.load(std::memory_order_acquire);
-    if (segWidth <= 0 || m_segmentType < 0 || m_spillPath.empty()) return {};
-    std::uint64_t totalRows = 0;
-    for (const auto& segment : m_spilledSegments) {
-        if (segment.rows > 0) totalRows += static_cast<std::uint64_t>(segment.rows);
-    }
-    if (totalRows == 0 || totalRows > static_cast<std::uint64_t>((std::numeric_limits<int>::max)())) return {};
-    cv::Mat stitched(static_cast<int>(totalRows), segWidth, m_segmentType);
-    std::ifstream input(m_spillPath, std::ios::binary);
-    if (!input) return {};
-    const std::size_t rowBytes = static_cast<std::size_t>(segWidth) * stitched.elemSize();
-    int destinationRow = 0;
-    for (const auto& segment : m_spilledSegments) {
-        if (segment.rows <= 0) continue;
-        input.seekg(static_cast<std::streamoff>(segment.offset), std::ios::beg);
-        for (int row = 0; row < segment.rows; ++row) {
-            if (!scroll_storage::readExact(input, stitched.ptr(destinationRow + row), rowBytes)) return {};
-        }
-        destinationRow += segment.rows;
-    }
-    return stitched;
-}
-
-cv::Mat ScrollCapture::buildRecentPreview(int maxRows) const {
-    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
-    if ((m_segments.empty() && m_spilledSegments.empty()) || maxRows <= 0) return {};
-    if (!m_spilledSegments.empty()) {
-        const int segWidth = m_segmentWidth.load(std::memory_order_acquire);
-        if (segWidth <= 0 || m_segmentType < 0 || m_spillPath.empty()) return {};
-        int rowsToRead = 0;
-        for (auto it = m_spilledSegments.rbegin(); it != m_spilledSegments.rend() && rowsToRead < maxRows; ++it) {
-            if (it->rows > 0) rowsToRead += std::min(it->rows, maxRows - rowsToRead);
-        }
-        if (rowsToRead <= 0) return {};
-        cv::Mat preview(rowsToRead, segWidth, m_segmentType);
-        std::ifstream input(m_spillPath, std::ios::binary);
-        if (!input) return {};
-        const std::size_t rowBytes = static_cast<std::size_t>(segWidth) * preview.elemSize();
-        int destinationRow = rowsToRead;
-        int remaining = rowsToRead;
-        for (auto it = m_spilledSegments.rbegin(); it != m_spilledSegments.rend() && remaining > 0; ++it) {
-            if (it->rows <= 0) continue;
-            const int take = std::min(it->rows, remaining);
-            destinationRow -= take;
-            const std::uint64_t sourceOffset = it->offset + static_cast<std::uint64_t>(it->rows - take) * rowBytes;
-            input.seekg(static_cast<std::streamoff>(sourceOffset), std::ios::beg);
-            for (int row = 0; row < take; ++row) {
-                if (!scroll_storage::readExact(input, preview.ptr(destinationRow + row), rowBytes)) return {};
-            }
-            remaining -= take;
-        }
-        return preview;
-    }
-    std::vector<cv::Mat> pieces;
-    int remaining = maxRows;
-    for (auto it = m_segments.rbegin(); it != m_segments.rend() && remaining > 0; ++it) {
-        if (it->rows <= 0) continue;
-        const int rows = std::min(it->rows, remaining);
-        pieces.push_back((*it)(cv::Rect(0, it->rows - rows, it->cols, rows)));
-        remaining -= rows;
-    }
-    if (pieces.empty()) return {};
-    std::reverse(pieces.begin(), pieces.end());
-    cv::Mat preview;
-    cv::vconcat(pieces, preview);
-    return preview;
 }
 
 void ScrollCapture::deliverCompletion(const std::string& error) {
@@ -2634,7 +2255,9 @@ void ScrollCapture::deliverCompletion(const std::string& error) {
         const int pendingBottom = m_pendingCropBottomRow.load(std::memory_order_acquire);
         const int pendingLeft = m_pendingCropLeftCol.load(std::memory_order_acquire);
         const int pendingRight = m_pendingCropRightCol.load(std::memory_order_acquire);
-        if (!result.cancelled && (!m_segments.empty() || !m_spilledSegments.empty())) {
+        if (!result.cancelled &&
+            (!m_segments.empty() || !m_headSegments.empty() ||
+             !m_spilledSegments.empty() || !m_spilledHeadSegments.empty())) {
             result.stitchedImage = buildStitchedImage();
         }
         if (!result.cancelled && !result.stitchedImage.empty()) {
@@ -2764,11 +2387,39 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
 
     if (refH < tplH + 4) return tr;
 
-    // 水平静态侧边栏自动剥离（仅作用于匹配与双轨一致性校验，不影响最终全宽拼接图）
+    // 纵向左右静态侧栏自动检测与匹配隔离：剔除左侧固定会话/导航栏与右侧固定滚动条，
+    // 防止静态侧栏稀释帧间差异、拖垮匹配置信度或误判为“未滚动”
+    const ScrollStaticHorizontalMargins hMargins = detectStaticHorizontalMargins(
+        upper, lower, tr.stickyTopRows, tr.stickyBottomRows);
+    tr.stickyLeftCols = hMargins.leftCols;
+    tr.stickyRightCols = hMargins.rightCols;
+
+    // 计算最终工作裁剪窗口：先在 uInner 内部结合水平静态侧边栏剥离与精确侧栏宽度取更紧交集
     int dynSubX = 0, dynSubW = uInner.cols;
     refineDynamicHorizROI(diffMat, dynTop, dynBottom, dynSubX, dynSubW);
-    const cv::Mat uWork = uInner(cv::Rect(dynSubX, 0, dynSubW, refH));
-    const cv::Mat lWork = lInner(cv::Rect(dynSubX, 0, dynSubW, refH));
+    int workX0 = roiX + dynSubX;
+    int workX1 = workX0 + dynSubW;
+    if (tr.stickyLeftCols > 0) {
+        workX0 = std::max(workX0, tr.stickyLeftCols + 2);
+    }
+    if (tr.stickyRightCols > 0) {
+        workX1 = std::min(workX1, upper.cols - tr.stickyRightCols - 2);
+    }
+    const int minWorkWidth = std::max(32, (upper.cols * 35) / 100);
+    if (workX1 - workX0 < minWorkWidth) {
+        workX0 = roiX + dynSubX;
+        workX1 = workX0 + dynSubW;
+    }
+    const int workW = std::max(8, workX1 - workX0);
+    const cv::Mat uWork = upper(cv::Rect(workX0, upper.rows - refH, workW, refH));
+    const cv::Mat lWork = lower(cv::Rect(workX0, 0, workW, refH));
+    cv::Mat workDiffMat;
+    cv::absdiff(uWork, lWork, workDiffMat);
+    double workDynMeanDiff = dynMeanDiff;
+    if (tr.stickyLeftCols > 0 || tr.stickyRightCols > 0) {
+        const cv::Scalar wm = cv::mean(workDiffMat.rowRange(dynTop, dynBottom));
+        workDynMeanDiff = (wm[0] + wm[1] + wm[2]) / 3.0;
+    }
 
     // 预计算双帧行级有效纹理特征，并计算 d==0 零位移双轨基准（彻底封杀深色空行稀释与触底 Hover/光标微动引发的复读拼接）
     const auto uAct = computeRowActivity(uWork);
@@ -2781,18 +2432,18 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
     for (int y = dynTop; y < dynBottom; ++y) {
         if ((static_cast<std::size_t>(y) < uAct.size() && uAct[static_cast<std::size_t>(y)]) ||
             (static_cast<std::size_t>(y) < lAct.size() && lAct[static_cast<std::size_t>(y)])) {
-            const cv::Scalar rm = cv::mean(diffMat.row(y));
+            const cv::Scalar rm = cv::mean(workDiffMat.row(y));
             if ((rm[0] + rm[1] + rm[2]) / 3.0 >= 4.0) {
                 ++changedActiveRows;
             }
         }
     }
     const bool hasRealActiveRowMotion =
-        (changedActiveRows >= std::max(6, zeroEval.activeRows / 10)) && (dynMeanDiff >= 1.6);
+        (changedActiveRows >= std::max(6, zeroEval.activeRows / 10)) && (workDynMeanDiff >= 1.6);
 
     // 双轨零位移门禁：无纹理极简帧回退旧阈值；富纹理帧仅在无显著动态行变化时早退
     if (zeroEval.activeRows < 6) {
-        if (dynMeanDiff < 1.35 || (zeroShiftInlierRatio >= 0.85 && zeroShiftTrimmedMad < 2.2)) {
+        if (workDynMeanDiff < 1.35 || (zeroShiftInlierRatio >= 0.85 && zeroShiftTrimmedMad < 2.2)) {
             tr.isUnchanged = true;
             tr.lowerStartRow = lower.rows;
             return tr;
@@ -2805,6 +2456,16 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
         tr.lowerStartRow = lower.rows;
         return tr;
     }
+
+    auto applyBackwardTransition = [&](const OverlapVerification& backVer) {
+        tr.isBackwardScroll = true;
+        tr.matched = false; // 保留既有正向匹配语义兼容性，同时精确输出负位移与顶补行数
+        tr.scrollDelta = 0;
+        tr.signedScrollDelta = -backVer.refinedDelta;
+        tr.topRevealRows = backVer.refinedDelta;
+        tr.confidence = (backVer.activeRows >= 6) ? backVer.activeNcc : backVer.inlierRatio;
+        tr.lowerStartRow = lower.rows;
+    };
 
     // 在动态核心区均匀分布最多 10 条候选采样带
     const int sampleTop = std::max(0, dynTop);
@@ -2930,10 +2591,11 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
         if (staticVotesCount > 0 || isStaticByTexture) {
             tr.isUnchanged = true;
             tr.lowerStartRow = lower.rows;
-        } else if (computeFrameTextureStd(uWork) >= 3.0 &&
-                   detectBackwardScroll(uWork, lWork, uAct, lAct, dynTop, dynBottom).valid) {
-            tr.isBackwardScroll = true;
-            tr.lowerStartRow = lower.rows;
+        } else if (computeFrameTextureStd(uWork) >= 3.0) {
+            const OverlapVerification backVer = detectBackwardScroll(uWork, lWork, uAct, lAct, dynTop, dynBottom);
+            if (backVer.valid) {
+                applyBackwardTransition(backVer);
+            }
         }
         return tr;
     }
@@ -3010,23 +2672,24 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
     }
 
     if (winningIdx < 0) {
-        // 没有任何候选通过双轨一致性门禁：优先判触底静止；其次探测是否为用户向上回滚；否则返回 !matched 供上层回滚补帧
+        // 没有任何候选通过双轨一致性门禁：优先判触底静止；其次精确测距反向向上回滚；否则返回 !matched 供上层回滚补帧
         const bool isStaticFallback = (verifyZeroEval.activeRows >= 6)
             ? (verifyZeroEval.activeInlierRatio >= 0.62 && verifyZeroEval.activeNcc >= 0.80)
             : (zeroShiftInlierRatio >= 0.74);
         if ((staticVotesCount >= 2 && staticWeightSum >= 1.2) || isStaticFallback) {
             tr.isUnchanged = true;
             tr.lowerStartRow = lower.rows;
-        } else if (computeFrameTextureStd(uWork) >= 3.0 &&
-                   detectBackwardScroll(uWork, lWork, uAct, lAct, dynTop, verifyBottom).valid) {
-            tr.isBackwardScroll = true;
-            tr.lowerStartRow = lower.rows;
+        } else if (computeFrameTextureStd(uWork) >= 3.0) {
+            const OverlapVerification backVer = detectBackwardScroll(uWork, lWork, uAct, lAct, dynTop, verifyBottom);
+            if (backVer.valid) {
+                applyBackwardTransition(backVer);
+            }
         }
         return tr;
     }
 
     // 前向 vs 后向对称对决：当正向匹配并非近 100% 完美匹配（例如向上回滚时在周期结构里凑出的擦边假正向匹配），
-    // 执行一次轻量反向滚动核验；若反向匹配显著碾压正向匹配，直接否决正向假匹配并标记为反向回滚！
+    // 执行一次轻量反向滚动核验；若反向匹配显著碾压正向匹配，直接否决正向假匹配并输出精确反向位移！
     const bool forwardNearPerfect = (winningVer.activeRows >= 6)
         ? (winningVer.activeNcc >= 0.94 && winningVer.activeInlierRatio >= 0.92 && winningVer.activeTrimmedMad <= 3.5)
         : (winningVer.inlierRatio >= 0.94 && winningVer.trimmedMad <= 2.5);
@@ -3040,8 +2703,7 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
                 : (backVer.inlierRatio > winningVer.inlierRatio + 0.08 &&
                    backVer.trimmedMad < winningVer.trimmedMad * 0.70 + 0.5);
             if (backDominates) {
-                tr.isBackwardScroll = true;
-                tr.lowerStartRow = lower.rows;
+                applyBackwardTransition(backVer);
                 return tr;
             }
         }
@@ -3055,11 +2717,13 @@ ScrollFrameTransition ScrollCapture::analyzeFrameTransition(const cv::Mat& upper
         workingStickyBottom = std::min((refH * 48) / 100, std::max(workingStickyBottom, refH - minStaticFooterY));
     }
     tr.stickyBottomRows = refineStickyBottomWithDelta(
-        uInner, lInner, diffMat, tr.stickyTopRows, workingStickyBottom, finalDelta);
+        uWork, lWork, workDiffMat, tr.stickyTopRows, workingStickyBottom, finalDelta);
 
     tr.matched = true;
     tr.isUnchanged = false;
     tr.scrollDelta = finalDelta;
+    tr.signedScrollDelta = finalDelta;
+    tr.topRevealRows = 0;
     tr.confidence = std::max(winCluster.maxScore,
                              winningVer.activeRows >= 6 ? winningVer.activeNcc : winningVer.inlierRatio);
     tr.trimPrevBottomRows = std::clamp(
@@ -3090,31 +2754,39 @@ int ScrollCapture::findStitchOffset(const cv::Mat& upper, const cv::Mat& lower) 
 // ─────────────────────────────────────────────────────────────────────────────
 
 cv::Mat ScrollCapture::stitchFrames(const std::vector<cv::Mat>& frames, int overlapPercent) const {
+    using namespace scroll_storage;
     if (frames.empty()) return {};
     if (frames.size() == 1) return frames[0].clone();
 
     tools3000::core::TraceId::Scope scope;
+    std::vector<cv::Mat> headSegments; // 倒序存储顶部前插段：back() 为最顶段
     std::vector<cv::Mat> segments;
     segments.reserve(frames.size());
     segments.push_back(frames[0].clone());
 
     auto buildRecentLocalTail = [&](int maxRows, int trimBackRows) -> cv::Mat {
-        if (segments.empty() || maxRows <= 0) return {};
+        if ((segments.empty() && headSegments.empty()) || maxRows <= 0) return {};
         std::vector<cv::Mat> pieces;
         int remaining = maxRows;
         int skipTail = std::max(0, trimBackRows);
-        for (auto it = segments.rbegin(); it != segments.rend() && remaining > 0; ++it) {
-            if (it->rows <= 0) continue;
-            int avail = it->rows;
+        auto consumeSeg = [&](const cv::Mat& seg) {
+            if (seg.rows <= 0 || remaining <= 0) return;
+            int avail = seg.rows;
             if (skipTail > 0) {
                 const int drop = std::min(avail, skipTail);
                 avail -= drop;
                 skipTail -= drop;
-                if (avail <= 0) continue;
+                if (avail <= 0) return;
             }
             const int take = std::min(avail, remaining);
-            pieces.push_back((*it)(cv::Rect(0, avail - take, it->cols, take)));
+            pieces.push_back(seg(cv::Rect(0, avail - take, seg.cols, take)));
             remaining -= take;
+        };
+        for (auto it = segments.rbegin(); it != segments.rend() && remaining > 0; ++it) {
+            consumeSeg(*it);
+        }
+        for (auto it = headSegments.begin(); it != headSegments.end() && remaining > 0; ++it) {
+            consumeSeg(*it);
         }
         if (pieces.empty()) return {};
         std::reverse(pieces.begin(), pieces.end());
@@ -3124,8 +2796,66 @@ cv::Mat ScrollCapture::stitchFrames(const std::vector<cv::Mat>& frames, int over
     };
 
     std::size_t lastAcceptedIdx = 0;
+    int worldMinY = 0;
+    int worldMaxY = frames[0].rows;
+    int currentViewTopY = 0;
+
+    int knownStickyTop = 0;
+    int knownStickyTopHits = 0;
     int knownStickyBottom = 0;
     int knownStickyBottomHits = 0;
+
+    // 静态左右侧栏无痕抑制会话态
+    int knownLeftCols = 0, knownLeftDiv = 0, knownLeftHits = 0;
+    cv::Vec3b knownLeftBg{0, 0, 0};
+    bool hasLeftBg = false;
+    int knownRightCols = 0, knownRightDiv = 0, knownRightHits = 0;
+    cv::Vec3b knownRightBg{0, 0, 0};
+    bool hasRightBg = false;
+    bool firstDownBlended = false;
+    bool firstUpBlended = false;
+
+    auto updateLocalSidebars = [&](const cv::Mat& prevF, const cv::Mat& curF, const ScrollFrameTransition& tr) {
+        if (prevF.type() != CV_8UC3 || curF.type() != CV_8UC3) return;
+        const ScrollStaticHorizontalMargins hm = detectStaticHorizontalMargins(
+            prevF, curF, tr.stickyTopRows, tr.stickyBottomRows);
+        const int refH = std::min(prevF.rows, curF.rows);
+        const int dynTop = std::clamp(tr.stickyTopRows, 0, refH);
+        const int dynBot = std::clamp(refH - tr.stickyBottomRows, dynTop, refH);
+        const int dynH = std::max(1, dynBot - dynTop);
+        if (hm.leftCols >= kStaticLeftMinCols) {
+            if (knownLeftCols == 0) {
+                knownLeftCols = hm.leftCols;
+                knownLeftDiv = hm.leftDividerCols;
+                knownLeftHits = hm.leftHasStrongEvidence ? 2 : 1;
+            } else if (std::abs(hm.leftCols - knownLeftCols) <= 4) {
+                knownLeftCols = (knownLeftCols + hm.leftCols) / 2;
+                knownLeftDiv = std::max(knownLeftDiv, hm.leftDividerCols);
+                ++knownLeftHits;
+            }
+            if (knownLeftHits >= 2 && !hasLeftBg) {
+                const int fillW = std::max(1, knownLeftCols - std::clamp(knownLeftDiv, 0, 2));
+                hasLeftBg = sampleDominantRegionColor(prevF, cv::Rect(0, dynTop, fillW, dynH), knownLeftBg);
+            }
+        }
+        if (hm.rightCols >= kStaticRightMinCols) {
+            if (knownRightCols == 0) {
+                knownRightCols = hm.rightCols;
+                knownRightDiv = hm.rightDividerCols;
+                knownRightHits = hm.rightHasStrongEvidence ? 2 : 1;
+            } else if (std::abs(hm.rightCols - knownRightCols) <= 4) {
+                knownRightCols = (knownRightCols + hm.rightCols) / 2;
+                knownRightDiv = std::max(knownRightDiv, hm.rightDividerCols);
+                ++knownRightHits;
+            }
+            if (knownRightHits >= 2 && !hasRightBg) {
+                const int keepDiv = std::clamp(knownRightDiv, 0, 2);
+                const int startX = std::clamp(prevF.cols - knownRightCols + keepDiv, 0, prevF.cols - 1);
+                const int fillW = std::max(1, prevF.cols - startX);
+                hasRightBg = sampleDominantRegionColor(prevF, cv::Rect(startX, dynTop, fillW, dynH), knownRightBg);
+            }
+        }
+    };
 
     for (std::size_t i = 1; i < frames.size(); ++i) {
         const cv::Mat& prevFrame = frames[lastAcceptedIdx];
@@ -3135,12 +2865,121 @@ cv::Mat ScrollCapture::stitchFrames(const std::vector<cv::Mat>& frames, int over
         }
 
         const ScrollFrameTransition tr = analyzeFrameTransition(prevFrame, curFrame);
-        if (tr.isUnchanged || tr.isBackwardScroll) continue;
+        if (tr.isUnchanged) continue;
 
+        // 分支 1：反向向上滚动（画布内回看静默重定位；越过已知顶边时无损顶部前插）
+        if (tr.isBackwardScroll) {
+            if (tr.signedScrollDelta >= 0) continue;
+            updateLocalSidebars(prevFrame, curFrame, tr);
+            const int newViewTop = currentViewTopY + tr.signedScrollDelta;
+            if (newViewTop >= worldMinY) {
+                // 画布内回看：仅更新当前世界视口与参考帧，绝不重复拼接
+                currentViewTopY = newViewTop;
+                lastAcceptedIdx = i;
+                continue;
+            }
+
+            // 向上越顶补帧
+            const int rawPrepend = worldMinY - newViewTop;
+            int effStickyTop = tr.stickyTopRows;
+            if (effStickyTop >= 12) {
+                if (knownStickyTop > 0 && std::abs(effStickyTop - knownStickyTop) <= 10) {
+                    knownStickyTop = (knownStickyTop + effStickyTop) / 2;
+                    ++knownStickyTopHits;
+                } else if (knownStickyTopHits < 2) {
+                    knownStickyTop = effStickyTop;
+                    knownStickyTopHits = 1;
+                }
+            } else if (knownStickyTopHits >= 2 && knownStickyTop >= 12) {
+                effStickyTop = knownStickyTop;
+            }
+
+            cv::Mat& topSeg = !headSegments.empty() ? headSegments.back() : segments.front();
+            const int maxPrepend = std::max(1, curFrame.rows - std::clamp(tr.stickyBottomRows, 0, curFrame.rows - 1));
+            const int prependRows = std::clamp(rawPrepend, 1, maxPrepend);
+            const int trimTopRows = std::clamp(
+                std::min({effStickyTop, std::max(0, topSeg.rows - 1),
+                          std::max(0, curFrame.rows - tr.stickyBottomRows - prependRows)}),
+                0, curFrame.rows - 1);
+            const int headSegRows = std::clamp(trimTopRows + prependRows, 1, curFrame.rows);
+
+            cv::Mat boundarySeedRow;
+            if (!firstUpBlended && prevFrame.rows > trimTopRows) {
+                boundarySeedRow = prevFrame.row(trimTopRows).clone();
+            }
+
+            if (trimTopRows > 0 && topSeg.rows > trimTopRows) {
+                topSeg = topSeg.rowRange(trimTopRows, topSeg.rows).clone();
+            }
+
+            // 原顶部段开头 3 行微羽化
+            constexpr int kFeatherRows = 3;
+            if (topSeg.type() == CV_8UC3 && curFrame.type() == CV_8UC3 &&
+                topSeg.rows >= kFeatherRows && headSegRows + kFeatherRows <= curFrame.rows) {
+                for (int r = 0; r < kFeatherRows; ++r) {
+                    auto* eRow = topSeg.ptr<cv::Vec3b>(r);
+                    const auto* cRow = curFrame.ptr<cv::Vec3b>(headSegRows + r);
+                    const float wCurr = static_cast<float>(kFeatherRows - r) / static_cast<float>(kFeatherRows + 1);
+                    const float wOld = 1.0f - wCurr;
+                    for (int x = 0; x < topSeg.cols; ++x) {
+                        if (vec3L1(eRow[x], cRow[x]) <= 36) {
+                            eRow[x][0] = static_cast<uint8_t>(std::lround(eRow[x][0] * wOld + cRow[x][0] * wCurr));
+                            eRow[x][1] = static_cast<uint8_t>(std::lround(eRow[x][1] * wOld + cRow[x][1] * wCurr));
+                            eRow[x][2] = static_cast<uint8_t>(std::lround(eRow[x][2] * wOld + cRow[x][2] * wCurr));
+                        }
+                    }
+                }
+            }
+
+            cv::Mat newHead = curFrame.rowRange(0, headSegRows).clone();
+            if ((knownLeftHits >= 2 && hasLeftBg) || (knownRightHits >= 2 && hasRightBg)) {
+                suppressSidebarsInPatch(
+                    newHead,
+                    (knownLeftHits >= 2 && hasLeftBg) ? knownLeftCols : 0, knownLeftDiv, knownLeftBg, hasLeftBg,
+                    (knownRightHits >= 2 && hasRightBg) ? knownRightCols : 0, knownRightDiv, knownRightBg, hasRightBg,
+                    nullptr, (!firstUpBlended && !boundarySeedRow.empty()) ? &boundarySeedRow : nullptr);
+                firstUpBlended = true;
+            }
+
+            headSegments.push_back(std::move(newHead));
+            worldMinY -= prependRows;
+            currentViewTopY = worldMinY;
+            lastAcceptedIdx = i;
+            continue;
+        }
+
+        // 分支 2：正向向下滚动（画布内回看跳过不重拼，仅在真正越过 worldMaxY 时追加新增行）
         int offset = 0;
         int trimRows = 0;
         bool verified = false;
+        int effectiveDelta = 0;
+        int newViewTop = currentViewTopY;
         if (tr.matched && tr.scrollDelta > 0) {
+            updateLocalSidebars(prevFrame, curFrame, tr);
+            newViewTop = currentViewTopY + tr.scrollDelta;
+            const int newViewBottom = newViewTop + curFrame.rows;
+            if (newViewBottom <= worldMaxY) {
+                currentViewTopY = newViewTop;
+                lastAcceptedIdx = i;
+                continue;
+            }
+            effectiveDelta = std::min(tr.scrollDelta, newViewBottom - worldMaxY);
+            if (effectiveDelta <= 0) {
+                currentViewTopY = newViewTop;
+                lastAcceptedIdx = i;
+                continue;
+            }
+
+            if (tr.stickyTopRows >= 12) {
+                if (knownStickyTop > 0 && std::abs(tr.stickyTopRows - knownStickyTop) <= 10) {
+                    knownStickyTop = (knownStickyTop + tr.stickyTopRows) / 2;
+                    ++knownStickyTopHits;
+                } else if (knownStickyTopHits < 2) {
+                    knownStickyTop = tr.stickyTopRows;
+                    knownStickyTopHits = 1;
+                }
+            }
+
             int effStickyBottom = tr.stickyBottomRows;
             if (effStickyBottom >= 24) {
                 if (knownStickyBottom > 0 && std::abs(effStickyBottom - knownStickyBottom) <= 12) {
@@ -3172,9 +3011,9 @@ cv::Mat ScrollCapture::stitchFrames(const std::vector<cv::Mat>& frames, int over
             const int prevSegRows = segments.back().rows;
             trimRows = std::clamp(
                 std::min({effStickyBottom, std::max(0, prevSegRows - 1),
-                          curFrame.rows - tr.stickyTopRows - tr.scrollDelta}),
+                          curFrame.rows - tr.stickyTopRows - effectiveDelta}),
                 0, curFrame.rows - 1);
-            offset = curFrame.rows - trimRows - tr.scrollDelta;
+            offset = curFrame.rows - trimRows - effectiveDelta;
             verified = true;
         } else {
             offset = curFrame.rows * std::clamp(overlapPercent, 0, 95) / 100;
@@ -3184,7 +3023,7 @@ cv::Mat ScrollCapture::stitchFrames(const std::vector<cv::Mat>& frames, int over
         const int remaining = curFrame.rows - offset;
         if (remaining <= 0) continue;
 
-        if (verified && segments.size() >= 2) {
+        if (verified && (segments.size() + headSegments.size()) >= 2) {
             const int dynRows = remaining - trimRows;
             if (dynRows >= 56 && offset + dynRows <= curFrame.rows) {
                 const cv::Mat tailWin = buildRecentLocalTail(std::max(dynRows * 3, 2400), trimRows);
@@ -3194,6 +3033,11 @@ cv::Mat ScrollCapture::stitchFrames(const std::vector<cv::Mat>& frames, int over
                     continue;
                 }
             }
+        }
+
+        cv::Mat boundarySeedRow;
+        if (verified && !firstDownBlended && prevFrame.rows > trimRows) {
+            boundarySeedRow = prevFrame.row(prevFrame.rows - 1 - trimRows).clone();
         }
 
         if (verified && trimRows > 0) {
@@ -3206,12 +3050,44 @@ cv::Mat ScrollCapture::stitchFrames(const std::vector<cv::Mat>& frames, int over
         if (verified && !segments.empty()) {
             featherSegmentBoundary(segments.back(), curFrame, offset);
         }
-        segments.push_back(curFrame.rowRange(offset, curFrame.rows).clone());
+
+        cv::Mat newSeg = curFrame.rowRange(offset, curFrame.rows).clone();
+        if (verified && ((knownLeftHits >= 2 && hasLeftBg) || (knownRightHits >= 2 && hasRightBg))) {
+            suppressSidebarsInPatch(
+                newSeg,
+                (knownLeftHits >= 2 && hasLeftBg) ? knownLeftCols : 0, knownLeftDiv, knownLeftBg, hasLeftBg,
+                (knownRightHits >= 2 && hasRightBg) ? knownRightCols : 0, knownRightDiv, knownRightBg, hasRightBg,
+                (!firstDownBlended && !boundarySeedRow.empty()) ? &boundarySeedRow : nullptr, nullptr);
+            firstDownBlended = true;
+        }
+
+        segments.push_back(std::move(newSeg));
+        if (verified) {
+            worldMaxY += effectiveDelta;
+            currentViewTopY = newViewTop;
+        } else {
+            const int netAdded = std::max(0, remaining - trimRows);
+            worldMaxY += netAdded;
+            currentViewTopY = worldMaxY - curFrame.rows;
+        }
         lastAcceptedIdx = i;
     }
 
+    if (headSegments.empty()) {
+        cv::Mat result;
+        cv::vconcat(segments, result);
+        return result;
+    }
+    std::vector<cv::Mat> ordered;
+    ordered.reserve(headSegments.size() + segments.size());
+    for (auto it = headSegments.rbegin(); it != headSegments.rend(); ++it) {
+        if (!it->empty()) ordered.push_back(*it);
+    }
+    for (const auto& seg : segments) {
+        if (!seg.empty()) ordered.push_back(seg);
+    }
     cv::Mat result;
-    cv::vconcat(segments, result);
+    cv::vconcat(ordered, result);
     return result;
 }
 

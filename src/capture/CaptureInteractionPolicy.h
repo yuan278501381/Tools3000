@@ -796,13 +796,14 @@ inline WheelAdjustmentOutcome applyWheelAdjustmentToActiveElement(
     }
 
     if (elem.tool == MarkupTool::Text) {
-        const float newPhysSize = std::clamp(
-            elem.fontSize + static_cast<float>(delta * 2), 10.0f, 144.0f * safeDpi);
-        elem.fontSize = newPhysSize;
+        const float elemDpi = resolveElementDpiScale(elem.dpiScale > 0.0f ? elem.dpiScale : safeDpi);
+        const float curLogical = resolveLogicalFontSizeFromPhysical(elem.fontSize, elemDpi);
+        const float newLogical = std::clamp(std::round(curLogical) + static_cast<float>(delta * 2), 10.0f, 144.0f);
+        elem.fontSize = resolvePhysicalFontSizeFromLogical(newLogical, elemDpi);
         elem.textRenderSize = cv::Size(0, 0);
         out.kind = WheelAdjustedKind::TextFontSize;
-        out.floatValue = std::clamp(newPhysSize / safeDpi, 10.0f, 144.0f);
-        out.intValue = static_cast<int>(std::lround(out.floatValue));
+        out.floatValue = newLogical;
+        out.intValue = static_cast<int>(std::lround(newLogical));
         return out;
     }
 

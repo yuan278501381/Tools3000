@@ -24,6 +24,8 @@
 #include "search/EverythingIpcBridge.h"
 #include "search/SearchPropertyExtractor.h"
 #include "search/ServiceStartupPolicy.h"
+#include "search/UserFolderIndexWorker.h"
+#include "common/search_protocol/FolderIndexStore.h"
 #include "service/PipeEndpoint.h"
 #include "service/PipeClientAuth.h"
 #include "service/PipeProtocol.h"
@@ -65,6 +67,7 @@
 #include <vector>
 
 #include "test_search.inc"
+#include "test_search_folder_index.inc"
 
 namespace {
 

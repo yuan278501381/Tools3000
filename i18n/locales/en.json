@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Write a trusted local Lua automation script (primary namespace t3k.*, e.g. t3k.toast(...); compatible with legacy easy.* / tools3000.*)",
       "placeholder": "-- Hot corner Lua script example (compatible with legacy easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Editing:",
+    "stageSelectedLegend": "Selected",
+    "stageConfiguredLegend": "Configured",
+    "stageSharedSeamLegend": "Shared Seam",
+    "stageSharedAllMonitors": "Shared (All Monitors)",
+    "stageUnboundClickTip": "Unbound · Click to configure",
+    "stageSharedSeamBypassed": "On shared monitor seam (bypassed)"
   },
   "gestureEditor": {
     "titleEdit": "Edit Gesture",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Manage columns and order…",
       "autoFitAllMenu": "Auto-fit all columns",
       "resetDefaultColsMenu": "Restore default 7 columns and order"
-    }
+    },
+    "nasDriveBadge": "Network Drive",
+    "nasOnlineBadge": "Online",
+    "nasOfflineBadge": "Offline",
+    "nasSyncNow": "Sync Now",
+    "nasEnableIndex": "Enable Index",
+    "nasCardTitle": "Network Paths (UNC / NAS) & Custom Folder Indexing",
+    "nasCardDesc": "Supports Synology / QNAP / fnOS / Samba shares (\\\\server\\share), mapped drives, and custom folders",
+    "nasSyncAllNow": "Sync All Now",
+    "nasAddIndex": "Add Index",
+    "nasStatusWatching": "Watching",
+    "nasStatusScanning": "Scanning...",
+    "nasStatusLoadingCache": "Loading Cache...",
+    "nasStatusOfflineCached": "Offline · Cached",
+    "nasStatusOfflineWaiting": "Offline · Waiting",
+    "nasNotSyncedYet": "Not synced yet",
+    "nasScheduleManual": "Manual only",
+    "nasSchedule1h": "Every 1h",
+    "nasSchedule6h": "Every 6h",
+    "nasSchedule24h": "Every 24h",
+    "nasScheduleCustomMins": "Every {{mins}}m",
+    "nasFooterNote": "Scans safely in your user session with Windows credentials and offline cache; disconnecting never clears the index and reconnecting auto-resumes.",
+    "nasEmptyHint": "No network paths or custom folders added yet. Check a mapped drive above, enter \\\\NAS\\Share, or browse to add.",
+    "nasInputPlaceholder": "Enter UNC path (e.g. \\\\192.168.1.10\\Media) or custom folder path...",
+    "nasScanningCount": "Scanning · {{count}} items",
+    "nasWatchingCount": "Watching · {{count}} items",
+    "nasOfflineCachedCount": "Offline · Cached ({{count}})",
+    "nasSyncedAt": "Synced {{time}}",
+    "nasRemoveFolderTooltip": "Remove indexed folder"
   },
   "searchPage": {
     "tabSettings": "Settings & Hotkey",

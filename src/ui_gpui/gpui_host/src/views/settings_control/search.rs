@@ -2,6 +2,9 @@
 // settings_control/search.rs — 全局快速搜索设置工作台（索引诊断 / 驱动器 / 排除 / MCP / 语法手册）
 // ─────────────────────────────────────────────────────────────────────────────
 
+use super::search_folders::{
+    derive_folder_label, folder_volume_key, format_count_with_commas, normalize_indexed_folder_path,
+};
 use super::*;
 
 pub(super) const MAX_CUSTOM_EXCLUDED_PATHS: usize = 48;
@@ -34,8 +37,8 @@ impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
     // 1. 全局快速搜索工作台 (search)
     //    Tab `service`: 5态架构诊断 + 双维度内存 + 安装MFT服务 + 可勾选驱动器 + 48条排除目录 + 4类全文扩展名管理
-    //    Tab `integration`: 修复标准 MCP JSON + 3预设Tab + 允许根目录/排除路径策略 + Everything IPC 3态
-    //    Tab `syntax`: 3大表全量语法与正则速查手册（含一键复制）
+    //    Tab `integration`: 委派至 search_integration.rs（MCP JSON + 白名单 + Everything IPC 3态）
+    //    Tab `syntax`: 委派至 search_syntax.rs（3大表全量语法与正则速查手册）
     // ═══════════════════════════════════════════════════════════════════════════
     pub(in crate::views::settings_view) fn render_search_workbench(
         &mut self,
@@ -45,6 +48,7 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.drain_control_async_queue(window, cx);
+        self.drain_folder_index_browse_queue(cx);
 
         match self.active_sub_tab.as_str() {
             "general" | "" => {
@@ -122,6 +126,16 @@ impl SettingsAppView {
                 let srch_custom_ext_inp = self.get_or_create_input(
                     "srch-custom-ext-input",
                     &i18n::tr_zh_str("添加自定义全文检索扩展名（如 .vue; .svelte; .prisma，支持分号/逗号批量）"),
+                    window,
+                    cx,
+                );
+                let srch_indexed_folder_inp = self.get_or_create_input(
+                    "srch-indexed-folder-input",
+                    &i18n::t_or_str(
+                        "",
+                        "输入 UNC 网络路径（如 \\\\192.168.1.10\\Media）或自定义本地目录路径...",
+                        "Enter UNC path (e.g. \\\\192.168.1.10\\Media) or custom folder path...",
+                    ),
                     window,
                     cx,
                 );
@@ -206,7 +220,15 @@ impl SettingsAppView {
                     .to_string();
                 let mut all_drive_letters: Vec<String> = Vec::new();
                 for d in &self.search_drives {
-                    if d.get("isMountPoint").and_then(Value::as_bool).unwrap_or(false) { continue; }
+                    if d.get("isMountPoint").and_then(Value::as_bool).unwrap_or(false) {
+                        continue;
+                    }
+                    // 映射网络盘默认不自动全选纳入（防用户不知情扫爆 TB 级 NAS），由用户显式勾选启用
+                    let is_net = d.get("isNetworkDrive").and_then(Value::as_bool).unwrap_or(false)
+                        || d.get("type").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("remote"));
+                    if is_net {
+                        continue;
+                    }
                     if let Some(ch) = d.get("letter").and_then(Value::as_str).filter(|s| !s.is_empty())
                         .or_else(|| d.get("path").and_then(Value::as_str)).and_then(|s| s.chars().next())
                     {
@@ -214,6 +236,16 @@ impl SettingsAppView {
                         if !all_drive_letters.iter().any(|x| x.eq_ignore_ascii_case(&l)) { all_drive_letters.push(l); }
                     }
                 }
+                let indexed_folders: Vec<Value> = search_dom
+                    .and_then(|v| v.get("indexedFolders"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let indexed_folder_statuses: Vec<Value> = st
+                    .get("indexedFolderStatuses")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 let enabled_drive_set: Vec<String> = if enabled_drives_raw.is_empty() {
                     all_drive_letters.clone()
                 } else {
@@ -699,6 +731,10 @@ impl SettingsAppView {
                                 v_flex()
                                     .children(self.search_drives.iter().enumerate().map(|(di, d)| {
                                         let is_mount_point = d.get("isMountPoint").and_then(Value::as_bool).unwrap_or(false);
+                                        let is_network_drive = d.get("isNetworkDrive").and_then(Value::as_bool).unwrap_or(false)
+                                            || d.get("type").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("remote"));
+                                        let net_online = d.get("online").and_then(Value::as_bool).unwrap_or(true);
+                                        let remote_unc = d.get("remoteUnc").and_then(Value::as_str).unwrap_or("").to_string();
                                         let path = d.get("path").and_then(Value::as_str).unwrap_or("C:\\");
                                         let display_path = d.get("displayPath").and_then(Value::as_str).filter(|s| !s.is_empty())
                                             .unwrap_or_else(|| if is_mount_point { path.trim_end_matches(['\\', '/']) } else { path });
@@ -708,21 +744,81 @@ impl SettingsAppView {
                                         let volume_key = d.get("volumeKey").and_then(Value::as_str).and_then(normalize_exclude_vol_key)
                                             .or_else(|| if is_mount_point { normalize_exclude_vol_key(display_path) } else { None })
                                             .unwrap_or_else(|| letter.clone());
-                                        let fs = d.get("fileSystem").and_then(Value::as_str).unwrap_or("NTFS");
+                                        let fs = d.get("fileSystem").and_then(Value::as_str).unwrap_or(if is_network_drive { "SMB" } else { "NTFS" });
                                         let label = d.get("volumeLabel").and_then(Value::as_str).unwrap_or("");
                                         let total_b = d.get("totalBytes").and_then(Value::as_u64).unwrap_or(0);
                                         let free_b = d.get("freeBytes").and_then(Value::as_u64).unwrap_or(0);
                                         let used_ratio = if total_b > 0 { ((total_b.saturating_sub(free_b)) as f32 / total_b as f32).clamp(0.0, 1.0) } else { 0.0 };
-                                        let checked = enabled_drive_set.iter().any(|e| e.eq_ignore_ascii_case(&letter));
-                                        let vol_info = vol_stats_slice.iter().find(|v| {
-                                            v.get("volumeKey").and_then(Value::as_str).filter(|s| !s.is_empty())
-                                                .or_else(|| v.get("drive").and_then(Value::as_str))
-                                                .and_then(normalize_exclude_vol_key)
-                                                .is_some_and(|k| k.eq_ignore_ascii_case(&volume_key))
-                                        });
-                                        let is_index_excluded = excluded_index_drives.iter().any(|e| e.eq_ignore_ascii_case(&volume_key))
-                                            || vol_info.and_then(|v| v.get("excluded")).and_then(Value::as_bool).unwrap_or(false);
-                                        let scan_status_text: Option<String> = if !is_index_excluded && running {
+
+                                        let net_drive_root = format!("{letter}:\\");
+                                        let net_vol_key = folder_volume_key(&net_drive_root);
+                                        let net_folder_entry = if is_network_drive {
+                                            indexed_folders.iter().find(|item| {
+                                                item.get("path")
+                                                    .and_then(Value::as_str)
+                                                    .and_then(normalize_indexed_folder_path)
+                                                    .is_some_and(|p| folder_volume_key(&p).eq_ignore_ascii_case(&net_vol_key))
+                                            })
+                                        } else {
+                                            None
+                                        };
+                                        let net_folder_status = if is_network_drive {
+                                            indexed_folder_statuses.iter().find(|s| {
+                                                s.get("volumeKey").and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case(&net_vol_key))
+                                                    || s.get("id").and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case(&net_vol_key))
+                                            })
+                                        } else {
+                                            None
+                                        };
+                                        let checked = if is_network_drive {
+                                            net_folder_entry.and_then(|e| e.get("enabled")).and_then(Value::as_bool).unwrap_or(false)
+                                        } else {
+                                            enabled_drive_set.iter().any(|e| e.eq_ignore_ascii_case(&letter))
+                                        };
+                                        let vol_info = if is_network_drive {
+                                            None
+                                        } else {
+                                            vol_stats_slice.iter().find(|v| {
+                                                v.get("volumeKey").and_then(Value::as_str).filter(|s| !s.is_empty())
+                                                    .or_else(|| v.get("drive").and_then(Value::as_str))
+                                                    .and_then(normalize_exclude_vol_key)
+                                                    .is_some_and(|k| k.eq_ignore_ascii_case(&volume_key))
+                                            })
+                                        };
+                                        let is_index_excluded = if is_network_drive {
+                                            false
+                                        } else {
+                                            excluded_index_drives.iter().any(|e| e.eq_ignore_ascii_case(&volume_key))
+                                                || vol_info.and_then(|v| v.get("excluded")).and_then(Value::as_bool).unwrap_or(false)
+                                        };
+                                        let scan_status_text: Option<String> = if is_network_drive && checked {
+                                            net_folder_status.and_then(|s| {
+                                                let ph = s.get("phase").and_then(Value::as_str).unwrap_or("idle");
+                                                let scanned = s.get("scannedCount").and_then(Value::as_u64).unwrap_or(0);
+                                                let fcnt = s.get("fileCount").and_then(Value::as_u64).unwrap_or(0);
+                                                let has_cache = s.get("hasCachedIndex").and_then(Value::as_bool).unwrap_or(false);
+                                                match ph {
+                                                    "scanning" if scanned > 0 => Some(fmt_bilingual(
+                                                        "扫描中 · {{count}} 项",
+                                                        "Scanning · {{count}} items",
+                                                        &[("count", &format_count_with_commas(scanned))],
+                                                    )),
+                                                    "scanning" => Some(i18n::t_or_str("", "扫描中...", "Scanning...")),
+                                                    "watching" => Some(fmt_bilingual(
+                                                        "实时监听中 · {{count}} 项",
+                                                        "Watching · {{count}} items",
+                                                        &[("count", &format_count_with_commas(fcnt))],
+                                                    )),
+                                                    "offline_cached" if has_cache => Some(fmt_bilingual(
+                                                        "离线 · 缓存可用 ({{count}} 项)",
+                                                        "Offline · Cached ({{count}})",
+                                                        &[("count", &format_count_with_commas(fcnt))],
+                                                    )),
+                                                    "offline_cached" => Some(i18n::t_or_str("", "离线 · 待重连", "Offline · Waiting")),
+                                                    _ => None,
+                                                }
+                                            })
+                                        } else if !is_index_excluded && running {
                                             vol_info.and_then(|v| {
                                                 let done = v.get("done").and_then(Value::as_bool).unwrap_or(true);
                                                 let ph = v.get("phase").and_then(Value::as_str).unwrap_or("idle");
@@ -749,6 +845,21 @@ impl SettingsAppView {
                                         let set_clk = enabled_drive_set.clone();
                                         let all_clk = all_drive_letters.clone();
                                         let excl_clk = excluded_index_drives.clone();
+                                        let folders_net_clk = indexed_folders.clone();
+                                        let net_root_clk = net_drive_root.clone();
+                                        let net_vk_clk = net_vol_key.clone();
+                                        let net_unc_clk = remote_unc.clone();
+                                        let net_label_clk = derive_folder_label(&net_drive_root, &remote_unc);
+                                        let enabled_raw_clk = enabled_drives_raw.clone();
+
+                                        let folders_net_btn = indexed_folders.clone();
+                                        let net_root_btn = net_drive_root.clone();
+                                        let net_vk_btn = net_vol_key.clone();
+                                        let net_unc_btn = remote_unc.clone();
+                                        let net_label_btn = net_label_clk.clone();
+                                        let letter_net_btn = letter.clone();
+                                        let set_net_btn = enabled_drive_set.clone();
+                                        let enabled_raw_btn = enabled_drives_raw.clone();
 
                                         h_dir()
                                             .min_h(px(46.0))
@@ -773,6 +884,70 @@ impl SettingsAppView {
                                                         if is_mount_point {
                                                             this.toast_text = Some((i18n::tr_zh_fmt_str("目录挂载卷随宿主盘符 {{letter}}: 纳入搜索范围；如需独立停用，请点击右侧「排除索引」", &[("letter", &letter_clk)]), false));
                                                             cx.notify();
+                                                            return;
+                                                        }
+                                                        if is_network_drive {
+                                                            let mut next_folders = folders_net_clk.clone();
+                                                            let next_enabled = !checked;
+                                                            let mut found = false;
+                                                            for item in &mut next_folders {
+                                                                let matched = item.get("path")
+                                                                    .and_then(Value::as_str)
+                                                                    .and_then(normalize_indexed_folder_path)
+                                                                    .is_some_and(|p| folder_volume_key(&p).eq_ignore_ascii_case(&net_vk_clk));
+                                                                if matched {
+                                                                    if let Some(obj) = item.as_object_mut() {
+                                                                        obj.insert("enabled".into(), json!(next_enabled));
+                                                                        if !net_unc_clk.is_empty() {
+                                                                            obj.insert("remoteUnc".into(), json!(net_unc_clk));
+                                                                        }
+                                                                    }
+                                                                    found = true;
+                                                                    break;
+                                                                }
+                                                            }
+                                                            if !found && next_enabled {
+                                                                next_folders.push(json!({
+                                                                    "id": net_vk_clk,
+                                                                    "path": net_root_clk,
+                                                                    "displayLabel": net_label_clk,
+                                                                    "remoteUnc": net_unc_clk,
+                                                                    "isNetworkDrive": true,
+                                                                    "enabled": true,
+                                                                    "monitorChanges": true,
+                                                                    "rescanIntervalMinutes": 360
+                                                                }));
+                                                            }
+                                                            let mut payload = json!({ "indexedFolders": next_folders });
+                                                            let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
+                                                            write_dotted_value(dom, "indexedFolders", json!(next_folders));
+                                                            if !enabled_raw_clk.is_empty() {
+                                                                let mut next_drvs = set_clk.clone();
+                                                                if next_enabled {
+                                                                    if !next_drvs.iter().any(|x| x.eq_ignore_ascii_case(&letter_clk)) {
+                                                                        next_drvs.push(letter_clk.clone());
+                                                                    }
+                                                                } else {
+                                                                    next_drvs.retain(|x| !x.eq_ignore_ascii_case(&letter_clk));
+                                                                }
+                                                                let joined = next_drvs.join(",");
+                                                                write_dotted_value(dom, "enabledDrives", json!(joined));
+                                                                payload["enabledDrives"] = json!(joined);
+                                                            }
+                                                            let toast = if next_enabled {
+                                                                fmt_bilingual(
+                                                                    "已启用网络盘 {{letter}}: 用户会话索引与离线缓存",
+                                                                    "Enabled network drive {{letter}}: user-session indexing & offline cache",
+                                                                    &[("letter", &letter_clk)],
+                                                                )
+                                                            } else {
+                                                                fmt_bilingual(
+                                                                    "已暂停网络盘 {{letter}}: 索引（离线缓存已保留）",
+                                                                    "Paused network drive {{letter}}: indexing (offline cache retained)",
+                                                                    &[("letter", &letter_clk)],
+                                                                )
+                                                            };
+                                                            this.invoke_host_action_and_refresh("search.saveSettings", payload, toast, "search", cx);
                                                             return;
                                                         }
                                                         let mut next = set_clk.clone();
@@ -817,15 +992,32 @@ impl SettingsAppView {
                                                             .when(checked, |b| b.child(lucide_svg("check", 12.0).text_color(pal.on_accent))),
                                                     )
                                                     .child(
-                                                        lucide_svg(if is_mount_point { "folder-symlink" } else { "hard-drive" }, 15.0)
+                                                        lucide_svg(
+                                                            if is_network_drive {
+                                                                "network"
+                                                            } else if is_mount_point {
+                                                                "folder-symlink"
+                                                            } else {
+                                                                "hard-drive"
+                                                            },
+                                                            15.0,
+                                                        )
                                                             .flex_shrink_0()
-                                                            .text_color(if is_index_excluded { pal.warning } else if checked { pal.accent_text } else { pal.text_muted }),
+                                                            .text_color(if is_index_excluded {
+                                                                pal.warning
+                                                            } else if is_network_drive && !net_online {
+                                                                pal.warning
+                                                            } else if checked {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_muted
+                                                            }),
                                                     )
                                                     .child(
                                                         v_flex()
                                                             .flex_1()
                                                             .min_w_0()
-                                                            .gap(px(2.0))
+                                                            .gap(px(2.5))
                                                             .child(
                                                                 h_dir()
                                                                     .w_full()
@@ -843,27 +1035,59 @@ impl SettingsAppView {
                                                                         )
                                                                         .max_w(px(300.0)),
                                                                     )
-                                                                    .child(micro_tag(fs, fs.eq_ignore_ascii_case("NTFS"), pal))
+                                                                    .when(!is_network_drive, |r| r.child(micro_tag(fs, fs.eq_ignore_ascii_case("NTFS"), pal)))
+                                                                    .when(is_network_drive, |r| {
+                                                                        r.child(micro_tag(
+                                                                            i18n::t_or_str("", "网络盘", "Network Drive"),
+                                                                            checked,
+                                                                            pal,
+                                                                        ))
+                                                                        .child(calm_dot_badge(
+                                                                            if net_online {
+                                                                                i18n::t_or_str("", "在线", "Online")
+                                                                            } else {
+                                                                                i18n::t_or_str("", "离线", "Offline")
+                                                                            },
+                                                                            if net_online { pal.success } else { pal.warning },
+                                                                            pal,
+                                                                        ))
+                                                                    })
                                                                     .when(is_mount_point, |r| r.child(micro_tag(i18n::tr_zh_str("目录挂载卷"), true, pal)))
                                                                     .when(is_index_excluded, |r| r.child(micro_tag(i18n::tr_zh_str("已排除索引"), false, pal)))
                                                                     .when_some(scan_status_text, |r, txt| {
                                                                         r.child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).tabular_nums().text_color(pal.accent_text).child(txt))
                                                                     }),
                                                             )
-                                                            .child(
-                                                                div()
-                                                                    .w(px(150.0))
-                                                                    .h(px(4.0))
-                                                                    .rounded(px(99.0))
-                                                                    .bg(pal.control_track)
-                                                                    .overflow_hidden()
-                                                                    .child(
-                                                                        div()
-                                                                            .h_full()
-                                                                            .w(px((150.0 * used_ratio).max(4.0)))
-                                                                            .bg(if used_ratio > 0.90 { pal.danger } else if checked && !is_index_excluded { pal.accent } else { pal.text_muted }),
-                                                                    ),
-                                                            ),
+                                                            .when(is_network_drive && !remote_unc.is_empty(), |col| {
+                                                                col.child(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .text_start_dir()
+                                                                        .font_family(cached_mono_font_family())
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(pal.text_muted)
+                                                                        .child(ltr_isolate(&remote_unc)),
+                                                                )
+                                                            })
+                                                            .when(!is_network_drive || total_b > 0, |col| {
+                                                                col.child(
+                                                                    div()
+                                                                        .w(px(150.0))
+                                                                        .h(px(4.0))
+                                                                        .rounded(px(99.0))
+                                                                        .bg(pal.control_track)
+                                                                        .overflow_hidden()
+                                                                        .child(
+                                                                            div()
+                                                                                .h_full()
+                                                                                .w(px((150.0 * used_ratio).max(4.0)))
+                                                                                .bg(if used_ratio > 0.90 { pal.danger } else if checked && !is_index_excluded { pal.accent } else { pal.text_muted }),
+                                                                        ),
+                                                                )
+                                                            }),
                                                     ),
                                             )
                                             .child(
@@ -871,27 +1095,117 @@ impl SettingsAppView {
                                                     .flex_shrink_0()
                                                     .items_center()
                                                     .gap(px(10.0))
-                                                    .child(
-                                                        v_flex()
-                                                            .flex_shrink_0()
-                                                            .items_end()
-                                                            .gap(px(1.5))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                    .text_color(pal.text_primary)
-                                                                    .child(i18n::tr_zh_fmt_str("剩余 {{size}}", &[("size", &format!("{}", format_bytes_human(free_b)))])),
+                                                    .when(!is_network_drive || total_b > 0, |r| {
+                                                        r.child(
+                                                            v_flex()
+                                                                .flex_shrink_0()
+                                                                .items_end()
+                                                                .gap(px(1.5))
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(pal.text_primary)
+                                                                        .child(i18n::tr_zh_fmt_str("剩余 {{size}}", &[("size", &format!("{}", format_bytes_human(free_b)))])),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(pal.text_muted)
+                                                                        .child(i18n::tr_zh_fmt_str("总容量 {{size}}", &[("size", &format!("{}", format_bytes_human(total_b)))])),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .child(if is_network_drive {
+                                                        if checked {
+                                                            std_button(
+                                                                SharedString::from(format!("srch-drv-net-sync-{di}")),
+                                                                i18n::t_or_str("", "立即同步", "Sync Now"),
+                                                                BTN_H_COMPACT,
                                                             )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(pal.text_muted)
-                                                                    .child(i18n::tr_zh_fmt_str("总容量 {{size}}", &[("size", &format!("{}", format_bytes_human(total_b)))])),
-                                                            ),
-                                                    )
-                                                    .child(
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("refresh-cw"))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "search.syncIndexedFolder",
+                                                                    json!({ "id": net_vk_btn }),
+                                                                    fmt_bilingual(
+                                                                        "已触发网络盘 {{letter}}: 立即同步校准",
+                                                                        "Triggered immediate sync for network drive {{letter}}:",
+                                                                        &[("letter", &letter_net_btn)],
+                                                                    ),
+                                                                    "search",
+                                                                    cx,
+                                                                );
+                                                            }))
+                                                            .into_any_element()
+                                                        } else {
+                                                            std_button(
+                                                                SharedString::from(format!("srch-drv-net-en-{di}")),
+                                                                i18n::t_or_str("", "纳入索引", "Enable Index"),
+                                                                BTN_H_COMPACT,
+                                                            )
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("plus"))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                let mut next_folders = folders_net_btn.clone();
+                                                                let mut found = false;
+                                                                for item in &mut next_folders {
+                                                                    let matched = item.get("path")
+                                                                        .and_then(Value::as_str)
+                                                                        .and_then(normalize_indexed_folder_path)
+                                                                        .is_some_and(|p| folder_volume_key(&p).eq_ignore_ascii_case(&net_vk_btn));
+                                                                    if matched {
+                                                                        if let Some(obj) = item.as_object_mut() {
+                                                                            obj.insert("enabled".into(), json!(true));
+                                                                            if !net_unc_btn.is_empty() {
+                                                                                obj.insert("remoteUnc".into(), json!(net_unc_btn));
+                                                                            }
+                                                                        }
+                                                                        found = true;
+                                                                        break;
+                                                                    }
+                                                                }
+                                                                if !found {
+                                                                    next_folders.push(json!({
+                                                                        "id": net_vk_btn,
+                                                                        "path": net_root_btn,
+                                                                        "displayLabel": net_label_btn,
+                                                                        "remoteUnc": net_unc_btn,
+                                                                        "isNetworkDrive": true,
+                                                                        "enabled": true,
+                                                                        "monitorChanges": true,
+                                                                        "rescanIntervalMinutes": 360
+                                                                    }));
+                                                                }
+                                                                let mut payload = json!({ "indexedFolders": next_folders });
+                                                                let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
+                                                                write_dotted_value(dom, "indexedFolders", json!(next_folders));
+                                                                if !enabled_raw_btn.is_empty() {
+                                                                    let mut next_drvs = set_net_btn.clone();
+                                                                    if !next_drvs.iter().any(|x| x.eq_ignore_ascii_case(&letter_net_btn)) {
+                                                                        next_drvs.push(letter_net_btn.clone());
+                                                                    }
+                                                                    let joined = next_drvs.join(",");
+                                                                    write_dotted_value(dom, "enabledDrives", json!(joined));
+                                                                    payload["enabledDrives"] = json!(joined);
+                                                                }
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "search.saveSettings",
+                                                                    payload,
+                                                                    fmt_bilingual(
+                                                                        "已启用网络盘 {{letter}}: 用户会话索引与离线缓存",
+                                                                        "Enabled network drive {{letter}}: user-session indexing & offline cache",
+                                                                        &[("letter", &letter_net_btn)],
+                                                                    ),
+                                                                    "search",
+                                                                    cx,
+                                                                );
+                                                            }))
+                                                            .into_any_element()
+                                                        }
+                                                    } else {
                                                         std_button(
                                                             SharedString::from(format!("srch-drv-idx-{di}")),
                                                             if is_index_excluded { i18n::tr_zh_str("恢复索引") } else { i18n::tr_zh_str("排除索引") },
@@ -917,13 +1231,22 @@ impl SettingsAppView {
                                                                 (false, false) => i18n::tr_zh_fmt_str("已排除驱动器 {{letter}}: 的底层索引并释放句柄", &[("letter", &vol_key_clk)]),
                                                             };
                                                             this.invoke_host_action_and_refresh("search.setIndexExcludeDrives", json!({ "indexExcludeDrives": next_excl }), toast, "search", cx);
-                                                        })),
-                                                    ),
+                                                        }))
+                                                        .into_any_element()
+                                                    }),
                                             )
                                     }))
                                     .into_any_element()
                             })
                     })
+                    // 3.5 网络路径 (UNC / NAS) 与自定义目录索引卡片 (Issue #363)
+                    .child(self.render_search_indexed_folders_card(
+                        pal,
+                        &srch_indexed_folder_inp,
+                        &indexed_folders,
+                        &indexed_folder_statuses,
+                        cx,
+                    ))
                     // 4. 升级版排除目录与隐私屏蔽管理器（N/48 计数、批量粘贴、自动归一化、清空全部、excludeHidden 开关）
                     .child({
                         let dirs_len = excluded_dirs.len();
@@ -1728,1109 +2051,8 @@ impl SettingsAppView {
                     })
                     .into_any_element()
             }
-            "integration" => {
-                // 允许根目录白名单与额外禁止路径：自动拆分后端分号串为现代化路径标签流 + 实时保存
-                let allowed_roots_inp = self.get_or_create_input(
-                    "srch-ext-allowed-roots-add",
-                    &i18n::t_or_str(
-                        "",
-                        "输入或粘贴允许访问的根目录路径（如 D:\\Projects，支持分号批量）...",
-                        "Enter or paste allowed root directory (e.g. D:\\Projects)...",
-                    ),
-                    window,
-                    cx,
-                );
-                let excl_paths_inp = self.get_or_create_input(
-                    "srch-ext-exclude-paths-add",
-                    &i18n::t_or_str(
-                        "",
-                        "输入或粘贴额外禁止 CLI/MCP 访问的路径（如 C:\\Secrets，支持分号批量）...",
-                        "Enter or paste extra excluded path for CLI/MCP (e.g. C:\\Secrets)...",
-                    ),
-                    window,
-                    cx,
-                );
-                let backend_allowed = self
-                    .domains
-                    .get("search")
-                    .and_then(|v| v.get("externalApiAllowedRoots"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let backend_excl = self
-                    .domains
-                    .get("search")
-                    .and_then(|v| v.get("externalApiExcludePaths"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let allowed_roots = parse_multi_windows_paths(&backend_allowed);
-                let excl_paths = parse_multi_windows_paths(&backend_excl);
-
-                let ipc_obj = self.search_service_status.get("everythingIpc");
-                let ipc_enabled = ipc_obj
-                    .and_then(|v| v.get("enabled"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let ipc_active = ipc_obj
-                    .and_then(|v| v.get("active"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let ipc_conflict = ipc_obj
-                    .and_then(|v| v.get("conflictWithNativeEverything"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let ipc_queries = ipc_obj
-                    .and_then(|v| v.get("handledQueries"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-
-                let cli_installed = self
-                    .search_cli_info
-                    .get("installed")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let cli_version = self
-                    .search_cli_info
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let exe_path = self
-                    .search_cli_info
-                    .get("executablePath")
-                    .or_else(|| self.search_cli_info.get("cliPath"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("tools3000-cli.exe")
-                    .to_string();
-
-                // P0 致命 Bug 修复：MCP JSON 严格输出 {"mcpServers":{"tools3000-search":{"command":"<exe>","args":["mcp"]}}}
-                let standard_mcp_json = serde_json::to_string_pretty(&json!({
-                    "mcpServers": {
-                        "tools3000-search": {
-                            "command": exe_path,
-                            "args": ["mcp"]
-                        }
-                    }
-                }))
-                .unwrap_or_default();
-                let claude_code_cmd = format!(
-                    "claude mcp add tools3000-search -- \"{exe_path}\" mcp"
-                );
-                let terminal_cmds: [(String, String); 3] = [
-                    (
-                        i18n::tr_zh_str("文件名与扩展名极速检索（JSON 输出）"),
-                        format!("\"{exe_path}\" search \"report\" --ext pdf,docx --limit 20 --json"),
-                    ),
-                    (
-                        i18n::tr_zh_str("穿透目录全文内容检索（含上下文片段）"),
-                        format!("\"{exe_path}\" content \"TODO\" --scope \"C:\\Projects\" --max-snippet-chars 200 --json"),
-                    ),
-                    (
-                        i18n::tr_zh_str("只读查询索引服务健康状态（绝不拉起服务）"),
-                        format!("\"{exe_path}\" status --no-start --json"),
-                    ),
-                ];
-
-                let active_preset = self
-                    .ui_strings
-                    .get("srch_integ_preset")
-                    .cloned()
-                    .unwrap_or_else(|| "mcp_json".to_string());
-                let preset_tabs: [(&'static str, String); 3] = [
-                    ("mcp_json", "Cursor / Claude Desktop / Antigravity JSON".to_string()),
-                    ("claude_code", "Claude Code CLI".to_string()),
-                    ("terminal_cli", i18n::tr_zh_str("Terminal CLI (3 条命令)")),
-                ];
-
-                let allowed_add_inp_btn = allowed_roots_inp.clone();
-                let excl_add_inp_btn = excl_paths_inp.clone();
-                let allowed_for_add = allowed_roots.clone();
-                let allowed_for_del = allowed_roots.clone();
-                let excl_for_add = excl_paths.clone();
-                let excl_for_del = excl_paths.clone();
-                let mcp_copy = standard_mcp_json.clone();
-                let cc_copy = claude_code_cmd.clone();
-
-                v_flex()
-                    .gap(px(14.0))
-                    // 1. CLI / MCP 接入工作台 + 3 预设 Tab + 零信任安全护栏
-                    .child(
-                        elevated_card(pal)
-                            .p(px(16.0))
-                            .gap(px(12.0))
-                            .child(
-                                h_dir()
-                                    .items_center()
-                                    .justify_between()
-                                    .flex_wrap()
-                                    .gap(px(8.0))
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_str("AI 编程助手 MCP 接入与 CLI 命令行工具")),
-                                            )
-                                            .child(
-                                                truncated_text_with_tooltip(
-                                                    "srch-cli-exe-path",
-                                                    i18n::tr_zh_fmt_str("已探测可执行文件：{{exe_path}}", &[("exe_path", &format!("{}", exe_path))]),
-                                                    11.8,
-                                                    FontWeight::MEDIUM,
-                                                    pal.text_muted,
-                                                )
-                                                .w_full(),
-                                            ),
-                                    )
-                                    .child(status_pill(
-                                        if cli_installed { pal.success } else { pal.text_muted },
-                                        if cli_installed {
-                                            if cli_version.is_empty() {
-                                                i18n::tr_zh_str("CLI 已就绪")
-                                            } else {
-                                                format!("CLI v{cli_version}")
-                                            }
-                                        } else {
-                                            i18n::tr_zh_str("未检测到 CLI")
-                                        },
-                                        pal,
-                                    )),
-                            )
-                            // 零信任安全护栏横幅
-                            .child(notice_banner(
-                                "shield",
-                                pal.success,
-                                i18n::tr_zh_str("零信任本地只读安全护栏已永久锁定"),
-                                i18n::tr_zh_str("外部 CLI / MCP 通道仅开放只读检索能力、严格遵守 DEMAND_START 按需启动绝不偷跑，且在底层永久硬拦截 .ssh / .aws / .env / 私钥与各类敏感凭据目录。"),
-                                pal,
-                            ))
-                            // 3 预设切换分段器
-                            .child(
-                                segmented_track(pal)
-                                    .w_full()
-                                    .flex_wrap()
-                                    .children(preset_tabs.iter().map(|(pid, plbl)| {
-                                        let next_p = (*pid).to_string();
-                                        segmented_item(
-                                            SharedString::from(format!("srch-ipre-{pid}")),
-                                            plbl.clone(),
-                                            active_preset == *pid,
-                                            26.0,
-                                            pal,
-                                        )
-                                        .flex_1()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.ui_strings.insert("srch_integ_preset".into(), next_p.clone());
-                                            cx.notify();
-                                        }))
-                                    })),
-                            )
-                            // 预设内容区（取消截断，全部采用多行完整可读等宽代码块）
-                            .child(match active_preset.as_str() {
-                                "claude_code" => v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(px(8.0))
-                                    .child(
-                                        h_dir()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .justify_between()
-                                            .flex_wrap()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_muted)
-                                                    .child(i18n::tr_zh_str("在终端中运行以下命令，即可将 Tools3000 全盘搜索注册为 Claude Code 的原生 MCP Server：")),
-                                            )
-                                            .child(
-                                                std_button("srch-cp-cc", i18n::tr_zh_str("一键复制"), BTN_H_COMPACT)
-                                                    .flex_shrink_0()
-                                                    .primary()
-                                                    .icon(t3k_btn_icon("copy"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.invoke_host_action(
-                                                            "system.copyText",
-                                                            json!({ "text": cc_copy }),
-                                                            i18n::tr_zh_str("已复制 Claude Code MCP 注册命令"),
-                                                            cx,
-                                                        );
-                                                    })),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .px(px(12.0))
-                                            .py(px(10.0))
-                                            .rounded(px(R_CONTROL))
-                                            .bg(pal.control_track)
-                                            .border_1()
-                                            .border_color(pal.border_hairline)
-                                            .font_family(cached_mono_font_family())
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_primary)
-                                            .whitespace_normal()
-                                            .child(claude_code_cmd),
-                                    )
-                                    .into_any_element(),
-                                "terminal_cli" => v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(px(8.0))
-                                    .children(terminal_cmds.into_iter().enumerate().map(|(ci, (desc, cmd))| {
-                                        let cp = cmd.clone();
-                                        v_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .p(px(11.0))
-                                            .rounded(px(R_CONTROL))
-                                            .bg(pal.control_track)
-                                            .border_1()
-                                            .border_color(pal.border_hairline)
-                                            .gap(px(6.0))
-                                            .child(
-                                                h_dir()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap(px(8.0))
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(pal.text_secondary)
-                                                            .child(desc.clone()),
-                                                    )
-                                                    .child(
-                                                        std_button(
-                                                            SharedString::from(format!("srch-cp-tcli-{ci}")),
-                                                            i18n::tr_zh_str("复制命令"),
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .flex_shrink_0()
-                                                        .outline()
-                                                        .icon(t3k_btn_icon("copy"))
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.invoke_host_action(
-                                                                "system.copyText",
-                                                                json!({ "text": cp }),
-                                                                i18n::tr_zh_fmt_str("已复制命令：{{desc}}", &[("desc", &format!("{}", desc))]),
-                                                                cx,
-                                                            );
-                                                        })),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .font_family(cached_mono_font_family())
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_primary)
-                                                    .whitespace_normal()
-                                                    .child(cmd),
-                                            )
-                                    }))
-                                    .into_any_element(),
-                                _ => v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(px(8.0))
-                                    .child(
-                                        h_dir()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .justify_between()
-                                            .flex_wrap()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_muted)
-                                                    .child(i18n::tr_zh_str("粘贴到 Cursor / Claude Desktop / Antigravity 的 MCP 配置文件中（标准 args: [\"mcp\"]）：")),
-                                            )
-                                            .child(
-                                                std_button("srch-cp-mcp-json", i18n::tr_zh_str("复制完整 JSON"), BTN_H_COMPACT)
-                                                    .flex_shrink_0()
-                                                    .primary()
-                                                    .icon(t3k_btn_icon("copy"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.invoke_host_action(
-                                                            "system.copyText",
-                                                            json!({ "text": mcp_copy }),
-                                                            i18n::tr_zh_str("已复制标准 MCP Server JSON 配置"),
-                                                            cx,
-                                                        );
-                                                    })),
-                                            ),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .p(px(12.0))
-                                            .rounded(px(R_CONTROL))
-                                            .bg(pal.control_track)
-                                            .border_1()
-                                            .border_color(pal.border_hairline)
-                                            .gap(px(2.5))
-                                            .children(standard_mcp_json.lines().map(|line| {
-                                                div()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .font_family(cached_mono_font_family())
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_primary)
-                                                    .whitespace_normal()
-                                                    .child(line.to_string())
-                                            })),
-                                    )
-                                    .into_any_element(),
-                            }),
-                    )
-                    // 2. 外部 API 访问白名单与排除策略卡片（现代化路径标签流 + 一体化添加/浏览 + 自动分号串实时落盘）
-                    .child(
-                        elevated_card(pal)
-                            .p(px(16.0))
-                            .gap(px(12.0))
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_start_dir()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_start_dir()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("CLI / MCP 访问白名单与额外排除策略")),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .text_start_dir()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::tr_zh_str("细粒度收紧 AI 助手与命令行工具可检索的目录边界")),
-                                    ),
-                            )
-                            // 2.1 允许访问根目录白名单
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_start_dir()
-                                    .gap(px(8.0))
-                                    .child(
-                                        h_dir()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .justify_between()
-                                            .flex_wrap()
-                                            .gap(px(6.0))
-                                            .child(
-                                                h_dir()
-                                                    .items_center()
-                                                    .gap(px(6.0))
-                                                    .child(
-                                                        div()
-                                                            .text_start_dir()
-                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(pal.text_primary)
-                                                            .child(i18n::tr_zh_str("允许访问根目录白名单")),
-                                                    )
-                                                    .child(micro_tag(
-                                                        if allowed_roots.is_empty() {
-                                                            i18n::t_or_str(
-                                                                "",
-                                                                "留空表示不限范围",
-                                                                "Empty = unrestricted",
-                                                            )
-                                                        } else {
-                                                            fmt_bilingual(
-                                                                "{{count}} 个根目录",
-                                                                "{{count}} roots",
-                                                                &[("count", &allowed_roots.len().to_string())],
-                                                            )
-                                                        },
-                                                        !allowed_roots.is_empty(),
-                                                        pal,
-                                                    )),
-                                            ),
-                                    )
-                                    .when(!allowed_roots.is_empty(), |col| {
-                                        col.child(
-                                            h_dir()
-                                                .w_full()
-                                                .min_w_0()
-                                                .flex_wrap()
-                                                .gap(px(6.0))
-                                                .children(allowed_roots.into_iter().enumerate().map(
-                                                    |(i, path)| {
-                                                        let path_rm = path.clone();
-                                                        let cur_list = allowed_for_del.clone();
-                                                        let rm_tip = SharedString::from(i18n::t_or_str(
-                                                            "",
-                                                            "移除此根目录",
-                                                            "Remove root directory",
-                                                        ));
-                                                        let rm_btn = entity_chip_remove_btn(
-                                                            SharedString::from(format!(
-                                                                "srch-ext-allowed-del-{i}"
-                                                            )),
-                                                            pal,
-                                                        )
-                                                        .tooltip(move |w, cx| {
-                                                            Tooltip::new(rm_tip.clone()).build(w, cx)
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            let mut next = cur_list.clone();
-                                                            next.retain(|x| !x.eq_ignore_ascii_case(&path_rm));
-                                                            let joined = join_semicolon_paths(&next);
-                                                            let dom = this
-                                                                .domains
-                                                                .entry("search".into())
-                                                                .or_insert_with(|| json!({}));
-                                                            write_dotted_value(
-                                                                dom,
-                                                                "externalApiAllowedRoots",
-                                                                json!(joined),
-                                                            );
-                                                            this.invoke_host_action_and_refresh(
-                                                                "search.saveSettings",
-                                                                json!({ "externalApiAllowedRoots": joined }),
-                                                                i18n::t_or_str(
-                                                                    "",
-                                                                    "已移除允许访问根目录",
-                                                                    "Removed allowed root directory",
-                                                                ),
-                                                                "search",
-                                                                cx,
-                                                            );
-                                                        }));
-                                                        removable_entity_chip(
-                                                            "folder",
-                                                            path,
-                                                            true,
-                                                            360.0,
-                                                            pal,
-                                                            rm_btn,
-                                                        )
-                                                    },
-                                                )),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .flex()
-                                            .when(is_narrow, |d| d.flex_col())
-                                            .when(!is_narrow, |d| d.flex_row_dir().items_center())
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .child(Input::new(&allowed_roots_inp).cleanable(true)),
-                                            )
-                                            .child(
-                                                h_dir()
-                                                    .flex_shrink_0()
-                                                    .gap(px(6.0))
-                                                    .items_center()
-                                                    .child(
-                                                        std_button(
-                                                            "srch-ext-allowed-add-btn",
-                                                            i18n::t_or("", "添加", "Add"),
-                                                            BTN_H_STANDARD,
-                                                        )
-                                                        .flex_shrink_0()
-                                                        .outline()
-                                                        .icon(t3k_btn_icon("plus"))
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            let raw = allowed_add_inp_btn.read(cx).value().to_string();
-                                                            let parsed = parse_multi_windows_paths(&raw);
-                                                            if parsed.is_empty() {
-                                                                this.toast_text = Some((
-                                                                    i18n::t_or_str(
-                                                                        "",
-                                                                        "请输入或浏览选择一个有效目录路径",
-                                                                        "Please enter or browse a valid directory path",
-                                                                    ),
-                                                                    true,
-                                                                ));
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                            let (next, added, dup, _) = merge_excluded_paths(
-                                                                &allowed_for_add,
-                                                                &parsed,
-                                                                usize::MAX,
-                                                            );
-                                                            allowed_add_inp_btn
-                                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                                            if added > 0 {
-                                                                let joined = join_semicolon_paths(&next);
-                                                                let dom = this
-                                                                    .domains
-                                                                    .entry("search".into())
-                                                                    .or_insert_with(|| json!({}));
-                                                                write_dotted_value(
-                                                                    dom,
-                                                                    "externalApiAllowedRoots",
-                                                                    json!(joined),
-                                                                );
-                                                                this.invoke_host_action_and_refresh(
-                                                                    "search.saveSettings",
-                                                                    json!({ "externalApiAllowedRoots": joined }),
-                                                                    fmt_bilingual(
-                                                                        "已添加 {{count}} 个允许访问根目录",
-                                                                        "Added {{count}} allowed root directory(s)",
-                                                                        &[("count", &added.to_string())],
-                                                                    ),
-                                                                    "search",
-                                                                    cx,
-                                                                );
-                                                            } else if dup > 0 {
-                                                                this.toast_text = Some((
-                                                                    i18n::t_or_str(
-                                                                        "",
-                                                                        "所输入的目录均已在白名单中",
-                                                                        "All entered paths are already in the allowlist",
-                                                                    ),
-                                                                    false,
-                                                                ));
-                                                                cx.notify();
-                                                            }
-                                                        })),
-                                                    )
-                                                    .child(
-                                                        std_button(
-                                                            "srch-ext-allowed-browse-btn",
-                                                            i18n::tr_zh_str("浏览目录"),
-                                                            BTN_H_STANDARD,
-                                                        )
-                                                        .flex_shrink_0()
-                                                        .outline()
-                                                        .icon(t3k_btn_icon("folder-open"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if !is_ipc_connected() {
-                                                                this.toast_text = Some((
-                                                                    i18n::tr_zh_str(
-                                                                        "请从主程序启动以浏览选择要排除索引的目录",
-                                                                    ),
-                                                                    true,
-                                                                ));
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                            let dirty = this.async_dirty.clone();
-                                                            call_rpc(
-                                                                "settings",
-                                                                "search.browseExcludeDirectory",
-                                                                json!({}),
-                                                                move |v| {
-                                                                    push_control_async(
-                                                                        "srch_browse_ext_allowed",
-                                                                        v,
-                                                                        &dirty,
-                                                                    );
-                                                                },
-                                                            );
-                                                            this.notify_async_dirty();
-                                                        })),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            .child(flat_divider(pal))
-                            // 2.2 额外禁止访问路径
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_start_dir()
-                                    .gap(px(8.0))
-                                    .child(
-                                        h_dir()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .justify_between()
-                                            .flex_wrap()
-                                            .gap(px(6.0))
-                                            .child(
-                                                h_dir()
-                                                    .items_center()
-                                                    .gap(px(6.0))
-                                                    .child(
-                                                        div()
-                                                            .text_start_dir()
-                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(pal.text_primary)
-                                                            .child(i18n::tr_zh_str("额外禁止访问路径")),
-                                                    )
-                                                    .child(micro_tag(
-                                                        if excl_paths.is_empty() {
-                                                            i18n::t_or_str(
-                                                                "",
-                                                                "仅默认敏感凭据护栏",
-                                                                "Default guardrails only",
-                                                            )
-                                                        } else {
-                                                            fmt_bilingual(
-                                                                "{{count}} 条禁止路径",
-                                                                "{{count}} excluded",
-                                                                &[("count", &excl_paths.len().to_string())],
-                                                            )
-                                                        },
-                                                        !excl_paths.is_empty(),
-                                                        pal,
-                                                    )),
-                                            ),
-                                    )
-                                    .when(!excl_paths.is_empty(), |col| {
-                                        col.child(
-                                            h_dir()
-                                                .w_full()
-                                                .min_w_0()
-                                                .flex_wrap()
-                                                .gap(px(6.0))
-                                                .children(excl_paths.into_iter().enumerate().map(
-                                                    |(i, path)| {
-                                                        let path_rm = path.clone();
-                                                        let cur_list = excl_for_del.clone();
-                                                        let rm_tip = SharedString::from(i18n::t_or_str(
-                                                            "",
-                                                            "移除此禁止路径",
-                                                            "Remove excluded path",
-                                                        ));
-                                                        let rm_btn = entity_chip_remove_btn(
-                                                            SharedString::from(format!(
-                                                                "srch-ext-excl-del-{i}"
-                                                            )),
-                                                            pal,
-                                                        )
-                                                        .tooltip(move |w, cx| {
-                                                            Tooltip::new(rm_tip.clone()).build(w, cx)
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            let mut next = cur_list.clone();
-                                                            next.retain(|x| !x.eq_ignore_ascii_case(&path_rm));
-                                                            let joined = join_semicolon_paths(&next);
-                                                            let dom = this
-                                                                .domains
-                                                                .entry("search".into())
-                                                                .or_insert_with(|| json!({}));
-                                                            write_dotted_value(
-                                                                dom,
-                                                                "externalApiExcludePaths",
-                                                                json!(joined),
-                                                            );
-                                                            this.invoke_host_action_and_refresh(
-                                                                "search.saveSettings",
-                                                                json!({ "externalApiExcludePaths": joined }),
-                                                                i18n::t_or_str(
-                                                                    "",
-                                                                    "已移除额外禁止访问路径",
-                                                                    "Removed extra excluded path",
-                                                                ),
-                                                                "search",
-                                                                cx,
-                                                            );
-                                                        }));
-                                                        removable_entity_chip(
-                                                            "folder",
-                                                            path,
-                                                            true,
-                                                            360.0,
-                                                            pal,
-                                                            rm_btn,
-                                                        )
-                                                    },
-                                                )),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .flex()
-                                            .when(is_narrow, |d| d.flex_col())
-                                            .when(!is_narrow, |d| d.flex_row_dir().items_center())
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .child(Input::new(&excl_paths_inp).cleanable(true)),
-                                            )
-                                            .child(
-                                                h_dir()
-                                                    .flex_shrink_0()
-                                                    .gap(px(6.0))
-                                                    .items_center()
-                                                    .child(
-                                                        std_button(
-                                                            "srch-ext-excl-add-btn",
-                                                            i18n::t_or("", "添加", "Add"),
-                                                            BTN_H_STANDARD,
-                                                        )
-                                                        .flex_shrink_0()
-                                                        .outline()
-                                                        .icon(t3k_btn_icon("plus"))
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            let raw = excl_add_inp_btn.read(cx).value().to_string();
-                                                            let parsed = parse_multi_windows_paths(&raw);
-                                                            if parsed.is_empty() {
-                                                                this.toast_text = Some((
-                                                                    i18n::t_or_str(
-                                                                        "",
-                                                                        "请输入或浏览选择一个有效目录路径",
-                                                                        "Please enter or browse a valid directory path",
-                                                                    ),
-                                                                    true,
-                                                                ));
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                            let (next, added, dup, _) = merge_excluded_paths(
-                                                                &excl_for_add,
-                                                                &parsed,
-                                                                usize::MAX,
-                                                            );
-                                                            excl_add_inp_btn
-                                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                                            if added > 0 {
-                                                                let joined = join_semicolon_paths(&next);
-                                                                let dom = this
-                                                                    .domains
-                                                                    .entry("search".into())
-                                                                    .or_insert_with(|| json!({}));
-                                                                write_dotted_value(
-                                                                    dom,
-                                                                    "externalApiExcludePaths",
-                                                                    json!(joined),
-                                                                );
-                                                                this.invoke_host_action_and_refresh(
-                                                                    "search.saveSettings",
-                                                                    json!({ "externalApiExcludePaths": joined }),
-                                                                    fmt_bilingual(
-                                                                        "已添加 {{count}} 条额外禁止访问路径",
-                                                                        "Added {{count}} extra excluded path(s)",
-                                                                        &[("count", &added.to_string())],
-                                                                    ),
-                                                                    "search",
-                                                                    cx,
-                                                                );
-                                                            } else if dup > 0 {
-                                                                this.toast_text = Some((
-                                                                    i18n::t_or_str(
-                                                                        "",
-                                                                        "所输入的路径均已在禁止列表中",
-                                                                        "All entered paths are already excluded",
-                                                                    ),
-                                                                    false,
-                                                                ));
-                                                                cx.notify();
-                                                            }
-                                                        })),
-                                                    )
-                                                    .child(
-                                                        std_button(
-                                                            "srch-ext-excl-browse-btn",
-                                                            i18n::tr_zh_str("浏览目录"),
-                                                            BTN_H_STANDARD,
-                                                        )
-                                                        .flex_shrink_0()
-                                                        .outline()
-                                                        .icon(t3k_btn_icon("folder-open"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if !is_ipc_connected() {
-                                                                this.toast_text = Some((
-                                                                    i18n::tr_zh_str(
-                                                                        "请从主程序启动以浏览选择要排除索引的目录",
-                                                                    ),
-                                                                    true,
-                                                                ));
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                            let dirty = this.async_dirty.clone();
-                                                            call_rpc(
-                                                                "settings",
-                                                                "search.browseExcludeDirectory",
-                                                                json!({}),
-                                                                move |v| {
-                                                                    push_control_async(
-                                                                        "srch_browse_ext_excl",
-                                                                        v,
-                                                                        &dirty,
-                                                                    );
-                                                                },
-                                                            );
-                                                            this.notify_async_dirty();
-                                                        })),
-                                                    ),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    // 3. Everything 1.4 IPC 3 态实时状态卡（冲突避让 / 活跃 + 查询计数 / 待机）
-                    .child(
-                        elevated_card(pal)
-                            .p(px(16.0))
-                            .gap(px(10.0))
-                            .child(
-                                h_dir()
-                                    .items_center()
-                                    .justify_between()
-                                    .flex_wrap()
-                                    .gap(px(8.0))
-                                    .child(
-                                        v_flex()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_str("Everything 1.4 IPC 兼容桥状态")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .text_color(pal.text_muted)
-                                                    .child(i18n::tr_zh_str("让 Total Commander、Listary 等支持 Everything IPC 的工具透明接入 Tools3000 索引")),
-                                            ),
-                                    )
-                                    .child(
-                                        h_dir()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .child(if ipc_conflict {
-                                                status_pill(pal.warning, i18n::tr_zh_str("冲突自动避让"), pal)
-                                            } else if ipc_active {
-                                                pulsing_status_pill("srch-ev-ipc-dot", pal.success, i18n::tr_zh_str("IPC 桥接活跃"), pal)
-                                            } else if ipc_enabled {
-                                                status_pill(pal.accent, i18n::tr_zh_str("已开启 · 等待唤醒"), pal)
-                                            } else {
-                                                status_pill(pal.text_muted, i18n::tr_zh_str("IPC 桥未开启"), pal)
-                                            })
-                                            .child(micro_tag(
-                                                i18n::tr_zh_fmt_str("已处理查询 {{ipc_queries}} 次", &[("ipc_queries", &format!("{}", ipc_queries))]),
-                                                ipc_queries > 0,
-                                                pal,
-                                            )),
-                                    ),
-                            )
-                            .when(ipc_conflict, |c| {
-                                c.child(notice_banner(
-                                    "circle-alert",
-                                    pal.warning,
-                                    i18n::tr_zh_str("检测到本机正在运行原生 Everything 进程，已自动静默避让"),
-                                    i18n::tr_zh_str("为防止 WM_COPYDATA 窗口类冲突，Tools3000 已主动让出 Everything IPC 槽位；关闭原生 Everything 后将自动接管。"),
-                                    pal,
-                                ))
-                            }),
-                    )
-                    .into_any_element()
-            }
-            "syntax" => {
-                // 表 1：运算符与组合（7 条）
-                let ops_rows: [(String, &'static str, String); 7] = [
-                    (i18n::tr_zh_str("空格 (AND)"), "report 2026", i18n::tr_zh_str("同时匹配多个词项（默认逻辑与）")),
-                    ("| / OR".to_string(), "ext:jpg | ext:png", i18n::tr_zh_str("逻辑或，满足任意一个条件即命中")),
-                    ("! / NOT".to_string(), "report !draft", i18n::tr_zh_str("逻辑非，排除包含指定词项的文件")),
-                    ("\" \"".to_string(), "\"Program Files\"", i18n::tr_zh_str("英文双引号精确匹配含空格的完整短语")),
-                    ("*".to_string(), "*.tsx / *2026*.pdf", i18n::tr_zh_str("通配任意长度的零个或多个字符")),
-                    ("?".to_string(), "log_202?.txt", i18n::tr_zh_str("通配单个任意字符")),
-                    ("\\ / /".to_string(), "gzml\\user", i18n::tr_zh_str("跨目录路径通配，原生支持中文拼音与正反斜杠")),
-                ];
-                // 表 2：过滤器与修饰符（覆盖全部 17 项核心过滤器与修饰符）
-                let filter_rows: [(String, &'static str, String); 17] = [
-                    ("ext:".to_string(), "ext:pdf;docx;xlsx", i18n::tr_zh_str("按一个或多个扩展名精确过滤（分号分隔）")),
-                    ("file:".to_string(), "file: README", i18n::tr_zh_str("仅匹配文件，排除所有文件夹")),
-                    ("folder: / dir:".to_string(), "folder: build", i18n::tr_zh_str("仅匹配文件夹目录，排除普通文件")),
-                    ("path:".to_string(), "path:windows\\system32", i18n::tr_zh_str("在完整父路径 + 文件名中匹配关键词")),
-                    ("parent: / p:".to_string(), "parent:src\\views", i18n::tr_zh_str("限定直接父目录路径匹配（支持拼音缩写）")),
-                    ("c:\\ / d:\\".to_string(), "d:\\projects\\ *.rs", i18n::tr_zh_str("限定在指定磁盘盘符或目录下检索")),
-                    ("exact:".to_string(), "exact:Cargo.toml", i18n::tr_zh_str("严格完整文件名匹配，禁止子串模糊命中")),
-                    ("content:".to_string(), "content:SELECT", i18n::tr_zh_str("穿透检索文档、代码、PDF、Office 与图纸正文")),
-                    ("case: / cs:".to_string(), "case:Tools3000", i18n::tr_zh_str("严格区分英文字母大小写匹配")),
-                    ("pinyin: / py:".to_string(), "pinyin:jh", i18n::tr_zh_str("显式开启中文全拼与拼音首字母检索")),
-                    ("nopy:".to_string(), "nopy:wd", i18n::tr_zh_str("禁用本词项拼音匹配，仅按原始英文字母匹配")),
-                    ("b: / bm:".to_string(), "b:github", i18n::tr_zh_str("离线检索 Edge / Chrome / Brave 浏览器书签")),
-                    ("app:".to_string(), "app:code", i18n::tr_zh_str("离线速搜已安装应用与便携软件（不唤醒 MFT 服务）")),
-                    ("cmd:".to_string(), "cmd:services", i18n::tr_zh_str("直达 35+ Windows 系统内置命令（如 env/hosts/taskmgr）")),
-                    ("set:".to_string(), "set:display", i18n::tr_zh_str("直达 85+ Windows 系统设置项（如 wifi/proxy/bluetooth）")),
-                    ("size:".to_string(), "size:>10mb / size:1mb..50mb", i18n::tr_zh_str("按文件大小筛选（支持 kb/mb/gb 与 > < .. 区间）")),
-                    ("dm:".to_string(), "dm:today / dm:thisweek", i18n::tr_zh_str("按修改日期筛选（today/yesterday/thisweek/YYYY-MM）")),
-                ];
-                // 表 3：正则表达式速查手册（10 条，搭配 regex: 使用）
-                let regex_rows: [(String, &'static str, String); 10] = [
-                    ("a|b".to_string(), "regex:foo|bar", i18n::tr_zh_str("匹配 a 或 b 任意分支")),
-                    (".".to_string(), "regex:v1.0", i18n::tr_zh_str("匹配除换行符外的任意单个字符")),
-                    ("[abc]".to_string(), "regex:img_[123]", i18n::tr_zh_str("匹配方括号集合内任意单个字符")),
-                    ("[^abc]".to_string(), "regex:^[^_]\\w+", i18n::tr_zh_str("否定字符集，匹配不在集合内的任意字符")),
-                    ("[a-z] / [0-9]".to_string(), "regex:[0-9]{4}", i18n::tr_zh_str("字符范围匹配小写字母或数字")),
-                    ("^".to_string(), "regex:^IMG_", i18n::tr_zh_str("锚定文件名起始位置")),
-                    ("$".to_string(), "regex:\\.bak$", i18n::tr_zh_str("锚定文件名结束位置")),
-                    ("* / + / ?".to_string(), "regex:app_\\d+\\.log", i18n::tr_zh_str("量词重复：0+ 次 (*) / 1+ 次 (+) / 0 或 1 次 (?)")),
-                    ("{n} / {n,m}".to_string(), "regex:\\d{4,8}", i18n::tr_zh_str("精确重复 n 次，或重复 n 至 m 次")),
-                    ("\\".to_string(), "regex:v1\\.2\\.0", i18n::tr_zh_str("转义正则特殊元字符（如 \\. 匹配真实小数点）")),
-                ];
-
-                let render_syntax_table = |id_pfx: &'static str,
-                                           title: String,
-                                           subtitle: String,
-                                           rows: &[(String, &'static str, String)],
-                                           cx: &mut Context<Self>| {
-                    elevated_card(pal)
-                        .overflow_hidden()
-                        .child(
-                            h_dir()
-                                .px(px(16.0))
-                                .py(px(11.0))
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(1.5))
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .child(subtitle),
-                                        ),
-                                )
-                                .child(micro_tag(
-                                    i18n::tr_zh_fmt_str("{{count}} 条", &[("count", &rows.len().to_string())]),
-                                    false,
-                                    pal,
-                                )),
-                        )
-                        .children(rows.iter().enumerate().map(|(i, (syn, example, desc))| {
-                            let ex_cp = (*example).to_string();
-                            h_dir()
-                                .w_full()
-                                .px(px(16.0))
-                                .py(px(9.0))
-                                .border_t_1()
-                                .border_color(pal.divider)
-                                .hover(move |s| s.bg(pal.wash))
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(10.0))
-                                .child(
-                                    h_dir()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .flex_wrap()
-                                        .child(kbd_cap(syn.as_str(), pal))
-                                        .child(micro_tag(ltr_isolate(example).to_string(), true, pal)),
-                                )
-                                .child(
-                                    h_dir()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .justify_end()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_end_dir()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_secondary)
-                                                .child(desc.clone()),
-                                        )
-                                        .child(
-                                            icon_button(
-                                                SharedString::from(format!("srch-syn-cp-{id_pfx}-{i}")),
-                                                "copy",
-                                                i18n::tr_zh_str("复制示例语法"),
-                                                24.0,
-                                            )
-                                            .flex_shrink_0()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.invoke_host_action(
-                                                    "system.copyText",
-                                                    json!({ "text": ex_cp }),
-                                                    i18n::tr_zh_fmt_str("已复制搜索示例：{{value}}", &[("value", &ex_cp)]),
-                                                    cx,
-                                                );
-                                            })),
-                                        ),
-                                )
-                        }))
-                };
-
-                v_flex()
-                    .gap(px(14.0))
-                    .child(render_syntax_table(
-                        "ops",
-                        i18n::tr_zh_str("表 1 · 逻辑运算符与路径通配符"),
-                        i18n::tr_zh_str("自由组合与、或、非、精确短语与跨目录拼音通配"),
-                        &ops_rows,
-                        cx,
-                    ))
-                    .child(render_syntax_table(
-                        "flt",
-                        i18n::tr_zh_str("表 2 · 专业过滤器、作用域与内置指令前缀"),
-                        i18n::tr_zh_str("支持扩展名、类型、路径、全文穿透、大小写、拼音、书签、应用/系统指令、体积与修改日期"),
-                        &filter_rows,
-                        cx,
-                    ))
-                    .child(render_syntax_table(
-                        "rgx",
-                        i18n::tr_zh_str("表 3 · 正则表达式速查手册 (搭配 regex: 前缀)"),
-                        i18n::tr_zh_str("在搜索框中输入 regex:<模式> 即可使用完整正则语法精准定位文件"),
-                        &regex_rows,
-                        cx,
-                    ))
-                    .into_any_element()
-            }
+            "integration" => self.render_search_integration_tab(pal, is_narrow, window, cx),
+            "syntax" => self.render_search_syntax_tab(pal, cx),
             _ => div().into_any_element(),
         }
     }

@@ -128,10 +128,31 @@ void ScrollCaptureOverlay::resetDockStateForDirectionSwitch() {
     m_activeCropEdge.store(0, std::memory_order_release);
     m_dockDraggingScroll = false;
     m_dockDirty = true;
+    m_lastRenderedRadar = {};
 }
 
 void ScrollCaptureOverlay::syncFilmstripFromEngine() {
     m_dockOrientation = scrollModeToDockOrientation(ScrollCapture::instance().mode());
+
+    // 检测视口雷达位置或反向扩展脉冲变化：即便在画布内回看未产生新帧，也即时刷新迷你地图视口追踪框；
+    // 仅当目标窗口真实发生视口平移/画布扩边时唤醒自动跟随，绝不因脉冲熄灭抢回用户手动停靠的底/顶视角
+    const ScrollViewportRadar curRadar = ScrollCapture::instance().viewportRadar();
+    const bool radarMoved = hasDockRadarViewportMoved(m_lastRenderedRadar, curRadar);
+    const bool radarChanged =
+        curRadar.valid != m_lastRenderedRadar.valid ||
+        curRadar.canvasWidth != m_lastRenderedRadar.canvasWidth ||
+        curRadar.canvasHeight != m_lastRenderedRadar.canvasHeight ||
+        curRadar.viewX != m_lastRenderedRadar.viewX ||
+        curRadar.viewY != m_lastRenderedRadar.viewY ||
+        curRadar.viewWidth != m_lastRenderedRadar.viewWidth ||
+        curRadar.viewHeight != m_lastRenderedRadar.viewHeight ||
+        curRadar.extendedEdgeFlash != m_lastRenderedRadar.extendedEdgeFlash;
+    if (radarChanged) {
+        m_dockDirty = true;
+    }
+    if (radarMoved && m_dockDraggingHandle == 0 && !m_dockDraggingScroll) {
+        m_dockAutoFollowBottom = true;
+    }
 
     ScrollFilmstripSnapshot snap{};
     if (!ScrollCapture::instance().copyFilmstripSnapshot(snap, m_dockFilmstripRevision)) {
@@ -160,21 +181,24 @@ void ScrollCaptureOverlay::syncFilmstripFromEngine() {
         m_dockBitmapDirty = true;
     }
 
+    if (prevFullW > 0 && prevFullH > 0 &&
+        (m_dockFullImgW != prevFullW || m_dockFullImgH != prevFullH) &&
+        m_dockDraggingHandle == 0 && !m_dockDraggingScroll) {
+        m_dockAutoFollowBottom = true;
+    }
+
     if (!m_dockCropModified) {
         m_dockCropTopRow = 0;
         m_dockCropBottomRow = m_dockFullImgH;
         m_dockCropLeftCol = 0;
         m_dockCropRightCol = m_dockFullImgW;
     } else {
-        if (m_dockCropBottomRow >= prevFullH && prevFullH > 0) {
-            m_dockCropBottomRow = m_dockFullImgH;
-        }
-        if (m_dockCropRightCol >= prevFullW && prevFullW > 0) {
-            m_dockCropRightCol = m_dockFullImgW;
-        }
-        const auto clamped = ScrollCaptureEditorOverlay::clampScrollCropRange(
+        // 同步引擎顶部前插平移后的原位裁切点，同时严格保留用户已手动设定的底/右裁切线
+        const ScrollCropRect engineCrop = ScrollCapture::instance().pendingCropRect();
+        const auto clamped = syncDockCropAfterEngineUpdate(
             {m_dockCropTopRow, m_dockCropBottomRow, m_dockCropLeftCol, m_dockCropRightCol},
-            (std::max)(1, m_dockFullImgW), (std::max)(1, m_dockFullImgH));
+            prevFullW, prevFullH, m_dockFullImgW, m_dockFullImgH,
+            engineCrop, m_dockDraggingHandle != 0);
         m_dockCropTopRow = clamped.topRow;
         m_dockCropBottomRow = clamped.bottomRow;
         m_dockCropLeftCol = clamped.leftCol;
@@ -292,12 +316,17 @@ void ScrollCaptureOverlay::renderDock(bool forceRedraw) {
     const int effRight = (m_dockCropRightCol > 0 && m_dockCropRightCol <= fullW) ? m_dockCropRightCol : fullW;
     const bool canUndo = ScrollCapture::instance().canUndoLastSegment();
 
+    const ScrollViewportRadar radar = ScrollCapture::instance().viewportRadar();
+    m_lastRenderedRadar = radar;
+
     const auto prelim = computeScrollDockLayout(
         w, h, fullW, fullH, m_dockCropTopRow, effBottom, m_dockScrollOffsetPx, m_dockCropModified, s,
         canUndo, m_dockCropLeftCol, effRight, m_dockScrollOffsetXPx, m_dockOrientation);
     if (m_dockAutoFollowBottom && m_dockDraggingHandle == 0 && !m_dockDraggingScroll) {
-        m_dockScrollOffsetPx = prelim.maxScrollPx;
-        m_dockScrollOffsetXPx = prelim.maxScrollXPx;
+        // 自动跟随策略：常规贴底/贴右；若用户正向上或向左回头补帧，自动揭示当前视口雷达所在区
+        const auto follow = computeDockAutoFollowScrollOffsets(prelim, radar);
+        m_dockScrollOffsetPx = follow.scrollOffsetYPx;
+        m_dockScrollOffsetXPx = follow.scrollOffsetXPx;
     } else {
         m_dockScrollOffsetPx = prelim.clampedScrollPx;
         m_dockScrollOffsetXPx = prelim.clampedScrollXPx;
@@ -396,6 +425,49 @@ void ScrollCaptureOverlay::renderDock(bool forceRedraw) {
     }
     if (layout.enableHorizontalCrop && layout.rightCropLineX < layout.imageContentRect.right - 0.5f) {
         drawCroppedScrim({layout.rightCropLineX, keptTopY, layout.imageContentRect.right, keptBotY});
+    }
+
+    // 实时视口雷达框（Live Viewport Radar）：在迷你地图上精准标注当前屏幕视口位置与反向扩展脉冲
+    const bool canvasLargerThanViewport =
+        radar.valid && (radar.canvasWidth > radar.viewWidth + 2 || radar.canvasHeight > radar.viewHeight + 2);
+    if (canvasLargerThanViewport || (radar.valid && radar.extendedEdgeFlash)) {
+        const ScrollRadarOverlayRect radarOv = computeDockViewportRadarRect(layout, radar);
+        if (radarOv.visible) {
+            const D2D1_RECT_F& rr = radarOv.rect;
+            const float rw = rr.right - rr.left;
+            const float rh = rr.bottom - rr.top;
+            ID2D1Brush* fillBr = radarOv.extendedEdgeFlash
+                ? m_dockRadarFlashFillBrush.Get()
+                : m_dockRadarFillBrush.Get();
+            ID2D1Brush* strokeBr = radarOv.extendedEdgeFlash
+                ? m_dockRadarFlashStrokeBrush.Get()
+                : m_dockRadarStrokeBrush.Get();
+            if (!strokeBr) strokeBr = m_dockAccentBrush.Get();
+
+            if (fillBr) {
+                m_dockRenderTarget->FillRectangle(rr, fillBr);
+            }
+            if (strokeBr) {
+                const float fineStroke = (radarOv.extendedEdgeFlash ? 1.35f : 1.05f) * s;
+                m_dockRenderTarget->DrawRectangle(rr, strokeBr, fineStroke);
+
+                // 四角 L 型微晶角标（精密仪器取景视觉锚点，零遮挡）
+                const float arm = (std::min)({7.5f * s, rw * 0.28f, rh * 0.28f});
+                if (arm >= 2.0f) {
+                    const float cornerStroke = 2.0f * s;
+                    auto drawRadarCorner = [&](float cx, float cy, float dx, float dy) {
+                        m_dockRenderTarget->DrawLine({cx, cy}, {cx + dx * arm, cy},
+                                                     strokeBr, cornerStroke, m_roundStrokeStyle.Get());
+                        m_dockRenderTarget->DrawLine({cx, cy}, {cx, cy + dy * arm},
+                                                     strokeBr, cornerStroke, m_roundStrokeStyle.Get());
+                    };
+                    drawRadarCorner(rr.left, rr.top, +1.0f, +1.0f);
+                    drawRadarCorner(rr.right, rr.top, -1.0f, +1.0f);
+                    drawRadarCorner(rr.left, rr.bottom, +1.0f, -1.0f);
+                    drawRadarCorner(rr.right, rr.bottom, -1.0f, -1.0f);
+                }
+            }
+        }
     }
 
     // 精工低矮外凸裁切柄 + 1px 细裁切线 + 主题自适应磨砂角标（0px 时绝不显示角标！）
@@ -643,12 +715,12 @@ void ScrollCaptureOverlay::executeDockAction(ScrollDockHitTarget target) {
             renderDock(true);
             break;
         case ScrollDockHitTarget::JumpToBottomCrop: {
+            // 用户显式点击「回到底部裁切」时必须解除雷达自动跟随，防止向上补帧后雷达停在顶部瞬间把视口弹回顶部导致点不动
+            m_dockAutoFollowBottom = false;
             const int effBottom = (m_dockCropBottomRow > 0 && m_dockCropBottomRow <= m_dockFullImgH)
                 ? m_dockCropBottomRow : m_dockFullImgH;
             m_dockScrollOffsetPx = computeDockScrollToRevealRow(
                 effBottom, m_dockFullImgH, m_lastDockLayout, false, true);
-            m_dockAutoFollowBottom = (effBottom >= m_dockFullImgH &&
-                                      m_dockScrollOffsetPx >= m_lastDockLayout.maxScrollPx - 4.0f * m_dpiScale);
             m_dockDirty = true;
             renderDock(true);
             break;
@@ -661,12 +733,12 @@ void ScrollCaptureOverlay::executeDockAction(ScrollDockHitTarget target) {
             renderDock(true);
             break;
         case ScrollDockHitTarget::JumpToRightCrop: {
+            // 用户显式点击「回到右侧裁切」时同样解除雷达自动跟随，防止向左补帧后视口被弹回左侧导致点不动
+            m_dockAutoFollowBottom = false;
             const int effRight = (m_dockCropRightCol > 0 && m_dockCropRightCol <= m_dockFullImgW)
                 ? m_dockCropRightCol : m_dockFullImgW;
             m_dockScrollOffsetXPx = computeDockScrollToRevealCol(
                 effRight, m_dockFullImgW, m_lastDockLayout, false, true);
-            m_dockAutoFollowBottom = (effRight >= m_dockFullImgW &&
-                                      m_dockScrollOffsetXPx >= m_lastDockLayout.maxScrollXPx - 4.0f * m_dpiScale);
             m_dockDirty = true;
             renderDock(true);
             break;
@@ -887,15 +959,13 @@ LRESULT CALLBACK ScrollCaptureOverlay::dockWndProc(HWND hwnd, UINT msg, WPARAM w
                 if (self.m_dockOrientation == 1 && self.m_lastDockLayout.maxScrollXPx > 1.0f) {
                     self.m_dockScrollOffsetXPx = std::clamp(
                         self.m_dockScrollOffsetXPx + step, 0.0f, self.m_lastDockLayout.maxScrollXPx);
-                    self.m_dockAutoFollowBottom =
-                        (self.m_dockScrollOffsetXPx >= self.m_lastDockLayout.maxScrollXPx - 4.0f * self.m_dpiScale);
+                    self.m_dockAutoFollowBottom = false;
                     self.m_dockDirty = true;
                     self.renderDock(true);
                 } else if (self.m_lastDockLayout.maxScrollPx > 1.0f) {
                     self.m_dockScrollOffsetPx = std::clamp(
                         self.m_dockScrollOffsetPx + step, 0.0f, self.m_lastDockLayout.maxScrollPx);
-                    self.m_dockAutoFollowBottom =
-                        (self.m_dockScrollOffsetPx >= self.m_lastDockLayout.maxScrollPx - 4.0f * self.m_dpiScale);
+                    self.m_dockAutoFollowBottom = false;
                     self.m_dockDirty = true;
                     self.renderDock(true);
                 }
@@ -908,8 +978,7 @@ LRESULT CALLBACK ScrollCaptureOverlay::dockWndProc(HWND hwnd, UINT msg, WPARAM w
                     const float step = (static_cast<float>(delta) / 120.0f) * 56.0f * self.m_dpiScale;
                     self.m_dockScrollOffsetXPx = std::clamp(
                         self.m_dockScrollOffsetXPx + step, 0.0f, self.m_lastDockLayout.maxScrollXPx);
-                    self.m_dockAutoFollowBottom =
-                        (self.m_dockScrollOffsetXPx >= self.m_lastDockLayout.maxScrollXPx - 4.0f * self.m_dpiScale);
+                    self.m_dockAutoFollowBottom = false;
                     self.m_dockDirty = true;
                     self.renderDock(true);
                 }

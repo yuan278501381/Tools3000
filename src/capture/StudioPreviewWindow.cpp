@@ -1626,13 +1626,13 @@ bool StudioPreviewWindow::ensureRenderResources() {
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.1f, localeName, m_inputEditFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, m_captionFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, localeName, m_captionFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, m_captionWrapFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, localeName, m_captionWrapFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"en-US", m_monoFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", m_monoFmt.GetAddressOf());
 
         auto configureSingleLineEllipsis = [&](IDWriteTextFormat* fmt, bool applyRtl) {
             if (!fmt) return;

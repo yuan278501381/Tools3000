@@ -378,8 +378,8 @@ HCURSOR CornerRadiusHelper::getLiveCursor(int cornerIndex, float dpiScale, bool 
                     : D2D1::ColorF(124.0f / 255.0f, 58.0f / 255.0f, 237.0f / 255.0f, 0.97f),
                 irisBrush.GetAddressOf());
 
-            const float cx = static_cast<float>(mid);
-            const float cy = static_cast<float>(mid);
+            const float cx = static_cast<float>(mid) + 0.5f;
+            const float cy = static_cast<float>(mid) + 0.5f;
             const float s = effScale;
 
             rt->BeginDraw();
@@ -522,6 +522,267 @@ HCURSOR CornerRadiusHelper::getLiveCursor(int cornerIndex, float dpiScale, bool 
     return cur;
 }
 
+namespace {
+
+namespace cursor_style {
+constexpr float kCanvasBaseSizeDip = 48.0f;
+constexpr int kCanvasMinPx = 48;
+constexpr int kCanvasMaxPx = 160;
+
+// Figma / macOS 实心几何矢量统一光学参数（贴地柔影 + 紧贴锐角纯白描边 + 深曜石黑填充）
+constexpr float kWhiteBorderStrokeWidthDip = 2.36f; // 外沿单侧纯白描边 ~1.18 DIP
+constexpr float kWhiteBorderMiterLimit = 1.90f;     // 尖端全锐角(1.51<1.90)，翼尖温和收束零毛刺
+constexpr float kSoftShadowSpreadAddDip = 0.90f;    // 柔影外晕窄扩散不脏边
+constexpr float kShadowCoreOffsetYDip = 0.85f;
+constexpr float kShadowAmbientOffsetYDip = 1.05f;
+constexpr float kShadowCoreAlpha = 0.16f;
+constexpr float kShadowAmbientAlpha = 0.08f;
+constexpr float kFlattenTolerance = 0.08f;
+
+// 深曜石黑 (#0F172A) 与旋转拖拽态湛蓝 (#3B82F6)
+constexpr float kObsidianR = 15.0f / 255.0f;
+constexpr float kObsidianG = 23.0f / 255.0f;
+constexpr float kObsidianB = 42.0f / 255.0f;
+constexpr float kObsidianAlpha = 0.985f;
+
+constexpr float kActiveBlueR = 59.0f / 255.0f;
+constexpr float kActiveBlueG = 130.0f / 255.0f;
+constexpr float kActiveBlueB = 246.0f / 255.0f;
+constexpr float kActiveBlueAlpha = 0.99f;
+
+// 8 向缩放双向实心箭头骨架（含白边沿轴总跨度 ~19.5 DIP，四轴视觉权重完全一致）
+constexpr float kResizeTipHalfDip = 7.95f;
+constexpr float kResizeWingAxisDip = 3.95f;
+constexpr float kResizeWingHalfDip = 3.55f;
+constexpr float kResizeNeckAxisDip = 4.10f;
+constexpr float kResizeShaftHalfDip = 0.95f;
+
+// 旋转弧形双向实心箭头骨架（与缩放光标共享 0.95 DIP 杆半宽与 ~19 DIP 黄金体量）
+constexpr float kRotateArcRadiusDip = 6.90f;
+constexpr float kRotateShaftHalfDip = 0.95f;
+constexpr float kRotateCenterOffsetXDip = -0.85f;
+constexpr float kRotateCenterOffsetYDip = 0.85f;
+constexpr float kRotateBodyStartDeg = -112.0f;
+constexpr float kRotateBodyEndDeg = 22.0f;
+constexpr float kRotateHeadLenDip = 3.95f;
+constexpr float kRotateWingHalfDip = 2.95f;
+constexpr float kRotateShoulderInsetDip = 0.08f;
+constexpr float kRotateHeadInwardBendDeg = 10.0f;
+constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+} // namespace cursor_style
+
+Microsoft::WRL::ComPtr<ID2D1PathGeometry> buildExpandedHaloGeometry(
+    ID2D1Factory* factory,
+    ID2D1Geometry* baseGeo,
+    float strokeWidth,
+    ID2D1StrokeStyle* strokeStyle)
+{
+    if (!factory || !baseGeo || strokeWidth <= 0.0f) {
+        return nullptr;
+    }
+
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> widened;
+    if (FAILED(factory->CreatePathGeometry(widened.GetAddressOf())) || !widened) {
+        return nullptr;
+    }
+    {
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> widenSink;
+        if (FAILED(widened->Open(widenSink.GetAddressOf())) || !widenSink) {
+            return nullptr;
+        }
+        if (FAILED(baseGeo->Widen(strokeWidth, strokeStyle, nullptr, cursor_style::kFlattenTolerance, widenSink.Get()))) {
+            return nullptr;
+        }
+        if (FAILED(widenSink->Close())) {
+            return nullptr;
+        }
+    }
+
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> merged;
+    if (FAILED(factory->CreatePathGeometry(merged.GetAddressOf())) || !merged) {
+        return nullptr;
+    }
+    {
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> mergeSink;
+        if (FAILED(merged->Open(mergeSink.GetAddressOf())) || !mergeSink) {
+            return nullptr;
+        }
+        if (FAILED(baseGeo->CombineWithGeometry(
+                widened.Get(),
+                D2D1_COMBINE_MODE_UNION,
+                nullptr,
+                cursor_style::kFlattenTolerance,
+                mergeSink.Get()))) {
+            return nullptr;
+        }
+        if (FAILED(mergeSink->Close())) {
+            return nullptr;
+        }
+    }
+    return merged;
+}
+
+template <typename GeometryBuilder>
+HCURSOR createSolidVectorHardwareCursor(
+    float effScale,
+    const D2D1_COLOR_F& coreColor,
+    GeometryBuilder&& buildCoreGeometry)
+{
+    int sz = std::clamp(
+        static_cast<int>(std::round(cursor_style::kCanvasBaseSizeDip * effScale)),
+        cursor_style::kCanvasMinPx,
+        cursor_style::kCanvasMaxPx);
+    if (sz % 2 != 0) ++sz;
+    const int mid = sz / 2;
+
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = sz;
+    bi.bmiHeader.biHeight = -sz; // Top-down 32-bit Premultiplied ARGB DIB
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    uint32_t* pixels = nullptr;
+    HDC hdcScreen = GetDC(nullptr);
+    HDC memDC = CreateCompatibleDC(hdcScreen);
+    HBITMAP hbmColor = CreateDIBSection(
+        hdcScreen, &bi, DIB_RGB_COLORS, reinterpret_cast<void**>(&pixels), nullptr, 0);
+    ReleaseDC(nullptr, hdcScreen);
+
+    if (!memDC || !hbmColor || !pixels) {
+        if (hbmColor) DeleteObject(hbmColor);
+        if (memDC) DeleteDC(memDC);
+        return nullptr;
+    }
+
+    std::memset(pixels, 0, static_cast<size_t>(sz) * sz * sizeof(uint32_t));
+    HGDIOBJ oldBmp = SelectObject(memDC, hbmColor);
+
+    bool renderedByD2D = false;
+    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
+    if (SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf())) && d2dFactory) {
+        D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> rt;
+        RECT bindRect{ 0, 0, sz, sz };
+        if (SUCCEEDED(d2dFactory->CreateDCRenderTarget(&rtProps, rt.GetAddressOf())) &&
+            rt && SUCCEEDED(rt->BindDC(memDC, &bindRect))) {
+            rt->SetDpi(96.0f, 96.0f);
+            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+            Microsoft::WRL::ComPtr<ID2D1StrokeStyle> miterStroke;
+            const D2D1_STROKE_STYLE_PROPERTIES miterProps = D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_MITER, cursor_style::kWhiteBorderMiterLimit);
+            d2dFactory->CreateStrokeStyle(miterProps, nullptr, 0, miterStroke.GetAddressOf());
+
+            Microsoft::WRL::ComPtr<ID2D1StrokeStyle> softShadowStroke;
+            const D2D1_STROKE_STYLE_PROPERTIES shadowProps = D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                D2D1_LINE_JOIN_ROUND);
+            d2dFactory->CreateStrokeStyle(shadowProps, nullptr, 0, softShadowStroke.GetAddressOf());
+
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowAmbientBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowCoreBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> whiteBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coreBrush;
+
+            rt->CreateSolidColorBrush(
+                D2D1::ColorF(cursor_style::kObsidianR, cursor_style::kObsidianG, cursor_style::kObsidianB,
+                             cursor_style::kShadowAmbientAlpha),
+                shadowAmbientBrush.GetAddressOf());
+            rt->CreateSolidColorBrush(
+                D2D1::ColorF(cursor_style::kObsidianR, cursor_style::kObsidianG, cursor_style::kObsidianB,
+                             cursor_style::kShadowCoreAlpha),
+                shadowCoreBrush.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f), whiteBrush.GetAddressOf());
+            rt->CreateSolidColorBrush(coreColor, coreBrush.GetAddressOf());
+
+            const float cx = static_cast<float>(mid) + 0.5f;
+            const float cy = static_cast<float>(mid) + 0.5f;
+            const float s = effScale;
+            const float whiteStrokeW = cursor_style::kWhiteBorderStrokeWidthDip * s;
+
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> coreGeo = buildCoreGeometry(d2dFactory.Get(), cx, cy, s);
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> whiteHaloGeo;
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> softShadowGeo;
+            if (coreGeo) {
+                whiteHaloGeo = buildExpandedHaloGeometry(
+                    d2dFactory.Get(), coreGeo.Get(), whiteStrokeW, miterStroke.Get());
+                softShadowGeo = buildExpandedHaloGeometry(
+                    d2dFactory.Get(), coreGeo.Get(),
+                    whiteStrokeW + cursor_style::kSoftShadowSpreadAddDip * s,
+                    softShadowStroke.Get());
+            }
+
+            rt->BeginDraw();
+            rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            if (coreGeo) {
+                // 1) 极轻双层贴地柔影（单路径填充杜绝半透明自重叠发黑，窄扩散零脏边）
+                if (shadowAmbientBrush && softShadowGeo) {
+                    rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, cursor_style::kShadowAmbientOffsetYDip * s));
+                    rt->FillGeometry(softShadowGeo.Get(), shadowAmbientBrush.Get());
+                    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+                }
+                if (shadowCoreBrush) {
+                    rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, cursor_style::kShadowCoreOffsetYDip * s));
+                    if (whiteHaloGeo) {
+                        rt->FillGeometry(whiteHaloGeo.Get(), shadowCoreBrush.Get());
+                    } else {
+                        rt->DrawGeometry(coreGeo.Get(), shadowCoreBrush.Get(), whiteStrokeW, miterStroke.Get());
+                        rt->FillGeometry(coreGeo.Get(), shadowCoreBrush.Get());
+                    }
+                    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+                }
+
+                // 2) 锐角紧贴纯白外描边（外扩 ~1.18 DIP，深浅背景皆高反差清晰利落）
+                if (whiteBrush) {
+                    if (whiteHaloGeo) {
+                        rt->FillGeometry(whiteHaloGeo.Get(), whiteBrush.Get());
+                    } else {
+                        rt->DrawGeometry(coreGeo.Get(), whiteBrush.Get(), whiteStrokeW, miterStroke.Get());
+                        rt->FillGeometry(coreGeo.Get(), whiteBrush.Get());
+                    }
+                }
+
+                // 3) 纯净深曜石黑（或激活色）实心几何填充
+                if (coreBrush) {
+                    rt->FillGeometry(coreGeo.Get(), coreBrush.Get());
+                }
+            }
+            renderedByD2D = SUCCEEDED(rt->EndDraw()) && (coreGeo != nullptr);
+        }
+    }
+
+    SelectObject(memDC, oldBmp);
+    DeleteDC(memDC);
+
+    if (!renderedByD2D) {
+        DeleteObject(hbmColor);
+        return nullptr;
+    }
+
+    const int maskStride = ((sz + 15) / 16) * 2;
+    std::vector<uint8_t> maskBits(static_cast<size_t>(maskStride) * sz, 0x00);
+    HBITMAP hbmMask = CreateBitmap(sz, sz, 1, 1, maskBits.data());
+
+    ICONINFO ii = {};
+    ii.fIcon = FALSE;
+    ii.xHotspot = static_cast<DWORD>(mid);
+    ii.yHotspot = static_cast<DWORD>(mid);
+    ii.hbmMask = hbmMask;
+    ii.hbmColor = hbmColor;
+
+    HCURSOR cur = CreateIconIndirect(&ii);
+    if (hbmMask) DeleteObject(hbmMask);
+    DeleteObject(hbmColor);
+    return cur;
+}
+
+} // namespace
+
 HCURSOR CornerRadiusHelper::getResizeCursor(int axisMode, float dpiScale) {
     const int normAxis = std::clamp(axisMode, 0, 3); // 0=NWSE, 1=NESW, 2=WE, 3=NS
     auto fallbackSystemCursor = [normAxis]() -> HCURSOR {
@@ -543,156 +804,63 @@ HCURSOR CornerRadiusHelper::getResizeCursor(int axisMode, float dpiScale) {
         return it->second;
     }
 
-    int sz = std::clamp(static_cast<int>(std::round(48.0f * effScale)), 48, 160);
-    if (sz % 2 != 0) ++sz;
-    const int mid = sz / 2;
-
-    BITMAPINFO bi = {};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = sz;
-    bi.bmiHeader.biHeight = -sz;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-
-    uint32_t* pixels = nullptr;
-    HDC hdcScreen = GetDC(nullptr);
-    HDC memDC = CreateCompatibleDC(hdcScreen);
-    HBITMAP hbmColor = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS, reinterpret_cast<void**>(&pixels), nullptr, 0);
-    ReleaseDC(nullptr, hdcScreen);
-
-    if (!memDC || !hbmColor || !pixels) {
-        if (hbmColor) DeleteObject(hbmColor);
-        if (memDC) DeleteDC(memDC);
-        HCURSOR fb = fallbackSystemCursor();
-        s_resizeCursors[cacheKey] = fb;
-        return fb;
+    float ux = 1.0f;
+    float uy = 0.0f;
+    switch (normAxis) {
+        case 0: ux = 0.70710678f;  uy = 0.70710678f; break; // NWSE
+        case 1: ux = -0.70710678f; uy = 0.70710678f; break; // NESW
+        case 2: ux = 1.0f;         uy = 0.0f;        break; // WE
+        case 3:
+        default: ux = 0.0f;        uy = 1.0f;        break; // NS
     }
+    const float px = -uy;
+    const float py =  ux;
 
-    std::memset(pixels, 0, static_cast<size_t>(sz) * sz * sizeof(uint32_t));
-    HGDIOBJ oldBmp = SelectObject(memDC, hbmColor);
+    const D2D1_COLOR_F obsidian = D2D1::ColorF(
+        cursor_style::kObsidianR, cursor_style::kObsidianG,
+        cursor_style::kObsidianB, cursor_style::kObsidianAlpha);
 
-    bool renderedByD2D = false;
-    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
-    if (SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf())) && d2dFactory) {
-        D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> rt;
-        RECT bindRect{ 0, 0, sz, sz };
-        if (SUCCEEDED(d2dFactory->CreateDCRenderTarget(&rtProps, rt.GetAddressOf())) &&
-            rt && SUCCEEDED(rt->BindDC(memDC, &bindRect))) {
-            rt->SetDpi(96.0f, 96.0f);
-            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    HCURSOR cur = createSolidVectorHardwareCursor(
+        effScale,
+        obsidian,
+        [ux, uy, px, py](ID2D1Factory* factory, float cx, float cy, float s) -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
+            auto localPt = [&](float along, float perp) -> D2D1_POINT_2F {
+                return D2D1::Point2F(cx + ux * along + px * perp, cy + uy * along + py * perp);
+            };
 
-            Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke;
-            D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
-                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                D2D1_LINE_JOIN_ROUND);
-            d2dFactory->CreateStrokeStyle(sp, nullptr, 0, roundStroke.GetAddressOf());
+            const float tipX = cursor_style::kResizeTipHalfDip * s;
+            const float wingX = cursor_style::kResizeWingAxisDip * s;
+            const float wingY = cursor_style::kResizeWingHalfDip * s;
+            const float neckX = cursor_style::kResizeNeckAxisDip * s;
+            const float shaftY = cursor_style::kResizeShaftHalfDip * s;
 
-            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush, whiteBrush, darkBrush;
-            rt->CreateSolidColorBrush(D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.28f), shadowBrush.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f), whiteBrush.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.98f), darkBrush.GetAddressOf());
-
-            const float cx = static_cast<float>(mid);
-            const float cy = static_cast<float>(mid);
-            const float s = effScale;
-
-            float ux = 1.0f;
-            float uy = 0.0f;
-            switch (normAxis) {
-                case 0: ux = 0.70710678f;  uy = 0.70710678f; break; // NWSE
-                case 1: ux = -0.70710678f; uy = 0.70710678f; break; // NESW
-                case 2: ux = 1.0f;         uy = 0.0f;        break; // WE
-                case 3:
-                default: ux = 0.0f;        uy = 1.0f;        break; // NS
+            // 10 顶点精确闭合对称多边形：纤细锐利杆身 + 两端锋利实心等腰三角箭头 + 精致微内缩肩部
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+            if (FAILED(factory->CreatePathGeometry(geo.GetAddressOf())) || !geo) {
+                return nullptr;
             }
-            const float px = -uy;
-            const float py =  ux;
-
-            // 四轴统一 ~23 DIP 舒展黄金视觉体量（与 IDC_SIZEALL / 圆角指针体量 1:1 齐平，彻底消除对角箭头偏小一号）
-            const float halfSpan = 9.4f * s;
-            const float wingLen = 4.6f * s;
-            const float wingSpread = 3.9f * s;
-            const D2D1_POINT_2F pA = D2D1::Point2F(cx - ux * halfSpan, cy - uy * halfSpan);
-            const D2D1_POINT_2F pB = D2D1::Point2F(cx + ux * halfSpan, cy + uy * halfSpan);
-
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrowGeo;
-            if (SUCCEEDED(d2dFactory->CreatePathGeometry(arrowGeo.GetAddressOf())) && arrowGeo) {
-                Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-                if (SUCCEEDED(arrowGeo->Open(sink.GetAddressOf())) && sink) {
-                    sink->BeginFigure(pA, D2D1_FIGURE_BEGIN_HOLLOW);
-                    sink->AddLine(pB);
-                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-
-                    sink->BeginFigure(
-                        D2D1::Point2F(pA.x + ux * wingLen + px * wingSpread,
-                                      pA.y + uy * wingLen + py * wingSpread),
-                        D2D1_FIGURE_BEGIN_HOLLOW);
-                    sink->AddLine(pA);
-                    sink->AddLine(
-                        D2D1::Point2F(pA.x + ux * wingLen - px * wingSpread,
-                                      pA.y + uy * wingLen - py * wingSpread));
-                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-
-                    sink->BeginFigure(
-                        D2D1::Point2F(pB.x - ux * wingLen + px * wingSpread,
-                                      pB.y - uy * wingLen + py * wingSpread),
-                        D2D1_FIGURE_BEGIN_HOLLOW);
-                    sink->AddLine(pB);
-                    sink->AddLine(
-                        D2D1::Point2F(pB.x - ux * wingLen - px * wingSpread,
-                                      pB.y - uy * wingLen - py * wingSpread));
-                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                    sink->Close();
-                }
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(geo->Open(sink.GetAddressOf())) || !sink) {
+                return nullptr;
             }
 
-            rt->BeginDraw();
-            rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-            if (arrowGeo) {
-                if (shadowBrush) {
-                    rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 1.0f * s));
-                    rt->DrawGeometry(arrowGeo.Get(), shadowBrush.Get(), 4.8f * s, roundStroke.Get());
-                    rt->SetTransform(D2D1::Matrix3x2F::Identity());
-                }
-                if (whiteBrush) {
-                    rt->DrawGeometry(arrowGeo.Get(), whiteBrush.Get(), 4.1f * s, roundStroke.Get());
-                }
-                if (darkBrush) {
-                    rt->DrawGeometry(arrowGeo.Get(), darkBrush.Get(), 1.95f * s, roundStroke.Get());
-                }
+            sink->BeginFigure(localPt(tipX, 0.0f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(localPt(wingX, wingY));
+            sink->AddLine(localPt(neckX, shaftY));
+            sink->AddLine(localPt(-neckX, shaftY));
+            sink->AddLine(localPt(-wingX, wingY));
+            sink->AddLine(localPt(-tipX, 0.0f));
+            sink->AddLine(localPt(-wingX, -wingY));
+            sink->AddLine(localPt(-neckX, -shaftY));
+            sink->AddLine(localPt(neckX, -shaftY));
+            sink->AddLine(localPt(wingX, -wingY));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+
+            if (FAILED(sink->Close())) {
+                return nullptr;
             }
-            renderedByD2D = SUCCEEDED(rt->EndDraw());
-        }
-    }
-
-    SelectObject(memDC, oldBmp);
-    DeleteDC(memDC);
-
-    if (!renderedByD2D) {
-        DeleteObject(hbmColor);
-        HCURSOR fb = fallbackSystemCursor();
-        s_resizeCursors[cacheKey] = fb;
-        return fb;
-    }
-
-    const int maskStride = ((sz + 15) / 16) * 2;
-    std::vector<uint8_t> maskBits(static_cast<size_t>(maskStride) * sz, 0x00);
-    HBITMAP hbmMask = CreateBitmap(sz, sz, 1, 1, maskBits.data());
-
-    ICONINFO ii = {};
-    ii.fIcon = FALSE;
-    ii.xHotspot = static_cast<DWORD>(mid);
-    ii.yHotspot = static_cast<DWORD>(mid);
-    ii.hbmMask = hbmMask;
-    ii.hbmColor = hbmColor;
-
-    HCURSOR cur = CreateIconIndirect(&ii);
-    if (hbmMask) DeleteObject(hbmMask);
-    DeleteObject(hbmColor);
+            return geo;
+        });
 
     if (!cur) cur = fallbackSystemCursor();
     s_resizeCursors[cacheKey] = cur;
@@ -709,154 +877,106 @@ HCURSOR CornerRadiusHelper::getRotateCursor(float dpiScale, bool isDragging) {
         return it->second;
     }
 
-    int sz = std::clamp(static_cast<int>(std::round(48.0f * effScale)), 48, 160);
-    if (sz % 2 != 0) ++sz;
-    const int mid = sz / 2;
+    const D2D1_COLOR_F coreColor = isDragging
+        ? D2D1::ColorF(cursor_style::kActiveBlueR, cursor_style::kActiveBlueG,
+                       cursor_style::kActiveBlueB, cursor_style::kActiveBlueAlpha)
+        : D2D1::ColorF(cursor_style::kObsidianR, cursor_style::kObsidianG,
+                       cursor_style::kObsidianB, cursor_style::kObsidianAlpha);
 
-    BITMAPINFO bi = {};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = sz;
-    bi.bmiHeader.biHeight = -sz;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
+    HCURSOR cur = createSolidVectorHardwareCursor(
+        effScale,
+        coreColor,
+        [](ID2D1Factory* factory, float cx, float cy, float s) -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
+            const float arcCx = cx + cursor_style::kRotateCenterOffsetXDip * s;
+            const float arcCy = cy + cursor_style::kRotateCenterOffsetYDip * s;
+            const float r = cursor_style::kRotateArcRadiusDip * s;
+            const float shaftHalf = cursor_style::kRotateShaftHalfDip * s;
+            const float rOut = r + shaftHalf;
+            const float rIn = r - shaftHalf;
+            const float headLen = cursor_style::kRotateHeadLenDip * s;
+            const float wingHalf = cursor_style::kRotateWingHalfDip * s;
+            const float shoulderInset = cursor_style::kRotateShoulderInsetDip * s;
 
-    uint32_t* pixels = nullptr;
-    HDC hdcScreen = GetDC(nullptr);
-    HDC memDC = CreateCompatibleDC(hdcScreen);
-    HBITMAP hbmColor = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS, reinterpret_cast<void**>(&pixels), nullptr, 0);
-    ReleaseDC(nullptr, hdcScreen);
+            const float a0 = cursor_style::kRotateBodyStartDeg * cursor_style::kDegToRad;
+            const float a1 = cursor_style::kRotateBodyEndDeg * cursor_style::kDegToRad;
+            const float bend = cursor_style::kRotateHeadInwardBendDeg * cursor_style::kDegToRad;
+            const float cosB = std::cos(bend);
+            const float sinB = std::sin(bend);
 
-    if (!memDC || !hbmColor || !pixels) {
-        if (hbmColor) DeleteObject(hbmColor);
-        if (memDC) DeleteDC(memDC);
-        HCURSOR fb = LoadCursor(nullptr, IDC_HAND);
-        s_rotateCursors[cacheKey] = fb;
-        return fb;
-    }
-
-    std::memset(pixels, 0, static_cast<size_t>(sz) * sz * sizeof(uint32_t));
-    HGDIOBJ oldBmp = SelectObject(memDC, hbmColor);
-
-    bool renderedByD2D = false;
-    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
-    if (SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf())) && d2dFactory) {
-        D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> rt;
-        RECT bindRect{ 0, 0, sz, sz };
-        if (SUCCEEDED(d2dFactory->CreateDCRenderTarget(&rtProps, rt.GetAddressOf())) &&
-            rt && SUCCEEDED(rt->BindDC(memDC, &bindRect))) {
-            rt->SetDpi(96.0f, 96.0f);
-            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-
-            Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke;
-            D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
-                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                D2D1_LINE_JOIN_ROUND);
-            d2dFactory->CreateStrokeStyle(sp, nullptr, 0, roundStroke.GetAddressOf());
-
-            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush, whiteBrush, coreBrush;
-            rt->CreateSolidColorBrush(D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.28f), shadowBrush.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f), whiteBrush.GetAddressOf());
-            rt->CreateSolidColorBrush(
-                isDragging
-                    ? D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, 0.99f)
-                    : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.98f),
-                coreBrush.GetAddressOf());
-
-            const float cx = static_cast<float>(mid);
-            const float cy = static_cast<float>(mid);
-            const float s = effScale;
-            const float r = 7.4f * s;
-            constexpr float kDegToRad = 3.1415926535f / 180.0f;
-
-            // 绘制优雅的双向旋转圆弧（顶部 165° 舒展顺时针弯弧 + 两端对称精致小箭头，视觉直观且重心居中）
-            const float startDeg = -145.0f;
-            const float endDeg = 40.0f;
-            const float radStart = startDeg * kDegToRad;
-            const float radEnd = endDeg * kDegToRad;
-            const D2D1_POINT_2F pStart = D2D1::Point2F(cx + r * std::cos(radStart), cy + r * std::sin(radStart));
-            const D2D1_POINT_2F pEnd = D2D1::Point2F(cx + r * std::cos(radEnd), cy + r * std::sin(radEnd));
-
-            auto addArcArrowhead = [&](ID2D1GeometrySink* sink, D2D1_POINT_2F tip, float angleRad, bool clockwiseTip) {
-                // 沿圆弧末端外指切线方向绘制双翼箭头
-                const float dir = clockwiseTip ? 1.0f : -1.0f;
-                const float tx = -std::sin(angleRad) * dir;
-                const float ty =  std::cos(angleRad) * dir;
-                const float nx = -ty;
-                const float ny =  tx;
-                const float wLen = 3.8f * s;
-                const float wSpread = 3.1f * s;
-                sink->BeginFigure(
-                    D2D1::Point2F(tip.x - tx * wLen + nx * wSpread, tip.y - ty * wLen + ny * wSpread),
-                    D2D1_FIGURE_BEGIN_HOLLOW);
-                sink->AddLine(tip);
-                sink->AddLine(
-                    D2D1::Point2F(tip.x - tx * wLen - nx * wSpread, tip.y - ty * wLen - ny * wSpread));
-                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            auto polarPt = [&](float rad, float radius) -> D2D1_POINT_2F {
+                return D2D1::Point2F(arcCx + radius * std::cos(rad), arcCy + radius * std::sin(rad));
             };
 
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> rotGeo;
-            if (SUCCEEDED(d2dFactory->CreatePathGeometry(rotGeo.GetAddressOf())) && rotGeo) {
-                Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-                if (SUCCEEDED(rotGeo->Open(sink.GetAddressOf())) && sink) {
-                    sink->BeginFigure(pStart, D2D1_FIGURE_BEGIN_HOLLOW);
-                    sink->AddArc(D2D1::ArcSegment(
-                        pEnd, D2D1::SizeF(r, r), 0.0f,
-                        D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
-                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            // 起始端 (-112 deg) 逆时针实心三角箭头几何（略向圆心内倾贴合弧势）
+            const float rx0 = std::cos(a0);
+            const float ry0 = std::sin(a0);
+            const float tx0 = std::sin(a0);
+            const float ty0 = -std::cos(a0);
+            const float dirX0 = tx0 * cosB - rx0 * sinB;
+            const float dirY0 = ty0 * cosB - ry0 * sinB;
+            const D2D1_POINT_2F base0 = polarPt(a0, r);
+            const D2D1_POINT_2F outerStart = polarPt(a0, rOut);
+            const D2D1_POINT_2F innerStart = polarPt(a0, rIn);
+            const D2D1_POINT_2F wingOut0 = D2D1::Point2F(
+                arcCx + (r + wingHalf) * rx0 - tx0 * shoulderInset,
+                arcCy + (r + wingHalf) * ry0 - ty0 * shoulderInset);
+            const D2D1_POINT_2F wingIn0 = D2D1::Point2F(
+                arcCx + (r - wingHalf) * rx0 - tx0 * shoulderInset,
+                arcCy + (r - wingHalf) * ry0 - ty0 * shoulderInset);
+            const D2D1_POINT_2F tip0 = D2D1::Point2F(
+                base0.x + dirX0 * headLen,
+                base0.y + dirY0 * headLen);
 
-                    addArcArrowhead(sink.Get(), pStart, radStart, false);
-                    addArcArrowhead(sink.Get(), pEnd, radEnd, true);
-                    sink->Close();
-                }
+            // 终止端 (+22 deg) 顺时针实心三角箭头几何
+            const float rx1 = std::cos(a1);
+            const float ry1 = std::sin(a1);
+            const float tx1 = -std::sin(a1);
+            const float ty1 = std::cos(a1);
+            const float dirX1 = tx1 * cosB - rx1 * sinB;
+            const float dirY1 = ty1 * cosB - ry1 * sinB;
+            const D2D1_POINT_2F base1 = polarPt(a1, r);
+            const D2D1_POINT_2F outerEnd = polarPt(a1, rOut);
+            const D2D1_POINT_2F innerEnd = polarPt(a1, rIn);
+            const D2D1_POINT_2F wingOut1 = D2D1::Point2F(
+                arcCx + (r + wingHalf) * rx1 - tx1 * shoulderInset,
+                arcCy + (r + wingHalf) * ry1 - ty1 * shoulderInset);
+            const D2D1_POINT_2F wingIn1 = D2D1::Point2F(
+                arcCx + (r - wingHalf) * rx1 - tx1 * shoulderInset,
+                arcCy + (r - wingHalf) * ry1 - ty1 * shoulderInset);
+            const D2D1_POINT_2F tip1 = D2D1::Point2F(
+                base1.x + dirX1 * headLen,
+                base1.y + dirY1 * headLen);
+
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+            if (FAILED(factory->CreatePathGeometry(geo.GetAddressOf())) || !geo) {
+                return nullptr;
+            }
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(geo->Open(sink.GetAddressOf())) || !sink) {
+                return nullptr;
             }
 
-            rt->BeginDraw();
-            rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-            if (rotGeo) {
-                if (shadowBrush) {
-                    rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 1.0f * s));
-                    rt->DrawGeometry(rotGeo.Get(), shadowBrush.Get(), 4.7f * s, roundStroke.Get());
-                    rt->SetTransform(D2D1::Matrix3x2F::Identity());
-                }
-                if (whiteBrush) {
-                    rt->DrawGeometry(rotGeo.Get(), whiteBrush.Get(), 4.0f * s, roundStroke.Get());
-                }
-                if (coreBrush) {
-                    rt->DrawGeometry(rotGeo.Get(), coreBrush.Get(), 1.95f * s, roundStroke.Get());
-                }
+            sink->BeginFigure(outerStart, D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddArc(D2D1::ArcSegment(
+                outerEnd, D2D1::SizeF(rOut, rOut), 0.0f,
+                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddLine(wingOut1);
+            sink->AddLine(tip1);
+            sink->AddLine(wingIn1);
+            sink->AddLine(innerEnd);
+            sink->AddArc(D2D1::ArcSegment(
+                innerStart, D2D1::SizeF(rIn, rIn), 0.0f,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddLine(wingIn0);
+            sink->AddLine(tip0);
+            sink->AddLine(wingOut0);
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+
+            if (FAILED(sink->Close())) {
+                return nullptr;
             }
-            renderedByD2D = SUCCEEDED(rt->EndDraw());
-        }
-    }
-
-    SelectObject(memDC, oldBmp);
-    DeleteDC(memDC);
-
-    if (!renderedByD2D) {
-        DeleteObject(hbmColor);
-        HCURSOR fb = LoadCursor(nullptr, IDC_HAND);
-        s_rotateCursors[cacheKey] = fb;
-        return fb;
-    }
-
-    const int maskStride = ((sz + 15) / 16) * 2;
-    std::vector<uint8_t> maskBits(static_cast<size_t>(maskStride) * sz, 0x00);
-    HBITMAP hbmMask = CreateBitmap(sz, sz, 1, 1, maskBits.data());
-
-    ICONINFO ii = {};
-    ii.fIcon = FALSE;
-    ii.xHotspot = static_cast<DWORD>(mid);
-    ii.yHotspot = static_cast<DWORD>(mid);
-    ii.hbmMask = hbmMask;
-    ii.hbmColor = hbmColor;
-
-    HCURSOR cur = CreateIconIndirect(&ii);
-    if (hbmMask) DeleteObject(hbmMask);
-    DeleteObject(hbmColor);
+            return geo;
+        });
 
     if (!cur) cur = LoadCursor(nullptr, IDC_HAND);
     s_rotateCursors[cacheKey] = cur;

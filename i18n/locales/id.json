@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Tulis skrip otomatisasi Lua lokal tepercaya (namespace utama t3k.*, mis. t3k.toast(...); kompatibel dengan easy.* / tools3000.*)",
       "placeholder": "-- Contoh skrip Lua sudut aktif (kompatibel dengan easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Mengedit:",
+    "stageSelectedLegend": "Dipilih",
+    "stageConfiguredLegend": "Terkonfigurasi",
+    "stageSharedSeamLegend": "Batas bersama",
+    "stageSharedAllMonitors": "Berbagi (semua monitor)",
+    "stageUnboundClickTip": "Belum diatur · klik untuk mengatur",
+    "stageSharedSeamBypassed": "Pada batas antar monitor (dilewati)"
   },
   "gestureEditor": {
     "titleEdit": "Edit Gestur",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Kelola kolom dan urutan…",
       "autoFitAllMenu": "Sesuaikan semua kolom",
       "resetDefaultColsMenu": "Pulihkan 7 kolom dan urutan bawaan"
-    }
+    },
+    "nasDriveBadge": "Drive Jaringan",
+    "nasOnlineBadge": "Online",
+    "nasOfflineBadge": "Offline",
+    "nasSyncNow": "Sinkronkan",
+    "nasEnableIndex": "Aktifkan indeks",
+    "nasCardTitle": "Jalur Jaringan (UNC / NAS) & Indeks Folder Kustom",
+    "nasCardDesc": "Mendukung berbagi Synology / QNAP / fnOS / Samba (\\\\server\\share), drive jaringan, dan folder kustom secara real-time",
+    "nasSyncAllNow": "Sinkronkan Semua",
+    "nasAddIndex": "Tambah Indeks",
+    "nasStatusWatching": "Memantau",
+    "nasStatusScanning": "Memindai...",
+    "nasStatusLoadingCache": "Memuat cache...",
+    "nasStatusOfflineCached": "Offline · Cache tersedia",
+    "nasStatusOfflineWaiting": "Offline · Menunggu",
+    "nasNotSyncedYet": "Belum disinkronkan",
+    "nasScheduleManual": "Hanya manual",
+    "nasSchedule1h": "Setiap 1 jam",
+    "nasSchedule6h": "Setiap 6 jam",
+    "nasSchedule24h": "Setiap 24 jam",
+    "nasScheduleCustomMins": "Setiap {{mins}} mnt",
+    "nasFooterNote": "Memindai dengan aman di sesi pengguna dengan cache offline; terputus tidak menghapus indeks dan otomatis pulih saat tersambung kembali.",
+    "nasEmptyHint": "Belum ada jalur jaringan atau folder kustom. Centang drive jaringan di atas, masukkan \\\\NAS\\Share, atau telusuri untuk menambahkan.",
+    "nasInputPlaceholder": "Masukkan jalur UNC (mis. \\\\192.168.1.10\\Media) atau jalur folder kustom...",
+    "nasScanningCount": "Memindai · {{count}} item",
+    "nasWatchingCount": "Memantau · {{count}} item",
+    "nasOfflineCachedCount": "Offline · Cache ({{count}})",
+    "nasSyncedAt": "Disinkronkan {{time}}",
+    "nasRemoveFolderTooltip": "Hapus folder terindeks"
   },
   "searchPage": {
     "tabSettings": "Pengaturan & Pintasan",

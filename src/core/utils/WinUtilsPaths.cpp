@@ -279,11 +279,169 @@ std::filesystem::path WinUtils::getConfigDirectory() {
     return dir;
 }
 
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <winnetwk.h>
+
+namespace {
+
+using WNetGetConnectionWFn = DWORD(WINAPI*)(LPCWSTR, LPWSTR, LPDWORD);
+
+WNetGetConnectionWFn resolveWNetGetConnectionW() noexcept {
+    static const WNetGetConnectionWFn fn = []() noexcept -> WNetGetConnectionWFn {
+        HMODULE hMpr = LoadLibraryW(L"mpr.dll");
+        if (!hMpr) return nullptr;
+        return reinterpret_cast<WNetGetConnectionWFn>(
+            GetProcAddress(hMpr, "WNetGetConnectionW"));
+    }();
+    return fn;
+}
+
+/// 从当前用户注册表读取持久化映射网络驱动器的远程路径（纯本地注册表读取，0 网络开销）
+std::wstring readRememberedNetworkDriveRemotePath(char letter) {
+    wchar_t subKey[64]{};
+    swprintf_s(subKey, L"Network\\%c", static_cast<wchar_t>(letter));
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return {};
+    }
+    wchar_t buf[1024]{};
+    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
+    DWORD type = 0;
+    std::wstring result;
+    if (RegQueryValueExW(hKey, L"RemotePath", nullptr, &type,
+                         reinterpret_cast<LPBYTE>(buf), &bytes) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ)) {
+        buf[(sizeof(buf) / sizeof(wchar_t)) - 1] = L'\0';
+        result.assign(buf);
+    }
+    RegCloseKey(hKey);
+    return result;
+}
+
+/// 从 UNC 路径提取共享末段名称作为离线/快速卷标兜底（如 \\192.168.1.10\Media -> Media）
+std::wstring deriveUncFallbackLabel(const std::wstring& remoteUnc) {
+    if (remoteUnc.empty()) return {};
+    std::wstring trimmed = remoteUnc;
+    while (!trimmed.empty() && (trimmed.back() == L'\\' || trimmed.back() == L'/')) {
+        trimmed.pop_back();
+    }
+    const size_t pos = trimmed.find_last_of(L"\\/");
+    if (pos != std::wstring::npos && pos + 1 < trimmed.size()) {
+        return trimmed.substr(pos + 1);
+    }
+    return trimmed;
+}
+
+/// 非阻塞查询映射网络驱动器的连接状态与远程 UNC（严格限制等待上限，绝不在离线 NAS 上卡死 UI）
+void populateNetworkDriveInfo(WinUtils::SystemDriveInfo& info) {
+    info.isNetworkDrive = true;
+    info.online = false;
+
+    const wchar_t localName[3] = {static_cast<wchar_t>(info.letter), L':', L'\0'};
+    if (auto wnetGetConn = resolveWNetGetConnectionW()) {
+        DWORD bufChars = 512;
+        std::wstring remoteBuf(bufChars, L'\0');
+        DWORD rc = wnetGetConn(localName, remoteBuf.data(), &bufChars);
+        if (rc == ERROR_MORE_DATA && bufChars > 0 && bufChars <= 32768) {
+            remoteBuf.assign(bufChars, L'\0');
+            rc = wnetGetConn(localName, remoteBuf.data(), &bufChars);
+        }
+        if (rc == NO_ERROR) {
+            remoteBuf.resize(wcslen(remoteBuf.c_str()));
+            info.remoteUnc = remoteBuf;
+            info.online = true;
+        } else if (rc == ERROR_CONNECTION_UNAVAIL) {
+            remoteBuf.resize(wcslen(remoteBuf.c_str()));
+            info.remoteUnc = remoteBuf;
+            info.online = false;
+        }
+    }
+
+    if (info.remoteUnc.empty()) {
+        info.remoteUnc = readRememberedNetworkDriveRemotePath(info.letter);
+    }
+    if (info.volumeLabel.empty() && !info.remoteUnc.empty()) {
+        info.volumeLabel = deriveUncFallbackLabel(info.remoteUnc);
+    }
+
+    // 离线网络盘直接跳过卷标与空间查询，耗时 < 1ms
+    if (!info.online) {
+        return;
+    }
+
+    // 即便 WNetGetConnectionW 返回 NO_ERROR，NAS 刚休眠/断电时 SMB 统计仍可能阻塞数十秒，
+    // 这里施加上限 60ms 的异步限时探测保护，超时立即降级为离线状态不阻塞设置页。
+    struct NetStatProbe {
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool done = false;
+        bool ok = false;
+        std::wstring volumeLabel;
+        std::wstring fileSystem;
+        uint64_t totalBytes = 0;
+        uint64_t freeBytes = 0;
+    };
+    auto probe = std::make_shared<NetStatProbe>();
+    const std::wstring drivePath = info.path;
+    std::thread([probe, drivePath]() {
+        wchar_t volumeName[MAX_PATH + 1] = {};
+        wchar_t fileSystemName[MAX_PATH + 1] = {};
+        DWORD serialNumber = 0, maxComponentLen = 0, flags = 0;
+        const BOOL volOk = GetVolumeInformationW(
+            drivePath.c_str(), volumeName, MAX_PATH + 1,
+            &serialNumber, &maxComponentLen, &flags,
+            fileSystemName, MAX_PATH + 1);
+        ULARGE_INTEGER freeBytesAvailable{}, totalNumberOfBytes{}, totalNumberOfFreeBytes{};
+        const BOOL spaceOk = GetDiskFreeSpaceExW(
+            drivePath.c_str(), &freeBytesAvailable, &totalNumberOfBytes, &totalNumberOfFreeBytes);
+        {
+            std::lock_guard<std::mutex> lock(probe->mtx);
+            probe->ok = (volOk != FALSE) || (spaceOk != FALSE);
+            if (volOk) {
+                probe->volumeLabel = volumeName;
+                probe->fileSystem = fileSystemName;
+            }
+            if (spaceOk) {
+                probe->totalBytes = totalNumberOfBytes.QuadPart;
+                probe->freeBytes = totalNumberOfFreeBytes.QuadPart;
+            }
+            probe->done = true;
+        }
+        probe->cv.notify_one();
+    }).detach();
+
+    constexpr auto kRemoteStatTimeout = std::chrono::milliseconds(60);
+    std::unique_lock<std::mutex> lock(probe->mtx);
+    if (probe->cv.wait_for(lock, kRemoteStatTimeout, [&]() { return probe->done; })) {
+        if (probe->ok) {
+            if (!probe->volumeLabel.empty()) info.volumeLabel = probe->volumeLabel;
+            if (!probe->fileSystem.empty()) info.fileSystem = probe->fileSystem;
+            info.totalBytes = probe->totalBytes;
+            info.freeBytes = probe->freeBytes;
+            info.online = true;
+        } else {
+            info.online = false;
+        }
+    } else {
+        // 超时未能响应：判定当前网络不可达，保留 UNC 与缓存卷标，立即返回
+        info.online = false;
+    }
+}
+
+}  // namespace
+
 std::vector<WinUtils::SystemDriveInfo> WinUtils::getSystemDrives() {
     std::vector<SystemDriveInfo> drives;
+    std::array<bool, 26> seenLetters{};
     DWORD driveMask = GetLogicalDrives();
     for (char letter = 'A'; letter <= 'Z'; ++letter) {
         if (!(driveMask & (1u << (letter - 'A')))) continue;
+        seenLetters[static_cast<size_t>(letter - 'A')] = true;
 
         SystemDriveInfo info;
         info.letter = letter;
@@ -299,24 +457,49 @@ std::vector<WinUtils::SystemDriveInfo> WinUtils::getSystemDrives() {
             default:              info.typeStr = L"unknown"; break;
         }
 
-        wchar_t volumeName[MAX_PATH + 1] = {};
-        wchar_t fileSystemName[MAX_PATH + 1] = {};
-        DWORD serialNumber = 0, maxComponentLen = 0, flags = 0;
-        if (GetVolumeInformationW(info.path.c_str(), volumeName, MAX_PATH + 1,
-                                 &serialNumber, &maxComponentLen, &flags,
-                                 fileSystemName, MAX_PATH + 1)) {
-            info.volumeLabel = volumeName;
-            info.fileSystem = fileSystemName;
-        }
+        if (driveType == DRIVE_REMOTE) {
+            populateNetworkDriveInfo(info);
+        } else {
+            wchar_t volumeName[MAX_PATH + 1] = {};
+            wchar_t fileSystemName[MAX_PATH + 1] = {};
+            DWORD serialNumber = 0, maxComponentLen = 0, flags = 0;
+            if (GetVolumeInformationW(info.path.c_str(), volumeName, MAX_PATH + 1,
+                                     &serialNumber, &maxComponentLen, &flags,
+                                     fileSystemName, MAX_PATH + 1)) {
+                info.volumeLabel = volumeName;
+                info.fileSystem = fileSystemName;
+            }
 
-        ULARGE_INTEGER freeBytesAvailable, totalNumberOfBytes, totalNumberOfFreeBytes;
-        if (GetDiskFreeSpaceExW(info.path.c_str(), &freeBytesAvailable, &totalNumberOfBytes, &totalNumberOfFreeBytes)) {
-            info.totalBytes = totalNumberOfBytes.QuadPart;
-            info.freeBytes = totalNumberOfFreeBytes.QuadPart;
+            ULARGE_INTEGER freeBytesAvailable, totalNumberOfBytes, totalNumberOfFreeBytes;
+            if (GetDiskFreeSpaceExW(info.path.c_str(), &freeBytesAvailable, &totalNumberOfBytes, &totalNumberOfFreeBytes)) {
+                info.totalBytes = totalNumberOfBytes.QuadPart;
+                info.freeBytes = totalNumberOfFreeBytes.QuadPart;
+            }
         }
 
         drives.push_back(std::move(info));
     }
+
+    // 兜底补齐 HKCU\Network 中已持久化记住但未出现在 GetLogicalDrives() 中的离线映射网络盘
+    for (char letter = 'A'; letter <= 'Z'; ++letter) {
+        if (seenLetters[static_cast<size_t>(letter - 'A')]) continue;
+        std::wstring remoteUnc = readRememberedNetworkDriveRemotePath(letter);
+        if (remoteUnc.empty()) continue;
+
+        SystemDriveInfo info;
+        info.letter = letter;
+        info.path = std::wstring{static_cast<wchar_t>(letter), L':', L'\\'};
+        info.typeStr = L"remote";
+        info.isNetworkDrive = true;
+        info.remoteUnc = remoteUnc;
+        info.volumeLabel = deriveUncFallbackLabel(remoteUnc);
+        info.online = false;
+        drives.push_back(std::move(info));
+    }
+
+    std::sort(drives.begin(), drives.end(), [](const SystemDriveInfo& a, const SystemDriveInfo& b) {
+        return a.letter < b.letter;
+    });
     return drives;
 }
 

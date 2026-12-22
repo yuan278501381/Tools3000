@@ -40,6 +40,8 @@ inline bool isHoverExpandableToolbarButton(const ToolbarButton& btn, const Captu
         case ToolbarCommand::CycleBeautyBg:
         case ToolbarCommand::CycleBeautyPadding:
         case ToolbarCommand::CycleBeautyRadius:
+        case ToolbarCommand::CycleBeautyTornEdges:
+        case ToolbarCommand::CycleBeautyMinimalStyle:
         case ToolbarCommand::CycleStrokeWidth:
         case ToolbarCommand::CycleElementCornerRadius:
         case ToolbarCommand::SideToggleCornerRadius:
@@ -129,6 +131,10 @@ inline bool isHoverMenuCurrentlyOpenForButton(const CaptureState& state, const T
             return state.dropdownMenu.type == DropdownType::BeautyShellPadding;
         case ToolbarCommand::CycleBeautyRadius:
             return state.dropdownMenu.type == DropdownType::BeautyShellRadius;
+        case ToolbarCommand::CycleBeautyTornEdges:
+            return state.dropdownMenu.type == DropdownType::BeautyShellTornEdges;
+        case ToolbarCommand::CycleBeautyMinimalStyle:
+            return state.dropdownMenu.type == DropdownType::BeautyShellMinimalStyle;
         case ToolbarCommand::CycleStrokeWidth:
             return state.sliderPopup.type == SliderPopupType::StrokeWidth ||
                    state.sliderPopup.type == SliderPopupType::TextFontSize ||

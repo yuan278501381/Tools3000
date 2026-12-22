@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Viet tap lenh Lua cuc bo tin cay (khong gian ten chinh t3k.*, vd. t3k.toast(...); tuong thich easy.* / tools3000.*)",
       "placeholder": "-- Vi du Lua cho goc nong (tuong thich easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Đang sửa:",
+    "stageSelectedLegend": "Đang chọn",
+    "stageConfiguredLegend": "Đã cấu hình",
+    "stageSharedSeamLegend": "Tránh mép ghép",
+    "stageSharedAllMonitors": "Dùng chung (mọi màn hình)",
+    "stageUnboundClickTip": "Chưa gán · nhấp để cấu hình",
+    "stageSharedSeamBypassed": "Tại mép ghép màn hình (đã bỏ qua)"
   },
   "gestureEditor": {
     "titleEdit": "Sửa cử chỉ",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Quản lý cột và thứ tự…",
       "autoFitAllMenu": "Tự căn tất cả các cột",
       "resetDefaultColsMenu": "Khôi phục 7 cột và thứ tự mặc định"
-    }
+    },
+    "nasDriveBadge": "Ổ đĩa mạng",
+    "nasOnlineBadge": "Trực tuyến",
+    "nasOfflineBadge": "Ngoại tuyến",
+    "nasSyncNow": "Đồng bộ ngay",
+    "nasEnableIndex": "Bật chỉ mục",
+    "nasCardTitle": "Đường dẫn mạng (UNC / NAS) & Thư mục tùy chỉnh",
+    "nasCardDesc": "Hỗ trợ chia sẻ Synology / QNAP / fnOS / Samba (\\\\server\\share), ổ đĩa mạng và thư mục tùy chỉnh theo thời gian thực",
+    "nasSyncAllNow": "Đồng bộ tất cả",
+    "nasAddIndex": "Thêm chỉ mục",
+    "nasStatusWatching": "Đang theo dõi",
+    "nasStatusScanning": "Đang quét...",
+    "nasStatusLoadingCache": "Đang nạp bộ nhớ đệm...",
+    "nasStatusOfflineCached": "Ngoại tuyến · Có bộ nhớ đệm",
+    "nasStatusOfflineWaiting": "Ngoại tuyến · Đang chờ",
+    "nasNotSyncedYet": "Chưa đồng bộ",
+    "nasScheduleManual": "Chỉ thủ công",
+    "nasSchedule1h": "Mỗi 1 giờ",
+    "nasSchedule6h": "Mỗi 6 giờ",
+    "nasSchedule24h": "Mỗi 24 giờ",
+    "nasScheduleCustomMins": "Mỗi {{mins}} phút",
+    "nasFooterNote": "Quét an toàn trong phiên người dùng với bộ nhớ đệm ngoại tuyến; mất mạng không xóa chỉ mục và tự động khôi phục khi kết nối lại.",
+    "nasEmptyHint": "Chưa thêm đường dẫn mạng hoặc thư mục tùy chỉnh nào. Chọn ổ đĩa mạng ở trên, nhập \\\\NAS\\Share hoặc duyệt để thêm.",
+    "nasInputPlaceholder": "Nhập đường dẫn UNC (vd. \\\\192.168.1.10\\Media) hoặc thư mục tùy chỉnh...",
+    "nasScanningCount": "Đang quét · {{count}} mục",
+    "nasWatchingCount": "Đang theo dõi · {{count}} mục",
+    "nasOfflineCachedCount": "Ngoại tuyến · Đệm ({{count}})",
+    "nasSyncedAt": "Đã đồng bộ {{time}}",
+    "nasRemoveFolderTooltip": "Xóa thư mục chỉ mục"
   },
   "searchPage": {
     "tabSettings": "Cài đặt & Phím tắt",

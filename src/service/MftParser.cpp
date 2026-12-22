@@ -231,6 +231,10 @@ void setMftParserSnapshotUsnJournalId(const MftParser* parser, uint64_t journalI
     setParserSnapshotJournalId(parser, journalId);
 }
 
+void resetMftParserUsnJournalId(const MftParser* parser) noexcept {
+    resetParserJournalIdState(parser);
+}
+
 bool parseUsnRecord(const BYTE* pBytes, DWORD remainingBytes, ParsedUsnRecord& out) noexcept {
     if (!pBytes || remainingBytes < sizeof(USN_RECORD_COMMON_HEADER)) {
         return false;
@@ -509,6 +513,10 @@ bool MftParser::queryFrnDiskMetadata(
     uint64_t& outCreationTime,
     uint64_t& outLastWriteTime
 ) const noexcept {
+    // 外部网络盘 / UNC / 自定义目录卷在扫描阶段已取齐元数据，严禁服务侧同步磁盘/网络探测
+    if (m_IsExternalFolderVolume) {
+        return false;
+    }
     if (!m_IsFallbackDirectoryWalk && frn != 0 && !m_VolumeRemoved.load(std::memory_order_acquire)) {
         HANDLE hFile = INVALID_HANDLE_VALUE;
         {
@@ -1195,7 +1203,8 @@ void MftParser::BackgroundHydrateLoop() {
 }
 
 void MftParser::StartListening() {
-    if (m_IsFallbackDirectoryWalk ||
+    if (m_IsExternalFolderVolume ||
+        m_IsFallbackDirectoryWalk ||
         m_VolumeRemoved.load(std::memory_order_acquire) ||
         m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE) {
         return;
@@ -1279,6 +1288,7 @@ HANDLE MftParser::getVolumeHandle() const noexcept {
 }
 
 bool MftParser::reopenVolumeHandleAndResume() {
+    if (m_IsExternalFolderVolume) return false;
     StopListening();
     if (m_DriveLetter == 0 && m_DevicePath.empty()) return false;
     m_VolumeRemoved.store(false, std::memory_order_release);
@@ -1502,129 +1512,8 @@ bool MftParser::QueryUsnJournal() {
     return true;
 }
 
-void MftParser::EnumerateFilesViaDirectoryWalk(char driveLetter) {
-    // 介质分流：仅机械盘进入后台 I/O 并周期性让步，SSD 目录遍历全速不降级
-    const bool rotational = m_IsRotationalDisk;
-    ScopedBackgroundIoPriority bgIoGuard(rotational);
-    constexpr uint32_t kHddDirYieldEvery = 64u;
-    uint32_t dirsSinceYield = 0;
-    ScopedScanPhaseGuard phaseGuard(m_ScanPhase, ScanPhase::Scanning);
-    m_ScanStartTickMs.store(GetTickCount64(), std::memory_order_release);
-    m_ScannedRecords.store(0, std::memory_order_release);
-    m_EstimatedRecords.store(0, std::memory_order_release);
-    spdlog::info("Starting high-speed directory walk enumeration for volume {} ...", m_VolumeKey);
-    std::wstring rootPath = !m_RootPath.empty()
-        ? m_RootPath
-        : std::wstring{static_cast<wchar_t>(driveLetter), L':', L'\\'};
-
-    uint64_t nextId = 1;
-    {
-        std::unique_lock lock(m_MapMutex);
-        m_Store.reserve(65536);
-    }
-    std::vector<std::pair<std::wstring, uint64_t>> dirsToScan;
-    dirsToScan.reserve(8192);
-    dirsToScan.push_back({rootPath, 0});
-
-    int count = 0;
-    std::vector<FileRecordInit> batch;
-    batch.reserve(2048);
-
-    auto flushBatch = [&]() {
-        if (batch.empty()) return;
-        std::unique_lock lock(m_MapMutex);
-        for (const auto& item : batch) {
-            m_Store.upsert(item, /*metadataHydrated=*/true);
-        }
-        m_FileCount.store(m_Store.size(), std::memory_order_release);
-        m_ScannedRecords.store(static_cast<uint64_t>(count), std::memory_order_release);
-        batch.clear();
-        m_IndexGeneration.fetch_add(1, std::memory_order_release);
-    };
-
-    while (!dirsToScan.empty() && !m_StopRequested.load(std::memory_order_acquire)) {
-        if (rotational && ++dirsSinceYield >= kHddDirYieldEvery) {
-            dirsSinceYield = 0;
-            Sleep(1);
-        }
-        auto [currentDir, parentId] = std::move(dirsToScan.back());
-        dirsToScan.pop_back();
-
-        std::wstring searchPattern = currentDir;
-        if (searchPattern.back() != L'\\') searchPattern += L'\\';
-        searchPattern += L'*';
-
-        WIN32_FIND_DATAW findData;
-        HANDLE hFind = FindFirstFileExW(
-            searchPattern.c_str(),
-            FindExInfoBasic,
-            &findData,
-            FindExSearchNameMatch,
-            nullptr,
-            FIND_FIRST_EX_LARGE_FETCH
-        );
-
-        if (hFind == INVALID_HANDLE_VALUE) continue;
-
-        do {
-            if (m_StopRequested.load(std::memory_order_acquire)) break;
-            if (findData.cFileName[0] == L'.' && 
-                (findData.cFileName[1] == L'\0' || (findData.cFileName[1] == L'.' && findData.cFileName[2] == L'\0'))) {
-                continue;
-            }
-
-            // 跳过 NTFS 重解析点/符号链接，防止目录循环与死锁
-            if (findData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-                continue;
-            }
-
-            const bool isDir = (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            const uint64_t fileId = nextId++;
-
-            FileRecordInit record;
-            record.fileReferenceNumber = fileId;
-            record.parentFileReferenceNumber = parentId;
-            record.isDirectory = isDir;
-            record.fileAttributes = findData.dwFileAttributes;
-            record.fileSize = isDir ? 0 : ((static_cast<uint64_t>(findData.nFileSizeHigh) << 32) | findData.nFileSizeLow);
-            record.creationTime = (static_cast<uint64_t>(findData.ftCreationTime.dwHighDateTime) << 32) | findData.ftCreationTime.dwLowDateTime;
-            record.lastWriteTime = (static_cast<uint64_t>(findData.ftLastWriteTime.dwHighDateTime) << 32) | findData.ftLastWriteTime.dwLowDateTime;
-            record.fileName = findData.cFileName;
-
-            if (isDir) {
-                std::wstring subDir = currentDir;
-                if (subDir.back() != L'\\') subDir += L'\\';
-                subDir += findData.cFileName;
-                dirsToScan.push_back({std::move(subDir), fileId});
-            }
-
-            batch.push_back(std::move(record));
-            count++;
-
-            if (batch.size() >= 2048) {
-                flushBatch();
-            }
-        } while (FindNextFileW(hFind, &findData));
-
-        FindClose(hFind);
-    }
-
-    flushBatch();
-    if (m_StopRequested.load(std::memory_order_acquire)) {
-        spdlog::info("Directory walk enumeration cancelled on volume {}", m_VolumeKey);
-        return;
-    }
-    m_ScanPhase.store(static_cast<uint8_t>(ScanPhase::BuildingHierarchy), std::memory_order_release);
-    {
-        std::unique_lock lock(m_MapMutex);
-        m_Store.recomputeHierarchyMetadata();
-        m_Store.releaseBuildScratch();
-        m_Store.shrinkExcessCapacity();
-    }
-    spdlog::info("Directory walk enumeration completed. Indexed {} files on volume {}", count, m_VolumeKey);
-}
-
 void MftParser::EnumerateFiles() {
+    if (m_IsExternalFolderVolume) return;
     auto isAborted = [this]() noexcept -> bool {
         return m_StopRequested.load(std::memory_order_acquire) ||
                m_VolumeRemoved.load(std::memory_order_acquire);
@@ -1973,6 +1862,9 @@ uint64_t MftParser::getCurrentUsn() const {
 }
 
 uint32_t MftParser::getVolumeSerialNumber() const {
+    if (m_IsExternalFolderVolume) {
+        return 0;
+    }
     const std::wstring queryRoot = !m_VolumeGuid.empty()
         ? m_VolumeGuid
         : (!m_RootPath.empty() ? m_RootPath : std::wstring{static_cast<wchar_t>(m_DriveLetter), L':', L'\\'});
@@ -2181,7 +2073,8 @@ uint64_t MftParser::getPrivateIndexBytes() const {
 }
 
 bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
-    if (m_VolumeRemoved.load(std::memory_order_acquire) ||
+    if (m_IsExternalFolderVolume ||
+        m_VolumeRemoved.load(std::memory_order_acquire) ||
         m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE ||
         m_IsFallbackDirectoryWalk) {
         return false;

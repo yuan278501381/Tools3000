@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "信頼済みローカル Lua 自動化スクリプト（標準名前空間 t3k.*、例: t3k.toast(...)；旧 easy.* / tools3000.* 互換）",
       "placeholder": "-- ホットコーナー Lua スクリプト例（旧 easy.* / tools3000.* 互換）\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "編集中：",
+    "stageSelectedLegend": "選択中",
+    "stageConfiguredLegend": "設定済み",
+    "stageSharedSeamLegend": "境界回避",
+    "stageSharedAllMonitors": "全モニター共通",
+    "stageUnboundClickTip": "未設定・クリックで設定",
+    "stageSharedSeamBypassed": "マルチモニター境界のため回避中"
   },
   "gestureEditor": {
     "titleEdit": "ジェスチャーを編集",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "テーブルの列と順序を管理…",
       "autoFitAllMenu": "すべての列幅を自動調整",
       "resetDefaultColsMenu": "デフォルトの 7 列と順序に戻す"
-    }
+    },
+    "nasDriveBadge": "ネットワークドライブ",
+    "nasOnlineBadge": "オンライン",
+    "nasOfflineBadge": "オフライン",
+    "nasSyncNow": "今すぐ同期",
+    "nasEnableIndex": "インデックス有効化",
+    "nasCardTitle": "ネットワークパス (UNC / NAS) とカスタムフォルダ索引",
+    "nasCardDesc": "Synology / QNAP / fnOS / Samba 共有 (\\\\server\\share)、ネットワークドライブ、任意フォルダをリアルタイム監視",
+    "nasSyncAllNow": "すべて今すぐ同期",
+    "nasAddIndex": "索引を追加",
+    "nasStatusWatching": "リアルタイム監視中",
+    "nasStatusScanning": "スキャン中...",
+    "nasStatusLoadingCache": "キャッシュ読込中...",
+    "nasStatusOfflineCached": "オフライン・キャッシュ利用可",
+    "nasStatusOfflineWaiting": "オフライン・再接続待ち",
+    "nasNotSyncedYet": "未同期",
+    "nasScheduleManual": "手動のみ",
+    "nasSchedule1h": "1時間ごと",
+    "nasSchedule6h": "6時間ごと",
+    "nasSchedule24h": "24時間ごと",
+    "nasScheduleCustomMins": "{{mins}}分ごと",
+    "nasFooterNote": "現在のユーザー資格情報で安全にスキャンしてオフラインキャッシュします。切断時も索引を消去せず、再接続時に自動再開します。",
+    "nasEmptyHint": "ネットワークパスやカスタムフォルダはまだありません。上のネットワークドライブを選択するか、\\\\NAS\\Share を入力・参照して追加してください。",
+    "nasInputPlaceholder": "UNC パス（例：\\\\192.168.1.10\\Media）またはフォルダパスを入力...",
+    "nasScanningCount": "スキャン中・{{count}} 件",
+    "nasWatchingCount": "監視中・{{count}} 件",
+    "nasOfflineCachedCount": "オフライン・キャッシュ ({{count}} 件)",
+    "nasSyncedAt": "最終同期 {{time}}",
+    "nasRemoveFolderTooltip": "索引フォルダを削除"
   },
   "searchPage": {
     "tabSettings": "基本設定・ホットキー",

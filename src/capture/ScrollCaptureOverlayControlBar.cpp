@@ -918,6 +918,9 @@ void ScrollCaptureOverlay::executeControlAction(ControlButtonId id) {
             if (ScrollCapture::instance().mode() == ScrollMode::FreePan) break;
             closePopover();
             ScrollCapture::instance().toggleAutoScroll();
+            if (ScrollCapture::instance().isAutoScrolling()) {
+                m_dockAutoFollowBottom = true;
+            }
             syncPauseHotkeyWithRuntimeState();
             renderControlBar(true);
             m_dockDirty = true;

@@ -32,15 +32,23 @@ namespace tools3000::capture {
 // the viewport, so moving back over a previously seen area never appends it.
 class ScrollPanCanvas {
 public:
-    enum class Result { Updated, Unchanged, Lost, Limit };
+    enum class Result { Updated, Unchanged, Lost, Limit, Relocated };
 
     const cv::Mat& image() const { return canvas_; }
+    const cv::Mat& coverageMask() const noexcept { return coreValidMask_; }
     cv::Point currentPosition() const noexcept { return position_; }
+    cv::Rect lastViewRect() const noexcept { return lastViewRect_; }
+    cv::Size frameSize() const noexcept { return frameSize_; }
 
     int stickyLeftCols() const noexcept { return stickyLeft_; }
     int stickyRightCols() const noexcept { return stickyRight_; }
     int stickyTopRows() const noexcept { return stickyTop_; }
     int stickyBottomRows() const noexcept { return stickyBottom_; }
+
+    bool lastAddModifiedCanvas() const noexcept { return lastAddModifiedCanvas_; }
+    bool lastAddRelocatedOnly() const noexcept { return lastAddRelocatedOnly_; }
+    bool lastAddExtendedEdge() const noexcept { return lastAddExtendedEdge_; }
+    std::size_t lastAddNewPixels() const noexcept { return lastAddNewPixels_; }
 
     bool canUndo() const noexcept { return !undoStack_.empty(); }
     size_t undoDepth() const noexcept { return undoStack_.size(); }
@@ -65,9 +73,18 @@ public:
         bottomStrip_ = std::move(snap.bottomStrip);
         leftStrip_ = std::move(snap.leftStrip);
         rightStrip_ = std::move(snap.rightStrip);
+        topStripMask_ = std::move(snap.topStripMask);
+        bottomStripMask_ = std::move(snap.bottomStripMask);
+        leftStripMask_ = std::move(snap.leftStripMask);
+        rightStripMask_ = std::move(snap.rightStripMask);
 
         corePosition_ = snap.corePosition;
         position_ = snap.position;
+        lastViewRect_ = snap.lastViewRect;
+        lastAddModifiedCanvas_ = true;
+        lastAddRelocatedOnly_ = false;
+        lastAddExtendedEdge_ = false;
+        lastAddNewPixels_ = 0;
 
         stickyLeft_ = snap.stickyLeft;
         stickyRight_ = snap.stickyRight;
@@ -98,7 +115,13 @@ public:
     }
 
     Result add(const cv::Mat& frame, bool horizontal, size_t budget,
-               std::recursive_mutex* publishedImageMutex = nullptr) {
+               std::recursive_mutex* publishedImageMutex = nullptr,
+               bool reportRelocated = false) {
+        lastAddModifiedCanvas_ = false;
+        lastAddRelocatedOnly_ = false;
+        lastAddExtendedEdge_ = false;
+        lastAddNewPixels_ = 0;
+
         if (frame.empty() || frame.type() != CV_8UC3 ||
             (!previous_.empty() && frame.size() != previous_.size())) {
             return Result::Lost;
@@ -115,6 +138,9 @@ public:
             coreValidMask_ = cv::Mat(frame.size(), CV_8UC1, cv::Scalar(255));
             corePosition_ = {};
             position_ = {};
+            lastViewRect_ = cv::Rect(cv::Point{}, frame.size());
+            lastAddModifiedCanvas_ = true;
+            lastAddNewPixels_ = frame.total();
             cv::Mat published = coreCanvas_.clone();
             {
                 std::unique_lock<std::recursive_mutex> guard;
@@ -150,7 +176,7 @@ public:
             newCoreOrigin = corePosition_ + *shift;
             matchedConsecutive = true;
         } else {
-            // 失配自愈：偶发滑快离开上一帧重叠区时，在已拼动态核心画布的局部邻域重锚
+            // 失配自愈：局部邻域 + 0.25x 多尺度全局重定位 + 1:1 精细化校准
             auto reanchored = tryReanchorOnCanvas(frame, horizontal);
             if (!reanchored) return Result::Lost;
             if (*reanchored == corePosition_) return Result::Unchanged;
@@ -223,13 +249,41 @@ public:
             targetT + projectedCoreBounds.height + targetB);
         if (!fits(projectedOutSize, budget)) return Result::Limit;
 
-        // 3.5 落盘增量变更前的有界撤回快照（仅在预算通过后记录，确保 Unchanged/Lost/Limit 零污染）
+        // 3.2 First-Write-Wins 纯画布内回看快速路径：
+        // 若不触发四边扩容、不触发新静态边拆分、且目标视口在 coreValidMask_ 中已 100% 覆盖，
+        // 则绝不污染已采干净像素、不产生冗余撤销点，仅实时更新视口游标与雷达坐标！
+        const bool marginWillSplit = (addL > 0 || addR > 0 || addT > 0 || addB > 0);
+        const bool coreWillExpand = (projectedCoreBounds.size() != projectedCoreCanvasSize);
+        if (!marginWillSplit && !coreWillExpand) {
+            const cv::Rect checkDst(newCoreOrigin, projectedCoreFrameSize);
+            if (checkDst.x >= 0 && checkDst.y >= 0 &&
+                checkDst.x + checkDst.width <= coreValidMask_.cols &&
+                checkDst.y + checkDst.height <= coreValidMask_.rows) {
+                const int coveredCount = cv::countNonZero(coreValidMask_(checkDst));
+                if (coveredCount == checkDst.area()) {
+                    if (lockXNow) xMarginLocked_ = true;
+                    if (lockYNow) yMarginLocked_ = true;
+                    corePosition_ = newCoreOrigin;
+                    position_ = corePosition_;
+                    lastViewRect_ = cv::Rect(corePosition_, frameSize_);
+                    latestFrame_ = frame.clone();
+                    previous_ = latestFrame_;
+                    lastAddModifiedCanvas_ = false;
+                    lastAddRelocatedOnly_ = true;
+                    lastAddExtendedEdge_ = false;
+                    lastAddNewPixels_ = 0;
+                    return reportRelocated ? Result::Relocated : Result::Updated;
+                }
+            }
+        }
+
+        // 3.5 落盘增量变更前的有界撤回快照（仅在确认产生新像素/扩容且预算通过后记录）
         pushUndoSnapshot();
 
         // 4. 若本帧首次发现新静态边，执行无损回溯拆分
         if (lockXNow) xMarginLocked_ = true;
         if (lockYNow) yMarginLocked_ = true;
-        if (addL > 0 || addR > 0 || addT > 0 || addB > 0) {
+        if (marginWillSplit) {
             applyRetroactiveSplit(targetL, targetR, targetT, targetB);
         }
 
@@ -238,24 +292,32 @@ public:
             updateOrthoStripMotionModes(previous_, frame, *shift);
         }
 
-        // 6. 扩展动态核心画布及激活的边缘条带，仅写入当前帧的动态核心子图
+        // 6. 四边双向自由扩展动态核心画布与覆盖掩膜，以 First-Write-Wins + 5px 交界窄带平滑羽化贴入新像素
         const cv::Rect coreRect = frameCoreRect();
         const cv::Rect coreBounds = cv::Rect({}, coreCanvas_.size()) | cv::Rect(newCoreOrigin, coreRect.size());
         const cv::Point shiftOffset = -coreBounds.tl();
-        if (coreBounds.size() != coreCanvas_.size()) {
+        const bool expandedNegativeEdge = (shiftOffset.x > 0 || shiftOffset.y > 0);
+        const bool canvasExpanded = (coreBounds.size() != coreCanvas_.size());
+        if (canvasExpanded) {
             expandCoreAndStrips(coreBounds.size(), shiftOffset, frame.type());
         }
         corePosition_ = newCoreOrigin + shiftOffset;
         position_ = corePosition_;
+        lastViewRect_ = cv::Rect(corePosition_, frameSize_);
 
         const cv::Rect dstCoreRect(corePosition_, coreRect.size());
-        frame(coreRect).copyTo(coreCanvas_(dstCoreRect));
-        coreValidMask_(dstCoreRect).setTo(255);
+        const std::size_t newlyCovered = compositeCoreFirstWriteWins(
+            coreCanvas_(dstCoreRect), coreValidMask_(dstCoreRect), frame(coreRect));
         latestFrame_ = frame.clone();
         previous_ = latestFrame_;
 
-        // 同步更新激活的边缘条带（支持 2D Excel 冻结表头随横滚延伸、冻结行号列随纵滚延伸）
+        // 同步更新激活的边缘条带（支持 2D Excel 冻结表头随横滚延伸、冻结行号列随纵滚延伸，同步 First-Write-Wins）
         updateEdgeStripsWithFrame(frame, corePosition_);
+
+        lastAddModifiedCanvas_ = (newlyCovered > 0 || canvasExpanded || marginWillSplit);
+        lastAddRelocatedOnly_ = !lastAddModifiedCanvas_;
+        lastAddExtendedEdge_ = expandedNegativeEdge;
+        lastAddNewPixels_ = newlyCovered;
 
         // 7. 在锁外合成最终对外发布画布，锁内仅执行微秒级句柄交换（绝不阻塞 UI 放大镜）
         if (!hasStickyMargins()) {
@@ -265,9 +327,11 @@ public:
                 if (publishedImageMutex) guard = std::unique_lock(*publishedImageMutex);
                 canvas_ = std::move(published);
             } else {
+                // 仅拷贝已完成 First-Write-Wins 保护的 coreCanvas_ 切片，绝不用裸 frame 覆盖旧像素
+                cv::Mat protectedPatch = coreCanvas_(dstCoreRect).clone();
                 std::unique_lock<std::recursive_mutex> guard;
                 if (publishedImageMutex) guard = std::unique_lock(*publishedImageMutex);
-                frame.copyTo(canvas_(dstCoreRect));
+                protectedPatch.copyTo(canvas_(dstCoreRect));
             }
         } else {
             cv::Mat composed = composePublishedCanvas();
@@ -324,6 +388,80 @@ private:
     static constexpr int kOrthoStripFgDistMinL1 = 36;          // 正交条带前景文字/边框偏离底色门槛
     static constexpr double kOrthoStripChangedRatioMax = 0.015; // 正交条带整体变化像素上限
     static constexpr double kOrthoStripFgChangedRatioMax = 0.20; // 正交条带前景像素变化占比上限（防稀疏文字被底色稀释）
+    static constexpr int kPanSeamFeatherPx = 5;                  // First-Write-Wins 新旧交界平滑羽化窄带宽度 (4~6px)
+    static constexpr int kPanSeamFeatherMaxL1 = 36;              // 交界羽化最大容许 3 通道 L1 差（防脏像素/悬停弹窗污染）
+    static constexpr double kGlobalReanchorBaseScale = 0.25;     // 多尺度全局重定位基准降采样尺度 (0.25x)
+    static constexpr double kGlobalReanchorMinPeak = 0.72;       // 全局重定位最低模板相关峰值
+    static constexpr double kGlobalReanchorUniqueMargin = 0.045; // 全局重定位主峰相对次峰的最小唯一性裕度
+    static constexpr double kGlobalReanchorStrongPeak = 0.90;    // 极高相关度放行阈值
+    static constexpr double kGlobalReanchorMinFillRatio = 0.65;  // 重定位候选区域最低有效覆盖掩膜占比
+
+    // First-Write-Wins 核心合成：
+    //   1. 仅写入 dstMask == 0 的未覆盖像素，已有干净像素绝不被回头路悬停/光标/弹窗脏帧覆盖；
+    //   2. 仅在已覆盖区紧邻新区域的 kPanSeamFeatherPx (5px) 交界窄带上，当新旧像素色差 <= kPanSeamFeatherMaxL1 时
+    //      做柔和线性羽化（纯合成零噪点场景保持 0 误差，真实桌面平滑消除 ClearType 微亮差接缝）。
+    static std::size_t compositeCoreFirstWriteWins(cv::Mat dstPatch, cv::Mat dstMask, const cv::Mat& srcPatch) {
+        if (dstPatch.empty() || dstMask.empty() || srcPatch.empty() ||
+            dstPatch.size() != srcPatch.size() || dstMask.size() != srcPatch.size()) {
+            return 0u;
+        }
+        const int coveredBefore = cv::countNonZero(dstMask);
+        const int totalPx = dstMask.rows * dstMask.cols;
+        const int newPx = totalPx - coveredBefore;
+        if (newPx <= 0) {
+            return 0u;
+        }
+
+        // 若目标区域存在既有覆盖区，先在已覆盖区距新边界 1..kPanSeamFeatherPx 窄带上做防污染微羽化
+        if (coveredBefore > 0 && dstPatch.type() == CV_8UC3 && srcPatch.type() == CV_8UC3) {
+            cv::Mat distToNew;
+            cv::distanceTransform(dstMask, distToNew, cv::DIST_L2, 3);
+            const float featherSpan = static_cast<float>(kPanSeamFeatherPx);
+            const float featherDen = featherSpan + 1.0f;
+            for (int y = 0; y < dstPatch.rows; ++y) {
+                const float* dRow = distToNew.ptr<float>(y);
+                uchar* dstRow = dstPatch.ptr<uchar>(y);
+                const uchar* srcRow = srcPatch.ptr<uchar>(y);
+                for (int x = 0; x < dstPatch.cols; ++x) {
+                    const float dist = dRow[x];
+                    if (dist <= 0.0f || dist > featherSpan) continue;
+                    const int idx = x * 3;
+                    const int l1 = pixelL1(dstRow + idx, srcRow + idx);
+                    if (l1 == 0 || l1 > kPanSeamFeatherMaxL1) continue;
+                    const float wNew = ((featherDen - dist) / featherDen) * 0.5f;
+                    const float wOld = 1.0f - wNew;
+                    dstRow[idx]     = static_cast<uchar>(std::lround(dstRow[idx] * wOld + srcRow[idx] * wNew));
+                    dstRow[idx + 1] = static_cast<uchar>(std::lround(dstRow[idx + 1] * wOld + srcRow[idx + 1] * wNew));
+                    dstRow[idx + 2] = static_cast<uchar>(std::lround(dstRow[idx + 2] * wOld + srcRow[idx + 2] * wNew));
+                }
+            }
+        }
+
+        // 严格 First-Write-Wins：仅将新帧像素拷贝至未覆盖区域 (dstMask == 0)
+        if (coveredBefore == 0) {
+            srcPatch.copyTo(dstPatch);
+        } else {
+            cv::Mat uncoveredMask;
+            cv::compare(dstMask, 0, uncoveredMask, cv::CMP_EQ);
+            srcPatch.copyTo(dstPatch, uncoveredMask);
+        }
+        dstMask.setTo(255);
+        return static_cast<std::size_t>(newPx);
+    }
+
+    static void copyStripFirstWriteWins(cv::Mat dstStrip, cv::Mat dstStripMask, const cv::Mat& srcStrip) {
+        if (dstStrip.empty() || srcStrip.empty() || dstStrip.size() != srcStrip.size()) return;
+        if (dstStripMask.empty() || dstStripMask.size() != dstStrip.size()) {
+            srcStrip.copyTo(dstStrip);
+            return;
+        }
+        cv::Mat uncovered;
+        cv::compare(dstStripMask, 0, uncovered, cv::CMP_EQ);
+        if (cv::countNonZero(uncovered) > 0) {
+            srcStrip.copyTo(dstStrip, uncovered);
+            dstStripMask.setTo(255);
+        }
+    }
 
     bool hasStickyMargins() const noexcept {
         return stickyLeft_ > 0 || stickyRight_ > 0 || stickyTop_ > 0 || stickyBottom_ > 0;
@@ -801,6 +939,7 @@ private:
                 } else {
                     leftStrip_ = coreCanvas_(cv::Rect(0, 0, addL, coreCanvas_.rows)).clone();
                 }
+                leftStripMask_ = cv::Mat(leftStrip_.size(), CV_8UC1, cv::Scalar(255));
             }
             if (addR > 0) {
                 if (alreadyExpandedY && !previous_.empty()) {
@@ -816,12 +955,19 @@ private:
                 } else {
                     rightStrip_ = coreCanvas_(cv::Rect(coreCanvas_.cols - addR, 0, addR, coreCanvas_.rows)).clone();
                 }
+                rightStripMask_ = cv::Mat(rightStrip_.size(), CV_8UC1, cv::Scalar(255));
             }
             if (!topStrip_.empty()) {
                 topStrip_ = topStrip_(cv::Rect(addL, 0, newCoreW, topStrip_.rows)).clone();
+                if (!topStripMask_.empty()) {
+                    topStripMask_ = topStripMask_(cv::Rect(addL, 0, newCoreW, topStripMask_.rows)).clone();
+                }
             }
             if (!bottomStrip_.empty()) {
                 bottomStrip_ = bottomStrip_(cv::Rect(addL, 0, newCoreW, bottomStrip_.rows)).clone();
+                if (!bottomStripMask_.empty()) {
+                    bottomStripMask_ = bottomStripMask_(cv::Rect(addL, 0, newCoreW, bottomStripMask_.rows)).clone();
+                }
             }
             coreCanvas_ = coreCanvas_(cv::Rect(addL, 0, newCoreW, coreCanvas_.rows)).clone();
             coreValidMask_ = coreValidMask_(cv::Rect(addL, 0, newCoreW, coreValidMask_.rows)).clone();
@@ -844,6 +990,7 @@ private:
                 } else {
                     topStrip_ = coreCanvas_(cv::Rect(0, 0, coreCanvas_.cols, addT)).clone();
                 }
+                topStripMask_ = cv::Mat(topStrip_.size(), CV_8UC1, cv::Scalar(255));
             }
             if (addB > 0) {
                 if (alreadyExpandedX && !previous_.empty()) {
@@ -859,12 +1006,19 @@ private:
                 } else {
                     bottomStrip_ = coreCanvas_(cv::Rect(0, coreCanvas_.rows - addB, coreCanvas_.cols, addB)).clone();
                 }
+                bottomStripMask_ = cv::Mat(bottomStrip_.size(), CV_8UC1, cv::Scalar(255));
             }
             if (!leftStrip_.empty()) {
                 leftStrip_ = leftStrip_(cv::Rect(0, addT, leftStrip_.cols, newCoreH)).clone();
+                if (!leftStripMask_.empty()) {
+                    leftStripMask_ = leftStripMask_(cv::Rect(0, addT, leftStripMask_.cols, newCoreH)).clone();
+                }
             }
             if (!rightStrip_.empty()) {
                 rightStrip_ = rightStrip_(cv::Rect(0, addT, rightStrip_.cols, newCoreH)).clone();
+                if (!rightStripMask_.empty()) {
+                    rightStripMask_ = rightStripMask_(cv::Rect(0, addT, rightStripMask_.cols, newCoreH)).clone();
+                }
             }
             coreCanvas_ = coreCanvas_(cv::Rect(0, addT, coreCanvas_.cols, newCoreH)).clone();
             coreValidMask_ = coreValidMask_(cv::Rect(0, addT, coreValidMask_.cols, newCoreH)).clone();
@@ -917,40 +1071,72 @@ private:
             if (topStaticDuringX_) {
                 const cv::Rect seedRect(stickyLeft_, 0, currentCoreSize().width, stickyTop_);
                 topStrip_ = makeStaticAnchoredHorizontalStrip(firstFrame_(seedRect), newCoreCanvasSize.width);
+                topStripMask_ = cv::Mat(topStrip_.size(), CV_8UC1, cv::Scalar(255));
             } else {
                 cv::Mat exp(stickyTop_, newCoreCanvasSize.width, matType, cv::Scalar::all(255));
+                cv::Mat expMask(stickyTop_, newCoreCanvasSize.width, CV_8UC1, cv::Scalar(0));
                 topStrip_.copyTo(exp(cv::Rect(shiftOffset.x, 0, topStrip_.cols, stickyTop_)));
+                if (!topStripMask_.empty()) {
+                    topStripMask_.copyTo(expMask(cv::Rect(shiftOffset.x, 0, topStripMask_.cols, stickyTop_)));
+                } else {
+                    expMask(cv::Rect(shiftOffset.x, 0, topStrip_.cols, stickyTop_)).setTo(255);
+                }
                 topStrip_ = std::move(exp);
+                topStripMask_ = std::move(expMask);
             }
         }
         if (stickyBottom_ > 0 && !bottomStrip_.empty() && bottomStrip_.cols != newCoreCanvasSize.width) {
             if (bottomStaticDuringX_) {
                 const cv::Rect seedRect(stickyLeft_, frameSize_.height - stickyBottom_, currentCoreSize().width, stickyBottom_);
                 bottomStrip_ = makeStaticAnchoredHorizontalStrip(latestFrame_(seedRect), newCoreCanvasSize.width);
+                bottomStripMask_ = cv::Mat(bottomStrip_.size(), CV_8UC1, cv::Scalar(255));
             } else {
                 cv::Mat exp(stickyBottom_, newCoreCanvasSize.width, matType, cv::Scalar::all(255));
+                cv::Mat expMask(stickyBottom_, newCoreCanvasSize.width, CV_8UC1, cv::Scalar(0));
                 bottomStrip_.copyTo(exp(cv::Rect(shiftOffset.x, 0, bottomStrip_.cols, stickyBottom_)));
+                if (!bottomStripMask_.empty()) {
+                    bottomStripMask_.copyTo(expMask(cv::Rect(shiftOffset.x, 0, bottomStripMask_.cols, stickyBottom_)));
+                } else {
+                    expMask(cv::Rect(shiftOffset.x, 0, bottomStrip_.cols, stickyBottom_)).setTo(255);
+                }
                 bottomStrip_ = std::move(exp);
+                bottomStripMask_ = std::move(expMask);
             }
         }
         if (stickyLeft_ > 0 && !leftStrip_.empty() && leftStrip_.rows != newCoreCanvasSize.height) {
             if (leftStaticDuringY_) {
                 const cv::Rect seedRect(0, stickyTop_, stickyLeft_, currentCoreSize().height);
                 leftStrip_ = makeStaticAnchoredVerticalStrip(firstFrame_(seedRect), newCoreCanvasSize.height);
+                leftStripMask_ = cv::Mat(leftStrip_.size(), CV_8UC1, cv::Scalar(255));
             } else {
                 cv::Mat exp(newCoreCanvasSize.height, stickyLeft_, matType, cv::Scalar::all(255));
+                cv::Mat expMask(newCoreCanvasSize.height, stickyLeft_, CV_8UC1, cv::Scalar(0));
                 leftStrip_.copyTo(exp(cv::Rect(0, shiftOffset.y, stickyLeft_, leftStrip_.rows)));
+                if (!leftStripMask_.empty()) {
+                    leftStripMask_.copyTo(expMask(cv::Rect(0, shiftOffset.y, stickyLeft_, leftStripMask_.rows)));
+                } else {
+                    expMask(cv::Rect(0, shiftOffset.y, stickyLeft_, leftStrip_.rows)).setTo(255);
+                }
                 leftStrip_ = std::move(exp);
+                leftStripMask_ = std::move(expMask);
             }
         }
         if (stickyRight_ > 0 && !rightStrip_.empty() && rightStrip_.rows != newCoreCanvasSize.height) {
             if (rightStaticDuringY_) {
                 const cv::Rect seedRect(frameSize_.width - stickyRight_, stickyTop_, stickyRight_, currentCoreSize().height);
                 rightStrip_ = makeStaticAnchoredVerticalStrip(latestFrame_(seedRect), newCoreCanvasSize.height);
+                rightStripMask_ = cv::Mat(rightStrip_.size(), CV_8UC1, cv::Scalar(255));
             } else {
                 cv::Mat exp(newCoreCanvasSize.height, stickyRight_, matType, cv::Scalar::all(255));
+                cv::Mat expMask(newCoreCanvasSize.height, stickyRight_, CV_8UC1, cv::Scalar(0));
                 rightStrip_.copyTo(exp(cv::Rect(0, shiftOffset.y, stickyRight_, rightStrip_.rows)));
+                if (!rightStripMask_.empty()) {
+                    rightStripMask_.copyTo(expMask(cv::Rect(0, shiftOffset.y, stickyRight_, rightStripMask_.rows)));
+                } else {
+                    expMask(cv::Rect(0, shiftOffset.y, stickyRight_, rightStrip_.rows)).setTo(255);
+                }
                 rightStrip_ = std::move(exp);
+                rightStripMask_ = std::move(expMask);
             }
         }
     }
@@ -961,9 +1147,11 @@ private:
             if (coreCanvas_.rows == coreSz.height) {
                 // 未沿 Y 轴扩展时，左侧 Leading Chrome 恒定锚定为首帧原样
                 leftStrip_ = firstFrame_(cv::Rect(0, stickyTop_, stickyLeft_, coreSz.height)).clone();
+                leftStripMask_ = cv::Mat(leftStrip_.size(), CV_8UC1, cv::Scalar(255));
             } else if (!leftStaticDuringY_) {
-                frame(cv::Rect(0, stickyTop_, stickyLeft_, coreSz.height))
-                    .copyTo(leftStrip_(cv::Rect(0, corePos.y, stickyLeft_, coreSz.height)));
+                const cv::Rect dstR(0, corePos.y, stickyLeft_, coreSz.height);
+                copyStripFirstWriteWins(leftStrip_(dstR), leftStripMask_(dstR),
+                                        frame(cv::Rect(0, stickyTop_, stickyLeft_, coreSz.height)));
             }
         }
         if (stickyRight_ > 0) {
@@ -971,26 +1159,32 @@ private:
                 // 未沿 Y 轴扩展时，右侧 Trailing Chrome 恒定锚定为最新帧原样
                 rightStrip_ = latestFrame_(cv::Rect(frameSize_.width - stickyRight_, stickyTop_,
                                                     stickyRight_, coreSz.height)).clone();
+                rightStripMask_ = cv::Mat(rightStrip_.size(), CV_8UC1, cv::Scalar(255));
             } else if (!rightStaticDuringY_) {
-                frame(cv::Rect(frameSize_.width - stickyRight_, stickyTop_, stickyRight_, coreSz.height))
-                    .copyTo(rightStrip_(cv::Rect(0, corePos.y, stickyRight_, coreSz.height)));
+                const cv::Rect dstR(0, corePos.y, stickyRight_, coreSz.height);
+                copyStripFirstWriteWins(rightStrip_(dstR), rightStripMask_(dstR),
+                                        frame(cv::Rect(frameSize_.width - stickyRight_, stickyTop_, stickyRight_, coreSz.height)));
             }
         }
         if (stickyTop_ > 0) {
             if (coreCanvas_.cols == coreSz.width) {
                 topStrip_ = firstFrame_(cv::Rect(stickyLeft_, 0, coreSz.width, stickyTop_)).clone();
+                topStripMask_ = cv::Mat(topStrip_.size(), CV_8UC1, cv::Scalar(255));
             } else if (!topStaticDuringX_) {
-                frame(cv::Rect(stickyLeft_, 0, coreSz.width, stickyTop_))
-                    .copyTo(topStrip_(cv::Rect(corePos.x, 0, coreSz.width, stickyTop_)));
+                const cv::Rect dstR(corePos.x, 0, coreSz.width, stickyTop_);
+                copyStripFirstWriteWins(topStrip_(dstR), topStripMask_(dstR),
+                                        frame(cv::Rect(stickyLeft_, 0, coreSz.width, stickyTop_)));
             }
         }
         if (stickyBottom_ > 0) {
             if (coreCanvas_.cols == coreSz.width) {
                 bottomStrip_ = latestFrame_(cv::Rect(stickyLeft_, frameSize_.height - stickyBottom_,
                                                      coreSz.width, stickyBottom_)).clone();
+                bottomStripMask_ = cv::Mat(bottomStrip_.size(), CV_8UC1, cv::Scalar(255));
             } else if (!bottomStaticDuringX_) {
-                frame(cv::Rect(stickyLeft_, frameSize_.height - stickyBottom_, coreSz.width, stickyBottom_))
-                    .copyTo(bottomStrip_(cv::Rect(corePos.x, 0, coreSz.width, stickyBottom_)));
+                const cv::Rect dstR(corePos.x, 0, coreSz.width, stickyBottom_);
+                copyStripFirstWriteWins(bottomStrip_(dstR), bottomStripMask_(dstR),
+                                        frame(cv::Rect(stickyLeft_, frameSize_.height - stickyBottom_, coreSz.width, stickyBottom_)));
             }
         }
     }
@@ -1134,10 +1328,16 @@ private:
         std::uint64_t fgInlierPx = 0;
         std::uint64_t strongFgPx = 0;
         std::uint64_t strongFgInlierPx = 0;
+        std::uint64_t strongFgAPx = 0;
+        std::uint64_t strongFgAInlierPx = 0;
+        std::uint64_t strongFgBPx = 0;
+        std::uint64_t strongFgBInlierPx = 0;
+        std::uint64_t strongFgStrictInlierPx = 0;
         std::uint64_t movingPx = 0;
         std::uint64_t movingInlierPx = 0;
 
         constexpr int kPixelInlierThreshSum = 42;     // 3 通道平均每通道 <= 14
+        constexpr int kStrongFgStrictThreshSum = 36;  // 无水印态高对比前景严格匹配门槛（平均每通道 <= 12）
         constexpr int kMovingInlierThreshSum = 54;    // 兼容 ClearType 与半透明水印叠加的微色偏
         constexpr int kFgDiffThreshSum = 42;          // 偏离底色平均每通道 >= 14 视为前景纹理像素
         constexpr int kStrongFgDiffThreshSum = 78;    // 高对比度前景（真文字/图标墨迹，自动滤除淡灰表格网格线）
@@ -1202,7 +1402,9 @@ private:
                 const int fgDistB = distToBg(pb + idx);
                 const int fgDistA = distToBg(pa + idx);
                 const bool isFg = (fgDistB >= kFgDiffThreshSum || fgDistA >= kFgDiffThreshSum);
-                const bool isStrongFg = (fgDistB >= kStrongFgDiffThreshSum || fgDistA >= kStrongFgDiffThreshSum);
+                const bool isStrongFgA = (fgDistA >= kStrongFgDiffThreshSum);
+                const bool isStrongFgB = (fgDistB >= kStrongFgDiffThreshSum);
+                const bool isStrongFg = (isStrongFgA || isStrongFgB);
 
                 // 统计真正随滚动发生变化的非背景动态像素（禁止「旧字移走露出的纯白底对上另一片白底」虚高得分！）
                 const bool eitherNonBg = !hasDominantBg || domDistB >= 24 || domDistA >= 24;
@@ -1225,6 +1427,15 @@ private:
                 if (isStrongFg) {
                     ++strongFgPx;
                     if (diffSum <= kMovingInlierThreshSum) ++strongFgInlierPx;
+                    if (diffSum <= kStrongFgStrictThreshSum) ++strongFgStrictInlierPx;
+                }
+                if (isStrongFgA) {
+                    ++strongFgAPx;
+                    if (diffSum <= kStrongFgStrictThreshSum) ++strongFgAInlierPx;
+                }
+                if (isStrongFgB) {
+                    ++strongFgBPx;
+                    if (diffSum <= kStrongFgStrictThreshSum) ++strongFgBInlierPx;
                 }
             }
         }
@@ -1237,11 +1448,35 @@ private:
         const double fgInlierRatio = (fgPx >= 48) ? (double(fgInlierPx) / double(fgPx)) : inlierRatio;
         const double strongFgInlierRatio =
             (strongFgPx >= 48) ? (double(strongFgInlierPx) / double(strongFgPx)) : fgInlierRatio;
+        const double strongFgStrictRatio =
+            (strongFgPx >= 48) ? (double(strongFgStrictInlierPx) / double(strongFgPx)) : strongFgInlierRatio;
+        const double strongFgARatio =
+            (strongFgAPx >= 32) ? (double(strongFgAInlierPx) / double(strongFgAPx)) : 0.0;
+        const double strongFgBRatio =
+            (strongFgBPx >= 32) ? (double(strongFgBInlierPx) / double(strongFgBPx)) : 0.0;
         const double movingMatchRatio = (movingPx >= 48) ? (double(movingInlierPx) / double(movingPx)) : 0.0;
+        const double staticMaskedRatio = double(staticUiMaskedPx) / double(rawTotalPx);
+
+        // 单帧局部悬停弹窗/光标遮挡豁免判定：
+        // 当重叠区绝大部分面积（>= 76%）以极低误差（meanInlierL1 <= 2.5）精准吻合，且未受污染一侧的原图强前景
+        // 高精度命中（>= 0.78），说明仅为单帧局部悬停弹窗/气泡/光标遮挡，绝非周期网格错位（周期错位双侧命中率全低）！
+        const bool isLocalTransientPopupOcclusion =
+            (inlierRatio >= 0.76) &&
+            (meanInlierL1 <= 2.5) &&
+            (strongFgAPx >= 32 && strongFgBPx >= 32) &&
+            ((std::max)(strongFgARatio, strongFgBRatio) >= 0.78);
 
         // 高对比度前景硬门禁：当画面含真实文字/图标墨迹时，必须按双向 IoU 对齐，一票否决「仅网格线对齐但文字全错」的周期错拼！
-        if (nonZeroDelta && strongFgPx >= 48 && strongFgInlierRatio < (strictMode ? 0.60 : 0.50)) {
-            return false;
+        if (nonZeroDelta && strongFgPx >= 48 && !isLocalTransientPopupOcclusion) {
+            const double minStrongFg = (staticMaskedRatio < 0.02)
+                ? (strictMode ? 0.68 : 0.64)
+                : (strictMode ? 0.60 : 0.50);
+            if (strongFgInlierRatio < minStrongFg) {
+                return false;
+            }
+            if (staticMaskedRatio < 0.02 && strongFgStrictRatio < (strictMode ? 0.62 : 0.56)) {
+                return false;
+            }
         }
 
         const double minInlier = strictMode ? 0.72 : 0.64;
@@ -1250,7 +1485,7 @@ private:
 
         const bool passClassic =
             (inlierRatio >= minInlier) &&
-            (fgPx < 48 || fgInlierRatio >= minFgInlier) &&
+            (fgPx < 48 || fgInlierRatio >= minFgInlier || isLocalTransientPopupOcclusion) &&
             (meanInlierL1 <= maxMeanL1);
         const bool passMovingWatermarkSafe =
             nonZeroDelta &&
@@ -1263,14 +1498,19 @@ private:
 
         out.delta = delta;
         out.inlierRatio = inlierRatio;
-        out.fgInlierRatio = fgInlierRatio;
+        out.fgInlierRatio = isLocalTransientPopupOcclusion
+            ? (std::max)(fgInlierRatio, (std::max)(strongFgARatio, strongFgBRatio))
+            : fgInlierRatio;
         out.movingMatchRatio = movingMatchRatio;
         out.movingPx = movingPx;
         out.meanInlierL1 = meanInlierL1;
+        const double effectiveStrongFg = isLocalTransientPopupOcclusion
+            ? (std::max)(strongFgInlierRatio, (std::max)(strongFgARatio, strongFgBRatio))
+            : strongFgInlierRatio;
         out.score = (nonZeroDelta && movingPx >= 64)
-            ? (movingMatchRatio * 0.36 + strongFgInlierRatio * 0.32 + inlierRatio * 0.16 +
-               fgInlierRatio * 0.08 + (std::max)(0.0, 1.0 - meanInlierL1 / 12.0) * 0.08)
-            : (inlierRatio * 0.35 + strongFgInlierRatio * 0.35 + fgInlierRatio * 0.20 +
+            ? (movingMatchRatio * 0.36 + effectiveStrongFg * 0.32 + inlierRatio * 0.16 +
+               out.fgInlierRatio * 0.08 + (std::max)(0.0, 1.0 - meanInlierL1 / 12.0) * 0.08)
+            : (inlierRatio * 0.35 + effectiveStrongFg * 0.35 + out.fgInlierRatio * 0.20 +
                (std::max)(0.0, 1.0 - meanInlierL1 / 12.0) * 0.10);
         return true;
     }
@@ -1775,7 +2015,7 @@ private:
         return {};
     }
 
-    // 当偶发滑快导致相对 previous_ 失配时，在动态核心画布 coreCanvas_ 中以 corePosition_ 为中心做一次局部重锚
+    // 双阶段多尺度全局重定位（阶段 1：邻域快锚；阶段 2：0.25x 全画布搜寻 + 唯一峰值门禁 + 1:1 精细化校准）
     std::optional<cv::Point> tryReanchorOnCanvas(const cv::Mat& frame, bool horizontal) const {
         if (coreCanvas_.empty() || coreValidMask_.empty()) return {};
         const cv::Rect coreRect = frameCoreRect();
@@ -1785,55 +2025,204 @@ private:
         const cv::Mat frameCore = frame(coreRect);
         if (!hasUsableTexture(frameCore)) return {};
 
-        const int padX = frameCore.cols;
-        const int padY = horizontal ? 0 : frameCore.rows;
-        const cv::Rect searchCanvas =
-            cv::Rect(corePosition_.x - padX, corePosition_.y - padY,
-                     frameCore.cols + 2 * padX, frameCore.rows + 2 * padY) &
-            cv::Rect(0, 0, coreCanvas_.cols, coreCanvas_.rows);
-        if (searchCanvas.width < frameCore.cols || searchCanvas.height < frameCore.rows) return {};
+        // 统一 1:1 精细化验证器：先在 ±12px 局部原分辨率窗口精锁 0px 级对齐（规避 0.25x 量化微差落入 CPS 零抑制区），
+        // 再对边界外溢场景回退完整多块 displacement 配准，双重确保 100% 精准零误配
+        auto refineCandidateAtFullScale = [&](int candX, int candY, double minFillRatio) -> std::optional<cv::Point> {
+            candX = std::clamp(candX, 0, (std::max)(0, coreCanvas_.cols - frameCore.cols));
+            candY = horizontal ? corePosition_.y
+                               : std::clamp(candY, 0, (std::max)(0, coreCanvas_.rows - frameCore.rows));
 
-        const double s = (std::min)(1.0, 240.0 / double((std::max)(frameCore.cols, frameCore.rows)));
-        const cv::Size fSmall((std::max)(20, cvRound(frameCore.cols * s)),
-                              (std::max)(20, cvRound(frameCore.rows * s)));
-        const cv::Size cSmall((std::max)(fSmall.width, cvRound(searchCanvas.width * s)),
-                              (std::max)(fSmall.height, cvRound(searchCanvas.height * s)));
+            // 1) 原分辨率 ±12px 极速精细化锁定（应对 0.25x 量化微偏与纯画布内大跳跃重定位）
+            constexpr int kFinePadPx = 12;
+            const int padY = horizontal ? 0 : kFinePadPx;
+            const cv::Rect fineSearch =
+                cv::Rect(candX - kFinePadPx, candY - padY,
+                         frameCore.cols + 2 * kFinePadPx, frameCore.rows + 2 * padY) &
+                cv::Rect(0, 0, coreCanvas_.cols, coreCanvas_.rows);
+            if (fineSearch.width >= frameCore.cols && fineSearch.height >= frameCore.rows) {
+                const cv::Rect innerTpl(
+                    frameCore.cols / 6, frameCore.rows / 6,
+                    (std::max)(16, (frameCore.cols * 2) / 3),
+                    (std::max)(16, (frameCore.rows * 2) / 3));
+                const cv::Rect innerSearch(
+                    fineSearch.x + innerTpl.x, fineSearch.y + innerTpl.y,
+                    fineSearch.width - (frameCore.cols - innerTpl.width),
+                    fineSearch.height - (frameCore.rows - innerTpl.height));
+                if (innerSearch.width >= innerTpl.width && innerSearch.height >= innerTpl.height) {
+                    cv::Mat fineRes;
+                    cv::matchTemplate(coreCanvas_(innerSearch), frameCore(innerTpl), fineRes, cv::TM_CCOEFF_NORMED);
+                    double finePk = -1.0;
+                    cv::Point fineLoc{};
+                    cv::minMaxLoc(fineRes, nullptr, &finePk, nullptr, &fineLoc);
+                    if (std::isfinite(finePk) && finePk >= 0.72) {
+                        const int exactX = fineSearch.x + fineLoc.x;
+                        const int exactY = horizontal ? corePosition_.y : (fineSearch.y + fineLoc.y);
+                        const cv::Rect exactRoi(exactX, exactY, frameCore.cols, frameCore.rows);
+                        if (exactRoi.x >= 0 && exactRoi.y >= 0 &&
+                            exactRoi.x + exactRoi.width <= coreCanvas_.cols &&
+                            exactRoi.y + exactRoi.height <= coreCanvas_.rows) {
+                            const double exactFill = cv::mean(coreValidMask_(exactRoi))[0] / 255.0;
+                            if (exactFill >= minFillRatio) {
+                                VerifiedMatch zeroVm{};
+                                if (verifyOverlap(coreCanvas_(exactRoi), frameCore, cv::Point(0, 0), true, zeroVm, horizontal)) {
+                                    return cv::Point(exactX, exactY);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-        cv::Mat gC, gF, sC, sF;
-        cv::cvtColor(coreCanvas_(searchCanvas), gC, cv::COLOR_BGR2GRAY);
-        cv::cvtColor(frameCore, gF, cv::COLOR_BGR2GRAY);
-        cv::resize(gC, sC, cSmall, 0, 0, cv::INTER_AREA);
-        cv::resize(gF, sF, fSmall, 0, 0, cv::INTER_AREA);
+            // 2) 边界外溢或较大残留位移回退：以完整多块配准求出相对 roi 的精确向量（支持跳回边缘并越界扩展）
+            const cv::Rect roi(candX, candY, frameCore.cols, frameCore.rows);
+            if (roi.x + roi.width > coreCanvas_.cols || roi.y + roi.height > coreCanvas_.rows) return {};
 
-        // 用中心 50% 子块在局部核心画布上寻找粗位置
-        const cv::Rect innerS(fSmall.width / 4, fSmall.height / 4,
-                              (std::max)(10, fSmall.width / 2), (std::max)(10, fSmall.height / 2));
-        if (sC.cols < innerS.width || sC.rows < innerS.height) return {};
-        cv::Mat res;
-        cv::matchTemplate(sC, sF(innerS), res, cv::TM_CCOEFF_NORMED);
-        double pk = 0.0;
-        cv::Point loc{};
-        cv::minMaxLoc(res, nullptr, &pk, nullptr, &loc);
-        if (!std::isfinite(pk) || pk < 0.80) return {};
+            const double filledRatio = cv::mean(coreValidMask_(roi))[0] / 255.0;
+            if (filledRatio < minFillRatio) return {};
 
-        const double invX = double(searchCanvas.width) / double(cSmall.width);
-        const double invY = double(searchCanvas.height) / double(cSmall.height);
-        int candX = searchCanvas.x + cvRound((loc.x - innerS.x) * invX);
-        int candY = horizontal ? corePosition_.y : (searchCanvas.y + cvRound((loc.y - innerS.y) * invY));
-        candX = std::clamp(candX, 0, (std::max)(0, coreCanvas_.cols - frameCore.cols));
-        candY = std::clamp(candY, 0, (std::max)(0, coreCanvas_.rows - frameCore.rows));
+            auto fine = displacement(coreCanvas_(roi), frameCore, horizontal);
+            if (!fine) return {};
 
-        // 仅允许锚定到已真实填充像素 >= 85% 的核心画布区域，避免落到白色未填洞
-        const cv::Rect roi(candX, candY, frameCore.cols, frameCore.rows);
-        const double filledRatio = cv::mean(coreValidMask_(roi))[0] / 255.0;
-        if (filledRatio < 0.85) return {};
+            if (*fine == cv::Point(0, 0)) {
+                VerifiedMatch zeroVm{};
+                if (!verifyOverlap(coreCanvas_(roi), frameCore, cv::Point(0, 0), true, zeroVm, horizontal)) {
+                    return {};
+                }
+            }
+            cv::Point finalPos = roi.tl() + *fine;
+            if (horizontal) finalPos.y = corePosition_.y;
+            return finalPos;
+        };
 
-        // 复用严格多块配准验证相对 roi 的精细偏移
-        auto fine = displacement(coreCanvas_(roi), frameCore, horizontal);
-        if (!fine) return {};
-        cv::Point finalPos = roi.tl() + *fine;
-        if (horizontal) finalPos.y = corePosition_.y;
-        return finalPos;
+        // 阶段 1：以当前视口位置为中心的 1.5x 局部邻域快速重锚
+        {
+            const int padX = (frameCore.cols * 3) / 2;
+            const int padY = horizontal ? 0 : ((frameCore.rows * 3) / 2);
+            const cv::Rect searchCanvas =
+                cv::Rect(corePosition_.x - padX, corePosition_.y - padY,
+                         frameCore.cols + 2 * padX, frameCore.rows + 2 * padY) &
+                cv::Rect(0, 0, coreCanvas_.cols, coreCanvas_.rows);
+            if (searchCanvas.width >= frameCore.cols && searchCanvas.height >= frameCore.rows) {
+                const double s = (std::min)(1.0, 240.0 / double((std::max)(frameCore.cols, frameCore.rows)));
+                const cv::Size fSmall((std::max)(20, cvRound(frameCore.cols * s)),
+                                      (std::max)(20, cvRound(frameCore.rows * s)));
+                const cv::Size cSmall((std::max)(fSmall.width, cvRound(searchCanvas.width * s)),
+                                      (std::max)(fSmall.height, cvRound(searchCanvas.height * s)));
+
+                cv::Mat gC, gF, sC, sF;
+                cv::cvtColor(coreCanvas_(searchCanvas), gC, cv::COLOR_BGR2GRAY);
+                cv::cvtColor(frameCore, gF, cv::COLOR_BGR2GRAY);
+                cv::resize(gC, sC, cSmall, 0, 0, cv::INTER_AREA);
+                cv::resize(gF, sF, fSmall, 0, 0, cv::INTER_AREA);
+
+                const cv::Rect innerS(fSmall.width / 4, fSmall.height / 4,
+                                      (std::max)(10, fSmall.width / 2), (std::max)(10, fSmall.height / 2));
+                if (sC.cols >= innerS.width && sC.rows >= innerS.height) {
+                    cv::Mat res;
+                    cv::matchTemplate(sC, sF(innerS), res, cv::TM_CCOEFF_NORMED);
+                    double pk = 0.0;
+                    cv::Point loc{};
+                    cv::minMaxLoc(res, nullptr, &pk, nullptr, &loc);
+                    if (std::isfinite(pk) && pk >= 0.80) {
+                        const double invX = double(searchCanvas.width) / double(cSmall.width);
+                        const double invY = double(searchCanvas.height) / double(cSmall.height);
+                        const int candX = searchCanvas.x + cvRound((loc.x - innerS.x) * invX);
+                        const int candY = horizontal ? corePosition_.y : (searchCanvas.y + cvRound((loc.y - innerS.y) * invY));
+                        if (auto refined = refineCandidateAtFullScale(candX, candY, 0.85)) {
+                            return refined;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 阶段 2：多尺度全局重定位（~0.25x 全画布 TM_CCOEFF_NORMED + 唯一峰值显著性门禁 + 1:1 精细校准）
+        const int maxCanvasDim = (std::max)(coreCanvas_.cols, coreCanvas_.rows);
+        const int minFrameDim = (std::min)(frameCore.cols, frameCore.rows);
+        double globalScale = kGlobalReanchorBaseScale;
+        if (static_cast<double>(minFrameDim) * globalScale < 28.0) {
+            globalScale = (std::min)(0.50, 28.0 / static_cast<double>((std::max)(1, minFrameDim)));
+        }
+        if (static_cast<double>(maxCanvasDim) * globalScale > 640.0) {
+            globalScale = 640.0 / static_cast<double>(maxCanvasDim);
+        }
+        const cv::Size fGlobalSz((std::max)(18, cvRound(frameCore.cols * globalScale)),
+                                 (std::max)(18, cvRound(frameCore.rows * globalScale)));
+        const cv::Size cGlobalSz((std::max)(fGlobalSz.width, cvRound(coreCanvas_.cols * globalScale)),
+                                 (std::max)(fGlobalSz.height, cvRound(coreCanvas_.rows * globalScale)));
+
+        cv::Mat grayCanvas, grayFrame, smallCanvas, smallFrame, smallMask;
+        cv::cvtColor(coreCanvas_, grayCanvas, cv::COLOR_BGR2GRAY);
+        cv::cvtColor(frameCore, grayFrame, cv::COLOR_BGR2GRAY);
+        cv::resize(grayCanvas, smallCanvas, cGlobalSz, 0, 0, cv::INTER_AREA);
+        cv::resize(grayFrame, smallFrame, fGlobalSz, 0, 0, cv::INTER_AREA);
+        cv::resize(coreValidMask_, smallMask, cGlobalSz, 0, 0, cv::INTER_NEAREST);
+
+        const double invGlobalX = double(coreCanvas_.cols) / double(cGlobalSz.width);
+        const double invGlobalY = double(coreCanvas_.rows) / double(cGlobalSz.height);
+
+        // 先尝试整幅视口模板（区分度最高），再尝试中心 60% 块（兼容跳回时部分越出原画布四边）
+        const std::array<cv::Rect, 2> probeTemplates = {
+            cv::Rect(0, 0, fGlobalSz.width, fGlobalSz.height),
+            cv::Rect(fGlobalSz.width / 5, fGlobalSz.height / 5,
+                     (std::max)(12, (fGlobalSz.width * 3) / 5),
+                     (std::max)(12, (fGlobalSz.height * 3) / 5))
+        };
+
+        for (const cv::Rect& tplRect : probeTemplates) {
+            if (smallCanvas.cols < tplRect.width || smallCanvas.rows < tplRect.height) continue;
+            const cv::Mat tpl = smallFrame(tplRect);
+            cv::Scalar m, sd;
+            cv::meanStdDev(tpl, m, sd);
+            if (sd[0] < 3.0) continue;
+
+            cv::Mat res;
+            cv::matchTemplate(smallCanvas, tpl, res, cv::TM_CCOEFF_NORMED);
+            if (res.empty()) continue;
+
+            // 抑制未覆盖空洞区域的假峰值，避免白色背景误配
+            cv::Mat work = res.clone();
+            const int suppressRx = (std::max)(3, tplRect.width / 3);
+            const int suppressRy = (std::max)(3, tplRect.height / 3);
+
+            double peak1 = -1.0;
+            cv::Point loc1{};
+            bool foundPeak1 = false;
+            for (int tries = 0; tries < 6; ++tries) {
+                double pk = -1.0;
+                cv::Point loc{};
+                cv::minMaxLoc(work, nullptr, &pk, nullptr, &loc);
+                if (!std::isfinite(pk) || pk < kGlobalReanchorMinPeak) break;
+                const cv::Rect maskHit(loc.x, loc.y, tplRect.width, tplRect.height);
+                const double maskFill = cv::mean(smallMask(maskHit))[0] / 255.0;
+                const cv::Rect supRect =
+                    cv::Rect(loc.x - suppressRx, loc.y - suppressRy, 2 * suppressRx + 1, 2 * suppressRy + 1) &
+                    cv::Rect(0, 0, work.cols, work.rows);
+                if (supRect.area() > 0) work(supRect).setTo(-1.0f);
+                if (maskFill >= kGlobalReanchorMinFillRatio) {
+                    peak1 = pk;
+                    loc1 = loc;
+                    foundPeak1 = true;
+                    break;
+                }
+            }
+            if (!foundPeak1) continue;
+
+            // 搜索主峰非极大值抑制区以外的次高峰，验证唯一峰值显著性
+            double peak2 = -1.0;
+            cv::minMaxLoc(work, nullptr, &peak2, nullptr, nullptr);
+            if (!std::isfinite(peak2)) peak2 = -1.0;
+            const bool peakIsUnique = (peak1 >= kGlobalReanchorStrongPeak) ||
+                                      ((peak1 - peak2) >= kGlobalReanchorUniqueMargin);
+            if (!peakIsUnique) continue;
+
+            const int candX = cvRound((loc1.x - tplRect.x) * invGlobalX);
+            const int candY = horizontal ? corePosition_.y : cvRound((loc1.y - tplRect.y) * invGlobalY);
+            if (auto refined = refineCandidateAtFullScale(candX, candY, kGlobalReanchorMinFillRatio)) {
+                return refined;
+            }
+        }
+        return {};
     }
 
     struct UndoSnapshot {
@@ -1844,8 +2233,13 @@ private:
         cv::Mat bottomStrip;
         cv::Mat leftStrip;
         cv::Mat rightStrip;
+        cv::Mat topStripMask;
+        cv::Mat bottomStripMask;
+        cv::Mat leftStripMask;
+        cv::Mat rightStripMask;
         cv::Point corePosition{};
         cv::Point position{};
+        cv::Rect lastViewRect{};
         int stickyLeft = 0;
         int stickyRight = 0;
         int stickyTop = 0;
@@ -1878,8 +2272,13 @@ private:
         if (!bottomStrip_.empty()) snap.bottomStrip = bottomStrip_.clone();
         if (!leftStrip_.empty()) snap.leftStrip = leftStrip_.clone();
         if (!rightStrip_.empty()) snap.rightStrip = rightStrip_.clone();
+        if (!topStripMask_.empty()) snap.topStripMask = topStripMask_.clone();
+        if (!bottomStripMask_.empty()) snap.bottomStripMask = bottomStripMask_.clone();
+        if (!leftStripMask_.empty()) snap.leftStripMask = leftStripMask_.clone();
+        if (!rightStripMask_.empty()) snap.rightStripMask = rightStripMask_.clone();
         snap.corePosition = corePosition_;
         snap.position = position_;
+        snap.lastViewRect = lastViewRect_;
         snap.stickyLeft = stickyLeft_;
         snap.stickyRight = stickyRight_;
         snap.stickyTop = stickyTop_;
@@ -1899,7 +2298,9 @@ private:
         snap.approxBytes = matBytes(snap.previous) + matBytes(snap.coreCanvas) +
                            matBytes(snap.coreValidMask) + matBytes(snap.topStrip) +
                            matBytes(snap.bottomStrip) + matBytes(snap.leftStrip) +
-                           matBytes(snap.rightStrip);
+                           matBytes(snap.rightStrip) + matBytes(snap.topStripMask) +
+                           matBytes(snap.bottomStripMask) + matBytes(snap.leftStripMask) +
+                           matBytes(snap.rightStripMask);
         undoBytes_ += snap.approxBytes;
         undoStack_.push_back(std::move(snap));
         while (undoStack_.size() > kMaxUndoSteps ||
@@ -1914,10 +2315,16 @@ private:
     cv::Mat firstFrame_, latestFrame_, previous_;
     cv::Mat coreCanvas_, coreValidMask_;
     cv::Mat topStrip_, bottomStrip_, leftStrip_, rightStrip_;
+    cv::Mat topStripMask_, bottomStripMask_, leftStripMask_, rightStripMask_;
     cv::Mat canvas_;
 
     cv::Point corePosition_{};
     cv::Point position_{};
+    cv::Rect lastViewRect_{};
+    bool lastAddModifiedCanvas_ = false;
+    bool lastAddRelocatedOnly_ = false;
+    bool lastAddExtendedEdge_ = false;
+    std::size_t lastAddNewPixels_ = 0;
 
     int stickyLeft_ = 0;
     int stickyRight_ = 0;

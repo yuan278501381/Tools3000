@@ -30,7 +30,7 @@ inline ParserMemoryBreakdown collectParserMemoryBreakdown(
     ParserMemoryBreakdown stats{};
     bool allMapped = true;
     for (const auto& parser : parsers) {
-        if (!parser) continue;
+        if (!parser || parser->isExternalFolderVolume()) continue;
         const size_t files = parser->getFileCount();
         if (files == 0 && !parser->isInitialScanDone()) continue;
         ++stats.populatedVolumes;
@@ -62,7 +62,7 @@ struct PersistenceCursorTracker {
     void recordPersisted(const std::vector<MftParser*>& rawParsers) {
         std::lock_guard<std::mutex> lock(mutex);
         for (const auto* parser : rawParsers) {
-            if (!parser || !parser->isInitialScanDone()) continue;
+            if (!parser || parser->isExternalFolderVolume() || !parser->isInitialScanDone()) continue;
             const char drive = static_cast<char>(std::toupper(static_cast<unsigned char>(parser->getDriveLetter())));
             lastUsnByDrive[drive] = parser->getCurrentUsn();
             lastMutationByDrive[drive] = parser->getMeaningfulMutationCount();
@@ -82,7 +82,7 @@ struct PersistenceCursorTracker {
         }
 
         for (const auto* parser : rawParsers) {
-            if (!parser || !parser->isInitialScanDone()) continue;
+            if (!parser || parser->isExternalFolderVolume() || !parser->isInitialScanDone()) continue;
             const char drive = static_cast<char>(std::toupper(static_cast<unsigned char>(parser->getDriveLetter())));
             const uint64_t curUsn = parser->getCurrentUsn();
             const uint64_t curMut = parser->getMeaningfulMutationCount();
@@ -205,7 +205,7 @@ inline std::vector<std::vector<std::shared_ptr<MftParser>>> groupVolumesByPhysic
     constexpr uint64_t kUnknownHddKey = 0xFFFFFFFF00000001ULL;
 
     for (const auto& parser : parsers) {
-        if (!parser) continue;
+        if (!parser || parser->isExternalFolderVolume()) continue;
         if (!ServiceStoragePolicy::shouldSerializeVolumesByPhysicalDisk(
                 parser->isRotationalDisk())) {
             groups.push_back({parser});
@@ -251,7 +251,7 @@ inline StartupCatchUpSummary summarizeStartupSnapshotLoad(
     summary.loadStats = collectParserMemoryBreakdown(initialParsers);
     summary.unchangedPersistedParsers.reserve(initialParsers.size());
     for (const auto& pShared : initialParsers) {
-        if (!pShared) continue;
+        if (!pShared || pShared->isExternalFolderVolume()) continue;
         const bool rescanned = pShared->consumeRescannedDuringCatchUp();
         const uint64_t catchUpSpanBytes = pShared->consumeLastCatchUpUsnSpanBytes();
         summary.anyCatchUpRescanned = summary.anyCatchUpRescanned || rescanned;

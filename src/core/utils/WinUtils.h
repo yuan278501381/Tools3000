@@ -547,10 +547,19 @@ public:
         std::wstring typeStr; // "fixed", "remote", "removable", "cdrom", "ramdisk", "unknown"
         uint64_t totalBytes = 0;
         uint64_t freeBytes = 0;
+        bool isNetworkDrive = false;
+        std::wstring remoteUnc; // 映射网络驱动器对应的远程 UNC 共享路径（如 \\server\share）
+        bool online = true;     // 网络驱动器当前连接是否在线可达（断连时不阻塞查询）
     };
 
     /// 枚举当前系统所有驱动器（包括本地磁盘、映射网络驱动器、U盘/移动硬盘等）
     static std::vector<SystemDriveInfo> getSystemDrives();
+
+    /// 纯只读二进制解析 MS-SHLLINK (.lnk) 快捷方式本地目录目标（零 COM、零第三方 Shell 扩展加载、零网络阻塞）。
+    /// 仅当目标为无命令行参数的本地有效目录（非网络盘/UNC）时写入 outTargetDir 并返回 true；
+    /// 非 .lnk、带参数、指向文件/网络共享或损坏文件一律静默返回 false。
+    static bool tryResolveLocalLnkDirectoryTarget(const std::wstring& lnkPath,
+                                                  std::wstring& outTargetDir);
 
     /// 在配置的文件管理器中直接打开目标目录内部（统一经 FileManagerLauncher 策略路由，绝不弹出「没有注册类」）
     static bool openDirectory(const std::wstring& dirPath);
@@ -559,7 +568,7 @@ public:
     static bool revealItemInFolder(const std::wstring& itemPath);
 
     /// 在配置的文件管理器中打开目录或定位高亮选中文件（兼容旧契约：目录直接打开，文件定位选中）
-    /// 采用独立 STA 线程异步解耦与多级降级容灾链 (Tier 0: FileManagerLauncher -> Tier 1: SHOpenFolderAndSelectItems -> Tier 2: explorer /select -> Tier 3: 打开父目录)
+    /// 采用纯进程外隔离启动（Tier 0: FileManagerLauncher/令牌降权直启 -> Tier 1: 无 COM 进程外 explorer.exe /select -> Tier 2: 打开父目录）
     static bool openFolderAndSelectItem(const std::wstring& filePath);
 
     /// 非阻塞启动/打开指定文件、目录、快捷方式或 shell:AppsFolder 应用程序（本地目录自动路由至 openDirectory；高权限下自动通过桌面 Explorer 降权拉起）

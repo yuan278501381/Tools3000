@@ -31,6 +31,7 @@
 #include <unordered_set>
 #include <nlohmann/json.hpp>
 #include "MftParser.h"
+#include "FolderIndexPipeHandlers.h"
 #include "SensitivePathGuard.h"
 #include "ServiceLifecyclePolicy.h"
 #include "ServiceMemoryPolicy.h"
@@ -199,6 +200,8 @@ std::atomic<size_t> g_MainPipeWorkerCount{tools3000::service::lifecycle::kMinMai
 tools3000::service::lifecycle::QueryConcurrencyGate g_QueryConcurrencyGate;
 std::mutex g_MemoryTrimMutex;
 tools3000::service::PersistenceCursorTracker g_PersistenceTracker;
+
+using tools3000::service::folder_pipe::selectActiveSearchVolumes;
 
 struct ScopedInFlightUserQuery {
     ScopedInFlightUserQuery() noexcept {
@@ -793,39 +796,24 @@ void handleVolumeDeviceEvent(DWORD eventType, LPVOID eventData) {
     }
 }
 
-tools3000::service::volume_policy::AggregatedVolumeTelemetry collectAggregatedVolumeTelemetry(
-    const std::vector<std::shared_ptr<MftParser>>& parsers,
-    const std::vector<std::string>& excludedVolumeKeys,
-    bool searchIndexReady) {
-    namespace vp = tools3000::service::volume_policy;
-    std::vector<vp::VolumeTelemetrySample> samples;
-    samples.reserve(parsers.size());
-    for (const auto& p : parsers) {
-        if (!p) continue;
-        samples.push_back(vp::VolumeTelemetrySample{
-            p->getDriveLetter(), WStringToString(p->getVolumeLabel()),
-            static_cast<uint8_t>(p->getScanPhase()), p->getFileCount(),
-            p->getScannedRecords(), p->getEstimatedRecords(),
-            p->getScanStartTickMs(), p->isReadyForQuery(), p->isFallbackDirectoryWalk(),
-            WStringToString(p->getRootPath()), p->getVolumeKey(),
-            WStringToString(p->getVolumeGuid()), p->isMountPointVolume()});
-    }
-    return vp::aggregateVolumeTelemetry(samples, excludedVolumeKeys, GetTickCount64(), searchIndexReady);
+tools3000::service::folder_pipe::FolderIndexPipeContext makeFolderPipeContext() {
+    return tools3000::service::folder_pipe::FolderIndexPipeContext{
+        &g_ParsersMutex,
+        &g_MftParsers,
+        []() { return snapshotParsers(); },
+        []() { invalidateContentPlanCache(); },
+        [](const std::string& volumeKey) { g_VolumeNotifyRegistry.unregisterVolumeKey(volumeKey); }
+    };
 }
+
+using tools3000::service::folder_pipe::collectAggregatedVolumeTelemetry;
 
 tools3000::service::volume_policy::PartialQueryReadiness evaluateCurrentQueryReadiness(
     const std::vector<char>& requestedDrives) {
-    namespace vp = tools3000::service::volume_policy;
-    std::vector<vp::VolumeReadinessInfo> infos;
-    for (const auto& p : snapshotParsers()) {
-        if (p) {
-            infos.push_back(vp::VolumeReadinessInfo{
-                p->getDriveLetter(), p->isReadyForQuery(), !p->isReadyForQuery(),
-                p->getHostDriveLetter(), p->getVolumeKey()});
-        }
-    }
-    return vp::evaluateQueryReadiness(
-        g_ParsersAssembled.load(std::memory_order_acquire), infos, requestedDrives,
+    return tools3000::service::folder_pipe::evaluateQueryReadinessWithExternal(
+        snapshotParsers(),
+        g_ParsersAssembled.load(std::memory_order_acquire),
+        requestedDrives,
         g_InitialIndexWorkers.load(std::memory_order_acquire) > 0);
 }
 
@@ -887,7 +875,8 @@ bool mountDynamicVolumeAsync(char driveLetter) {
     if ((GetLogicalDrives() & (1u << (upperDrive - 'A'))) == 0u) return false;
     const std::wstring root{static_cast<wchar_t>(upperDrive), L':', L'\\'};
     const UINT dt = GetDriveTypeW(root.c_str());
-    if (dt != DRIVE_FIXED && dt != DRIVE_REMOVABLE && dt != DRIVE_REMOTE && dt != DRIVE_RAMDISK) return false;
+    // DRIVE_REMOTE 映射网络盘统一经用户会话 UserFolderIndexWorker 采集同步（避开 Session 0 隔离且防止便携模式重复扫描）
+    if (dt != DRIVE_FIXED && dt != DRIVE_REMOVABLE && dt != DRIVE_RAMDISK) return false;
     auto desc = tools3000::common::volume_mount::makeDriveVolumeDescriptor(upperDrive);
     desc.driveType = dt;
     return mountDynamicVolumeDescriptorAsync(desc);
@@ -924,49 +913,7 @@ size_t ensureRequestedVolumeKeysMounted(const std::vector<std::string>& keys) {
 }
 
 size_t pruneRemovedVolumes() {
-    namespace vm = tools3000::common::volume_mount;
-    const DWORD currentMask = GetLogicalDrives();
-    std::unordered_set<std::string> liveMountKeys;
-    bool queriedMounts = false;
-    std::vector<std::shared_ptr<MftParser>> removed;
-    {
-        std::unique_lock<std::shared_mutex> lock(g_ParsersMutex);
-        auto it = g_MftParsers.begin();
-        while (it != g_MftParsers.end()) {
-            bool gone = false;
-            if (*it) {
-                const char d = static_cast<char>(std::toupper(static_cast<unsigned char>((*it)->getDriveLetter())));
-                if (d >= 'A' && d <= 'Z') {
-                    gone = ((currentMask & (1u << (d - 'A'))) == 0u);
-                } else if ((*it)->isMountPointVolume()) {
-                    if (!queriedMounts) {
-                        for (const auto& v : vm::enumerateMountPointFixedVolumes(/*populateStats=*/false)) {
-                            liveMountKeys.insert(v.volumeKey);
-                        }
-                        queriedMounts = true;
-                    }
-                    gone = (liveMountKeys.find((*it)->getVolumeKey()) == liveMountKeys.end());
-                }
-            }
-            if (gone) {
-                g_VolumeNotifyRegistry.unregisterVolumeKey((*it)->getVolumeKey());
-                removed.push_back(std::move(*it));
-                it = g_MftParsers.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-
-    for (auto& parser : removed) {
-        if (parser) {
-            spdlog::info("Pruning unplugged volume {} from active index", parser->getVolumeKey());
-            parser->releaseVolumeHandleForRemoval();
-            parser->StopListening();
-        }
-    }
-    if (!removed.empty()) invalidateContentPlanCache();
-    return removed.size();
+    return tools3000::service::folder_pipe::pruneRemovedVolumes(makeFolderPipeContext());
 }
 
 void handleDeviceHotplugChange() {
@@ -1895,7 +1842,8 @@ nlohmann::json ProcessSearchQuery(
                     (action == "shutdown" || action == "cancel" || action == "getDbStats" ||
                      action == "getMemoryStats" || action == "updateMemoryPolicy" ||
                      action == "updateIndexExcludeDrives" ||
-                     action == "getIndexGeneration" || action == "closeViewport");
+                     action == "getIndexGeneration" || action == "closeViewport" ||
+                     tools3000::service::folder_pipe::isFolderIndexPipeAction(action));
                 if (request.contains("drives")) {
                     preRequestedDrives = tools3000::service::volume_policy::normalizeDriveJson(request["drives"]);
                 } else if (request.contains("enabledDrives")) {
@@ -1985,6 +1933,11 @@ nlohmann::json ProcessSearchQuery(
                         {"excludedDrives", vp::volumeKeysToJsonArray(excludedKeys)},
                         {"volumes", std::move(volTelemetry.volumesJson)}
                     };
+                }
+                if (nlohmann::json folderResp;
+                    tools3000::service::folder_pipe::tryHandleFolderIndexPipeAction(
+                        act, reqJson, makeFolderPipeContext(), folderResp)) {
+                    return folderResp;
                 }
                 if (act == "updateIndexExcludeDrives") {
                     namespace vp = tools3000::service::volume_policy;
@@ -2390,34 +2343,18 @@ nlohmann::json ProcessSearchQuery(
                         ensureRequestedDrivesMounted(vpDrives);
                     }
 
-                    auto driveMatch = [&](char dl) {
-                        if (vpDrives.empty()) return true;
-                        for (char d : vpDrives) {
-                            if (std::toupper(static_cast<unsigned char>(d)) ==
-                                std::toupper(static_cast<unsigned char>(dl))) {
-                                return true;
-                            }
-                        }
-                        return false;
-                    };
-
                     const auto allParsers = snapshotParsers();
                     std::vector<std::shared_ptr<MftParser>> activeVolumes;
                     std::vector<char> vpIndexingDrives;
-                    activeVolumes.reserve(allParsers.size());
                     size_t totalIndexed = 0;
                     uint64_t combinedGen = 0;
-                    for (const auto& p : allParsers) {
-                        if (p && driveMatch(p->getHostDriveLetter())) {
-                            if (p->isReadyForQuery()) {
-                                totalIndexed += p->getFileCount();
-                                combinedGen += p->getIndexGeneration();
-                                activeVolumes.push_back(p);
-                            } else if (p->getDriveLetter() != 0) {
-                                vpIndexingDrives.push_back(p->getDriveLetter());
-                            }
-                        }
-                    }
+                    selectActiveSearchVolumes(
+                        allParsers,
+                        vpDrives,
+                        activeVolumes,
+                        &vpIndexingDrives,
+                        &totalIndexed,
+                        &combinedGen);
 
                     if (vpExcludeOpts.excludeFolders && vpExcludeOpts.excludeFiles && vpExcludeOpts.excludeShortcuts) {
                         tools3000::service::viewport::ViewportSessionStore::instance().closeSession(
@@ -2846,17 +2783,16 @@ nlohmann::json ProcessSearchQuery(
     };
 
     const auto currentParsers = snapshotParsers();
+    std::vector<std::shared_ptr<MftParser>> selectedQueryVolumes;
     size_t totalIndexedFiles = 0;
     std::vector<char> queryIndexingDrives;
-    for (const auto& parser : currentParsers) {
-        if (parser && isDriveEnabled(parser->getHostDriveLetter())) {
-            if (parser->isReadyForQuery()) {
-                totalIndexedFiles += parser->getFileCount();
-            } else if (parser->getDriveLetter() != 0) {
-                queryIndexingDrives.push_back(parser->getDriveLetter());
-            }
-        }
-    }
+    selectActiveSearchVolumes(
+        currentParsers,
+        enabledDrives,
+        selectedQueryVolumes,
+        &queryIndexingDrives,
+        &totalIndexedFiles,
+        nullptr);
 
     if (wQuery.empty()) {
         nlohmann::json emptyResp = {
@@ -2936,12 +2872,7 @@ nlohmann::json ProcessSearchQuery(
 
         const auto parserOwners = snapshotParsers();
         std::vector<std::shared_ptr<MftParser>> activeParsers;
-        activeParsers.reserve(parserOwners.size());
-        for (const auto& parser : parserOwners) {
-            if (parser && parser->isReadyForQuery() && isDriveEnabled(parser->getHostDriveLetter())) {
-                activeParsers.push_back(parser);
-            }
-        }
+        selectActiveSearchVolumes(parserOwners, enabledDrives, activeParsers, nullptr, nullptr, nullptr);
 
         std::optional<SearchExpression> fallbackExpr;
         const SearchExpression& activeExpr = (queryStr == wQuery)
@@ -2959,9 +2890,13 @@ nlohmann::json ProcessSearchQuery(
 
         std::vector<SearchResult> results;
         std::unordered_set<std::wstring> existingLauncherStems;
+        std::unordered_set<std::wstring> seenFullPaths;
         for (auto& volumeResults : perVolumeResults) {
             for (auto& candidate : volumeResults) {
                 if (!tools3000::service::pipe_auth::isPathAllowedForClient(candidate.fullPath, authSession)) {
+                    continue;
+                }
+                if (!seenFullPaths.insert(normalizeCandidatePathKey(candidate.fullPath)).second) {
                     continue;
                 }
                 if (tools3000::service::launcher::resolveResultPathTier(candidate) ==
@@ -3058,8 +2993,10 @@ nlohmann::json ProcessSearchQuery(
             }
 
             auto freshCandidates = std::make_shared<std::vector<ContentCandidate>>();
-            for (const auto& parser : snapshotParsers()) {
-                if (!parser || !parser->isReadyForQuery() || !isDriveEnabled(parser->getHostDriveLetter())) continue;
+            std::vector<std::shared_ptr<MftParser>> contentParsers;
+            selectActiveSearchVolumes(snapshotParsers(), enabledDrives, contentParsers, nullptr, nullptr, nullptr);
+            for (const auto& parser : contentParsers) {
+                if (!parser || !parser->isReadyForQuery()) continue;
                 if (isCancelled()) return outcome;
                 auto volumeCandidates = parser->CollectContentCandidates(
                     plan.fileFilterExpr, candidateOpts, isCancelled);

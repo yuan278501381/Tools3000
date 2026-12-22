@@ -2849,7 +2849,7 @@ impl Render for QuickLookAppView {
         }
         let rtl = is_rtl();
 
-        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        let pal = crate::window_shell::palette_for_main_window(self.dark, &self.accent, window);
         let vp = window.viewport_size();
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();

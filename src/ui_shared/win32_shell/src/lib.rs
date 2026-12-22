@@ -1,18 +1,26 @@
 pub mod chrome;
 pub mod hardware_probe;
+pub mod maximize_guard;
 
 pub use chrome::{
     apply_dwm_popup_surface_backdrop, apply_dwm_popup_surface_backdrop_force,
     apply_dwm_surface_backdrop, apply_dwm_surface_backdrop_force, apply_universal_chrome,
     apply_window_rect_two_stage, center_window_with_dip_size, cleanup_dwm_backdrop_cache,
-    compute_dwm_backdrop_diff, force_foreground_window, force_hide_hwnd, hit_test_8way_rect,
+    compute_dwm_backdrop_diff, force_foreground_window, force_hide_hwnd,
+    has_active_translucent_backdrop, hit_test_8way_rect, install_gpui_maximize_backdrop_guard,
     install_universal_frameless_subclass, is_any_mouse_button_down, is_cursor_outside_hwnd,
-    is_ime_composing, is_window_maximized, probe_backdrop_capabilities,
-    query_windows_build_number, resolve_effective_dwm_backdrop, set_window_maximized,
+    is_ime_composing, is_window_maximized, probe_backdrop_capabilities, query_windows_build_number,
+    reassert_dwm_surface_backdrop, resolve_effective_dwm_backdrop, set_window_maximized,
     set_window_topmost, uninstall_universal_frameless_subclass, window_dpi_scale,
     BackdropCapabilityReport, DwmBackdropDiff, DwmBackdropMode, UniversalWindowChromeConfig,
 };
 pub use hardware_probe::{
     classify_adapter_name, probe_windows_gpu_environment, GpuAdapterClass, GpuEnvironmentReport,
     RenderFallbackPolicy,
+};
+pub use maximize_guard::{
+    clamp_maximized_windowpos_rect, compute_maximized_work_rect, compute_minmax_maximize_bounds,
+    is_hwnd_flagged_full_monitor, is_immersive_color_set_setting_name,
+    is_rect_covering_full_monitor, is_window_covering_full_monitor, AutoHideTaskbarEdge,
+    PhysicalRect, AUTOHIDE_TASKBAR_INSET_PX, FULLSCREEN_DWM_GUARD_INSET_PX,
 };

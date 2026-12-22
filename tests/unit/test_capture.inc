@@ -3271,8 +3271,10 @@ TEST(ScreenRecordingIndicatorAndCountdownTest, CountdownOverlayRendersOpaquePixe
 
     const HMONITOR mon = MonitorFromWindow(cdHwnd, MONITOR_DEFAULTTONEAREST);
     const float expectedScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
-    const int expectedW = static_cast<int>(std::lround(360.0f * expectedScale));
-    const int expectedH = static_cast<int>(std::lround(260.0f * expectedScale));
+    const int expectedW = static_cast<int>(std::lround(
+        static_cast<float>(CountdownVisualMetrics::kWindowWidthWithTip) * expectedScale));
+    const int expectedH = static_cast<int>(std::lround(
+        static_cast<float>(CountdownVisualMetrics::kWindowHeight) * expectedScale));
     EXPECT_NEAR(cdRc.right - cdRc.left, expectedW, 2);
     EXPECT_NEAR(cdRc.bottom - cdRc.top, expectedH, 2);
 
@@ -3280,6 +3282,73 @@ TEST(ScreenRecordingIndicatorAndCountdownTest, CountdownOverlayRendersOpaquePixe
     indicator.hide();
     indicator.shutdown();
     std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(ScreenRecordingIndicatorAndCountdownTest, MinimalFrostedPulseMotionAndGeometryContract) {
+    using namespace tools3000::capture;
+
+    // 1. 方案 B 几何与排版合规红线（紧凑 Squircle 徽章、无裁切包络、字号底线 >= 12px）
+    EXPECT_GE(CountdownVisualMetrics::kCardSize, 116.0f);
+    EXPECT_LE(CountdownVisualMetrics::kCardSize, 124.0f);
+    EXPECT_GE(CountdownVisualMetrics::kCardCornerRadius, 28.0f);
+    EXPECT_LE(CountdownVisualMetrics::kCardCornerRadius, 30.0f);
+    EXPECT_GE(CountdownVisualMetrics::kDigitFontSize, 56.0f);
+    EXPECT_LE(CountdownVisualMetrics::kDigitFontSize, 60.0f);
+    EXPECT_GE(CountdownVisualMetrics::kHintFontSize, 12.0f);
+    EXPECT_GE(CountdownVisualMetrics::kHintKeyFontSize, 12.0f);
+    EXPECT_LE(CountdownVisualMetrics::kPulsePeakAlpha, 0.40f);
+
+    const float halfCard = CountdownVisualMetrics::kCardSize * 0.5f;
+    const float cardTop = CountdownVisualMetrics::kCardCenterY - halfCard;
+    const float cardBottom = CountdownVisualMetrics::kCardCenterY + halfCard;
+    // 顶部、左右与底部必须完整容纳最大外扩单圈涟漪与底部微提示胶囊（零裁切）
+    EXPECT_GT(cardTop - CountdownVisualMetrics::kPulseMaxExpand, 2.0f);
+    EXPECT_GT(static_cast<float>(CountdownVisualMetrics::kWindowWidthCompact) * 0.5f -
+                  (halfCard + CountdownVisualMetrics::kPulseMaxExpand),
+              10.0f);
+    const float pillBottom = cardBottom + CountdownVisualMetrics::kHintTopGap + CountdownVisualMetrics::kHintPillHeight;
+    EXPECT_LT(pillBottom + 8.0f, static_cast<float>(CountdownVisualMetrics::kWindowHeight));
+
+    // 2. 三段式电影焦段动效：入场弹性微缩 -> 稳态纹丝不动 -> 末尾平滑微缩淡出
+    const auto mStart = evaluateCountdownMotion(0.0f, 0.0f);
+    const auto mMidEnter = evaluateCountdownMotion(90.0f, 90.0f);
+    const auto mHoldA = evaluateCountdownMotion(260.0f, 260.0f);
+    const auto mHoldB = evaluateCountdownMotion(620.0f, 620.0f);
+    const auto mExitMid = evaluateCountdownMotion(885.0f, 885.0f);
+    const auto mExitEnd = evaluateCountdownMotion(990.0f, 990.0f);
+
+    // 入场：从略大于 1.0 聚焦微缩并快速淡入
+    EXPECT_GT(mStart.digitScale, 1.08f);
+    EXPECT_LT(mStart.digitScale, 1.18f);
+    EXPECT_GE(mStart.digitAlpha, 0.30f);
+    EXPECT_GT(mMidEnter.digitAlpha, mStart.digitAlpha);
+
+    // 单圈微光涟漪：前 520ms 柔和扩散且峰值克制，后半拍彻底静默归零
+    EXPECT_GT(mMidEnter.pulseAlpha, 0.05f);
+    EXPECT_LE(mMidEnter.pulseAlpha, CountdownVisualMetrics::kPulsePeakAlpha);
+    EXPECT_GT(mHoldA.pulseExpand, mMidEnter.pulseExpand);
+    EXPECT_FLOAT_EQ(mHoldB.pulseAlpha, 0.0f);
+    EXPECT_FLOAT_EQ(mExitEnd.pulseAlpha, 0.0f);
+
+    // 稳态停留期：绝对沉稳无漂移
+    EXPECT_FLOAT_EQ(mHoldA.digitScale, 1.0f);
+    EXPECT_FLOAT_EQ(mHoldA.digitAlpha, 1.0f);
+    EXPECT_FLOAT_EQ(mHoldA.digitOffsetY, 0.0f);
+    EXPECT_FLOAT_EQ(mHoldB.digitScale, 1.0f);
+    EXPECT_FLOAT_EQ(mHoldB.digitAlpha, 1.0f);
+
+    // 末尾平滑微缩淡出
+    EXPECT_LT(mExitMid.digitScale, 1.0f);
+    EXPECT_LT(mExitEnd.digitScale, mExitMid.digitScale);
+    EXPECT_GE(mExitEnd.digitScale, 0.85f);
+    EXPECT_LT(mExitEnd.digitAlpha, mExitMid.digitAlpha);
+    EXPECT_GE(mExitEnd.digitAlpha, 0.15f);
+
+    // 底部珊瑚红待命指示点呼吸透明度恒定处于优雅可见区间
+    EXPECT_GE(mStart.recDotAlpha, 0.55f);
+    EXPECT_LE(mStart.recDotAlpha, 1.0f);
+    EXPECT_GE(mHoldB.recDotAlpha, 0.55f);
+    EXPECT_LE(mHoldB.recDotAlpha, 1.0f);
 }
 
 TEST(PolymorphicMarkupAndPinEnhancementTest, PolymorphicHandlersAndLineAndPinOperations) {
@@ -4123,7 +4192,7 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     EXPECT_EQ(state.dropdownMenu.type, DropdownType::BeautyShellBg);
     openDropdownMenu(state, DropdownType::BeautyShellPadding, anchor);
     EXPECT_EQ(state.dropdownMenu.type, DropdownType::BeautyShellPadding);
-    EXPECT_EQ(state.dropdownMenu.items.size(), 6u);
+    EXPECT_EQ(state.dropdownMenu.items.size(), 7u);
 
     // 5. 验证外壳留白边距 (BeautyShellPadding)
     commitDropdownSelection(state, DropdownType::BeautyShellPadding, 48);
@@ -10306,7 +10375,7 @@ TEST(RecordingAndBeautyShellParityTest, BitrateMappingEncoderMemoryAndPresetAlig
         EXPECT_EQ(config.get<std::string>("/recording/format", ""), fmtKey);
     }
 
-    // 3. B7: 美化外壳 8 套主题键名、6 档留白、7 档圆角前后端完全同构
+    // 3. B7: 美化外壳 8 套主题键名、7 档留白（含 4px / 6px 细线档）、7 档圆角前后端完全同构
     const std::array<std::pair<int, std::string>, 8> expectedThemes{{
         {0, "aurora_purple"},
         {1, "sunrise_coral"},
@@ -10325,8 +10394,8 @@ TEST(RecordingAndBeautyShellParityTest, BitrateMappingEncoderMemoryAndPresetAlig
     }
 
     openDropdownMenu(state, DropdownType::BeautyShellPadding, anchor);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 6u);
-    const std::array<int, 6> expectedPaddings{kBeautyPaddingAuto, 12, 20, 32, 48, 64};
+    ASSERT_EQ(state.dropdownMenu.items.size(), 7u);
+    const std::array<int, 7> expectedPaddings{kBeautyPaddingAuto, 4, 6, 12, 24, 48, 64};
     for (size_t i = 0; i < expectedPaddings.size(); ++i) {
         EXPECT_EQ(state.dropdownMenu.items[i].id, expectedPaddings[i]);
     }
@@ -11616,6 +11685,285 @@ TEST(CornerRadiusCursorTest, GoldenVisualSpanAndDragConsistency) {
         CornerRadiusHelper::getLiveCursor(0, 1.5f, false), bmpW150, hoverSpanX150, hoverSpanY150));
     EXPECT_GT(hoverSpanX150, hoverSpanX100);
     EXPECT_GT(hoverSpanY150, hoverSpanY100);
+}
+
+TEST(CornerRadiusCursorTest, CrispSolidResizeCursorsAcrossAxesAndDpi) {
+    using namespace tools3000::capture;
+
+    struct CursorMetrics {
+        int bmpW = 0;
+        int bmpH = 0;
+        int hotX = -1;
+        int hotY = -1;
+        int minX = 0;
+        int maxX = -1;
+        int minY = 0;
+        int maxY = -1;
+        int opaqueMinX = 0;
+        int opaqueMaxX = -1;
+        int opaqueMinY = 0;
+        int opaqueMaxY = -1;
+        int darkCorePixels = 0;
+        int whiteStrokePixels = 0;
+        int softShadowPixels = 0;
+        int mainDiagDarkPixels = 0;
+        int antiDiagDarkPixels = 0;
+        bool centerIsDarkCore = false;
+    };
+
+    auto inspectCursor = [](HCURSOR hCur, CursorMetrics& m) -> bool {
+        m = {};
+        if (!hCur) return false;
+
+        ICONINFO ii{};
+        if (!GetIconInfo(hCur, &ii)) return false;
+
+        bool ok = false;
+        if (ii.hbmColor) {
+            BITMAP bm{};
+            if (GetObjectW(ii.hbmColor, sizeof(bm), &bm) > 0 && bm.bmWidth > 0 && bm.bmHeight > 0) {
+                m.bmpW = bm.bmWidth;
+                m.bmpH = bm.bmHeight;
+                m.hotX = static_cast<int>(ii.xHotspot);
+                m.hotY = static_cast<int>(ii.yHotspot);
+
+                BITMAPINFO bi{};
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = bm.bmWidth;
+                bi.bmiHeader.biHeight = -bm.bmHeight;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+
+                std::vector<uint32_t> px(static_cast<size_t>(bm.bmWidth) * static_cast<size_t>(bm.bmHeight), 0);
+                HDC hdc = GetDC(nullptr);
+                if (GetDIBits(hdc, ii.hbmColor, 0, static_cast<UINT>(bm.bmHeight),
+                              px.data(), &bi, DIB_RGB_COLORS) > 0) {
+                    m.minX = bm.bmWidth;
+                    m.minY = bm.bmHeight;
+                    m.opaqueMinX = bm.bmWidth;
+                    m.opaqueMinY = bm.bmHeight;
+                    const int cx = bm.bmWidth / 2;
+                    const int cy = bm.bmHeight / 2;
+
+                    for (int y = 0; y < bm.bmHeight; ++y) {
+                        for (int x = 0; x < bm.bmWidth; ++x) {
+                            const uint32_t bgra = px[static_cast<size_t>(y) * bm.bmWidth + x];
+                            const uint8_t b = static_cast<uint8_t>(bgra & 0xFF);
+                            const uint8_t g = static_cast<uint8_t>((bgra >> 8) & 0xFF);
+                            const uint8_t r = static_cast<uint8_t>((bgra >> 16) & 0xFF);
+                            const uint8_t a = static_cast<uint8_t>((bgra >> 24) & 0xFF);
+
+                            if (a >= 12) {
+                                m.minX = (std::min)(m.minX, x);
+                                m.maxX = (std::max)(m.maxX, x);
+                                m.minY = (std::min)(m.minY, y);
+                                m.maxY = (std::max)(m.maxY, y);
+                            }
+                            if (a >= 180) {
+                                m.opaqueMinX = (std::min)(m.opaqueMinX, x);
+                                m.opaqueMaxX = (std::max)(m.opaqueMaxX, x);
+                                m.opaqueMinY = (std::min)(m.opaqueMinY, y);
+                                m.opaqueMaxY = (std::max)(m.opaqueMaxY, y);
+                            }
+
+                            // Premultiplied BGRA：还原直通 RGB 通道，精确识别抗锯齿深曜石黑核心、紧贴纯白描边与贴地柔影
+                            const int ur = (a > 0) ? (std::min)(255, (static_cast<int>(r) * 255 + a / 2) / a) : 0;
+                            const int ug = (a > 0) ? (std::min)(255, (static_cast<int>(g) * 255 + a / 2) / a) : 0;
+                            const int ub = (a > 0) ? (std::min)(255, (static_cast<int>(b) * 255 + a / 2) / a) : 0;
+
+                            const bool isDarkCore = (a >= 210 && ur <= 60 && ug <= 70 && ub <= 90);
+                            const bool isWhiteStroke = (a >= 160 && ur >= 215 && ug >= 215 && ub >= 215);
+                            const bool isSoftShadow = (a >= 10 && a <= 115 && ur <= 60 && ug <= 70 && ub <= 95);
+
+                            if (isDarkCore) {
+                                ++m.darkCorePixels;
+                                const int dx = x - cx;
+                                const int dy = y - cy;
+                                if (dx * dy > 0 && std::abs(dx) >= 2 && std::abs(dy) >= 2) {
+                                    ++m.mainDiagDarkPixels;
+                                } else if (dx * dy < 0 && std::abs(dx) >= 2 && std::abs(dy) >= 2) {
+                                    ++m.antiDiagDarkPixels;
+                                }
+                            } else if (isWhiteStroke) {
+                                ++m.whiteStrokePixels;
+                            } else if (isSoftShadow) {
+                                ++m.softShadowPixels;
+                            }
+
+                            if (x == cx && y == cy && isDarkCore) {
+                                m.centerIsDarkCore = true;
+                            }
+                        }
+                    }
+                    ok = (m.maxX >= m.minX && m.maxY >= m.minY);
+                }
+                ReleaseDC(nullptr, hdc);
+            }
+        }
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        return ok;
+    };
+
+    const float dpis[] = { 1.0f, 1.5f, 2.0f };
+    int prevOpaqueSpanWe = 0;
+
+    for (float dpi : dpis) {
+        const float effScale = CornerRadiusHelper::resolveEffectiveCursorScale(dpi);
+        CursorMetrics axisMetrics[4];
+
+        for (int axis = 0; axis < 4; ++axis) {
+            HCURSOR cur = CornerRadiusHelper::getResizeCursor(axis, dpi);
+            ASSERT_NE(cur, nullptr);
+            // 缓存幂等：同参数重复获取返回同一句柄
+            EXPECT_EQ(CornerRadiusHelper::getResizeCursor(axis, dpi), cur);
+
+            CursorMetrics& m = axisMetrics[axis];
+            ASSERT_TRUE(inspectCursor(cur, m));
+
+            // 画布尺寸与热点居中校验
+            EXPECT_GE(m.bmpW, 48);
+            EXPECT_EQ(m.bmpW, m.bmpH);
+            EXPECT_EQ(m.bmpW % 2, 0);
+            EXPECT_EQ(m.hotX, m.bmpW / 2);
+            EXPECT_EQ(m.hotY, m.bmpH / 2);
+
+            // 完整留白无裁切越界
+            EXPECT_GE(m.minX, 2);
+            EXPECT_GE(m.minY, 2);
+            EXPECT_LE(m.maxX, m.bmpW - 3);
+            EXPECT_LE(m.maxY, m.bmpH - 3);
+
+            // 三层光学质感像素：实心深曜石黑核心 + 紧贴纯白描边 + 极轻贴地柔影
+            EXPECT_TRUE(m.centerIsDarkCore);
+            EXPECT_GE(m.darkCorePixels, static_cast<int>(std::round(22.0f * effScale * effScale)));
+            EXPECT_GE(m.whiteStrokePixels, static_cast<int>(std::round(30.0f * effScale * effScale)));
+            EXPECT_GT(m.softShadowPixels, 0);
+        }
+
+        // WE (axis=2) 与 NS (axis=3) 黄金精巧跨度（约 18.5 ~ 20.5 DIP）及正交对称性
+        const int weSpanX = axisMetrics[2].opaqueMaxX - axisMetrics[2].opaqueMinX + 1;
+        const int weSpanY = axisMetrics[2].opaqueMaxY - axisMetrics[2].opaqueMinY + 1;
+        const int nsSpanX = axisMetrics[3].opaqueMaxX - axisMetrics[3].opaqueMinX + 1;
+        const int nsSpanY = axisMetrics[3].opaqueMaxY - axisMetrics[3].opaqueMinY + 1;
+
+        EXPECT_GT(weSpanX, weSpanY);
+        EXPECT_GT(nsSpanY, nsSpanX);
+        EXPECT_NEAR(static_cast<float>(weSpanX), static_cast<float>(nsSpanY), 2.0f);
+        EXPECT_NEAR(static_cast<float>(weSpanY), static_cast<float>(nsSpanX), 2.0f);
+
+        const float normWeSpanDip = static_cast<float>(weSpanX) / effScale;
+        EXPECT_GE(normWeSpanDip, 17.5f);
+        EXPECT_LE(normWeSpanDip, 21.5f);
+
+        if (prevOpaqueSpanWe > 0) {
+            EXPECT_GT(weSpanX, prevOpaqueSpanWe);
+        }
+        prevOpaqueSpanWe = weSpanX;
+
+        // 45 度对角方向性：NWSE 主对角象限黑芯显著占优，NESW 反对角象限黑芯显著占优
+        EXPECT_GT(axisMetrics[0].mainDiagDarkPixels, axisMetrics[0].antiDiagDarkPixels * 3);
+        EXPECT_GT(axisMetrics[1].antiDiagDarkPixels, axisMetrics[1].mainDiagDarkPixels * 3);
+
+        // 45 度对角对称性
+        const int nwseSpanX = axisMetrics[0].opaqueMaxX - axisMetrics[0].opaqueMinX + 1;
+        const int neswSpanX = axisMetrics[1].opaqueMaxX - axisMetrics[1].opaqueMinX + 1;
+        EXPECT_NEAR(static_cast<float>(nwseSpanX), static_cast<float>(neswSpanX), 2.0f);
+    }
+
+    // 越界 axisMode 容错夹取，绝不崩溃或返回空句柄
+    EXPECT_EQ(CornerRadiusHelper::getResizeCursor(-5, 1.0f), CornerRadiusHelper::getResizeCursor(0, 1.0f));
+    EXPECT_EQ(CornerRadiusHelper::getResizeCursor(99, 1.0f), CornerRadiusHelper::getResizeCursor(3, 1.0f));
+}
+
+TEST(CornerRadiusCursorTest, CrispSolidRotateCursorVisualConsistency) {
+    using namespace tools3000::capture;
+
+    auto inspectRotate = [](HCURSOR hCur, int& outBmpW, int& outSpanX, int& outSpanY,
+                            int& outDarkPx, int& outBluePx, int& outWhitePx) -> bool {
+        outBmpW = outSpanX = outSpanY = outDarkPx = outBluePx = outWhitePx = 0;
+        if (!hCur) return false;
+        ICONINFO ii{};
+        if (!GetIconInfo(hCur, &ii)) return false;
+
+        bool ok = false;
+        if (ii.hbmColor) {
+            BITMAP bm{};
+            if (GetObjectW(ii.hbmColor, sizeof(bm), &bm) > 0 && bm.bmWidth > 0 && bm.bmHeight > 0) {
+                outBmpW = bm.bmWidth;
+                EXPECT_EQ(static_cast<int>(ii.xHotspot), bm.bmWidth / 2);
+                EXPECT_EQ(static_cast<int>(ii.yHotspot), bm.bmHeight / 2);
+
+                BITMAPINFO bi{};
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = bm.bmWidth;
+                bi.bmiHeader.biHeight = -bm.bmHeight;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+
+                std::vector<uint32_t> px(static_cast<size_t>(bm.bmWidth) * static_cast<size_t>(bm.bmHeight), 0);
+                HDC hdc = GetDC(nullptr);
+                if (GetDIBits(hdc, ii.hbmColor, 0, static_cast<UINT>(bm.bmHeight),
+                              px.data(), &bi, DIB_RGB_COLORS) > 0) {
+                    int minX = bm.bmWidth, maxX = -1, minY = bm.bmHeight, maxY = -1;
+                    for (int y = 0; y < bm.bmHeight; ++y) {
+                        for (int x = 0; x < bm.bmWidth; ++x) {
+                            const uint32_t bgra = px[static_cast<size_t>(y) * bm.bmWidth + x];
+                            const uint8_t b = static_cast<uint8_t>(bgra & 0xFF);
+                            const uint8_t g = static_cast<uint8_t>((bgra >> 8) & 0xFF);
+                            const uint8_t r = static_cast<uint8_t>((bgra >> 16) & 0xFF);
+                            const uint8_t a = static_cast<uint8_t>((bgra >> 24) & 0xFF);
+                            if (a >= 180) {
+                                minX = (std::min)(minX, x);
+                                maxX = (std::max)(maxX, x);
+                                minY = (std::min)(minY, y);
+                                maxY = (std::max)(maxY, y);
+                            }
+                            const int ur = (a > 0) ? (std::min)(255, (static_cast<int>(r) * 255 + a / 2) / a) : 0;
+                            const int ug = (a > 0) ? (std::min)(255, (static_cast<int>(g) * 255 + a / 2) / a) : 0;
+                            const int ub = (a > 0) ? (std::min)(255, (static_cast<int>(b) * 255 + a / 2) / a) : 0;
+                            if (a >= 210 && ur <= 60 && ug <= 70 && ub <= 90) {
+                                ++outDarkPx;
+                            } else if (a >= 200 && ub >= 200 && ug >= 100 && ur <= 110) {
+                                ++outBluePx;
+                            } else if (a >= 160 && ur >= 215 && ug >= 215 && ub >= 215) {
+                                ++outWhitePx;
+                            }
+                        }
+                    }
+                    if (maxX >= minX && maxY >= minY) {
+                        EXPECT_GE(minX, 2);
+                        EXPECT_GE(minY, 2);
+                        EXPECT_LE(maxX, bm.bmWidth - 3);
+                        EXPECT_LE(maxY, bm.bmHeight - 3);
+                        outSpanX = maxX - minX + 1;
+                        outSpanY = maxY - minY + 1;
+                        ok = true;
+                    }
+                }
+                ReleaseDC(nullptr, hdc);
+            }
+        }
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        return ok;
+    };
+
+    int w100 = 0, sx100 = 0, sy100 = 0, dark100 = 0, blue100 = 0, white100 = 0;
+    ASSERT_TRUE(inspectRotate(
+        CornerRadiusHelper::getRotateCursor(1.0f, false), w100, sx100, sy100, dark100, blue100, white100));
+    EXPECT_GT(dark100, 30);
+    EXPECT_GT(white100, 30);
+
+    int wDrag = 0, sxDrag = 0, syDrag = 0, darkDrag = 0, blueDrag = 0, whiteDrag = 0;
+    ASSERT_TRUE(inspectRotate(
+        CornerRadiusHelper::getRotateCursor(1.5f, true), wDrag, sxDrag, syDrag, darkDrag, blueDrag, whiteDrag));
+    EXPECT_GT(blueDrag, 40);
+    EXPECT_GT(whiteDrag, 40);
+    EXPECT_GT(sxDrag, sx100);
+    EXPECT_GT(syDrag, sy100);
 }
 
 TEST(MicroGlassNotePinTest, CompactSingleLineNoteVerticalStackingAndExactCopy) {
@@ -14747,15 +15095,16 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
     EXPECT_TRUE(isToolbarButtonSelected(state.secondaryToolbarButtons[1], state));
     closeStylePopover(state);
 
-    // 2. 验证 ArrowStyle 子菜单包含全部 7 种箭头样式（含 SweepFade / CubicRibbon / PixPin 同款空心锥形 HollowTapered）
+    // 2. 验证 ArrowStyle 子菜单包含全部 8 种箭头样式（含 SweepFade / CubicRibbon / HollowTapered / 紧邻的 SolidTapered）
     state.currentTool = MarkupTool::Arrow;
     state.openSubmenu = SubmenuType::ArrowStyle;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
-    ASSERT_EQ(state.submenuButtons.size(), 7u);
+    ASSERT_EQ(state.submenuButtons.size(), 8u);
     EXPECT_EQ(state.submenuButtons[4].arrowStyleParam, ArrowStyle::SweepFade);
     EXPECT_EQ(state.submenuButtons[5].arrowStyleParam, ArrowStyle::CubicRibbon);
     EXPECT_EQ(state.submenuButtons[6].arrowStyleParam, ArrowStyle::HollowTapered);
+    EXPECT_EQ(state.submenuButtons[7].arrowStyleParam, ArrowStyle::SolidTapered);
 
     // 3. 验证实心填充矩形 + 独立黄色粗边框 (6px) vs 0px 无边框实测像素渲染
     cv::Mat baseImg(300, 400, CV_8UC3, cv::Scalar(40, 40, 40));
@@ -31009,4 +31358,276 @@ TEST(ScrollPanStaticMarginTest, BoundedUndoHistoryRevertsPixelsAndRetroactiveSpl
     const int widthBeforeUndo = canvas.image().cols;
     ASSERT_TRUE(canvas.undoLast());
     EXPECT_LT(canvas.image().cols, widthBeforeUndo);
+}
+
+TEST(SolidTaperedArrowTest, DefaultStaysTechGeometrySolidPixelsHitTestAndPrefsRoundTrip) {
+    using namespace tools3000::capture;
+
+    // 1. 默认箭头样式必须严格保持 ArrowStyle::Tech（严禁将 SolidTapered 设为默认初始样式）
+    CaptureState defaultState{};
+    MarkupElement defaultElem{};
+    EXPECT_EQ(defaultState.currentArrowStyle, ArrowStyle::Tech);
+    EXPECT_EQ(defaultElem.arrowStyle, ArrowStyle::Tech);
+    EXPECT_TRUE(isTaperedArrowStyle(ArrowStyle::HollowTapered));
+    EXPECT_TRUE(isTaperedArrowStyle(ArrowStyle::SolidTapered));
+    EXPECT_FALSE(isTaperedArrowStyle(ArrowStyle::Tech));
+
+    // 2. 几何纯函数与 HollowTapered 共享 6 顶点 SSOT，对称且防退化（0 NaN）
+    for (float sw : {2.0f, 4.0f, 8.0f}) {
+        const auto solidMesh = arrow_geom::buildSolidTaperedArrowGeometry({40.0f, 120.0f}, {280.0f, 120.0f}, sw);
+        const auto hollowMesh = arrow_geom::buildHollowTaperedArrowGeometry({40.0f, 120.0f}, {280.0f, 120.0f}, sw);
+        ASSERT_TRUE(solidMesh.valid);
+        for (size_t i = 0; i < 6; ++i) {
+            EXPECT_FLOAT_EQ(solidMesh.vertices[i].x, hollowMesh.vertices[i].x);
+            EXPECT_FLOAT_EQ(solidMesh.vertices[i].y, hollowMesh.vertices[i].y);
+        }
+    }
+    EXPECT_FALSE(arrow_geom::buildSolidTaperedArrowGeometry({10.0f, 10.0f}, {10.0f, 10.0f}, 4.0f).valid);
+    EXPECT_FALSE(arrow_geom::buildSolidTaperedArrowGeometry(
+        {std::numeric_limits<float>::quiet_NaN(), 10.0f}, {100.0f, 10.0f}, 4.0f).valid);
+
+    // 3. 离屏导出像素验证：SolidTapered 内部核心区域 100% 实心饱和红色填充（区别于 HollowTapered 内部纯白镂空）
+    MarkupEngine engine;
+    cv::Mat whiteCanvas(240, 360, CV_8UC3, cv::Scalar(255, 255, 255));
+    engine.setBaseImage(whiteCanvas);
+    auto* arrow = engine.drawArrow(cv::Point(40, 120), cv::Point(300, 120), MarkupColor::Red(), 4.0f);
+    ASSERT_NE(arrow, nullptr);
+    arrow->arrowStyle = ArrowStyle::SolidTapered;
+    arrow->textShadow = false;
+    arrow->hasCustomOutline = false;
+
+    const auto geom = arrow_geom::buildSolidTaperedArrowGeometry({40.0f, 120.0f}, {300.0f, 120.0f}, 4.0f);
+    ASSERT_TRUE(geom.valid);
+    const cv::Mat rendered = engine.getCompositeImage(false);
+
+    const int neckX = static_cast<int>(std::lround(geom.vertices[1].x));
+    const cv::Vec3b innerPx = rendered.at<cv::Vec3b>(120, neckX);
+    // 实心锥形中心严格填充主色 Red (R > 200, B < 120)，绝非纯白镂空
+    EXPECT_GT(innerPx[2], 200);
+    EXPECT_LT(innerPx[0], 120);
+
+    // 开启柔和投影与深色外描边后，内部仍保持实心饱满主色
+    arrow->textShadow = true;
+    arrow->hasCustomOutline = true;
+    arrow->outlineThickness = 2.0f;
+    arrow->textOutlineColor = MarkupColor::Black();
+    const cv::Mat fxRendered = engine.getCompositeImage(false);
+    const cv::Vec3b fxInnerPx = fxRendered.at<cv::Vec3b>(120, neckX);
+    EXPECT_GT(fxInnerPx[2], 200);
+    EXPECT_LT(fxInnerPx[0], 120);
+
+    // 4. 命中测试（内部填充命中、翼尖命中、远处未命中；激活态仅首尾柄，无曲线中点柄）
+    arrow->isActive = false;
+    EXPECT_EQ(arrow->hitTestEx(cv::Point(neckX, 120), 6), HitArea::Body);
+    EXPECT_EQ(arrow->hitTestEx(cv::Point(static_cast<int>(std::lround(geom.vertices[2].x)),
+                                         static_cast<int>(std::lround(geom.vertices[2].y))), 6), HitArea::Body);
+    EXPECT_EQ(arrow->hitTestEx(cv::Point(15, 15), 6), HitArea::None);
+
+    arrow->isActive = true;
+    EXPECT_EQ(arrow->hitTestEx(arrow->startPt, 8), HitArea::LT);
+    EXPECT_EQ(arrow->hitTestEx(arrow->endPt, 8), HitArea::RB);
+    EXPECT_EQ(arrow->hitTestEx(cv::Point(170, 120), 8), HitArea::Body);
+
+    // 5. 二级栏按需能力裁剪 + 下拉菜单紧邻 HollowTapered + 持久化往返
+    CaptureState st{};
+    st.mode = OverlayMode::Screenshot;
+    st.isMarkupToolActive = true;
+    st.currentTool = MarkupTool::Arrow;
+    st.currentArrowStyle = ArrowStyle::SolidTapered;
+    st.openSubmenu = SubmenuType::ArrowStyle;
+    st.dpiScale = 1.0f;
+    rebuildCaptureToolbar(st, D2D1::RectF(100.0f, 100.0f, 900.0f, 650.0f), D2D1::SizeF(1920.0f, 1080.0f));
+    for (const auto& b : st.secondaryToolbarButtons) {
+        EXPECT_NE(b.command, ToolbarCommand::ToggleCurveMode);
+        EXPECT_NE(b.command, ToolbarCommand::ToggleLineStyleDropdown);
+        EXPECT_NE(b.command, ToolbarCommand::ToggleStartCapDropdown);
+        EXPECT_NE(b.command, ToolbarCommand::ToggleEndCapDropdown);
+    }
+    ASSERT_EQ(st.submenuButtons.size(), 8u);
+    EXPECT_EQ(st.submenuButtons[6].arrowStyleParam, ArrowStyle::HollowTapered);
+    EXPECT_EQ(st.submenuButtons[7].arrowStyleParam, ArrowStyle::SolidTapered);
+
+    const auto tmpDir = std::filesystem::temp_directory_path() / "tools3000_solid_tapered_prefs_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tmpDir));
+    saveUserMarkupPreferences(st);
+    ASSERT_TRUE(cfg.flush());
+    CaptureState reloaded{};
+    loadUserMarkupPreferencesFromConfig(reloaded);
+    EXPECT_EQ(reloaded.currentArrowStyle, ArrowStyle::SolidTapered);
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(CaptureMarkupDpiScalingTest, ArrowAndShapeStrokeScalesWithDpi150And200Without1xRegression) {
+    using namespace tools3000::capture;
+
+    // 1. SSOT DPI 换算函数基础契约
+    EXPECT_FLOAT_EQ(resolveElementDpiScale(0.0f), 1.0f);
+    EXPECT_FLOAT_EQ(resolveElementDpiScale(1.5f), 1.5f);
+    EXPECT_FLOAT_EQ(resolveElementDpiScale(2.0f), 2.0f);
+    EXPECT_FLOAT_EQ(resolvePhysicalStrokeWidth(4.0f, 1.0f), 4.0f);
+    EXPECT_FLOAT_EQ(resolvePhysicalStrokeWidth(4.0f, 1.5f), 6.0f);
+    EXPECT_FLOAT_EQ(resolvePhysicalStrokeWidth(4.0f, 2.0f), 8.0f);
+
+    // 2. 实测像素验证：同一逻辑粗细 4px 在 1.0x / 1.5x / 2.0x 屏下，Tech 箭头、SolidTapered 箭头及矩形边框等比放大饱满不细小
+    auto measurePaintedSpanY = [](const cv::Mat& img, int xStart, int xEnd) -> int {
+        int minY = img.rows, maxY = -1;
+        for (int y = 0; y < img.rows; ++y) {
+            for (int x = xStart; x <= xEnd; ++x) {
+                const auto& px = img.at<cv::Vec3b>(y, x);
+                if (px[2] > 180 && px[0] < 160) {
+                    minY = (std::min)(minY, y);
+                    maxY = (std::max)(maxY, y);
+                }
+            }
+        }
+        return (maxY >= minY) ? (maxY - minY + 1) : 0;
+    };
+
+    auto renderArrowAndMeasure = [&](ArrowStyle style, float dpiScale, int& outShaftH, int& outHeadH) {
+        MarkupEngine eng;
+        cv::Mat white(320, 480, CV_8UC3, cv::Scalar(255, 255, 255));
+        eng.setBaseImage(white);
+        auto* a = eng.drawArrow(cv::Point(40, 160), cv::Point(400, 160), MarkupColor::Red(), 4.0f);
+        ASSERT_NE(a, nullptr);
+        a->arrowStyle = style;
+        a->dpiScale = dpiScale;
+        a->textShadow = false;
+        a->hasCustomOutline = false;
+        const cv::Mat comp = eng.getCompositeImage(false);
+        outShaftH = measurePaintedSpanY(comp, 140, 180);
+        outHeadH = measurePaintedSpanY(comp, 320, 410);
+    };
+
+    int techShaft1 = 0, techHead1 = 0, techShaft15 = 0, techHead15 = 0, techShaft2 = 0, techHead2 = 0;
+    renderArrowAndMeasure(ArrowStyle::Tech, 1.0f, techShaft1, techHead1);
+    renderArrowAndMeasure(ArrowStyle::Tech, 1.5f, techShaft15, techHead15);
+    renderArrowAndMeasure(ArrowStyle::Tech, 2.0f, techShaft2, techHead2);
+    EXPECT_GT(techShaft15, techShaft1);
+    EXPECT_GT(techShaft2, techShaft15);
+    EXPECT_GT(techHead15, techHead1);
+    EXPECT_GT(techHead2, techHead15);
+
+    int tapShaft1 = 0, tapHead1 = 0, tapShaft2 = 0, tapHead2 = 0;
+    renderArrowAndMeasure(ArrowStyle::SolidTapered, 1.0f, tapShaft1, tapHead1);
+    renderArrowAndMeasure(ArrowStyle::SolidTapered, 2.0f, tapShaft2, tapHead2);
+    EXPECT_GT(tapShaft2, tapShaft1);
+    EXPECT_GT(tapHead2, tapHead1);
+
+    // 矩形边框粗细同样随 dpiScale 等比放大
+    auto measureRectTopBorderThickness = [&](float dpiScale) -> int {
+        MarkupEngine eng;
+        cv::Mat white(240, 320, CV_8UC3, cv::Scalar(255, 255, 255));
+        eng.setBaseImage(white);
+        auto* r = eng.drawRectangle(cv::Point(60, 60), cv::Point(260, 180), MarkupColor::Red(), 4.0f);
+        if (!r) return 0;
+        r->dpiScale = dpiScale;
+        const cv::Mat comp = eng.getCompositeImage(false);
+        return measurePaintedSpanY(comp, 150, 170);
+    };
+    EXPECT_GT(measureRectTopBorderThickness(2.0f), measureRectTopBorderThickness(1.0f));
+}
+
+TEST(CaptureMarkupDpiScalingTest, TextFontSizeSymmetricAtHighDpiAndComfortEmptyBoxSize) {
+    using namespace tools3000::capture;
+
+    // 1. 默认逻辑字号升级为 22.0 DIP
+    EXPECT_FLOAT_EQ(kDefaultTextLogicalFontSize, 22.0f);
+    CaptureState defaultSt{};
+    EXPECT_EQ(defaultSt.familyText.strokeWidth, 22);
+
+    // 2. 在 2.0x (4K) 与 1.5x (2.8K) 高分屏下：物理字号 <-> 逻辑 DIP 显示与滚轮调节严格对称，彻底杜绝二次除 DPI 缩水
+    for (float dpi : {1.5f, 2.0f}) {
+        CaptureState st{};
+        st.mode = OverlayMode::Screenshot;
+        st.state = OverlayState::Selected;
+        st.dpiScale = dpi;
+        st.isMarkupToolActive = true;
+        st.currentTool = MarkupTool::Text;
+        cv::Mat canvas(600, 900, CV_8UC3, cv::Scalar(30, 30, 30));
+        st.markup.setBaseImage(canvas);
+
+        const float initPhys = resolvePhysicalFontSizeFromLogical(22.0f, dpi);
+        auto* textElem = st.markup.addText(cv::Point(80, 80), "Hi DPI", MarkupColor::White(), initPhys);
+        ASSERT_NE(textElem, nullptr);
+        textElem->dpiScale = dpi;
+        textElem->isActive = true;
+        st.activeElement = textElem;
+
+        // 二级工具栏字号胶囊必须显示逻辑 DIP "22"，绝不把物理像素 33/44 直接暴露为字号
+        rebuildCaptureToolbar(st, D2D1::RectF(0, 0, 900, 600), D2D1::SizeF(1920, 1080));
+        auto fontBtn = std::find_if(st.secondaryToolbarButtons.begin(), st.secondaryToolbarButtons.end(),
+            [](const ToolbarButton& b) { return b.command == ToolbarCommand::CycleStrokeWidth; });
+        ASSERT_NE(fontBtn, st.secondaryToolbarButtons.end());
+        EXPECT_EQ(fontBtn->label, L"22");
+
+        // 滚轮连升 2 档 (22 -> 24 -> 26 DIP) 再连降 2 档 (26 -> 24 -> 22 DIP)，物理字号严格对称回归 initPhys，零二次缩水
+        const auto up1 = applyWheelAdjustmentToActiveElement(st, *textElem, +1, false, dpi);
+        EXPECT_EQ(up1.intValue, 24);
+        EXPECT_NEAR(textElem->fontSize, 24.0f * dpi, 1e-3f);
+
+        const auto up2 = applyWheelAdjustmentToActiveElement(st, *textElem, +1, false, dpi);
+        EXPECT_EQ(up2.intValue, 26);
+        EXPECT_NEAR(textElem->fontSize, 26.0f * dpi, 1e-3f);
+
+        const auto dn1 = applyWheelAdjustmentToActiveElement(st, *textElem, -1, false, dpi);
+        EXPECT_EQ(dn1.intValue, 24);
+        EXPECT_NEAR(textElem->fontSize, 24.0f * dpi, 1e-3f);
+
+        const auto dn2 = applyWheelAdjustmentToActiveElement(st, *textElem, -1, false, dpi);
+        EXPECT_EQ(dn2.intValue, 22);
+        EXPECT_NEAR(textElem->fontSize, initPhys, 1e-3f);
+    }
+
+    // 3. 空文本框初始可视最小宽高随物理字号等比舒展（1.0x 与 2.0x 均从容大气）
+    auto measureEmptyTextBox = [](float dpi) -> cv::Size {
+        MarkupEngine eng;
+        cv::Mat bg(500, 900, CV_8UC3, cv::Scalar(24, 24, 27));
+        eng.setBaseImage(bg);
+        const float physFont = resolvePhysicalFontSizeFromLogical(kDefaultTextLogicalFontSize, dpi);
+        auto* t = eng.addText(cv::Point(40, 40), "", MarkupColor::White(), physFont);
+        if (!t) return {};
+        t->dpiScale = dpi;
+        t->isEditing = true;
+        t->isActive = true;
+        (void)eng.getCompositeImage(true);
+        return t->textRenderSize;
+    };
+    const cv::Size empty1x = measureEmptyTextBox(1.0f);
+    const cv::Size empty2x = measureEmptyTextBox(2.0f);
+    EXPECT_GE(empty1x.width, 180);
+    EXPECT_GE(empty1x.height, 36);
+    EXPECT_GT(empty2x.width, empty1x.width + 100);
+    EXPECT_GT(empty2x.height, empty1x.height + 24);
+
+    // 4. 校验重塑后的 StylePopover 开关瘦身 (32x18) 与高级语义 9 色盘（含纯白与曜石黑）及 Confirm 收敛宽度
+    CaptureState popSt{};
+    popSt.mode = OverlayMode::Screenshot;
+    popSt.state = OverlayState::Selected;
+    popSt.dpiScale = 1.0f;
+    popSt.isMarkupToolActive = true;
+    popSt.currentTool = MarkupTool::Rectangle;
+    rebuildCaptureToolbar(popSt, D2D1::RectF(100, 100, 900, 600), D2D1::SizeF(1920, 1080));
+    auto confirmIt = std::find_if(popSt.toolbarButtons.begin(), popSt.toolbarButtons.end(),
+        [](const ToolbarButton& b) { return b.command == ToolbarCommand::Confirm; });
+    ASSERT_NE(confirmIt, popSt.toolbarButtons.end());
+    EXPECT_NEAR(confirmIt->rect.right - confirmIt->rect.left, 36.0f, 0.2f);
+
+    openStylePopover(popSt, StylePopoverType::ShapeBorder, popSt.secondaryToolbarButtons[0].rect, false);
+    layoutStylePopover(popSt, D2D1::SizeF(1920, 1080), 1.0f);
+    EXPECT_NEAR(popSt.stylePopover.switchTrackRect.right - popSt.stylePopover.switchTrackRect.left, 32.0f, 0.2f);
+    EXPECT_NEAR(popSt.stylePopover.switchTrackRect.bottom - popSt.stylePopover.switchTrackRect.top, 18.0f, 0.2f);
+    bool hasPureWhite = false;
+    bool hasObsidianBlack = false;
+    for (const auto& it : popSt.stylePopover.hitItems) {
+        if (it.kind == StylePopoverHitKind::ColorSwatch) {
+            if (it.color.r == 255 && it.color.g == 255 && it.color.b == 255) hasPureWhite = true;
+            if (it.color.r == 24 && it.color.g == 24 && it.color.b == 27) hasObsidianBlack = true;
+        }
+    }
+    EXPECT_TRUE(hasPureWhite);
+    EXPECT_TRUE(hasObsidianBlack);
 }

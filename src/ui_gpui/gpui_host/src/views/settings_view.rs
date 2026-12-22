@@ -7080,7 +7080,7 @@ impl Render for SettingsAppView {
         let is_narrow = viewport_w < px(980.0);
 
         let rtl = is_rtl();
-        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        let pal = crate::window_shell::palette_for_main_window(self.dark, &self.accent, window);
         let ipc_online = is_ipc_connected();
         let settings_i18n = i18n::current_settings_i18n();
         let page_meta = find_page_by_id(&self.active_page).unwrap_or(&PAGES[0]);

@@ -20,22 +20,9 @@ std::wstring normalize(std::wstring_view value) {
     return SearchExpression::normalize(value);
 }
 
-uint64_t fileTimeToUint64(const FILETIME& value) noexcept {
-    ULARGE_INTEGER raw{};
-    raw.LowPart = value.dwLowDateTime;
-    raw.HighPart = value.dwHighDateTime;
-    return raw.QuadPart;
-}
-
 using tools3000::service::isShortcutFileNameWide;
 using tools3000::service::isShortcutStoredRecord;
 using tools3000::service::shouldExcludeNonDirRecord;
-
-enum class HydrateResult {
-    Valid,
-    RejectedRecycleBin,
-    GhostNotFound
-};
 
 // Pure in-memory shadow-path filter (Recycle Bin / Windows & Office Recent shortcuts) so
 // every candidate is filtered in microseconds with zero disk I/O even on slow rotational HDDs.
@@ -57,47 +44,6 @@ bool isRejectedShadowPath(const std::wstring& fullPath, bool allowRecycleBin, bo
         return true;
     }
     return false;
-}
-
-// FSCTL_ENUM_USN_DATA is deliberately fast, but its records do not contain a
-// file's size or creation time; USN_RECORD::TimeStamp is also the journal event
-// time rather than the authoritative last-write time. Hydrate only the small
-// top viewport result slice within a strict I/O time budget so mechanical HDDs
-// never stall for seconds scanning thousands of off-screen matches.
-//
-// Real-time verification: if GetFileAttributesExW indicates the file physically
-// does not exist on disk (ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND), return
-// GhostNotFound so the caller can drop the phantom node and prune it from the store.
-HydrateResult hydrateResultProperties(SearchResult& result) {
-    if (result.fullPath.empty()) {
-        return HydrateResult::GhostNotFound;
-    }
-    // 对浏览器密码/Cookie/密钥库及 Windows 凭据存储目录零句柄触碰，避免触发杀软浏览器密码保护盾误报
-    if (tools3000::service::SensitivePathGuard::shouldSkipMetadataHandleTouch(result.fileName, result.fullPath)) {
-        return HydrateResult::Valid;
-    }
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(result.fullPath.c_str(), GetFileExInfoStandard, &data)) {
-        DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ||
-            err == ERROR_INVALID_NAME || err == ERROR_BAD_PATHNAME ||
-            err == ERROR_DIRECTORY || err == ERROR_NOT_READY ||
-            err == ERROR_INVALID_DRIVE) {
-            return HydrateResult::GhostNotFound;
-        }
-        return HydrateResult::Valid;
-    }
-
-    const uint64_t preservedDirSize = result.fileSize;
-    result.isDirectory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    result.fileAttributes = data.dwFileAttributes;
-    result.creationTime = fileTimeToUint64(data.ftCreationTime);
-    result.lastWriteTime = fileTimeToUint64(data.ftLastWriteTime);
-    result.lastAccessTime = fileTimeToUint64(data.ftLastAccessTime);
-    result.fileSize = result.isDirectory
-        ? preservedDirSize
-        : (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-    return HydrateResult::Valid;
 }
 
 double computeExtensionSignalOffset(
@@ -526,7 +472,9 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
             }
         } else {
             matchStatus = expr.evaluateInMemoryWithDirMask(
-                record, driveW, dirClauseMask, stored.isMetadataHydrated(), getPath);
+                record, driveW, dirClauseMask,
+                stored.isMetadataHydrated() || m_IsExternalFolderVolume,
+                getPath);
             if (matchStatus == SearchExpression::InMemoryMatchStatus::Rejected) {
                 return CandidateEvalResult::Rejected;
             }
@@ -1183,7 +1131,8 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
 
         const bool alreadyHydrated = (i < resultHydrated.size() && resultHydrated[i] != 0);
         const bool skipViaUsnTrust = usnListening && alreadyHydrated && (validatedResults.size() >= usnTrustedTop);
-        const bool shouldDiskStat = !diskHydrateBudgetExhausted &&
+        const bool shouldDiskStat = !m_IsExternalFolderVolume &&
+                                    !diskHydrateBudgetExhausted &&
                                     !skipViaUsnTrust &&
                                     (diskStatsPerformed < maxDiskStats);
         if (!shouldDiskStat) {
@@ -1194,14 +1143,14 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
         const bool neededStat = !alreadyHydrated ||
                                 (!results[i].isDirectory && results[i].fileSize == 0) ||
                                 (results[i].lastWriteTime == 0);
-        const HydrateResult status = hydrateResultProperties(results[i]);
+        const int status = hydrateSearchResultProperties(results[i]);
         ++diskStatsPerformed;
         if ((diskStatsPerformed & 0x03u) == 0 &&
             (std::chrono::steady_clock::now() - hydrateStartTime) >= diskHydrateBudget) {
             diskHydrateBudgetExhausted = true;
         }
 
-        if (status == HydrateResult::Valid) {
+        if (status == 0) {
             if (neededStat && (results[i].fileSize != 0 || results[i].lastWriteTime != 0)) {
                 hydratedStats.push_back(HydratedStat{
                     resultIds[i],
@@ -1211,7 +1160,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
                 });
             }
             validatedResults.push_back(std::move(results[i]));
-        } else if (status == HydrateResult::GhostNotFound) {
+        } else if (status == 1) {
             if (validateDiskExistence) {
                 ghostFrns.push_back(resultIds[i]);
             } else {
@@ -1251,8 +1200,15 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
     std::vector<ContentCandidate> collected;
     if (isCancelled && isCancelled()) return collected;
 
-    constexpr uint64_t MaxContentCandidateBytes = 100ULL * 1024ULL * 1024ULL;
     const std::wstring& normQuery = fileFilterExpr.getNormalizedQuery();
+
+    // 外部网络盘 / UNC / 自定义文件夹卷默认跳过全文内容扫描，防止全文搜索扫爆 NAS/局域网；
+    // 仅当用户在查询中显式限定了该卷盘符、UNC 路径或文件夹根路径时放行。
+    if (m_IsExternalFolderVolume && !isExternalFolderExplicitlyTargeted(normQuery)) {
+        return collected;
+    }
+
+    constexpr uint64_t MaxContentCandidateBytes = 100ULL * 1024ULL * 1024ULL;
     const bool explicitRecycle = normQuery.find(L"recycle") != std::wstring::npos;
     const bool explicitRecent = normQuery.find(L"recent") != std::wstring::npos ||
                                 normQuery.find(L"lnk") != std::wstring::npos;
@@ -1923,17 +1879,6 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
     }
     std::sort(collected.begin(), collected.end(), comparePriority);
     return collected;
-}
-
-void MftParser::releaseQueryCaches() {
-    std::lock_guard<std::mutex> cacheLock(m_SearchCacheMutex);
-    m_CachedQuery.clear();
-    m_CachedQuery.shrink_to_fit();
-    m_CachedCandidates.clear();
-    m_CachedCandidates.shrink_to_fit();
-    m_CachedExcludePatterns.clear();
-    m_CachedExcludePatterns.shrink_to_fit();
-    m_CachedGeneration = 0;
 }
 
 namespace {
@@ -2803,7 +2748,9 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                 if (!expr.matchesSeparable(record, driveW, dirMask)) continue;
             } else {
                 matchStatus = expr.evaluateInMemoryWithDirMask(
-                    record, driveW, dirMask, stored->isMetadataHydrated(), getPath);
+                    record, driveW, dirMask,
+                    stored->isMetadataHydrated() || m_IsExternalFolderVolume,
+                    getPath);
                 if (matchStatus == SearchExpression::InMemoryMatchStatus::Rejected) continue;
             }
 
@@ -3133,95 +3080,6 @@ void MftParser::ExtractViewportSortKeys(
             outKeys[idx] = entry;
         }
     });
-}
-
-std::vector<SearchResult> MftParser::MaterializeViewportSlice(
-    const std::vector<uint32_t>& slotIndices,
-    bool hydrateMissingMetadata) {
-    std::vector<SearchResult> out;
-    out.reserve(slotIndices.size());
-    if (slotIndices.empty()) return out;
-
-    struct SliceMeta {
-        uint64_t frn = 0;
-        bool alreadyHydrated = false;
-        bool valid = false;
-    };
-    std::vector<SliceMeta> metas(slotIndices.size());
-
-    {
-        std::shared_lock lock(m_MapMutex);
-        for (size_t i = 0; i < slotIndices.size(); ++i) {
-            const auto* rec = m_Store.at(slotIndices[i]);
-            if (!rec) {
-                out.push_back(SearchResult{});
-                continue;
-            }
-            metas[i] = SliceMeta{rec->frn, rec->isMetadataHydrated(), true};
-            out.push_back(SearchResult{
-                m_Store.copyFileName(*rec),
-                buildFullPath(rec->frn),
-                rec->isDirectory(),
-                m_Store.fileSizeOf(*rec),
-                m_Store.creationTimeOf(*rec),
-                m_Store.lastWriteTimeOf(*rec),
-                0,
-                rec->folderPriority(),
-                rec->pathTier(),
-                0ULL,
-                rec->unpackAttributes(),
-            });
-        }
-    }
-
-    if (!hydrateMissingMetadata) {
-        return out;
-    }
-
-    // 严格低预算按页水化：翻页响应必须锁定 < 15ms（机械盘 < 6ms），不阻塞 144FPS 拖拽滚动条
-    const auto budget = m_IsRotationalDisk
-        ? std::chrono::milliseconds(6)
-        : std::chrono::milliseconds(15);
-    const size_t maxStats = m_IsRotationalDisk ? 16u : 64u;
-    const auto t0 = std::chrono::steady_clock::now();
-    size_t statsDone = 0;
-
-    struct HydratedEntry {
-        uint64_t frn = 0;
-        uint64_t size = 0;
-        uint64_t ctime = 0;
-        uint64_t mtime = 0;
-    };
-    std::vector<HydratedEntry> toWriteBack;
-    toWriteBack.reserve(32);
-
-    for (size_t i = 0; i < out.size(); ++i) {
-        if (!metas[i].valid || out[i].fullPath.empty()) continue;
-        const bool needsStat = !metas[i].alreadyHydrated ||
-                               (!out[i].isDirectory && out[i].fileSize == 0) ||
-                               out[i].creationTime == 0 ||
-                               out[i].lastAccessTime == 0;
-        if (!needsStat) continue;
-        if (statsDone >= maxStats) break;
-        if ((statsDone & 0x03u) == 0 && (std::chrono::steady_clock::now() - t0) >= budget) break;
-
-        if (hydrateResultProperties(out[i]) == HydrateResult::Valid) {
-            if (!metas[i].alreadyHydrated && (out[i].fileSize != 0 || out[i].lastWriteTime != 0)) {
-                toWriteBack.push_back(HydratedEntry{
-                    metas[i].frn, out[i].fileSize, out[i].creationTime, out[i].lastWriteTime});
-            }
-        }
-        ++statsDone;
-    }
-
-    if (!toWriteBack.empty()) {
-        std::unique_lock writeLock(m_MapMutex);
-        for (const auto& e : toWriteBack) {
-            m_Store.updateMetadata(e.frn, e.size, e.ctime, e.mtime);
-        }
-    }
-
-    return out;
 }
 
 

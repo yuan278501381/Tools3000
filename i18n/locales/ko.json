@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "신뢰할 수 있는 로컬 Lua 자동화 스크립트 작성 (기본 네임스페이스 t3k.*, 예: t3k.toast(...); 기존 easy.* / tools3000.* 호환)",
       "placeholder": "-- 핫코너 Lua 스크립트 예시 (기존 easy.* / tools3000.* 호환)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "편집 중:",
+    "stageSelectedLegend": "선택됨",
+    "stageConfiguredLegend": "설정됨",
+    "stageSharedSeamLegend": "경계 회피",
+    "stageSharedAllMonitors": "모든 모니터 공용",
+    "stageUnboundClickTip": "미지정 · 클릭하여 설정",
+    "stageSharedSeamBypassed": "다중 모니터 경계에 있어 회피됨"
   },
   "gestureEditor": {
     "titleEdit": "제스처 편집",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "표 열 및 순서 관리…",
       "autoFitAllMenu": "모든 열 너비 자동 맞춤",
       "resetDefaultColsMenu": "기본 7개 열과 순서 복원"
-    }
+    },
+    "nasDriveBadge": "네트워크 드라이브",
+    "nasOnlineBadge": "온라인",
+    "nasOfflineBadge": "오프라인",
+    "nasSyncNow": "지금 동기화",
+    "nasEnableIndex": "인덱싱 포함",
+    "nasCardTitle": "네트워크 경로 (UNC / NAS) 및 사용자 지정 폴더 인덱싱",
+    "nasCardDesc": "Synology / QNAP / fnOS / Samba 공유(\\\\server\\share), 네트워크 드라이브 및 사용자 지정 폴더 실시간 감시 지원",
+    "nasSyncAllNow": "모두 지금 동기화",
+    "nasAddIndex": "인덱스 추가",
+    "nasStatusWatching": "실시간 감시 중",
+    "nasStatusScanning": "스캔 중...",
+    "nasStatusLoadingCache": "캐시 불러오는 중...",
+    "nasStatusOfflineCached": "오프라인 · 캐시 사용 가능",
+    "nasStatusOfflineWaiting": "오프라인 · 재연결 대기",
+    "nasNotSyncedYet": "아직 동기화되지 않음",
+    "nasScheduleManual": "수동만",
+    "nasSchedule1h": "1시간마다",
+    "nasSchedule6h": "6시간마다",
+    "nasSchedule24h": "24시간마다",
+    "nasScheduleCustomMins": "{{mins}}분마다",
+    "nasFooterNote": "현재 사용자 자격 증명으로 안전하게 스캔하고 오프라인 캐시합니다. 연결이 끊겨도 인덱스가 삭제되지 않으며 재연결 시 자동 복구됩니다.",
+    "nasEmptyHint": "추가된 네트워크 경로 또는 사용자 지정 폴더가 없습니다. 위의 네트워크 드라이브를 선택하거나 \\\\NAS\\Share 를 입력·찾아보기하여 추가하세요.",
+    "nasInputPlaceholder": "UNC 경로(예: \\\\192.168.1.10\\Media) 또는 사용자 지정 폴더 경로 입력...",
+    "nasScanningCount": "스캔 중 · {{count}}개",
+    "nasWatchingCount": "감시 중 · {{count}}개",
+    "nasOfflineCachedCount": "오프라인 · 캐시 ({{count}}개)",
+    "nasSyncedAt": "마지막 동기화 {{time}}",
+    "nasRemoveFolderTooltip": "인덱싱 폴더 제거"
   },
   "searchPage": {
     "tabSettings": "기본 설정 및 단축키",

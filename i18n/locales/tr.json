@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Guvenilir yerel Lua otomasyon betigi yazin (ana ad alani t3k.*, orn. t3k.toast(...); eski easy.* / tools3000.* ile uyumlu)",
       "placeholder": "-- Sicak kose Lua betigi ornegi (eski easy.* / tools3000.* ile uyumlu)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Düzenlenen:",
+    "stageSelectedLegend": "Seçili",
+    "stageConfiguredLegend": "Yapılandırıldı",
+    "stageSharedSeamLegend": "Ortak kenar",
+    "stageSharedAllMonitors": "Paylaşılan (Tüm Monitörler)",
+    "stageUnboundClickTip": "Atanmamış · ayarlamak için tıklayın",
+    "stageSharedSeamBypassed": "Paylaşılan monitör kenarında (atlandı)"
   },
   "gestureEditor": {
     "titleEdit": "Hareketi Düzenle",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Sütunları ve sırayı yönet…",
       "autoFitAllMenu": "Tüm sütunları otomatik sığdır",
       "resetDefaultColsMenu": "Varsayılan 7 sütun ve sırayı geri yükle"
-    }
+    },
+    "nasDriveBadge": "Ağ Sürücüsü",
+    "nasOnlineBadge": "Çevrimiçi",
+    "nasOfflineBadge": "Çevrimdışı",
+    "nasSyncNow": "Şimdi Eşitle",
+    "nasEnableIndex": "Dizine Ekle",
+    "nasCardTitle": "Ağ Yolları (UNC / NAS) ve Özel Klasör Dizinleme",
+    "nasCardDesc": "Synology / QNAP / fnOS / Samba paylaşımlarını (\\\\server\\share), ağ sürücülerini ve özel klasörleri destekler",
+    "nasSyncAllNow": "Tümünü Eşitle",
+    "nasAddIndex": "Dizin Ekle",
+    "nasStatusWatching": "İzleniyor",
+    "nasStatusScanning": "Taranıyor...",
+    "nasStatusLoadingCache": "Önbellek yükleniyor...",
+    "nasStatusOfflineCached": "Çevrimdışı · Önbellek hazır",
+    "nasStatusOfflineWaiting": "Çevrimdışı · Bekleniyor",
+    "nasNotSyncedYet": "Henüz eşitlenmedi",
+    "nasScheduleManual": "Yalnızca elle",
+    "nasSchedule1h": "Saatte 1",
+    "nasSchedule6h": "6 saatte bir",
+    "nasSchedule24h": "24 saatte bir",
+    "nasScheduleCustomMins": "Her {{mins}} dk",
+    "nasFooterNote": "Kullanıcı oturumunda güvenle tarar ve çevrimdışı önbelleğe alır; bağlantı kesilse de dizin silinmez ve yeniden bağlanınca otomatik devam eder.",
+    "nasEmptyHint": "Henüz ağ yolu veya özel klasör eklenmedi. Yukarıdan bir ağ sürücüsü seçin, \\\\NAS\\Share yazın veya göz atın.",
+    "nasInputPlaceholder": "UNC yolu (örn. \\\\192.168.1.10\\Media) veya özel klasör yolu girin...",
+    "nasScanningCount": "Taranıyor · {{count}} öğe",
+    "nasWatchingCount": "İzleniyor · {{count}} öğe",
+    "nasOfflineCachedCount": "Çevrimdışı · Önbellek ({{count}})",
+    "nasSyncedAt": "Eşitlendi {{time}}",
+    "nasRemoveFolderTooltip": "Dizinlenen klasörü kaldır"
   },
   "searchPage": {
     "tabSettings": "Ayarlar ve Kısayol",

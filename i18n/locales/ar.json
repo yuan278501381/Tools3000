@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "اكتب نص Lua محلي موثوق (النطاق الرئيسي t3k.* مثل t3k.toast(...)؛ متوافق مع easy.* / tools3000.*)",
       "placeholder": "-- مثال نص Lua للزاوية النشطة (متوافق مع easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "قيد التحرير:",
+    "stageSelectedLegend": "محدد",
+    "stageConfiguredLegend": "مُهيأ",
+    "stageSharedSeamLegend": "تجنب الحافة المشتركة",
+    "stageSharedAllMonitors": "مشترك (جميع الشاشات)",
+    "stageUnboundClickTip": "غير معين · انقر للتهيئة",
+    "stageSharedSeamBypassed": "على الحافة المشتركة بين الشاشات (تم تجاوزه)"
   },
   "gestureEditor": {
     "titleEdit": "تعديل الإيماءة",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "إدارة الأعمدة والترتيب…",
       "autoFitAllMenu": "ملاءمة جميع الأعمدة تلقائيًا",
       "resetDefaultColsMenu": "استعادة الأعمدة الـ 7 والترتيب الافتراضي"
-    }
+    },
+    "nasDriveBadge": "محرك أقراص شبكي",
+    "nasOnlineBadge": "متصل",
+    "nasOfflineBadge": "غير متصل",
+    "nasSyncNow": "مزامنة الآن",
+    "nasEnableIndex": "تفعيل الفهرسة",
+    "nasCardTitle": "مسارات الشبكة (UNC / NAS) وفهرسة المجلدات المخصصة",
+    "nasCardDesc": "يدعم مشاركات Synology / QNAP / fnOS / Samba (\\\\server\\share) ومحركات الشبكة والمجلدات المخصصة فورياً",
+    "nasSyncAllNow": "مزامنة الكل الآن",
+    "nasAddIndex": "إضافة فهرس",
+    "nasStatusWatching": "قيد المراقبة",
+    "nasStatusScanning": "جارٍ الفحص...",
+    "nasStatusLoadingCache": "جارٍ تحميل الذاكرة المؤقتة...",
+    "nasStatusOfflineCached": "غير متصل · النسخة المخزنة متاحة",
+    "nasStatusOfflineWaiting": "غير متصل · بانتظار إعادة الاتصال",
+    "nasNotSyncedYet": "لم تتم المزامنة بعد",
+    "nasScheduleManual": "يدوي فقط",
+    "nasSchedule1h": "كل ساعة",
+    "nasSchedule6h": "كل 6 ساعات",
+    "nasSchedule24h": "كل 24 ساعة",
+    "nasScheduleCustomMins": "كل {{mins}} دقيقة",
+    "nasFooterNote": "يفحص بأمان في جلسة المستخدم مع تخزين مؤقت دون اتصال؛ لا يؤدي الانقطاع إلى مسح الفهرس ويُستأنف تلقائياً عند إعادة الاتصال.",
+    "nasEmptyHint": "لم تتم إضافة مسارات شبكة أو مجلدات بعد. حدد محرك شبكة أعلاه أو أدخل \\\\NAS\\Share أو تصفح للإضافة.",
+    "nasInputPlaceholder": "أدخل مسار UNC (مثل \\\\192.168.1.10\\Media) أو مسار مجلد مخصص...",
+    "nasScanningCount": "جارٍ الفحص · {{count}} عنصر",
+    "nasWatchingCount": "قيد المراقبة · {{count}} عنصر",
+    "nasOfflineCachedCount": "غير متصل · مخزن ({{count}})",
+    "nasSyncedAt": "آخر مزامنة {{time}}",
+    "nasRemoveFolderTooltip": "إزالة المجلد المفهرس"
   },
   "searchPage": {
     "tabSettings": "الإعدادات والاختصار",

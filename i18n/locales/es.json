@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Escribe un script Lua local de confianza (espacio principal t3k.*, ej. t3k.toast(...); compatible con easy.* / tools3000.*)",
       "placeholder": "-- Ejemplo de script Lua para esquina activa (compatible con easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Editando:",
+    "stageSelectedLegend": "Seleccionado",
+    "stageConfiguredLegend": "Configurado",
+    "stageSharedSeamLegend": "Borde compartido",
+    "stageSharedAllMonitors": "Compartido (todos los monitores)",
+    "stageUnboundClickTip": "Sin asignar · clic para configurar",
+    "stageSharedSeamBypassed": "En unión de monitores (omitido)"
   },
   "gestureEditor": {
     "titleEdit": "Editar gesto",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Gestionar columnas y orden…",
       "autoFitAllMenu": "Ajustar todas las columnas",
       "resetDefaultColsMenu": "Restaurar 7 columnas y orden predeterminados"
-    }
+    },
+    "nasDriveBadge": "Unidad de red",
+    "nasOnlineBadge": "En línea",
+    "nasOfflineBadge": "Sin conexión",
+    "nasSyncNow": "Sincronizar ahora",
+    "nasEnableIndex": "Activar índice",
+    "nasCardTitle": "Rutas de red (UNC / NAS) y carpetas personalizadas",
+    "nasCardDesc": "Admite recursos Synology / QNAP / fnOS / Samba (\\\\server\\share), unidades de red y carpetas personalizadas",
+    "nasSyncAllNow": "Sincronizar todo",
+    "nasAddIndex": "Añadir índice",
+    "nasStatusWatching": "Supervisando",
+    "nasStatusScanning": "Escaneando...",
+    "nasStatusLoadingCache": "Cargando caché...",
+    "nasStatusOfflineCached": "Sin conexión · Caché disponible",
+    "nasStatusOfflineWaiting": "Sin conexión · Esperando",
+    "nasNotSyncedYet": "Aún sin sincronizar",
+    "nasScheduleManual": "Solo manual",
+    "nasSchedule1h": "Cada 1 h",
+    "nasSchedule6h": "Cada 6 h",
+    "nasSchedule24h": "Cada 24 h",
+    "nasScheduleCustomMins": "Cada {{mins}} min",
+    "nasFooterNote": "Escanea de forma segura en la sesión de usuario con caché sin conexión; desconectar nunca borra el índice y al reconectar se reanuda automáticamente.",
+    "nasEmptyHint": "Aún no hay rutas de red ni carpetas. Marca una unidad arriba, escribe \\\\NAS\\Share o explora para añadir.",
+    "nasInputPlaceholder": "Introduce una ruta UNC (ej. \\\\192.168.1.10\\Media) o ruta de carpeta...",
+    "nasScanningCount": "Escaneando · {{count}} elementos",
+    "nasWatchingCount": "Supervisando · {{count}} elementos",
+    "nasOfflineCachedCount": "Sin conexión · Caché ({{count}})",
+    "nasSyncedAt": "Sincronizado {{time}}",
+    "nasRemoveFolderTooltip": "Eliminar carpeta indexada"
   },
   "searchPage": {
     "tabSettings": "Ajustes y atajos",

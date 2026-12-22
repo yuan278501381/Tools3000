@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Script Lua local de confiance (espace principal t3k.*, ex. t3k.toast(...); compatible avec easy.* / tools3000.*)",
       "placeholder": "-- Exemple de script Lua pour coin actif (compatible avec easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Édition :",
+    "stageSelectedLegend": "Sélectionné",
+    "stageConfiguredLegend": "Configuré",
+    "stageSharedSeamLegend": "Bordure partagée",
+    "stageSharedAllMonitors": "Partagé (tous les écrans)",
+    "stageUnboundClickTip": "Non défini · cliquer pour configurer",
+    "stageSharedSeamBypassed": "Sur une bordure partagée (ignoré)"
   },
   "gestureEditor": {
     "titleEdit": "Modifier le geste",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Gérer les colonnes et l’ordre…",
       "autoFitAllMenu": "Ajuster toutes les colonnes",
       "resetDefaultColsMenu": "Restaurer les 7 colonnes et l’ordre par défaut"
-    }
+    },
+    "nasDriveBadge": "Lecteur réseau",
+    "nasOnlineBadge": "En ligne",
+    "nasOfflineBadge": "Hors ligne",
+    "nasSyncNow": "Synchroniser",
+    "nasEnableIndex": "Activer l'index",
+    "nasCardTitle": "Chemins réseau (UNC / NAS) et dossiers personnalisés",
+    "nasCardDesc": "Prend en charge Synology / QNAP / fnOS / Samba (\\\\server\\share), lecteurs réseau et dossiers personnalisés",
+    "nasSyncAllNow": "Tout synchroniser",
+    "nasAddIndex": "Ajouter l'index",
+    "nasStatusWatching": "Surveillance active",
+    "nasStatusScanning": "Analyse...",
+    "nasStatusLoadingCache": "Chargement du cache...",
+    "nasStatusOfflineCached": "Hors ligne · Cache disponible",
+    "nasStatusOfflineWaiting": "Hors ligne · En attente",
+    "nasNotSyncedYet": "Pas encore synchronisé",
+    "nasScheduleManual": "Manuel uniquement",
+    "nasSchedule1h": "Toutes les 1 h",
+    "nasSchedule6h": "Toutes les 6 h",
+    "nasSchedule24h": "Toutes les 24 h",
+    "nasScheduleCustomMins": "Toutes les {{mins}} min",
+    "nasFooterNote": "Analyse en toute sécurité dans la session utilisateur avec cache hors ligne : une déconnexion conserve l'index et la reconnexion le reprend automatiquement.",
+    "nasEmptyHint": "Aucun chemin réseau ni dossier ajouté. Cochez un lecteur ci-dessus, saisissez \\\\NAS\\Share ou parcourez pour ajouter.",
+    "nasInputPlaceholder": "Saisissez un chemin UNC (ex. \\\\192.168.1.10\\Media) ou un dossier...",
+    "nasScanningCount": "Analyse · {{count}} éléments",
+    "nasWatchingCount": "Surveillance · {{count}} éléments",
+    "nasOfflineCachedCount": "Hors ligne · Cache ({{count}})",
+    "nasSyncedAt": "Synchronisé {{time}}",
+    "nasRemoveFolderTooltip": "Supprimer le dossier indexé"
   },
   "searchPage": {
     "tabSettings": "Paramètres et raccourci",

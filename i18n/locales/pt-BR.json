@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Escreva um script Lua local confiavel (namespace principal t3k.*, ex.: t3k.toast(...); compativel com easy.* / tools3000.*)",
       "placeholder": "-- Exemplo de script Lua para canto ativo (compativel com easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Editando:",
+    "stageSelectedLegend": "Selecionado",
+    "stageConfiguredLegend": "Configurado",
+    "stageSharedSeamLegend": "Junção evitada",
+    "stageSharedAllMonitors": "Compartilhado (todos os monitores)",
+    "stageUnboundClickTip": "Não atribuído · clique para configurar",
+    "stageSharedSeamBypassed": "Na junção entre monitores (ignorado)"
   },
   "gestureEditor": {
     "titleEdit": "Editar Gesto",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Gerenciar colunas e ordem…",
       "autoFitAllMenu": "Ajustar todas as colunas",
       "resetDefaultColsMenu": "Restaurar 7 colunas e ordem padrão"
-    }
+    },
+    "nasDriveBadge": "Unidade de rede",
+    "nasOnlineBadge": "Online",
+    "nasOfflineBadge": "Offline",
+    "nasSyncNow": "Sincronizar agora",
+    "nasEnableIndex": "Ativar índice",
+    "nasCardTitle": "Caminhos de rede (UNC / NAS) e pastas personalizadas",
+    "nasCardDesc": "Suporta compartilhamentos Synology / QNAP / fnOS / Samba (\\\\server\\share), unidades mapeadas e pastas personalizadas",
+    "nasSyncAllNow": "Sincronizar tudo",
+    "nasAddIndex": "Adicionar índice",
+    "nasStatusWatching": "Monitorando",
+    "nasStatusScanning": "Verificando...",
+    "nasStatusLoadingCache": "Carregando cache...",
+    "nasStatusOfflineCached": "Offline · Cache disponível",
+    "nasStatusOfflineWaiting": "Offline · Aguardando",
+    "nasNotSyncedYet": "Ainda não sincronizado",
+    "nasScheduleManual": "Somente manual",
+    "nasSchedule1h": "A cada 1h",
+    "nasSchedule6h": "A cada 6h",
+    "nasSchedule24h": "A cada 24h",
+    "nasScheduleCustomMins": "A cada {{mins}}m",
+    "nasFooterNote": "Verifica com segurança na sessão do usuário com cache offline; desconectar nunca limpa o índice e reconectar retoma automaticamente.",
+    "nasEmptyHint": "Nenhum caminho de rede ou pasta adicionada. Marque uma unidade acima, digite \\\\NAS\\Share ou procure para adicionar.",
+    "nasInputPlaceholder": "Digite um caminho UNC (ex.: \\\\192.168.1.10\\Media) ou caminho de pasta...",
+    "nasScanningCount": "Verificando · {{count}} itens",
+    "nasWatchingCount": "Monitorando · {{count}} itens",
+    "nasOfflineCachedCount": "Offline · Cache ({{count}})",
+    "nasSyncedAt": "Sincronizado {{time}}",
+    "nasRemoveFolderTooltip": "Remover pasta indexada"
   },
   "searchPage": {
     "tabSettings": "Básico e Atalho",

@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "Scrivi uno script Lua locale affidabile (namespace principale t3k.*, es. t3k.toast(...); compatibile con easy.* / tools3000.*)",
       "placeholder": "-- Esempio script Lua per angolo attivo (compatibile con easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "Modifica:",
+    "stageSelectedLegend": "Selezionato",
+    "stageConfiguredLegend": "Configurato",
+    "stageSharedSeamLegend": "Giunzione condivisa",
+    "stageSharedAllMonitors": "Condiviso (tutti i monitor)",
+    "stageUnboundClickTip": "Non assegnato · clicca per configurare",
+    "stageSharedSeamBypassed": "Sul bordo condiviso tra monitor (ignorato)"
   },
   "gestureEditor": {
     "titleEdit": "Modifica gesto",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "Gestisci colonne e ordine…",
       "autoFitAllMenu": "Adatta tutte le colonne",
       "resetDefaultColsMenu": "Ripristina 7 colonne e ordine predefiniti"
-    }
+    },
+    "nasDriveBadge": "Unità di rete",
+    "nasOnlineBadge": "Online",
+    "nasOfflineBadge": "Offline",
+    "nasSyncNow": "Sincronizza ora",
+    "nasEnableIndex": "Abilita indice",
+    "nasCardTitle": "Percorsi di rete (UNC / NAS) e cartelle personalizzate",
+    "nasCardDesc": "Supporta condivisioni Synology / QNAP / fnOS / Samba (\\\\server\\share), unità di rete e cartelle personalizzate",
+    "nasSyncAllNow": "Sincronizza tutto",
+    "nasAddIndex": "Aggiungi indice",
+    "nasStatusWatching": "Monitoraggio attivo",
+    "nasStatusScanning": "Scansione...",
+    "nasStatusLoadingCache": "Caricamento cache...",
+    "nasStatusOfflineCached": "Offline · Cache disponibile",
+    "nasStatusOfflineWaiting": "Offline · In attesa",
+    "nasNotSyncedYet": "Non ancora sincronizzato",
+    "nasScheduleManual": "Solo manuale",
+    "nasSchedule1h": "Ogni 1 ora",
+    "nasSchedule6h": "Ogni 6 ore",
+    "nasSchedule24h": "Ogni 24 ore",
+    "nasScheduleCustomMins": "Ogni {{mins}} min",
+    "nasFooterNote": "Scansiona in modo sicuro nella sessione utente con cache offline: la disconnessione non cancella l'indice e la riconnessione riprende automaticamente.",
+    "nasEmptyHint": "Nessun percorso di rete o cartella aggiunta. Seleziona un'unità sopra, inserisci \\\\NAS\\Share o sfoglia per aggiungere.",
+    "nasInputPlaceholder": "Inserisci percorso UNC (es. \\\\192.168.1.10\\Media) o cartella personalizzata...",
+    "nasScanningCount": "Scansione · {{count}} elementi",
+    "nasWatchingCount": "Monitoraggio · {{count}} elementi",
+    "nasOfflineCachedCount": "Offline · Cache ({{count}})",
+    "nasSyncedAt": "Sincronizzato {{time}}",
+    "nasRemoveFolderTooltip": "Rimuovi cartella indicizzata"
   },
   "searchPage": {
     "tabSettings": "Impostazioni e scorciatoie",

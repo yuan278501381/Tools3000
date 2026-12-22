@@ -177,6 +177,9 @@ public:
         return hasFlashNow || lastHadFlash;
     }
 
+    /// 在长截图顶部短时展示一条状态横幅（UI 线程调用）
+    void showBriefFeedbackBanner(const std::wstring& text, int tone, uint64_t durationMs = 1700);
+
 private:
     enum class ControlButtonId : int {
         None = -1,
@@ -259,7 +262,6 @@ private:
     void updateStatusBanner(bool overlapLost, bool resyncFlash, const std::wstring& overrideText, int overrideTone);
     void hideStatusBanner() noexcept;
     void destroyStatusBanner() noexcept;
-    void showBriefFeedbackBanner(const std::wstring& text, int tone, uint64_t durationMs = 1700);
 
     // ── 悬浮控制栏、玻璃 Tooltip 与 Popover (ScrollCaptureOverlayControlBar.cpp) ──
     ScrollControlBarLayoutSnapshot rebuildLayout(
@@ -418,6 +420,7 @@ private:
     bool m_dockTrackingMouseLeave = false;
     bool m_dockDirty = true;
     ScrollDockLayout m_lastDockLayout{};
+    ScrollViewportRadar m_lastRenderedRadar{};
 
     // ── 零闪烁 1:1 裁切放大镜持久化状态与缓存 ──────────────────────────────
     RECT m_lastLoupePlacedRect{};
@@ -579,6 +582,10 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockBadgeBorder;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockBadgeFg;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockScrollTrackBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockRadarFillBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockRadarStrokeBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockRadarFlashFillBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockRadarFlashStrokeBrush;
 
     // 1:1 裁切放大镜预创建复用画刷（严禁每拖拽像素重新 CreateSolidColorBrush）
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeBgBr;

@@ -179,6 +179,73 @@ static constexpr std::array<const char*, 6> kInsetBorderColors = {{
 }};
 
 
+struct StudioUiPalette {
+    // 三级克制中性表面阶梯（Seamless Split Workspace）
+    D2D1_COLOR_F chromeBg{};          // 顶栏基底 (#F6F7F9 / #141720)
+    D2D1_COLOR_F railBg{};            // 左侧导轨基底 (#F2F4F7 / #10131B)
+    D2D1_COLOR_F inspectorBg{};       // 检查器工作面 (#F9FAFB / #141720)
+    D2D1_COLOR_F stageWellBg{};       // 主预览舞台哑光底槽 (#E8ECF2 / #0B0D13)
+    D2D1_COLOR_F stageDot{};          // 舞台极淡精密微网格点
+    D2D1_COLOR_F timelineBg{};        // 底部时间轴走带基底 (#F3F5F8 / #141720)
+    D2D1_COLOR_F timelineWellBg{};    // 轨道区底槽 (#EBF0F5 / #11141D)
+    D2D1_COLOR_F surfaceElevated{};   // 微隆起实心小胶囊表面 (#FFFFFF / #262C3B)
+    D2D1_COLOR_F surfaceSubtle{};     // 柔和内嵌瓦片/输入框底面
+
+    // CNC 1px 极细发丝分割线与微光影
+    D2D1_COLOR_F hairline{};          // 区域接缝 1px 发丝线
+    D2D1_COLOR_F hairlineStrong{};    // 控件细轮廓线
+    D2D1_COLOR_F innerHighlight{};    // 顶部 1px 玻璃微亮高光
+    D2D1_COLOR_F contactShadow{};     // 细腻贴地微影
+
+    // 控件凹槽、悬停态与导轨选中底
+    D2D1_COLOR_F troughBg{};          // Segmented Control 柔和凹槽
+    D2D1_COLOR_F hoverBg{};           // Ghost 按钮轻浮悬停柔底
+    D2D1_COLOR_F railActiveBg{};      // 左导轨选中柔和微晶底
+
+    // 排版文字明度阶梯
+    D2D1_COLOR_F textPrimary{};       // 主文本
+    D2D1_COLOR_F textSecondary{};     // 次文本
+    D2D1_COLOR_F textMuted{};         // 极克制微淡提示文字
+
+    // 高定墨曜主按钮 & 柔化收敛精密控件色（杜绝电光塑料蓝）
+    D2D1_COLOR_F primaryBtnBg{};      // 导出/播放主钮常态
+    D2D1_COLOR_F primaryBtnHover{};   // 导出/播放主钮悬停态
+    D2D1_COLOR_F primaryBtnFg{};      // 主钮文字与图标色
+    D2D1_COLOR_F sliderTrack{};       // 4px 滑块空槽
+    D2D1_COLOR_F sliderFill{};        // 滑块激活轨（中性石墨 / 柔和银靛）
+    D2D1_COLOR_F sliderFillActive{};  // 滑块拖动强化态
+    D2D1_COLOR_F toggleOff{};         // 开关关闭槽
+    D2D1_COLOR_F toggleOn{};          // 开关激活槽
+    D2D1_COLOR_F refinedAccent{};     // 柔化收敛强调色（导轨短条/聚焦/微点缀）
+    D2D1_COLOR_F refinedAccentSoft{}; // 极轻强调色微底
+    D2D1_COLOR_F playheadCoral{};     // 激光播放头珊瑚绯红
+    D2D1_COLOR_F emerald{};           // 原样模式/启用态翡翠微点
+    D2D1_COLOR_F danger{};            // 删除/关闭警示绯红
+};
+
+StudioUiPalette resolveStudioUiPalette(bool dark) noexcept;
+
+void drawPrecisionToggle(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                         const D2D1_RECT_F& rc, bool on, bool hovered, bool disabled,
+                         bool dark, const StudioUiPalette& pal);
+void drawPrecisionSlider(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                         const D2D1_RECT_F& trk, float norm01, bool hovered, bool active,
+                         bool dark, const StudioUiPalette& pal, bool compact = false);
+void drawPrecisionSegmentedTrough(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                                  const D2D1_RECT_F& trough, float radius,
+                                  bool dark, const StudioUiPalette& pal);
+void drawPrecisionSegmentedCell(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                                const D2D1_RECT_F& cellRc, float radius,
+                                bool active, bool hovered, bool dark, const StudioUiPalette& pal);
+void drawPrecisionChip(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                       const D2D1_RECT_F& rc, float radius, bool active, bool hovered,
+                       bool dark, const StudioUiPalette& pal);
+void drawPrecisionPrimaryButton(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                                const D2D1_RECT_F& rc, float radius, bool hovered,
+                                bool dark, const StudioUiPalette& pal);
+void drawChevronLeftRight(ID2D1RenderTarget* rt, ID2D1Brush* brush,
+                          float cx, float cy, bool isRight, ID2D1StrokeStyle* roundSt = nullptr);
+
 int64_t queryQpcNow() noexcept;
 int64_t queryQpcFreq() noexcept;
 D2D1_COLOR_F hexToD2DColor(const std::string& hex, float alpha = 1.0f) noexcept;
@@ -251,7 +318,8 @@ TransportConsoleLayout renderIntegratedTransportConsole(
     const D2D1_COLOR_F& colPrimary,
     const D2D1_COLOR_F& colSecondary,
     const D2D1_COLOR_F& colBorder,
-    ID2D1StrokeStyle* roundStroke);
+    ID2D1StrokeStyle* roundStroke,
+    bool useAccentPlayFill = false);
 
 void renderCinemaFilmstripAndMountainWaveformClip(
     ID2D1Factory* d2dFactory,

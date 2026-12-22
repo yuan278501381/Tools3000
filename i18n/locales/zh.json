@@ -1878,7 +1878,14 @@
     "lua": {
       "editorHint": "编写可信本地 Lua 自动化脚本（主命名空间 t3k.*，如 t3k.toast(...)；兼容旧版 easy.* / tools3000.*）",
       "placeholder": "-- 触发角 Lua 脚本示例（兼容旧版 easy.* / tools3000.*）\nt3k.toast(\"Hot corner triggered!\")"
-    }
+    },
+    "stageEditingPrefix": "当前编辑：",
+    "stageSelectedLegend": "当前编辑",
+    "stageConfiguredLegend": "已配置",
+    "stageSharedSeamLegend": "拼缝避让",
+    "stageSharedAllMonitors": "全部显示器共用",
+    "stageUnboundClickTip": "未绑定动作，点击配置",
+    "stageSharedSeamBypassed": "位于多屏拼缝，已启用共享边避让"
   },
   "gestureEditor": {
     "titleEdit": "编辑手势",
@@ -3057,7 +3064,35 @@
       "manageColsOrderMenu": "管理表格列与顺序…",
       "autoFitAllMenu": "自动调整所有列宽（自适应）",
       "resetDefaultColsMenu": "恢复默认 7 列与顺序"
-    }
+    },
+    "nasDriveBadge": "网络盘",
+    "nasOnlineBadge": "在线",
+    "nasOfflineBadge": "离线",
+    "nasSyncNow": "立即同步",
+    "nasEnableIndex": "纳入索引",
+    "nasCardTitle": "网络路径 (UNC / NAS) 与自定义目录索引",
+    "nasCardDesc": "支持群晖 / 威联通 / fnOS / Samba 共享路径（\\\\服务器\\共享目录）、映射网盘及任意本地目录实时监听",
+    "nasSyncAllNow": "全部立即同步",
+    "nasAddIndex": "添加索引",
+    "nasStatusWatching": "实时监听中",
+    "nasStatusScanning": "扫描中...",
+    "nasStatusLoadingCache": "载入缓存...",
+    "nasStatusOfflineCached": "离线 · 缓存可用",
+    "nasStatusOfflineWaiting": "离线 · 待重连",
+    "nasNotSyncedYet": "尚未同步",
+    "nasScheduleManual": "仅手动同步",
+    "nasSchedule1h": "每 1 小时",
+    "nasSchedule6h": "每 6 小时",
+    "nasSchedule24h": "每 24 小时",
+    "nasScheduleCustomMins": "每 {{mins}} 分钟",
+    "nasFooterNote": "使用当前用户凭据在本地会话安全扫描并离线缓存，断网不清空索引、重连自动恢复。",
+    "nasEmptyHint": "尚未添加网络路径或自定义目录。可勾选上方映射网络盘，或在此输入 \\\\NAS\\共享目录 / 点击「浏览目录」加入。",
+    "nasInputPlaceholder": "输入 UNC 网络路径（如 \\\\192.168.1.10\\Media）或自定义本地目录路径...",
+    "nasScanningCount": "扫描中 · {{count}} 项",
+    "nasWatchingCount": "实时监听中 · {{count}} 项",
+    "nasOfflineCachedCount": "离线 · 缓存可用 ({{count}} 项)",
+    "nasSyncedAt": "上次同步 {{time}}",
+    "nasRemoveFolderTooltip": "删除索引目录"
   },
   "searchPage": {
     "tabSettings": "基础与热键",

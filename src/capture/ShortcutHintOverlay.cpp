@@ -983,6 +983,16 @@ long long rectIntersectionArea(const RECT& r1, const RECT& r2) noexcept {
     }
     return 0;
 }
+
+/// 将旧版未分级裸 RECT 列表转换为兼容障碍物列表（保留既有全局四角豁免与局部透视语义，零破坏向后兼容）
+std::vector<ShortcutAvoidObstacle> wrapLegacyAvoidRects(const std::vector<RECT>& avoidRects) {
+    std::vector<ShortcutAvoidObstacle> obstacles;
+    obstacles.reserve(avoidRects.size());
+    for (const auto& r : avoidRects) {
+        obstacles.push_back(ShortcutAvoidObstacle{r, ShortcutAvoidPriority::Soft});
+    }
+    return obstacles;
+}
 }  // namespace
 
 bool ShortcutHintOverlay::isGlobalCoverageObstacle(const RECT& avoid, const RECT& workArea,
@@ -1015,7 +1025,12 @@ bool ShortcutHintOverlay::isGlobalCoverageObstacle(const RECT& avoid, const RECT
 }
 
 POINT ShortcutHintOverlay::computeOptimalPosition(int width, int height, const RECT& workArea, float scale,
-                                                 const std::vector<RECT>& avoidRects) {
+                                                  const std::vector<RECT>& avoidRects) {
+    return computeOptimalPositionObstacles(width, height, workArea, scale, wrapLegacyAvoidRects(avoidRects));
+}
+
+POINT ShortcutHintOverlay::computeOptimalPositionObstacles(int width, int height, const RECT& workArea, float scale,
+                                                           const std::vector<ShortcutAvoidObstacle>& obstacles) {
     const float safeScale = (scale > 0.0f) ? scale : 1.0f;
     const int margin = static_cast<int>(ShortcutHintStyle::BaseScreenMargin * safeScale);
     const int workLeft = static_cast<int>(workArea.left);
@@ -1030,17 +1045,17 @@ POINT ShortcutHintOverlay::computeOptimalPosition(int width, int height, const R
     const int maxY = (std::max)(minY, workBottom - height - margin);
 
     // 默认首选左下角 (PixPin / CleanShot 桌面级交互规范)
-    POINT defaultPos{
+    const POINT defaultPos{
         std::clamp(workLeft + margin, minX, maxX),
         std::clamp(workBottom - height - margin, minY, maxY)
     };
-    if (avoidRects.empty()) {
+    if (obstacles.empty()) {
         return defaultPos;
     }
 
-    const int centerX = std::clamp(workLeft + std::max(margin, (workWidth - width) / 2), minX, maxX);
-    const int centerY = std::clamp(workTop + std::max(margin, (workHeight - height) / 2), minY, maxY);
-    std::vector<POINT> candidates = {
+    const int centerX = std::clamp(workLeft + (std::max)(margin, (workWidth - width) / 2), minX, maxX);
+    const int centerY = std::clamp(workTop + (std::max)(margin, (workHeight - height) / 2), minY, maxY);
+    const std::vector<POINT> candidates = {
         {minX, maxY},       // 1. 左下角 (默认最优)
         {minX, minY},       // 2. 左上角
         {maxX, maxY},       // 3. 右下角
@@ -1051,74 +1066,72 @@ POINT ShortcutHintOverlay::computeOptimalPosition(int width, int height, const R
         {maxX, centerY},    // 8. 右侧居中
     };
 
-    auto calcIntersectionArea = [](const RECT& r1, const RECT& r2) -> long long {
-        int left = std::max(r1.left, r2.left);
-        int top = std::max(r1.top, r2.top);
-        int right = std::min(r1.right, r2.right);
-        int bottom = std::min(r1.bottom, r2.bottom);
-        if (left < right && top < bottom) {
-            return static_cast<long long>(right - left) * (bottom - top);
-        }
-        return 0;
-    };
-
-    const int pad = std::max(8, static_cast<int>(std::lround(10.0f * safeScale)));
-    std::vector<RECT> localObstacles;
+    const int pad = (std::max)(8, static_cast<int>(std::lround(10.0f * safeScale)));
+    std::vector<RECT> hardLocalObstacles;
+    std::vector<RECT> softLocalObstacles;
     std::vector<RECT> globalObstacles;
-    localObstacles.reserve(avoidRects.size());
-    for (const auto& avoid : avoidRects) {
-        if (avoid.right <= avoid.left || avoid.bottom <= avoid.top) continue;
-        RECT paddedAvoid{avoid.left - pad, avoid.top - pad, avoid.right + pad, avoid.bottom + pad};
-        if (isGlobalCoverageObstacle(avoid, workArea, width, height, safeScale)) {
+    hardLocalObstacles.reserve(obstacles.size());
+    softLocalObstacles.reserve(obstacles.size());
+
+    for (const auto& obs : obstacles) {
+        if (obs.rect.right <= obs.rect.left || obs.rect.bottom <= obs.rect.top) continue;
+        const RECT paddedAvoid{
+            obs.rect.left - pad,
+            obs.rect.top - pad,
+            obs.rect.right + pad,
+            obs.rect.bottom + pad
+        };
+        if (obs.priority == ShortcutAvoidPriority::Hard) {
+            // Hard 活跃交互浮层绝不允许因尺寸大而被 isGlobalCoverageObstacle 豁免为全局背景
+            hardLocalObstacles.push_back(paddedAvoid);
+        } else if (isGlobalCoverageObstacle(obs.rect, workArea, width, height, safeScale)) {
             globalObstacles.push_back(paddedAvoid);
         } else {
-            localObstacles.push_back(paddedAvoid);
+            softLocalObstacles.push_back(paddedAvoid);
         }
     }
 
-    if (localObstacles.empty()) {
+    if (hardLocalObstacles.empty() && softLocalObstacles.empty()) {
         return defaultPos;
     }
 
-    auto computeLocalCollision = [&](const RECT& candRect) -> long long {
+    auto computeAreaSum = [](const RECT& candRect, const std::vector<RECT>& rects) noexcept -> long long {
         long long total = 0;
-        for (const auto& obs : localObstacles) {
-            total += calcIntersectionArea(candRect, obs);
-        }
-        return total;
-    };
-
-    auto computeGlobalCollision = [&](const RECT& candRect) -> long long {
-        long long total = 0;
-        for (const auto& obs : globalObstacles) {
-            total += calcIntersectionArea(candRect, obs);
+        for (const auto& obs : rects) {
+            total += rectIntersectionArea(candRect, obs);
         }
         return total;
     };
 
     const RECT defaultRect{defaultPos.x, defaultPos.y, defaultPos.x + width, defaultPos.y + height};
-    const long long defaultLocalCollision = computeLocalCollision(defaultRect);
-    if (defaultLocalCollision == 0) {
+    const long long defaultHardCol = computeAreaSum(defaultRect, hardLocalObstacles);
+    const long long defaultSoftCol = computeAreaSum(defaultRect, softLocalObstacles);
+    // 只有当默认左下角同时满足零 Hard 冲突与零 Soft 冲突时才提前返回；
+    // 只要存在任何 Hard 冲突（如样式微面板向下弹出撞击左下角），立即触发分级逃逸。
+    if (defaultHardCol == 0 && defaultSoftCol == 0) {
         return defaultPos;
     }
 
     POINT bestPos = defaultPos;
-    long long bestLocalCollision = defaultLocalCollision;
-    long long bestGlobalCollision = computeGlobalCollision(defaultRect);
+    long long bestHardCol = defaultHardCol;
+    long long bestSoftCol = defaultSoftCol;
+    long long bestGlobalCol = computeAreaSum(defaultRect, globalObstacles);
     int bestGroup = 0;
     long long bestMetric = 0;
     bool hasAlternative = false;
 
     auto considerCandidate = [&](const POINT& cand, int group, long long metric) {
         const RECT candRect{cand.x, cand.y, cand.x + width, cand.y + height};
-        const long long localCol = computeLocalCollision(candRect);
-        const long long globalCol = computeGlobalCollision(candRect);
+        const long long hardCol = computeAreaSum(candRect, hardLocalObstacles);
+        const long long softCol = computeAreaSum(candRect, softLocalObstacles);
+        const long long globalCol = computeAreaSum(candRect, globalObstacles);
         if (!hasAlternative ||
-            std::tie(localCol, globalCol, group, metric) <
-                std::tie(bestLocalCollision, bestGlobalCollision, bestGroup, bestMetric)) {
+            std::tie(hardCol, softCol, globalCol, group, metric) <
+                std::tie(bestHardCol, bestSoftCol, bestGlobalCol, bestGroup, bestMetric)) {
             hasAlternative = true;
-            bestLocalCollision = localCol;
-            bestGlobalCollision = globalCol;
+            bestHardCol = hardCol;
+            bestSoftCol = softCol;
+            bestGlobalCol = globalCol;
             bestGroup = group;
             bestMetric = metric;
             bestPos = cand;
@@ -1129,26 +1142,30 @@ POINT ShortcutHintOverlay::computeOptimalPosition(int width, int height, const R
         considerCandidate(candidates[i], 0, static_cast<long long>(i));
     }
 
-    if (bestLocalCollision > 0) {
+    if (bestHardCol > 0 || bestSoftCol > 0) {
         std::vector<POINT> dynamicCandidates;
-        dynamicCandidates.reserve(localObstacles.size() * 8);
-        for (const auto& obs : localObstacles) {
-            int rx = std::clamp(static_cast<int>(obs.right + margin), minX, maxX);
-            dynamicCandidates.push_back({rx, maxY});
-            dynamicCandidates.push_back({rx, minY});
+        dynamicCandidates.reserve((hardLocalObstacles.size() + softLocalObstacles.size()) * 8);
+        auto appendEdgeCandidates = [&](const std::vector<RECT>& rects) {
+            for (const auto& obs : rects) {
+                const int rx = std::clamp(static_cast<int>(obs.right + margin), minX, maxX);
+                dynamicCandidates.push_back({rx, maxY});
+                dynamicCandidates.push_back({rx, minY});
 
-            int lx = std::clamp(static_cast<int>(obs.left - width - margin), minX, maxX);
-            dynamicCandidates.push_back({lx, maxY});
-            dynamicCandidates.push_back({lx, minY});
+                const int lx = std::clamp(static_cast<int>(obs.left - width - margin), minX, maxX);
+                dynamicCandidates.push_back({lx, maxY});
+                dynamicCandidates.push_back({lx, minY});
 
-            int ty = std::clamp(static_cast<int>(obs.top - height - margin), minY, maxY);
-            dynamicCandidates.push_back({minX, ty});
-            dynamicCandidates.push_back({maxX, ty});
+                const int ty = std::clamp(static_cast<int>(obs.top - height - margin), minY, maxY);
+                dynamicCandidates.push_back({minX, ty});
+                dynamicCandidates.push_back({maxX, ty});
 
-            int by = std::clamp(static_cast<int>(obs.bottom + margin), minY, maxY);
-            dynamicCandidates.push_back({minX, by});
-            dynamicCandidates.push_back({maxX, by});
-        }
+                const int by = std::clamp(static_cast<int>(obs.bottom + margin), minY, maxY);
+                dynamicCandidates.push_back({minX, by});
+                dynamicCandidates.push_back({maxX, by});
+            }
+        };
+        appendEdgeCandidates(hardLocalObstacles);
+        appendEdgeCandidates(softLocalObstacles);
 
         for (const auto& cand : dynamicCandidates) {
             const long long manhattanDist =
@@ -1158,7 +1175,10 @@ POINT ShortcutHintOverlay::computeOptimalPosition(int width, int height, const R
         }
     }
 
-    if (bestLocalCollision >= defaultLocalCollision) {
+    // 仅当最优替代位在 (hardCol, softCol) 字典序上严格优于默认左下角时迁移，
+    // 保证哪怕目标角覆盖一部分 Soft 选区，只要能降低/消除 Hard 冲突，就果断逃离左下角！
+    if (!hasAlternative ||
+        std::tie(bestHardCol, bestSoftCol) >= std::tie(defaultHardCol, defaultSoftCol)) {
         return defaultPos;
     }
 
@@ -1176,7 +1196,7 @@ BYTE ShortcutHintOverlay::computeTargetAlpha(const RECT& hudBounds,
     }
     const float safeScale = (scale > 0.0f) ? scale : 1.0f;
 
-    // 1. 鼠标光标近场侵入判定（含 24px 缓冲）：光标接近或经过 HUD 时自动平滑退为极淡透视态
+    // 1. 鼠标光标近场侵入判定（含 24px 缓冲）
     if (hasCursor && cursorPos.x != LONG_MIN && cursorPos.y != LONG_MIN) {
         const LONG cursorPad = static_cast<LONG>(std::lround(kCursorFadeBufferDip * safeScale));
         if (cursorPos.x >= hudBounds.left - cursorPad &&
@@ -1187,9 +1207,7 @@ BYTE ShortcutHintOverlay::computeTargetAlpha(const RECT& hudBounds,
         }
     }
 
-    // 2. 仅对「局部障碍物」（如工具栏、取色放大镜或无处躲避的小选区）在残余重叠时淡隐；
-    //    覆盖全部 4 角的全屏截图选区、最大化窗口选区或全屏录屏区绝不触发永久淡隐，
-    //    确保截全屏 / 全屏录屏时左下角快捷键 HUD 始终保持 255 满清晰曜石纯黑与亮白锐字。
+    // 2. 旧版裸 RECT 兼容路径：全屏/覆盖四角选区恒定 255，局部残余重叠返回 kGhostLayeredAlpha
     const int hudW = static_cast<int>(hudBounds.right - hudBounds.left);
     const int hudH = static_cast<int>(hudBounds.bottom - hudBounds.top);
     const bool hasValidWorkArea = (workArea.right > workArea.left && workArea.bottom > workArea.top);
@@ -1214,20 +1232,75 @@ BYTE ShortcutHintOverlay::computeTargetAlpha(const RECT& hudBounds,
     return computeTargetAlpha(hudBounds, RECT{0, 0, 0, 0}, avoidRects, cursorPos, hasCursor, scale);
 }
 
-std::vector<RECT> ShortcutHintOverlay::rawAvoidRectsSnapshot() const {
-    std::lock_guard<std::mutex> lock(m_avoidMutex);
-    return m_avoidRects;
+BYTE ShortcutHintOverlay::computeTargetAlphaObstacles(const RECT& hudBounds,
+                                                      const RECT& workArea,
+                                                      const std::vector<ShortcutAvoidObstacle>& obstacles,
+                                                      POINT cursorPos,
+                                                      bool hasCursor,
+                                                      float scale) noexcept {
+    if (hudBounds.right <= hudBounds.left || hudBounds.bottom <= hudBounds.top) {
+        return kOpaqueLayeredAlpha;
+    }
+    const float safeScale = (scale > 0.0f) ? scale : 1.0f;
+
+    // 1. 最高优先级（方案 H1 零残影兜底）：只要与任意 Hard 交互浮层（如样式弹窗/滑块/工具栏）
+    //    仍发生实际相交（例如极窄屏所有停靠位均无法避让），直接完全透明淡出 (0)，
+    //    彻底杜绝在白底弹窗滑块上残留 alpha=30 黑灰雾气！
+    for (const auto& obs : obstacles) {
+        if (obs.priority != ShortcutAvoidPriority::Hard) continue;
+        if (obs.rect.right <= obs.rect.left || obs.rect.bottom <= obs.rect.top) continue;
+        if (rectIntersectionArea(hudBounds, obs.rect) > 0) {
+            return kHiddenLayeredAlpha;
+        }
+    }
+
+    // 2. 次优先级：无 Hard 控件压盖时，鼠标光标进入 24px 近场缓冲带保留轻透视感 (kGhostLayeredAlpha)
+    if (hasCursor && cursorPos.x != LONG_MIN && cursorPos.y != LONG_MIN) {
+        const LONG cursorPad = static_cast<LONG>(std::lround(kCursorFadeBufferDip * safeScale));
+        if (cursorPos.x >= hudBounds.left - cursorPad &&
+            cursorPos.x <= hudBounds.right + cursorPad &&
+            cursorPos.y >= hudBounds.top - cursorPad &&
+            cursorPos.y <= hudBounds.bottom + cursorPad) {
+            return kGhostLayeredAlpha;
+        }
+    }
+
+    // 3. 第三优先级：仅对局部 Soft 障碍物（非覆盖四角全屏选区）在残余重叠时返回轻透视；
+    //    覆盖全部 4 角的全屏截图选区、最大化窗口选区或全屏录屏区恒定保持 255 满清晰。
+    const int hudW = static_cast<int>(hudBounds.right - hudBounds.left);
+    const int hudH = static_cast<int>(hudBounds.bottom - hudBounds.top);
+    const bool hasValidWorkArea = (workArea.right > workArea.left && workArea.bottom > workArea.top);
+    for (const auto& obs : obstacles) {
+        if (obs.priority != ShortcutAvoidPriority::Soft) continue;
+        if (obs.rect.right <= obs.rect.left || obs.rect.bottom <= obs.rect.top) continue;
+        if (hasValidWorkArea && isGlobalCoverageObstacle(obs.rect, workArea, hudW, hudH, safeScale)) {
+            continue;
+        }
+        if (rectIntersectionArea(hudBounds, obs.rect) > 0) {
+            return kGhostLayeredAlpha;
+        }
+    }
+
+    return kOpaqueLayeredAlpha;
 }
 
-std::vector<RECT> ShortcutHintOverlay::effectiveAvoidRects() const {
-    std::vector<RECT> combined = rawAvoidRectsSnapshot();
+std::vector<ShortcutAvoidObstacle> ShortcutHintOverlay::rawAvoidObstaclesSnapshot() const {
+    std::lock_guard<std::mutex> lock(m_avoidMutex);
+    return m_avoidObstacles;
+}
+
+std::vector<ShortcutAvoidObstacle> ShortcutHintOverlay::effectiveAvoidObstacles() const {
+    std::vector<ShortcutAvoidObstacle> combined = rawAvoidObstaclesSnapshot();
     if (m_hasTrackedCursor && m_trackedCursorPos.x != LONG_MIN && m_trackedCursorPos.y != LONG_MIN) {
-        const int pad = std::max(44, static_cast<int>(std::lround(60.0f * m_scale)));
-        combined.push_back(RECT{
-            m_trackedCursorPos.x - pad,
-            m_trackedCursorPos.y - pad,
-            m_trackedCursorPos.x + pad,
-            m_trackedCursorPos.y + pad
+        const int pad = (std::max)(44, static_cast<int>(std::lround(60.0f * m_scale)));
+        combined.push_back(ShortcutAvoidObstacle{
+            RECT{
+                m_trackedCursorPos.x - pad,
+                m_trackedCursorPos.y - pad,
+                m_trackedCursorPos.x + pad,
+                m_trackedCursorPos.y + pad
+            },
+            ShortcutAvoidPriority::Hard,
         });
     }
     return combined;
@@ -1255,11 +1328,16 @@ void ShortcutHintOverlay::updateProximityFadeTarget(bool allowAnimate) {
         m_targetPos.x + m_width,
         m_targetPos.y + m_height
     };
-    // 展开完整速查表时属于用户主动按 '?' 查阅：免除避让区重叠淡隐，仅在鼠标靠近卡片本身时淡隐；
-    // 默认极简胶囊态下，全屏选区/全屏录屏区恒定保持满清晰，仅光标近场侵入或局部障碍物残余撞车时瞬时淡隐。
-    const std::vector<RECT> overlapRects = isExpanded() ? std::vector<RECT>{} : rawAvoidRectsSnapshot();
-    const BYTE desiredAlpha = computeTargetAlpha(
-        targetRect, m_workArea, overlapRects, m_trackedCursorPos, m_hasTrackedCursor, m_scale);
+    // 展开完整速查表时属于用户主动按 '?' 查阅：免除 Soft 选区重叠淡隐，但若与 Hard 交互浮层撞车仍必须零残影让路；
+    // 默认极简胶囊态下，与 Hard 活跃交互浮层撞车直接 0 淡出，全屏 Soft 选区恒定 255 满清晰，光标近场保留轻透视感。
+    std::vector<ShortcutAvoidObstacle> overlapObstacles = rawAvoidObstaclesSnapshot();
+    if (isExpanded()) {
+        std::erase_if(overlapObstacles, [](const ShortcutAvoidObstacle& obs) {
+            return obs.priority != ShortcutAvoidPriority::Hard;
+        });
+    }
+    const BYTE desiredAlpha = computeTargetAlphaObstacles(
+        targetRect, m_workArea, overlapObstacles, m_trackedCursorPos, m_hasTrackedCursor, m_scale);
     m_targetLayeredAlpha.store(desiredAlpha, std::memory_order_release);
 
     if (!allowAnimate || !IsWindowVisible(m_hwnd)) {
@@ -1383,11 +1461,13 @@ void ShortcutHintOverlay::advanceAnimation(float dtSeconds) {
 
 void ShortcutHintOverlay::syncPosition() {
     if (!m_hwnd || !IsWindowVisible(m_hwnd) || m_width <= 0 || m_height <= 0) return;
-    const auto combined = effectiveAvoidRects();
-    POINT pos = computeOptimalPosition(m_width, m_height, m_workArea, m_scale, combined);
+    const auto combined = effectiveAvoidObstacles();
+    POINT pos = computeOptimalPositionObstacles(m_width, m_height, m_workArea, m_scale, combined);
     const RECT curRect{m_targetPos.x, m_targetPos.y, m_targetPos.x + m_width, m_targetPos.y + m_height};
 
-    // 迟滞防抖 (Hysteresis Anti-Jitter)
+    // 分级迟滞防抖 (Tiered Hysteresis Anti-Jitter)：
+    // - 默认左下角存在任何 Hard 障碍物近场侵入时，绝不允许回弹；
+    // - 当前停靠位一旦遭遇任何 Hard 障碍物冲突，立刻解除迟滞迁移至零硬冲突位。
     const float safeScale = (m_scale > 0.0f) ? m_scale : 1.0f;
     const int margin = static_cast<int>(ShortcutHintStyle::BaseScreenMargin * safeScale);
     const int minX = static_cast<int>(m_workArea.left) + margin;
@@ -1400,57 +1480,59 @@ void ShortcutHintOverlay::syncPosition() {
     };
     const bool currentlyDisplaced = (curRect.left != defaultPos.x || curRect.top != defaultPos.y);
     if (currentlyDisplaced && pos.x == defaultPos.x && pos.y == defaultPos.y && !combined.empty()) {
-        const int hystPad = std::max(20, static_cast<int>(std::lround(28.0f * safeScale)));
+        const int pad = (std::max)(8, static_cast<int>(std::lround(10.0f * safeScale)));
+        const int hystPad = (std::max)(20, static_cast<int>(std::lround(28.0f * safeScale)));
         const RECT hystDefaultRect{
             defaultPos.x - hystPad,
             defaultPos.y - hystPad,
             defaultPos.x + m_width + hystPad,
             defaultPos.y + m_height + hystPad
         };
-        const RECT cornerBL{minX, maxY, minX + m_width, maxY + m_height};
-        const RECT cornerTL{minX, minY, minX + m_width, minY + m_height};
-        const RECT cornerBR{maxX, maxY, maxX + m_width, maxY + m_height};
-        const RECT cornerTR{maxX, minY, maxX + m_width, minY + m_height};
-        auto areaOf = [](const RECT& a, const RECT& b) -> long long {
-            int l = (std::max)(a.left, b.left);
-            int t = (std::max)(a.top, b.top);
-            int r = (std::min)(a.right, b.right);
-            int bt = (std::min)(a.bottom, b.bottom);
-            return (l < r && t < bt) ? static_cast<long long>(r - l) * (bt - t) : 0;
-        };
-        bool stillNearLocalObstacle = false;
-        for (const auto& avoid : combined) {
-            if (avoid.right <= avoid.left || avoid.bottom <= avoid.top) continue;
-            const long long aBL = areaOf(cornerBL, avoid);
-            const long long aTL = areaOf(cornerTL, avoid);
-            const long long aBR = areaOf(cornerBR, avoid);
-            const long long aTR = areaOf(cornerTR, avoid);
-            const long long minC = std::min({aBL, aTL, aBR, aTR});
-            const long long maxC = std::max({aBL, aTL, aBR, aTR});
-            if (minC > 0 && minC * 2 >= maxC) continue;
-            if (areaOf(hystDefaultRect, avoid) > 0) {
-                stillNearLocalObstacle = true;
-                break;
-            }
-        }
-        if (stillNearLocalObstacle) {
-            RECT stayRect{curRect.left, curRect.top, curRect.left + m_width, curRect.top + m_height};
-            bool stayClear = true;
-            for (const auto& avoid : combined) {
-                if (avoid.right <= avoid.left || avoid.bottom <= avoid.top) continue;
-                const long long aBL = areaOf(cornerBL, avoid);
-                const long long aTL = areaOf(cornerTL, avoid);
-                const long long aBR = areaOf(cornerBR, avoid);
-                const long long aTR = areaOf(cornerTR, avoid);
-                const long long minC = std::min({aBL, aTL, aBR, aTR});
-                const long long maxC = std::max({aBL, aTL, aBR, aTR});
-                if (minC > 0 && minC * 2 >= maxC) continue;
-                if (areaOf(stayRect, avoid) > 0) {
-                    stayClear = false;
-                    break;
+        bool defaultHasNearHard = false;
+        bool defaultHasNearSoft = false;
+        for (const auto& obs : combined) {
+            if (obs.rect.right <= obs.rect.left || obs.rect.bottom <= obs.rect.top) continue;
+            if (obs.priority == ShortcutAvoidPriority::Hard) {
+                if (rectIntersectionArea(hystDefaultRect, obs.rect) > 0) {
+                    defaultHasNearHard = true;
+                }
+            } else {
+                if (isGlobalCoverageObstacle(obs.rect, m_workArea, m_width, m_height, safeScale)) {
+                    continue;
+                }
+                if (rectIntersectionArea(hystDefaultRect, obs.rect) > 0) {
+                    defaultHasNearSoft = true;
                 }
             }
-            if (stayClear) {
+        }
+        if (defaultHasNearHard || defaultHasNearSoft) {
+            const RECT stayRect{curRect.left, curRect.top, curRect.left + m_width, curRect.top + m_height};
+            const RECT paddedStayRect{
+                stayRect.left - pad,
+                stayRect.top - pad,
+                stayRect.right + pad,
+                stayRect.bottom + pad
+            };
+            bool stayHardClear = true;
+            bool staySoftClear = true;
+            for (const auto& obs : combined) {
+                if (obs.rect.right <= obs.rect.left || obs.rect.bottom <= obs.rect.top) continue;
+                if (obs.priority == ShortcutAvoidPriority::Hard) {
+                    if (rectIntersectionArea(paddedStayRect, obs.rect) > 0) {
+                        stayHardClear = false;
+                        break;
+                    }
+                } else {
+                    if (isGlobalCoverageObstacle(obs.rect, m_workArea, m_width, m_height, safeScale)) {
+                        continue;
+                    }
+                    if (rectIntersectionArea(stayRect, obs.rect) > 0) {
+                        staySoftClear = false;
+                    }
+                }
+            }
+            const bool allowStay = defaultHasNearHard ? stayHardClear : (stayHardClear && staySoftClear);
+            if (allowStay) {
                 updateProximityFadeTarget(true);
                 return;
             }
@@ -1493,7 +1575,7 @@ void ShortcutHintOverlay::refreshBindings() {
         return;
     }
 
-    POINT pos = computeOptimalPosition(m_width, m_height, m_workArea, m_scale, effectiveAvoidRects());
+    POINT pos = computeOptimalPositionObstacles(m_width, m_height, m_workArea, m_scale, effectiveAvoidObstacles());
     m_targetPos = pos;
     m_animX = static_cast<float>(pos.x);
     m_animY = static_cast<float>(pos.y);
@@ -1512,11 +1594,15 @@ void ShortcutHintOverlay::toggleExpanded() {
 }
 
 void ShortcutHintOverlay::updateAvoidance(const std::vector<RECT>& avoidRects) {
+    updateAvoidanceObstacles(wrapLegacyAvoidRects(avoidRects));
+}
+
+void ShortcutHintOverlay::updateAvoidanceObstacles(const std::vector<ShortcutAvoidObstacle>& obstacles) {
     if (!m_hwnd || !IsWindowVisible(m_hwnd)) return;
     if (GetWindowThreadProcessId(m_hwnd, nullptr) != GetCurrentThreadId()) {
         if (tools3000::core::MainThreadDispatcher::instance().isInitialized()) {
-            tools3000::core::MainThreadDispatcher::instance().post([avoidRects]() {
-                ShortcutHintOverlay::instance().updateAvoidance(avoidRects);
+            tools3000::core::MainThreadDispatcher::instance().post([obstacles]() {
+                ShortcutHintOverlay::instance().updateAvoidance(obstacles);
             });
         }
         return;
@@ -1530,7 +1616,7 @@ void ShortcutHintOverlay::updateAvoidance(const std::vector<RECT>& avoidRects) {
     }
     {
         std::lock_guard<std::mutex> lock(m_avoidMutex);
-        m_avoidRects = avoidRects;
+        m_avoidObstacles = obstacles;
     }
     m_hasTrackedCursor = false;
     GetCursorPos(&m_initialCursorPos);
@@ -1538,12 +1624,17 @@ void ShortcutHintOverlay::updateAvoidance(const std::vector<RECT>& avoidRects) {
 }
 
 void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
-                              const std::vector<RECT>& avoidRects) {
+                               const std::vector<RECT>& avoidRects) {
+    showObstacles(context, anchor, wrapLegacyAvoidRects(avoidRects));
+}
+
+void ShortcutHintOverlay::showObstacles(ShortcutHintContext context, POINT anchor,
+                                        const std::vector<ShortcutAvoidObstacle>& obstacles) {
     if ((m_hwnd && IsWindow(m_hwnd) && GetWindowThreadProcessId(m_hwnd, nullptr) != GetCurrentThreadId()) ||
         (tools3000::core::MainThreadDispatcher::instance().isInitialized() &&
          !tools3000::core::MainThreadDispatcher::instance().isOwnerThread())) {
-        tools3000::core::MainThreadDispatcher::instance().post([context, anchor, avoidRects]() {
-            ShortcutHintOverlay::instance().show(context, anchor, avoidRects);
+        tools3000::core::MainThreadDispatcher::instance().post([context, anchor, obstacles]() {
+            ShortcutHintOverlay::instance().show(context, anchor, obstacles);
         });
         return;
     }
@@ -1566,7 +1657,7 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
     }
     const bool wasAlreadyVisible = isVisible();
     const bool isContextSwitchOnly =
-        (anchor.x == LONG_MIN && anchor.y == LONG_MIN && avoidRects.empty() && hasCtx && wasAlreadyVisible);
+        (anchor.x == LONG_MIN && anchor.y == LONG_MIN && obstacles.empty() && hasCtx && wasAlreadyVisible);
     if (anchor.x == LONG_MIN || anchor.y == LONG_MIN) {
         if (!GetCursorPos(&anchor)) anchor = {0, 0};
     }
@@ -1579,7 +1670,7 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
     if (!isContextSwitchOnly) {
         {
             std::lock_guard<std::mutex> lock(m_avoidMutex);
-            m_avoidRects = avoidRects;
+            m_avoidObstacles = obstacles;
         }
         m_hasTrackedCursor = false;
         if (!GetCursorPos(&m_initialCursorPos)) {
@@ -1592,7 +1683,7 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
         m_compactLayout == !isExpanded()) {
         if (ownerActiveNow) m_observedOwnerActive = true;
         if (!isContextSwitchOnly) {
-            updateAvoidance(avoidRects);
+            updateAvoidanceObstacles(obstacles);
         } else {
             syncPosition();
         }
@@ -1619,7 +1710,7 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
     m_hasContext.store(true, std::memory_order_release);
     m_observedOwnerActive = ownerActiveNow;
 
-    POINT pos = computeOptimalPosition(m_width, m_height, m_workArea, scale, effectiveAvoidRects());
+    POINT pos = computeOptimalPositionObstacles(m_width, m_height, m_workArea, scale, effectiveAvoidObstacles());
     if (!wasAlreadyVisible) {
         m_targetPos = pos;
         m_animX = static_cast<float>(pos.x);
@@ -1995,7 +2086,7 @@ void ShortcutHintOverlay::hide() {
     m_animAlpha = static_cast<float>(kOpaqueLayeredAlpha);
     {
         std::lock_guard<std::mutex> lock(m_avoidMutex);
-        m_avoidRects.clear();
+        m_avoidObstacles.clear();
     }
     HWND currentHwnd = m_hwnd;
     if (currentHwnd && IsWindow(currentHwnd) &&

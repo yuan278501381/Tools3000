@@ -3685,7 +3685,7 @@ impl Render for TodoAppView {
             }
         }
 
-        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        let pal = crate::window_shell::palette_for_main_window(self.dark, &self.accent, window);
         let (active_tasks, done_tasks) = self.query_visible_tasks();
         let active_len = active_tasks.len();
         let done_len = done_tasks.len();

@@ -745,9 +745,11 @@ cv::Mat MarkupEngine::renderElementToTransparentPatch(const MarkupElement& elem,
         : handler->getBoundingBox(localElem);
     if (rawBox.width <= 0 || rawBox.height <= 0) return {};
 
-    const float dpi = std::clamp(localElem.dpiScale > 0.0f ? localElem.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float dpi = resolveElementDpiScale(localElem.dpiScale);
     const int handleMargin = includeActiveHandles ? static_cast<int>(std::ceil(52.0f * dpi)) : 16;
-    const int strokeMargin = static_cast<int>(std::ceil(localElem.thickness * 4.5f + localElem.outlineThickness * 2.5f + 24.0f));
+    const float physStroke = resolvePhysicalStrokeWidth(localElem.thickness, localElem.dpiScale, 1.0f);
+    const float physOutline = (std::max)(0.0f, localElem.outlineThickness) * dpi;
+    const int strokeMargin = static_cast<int>(std::ceil(physStroke * 4.5f + physOutline * 2.5f + 24.0f * dpi));
     const int pad = (std::max)(handleMargin, strokeMargin);
 
     const cv::Rect patchBounds(
@@ -1304,10 +1306,11 @@ bool doesEraserCircleHitObjectElement(const MarkupElement& elem, cv::Point2f pt,
             const bool isCurvedArrow =
                 (elem.arrowStyle == ArrowStyle::SweepFade ||
                  elem.arrowStyle == ArrowStyle::CubicRibbon ||
-                 elem.arrowStyle == ArrowStyle::HollowTapered ||
+                 isTaperedArrowStyle(elem.arrowStyle) ||
                  elem.smoothCurve ||
                  elem.penPoints.size() >= 3);
-            const float hitTol = safeR + (std::max)(elem.thickness * 0.5f, 0.5f);
+            const float physThick = resolvePhysicalStrokeWidth(elem.thickness, elem.dpiScale, 1.0f);
+            const float hitTol = safeR + (std::max)(physThick * 0.5f, 0.5f);
             if (!isCurvedArrow) {
                 const cv::Point2f a(static_cast<float>(elem.startPt.x), static_cast<float>(elem.startPt.y));
                 const cv::Point2f b(static_cast<float>(elem.endPt.x), static_cast<float>(elem.endPt.y));
@@ -2444,7 +2447,10 @@ void MarkupEngine::renderSubset(cv::Mat& canvas, size_t count, bool includeActiv
         const cv::Rect rawBox = (element.supportsRotation() && transform2d::isRotated(element.rotationDeg))
             ? transform2d::computeWorldAabb(handler->getBoundingBox(element), element.rotationDeg)
             : handler->getBoundingBox(element);
-        const int pad = (std::max)(48, static_cast<int>(std::ceil(element.thickness * 8.0f + element.fontSize * 1.5f)));
+        const float effDpi = resolveElementDpiScale(element.dpiScale);
+        const float physThick = resolvePhysicalStrokeWidth(element.thickness, element.dpiScale, 1.0f);
+        const int pad = (std::max)(static_cast<int>(std::ceil(48.0f * effDpi)),
+                                   static_cast<int>(std::ceil(physThick * 8.0f + element.fontSize * 1.5f)));
         const cv::Rect expanded(rawBox.x - pad, rawBox.y - pad, rawBox.width + pad * 2, rawBox.height + pad * 2);
         const cv::Rect roi = expanded & cv::Rect(0, 0, targetCanvas.cols, targetCanvas.rows);
         if (roi.width <= 0 || roi.height <= 0) {
@@ -2513,7 +2519,10 @@ void MarkupEngine::renderElement(cv::Mat& canvas, const MarkupElement& element, 
             const cv::Rect rawBox = (element.supportsRotation() && transform2d::isRotated(element.rotationDeg))
             ? transform2d::computeWorldAabb(handler->getBoundingBox(element), element.rotationDeg)
             : handler->getBoundingBox(element);
-            const int pad = (std::max)(48, static_cast<int>(std::ceil(element.thickness * 8.0f + element.fontSize * 1.5f)));
+            const float effDpi = resolveElementDpiScale(element.dpiScale);
+        const float physThick = resolvePhysicalStrokeWidth(element.thickness, element.dpiScale, 1.0f);
+        const int pad = (std::max)(static_cast<int>(std::ceil(48.0f * effDpi)),
+                                   static_cast<int>(std::ceil(physThick * 8.0f + element.fontSize * 1.5f)));
             const cv::Rect expanded(rawBox.x - pad, rawBox.y - pad, rawBox.width + pad * 2, rawBox.height + pad * 2);
             const cv::Rect roi = expanded & cv::Rect(0, 0, canvas.cols, canvas.rows);
             if (roi.width > 0 && roi.height > 0) {

@@ -384,7 +384,7 @@ std::vector<ButtonSpec> primaryButtonSpecs(const CaptureState& state, bool zh) {
     const bool tailSepBefore = (!specs.empty() && prevGroup != 3);
     specs.push_back({ToolbarCommand::ToggleToolbarCustomizer, MarkupTool::Rectangle, {}, L"", 30.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, tailSepBefore});
     specs.push_back({ToolbarCommand::Cancel, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-    specs.push_back({ToolbarCommand::Confirm, MarkupTool::Rectangle, {}, L"", 42.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
+    specs.push_back({ToolbarCommand::Confirm, MarkupTool::Rectangle, {}, L"", 36.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
 
     if (!specs.empty()) specs.front().isSeparatorBefore = false;
     return specs;
@@ -539,7 +539,7 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 const bool isActiveArrow = (state.activeElement && state.activeElement->tool == MarkupTool::Arrow);
                 const ArrowStyle effStyle = isActiveArrow ? state.activeElement->arrowStyle : state.currentArrowStyle;
                 const bool isArtRibbon = CaptureState::isArtRibbonArrow(effStyle);
-                const bool hideLineControls = isArtRibbon || (effStyle == ArrowStyle::HollowTapered);
+                const bool hideLineControls = isArtRibbon || isTaperedArrowStyle(effStyle);
                 const bool effArrowShadow = isActiveArrow ? state.activeElement->textShadow : state.currentArrowShadow;
                 const int dispArrowOutlineW = isActiveArrow
                     ? (state.activeElement->hasCustomOutline
@@ -548,7 +548,7 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                     : std::clamp(state.currentArrowOutlineWidth, 0, 12);
                 const bool hasAppearanceFx = effArrowShadow || (dispArrowOutlineW > 0);
 
-                // 1. 7 种箭头样式下拉（一等入口，含 PixPin 同款空心锥形箭头）
+                // 1. 8 种箭头样式下拉（一等入口，含空心锥形与实心锥形箭头）
                 specs.push_back({ToolbarCommand::ToggleArrowStyleDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0,
                                  LineStyle::Solid, effStyle, false, true, true, false});
 
@@ -591,13 +591,19 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 const float fontPillW = std::clamp(static_cast<float>(fontShortLabel.size()) * (zh ? 12.0f : 7.5f) + 24.0f, 52.0f, 84.0f);
                 specs.push_back({ToolbarCommand::ToggleTextFontDropdown, MarkupTool::Text, {}, fontShortLabel, fontPillW, 0, LineStyle::Solid, ArrowStyle::Standard, state.dropdownMenu.type == DropdownType::TextFontFamily, true, true, true});
 
-                // 3. [字号] 无级调节胶囊
+                // 3. [字号] 无级调节胶囊（始终以 DPI 无关的逻辑 DIP 展示，杜绝高分屏下显示物理像素误导用户）
                 const int cfgFontSize = std::clamp(
-                    static_cast<int>(std::round(tools3000::core::ConfigManager::instance().get<double>("/capture/markup/text/fontSize", 18.0))),
+                    static_cast<int>(std::round(tools3000::core::ConfigManager::instance().get<double>(
+                        "/capture/markup/text/fontSize", static_cast<double>(kDefaultTextLogicalFontSize)))),
                     10, 144);
-                const int displayFontSize = (isActiveText && state.activeElement->fontSize > 0.0f)
-                    ? std::clamp(static_cast<int>(std::round(state.activeElement->fontSize)), 10, 144)
-                    : (state.currentStrokeWidth > 10 ? state.currentStrokeWidth : cfgFontSize);
+                int displayFontSize = (state.currentStrokeWidth >= 10) ? state.currentStrokeWidth : cfgFontSize;
+                if (isActiveText && state.activeElement->fontSize > 0.0f) {
+                    const float elemDpi = resolveElementDpiScale(
+                        state.activeElement->dpiScale > 0.0f ? state.activeElement->dpiScale : state.dpiScale);
+                    displayFontSize = std::clamp(
+                        static_cast<int>(std::round(resolveLogicalFontSizeFromPhysical(state.activeElement->fontSize, elemDpi))),
+                        10, 144);
+                }
                 const float fontBtnWidth = (displayFontSize >= 100) ? 52.0f : 44.0f;
                 specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Text, {}, std::format(L"{}", displayFontSize), fontBtnWidth, displayFontSize, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
@@ -791,19 +797,30 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
     }
 
     if (state.beautyShell.enabled && !state.isMarkupToolActive) {
-        const bool isMacWindow = (state.beautyShell.style == BeautyShellStyle::MacOsWindow);
+        const BeautyShellStyle shellStyle = state.beautyShell.style;
+        const bool isMacWindow = (shellStyle == BeautyShellStyle::MacOsWindow);
+        const bool isMinimalFrame = (shellStyle == BeautyShellStyle::MinimalFrame);
+        const bool isTornEdge = (shellStyle == BeautyShellStyle::TornEdge);
 
-        // 形态切换按钮（严格二选一互斥：画布衬底 vs macOS 窗口）
+        // 形态切换按钮（严格四选一互斥：画布衬底 / macOS 窗口 / 极简边影 / 撕裂边缘）
         std::wstring styleName;
+        float styleWidth = zh ? 94.0f : 90.0f;
         if (isMacWindow) {
             styleName = tools3000::core::trWCstrFor(zh, L"macOS 窗口", L"macOS Window");
+            styleWidth = zh ? 108.0f : 128.0f;
+        } else if (isMinimalFrame) {
+            styleName = tools3000::core::trWCstrFor(zh, L"极简边影", L"Minimal Frame");
+            styleWidth = zh ? 94.0f : 124.0f;
+        } else if (isTornEdge) {
+            styleName = tools3000::core::trWCstrFor(zh, L"撕裂边缘", L"Torn Edge");
+            styleWidth = zh ? 94.0f : 104.0f;
         } else {
             styleName = tools3000::core::trWCstrFor(zh, L"画布衬底", L"Canvas");
+            styleWidth = zh ? 94.0f : 90.0f;
         }
-        const float styleWidth = isMacWindow ? (zh ? 108.0f : 128.0f) : (zh ? 94.0f : 90.0f);
         specs.push_back({
             ToolbarCommand::CycleBeautyStyle, MarkupTool::Rectangle, {},
-            styleName, styleWidth, static_cast<int>(state.beautyShell.style),
+            styleName, styleWidth, static_cast<int>(shellStyle),
             LineStyle::Solid, ArrowStyle::Standard, false, true, true, !specs.empty()
         });
 
@@ -828,8 +845,57 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 macName, macWidth, static_cast<int>(state.beautyShell.macTheme),
                 LineStyle::Solid, ArrowStyle::Standard, false, true, true, false
             });
+        } else if (isMinimalFrame) {
+            // 模式 C (极简边影)：白底防粘连样式 + 圆角
+            const int modeVal = (state.beautyShell.minimalFrameBorder ? 1 : 0) |
+                                (state.beautyShell.minimalFrameShowShadow ? 2 : 0);
+            std::wstring minName;
+            if (modeVal == 1) {
+                minName = tools3000::core::trWCstrFor(zh, L"仅边框", L"Border");
+            } else if (modeVal == 2) {
+                minName = tools3000::core::trWCstrFor(zh, L"仅柔影", L"Shadow");
+            } else {
+                minName = tools3000::core::trWCstrFor(zh, L"边框柔影", L"Framed");
+            }
+            const float minWidth = zh ? 84.0f : 86.0f;
+            specs.push_back({
+                ToolbarCommand::CycleBeautyMinimalStyle, MarkupTool::Rectangle, {},
+                minName, minWidth, modeVal,
+                LineStyle::Solid, ArrowStyle::Standard, false, true, true, false
+            });
+        } else if (isTornEdge) {
+            // 模式 D (FastStone 撕裂边缘)：撕裂方向组合 + 未撕裂角圆角
+            const uint8_t mask = normalizeBeautyTornEdgesMask(state.beautyShell.tornEdgesMask);
+            std::wstring tornLabel;
+            if (mask == kBeautyTornBottom) {
+                tornLabel = tools3000::core::trWCstrFor(zh, L"底边", L"Bottom");
+            } else if (mask == kBeautyTornTop) {
+                tornLabel = tools3000::core::trWCstrFor(zh, L"顶边", L"Top");
+            } else if (mask == kBeautyTornLeft) {
+                tornLabel = tools3000::core::trWCstrFor(zh, L"左边", L"Left");
+            } else if (mask == kBeautyTornRight) {
+                tornLabel = tools3000::core::trWCstrFor(zh, L"右边", L"Right");
+            } else if (mask == kBeautyTornTopBottom) {
+                tornLabel = tools3000::core::trWCstrFor(zh, L"上下", L"Top+Btm");
+            } else if (mask == kBeautyTornLeftRight) {
+                tornLabel = tools3000::core::trWCstrFor(zh, L"左右", L"L+R");
+            } else if (mask == kBeautyTornAll) {
+                tornLabel = tools3000::core::trWCstrFor(zh, L"四边", L"All");
+            } else {
+                const int edgeCount = ((mask & kBeautyTornTop) ? 1 : 0) +
+                                      ((mask & kBeautyTornBottom) ? 1 : 0) +
+                                      ((mask & kBeautyTornLeft) ? 1 : 0) +
+                                      ((mask & kBeautyTornRight) ? 1 : 0);
+                tornLabel = zh ? std::format(L"{}边", edgeCount) : std::format(L"{} Sides", edgeCount);
+            }
+            const float tornWidth = zh ? 72.0f : 90.0f;
+            specs.push_back({
+                ToolbarCommand::CycleBeautyTornEdges, MarkupTool::Rectangle, {},
+                tornLabel, tornWidth, static_cast<int>(mask),
+                LineStyle::Solid, ArrowStyle::Standard, false, true, true, false
+            });
         } else {
-            // 模式 A (画布衬底)：显示柔和背景主题 + 留白档位 + 圆角
+            // 模式 A (画布衬底)：显示柔和背景主题 + 留白档位/细线/滑块 + 圆角
             std::wstring bgName;
             switch (state.beautyShell.bgType) {
                 case BeautyBackgroundType::StudioSlate:
@@ -991,11 +1057,11 @@ void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float sc
         const ArrowStyle styles[] = {
             ArrowStyle::Standard, ArrowStyle::Thin, ArrowStyle::Tech,
             ArrowStyle::DoubleEnded, ArrowStyle::SweepFade, ArrowStyle::CubicRibbon,
-            ArrowStyle::HollowTapered
+            ArrowStyle::HollowTapered, ArrowStyle::SolidTapered
         };
-        const float menuH = 7.0f * itemH + 6.0f * itemGap + 2.0f * padY;
+        const float menuH = 8.0f * itemH + 7.0f * itemGap + 2.0f * padY;
         state.openSubmenuRect = resolvePopupRect(ToolbarCommand::ToggleArrowStyleDropdown, menuW, menuH);
-        for (size_t i = 0; i < 7; ++i) {
+        for (size_t i = 0; i < 8; ++i) {
             const float iy = state.openSubmenuRect.top + padY + i * (itemH + itemGap);
             ToolbarButton sbtn;
             sbtn.command = ToolbarCommand::SelectArrowStyle;
@@ -1907,11 +1973,13 @@ std::wstring tooltipForButton(
                 : tools3000::core::trWCstrFor(chinese, L"原位放大 · 同心原地放大细节", L"In-Place Magnifier · Magnify directly in place");
         case ToolbarCommand::ToggleMagnifierCalloutStyleDropdown:
             return chinese ? L"连线样式 (双切线 / 折线 / 虚线 / 单线)" : L"Line Style (Tangent / Elbow / Dashed / Single)";
-        case ToolbarCommand::CycleBeautyStyle: return chinese ? L"外壳形态 (画布衬底 / macOS 窗口)" : L"Shell Style (Canvas / macOS Window)";
+        case ToolbarCommand::CycleBeautyStyle: return chinese ? L"外壳形态 (画布衬底 / macOS 窗口 / 极简边影 / 撕裂边缘)" : L"Shell Style (Canvas / macOS / Minimal / Torn)";
         case ToolbarCommand::CycleBeautyMacTheme: return chinese ? L"窗口顶栏外观 (自动 / 浅色 / 深色)" : L"Window Bar Theme (Auto / Light / Dark)";
         case ToolbarCommand::CycleBeautyBg: return chinese ? L"外壳质感风格 (Shift+B)" : L"Shell Background Theme (Shift+B)";
-        case ToolbarCommand::CycleBeautyPadding: return chinese ? L"外壳留白边距 (Alt+B / 智能按画幅)" : L"Shell Padding (Alt+B / Auto)";
+        case ToolbarCommand::CycleBeautyPadding: return chinese ? L"外壳留白边距 (Alt+B / 细线 4·6px / 0~96px 滑块)" : L"Shell Padding (Alt+B / 4·6px / 0-96px Slider)";
         case ToolbarCommand::CycleBeautyRadius: return chinese ? L"外壳圆角弧度 (滚轮微调)" : L"Shell Corner Radius (Scroll)";
+        case ToolbarCommand::CycleBeautyTornEdges: return chinese ? L"撕裂边缘方向 (底边 / 上下 / 左右 / 四边)" : L"Torn Edge Sides (Bottom / Top+Btm / L+R / All)";
+        case ToolbarCommand::CycleBeautyMinimalStyle: return chinese ? L"极简白底防粘连样式 (边框+柔影 / 仅边框 / 仅柔影)" : L"Minimal Frame Style (Border+Shadow / Border / Shadow)";
         case ToolbarCommand::Confirm: {
             const CaptureOptions effectiveOpts = options ? *options : CaptureOptions{};
             const auto decision = resolveCaptureDeliveryDecision(
@@ -2075,6 +2143,8 @@ std::wstring tooltipForButton(
                     return tools3000::core::trWCstrFor(chinese, L"丝带曲线 · 双绿柄调 S 弯，按住 Shift 切线对齐", L"S-Curve Ribbon · Dual green handles, hold Shift to align");
                 case ArrowStyle::HollowTapered:
                     return tools3000::core::trWCstrFor(chinese, L"空心锥形 · 尖尾渐宽倒钩轮廓，内部完全镂空", L"Hollow Tapered · Sharp tapered hollow outline");
+                case ArrowStyle::SolidTapered:
+                    return tools3000::core::trWCstrFor(chinese, L"实心锥形 · 尖尾渐宽倒钩实心箭头，醒目利落", L"Solid Tapered · Sharp tapered solid arrow");
                 default:
                     return tools3000::core::trWCstrFor(chinese, L"标准箭头 · 经典实心三角箭头", L"Standard Arrow · Classic solid triangle tip");
             }
