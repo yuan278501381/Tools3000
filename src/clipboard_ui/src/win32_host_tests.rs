@@ -513,3 +513,19 @@ fn enter_fallback_policy_and_key_resolver_guard_paste_shift_editors_modals_and_i
         .expect("search-input focus guard missing in clipboard.slint");
     assert!(return_pos < search_reject_pos);
 }
+
+#[test]
+fn win32_shortcut_resolver_maps_alt_arrow_and_alt_home_for_pin_reorder_without_beep() {
+    // Alt+Up / Alt+Down / Alt+Home 映射为置顶调序指令（且排除 Ctrl / Shift / Win 组合）
+    assert_eq!(resolve_win32_shortcut_command(0x26, false, true, false, false), Some(("PinMoveUp", 0)));
+    assert_eq!(resolve_win32_shortcut_command(0x28, false, true, false, false), Some(("PinMoveDown", 0)));
+    assert_eq!(resolve_win32_shortcut_command(0x24, false, true, false, false), Some(("PinMoveTop", 0)));
+    // 带 Ctrl / Shift / Win 修饰键时严禁误触置顶调序
+    assert_eq!(resolve_win32_shortcut_command(0x26, true, true, false, false), None);
+    assert_eq!(resolve_win32_shortcut_command(0x26, false, true, true, false), None);
+    assert_eq!(resolve_win32_shortcut_command(0x24, false, true, false, true), None);
+    // 裸 Up/Down/Home 不走 shortcut 通道，仍按正常列表导航处理
+    assert_eq!(resolve_win32_shortcut_command(0x26, false, false, false, false), None);
+    assert_eq!(resolve_win32_shortcut_command(0x28, false, false, false, false), None);
+    assert_eq!(resolve_win32_shortcut_command(0x24, false, false, false, false), None);
+}

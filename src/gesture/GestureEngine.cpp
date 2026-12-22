@@ -6,6 +6,7 @@
 #include "gesture/BuiltinCommands.h"
 #include "gesture/GestureDispatchWorker.h"
 #include "gesture/GestureTrailOverlay.h"
+#include "core/stats/StatsManager.h"
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/MonitorBrightnessController.h"
 #include "core/logger/Logger.h"
@@ -1767,6 +1768,17 @@ void GestureEngine::setHudPosition(const std::string& position) {
 
 std::string GestureEngine::hudPosition() const {
     return gestureHudPositionToString(m_hudPosition.load(std::memory_order_acquire));
+}
+
+void GestureEngine::setCloseTabFallbackPolicy(const std::string& policy) {
+    const CloseTabFallbackPolicy parsed = parseCloseTabFallbackPolicy(policy);
+    m_closeTabFallbackPolicy.store(parsed, std::memory_order_release);
+    tools3000::core::BuiltinCommandBus::instance().setCloseTabFallbackPolicy(parsed);
+    LOG_INFO("Gesture close-tab fallback policy updated: policy={}", closeTabFallbackPolicyToString(parsed));
+}
+
+std::string GestureEngine::closeTabFallbackPolicy() const {
+    return closeTabFallbackPolicyToString(m_closeTabFallbackPolicy.load(std::memory_order_acquire));
 }
 
 bool GestureEngine::pauseForMinutes(int minutes) {
@@ -4394,6 +4406,7 @@ void GestureEngine::executeActionInternal(
                     LOG_DEBUG("手势动作开始执行(输入线程): action={}, type={}, targetHwnd=0x{:X}",
                               act.name, static_cast<int>(act.type), 0);
                     try {
+                        tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
                         act.execute(nullptr);
                         LOG_DEBUG("手势动作执行完毕: action={}", act.name);
                     } catch (const std::exception& e) {
@@ -4451,6 +4464,7 @@ void GestureEngine::executeActionInternal(
                           reinterpret_cast<uintptr_t>(hwnd));
             }
             try {
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
                 act.execute(hwnd);
                 LOG_DEBUG("手势动作执行完毕: action={}", act.name);
             } catch (const std::exception& e) {
@@ -4688,6 +4702,7 @@ void GestureEngine::actionWorkerLoop(std::stop_token stopToken) {
                   job.action.name, static_cast<int>(job.action.type),
                   reinterpret_cast<uintptr_t>(job.targetWindow));
         try {
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
             job.action.execute(job.targetWindow);
             LOG_DEBUG("手势动作执行完毕: action={}", job.action.name);
         } catch (const std::exception& e) {
@@ -4958,6 +4973,7 @@ void GestureEngine::loadFromConfig() {
     setEnableRockerGestures(config.get<bool>("/gesture/enableRockerGestures", true));
     setBypassModifier(config.get<std::string>("/gesture/bypassModifier", "none"));
     setHudPosition(config.get<std::string>("/gesture/hudPosition", "bottom"));
+    setCloseTabFallbackPolicy(config.get<std::string>("/gesture/closeTabFallbackPolicy", "passthrough"));
 
     // 加载 Profile
     std::unordered_map<std::string, GestureProfile> loadedProfiles;
@@ -5127,7 +5143,8 @@ bool GestureEngine::saveToConfig() {
             {"shapeMatchThreshold", m_shapeMatchThreshold.load()},
             {"enableRockerGestures", m_enableRockerGestures.load(std::memory_order_acquire)},
             {"bypassModifier", bypassModifier()},
-            {"hudPosition", hudPosition()}
+            {"hudPosition", hudPosition()},
+            {"closeTabFallbackPolicy", closeTabFallbackPolicy()}
         }}
     }, "/gesture");
 

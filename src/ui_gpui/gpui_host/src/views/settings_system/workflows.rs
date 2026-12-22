@@ -157,7 +157,7 @@ fn wf_default_sample_for_steps(steps: &[String]) -> &'static str {
 }
 
 /// 将单行输入框中直观输入的 `\n` / `\t` 转义展开为真实换行与制表符，便于试跑多行 PDF 样本
-fn wf_expand_sample_escapes(raw: &str) -> String {
+pub(super) fn wf_expand_sample_escapes(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -185,7 +185,7 @@ fn wf_expand_sample_escapes(raw: &str) -> String {
 }
 
 /// 动作流沙盒试跑错误码的人话友好映射
-fn wf_friendly_dry_run_error(err: &str) -> String {
+pub(super) fn wf_friendly_dry_run_error(err: &str) -> String {
     if let Some(msg) = super::workflows_script::wf_script_friendly_error(err) {
         return msg;
     }
@@ -523,19 +523,14 @@ impl SettingsAppView {
             .cloned()
             .unwrap_or_else(|| self.wf_new_output.to_string());
         let draft_steps: Vec<String> = self.read_workflow_draft_steps();
-        let composer_body_el = if self.wf_create_open {
-            Some(self.render_workflow_composer_body(
-                &draft_input,
-                &draft_steps,
-                &draft_output,
-                pal,
-                is_narrow,
-                window,
-                cx,
-            ))
-        } else {
-            None
-        };
+        let composer_body_el = self.wf_create_open.then(|| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(10.0))
+                .child(self.render_workflow_category_selector(pal, window, cx))
+                .child(self.render_workflow_composer_body(&draft_input, &draft_steps, &draft_output, pal, is_narrow, window, cx))
+        });
 
         // 从真实热键状态读取指定全局热键及其冲突状态（杜绝任何硬编码假快捷键）
         let read_real_hotkey = |hk_name: &str| -> (String, bool) {
@@ -761,6 +756,7 @@ impl SettingsAppView {
                                                         .update(cx, |s, cx| s.set_value("", window, cx));
                                                     this.load_workflow_script_draft(None, window, cx);
                                                     this.load_workflow_extended_draft(None, window, cx);
+                                                    this.load_workflow_category_draft(None, window, cx);
                                                     this.reconcile_workflow_draft_output();
                                                     this.wf_create_open = true;
                                                     this.scroll_main_to_top();
@@ -1385,6 +1381,7 @@ impl SettingsAppView {
                                                 .update(cx, |s, cx| s.set_value("", window, cx));
                                             this.load_workflow_script_draft(None, window, cx);
                                             this.load_workflow_extended_draft(None, window, cx);
+                                            this.load_workflow_category_draft(None, window, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -1452,12 +1449,19 @@ impl SettingsAppView {
                                             .to_string();
                                         let (lua_script, external_script) =
                                             this.collect_workflow_script_payload(cx);
+                                        let ext_interp_path = external_script
+                                            .get("interpreterPath")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let draft_category = this.collect_workflow_category_draft(cx);
                                         let (mouse_drag_trigger, step_pattern, step_replacement, draft_icon) =
                                             this.collect_workflow_extended_payload(&draft_input_for_save, cx);
                                         let payload = json!({
                                             "id": wf_id,
                                             "name": name,
                                             "description": desc,
+                                            "category": draft_category,
                                             "enabled": keep_enabled,
                                             "hotkey": keep_hotkey,
                                             "input": draft_input_for_save,
@@ -1468,6 +1472,7 @@ impl SettingsAppView {
                                             "stepPattern": step_pattern,
                                             "stepReplacement": step_replacement,
                                             "luaScript": lua_script,
+                                            "externalInterpreterPath": ext_interp_path,
                                             "externalScript": external_script,
                                         });
                                         this.lazy_input(super::LazyInputSlot::WfName)
@@ -1476,6 +1481,7 @@ impl SettingsAppView {
                                             .update(cx, |s, cx| s.set_value("", window, cx));
                                         this.load_workflow_script_draft(None, window, cx);
                                         this.load_workflow_extended_draft(None, window, cx);
+                                        this.load_workflow_category_draft(None, window, cx);
                                         this.ui_strings.remove("wf_editing_id");
                                         this.ui_flags.insert("wf_duplicating_preset".into(), false);
                                         this.ui_values
@@ -2136,6 +2142,7 @@ impl SettingsAppView {
                                                 this.lazy_input(super::LazyInputSlot::WfDesc).update(cx, |s, cx| s.set_value(de, window, cx));
                                                 this.load_workflow_script_draft(Some(&wf_for_dup), window, cx);
                                                 this.load_workflow_extended_draft(Some(&wf_for_dup), window, cx);
+                                                this.load_workflow_category_draft(Some(&wf_for_dup), window, cx);
                                                 this.reconcile_workflow_draft_output();
                                                 this.wf_create_open = true;
                                                 this.scroll_main_to_top();
@@ -2159,6 +2166,7 @@ impl SettingsAppView {
                                                 this.lazy_input(super::LazyInputSlot::WfDesc).update(cx, |s, cx| s.set_value(de, window, cx));
                                                 this.load_workflow_script_draft(Some(&wf_for_edit), window, cx);
                                                 this.load_workflow_extended_draft(Some(&wf_for_edit), window, cx);
+                                                this.load_workflow_category_draft(Some(&wf_for_edit), window, cx);
                                                 this.reconcile_workflow_draft_output();
                                                 this.wf_create_open = true;
                                                 this.scroll_main_to_top();
@@ -2183,6 +2191,7 @@ impl SettingsAppView {
                             )
                     })),
             )
+            .child(self.render_superpanel_builtins_card(pal, is_narrow, cx))
     }
 
 }

@@ -1486,11 +1486,14 @@ struct FeatureUsageInsightSpec {
     const char* shortcode;
 };
 
-// 单一事实源：细粒度子功能真实月活短码白名单（c=4 8 项 + c=5 9 项，与 StatsManager 和 Worker MODULE_CATALOG 强一致）
-constexpr std::array<FeatureUsageInsightSpec, 17> kFeatureUsageInsightSpecs = {{
-    {"use_cap"}, {"use_cli_mcp"}, {"use_clp_trash"}, {"use_collage"}, {"use_draw"}, {"use_fm_3p"},
-    {"use_hc"}, {"use_ocr"}, {"use_pin"}, {"use_pq"}, {"use_rec"}, {"use_sch_ft"},
-    {"use_sch_pin"}, {"use_scroll"}, {"use_tr"}, {"use_tr_win"}, {"use_wf"},
+// 单一事实源：细粒度子功能真实月活短码白名单（c=4 8 项 + c=5 9 项 + c=6 19 项 = 36 项，按字典序与 StatsManager/Worker 强一致）
+constexpr std::array<FeatureUsageInsightSpec, 36> kFeatureUsageInsightSpecs = {{
+    {"use_backup"}, {"use_cap"}, {"use_cap_beauty"}, {"use_cl"}, {"use_cli_mcp"}, {"use_clp"},
+    {"use_clp_trash"}, {"use_collage"}, {"use_dlg"}, {"use_draw"}, {"use_ev_ipc"}, {"use_fl"},
+    {"use_fm_3p"}, {"use_gst"}, {"use_hc"}, {"use_inpaint"}, {"use_kc"}, {"use_ocr"},
+    {"use_pin"}, {"use_pin_live"}, {"use_pq"}, {"use_pv"}, {"use_ql"}, {"use_rb"},
+    {"use_rec"}, {"use_sch"}, {"use_sch_ft"}, {"use_sch_pin"}, {"use_scroll"}, {"use_sp"},
+    {"use_superpanel"}, {"use_td"}, {"use_te"}, {"use_tr"}, {"use_tr_win"}, {"use_wf"},
 }};
 
 bool isWindowManagerSubmoduleEnabled(const ConfigManager& cfg, std::string_view featureKey) {

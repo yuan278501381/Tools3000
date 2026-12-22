@@ -181,6 +181,10 @@ const EXTRA_CLIPBOARD_KEYS: &[&str] = &[
     "trashRestoredToast",
     "trashPurgedToast",
     "trashEmptiedToast",
+    "actionPinMoveTop",
+    "actionPinMoveUp",
+    "actionPinMoveDown",
+    "tipDragReorderPinned",
 ];
 
 fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
@@ -218,6 +222,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "已还原 {{count}} 项",
             "trashPurgedToast" => "已彻底删除",
             "trashEmptiedToast" => "回收站已清空",
+            "actionPinMoveTop" => "移至最顶 (Alt+Home)",
+            "actionPinMoveUp" => "上移一位 (Alt+↑)",
+            "actionPinMoveDown" => "下移一位 (Alt+↓)",
+            "tipDragReorderPinned" => "拖动调整置顶顺序 (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::ZhTW => match key {
@@ -253,6 +261,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "已還原 {{count}} 項",
             "trashPurgedToast" => "已永久刪除",
             "trashEmptiedToast" => "資源回收筒已清空",
+            "actionPinMoveTop" => "移至最頂 (Alt+Home)",
+            "actionPinMoveUp" => "上移一位 (Alt+↑)",
+            "actionPinMoveDown" => "下移一位 (Alt+↓)",
+            "tipDragReorderPinned" => "拖曳調整釘選順序 (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::EnUS => match key {
@@ -288,6 +300,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "Restored {{count}} items",
             "trashPurgedToast" => "Permanently deleted",
             "trashEmptiedToast" => "Trash emptied",
+            "actionPinMoveTop" => "Move to Top (Alt+Home)",
+            "actionPinMoveUp" => "Move Up (Alt+↑)",
+            "actionPinMoveDown" => "Move Down (Alt+↓)",
+            "tipDragReorderPinned" => "Drag to reorder pinned items (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::JaJP => match key {
@@ -323,6 +339,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}} 件を復元しました",
             "trashPurgedToast" => "完全に削除しました",
             "trashEmptiedToast" => "ゴミ箱を空にしました",
+            "actionPinMoveTop" => "一番上へ移動 (Alt+Home)",
+            "actionPinMoveUp" => "1つ上へ移動 (Alt+↑)",
+            "actionPinMoveDown" => "1つ下へ移動 (Alt+↓)",
+            "tipDragReorderPinned" => "ドラッグでピン留め順を変更 (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::KoKR => match key {
@@ -358,6 +378,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}}개 항목을 복원했습니다",
             "trashPurgedToast" => "영구 삭제되었습니다",
             "trashEmptiedToast" => "휴지통을 비웠습니다",
+            "actionPinMoveTop" => "맨 위로 이동 (Alt+Home)",
+            "actionPinMoveUp" => "위로 이동 (Alt+↑)",
+            "actionPinMoveDown" => "아래로 이동 (Alt+↓)",
+            "tipDragReorderPinned" => "드래그하여 고정 순서 변경 (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::RuRU => match key {
@@ -393,6 +417,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "Восстановлено: {{count}}",
             "trashPurgedToast" => "Удалено навсегда",
             "trashEmptiedToast" => "Корзина очищена",
+            "actionPinMoveTop" => "В начало списка (Alt+Home)",
+            "actionPinMoveUp" => "Переместить вверх (Alt+↑)",
+            "actionPinMoveDown" => "Переместить вниз (Alt+↓)",
+            "tipDragReorderPinned" => "Перетащите для смены порядка (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::PtBR => match key {
@@ -428,6 +456,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}} itens restaurados",
             "trashPurgedToast" => "Excluído permanentemente",
             "trashEmptiedToast" => "Lixeira esvaziada",
+            "actionPinMoveTop" => "Mover para o topo (Alt+Home)",
+            "actionPinMoveUp" => "Mover para cima (Alt+↑)",
+            "actionPinMoveDown" => "Mover para baixo (Alt+↓)",
+            "tipDragReorderPinned" => "Arraste para reordenar fixados (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::EsES => match key {
@@ -463,6 +495,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}} elementos restaurados",
             "trashPurgedToast" => "Eliminado definitivamente",
             "trashEmptiedToast" => "Papelera vaciada",
+            "actionPinMoveTop" => "Mover al principio (Alt+Home)",
+            "actionPinMoveUp" => "Subir (Alt+↑)",
+            "actionPinMoveDown" => "Bajar (Alt+↓)",
+            "tipDragReorderPinned" => "Arrastra para reordenar fijados (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::DeDE => match key {
@@ -498,6 +534,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}} Einträge wiederhergestellt",
             "trashPurgedToast" => "Endgültig gelöscht",
             "trashEmptiedToast" => "Papierkorb geleert",
+            "actionPinMoveTop" => "Ganz nach oben (Alt+Home)",
+            "actionPinMoveUp" => "Nach oben (Alt+↑)",
+            "actionPinMoveDown" => "Nach unten (Alt+↓)",
+            "tipDragReorderPinned" => "Ziehen zum Sortieren (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::FrFR => match key {
@@ -533,6 +573,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}} éléments restaurés",
             "trashPurgedToast" => "Supprimé définitivement",
             "trashEmptiedToast" => "Corbeille vidée",
+            "actionPinMoveTop" => "Placer en haut (Alt+Home)",
+            "actionPinMoveUp" => "Monter (Alt+↑)",
+            "actionPinMoveDown" => "Descendre (Alt+↓)",
+            "tipDragReorderPinned" => "Glisser pour réordonner (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::PlPL => match key {
@@ -568,6 +612,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "Przywrócono: {{count}}",
             "trashPurgedToast" => "Usunięto trwale",
             "trashEmptiedToast" => "Kosz opróżniony",
+            "actionPinMoveTop" => "Przenieś na górę (Alt+Home)",
+            "actionPinMoveUp" => "Przenieś w górę (Alt+↑)",
+            "actionPinMoveDown" => "Przenieś w dół (Alt+↓)",
+            "tipDragReorderPinned" => "Przeciągnij, aby zmienić kolejność (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::TrTR => match key {
@@ -603,6 +651,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}} öğe geri yüklendi",
             "trashPurgedToast" => "Kalıcı olarak silindi",
             "trashEmptiedToast" => "Çöp kutusu boşaltıldı",
+            "actionPinMoveTop" => "En üste taşı (Alt+Home)",
+            "actionPinMoveUp" => "Yukarı taşı (Alt+↑)",
+            "actionPinMoveDown" => "Aşağı taşı (Alt+↓)",
+            "tipDragReorderPinned" => "Sıralamak için sürükleyin (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::ViVN => match key {
@@ -638,6 +690,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "Đã khôi phục {{count}} mục",
             "trashPurgedToast" => "Đã xóa vĩnh viễn",
             "trashEmptiedToast" => "Đã dọn thùng rác",
+            "actionPinMoveTop" => "Đưa lên đầu (Alt+Home)",
+            "actionPinMoveUp" => "Di chuyển lên (Alt+↑)",
+            "actionPinMoveDown" => "Di chuyển xuống (Alt+↓)",
+            "tipDragReorderPinned" => "Kéo để sắp xếp mục đã ghim (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::ItIT => match key {
@@ -673,6 +729,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}} elementi ripristinati",
             "trashPurgedToast" => "Eliminato definitivamente",
             "trashEmptiedToast" => "Cestino svuotato",
+            "actionPinMoveTop" => "Sposta in cima (Alt+Home)",
+            "actionPinMoveUp" => "Sposta su (Alt+↑)",
+            "actionPinMoveDown" => "Sposta giù (Alt+↓)",
+            "tipDragReorderPinned" => "Trascina per riordinare (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::IdID => match key {
@@ -708,6 +768,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "{{count}} item dipulihkan",
             "trashPurgedToast" => "Dihapus permanen",
             "trashEmptiedToast" => "Tempat sampah dikosongkan",
+            "actionPinMoveTop" => "Pindahkan ke atas (Alt+Home)",
+            "actionPinMoveUp" => "Geser ke atas (Alt+↑)",
+            "actionPinMoveDown" => "Geser ke bawah (Alt+↓)",
+            "tipDragReorderPinned" => "Seret untuk mengurutkan pin (Alt+↑/↓)",
             _ => "",
         },
         ClipboardLanguage::ArSA => match key {
@@ -743,6 +807,10 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "trashRestoredToast" => "تمت استعادة {{count}} عنصر",
             "trashPurgedToast" => "تم الحذف نهائياً",
             "trashEmptiedToast" => "تم إفراغ سلة المحذوفات",
+            "actionPinMoveTop" => "نقل إلى الأعلى (Alt+Home)",
+            "actionPinMoveUp" => "تحريك لأعلى (Alt+↑)",
+            "actionPinMoveDown" => "تحريك لأسفل (Alt+↓)",
+            "tipDragReorderPinned" => "اسحب لإعادة ترتيب المثبتة (Alt+↑/↓)",
             _ => "",
         },
     }
@@ -801,19 +869,36 @@ mod tests {
         })
     }
 
+    fn contains_han(s: &str) -> bool {
+        s.chars().any(|c| {
+            let cp = c as u32;
+            (0x4E00..=0x9FFF).contains(&cp) || (0x3400..=0x4DBF).contains(&cp)
+        })
+    }
+
     #[test]
     fn all_16_languages_have_100_percent_non_empty_zero_emoji_keys() {
         assert!(ALL_CLIPBOARD_KEYS.len() >= 120, "expected >= 120 clipboard i18n keys");
         for &lang in &ClipboardLanguage::ALL {
+            let forbid_han = !matches!(
+                lang,
+                ClipboardLanguage::ZhCN | ClipboardLanguage::ZhTW | ClipboardLanguage::JaJP
+            );
             for &key in ALL_CLIPBOARD_KEYS {
                 let val = lookup_builtin(lang, key);
                 assert!(!val.is_empty(), "empty translation for {:?}.{}", lang, key);
                 assert!(!contains_emoji(val), "emoji detected in {:?}.{}: {}", lang, key, val);
+                if forbid_han {
+                    assert!(!contains_han(val), "Han script detected in {:?}.{}: {}", lang, key, val);
+                }
             }
             for &key in EXTRA_CLIPBOARD_KEYS {
                 let val = lookup_extra_builtin(lang, key);
                 assert!(!val.is_empty(), "empty extra translation for {:?}.{}", lang, key);
                 assert!(!contains_emoji(val), "emoji detected in extra {:?}.{}: {}", lang, key, val);
+                if forbid_han {
+                    assert!(!contains_han(val), "Han script detected in extra {:?}.{}: {}", lang, key, val);
+                }
                 if lang != ClipboardLanguage::EnUS {
                     let en_val = lookup_extra_builtin(ClipboardLanguage::EnUS, key);
                     assert_ne!(val, en_val, "untranslated extra key {:?}.{}", lang, key);

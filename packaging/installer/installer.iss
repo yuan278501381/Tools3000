@@ -812,7 +812,7 @@ Type: dirifempty; Name: "{app}"
 [Icons]
 Name: "{group}\Tools3000"; Filename: "{app}\Tools3000.exe"; AppUserModelID: "Yy1.Tools3000"
 Name: "{group}\{cm:UninstallProgram,Tools3000}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Tools3000"; Filename: "{app}\Tools3000.exe"; Tasks: desktopicon; AppUserModelID: "Yy1.Tools3000"
+Name: "{autodesktop}\Tools3000"; Filename: "{app}\Tools3000.exe"; Tasks: desktopicon; Check: ShouldCreateDesktopIcon; AppUserModelID: "Yy1.Tools3000"
 
 [Run]
 ; 服务只负责承载按需索引。安装、系统启动与后台宿主预载都不得启动它；
@@ -861,6 +861,10 @@ var
   PostInstallTipsBody: TNewStaticText;
   PreClearCompletedForDir: String;
   SilentUpgradeLaunchHandled: Boolean;
+  DesktopShortcutScanDone: Boolean;
+  HadDesktopShortcutBeforeInstall: Boolean;
+  KeptDesktopShortcutPath: String;
+  IsUpgradeInstallFlag: Boolean;
 
 function SetTimer(hWnd: LongWord; nIDEvent, uElapse: LongWord; lpTimerFunc: LongWord): LongWord;
   external 'SetTimer@user32.dll stdcall';
@@ -2554,6 +2558,385 @@ begin
   end;
 end;
 
+// -----------------------------------------------------------------------------
+// 桌面快捷方式跨双桌面 ({userdesktop} 与 {commondesktop}) 防重复幂等治理 (#429)
+// 1. 通过 WScript.Shell 读取 .lnk 的 TargetPath，严格仅处理指向 Tools3000.exe
+//    （不含独立便携版 portable.flag）的快捷方式，绝不误删用户无关文件；
+// 2. 跨双桌面存在多份时优先保留用户桌面那一份（保护用户图标排版位置），删除多余副本；
+// 3. 覆盖升级前任一桌面已存在快捷方式时，原地刷新目标路径与图标而非在另一桌面新建第二份；
+// 4. 静默自动更新 (/SILENT /VERYSILENT /AUTOUPDATE) 且升级前两处桌面均无图标时，
+//    尊重用户已删除状态，绝不按历史 Selected Tasks 强行复活桌面图标。
+// -----------------------------------------------------------------------------
+
+function IsSilentOrAutoUpdate(): Boolean;
+begin
+  Result :=
+    WizardSilent or
+    HasCommandLineParameter('/SILENT') or
+    HasCommandLineParameter('/VERYSILENT') or
+    HasCommandLineParameter('/AUTOUPDATE');
+end;
+
+function HasPreviousInstallRecord(const TargetDir: String): Boolean;
+var
+  NormDir: String;
+begin
+  NormDir := RemoveBackslashUnlessRoot(Trim(TargetDir));
+  Result :=
+    ((NormDir <> '') and (
+      FileExists(NormDir + '\Tools3000.exe') or
+      FileExists(NormDir + '\unins000.exe') or
+      FileExists(NormDir + '\Tools3000_Service.exe')
+    )) or
+    RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Tools3000_is1') or
+    HasCommandLineParameter('/AUTOUPDATE');
+end;
+
+procedure AppendUniquePathItem(var Arr: TArrayOfString; const RawPath: String);
+var
+  NormPath: String;
+  I, Len: Integer;
+begin
+  NormPath := RemoveBackslashUnlessRoot(Trim(RawPath));
+  if NormPath = '' then Exit;
+  Len := GetArrayLength(Arr);
+  for I := 0 to Len - 1 do
+  begin
+    if CompareText(Arr[I], NormPath) = 0 then
+      Exit;
+  end;
+  SetArrayLength(Arr, Len + 1);
+  Arr[Len] := NormPath;
+end;
+
+procedure CollectCandidateUserDesktopDirs(var Dirs: TArrayOfString);
+var
+  PrimaryUserDesktop, InteractiveUser, SysDrive, SubKeyUser, ShellDesktop: String;
+  SubKeys: TArrayOfString;
+  I: Integer;
+begin
+  SetArrayLength(Dirs, 0);
+
+  // 1. 当前运行会话的 {userdesktop}（Windows 自动解析标准桌面与 OneDrive 重定向桌面）
+  PrimaryUserDesktop := ExpandConstant('{userdesktop}');
+  if DirExists(PrimaryUserDesktop) then
+    AppendUniquePathItem(Dirs, PrimaryUserDesktop);
+
+  // 2. 兼容标准用户经另一管理员账号 UAC 提权安装场景：额外探测交互登录用户的真实桌面（含 OneDrive 重定向）
+  InteractiveUser := GetInteractiveUserHint();
+  if (InteractiveUser <> '') and (CompareText(InteractiveUser, GetUserNameString()) <> 0) then
+  begin
+    if RegGetSubkeyNames(HKU, '', SubKeys) then
+    begin
+      for I := 0 to GetArrayLength(SubKeys) - 1 do
+      begin
+        if (Length(SubKeys[I]) > 8) and
+           (CompareText(Copy(SubKeys[I], Length(SubKeys[I]) - 7, 8), '_Classes') = 0) then
+          Continue;
+        SubKeyUser := '';
+        if RegQueryStringValue(HKU, SubKeys[I] + '\Volatile Environment', 'USERNAME', SubKeyUser) and
+           (CompareText(Trim(SubKeyUser), InteractiveUser) = 0) then
+        begin
+          ShellDesktop := '';
+          if RegQueryStringValue(HKU, SubKeys[I] + '\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders', 'Desktop', ShellDesktop) and
+             DirExists(ShellDesktop) then
+            AppendUniquePathItem(Dirs, ShellDesktop);
+        end;
+      end;
+    end;
+
+    SysDrive := ExtractFileDrive(ExpandConstant('{win}'));
+    if SysDrive <> '' then
+    begin
+      if DirExists(SysDrive + '\Users\' + InteractiveUser + '\OneDrive\Desktop') then
+        AppendUniquePathItem(Dirs, SysDrive + '\Users\' + InteractiveUser + '\OneDrive\Desktop');
+      if DirExists(SysDrive + '\Users\' + InteractiveUser + '\Desktop') then
+        AppendUniquePathItem(Dirs, SysDrive + '\Users\' + InteractiveUser + '\Desktop');
+    end;
+  end;
+end;
+
+function IsTools3000ShortcutTarget(const RawTarget, AppDir: String): Boolean;
+var
+  CleanTarget, TargetDir, NormAppDir: String;
+begin
+  Result := False;
+  CleanTarget := Trim(RawTarget);
+  if (Length(CleanTarget) >= 2) and (CleanTarget[1] = '"') and (CleanTarget[Length(CleanTarget)] = '"') then
+    CleanTarget := Trim(Copy(CleanTarget, 2, Length(CleanTarget) - 2));
+  if CleanTarget = '' then Exit;
+
+  // 严格校验目标文件名必须为 Tools3000.exe，杜绝误判安装包、辅助工具或用户无关快捷方式
+  if CompareText(ExtractFileName(CleanTarget), 'Tools3000.exe') <> 0 then
+    Exit;
+
+  TargetDir := RemoveBackslashUnlessRoot(Trim(ExtractFileDir(CleanTarget)));
+  NormAppDir := RemoveBackslashUnlessRoot(Trim(AppDir));
+
+  // 保护用户单独放置于其他目录的独立便携版 Tools3000（携带 portable.flag）不被安装版误删/覆盖
+  if (TargetDir <> '') and (NormAppDir <> '') and (CompareText(TargetDir, NormAppDir) <> 0) and
+     FileExists(TargetDir + '\portable.flag') then
+    Exit;
+
+  Result := True;
+end;
+
+procedure ScanDesktopDirForTools3000Shortcuts(
+  const DesktopDir, AppDir: String;
+  var ShellObj: Variant;
+  ShellReady: Boolean;
+  var Matches: TArrayOfString
+);
+var
+  NormDir, FullPath, TargetPath, FallbackLnk: String;
+  FindRec: TFindRec;
+  ShortcutObj: Variant;
+begin
+  NormDir := RemoveBackslashUnlessRoot(Trim(DesktopDir));
+  if (NormDir = '') or (not DirExists(NormDir)) then Exit;
+
+  // 若极端精简环境无法初始化 WScript.Shell，仅回退探测精确同名 Tools3000.lnk，绝不误触其他文件
+  if not ShellReady then
+  begin
+    FallbackLnk := NormDir + '\Tools3000.lnk';
+    if FileExists(FallbackLnk) then
+      AppendUniquePathItem(Matches, FallbackLnk);
+    Exit;
+  end;
+
+  if FindFirst(NormDir + '\*.lnk', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          Continue;
+        FullPath := NormDir + '\' + FindRec.Name;
+        TargetPath := '';
+        try
+          ShortcutObj := ShellObj.CreateShortcut(FullPath);
+          TargetPath := ShortcutObj.TargetPath;
+        except
+          TargetPath := '';
+        end;
+        if IsTools3000ShortcutTarget(TargetPath, AppDir) then
+          AppendUniquePathItem(Matches, FullPath);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+function PickPreferredShortcutFromList(const Matches: TArrayOfString): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  if GetArrayLength(Matches) = 0 then Exit;
+  for I := 0 to GetArrayLength(Matches) - 1 do
+  begin
+    if CompareText(ExtractFileName(Matches[I]), 'Tools3000.lnk') = 0 then
+    begin
+      Result := Matches[I];
+      Exit;
+    end;
+  end;
+  Result := Matches[0];
+end;
+
+procedure ScanAndDeduplicateDesktopShortcuts(
+  const AppDir: String;
+  DeleteDuplicates: Boolean;
+  var KeptPath: String;
+  var FoundCount: Integer
+);
+var
+  UserDirs, UserMatches, CommonMatches: TArrayOfString;
+  CommonDesktop, CandidatePath: String;
+  ShellObj: Variant;
+  ShellReady, CommonAlreadyInUserDirs: Boolean;
+  I: Integer;
+begin
+  KeptPath := '';
+  FoundCount := 0;
+  SetArrayLength(UserMatches, 0);
+  SetArrayLength(CommonMatches, 0);
+
+  ShellReady := False;
+  try
+    ShellObj := CreateOleObject('WScript.Shell');
+    ShellReady := True;
+  except
+    Log('ScanAndDeduplicateDesktopShortcuts: WScript.Shell unavailable, falling back to exact Tools3000.lnk check.');
+  end;
+
+  CollectCandidateUserDesktopDirs(UserDirs);
+  for I := 0 to GetArrayLength(UserDirs) - 1 do
+    ScanDesktopDirForTools3000Shortcuts(UserDirs[I], AppDir, ShellObj, ShellReady, UserMatches);
+
+  CommonDesktop := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{commondesktop}')));
+  CommonAlreadyInUserDirs := False;
+  if CommonDesktop <> '' then
+  begin
+    for I := 0 to GetArrayLength(UserDirs) - 1 do
+    begin
+      if CompareText(UserDirs[I], CommonDesktop) = 0 then
+      begin
+        CommonAlreadyInUserDirs := True;
+        Break;
+      end;
+    end;
+    if (not CommonAlreadyInUserDirs) and DirExists(CommonDesktop) then
+      ScanDesktopDirForTools3000Shortcuts(CommonDesktop, AppDir, ShellObj, ShellReady, CommonMatches);
+  end;
+
+  FoundCount := GetArrayLength(UserMatches) + GetArrayLength(CommonMatches);
+  if FoundCount = 0 then Exit;
+
+  // 优先保留用户桌面那一份，避免打乱用户已排列好的图标位置；其次保留公共桌面那一份
+  if GetArrayLength(UserMatches) > 0 then
+    KeptPath := PickPreferredShortcutFromList(UserMatches)
+  else
+    KeptPath := PickPreferredShortcutFromList(CommonMatches);
+
+  if DeleteDuplicates and (FoundCount > 1) then
+  begin
+    for I := 0 to GetArrayLength(UserMatches) - 1 do
+    begin
+      CandidatePath := UserMatches[I];
+      if CompareText(CandidatePath, KeptPath) <> 0 then
+      begin
+        if DeleteFile(CandidatePath) then
+          Log('ScanAndDeduplicateDesktopShortcuts: Removed duplicate user desktop shortcut -> ' + CandidatePath)
+        else
+          Log('ScanAndDeduplicateDesktopShortcuts: Failed to remove duplicate user desktop shortcut -> ' + CandidatePath);
+      end;
+    end;
+    for I := 0 to GetArrayLength(CommonMatches) - 1 do
+    begin
+      CandidatePath := CommonMatches[I];
+      if CompareText(CandidatePath, KeptPath) <> 0 then
+      begin
+        if DeleteFile(CandidatePath) then
+          Log('ScanAndDeduplicateDesktopShortcuts: Removed duplicate common desktop shortcut -> ' + CandidatePath)
+        else
+          Log('ScanAndDeduplicateDesktopShortcuts: Failed to remove duplicate common desktop shortcut -> ' + CandidatePath);
+      end;
+    end;
+  end;
+end;
+
+function RefreshDesktopShortcutInPlace(const ShortcutPath, TargetExe, TargetDir: String): Boolean;
+var
+  ShellObj, ShortcutObj: Variant;
+  CurTarget, CurWorkDir, CurIcon, DesiredIcon: String;
+begin
+  Result := False;
+  if (ShortcutPath = '') or (not FileExists(ShortcutPath)) then Exit;
+  DesiredIcon := TargetExe + ',0';
+  try
+    ShellObj := CreateOleObject('WScript.Shell');
+    ShortcutObj := ShellObj.CreateShortcut(ShortcutPath);
+    CurTarget := ShortcutObj.TargetPath;
+    CurTarget := Trim(CurTarget);
+    CurWorkDir := ShortcutObj.WorkingDirectory;
+    CurWorkDir := RemoveBackslashUnlessRoot(Trim(CurWorkDir));
+    CurIcon := ShortcutObj.IconLocation;
+    CurIcon := Trim(CurIcon);
+    // 若目标路径、工作目录与图标位置均已指向最新安装目录，跳过冗余 WSH Save 以保留既有 AppUserModelID 属性
+    if (CompareText(CurTarget, TargetExe) = 0) and
+       (CompareText(CurWorkDir, TargetDir) = 0) and
+       ((CompareText(CurIcon, DesiredIcon) = 0) or (CompareText(CurIcon, TargetExe) = 0)) then
+    begin
+      Result := True;
+      Log('RefreshDesktopShortcutInPlace: Shortcut already up-to-date -> ' + ShortcutPath);
+      Exit;
+    end;
+    ShortcutObj.TargetPath := TargetExe;
+    ShortcutObj.WorkingDirectory := TargetDir;
+    ShortcutObj.IconLocation := DesiredIcon;
+    ShortcutObj.Save;
+    Result := True;
+    Log('RefreshDesktopShortcutInPlace: Refreshed existing shortcut -> ' + ShortcutPath + ' => ' + TargetExe);
+  except
+    Log('RefreshDesktopShortcutInPlace: Failed to refresh shortcut via WScript.Shell -> ' + ShortcutPath);
+  end;
+end;
+
+procedure PrepareDesktopShortcutsBeforeInstall(const TargetDir: String);
+var
+  KeptPath: String;
+  FoundCount: Integer;
+begin
+  KeptPath := '';
+  FoundCount := 0;
+  ScanAndDeduplicateDesktopShortcuts(TargetDir, True, KeptPath, FoundCount);
+  DesktopShortcutScanDone := True;
+  HadDesktopShortcutBeforeInstall := (FoundCount > 0);
+  KeptDesktopShortcutPath := KeptPath;
+  Log(Format('PrepareDesktopShortcutsBeforeInstall: found=%d, kept="%s", upgrade=%d, silent=%d', [
+    FoundCount, KeptDesktopShortcutPath, Ord(IsUpgradeInstallFlag), Ord(IsSilentOrAutoUpdate())
+  ]));
+end;
+
+function ShouldCreateDesktopIcon(): Boolean;
+var
+  TargetDir: String;
+begin
+  if not DesktopShortcutScanDone then
+  begin
+    TargetDir := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{app}')));
+    if not IsUpgradeInstallFlag then
+      IsUpgradeInstallFlag := IsExistingInstallation or HasPreviousInstallRecord(TargetDir);
+    PrepareDesktopShortcutsBeforeInstall(TargetDir);
+  end;
+
+  // 1. 升级/安装前任一桌面已存在指向 Tools3000.exe 的快捷方式 -> 原地刷新，严禁在另一桌面新建第二份
+  if HadDesktopShortcutBeforeInstall then
+  begin
+    Log('ShouldCreateDesktopIcon: Preserving existing desktop shortcut at "' + KeptDesktopShortcutPath + '", skipping duplicate creation.');
+    Result := False;
+    Exit;
+  end;
+
+  // 2. 静默自动更新 (/SILENT /VERYSILENT /AUTOUPDATE) 且升级前双桌面均无 Tools3000 快捷方式 ->
+  //    说明用户主动删掉了或从未需要，严禁按历史 Selected Tasks 强行重建桌面图标
+  if IsUpgradeInstallFlag and IsSilentOrAutoUpdate() then
+  begin
+    Log('ShouldCreateDesktopIcon: Silent upgrade with no existing desktop shortcut detected, skipping icon creation.');
+    Result := False;
+    Exit;
+  end;
+
+  // 3. 全新安装或交互式安装手动勾选 desktopicon -> 正常创建唯一一份
+  Result := WizardIsTaskSelected('desktopicon');
+  Log(Format('ShouldCreateDesktopIcon: Returning %d (upgrade=%d, silent=%d)', [
+    Ord(Result), Ord(IsUpgradeInstallFlag), Ord(IsSilentOrAutoUpdate())
+  ]));
+end;
+
+procedure FinalizeDesktopShortcutsAfterInstall();
+var
+  TargetDir, TargetExe, FinalKept: String;
+  FinalCount: Integer;
+begin
+  TargetDir := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{app}')));
+  TargetExe := TargetDir + '\Tools3000.exe';
+  if not FileExists(TargetExe) then Exit;
+
+  // 1. 若安装前保留了已存在的桌面快捷方式，原地刷新其目标路径、工作目录与图标
+  if (KeptDesktopShortcutPath <> '') and FileExists(KeptDesktopShortcutPath) then
+    RefreshDesktopShortcutInPlace(KeptDesktopShortcutPath, TargetExe, TargetDir);
+
+  // 2. 安装后跨双桌面再执行一次幂等去重兜底，确保合并桌面视图严格至多 1 份 Tools3000 快捷方式
+  FinalKept := '';
+  FinalCount := 0;
+  ScanAndDeduplicateDesktopShortcuts(TargetDir, True, FinalKept, FinalCount);
+  if (FinalKept <> '') and (CompareText(FinalKept, KeptDesktopShortcutPath) <> 0) then
+    RefreshDesktopShortcutInPlace(FinalKept, TargetExe, TargetDir);
+  Log(Format('FinalizeDesktopShortcutsAfterInstall: finalCount=%d, kept="%s"', [FinalCount, FinalKept]));
+end;
+
 // 抢在 Inno Setup 内置 wpPreparing (Windows Restart Manager) 扫描之前主动完成旧进程优雅退出与僵死清场：
 // 1. 彻底向下兼容 v1.4.10 及更早版本应用内更新传入的 /CLOSEAPPLICATIONS 参数；
 // 2. 避免旧版在 CoUninitialize() 阶段僵死后无窗口响应 Restart Manager，弹出“安装程序无法自动关闭所有应用程序”错误框。
@@ -2578,8 +2961,15 @@ begin
 end;
 
 procedure InitializeWizard();
+var
+  InitialShortcutKept: String;
+  InitialShortcutCount: Integer;
 begin
   PreClearCompletedForDir := '';
+  DesktopShortcutScanDone := False;
+  HadDesktopShortcutBeforeInstall := False;
+  KeptDesktopShortcutPath := '';
+  IsUpgradeInstallFlag := False;
   ApplyComponentsListStyles();
   WizardForm.TasksList.ShowLines := False;
   UserVisitedComponentsPage := False;
@@ -2587,6 +2977,21 @@ begin
   // 覆盖升级继承已有用户模块开关（新装无旧配置时可选组件 picasaviewer 严格保持默认不勾选）
   InheritExistingModuleSelectionsFromConfig();
   SnapshotInitialComponentSelections();
+
+  // 覆盖升级桌面图标默认态校准：若历史安装已存在且两处桌面当前均无 Tools3000 快捷方式，
+  // 主动取消 Inno Setup 历史 Selected Tasks 记忆的 desktopicon 勾选，防止交互/静默升级误复活已删图标；
+  // 交互式升级中用户仍可在任务页手动重新勾选创建唯一一份。
+  if HasPreviousInstallRecord(WizardDirValue) and (not HasCommandLinePrefix('/tasks=')) then
+  begin
+    InitialShortcutKept := '';
+    InitialShortcutCount := 0;
+    ScanAndDeduplicateDesktopShortcuts(WizardDirValue, False, InitialShortcutKept, InitialShortcutCount);
+    if InitialShortcutCount = 0 then
+    begin
+      WizardSelectTasks('!desktopicon');
+      Log('InitializeWizard: Existing installation has no desktop shortcut, cleared remembered desktopicon task.');
+    end;
+  end;
 
   // 恢复自启动任务勾选状态：若系统中已存在自启动任务或注册表项，自动保持勾选！
   if AutoStartTaskExists() then
@@ -3332,6 +3737,7 @@ begin
     PurgeLegacyDuplicatePluginDlls();
     ConfigureSearchServiceStartDacl();
     SyncInitialModuleConfig();
+    FinalizeDesktopShortcutsAfterInstall();
     UpdateShortcuts();
     if WizardIsTaskSelected('autostart') then
       CreateAutoStartTask()
@@ -3653,7 +4059,9 @@ begin
     FileExists(TargetDir + '\Tools3000.exe') or
     FileExists(TargetDir + '\unins000.exe') or
     FileExists(TargetDir + '\Tools3000_Service.exe');
-  Log(Format('PrepareToInstall: Existing installation check for %s -> %d', [TargetDir, Ord(IsExistingInstallation)]));
+  IsUpgradeInstallFlag := IsExistingInstallation or HasPreviousInstallRecord(TargetDir);
+  Log(Format('PrepareToInstall: Existing installation check for %s -> %d (upgrade=%d)', [TargetDir, Ord(IsExistingInstallation), Ord(IsUpgradeInstallFlag)]));
+  PrepareDesktopShortcutsBeforeInstall(TargetDir);
 
   // 快路径直通：若 NextButtonClick(wpReady) 或静默预清场已针对同一目录完成清场与 PFRO 自愈，
   // 且复核当前无活跃主程序/搜索服务/全系统残留进程/关键核心文件锁，则零耗时直接放行，彻底消除重复清场卡顿。

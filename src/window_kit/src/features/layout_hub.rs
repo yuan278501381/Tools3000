@@ -18,7 +18,7 @@ use crate::core::config::{parse_hex_color, WindowKitConfig, ZoneLayout, ZoneLayo
 use crate::core::constants::{
     FILE_LAYOUT_EDITOR_RESULT, HOST_EDITOR_RESULT_MSG_NAME, HOST_MESSAGE_WINDOW_CLASS,
 };
-use crate::core::geometry::RectI;
+use crate::core::geometry::{clamp_finite_f32, clamp_i32_safe, RectI};
 use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::json::JsonValue;
 use crate::core::topology::{
@@ -487,18 +487,18 @@ impl LayoutHubManager {
                         } else {
                             12
                         };
-                        draft.zone_count = (*zone_count).clamp(1, max_c) as usize;
+                        draft.zone_count = clamp_i32_safe(*zone_count, 1, max_c) as usize;
                         draft.show_spacing = *show_spacing;
-                        draft.gap = Some((*spacing).clamp(0, 64));
-                        draft.highlight_distance = Some((*highlight_distance).clamp(0, 80));
+                        draft.gap = Some(clamp_i32_safe(*spacing, 0, 64));
+                        draft.highlight_distance = Some(clamp_i32_safe(*highlight_distance, 0, 80));
                         draft.rebuild_template_geometry();
                         preview_dirty = true;
                         sync_ui = true;
                     }
                     Some(ActiveModal::CustomProps { draft, .. }) => {
                         draft.show_spacing = *show_spacing;
-                        draft.gap = Some((*spacing).clamp(0, 64));
-                        draft.highlight_distance = Some((*highlight_distance).clamp(0, 80));
+                        draft.gap = Some(clamp_i32_safe(*spacing, 0, 64));
+                        draft.highlight_distance = Some(clamp_i32_safe(*highlight_distance, 0, 80));
                         preview_dirty = true;
                         sync_ui = true;
                     }
@@ -524,10 +524,10 @@ impl LayoutHubManager {
                         } else {
                             12
                         };
-                        draft.zone_count = (*zone_count).clamp(1, max_c) as usize;
+                        draft.zone_count = clamp_i32_safe(*zone_count, 1, max_c) as usize;
                         draft.show_spacing = *show_spacing;
-                        draft.gap = Some((*spacing).clamp(0, 64));
-                        draft.highlight_distance = Some((*highlight_distance).clamp(0, 80));
+                        draft.gap = Some(clamp_i32_safe(*spacing, 0, 64));
+                        draft.highlight_distance = Some(clamp_i32_safe(*highlight_distance, 0, 80));
                         draft.rebuild_template_geometry();
                         commit_layout_draft(
                             &original_id,
@@ -555,7 +555,7 @@ impl LayoutHubManager {
                         } else {
                             None
                         };
-                        draft.highlight_distance = Some((*highlight_distance).clamp(0, 80));
+                        draft.highlight_distance = Some(clamp_i32_safe(*highlight_distance, 0, 80));
                         commit_layout_draft(
                             &original_id,
                             draft,
@@ -883,8 +883,8 @@ fn build_normalized_thumbs(lay: &ZoneLayout, default_gap: i32) -> (Vec<LayoutThu
         let count = lay.zone_count.clamp(1, 5) as usize;
         let step_x = if count <= 3 { 0.085 } else { 0.062 };
         let step_y = if count <= 3 { 0.095 } else { 0.068 };
-        let card_w = (0.72 - step_x * (count.saturating_sub(1) as f32)).clamp(0.46, 0.76);
-        let card_h = (0.76 - step_y * (count.saturating_sub(1) as f32)).clamp(0.48, 0.78);
+        let card_w = clamp_finite_f32(0.72 - step_x * (count.saturating_sub(1) as f32), 0.46, 0.76);
+        let card_h = clamp_finite_f32(0.76 - step_y * (count.saturating_sub(1) as f32), 0.48, 0.78);
         let total_w = card_w + step_x * (count.saturating_sub(1) as f32);
         let total_h = card_h + step_y * (count.saturating_sub(1) as f32);
         let base_x = ((1.0 - total_w) * 0.5).max(0.06);
@@ -914,7 +914,7 @@ fn build_normalized_thumbs(lay: &ZoneLayout, default_gap: i32) -> (Vec<LayoutThu
     let ref_work = RectI::from_xywh(0, 0, 1000, 600);
     // 网格类缩略图保持工业制图级精准细缝，不显得松垮
     let gap = if lay.show_spacing {
-        (lay.effective_gap(default_gap) as f32 * 0.72).clamp(10.0, 26.0) as i32
+        clamp_finite_f32(lay.effective_gap(default_gap) as f32 * 0.72, 10.0, 26.0) as i32
     } else {
         0
     };
@@ -934,10 +934,10 @@ fn build_normalized_thumbs(lay: &ZoneLayout, default_gap: i32) -> (Vec<LayoutThu
                 1
             };
             LayoutThumbData {
-                rx: (z.rect.left as f32 / 1000.0).clamp(0.0, 1.0),
-                ry: (z.rect.top as f32 / 600.0).clamp(0.0, 1.0),
-                rw: (z.rect.width() as f32 / 1000.0).clamp(0.02, 1.0),
-                rh: (z.rect.height() as f32 / 600.0).clamp(0.02, 1.0),
+                rx: clamp_finite_f32(z.rect.left as f32 / 1000.0, 0.0, 1.0),
+                ry: clamp_finite_f32(z.rect.top as f32 / 600.0, 0.0, 1.0),
+                rw: clamp_finite_f32(z.rect.width() as f32 / 1000.0, 0.02, 1.0),
+                rh: clamp_finite_f32(z.rect.height() as f32 / 600.0, 0.02, 1.0),
                 layer,
             }
         })

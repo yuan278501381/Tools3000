@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use chrono::{Datelike, Local};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
@@ -24,7 +24,10 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::i18n::{self, h_dir, RtlStyledExt};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
-use crate::ui_primitives::{elevated_card, flat_divider, BTN_H_COMPACT, R_CARD, R_CONTROL};
+use crate::ui_primitives::{
+    elevated_card, flat_divider, fpx, spx, t3k_button, BTN_H_COMPACT, R_CARD, R_CONTROL,
+    TYPE_CAPTION,
+};
 
 use super::{AsyncTodoOutcome, TodoAppView};
 
@@ -791,18 +794,20 @@ impl TodoAppView {
                         .when(self.ai_state.parse_not_configured, |box_el| {
                             box_el.child(
                                 h_dir().child(
-                                    Button::new("todo-ai-open-translate-settings")
-                                        .outline()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(10.0))
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .label(i18n::tr_zh("前往配置 AI 大模型"))
-                                        .on_click(cx.listener(|_, _, _, _| {
-                                            push_host_command(HostUiCommand::ShowSettings {
-                                                page: Some("ocr".to_string()),
-                                                sub_tab: Some("translate".to_string()),
-                                            });
-                                        })),
+                                    t3k_button(
+                                        "todo-ai-open-translate-settings",
+                                        i18n::tr_zh("前往配置 AI 大模型"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .px(spx(10.0))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .on_click(cx.listener(|_, _, _, _| {
+                                        push_host_command(HostUiCommand::ShowSettings {
+                                            page: Some("ocr".to_string()),
+                                            sub_tab: Some("translate".to_string()),
+                                        });
+                                    })),
                                 ),
                             )
                         }),
@@ -934,27 +939,31 @@ impl TodoAppView {
                                 h_dir()
                                     .gap(px(6.0))
                                     .child(
-                                        Button::new("todo-ai-parse-cancel")
-                                            .outline()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(10.0))
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .label(i18n::tr_zh("取消"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ai_state.parse_panel_open = false;
-                                                cx.notify();
-                                            })),
+                                        t3k_button(
+                                            "todo-ai-parse-cancel",
+                                            i18n::tr_zh("取消"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .px(spx(10.0))
+                                        .text_size(fpx(TYPE_CAPTION))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ai_state.parse_panel_open = false;
+                                            cx.notify();
+                                        })),
                                     )
                                     .child(
-                                        Button::new("todo-ai-parse-commit")
-                                            .primary()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(12.0))
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .label(i18n::tr_zh("一键创建选中待办"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.commit_selected_ai_drafts(cx);
-                                            })),
+                                        t3k_button(
+                                            "todo-ai-parse-commit",
+                                            i18n::tr_zh("一键创建选中待办"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .primary()
+                                        .px(spx(12.0))
+                                        .text_size(fpx(TYPE_CAPTION))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.commit_selected_ai_drafts(cx);
+                                        })),
                                     ),
                             ),
                     )
@@ -1049,18 +1058,20 @@ impl TodoAppView {
                         .when(not_cfg, |b| {
                             b.child(
                                 h_dir().child(
-                                    Button::new("detail-ai-open-settings")
-                                        .outline()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(8.0))
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .label(i18n::tr_zh("前往配置 AI 大模型"))
-                                        .on_click(cx.listener(|_, _, _, _| {
-                                            push_host_command(HostUiCommand::ShowSettings {
-                                                page: Some("ocr".to_string()),
-                                                sub_tab: Some("translate".to_string()),
-                                            });
-                                        })),
+                                    t3k_button(
+                                        "detail-ai-open-settings",
+                                        i18n::tr_zh("前往配置 AI 大模型"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .px(spx(10.0))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .on_click(cx.listener(|_, _, _, _| {
+                                        push_host_command(HostUiCommand::ShowSettings {
+                                            page: Some("ocr".to_string()),
+                                            sub_tab: Some("translate".to_string()),
+                                        });
+                                    })),
                                 ),
                             )
                         }),
@@ -1128,28 +1139,32 @@ impl TodoAppView {
                                 .gap(px(6.0))
                                 .justify_end()
                                 .child(
-                                    Button::new("detail-ai-steps-cancel")
-                                        .outline()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(8.0))
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .label(i18n::tr_zh("放弃"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.ai_state.breakdown_steps.clear();
-                                            this.ai_state.breakdown_task_id = None;
-                                            cx.notify();
-                                        })),
+                                    t3k_button(
+                                        "detail-ai-steps-cancel",
+                                        i18n::tr_zh("放弃"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .px(spx(10.0))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ai_state.breakdown_steps.clear();
+                                        this.ai_state.breakdown_task_id = None;
+                                        cx.notify();
+                                    })),
                                 )
                                 .child(
-                                    Button::new("detail-ai-steps-apply")
-                                        .primary()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(10.0))
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .label(i18n::tr_zh("追加选中步骤"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.commit_selected_ai_steps(&tid_commit, cx);
-                                        })),
+                                    t3k_button(
+                                        "detail-ai-steps-apply",
+                                        i18n::tr_zh("追加选中步骤"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .primary()
+                                    .px(spx(10.0))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.commit_selected_ai_steps(&tid_commit, cx);
+                                    })),
                                 ),
                         ),
                 )

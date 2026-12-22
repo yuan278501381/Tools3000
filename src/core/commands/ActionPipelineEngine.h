@@ -91,6 +91,10 @@ struct WorkflowDefinition {
     std::string stepPattern;
     /// 正则替换字符串或 wrap_template 模板（缺省为 Markdown 代码块 "```\n{{text}}\n```"）
     std::string stepReplacement;
+    /// 自定义解释器本地绝对路径（非空时优先于系统 PATH，与 externalScript.externalInterpreterPath 同步）
+    std::string externalInterpreterPath;
+    /// 动作流分组标签: "" (默认) | "dev" | "office" | "media" | "system" | 自定义短名称
+    std::string category;
 };
 
 struct RecommendedActionChip {
@@ -100,6 +104,18 @@ struct RecommendedActionChip {
     std::string icon;
     std::string category;
     int priority = 0;
+    std::string builtinId;
+    std::string workflowCategory;
+};
+
+struct SuperPanelBuiltinItem {
+    std::string id;
+    std::string title;
+    std::string desc;
+    std::string group;
+    bool visible = true;
+    std::string actionId;
+    std::string icon;
 };
 
 struct TextTransformResult {
@@ -107,6 +123,10 @@ struct TextTransformResult {
     std::string output;
     std::string error;
     std::string providerUsed;
+    std::string stderrOutput;
+    int exitCode = 0;
+    int64_t elapsedMs = 0;
+    std::string failedStep;
 };
 
 class TOOLS3000CORE_API ActionPipelineEngine final {
@@ -164,6 +184,27 @@ public:
     TextTransformResult runTextPipeline(
         const WorkflowDefinition& wf,
         const std::string& initialInput) const;
+
+    /// 编辑器内联试跑（支持按已保存 id 或未保存草稿字段试跑，返回含 stderr/exitCode/elapsedMs/failedStep 的完整诊断 JSON）
+    nlohmann::json dryRunFromJson(const nlohmann::json& params) const;
+
+    /// 读取已隐藏的超级面板内置项稳定 ID 列表（持久化于 /superPanel/hiddenBuiltinIds）
+    std::vector<std::string> getSuperPanelHiddenBuiltinIds() const;
+
+    /// 更新并持久化超级面板隐藏内置项 ID 列表（/superPanel/hiddenBuiltinIds）
+    bool setSuperPanelHiddenBuiltinIds(const std::vector<std::string>& hiddenIds);
+
+    /// 返回超级面板全部内置项清单及当前显隐状态（单一事实源）
+    std::vector<SuperPanelBuiltinItem> listSuperPanelBuiltins(bool isChineseUi) const;
+
+    /// 序列化超级面板内置项清单为 JSON 数组（供 workflow.getAll 与 workflow.setSuperPanelBuiltins）
+    nlohmann::json buildSuperPanelBuiltinsJson(bool isChineseUi) const;
+
+    /// 将超级面板稳定内置 ID（sp.tool.* / sp.ctx.*）映射为底层执行动作 ID（builtin.* / preset.*）
+    static std::string resolveSuperPanelBuiltinActionId(std::string_view idOrActionId);
+
+    /// 规范化动作流分组标签（去首尾空白、UTF-8 清洗、上限 32 字节）
+    static std::string normalizeCategory(std::string_view raw);
 
     /// 派发执行一条动作流（通过宿主 DispatchSink 完成采集与输出）
     bool dispatchWorkflow(std::string_view workflowId, const DetectedContextSnapshot& ctx) const;

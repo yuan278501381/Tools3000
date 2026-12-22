@@ -17,6 +17,7 @@
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
@@ -881,6 +882,7 @@ void PinWindow::copySelectedText() {
     if (!combined.empty()) {
         std::wstring wtext = tools3000::core::WinUtils::utf8ToWstring(combined);
         tools3000::core::WinUtils::copyToClipboard(wtext);
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_pin_live");
         bool isZh = tools3000::core::isUiLanguageChinese();
         tools3000::core::EventBus::instance().publish(
             tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"已复制文字", L"Text copied")});
@@ -926,6 +928,7 @@ void PinWindow::copySelectedOrAllAsTable() {
     }
 
     if (tableGrid.isTable && tools3000::ocr::OcrTableReconstructor::copyTableToClipboard(tableGrid, m_hwnd)) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_pin_live");
         const std::wstring rowsStr = std::to_wstring(tableGrid.rowCount);
         const std::wstring colsStr = std::to_wstring(tableGrid.colCount);
         tools3000::core::EventBus::instance().publish(

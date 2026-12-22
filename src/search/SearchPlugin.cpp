@@ -1791,6 +1791,7 @@ public:
             if (query.size() > tools3000::service::search_limits::MaxQueryUtf8Bytes) {
                 return invalidSearchRequest("query exceeds 1024-byte limit");
             }
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_sch");
 
             const auto makeOfflineResponse = [&](nlohmann::json results, auto t0) -> nlohmann::json {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2140,6 +2141,7 @@ public:
             if (query.size() > tools3000::service::search_limits::MaxQueryUtf8Bytes) {
                 return invalidSearchRequest("query exceeds 1024-byte limit");
             }
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_sch");
 
             const auto makeOfflineViewportResp = [&](nlohmann::json items, auto t0) -> nlohmann::json {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2433,6 +2435,7 @@ public:
             if (query.size() < 2 || query.size() > 256) {
                 return {{"results", nlohmann::json::array()}, {"elapsedMs", 0}};
             }
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_sch");
             const auto t0 = std::chrono::steady_clock::now();
             auto pinned = buildLocalFusedResultsShared(
                 query, nlohmann::json::array(), /*launcherFirstFallback=*/false, 20u, /*pinnedOnly=*/true, &params);

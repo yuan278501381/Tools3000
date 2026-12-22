@@ -200,6 +200,13 @@ public:
     void setHudPosition(const std::string& position);
     std::string hudPosition() const;
 
+    /// 关闭标签页手势/命令回退策略 ("passthrough" 默认 | "smart_close", Issue #435)
+    void setCloseTabFallbackPolicy(const std::string& policy);
+    std::string closeTabFallbackPolicy() const;
+    CloseTabFallbackPolicy closeTabFallbackPolicyEnum() const noexcept {
+        return m_closeTabFallbackPolicy.load(std::memory_order_acquire);
+    }
+
     /// 定时暂停手势：minutes == 0 提前解除；>0 钳制至 [1, 180] 分钟并在到期后自动恢复
     bool pauseForMinutes(int minutes);
     /// 返回定时暂停剩余秒数（未定时暂停或已恢复时返回 0）
@@ -498,6 +505,7 @@ private:
     std::atomic<bool> m_enableRockerGestures{true};
     std::atomic<GestureBypassModifier> m_bypassModifier{GestureBypassModifier::None};
     std::atomic<GestureHudPosition> m_hudPosition{GestureHudPosition::Bottom};
+    std::atomic<CloseTabFallbackPolicy> m_closeTabFallbackPolicy{CloseTabFallbackPolicy::Passthrough};
     std::atomic<int64_t> m_timedPauseUntilMs{0};
     std::atomic<TriggerMode> m_configuredTriggerMode{TriggerMode::RightOnly}; // 持久化 /gesture/triggerButton 原始意图（单一事实源，不受 syncTriggerMask 临时升格污染）
     HWND m_gestureStartWindow = nullptr;  // 手势开始时光标下的顶层窗口（含设置窗）

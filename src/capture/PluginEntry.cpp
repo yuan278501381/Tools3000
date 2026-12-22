@@ -8,6 +8,7 @@
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 #include "core/config/ConfigManager.h"
+#include "core/config/MicroGuideState.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/HotkeyPolicy.h"
 #include "core/events/EventBus.h"
@@ -146,11 +147,9 @@ CaptureOptions configuredCaptureOptions() {
     options.autoBypassFullscreen = config.get<bool>("/capture/autoBypassFullscreen", true);
     options.filenameTemplate = config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}");
     options.afterSelectionAction = config.get<std::string>("/capture/afterSelectionAction", "toolbar");
-    if (options.afterSelectionAction != "toolbar" && options.afterSelectionAction != "copy" &&
-        options.afterSelectionAction != "pin" && options.afterSelectionAction != "ocr" &&
-        options.afterSelectionAction != "translate") {
-        options.afterSelectionAction = "toolbar";
-    }
+    if (options.afterSelectionAction != "toolbar" && options.afterSelectionAction != "copy" && options.afterSelectionAction != "pin" && options.afterSelectionAction != "ocr" && options.afterSelectionAction != "translate") options.afterSelectionAction = "toolbar";
+    options.elementDetectGranularity = config.get<std::string>("/capture/elementDetectGranularity", "standard");
+    if (options.elementDetectGranularity != "standard" && options.elementDetectGranularity != "fine") options.elementDetectGranularity = "standard";
     options.captureDelaySeconds = std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10);
     // 留空 savePath，交由 ScreenCapture::generateSavePath 在冻屏采集到真实来源应用与窗口标题后按 filenameTemplate 动态求值并读取 saveDirectory
     options.savePath.clear();
@@ -1769,7 +1768,7 @@ public:
             hotkeys.registerHotkey(hkName, configuredHotkey(hkName, {}), [hkName, relAct]() {
                 g_ocrPending.store(false);
                 auto opts = configuredCaptureOptionsForHotkey(hkName);
-                opts.afterSelectionAction = relAct;
+                opts.afterSelectionAction = relAct; opts.suppressFirstRunGuide = true;
                 tools3000::capture::ScreenCapture::instance().startCapture(opts);
             });
         }
@@ -1841,8 +1840,9 @@ public:
                 {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
                 {"saveAsFilenameTemplate", config.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}")},
                 {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
+                {"elementDetectGranularity", config.get<std::string>("/capture/elementDetectGranularity", "standard")},
                 {"copyColorAutoExit", config.get<bool>("/capture/copyColorAutoExit", true)},
-                {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", true)},
+                {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", false)},
                 {"captureDelaySeconds", std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10)},
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
@@ -2073,6 +2073,7 @@ public:
             static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only", "none"};
             static const std::unordered_set<std::string> pinGroupBarModes = {"off", "auto_peek", "always"};
             static const std::unordered_set<std::string> afterSelectionActions = {"toolbar", "copy", "pin", "ocr", "translate"};
+            static const std::unordered_set<std::string> elementDetectGranularities = {"standard", "fine"};
             // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
@@ -2178,8 +2179,8 @@ public:
                     return {{"success", false}, {"error", "invalid pinBorderStyle"}};
                 if (key == "pinGroupBarMode" && (!value.is_string() || !pinGroupBarModes.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinGroupBarMode"}};
-                if (key == "afterSelectionAction" && (!value.is_string() || !afterSelectionActions.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid afterSelectionAction"}};
+                if (key == "afterSelectionAction" && (!value.is_string() || !afterSelectionActions.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid afterSelectionAction"}};
+                if (key == "elementDetectGranularity" && (!value.is_string() || !elementDetectGranularities.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid elementDetectGranularity"}};
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
                     if (!value.is_array() || value.size() > 64) {
                         return {{"success", false}, {"error", "invalid " + key}};
@@ -2202,7 +2203,7 @@ public:
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
                     key != "pinInteractionMode" && key != "pinBorderStyle" &&
                     key != "pinGroupBarMode" &&
-                    key != "afterSelectionAction" &&
+                    key != "afterSelectionAction" && key != "elementDetectGranularity" &&
                     key != "toolbarOrder" && key != "toolbarHidden" &&
                     !captureActionShortcutKeys.contains(key) &&
                     !boolKeys.contains(key))
@@ -2272,6 +2273,7 @@ public:
                 });
             }
             if (saved) {
+                if (normalizedParams.contains("elementDetectGranularity") || normalizedParams.contains("afterSelectionAction")) (void)tools3000::core::MicroGuideState::markGraduated("capture_first_run");
                 // 截图流程音效开关变更后立即热重载（音效目录缓存也要清空）
                 tools3000::capture::reloadCaptureFeedbackSoundConfig();
                 const bool shadowPatched = normalizedParams.contains("pinShowShadow");
@@ -4086,43 +4088,29 @@ public:
             return callOnUiThread([params]() -> nlohmann::json {
                 const std::string action = params.value("action", std::string{"state"});
                 auto& sc = ScrollCapture::instance();
+                auto parseMode = [](const std::string& s) {
+                    if (s == "manual") return ScrollMode::Manual;
+                    if (s == "horizontal") return ScrollMode::Horizontal;
+                    if (s == "freepan") return ScrollMode::FreePan;
+                    return ScrollMode::Auto;
+                };
                 if (action == "start") {
-                    const std::string modeStr = params.value("mode", std::string{"auto"});
-                    ScrollMode mode = ScrollMode::Auto;
-                    if (modeStr == "manual") mode = ScrollMode::Manual;
-                    else if (modeStr == "horizontal") mode = ScrollMode::Horizontal;
-                    else if (modeStr == "freepan") mode = ScrollMode::FreePan;
-                    RECT rc{};
-                    rc.left = params.value("left", 100);
-                    rc.top = params.value("top", 100);
-                    rc.right = params.value("right", 500);
-                    rc.bottom = params.value("bottom", 400);
+                    RECT rc{params.value("left", 100), params.value("top", 100), params.value("right", 500), params.value("bottom", 400)};
                     ScrollCaptureOptions opts{};
-                    opts.captureRect = rc;
-                    opts.mode = mode;
+                    opts.captureRect = rc; opts.mode = parseMode(params.value("mode", std::string{"auto"}));
                     opts.interactiveHoldAtBottom = true;
                     opts.isUiHotZone = [](POINT pt) { return ScrollCaptureOverlay::instance().isPointInControlZone(pt); };
-                    ScrollCaptureOverlay::instance().show(rc);
-                    sc.start(opts);
-                    if (!sc.isRunning()) {
-                        ScrollCaptureOverlay::instance().hide();
-                    }
-                } else if (action == "finish") {
-                    sc.requestFinish(ScrollFinishAction::Copy);
-                } else if (action == "cancel") {
-                    sc.requestCancel();
-                }
+                    ScrollCaptureOverlay::instance().show(rc); sc.start(opts);
+                    if (!sc.isRunning()) ScrollCaptureOverlay::instance().hide();
+                } else if (action == "switchDirection") { sc.switchDirection(parseMode(params.value("mode", std::string{"auto"})));
+                } else if (action == "toggleAutoScroll") { sc.toggleAutoScroll();
+                } else if (action == "undo") { sc.undoLastSegment();
+                } else if (action == "finish") { sc.requestFinish(ScrollFinishAction::Copy);
+                } else if (action == "cancel") { sc.requestCancel(); }
                 const SIZE dims = sc.stitchedDimensions();
-                return {
-                    {"success", true},
-                    {"running", sc.isRunning()},
-                    {"frameCount", sc.currentFrameCount()},
-                    {"width", dims.cx},
-                    {"height", dims.cy},
-                    {"overlapLost", sc.isOverlapLost()},
-                    {"runtimeState", static_cast<int>(sc.runtimeState())},
-                    {"mode", static_cast<int>(sc.mode())}
-                };
+                return {{"success", true}, {"running", sc.isRunning()}, {"frameCount", sc.currentFrameCount()},
+                        {"width", dims.cx}, {"height", dims.cy}, {"overlapLost", sc.isOverlapLost()},
+                        {"runtimeState", static_cast<int>(sc.runtimeState())}, {"mode", static_cast<int>(sc.mode())}};
             });
         });
 

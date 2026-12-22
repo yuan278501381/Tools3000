@@ -8,12 +8,14 @@
 
 #include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
+#include "core/utils/WinUtils.h"
 
 #include <windows.h>
 #include <wincrypt.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -114,20 +116,158 @@ bool isValidProfileIdToken(std::string_view id) noexcept {
     return true;
 }
 
+struct Utf8CpSpan {
+    size_t offset = 0;
+    size_t len = 0;
+    uint32_t cp = 0;
+};
+
+size_t decodeValidUtf8Codepoint(std::string_view input, size_t pos, uint32_t& outCp) noexcept {
+    outCp = 0;
+    if (pos >= input.size()) return 0;
+    const unsigned char b0 = static_cast<unsigned char>(input[pos]);
+    if (b0 < 0x80u) {
+        outCp = b0;
+        return 1;
+    }
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        if (pos + 1 < input.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(input[pos + 1]);
+            if ((b1 & 0xC0u) == 0x80u) {
+                outCp = (static_cast<uint32_t>(b0 & 0x1Fu) << 6) | static_cast<uint32_t>(b1 & 0x3Fu);
+                return 2;
+            }
+        }
+        return 0;
+    }
+    if (b0 >= 0xE0u && b0 <= 0xEFu) {
+        if (pos + 2 < input.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(input[pos + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(input[pos + 2]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+                if (b0 == 0xE0u && b1 < 0xA0u) return 0;
+                if (b0 == 0xEDu && b1 >= 0xA0u) return 0;
+                outCp = (static_cast<uint32_t>(b0 & 0x0Fu) << 12) |
+                        (static_cast<uint32_t>(b1 & 0x3Fu) << 6) |
+                        static_cast<uint32_t>(b2 & 0x3Fu);
+                return 3;
+            }
+        }
+        return 0;
+    }
+    if (b0 >= 0xF0u && b0 <= 0xF4u) {
+        if (pos + 3 < input.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(input[pos + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(input[pos + 2]);
+            const unsigned char b3 = static_cast<unsigned char>(input[pos + 3]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+                if (b0 == 0xF0u && b1 < 0x90u) return 0;
+                if (b0 == 0xF4u && b1 >= 0x90u) return 0;
+                outCp = (static_cast<uint32_t>(b0 & 0x07u) << 18) |
+                        (static_cast<uint32_t>(b1 & 0x3Fu) << 12) |
+                        (static_cast<uint32_t>(b2 & 0x3Fu) << 6) |
+                        static_cast<uint32_t>(b3 & 0x3Fu);
+                return 4;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+/// 清洗任意字节串为 100% 合法 UTF-8 并剔除内嵌 NUL，确保历史脏数据永不触发 nlohmann::json type_error.316
+std::string sanitizeUtf8Clean(std::string_view input) {
+    if (input.empty()) return {};
+    std::string out;
+    out.reserve(input.size());
+    size_t i = 0;
+    while (i < input.size()) {
+        uint32_t cp = 0;
+        const size_t seqLen = decodeValidUtf8Codepoint(input, i, cp);
+        if (seqLen > 0) {
+            if (cp != 0u) {
+                out.append(input.data() + i, seqLen);
+            }
+            i += seqLen;
+        } else {
+            out.append("\xEF\xBF\xBD", 3);
+            ++i;
+        }
+    }
+    return out;
+}
+
+bool isMaskPlaceholderCodepoint(uint32_t cp) noexcept {
+    return cp == 0x002Au || // '*'
+           cp == 0x2022u || // '•' bullet
+           cp == 0x25CFu || // '●' black circle
+           cp == 0x00B7u || // '·' middle dot
+           cp == 0x2219u || // '∙' bullet operator
+           cp == 0x2217u || // '∗' asterisk operator
+           cp == 0xFF0Au;   // '＊' fullwidth asterisk
+}
+
+bool isUnicodeSpaceCodepoint(uint32_t cp) noexcept {
+    return cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' ||
+           cp == '\v' || cp == '\f' || cp == 0x00A0u || cp == 0x3000u;
+}
+
+/// 判断提交的密钥字符串是否为纯掩码占位串（如 "********" / "••••••••••••"）
+bool isPureMaskPlaceholderSecret(std::string_view raw) noexcept {
+    if (raw.empty()) return false;
+    size_t maskCount = 0;
+    size_t i = 0;
+    while (i < raw.size()) {
+        uint32_t cp = 0;
+        const size_t seqLen = decodeValidUtf8Codepoint(raw, i, cp);
+        if (seqLen == 0) {
+            return false;
+        }
+        i += seqLen;
+        if (isUnicodeSpaceCodepoint(cp)) {
+            continue;
+        }
+        if (isMaskPlaceholderCodepoint(cp)) {
+            ++maskCount;
+        } else {
+            return false;
+        }
+    }
+    return maskCount > 0;
+}
+
+/// 判断 UI 提交的密钥字段是否属于未修改占位（纯掩码或与旧脱敏掩码一致），绝不用掩码覆盖真密钥
+bool isUnchangedOrMaskedSecretSubmission(
+    std::string_view submittedTrimmed,
+    std::string_view prevPlain,
+    bool canInheritPrev) {
+    if (submittedTrimmed.empty()) return true;
+    if (isPureMaskPlaceholderSecret(submittedTrimmed)) return true;
+    if (canInheritPrev && !prevPlain.empty()) {
+        const std::string prevMasked = TranslationService::maskApiKeyForUi(prevPlain);
+        if (!prevMasked.empty() && submittedTrimmed == prevMasked) {
+            return true;
+        }
+    }
+    return false;
+}
+
 TranslationProfile sanitizeProfileForStorage(const TranslationProfile& raw) {
     TranslationProfile p{};
-    p.id = internal::trimAscii(raw.id);
-    p.kind = TranslationService::normalizeProfileKind(raw.kind);
+    p.id = internal::trimAscii(sanitizeUtf8Clean(raw.id));
+    p.kind = TranslationService::normalizeProfileKind(sanitizeUtf8Clean(raw.kind));
     if (!TranslationService::isSupportedProfileKind(p.kind)) {
         p.kind.clear();
     }
-    p.displayName = internal::trimAscii(raw.displayName);
-    if (p.displayName.size() > 128u) p.displayName.resize(128u);
-    p.baseUrl = internal::trimAscii(raw.baseUrl);
-    p.model = internal::trimAscii(raw.model);
-    p.apiKey = internal::trimAscii(raw.apiKey);
-    p.appId = internal::trimAscii(raw.appId);
-    p.region = internal::trimAscii(raw.region);
+    p.displayName = internal::trimAscii(sanitizeUtf8Clean(raw.displayName));
+    if (p.displayName.size() > 128u) {
+        p.displayName = WinUtils::truncateUtf8Head(p.displayName, 128u);
+    }
+    p.baseUrl = internal::trimAscii(sanitizeUtf8Clean(raw.baseUrl));
+    p.model = internal::trimAscii(sanitizeUtf8Clean(raw.model));
+    p.apiKey = internal::trimAscii(sanitizeUtf8Clean(raw.apiKey));
+    p.appId = internal::trimAscii(sanitizeUtf8Clean(raw.appId));
+    p.region = internal::trimAscii(sanitizeUtf8Clean(raw.region));
     p.enabled = raw.enabled;
     p.priority = std::clamp(raw.priority, -1000, 10000);
 
@@ -352,27 +492,27 @@ TranslationSettings TranslationService::loadSettings() const {
         "/translate/secondaryTargetLang", TranslationConstants::kDefaultSecondaryTargetLang);
     if (s.secondaryTargetLang.empty()) s.secondaryTargetLang = TranslationConstants::kDefaultSecondaryTargetLang;
 
-    s.openaiBaseUrl = cfg.get<std::string>("/translate/openaiBaseUrl", TranslationConstants::kIndexTranslateBaseUrl);
+    s.openaiBaseUrl = sanitizeUtf8Clean(cfg.get<std::string>("/translate/openaiBaseUrl", TranslationConstants::kIndexTranslateBaseUrl));
     if (internal::trimAscii(s.openaiBaseUrl).empty()) s.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
     s.openaiApiKey = unprotectSecretFromStorage(cfg.get<std::string>("/translate/openaiApiKey", ""));
     const char* fallbackModel = isKeylessPublicOpenAiUrl(s.openaiBaseUrl)
         ? TranslationConstants::kIndexTranslateDefaultModel
         : TranslationConstants::kDefaultOpenAiModel;
-    s.openaiModel = cfg.get<std::string>("/translate/openaiModel", fallbackModel);
+    s.openaiModel = sanitizeUtf8Clean(cfg.get<std::string>("/translate/openaiModel", fallbackModel));
     if (internal::trimAscii(s.openaiModel).empty()) s.openaiModel = fallbackModel;
 
-    s.deeplBaseUrl = cfg.get<std::string>("/translate/deeplBaseUrl", "");
+    s.deeplBaseUrl = sanitizeUtf8Clean(cfg.get<std::string>("/translate/deeplBaseUrl", ""));
     s.deeplApiKey = unprotectSecretFromStorage(cfg.get<std::string>("/translate/deeplApiKey", ""));
 
     // BYOK: Anthropic Claude（DPAPI 加密键 /translate/claudeApiKeyEnc，绝不明文落盘）
-    s.claudeBaseUrl = cfg.get<std::string>("/translate/claudeBaseUrl", TranslationConstants::kDefaultClaudeBaseUrl);
+    s.claudeBaseUrl = sanitizeUtf8Clean(cfg.get<std::string>("/translate/claudeBaseUrl", TranslationConstants::kDefaultClaudeBaseUrl));
     if (internal::trimAscii(s.claudeBaseUrl).empty()) s.claudeBaseUrl = TranslationConstants::kDefaultClaudeBaseUrl;
     std::string rawClaudeKey = cfg.get<std::string>("/translate/claudeApiKeyEnc", "");
     if (rawClaudeKey.empty()) {
         rawClaudeKey = cfg.get<std::string>("/translate/claudeApiKey", "");
     }
     s.claudeApiKey = unprotectSecretFromStorage(rawClaudeKey);
-    s.claudeModel = cfg.get<std::string>("/translate/claudeModel", TranslationConstants::kDefaultClaudeModel);
+    s.claudeModel = sanitizeUtf8Clean(cfg.get<std::string>("/translate/claudeModel", TranslationConstants::kDefaultClaudeModel));
     if (internal::trimAscii(s.claudeModel).empty()) s.claudeModel = TranslationConstants::kDefaultClaudeModel;
 
     // 多服务独立槽位：若尚未存在 /translate/profiles，自动从旧配置无损迁移（不写盘，待用户保存时固化）
@@ -410,8 +550,8 @@ TranslationSettings TranslationService::loadSettings() const {
     // Prompt 预设与专业术语表
     s.promptPreset = internal::normalizePromptPreset(
         cfg.get<std::string>("/translate/promptPreset", TranslationConstants::kPromptPresetAccurate));
-    s.customSystemPrompt = cfg.get<std::string>("/translate/customSystemPrompt", "");
-    s.glossaryText = cfg.get<std::string>("/translate/glossaryText", "");
+    s.customSystemPrompt = sanitizeUtf8Clean(cfg.get<std::string>("/translate/customSystemPrompt", ""));
+    s.glossaryText = sanitizeUtf8Clean(cfg.get<std::string>("/translate/glossaryText", ""));
 
     // 多引擎对照默认引擎集合（上限 4 家，严格受已启用槽位约束，绝不偷偷复活用户已关闭的引擎）
     const auto rawCompare = cfg.get<std::vector<std::string>>(
@@ -423,11 +563,11 @@ TranslationSettings TranslationService::loadSettings() const {
 
     // 划词浮标、三连空格与多模态 VLM OCR 开关
     s.selectionIconEnabled = cfg.get<bool>("/translate/selectionIconEnabled", false);
-    s.selectionIconBlacklist = cfg.get<std::string>(
-        "/translate/selectionIconBlacklist", TranslationConstants::kDefaultSelectionIconBlacklist);
+    s.selectionIconBlacklist = sanitizeUtf8Clean(cfg.get<std::string>(
+        "/translate/selectionIconBlacklist", TranslationConstants::kDefaultSelectionIconBlacklist));
     s.tripleSpaceTranslateEnabled = cfg.get<bool>("/translate/tripleSpaceTranslateEnabled", false);
     s.vlmOcrEnabled = cfg.get<bool>("/translate/vlmOcrEnabled", false);
-    s.vlmOcrModel = cfg.get<std::string>("/translate/vlmOcrModel", "");
+    s.vlmOcrModel = sanitizeUtf8Clean(cfg.get<std::string>("/translate/vlmOcrModel", ""));
 
     s.timeoutMs = std::clamp(
         cfg.get<int>("/translate/timeoutMs", TranslationConstants::kDefaultTimeoutMs),
@@ -558,23 +698,23 @@ bool TranslationService::saveSettings(const TranslationSettings& settings) {
         {"freePrimary", freePrimary},
         {"targetLang", targetLang},
         {"secondaryTargetLang", secondaryLang},
-        {"openaiBaseUrl", openaiBase},
-        {"openaiApiKey", protectSecretForStorage(openaiApiKey)},
-        {"openaiModel", openaiModel},
-        {"deeplBaseUrl", deeplBase},
-        {"deeplApiKey", protectSecretForStorage(deeplApiKey)},
-        {"claudeBaseUrl", claudeBase},
-        {"claudeApiKeyEnc", protectSecretForStorage(claudeApiKey)},
-        {"claudeModel", claudeModel},
+        {"openaiBaseUrl", sanitizeUtf8Clean(openaiBase)},
+        {"openaiApiKey", protectSecretForStorage(sanitizeUtf8Clean(openaiApiKey))},
+        {"openaiModel", sanitizeUtf8Clean(openaiModel)},
+        {"deeplBaseUrl", sanitizeUtf8Clean(deeplBase)},
+        {"deeplApiKey", protectSecretForStorage(sanitizeUtf8Clean(deeplApiKey))},
+        {"claudeBaseUrl", sanitizeUtf8Clean(claudeBase)},
+        {"claudeApiKeyEnc", protectSecretForStorage(sanitizeUtf8Clean(claudeApiKey))},
+        {"claudeModel", sanitizeUtf8Clean(claudeModel)},
         {"promptPreset", promptPreset},
-        {"customSystemPrompt", settings.customSystemPrompt},
-        {"glossaryText", settings.glossaryText},
+        {"customSystemPrompt", sanitizeUtf8Clean(settings.customSystemPrompt)},
+        {"glossaryText", sanitizeUtf8Clean(settings.glossaryText)},
         {"compareEngines", compareEngines},
         {"selectionIconEnabled", settings.selectionIconEnabled},
-        {"selectionIconBlacklist", settings.selectionIconBlacklist},
+        {"selectionIconBlacklist", sanitizeUtf8Clean(settings.selectionIconBlacklist)},
         {"tripleSpaceTranslateEnabled", settings.tripleSpaceTranslateEnabled},
         {"vlmOcrEnabled", settings.vlmOcrEnabled},
-        {"vlmOcrModel", internal::trimAscii(settings.vlmOcrModel)},
+        {"vlmOcrModel", internal::trimAscii(sanitizeUtf8Clean(settings.vlmOcrModel))},
         {"timeoutMs", timeoutMs}
     };
     if (!sanitizedProfiles.empty()) {
@@ -859,7 +999,7 @@ std::string TranslationService::serializeProfilesForUiJson(
             {"appIdMasked", maskApiKeyForUi(p.appId)}
         });
     }
-    return arr.dump();
+    return arr.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
 bool TranslationService::mergeProfilesFromUiJson(
@@ -933,22 +1073,37 @@ bool TranslationService::mergeProfilesFromUiJson(
         next.enabled = item.value("enabled", prev ? prev->enabled : true);
         next.priority = item.value("priority", prev ? prev->priority : static_cast<int>(i));
 
-        // 仅当同 id 且同 kind 时允许继承旧密钥，严防切换槽位 kind 后旧 Key 泄漏至新厂商
+        // 仅当同 id 且同 kind 时允许继承旧密钥，严防切换槽位 kind 后旧 Key 泄漏至新厂商；
+        // 同时严防前端误回传纯掩码串（"********" / "••••••••"）或旧 apiKeyMasked 覆写真实密钥
         const bool canInheritSecrets = (prev && prev->kind == normKind);
         if (item.value("clearApiKey", false)) {
             next.apiKey.clear();
-        } else if (item.contains("apiKey") && item["apiKey"].is_string() &&
-                   !internal::trimAscii(item["apiKey"].get<std::string>()).empty()) {
-            next.apiKey = internal::trimAscii(item["apiKey"].get<std::string>());
+        } else if (item.contains("apiKey") && item["apiKey"].is_string()) {
+            const std::string submittedKey = internal::trimAscii(sanitizeUtf8Clean(item["apiKey"].get<std::string>()));
+            const std::string_view prevKeyView = canInheritSecrets ? std::string_view(prev->apiKey) : std::string_view{};
+            if (isUnchangedOrMaskedSecretSubmission(submittedKey, prevKeyView, canInheritSecrets)) {
+                if (canInheritSecrets) {
+                    next.apiKey = prev->apiKey;
+                }
+            } else {
+                next.apiKey = submittedKey;
+            }
         } else if (canInheritSecrets) {
             next.apiKey = prev->apiKey;
         }
 
         if (item.value("clearAppId", false)) {
             next.appId.clear();
-        } else if (item.contains("appId") && item["appId"].is_string() &&
-                   !internal::trimAscii(item["appId"].get<std::string>()).empty()) {
-            next.appId = internal::trimAscii(item["appId"].get<std::string>());
+        } else if (item.contains("appId") && item["appId"].is_string()) {
+            const std::string submittedAppId = internal::trimAscii(sanitizeUtf8Clean(item["appId"].get<std::string>()));
+            const std::string_view prevAppIdView = canInheritSecrets ? std::string_view(prev->appId) : std::string_view{};
+            if (isUnchangedOrMaskedSecretSubmission(submittedAppId, prevAppIdView, canInheritSecrets)) {
+                if (canInheritSecrets) {
+                    next.appId = prev->appId;
+                }
+            } else {
+                next.appId = submittedAppId;
+            }
         } else if (canInheritSecrets) {
             next.appId = prev->appId;
         }
@@ -1001,7 +1156,7 @@ std::string TranslationService::protectSecretForStorage(std::string_view plainSe
 std::string TranslationService::unprotectSecretFromStorage(std::string_view storedSecret) {
     if (storedSecret.empty()) return {};
     if (storedSecret.rfind(kDpapiPrefix, 0) != 0) {
-        return std::string(storedSecret);
+        return sanitizeUtf8Clean(storedSecret);
     }
     std::vector<uint8_t> cipherBytes;
     if (!base64Decode(storedSecret.substr(std::strlen(kDpapiPrefix)), cipherBytes) || cipherBytes.empty()) {
@@ -1024,14 +1179,46 @@ std::string TranslationService::unprotectSecretFromStorage(std::string_view stor
     std::string plain(reinterpret_cast<const char*>(outBlob.pbData), outBlob.cbData);
     SecureZeroMemory(outBlob.pbData, outBlob.cbData);
     LocalFree(outBlob.pbData);
-    return plain;
+    return sanitizeUtf8Clean(plain);
 }
 
 std::string TranslationService::maskApiKeyForUi(std::string_view plainSecret) {
     const std::string trimmed = internal::trimAscii(plainSecret);
     if (trimmed.empty()) return {};
-    if (trimmed.size() <= 8) return "********";
-    return trimmed.substr(0, 4) + "****" + trimmed.substr(trimmed.size() - 4);
+
+    // 先清洗非法 UTF-8 字节与 C0/DEL 控制字符，并记录完整 UTF-8 码点边界，
+    // 数学上保证严禁在多字节字符内部截断导致 json.exception.type_error.316
+    std::string clean;
+    clean.reserve(trimmed.size());
+    std::vector<Utf8CpSpan> spans;
+    spans.reserve(trimmed.size());
+
+    size_t i = 0;
+    while (i < trimmed.size()) {
+        uint32_t cp = 0;
+        const size_t seqLen = decodeValidUtf8Codepoint(trimmed, i, cp);
+        if (seqLen > 0) {
+            if (cp >= 0x20u && cp != 0x7Fu) {
+                const size_t outOff = clean.size();
+                clean.append(trimmed.data() + i, seqLen);
+                spans.push_back(Utf8CpSpan{outOff, seqLen, cp});
+            }
+            i += seqLen;
+        } else {
+            const size_t outOff = clean.size();
+            clean.append("\xEF\xBF\xBD", 3);
+            spans.push_back(Utf8CpSpan{outOff, 3u, 0xFFFDu});
+            ++i;
+        }
+    }
+
+    if (spans.size() <= 8u) {
+        return "********";
+    }
+
+    const size_t headEnd = spans[3].offset + spans[3].len;
+    const size_t tailStart = spans[spans.size() - 4].offset;
+    return clean.substr(0, headEnd) + "****" + clean.substr(tailStart);
 }
 
 } // namespace tools3000::core::translate

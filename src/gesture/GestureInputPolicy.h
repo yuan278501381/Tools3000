@@ -11,6 +11,7 @@
 
 #include <windows.h>
 #include "gesture/MouseHook.h"
+#include "core/commands/BuiltinCommandBus.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 
@@ -675,10 +676,9 @@ inline bool gestureTrailUsesLightPalette(std::string_view theme,
     return false;
 }
 
-/// Tools3000 自己的顶层窗口类名统一用 Tools3000_ 前缀。
+/// Tools3000 自己的顶层窗口类名统一用 Tools3000_ 前缀（与 Core SSOT 共用）。
 inline bool isTools3000UiClassName(std::wstring_view cls) noexcept {
-    constexpr std::wstring_view kPrefix = L"Tools3000_";
-    return cls.size() >= kPrefix.size() && cls.substr(0, kPrefix.size()) == kPrefix;
+    return tools3000::core::isTools3000UiClassNameCore(cls);
 }
 
 /// 轨迹 / toast 覆盖层：TOPMOST 分层窗，松手时光标一定压在笔迹上。
@@ -1146,19 +1146,7 @@ inline constexpr bool shouldWatchdogAbortGesture(int64_t totalElapsedMs,
 /// 识别 Windows 系统级外壳、桌面、任务栏、开始菜单与弹出菜单窗口
 /// 这些窗口绝不允许作为手势关闭窗口的目标（严禁发送 SC_CLOSE / Alt+F4）
 inline bool isSystemDesktopOrShellWindow(std::wstring_view cls) noexcept {
-    if (cls.empty()) return false;
-    if (isSystemTrayOrTaskbar(cls)) return true;
-    return cls == L"Progman" ||
-           cls == L"WorkerW" ||
-           cls == L"SHELLDLL_DefView" ||
-           cls == L"SysListView32" ||
-           cls == L"TrayClockWClass" ||
-           cls == L"MSTaskListWClass" ||
-           cls == L"ReBarWindow32" ||
-           cls == L"#32768" ||
-           cls == L"Windows.UI.Core.CoreWindow" ||
-           cls == L"XamlExplorerHostIslandWindow" ||
-           cls == L"DV2ControlHost";
+    return tools3000::core::isSystemDesktopOrShellClassNameCore(cls);
 }
 
 /// 识别 Windows 桌面、资源管理器文件夹窗口、通用文件对话框及外壳视图控件。
@@ -1241,13 +1229,20 @@ inline bool keyStrokeIsCtrlW(uint8_t modifiers, uint16_t virtualKey) noexcept {
     return withoutCtrl == 0 && (modifiers & MOD_CONTROL) != 0 && virtualKey == 'W';
 }
 
+/// 关闭标签页手势策略 SSOT（与 Core BuiltinCommandBus 100% 共用，零反向依赖）
+using CloseTabFallbackPolicy = tools3000::core::CloseTabFallbackPolicy;
+using tools3000::core::parseCloseTabFallbackPolicy;
+using tools3000::core::closeTabFallbackPolicyToString;
+using tools3000::core::isValidCloseTabFallbackPolicyString;
+using tools3000::core::isKnownMultiTabWindow;
+using tools3000::core::shouldCloseWindowForCloseTabAction;
+
 /// 明确不支持 Ctrl+W 关闭标签页的已知无标签单窗宿主专有类名黑名单（宁缺毋滥）。
 /// 仅登记 100% 厂商专有且无多标签概念的单窗宿主；严禁加入 Qt / UWP 等通用框架类名，
 /// 避免误伤 Sublime Text、SumatraPDF、Adobe Acrobat、Notepad++、Windows Terminal、
 /// JetBrains IDE、WPS、Qt 多标签编辑器等一切支持 Ctrl+W 关闭当前标签/文档的第三方应用。
 inline bool isNonTabbedSingleWindowHostClassName(std::wstring_view cls) noexcept {
-    return cls == L"OrpheusBrowserHost" ||
-           cls == L"WeChatMainWndForPC";
+    return tools3000::core::isNonTabbedSingleWindowHostClassNameCore(cls);
 }
 
 /// CEF / Electron / Qt / UWP 等生产力宿主：即使无边框铺满屏幕，也不应按游戏全屏免打扰。
@@ -1284,17 +1279,19 @@ inline bool keyStrokeShouldDismissTools3000Ui(uint8_t modifiers, uint16_t virtua
 /// 判定手势按键是否应升格为直接关闭目标窗口（投递 WM_CLOSE + 兜底 Alt+F4）：
 /// - 系统桌面 (Progman/WorkerW)、任务栏 (Shell_TrayWnd) 与菜单等系统级外壳窗口严禁关窗；
 /// - Alt+F4 一律关窗；
-/// - Ctrl+W 默认忠实透传给目标窗口（交给应用自身关闭当前标签页/文档），仅对
-///   Tools3000 自身无标签原生窗口与极小显式单窗黑名单宿主升格为关窗。
-inline bool keyStrokeShouldCloseWindow(uint8_t modifiers, uint16_t virtualKey,
-                                       std::wstring_view className) noexcept {
+/// - Ctrl+W 遵循 CloseTabFallbackPolicy (Issue #435)：
+///   - Passthrough (#341 默认)：忠实透传 Ctrl+W 给目标窗口，仅对 Tools3000 无标签原生窗与极小显式单窗黑名单升格关窗；
+///   - SmartClose：已知多标签应用透传 Ctrl+W，其余可识别非多标签普通窗口直接升格关窗。
+inline bool keyStrokeShouldCloseWindow(
+    uint8_t modifiers,
+    uint16_t virtualKey,
+    std::wstring_view className,
+    CloseTabFallbackPolicy policy = CloseTabFallbackPolicy::Passthrough,
+    std::string_view processExeLower = {}) noexcept {
     if (isSystemDesktopOrShellWindow(className)) return false;
     if (keyStrokeShouldPostClose(modifiers, virtualKey)) return true;
     if (!keyStrokeIsCtrlW(modifiers, virtualKey)) return false;
-    if (isTools3000UiClassName(className)) {
-        return keyStrokeShouldDismissTools3000Ui(modifiers, virtualKey);
-    }
-    return isNonTabbedSingleWindowHostClassName(className);
+    return shouldCloseWindowForCloseTabAction(className, policy, processExeLower);
 }
 
 /// 关窗目标走 owner 链：CEF 内嵌宿主往往是顶层窗，真正该关的是 GA_ROOTOWNER。

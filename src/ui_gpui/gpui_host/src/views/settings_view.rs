@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
@@ -65,7 +65,8 @@ use crate::ui_primitives::{
     hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt,
     kbd_combo,
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
-    segmented_track, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
+    segmented_track, t3k_btn_icon, t3k_button, t3k_input, t3k_input_bare,
+    truncated_text_with_tooltip, T3kButton,
     TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD,
     TITLEBAR_H,
 };
@@ -1475,6 +1476,60 @@ impl SettingsAppView {
             .detach();
         }
 
+        // 管理员提权 UIPI 穿透文件拖放桥（WM_DROPFILES）：
+        // - 非管理员态：100% 保留 GPUI 原生 OLE `.on_drop::<ExternalPaths>` 零干扰；
+        // - 管理员提权态：从普通权限资源管理器/桌面/Arke 拖入文件穿透 UIPI 按当前弹窗与页面智能分发。
+        {
+            let (drop_tx, drop_rx) = std::sync::mpsc::channel::<Vec<std::path::PathBuf>>();
+            let drop_rx = Arc::new(Mutex::new(drop_rx));
+            let tx_bridge = drop_tx.clone();
+            let drop_win_handle = window.window_handle();
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let installed = crate::window_shell::install_elevated_uipi_drop_bridge(
+                    "Tools3000 设置中心",
+                    move |paths| {
+                        let _ = tx_bridge.send(paths);
+                    },
+                );
+                if !installed {
+                    return;
+                }
+                loop {
+                    let rx_clone = drop_rx.clone();
+                    let next = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rx_clone.lock().ok().and_then(|g| g.recv().ok())
+                        })
+                        .await;
+                    let Some(paths) = next else {
+                        break;
+                    };
+                    let Some(entity) = weak.upgrade() else {
+                        break;
+                    };
+                    let mut alive = false;
+                    let _ = cx.update(|app| {
+                        alive = drop_win_handle
+                            .update(app, |_, window, app| {
+                                entity.update(app, |view, cx| {
+                                    view.handle_elevated_dropped_paths(&paths, window, cx);
+                                });
+                            })
+                            .is_ok();
+                    });
+                    if !alive {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let _ = drop_tx;
+        }
+
         let initial_sidebar_collapsed = if std::env::args().any(|a| a == "--sidebar-collapsed") {
             Some(true)
         } else {
@@ -1952,38 +2007,39 @@ impl SettingsAppView {
         String::new()
     }
 
-    /// 依据当前激活页与模态窗按需懒创建本页输入实体，并自动回收非当前页的空闲输入实体与订阅
-    fn ensure_inputs_for_active_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 纯函数 SSOT：按页面/视图模式/模态状态计算必须保活的懒加载输入槽位集合
+    pub(super) fn required_lazy_inputs_for_context(
+        page: &str,
+        is_simple: bool,
+        open_excl: bool,
+        hotkey_exclusions_open: bool,
+        feedback_modal_open: bool,
+    ) -> Vec<LazyInputSlot> {
         let mut needed: Vec<LazyInputSlot> = Vec::with_capacity(14);
-        match self.active_page.as_str() {
+        match page {
             "general" => {
-                let is_simple = matches!(self.view_mode, SettingsViewMode::Simple);
-                let open_backup = !is_simple
-                    || self.ui_flags.get("gen_simple_open_backup").copied().unwrap_or(false);
-                let open_excl = !is_simple
-                    || self.ui_flags.get("gen_simple_open_excl").copied().unwrap_or(false);
-                if open_backup {
-                    needed.extend_from_slice(&[
-                        LazyInputSlot::BackupFolder,
-                        LazyInputSlot::BackupWebdavUrl,
-                        LazyInputSlot::BackupWebdavUser,
-                        LazyInputSlot::BackupWebdavPass,
-                        LazyInputSlot::BackupS3Endpoint,
-                        LazyInputSlot::BackupS3Region,
-                        LazyInputSlot::BackupS3Bucket,
-                        LazyInputSlot::BackupS3Prefix,
-                        LazyInputSlot::BackupS3Ak,
-                        LazyInputSlot::BackupS3Sk,
-                        LazyInputSlot::BackupPassphrase,
-                        LazyInputSlot::BackupRestorePass,
-                    ]);
-                }
-                if open_excl {
+                if !is_simple || open_excl {
                     needed.push(LazyInputSlot::GlobalExcl);
                 }
             }
+            "backup" => {
+                needed.extend_from_slice(&[
+                    LazyInputSlot::BackupFolder,
+                    LazyInputSlot::BackupWebdavUrl,
+                    LazyInputSlot::BackupWebdavUser,
+                    LazyInputSlot::BackupWebdavPass,
+                    LazyInputSlot::BackupS3Endpoint,
+                    LazyInputSlot::BackupS3Region,
+                    LazyInputSlot::BackupS3Bucket,
+                    LazyInputSlot::BackupS3Prefix,
+                    LazyInputSlot::BackupS3Ak,
+                    LazyInputSlot::BackupS3Sk,
+                    LazyInputSlot::BackupPassphrase,
+                    LazyInputSlot::BackupRestorePass,
+                ]);
+            }
             "hotkeys" => {
-                if self.hotkey_exclusions_open {
+                if hotkey_exclusions_open {
                     needed.push(LazyInputSlot::GlobalExcl);
                 }
             }
@@ -1994,18 +2050,10 @@ impl SettingsAppView {
                     LazyInputSlot::WfSampleText,
                 ]);
             }
-            "todo" => {
-                needed.push(LazyInputSlot::TodoQuickAdd);
-            }
-            "capture" => {
-                needed.push(LazyInputSlot::PinGroupName);
-            }
-            "history" => {
-                needed.push(LazyInputSlot::HistorySearch);
-            }
-            "hotcorner" => {
-                needed.push(LazyInputSlot::HotcornerKeystroke);
-            }
+            "todo" => { needed.push(LazyInputSlot::TodoQuickAdd); }
+            "capture" => { needed.push(LazyInputSlot::PinGroupName); }
+            "history" => { needed.push(LazyInputSlot::HistorySearch); }
+            "hotcorner" => { needed.push(LazyInputSlot::HotcornerKeystroke); }
             "text_expander" => {
                 needed.extend_from_slice(&[
                     LazyInputSlot::TeSearch,
@@ -2013,9 +2061,7 @@ impl SettingsAppView {
                     LazyInputSlot::TeLabel,
                 ]);
             }
-            "window_manager" => {
-                needed.push(LazyInputSlot::WorkspaceName);
-            }
+            "window_manager" => { needed.push(LazyInputSlot::WorkspaceName); }
             "keyboard_remapper" => {
                 needed.extend_from_slice(&[
                     LazyInputSlot::RmFromKey,
@@ -2023,26 +2069,36 @@ impl SettingsAppView {
                     LazyInputSlot::RmExcl,
                 ]);
             }
-            "search" => {
-                needed.push(LazyInputSlot::SearchExcl);
-            }
+            "search" => { needed.push(LazyInputSlot::SearchExcl); }
             "dialog_enhancer" => {
                 needed.extend_from_slice(&[
                     LazyInputSlot::DlgFavPath,
                     LazyInputSlot::DlgBlacklist,
                 ]);
             }
-            "remote_boost" => {
-                needed.push(LazyInputSlot::RemoteProc);
-            }
+            "remote_boost" => { needed.push(LazyInputSlot::RemoteProc); }
             _ => {}
         }
-        if matches!(self.active_modal, Some(ActiveModal::Feedback)) {
+        if feedback_modal_open {
             needed.extend_from_slice(&[
                 LazyInputSlot::FeedbackTitle,
                 LazyInputSlot::FeedbackContact,
             ]);
         }
+        needed
+    }
+
+    /// 依据当前激活页与模态窗按需懒创建本页输入实体，并自动回收非当前页的空闲输入实体与订阅
+    fn ensure_inputs_for_active_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_simple = matches!(self.view_mode, SettingsViewMode::Simple);
+        let open_excl = self.ui_flags.get("gen_simple_open_excl").copied().unwrap_or(false);
+        let needed = Self::required_lazy_inputs_for_context(
+            self.active_page.as_str(),
+            is_simple,
+            open_excl,
+            self.hotkey_exclusions_open,
+            matches!(self.active_modal, Some(ActiveModal::Feedback)),
+        );
 
         // 先淘汰不再属于当前页/弹窗的懒输入实体及其事件订阅
         self.lazy_inputs.retain(|slot, _| needed.contains(slot));
@@ -2972,10 +3028,14 @@ impl SettingsAppView {
                 self.fetch_rpc_into("_autostart", "autoStart.get", json!({}), cx);
                 self.fetch_rpc_into("_system_info", "app.getSystemInfo", json!({}), cx);
                 self.fetch_rpc_into("_file_manager", "general.getFileManagerConfig", json!({}), cx);
-                self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
                 self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
                 self.fetch_rpc_into("_privacy_ping", "general.getPrivacyPingPreview", json!({}), cx);
                 self.fetch_rpc_into("_custom_lang_packs", "i18n.listCustomPacks", json!({}), cx);
+            }
+            "backup" => {
+                self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
+                self.fetch_rpc_into("_system_info", "app.getSystemInfo", json!({}), cx);
+                self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
             }
             "plugins" => {
                 self.fetch_rpc_into("_plugins", "plugins.getAll", json!({}), cx);
@@ -3494,10 +3554,21 @@ impl SettingsAppView {
                 "_workflows" => {
                     if let Some(arr) = v.get("items").and_then(Value::as_array) { self.workflows_catalog = arr.clone(); }
                     if let Some(ints) = v.get("detectedInterpreters").and_then(Value::as_array) { self.workflow_script_ui.detected_interpreters = ints.clone(); }
+                    if v.get("superPanelBuiltins").is_some() || v.get("hiddenBuiltinIds").is_some() {
+                        let (builtins, hidden) = pages_system::parse_superpanel_builtins_state(&v);
+                        if !builtins.is_empty() {
+                            self.workflow_script_ui.super_panel_builtins = builtins;
+                        }
+                        self.workflow_script_ui.super_panel_hidden_ids = hidden;
+                    }
                 }
                 "_wf_dry_run" => {
                     self.ui_flags.insert("wf_dry_run_loading".into(), false);
                     self.ui_values.insert("wf_dry_run_result".into(), v);
+                }
+                "_wf_script_dry_run" => {
+                    self.ui_flags.insert("wf_script_dry_run_loading".into(), false);
+                    self.ui_values.insert("wf_script_dry_run_result".into(), v);
                 }
                 "_pin_groups" => {
                     self.pin_group_state = v;
@@ -4091,6 +4162,9 @@ impl SettingsAppView {
             } else if tag == "wf_dry_run" || tag == "_wf_dry_run" {
                 self.ui_flags.insert("wf_dry_run_loading".into(), false);
                 self.ui_values.insert("wf_dry_run_result".into(), val);
+            } else if tag == "wf_script_dry_run" || tag == "_wf_script_dry_run" {
+                self.ui_flags.insert("wf_script_dry_run_loading".into(), false);
+                self.ui_values.insert("wf_script_dry_run_result".into(), val);
             } else if let Some(page_to_refresh) = tag.strip_prefix("_refresh_page:") {
                 self.fetch_domain_for_page(page_to_refresh, cx);
             }
@@ -5984,7 +6058,7 @@ impl SettingsAppView {
                         .items_center()
                         .child(
                             div().flex_1().min_w_0().child(
-                                Input::new(&inp_entity)
+                                t3k_input(&inp_entity, BTN_H_STANDARD)
                                     .cleanable(true)
                                     .when(is_secret, |i| i.mask_toggle()),
                             ),
@@ -6026,7 +6100,7 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w(px(220.0))
-                            .child(Input::new(&inp_entity).cleanable(true)),
+                            .child(t3k_input(&inp_entity, BTN_H_STANDARD).cleanable(true)),
                     )
                     .child(
                         std_button(
@@ -6200,7 +6274,7 @@ impl SettingsAppView {
                         h_dir()
                             .gap(px(4.0))
                             .items_center()
-                            .child(div().w(px(108.0)).child(Input::new(&hex_inp)))
+                            .child(div().w(px(108.0)).child(t3k_input(&hex_inp, BTN_H_COMPACT)))
                             .child(
                                 std_button(
                                     SharedString::from(format!("col-apply-{}", def.id)),
@@ -6545,20 +6619,12 @@ impl SettingsAppView {
                 .gap(px(6.0))
                 .items_center()
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .w_full()
-                        .items_center()
-                        .gap(px(2.0))
-                        .children(visible_pages.into_iter().map(|page| {
+                    v_flex().flex_1().min_h_0().w_full().child(
+                        v_flex().w_full().flex_shrink_0().items_center().gap(px(2.0)).children(visible_pages.into_iter().map(|page| {
                             let pid = page.id.to_string();
                             let active = self.active_page == page.id && self.search_query.trim().is_empty();
-                            let tip_text =
-                                i18n::t_or(page.label_key, page.fallback_zh, page.fallback_en);
-                            div()
-                                .id(SharedString::from(format!("rail-{}", page.id)))
-                                .relative()
-                                .size(px(32.0))
+                            let tip_text = i18n::t_or(page.label_key, page.fallback_zh, page.fallback_en);
+                            div().id(SharedString::from(format!("rail-{}", page.id))).relative().size(px(32.0)).flex_shrink_0()
                                 .rounded(px(R_CONTROL))
                                 .flex()
                                 .items_center()
@@ -6591,8 +6657,9 @@ impl SettingsAppView {
                                             .bg(pal.accent),
                                     )
                                 })
-                                .child(mono_nav_icon(nav_icon_name(page.id), active, pal, 14.5))
-                        }))
+                                        .child(mono_nav_icon(nav_icon_name(page.id), active, pal, 14.5))
+                                })),
+                        )
                         .overflow_y_scrollbar(),
                 )
                 .child(flat_divider(pal))
@@ -6679,8 +6746,8 @@ impl SettingsAppView {
                         .border_color(pal.border_subtle)
                         .child(lucide_svg("search", scale_dim(13.5)).text_color(pal.text_muted))
                         .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.search_input).appearance(false),
+                            div().flex_1().min_w_0().h_full().child(
+                                t3k_input_bare(&self.search_input),
                             ),
                         )
                         .when(!self.search_query.trim().is_empty(), |row| {
@@ -6720,19 +6787,10 @@ impl SettingsAppView {
             )
             // 2. 24 页世界级黄金排版导航列表（支持全语种截断 + 悬停完整标题 Tooltip）
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(10.0))
-                    .pb(px(10.0))
-                    .children(groups.into_iter().enumerate().map(|(g_idx, (grp, title))| {
-                        let items: Vec<_> = visible_pages
-                            .iter()
-                            .copied()
-                            .filter(|p| p.category == grp)
-                            .collect();
-                        v_flex()
-                            .gap(px(2.0))
+                v_flex().flex_1().min_h_0().child(
+                    v_flex().w_full().flex_shrink_0().px(px(10.0)).pb(px(10.0)).children(groups.into_iter().enumerate().map(|(g_idx, (grp, title))| {
+                        let items: Vec<_> = visible_pages.iter().copied().filter(|p| p.category == grp).collect();
+                        v_flex().flex_shrink_0().gap(px(2.0))
                             .when(g_idx > 0, |c| {
                                 c.mt(px(12.0))
                                     .child(
@@ -6764,6 +6822,7 @@ impl SettingsAppView {
                                     .id(SharedString::from(format!("nav-{}", page.id)))
                                     .relative()
                                     .h(spx(34.0))
+                                    .flex_shrink_0()
                                     .px(spx(12.0))
                                     .rounded(spx(8.0))
                                     .items_center()
@@ -6815,7 +6874,8 @@ impl SettingsAppView {
                                             .child(page_title),
                                     )
                             }))
-                    }))
+                            })),
+                    )
                     .overflow_y_scrollbar(),
             )
             // 3. 贴合侧栏底部的单行极简透明工具条
@@ -6924,17 +6984,6 @@ impl SettingsAppView {
             .into_any_element()
     }
 
-    pub(super) fn open_onboarding_modal(&mut self, cx: &mut Context<Self>) {
-        self.toast_text = None;
-        self.onboarding_view_mode = self.view_mode;
-        self.onboarding_theme = self.theme_mode.clone();
-        self.onboarding_accent = normalize_accent_id(&self.accent).to_string();
-        self.onboarding_material = self.surface_material;
-        self.active_modal = Some(ActiveModal::Onboarding { step: 0 });
-        cx.notify();
-    }
-
-
     // ── 页面专属工作台路由分发（全部 24 页 0 空屏） ────────────────────────
     fn render_page_workbench(
         &mut self,
@@ -6949,6 +6998,7 @@ impl SettingsAppView {
             "plugins" => Some(self.render_plugins_page(pal, is_narrow, window, cx).into_any_element()),
             "hotkeys" => Some(self.render_hotkeys_page(pal, is_narrow, window, cx).into_any_element()),
             "workflows" => Some(self.render_workflows_page(pal, is_narrow, window, cx).into_any_element()),
+            "backup" => Some(self.render_backup_page(pal, is_narrow, window, cx).into_any_element()),
             "stats" => Some(self.render_stats_page(pal, is_narrow, window, cx).into_any_element()),
             "performance" => Some(self.render_performance_page(pal, is_narrow, window, cx).into_any_element()),
             "about" => Some(self.render_about_page(pal, is_narrow, window, cx).into_any_element()),

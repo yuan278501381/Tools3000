@@ -469,7 +469,13 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w(px(200.0))
-                            .child(Input::new(self.lazy_input(super::LazyInputSlot::TeSearch)).cleanable(true)),
+                            .child(
+                                crate::ui_primitives::t3k_input(
+                                    self.lazy_input(super::LazyInputSlot::TeSearch),
+                                    BTN_H_STANDARD,
+                                )
+                                .cleanable(true),
+                            ),
                     )
                     .child(
                         std_button(

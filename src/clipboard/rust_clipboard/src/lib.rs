@@ -5,6 +5,7 @@
 pub mod dedup;
 pub mod ffi;
 pub mod model;
+pub mod pin_order;
 pub mod storage;
 pub mod store;
 pub mod trash;

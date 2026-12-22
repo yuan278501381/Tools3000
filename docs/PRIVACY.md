@@ -1,6 +1,6 @@
 # Privacy & Network Transparency Policy
 
-**Effective Date:** December 21, 2026
+**Effective Date:** December 22, 2026
 
 **Tools3000** is an open-source, local-first Windows productivity suite licensed under GPL-3.0. We follow a **radical transparency** standard: every local storage path and every outbound network request is documented verbatim below — and can also be inspected live inside **`Settings -> System -> General -> Privacy & Data Transparency`** — so you can verify our behavior with Wireshark, Fiddler, or directly from source code.
 
@@ -73,18 +73,18 @@ Physically decoupled from Slots 1, 2, and 4 — strips app version, all hardware
 
 ```http
 # Regular monthly steady-state report (72h+ install)
-GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,td,te,use_cap,use_ocr,use_pin,use_sch_ft,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=5
+GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,td,te,use_cap,use_clp,use_ocr,use_pin,use_sch,use_sch_ft,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=6
 
 # Optional same-month catalog-revision delta (only when upgrading to a newer catalog rev after reporting an older catalog earlier this month)
-GET https://api.tools3000.org/v1/mod?f=use_pin,use_sch_ft&ocr=winml_gpu&idx=500k_2m&c=5&cu=1
+GET https://api.tools3000.org/v1/mod?f=use_clp,use_inpaint,use_sch&ocr=winml_gpu&idx=500k_2m&c=6&cu=1
 ```
 
 | Parameter | Meaning | Strict Allowlist |
 | :--- | :--- | :--- |
-| `f` | Sorted, deduplicated shortcodes of currently enabled built-in modules, master-gated Window Manager sub-modules, and boolean monthly-used built-in sub-features (zero counts, zero frequencies, zero paths, zero timestamps, zero content) | Core 15: `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql`, `td` (`c>=3`)<br>Window Manager 8 (`c>=2`, master-gated): `wm_sz` (SnapZones), `wm_ws` (Workspaces), `wm_qs` (Alt+Tab Quick Switch), `wm_top` (Always on Top), `wm_op` (Opacity), `wm_drag` (Alt-Drag), `wm_fb` (Focus Border), `wm_mm` (Multi-Monitor)<br>Sub-Feature Monthly Activity — Wave 1 (`c>=4`, 8 codes, boolean monthly trigger only): `use_cap` (Screenshot & Pin), `use_rec` (Screen Recording), `use_ocr` (OCR), `use_tr` (In-Place & Capture Translate), `use_pq` (Paste Queue), `use_fm_3p` (3rd-Party File Manager Integration), `use_draw` (Screen Drawing & Annotation), `use_wf` (Workflows & Super Panel)<br>Sub-Feature Monthly Activity — Wave 2 (`c>=5`, 9 codes, boolean monthly trigger only): `use_pin` (Desktop Pin (F3)), `use_scroll` (Scrolling & 2D Pan Capture), `use_collage` (Collage Workbench), `use_sch_ft` (Full-Text Content Search), `use_sch_pin` (Search Quick-Launch Pins), `use_hc` (Hot Corners & Edges), `use_tr_win` (Standalone Multi-Engine Translator), `use_cli_mcp` (External CLI & AI MCP Pipe), `use_clp_trash` (Clipboard Trash Restore) |
+| `f` | Sorted, deduplicated shortcodes of currently enabled built-in modules, master-gated Window Manager sub-modules, and boolean monthly-used built-in sub-features (zero counts, zero frequencies, zero paths, zero timestamps, zero content) | Core 15: `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql`, `td` (`c>=3`)<br>Window Manager 8 (`c>=2`, master-gated): `wm_sz` (SnapZones), `wm_ws` (Workspaces), `wm_qs` (Alt+Tab Quick Switch), `wm_top` (Always on Top), `wm_op` (Opacity), `wm_drag` (Alt-Drag), `wm_fb` (Focus Border), `wm_mm` (Multi-Monitor)<br>Sub-Feature Monthly Activity — Wave 1 (`c>=4`, 8 codes, boolean monthly trigger only): `use_cap` (Screenshot & Pin), `use_rec` (Screen Recording), `use_ocr` (OCR), `use_tr` (In-Place & Capture Translate), `use_pq` (Paste Queue), `use_fm_3p` (3rd-Party File Manager Integration), `use_draw` (Screen Drawing & Annotation), `use_wf` (Workflows & Super Panel)<br>Sub-Feature Monthly Activity — Wave 2 (`c>=5`, 9 codes, boolean monthly trigger only): `use_pin` (Desktop Pin (F3)), `use_scroll` (Scrolling & 2D Pan Capture), `use_collage` (Collage Workbench), `use_sch_ft` (Full-Text Content Search), `use_sch_pin` (Search Quick-Launch Pins), `use_hc` (Hot Corners & Edges), `use_tr_win` (Standalone Multi-Engine Translator), `use_cli_mcp` (External CLI & AI MCP Pipe), `use_clp_trash` (Clipboard Trash Restore)<br>Sub-Feature Monthly Activity — Wave 3 (`c>=6`, 19 codes, boolean monthly trigger only): `use_sch` (Omni Search Usage), `use_clp` (Clipboard History Usage), `use_gst` (Mouse Gestures Trigger), `use_dlg` (Dialog Enhancer Jump), `use_te` (Text Expander Trigger), `use_ql` (QuickLook File Preview), `use_pv` (Picasa Viewer Open), `use_td` (To Do List Usage), `use_cl` (Keyboard Remapper Trigger), `use_fl` (File Locksmith Inspect), `use_sp` (Spotlight & Mouse FX Trigger), `use_kc` (Keycast OSD Trigger), `use_rb` (Remote Boost Activation), `use_inpaint` (AI Inpaint Eraser (MI-GAN)), `use_cap_beauty` (Screenshot Beauty Frame), `use_pin_live` (Pin Live Text Selection), `use_ev_ipc` (Everything 1.4 External IPC Bridge), `use_superpanel` (Context Super Panel), `use_backup` (Auto Config Backup) |
 | `ocr` | Last active offline OCR backend (read from local config; never loads ONNX models) | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
 | `idx` | Coarse search index record bucket (read-only header peek on `Tools3000.db`; never starts `Tools3000_Service.exe`) | `off`, `lt500k`, `500k_2m`, `gt2m` |
-| `c` | Built-in module catalog schema revision (so newly added modules/sub-modules/sub-features compute adoption rates strictly over installs whose catalog includes them, with zero cross-version dilution) | Integer `1`..`99` (currently `5`; not an app version) |
+| `c` | Built-in module catalog schema revision (so newly added modules/sub-modules/sub-features compute adoption rates strictly over installs whose catalog includes them, with zero cross-version dilution) | Integer `1`..`99` (currently `6`; not an app version) |
 | `cu` | Optional same-month catalog-revision upgrade delta flag (when set to `1` with `c >= 2`, increments **only** `mod_cat` and newly added `since == c` entries without re-incrementing `mod_sample`, `ocr`, `idx`, or existing core modules) | `1` or `0` (requires `c >= 2` when `1`; omitted on regular monthly reports) |
 
 ### Slot 4: Monthly Steady-State Core Default Preferences & Coarse Region (`GET /v1/pref`, once per UTC month after 72h)
@@ -92,16 +92,18 @@ GET https://api.tools3000.org/v1/mod?f=use_pin,use_sch_ft&ocr=winml_gpu&idx=500k
 Physically decoupled from Slots 1, 2, and 3 — strips app version, OS/CPU/language, all hardware metrics, and module lists — and uses the generic versionless `Tools3000-Insights/1` user agent. Like Slot 3, Slot 4 is **strictly gated by the 72-hour steady-state threshold**, fires **at most once per UTC month**, and is immediately disabled (0 traffic) by the exact same opt-out toggle (`/general/anonymousUpdatePing`):
 
 ```http
-GET https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&sw=0&tm=free&sm=trim&rg=cn
+GET https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&cg=std&sw=0&tm=free&sm=trim&mat=mica&rg=cn
 ```
 
 | Parameter | Meaning | Strict Allowlist |
 | :--- | :--- | :--- |
-| `sh` | Search empty-state home view preference | `files`, `launcher` |
-| `cp` | Default post-selection capture action | `toolbar`, `pin`, `copy` |
+| `sh` | Search empty-state home view preference | `files`, `launcher`, `recent` |
+| `cp` | Default post-selection capture action | `toolbar`, `pin`, `copy`, `ocr`, `translate` |
+| `cg` | Capture smart element detection granularity | `std`, `fine`, `off` |
 | `sw` | Whether system `Win+S` shortcut takeover is enabled | `0`, `1` |
 | `tm` | Translation engine routing mode (never sends API keys, URLs, or text) | `free`, `byok`, `local` |
 | `sm` | Search background service memory policy | `full`, `trim`, `stop` |
+| `mat` | Native window backdrop surface material preference | `mica`, `acrylic`, `solid` |
 | `rg` | Coarse Windows OS region bucket mapped from local Windows regional settings into a Top-20 allowlist plus `other` (**never** inferred from IP geolocation) | `cn`, `us`, `tw`, `hk`, `jp`, `kr`, `de`, `fr`, `gb`, `ru`, `br`, `es`, `it`, `pl`, `tr`, `vn`, `id`, `in`, `ca`, `au`, `other` |
 
 ### Server-Side Decomposition & How to Disable Completely

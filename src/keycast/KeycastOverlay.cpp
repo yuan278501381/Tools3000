@@ -2,6 +2,7 @@
 #include "core/i18n/UiI18n.h"
 #include "KeycastStyle.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinCallbackGuard.h"
@@ -1633,6 +1634,10 @@ void KeycastOverlay::render() {
 
     std::lock_guard<std::mutex> renderLock(m_renderMutex);
     if (!m_hwnd) return;
+    if (!localRows.empty()) {
+        // UI 渲染线程真正将按键胶囊绘制到屏幕时登记当月活跃（零钩子热路径开销）
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_kc");
+    }
 
     if (m_needRecreateResources.exchange(false, std::memory_order_acq_rel)) {
         m_lastAccentColor.clear();

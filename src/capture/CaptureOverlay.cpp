@@ -8,9 +8,11 @@
 #include "capture/MarkupBaseHelper.h"
 #include "capture/CaptureModelessPinHelper.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 #include "core/events/EventBus.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/ScrollCapture.h"
@@ -25,6 +27,7 @@
 #include "core/accessibility/OverlayAnnouncement.h"
 #include "core/accessibility/OverlayUiaProvider.h"
 #include "core/config/ConfigManager.h"
+#include "core/config/MicroGuideState.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
@@ -32,11 +35,9 @@
 
 #include <opencv2/imgproc.hpp>
 #include <dwmapi.h>
-
 #ifndef DWMWA_CLOAKED
 #define DWMWA_CLOAKED 14
 #endif
-
 #include <algorithm>
 #include <chrono>
 #include <format>
@@ -95,11 +96,40 @@ CaptureOverlay& CaptureOverlay::instance() {
 
 void CaptureOverlay::setOverlayInputIsolation(bool active) {
     tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(active);
-    if (m_inputIsolationActive == active) {
-        return;
-    }
+    if (m_inputIsolationActive == active) return;
     m_inputIsolationActive = active;
     tools3000::core::HotkeyManager::instance().setCaptureModalSuspended(active);
+}
+
+void CaptureOverlay::restoreFocusToActiveTextEditor() {
+    if (!m_hwnd || !IsWindow(m_hwnd) || m_state.state.load() == OverlayState::Idle) return;
+    if (m_state.modelessPinEdit) setOverlayInputIsolation(true);
+    SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    (void)claimOverlayForeground(false); SetActiveWindow(m_hwnd); SetFocus(m_hwnd);
+    if (m_state.activeElement && m_state.activeElement->tool == MarkupTool::Text && m_state.activeElement->isEditing) {
+        m_state.activeElement->textLastCaretTick = GetTickCount(); SetTimer(m_hwnd, 1, 16, nullptr); m_input.syncImeState(m_hwnd, true);
+    }
+    m_renderer.invalidate();
+}
+
+void CaptureOverlay::syncCaptureTextEditingBridge(bool active) {
+    auto& hk = tools3000::core::HotkeyManager::instance();
+    if (!active || !m_hwnd || !IsWindow(m_hwnd) || m_state.state.load() == OverlayState::Idle) {
+        hk.setCaptureTextEditingActive(false); hk.clearActiveCaptureTextTarget(m_hwnd); return;
+    }
+    const HWND overlayHwnd = m_hwnd; const auto alive = m_overlayAlive;
+    tools3000::core::HotkeyManager::CaptureTextInsertTarget target{};
+    target.overlayHwnd = overlayHwnd;
+    target.insertText = [this, alive, overlayHwnd](const std::wstring& text) -> bool {
+        if (!alive || !alive->load(std::memory_order_acquire) || overlayHwnd != m_hwnd || !IsWindow(overlayHwnd)) return false;
+        const bool inserted = m_input.insertTextIntoActiveTextEditor(overlayHwnd, text);
+        if (inserted) restoreFocusToActiveTextEditor();
+        return inserted;
+    };
+    target.restoreFocus = [this, alive, overlayHwnd]() {
+        if (alive && alive->load(std::memory_order_acquire) && overlayHwnd == m_hwnd && IsWindow(overlayHwnd)) restoreFocusToActiveTextEditor();
+    };
+    hk.setActiveCaptureTextTarget(std::move(target)); hk.setCaptureTextEditingActive(true);
 }
 
 bool CaptureOverlay::initialize(HINSTANCE hInstance) {
@@ -161,6 +191,7 @@ void CaptureOverlay::shutdown() {
     m_editPinnedInitialRect = {};
     m_editLongImageCallback = nullptr;
     if (wasActive || m_hwnd || m_inputIsolationActive) {
+        syncCaptureTextEditingBridge(false);
         setOverlayInputIsolation(false);
     }
     ReleaseCapture();
@@ -228,6 +259,7 @@ bool CaptureOverlay::createOverlayWindow(
         [this](){ this->realCancel(); },
         [this](CaptureCompletion completion){ this->confirmSelection(std::move(completion)); }
     );
+    m_input.setTextEditingStateChangedCallback([this](bool active) { this->syncCaptureTextEditingBridge(active); });
     // 窗口级默认卸载 IME（零全局输入法污染），仅在点击文字工具编辑时动态恢复
     m_input.syncImeState(m_hwnd, true);
 
@@ -269,50 +301,24 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.isAdjustingSelection = false;
     m_state.hasSelAdjustStart = false;
     m_state.isAdjustingCornerRadius = false;
-    m_state.detectedWindow = {0, 0, 0, 0};
-    m_state.detectedWindowCornerRadius = 0.0f;
-    m_state.detectedWindowHierarchy.clear();
-    m_state.detectedWindowHierarchyDescriptions.clear();
-    m_state.detectedWindowHierarchyIndex = 0;
-    m_state.animDetectedWindowRect = {0, 0, 0, 0};
-    m_state.targetDetectedWindowRect = {0, 0, 0, 0};
-    m_state.animVelocity = {0, 0, 0, 0};
-    m_state.isHierarchyAnimating = false;
-    m_state.hierarchyAnimFastExpansion = false;
-    m_state.hierarchyBadgeFadeOutUntil = 0;
-    m_state.hierarchyBadgeText.clear();
-    m_state.toolbarButtons.clear();
-    m_state.secondaryToolbarButtons.clear();
-    m_state.selectionSideButtons.clear();
-    m_state.submenuButtons.clear();
-    m_state.primaryToolbarRect = {0, 0, 0, 0};
-    m_state.secondaryToolbarRect = {0, 0, 0, 0};
-    m_state.selectionSideRect = {0, 0, 0, 0};
-    m_state.toolbarGripRect = {0, 0, 0, 0};
-    m_state.isToolbarGripHovered = false;
-    m_state.hasCustomToolbarPos = false;
-    m_state.hasLockedToolbarAnchor = false;
-    m_state.isDraggingToolbar = false;
-    m_state.pressedToolbarButton.reset();
-    m_state.isSelectingText = false;
-    m_state.toolbarCustomizer.resetAll();
-    m_state.sizeHudRect = {0, 0, 0, 0};
-    m_state.sizeHudAspectBadgeRect = {0, 0, 0, 0};
-    m_state.lastSizeHudEdge = -1;
-    m_state.isSizeMenuOpen = false;
-    m_state.sizeInlineEdit.reset();
-    m_state.openSubmenu = SubmenuType::None;
-    m_state.stylePopover.type = StylePopoverType::None;
-    m_state.stylePopover.isDraggingSlider = false;
-    m_state.stylePopover.sliderTrackRect = {};
-    m_state.sliderPopup.type = SliderPopupType::None;
-    m_state.sliderPopup.isDragging = false;
-    m_state.dropdownMenu.type = DropdownType::None;
-    m_state.isErasingStroke = false;
-    m_state.eraserStartSnapshot = {};
-    m_state.hasEraserSnapshot = false;
-    m_state.eraserMutated = false;
-    m_state.hasLastEraserPt = false;
+    m_state.detectedWindow = {0, 0, 0, 0}; m_state.detectedWindowCornerRadius = 0.0f;
+    m_state.detectedWindowHierarchy.clear(); m_state.detectedWindowHierarchyDescriptions.clear(); m_state.detectedWindowHierarchyRadii.clear();
+    m_state.detectedWindowCandidates.clear(); m_state.detectedWindowHierarchyIndex = 0;
+    m_state.detectedWindowHierarchyUserLocked = false; m_state.detectedWindowHierarchyLockAnchorScreenPt = {INT_MIN, INT_MIN};
+    m_state.firstRunGuide.reset();
+    m_state.animDetectedWindowRect = {0, 0, 0, 0}; m_state.targetDetectedWindowRect = {0, 0, 0, 0}; m_state.animVelocity = {0, 0, 0, 0};
+    m_state.isHierarchyAnimating = false; m_state.hierarchyAnimFastExpansion = false;
+    m_state.hierarchyBadgeFadeOutUntil = 0; m_state.hierarchyBadgeText.clear();
+    m_state.toolbarButtons.clear(); m_state.secondaryToolbarButtons.clear(); m_state.selectionSideButtons.clear(); m_state.submenuButtons.clear();
+    m_state.primaryToolbarRect = {0, 0, 0, 0}; m_state.secondaryToolbarRect = {0, 0, 0, 0}; m_state.selectionSideRect = {0, 0, 0, 0};
+    m_state.toolbarGripRect = {0, 0, 0, 0}; m_state.isToolbarGripHovered = false; m_state.hasCustomToolbarPos = false;
+    m_state.hasLockedToolbarAnchor = false; m_state.isDraggingToolbar = false; m_state.pressedToolbarButton.reset();
+    m_state.isSelectingText = false; m_state.toolbarCustomizer.resetAll();
+    m_state.sizeHudRect = {0, 0, 0, 0}; m_state.sizeHudAspectBadgeRect = {0, 0, 0, 0}; m_state.lastSizeHudEdge = -1;
+    m_state.isSizeMenuOpen = false; m_state.sizeInlineEdit.reset(); m_state.openSubmenu = SubmenuType::None;
+    m_state.stylePopover.type = StylePopoverType::None; m_state.stylePopover.isDraggingSlider = false; m_state.stylePopover.sliderTrackRect = {};
+    m_state.sliderPopup.type = SliderPopupType::None; m_state.sliderPopup.isDragging = false; m_state.dropdownMenu.type = DropdownType::None;
+    m_state.isErasingStroke = false; m_state.eraserStartSnapshot = {}; m_state.hasEraserSnapshot = false; m_state.eraserMutated = false; m_state.hasLastEraserPt = false;
     m_state.sourceApp.clear();
     m_state.sourceWindowTitle.clear();
     m_state.toolbarLayoutValid = false;
@@ -340,7 +346,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.loupeToastUntil = 0;
     m_state.currentTool = MarkupTool::Rectangle;
     m_state.isMarkupToolActive = false;
-    m_state.historyMode = false;
+    m_state.historyMode = false; m_state.historyRecall.reset();
     m_state.shiftTapCandidate = false;
     m_state.isFadingOut = false;
     m_state.fadeOutStart = 0;
@@ -546,6 +552,10 @@ void CaptureOverlay::startSelection(
     m_editLongImageCallback = nullptr;
     resetTransientOverlayState();
     m_state.collage.enabled = mode == OverlayMode::Screenshot;
+    m_state.firstRunGuide.activeInSession = shouldShowCaptureFirstRunGuide(
+        mode == OverlayMode::Screenshot, isEditingPinned(), m_state.isLongImageMode(),
+        m_state.historyMode, m_state.modelessPinEdit, m_state.options,
+        tools3000::core::MicroGuideState::shouldShow(kCaptureFirstRunGuideTipId));
     m_state.sourceApp = capturedSourceMeta.appName;
     m_state.sourceWindowTitle = capturedSourceMeta.windowTitle;
     CaptureRegionHistory::instance().resetCursor();
@@ -1427,7 +1437,7 @@ bool CaptureOverlay::freezeScreen() {
 }
 
 void CaptureOverlay::releaseFrozenSurface() {
-    m_state.frozenScreen.release();
+    m_state.frozenScreen.release(); m_state.historyRecall.reset();
     ++m_state.selectionOcrRequestSeq;
     m_state.selectionOcrBlocks.clear();
     m_state.selectionOcrCachedRect = {0, 0, 0, 0};
@@ -1980,6 +1990,7 @@ void CaptureOverlay::realCancel() {
         m_state.mode != OverlayMode::RecordRegion) {
         saveUserMarkupPreferences(m_state);
     }
+    syncCaptureTextEditingBridge(false);
     setOverlayInputIsolation(false);
     ShortcutHintOverlay::instance().hide();
     auto editPinnedCb = std::move(m_editPinnedCallback);
@@ -2098,7 +2109,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
             }
             cropped = m_state.markup.getCompositeImage();
         } else {
-            cropped = cropOffsetMarkupBase(activeBase, activeOrigin, targetRect);
+            cropped = cropOffsetMarkupBase(activeBase, activeOrigin, targetRect); capture_history_recall::resolveFullResIfUnedited(m_state, targetRect, cropped);
         }
 
         if (m_editPinnedMarkupCallback) {
@@ -2119,7 +2130,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         const bool bakedDecorations =
             (m_state.beautyShell.enabled || m_state.cornerRadius > 0.5f) && !cropped.empty();
         if (m_state.beautyShell.enabled && !cropped.empty()) {
-            cropped = applyBeautyShell(cropped, m_state.beautyShell);
+            cropped = applyBeautyShell(cropped, m_state.beautyShell); tools3000::core::StatsManager::instance().recordFeatureUsage("use_cap_beauty");
         } else if (m_state.cornerRadius > 0.5f && !cropped.empty()) {
             cropped = applyRoundedCorners(cropped, m_state.cornerRadius);
         }
@@ -2160,7 +2171,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     auto rcb = m_state.recordCallback;
     auto mode = m_state.mode;
 
-    if (!collage && !editPinnedCb && !editPinnedMarkupCb && !editLongCb) {
+    if (!collage && !editPinnedCb && !editPinnedMarkupCb && !editLongCb && !m_state.historyMode) {
         auto& regionHistory = CaptureRegionHistory::instance();
         if (regionHistory.record(RECT{
                 region.x,
@@ -2193,8 +2204,13 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         }
     }
 
+    if (mode == OverlayMode::Screenshot && !editPinnedCb && !editPinnedMarkupCb &&
+        !editLongCb && !m_state.historyMode && !m_state.options.onImageCaptured) {
+        (void)tools3000::core::MicroGuideState::recordUse(kCaptureFirstRunGuideTipId);
+    }
     // 阶段 1 (视觉退场): 立即同步隐藏覆盖层与提示窗，释放光标捕获，
     // 确保录屏首帧不被遮挡，桌面视觉即刻恢复纯净交互。
+    syncCaptureTextEditingBridge(false);
     setOverlayInputIsolation(false);
     ShortcutHintOverlay::instance().hide();
     m_state.state = OverlayState::Idle;
@@ -2429,6 +2445,7 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                 if (self->m_hwnd == hwnd) {
                     self->m_hwnd = nullptr;
                 }
+                self->syncCaptureTextEditingBridge(false);
                 self->setOverlayInputIsolation(false);
                 if (self->m_state.state.load() != OverlayState::Idle) {
                     self->m_state.state = OverlayState::Idle;

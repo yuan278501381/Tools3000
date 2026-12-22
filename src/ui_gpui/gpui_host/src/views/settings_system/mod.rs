@@ -4,6 +4,7 @@
 // 职责切分：
 //   - general.rs     : 常规设置（主题/强调色/文件管理器/语言包/引擎/隐私/全局排除）
 //   - backup.rs      : 云备份与导入导出（本地目录 / WebDAV / S3 / 加密与恢复）
+//   - backup_page.rs : 独立「备份与同步」一级页面工作台 (backup)
 //   - plugins.rs     : 模块管理工作台（内置域 + 外部扩展 + 权限抽屉 + QuickLook）
 //   - hotkeys.rs     : 快捷键中心与功能内上下文快捷键
 //   - workflows.rs   : 动作流与超级面板（预设/自定义编辑器/Dry-Run 预览）
@@ -58,7 +59,9 @@ pub(in self) use crate::window_shell::current_working_set_mb;
 
 mod about;
 mod backup;
+mod backup_page;
 mod backup_sync;
+mod drop_bridge;
 mod general;
 mod hotkeys;
 mod performance;
@@ -66,7 +69,9 @@ mod plugins;
 mod workflows;
 mod workflows_picker;
 mod workflows_script;
+mod workflows_superpanel;
 pub(in crate::views::settings_view) use workflows_script::WorkflowScriptUiState;
+pub(in crate::views::settings_view) use workflows_superpanel::parse_superpanel_builtins_state;
 
 pub(in crate::views::settings_view) use hotkeys::{
     is_bare_single_key_hotkey, sided_space_hotkey_suggestion,

@@ -6,6 +6,7 @@
 
 #include "search/EverythingIpcBridge.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 
 #include <algorithm>
@@ -1064,6 +1065,7 @@ LRESULT EverythingIpcBridge::handleCopyData(HWND hwnd, const COPYDATASTRUCT* cds
         handler = m_queryHandler;
     }
     if (!handler) return FALSE;
+    tools3000::core::StatsManager::instance().recordFeatureUsage("use_ev_ipc");
 
     EverythingIpcQueryReply reply = handler(query);
     sortResultItems(reply.items, query.sortType);

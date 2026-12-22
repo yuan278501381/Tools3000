@@ -544,7 +544,10 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&inp_entity).cleanable(true)),
+                            .child(
+                                crate::ui_primitives::t3k_input(&inp_entity, BTN_H_STANDARD)
+                                    .cleanable(true),
+                            ),
                     )
                     .child(
                         std_button(

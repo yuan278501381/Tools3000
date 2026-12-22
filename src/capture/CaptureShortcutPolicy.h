@@ -382,6 +382,7 @@ enum class CaptureEscapeStep {
     ClosePopups,        // 收起展开的下拉菜单 / 滑块 / 子菜单
     ExitTextEdit,       // 结束文本原地编辑（保留已输入内容）
     ExitMarkupEditing,  // 已有标注时：一步取消图元选中并退出标注工具（保住已画标注）
+    ExitHistoryMode,    // 历史回溯活画布态：退出历史回溯并还原实时冻结桌面
     CancelOverlay,      // 直接退出截图 / 录屏选区叠加层
 };
 
@@ -396,6 +397,7 @@ struct CaptureEscapeContext {
     bool isMarkupToolActive = false;
     bool dragging = false;
     bool isLongImageMode = false;
+    bool historyMode = false;
 };
 
 /// 键盘路由输入快照（纯值结构，零 Win32 句柄耦合，支持 100% 离线确定性单元测试）
@@ -558,22 +560,19 @@ public:
             return out;
         }
 
-        // 2. 历史截图回放模式（'/' 切换，',' / '.' 翻页，Esc 退出）
-        if (!alt && !ctrl && !win && vk == VK_OEM_2) {
-            out.action = CaptureShortcutAction::ToggleHistoryMode;
-            return out;
-        }
-        if (!alt && !ctrl && !win && (vk == VK_OEM_COMMA || vk == VK_OEM_PERIOD)) {
-            out.action = (vk == VK_OEM_COMMA)
-                ? CaptureShortcutAction::StepHistoryPrev
-                : CaptureShortcutAction::StepHistoryNext;
-            return out;
-        }
-        if (ctx.historyMode) {
-            out.action = (vk == VK_ESCAPE)
-                ? CaptureShortcutAction::ExitHistoryMode
-                : CaptureShortcutAction::ConsumeInHistoryMode;
-            return out;
+        // 2. 历史截图活画布穿梭（'/' 切换，',' 上一张，'.' 下一张；切入后 100% 放行标注/复制/贴图/保存/OCR/翻译全部快捷键）
+        if (isScreenshotMode && !ctx.isLongImageMode && !ctx.isMarking && !ctx.isManipulating &&
+            !alt && !ctrl && !win && !shift) {
+            if (vk == VK_OEM_2) {
+                out.action = CaptureShortcutAction::ToggleHistoryMode;
+                return out;
+            }
+            if (vk == VK_OEM_COMMA || vk == VK_OEM_PERIOD) {
+                out.action = (vk == VK_OEM_COMMA)
+                    ? CaptureShortcutAction::StepHistoryPrev
+                    : CaptureShortcutAction::StepHistoryNext;
+                return out;
+            }
         }
 
         // 3. Esc 分级退出（全阶段通用，永不被自定义快捷键劫持）
@@ -927,6 +926,9 @@ public:
         }
         if (ctx.hasAnyMarkup && (ctx.hasActiveElement || ctx.isMarkupToolActive)) {
             return CaptureEscapeStep::ExitMarkupEditing;
+        }
+        if (ctx.historyMode) {
+            return CaptureEscapeStep::ExitHistoryMode;
         }
         return CaptureEscapeStep::CancelOverlay;
     }

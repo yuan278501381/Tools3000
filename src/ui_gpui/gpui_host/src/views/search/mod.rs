@@ -274,6 +274,7 @@ enum AsyncUiUpdate {
         ok: bool,
         not_found: bool,
     },
+    MicroGuidesLoaded(crate::views::micro_guide::MicroGuideStore),
 }
 
 #[derive(Debug, Clone)]
@@ -446,6 +447,11 @@ pub struct SearchAppView {
     icon_cache: HashMap<String, Option<Arc<Image>>>,
     icon_cache_lru: VecDeque<String>,
     icon_in_flight: HashSet<String>,
+
+    // 上下文微引导状态（与 C++ MicroGuideState.h 共享 /onboarding/microGuides）
+    micro_guides: crate::views::micro_guide::MicroGuideStore,
+    search_home_guide_visible: bool,
+    search_home_guide_counted: bool,
 
     // 异步回包队列
     async_queue: Arc<Mutex<VecDeque<AsyncUiUpdate>>>,
@@ -1106,6 +1112,9 @@ impl SearchAppView {
             icon_cache: HashMap::new(),
             icon_cache_lru: VecDeque::new(),
             icon_in_flight: HashSet::new(),
+            micro_guides: crate::views::micro_guide::MicroGuideStore::default(),
+            search_home_guide_visible: !is_ipc_connected(),
+            search_home_guide_counted: false,
             async_queue,
             pump_active: false,
             query_input,
@@ -1140,6 +1149,7 @@ impl SearchAppView {
         view.fetch_search_history(cx);
         view.fetch_db_stats(cx);
         view.fetch_system_drives(cx);
+        view.fetch_micro_guides(cx);
         view.start_live_watch_loop(cx);
         // Issue #318：联机冷启且当前为空输入无目录作用域时，等待首次 search.getSettings 回包后再决定
         // 展示「快捷启动页」还是「全部文件」，彻底杜绝本地默认值 empty_query_show_all=true 抢跑拉全盘列表！
@@ -1250,6 +1260,8 @@ impl SearchAppView {
         self.fetch_pinned_state(cx);
         self.fetch_db_stats(cx);
         self.fetch_search_history(cx);
+        self.search_home_guide_counted = false;
+        self.fetch_micro_guides(cx);
 
         let mut had_non_empty_initial_query = false;
         if let Some(q) = initial_query {

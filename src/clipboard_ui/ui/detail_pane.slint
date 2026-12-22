@@ -80,11 +80,28 @@ export component ClipDetailPane inherits Rectangle {
     callback open-file-folder(string);
     callback copy-all-file-paths();
     callback edit-note-clicked();
+    callback hover-tooltip(string, length, length);
 
     background: ThemeTokens.bg-surface;
     property <bool> compact-height: root.height < round(310.0 * ThemeTokens.ui-scale) * 1px;
+    property <length> pane-pad: round((root.compact-height ? 9.0 : 14.0) * ThemeTokens.ui-scale) * 1px;
+    property <length> inner-w: max(120px, root.width - self.pane-pad * 2);
+    // 归一化至 ui-scale=1.0 的等效净可用宽度（所有底部动作行断点随 ui-scale 等比联动，杜绝中窄栏/高缩放 "..." 截断）
+    property <float> norm-inner-w: (self.inner-w / 1px) / max(0.85, ThemeTokens.ui-scale);
+    property <bool> ultra-narrow-actions: self.norm-inner-w < 205.0;
+    property <bool> compact-action-pad: self.norm-inner-w < 360.0;
+    property <bool> merge-four-text-actions: (root.kind == "text" || root.kind == "color")
+        && root.split-line-count < 2
+        && root.batch-selected-count == 0
+        && self.norm-inner-w >= 480.0;
+    property <bool> wrap-primary-row: !self.ultra-narrow-actions && self.norm-inner-w < 290.0;
+    property <bool> single-row-image-actions: !self.ultra-narrow-actions && self.norm-inner-w >= 400.0;
+    property <string> effective-pin-screen-label: self.norm-inner-w < 260.0
+        ? I18nStrings.action-pin-image
+        : root.pin-image-btn-label;
     property <length> action-btn-height: root.compact-height ? ThemeTokens.action-btn-compact-height : ThemeTokens.action-btn-height;
     property <length> action-row-gap: round((root.compact-height ? 5.0 : 7.0) * ThemeTokens.ui-scale) * 1px;
+    property <length> action-btn-gap: round((self.compact-action-pad ? 5.0 : 7.0) * ThemeTokens.ui-scale) * 1px;
 
     if !root.has-selection : Text {
         width: 100%;
@@ -98,7 +115,7 @@ export component ClipDetailPane inherits Rectangle {
     }
 
     if root.has-selection : VerticalLayout {
-        padding: round((root.compact-height ? 9.0 : 14.0) * ThemeTokens.ui-scale) * 1px;
+        padding: root.pane-pad;
         spacing: round((root.compact-height ? 7.0 : 12.0) * ThemeTokens.ui-scale) * 1px;
 
         // ── 1. 详情顶栏：来源应用胶囊 + 富文本徽标 + 单条归组选择胶囊 ──
@@ -316,12 +333,20 @@ export component ClipDetailPane inherits Rectangle {
                         btn-height: ThemeTokens.action-btn-compact-height;
                         label: I18nStrings.open-viewer-btn;
                         icon-source: LucideIcons.external-link;
+                        icon-only: root.ultra-narrow-actions;
+                        compact-pad: root.compact-action-pad;
+                        tooltip-text: root.ultra-narrow-actions ? I18nStrings.open-viewer-btn : "";
+                        hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                         clicked => { root.open-viewer-clicked(); }
                     }
                     ActionButton {
                         btn-height: ThemeTokens.action-btn-compact-height;
                         label: I18nStrings.save-image-as-btn;
                         icon-source: LucideIcons.download;
+                        icon-only: root.ultra-narrow-actions;
+                        compact-pad: root.compact-action-pad;
+                        tooltip-text: root.ultra-narrow-actions ? I18nStrings.save-image-as-btn : "";
+                        hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                         clicked => { root.save-image-as-clicked(); }
                     }
                 }
@@ -539,15 +564,16 @@ export component ClipDetailPane inherits Rectangle {
             }
         }
 
-        // ── 3. 动作按钮矩阵（回收站模式仅展示「还原」与「彻底删除」，常规态完整全功能矩阵） ──
-        if root.trash-mode : HorizontalLayout {
-            spacing: 8px;
+        // ── 3. 动作按钮矩阵（回收站模式仅展示「还原」与「彻底删除」，常规态按缩放归一化宽度自适应折行/纯图标零截断） ──
+        if root.trash-mode && root.norm-inner-w >= 250.0 : HorizontalLayout {
+            spacing: root.action-btn-gap;
             alignment: start;
             ActionButton {
                 btn-height: root.action-btn-height;
                 label: I18nStrings.trash-restore-btn;
                 icon-source: LucideIcons.rotate-ccw;
                 primary: true;
+                compact-pad: root.compact-action-pad;
                 clicked => { root.restore-clicked(); }
             }
             ActionButton {
@@ -555,12 +581,66 @@ export component ClipDetailPane inherits Rectangle {
                 label: I18nStrings.trash-purge-btn;
                 icon-source: LucideIcons.trash;
                 danger: true;
+                compact-pad: root.compact-action-pad;
+                clicked => { root.purge-clicked(); }
+            }
+        }
+
+        if root.trash-mode && root.norm-inner-w < 250.0 && !root.ultra-narrow-actions : VerticalLayout {
+            spacing: root.action-row-gap;
+            HorizontalLayout {
+                alignment: start;
+                ActionButton {
+                    btn-height: root.action-btn-height;
+                    label: I18nStrings.trash-restore-btn;
+                    icon-source: LucideIcons.rotate-ccw;
+                    primary: true;
+                    compact-pad: true;
+                    clicked => { root.restore-clicked(); }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                ActionButton {
+                    btn-height: root.action-btn-height;
+                    label: I18nStrings.trash-purge-btn;
+                    icon-source: LucideIcons.trash;
+                    danger: true;
+                    compact-pad: true;
+                    clicked => { root.purge-clicked(); }
+                }
+            }
+        }
+
+        if root.trash-mode && root.ultra-narrow-actions : HorizontalLayout {
+            spacing: root.action-btn-gap;
+            alignment: start;
+            ActionButton {
+                btn-height: root.action-btn-height;
+                label: I18nStrings.trash-restore-btn;
+                icon-source: LucideIcons.rotate-ccw;
+                primary: true;
+                icon-only: true;
+                tooltip-text: I18nStrings.trash-restore-btn;
+                tooltip-above: true;
+                hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
+                clicked => { root.restore-clicked(); }
+            }
+            ActionButton {
+                btn-height: root.action-btn-height;
+                label: I18nStrings.trash-purge-btn;
+                icon-source: LucideIcons.trash;
+                danger: true;
+                icon-only: true;
+                tooltip-text: I18nStrings.trash-purge-btn;
+                tooltip-above: true;
+                hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                 clicked => { root.purge-clicked(); }
             }
         }
 
         if !root.trash-mode && root.is-editing : HorizontalLayout {
-            spacing: 8px;
+            spacing: root.action-btn-gap;
             alignment: start;
             ActionButton {
                 btn-height: root.action-btn-height;
@@ -568,12 +648,22 @@ export component ClipDetailPane inherits Rectangle {
                 icon-source: LucideIcons.check;
                 primary: true;
                 disabled: root.edit-draft == "";
+                compact-pad: root.compact-action-pad;
+                icon-only: root.ultra-narrow-actions;
+                tooltip-text: root.ultra-narrow-actions ? I18nStrings.action-save-edit : "";
+                tooltip-above: true;
+                hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                 clicked => { root.save-edit-clicked(root.edit-draft); }
             }
             ActionButton {
                 btn-height: root.action-btn-height;
                 label: I18nStrings.action-cancel-edit;
                 icon-source: LucideIcons.close;
+                compact-pad: root.compact-action-pad;
+                icon-only: root.norm-inner-w < 260.0;
+                tooltip-text: root.norm-inner-w < 260.0 ? I18nStrings.action-cancel-edit : "";
+                tooltip-above: true;
+                hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                 clicked => { root.cancel-edit-clicked(); }
             }
         }
@@ -581,9 +671,9 @@ export component ClipDetailPane inherits Rectangle {
         if !root.trash-mode && !root.is-editing : VerticalLayout {
             spacing: root.action-row-gap;
 
-            // Row 1: 粘贴 / (富文本时拆两行防 760px 或长语种水平溢出) / 仅复制 / + 加入队列
-            if !root.has-rich-text : HorizontalLayout {
-                spacing: 7px;
+            // Row 1A: 常规主动作（宽/中栏单行 3 键，超窄栏保留主「粘贴」文案 + 次动作纯图标+悬浮提示）
+            if !root.has-rich-text && !root.wrap-primary-row : HorizontalLayout {
+                spacing: root.action-btn-gap;
                 alignment: start;
 
                 ActionButton {
@@ -591,186 +681,354 @@ export component ClipDetailPane inherits Rectangle {
                     label: I18nStrings.action-paste;
                     icon-source: LucideIcons.corner-down-left;
                     primary: true;
+                    compact-pad: root.compact-action-pad;
                     clicked => { root.paste-clicked(false); }
                 }
                 ActionButton {
                     btn-height: root.action-btn-height;
                     label: I18nStrings.action-copy-only;
                     icon-source: LucideIcons.copy;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? I18nStrings.action-copy-only : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.copy-only-clicked(); }
                 }
                 ActionButton {
                     btn-height: root.action-btn-height;
-                    label: "+ " + I18nStrings.action-add-to-queue;
+                    label: I18nStrings.action-add-to-queue;
+                    icon-source: LucideIcons.plus;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? I18nStrings.action-add-to-queue : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.add-to-queue-clicked(); }
                 }
             }
 
-            if root.has-rich-text : VerticalLayout {
+            // Row 1B: 窄栏自动 2+1 折行（保证每个主按钮全称清晰零 "..."）
+            if !root.has-rich-text && root.wrap-primary-row : VerticalLayout {
                 spacing: root.action-row-gap;
                 HorizontalLayout {
-                    spacing: 7px;
+                    spacing: root.action-btn-gap;
                     alignment: start;
                     ActionButton {
                         btn-height: root.action-btn-height;
                         label: I18nStrings.action-paste;
                         icon-source: LucideIcons.corner-down-left;
                         primary: true;
+                        compact-pad: true;
+                        clicked => { root.paste-clicked(false); }
+                    }
+                    ActionButton {
+                        btn-height: root.action-btn-height;
+                        label: I18nStrings.action-copy-only;
+                        icon-source: LucideIcons.copy;
+                        compact-pad: true;
+                        clicked => { root.copy-only-clicked(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: root.action-btn-gap;
+                    alignment: start;
+                    ActionButton {
+                        btn-height: root.action-btn-height;
+                        label: I18nStrings.action-add-to-queue;
+                        icon-source: LucideIcons.plus;
+                        compact-pad: true;
+                        clicked => { root.add-to-queue-clicked(); }
+                    }
+                }
+            }
+
+            // Row 1C: 富文本主动作（常规 2+2 双行，超窄栏收束为「粘贴 + 3 纯图标」单行防裁切）
+            if root.has-rich-text && !root.ultra-narrow-actions : VerticalLayout {
+                spacing: root.action-row-gap;
+                HorizontalLayout {
+                    spacing: root.action-btn-gap;
+                    alignment: start;
+                    ActionButton {
+                        btn-height: root.action-btn-height;
+                        label: I18nStrings.action-paste;
+                        icon-source: LucideIcons.corner-down-left;
+                        primary: true;
+                        compact-pad: root.compact-action-pad;
                         clicked => { root.paste-clicked(false); }
                     }
                     ActionButton {
                         btn-height: root.action-btn-height;
                         label: I18nStrings.action-paste-plain;
                         icon-source: LucideIcons.file-text;
+                        compact-pad: root.compact-action-pad;
                         clicked => { root.paste-clicked(true); }
                     }
                 }
                 HorizontalLayout {
-                    spacing: 7px;
+                    spacing: root.action-btn-gap;
                     alignment: start;
                     ActionButton {
                         btn-height: root.action-btn-height;
                         label: I18nStrings.action-copy-only;
                         icon-source: LucideIcons.copy;
+                        compact-pad: root.compact-action-pad;
                         clicked => { root.copy-only-clicked(); }
                     }
                     ActionButton {
                         btn-height: root.action-btn-height;
-                        label: "+ " + I18nStrings.action-add-to-queue;
+                        label: I18nStrings.action-add-to-queue;
+                        icon-source: LucideIcons.plus;
+                        compact-pad: root.compact-action-pad;
                         clicked => { root.add-to-queue-clicked(); }
                     }
                 }
             }
 
-            // Row 2A: 图片专属动作（宽屏单行 3 键，窄栏自动折行防溢出）
-            if root.kind == "image" && root.width >= 320px : HorizontalLayout {
-                spacing: 7px;
+            if root.has-rich-text && root.ultra-narrow-actions : HorizontalLayout {
+                spacing: root.action-btn-gap;
+                alignment: start;
+                ActionButton {
+                    btn-height: root.action-btn-height;
+                    label: I18nStrings.action-paste;
+                    icon-source: LucideIcons.corner-down-left;
+                    primary: true;
+                    compact-pad: true;
+                    clicked => { root.paste-clicked(false); }
+                }
+                ActionButton {
+                    btn-height: root.action-btn-height;
+                    label: I18nStrings.action-paste-plain;
+                    icon-source: LucideIcons.file-text;
+                    icon-only: true;
+                    tooltip-text: I18nStrings.action-paste-plain;
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
+                    clicked => { root.paste-clicked(true); }
+                }
+                ActionButton {
+                    btn-height: root.action-btn-height;
+                    label: I18nStrings.action-copy-only;
+                    icon-source: LucideIcons.copy;
+                    icon-only: true;
+                    tooltip-text: I18nStrings.action-copy-only;
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
+                    clicked => { root.copy-only-clicked(); }
+                }
+                ActionButton {
+                    btn-height: root.action-btn-height;
+                    label: I18nStrings.action-add-to-queue;
+                    icon-source: LucideIcons.plus;
+                    icon-only: true;
+                    tooltip-text: I18nStrings.action-add-to-queue;
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
+                    clicked => { root.add-to-queue-clicked(); }
+                }
+            }
+
+            // Row 2A: 图片专属动作（宽栏单行 3 键，中窄栏 2+1 折行，超窄栏 3 枚矢量纯图标）
+            if root.kind == "image" && (root.single-row-image-actions || root.ultra-narrow-actions) : HorizontalLayout {
+                spacing: root.action-btn-gap;
                 alignment: start;
 
                 ActionButton {
                     btn-height: root.action-btn-height;
-                    label: root.pin-image-btn-label;
+                    label: root.effective-pin-screen-label;
                     icon-source: LucideIcons.sticky-note;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? root.pin-image-btn-label : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.pin-image-clicked(false, false); }
                 }
                 ActionButton {
                     btn-height: root.action-btn-height;
                     label: I18nStrings.action-ocr-image;
                     icon-source: LucideIcons.scan-text;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? I18nStrings.action-ocr-image : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.pin-image-clicked(true, false); }
                 }
                 ActionButton {
                     btn-height: root.action-btn-height;
                     label: I18nStrings.action-translate-image;
                     icon-source: LucideIcons.languages;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? I18nStrings.action-translate-image : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.pin-image-clicked(false, true); }
                 }
             }
 
-            if root.kind == "image" && root.width < 320px : VerticalLayout {
+            if root.kind == "image" && !root.single-row-image-actions && !root.ultra-narrow-actions : VerticalLayout {
                 spacing: root.action-row-gap;
                 HorizontalLayout {
-                    spacing: 7px;
+                    spacing: root.action-btn-gap;
                     alignment: start;
                     ActionButton {
                         btn-height: root.action-btn-height;
-                        label: root.pin-image-btn-label;
+                        label: root.effective-pin-screen-label;
                         icon-source: LucideIcons.sticky-note;
+                        compact-pad: root.compact-action-pad;
+                        tooltip-text: root.norm-inner-w < 260.0 ? root.pin-image-btn-label : "";
+                        tooltip-above: true;
+                        hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                         clicked => { root.pin-image-clicked(false, false); }
                     }
                     ActionButton {
                         btn-height: root.action-btn-height;
                         label: I18nStrings.action-ocr-image;
                         icon-source: LucideIcons.scan-text;
+                        compact-pad: root.compact-action-pad;
                         clicked => { root.pin-image-clicked(true, false); }
                     }
                 }
                 HorizontalLayout {
-                    spacing: 7px;
+                    spacing: root.action-btn-gap;
                     alignment: start;
                     ActionButton {
                         btn-height: root.action-btn-height;
                         label: I18nStrings.action-translate-image;
                         icon-source: LucideIcons.languages;
+                        compact-pad: root.compact-action-pad;
                         clicked => { root.pin-image-clicked(false, true); }
                     }
                 }
             }
 
-            // Row 2B: 文本/色值专属动作（支持桌面贴图、拆行入队与编辑；窄栏自动双行零截断）
-            if (root.kind == "text" || root.kind == "color") && (root.split-line-count >= 2 || root.width < 340px) : VerticalLayout {
+            // Row 2B: 文本/色值专属动作（中窄栏固定 2+2 分组，绝不把 4 键硬塞同一行导致 "贴图 ... / 取消..." 截断）
+            if (root.kind == "text" || root.kind == "color") && !root.merge-four-text-actions && !root.ultra-narrow-actions : VerticalLayout {
                 spacing: root.action-row-gap;
                 HorizontalLayout {
-                    spacing: 7px;
+                    spacing: root.action-btn-gap;
                     alignment: start;
 
                     ActionButton {
                         btn-height: root.action-btn-height;
-                        label: root.pin-image-btn-label;
+                        label: root.effective-pin-screen-label;
                         icon-source: LucideIcons.sticky-note;
+                        compact-pad: root.compact-action-pad;
+                        tooltip-text: root.norm-inner-w < 260.0 ? root.pin-image-btn-label : "";
+                        tooltip-above: true;
+                        hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                         clicked => { root.pin-image-clicked(false, false); }
                     }
                     ActionButton {
                         btn-height: root.action-btn-height;
                         label: I18nStrings.action-edit;
                         icon-source: LucideIcons.pencil;
+                        compact-pad: root.compact-action-pad;
                         clicked => { root.start-edit-clicked(); }
                     }
                 }
                 if root.split-line-count >= 2 : HorizontalLayout {
-                    spacing: 7px;
+                    spacing: root.action-btn-gap;
                     alignment: start;
 
                     ActionButton {
                         btn-height: root.action-btn-height;
                         label: root.split-lines-label;
                         icon-source: LucideIcons.split;
+                        compact-pad: root.compact-action-pad;
                         clicked => { root.split-lines-queue-clicked(); }
                     }
                 }
             }
 
+            // 超窄栏多行文本单独保留「拆行入队」图标按钮，避免挤占下方 4 键图标条
+            if (root.kind == "text" || root.kind == "color") && root.ultra-narrow-actions && root.split-line-count >= 2 : HorizontalLayout {
+                spacing: root.action-btn-gap;
+                alignment: start;
+                ActionButton {
+                    btn-height: root.action-btn-height;
+                    label: root.split-lines-label;
+                    icon-source: LucideIcons.split;
+                    icon-only: true;
+                    tooltip-text: root.split-lines-label;
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
+                    clicked => { root.split-lines-queue-clicked(); }
+                }
+            }
+
             // Row 2C: 文件专属动作（打开目录 / 复制路径）
             if root.kind == "files" : HorizontalLayout {
-                spacing: 7px;
+                spacing: root.action-btn-gap;
                 alignment: start;
 
                 ActionButton {
                     btn-height: root.action-btn-height;
                     label: I18nStrings.open-folder-btn;
                     icon-source: LucideIcons.folder-open;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? I18nStrings.open-folder-btn : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.open-file-folder(""); }
                 }
                 ActionButton {
                     btn-height: root.action-btn-height;
                     label: I18nStrings.copy-paths-btn;
                     icon-source: LucideIcons.copy;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? I18nStrings.copy-paths-btn : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.copy-all-file-paths(); }
                 }
             }
 
-            // Row 3: (宽屏无拆行文本时顺带收纳 [贴图] [编辑] 保持整洁两行) / 置顶 / 删除(+批量删除路由)
+            // Row 3: (仅超宽屏 >=480px 或超窄纯图标模式合入 [贴图] [编辑]) / 置顶(取消置顶) / 删除(+批量删除路由)
             HorizontalLayout {
-                spacing: 7px;
+                spacing: root.action-btn-gap;
                 alignment: start;
 
-                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 && root.width >= 340px : ActionButton {
+                if (root.kind == "text" || root.kind == "color") && (root.merge-four-text-actions || root.ultra-narrow-actions) : ActionButton {
                     btn-height: root.action-btn-height;
                     label: root.pin-image-btn-label;
                     icon-source: LucideIcons.sticky-note;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? root.pin-image-btn-label : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.pin-image-clicked(false, false); }
                 }
-                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 && root.width >= 340px : ActionButton {
+                if (root.kind == "text" || root.kind == "color") && (root.merge-four-text-actions || root.ultra-narrow-actions) : ActionButton {
                     btn-height: root.action-btn-height;
                     label: I18nStrings.action-edit;
                     icon-source: LucideIcons.pencil;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions ? I18nStrings.action-edit : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.start-edit-clicked(); }
                 }
                 ActionButton {
+                    property <bool> pin-icon-fallback: root.ultra-narrow-actions
+                        || (root.batch-selected-count > 0 && root.norm-inner-w < 270.0);
                     btn-height: root.action-btn-height;
                     label: root.pinned ? I18nStrings.action-unpin : I18nStrings.action-pin;
                     icon-source: root.pinned ? LucideIcons.pin-off : LucideIcons.pin;
                     active: root.pinned;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: self.pin-icon-fallback;
+                    tooltip-text: self.pin-icon-fallback
+                        ? (root.pinned ? I18nStrings.action-unpin : I18nStrings.action-pin)
+                        : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.toggle-pin-clicked(); }
                 }
                 ActionButton {
@@ -778,6 +1036,13 @@ export component ClipDetailPane inherits Rectangle {
                     label: root.batch-selected-count > 0 ? root.batch-delete-label : I18nStrings.action-delete;
                     icon-source: LucideIcons.trash;
                     danger: root.batch-selected-count > 0;
+                    compact-pad: root.compact-action-pad;
+                    icon-only: root.ultra-narrow-actions;
+                    tooltip-text: root.ultra-narrow-actions
+                        ? (root.batch-selected-count > 0 ? root.batch-delete-label : I18nStrings.action-delete)
+                        : "";
+                    tooltip-above: true;
+                    hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
                     clicked => { root.delete-clicked(); }
                 }
             }

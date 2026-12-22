@@ -12,6 +12,7 @@
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 
 #include <bcrypt.h>
@@ -1239,7 +1240,8 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
         }
     }
 
-    // 5. 递增规则命中计数并持久化通知前端
+    // 5. 递增规则命中计数并持久化通知前端（位于后台异步工作线程，绝不在键盘钩子内执行）
+    tools3000::core::StatsManager::instance().recordFeatureUsage("use_te");
     recordRuleHitAndNotify(job.ruleId);
 }
 

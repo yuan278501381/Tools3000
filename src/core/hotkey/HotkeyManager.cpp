@@ -1161,31 +1161,20 @@ bool HotkeyManager::isRemoteSuspended() const {
 
 bool HotkeyManager::shouldSuspendForCaptureModalLocked(const HotkeyEntry& entry) const noexcept {
     return m_captureModalSuspended.load(std::memory_order_relaxed) &&
-           shouldSuspendHotkeyDuringCaptureModal(entry.scope);
+           shouldSuspendHotkeyDuringCaptureModal(
+               entry.scope, entry.name, m_captureTextEditingActive.load(std::memory_order_relaxed));
 }
 
-void HotkeyManager::setCaptureModalSuspended(bool suspended) {
-    const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
-    if (isForeignHotkeyThread(ownerThreadId)) {
-        dispatchToHotkeyThread(ownerThreadId, "setCaptureModalSuspended",
-                               [this, suspended]() { setCaptureModalSuspended(suspended); });
-        return;
-    }
-
-    std::lock_guard lock(m_mutex);
-    const bool wasSuspended = m_captureModalSuspended.exchange(suspended, std::memory_order_acq_rel);
-    if (wasSuspended == suspended) {
-        return;
-    }
-
-    if (suspended) {
-        for (auto& [name, entry] : m_hotkeys) {
-            if (!entry.featureEnabled || !entry.armed || entry.def.isEmpty()) {
-                continue;
-            }
-            if (!shouldSuspendHotkeyDuringCaptureModal(entry.scope)) {
-                continue;
-            }
+void HotkeyManager::syncCaptureModalSuspensionLocked() {
+    const bool isPausedNow = m_paused.load(std::memory_order_relaxed);
+    const bool remoteNow = m_remoteSuspended.load(std::memory_order_relaxed);
+    for (auto& [name, entry] : m_hotkeys) {
+        if (!entry.featureEnabled || !entry.armed || entry.def.isEmpty()) {
+            entry.suspendedByCaptureModal = false;
+            continue;
+        }
+        const bool wantSuspend = shouldSuspendForCaptureModalLocked(entry);
+        if (wantSuspend) {
             if (entry.registered) {
                 if (entry.useHook) {
                     KeyboardHook::instance().unregisterHookHotkey(entry.id);
@@ -1197,19 +1186,8 @@ void HotkeyManager::setCaptureModalSuspended(bool suspended) {
                 entry.useHook = false;
             }
             entry.suspendedByCaptureModal = true;
-        }
-        LOG_DEBUG("[CaptureModal] Non-recording global hotkeys suspended during capture overlay");
-    } else {
-        const bool isPausedNow = m_paused.load(std::memory_order_relaxed);
-        const bool remoteNow = m_remoteSuspended.load(std::memory_order_relaxed);
-        for (auto& [name, entry] : m_hotkeys) {
-            if (!entry.suspendedByCaptureModal) {
-                continue;
-            }
+        } else if (entry.suspendedByCaptureModal) {
             entry.suspendedByCaptureModal = false;
-            if (!entry.featureEnabled || !entry.armed || entry.def.isEmpty()) {
-                continue;
-            }
             if (shouldSuspendForFullscreenLocked(name, entry.def)) {
                 entry.suspendedByFullscreen = true;
                 continue;
@@ -1226,23 +1204,103 @@ void HotkeyManager::setCaptureModalSuspended(bool suspended) {
                 entry.suspendedByApp = true;
                 continue;
             }
-            if (entry.registered) {
-                continue;
-            }
+            if (entry.registered) continue;
             bool useHook = false;
             const bool ok = bindEntryOsHotkeyLocked(entry.id, entry.def, name, entry.callback, entry.preferHook, useHook);
             entry.registered = ok;
             entry.useHook = useHook;
-            if (ok) {
-                m_idToName[entry.id] = name;
-            }
+            if (ok) m_idToName[entry.id] = name;
         }
+    }
+}
+
+void HotkeyManager::setCaptureModalSuspended(bool suspended) {
+    const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
+    if (isForeignHotkeyThread(ownerThreadId)) {
+        dispatchToHotkeyThread(ownerThreadId, "setCaptureModalSuspended",
+                               [this, suspended]() { setCaptureModalSuspended(suspended); });
+        return;
+    }
+
+    std::lock_guard lock(m_mutex);
+    const bool wasSuspended = m_captureModalSuspended.exchange(suspended, std::memory_order_acq_rel);
+    if (wasSuspended == suspended) return;
+    syncCaptureModalSuspensionLocked();
+    if (suspended) {
+        LOG_DEBUG("[CaptureModal] Non-recording global hotkeys suspended during capture overlay");
+    } else {
         LOG_DEBUG("[CaptureModal] Global hotkeys restored after closing capture overlay");
     }
 }
 
 bool HotkeyManager::isCaptureModalSuspended() const {
     return m_captureModalSuspended.load(std::memory_order_acquire);
+}
+
+void HotkeyManager::setCaptureTextEditingActive(bool active) {
+    const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
+    if (isForeignHotkeyThread(ownerThreadId)) {
+        dispatchToHotkeyThread(ownerThreadId, "setCaptureTextEditingActive",
+                               [this, active]() { setCaptureTextEditingActive(active); });
+        return;
+    }
+    std::lock_guard lock(m_mutex);
+    const bool wasActive = m_captureTextEditingActive.exchange(active, std::memory_order_acq_rel);
+    if (wasActive == active) return;
+    if (m_captureModalSuspended.load(std::memory_order_relaxed)) {
+        syncCaptureModalSuspensionLocked();
+    }
+    LOG_DEBUG("[CaptureModal] Capture text editing sub-mode changed: active={}", active);
+}
+
+bool HotkeyManager::isCaptureTextEditingActive() const {
+    return m_captureTextEditingActive.load(std::memory_order_acquire);
+}
+
+void HotkeyManager::setActiveCaptureTextTarget(CaptureTextInsertTarget target) {
+    std::lock_guard lock(m_captureTextTargetMutex);
+    m_activeCaptureTextTarget = std::move(target);
+}
+
+void HotkeyManager::clearActiveCaptureTextTarget(HWND overlayHwnd) {
+    std::lock_guard lock(m_captureTextTargetMutex);
+    if (overlayHwnd == nullptr || m_activeCaptureTextTarget.overlayHwnd == overlayHwnd) {
+        m_activeCaptureTextTarget = {};
+    }
+}
+
+bool HotkeyManager::hasActiveCaptureTextTarget() const {
+    std::lock_guard lock(m_captureTextTargetMutex);
+    return static_cast<bool>(m_activeCaptureTextTarget.insertText) &&
+           (m_activeCaptureTextTarget.overlayHwnd == nullptr ||
+            IsWindow(m_activeCaptureTextTarget.overlayHwnd) != FALSE);
+}
+
+HWND HotkeyManager::activeCaptureTextOverlayHwnd() const {
+    std::lock_guard lock(m_captureTextTargetMutex);
+    return m_activeCaptureTextTarget.overlayHwnd;
+}
+
+bool HotkeyManager::tryInsertIntoActiveCaptureTextTarget(const std::wstring& text) const {
+    std::function<bool(const std::wstring&)> cb;
+    {
+        std::lock_guard lock(m_captureTextTargetMutex);
+        if (!m_activeCaptureTextTarget.insertText) return false;
+        if (m_activeCaptureTextTarget.overlayHwnd && !IsWindow(m_activeCaptureTextTarget.overlayHwnd)) return false;
+        cb = m_activeCaptureTextTarget.insertText;
+    }
+    return cb ? cb(text) : false;
+}
+
+void HotkeyManager::restoreActiveCaptureTextTargetFocus() const {
+    std::function<void()> cb;
+    {
+        std::lock_guard lock(m_captureTextTargetMutex);
+        if (!m_activeCaptureTextTarget.restoreFocus) return;
+        if (m_activeCaptureTextTarget.overlayHwnd && !IsWindow(m_activeCaptureTextTarget.overlayHwnd)) return;
+        cb = m_activeCaptureTextTarget.restoreFocus;
+    }
+    if (cb) cb();
 }
 
 std::string HotkeyManager::normalizeProcessName(std::string_view raw) {
@@ -1523,7 +1581,12 @@ void HotkeyManager::shutdown() {
     m_fullscreenSuspendScope.store(static_cast<int>(FullscreenSuspendScope::None), std::memory_order_release);
     m_remoteSuspended.store(false, std::memory_order_release);
     m_captureModalSuspended.store(false, std::memory_order_release);
+    m_captureTextEditingActive.store(false, std::memory_order_release);
     m_contextualPinPasteHandler = nullptr;
+    {
+        std::lock_guard targetLock(m_captureTextTargetMutex);
+        m_activeCaptureTextTarget = {};
+    }
     KeyboardHook::instance().setPaused(false);
     KeyboardHook::instance().setFullscreenSuspended(false);
     KeyboardHook::instance().setRemoteSuspended(false);
@@ -1618,9 +1681,13 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
     }
 
     const bool fsSuspend = shouldSuspendForFullscreenLocked(name, def);
+    const bool captureModalSuspend =
+        m_captureModalSuspended.load(std::memory_order_relaxed) &&
+        shouldSuspendHotkeyDuringCaptureModal(
+            "global", name, m_captureTextEditingActive.load(std::memory_order_relaxed));
     if (fsSuspend ||
         m_remoteSuspended.load(std::memory_order_relaxed) ||
-        m_captureModalSuspended.load(std::memory_order_relaxed) ||
+        captureModalSuspend ||
         shouldSuspendForAppLocked(name)) {
         HotkeyEntry suspendedEntry{};
         suspendedEntry.id = id;
@@ -1632,7 +1699,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         suspendedEntry.preferHook = preferHook;
         suspendedEntry.suspendedByFullscreen = fsSuspend;
         suspendedEntry.suspendedByRemote = m_remoteSuspended.load(std::memory_order_relaxed);
-        suspendedEntry.suspendedByCaptureModal = m_captureModalSuspended.load(std::memory_order_relaxed);
+        suspendedEntry.suspendedByCaptureModal = captureModalSuspend;
         suspendedEntry.suspendedByApp = shouldSuspendForAppLocked(name);
         m_hotkeys.emplace(name, std::move(suspendedEntry));
         return true;
@@ -2142,7 +2209,7 @@ bool HotkeyManager::setHotkeyScope(const std::string& name, const std::string& s
     // 若在截图模态期间动态调整作用域为 recording（不挂起）或 global（需挂起），立即同步绑定态
     if (m_captureModalSuspended.load(std::memory_order_relaxed) &&
         it->second.featureEnabled && it->second.armed && !it->second.def.isEmpty()) {
-        const bool wantSuspend = shouldSuspendHotkeyDuringCaptureModal(it->second.scope);
+        const bool wantSuspend = shouldSuspendForCaptureModalLocked(it->second);
         if (wantSuspend && !it->second.suspendedByCaptureModal) {
             if (it->second.registered) {
                 if (it->second.useHook) {

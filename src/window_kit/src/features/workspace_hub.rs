@@ -15,7 +15,7 @@ use crate::core::constants::{
     FILE_WORKSPACE_DIALOG_JUMP, HOST_MESSAGE_WINDOW_CLASS, HOST_OPEN_WORKSPACE_MANAGER_MSG_NAME,
     HOST_WORKSPACE_DIALOG_JUMP_MSG_NAME,
 };
-use crate::core::geometry::RectI;
+use crate::core::geometry::{clamp_finite_f32, clamp_i32_safe, RectI};
 use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::json::JsonValue;
 use crate::core::pinyin::score_window_match;
@@ -342,8 +342,8 @@ impl WorkspaceHubManager {
                 if !*maximized && rect.width() >= 480 && rect.height() >= 340 {
                     self.window_rect = *rect;
                     let safe_scale = scale.max(1.0);
-                    let dip_w = (rect.width() as f32 / safe_scale).clamp(560.0, 2200.0);
-                    let dip_h = (rect.height() as f32 / safe_scale).clamp(400.0, 1500.0);
+                    let dip_w = clamp_finite_f32(rect.width() as f32 / safe_scale, 560.0, 2200.0);
+                    let dip_h = clamp_finite_f32(rect.height() as f32 / safe_scale, 400.0, 1500.0);
                     self.custom_size_dip = Some((dip_w, dip_h));
                 }
                 WorkspaceHubOutcome::None
@@ -924,14 +924,14 @@ fn compute_hub_centered_rect(
         );
     };
     let s = cfg.effective_ui_scale(&m);
-    let desired_w = (base_w_dip.clamp(560.0, 2200.0) * s).round() as i32;
-    let desired_h = (base_h_dip.clamp(400.0, 1500.0) * s).round() as i32;
+    let desired_w = (clamp_finite_f32(base_w_dip, 560.0, 2200.0) * s).round() as i32;
+    let desired_h = (clamp_finite_f32(base_h_dip, 400.0, 1500.0) * s).round() as i32;
     let min_w = ((560.0 * s).round() as i32).min(m.work_rect.width().max(320));
     let min_h = ((400.0 * s).round() as i32).min(m.work_rect.height().max(240));
     let max_w = (m.work_rect.width() - (32.0 * s).round() as i32).max(min_w);
     let max_h = (m.work_rect.height() - (32.0 * s).round() as i32).max(min_h);
-    let w = desired_w.clamp(min_w, max_w);
-    let h = desired_h.clamp(min_h, max_h);
+    let w = clamp_i32_safe(desired_w, min_w, max_w);
+    let h = clamp_i32_safe(desired_h, min_h, max_h);
     let x = m.work_rect.left + (m.work_rect.width() - w) / 2;
     let y = m.work_rect.top + ((m.work_rect.height() - h) * 40 / 100);
     (RectI::from_xywh(x, y, w, h), Some(m))

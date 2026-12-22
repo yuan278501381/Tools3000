@@ -97,6 +97,7 @@ private:
     void drawDynamicMagnifier(CaptureState& state);
     void drawSelectionLoupe(float cx, float cy, CaptureState& state);
     void drawRecordModeDock(CaptureState& state);
+    void drawFirstRunGuide(CaptureState& state);
     void drawSmartAlignmentGuides(const D2D1_RECT_F& selRect, CaptureState& state);
     void drawQrChip(const D2D1_RECT_F& selRect, CaptureState& state);
     void drawQrResultPopup(const D2D1_RECT_F& selRect, CaptureState& state);
@@ -127,6 +128,7 @@ private:
     void updateLongCanvasLayout(CaptureState& state);
     void renderLongImageStudio(CaptureState& state);
     void drawLongCanvasTopHeader(const D2D1_RECT_F& docSelRect, CaptureState& state);
+    void drawHistoryRecallBar(CaptureState& state);
     void drawLongCanvasMinimap(const D2D1_RECT_F& docSelRect, CaptureState& state);
 
     public:

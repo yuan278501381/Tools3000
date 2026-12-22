@@ -6,8 +6,8 @@
 
 use crate::core::constants::{OPACITY_DEFAULT_STEP, OPACITY_MIN_PERCENT_FLOOR};
 use crate::core::geometry::{
-    resolve_canvas_zones, resolve_focus_zones, resolve_grid_zones, NormalizedZone, RectI,
-    ResolvedZone,
+    clamp_finite_f32, clamp_finite_f64, resolve_canvas_zones, resolve_focus_zones,
+    resolve_grid_zones, NormalizedZone, RectI, ResolvedZone,
 };
 use crate::core::i18n::WindowKitLanguage;
 use crate::core::json::{parse_json, JsonValue};
@@ -439,10 +439,10 @@ impl ZoneLayout {
                 .into_iter()
                 .map(|z| NormalizedZone {
                     index: z.index,
-                    x: (z.rect.left as f64 / 2000.0).clamp(0.0, 0.95),
-                    y: (z.rect.top as f64 / 1200.0).clamp(0.0, 0.95),
-                    width: (z.rect.width() as f64 / 2000.0).clamp(0.05, 1.0),
-                    height: (z.rect.height() as f64 / 1200.0).clamp(0.05, 1.0),
+                    x: clamp_finite_f64(z.rect.left as f64 / 2000.0, 0.0, 0.95),
+                    y: clamp_finite_f64(z.rect.top as f64 / 1200.0, 0.0, 0.95),
+                    width: clamp_finite_f64(z.rect.width() as f64 / 2000.0, 0.05, 1.0),
+                    height: clamp_finite_f64(z.rect.height() as f64 / 1200.0, 0.05, 1.0),
                 })
                 .collect();
         } else if copy.layout_type == ZoneLayoutType::None {
@@ -680,10 +680,10 @@ impl ZoneLayout {
                     .unwrap_or(seq);
                 zones.push(NormalizedZone {
                     index,
-                    x: x.clamp(0.0, 0.99),
-                    y: y.clamp(0.0, 0.99),
-                    width: width.clamp(0.01, 1.0),
-                    height: height.clamp(0.01, 1.0),
+                    x: clamp_finite_f64(x, 0.0, 0.99),
+                    y: clamp_finite_f64(y, 0.0, 0.99),
+                    width: clamp_finite_f64(width, 0.01, 1.0),
+                    height: clamp_finite_f64(height, 0.01, 1.0),
                 });
             }
             if !zones.is_empty() {
@@ -1457,13 +1457,13 @@ impl WindowKitConfig {
             cfg.quick_switch.custom_width_dip = qs
                 .get("customWidthDip")
                 .and_then(|v| v.as_f64())
-                .map(|v| (v as f32).clamp(480.0, 2400.0));
+                .map(|v| clamp_finite_f32(v as f32, 480.0, 2400.0));
             cfg.quick_switch.custom_height_dip = qs
                 .get("customHeightDip")
                 .and_then(|v| v.as_f64())
-                .map(|v| (v as f32).clamp(280.0, 1600.0));
+                .map(|v| clamp_finite_f32(v as f32, 280.0, 1600.0));
             cfg.quick_switch.list_width_ratio =
-                (qs.get_f64("listWidthRatio", 0.34) as f32).clamp(0.22, 0.60);
+                clamp_finite_f32(qs.get_f64("listWidthRatio", 0.34) as f32, 0.22, 0.60);
             cfg.quick_switch.custom_monitor_id = qs.get_str("customMonitorId", "").to_string();
             cfg.quick_switch.custom_rel_rect =
                 qs.get("customRelRect").and_then(NormalizedWorkRect::from_json);
@@ -1490,7 +1490,7 @@ impl WindowKitConfig {
             } else {
                 raw_opacity
             };
-            cfg.snap_zones.highlight_opacity = (norm_opacity as f32).clamp(0.08, 0.85);
+            cfg.snap_zones.highlight_opacity = clamp_finite_f32(norm_opacity as f32, 0.08, 0.85);
             cfg.snap_zones.show_zone_numbers = sz.get_bool("showZoneNumbers", true);
             cfg.snap_zones.allow_multi_zone_span = sz
                 .get("allowMultiZoneSpan")
@@ -1627,7 +1627,7 @@ impl WindowKitConfig {
                 .and_then(|v| v.as_i32())
                 .unwrap_or(8)
                 .clamp(0, 24);
-            cfg.focus_border.opacity = (fb.get_f64("opacity", 0.90) as f32).clamp(0.1, 1.0);
+            cfg.focus_border.opacity = clamp_finite_f32(fb.get_f64("opacity", 0.90) as f32, 0.1, 1.0);
         }
 
         if let Some(mm) = root.get("multiMonitor") {
@@ -1862,10 +1862,12 @@ pub fn import_powertoys_fancyzones_str(raw: &str) -> Result<Vec<ZoneLayout>, Str
                     if w <= 0.0 || h <= 0.0 {
                         continue;
                     }
-                    let nx = (x / ref_w).clamp(0.0, 0.99);
-                    let ny = (y / ref_h).clamp(0.0, 0.99);
-                    let nw = (w / ref_w).clamp(0.01, 1.0 - nx);
-                    let nh = (h / ref_h).clamp(0.01, 1.0 - ny);
+                    let nx = clamp_finite_f64(x / ref_w, 0.0, 0.99);
+                    let ny = clamp_finite_f64(y / ref_h, 0.0, 0.99);
+                    let max_w = clamp_finite_f64(1.0 - nx, 0.01, 1.0);
+                    let max_h = clamp_finite_f64(1.0 - ny, 0.01, 1.0);
+                    let nw = clamp_finite_f64(w / ref_w, 0.01, max_w);
+                    let nh = clamp_finite_f64(h / ref_h, 0.01, max_h);
                     zones.push(NormalizedZone {
                         index: z_idx,
                         x: nx,

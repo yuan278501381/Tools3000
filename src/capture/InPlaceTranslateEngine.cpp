@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/InPlaceTranslateEngine.h"
+#include "capture/InPlaceTranslateLayoutRules.h"
 
 #include "core/stats/StatsManager.h"
 #include "core/utils/DWriteFontUtils.h"
@@ -30,6 +31,8 @@ using Microsoft::WRL::ComPtr;
 namespace tools3000::capture {
 
 namespace {
+
+using namespace in_place_rules;
 
 constexpr float kMinReadableFontPx = 8.0f;
 constexpr float kMinFontScaleFactor = 0.45f;
@@ -110,451 +113,6 @@ bool startsWithCjk(const std::string& utf8) noexcept {
         }
     }
     return false;
-}
-
-std::string trimWhitespace(std::string_view sv) {
-    size_t s = 0;
-    while (s < sv.size() && std::isspace(static_cast<unsigned char>(sv[s]))) ++s;
-    size_t e = sv.size();
-    while (e > s && std::isspace(static_cast<unsigned char>(sv[e - 1]))) --e;
-    return std::string(sv.substr(s, e - s));
-}
-
-bool looksLikeUrlOrFilePath(std::string_view sv) noexcept {
-    const std::string t = trimWhitespace(sv);
-    if (t.size() < 4) return false;
-    if (t.find(' ') != std::string::npos) return false;
-    if (t.rfind("http://", 0) == 0 || t.rfind("https://", 0) == 0 ||
-        t.rfind("ftp://", 0) == 0 || t.rfind("www.", 0) == 0) {
-        return true;
-    }
-    if (t.size() >= 3 && std::isalpha(static_cast<unsigned char>(t[0])) &&
-        t[1] == ':' && (t[2] == '\\' || t[2] == '/')) {
-        return true;
-    }
-    return false;
-}
-
-/// 跳过无空格的工业料号、序列号、工单号与软件版本号（如 ZZ00445707、501023856AA、AS0002、V8.6.0.724）
-bool looksLikeIdentifierOrSerialCode(std::string_view sv) noexcept {
-    const std::string t = trimWhitespace(sv);
-    if (t.size() < 4) return false;
-    if (t.find(' ') != std::string::npos) return false;
-
-    size_t upper = 0;
-    size_t lower = 0;
-    size_t digits = 0;
-    size_t otherPunct = 0;
-    for (unsigned char c : t) {
-        if (c >= 0x80) return false; // 含非 ASCII 文本（如中文型号“奇瑞T1Q项目”）必须保留翻译
-        if (c >= 'A' && c <= 'Z') {
-            ++upper;
-        } else if (c >= 'a' && c <= 'z') {
-            ++lower;
-        } else if (c >= '0' && c <= '9') {
-            ++digits;
-        } else if (c == '-' || c == '_' || c == '.' || c == '/' || c == ':') {
-            ++otherPunct;
-        } else {
-            return false;
-        }
-    }
-    if (digits < 2) return false;
-    // 版本号 (v8.6.0.724 / V1.4.0)
-    if ((t[0] == 'v' || t[0] == 'V') && (upper + lower == 1) && digits >= 2) {
-        return true;
-    }
-    // 纯大写字母+数字混合编码 (ZZ00445707 / 501023856AA / HB0502000441 / AS0002)
-    if (lower == 0 && upper >= 1 && digits >= 2) {
-        return true;
-    }
-    // 带多个数字与点/斜杠/下划线混合的紧凑技术标识
-    if (digits >= 4 && otherPunct >= 1 && lower <= 2) {
-        return true;
-    }
-    // 首字母大写纯字母前缀(>=3)紧接尾随数字段(2~6位)的品牌/产品/项目名（如 Tools3000 / Win11 / Office365 / Llama31），
-    // 排除小写介词+年份 OCR 粘连（如 for2026 / since1992）与 2 字母词（如 In2026）
-    if (otherPunct == 0 && digits >= 2 && digits <= 6 &&
-        t[0] >= 'A' && t[0] <= 'Z' && (upper + lower) >= 3 && (upper + lower) <= 18) {
-        size_t alphaPrefix = 0;
-        while (alphaPrefix < t.size() && std::isalpha(static_cast<unsigned char>(t[alphaPrefix]))) {
-            ++alphaPrefix;
-        }
-        size_t digitSuffix = alphaPrefix;
-        while (digitSuffix < t.size() && std::isdigit(static_cast<unsigned char>(t[digitSuffix]))) {
-            ++digitSuffix;
-        }
-        if (alphaPrefix >= 3 && digitSuffix == t.size() && (digitSuffix - alphaPrefix) >= 2) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool isSingleCodeIdentifierToken(std::string_view token) noexcept {
-    if (token.size() < 2) return false;
-    bool hasAlpha = false;
-    bool hasLower = false;
-    bool hasInternalUpper = false;
-    bool hasUnderscore = false;
-    bool hasUpper = false;
-    for (size_t i = 0; i < token.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(token[i]);
-        if (c >= 0x80) return false;
-        if (c >= 'A' && c <= 'Z') {
-            hasAlpha = true;
-            hasUpper = true;
-            if (i > 0 && hasLower) {
-                hasInternalUpper = true; // 驼峰 / 帕斯卡 (BaseUrl, postUDFs, AlternativeTo, PostgreSQL)
-            }
-        } else if (c >= 'a' && c <= 'z') {
-            hasAlpha = true;
-            hasLower = true;
-            if (i > 1 && hasUpper && static_cast<unsigned char>(token[i - 1]) >= 'A' &&
-                static_cast<unsigned char>(token[i - 1]) <= 'Z' &&
-                static_cast<unsigned char>(token[i - 2]) >= 'A' &&
-                static_cast<unsigned char>(token[i - 2]) <= 'Z') {
-                hasInternalUpper = true; // 首缩写+驼峰 (HTTPServer, XMLParser)
-            }
-        } else if (c >= '0' && c <= '9') {
-            // allow digits
-        } else if (c == '_') {
-            hasUnderscore = true;
-        } else if (c == '$' || c == '-' || c == '.') {
-            // allow identifier punct
-        } else {
-            return false;
-        }
-    }
-    if (!hasAlpha) return false;
-    if (hasUnderscore) return true;
-    if (hasInternalUpper) return true;
-    if (token[0] == '$') return true;
-    return false;
-}
-
-/// 纯 SQL 查询语句与跨行 WHERE 谓词续行防火墙（0 误杀正常英文句子，如 "Select an item from the list."）
-bool looksLikeSqlStatementOrClause(std::string_view sv) noexcept {
-    if (sv.size() < 10) return false;
-
-    std::string ascii;
-    ascii.reserve(sv.size());
-    for (size_t i = 0; i < sv.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(sv[i]);
-        if (c < 0x80) {
-            ascii.push_back(static_cast<char>(c));
-            continue;
-        }
-        // 允许 OCR 偶发输出的弯引号 ‘’“” 与不间断空格，将其归一为标准 ASCII 字符
-        if (c == 0xC2 && i + 1 < sv.size() && static_cast<unsigned char>(sv[i + 1]) == 0xA0) {
-            ascii.push_back(' ');
-            ++i;
-            continue;
-        }
-        if (c == 0xE2 && i + 2 < sv.size() && static_cast<unsigned char>(sv[i + 1]) == 0x80) {
-            const unsigned char b2 = static_cast<unsigned char>(sv[i + 2]);
-            if (b2 == 0x98 || b2 == 0x99) {
-                ascii.push_back('\'');
-                i += 2;
-                continue;
-            }
-            if (b2 == 0x9C || b2 == 0x9D) {
-                ascii.push_back('"');
-                i += 2;
-                continue;
-            }
-        }
-        // 含非 ASCII 自然语言脚本（中日韩/俄/阿等）直接交由翻译引擎处理
-        return false;
-    }
-
-    // 扫描结构化 SQL 代码特征
-    bool hasDottedIdent = false;
-    bool hasComparisonOp = false;
-    bool hasQuotedLiteral = false;
-    for (size_t i = 0; i < ascii.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(ascii[i]);
-        if (c == '=' || (c == '<' && i + 1 < ascii.size() && ascii[i + 1] == '>')) {
-            hasComparisonOp = true;
-        } else if (c == '.' && i > 0 && i + 1 < ascii.size()) {
-            const unsigned char prev = static_cast<unsigned char>(ascii[i - 1]);
-            const unsigned char next = static_cast<unsigned char>(ascii[i + 1]);
-            const bool prevOk = std::isalnum(prev) || prev == '_' || prev == '"' || prev == ']' || prev == '`';
-            const bool nextOk = std::isalpha(next) || next == '_' || next == '*' || next == '"' || next == '[' || next == '`';
-            if (prevOk && nextOk) {
-                // 排除纯数字小数（向前确认前缀包含至少一个字母或下划线）
-                size_t p = i;
-                bool prefixHasAlpha = false;
-                while (p > 0) {
-                    const unsigned char pc = static_cast<unsigned char>(ascii[p - 1]);
-                    if (std::isalnum(pc) || pc == '_' || pc == '"' || pc == '[' || pc == ']' || pc == '`') {
-                        if (std::isalpha(pc) || pc == '_') prefixHasAlpha = true;
-                        --p;
-                    } else {
-                        break;
-                    }
-                }
-                if (prefixHasAlpha) {
-                    hasDottedIdent = true;
-                }
-            }
-        } else if (c == '\'' && (i == 0 || !std::isalpha(static_cast<unsigned char>(ascii[i - 1])))) {
-            const size_t closeQ = ascii.find('\'', i + 1);
-            if (closeQ != std::string::npos && (closeQ - i) <= 64) {
-                hasQuotedLiteral = true;
-                i = closeQ;
-            }
-        }
-    }
-
-    // 提取全部大写 ASCII 单词序列
-    std::vector<std::string> words;
-    words.reserve(16);
-    for (size_t i = 0; i < ascii.size();) {
-        const unsigned char c = static_cast<unsigned char>(ascii[i]);
-        if (std::isalpha(c) || c == '_') {
-            size_t j = i;
-            std::string w;
-            while (j < ascii.size() &&
-                   (std::isalpha(static_cast<unsigned char>(ascii[j])) || ascii[j] == '_')) {
-                w.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ascii[j]))));
-                ++j;
-            }
-            words.push_back(std::move(w));
-            i = j;
-        } else {
-            ++i;
-        }
-    }
-    if (words.size() < 2) return false;
-
-    auto hasWord = [&](std::string_view target) noexcept -> bool {
-        for (const auto& w : words) {
-            if (w == target) return true;
-        }
-        return false;
-    };
-    auto isEnglishArticleOrPronoun = [](std::string_view w) noexcept -> bool {
-        return w == "THE" || w == "A" || w == "AN" || w == "YOUR" || w == "THIS" ||
-               w == "THAT" || w == "THESE" || w == "THOSE" || w == "ALL" || w == "ANY" ||
-               w == "OUR" || w == "MY" || w == "ITS" || w == "THEIR" || w == "SOME" ||
-               w == "EACH" || w == "EVERY";
-    };
-
-    const bool hasSemicolonEnd = (!ascii.empty() && ascii.back() == ';');
-    const bool hasSqlStar = (ascii.find(".*") != std::string::npos) ||
-                            (words[0] == "SELECT" && ascii.find('*') != std::string::npos);
-
-    // 情形 A：完整 SQL 主句（SELECT / UPDATE / DELETE / INSERT / DDL）
-    if (words[0] == "SELECT") {
-        if (hasWord("FROM") &&
-            (hasSqlStar || hasDottedIdent || hasComparisonOp || hasQuotedLiteral || hasSemicolonEnd)) {
-            return true;
-        }
-    } else if (words[0] == "UPDATE") {
-        if (hasWord("SET") && hasComparisonOp) {
-            return true;
-        }
-    } else if (words[0] == "DELETE") {
-        if (words.size() >= 3 && words[1] == "FROM" && !isEnglishArticleOrPronoun(words[2]) &&
-            (hasWord("WHERE") || hasComparisonOp || hasDottedIdent || hasQuotedLiteral || hasSemicolonEnd)) {
-            return true;
-        }
-    } else if (words[0] == "INSERT") {
-        if (words.size() >= 3 && words[1] == "INTO" && !isEnglishArticleOrPronoun(words[2]) &&
-            (hasWord("VALUES") || hasWord("SELECT") || hasDottedIdent || hasSemicolonEnd ||
-             ascii.find('(') != std::string::npos)) {
-            return true;
-        }
-    } else if (words[0] == "CREATE" || words[0] == "ALTER" || words[0] == "DROP" || words[0] == "TRUNCATE") {
-        if (words.size() >= 3 &&
-            (words[1] == "TABLE" || words[1] == "VIEW" || words[1] == "INDEX" ||
-             words[1] == "DATABASE" || words[1] == "SCHEMA" || words[1] == "PROCEDURE" ||
-             words[1] == "TRIGGER") &&
-            !isEnglishArticleOrPronoun(words[2])) {
-            return true;
-        }
-    }
-
-    // 情形 B：多行 SQL 折行后的 WHERE/AND/OR 谓词续行（如 `R.DocName = o.Name AND R.[Status] = 'I'`）
-    if (hasDottedIdent && hasComparisonOp &&
-        (hasWord("AND") || hasWord("OR") || hasWord("WHERE") || hasWord("ON") ||
-         hasWord("HAVING") || hasQuotedLiteral || hasSemicolonEnd)) {
-        return true;
-    }
-
-    return false;
-}
-
-/// 开发软件与代码语义防火墙：精准拦截 JSON 键值行、模板变量、SQL 语句、代码标识符、密钥/邮箱与 HTTP/技术缩写
-bool looksLikeCodeOrTechToken(std::string_view sv) noexcept {
-    const std::string t = trimWhitespace(sv);
-    if (t.empty()) return false;
-
-    // 1. JSON 键值对代码行（如 `"SessionId": "203ac..."` / `"SessionTimeout": 30` / `"@odata.context": ...`）
-    if ((t.front() == '"' || t.front() == '\'') && t.find("\":") != std::string::npos) {
-        return true;
-    }
-    if (t.front() == '"' && t.find("\":") == std::string::npos && t.find("\" :") != std::string::npos) {
-        return true;
-    }
-
-    // 2. 模板占位符（如 `{{BaseUrl}}/Login`）
-    const size_t openTpl = t.find("{{");
-    if (openTpl != std::string::npos && t.find("}}", openTpl + 2) != std::string::npos) {
-        return true;
-    }
-
-    // 2b. 纯 SQL 查询语句与谓词续行（保留技术文档原始可执行 SQL，防止翻译破坏且节省 Token）
-    if (looksLikeSqlStatementOrClause(t)) {
-        return true;
-    }
-
-    const bool hasSpace = (t.find(' ') != std::string::npos || t.find('\t') != std::string::npos);
-
-    // 3. 无空格单 Token 精准判定
-    if (!hasSpace) {
-        // 以技术符号开头（如 `$batch`、`/api/v1/login`、`@odata.context`）
-        if ((t[0] == '$' || t[0] == '/' || t[0] == '@') && t.size() >= 2) {
-            bool allAscii = true;
-            for (unsigned char c : t) {
-                if (c >= 0x80) { allAscii = false; break; }
-            }
-            if (allAscii) return true;
-        }
-        // 含 `@` 的密码/邮箱/连接串（如 `Sino@24Ch`、`dev@company.com`）
-        if (t.find('@') != std::string::npos) {
-            bool allAscii = true;
-            for (unsigned char c : t) {
-                if (c >= 0x80) { allAscii = false; break; }
-            }
-            if (allAscii) return true;
-        }
-        // 驼峰/帕斯卡/下划线代码标识符（如 `BaseUrl`, `CmpnyDB`, `ChGateWay`, `Team_Test`, `SINO_SAP`, `postUDFs`）
-        if (isSingleCodeIdentifierToken(t)) {
-            return true;
-        }
-
-        // 剥离首尾轻微标点后检查纯全大写技术缩写 / HTTP 动词 / 非常规无元音代号
-        size_t s = 0;
-        size_t e = t.size();
-        while (s < e && (t[s] == '[' || t[s] == '(' || t[s] == '{' || t[s] == '<' || t[s] == '"')) ++s;
-        while (e > s && (t[e - 1] == ']' || t[e - 1] == ')' || t[e - 1] == '}' || t[e - 1] == '>' ||
-                         t[e - 1] == '"' || t[e - 1] == ':' || t[e - 1] == ',')) --e;
-        const std::string_view core = std::string_view(t).substr(s, e - s);
-        if (core.size() >= 2 && core.size() <= 10) {
-            bool allUpperAlpha = true;
-            bool hasVowel = false;
-            int trailingConsonants = 0;
-            for (size_t i = 0; i < core.size(); ++i) {
-                const unsigned char c = static_cast<unsigned char>(core[i]);
-                if (c < 'A' || c > 'Z') {
-                    allUpperAlpha = false;
-                    break;
-                }
-                const bool isVowel = (c == 'A' || c == 'E' || c == 'I' || c == 'O' || c == 'U' || c == 'Y');
-                if (isVowel) {
-                    hasVowel = true;
-                    trailingConsonants = 0;
-                } else {
-                    ++trailingConsonants;
-                }
-            }
-            if (allUpperAlpha) {
-                static const std::unordered_set<std::string_view> kTechAcronyms = {
-                    "GET", "POST", "PUT", "PATCH", "DEL", "DELETE", "HEAD", "OPTIONS",
-                    "PWD", "UID", "PID", "TID", "ID", "URL", "URI", "URN", "API", "SDK",
-                    "CLI", "GUI", "MCP", "LLM", "AI", "UI", "UX", "SQL", "JSON", "XML",
-                    "YAML", "TOML", "HTML", "CSS", "JS", "TS", "PHP", "CPP", "HTTP", "HTTPS",
-                    "TCP", "UDP", "IP", "DNS", "TLS", "SSL", "SSH", "FTP", "JWT", "OAUTH",
-                    "CORS", "CRUD", "REST", "GRPC", "CPU", "GPU", "RAM", "ROM", "SSD", "HDD",
-                    "USB", "HDMI", "DPI", "FPS", "OK", "EOF", "NULL", "NAN", "ENV", "DEV",
-                    "PROD", "UAT", "QA", "CI", "CD", "UTF", "ASCII", "PNG", "JPG", "JPEG",
-                    "GIF", "SVG", "WEBP", "PDF", "ZIP", "RAR", "TAR", "EXE", "DLL", "MSI",
-                    "NGINX", "REDIS", "MYSQL", "UDT", "UDF", "UDO", "KCC", "ERP", "SAP",
-                    "CRM", "OA", "BI"
-                };
-                if (kTechAcronyms.contains(core)) {
-                    return true;
-                }
-                // 2~5 字符全大写且完全无元音的紧凑代号（如 `PWD`、`SQL`、`KCC`、`BTN`、`CFG`）
-                if (core.size() <= 5 && !hasVowel) {
-                    return true;
-                }
-                // 3~6 字符全大写且以 3+ 非常规辅音簇收尾的内部代号（如 `WEBCH`，排除英语常见复数/动词词尾）
-                if (core.size() >= 3 && core.size() <= 6 && trailingConsonants >= 3) {
-                    const std::string_view tail3 = core.substr(core.size() - 3);
-                    static const std::unordered_set<std::string_view> kEnglishTail3 = {
-                        "NGS", "NTS", "STS", "RKS", "LDS", "NDS", "RTS", "PTS", "CTS",
-                        "SKS", "SPS", "MPS", "LPS", "LTS", "FTS", "XTS", "NCH", "TCH",
-                        "SCH", "RCH", "LCH", "GHT", "GTH", "CKS", "NKS", "RNS", "RMS",
-                        "RTH", "NTH", "LTH", "WNS", "RLS", "LFS", "LVS"
-                    };
-                    if (!kEnglishTail3.contains(tail3)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    // 4. API 树节点条目（支持可选树形折叠箭头前缀 `>` / `v`，如 `> POST ProductionOrders Copy`、`GET UserObjectsMD`）
-    std::string_view apiView = t;
-    if (apiView.size() >= 3 && (apiView[0] == '>' || apiView[0] == 'v' || apiView[0] == 'V') && apiView[1] == ' ') {
-        apiView.remove_prefix(2);
-        while (!apiView.empty() && apiView.front() == ' ') apiView.remove_prefix(1);
-    }
-    const size_t firstSp = apiView.find(' ');
-    if (firstSp >= 3 && firstSp <= 6) {
-        const std::string_view verb = apiView.substr(0, firstSp);
-        if (verb == "GET" || verb == "POST" || verb == "PUT" || verb == "PATCH" || verb == "DEL" || verb == "DELETE") {
-            std::string_view rest = apiView.substr(firstSp + 1);
-            while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
-            const size_t nextSp = rest.find(' ');
-            const std::string_view firstArg = (nextSp == std::string_view::npos) ? rest : rest.substr(0, nextSp);
-            if (isSingleCodeIdentifierToken(firstArg) || looksLikeIdentifierOrSerialCode(firstArg)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-size_t countVisualChars(std::string_view utf8) noexcept {
-    return tools3000::core::WinUtils::utf8ToWstring(trimWhitespace(utf8)).size();
-}
-
-bool startsWithListBulletOrNumber(std::string_view utf8) noexcept {
-    const std::wstring w = tools3000::core::WinUtils::utf8ToWstring(trimWhitespace(utf8));
-    if (w.empty()) return false;
-    const wchar_t c0 = w[0];
-    // 常见项目符号与序号前缀：• · ◦ ▪ ▫ ● ○ ■ □ ◆ ◇ ▶ ▸ ①..⑳
-    if (c0 == L'•' || c0 == L'·' || c0 == L'◦' || c0 == L'▪' || c0 == L'▫' ||
-        c0 == L'●' || c0 == L'○' || c0 == L'■' || c0 == L'□' || c0 == L'◆' ||
-        c0 == L'◇' || c0 == L'▶' || c0 == L'▸' || (c0 >= 0x2460 && c0 <= 0x2473)) {
-        return true;
-    }
-    if ((c0 == L'-' || c0 == L'*' || c0 == L'+') && w.size() >= 2 && std::iswspace(w[1])) {
-        return true;
-    }
-    // 有序列表前缀 "1. " / "1、" / "1) "
-    size_t i = 0;
-    while (i < w.size() && i < 3 && w[i] >= L'0' && w[i] <= L'9') ++i;
-    if (i > 0 && i < w.size() && (w[i] == L'.' || w[i] == L'、' || w[i] == L')' || w[i] == L'）')) {
-        if (i + 1 < w.size() && (std::iswspace(w[i + 1]) || w[i] == L'、' || w[i] == L'）')) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool endsWithSentenceStop(std::string_view utf8) noexcept {
-    const std::wstring w = tools3000::core::WinUtils::utf8ToWstring(trimWhitespace(utf8));
-    if (w.empty()) return false;
-    const wchar_t last = w.back();
-    return last == L'。' || last == L'！' || last == L'？' || last == L'：' ||
-           last == L'.' || last == L'!' || last == L'?' || last == L':';
 }
 
 struct BorderBgStats {
@@ -759,6 +317,7 @@ bool canMergeIntoParagraph(
     const TranslationParagraph& para,
     const PinOcrBlock& next,
     const cv::Mat& sourceImage,
+    bool nextStartsNewListItem = false,
     bool* outMergedByCenter = nullptr) noexcept {
     if (outMergedByCenter) *outMergedByCenter = false;
     if (para.lineRects.empty()) return false;
@@ -782,8 +341,40 @@ bool canMergeIntoParagraph(
         }
     }
 
-    // 2. 新列表项/新序号独立起段，绝不并入上一条目
-    if (startsWithListBulletOrNumber(next.text)) {
+    // 2. 新列表项/新序号/左侧孤立圆点独立起段，绝不并入上一条目
+    if (nextStartsNewListItem || startsWithListBulletOrNumber(next.text)) {
+        return false;
+    }
+
+    // 2.5. 结构化日志/更新日志/键值对/Commit 列表分段守卫（#428）
+    const std::string_view prevLineText = para.lineTexts.empty()
+        ? std::string_view(para.originalText)
+        : std::string_view(para.lineTexts.back());
+    const std::string_view firstLineText = para.lineTexts.empty()
+        ? std::string_view(para.originalText)
+        : std::string_view(para.lineTexts.front());
+    const StructuredLineHeadKind nextHead = classifyStructuredLineHead(next.text);
+    const StructuredLineHeadKind prevHead = classifyStructuredLineHead(prevLineText);
+    const StructuredLineHeadKind firstHead = classifyStructuredLineHead(firstLineText);
+    if (nextHead == StructuredLineHeadKind::IsoDate ||
+        nextHead == StructuredLineHeadKind::Timestamp ||
+        nextHead == StructuredLineHeadKind::ConventionalCommit) {
+        return false;
+    }
+    if (nextHead == StructuredLineHeadKind::BracketTag &&
+        (prevHead != StructuredLineHeadKind::None ||
+         firstHead != StructuredLineHeadKind::None ||
+         startsWithListBulletOrNumber(firstLineText))) {
+        return false;
+    }
+    if (nextHead == StructuredLineHeadKind::ShortKeyValue &&
+        (prevHead != StructuredLineHeadKind::None ||
+         firstHead != StructuredLineHeadKind::None ||
+         startsWithListBulletOrNumber(firstLineText))) {
+        return false;
+    }
+    if (hasRepeatedStructuredItemPattern(prevLineText, next.text) ||
+        hasRepeatedStructuredItemPattern(firstLineText, next.text)) {
         return false;
     }
 
@@ -1428,7 +1019,8 @@ cv::Rect computeInkSealedEraseRect(
                          std::abs(static_cast<int>(style.textBgr[2]) - static_cast<int>(centerBg[2]));
     const int inkThresh = std::clamp(fgBgDist / 4, 24, 48);
 
-    // 判断是否为贯穿型 UI 竖边框线（按钮边、表格竖线、模态窗边框）
+    // 判断是否为贯穿型 UI 竖边框线（按钮边、表格竖线、模态窗边框）；
+    // 要求上下两端均越出文字行本体至少 2px，避免把行尾蓝色超链接 pill 胶囊圆角边误判成竖墙而留残影
     auto isVerticalBorderWall = [&](int x) noexcept -> bool {
         if (x < 0 || x >= originalBgr.cols) return true;
         const int extY0 = (std::max)(0, base.y - 4);
@@ -1436,12 +1028,19 @@ cv::Rect computeInkSealedEraseRect(
         const int extH = extY1 - extY0;
         if (extH < 8) return false;
         int hits = 0;
+        int topExtHits = 0;
+        int botExtHits = 0;
         for (int y = extY0; y < extY1; ++y) {
             if (pixelDiffFromPlane(originalBgr.at<cv::Vec3b>(y, x), style.bgPlane, x, y) >= 24) {
                 ++hits;
+                if (y <= base.y - 2) ++topExtHits;
+                if (y >= base.y + base.height + 1) ++botExtHits;
             }
         }
-        return (hits * 100 >= extH * 82);
+        const bool spansAboveAndBelow =
+            (base.y >= 2 ? topExtHits > 0 : true) &&
+            (base.y + base.height + 1 < originalBgr.rows ? botExtHits > 0 : true);
+        return spansAboveAndBelow && (hits * 100 >= extH * 82);
     };
 
     auto colInkCount = [&](int x) noexcept -> int {
@@ -1711,7 +1310,8 @@ void eraseParagraphBackground(
                 fillRectWithPlane(sealed);
             }
         }
-        // 多行正文段：顺带清理相邻两行重叠水平宽度之间的窄行距缝隙（防行内徽章圆角残影），
+        // 多行正文段与同行相邻碎片块：顺带清理相邻两行重叠水平宽度之间的窄行距缝隙，
+        // 以及同一视觉行上相邻块之间的窄水平缝隙（防行内蓝色超链接 pill / 徽章圆角残影），
         // 绝不盲目平推整个 unionRect 凹角以保护嵌在凹角中的小徽章/图标（如右侧 New 徽章）
         for (size_t k = 1; k < sealedLines.size(); ++k) {
             const cv::Rect& prev = sealedLines[k - 1];
@@ -1723,6 +1323,20 @@ void eraseParagraphBackground(
                 const int gx1 = (std::min)(prev.x + prev.width, cur.x + cur.width);
                 if (gx1 > gx0) {
                     fillRectWithPlane(cv::Rect(gx0, gapTop, gx1 - gx0, gapBot - gapTop));
+                }
+            }
+            const int vOverlap = (std::min)(prev.y + prev.height, cur.y + cur.height) -
+                                 (std::max)(prev.y, cur.y);
+            const int minH = (std::min)(prev.height, cur.height);
+            if (minH > 0 && vOverlap * 2 >= minH) {
+                const cv::Rect& leftRc = (prev.x <= cur.x) ? prev : cur;
+                const cv::Rect& rightRc = (prev.x <= cur.x) ? cur : prev;
+                const int gapLeft = leftRc.x + leftRc.width;
+                const int gapRight = rightRc.x;
+                if (gapRight > gapLeft && gapRight - gapLeft <= (std::max)(24, minH * 2)) {
+                    const int gy0 = (std::min)(leftRc.y, rightRc.y);
+                    const int gy1 = (std::max)(leftRc.y + leftRc.height, rightRc.y + rightRc.height);
+                    fillRectWithPlane(cv::Rect(gapLeft, gy0, gapRight - gapLeft, gy1 - gy0));
                 }
             }
         }
@@ -2534,15 +2148,81 @@ std::vector<TranslationParagraph> InPlaceTranslateEngine::buildTranslationParagr
     std::unordered_set<size_t> filterSet(selectedBlockIndices.begin(), selectedBlockIndices.end());
     const bool useFilter = !filterSet.empty();
 
+    // 阶段 0：收集全图被过滤或独立识别的左侧列表圆点/短序号标记块，供列表项起始行左对齐守卫使用
+    std::vector<cv::Rect> standaloneBulletRects;
+    standaloneBulletRects.reserve(blocks.size() / 4 + 4);
+    for (const auto& rawBlk : blocks) {
+        const cv::Rect box = rawBlk.origBox & imgBounds;
+        if (box.width <= 0 || box.height <= 0) continue;
+        if (isStandaloneListBulletBlock(rawBlk.text, box)) {
+            standaloneBulletRects.push_back(box);
+        }
+    }
+
+    // 阶段 0.5：按视觉行排序全部候选块，将同行右侧紧邻的超链接 PR 号 / Commit Hash 小块（如 "(#3022)", "(87cb61b)"）
+    // 提前并入左侧主行矩形并集，确保原位擦除完整覆盖行尾蓝色 pill，杜绝叠字残影
+    struct RawCandidate {
+        size_t origIdx = 0;
+        PinOcrBlock blk;
+        bool selected = true;
+    };
+    std::vector<RawCandidate> rawCandidates;
+    rawCandidates.reserve(blocks.size());
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        PinOcrBlock copy = blocks[i];
+        copy.origBox = copy.origBox & imgBounds;
+        if (copy.origBox.width <= 1 || copy.origBox.height <= 1) continue;
+        const bool isSelected = !useFilter || filterSet.contains(i);
+        rawCandidates.push_back(RawCandidate{i, std::move(copy), isSelected});
+    }
+    // 按纯视觉坐标 Y -> X 排序，避免 OCR 将同行行尾蓝色超链接 pill 拆到不同 layoutRegionId 导致漏吸
+    std::stable_sort(rawCandidates.begin(), rawCandidates.end(), [](const RawCandidate& a, const RawCandidate& b) {
+        const auto& ba = a.blk;
+        const auto& bb = b.blk;
+        const int yTol = (std::max)(4, (std::min)(ba.origBox.height, bb.origBox.height) / 2);
+        if (std::abs(ba.origBox.y - bb.origBox.y) > yTol) return ba.origBox.y < bb.origBox.y;
+        return ba.origBox.x < bb.origBox.x;
+    });
+
+    std::vector<bool> absorbedTail(rawCandidates.size(), false);
+    for (size_t i = 0; i < rawCandidates.size(); ++i) {
+        if (!rawCandidates[i].selected || absorbedTail[i]) continue;
+        auto& mainBlk = rawCandidates[i].blk;
+        if (!isTranslatableText(mainBlk.text)) continue;
+
+        for (size_t j = i + 1; j < rawCandidates.size(); ++j) {
+            if (absorbedTail[j]) continue;
+            const auto& tail = rawCandidates[j].blk;
+            const int vOverlap = (std::min)(mainBlk.origBox.y + mainBlk.origBox.height,
+                                            tail.origBox.y + tail.origBox.height) -
+                                 (std::max)(mainBlk.origBox.y, tail.origBox.y);
+            const int minH = (std::min)(mainBlk.origBox.height, tail.origBox.height);
+            if (minH <= 0 || vOverlap * 10 < minH * 5) {
+                if (tail.origBox.y > mainBlk.origBox.y + mainBlk.origBox.height + 6) break;
+                continue;
+            }
+            const int gapX = tail.origBox.x - (mainBlk.origBox.x + mainBlk.origBox.width);
+            const int maxInlineGap = (std::max)(28, static_cast<int>(std::lround(static_cast<float>(mainBlk.origBox.height) * 1.8f)));
+            if (gapX < -6 || gapX > maxInlineGap) continue;
+            if (!isInlineTrailingBadgeOrRef(tail.text)) continue;
+
+            mainBlk.origBox |= tail.origBox;
+            mainBlk.text = trimWhitespace(mainBlk.text) + " " + trimWhitespace(tail.text);
+            mainBlk.charBoxes.clear();
+            absorbedTail[j] = true;
+        }
+    }
+
     struct WorkingBlock {
         PinOcrBlock blk;
         cv::Rect detachedMetaBox;
+        bool startsNewListItem = false;
     };
     std::vector<WorkingBlock> activeBlocks;
-    activeBlocks.reserve(blocks.size());
-    for (size_t i = 0; i < blocks.size(); ++i) {
-        if (useFilter && !filterSet.contains(i)) continue;
-        PinOcrBlock copy = blocks[i];
+    activeBlocks.reserve(rawCandidates.size());
+    for (size_t i = 0; i < rawCandidates.size(); ++i) {
+        if (!rawCandidates[i].selected || absorbedTail[i]) continue;
+        PinOcrBlock copy = std::move(rawCandidates[i].blk);
         copy.origBox = copy.origBox & imgBounds;
         if (copy.origBox.width <= 1 || copy.origBox.height <= 1) continue;
 
@@ -2552,7 +2232,24 @@ std::vector<TranslationParagraph> InPlaceTranslateEngine::buildTranslationParagr
         if (!isTranslatableText(copy.text)) continue;
         copy.origBox = copy.origBox & imgBounds;
         if (copy.origBox.width <= 1 || copy.origBox.height <= 1) continue;
-        activeBlocks.push_back(WorkingBlock{std::move(copy), detachedMeta});
+
+        bool startsNewListItem = startsWithListBulletOrNumber(copy.text);
+        if (!startsNewListItem) {
+            const float tolY = (std::max)(3.0f, static_cast<float>(copy.origBox.height) * 0.35f);
+            const int maxBulletGapX = (std::max)(44, copy.origBox.height * 3);
+            for (const cv::Rect& marker : standaloneBulletRects) {
+                if (marker.x >= copy.origBox.x) continue;
+                const int gapX = copy.origBox.x - (marker.x + marker.width);
+                if (gapX < -4 || gapX > maxBulletGapX) continue;
+                const float markerCy = static_cast<float>(marker.y) + static_cast<float>(marker.height) * 0.5f;
+                if (markerCy >= static_cast<float>(copy.origBox.y) - tolY &&
+                    markerCy <= static_cast<float>(copy.origBox.y + copy.origBox.height) + tolY) {
+                    startsNewListItem = true;
+                    break;
+                }
+            }
+        }
+        activeBlocks.push_back(WorkingBlock{std::move(copy), detachedMeta, startsNewListItem});
     }
     if (activeBlocks.empty()) return result;
 
@@ -2591,7 +2288,7 @@ std::vector<TranslationParagraph> InPlaceTranslateEngine::buildTranslationParagr
             const int gapY = clampedBox.y - (lastRc.y + lastRc.height);
             if (gapY > (std::max)(clampedBox.height, lastRc.height) * 3) continue;
             bool byCenter = false;
-            if (canMergeIntoParagraph(cand, blk, sourceImage, &byCenter)) {
+            if (canMergeIntoParagraph(cand, blk, sourceImage, wb.startsNewListItem, &byCenter)) {
                 if (gapY < bestGapY) {
                     bestGapY = gapY;
                     bestParentIdx = candIdx;

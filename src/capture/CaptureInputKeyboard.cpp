@@ -10,6 +10,7 @@
 #include "capture/NumberBadgeMetrics.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/PinWindow.h"
@@ -1181,8 +1182,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             // 优先于 '/' 历史回放，且忽略长按自动连发以防闪烁抖动。
             if (!ctrl && !alt && !win && shift && wParam == VK_OEM_2 &&
                 keyCtx.overlayState != OverlayState::Idle &&
-                !keyCtx.editingText &&
-                !m_state->historyMode) {
+                !keyCtx.editingText) {
                 if (!isAutoRepeat && m_state->options.showShortcutHints) {
                     if (!ShortcutHintOverlay::instance().isVisible()) {
                         syncShortcutHintContext();
@@ -1195,13 +1195,13 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             }
             const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
             const bool bindable = hasSelection && keyCtx.mode==OverlayMode::Screenshot &&
-                !keyCtx.editingText && !keyCtx.historyMode && !m_state->isMarking &&
+                !keyCtx.editingText && !m_state->isMarking &&
                 !m_state->isManipulating && !m_state->isDrawingMultiPointLine &&
                 m_state->dropdownMenu.type==DropdownType::None;
             const auto* bound = bindable ? bindings::match(bindings::Scope::Shot,wParam,ctrl,shift,alt,win) : nullptr;
             const bool matchesSelectedCoreAction =
                 hasSelection && (keyCtx.mode == OverlayMode::Screenshot) &&
-                !keyCtx.editingText && !m_state->historyMode &&
+                !keyCtx.editingText &&
                 (bound || actionShortcuts.pin.matches(wParam, ctrl, shift, alt, win) ||
                  actionShortcuts.ocr.matches(wParam, ctrl, shift, alt, win) ||
                  actionShortcuts.translate.matches(wParam, ctrl, shift, alt, win) ||
@@ -1274,35 +1274,22 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
 
                 case CaptureShortcutAction::ToggleHistoryMode:
-                    m_state->historyMode = !m_state->historyMode;
                     if (m_state->historyMode) {
-                        m_state->historyIndex = 0;
-                        m_renderer->updateHistoryBitmap(*m_state);
+                        exitHistoryRecallToLive(hwnd);
+                    } else {
+                        enterOrStepHistoryRecall(hwnd, 0);
                     }
-                    m_renderer->invalidate();
                     return 0;
 
                 case CaptureShortcutAction::StepHistoryPrev:
-                case CaptureShortcutAction::StepHistoryNext: {
-                    const int total = CaptureHistory::instance().count();
-                    if (total > 0) {
-                        if (!m_state->historyMode) {
-                            m_state->historyMode = true;
-                            m_state->historyIndex = 0;
-                        } else if (decision.action == CaptureShortcutAction::StepHistoryPrev) {
-                            if (m_state->historyIndex < total - 1) m_state->historyIndex++;
-                        } else {
-                            if (m_state->historyIndex > 0) m_state->historyIndex--;
-                        }
-                        m_renderer->updateHistoryBitmap(*m_state);
-                        m_renderer->invalidate();
-                    }
+                case CaptureShortcutAction::StepHistoryNext:
+                    enterOrStepHistoryRecall(
+                        hwnd,
+                        decision.action == CaptureShortcutAction::StepHistoryPrev ? +1 : -1);
                     return 0;
-                }
 
                 case CaptureShortcutAction::ExitHistoryMode:
-                    m_state->historyMode = false;
-                    m_renderer->invalidate();
+                    exitHistoryRecallToLive(hwnd);
                     return 0;
 
                 case CaptureShortcutAction::MoveCursorPixels: {
@@ -1345,20 +1332,15 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         m_state->lastMousePos = clientPt;
                     } else if (m_state->options.autoDetectWindow &&
                                m_state->state.load() == OverlayState::Selecting) {
-                        bool preserveHierarchy = false;
-                        if (m_state->detectedWindowHierarchyIndex > 0 &&
-                            m_state->detectedWindow.right > m_state->detectedWindow.left &&
-                            m_state->detectedWindow.bottom > m_state->detectedWindow.top) {
-                            RECT guardRect = m_state->detectedWindow;
-                            guardRect.left -= 6;
-                            guardRect.top -= 6;
-                            guardRect.right += 6;
-                            guardRect.bottom += 6;
-                            if (PtInRect(&guardRect, clientPt)) {
-                                preserveHierarchy = true;
-                            }
-                        }
+                        const bool preserveHierarchy = shouldPreserveUserLockedHierarchy(
+                            m_state->detectedWindowHierarchyUserLocked,
+                            clientPt,
+                            m_state->detectedWindow,
+                            screenPt,
+                            m_state->detectedWindowHierarchyLockAnchorScreenPt,
+                            m_state->dpiScale);
                         if (!preserveHierarchy) {
+                            m_state->detectedWindowHierarchyUserLocked = false;
                             updateWindowDetectionAtCursor(hwnd, screenPt, /*allowAsyncRefine=*/true);
                         }
                         m_state->lastMousePos = clientPt;
@@ -1977,6 +1959,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     escCtx.isMarkupToolActive = m_state->isMarkupToolActive;
                     escCtx.dragging = m_state->dragging;
                     escCtx.isLongImageMode = m_state->isLongImageMode();
+                    escCtx.historyMode = m_state->historyMode;
 
                     switch (CaptureShortcutPolicy::resolveEscapeStep(escCtx)) {
                         case CaptureEscapeStep::ClosePopups:
@@ -2011,6 +1994,10 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             m_renderer->invalidate();
                             updateHoverCursor(m_state->currentCursor);
                             syncShortcutHintContext();
+                            break;
+
+                        case CaptureEscapeStep::ExitHistoryMode:
+                            exitHistoryRecallToLive(hwnd);
                             break;
 
                         case CaptureEscapeStep::CancelOverlay:
@@ -2095,28 +2082,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             CloseClipboard();
                         }
                         if (!clipWstr.empty()) {
-                            m_state->markup.pushUndoSnapshot();
-                            resetCoalescedUndo(*m_state);
-                            std::wstring normalized;
-                            normalized.reserve(clipWstr.size());
-                            for (size_t i = 0; i < clipWstr.size(); ++i) {
-                                if (clipWstr[i] == L'\r') {
-                                    if (i + 1 < clipWstr.size() && clipWstr[i + 1] == L'\n') {
-                                        continue;
-                                    }
-                                    normalized.push_back(L'\n');
-                                } else {
-                                    normalized.push_back(clipWstr[i]);
-                                }
-                            }
-                            CaptureTextEditor::insertText(wstr, elem.textCaret, elem.textSelAnchor, normalized);
-                            elem.text = tools3000::core::WinUtils::wstringToUtf8(wstr);
-                            ensureActiveTextBoundsAfterEdit(elem);
-                            elem.textLastCaretTick = GetTickCount();
-                            m_state->textPreferredCaretX = -1.0f;
-                            syncImeCompositionWindow(hwnd);
-                            m_renderer->markMarkupDirty();
-                            m_renderer->invalidate();
+                            (void)insertTextIntoActiveTextEditor(hwnd, clipWstr);
                         }
                         return 0;
                     }
@@ -2231,6 +2197,10 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             }
             if (this && wParam == DETECT_FAST_SWEEP_SETTLE_TIMER_ID) {
                 handleFastSweepSettleTimer(hwnd);
+                return 0;
+            }
+            if (this && wParam == DETECT_HOVER_DEBOUNCE_TIMER_ID) {
+                handleHoverDebounceTimer(hwnd);
                 return 0;
             }
             if (this && wParam == HOVER_MENU_TIMER_ID) {
@@ -2371,6 +2341,125 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool CaptureInput::insertTextIntoActiveTextEditor(HWND hwnd, const std::wstring& rawText) {
+    if (!m_state || !m_renderer || rawText.empty() || !isTextInputActive()) {
+        return false;
+    }
+    auto& elem = *m_state->activeElement;
+    std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(elem.text);
+    std::wstring normalized;
+    normalized.reserve(rawText.size());
+    for (size_t i = 0; i < rawText.size(); ++i) {
+        if (rawText[i] == L'\r') {
+            if (i + 1 < rawText.size() && rawText[i + 1] == L'\n') continue;
+            normalized.push_back(L'\n');
+        } else {
+            normalized.push_back(rawText[i]);
+        }
+    }
+    m_state->markup.pushUndoSnapshot();
+    resetCoalescedUndo(*m_state);
+    CaptureTextEditor::insertText(wstr, elem.textCaret, elem.textSelAnchor, normalized);
+    elem.text = tools3000::core::WinUtils::wstringToUtf8(wstr);
+    ensureActiveTextBoundsAfterEdit(elem);
+    elem.textLastCaretTick = GetTickCount();
+    m_state->textPreferredCaretX = -1.0f;
+    HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        syncImeCompositionWindow(targetHwnd);
+        SetTimer(targetHwnd, RENDER_TIMER_ID, 16, nullptr);
+    }
+    m_renderer->markMarkupDirty();
+    m_renderer->invalidate();
+    return true;
+}
+
+void CaptureInput::cancelPendingHoverDebounce(HWND hwnd) noexcept {
+    m_hasPendingHoverDebounce = false;
+    HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        KillTimer(targetHwnd, DETECT_HOVER_DEBOUNCE_TIMER_ID);
+    }
+}
+
+void CaptureInput::handleHoverDebounceTimer(HWND hwnd) {
+    if (hwnd && IsWindow(hwnd)) {
+        KillTimer(hwnd, DETECT_HOVER_DEBOUNCE_TIMER_ID);
+    }
+    if (!m_hasPendingHoverDebounce || !m_state ||
+        m_state->state.load() != OverlayState::Selecting ||
+        m_state->dragging || !m_state->options.autoDetectWindow ||
+        m_state->detectedWindowHierarchyUserLocked) {
+        m_hasPendingHoverDebounce = false;
+        return;
+    }
+    const POINT targetPt = m_pendingHoverDebounceScreenPt;
+    m_hasPendingHoverDebounce = false;
+    m_lastHoverProbeMs = steadyClockNowMs();
+    updateWindowDetectionAtCursor(hwnd, targetPt, /*allowAsyncRefine=*/true);
+    if (m_renderer) {
+        m_renderer->invalidate();
+    }
+}
+
+void CaptureInput::reapplyDetectionGranularity(HWND hwnd) {
+    if (!m_state || m_state->detectedWindowCandidates.empty()) {
+        return;
+    }
+    const auto candidates = m_state->detectedWindowCandidates;
+    applyDetectedCandidates(candidates, /*animate=*/true, hwnd, /*fastExpansionAnim=*/true);
+    if (m_renderer) {
+        m_renderer->invalidate();
+    }
+}
+
+void CaptureInput::enterOrStepHistoryRecall(HWND hwnd, int delta) {
+    if (!m_state || !m_renderer || m_state->isLongImageMode() ||
+        m_state->modelessPinEdit || CaptureOverlay::instance().isEditingPinned()) {
+        return;
+    }
+    const int total = CaptureHistory::instance().count();
+    if (total <= 0) {
+        const bool zh = tools3000::core::isUiLanguageChinese();
+        m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"暂无历史截图", L"No capture history");
+        m_state->loupeToastUntil = GetTickCount() + 1800;
+        if (hwnd && IsWindow(hwnd)) SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
+        m_renderer->invalidate();
+        return;
+    }
+    const int targetIdx = m_state->historyMode
+        ? std::clamp(m_state->historyIndex + delta, 0, total - 1)
+        : 0;
+    if (m_state->historyMode && targetIdx == m_state->historyIndex) {
+        m_renderer->invalidate();
+        return;
+    }
+    cancelAllDetectionStabilizers(hwnd);
+    if (!capture_history_recall::mountHistoryEntryAsLiveCanvas(*m_state, hwnd, targetIdx)) {
+        return;
+    }
+    m_renderer->markMarkupDirty();
+    m_renderer->updateScreenBitmap(m_state->frozenScreen);
+    m_renderer->invalidate();
+    updateHoverCursor(m_state->currentCursor);
+    syncShortcutHintContext();
+}
+
+void CaptureInput::exitHistoryRecallToLive(HWND hwnd) {
+    if (!m_state || !m_renderer || !m_state->historyMode) {
+        return;
+    }
+    cancelAllDetectionStabilizers(hwnd);
+    if (!capture_history_recall::restoreLiveScreenFromHistoryRecall(*m_state)) {
+        return;
+    }
+    m_renderer->markMarkupDirty();
+    m_renderer->updateScreenBitmap(m_state->frozenScreen);
+    m_renderer->invalidate();
+    updateHoverCursor(m_state->currentCursor);
+    syncShortcutHintContext();
 }
 
 } // namespace tools3000::capture

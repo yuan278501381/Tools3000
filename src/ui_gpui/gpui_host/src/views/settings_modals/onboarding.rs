@@ -1263,22 +1263,44 @@ impl SettingsAppView {
                     .justify_between()
                     .child(
                         h_dir()
-                            .gap(px(8.0))
+                            .gap(px(12.0))
                             .items_center()
-                            .children((0..TOTAL_STEPS).map(|i| {
-                                let cur = (i as usize) == step_idx;
-                                div()
-                                    .id(SharedString::from(format!("ob-dot-{i}")))
-                                    .w(px(if cur { 24.0 } else { 8.0 }))
-                                    .h(px(8.0))
-                                    .rounded(px(99.0))
-                                    .cursor_pointer()
-                                    .bg(if cur { pal.accent } else { pal.border_strong })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.active_modal = Some(ActiveModal::Onboarding { step: i });
-                                        cx.notify();
-                                    }))
-                            })),
+                            .child(
+                                h_dir()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .children((0..TOTAL_STEPS).map(|i| {
+                                        let cur = (i as usize) == step_idx;
+                                        div()
+                                            .id(SharedString::from(format!("ob-dot-{i}")))
+                                            .w(px(if cur { 24.0 } else { 8.0 }))
+                                            .h(px(8.0))
+                                            .rounded(px(99.0))
+                                            .cursor_pointer()
+                                            .bg(if cur { pal.accent } else { pal.border_strong })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.active_modal = Some(ActiveModal::Onboarding { step: i });
+                                                cx.notify();
+                                            }))
+                                    })),
+                            )
+                            .child(
+                                std_button(
+                                    "ob-reset-micro-guides",
+                                    i18n::tr_zh("重置全部首次微引导"),
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .icon(t3k_btn_icon("refresh-cw"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    crate::views::micro_guide::reset_all_micro_guides("settings");
+                                    this.toast_text = Some((
+                                        i18n::tr_zh_str("已重置全部首次微引导，再次打开对应页面将重新提示"),
+                                        false,
+                                    ));
+                                    cx.notify();
+                                })),
+                            ),
                     )
                     .child(
                         h_dir()
@@ -1352,4 +1374,13 @@ impl SettingsAppView {
             )
     }
 
+    pub(in crate::views::settings_view) fn open_onboarding_modal(&mut self, cx: &mut Context<Self>) {
+        self.toast_text = None;
+        self.onboarding_view_mode = self.view_mode;
+        self.onboarding_theme = self.theme_mode.clone();
+        self.onboarding_accent = normalize_accent_id(&self.accent).to_string();
+        self.onboarding_material = self.surface_material;
+        self.active_modal = Some(ActiveModal::Onboarding { step: 0 });
+        cx.notify();
+    }
 }
