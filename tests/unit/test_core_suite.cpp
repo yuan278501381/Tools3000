@@ -477,6 +477,14 @@ TEST(WinUtilsShellLnkTest, ResolvesLocalDirectoryShortcutWithoutArgsAndRejectsIn
         ofs << "not a shortcut";
     }
 
+    // 展开 Windows 8.3 短路径（如 GitHub Actions Runner 上 %TEMP% 为 C:\Users\RUNNER~1\...，
+    // 而 IShellLinkW::Save 持久化为规范长路径 C:\Users\runneradmin\...），双轨校验规范路径与文件实体等价
+    auto canonicalPathW = [](const std::filesystem::path& p) -> std::wstring {
+        std::error_code canEc;
+        const auto canon = std::filesystem::canonical(p, canEc);
+        return (!canEc && !canon.empty()) ? canon.wstring() : p.wstring();
+    };
+
     // 1. 合法无参本地目录快捷方式（ASCII 路径）：精准解析并毫秒返回
     std::wstring resolved;
     const auto t0 = std::chrono::steady_clock::now();
@@ -484,16 +492,24 @@ TEST(WinUtilsShellLnkTest, ResolvesLocalDirectoryShortcutWithoutArgsAndRejectsIn
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0).count();
     EXPECT_LT(elapsedMs, 50);
-    EXPECT_EQ(_wcsicmp(resolved.c_str(), targetDir.wstring().c_str()), 0)
+    ec.clear();
+    EXPECT_TRUE(std::filesystem::equivalent(std::filesystem::path(resolved), targetDir, ec))
         << "Expected: " << WinUtils::wstringToUtf8(targetDir.wstring())
         << ", Actual: " << WinUtils::wstringToUtf8(resolved);
+    EXPECT_EQ(_wcsicmp(canonicalPathW(resolved).c_str(), canonicalPathW(targetDir).c_str()), 0)
+        << "Expected: " << WinUtils::wstringToUtf8(canonicalPathW(targetDir))
+        << ", Actual: " << WinUtils::wstringToUtf8(canonicalPathW(resolved));
 
     // 2. 合法无参本地目录快捷方式（Unicode 中文路径）：精准解析
     resolved.clear();
     EXPECT_TRUE(WinUtils::tryResolveLocalLnkDirectoryTarget(unicodeDirLnk.wstring(), resolved));
-    EXPECT_EQ(_wcsicmp(resolved.c_str(), unicodeDir.wstring().c_str()), 0)
+    ec.clear();
+    EXPECT_TRUE(std::filesystem::equivalent(std::filesystem::path(resolved), unicodeDir, ec))
         << "Expected: " << WinUtils::wstringToUtf8(unicodeDir.wstring())
         << ", Actual: " << WinUtils::wstringToUtf8(resolved);
+    EXPECT_EQ(_wcsicmp(canonicalPathW(resolved).c_str(), canonicalPathW(unicodeDir).c_str()), 0)
+        << "Expected: " << WinUtils::wstringToUtf8(canonicalPathW(unicodeDir))
+        << ", Actual: " << WinUtils::wstringToUtf8(canonicalPathW(resolved));
 
     // 3. 带命令行参数的目录快捷方式必须拒绝（保留给原程序逻辑）
     resolved = L"should_be_cleared";
