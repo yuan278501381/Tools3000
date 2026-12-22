@@ -33,7 +33,7 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
    - **Translation Settings UTF-8 Isolation (`#425`)**: Fixed multi-byte UTF-8 truncation in `maskApiKeyForUi` (`type_error.316`) that prevented saving custom translation services, guarded accidental masked-key overwrites, and isolated corrupt profile entries so one bad record never resets the page.
    - **Idempotent Single Desktop Shortcut Across Upgrades (`#429`)**: Deduplicated shortcuts across user desktop (including OneDrive redirection) and public desktop while respecting user-deleted icons during silent auto-updates.
    - **Elevated UIPI Drag-and-Drop Across To Do & Settings (`#424`)**: Enabled dragging local files from standard-privilege Explorer/Arke directly into elevated To Do (attaching to selected tasks or quick-creating a task) and Settings drop zones.
-   - **Zero-Reflow Stats Chart Hover (`#421`)**: Eliminated vertical jitter when hovering the 7-day trend chart in Stats Studio and fixed two similar hover reflows found during a full-repo GPUI audit.
+   - **Zero-Reflow Stats Chart Hover & Studio Glass Hot Corners Stage (`#421`)**: Eliminated vertical jitter when hovering the 7-day trend chart in Stats Studio (plus two similar hover reflows found across GPUI views), and redesigned the Hot Corners monitor stage into a floating aluminum-glass display with aurora desktop ambience, pure geometric glowing corner/edge rails, and truncation-free outer callout pills.
    - **4-Layer Anti-Cascading & Anti-Blocking Release Gates**: Added static hook/blocking/clamp/UTF-8 resilience scanning (`check-resilience.mjs`), cross-domain poison-pill isolation contracts, real Win32 hung-window anti-blocking tests (eliminating a blocking `GetWindowTextW` call in `NativeSuperPanelHost`), and a live Win32 UI Heartbeat Watchdog inside the packaged smoke gate.
 
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.15-Setup.exe` / `Tools3000-v1.7.15-win-x64-portable.zip`, or run `scoop update tools3000`.
@@ -69,7 +69,7 @@ Welcome to **Tools3000 v1.7.15** (compared against **v1.7.14**). This stability,
 - **翻译服务配置 UTF-8 防截断连坐（`#425`）**：修复 `maskApiKeyForUi` 按字节截断劈断中文/全角/掩码点触发 `type_error.316` 导致整页设置无法保存退回默认 3 勾的缺陷，并加固坏槽位隔离与防误覆盖真实密钥守卫。
 - **跨双桌面快捷方式去重与静默更新幂等（`#429`）**：安装与更新时跨用户桌面（含 OneDrive 重定向）与公共桌面自动去重，原地刷新现有图标并尊重用户已删除桌面图标的选择，彻底杜绝升级出现双图标。
 - **管理员权限下 To Do 与设置中心无缝拖放文件（`#424`）**：全面接入 UIPI 拖放穿透桥，管理员态运行 Tools3000 也可直接从普通权限资源管理器/Arke 拖拽文件挂载至待办任务（未选中任务时自动建任务挂载）及设置页各拖放区。
-- **数据统计趋势图及全仓 GPUI 悬停零回流（`#421`）**：锁定统计页趋势图头部与 X 轴定高消除鼠标悬停上下跳动，并同步修复全仓审计检出的工作区预览说明栏与手势规则排序按钮悬停抖动。
+- **数据统计趋势图零抖动 & 触发角现代悬浮玻璃显示器舞台（`#421`）**：锁定统计页趋势图头部与 X 轴定高消除悬停跳动并修复全仓审计检出的 2 处同类抖动；同步将「触发角」显示器模拟器全面重塑为**悬浮星光钛银/深空石墨窄边玻璃屏 + 极光氛围桌面 + 屏内纯几何发光折角与贴边光轨 + 屏外四向无截断标注胶囊**，彻底告别厚黑框、T 字灰杠与角内省略号截断。
 - **4 层「防连坐 & 防阻塞」质量门禁接入发版流水线**：新增第 9 重并发静态门禁 `check-resilience.mjs`（钩子热路径零阻塞、跨进程 `SendMessageW` / `INFINITE` 等待棘轮、Rust 浮点安全 `clamp` 守卫、锁内外部回调 ABBA 防死锁、UTF-8 防连坐守护）、跨端毒丸隔离合约单测、真实 Win32 假死窗口抗阻塞实测（已顺手根治超级面板抓取标题的 `GetWindowTextW` 阻塞隐患），并在本地与云端发版实机冒烟中植入 Win32 UI 消息泵心跳看门狗。
 
 ---
