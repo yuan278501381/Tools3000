@@ -487,6 +487,13 @@ export function discoverStaticGateUnits(projectRoot) {
     'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-resilience.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-asset-boundaries.mjs': () => [
+      path.join(projectRoot, 'README.md'),
+      path.join(projectRoot, '.github', 'workflows', 'pages.yml'),
+      ...walkFiles(path.join(projectRoot, 'docs')),
+      ...walkFiles(path.join(projectRoot, 'resources')),
+      ...walkFiles(path.join(projectRoot, 'tests', 'fixtures')),
+    ].filter((p) => fs.existsSync(p)),
   };
 
   const gateScripts = fs.readdirSync(gatesDir)

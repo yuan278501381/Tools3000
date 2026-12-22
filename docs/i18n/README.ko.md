@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -30,7 +30,7 @@ Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 
 ## 핵심 기능 한눈에 보기
 
 <p align="center">
-  <img src="../images/ko-KR/feature_bento_overview.png" alt="Tools3000 15대 핵심 기능 한눈에 보기" width="100%" />
+  <img src="https://assets.tools3000.org/images/ko-KR/feature_bento_overview.png" alt="Tools3000 15대 핵심 기능 한눈에 보기" width="100%" />
 </p>
 
 ---
@@ -40,7 +40,7 @@ Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 
 네이티브 C++20 + Rust 마이크로커널 1개 vs 개별 유틸리티 8종 — Windows 11 실기·**308만 파일** 환경에서 **40회 독립 격리 실측**(Private WS / Private Commit / GPU VRAM 투명 공개):
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
 > **인터랙티브 비교 및 메모리 계산**: **[11개 도구 비교 허브 및 스택 메모리 계산기 (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, **[8개 워크로드 피크 비교 및 대체 목록](#하나로-대체하는-도구-목록)**, 또는 **[전체 40회 실측 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
@@ -52,87 +52,87 @@ Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/search_demo.webp" alt="밀리초 파일·앱·명령·원본 아이콘 북마크 통합 검색 및 Space 빠른 미리보기" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/search_demo.webp" alt="밀리초 파일·앱·명령·원본 아이콘 북마크 통합 검색 및 Space 빠른 미리보기" width="100%" /><br />
       <sub><b>초고속 통합 검색 및 빠른 미리보기</b> · 앱·원본 Favicon 북마크·시스템 도구 통합, 실시간 반영 및 압축/글꼴 Space 미리보기</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/ocr_live_text_demo.webp" alt="8개국어 오프라인 OCR, 텍스트 선택 및 원위치 수정" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/ocr_live_text_demo.webp" alt="8개국어 오프라인 OCR, 텍스트 선택 및 원위치 수정" width="100%" /><br />
       <sub><b>8개국어 오프라인 OCR 및 주석</b> · 언어 전환 없이 자동 인식, 드래그 복사 · 물결 밑줄 · 원위치 텍스트 수정 지원</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/scroll_capture_demo.webp" alt="자동 스크롤 긴 캡처 및 무손실 자르기" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/scroll_capture_demo.webp" alt="자동 스크롤 긴 캡처 및 무손실 자르기" width="100%" /><br />
       <sub><b>자동 스크롤 긴 캡처</b> · 실시간 자동 이어붙이기와 상하단 무손실 자르기</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/screen_recording_demo.webp" alt="화면 녹화 및 자동 줌 스튜디오" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/screen_recording_demo.webp" alt="화면 녹화 및 자동 줌 스튜디오" width="100%" /><br />
       <sub><b>화면 녹화 및 자동 줌 스튜디오</b> · 화면 녹화, 스마트 자동 줌, MP4 / GIF / 애니메이션 WebP 원클릭 내보내기</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/content_search_demo.webp" alt="문서 본문 검색 및 행 번호 원클릭 복사" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/content_search_demo.webp" alt="문서 본문 검색 및 행 번호 원클릭 복사" width="100%" /><br />
       <sub><b>문서 본문 검색</b> · PDF / Word / Excel / 소스 코드 내부 본문 검색 및 행 번호 클릭 복사</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/capture_markup_demo.webp" alt="정밀 스크린샷 주석 및 광학 돋보기" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/capture_markup_demo.webp" alt="정밀 스크린샷 주석 및 광학 돋보기" width="100%" /><br />
       <sub><b>정밀 스크린샷 주석</b> · 창·요소 자동 스냅, 점선 광학 돋보기, 모자이크, 자동 번호 배지</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/pin_groups_demo.webp" alt="화면 고정 핀 그룹 필터링 및 원클릭 자동 정렬" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/pin_groups_demo.webp" alt="화면 고정 핀 그룹 필터링 및 원클릭 자동 정렬" width="100%" /><br />
       <sub><b>화면 고정 핀 및 그룹 관리</b> · F3 최상위 고정, 색상 그룹별 표시 전환 및 원클릭 자동 타일 정렬</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/mouse_gesture_demo.webp" alt="전역 마우스 제스처 및 화면 가장자리 휠 볼륨 조절" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/mouse_gesture_demo.webp" alt="전역 마우스 제스처 및 화면 가장자리 휠 볼륨 조절" width="100%" /><br />
       <sub><b>전역 마우스 제스처</b> · 멈춤 자동 취소 기본 활성, 기존 창 스마트 전환, 즉시 실행 및 화면 가장자리 휠 볼륨</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/translate_demo.webp" alt="스크린샷 원위치 1:1 번역 및 코드 보호" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/translate_demo.webp" alt="스크린샷 원위치 1:1 번역 및 코드 보호" width="100%" /><br />
       <sub><b>스크린샷 원위치 번역</b> · 키 없이 무료 번역 + BYOK 지원, 깔끔한 1:1 덮어쓰기 · 코드 보호 · 0ms 원문 전환</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/clipboard_demo.webp" alt="영구 클립보드 기록 및 Shift/Ctrl 병합 붙여넣기" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/clipboard_demo.webp" alt="영구 클립보드 기록 및 Shift/Ctrl 병합 붙여넣기" width="100%" /><br />
       <sub><b>영구 클립보드 기록 (Alt + V)</b> · 재부팅 후에도 유지, Shift/Ctrl 순차 병합 붙여넣기 · 서식 · 트레이 스위치</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/dialog_enhancer_demo.webp" alt="파일 대화상자 도우미 Listary 스타일 내장 즉시 검색" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/dialog_enhancer_demo.webp" alt="파일 대화상자 도우미 Listary 스타일 내장 즉시 검색" width="100%" /><br />
       <sub><b>파일 대화상자 도우미</b> · Windows 열기/저장 창에서 폴더 즉시 검색·이동, 저장 파일명은 절대 덮어쓰지 않음</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/file_locksmith_demo.webp" alt="파일 잠금 해제 및 트레이 스위치" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/file_locksmith_demo.webp" alt="파일 잠금 해제 및 트레이 스위치" width="100%" /><br />
       <sub><b>파일 잠금 해제</b> · 우클릭·검색 결과·전용 페이지에서 점유 앱을 즉시 찾고 원클릭 안전 해제</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/ko-KR/text_expander_demo.webp" alt="전역 텍스트 확장기: 짧은 약어 즉시 확장, 동적 매크로 및 클립보드 기록 비오염" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/text_expander_demo.webp" alt="전역 텍스트 확장기: 짧은 약어 즉시 확장, 동적 매크로 및 클립보드 기록 비오염" width="68%" /><br />
       <sub><b>텍스트 확장기</b> · 어디서나 <code>;date</code> / <code>;sig</code> 즉시 확장, 동적 매크로·비밀번호 관리자 자동 제외·클립보드 비오염 지원</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/window_manager_demo.webp" alt="네이티브 창 관리: SnapZones 자석 분할, 워크스페이스 스냅샷, Fluent 강화 Alt+Tab" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/window_manager_demo.webp" alt="네이티브 창 관리: SnapZones 자석 분할, 워크스페이스 스냅샷, Fluent 강화 Alt+Tab" width="100%" /><br />
       <sub><b>창 관리 스위트 (선택 활성화)</b> · SnapZones 1:1 자석 분할, 4px 붉은 테두리 워크스페이스 캡처 &amp; Fluent Alt+Tab / Alt+` (VRAM 0 · 꺼짐 시 0 MB)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/caps_layer_demo.webp" alt="CapsLayer 홈로우 리더: CapsLock + IJKL 방향키 및 앱별 키 매핑" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/caps_layer_demo.webp" alt="CapsLayer 홈로우 리더: CapsLock + IJKL 방향키 및 앱별 키 매핑" width="100%" /><br />
       <sub><b>CapsLayer 키 매핑 (선택 활성화)</b> · CapsLock + IJKL로 손 이동 없이 방향·편집, 앱별 프리셋 자동 전환 (꺼짐 시 훅 0)</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/picasa_viewer_demo.webp" alt="독립 &lt;2 MB Rust 이미지 뷰어 (꿀뷰·Picasa 대체)" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/picasa_viewer_demo.webp" alt="독립 &lt;2 MB Rust 이미지 뷰어 (꿀뷰·Picasa 대체)" width="100%" /><br />
       <sub><b>독립 &lt;2 MB 이미지 뷰어</b> · 광고·번들 제로 단독 실행 EXE · 클래식 Picasa 조작감 + 4K 선명도 &amp; RAW/PSD/AVIF/SVG 41종 포맷</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ko-KR/presenter_zoom_demo.webp" alt="Ctrl 두 번 실시간 발표 확대, 스포트라이트 및 네이티브 D2D 키 표시" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ko-KR/presenter_zoom_demo.webp" alt="Ctrl 두 번 실시간 발표 확대, 스포트라이트 및 네이티브 D2D 키 표시" width="100%" /><br />
       <sub><b>실시간 발표 확대 &amp; 키 표시 (Ctrl×2)</b> · 2.2x 확대 상태에서도 클릭·타이핑이 그대로 작동 · 스포트라이트 &amp; PowerPoint 발표 자동 보호</sub>
     </td>
   </tr>
@@ -218,7 +218,7 @@ scoop install tools3000/tools3000
 단일 전문 도구들은 각자의 깊은 강점이 있습니다. Tools3000은 일상의 90% 이상을 차지하는 고빈도 작업을 **광고 없는 GPL-3.0 오픈소스 네이티브 앱 하나로 통합**하되, 전문 도구가 유리한 영역도 솔직히 안내합니다:
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 > **인터랙티브 비교 및 전체 보고서**: **[메모리 계산기 및 11개 도구 비교 허브](https://tools3000.org/compare.html?lang=en)**(Private WS / Commit 이중 지표, 1:1 대결, 경쟁 도구 고유 강점 필터 지원)를 열거나 **[실측 벤치마크 및 전체 비교 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
@@ -226,7 +226,7 @@ scoop install tools3000/tools3000
 > <details>
 > <summary><b>8개 영역 대체 범위 및 솔직한 한계 한눈에 보기</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 > </details>
 
 | 기존 단독 도구 | Tools3000이 대체하는 일상 워크플로 | 기존 전문 도구 병행을 권장하는 경우 |

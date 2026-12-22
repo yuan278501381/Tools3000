@@ -1,2 +1,12 @@
 # 消除 GitHub Linguist 对 C++ 单测内嵌片段 (.inc) 误判为 NASL
 tests/unit/*.inc linguist-language=C++
+
+# 明确标记运行时二进制与位图资产，避免 Git Diff/Merge 误作文本扫描
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.bmp binary
+*.woff2 binary
+*.wav binary
+*.bin binary

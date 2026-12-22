@@ -668,3 +668,62 @@ test('Invoke-ParallelNativeTests Job Object 隔离执行器：物理阻断管道
   }
   assert.equal(stillAlive, false, `孤儿孙进程 PID=${gcPid} 必须被 Job Object 自动回收`);
 });
+
+test('10. 双仓资产边界静态门禁：精准拦截 docs/images、禁用媒体/模型、散落位图与本地相对图片链接回潮', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const gateScript = path.join(repoRoot, 'scripts', 'gates', 'check-asset-boundaries.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 't3k-asset-gate-'));
+
+  const runGate = () => {
+    try {
+      const stdout = execFileSync(process.execPath, [gateScript, '--root', tmpDir], {
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { code: 0, output: stdout };
+    } catch (err) {
+      return {
+        code: err.status ?? 1,
+        output: `${err.stdout || ''}${err.stderr || ''}`,
+      };
+    }
+  };
+
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir, windowsHide: true });
+
+    // 1. 干净基线：仅外链 assets.tools3000.org + 白名单 resources 图标 -> 应通过
+    fs.writeFileSync(
+      path.join(tmpDir, 'README.md'),
+      '<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" />\n',
+      'utf8'
+    );
+    fs.mkdirSync(path.join(tmpDir, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'resources', 'app.ico'), Buffer.alloc(1024));
+    execFileSync('git', ['add', '.'], { cwd: tmpDir, windowsHide: true });
+    const cleanRes = runGate();
+    assert.equal(cleanRes.code, 0, `干净仓库应通过资产边界门禁，实际=${cleanRes.output}`);
+
+    // 2. 注入 4 类典型违规：docs/images/、禁用 .mp4、根目录散落 .png、README 回潮相对链接
+    fs.mkdirSync(path.join(tmpDir, 'docs', 'images'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'docs', 'images', 'demo.png'), Buffer.alloc(256));
+    fs.writeFileSync(path.join(tmpDir, 'clip.mp4'), Buffer.alloc(256));
+    fs.writeFileSync(path.join(tmpDir, 'stray.png'), Buffer.alloc(256));
+    fs.writeFileSync(
+      path.join(tmpDir, 'README.md'),
+      '<img src="docs/images/demo.png" />\n',
+      'utf8'
+    );
+    execFileSync('git', ['add', '.'], { cwd: tmpDir, windowsHide: true });
+
+    const badRes = runGate();
+    assert.notEqual(badRes.code, 0, '注入 4 类资产违规后门禁必须拦截失败');
+    assert.match(badRes.output, /docs\/images\/demo\.png/);
+    assert.match(badRes.output, /clip\.mp4/);
+    assert.match(badRes.output, /stray\.png/);
+    assert.match(badRes.output, /README\.md:1/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

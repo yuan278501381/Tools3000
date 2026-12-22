@@ -10,9 +10,9 @@
   <meta property="og:title" content="Tools3000 — Modular Native C++20 &amp; Rust Windows Utility Suite" />
   <meta property="og:description" content="Zero Electron, ~15 MB idle RAM, every tool independently toggleable (disabled = unloaded, zero background usage). Instant NTFS/content/app/bookmark search + 350 KB MCP, persistent clipboard, offline OCR &amp; translate, Ctrl+G dialog jump, cinema zoom &amp; E2E cloud sync." />
   <meta property="og:url" content="https://tools3000.org/" />
-  <meta property="og:image" content="https://tools3000.org/images/social-preview-1280x640.png" />
+  <meta property="og:image" content="https://assets.tools3000.org/images/social-preview-1280x640.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:image" content="https://tools3000.org/images/social-preview-1280x640.png" />
+  <meta name="twitter:image" content="https://assets.tools3000.org/images/social-preview-1280x640.png" />
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <style>
     :root {
@@ -1261,7 +1261,7 @@
         <div class="demo-tabs" id="demoTabs" role="tablist"></div>
         <div class="demo-stage" id="demoStage">
           <div class="demo-media-wrap" id="demoMediaWrap">
-            <img id="demoImg" src="./images/en-US/search_demo.webp" alt="Tools3000 feature demonstration" loading="eager" />
+            <img id="demoImg" src="https://assets.tools3000.org/images/en-US/search_demo.webp" alt="Tools3000 feature demonstration" loading="eager" />
             <span class="demo-zoom-pill">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
               <span data-i18n="tapZoom">Zoom</span>
@@ -1303,7 +1303,7 @@
         </div>
         <div class="demo-stage bench-stage">
           <div class="demo-media-wrap" id="benchMediaWrap">
-            <img id="benchImg" src="./images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" loading="lazy" />
+            <img id="benchImg" src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" loading="lazy" />
             <span class="demo-zoom-pill">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
               <span data-i18n="tapZoom">Zoom</span>
@@ -1504,7 +1504,7 @@
       <div class="qq-modal__title" id="qqModalTitle" data-i18n="communityQqName">Tools3000 交流群1</div>
       <div class="qq-modal__sub" data-i18n="qqModalHint">Scan with QQ mobile app or copy the group number below to join directly.</div>
       <div class="qq-modal__qr-wrap">
-        <img src="./images/qq-group-1057244703.png" alt="Tools3000 交流群1 (1057244703) QR Code" loading="lazy" />
+        <img src="https://assets.tools3000.org/images/qq-group-1057244703.png" alt="Tools3000 交流群1 (1057244703) QR Code" loading="lazy" />
       </div>
       <div class="qq-modal__foot">
         <span class="qq-modal__id num">1057244703</span>
@@ -2033,7 +2033,7 @@
       const meta = getSiteLangMeta(lang);
       const pack = lazyPackCache.get(lang);
       const locDemo = pack && pack.demos && pack.demos[d.id];
-      const src = `./images/${meta.imgDir}/${d.file}`;
+      const src = `https://assets.tools3000.org/images/${meta.imgDir}/${d.file}`;
       const cap = (locDemo && locDemo.cap) || (lang === 'zh' ? d.capZh : d.capEn);
       document.getElementById('demoImg').src = src;
       document.getElementById('demoImg').alt = (locDemo && locDemo.title) || (lang === 'zh' ? d.zh : d.en);
@@ -2052,9 +2052,9 @@
       const suffix = (lang === 'zh' || lang === 'zh-tw') ? 'zh' : 'en';
       const img = document.getElementById('benchImg');
       const map = {
-        showdown:  { src: `./images/compare/memory-showdown-${suffix}.svg`, alt: dict.benchTab1, cap: dict.benchCapShowdown },
-        workload:  { src: `./images/compare/memory-workload-3state-${suffix}.svg`, alt: dict.benchTab2, cap: dict.benchCapWorkload },
-        landscape: { src: `./images/compare/feature-landscape-${suffix}.svg`, alt: dict.benchTab3, cap: dict.benchCapLandscape }
+        showdown:  { src: `https://assets.tools3000.org/images/compare/memory-showdown-${suffix}.svg`, alt: dict.benchTab1, cap: dict.benchCapShowdown },
+        workload:  { src: `https://assets.tools3000.org/images/compare/memory-workload-3state-${suffix}.svg`, alt: dict.benchTab2, cap: dict.benchCapWorkload },
+        landscape: { src: `https://assets.tools3000.org/images/compare/feature-landscape-${suffix}.svg`, alt: dict.benchTab3, cap: dict.benchCapLandscape }
       };
       const cur = map[activeBench] || map.showdown;
       if (img) {

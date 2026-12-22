@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -30,7 +30,7 @@ Tools3000 объединяет повседневные инструменты �
 ## Обзор возможностей
 
 <p align="center">
-  <img src="../images/ru-RU/feature_bento_overview.png" alt="Обзор 15 ключевых модулей Tools3000" width="100%" />
+  <img src="https://assets.tools3000.org/images/ru-RU/feature_bento_overview.png" alt="Обзор 15 ключевых модулей Tools3000" width="100%" />
 </p>
 
 ---
@@ -40,7 +40,7 @@ Tools3000 объединяет повседневные инструменты �
 Одно нативное микроядро C++20 + Rust против 8 отдельных утилит — **40 изолированных замеров на реальном ПК с Windows 11** и **3,08 млн файлов NTFS** (прозрачное раскрытие Private WS, Private Commit и GPU VRAM):
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
 > **Интерактивное сравнение**: Откройте **[Сравнение 11 аналогов и калькулятор RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, перейдите к **[пикам под нагрузкой и таблице замены](#что-заменяет-tools3000)** или изучите **[полный отчёт по 40 замерам](../BENCHMARK_AND_COMPARISON.md)**.
@@ -52,87 +52,87 @@ Tools3000 объединяет повседневные инструменты �
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/search_demo.webp" alt="Мгновенный поиск файлов, приложений, команд и закладок с Favicon и предпросмотром по пробелу" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/search_demo.webp" alt="Мгновенный поиск файлов, приложений, команд и закладок с Favicon и предпросмотром по пробелу" width="100%" /><br />
       <sub><b>Мгновенный поиск и предпросмотр</b> · Приложения, закладки с реальными Favicon, Live-обновление и Space-просмотр архивов и шрифтов</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/ocr_live_text_demo.webp" alt="Офлайн-OCR на 8 языках, выделение и редактирование текста на изображении" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/ocr_live_text_demo.webp" alt="Офлайн-OCR на 8 языках, выделение и редактирование текста на изображении" width="100%" /><br />
       <sub><b>Офлайн-OCR (8 языков) и разметка</b> · Автоопределение кириллицы, CJK и латиницы локально: копирование, подчёркивание и правка на месте</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/scroll_capture_demo.webp" alt="Длинный скриншот с автопрокруткой и неразрушающей обрезкой" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/scroll_capture_demo.webp" alt="Длинный скриншот с автопрокруткой и неразрушающей обрезкой" width="100%" /><br />
       <sub><b>Скриншот с прокруткой</b> · Автосклейка с предпросмотром в реальном времени и неразрушающая обрезка краёв</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/screen_recording_demo.webp" alt="Запись экрана и студия с автозумом" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/screen_recording_demo.webp" alt="Запись экрана и студия с автозумом" width="100%" /><br />
       <sub><b>Запись экрана и Студия с автозумом</b> · умный автозум и экспорт в MP4, GIF и анимированный WebP</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/content_search_demo.webp" alt="Поиск по содержимому документов и копирование строки в один клик" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/content_search_demo.webp" alt="Поиск по содержимому документов и копирование строки в один клик" width="100%" /><br />
       <sub><b>Поиск по содержимому</b> · Поиск внутри PDF, Word, Excel и исходного кода с копированием строки по клику</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/capture_markup_demo.webp" alt="Точная разметка скриншотов и оптическая лупа" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/capture_markup_demo.webp" alt="Точная разметка скриншотов и оптическая лупа" width="100%" /><br />
       <sub><b>Точная разметка</b> · Автопривязка к элементам, пунктирная лупа, мозаика и нумерация шагов</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/pin_groups_demo.webp" alt="Закреплённые скриншоты, цветовые группы и автовыравнивание" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/pin_groups_demo.webp" alt="Закреплённые скриншоты, цветовые группы и автовыравнивание" width="100%" /><br />
       <sub><b>Закрепление и группы</b> · Фиксация поверх окон (F3), фильтрация по группам и автоукладка сеткой в один клик</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/mouse_gesture_demo.webp" alt="Глобальные жесты мышью и громкость колесом у края экрана" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/mouse_gesture_demo.webp" alt="Глобальные жесты мышью и громкость колесом у края экрана" width="100%" /><br />
       <sub><b>Жесты мышью</b> · Отмена при паузе по умолчанию, умное переключение уже открытых окон и громкость у края экрана</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/translate_demo.webp" alt="Перевод скриншотов на месте 1:1 с защитой кода" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/translate_demo.webp" alt="Перевод скриншотов на месте 1:1 с защитой кода" width="100%" /><br />
       <sub><b>Перевод скриншотов на месте</b> · Бесплатные движки без ключей + BYOK LLM, аккуратное наложение 1:1, защита кода и 0 мс оригинал</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/clipboard_demo.webp" alt="Постоянный буфер обмена с пакетной склейкой Shift/Ctrl" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/clipboard_demo.webp" alt="Постоянный буфер обмена с пакетной склейкой Shift/Ctrl" width="100%" /><br />
       <sub><b>Постоянный буфер обмена (Alt + V)</b> · Сохраняется после перезагрузки, склейка Shift/Ctrl по порядку, HTML/RTF и тумблер в трее</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/dialog_enhancer_demo.webp" alt="Помощник диалогов с встроенным поиском папок как в Listary" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/dialog_enhancer_demo.webp" alt="Помощник диалогов с встроенным поиском папок как в Listary" width="100%" /><br />
       <sub><b>Помощник диалогов</b> · Встроенный поиск и переход по папкам в окнах «Открыть / Сохранить» без перезаписи имени файла</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/file_locksmith_demo.webp" alt="Разблокировка файлов и быстрый тумблер в трее" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/file_locksmith_demo.webp" alt="Разблокировка файлов и быстрый тумблер в трее" width="100%" /><br />
       <sub><b>Разблокировка файлов</b> · Поиск программ, держащих файл, из контекстного меню, поиска или отдельной страницы — снятие в 1 клик</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/ru-RU/text_expander_demo.webp" alt="Системная автозамена текста: мгновенные сниппеты, динамические макросы и чистая история буфера" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/text_expander_demo.webp" alt="Системная автозамена текста: мгновенные сниппеты, динамические макросы и чистая история буфера" width="68%" /><br />
       <sub><b>Автозамена текста</b> · Введите <code>;date</code> или <code>;sig</code> в любом окне — динамические макросы, защита менеджеров паролей и без загрязнения буфера</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/window_manager_demo.webp" alt="Нативный менеджер окон: магнитные сетки SnapZones, снимки Workspaces и Fluent Alt+Tab" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/window_manager_demo.webp" alt="Нативный менеджер окон: магнитные сетки SnapZones, снимки Workspaces и Fluent Alt+Tab" width="100%" /><br />
       <sub><b>Менеджер окон (опция)</b> · Магнитные сетки SnapZones 1:1, захват рабочих столов Workspaces и Fluent Alt+Tab / Alt+` (0 VRAM, 0 RAM при выкл.)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/caps_layer_demo.webp" alt="CapsLayer: навигация стрелками CapsLock + IJKL и профили по приложениям" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/caps_layer_demo.webp" alt="CapsLayer: навигация стрелками CapsLock + IJKL и профили по приложениям" width="100%" /><br />
       <sub><b>CapsLayer (опция)</b> · CapsLock + IJKL для стрелок и редактирования без отрыва рук + автопрофили по окнам (0 хуков при выкл.)</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/picasa_viewer_demo.webp" alt="Автономный &lt;2 МБ Rust просмотрщик фото (FastStone / Picasa)" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/picasa_viewer_demo.webp" alt="Автономный &lt;2 МБ Rust просмотрщик фото (FastStone / Picasa)" width="100%" /><br />
       <sub><b>Автономный просмотрщик фото &lt;2 МБ</b> · Один EXE без зависимостей и рекламы · плавный зум Picasa, чёткость 4K и 41 формат (RAW/PSD/AVIF/SVG)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ru-RU/presenter_zoom_demo.webp" alt="Двойной Ctrl: живой интерактивный зум, прожектор и нативный Direct2D Keycast" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ru-RU/presenter_zoom_demo.webp" alt="Двойной Ctrl: живой интерактивный зум, прожектор и нативный Direct2D Keycast" width="100%" /><br />
       <sub><b>Живой зум для презентаций и Keycast (Ctrl×2)</b> · Плавный живой зум 2.2x с рабочими кликами и вводом текста + прожектор и защита показов PowerPoint</sub>
     </td>
   </tr>
@@ -218,7 +218,7 @@ scoop install tools3000/tools3000
 У специализированных программ есть свои глубокие ниши. Tools3000 закрывает 90%+ ежедневных задач **одним бесплатным нативным приложением под лицензией GPL-3.0**, честно обозначая границы, где узкие утилиты всё ещё незаменимы:
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 > **Интерактивное сравнение**: Откройте **[Интерактивный калькулятор RAM и матрицу 11 утилит](https://tools3000.org/compare.html?lang=en)** (двойная метрика Private WS / Commit, дуэли 1v1 и фильтр уникальных преимуществ конкурентов) или изучите **[Полный отчёт по тестам памяти и функциям](../BENCHMARK_AND_COMPARISON.md)**.
@@ -226,7 +226,7 @@ scoop install tools3000/tools3000
 > <details>
 > <summary><b>Показать визуальную карту замены по 8 категориям и честные границы</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 > </details>
 
 | Отдельная утилита | Ежедневные задачи в Tools3000 | Когда стоит оставить исходную утилиту |

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -30,7 +30,7 @@ Tools3000 integra en una sola aplicación nativa para Windows las herramientas e
 ## Vista general
 
 <p align="center">
-  <img src="../images/es-ES/feature_bento_overview.png" alt="Resumen de las 15 Herramientas Principales de Tools3000" width="100%" />
+  <img src="https://assets.tools3000.org/images/es-ES/feature_bento_overview.png" alt="Resumen de las 15 Herramientas Principales de Tools3000" width="100%" />
 </p>
 
 ---
@@ -40,7 +40,7 @@ Tools3000 integra en una sola aplicación nativa para Windows las herramientas e
 1 micronúcleo nativo en C++20 + Rust frente a 8 utilidades independientes — **40 pruebas aisladas en hardware real con Windows 11** y **3,08 millones de archivos NTFS** (divulgación transparente de Private WS, Private Commit y VRAM):
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
 > **Explorar de forma interactiva**: Abre la **[Comparativa de 11 herramientas y calculadora de RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, consulta los **[picos de carga real y la tabla de sustitución](#qué-reemplaza-tools3000)** o lee el **[informe completo de 40 pruebas](../BENCHMARK_AND_COMPARISON.md)**.
@@ -52,87 +52,87 @@ Tools3000 integra en una sola aplicación nativa para Windows las herramientas e
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/search_demo.webp" alt="Búsqueda instantánea de archivos, apps, comandos y marcadores con Favicon y vista previa con Espacio" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/search_demo.webp" alt="Búsqueda instantánea de archivos, apps, comandos y marcadores con Favicon y vista previa con Espacio" width="100%" /><br />
       <sub><b>Búsqueda Instantánea y Vista Previa</b> · Apps, marcadores con Favicons reales, Live Watch y vista previa de ZIP y fuentes con Espacio</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/ocr_live_text_demo.webp" alt="OCR sin conexión en 8 idiomas, selección y edición directa" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/ocr_live_text_demo.webp" alt="OCR sin conexión en 8 idiomas, selección y edición directa" width="100%" /><br />
       <sub><b>OCR Sin Conexión en 8 Idiomas</b> · Detecta idiomas automáticamente offline; copia, subraya con línea ondulada o edita en el sitio</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/scroll_capture_demo.webp" alt="Captura con desplazamiento automático y recorte no destructivo" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/scroll_capture_demo.webp" alt="Captura con desplazamiento automático y recorte no destructivo" width="100%" /><br />
       <sub><b>Captura con Desplazamiento</b> · Unión automática con vista previa en vivo y recorte no destructivo</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/screen_recording_demo.webp" alt="Grabación de pantalla y Estudio con zoom automático" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/screen_recording_demo.webp" alt="Grabación de pantalla y Estudio con zoom automático" width="100%" /><br />
       <sub><b>Grabación y Estudio Auto-Zoom</b> · Zoom inteligente en clics y exportación a MP4, GIF y WebP animado</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/content_search_demo.webp" alt="Búsqueda en contenido de documentos con copia en un clic" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/content_search_demo.webp" alt="Búsqueda en contenido de documentos con copia en un clic" width="100%" /><br />
       <sub><b>Búsqueda de Contenido</b> · Busca dentro de PDF, Word, Excel y código fuente con copia de línea en un clic</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/capture_markup_demo.webp" alt="Anotación precisa con lupa óptica discontinua y mosaico" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/capture_markup_demo.webp" alt="Anotación precisa con lupa óptica discontinua y mosaico" width="100%" /><br />
       <sub><b>Anotación Precisa</b> · Ajuste automático a controles, lupa óptica discontinua, mosaico de privacidad y pasos numerados</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/pin_groups_demo.webp" alt="Pines en pantalla con filtrado por grupos y mosaico automático" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/pin_groups_demo.webp" alt="Pines en pantalla con filtrado por grupos y mosaico automático" width="100%" /><br />
       <sub><b>Pines en Pantalla y Grupos</b> · Fija referencias arriba (F3), filtra por color de grupo y ordena en cuadrícula en un clic</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/mouse_gesture_demo.webp" alt="Gestos globales de ratón y volumen con rueda en el borde" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/mouse_gesture_demo.webp" alt="Gestos globales de ratón y volumen con rueda en el borde" width="100%" /><br />
       <sub><b>Gestos Globales de Ratón</b> · Cancelar al pausar activo por defecto, cambio inteligente a ventanas abiertas y volumen en el borde</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/translate_demo.webp" alt="Traducción de capturas in situ 1:1 con protección de código" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/translate_demo.webp" alt="Traducción de capturas in situ 1:1 con protección de código" width="100%" /><br />
       <sub><b>Traducción de Capturas In Situ</b> · Motores gratuitos sin clave + BYOK, superposición limpia 1:1, protección de código y cambio en 0 ms</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/clipboard_demo.webp" alt="Portapapeles persistente con pegado combinado Shift/Ctrl" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/clipboard_demo.webp" alt="Portapapeles persistente con pegado combinado Shift/Ctrl" width="100%" /><br />
       <sub><b>Portapapeles Persistente (Alt + V)</b> · Persiste tras reinicios, pegado combinado Shift/Ctrl, Rich Text y control en bandeja</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/dialog_enhancer_demo.webp" alt="Asistente de Diálogos con búsqueda inline estilo Listary" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/dialog_enhancer_demo.webp" alt="Asistente de Diálogos con búsqueda inline estilo Listary" width="100%" /><br />
       <sub><b>Asistente de Diálogos</b> · Búsqueda y salto de carpetas estilo Listary en Abrir/Guardar sin sobrescribir el nombre del archivo</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/file_locksmith_demo.webp" alt="Desbloqueo de Archivos y control rápido en bandeja" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/file_locksmith_demo.webp" alt="Desbloqueo de Archivos y control rápido en bandeja" width="100%" /><br />
       <sub><b>Desbloqueo de Archivos</b> · Detecta qué app bloquea un archivo desde el menú contextual, búsqueda o página dedicada y libéralo en 1 clic</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/es-ES/text_expander_demo.webp" alt="Expansor de Texto Global: expansión instantánea de snippets, macros dinámicas y cero contaminación del historial" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/text_expander_demo.webp" alt="Expansor de Texto Global: expansión instantánea de snippets, macros dinámicas y cero contaminación del historial" width="68%" /><br />
       <sub><b>Expansor de Texto</b> · Escribe <code>;date</code> o <code>;sig</code> en cualquier app con macros dinámicas, protección de contraseñas y cero contaminación del portapapeles</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/window_manager_demo.webp" alt="Gestor de Ventanas Nativo: SnapZones magnético, captura de Espacios de Trabajo y Alt+Tab Fluent" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/window_manager_demo.webp" alt="Gestor de Ventanas Nativo: SnapZones magnético, captura de Espacios de Trabajo y Alt+Tab Fluent" width="100%" /><br />
       <sub><b>Gestor de Ventanas (Opcional)</b> · SnapZones magnético 1:1, captura de Espacios con borde rojo y Alt+Tab / Alt+` Fluent (0 VRAM, 0 RAM apagado)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/caps_layer_demo.webp" alt="CapsLayer: navegación ergonómica con CapsLock + IJKL y perfiles por aplicación" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/caps_layer_demo.webp" alt="CapsLayer: navegación ergonómica con CapsLock + IJKL y perfiles por aplicación" width="100%" /><br />
       <sub><b>CapsLayer (Opcional)</b> · CapsLock + IJKL para flechas y edición sin mover las muñecas, con perfiles por app (0 hooks apagado)</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/picasa_viewer_demo.webp" alt="Visor Rust &lt;2 MB Independiente (FastStone / Picasa)" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/picasa_viewer_demo.webp" alt="Visor Rust &lt;2 MB Independiente (FastStone / Picasa)" width="100%" /><br />
       <sub><b>Visor de Fotos &lt;2 MB</b> · EXE único sin dependencias ni anuncios · fluidez Picasa, 4K nítido y 41 formatos (RAW/PSD/AVIF/SVG)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/es-ES/presenter_zoom_demo.webp" alt="Ctrl×2 zoom interactivo en vivo, foco y Keycast nativo Direct2D" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/es-ES/presenter_zoom_demo.webp" alt="Ctrl×2 zoom interactivo en vivo, foco y Keycast nativo Direct2D" width="100%" /><br />
       <sub><b>Zoom en Vivo y Keycast (Ctrl×2)</b> · Zoom 2.2x interactivo donde clics y escritura siguen activos + anillo de foco seguro en PowerPoint</sub>
     </td>
   </tr>
@@ -218,7 +218,7 @@ Por supuesto, los entornos reales de Windows son muy complejos y seguro aparecer
 Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre más del 90% de las tareas diarias en **una sola app nativa, gratuita y GPL-3.0**, reconociendo con honestidad dónde las herramientas dedicadas siguen brillando:
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 > **Explorar de forma interactiva**: Abre el **[Calculador interactivo de memoria y matriz de 11 apps](https://tools3000.org/compare.html?lang=en)** (métricas duales Private WS / Commit, duelos 1v1 y filtro de ventajas exclusivas de cada rival) o consulta el **[Informe completo de benchmarks y comparativa](../BENCHMARK_AND_COMPARISON.md)**.
@@ -226,7 +226,7 @@ Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre má
 > <details>
 > <summary><b>Ver mapa visual de cobertura en 8 categorías y límites honestos</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 > </details>
 
 | Utilidad Clásica | Flujos cotidianos cubiertos por Tools3000 | Cuándo conviene mantener la herramienta dedicada |

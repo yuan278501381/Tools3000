@@ -15,7 +15,7 @@
 
 ### 1.1 实机物理隔离内存与退场回收对比
 
-![Tools3000 vs 8 款分立效率软件内存实测全景对比](images/compare/memory-showdown-zh.svg)
+![Tools3000 vs 8 款分立效率软件内存实测全景对比](https://assets.tools3000.org/images/compare/memory-showdown-zh.svg)
 
 | 组合方案（全部单软件物理隔离实测求和） | 后台进程 | 冷启稳态 WS / Commit | 实战用完一轮 (+30s) WS / Commit | 用后显存残留 | 安装目录体积 | 商业买断/会员参考费 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -30,13 +30,13 @@
 
 ### 1.2 真实干活态：8 大场景「3 态内存生命周期」实测对比（T0 -> 峰值 -> +30s / +60s）
 
-![Tools3000 vs 竞品：8 大真实干活场景 3 态内存生命周期对比](images/compare/memory-workload-3state-zh.svg)
+![Tools3000 vs 竞品：8 大真实干活场景 3 态内存生命周期对比](https://assets.tools3000.org/images/compare/memory-workload-3state-zh.svg)
 
 > **[NOTE] 为什么同时展示干活峰值、+30s 与 +60s 深度回收**：只晒待机数字容易引发质疑。上图 100% 依据原始 CSV 的 **T0 任务前基线 -> T1 干活峰值 -> T3 任务后 +30s 回落** 线性绘制：6 大重负载赛道（15s 演播室录屏 MP4/GIF、空格多格式预览、磁吸分屏、工作区快照、3 连高压离线 OCR，以及 5 屏长截图）在峰值与退场双维度全面领先；同时坦诚标出「区域截屏+贴图（Snipaste）」与「308 万文件搜索（Everything）」两项单点工具的瞬时峰值更轻——但任务结束后 Tools3000 凭借冷路径修剪（搜索服务满 `+60s` 深度修剪降至 `<2.3 MB`，整树回落 `13.1 MB`）在常驻物理内存上反超 `4.4x ~ 23.6x`。
 
 ### 1.3 一软平替 8 大赛道与诚实边界全景图
 
-![Tools3000 覆盖 8 大效率赛道与诚实边界图谱](images/compare/feature-landscape-zh.svg)
+![Tools3000 覆盖 8 大效率赛道与诚实边界图谱](https://assets.tools3000.org/images/compare/feature-landscape-zh.svg)
 
 ---
 

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -46,7 +46,7 @@ scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop i
 </div>
 
 <p align="center">
-  <img src="../images/en-US/feature_bento_overview.png" alt="نظرة شاملة على القدرات الأساسية الخمس عشرة في Tools3000" width="100%" />
+  <img src="https://assets.tools3000.org/images/en-US/feature_bento_overview.png" alt="نظرة شاملة على القدرات الأساسية الخمس عشرة في Tools3000" width="100%" />
 </p>
 
 ---
@@ -60,7 +60,7 @@ scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop i
 </div>
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 مقابل 8 أدوات مستقلة: اختبار ذاكرة معزول على جهاز حقيقي وخط زمني حي" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 مقابل 8 أدوات مستقلة: اختبار ذاكرة معزول على جهاز حقيقي وخط زمني حي" width="100%" />
 </p>
 
 <div dir="rtl">
@@ -80,31 +80,31 @@ scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop i
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/search_demo.webp" alt="بحث فوري في أجزاء من الثانية عبر الملفات والتطبيقات والأوامر وإشارات المتصفح بأيقوناتها الحقيقية مع معاينة QuickLook بزر المسافة" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/search_demo.webp" alt="بحث فوري في أجزاء من الثانية عبر الملفات والتطبيقات والأوامر وإشارات المتصفح بأيقوناتها الحقيقية مع معاينة QuickLook بزر المسافة" width="100%" /><br />
       <sub><b>البحث الفوري والمعاينة بزر المسافة</b> · أيقونات تطبيقات أصلية، وأيقونات إشارات مرجعية حقيقية دون اتصال، ومراقبة حية Live Watch، ومعاينة الأرشيفات والخطوط</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/ocr_live_text_demo.webp" alt="تقنية OCR دون اتصال لـ 50 لغة، وتحديد النص الحي، وتحرير النص في الموضع" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/ocr_live_text_demo.webp" alt="تقنية OCR دون اتصال لـ 50 لغة، وتحديد النص الحي، وتحرير النص في الموضع" width="100%" /><br />
       <sub><b>OCR دون اتصال لـ 50 لغة والنص الحي</b> · كشف تلقائي محلي لـ EN/CJK/JA/KO/RU/ES/PT؛ حدّد أو علّق أو حرّر في الموضع</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/translate_demo.webp" alt="الترجمة الفورية في الموضع للقطة الشاشة بنسبة 1:1 مع حماية الشيفرة البرمجية" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/translate_demo.webp" alt="الترجمة الفورية في الموضع للقطة الشاشة بنسبة 1:1 مع حماية الشيفرة البرمجية" width="100%" /><br />
       <sub><b>الترجمة الفورية في الموضع 1:1 للقطات الشاشة</b> · قناتان مجانيتان بلا إعداد + BYOK LLMs، وتراكب 1:1 نظيف، وحماية الشيفرة البرمجية، وتبديل فوري 0ms</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/screen_recording_demo.webp" alt="تسجيل الشاشة واستوديو التكبير التلقائي" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/screen_recording_demo.webp" alt="تسجيل الشاشة واستوديو التكبير التلقائي" width="100%" /><br />
       <sub><b>مسجّل الشاشة واستوديو التكبير التلقائي</b> · تكبير ذكي يتتبع المؤشر، وتصدير MP4 وGIF مضغوط لـ Discord/Slack/GitHub وWebP متحرك</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/clipboard_demo.webp" alt="سجل الحافظة الدائم مع السحب واللصق واللصق المدمج المرتب عبر Shift/Ctrl" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/clipboard_demo.webp" alt="سجل الحافظة الدائم مع السحب واللصق واللصق المدمج المرتب عبر Shift/Ctrl" width="100%" /><br />
       <sub><b>سجل الحافظة الدائم (Alt + V)</b> · يصمد بعد إعادة التشغيل، وأيقونات تطبيقات ملونة، وسحب ولصق شامل للمتصفحات والطرفية CLI، ولصق مدمج مرتّب</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/text_expander_demo.webp" alt="موسّع النصوص على مستوى النظام: توسعة فورية للمقتطفات وماكروهات ديناميكية دون تلويث الحافظة" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/text_expander_demo.webp" alt="موسّع النصوص على مستوى النظام: توسعة فورية للمقتطفات وماكروهات ديناميكية دون تلويث الحافظة" width="100%" /><br />
       <sub><b>موسّع النصوص الأصلي</b> · اكتب <code>;date</code> أو <code>;sig</code> في أي مكان للتوسعة الفورية مع 15 ماكرو ديناميكي وحماية مديري كلمات المرور</sub>
     </td>
   </tr>
@@ -116,57 +116,57 @@ scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop i
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/dialog_enhancer_demo.webp" alt="مساعد حوار الملفات مع بحث مضمّن وانتقال سريع بأسلوب Listary" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/dialog_enhancer_demo.webp" alt="مساعد حوار الملفات مع بحث مضمّن وانتقال سريع بأسلوب Listary" width="100%" /><br />
       <sub><b>مساعد حوار الملفات</b> · بحث مضمّن في المجلدات بأسلوب Listary داخل مربعات حوار Windows وTools3000 دون الكتابة فوق أسماء الحفظ باسم</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/file_locksmith_demo.webp" alt="فك قفل الملفات عبر النقر بزر الماوس الأيمن بدون استهلاك RAM ومبدّل شريط المهام" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/file_locksmith_demo.webp" alt="فك قفل الملفات عبر النقر بزر الماوس الأيمن بدون استهلاك RAM ومبدّل شريط المهام" width="100%" /><br />
       <sub><b>فك قفل الملفات</b> · قائمة زر أيمن باستهلاك 0 RAM، ومنتقي صفحات مخصص، وتحرير القفل بنقرة واحدة</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/scroll_capture_demo.webp" alt="الالتقاط بالتمرير مع معاينة حية واقتطاع بدون فقدان للجودة" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/scroll_capture_demo.webp" alt="الالتقاط بالتمرير مع معاينة حية واقتطاع بدون فقدان للجودة" width="100%" /><br />
       <sub><b>الالتقاط بالتمرير</b> · دمج سلس بالتمرير التلقائي مع معاينة جانبية حية واقتطاع البداية والنهاية دون فقدان للجودة</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/capture_markup_demo.webp" alt="التعليق والتوضيح الدقيق للقطة الشاشة وعدسة التكبير المتقطعة" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/capture_markup_demo.webp" alt="التعليق والتوضيح الدقيق للقطة الشاشة وعدسة التكبير المتقطعة" width="100%" /><br />
       <sub><b>التعليق الدقيق للقطات الشاشة</b> · التقاط ذكي للعناصر، وعدسة تكبير بصرية متقطعة، وتمويه الخصوصية، وإعدادات مسبقة للمناطق المحفوظة</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/pin_groups_demo.webp" alt="دبابيس سطح المكتب المجمّعة مع التبديل السريع والترتيب التلقائي" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/pin_groups_demo.webp" alt="دبابيس سطح المكتب المجمّعة مع التبديل السريع والترتيب التلقائي" width="100%" /><br />
       <sub><b>دبابيس سطح المكتب ومجموعات الدبابيس</b> · تثبيت علوي دائم عبر F3 مع مجموعات لونية وضغط RAM بدقة 4K دون فقدان وترتيب بنقرة واحدة</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/content_search_demo.webp" alt="البحث في النص الكامل للمستندات مع نسخ السطر بنقرة واحدة" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/content_search_demo.webp" alt="البحث في النص الكامل للمستندات مع نسخ السطر بنقرة واحدة" width="100%" /><br />
       <sub><b>البحث في محتوى المستندات</b> · ابحث داخل PDF وWord وExcel والشيفرة المصدرية مع تمييز السياق</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/en-US/mouse_gesture_demo.webp" alt="إيماءات الماوس الشاملة والتحكم في الصوت بعجلة التمرير على حافة الشاشة" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/mouse_gesture_demo.webp" alt="إيماءات الماوس الشاملة والتحكم في الصوت بعجلة التمرير على حافة الشاشة" width="68%" /><br />
       <sub><b>إيماءات الماوس الشاملة</b> · تفعيل الإلغاء بالتوقف المؤقت افتراضيًا، وتبديل النوافذ الذكي حسب الملف التعريفي، والتشغيل الفوري، وعجلة الحافة</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/window_manager_demo.webp" alt="مجموعة مدير النوافذ الأصلي: تجزئة SnapZones، والتقاط مساحات العمل بالإطار الأحمر، ومبدّل Fluent Alt+Tab" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/window_manager_demo.webp" alt="مجموعة مدير النوافذ الأصلي: تجزئة SnapZones، والتقاط مساحات العمل بالإطار الأحمر، ومبدّل Fluent Alt+Tab" width="100%" /><br />
       <sub><b>مدير النوافذ الأصلي (اختياري)</b> · تجزئة مغناطيسية SnapZones بنسبة 1:1، والتقاط مساحات العمل بإطار أحمر 4px، وFluent Alt+Tab / Alt+` (0 VRAM و0 RAM عند التعطيل)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/caps_layer_demo.webp" alt="إعادة تعيين لوحة المفاتيح الموحد للمفاتيح والاختصارات، ومشغّل CLI الصامت، والتنقل بطبقة CapsLock" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/caps_layer_demo.webp" alt="إعادة تعيين لوحة المفاتيح الموحد للمفاتيح والاختصارات، ومشغّل CLI الصامت، والتنقل بطبقة CapsLock" width="100%" /><br />
       <sub><b>إعادة تعيين لوحة المفاتيح (اختياري)</b> · إعادة تعيين المفاتيح والاختصارات، وتشغيل صامت للـ CLI والتطبيقات، وطبقة CapsLock + IJKL بملفات لكل تطبيق (0 خطافات عند التعطيل)</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/picasa_viewer_demo.webp" alt="عارض صور مستقل أقل من 2 ميجابايت (إعادة بناء Picasa بلغة Rust)" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/picasa_viewer_demo.webp" alt="عارض صور مستقل أقل من 2 ميجابايت (إعادة بناء Picasa بلغة Rust)" width="100%" /><br />
       <sub><b>عارض صور مستقل &lt;2 MB</b> · عارض Rust+D2D بلا تبعيات مقابل IrfanView/ImageGlass · حدة 4K و41 صيغة (RAW/PSD/AVIF/SVG) بدون إعلانات</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/presenter_zoom_demo.webp" alt="تكبير تفاعلي حي بالنقر المزدوج على Ctrl وتسليط الضوء وتراكب مفاتيح Direct2D الأصلي" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/presenter_zoom_demo.webp" alt="تكبير تفاعلي حي بالنقر المزدوج على Ctrl وتسليط الضوء وتراكب مفاتيح Direct2D الأصلي" width="100%" /><br />
       <sub><b>تكبير العرض الحي وعارض المفاتيح (نقر مزدوج على Ctrl)</b> · تكبير تفاعلي سلس 2.2x مع استمرار عمل النقر والكتابة + تسليط الضوء وKeycast بـ D2D متوافق مع PPT</sub>
     </td>
   </tr>
@@ -277,7 +277,7 @@ scoop install tools3000/tools3000
 </div>
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 مقابل المنافسين: دورة حياة الذاكرة ثلاثية الحالات تحت الحمل الفعلي (T0 -> الذروة -> +30 ثانية و+60 ثانية)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 مقابل المنافسين: دورة حياة الذاكرة ثلاثية الحالات تحت الحمل الفعلي (T0 -> الذروة -> +30 ثانية و+60 ثانية)" width="100%" />
 </p>
 
 <div dir="rtl">
@@ -287,7 +287,7 @@ scoop install tools3000/tools3000
 > <details>
 > <summary><b>عرض الخريطة البصرية للاستبدال عبر 8 فئات والحدود الصريحة</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="خريطة ميزات Tools3000 عبر 8 فئات وحدودها الصريحة" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="خريطة ميزات Tools3000 عبر 8 فئات وحدودها الصريحة" width="100%" />
 > </details>
 
 | الأداة الكلاسيكية | مسارات العمل اليومية التي يغطيها Tools3000 | متى تحتفظ بالأداة المخصصة |

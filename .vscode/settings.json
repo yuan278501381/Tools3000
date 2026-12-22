@@ -1,0 +1,39 @@
+{
+  "files.watcherExclude": {
+    "**/.git/objects/**": true,
+    "**/.git/subtree-cache/**": true,
+    "**/build/**": true,
+    "**/build-*/**": true,
+    "**/target/**": true,
+    "**/vcpkg_installed/**": true,
+    "**/node_modules/**": true,
+    "**/deploy_dist*/**": true,
+    "**/deploy_logs/**": true,
+    "**/deploy_symbols/**": true,
+    "**/release_assets/**": true,
+    "**/.tools3000-test-cache/**": true,
+    "**/coverage_report/**": true,
+    "**/Output/**": true
+  },
+  "search.exclude": {
+    "**/build/**": true,
+    "**/build-*/**": true,
+    "**/target/**": true,
+    "**/vcpkg_installed/**": true,
+    "**/node_modules/**": true,
+    "**/deploy_dist*/**": true,
+    "**/deploy_logs/**": true,
+    "**/deploy_symbols/**": true,
+    "**/release_assets/**": true,
+    "**/.tools3000-test-cache/**": true,
+    "**/coverage_report/**": true,
+    "**/Output/**": true
+  },
+  "files.exclude": {
+    "**/.tools3000-test-cache": true,
+    "**/vcpkg_installed": true
+  },
+  "git.autorefresh": true,
+  "git.untrackedChanges": "mixed",
+  "git.decorations.enabled": true
+}

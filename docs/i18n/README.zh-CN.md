@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -37,7 +37,7 @@ Tools3000 将**全盘毫秒搜索（含应用/命令/原站图标书签/网页�
 ## 核心功能一览
 
 <p align="center">
-  <img src="../images/zh-CN/feature_bento_overview.png" alt="Tools3000 核心效率能力全景速览" width="100%" />
+  <img src="https://assets.tools3000.org/images/zh-CN/feature_bento_overview.png" alt="Tools3000 核心效率能力全景速览" width="100%" />
 </p>
 
 ## 核心能力与精选演示
@@ -53,21 +53,21 @@ Tools3000 将**全盘毫秒搜索（含应用/命令/原站图标书签/网页�
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/search_demo.webp" alt="极速融合搜索与空格快速预览" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/search_demo.webp" alt="极速融合搜索与空格快速预览" width="100%" /><br />
       <sub><b>极速融合搜索与原生 QuickLook</b> · 文件、应用、原站图标书签与网页搜索</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/ocr_live_text_demo.webp" alt="50 语种离线文本识别与批注" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/ocr_live_text_demo.webp" alt="50 语种离线文本识别与批注" width="100%" /><br />
       <sub><b>50 语种离线 OCR 与实景选字</b> · 划选批注、表格 CSV 与多模态识图</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/translate_demo.webp" alt="1:1 截图原位翻译" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/translate_demo.webp" alt="1:1 截图原位翻译" width="100%" /><br />
       <sub><b>1:1 原位译图与独立多引擎翻译窗</b> · 代码原样保留、免 Key 双源与 BYOK/Ollama</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/screen_recording_demo.webp" alt="录屏与自动运镜演播室" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/screen_recording_demo.webp" alt="录屏与自动运镜演播室" width="100%" /><br />
       <sub><b>录屏与自动运镜演播室</b> · 弹簧跟焦运镜，一键导 MP4 / 微信 GIF / WebP</sub>
     </td>
   </tr>
@@ -101,7 +101,7 @@ Tools3000 将**全盘毫秒搜索（含应用/命令/原站图标书签/网页�
 1 款原生 C++20 + Rust 微内核 vs 8 款分立效率软件 —— 基于 Windows 11 实机、**308.5 万真实 NTFS 文件**与 **40 组单软件物理隔离实测**，Private WS 物理内存、Private Commit 虚拟总账与 GPU 显存零隐藏全披露：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率软件实机物理隔离内存基准对比" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率软件实机物理隔离内存基准对比" width="100%" />
 </p>
 
 > **v1.7.0 纯原生架构更新说明**：上方 40 组物理隔离实测数据严格保留自 **v1.5.7 / v1.6.x** 时期（当时仍含治理版 WebView2），绝不编造未实测的新跑分。而在现行 **v1.7.0** 中，全仓已物理移除所有 WebView2 / Edge 运行时并全面升级至 **C++20 + Rust GPUI 0.3 / Slint / Direct2D**，历史 ~312 MB WebView2 预热 Commit 与 155s 冷毁等待已彻底归零。欢迎访问 **[交互式同类对比与内存测算中心](https://tools3000.org/compare.html?lang=zh)** 或审计 **[完整 40 组实机测试报告](../BENCHMARK_AND_COMPARISON.md)**。
@@ -175,7 +175,7 @@ Tools3000 将**全盘毫秒搜索（含应用/命令/原站图标书签/网页�
   <details>
   <summary><b>点击展开 QQ 群二维码（群号：1057244703）</b></summary>
   <br />
-  <img src="../images/qq-group-1057244703.png" alt="Tools3000 交流群1（群号：1057244703）二维码" width="240" />
+  <img src="https://assets.tools3000.org/images/qq-group-1057244703.png" alt="Tools3000 交流群1（群号：1057244703）二维码" width="240" />
   </details>
 - **开源致谢**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。核心基座感谢 **[GPUI](https://www.gpui.rs/)**、**[Slint](https://slint.dev/)**、**[FFmpeg](https://ffmpeg.org/)**、**[OpenCV](https://opencv.org/)**、**[Lua](https://www.lua.org/)** / **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**、**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**、**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**，以及 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** 的交互灵感。
 - **文档与协议**：**[全功能目录](FEATURES.zh-CN.md)** · **[开发者指南](../DEVELOPER.md)** · **[纯原生架构实录](../ARCHITECTURE_V2_NATIVE.md)** · **[隐私声明](../PRIVACY.md)** · **[安全披露](../../.github/SECURITY.md)** · **[贡献指南](../../.github/CONTRIBUTING.md)** · 基于 **[GNU GPL v3.0](../../LICENSE)** 开源（附 [Windows 系统链接豁免](../../LICENSE-EXCEPTION.md)）。

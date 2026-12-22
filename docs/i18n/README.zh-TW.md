@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -30,7 +30,7 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
 ## 核心功能一覽
 
 <p align="center">
-  <img src="../images/zh-TW/feature_bento_overview.png" alt="Tools3000 十五大核心功能一圖速覽" width="100%" />
+  <img src="https://assets.tools3000.org/images/zh-TW/feature_bento_overview.png" alt="Tools3000 十五大核心功能一圖速覽" width="100%" />
 </p>
 
 ---
@@ -40,7 +40,7 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
 1 款原生 C++20 + Rust 微核心 vs 8 款主流獨立效率軟體——基於 Windows 11 實機、**308.5 萬真實檔案**與 **40 組單軟體實體隔離實測**，Private WS、Private Commit 與 GPU 顯存零隱藏完整揭露：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率軟體：實機隔離記憶體基準與同軸即時時間線對比" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率軟體：實機隔離記憶體基準與同軸即時時間線對比" width="100%" />
 </p>
 
 > **互動式對比與完整報告**：開啟 **[11 款同類軟體實機對比與自由記憶體測算（tools3000.org/compare.html）](https://tools3000.org/compare.html?lang=zh)**，下滑查看 **[8 賽道工作峰值對比與一軟替代清單](#一軟替代清單)**，或檢視 **[完整 40 組實機測試報告](../BENCHMARK_AND_COMPARISON.md)**。
@@ -52,87 +52,87 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/search_demo.webp" alt="毫秒級檔案、應用、命令與原站圖示書籤搜尋及空白鍵快速預覽" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/search_demo.webp" alt="毫秒級檔案、應用、命令與原站圖示書籤搜尋及空白鍵快速預覽" width="100%" /><br />
       <sub><b>極速融合搜尋與空白鍵預覽</b> · 原圖示直達應用/書籤/系統工具，即時刷新並按空白鍵直看文件/壓縮檔/字型</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/ocr_live_text_demo.webp" alt="8 國語言離線文字辨識、貼圖框選與原位文字編輯" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/ocr_live_text_demo.webp" alt="8 國語言離線文字辨識、貼圖框選與原位文字編輯" width="100%" /><br />
       <sub><b>8 國語言離線識字與批註</b> · 跨語種免切換離線識字，拖選複製 / 波浪線 / 文字編輯</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/scroll_capture_demo.webp" alt="捲動長擷圖與首尾無損裁切" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/scroll_capture_demo.webp" alt="捲動長擷圖與首尾無損裁切" width="100%" /><br />
       <sub><b>捲動長擷圖</b> · 自動捲動無縫拼接、右側即時預覽，首尾一鍵無損裁切</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/screen_recording_demo.webp" alt="高畫質螢幕錄影與自動運鏡演播室" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/screen_recording_demo.webp" alt="高畫質螢幕錄影與自動運鏡演播室" width="100%" /><br />
       <sub><b>錄影與自動運鏡演播室</b> · 螢幕錄影、智慧自動運鏡，一鍵匯出 WeChat GIF、動態 WebP 與 MP4</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/content_search_demo.webp" alt="文件內容深度搜尋與行號一鍵複製" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/content_search_demo.webp" alt="文件內容深度搜尋與行號一鍵複製" width="100%" /><br />
       <sub><b>文件內容搜尋</b> · 穿透檢索 PDF / Word / Excel / 程式碼內文，高亮上下文並一鍵複製整行</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/capture_markup_demo.webp" alt="精準擷圖標註與預設虛線光學放大鏡" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/capture_markup_demo.webp" alt="精準擷圖標註與預設虛線光學放大鏡" width="100%" /><br />
       <sub><b>精準擷圖標註</b> · 預設虛線光學放大鏡、自動吸附控制項、隱私馬賽克與自動重排步驟序號</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/pin_groups_demo.webp" alt="桌面貼圖與多貼圖群組切換與一鍵整理" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/pin_groups_demo.webp" alt="桌面貼圖與多貼圖群組切換與一鍵整理" width="100%" /><br />
       <sub><b>桌面貼圖與貼圖群組</b> · F3 多圖置頂與色彩分組，頂部導覽列按組秒切顯隱、一鍵磁吸平鋪</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/mouse_gesture_demo.webp" alt="全域滑鼠手勢與螢幕邊緣滾輪調音" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/mouse_gesture_demo.webp" alt="全域滑鼠手勢與螢幕邊緣滾輪調音" width="100%" /><br />
       <sub><b>全域滑鼠手勢</b> · 預設停頓自動取消防誤觸、智慧切回已有視窗、不放鍵瞬發與螢幕邊緣滾輪調音量</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/translate_demo.webp" alt="截圖原位 1:1 翻譯與程式碼保護" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/translate_demo.webp" alt="截圖原位 1:1 翻譯與程式碼保護" width="100%" /><br />
       <sub><b>截圖原位翻譯</b> · 免 Key 雙通道 + 自訂大模型，智慧背景修補與原位譯文覆寫、程式碼原樣保留與 0ms 原譯瞬切</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/clipboard_demo.webp" alt="重啟不遺失的剪貼簿歷史與 Shift/Ctrl 批次合併貼上" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/clipboard_demo.webp" alt="重啟不遺失的剪貼簿歷史與 Shift/Ctrl 批次合併貼上" width="100%" /><br />
       <sub><b>剪貼簿歷史 (Alt + V)</b> · 關機重啟不遺失，Shift/Ctrl 批次按序合併貼上、富文字、分組與系統匣開關</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/dialog_enhancer_demo.webp" alt="檔案對話框助手 Listary 風格內嵌即搜即跳" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/dialog_enhancer_demo.webp" alt="檔案對話框助手 Listary 風格內嵌即搜即跳" width="100%" /><br />
       <sub><b>檔案對話框助手</b> · 開啟/另存新檔及自身彈窗直接搜目錄一鍵跳，另存檔名絕不覆蓋</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/file_locksmith_demo.webp" alt="檔案佔用解鎖與系統匣快捷開關" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/file_locksmith_demo.webp" alt="檔案佔用解鎖與系統匣快捷開關" width="100%" /><br />
       <sub><b>檔案佔用解鎖</b> · 右鍵檔案、搜尋結果或頁內直選，秒查佔用行程並一鍵安全解鎖</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/zh-TW/text_expander_demo.webp" alt="全域文字擴展器：簡短縮寫秒速展開、動態巨集與零剪貼簿污染" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/text_expander_demo.webp" alt="全域文字擴展器：簡短縮寫秒速展開、動態巨集與零剪貼簿污染" width="68%" /><br />
       <sub><b>文字擴展器</b> · 在任意視窗輸入 <code>;date</code> / <code>;sig</code> 秒速展開，支援動態巨集、密碼管理器避讓與零剪貼簿污染</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/window_manager_demo.webp" alt="原生視窗管理套件：SnapZones 磁吸分割、正紅細邊工作區快照與 Fluent 增強 Alt+Tab" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/window_manager_demo.webp" alt="原生視窗管理套件：SnapZones 磁吸分割、正紅細邊工作區快照與 Fluent 增強 Alt+Tab" width="100%" /><br />
       <sub><b>原生視窗管理套件（按需啟用）</b> · SnapZones 等比磁吸分割、4px 正紅細邊工作區快照與增強 Alt+Tab / Alt+`（零顯存、關閉零處理程序）</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/caps_layer_demo.webp" alt="CapsLayer 引導改鍵：手不離主鍵區 IJKL 方向編輯與應用級映射" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/caps_layer_demo.webp" alt="CapsLayer 引導改鍵：手不離主鍵區 IJKL 方向編輯與應用級映射" width="100%" /><br />
       <sub><b>CapsLayer 引導改鍵（按需啟用）</b> · 按住 CapsLock + IJKL 盲打方向與編輯，支援應用級預設（關閉零掛鉤）</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/picasa_viewer_demo.webp" alt="獨立 &lt;2 MB Rust 圖片檢視器（復刻經典 Picasa）" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/picasa_viewer_demo.webp" alt="獨立 &lt;2 MB Rust 圖片檢視器（復刻經典 Picasa）" width="100%" /><br />
       <sub><b>獨立 &lt;2 MB 圖片檢視器</b> · 單檔零依賴可獨立運作，復刻經典 Picasa 跟手動效，支援 4K 銳度與 RAW/PSD/WebP/AVIF/HEIC/SVG 等 41 格式</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/presenter_zoom_demo.webp" alt="雙擊 Ctrl 滑鼠簡報互動放大、聚光燈與原生 Direct2D 按鍵回顯" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-TW/presenter_zoom_demo.webp" alt="雙擊 Ctrl 滑鼠簡報互動放大、聚光燈與原生 Direct2D 按鍵回顯" width="100%" /><br />
       <sub><b>滑鼠簡報放大與按鍵回顯（雙擊 Ctrl）</b> · 電影級 2.2x 即時互動放大（放大態下仍可真實點擊打字）+ 聚光燈 + 原生 D2D 按鍵回顯，簡報自動護航</sub>
     </td>
   </tr>
@@ -218,7 +218,7 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 老牌專精軟體各有深厚累積，Tools3000 的目標並非否定它們，而是用**一個介面統一、零廣告零付費牆的原生程序**，涵蓋日常 90%+ 高頻組合情境，讓系統匣重回清靜：
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 競品：8 大真實工作負載 3 態記憶體生命週期對比（基線 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 競品：8 大真實工作負載 3 態記憶體生命週期對比（基線 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
 </p>
 
 > **互動式對比與完整報告**：開啟 **[11 款同類軟體對比中心與自由記憶體測算](https://tools3000.org/compare.html?lang=zh)**（支援 Private WS / Commit 雙口徑與 1v1 競品對決），或閱讀 **[完整實機基準與 11 款對比矩陣報告](../BENCHMARK_AND_COMPARISON.md)**。
@@ -226,7 +226,7 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 > <details>
 > <summary><b>展開檢視：8 大賽道平替與誠實邊界全景圖</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-zh.svg" alt="Tools3000 8 大賽道覆蓋與誠實邊界圖譜" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-zh.svg" alt="Tools3000 8 大賽道覆蓋與誠實邊界圖譜" width="100%" />
 > </details>
 
 | 常見獨立工具 | Tools3000 涵蓋的日常高頻情境 | 仍建議保留或搭配原工具的專精情境 |

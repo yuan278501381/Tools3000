@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -37,7 +37,7 @@ Tools3000 hợp nhất các công cụ thiết yếu hằng ngày vào một ứ
 ## Tổng quan nhanh
 
 <p align="center">
-  <img src="../images/en-US/feature_bento_overview.png" alt="Tổng quan 15 nhóm năng lực cốt lõi của Tools3000" width="100%" />
+  <img src="https://assets.tools3000.org/images/en-US/feature_bento_overview.png" alt="Tổng quan 15 nhóm năng lực cốt lõi của Tools3000" width="100%" />
 </p>
 
 ---
@@ -47,7 +47,7 @@ Tools3000 hợp nhất các công cụ thiết yếu hằng ngày vào một ứ
 Một vi nhân nguyên bản C++20 + Rust đối đầu với 8 tiện ích rời rạc — đo đạc qua **40 lượt chạy phần cứng độc lập trên Windows 11** với **3,08 triệu tệp NTFS thực tế**, công bố đầy đủ Private WS, Private Commit và GPU VRAM:
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 đối đầu 8 tiện ích rời rạc: Đo chuẩn bộ nhớ độc lập trên máy thật & Dòng thời gian trực tiếp" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 đối đầu 8 tiện ích rời rạc: Đo chuẩn bộ nhớ độc lập trên máy thật & Dòng thời gian trực tiếp" width="100%" />
 </p>
 
 > **Khám phá tương tác**: Mở **[So sánh toàn bộ 11 công cụ & Tính toán mức RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=vi)**, chuyển thẳng tới **[Bảng so sánh đỉnh tải 8 nhóm tác vụ & Ma trận thay thế](#công-cụ-mà-tools3000-thay-thế)**, hoặc kiểm chứng **[Báo cáo phần cứng đầy đủ 40 lượt chạy](../BENCHMARK_AND_COMPARISON.md)**.
@@ -59,31 +59,31 @@ Một vi nhân nguyên bản C++20 + Rust đối đầu với 8 tiện ích rờ
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/search_demo.webp" alt="Tìm kiếm tức thì tính bằng mili-giây trên tệp, ứng dụng, lệnh và dấu trang kèm Favicon thật với xem nhanh Spacebar QuickLook" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/search_demo.webp" alt="Tìm kiếm tức thì tính bằng mili-giây trên tệp, ứng dụng, lệnh và dấu trang kèm Favicon thật với xem nhanh Spacebar QuickLook" width="100%" /><br />
       <sub><b>Tìm kiếm tức thì &amp; Xem nhanh bằng Spacebar</b> · Biểu tượng ứng dụng gốc, Favicon dấu trang ngoại tuyến thật, Live Watch &amp; xem trước tệp nén/phông chữ</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/ocr_live_text_demo.webp" alt="OCR ngoại tuyến 50 ngôn ngữ, chọn văn bản trực tiếp Live Text và chỉnh sửa tại chỗ" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/ocr_live_text_demo.webp" alt="OCR ngoại tuyến 50 ngôn ngữ, chọn văn bản trực tiếp Live Text và chỉnh sửa tại chỗ" width="100%" /><br />
       <sub><b>OCR ngoại tuyến 50 ngôn ngữ &amp; Live Text</b> · Tự nhận diện EN/CJK/JA/KO/RU/ES/PT cục bộ; chọn, chú thích hoặc chỉnh sửa trực tiếp tại chỗ</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/translate_demo.webp" alt="Dịch trực tiếp tại chỗ ảnh chụp màn hình tỷ lệ 1:1 sạch sẽ với bảo vệ mã nguồn" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/translate_demo.webp" alt="Dịch trực tiếp tại chỗ ảnh chụp màn hình tỷ lệ 1:1 sạch sẽ với bảo vệ mã nguồn" width="100%" /><br />
       <sub><b>Dịch trực tiếp tại chỗ tỷ lệ 1:1</b> · Hai kênh miễn phí không cần cấu hình + LLM BYOK, lớp phủ 1:1 gọn gàng, bảo vệ mã nguồn &amp; bật/tắt 0ms</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/screen_recording_demo.webp" alt="Quay màn hình và Studio tự động thu phóng" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/screen_recording_demo.webp" alt="Quay màn hình và Studio tự động thu phóng" width="100%" /><br />
       <sub><b>Quay màn hình &amp; Studio tự động thu phóng</b> · Thu phóng bám theo con trỏ thông minh, xuất MP4, GIF gọn nhẹ chuẩn Discord/Slack/GitHub &amp; WebP động</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/clipboard_demo.webp" alt="Lịch sử Bảng nhớ tạm bền vững với kéo-thả để dán và dán gộp theo thứ tự Shift/Ctrl" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/clipboard_demo.webp" alt="Lịch sử Bảng nhớ tạm bền vững với kéo-thả để dán và dán gộp theo thứ tự Shift/Ctrl" width="100%" /><br />
       <sub><b>Lịch sử Bảng nhớ tạm bền vững (Alt + V)</b> · Lưu qua lần khởi động lại, biểu tượng ứng dụng có màu, kéo-thả dán đa năng cho trình duyệt/CLI &amp; dán gộp theo thứ tự</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/text_expander_demo.webp" alt="Mở rộng văn bản toàn hệ thống: bung đoạn mẫu tức thì, macro động và không làm nhiễu Bảng nhớ tạm" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/text_expander_demo.webp" alt="Mở rộng văn bản toàn hệ thống: bung đoạn mẫu tức thì, macro động và không làm nhiễu Bảng nhớ tạm" width="100%" /><br />
       <sub><b>Mở rộng văn bản nguyên bản</b> · Gõ <code>;date</code> hoặc <code>;sig</code> ở bất kỳ đâu để bung ngay kèm 15 macro động &amp; tự tạm dừng khi vào trình quản lý mật khẩu</sub>
     </td>
   </tr>
@@ -95,57 +95,57 @@ Một vi nhân nguyên bản C++20 + Rust đối đầu với 8 tiện ích rờ
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/dialog_enhancer_demo.webp" alt="Trợ lý hộp thoại Tệp với tìm kiếm nội tuyến và nhảy thư mục kiểu Listary" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/dialog_enhancer_demo.webp" alt="Trợ lý hộp thoại Tệp với tìm kiếm nội tuyến và nhảy thư mục kiểu Listary" width="100%" /><br />
       <sub><b>Trợ lý hộp thoại Tệp</b> · Tìm thư mục nội tuyến kiểu Listary ngay trong hộp thoại Windows &amp; Tools3000 mà không ghi đè tên tệp Lưu thành</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/file_locksmith_demo.webp" alt="Mở khóa tệp đang bị chiếm qua menu chuột phải 0 MB RAM và công tắc khay hệ thống" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/file_locksmith_demo.webp" alt="Mở khóa tệp đang bị chiếm qua menu chuột phải 0 MB RAM và công tắc khay hệ thống" width="100%" /><br />
       <sub><b>Mở khóa tệp đang bị chiếm</b> · Chuột phải tốn 0 RAM, trang chọn chuyên biệt &amp; giải phóng khóa tệp chỉ với một cú nhấp</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/scroll_capture_demo.webp" alt="Chụp cuộn trang kèm xem trước trực tiếp và cắt đầu/đuôi không suy giảm chất lượng" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/scroll_capture_demo.webp" alt="Chụp cuộn trang kèm xem trước trực tiếp và cắt đầu/đuôi không suy giảm chất lượng" width="100%" /><br />
       <sub><b>Chụp cuộn trang</b> · Tự động cuộn ghép liền mạch với xem trước cạnh bên trực tiếp và cắt bỏ đầu/đuôi không mất nét</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/capture_markup_demo.webp" alt="Chú thích Ảnh chụp màn hình chính xác và kính lúp nét đứt" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/capture_markup_demo.webp" alt="Chú thích Ảnh chụp màn hình chính xác và kính lúp nét đứt" width="100%" /><br />
       <sub><b>Chú thích Ảnh chụp màn hình chính xác</b> · Bắt dính phần tử thông minh, kính lúp quang học nét đứt, khảm che riêng tư &amp; vùng chụp lưu sẵn</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/pin_groups_demo.webp" alt="Ghim desktop phân nhóm với chuyển nhanh và xếp lát gắn cạnh" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/pin_groups_demo.webp" alt="Ghim desktop phân nhóm với chuyển nhanh và xếp lát gắn cạnh" width="100%" /><br />
       <sub><b>Ghim Desktop &amp; Nhóm ghim</b> · Ghim luôn nổi trên cùng bằng F3 theo nhóm màu, nén RAM 4K không mất nét &amp; xếp lát một chạm</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/content_search_demo.webp" alt="Tìm kiếm toàn văn nội dung tài liệu kèm sao chép dòng một chạm" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/content_search_demo.webp" alt="Tìm kiếm toàn văn nội dung tài liệu kèm sao chép dòng một chạm" width="100%" /><br />
       <sub><b>Tìm kiếm nội dung tài liệu</b> · Tìm trực tiếp bên trong PDF, Word, Excel và mã nguồn với ngữ cảnh tô sáng</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/en-US/mouse_gesture_demo.webp" alt="Cử chỉ chuột toàn cục và cuộn chuột cạnh màn hình chỉnh âm lượng" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/mouse_gesture_demo.webp" alt="Cử chỉ chuột toàn cục và cuộn chuột cạnh màn hình chỉnh âm lượng" width="68%" /><br />
       <sub><b>Cử chỉ chuột toàn cục</b> · Mặc định bật dừng-để-hủy, chuyển cửa sổ nhận biết hồ sơ, kích hoạt tức thì &amp; cuộn cạnh màn hình</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/window_manager_demo.webp" alt="Bộ Quản lý cửa sổ nguyên bản: xếp lát SnapZones, chụp khung đỏ Không gian làm việc và trình chuyển Fluent Alt+Tab" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/window_manager_demo.webp" alt="Bộ Quản lý cửa sổ nguyên bản: xếp lát SnapZones, chụp khung đỏ Không gian làm việc và trình chuyển Fluent Alt+Tab" width="100%" /><br />
       <sub><b>Quản lý cửa sổ nguyên bản (Tùy chọn bật)</b> · SnapZones xếp lát từ tính 1:1, chụp Không gian làm việc khung đỏ 4px &amp; Fluent Alt+Tab / Alt+` (0 VRAM, 0 RAM khi tắt)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/caps_layer_demo.webp" alt="Ánh xạ bàn phím hợp nhất đổi phím/Phím tắt, trình chạy CLI im lặng và điều hướng tầng CapsLock" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/caps_layer_demo.webp" alt="Ánh xạ bàn phím hợp nhất đổi phím/Phím tắt, trình chạy CLI im lặng và điều hướng tầng CapsLock" width="100%" /><br />
       <sub><b>Ánh xạ bàn phím (Tùy chọn bật)</b> · Đổi phím/Phím tắt, khởi chạy CLI/ứng dụng im lặng &amp; phím dẫn CapsLock + IJKL theo từng ứng dụng (0 hook khi tắt)</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/picasa_viewer_demo.webp" alt="Trình xem ảnh độc lập &lt;2 MB (Bản tái tạo Picasa bằng Rust)" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/picasa_viewer_demo.webp" alt="Trình xem ảnh độc lập &lt;2 MB (Bản tái tạo Picasa bằng Rust)" width="100%" /><br />
       <sub><b>Trình xem ảnh độc lập &lt;2 MB</b> · Trình xem Rust+D2D không phụ thuộc ngoài so với IrfanView/ImageGlass · Sắc nét 4K &amp; 41 định dạng (RAW/PSD/AVIF/SVG), không quảng cáo</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/presenter_zoom_demo.webp" alt="Thu phóng tương tác trực tiếp nhấn đúp Ctrl, đèn rọi và lớp hiển thị phím Direct2D" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/presenter_zoom_demo.webp" alt="Thu phóng tương tác trực tiếp nhấn đúp Ctrl, đèn rọi và lớp hiển thị phím Direct2D" width="100%" /><br />
       <sub><b>Thu phóng thuyết trình &amp; Hiển thị phím (Nhấn đúp Ctrl)</b> · Thu phóng mượt 2.2x vẫn nhấp và gõ bình thường + đèn rọi &amp; hiển thị phím D2D an toàn cho PPT</sub>
     </td>
   </tr>
@@ -236,7 +236,7 @@ Dĩ nhiên, môi trường Windows thực tế muôn hình vạn trạng và cá
 Mỗi công cụ chuyên biệt đơn mục đích đều xuất sắc ở các quy trình ngách chuyên sâu. Tools3000 được thiết kế để bao phủ trên 90% tác vụ desktop hằng ngày bên trong **một ứng dụng nguyên bản đồng nhất, không quảng cáo, mã nguồn mở GPL-3.0**, đồng thời luôn minh bạch về những điểm mà công cụ chuyên dụng vẫn tỏa sáng:
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 so với đối thủ: Vòng đời bộ nhớ 3 trạng thái khi tải việc thực tế (T0 -> Đỉnh tải -> +30s & +60s)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 so với đối thủ: Vòng đời bộ nhớ 3 trạng thái khi tải việc thực tế (T0 -> Đỉnh tải -> +30s & +60s)" width="100%" />
 </p>
 
 > **Khám phá tương tác**: Mở **[Trung tâm so sánh 11 ứng dụng & Bộ tính toán RAM tổng hợp](https://tools3000.org/compare.html?lang=vi)** (hỗ trợ đồng thời hai chỉ số Private WS / Commit, đấu đối kháng 1v1 và lọc một nhấp các ưu thế độc quyền của đối thủ), hoặc đọc **[Báo cáo Benchmark phần cứng đầy đủ & Ma trận 11 ứng dụng](../BENCHMARK_AND_COMPARISON.md)**.
@@ -244,7 +244,7 @@ Mỗi công cụ chuyên biệt đơn mục đích đều xuất sắc ở các 
 > <details>
 > <summary><b>Xem bản đồ trực quan 8 nhóm thay thế & Ranh giới trung thực</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Bức tranh tính năng 8 nhóm và ranh giới trung thực của Tools3000" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Bức tranh tính năng 8 nhóm và ranh giới trung thực của Tools3000" width="100%" />
 > </details>
 
 | Tiện ích kinh điển | Quy trình hằng ngày được Tools3000 đảm nhiệm | Khi nào nên giữ công cụ chuyên dụng |

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -37,7 +37,7 @@ Tools3000; günlük **dosya, uygulama, sistem komutu ve gerçek Favicon destekli
 ## Genel Bakış
 
 <p align="center">
-  <img src="../images/en-US/feature_bento_overview.png" alt="Tools3000 On Beş Temel Yetenek Özeti" width="100%" />
+  <img src="https://assets.tools3000.org/images/en-US/feature_bento_overview.png" alt="Tools3000 On Beş Temel Yetenek Özeti" width="100%" />
 </p>
 
 ---
@@ -47,7 +47,7 @@ Tools3000; günlük **dosya, uygulama, sistem komutu ve gerçek Favicon destekli
 8 ayrı yardımcı araca karşı tek bir yerel C++20 + Rust mikro çekirdeği — **3,08 milyon gerçek NTFS dosyası** üzerinde **40 izole Windows 11 donanım testinde** tam Private WS, Private Commit ve GPU VRAM açıklamasıyla ölçülmüştür:
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 ve 8 Ayrı Yardımcı Araç: Gerçek Makine İzole Bellek Kıyaslaması ve Canlı Zaman Çizelgesi" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 ve 8 Ayrı Yardımcı Araç: Gerçek Makine İzole Bellek Kıyaslaması ve Canlı Zaman Çizelgesi" width="100%" />
 </p>
 
 > **Etkileşimli Keşfedin**: **[11 Aracı Karşılaştır ve Yığın RAM Hesapla (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=tr)** sayfasını açın, **[8 Kulvarlı Etkin Tepe Karşılaştırması ve Yerini Aldığı Araçlar Matrisi](#nelerin-yerini-alır)** bölümüne atlayın veya **[40 Testlik Tam Donanım Raporunu](../BENCHMARK_AND_COMPARISON.md)** inceleyin.
@@ -59,31 +59,31 @@ Tools3000; günlük **dosya, uygulama, sistem komutu ve gerçek Favicon destekli
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/search_demo.webp" alt="Spacebar QuickLook ile dosyalar, uygulamalar, komutlar ve gerçek Favicon yer imlerinde milisaniyelik arama" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/search_demo.webp" alt="Spacebar QuickLook ile dosyalar, uygulamalar, komutlar ve gerçek Favicon yer imlerinde milisaniyelik arama" width="100%" /><br />
       <sub><b>Anında Arama ve Boşluk Tuşu ile Önizleme</b> · Yerel uygulama simgeleri, gerçek çevrimdışı yer imi Favicon'ları, Live Watch ve arşiv/yazı tipi önizlemesi</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/ocr_live_text_demo.webp" alt="50 dilli çevrimdışı OCR, Canlı Metin seçimi ve yerinde metin düzenleme" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/ocr_live_text_demo.webp" alt="50 dilli çevrimdışı OCR, Canlı Metin seçimi ve yerinde metin düzenleme" width="100%" /><br />
       <sub><b>50 Dilli Çevrimdışı OCR ve Canlı Metin</b> · EN/CJK/JA/KO/RU/ES/PT dillerini yerel olarak otomatik algılar; seçin, işaretleyin veya yerinde düzenleyin</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/translate_demo.webp" alt="Kod korumalı temiz 1:1 yerinde ekran görüntüsü çevirisi" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/translate_demo.webp" alt="Kod korumalı temiz 1:1 yerinde ekran görüntüsü çevirisi" width="100%" /><br />
       <sub><b>1:1 Yerinde Ekran Görüntüsü Çevirisi</b> · Yapılandırmasız çift ücretsiz kanal + BYOK LLM'ler, temiz 1:1 katman, kod koruması ve 0 ms geçiş</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/screen_recording_demo.webp" alt="Ekran kaydı ve otomatik yakınlaştırmalı Studio" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/screen_recording_demo.webp" alt="Ekran kaydı ve otomatik yakınlaştırmalı Studio" width="100%" /><br />
       <sub><b>Ekran Kaydedici ve Otomatik Yakınlaştırmalı Studio</b> · Akıllı imleç takipli yakınlaştırma; MP4, Discord/Slack/GitHub uyumlu kompakt GIF ve hareketli WebP dışa aktarma</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/clipboard_demo.webp" alt="Sürükle-yapıştır ve Shift/Ctrl sıralı birleşik yapıştırma özellikli kalıcı Pano geçmişi" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/clipboard_demo.webp" alt="Sürükle-yapıştır ve Shift/Ctrl sıralı birleşik yapıştırma özellikli kalıcı Pano geçmişi" width="100%" /><br />
       <sub><b>Kalıcı Pano Geçmişi (Alt + V)</b> · Yeniden başlatmalarda korunur, renkli uygulama simgeleri, evrensel tarayıcı/CLI sürükle-yapıştır ve sıralı birleşik yapıştırma</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/text_expander_demo.webp" alt="Sistem geneli Metin Genişletici: anında parçacık genişletme, dinamik makrolar ve sıfır Pano kirliliği" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/text_expander_demo.webp" alt="Sistem geneli Metin Genişletici: anında parçacık genişletme, dinamik makrolar ve sıfır Pano kirliliği" width="100%" /><br />
       <sub><b>Yerel Metin Genişletici</b> · 15 dinamik makro ve parola yöneticisi korumasıyla her yerde anında genişletmek için <code>;date</code> veya <code>;sig</code> yazın</sub>
     </td>
   </tr>
@@ -95,57 +95,57 @@ Tools3000; günlük **dosya, uygulama, sistem komutu ve gerçek Favicon destekli
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/dialog_enhancer_demo.webp" alt="Listary tarzı satır içi arama ve atlama özellikli Dosya İletişim Kutusu Asistanı" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/dialog_enhancer_demo.webp" alt="Listary tarzı satır içi arama ve atlama özellikli Dosya İletişim Kutusu Asistanı" width="100%" /><br />
       <sub><b>Dosya İletişim Kutusu Asistanı</b> · Farklı Kaydet dosya adlarının üzerine yazmadan Windows ve Tools3000 iletişim kutularında Listary tarzı satır içi klasör araması</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/file_locksmith_demo.webp" alt="Sıfır RAM sağ tık ve sistem tepsisi anahtarlı Dosya Kilidi Açıcı" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/file_locksmith_demo.webp" alt="Sıfır RAM sağ tık ve sistem tepsisi anahtarlı Dosya Kilidi Açıcı" width="100%" /><br />
       <sub><b>Dosya Kilidi Açıcı</b> · Sıfır RAM sağ tık menüsü, özel sayfa seçici ve tek tıkla kilit açma</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/scroll_capture_demo.webp" alt="Canlı önizleme ve kayıpsız kırpma özellikli Kaydırmalı yakalama" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/scroll_capture_demo.webp" alt="Canlı önizleme ve kayıpsız kırpma özellikli Kaydırmalı yakalama" width="100%" /><br />
       <sub><b>Kaydırmalı Yakalama</b> · Canlı kenar çubuğu önizlemesi ve kayıpsız baş/son kırpma ile otomatik kaydırmalı kesintisiz birleştirme</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/capture_markup_demo.webp" alt="Hassas ekran görüntüsü işaretleme ve kesikli büyüteç" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/capture_markup_demo.webp" alt="Hassas ekran görüntüsü işaretleme ve kesikli büyüteç" width="100%" /><br />
       <sub><b>Hassas Ekran Görüntüsü İşaretleme</b> · Akıllı öğe yakalama, kesikli optik büyüteç, gizlilik mozaiği ve kayıtlı bölge ön ayarları</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/pin_groups_demo.webp" alt="Hızlı geçiş ve yaslama döşeme özellikli gruplandırılmış masaüstü sabitlemeleri" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/pin_groups_demo.webp" alt="Hızlı geçiş ve yaslama döşeme özellikli gruplandırılmış masaüstü sabitlemeleri" width="100%" /><br />
       <sub><b>Masaüstü Sabitlemeleri ve Sabitleme Grupları</b> · Renkli gruplar, 4K kayıpsız RAM sıkıştırması ve tek tıkla döşeme ile F3 her zaman üstte sabitlemeleri</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/content_search_demo.webp" alt="Tek tıkla satır kopyalamalı tam metin belge içeriği araması" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/content_search_demo.webp" alt="Tek tıkla satır kopyalamalı tam metin belge içeriği araması" width="100%" /><br />
       <sub><b>Belge İçeriği Araması</b> · Vurgulanmış bağlamla PDF, Word, Excel ve kaynak kodlarının içinde arama yapın</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/en-US/mouse_gesture_demo.webp" alt="Genel fare hareketleri ve ekran kenarı tekerlek ses kontrolü" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/mouse_gesture_demo.webp" alt="Genel fare hareketleri ve ekran kenarı tekerlek ses kontrolü" width="68%" /><br />
       <sub><b>Genel Fare Hareketleri</b> · Varsayılan olarak açık duraklatarak iptal, profile duyarlı pencere geçişi, anında tetikleme ve ekran kenarı tekerleği</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/window_manager_demo.webp" alt="Yerel Pencere Yöneticisi Paketi: SnapZones döşeme, Çalışma Alanları kırmızı çerçeve yakalama ve Fluent Alt+Tab değiştirici" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/window_manager_demo.webp" alt="Yerel Pencere Yöneticisi Paketi: SnapZones döşeme, Çalışma Alanları kırmızı çerçeve yakalama ve Fluent Alt+Tab değiştirici" width="100%" /><br />
       <sub><b>Yerel Pencere Yöneticisi (İsteğe Bağlı)</b> · SnapZones manyetik 1:1 döşeme, 4 px kırmızı çerçeveli Çalışma Alanları yakalama ve Fluent Alt+Tab / Alt+` (kapalıyken 0 VRAM, 0 RAM)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/caps_layer_demo.webp" alt="Klavye Yeniden Eşleyici birleşik tuş/kısayol yeniden eşleme, sessiz CLI başlatıcı ve CapsLock lider gezinmesi" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/caps_layer_demo.webp" alt="Klavye Yeniden Eşleyici birleşik tuş/kısayol yeniden eşleme, sessiz CLI başlatıcı ve CapsLock lider gezinmesi" width="100%" /><br />
       <sub><b>Klavye Yeniden Eşleyici (İsteğe Bağlı)</b> · Uygulamaya özel profillerle tuş/kısayol eşleme, sessiz CLI/uygulama başlatma ve CapsLock + IJKL lider katmanı (kapalıyken 0 kanca)</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/picasa_viewer_demo.webp" alt="Bağımsız &lt;2 MB Fotoğraf Görüntüleyici (Rust Picasa Yeniden Yapımı)" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/picasa_viewer_demo.webp" alt="Bağımsız &lt;2 MB Fotoğraf Görüntüleyici (Rust Picasa Yeniden Yapımı)" width="100%" /><br />
       <sub><b>Bağımsız &lt;2 MB Fotoğraf Görüntüleyici</b> · IrfanView/ImageGlass'a karşı bağımlılıksız Rust+D2D görüntüleyici · 4K netlik ve 41 biçim (RAW/PSD/AVIF/SVG), sıfır reklam</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/presenter_zoom_demo.webp" alt="Çift Ctrl canlı etkileşimli yakınlaştırma, spot ışığı ve yerel Direct2D tuş vuruşu katmanı" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/presenter_zoom_demo.webp" alt="Çift Ctrl canlı etkileşimli yakınlaştırma, spot ışığı ve yerel Direct2D tuş vuruşu katmanı" width="100%" /><br />
       <sub><b>Canlı Sunum Yakınlaştırması ve Tuş Gösterimi (Çift Ctrl)</b> · Tıklama ve yazmanın çalışmaya devam ettiği akıcı 2,2x etkileşimli yakınlaştırma + spot ışığı ve PPT güvenli D2D Tuş Gösterimi</sub>
     </td>
   </tr>
@@ -236,7 +236,7 @@ Elbette gerçek dünya Windows kurulumları sonsuz çeşitliliktedir ve kaçın�
 Tek amaca yönelik özel araçların her biri derin niş iş akışlarında mükemmeldir. Tools3000, özel araçların hâlâ parladığı alanlar konusunda dürüst kalarak günlük masaüstü görevlerinin %90'ından fazlasını **tek bir tutarlı, reklamsız, GPL-3.0 açık kaynaklı yerel uygulamada** kapsayacak şekilde tasarlanmıştır:
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 ve Rakipler: 3 Durumlu Etkin İş Yükü Bellek Yaşam Döngüsü (T0 -> Tepe -> +30 sn ve +60 sn)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 ve Rakipler: 3 Durumlu Etkin İş Yükü Bellek Yaşam Döngüsü (T0 -> Tepe -> +30 sn ve +60 sn)" width="100%" />
 </p>
 
 > **Etkileşimli Keşfedin**: **[11 Uygulama Karşılaştırma Merkezi ve Yığın RAM Hesaplayıcısını](https://tools3000.org/compare.html?lang=tr)** açın (Private WS / Commit ikili metrikleri, 1'e 1 başa baş düellolar ve rakip özgün üstünlükleri için tek tıkla filtreleme destekler) veya **[Tam Donanım Kıyaslaması ve 11 Uygulama Matris Raporunu](../BENCHMARK_AND_COMPARISON.md)** okuyun.
@@ -244,7 +244,7 @@ Tek amaca yönelik özel araçların her biri derin niş iş akışlarında mük
 > <details>
 > <summary><b>8 Kategorili Yerini Alma ve Dürüst Sınırlar Görsel Haritasını Görüntüle</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8 Kategorili Özellik Haritası ve Dürüst Sınırlar" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Tools3000 8 Kategorili Özellik Haritası ve Dürüst Sınırlar" width="100%" />
 > </details>
 
 | Klasik Yardımcı Araç | Tools3000 Tarafından Kapsanan Günlük İş Akışları | Özel Aracı Tutmanız Gereken Durumlar |

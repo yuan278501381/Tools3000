@@ -45,87 +45,87 @@
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/search_demo.webp" alt="毫秒级文件、应用、命令与原站图标书签融合搜索及空格快速预览" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/search_demo.webp" alt="毫秒级文件、应用、命令与原站图标书签融合搜索及空格快速预览" width="100%" /><br />
       <sub><b>1. 极速融合搜索与空格预览</b> · 原图标直达应用/书签/系统命令，Live 实时刷新与空格直看文档/压缩包/字体</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/ocr_live_text_demo.webp" alt="50 语种高精度离线文本识别、贴图划选与原位文本编辑" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/ocr_live_text_demo.webp" alt="50 语种高精度离线文本识别、贴图划选与原位文本编辑" width="100%" /><br />
       <sub><b>2. 50 语种离线识字与批注</b> · 跨语种零切换离线识字，支持划选复制、波浪线批注与原位文本编辑</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/translate_demo.webp" alt="1:1 截图原位翻译与代码标识符保护" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/translate_demo.webp" alt="1:1 截图原位翻译与代码标识符保护" width="100%" /><br />
       <sub><b>3. 1:1 截图原位翻译</b> · 免 Key 双通道 + 自定义大模型/本地 Ollama，背景修补、代码保护与 0ms 原译瞬切</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/screen_recording_demo.webp" alt="录屏与自动运镜演播室" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/screen_recording_demo.webp" alt="录屏与自动运镜演播室" width="100%" /><br />
       <sub><b>4. 录屏与自动运镜演播室</b> · 屏幕录制、智能自动运镜，一键转微信 GIF、动态 WebP 与 MP4</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/scroll_capture_demo.webp" alt="全景滚动长截图与首尾无损裁切" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/scroll_capture_demo.webp" alt="全景滚动长截图与首尾无损裁切" width="100%" /><br />
       <sub><b>5. 滚动长截图</b> · 全景实时胶片预览、1:1 高清裁切放大带与首尾无损裁切</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/capture_markup_demo.webp" alt="精准截图标注与默认虚线放大镜" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/capture_markup_demo.webp" alt="精准截图标注与默认虚线放大镜" width="100%" /><br />
       <sub><b>6. 精准截图标注</b> · 默认虚线光学放大镜、空心锥形箭头、智能橡皮擦、隐私马赛克与自愈序号</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/pin_groups_demo.webp" alt="桌面贴图与多贴图分组按组切换与一键整理" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/pin_groups_demo.webp" alt="桌面贴图与多贴图分组按组切换与一键整理" width="100%" /><br />
       <sub><b>7. 桌面贴图与贴图组</b> · F3 多图置顶与 32 色分组，顶部导览条按组秒切显隐、一键磁吸平铺</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/content_search_demo.webp" alt="文档内容深度搜索与行号一键复制" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/content_search_demo.webp" alt="文档内容深度搜索与行号一键复制" width="100%" /><br />
       <sub><b>8. 文档内容搜索</b> · 穿透检索 PDF / Word / Excel / 代码正文，高亮上下文并一键复制行</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/clipboard_demo.webp" alt="重启不丢的剪贴板历史与 Shift/Ctrl 批量合并粘贴" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/clipboard_demo.webp" alt="重启不丢的剪贴板历史与 Shift/Ctrl 批量合并粘贴" width="100%" /><br />
       <sub><b>9. 剪贴板历史 (Alt + V)</b> · 关机重启不丢，5,000 条保留、简洁分组栏与 Shift/Ctrl 按序合并粘贴</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/text_expander_demo.webp" alt="全局文本扩展器：短缩写秒速展开、动态宏与零剪贴板污染" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/text_expander_demo.webp" alt="全局文本扩展器：短缩写秒速展开、动态宏与零剪贴板污染" width="100%" /><br />
       <sub><b>10. 文本扩展器</b> · 输入 <code>;date</code> / <code>;sig</code> 任意窗口秒速展开，15 类动态宏与密码管理器避让</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/dialog_enhancer_demo.webp" alt="文件对话框助手 Listary 风格内嵌即搜即跳" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/dialog_enhancer_demo.webp" alt="文件对话框助手 Listary 风格内嵌即搜即跳" width="100%" /><br />
       <sub><b>11. 文件对话框助手</b> · 打开/另存为及 WinRAR 弹窗直接搜目录一键跳，另存文件名绝不覆盖</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/file_locksmith_demo.webp" alt="文件占用解锁与托盘快捷开关" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/file_locksmith_demo.webp" alt="文件占用解锁与托盘快捷开关" width="100%" /><br />
       <sub><b>12. 文件占用解锁</b> · 右键文件、搜索结果或页内直选，秒查占用进程并一键安全解锁</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/window_manager_demo.webp" alt="原生窗口管理套件：磁吸分屏、正红细边工作区摆拍与 Fluent 增强 Alt+Tab" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/window_manager_demo.webp" alt="原生窗口管理套件：磁吸分屏、正红细边工作区摆拍与 Fluent 增强 Alt+Tab" width="100%" /><br />
       <sub><b>13. 原生窗口管理套件（按需）</b> · SnapZones 磁吸分屏与滚轮切布局、工作区精准复原与增强 Alt+Tab / Alt+`</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/caps_layer_demo.webp" alt="键盘映射与 CapsLayer 引导改键" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/caps_layer_demo.webp" alt="键盘映射与 CapsLayer 引导改键" width="100%" /><br />
       <sub><b>14. 键盘映射与 CapsLayer（按需）</b> · 单键/组合键映射、静默启动程序与 CapsLock + IJKL 方向编辑层</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/picasa_viewer_demo.webp" alt="独立 <2 MB Rust 图片查看器（复刻经典 Picasa）" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/picasa_viewer_demo.webp" alt="独立 <2 MB Rust 图片查看器（复刻经典 Picasa）" width="100%" /><br />
       <sub><b>15a. 独立 &lt;2 MB 图片查看器</b> · 单文件零依赖独立运行，4K 锐度、41 格式与 Ctrl+Shift+O 一键识字</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/presenter_zoom_demo.webp" alt="双击 Ctrl 鼠标演示交互放大、聚光灯与原生 Direct2D 按键回显" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/presenter_zoom_demo.webp" alt="双击 Ctrl 鼠标演示交互放大、聚光灯与原生 Direct2D 按键回显" width="100%" /><br />
       <sub><b>15b. 演示放大与按键回显（双击 Ctrl）</b> · 2.2x 实时交互放大（仍可点击打字）+ 聚光灯 + 原生 D2D 按键回显</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/zh-CN/mouse_gesture_demo.webp" alt="全局鼠标手势与屏幕边缘滚轮" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/zh-CN/mouse_gesture_demo.webp" alt="全局鼠标手势与屏幕边缘滚轮" width="68%" /><br />
       <sub><b>附：全局鼠标手势与三键摇杆</b> · 默认停顿防误触、三键摇杆预设、窗口标题生效规则与边缘滚轮调音量</sub>
     </td>
   </tr>
@@ -138,13 +138,13 @@
 老牌专精软件各有深厚积累，Tools3000 的目标不是否定它们，而是用**一个统一界面、统一快捷键、零广告零付费墙的纯原生套件**覆盖日常 90%+ 的高频组合场景，并坦诚标明何时建议保留专精单品：
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 竞品：8 大真实干活场景 3 态内存生命周期对比（基线 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 竞品：8 大真实干活场景 3 态内存生命周期对比（基线 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
 </p>
 
 <details>
 <summary><b>展开查看：8 大赛道平替覆盖与诚实边界全景图</b></summary>
 <br />
-<img src="../images/compare/feature-landscape-zh.svg" alt="Tools3000 一软平替 8 大赛道与诚实边界图谱" width="100%" />
+<img src="https://assets.tools3000.org/images/compare/feature-landscape-zh.svg" alt="Tools3000 一软平替 8 大赛道与诚实边界图谱" width="100%" />
 </details>
 
 | 常见独立工具 | Tools3000 覆盖的日常高频场景 | 仍建议保留或搭配原工具的专精场景 |

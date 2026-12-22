@@ -45,87 +45,87 @@
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/search_demo.webp" alt="Millisecond search across files, apps, commands, and real-Favicon bookmarks with Spacebar QuickLook" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/search_demo.webp" alt="Millisecond search across files, apps, commands, and real-Favicon bookmarks with Spacebar QuickLook" width="100%" /><br />
       <sub><b>1. Instant Search &amp; Spacebar Preview</b> · Native app icons, real offline bookmark Favicons, Live Watch &amp; archive/font preview</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/ocr_live_text_demo.webp" alt="50-language offline OCR, Live Text selection, and in-place text editing" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/ocr_live_text_demo.webp" alt="50-language offline OCR, Live Text selection, and in-place text editing" width="100%" /><br />
       <sub><b>2. 50-Language Offline OCR &amp; Live Text</b> · Auto-detects EN/CJK/JA/KO/RU/ES/PT locally; select, annotate, or edit in place</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/translate_demo.webp" alt="Clean 1:1 in-place screenshot translation with code protection" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/translate_demo.webp" alt="Clean 1:1 in-place screenshot translation with code protection" width="100%" /><br />
       <sub><b>3. In-Place 1:1 Screenshot Translation</b> · Zero-config dual free channels + BYOK LLMs, clean 1:1 overlay, code protection &amp; 0ms toggle</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/screen_recording_demo.webp" alt="Screen recording and auto-zoom Studio" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/screen_recording_demo.webp" alt="Screen recording and auto-zoom Studio" width="100%" /><br />
       <sub><b>4. Screen Recorder &amp; Auto-Zoom Studio</b> · Smart cursor-follow zoom, export MP4, Discord/Slack/GitHub compact GIF &amp; animated WebP</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/clipboard_demo.webp" alt="Persistent clipboard history with drag-paste and Shift/Ctrl ordered merge paste" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/clipboard_demo.webp" alt="Persistent clipboard history with drag-paste and Shift/Ctrl ordered merge paste" width="100%" /><br />
       <sub><b>5. Persistent Clipboard History (Alt + V)</b> · Survives reboots, color app icons, universal browser/CLI drag-paste &amp; ordered merge paste</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/text_expander_demo.webp" alt="System-wide Text Expander: instant snippet expansion, dynamic macros, and zero clipboard pollution" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/text_expander_demo.webp" alt="System-wide Text Expander: instant snippet expansion, dynamic macros, and zero clipboard pollution" width="100%" /><br />
       <sub><b>6. Native Text Expander</b> · Type <code>;date</code> or <code>;sig</code> anywhere for instant expansion with 15 dynamic macros &amp; password-manager guard</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/dialog_enhancer_demo.webp" alt="File Dialog Assistant with Listary-style inline search and jump" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/dialog_enhancer_demo.webp" alt="File Dialog Assistant with Listary-style inline search and jump" width="100%" /><br />
       <sub><b>7. File Dialog Assistant</b> · Listary-style inline folder search in Windows &amp; Tools3000 dialogs without overwriting Save-As names</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/file_locksmith_demo.webp" alt="File Locksmith with zero-RAM right-click and tray switch" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/file_locksmith_demo.webp" alt="File Locksmith with zero-RAM right-click and tray switch" width="100%" /><br />
       <sub><b>8. File Locksmith</b> · Zero-RAM right-click, dedicated page picker &amp; one-click lock release</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/scroll_capture_demo.webp" alt="Scrolling capture with live preview and lossless trim" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/scroll_capture_demo.webp" alt="Scrolling capture with live preview and lossless trim" width="100%" /><br />
       <sub><b>9. Scrolling Capture</b> · Auto-scroll seamless stitching with live sidebar preview, 1:1 cut-line loupe &amp; lossless head/tail trim</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/capture_markup_demo.webp" alt="Precision screenshot annotation and dashed magnifier" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/capture_markup_demo.webp" alt="Precision screenshot annotation and dashed magnifier" width="100%" /><br />
       <sub><b>10. Precision Screenshot Markup</b> · Smart element snapping, dashed optical magnifier, smart eraser, privacy mosaic &amp; saved region presets</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/pin_groups_demo.webp" alt="Grouped desktop pins with quick switching and snap tiling" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/pin_groups_demo.webp" alt="Grouped desktop pins with quick switching and snap tiling" width="100%" /><br />
       <sub><b>11. Desktop Pins &amp; Pin Groups</b> · F3 always-on-top pins with 32 color groups, 4K lossless RAM compression &amp; one-click tiling</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/content_search_demo.webp" alt="Full-text document content search with one-click line copy" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/content_search_demo.webp" alt="Full-text document content search with one-click line copy" width="100%" /><br />
       <sub><b>12. Document Content Search</b> · Search inside PDF, Word, Excel, and source code with highlighted context</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/window_manager_demo.webp" alt="Native Window Manager Suite: SnapZones tiling, Workspaces red-frame capture, and Fluent Alt+Tab switcher" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/window_manager_demo.webp" alt="Native Window Manager Suite: SnapZones tiling, Workspaces red-frame capture, and Fluent Alt+Tab switcher" width="100%" /><br />
       <sub><b>13. Native Window Manager (Opt-in)</b> · SnapZones magnetic 1:1 tiling, wheel layout switching, Workspaces capture &amp; Fluent Alt+Tab / Alt+`</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/caps_layer_demo.webp" alt="Keyboard Remapper unified key/shortcut remapping, silent CLI launcher, and CapsLock leader navigation" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/caps_layer_demo.webp" alt="Keyboard Remapper unified key/shortcut remapping, silent CLI launcher, and CapsLock leader navigation" width="100%" /><br />
       <sub><b>14. Keyboard Remapper (Opt-in)</b> · Key/shortcut remaps, silent CLI/app launch &amp; CapsLock + IJKL leader with per-app profiles</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/picasa_viewer_demo.webp" alt="Standalone <2 MB Photo Viewer (Rust Picasa Remake)" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/picasa_viewer_demo.webp" alt="Standalone <2 MB Photo Viewer (Rust Picasa Remake)" width="100%" /><br />
       <sub><b>15a. Standalone &lt;2 MB Photo Viewer</b> · Zero-dependency Rust+D2D viewer · 4K crisp, 41 formats (RAW/PSD/AVIF/SVG) &amp; Ctrl+Shift+O OCR</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/en-US/presenter_zoom_demo.webp" alt="Double-Ctrl live interactive zoom, spotlight and native Direct2D keystroke overlay" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/presenter_zoom_demo.webp" alt="Double-Ctrl live interactive zoom, spotlight and native Direct2D keystroke overlay" width="100%" /><br />
       <sub><b>15b. Live Presenter Zoom &amp; Keycast (Double Ctrl)</b> · Smooth 2.2x interactive zoom where clicking &amp; typing keep working + spotlight &amp; PPT-safe Keycast</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="images/en-US/mouse_gesture_demo.webp" alt="Global mouse gestures and screen-edge wheel volume control" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/mouse_gesture_demo.webp" alt="Global mouse gestures and screen-edge wheel volume control" width="68%" /><br />
       <sub><b>Bonus: Global Mouse Gestures &amp; Rocker Gestures</b> · Pause-to-cancel, 3-position rocker gestures, profile-aware switching &amp; edge wheel</sub>
     </td>
   </tr>
@@ -138,13 +138,13 @@
 Dedicated single-purpose tools excel at deep niche workflows. Tools3000 covers 90%+ of everyday desktop tasks inside **one consistent, ad-free, GPL-3.0 open-source pure-native app**, while remaining candid about when to keep a specialized utility:
 
 <p align="center">
-  <img src="images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 <details>
 <summary><b>View 8-Category Replacement &amp; Honest Boundary Visual Map</b></summary>
 <br />
-<img src="images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+<img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 </details>
 
 | Classic Utility | Everyday Workflows Covered by Tools3000 | When to Keep the Dedicated Tool |

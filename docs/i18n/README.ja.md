@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -30,7 +30,7 @@ Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプ�
 ## 機能一覧
 
 <p align="center">
-  <img src="../images/ja-JP/feature_bento_overview.png" alt="Tools3000 15 大コア機能一覧ポスター" width="100%" />
+  <img src="https://assets.tools3000.org/images/ja-JP/feature_bento_overview.png" alt="Tools3000 15 大コア機能一覧ポスター" width="100%" />
 </p>
 
 ---
@@ -40,7 +40,7 @@ Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプ�
 ネイティブ C++20 + Rust マイクロカーネル 1 本 vs 定番単機能ツール 8 本 —— Windows 11 実機・**308 万ファイル**環境での **40 パターン完全分離実測**（Private WS / Private Commit / GPU VRAM を透明公開）：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
 > **インタラクティブ比較・メモリ試算**：**[11 ツール詳細比較＆メモリ試算ハブ（tools3000.org/compare.html）](https://tools3000.org/compare.html?lang=en)**、**[8 シナリオ実負荷ピーク比較と置き換え一覧](#置き換え対象一覧)**、または **[全 40 件の実測レポート](../BENCHMARK_AND_COMPARISON.md)** をご覧ください。
@@ -52,87 +52,87 @@ Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプ�
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/search_demo.webp" alt="ミリ秒ファイル・アプリ・コマンド・ブックマーク統合検索と Space プレビュー" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/search_demo.webp" alt="ミリ秒ファイル・アプリ・コマンド・ブックマーク統合検索と Space プレビュー" width="100%" /><br />
       <sub><b>高速統合検索 ＆ クイックプレビュー</b> · 実アイコン付きアプリ/ブックマーク/コマンド検索、Live 自動更新＆圧縮/フォント即プレビュー</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/ocr_live_text_demo.webp" alt="8言語自動オフライン OCR・ライブテキスト選択・その場文字修正" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/ocr_live_text_demo.webp" alt="8言語自動オフライン OCR・ライブテキスト選択・その場文字修正" width="100%" /><br />
       <sub><b>8言語オフライン OCR ＆ 注釈</b> · 切替不要で 8 言語をローカル自動認識、ドラッグコピー・波線・その場文字修正</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/scroll_capture_demo.webp" alt="自動スクロールキャプチャと非破壊トリミング" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/scroll_capture_demo.webp" alt="自動スクロールキャプチャと非破壊トリミング" width="100%" /><br />
       <sub><b>スクロールキャプチャ</b> · 自動スクロールでシームレス結合、リアルタイムプレビューと上下の非破壊トリミング</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/screen_recording_demo.webp" alt="画面録画と自動ズームスタジオ" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/screen_recording_demo.webp" alt="画面録画と自動ズームスタジオ" width="100%" /><br />
       <sub><b>画面録画 ＆ 自動ズームスタジオ</b> · 画面録画・スマート自動ズーム・MP4 / GIF / アニメーション WebP 出力</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/content_search_demo.webp" alt="ドキュメント本文検索とワンクリック行コピー" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/content_search_demo.webp" alt="ドキュメント本文検索とワンクリック行コピー" width="100%" /><br />
       <sub><b>ドキュメント全文検索</b> · PDF / Word / Excel / ソースコード本文を横断検索し、行番号クリックで即コピー</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/capture_markup_demo.webp" alt="精密スクリーンショット注釈と光学ルーペ" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/capture_markup_demo.webp" alt="精密スクリーンショット注釈と光学ルーペ" width="100%" /><br />
       <sub><b>精密スクリーンショット注釈</b> · 要素自動吸着、破線光学ルーペ、モザイク、自動連番スタンプ</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/pin_groups_demo.webp" alt="デスクトップピン留めとグループ切り替え・自動整列" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/pin_groups_demo.webp" alt="デスクトップピン留めとグループ切り替え・自動整列" width="100%" /><br />
       <sub><b>ピン留め ＆ グループ管理</b> · F3 で最前面固定、カラーグループ絞り込みとワンクリック自動整列</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/mouse_gesture_demo.webp" alt="グローバルマウスジェスチャーと画面端ホイール音量調整" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/mouse_gesture_demo.webp" alt="グローバルマウスジェスチャーと画面端ホイール音量調整" width="100%" /><br />
       <sub><b>グローバルマウスジェスチャー</b> · 一時停止キャンセル既定 ON、既存ウィンドウ切替、即時実行＆画面端ホイール音量</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/translate_demo.webp" alt="スクリーンショットその場1:1翻訳とコード保護" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/translate_demo.webp" alt="スクリーンショットその場1:1翻訳とコード保護" width="100%" /><br />
       <sub><b>スクリーンショットその場翻訳</b> · キー不要エンジン＋BYOK 対応、自然な 1:1 上書き・コード保護・0ms 原文切替</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/clipboard_demo.webp" alt="永続クリップボード履歴と Shift/Ctrl 連結貼付" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/clipboard_demo.webp" alt="永続クリップボード履歴と Shift/Ctrl 連結貼付" width="100%" /><br />
       <sub><b>永続クリップボード履歴 (Alt + V)</b> · 再起動後も保持、Shift/Ctrl 順序結合貼付・リッチテキスト・トレイ切替</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/dialog_enhancer_demo.webp" alt="ファイルダイアログ助手 Listary 風の窓内即検索ジャンプ" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/dialog_enhancer_demo.webp" alt="ファイルダイアログ助手 Listary 風の窓内即検索ジャンプ" width="100%" /><br />
       <sub><b>ファイルダイアログ助手</b> · Windows 開く/保存窓内で即座にフォルダー検索＆移動、保存ファイル名は完全保護</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/file_locksmith_demo.webp" alt="ファイルロック解除とトレイ切替スイッチ" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/file_locksmith_demo.webp" alt="ファイルロック解除とトレイ切替スイッチ" width="100%" /><br />
       <sub><b>ファイルロック解除</b> · 右クリック・検索結果・設定画面から占有アプリを特定しワンクリックで安全解除</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/ja-JP/text_expander_demo.webp" alt="システム全体テキスト展開：短縮語の即時展開・動的マクロ・履歴非汚染" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/text_expander_demo.webp" alt="システム全体テキスト展開：短縮語の即時展開・動的マクロ・履歴非汚染" width="68%" /><br />
       <sub><b>テキスト展開</b> · 任意のアプリで <code>;date</code> / <code>;sig</code> を即時展開。動的マクロ・パスワード管理アプリ除外・履歴非汚染に対応</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/window_manager_demo.webp" alt="ネイティブ ウィンドウ管理：SnapZones 吸着分割、ワークスペース一括保存、Fluent 高速 Alt+Tab" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/window_manager_demo.webp" alt="ネイティブ ウィンドウ管理：SnapZones 吸着分割、ワークスペース一括保存、Fluent 高速 Alt+Tab" width="100%" /><br />
       <sub><b>ウィンドウ管理（任意有効）</b> · SnapZones 実比率マグネット分割、4px 赤枠ワークスペース保存＆Fluent Alt+Tab / Alt+`（VRAM 0・オフ時 0 MB）</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/caps_layer_demo.webp" alt="CapsLayer ホームポジション操作：CapsLock + IJKL 方向移動とアプリ別改鍵" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/caps_layer_demo.webp" alt="CapsLayer ホームポジション操作：CapsLock + IJKL 方向移動とアプリ別改鍵" width="100%" /><br />
       <sub><b>CapsLayer 改鍵（任意有効）</b> · CapsLock + IJKL で手を動かさず矢印・編集、アプリ別プロファイル自動切替（オフ時フック 0）</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/picasa_viewer_demo.webp" alt="単体 &lt;2 MB Rust 高速画像ビューアー（Picasa 再現）" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/picasa_viewer_demo.webp" alt="単体 &lt;2 MB Rust 高速画像ビューアー（Picasa 再現）" width="100%" /><br />
       <sub><b>単体 &lt;2 MB 高速画像ビューアー</b> · 外部依存ゼロ・単体ポータブル起動可（NeeView/Picasa 派へ）· 4K 鮮明 &amp; RAW/PSD/AVIF/SVG 41 形式対応</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/ja-JP/presenter_zoom_demo.webp" alt="Ctrl 2回押しリアルタイム拡大・スポットライト・ネイティブ D2D キー表示" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/ja-JP/presenter_zoom_demo.webp" alt="Ctrl 2回押しリアルタイム拡大・スポットライト・ネイティブ D2D キー表示" width="100%" /><br />
       <sub><b>ライブ発表拡大 ＆ キー表示（Ctrl×2）</b> · 2.2x 拡大中もクリック・文字入力がそのまま操作可能 · スポットライト ＆ PowerPoint 全画面保護対応</sub>
     </td>
   </tr>
@@ -218,7 +218,7 @@ scoop install tools3000/tools3000
 単機能ツールにはそれぞれの深い強みがあります。Tools3000 は日常の 90% 以上を占める高頻度ワークフローを **広告なし・GPL-3.0 ライセンスの 1 つのネイティブアプリ** に集約しつつ、専門ツールが優位な領域も率直に明記しています：
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 > **インタラクティブ比較・実測レポート**：**[メモリ試算＆11アプリ詳細比較ハブ](https://tools3000.org/compare.html?lang=en)**（Private WS / Commit の両指標・1対1比較・競合固有の強みフィルター対応）または **[実機ベンチマーク＆比較マトリクス全文](../BENCHMARK_AND_COMPARISON.md)** をご覧ください。
@@ -226,7 +226,7 @@ scoop install tools3000/tools3000
 > <details>
 > <summary><b>8カテゴリの置き換え範囲と境界マップを表示</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 > </details>
 
 | 定番の単機能ツール | Tools3000 がカバーする日常ワークフロー | 専用ツールの併用をおすすめする場面 |

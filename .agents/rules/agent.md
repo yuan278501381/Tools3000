@@ -185,10 +185,22 @@ trigger: always_on
 3. **快捷键一览页 (`ui/src/pages/HotkeysPage.tsx` + `ui/src/config/hotkeyCatalog.ts`)**：凡包含全局快捷键的新功能，必须归入对应业务域并 100% 覆盖 16 语种名称映射；
 4. **系统托盘页 (`ui/src/tray/trayRegistry.ts`)**：常规后台效率模块同步注册快捷开关；**独立按需工具（类似 Picasa 独立图片查看器这类不常驻软件）不加托盘图标**，保持托盘极简克制；
 5. **各语言精细优化 README (`README.md` + `docs/i18n/README.*.md`)**：结合第 9 节地域化铁律（按各国用户习惯、语气、风格及熟悉的参照软件/场景精细润色，绝不机翻）；
-6. **涉及的多语种演示动图 (`docs/images/<locale>/*_demo.webp`) 与项目总览一览图 (`docs/images/<locale>/feature_bento_overview.png`)**：同步渲染更新并目视核验无截断、无版本号过时残留；
+6. **涉及的多语种演示动图 (`images/<locale>/*_demo.webp`) 与项目总览一览图 (`images/<locale>/feature_bento_overview.png`)**：同步渲染更新至独立公开资产仓 `https://github.com/yuan278501381/tools3000-assets` 并通过 `https://assets.tools3000.org/images/...` 引用（严禁向主仓 `docs/images/` 写入任何媒体文件），目视核验无截断、无版本号过时残留；
 7. **GitHub Pages 官网 (`docs/site/index.html`)**：同步更新功能卡片、演示轮播、版本号与下载直链；
 8. **关于页面技术栈 (`ui/src/pages/AboutPage.tsx`)**：若新功能引入了重要底层框架、渲染器或推理引擎（如 Rust / Slint Fluent / ONNX Runtime 等），同步更新关于页面技术栈与开源致谢；
 9. **内存治理策略全景页 (`ui/src/pages/PerformancePage.tsx`)**：若新功能涉及独立进程、渲染表面、缓存池、按需启停或冷路径回收策略，必须同步登记到内存治理策略矩阵中。
+
+---
+
+## 11. 双仓资产物理边界与仓库洁癖铁律 (`tools3000-assets` + 第 10 重静态门禁 `check-asset-boundaries.mjs`)
+2026-12-22 确立并由第 10 重静态门禁 [scripts/gates/check-asset-boundaries.mjs](file:///c:/repo/Tools3000/scripts/gates/check-asset-boundaries.mjs)（纳入 `run-static-gates.mjs` 与 CAT-TIA 自发现）全链路自动阻断：
+1. **核心判别准则**：仅「删除会导致编译产物 `Tools3000.exe` 运行功能残缺」的最小构建/运行必需嵌入物允许进入 `Tools3000` 主仓；一切面向展示、文档、营销、音视频、重型测试样本与外置模型的非构建必需二进制介质，必须 100% 写入独立公开资产仓 **`https://github.com/yuan278501381/tools3000-assets`** 并通过 **`https://assets.tools3000.org/`** 引用。
+2. **硬禁红线**：
+   - 主仓 `docs/images/**` 永久保持 **0 个追踪文件**；`README*.md`、`docs/**`、`docs/site/*.html` 与 `.github/workflows/pages.yml` 严禁任何本地相对媒体路径或回指主仓 `docs/images` 的链接；
+   - 全仓严禁追踪音视频/动图（`.mp4/.webm/.gif/.webp/.mp3` 等）、模型权重与编译产物（`.onnx/.gguf/.exe/.dll/.pdb/.zip/.7z` 等）及重型原始图像/文档样本（`.pdf/.psd/.raw/.heic/.avif` 等）；
+   - 位图资产仅限 `resources/`、`src/<mod>/assets/` 与存量 `tests/fixtures/ocr/`；单文件硬上限 `512 KB`（仅显式豁免单字重字体 `noto-sans-sc-500.woff2` 与 `t3k_opencc.bin`），全仓任意追踪单文件严禁 `> 2.00 MB`；
+   - 存量目录实行单向棘轮：`tests/fixtures/ocr/` 封顶 `<= 36 文件 / 8.70 MB`（未来新增重型测试样本统一放 `tools3000-assets/test-fixtures/` + Manifest 按需缓存至 `C:\DevCache`），`resources/` 二进制总预算封顶 `<= 10.00 MB`。
+
 
 
 

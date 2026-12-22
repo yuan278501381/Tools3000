@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="https://assets.tools3000.org/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
 
 # Tools3000
 
@@ -37,7 +37,7 @@ Tools3000 menyatukan kebutuhan harian dalam satu aplikasi Windows natif: **penca
 ## Sekilas Fitur
 
 <p align="center">
-  <img src="../images/en-US/feature_bento_overview.png" alt="Ringkasan Lima Belas Kemampuan Inti Tools3000" width="100%" />
+  <img src="https://assets.tools3000.org/images/en-US/feature_bento_overview.png" alt="Ringkasan Lima Belas Kemampuan Inti Tools3000" width="100%" />
 </p>
 
 ---
@@ -47,7 +47,7 @@ Tools3000 menyatukan kebutuhan harian dalam satu aplikasi Windows natif: **penca
 Satu mikrokernal natif C++20 + Rust versus 8 utilitas terpisah — diukur di **40 pengujian perangkat keras Windows 11 terisolasi** pada **3,08 juta berkas NTFS nyata** dengan pengungkapan penuh Private WS, Private Commit, dan VRAM GPU:
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Utilitas Terpisah: Tolok Ukur Memori Terisolasi pada Mesin Nyata & Linimasa Langsung" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Utilitas Terpisah: Tolok Ukur Memori Terisolasi pada Mesin Nyata & Linimasa Langsung" width="100%" />
 </p>
 
 > **Jelajahi Secara Interaktif**: Buka **[Bandingkan Semua 11 Alat & Hitung RAM Tumpukan (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=id)**, lompat ke **[Perbandingan Puncak Aktif 8-Jalur & Matriks Penggantian](#apa-yang-digantikan)**, atau audit **[Laporan Perangkat Keras Lengkap 40 Pengujian](../BENCHMARK_AND_COMPARISON.md)**.
@@ -59,31 +59,31 @@ Satu mikrokernal natif C++20 + Rust versus 8 utilitas terpisah — diukur di **4
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/search_demo.webp" alt="Pencarian milidetik di berkas, aplikasi, perintah, dan marka buku ber-Favicon asli dengan QuickLook Bilah Spasi" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/search_demo.webp" alt="Pencarian milidetik di berkas, aplikasi, perintah, dan marka buku ber-Favicon asli dengan QuickLook Bilah Spasi" width="100%" /><br />
       <sub><b>Pencarian Instan &amp; Pratinjau Bilah Spasi</b> · Ikon aplikasi natif, Favicon marka buku luring asli, Live Watch &amp; pratinjau arsip/font</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/ocr_live_text_demo.webp" alt="OCR luring 50 bahasa, pemilihan Live Text, dan penyuntingan teks di tempat" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/ocr_live_text_demo.webp" alt="OCR luring 50 bahasa, pemilihan Live Text, dan penyuntingan teks di tempat" width="100%" /><br />
       <sub><b>OCR Luring 50 Bahasa &amp; Live Text</b> · Deteksi otomatis EN/CJK/JA/KO/RU/ES/PT secara lokal; pilih, beri anotasi, atau sunting langsung di tempat</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/translate_demo.webp" alt="Terjemahan tangkapan layar di tempat 1:1 yang bersih dengan perlindungan kode" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/translate_demo.webp" alt="Terjemahan tangkapan layar di tempat 1:1 yang bersih dengan perlindungan kode" width="100%" /><br />
       <sub><b>Terjemahan di Tempat 1:1 pada Tangkapan Layar</b> · Saluran gratis ganda tanpa konfigurasi + LLM BYOK, lapisan 1:1 bersih, perlindungan kode &amp; alih 0ms</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/screen_recording_demo.webp" alt="Perekaman layar dan Studio zoom otomatis" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/screen_recording_demo.webp" alt="Perekaman layar dan Studio zoom otomatis" width="100%" /><br />
       <sub><b>Perekam Layar &amp; Studio Zoom Otomatis</b> · Zoom ikuti kursor cerdas, ekspor MP4, GIF ringkas Discord/Slack/GitHub &amp; WebP animasi</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/clipboard_demo.webp" alt="Riwayat papan klip persisten dengan tempel-seret dan tempel-gabung berurutan Shift/Ctrl" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/clipboard_demo.webp" alt="Riwayat papan klip persisten dengan tempel-seret dan tempel-gabung berurutan Shift/Ctrl" width="100%" /><br />
       <sub><b>Riwayat Papan Klip Persisten (Alt + V)</b> · Bertahan setelah mulai ulang, ikon aplikasi berwarna, tempel-seret universal peramban/CLI &amp; tempel-gabung berurutan</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/text_expander_demo.webp" alt="Ekspander Teks menyeluruh sistem: ekspansi cuplikan instan, makro dinamis, dan nol polusi papan klip" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/text_expander_demo.webp" alt="Ekspander Teks menyeluruh sistem: ekspansi cuplikan instan, makro dinamis, dan nol polusi papan klip" width="100%" /><br />
       <sub><b>Ekspander Teks Natif</b> · Ketik <code>;date</code> atau <code>;sig</code> di mana saja untuk ekspansi instan dengan 15 makro dinamis &amp; penjaga pengelola kata sandi</sub>
     </td>
   </tr>
@@ -95,57 +95,57 @@ Satu mikrokernal natif C++20 + Rust versus 8 utilitas terpisah — diukur di **4
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/dialog_enhancer_demo.webp" alt="Asisten Dialog Berkas dengan pencarian sebaris dan lompat ala Listary" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/dialog_enhancer_demo.webp" alt="Asisten Dialog Berkas dengan pencarian sebaris dan lompat ala Listary" width="100%" /><br />
       <sub><b>Asisten Dialog Berkas</b> · Pencarian folder sebaris ala Listary di dialog Windows &amp; Tools3000 tanpa menimpa nama Simpan Sebagai</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/file_locksmith_demo.webp" alt="Pembuka Kunci Berkas dengan klik kanan nol-RAM dan sakelar baki sistem" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/file_locksmith_demo.webp" alt="Pembuka Kunci Berkas dengan klik kanan nol-RAM dan sakelar baki sistem" width="100%" /><br />
       <sub><b>Pembuka Kunci Berkas</b> · Klik kanan nol-RAM, halaman pemilih khusus &amp; pelepasan kunci sekali klik</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/scroll_capture_demo.webp" alt="Tangkapan gulir dengan pratinjau langsung dan pemangkasan tanpa rugi" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/scroll_capture_demo.webp" alt="Tangkapan gulir dengan pratinjau langsung dan pemangkasan tanpa rugi" width="100%" /><br />
       <sub><b>Tangkapan Gulir</b> · Penjahitan mulus gulir otomatis dengan pratinjau bilah sisi langsung dan pemangkasan kepala/ekor tanpa rugi</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/capture_markup_demo.webp" alt="Anotasi tangkapan layar presisi dan kaca pembesar garis putus-putus" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/capture_markup_demo.webp" alt="Anotasi tangkapan layar presisi dan kaca pembesar garis putus-putus" width="100%" /><br />
       <sub><b>Anotasi Tangkapan Layar Presisi</b> · Penepatan elemen cerdas, kaca pembesar optik garis putus-putus, mosaik privasi &amp; prasetel area tersimpan</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/pin_groups_demo.webp" alt="Sematan desktop berkelompok dengan alih cepat dan penyusunan ubin tepi" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/pin_groups_demo.webp" alt="Sematan desktop berkelompok dengan alih cepat dan penyusunan ubin tepi" width="100%" /><br />
       <sub><b>Sematan Desktop &amp; Grup Sematan</b> · Sematan selalu-di-atas F3 dengan grup warna, kompresi RAM 4K tanpa rugi &amp; penyusunan ubin sekali klik</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/content_search_demo.webp" alt="Pencarian isi dokumen teks penuh dengan salin baris sekali klik" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/content_search_demo.webp" alt="Pencarian isi dokumen teks penuh dengan salin baris sekali klik" width="100%" /><br />
       <sub><b>Pencarian Isi Dokumen</b> · Cari di dalam PDF, Word, Excel, dan kode sumber dengan konteks tersorot</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="../images/en-US/mouse_gesture_demo.webp" alt="Gestur tetikus global dan kontrol volume roda gulir tepi layar" width="68%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/mouse_gesture_demo.webp" alt="Gestur tetikus global dan kontrol volume roda gulir tepi layar" width="68%" /><br />
       <sub><b>Gestur Tetikus Global</b> · Jeda-untuk-batal aktif bawaan, alih jendela sadar profil, pemicu instan &amp; roda tepi layar</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/window_manager_demo.webp" alt="Rangkaian Pengelola Jendela Natif: penyusunan ubin SnapZones, tangkapan bingkai merah Ruang Kerja, dan pengalih Fluent Alt+Tab" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/window_manager_demo.webp" alt="Rangkaian Pengelola Jendela Natif: penyusunan ubin SnapZones, tangkapan bingkai merah Ruang Kerja, dan pengalih Fluent Alt+Tab" width="100%" /><br />
       <sub><b>Pengelola Jendela Natif (Opsional)</b> · Penyusunan ubin magnetik 1:1 SnapZones, tangkapan Ruang Kerja bingkai merah 4px &amp; Fluent Alt+Tab / Alt+` (0 VRAM, 0 RAM saat mati)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/caps_layer_demo.webp" alt="Pemetaan Papan Ketik terpadu untuk tombol/pintasan, peluncur CLI senyap, dan navigasi pemimpin CapsLock" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/caps_layer_demo.webp" alt="Pemetaan Papan Ketik terpadu untuk tombol/pintasan, peluncur CLI senyap, dan navigasi pemimpin CapsLock" width="100%" /><br />
       <sub><b>Pemetaan Papan Ketik (Opsional)</b> · Pemetaan ulang tombol/pintasan, peluncuran CLI/aplikasi senyap &amp; pemimpin CapsLock + IJKL dengan profil per-aplikasi (0 hook saat mati)</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/picasa_viewer_demo.webp" alt="Penampil Foto Mandiri &lt;2 MB (Rekreasi Rust Picasa)" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/picasa_viewer_demo.webp" alt="Penampil Foto Mandiri &lt;2 MB (Rekreasi Rust Picasa)" width="100%" /><br />
       <sub><b>Penampil Foto Mandiri &lt;2 MB</b> · Penampil Rust+D2D tanpa dependensi vs IrfanView/ImageGlass · Tajam 4K &amp; 41 format (RAW/PSD/AVIF/SVG), nol iklan</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/en-US/presenter_zoom_demo.webp" alt="Zoom interaktif langsung Ctrl ganda, sorotan, dan lapisan penekanan tombol Direct2D natif" width="100%" /><br />
+      <img src="https://assets.tools3000.org/images/en-US/presenter_zoom_demo.webp" alt="Zoom interaktif langsung Ctrl ganda, sorotan, dan lapisan penekanan tombol Direct2D natif" width="100%" /><br />
       <sub><b>Zoom Presentasi Langsung &amp; Keycast (Ctrl Ganda)</b> · Zoom interaktif 2,2x halus di mana klik &amp; mengetik tetap berfungsi + sorotan &amp; Keycast D2D aman-PPT</sub>
     </td>
   </tr>
@@ -236,7 +236,7 @@ Tentu saja, konfigurasi Windows di dunia nyata sangat beragam dan kasus tepi bar
 Alat tujuan-tunggal khusus masing-masing unggul di alur kerja spesifik yang mendalam. Tools3000 dirancang untuk mencakup 90%+ tugas desktop sehari-hari di dalam **satu aplikasi natif sumber terbuka GPL-3.0 yang konsisten dan bebas iklan**, sembari tetap jujur tentang kapan alat khusus masih lebih unggul:
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Kompetitor: Siklus Memori Beban Kerja Aktif 3-Keadaan (T0 -> Puncak -> +30d & +60d)" width="100%" />
+  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Kompetitor: Siklus Memori Beban Kerja Aktif 3-Keadaan (T0 -> Puncak -> +30d & +60d)" width="100%" />
 </p>
 
 > **Jelajahi Secara Interaktif**: Buka **[Pusat Perbandingan 11 Aplikasi & Kalkulator RAM Tumpukan](https://tools3000.org/compare.html?lang=id)** (mendukung metrik ganda Private WS / Commit, duel 1v1 langsung, dan penyaringan sekali klik untuk keunggulan unik kompetitor), atau baca **[Laporan Lengkap Tolok Ukur Perangkat Keras & Matriks 11 Aplikasi](../BENCHMARK_AND_COMPARISON.md)**.
@@ -244,7 +244,7 @@ Alat tujuan-tunggal khusus masing-masing unggul di alur kerja spesifik yang mend
 > <details>
 > <summary><b>Lihat Peta Visual Penggantian 8 Kategori & Batasan Jujur</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Peta Fitur 8 Kategori Tools3000 dan Batasan Jujur" width="100%" />
+> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Peta Fitur 8 Kategori Tools3000 dan Batasan Jujur" width="100%" />
 > </details>
 
 | Utilitas Klasik | Alur Kerja Harian yang Dicakup Tools3000 | Kapan Tetap Memakai Alat Khusus |

@@ -6,6 +6,15 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-22] 工程基础设施全面升级：跨仓三层构建缓存 (`C:\DevCache` + `sccache`)、双仓资产剥离 (`tools3000-assets` / `assets.tools3000.org`)、第 10 重资产边界门禁与主仓 Git 历史瘦身 (`main`)
+- **1. 本机跨仓库三层统一构建缓存与加速 (`C:\DevCache`)**：
+  - 统一落地 `C:\DevCache\{bin,sccache,vcpkg-archives,builds,backups}`，配置 Windows Defender 排除项（`C:\DevCache`、`D:\tmpDevTools`、`C:\vcpkg`、`C:\repo\Tools3000\{target,build}`），安装 `sccache 0.22.0`（`RUSTC_WRAPPER` + 20G 共享缓存，跨仓库实测冷到热 4.55× 提速），迁移全部 330 份 `vcpkg` 二进制缓存（4.52 GB）至 `VCPKG_DEFAULT_BINARY_CACHE`，清理 31.3 GB 闲置 `target/debug` 产物，并开启本仓 `core.fsmonitor` / `untrackedCache` / `feature.manyFiles` / `git maintenance`；新增 `.vscode/settings.json` 排除重型构建目录文件监听与 `.gitattributes` 二进制标记，根治 VS Code Git 卡顿。
+- **2. 双仓资产物理隔离 (`tools3000-assets` -> `https://assets.tools3000.org/`) 与第 10 重静态门禁 (`scripts/gates/check-asset-boundaries.mjs`)**：
+  - 新建独立公开资产仓 `https://github.com/yuan278501381/tools3000-assets` 承载 156 张在用视觉资产（160.4 MB，剔除 34 张历史旧版死图），开启 GitHub Pages 并通过 Cloudflare `CNAME assets -> yuan278501381.github.io` 启用全站 HTTPS 自定义域名 `https://assets.tools3000.org/`，全量切换 22 个文档/官网/工作流文件外链并精简 `.github/workflows/pages.yml`（同时补齐 `docs/site/locales` 拷贝）；
+  - 新增第 10 重静态门禁 `scripts/gates/check-asset-boundaries.mjs` 并接入 `run-static-gates.mjs` 与 `scripts/cat-tia/discovery.mjs`（以及 `.vscode/` / `.gitattributes` 加入 `NON_CODE_DOC_PATTERNS`），永久锁死 `docs/images=0`、禁用重型媒体/模型/压缩包扩展名、位图目录白名单、单文件 `<= 512 KB`（全仓硬上限 `2 MB`）及 `tests/fixtures/ocr/`（`<= 36 文件 / 8.70 MB`）与 `resources/` 二进制（`<= 10.00 MB`）单向防膨胀棘轮。
+- **3. 零丢失主仓历史瘦身 (`git filter-repo`)**：
+  - 全量冷备镜像留存 `C:\DevCache\backups\Tools3000-pre-rewrite-20261222.git`；执行 `python -m git_filter_repo --path docs/images --invert-paths --prune-empty=never` 剥离全部 294 MB 历史图片大对象并原地强推 `main` 与全量 94 个 Tags（绝不删 Tag、绝不删 Release、保留全部 13 位贡献者署名与代码、0 Star/Fork/下载量损失）。
+
 ### [2026-12-22] v1.7.15 全栈稳定性、多领域问题闭环、通用情景微引导底座与 4 层防连坐/防阻塞发布门禁 (`fix/v1715-stability-and-micro-guides`)
 - **1. 4 层「防连坐 & 防阻塞」自动化质量门禁接入发版流水线 (`scripts/gates/check-resilience.mjs`, `scripts/gates/run-static-gates.mjs`, `scripts/cat-tia/discovery.mjs`, `scripts/verify-packaged-smoke.ps1`, `.github/workflows/release.yml`, `tests/unit/test_core.inc`, `tests/unit/test_ui_lifecycle_suite.cpp`, `src/window_kit/src/core/geometry.rs`)**:
   - *Layer 1 静态韧性门禁 (`check-resilience.mjs`)*：接入并发 9 重静态门禁与 CAT-TIA 发现图，扫描 C++ 裸同步窗体消息 / `SMTO_NOTIMEOUTIFNOTHUNG` / 无保护 `nlohmann::json::dump()` 以及 Rust 浮点 `clamp()` 危险模式与配置热路径 `unwrap()`。

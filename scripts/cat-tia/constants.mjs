@@ -99,4 +99,6 @@ export const NON_CODE_DOC_PATTERNS = [
   /^bucket\//i,
   /^packaging\/winget\//i,
   /^\.gitignore$/i,
+  /^\.gitattributes$/i,
+  /^\.vscode\//i,
 ];
