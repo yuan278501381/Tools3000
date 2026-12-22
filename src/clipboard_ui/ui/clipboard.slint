@@ -2167,6 +2167,11 @@ export component ClipboardPopupWindow inherits Window {
                         open-file-folder(p) => { root.detail-open-file-folder(p); }
                         copy-all-file-paths => { root.detail-copy-file-paths(); }
                         edit-note-clicked => { root.detail-edit-note(); }
+                        hover-tooltip(t, tx, ty) => {
+                            root.tooltip-text = t;
+                            root.tooltip-x = tx;
+                            root.tooltip-y = ty;
+                        }
                     }
                 }
 

@@ -118,15 +118,6 @@ impl SettingsAppView {
             }
         }
 
-        // 首次进入常规页若尚未拿到后端备份设置，经唯一通道 `_backup_settings` 补发一次
-        if is_ipc_connected()
-            && self.backup_settings_cached().is_none()
-            && !self.ui_flags.get("backup_settings_requested").copied().unwrap_or(false)
-        {
-            self.ui_flags.insert("backup_settings_requested".into(), true);
-            self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
-        }
-
         let theme_cards = [
             ("system", i18n::tr_zh_str("跟随系统"), false, true),
             ("light", i18n::tr_zh_str("浅色模式"), false, false),
@@ -155,7 +146,6 @@ impl SettingsAppView {
         let open_fm = !is_simple || self.ui_flags.get("gen_simple_open_fm").copied().unwrap_or(false);
         let open_i18n = !is_simple || self.ui_flags.get("gen_simple_open_i18n").copied().unwrap_or(false);
         let open_engine = !is_simple || self.ui_flags.get("gen_simple_open_engine").copied().unwrap_or(false);
-        let open_backup = !is_simple || self.ui_flags.get("gen_simple_open_backup").copied().unwrap_or(false);
         let open_privacy = !is_simple || self.ui_flags.get("gen_simple_open_privacy").copied().unwrap_or(false);
         let open_excl = !is_simple || self.ui_flags.get("gen_simple_open_excl").copied().unwrap_or(false);
 
@@ -166,7 +156,6 @@ impl SettingsAppView {
             self.render_engine_and_data_dir_card(pal, is_portable, data_dir.clone(), cx)
                 .into_any_element()
         });
-        let backup_card_el = open_backup.then(|| self.render_cloud_backup_card(pal, is_narrow, cx).into_any_element());
         let privacy_card_el = open_privacy.then(|| self.render_privacy_transparency_card(pal, is_narrow, cx).into_any_element());
         let excl_card_el = open_excl.then(|| self.render_global_exclusions_card(pal, cx).into_any_element());
 
@@ -188,15 +177,6 @@ impl SettingsAppView {
             },
             if is_portable { i18n::tr_zh_str("便携模式") } else { i18n::tr_zh_str("标准模式") }
         );
-        let backup_summary = if self.backup_enabled {
-            match self.backup_provider.as_str() {
-                "webdav" => i18n::tr_zh_str("已启用 · WebDAV 网盘"),
-                "s3" => i18n::tr_zh_str("已启用 · S3 对象存储"),
-                _ => i18n::tr_zh_str("已启用 · 本地同步盘"),
-            }
-        } else {
-            i18n::tr_zh_str("未启用云端同步")
-        };
         let privacy_ping_on = self
             .privacy_ping_preview
             .get("anonymousPingEnabled")
@@ -633,14 +613,6 @@ impl SettingsAppView {
                     engine_card_el,
                 ),
                 (
-                    "gen_simple_open_backup",
-                    "cloud",
-                    i18n::tr_zh_str("数据备份、云同步与本地迁移 (.t3kpack)"),
-                    backup_summary,
-                    open_backup,
-                    backup_card_el,
-                ),
-                (
                     "gen_simple_open_privacy",
                     "shield",
                     i18n::tr_zh_str("隐私与数据透明 · 4 槽脱钩心跳预览"),
@@ -700,6 +672,14 @@ impl SettingsAppView {
                                                 .icon(t3k_btn_icon("command"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.navigate("hotkeys", None, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            std_button("gen-q-backup", i18n::tr_zh_str("备份与同步"), BTN_H_COMPACT)
+                                                .outline()
+                                                .icon(t3k_btn_icon("cloud"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.navigate("backup", None, cx);
                                                 })),
                                         )
                                         .child(
@@ -791,7 +771,6 @@ impl SettingsAppView {
                 .when_some(fm_card_el, |c, el| c.child(el))
                 .when_some(i18n_card_el, |c, el| c.child(el))
                 .when_some(engine_card_el, |c, el| c.child(el))
-                .when_some(backup_card_el, |c, el| c.child(el))
                 .when_some(privacy_card_el, |c, el| c.child(el))
                 .when_some(excl_card_el, |c, el| c.child(el));
         }

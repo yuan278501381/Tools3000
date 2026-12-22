@@ -45,8 +45,20 @@ impl SettingsAppView {
             "file_locksmith" => {
                 self.handle_file_locksmith_dropped_paths(paths, window, cx);
             }
+            "backup" => {
+                if let Some(pkg) = find_backup_pkg() {
+                    self.handle_backup_dropped_package_path(pkg, window, cx);
+                } else {
+                    self.toast_text = Some((
+                        i18n::tr_zh_str("请拖入 .t3kpack 或 .t3kbak 格式的 Tools3000 备份包"),
+                        true,
+                    ));
+                    cx.notify();
+                }
+            }
             "general" => {
                 if let Some(pkg) = find_backup_pkg() {
+                    self.navigate("backup", None, cx);
                     self.handle_backup_dropped_package_path(pkg, window, cx);
                 } else {
                     self.handle_general_langpack_dropped_paths(paths, cx);
@@ -54,7 +66,7 @@ impl SettingsAppView {
             }
             _ => {
                 if let Some(pkg) = find_backup_pkg() {
-                    self.navigate("general", None, cx);
+                    self.navigate("backup", None, cx);
                     self.handle_backup_dropped_package_path(pkg, window, cx);
                 } else if find_lang_pack().is_some() {
                     self.navigate("general", None, cx);
@@ -62,7 +74,7 @@ impl SettingsAppView {
                 } else {
                     self.toast_text = Some((
                         i18n::tr_zh_str(
-                            "当前页面暂不支持文件拖放（可前往「对话框助手」「文件占用解锁」「常规设置」或「问题反馈」使用拖放）",
+                            "当前页面暂不支持文件拖放（可前往「备份与同步」「对话框助手」「文件占用解锁」「常规设置」或「问题反馈」使用拖放）",
                         ),
                         false,
                     ));

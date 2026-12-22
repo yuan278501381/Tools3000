@@ -1842,7 +1842,7 @@ public:
                 {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
                 {"elementDetectGranularity", config.get<std::string>("/capture/elementDetectGranularity", "standard")},
                 {"copyColorAutoExit", config.get<bool>("/capture/copyColorAutoExit", true)},
-                {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", true)},
+                {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", false)},
                 {"captureDelaySeconds", std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10)},
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
@@ -4088,43 +4088,29 @@ public:
             return callOnUiThread([params]() -> nlohmann::json {
                 const std::string action = params.value("action", std::string{"state"});
                 auto& sc = ScrollCapture::instance();
+                auto parseMode = [](const std::string& s) {
+                    if (s == "manual") return ScrollMode::Manual;
+                    if (s == "horizontal") return ScrollMode::Horizontal;
+                    if (s == "freepan") return ScrollMode::FreePan;
+                    return ScrollMode::Auto;
+                };
                 if (action == "start") {
-                    const std::string modeStr = params.value("mode", std::string{"auto"});
-                    ScrollMode mode = ScrollMode::Auto;
-                    if (modeStr == "manual") mode = ScrollMode::Manual;
-                    else if (modeStr == "horizontal") mode = ScrollMode::Horizontal;
-                    else if (modeStr == "freepan") mode = ScrollMode::FreePan;
-                    RECT rc{};
-                    rc.left = params.value("left", 100);
-                    rc.top = params.value("top", 100);
-                    rc.right = params.value("right", 500);
-                    rc.bottom = params.value("bottom", 400);
+                    RECT rc{params.value("left", 100), params.value("top", 100), params.value("right", 500), params.value("bottom", 400)};
                     ScrollCaptureOptions opts{};
-                    opts.captureRect = rc;
-                    opts.mode = mode;
+                    opts.captureRect = rc; opts.mode = parseMode(params.value("mode", std::string{"auto"}));
                     opts.interactiveHoldAtBottom = true;
                     opts.isUiHotZone = [](POINT pt) { return ScrollCaptureOverlay::instance().isPointInControlZone(pt); };
-                    ScrollCaptureOverlay::instance().show(rc);
-                    sc.start(opts);
-                    if (!sc.isRunning()) {
-                        ScrollCaptureOverlay::instance().hide();
-                    }
-                } else if (action == "finish") {
-                    sc.requestFinish(ScrollFinishAction::Copy);
-                } else if (action == "cancel") {
-                    sc.requestCancel();
-                }
+                    ScrollCaptureOverlay::instance().show(rc); sc.start(opts);
+                    if (!sc.isRunning()) ScrollCaptureOverlay::instance().hide();
+                } else if (action == "switchDirection") { sc.switchDirection(parseMode(params.value("mode", std::string{"auto"})));
+                } else if (action == "toggleAutoScroll") { sc.toggleAutoScroll();
+                } else if (action == "undo") { sc.undoLastSegment();
+                } else if (action == "finish") { sc.requestFinish(ScrollFinishAction::Copy);
+                } else if (action == "cancel") { sc.requestCancel(); }
                 const SIZE dims = sc.stitchedDimensions();
-                return {
-                    {"success", true},
-                    {"running", sc.isRunning()},
-                    {"frameCount", sc.currentFrameCount()},
-                    {"width", dims.cx},
-                    {"height", dims.cy},
-                    {"overlapLost", sc.isOverlapLost()},
-                    {"runtimeState", static_cast<int>(sc.runtimeState())},
-                    {"mode", static_cast<int>(sc.mode())}
-                };
+                return {{"success", true}, {"running", sc.isRunning()}, {"frameCount", sc.currentFrameCount()},
+                        {"width", dims.cx}, {"height", dims.cy}, {"overlapLost", sc.isOverlapLost()},
+                        {"runtimeState", static_cast<int>(sc.runtimeState())}, {"mode", static_cast<int>(sc.mode())}};
             });
         });
 

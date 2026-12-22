@@ -2,8 +2,8 @@
 // todo/ledger_view.rs — 人机协同任务/步骤状态与来龙去脉/异常记账本 UI
 // ─────────────────────────────────────────────────────────────────────────────
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,7 +24,9 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
-use crate::ui_primitives::{flat_divider, BTN_H_COMPACT, R_CARD, R_CONTROL};
+use crate::ui_primitives::{
+    flat_divider, fpx, spx, t3k_button, t3k_input, BTN_H_COMPACT, R_CARD, R_CONTROL, TYPE_CAPTION,
+};
 
 use super::detail_pane::format_task_timestamp_zh;
 use super::{AsyncTodoOutcome, TodoAppView};
@@ -494,15 +496,14 @@ impl TodoAppView {
                                 .gap(px(6.0))
                                 .items_center()
                                 .child(
-                                    Button::new(SharedString::from(format!(
-                                        "resolve-quick-{}",
-                                        entry.id
-                                    )))
+                                    t3k_button(
+                                        SharedString::from(format!("resolve-quick-{}", entry.id)),
+                                        i18n::tr_zh("标记已解决"),
+                                        BTN_H_COMPACT,
+                                    )
                                     .outline()
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(8.0))
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .label(i18n::tr_zh("标记已解决"))
+                                    .px(spx(8.0))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.resolve_alert_with_note(
                                             &tid_quick, &eid_quick, None, window, cx,
@@ -510,15 +511,14 @@ impl TodoAppView {
                                     })),
                                 )
                                 .child(
-                                    Button::new(SharedString::from(format!(
-                                        "resolve-decide-{}",
-                                        entry.id
-                                    )))
+                                    t3k_button(
+                                        SharedString::from(format!("resolve-decide-{}", entry.id)),
+                                        i18n::tr_zh("写拍板结论"),
+                                        BTN_H_COMPACT,
+                                    )
                                     .outline()
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(8.0))
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .label(i18n::tr_zh("写拍板结论"))
+                                    .px(spx(8.0))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.ledger_state.resolving_entry_id =
                                             Some(eid_open_resolve.clone());
@@ -536,21 +536,24 @@ impl TodoAppView {
                                     .items_center()
                                     .child(
                                         div().flex_1().min_w_0().child(
-                                            Input::new(&self.ledger_state.resolve_input),
+                                            t3k_input(
+                                                &self.ledger_state.resolve_input,
+                                                BTN_H_COMPACT,
+                                            ),
                                         ),
                                     )
                                     .child(
-                                        Button::new(SharedString::from(format!(
-                                            "resolve-confirm-{}",
-                                            entry.id
-                                        )))
+                                        t3k_button(
+                                            SharedString::from(format!(
+                                                "resolve-confirm-{}",
+                                                entry.id
+                                            )),
+                                            i18n::tr_zh("确认"),
+                                            BTN_H_COMPACT,
+                                        )
                                         .primary()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(8.0))
-                                        .text_size(crate::typography::fpx(
-                                            crate::typography::TYPE_CAPTION,
-                                        ))
-                                        .label(i18n::tr_zh("确认"))
+                                        .px(spx(10.0))
+                                        .text_size(fpx(TYPE_CAPTION))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             let note = this
                                                 .ledger_state
@@ -917,20 +920,16 @@ impl TodoAppView {
                             .gap(px(6.0))
                             .items_center()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.ledger_state.compose_input)),
+                                div().flex_1().min_w_0().child(t3k_input(
+                                    &self.ledger_state.compose_input,
+                                    BTN_H_COMPACT,
+                                )),
                             )
                             .child(
-                                Button::new("led-compose-submit")
+                                t3k_button("led-compose-submit", i18n::tr_zh("记录"), BTN_H_COMPACT)
                                     .outline()
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(8.0))
-                                    .text_size(crate::typography::fpx(
-                                        crate::typography::TYPE_CAPTION,
-                                    ))
-                                    .label(i18n::tr_zh("记录"))
+                                    .px(spx(10.0))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.submit_manual_ledger_entry(&tid_submit, window, cx);
                                     })),

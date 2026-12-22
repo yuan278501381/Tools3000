@@ -1275,7 +1275,13 @@ impl SettingsAppView {
                                                     }
                                                 },
                                             ))
-                                            .child(Input::new(&excl_input).cleanable(true)),
+                                            .child(
+                                                crate::ui_primitives::t3k_input(
+                                                    &excl_input,
+                                                    BTN_H_STANDARD,
+                                                )
+                                                .cleanable(true),
+                                            ),
                                     )
                                     .child(
                                         std_button(

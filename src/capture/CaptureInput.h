@@ -9,6 +9,7 @@
 #include "core/utils/WindowImeGuard.h"
 #include <windows.h>
 #include <functional>
+#include <optional>
 
 namespace tools3000::capture {
 
@@ -31,7 +32,7 @@ public:
     void openDropdownMenu(DropdownType type, const D2D1_RECT_F& anchorRect);
     void commitDropdownSelection(DropdownType type, int id);
     void executeToolbarCommand(const ToolbarButton& button, bool pointerClick = false);
-    void launchScrollCaptureWithMode(ScrollMode mode);
+    void launchScrollCaptureWithMode(ScrollMode mode, std::optional<bool> startAutoScrollOverride = std::nullopt);
     void updateHoverCursor(POINT point);
     bool applyHistoryRegionSelection(HWND hwnd, bool stepNewer);
     bool applyExplicitRegionSelection(HWND hwnd, const RECT& rawScreenRect, const std::string& labelUtf8 = {});

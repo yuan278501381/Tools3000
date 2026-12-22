@@ -218,6 +218,9 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/ScrollCapturePan.cpp
     src/capture/ScrollCaptureEditorOverlay.cpp
     src/capture/ScrollCaptureOverlay.cpp
+    src/capture/ScrollCaptureOverlayControlBar.cpp
+    src/capture/ScrollCaptureOverlayDock.cpp
+    src/capture/ScrollCaptureOverlayLoupe.cpp
     src/capture/ShortcutHintOverlay.cpp
     src/capture/HudAvoidanceEngine.cpp
     src/capture/WindowElementDetector.cpp

@@ -916,7 +916,7 @@ impl SearchAppView {
         }
         let active_mode = self.current_search_home_mode_key();
         let modes: [(&'static str, &'static str); 3] = [
-            ("pinned", "常用固定"),
+            ("pinned", "快捷启动页"),
             ("all_files", "全部文件"),
             ("recent", "最近搜索"),
         ];
@@ -1062,7 +1062,7 @@ impl SearchAppView {
                                                 .text_color(pal.text_secondary)
                                                 .text_start_dir()
                                                 .child(i18n::tr_zh(
-                                                    "暂无固定搜索卡片 — 可将高频项目目录、扩展名或全文查询一键固定在此，秒级还原",
+                                                    "暂无常用搜索 — 可将高频项目目录、扩展名或全文查询一键固定在此，秒级还原",
                                                 )),
                                         )
                                         .into_any_element()
@@ -1416,7 +1416,7 @@ impl SearchAppView {
                                         div()
                                             .text_size(fpx(TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
-                                            .child(i18n::tr_zh("固定搜索")),
+                                            .child(i18n::tr_zh("常用搜索")),
                                     ),
                             )
                         })

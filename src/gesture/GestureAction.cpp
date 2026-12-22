@@ -656,8 +656,17 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
         }
     }
 
+    const CloseTabFallbackPolicy closeTabPolicy =
+        tools3000::core::BuiltinCommandBus::instance().closeTabFallbackPolicy();
+    std::string targetExeLower;
+    if (!isGlobalKeyStrokeAction(ks.modifiers, ks.virtualKey) && targetHwnd &&
+        closeTabPolicy == CloseTabFallbackPolicy::SmartClose &&
+        keyStrokeIsCtrlW(ks.modifiers, ks.virtualKey)) {
+        targetExeLower = tools3000::core::WinUtils::toLower(
+            tools3000::core::WinUtils::getProcessNameFromWindow(targetHwnd));
+    }
     bool closing = !isGlobalKeyStrokeAction(ks.modifiers, ks.virtualKey) && targetHwnd &&
-        keyStrokeShouldCloseWindow(ks.modifiers, ks.virtualKey, targetCls);
+        keyStrokeShouldCloseWindow(ks.modifiers, ks.virtualKey, targetCls, closeTabPolicy, targetExeLower);
     if (closing) {
         HWND closeTarget = resolveCloseableWindow(targetHwnd);
         if (closeTarget) {

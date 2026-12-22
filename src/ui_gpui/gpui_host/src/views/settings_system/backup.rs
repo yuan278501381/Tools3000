@@ -571,7 +571,13 @@ impl SettingsAppView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::BackupFolder)).cleanable(true)),
+                                    .child(
+                                        crate::ui_primitives::t3k_input(
+                                            self.lazy_input(super::LazyInputSlot::BackupFolder),
+                                            BTN_H_STANDARD,
+                                        )
+                                        .cleanable(true),
+                                    ),
                             )
                             .child(
                                 std_button("bak-browse-dir", i18n::tr_zh_str("选择目录..."), BTN_H_STANDARD)

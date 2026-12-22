@@ -1612,7 +1612,7 @@ impl SearchAppView {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(i18n::tr_zh_fmt(
-                                                "固定常用搜索 ({{count}}/{{max}})",
+                                                "常用搜索 ({{count}}/{{max}})",
                                                 &[
                                                     ("count", &items.len().to_string()),
                                                     ("max", &PINNED_SEARCHES_MAX_ITEMS.to_string()),
@@ -1696,7 +1696,7 @@ impl SearchAppView {
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh(
-                                        "暂无固定搜索，可点击「新建」保存常用目录/关键词方案",
+                                        "暂无常用搜索，可点击「新建」保存常用目录/关键词方案",
                                     )),
                             )
                             .into_any_element()
@@ -1927,7 +1927,7 @@ impl SearchAppView {
                                     .child(if is_edit {
                                         i18n::t("search.pinnedModalEditTitle")
                                     } else {
-                                        i18n::tr_zh("新建固定搜索")
+                                        i18n::tr_zh("新建常用搜索")
                                     }),
                             )
                             .child(
@@ -2213,7 +2213,7 @@ impl SearchAppView {
                 .iter()
                 .find(|c| c.id == modal.category)
                 .map(|c| localized_category_label(c.id, c.label).to_string())
-                .unwrap_or_else(|| i18n::tr_zh_str("固定搜索"))
+                .unwrap_or_else(|| i18n::tr_zh_str("常用搜索"))
         };
 
         let item = PinnedSearchItem {
@@ -2255,7 +2255,7 @@ impl SearchAppView {
         }
 
         self.persist_pinned_searches(cx);
-        self.action_notice = Some(i18n::tr_zh_str("已保存固定常用搜索方案"));
+        self.action_notice = Some(i18n::tr_zh_str("已保存常用搜索方案"));
         cx.notify();
     }
 
