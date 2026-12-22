@@ -15,6 +15,7 @@
 #include "capture/PinInputController.h"
 #include "capture/ScrollCaptureOverlay.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
+#include "capture/ScrollPanCanvas.h"
 #include "capture/CaptureVectorIcons.h"
 #include "capture/MarkupCurveGeometry.h"
 #include "capture/MarkupDashGeometry.h"
@@ -10599,7 +10600,7 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
         std::filesystem::remove(exportPath, ec);
     }
 
-    // 3. C6: 长截图悬浮控制台多语言与高分屏动态按钮布局零重叠、键帽精确为 Ctrl+T / Ctrl+S
+    // 3. C6: 长截图紧凑纯图标悬浮控制台多语言与高分屏 9 钮动态布局零重叠、表面零键帽
     for (float scale : {1.0f, 1.5f, 2.0f}) {
         for (bool isZh : {true, false}) {
             const auto bar = invokeRpc(720, "capture.inspectScrollControlBar", {
@@ -10608,11 +10609,9 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
             ASSERT_TRUE(bar.value("success", false));
             ASSERT_TRUE(bar.contains("buttons"));
             const auto& buttons = bar["buttons"];
-            ASSERT_EQ(buttons.size(), 6u);
-            EXPECT_EQ(buttons.back().value("keycap", ""), "");
-            EXPECT_EQ(bar["buttons"][1].value("keycap", ""), "Ctrl+T");
-            EXPECT_EQ(bar["buttons"][2].value("keycap", ""), "Ctrl+S");
+            ASSERT_EQ(buttons.size(), 9u);
             for (size_t i = 0; i < buttons.size(); ++i) {
+                EXPECT_EQ(bar["buttons"][i].value("keycap", ""), "");
                 const float l = bar["buttons"][i].value("left", 0.0f);
                 const float r = bar["buttons"][i].value("right", 0.0f);
                 EXPECT_LT(l, r);
@@ -11318,29 +11317,31 @@ TEST(PinWindowUiPolishRegressionTest, TooltipDynamicWidthFoldRgnAndUltraNarrowOc
 TEST(ScrollCaptureUiPolishRegressionTest, CompactDegradationKeepsFinishAndCancelInBoundsOnHiDpiPortrait) {
     using namespace tools3000::capture;
 
-    // 1. 不限宽模式 (workWidth = 0) 保持全量布局兼容
-    const auto fullEn = ScrollCaptureOverlay::buildControlBarLayout(2.0f, false, false, 0);
+    // 1. 新版紧凑单行纯图标控制栏：零表面键帽（快捷键统一收纳于悬停 Tooltip），9 枚按钮按序单调排列
+    const auto fullEn = ScrollCaptureOverlay::buildControlBarLayout(2.0f, false, true, 0);
     EXPECT_EQ(fullEn.compactLevel, 0);
-    EXPECT_EQ(fullEn.keycaps[1], L"Ctrl+T");
-    EXPECT_EQ(fullEn.keycaps[2], L"Ctrl+S");
+    EXPECT_EQ(fullEn.buttonRects.size(), ScrollControlBarLayoutSnapshot::kButtonCount);
+    for (size_t i = 0; i < fullEn.buttonRects.size(); ++i) {
+        EXPECT_TRUE(fullEn.keycaps[i].empty()) << "button " << i << " must not render surface keycap";
+        EXPECT_FALSE(fullEn.tooltips[i].empty()) << "button " << i << " must carry hover tooltip";
+        EXPECT_LT(fullEn.buttonRects[i].left, fullEn.buttonRects[i].right);
+        if (i + 1 < fullEn.buttonRects.size()) {
+            EXPECT_LE(fullEn.buttonRects[i].right, fullEn.buttonRects[i + 1].left);
+        }
+    }
+    EXPECT_FALSE(fullEn.labels[0].empty()); // 方向切换胶囊始终带方向文案
+    EXPECT_LE(fullEn.buttonRects.back().right, static_cast<float>(fullEn.barWidth));
 
-    // 2. 200% DPI 中等屏宽 (1280px)：自动降级为一级紧凑（隐藏按钮内嵌键帽胶囊），全栏严格留在安全边距内
-    const auto level1En = ScrollCaptureOverlay::buildControlBarLayout(2.0f, false, false, 1280);
-    EXPECT_EQ(level1En.compactLevel, 1);
-    EXPECT_TRUE(level1En.keycaps[1].empty());
-    EXPECT_TRUE(level1En.keycaps[2].empty());
-    EXPECT_FALSE(level1En.labels[1].empty());
+    // 2. 200% DPI 中等屏宽 (1280px)：紧凑纯图标栏一步容纳，无需折叠全部 9 枚核心动作且严格留安全边距
+    const auto level1En = ScrollCaptureOverlay::buildControlBarLayout(2.0f, false, true, 1280);
     EXPECT_LE(level1En.barWidth, 1280 - 40);
-    EXPECT_LE(level1En.buttonRects[4].right, static_cast<float>(level1En.barWidth));
+    EXPECT_LE(level1En.buttonRects[7].right, static_cast<float>(level1En.barWidth));
+    EXPECT_LE(level1En.buttonRects.back().right, static_cast<float>(level1En.barWidth));
 
-    // 3. 200% DPI 窄宽视口 (760px)：中英文均自动降级为二级紧凑（贴图/保存收敛为纯图标按钮），取消/完成 100% 留在屏内
+    // 3. 200% DPI 极窄视口 (760px)：中英文均优雅紧凑降级，9 枚按钮零重叠且取消/完成 100% 留在屏内
     for (bool zh : {true, false}) {
-        const auto portraitBar = ScrollCaptureOverlay::buildControlBarLayout(2.0f, zh, false, 760);
-        EXPECT_GE(portraitBar.compactLevel, 2);
-        EXPECT_TRUE(portraitBar.labels[1].empty());
-        EXPECT_TRUE(portraitBar.labels[2].empty());
-        EXPECT_TRUE(portraitBar.labels[3].empty());
-        EXPECT_FALSE(portraitBar.labels[4].empty());
+        const auto portraitBar = ScrollCaptureOverlay::buildControlBarLayout(2.0f, zh, true, 760);
+        EXPECT_GE(portraitBar.compactLevel, 1);
         EXPECT_LE(portraitBar.barWidth, 760 - 40);
         for (size_t i = 0; i < portraitBar.buttonRects.size(); ++i) {
             EXPECT_LT(portraitBar.buttonRects[i].left, portraitBar.buttonRects[i].right);
@@ -11348,7 +11349,9 @@ TEST(ScrollCaptureUiPolishRegressionTest, CompactDegradationKeepsFinishAndCancel
                 EXPECT_LE(portraitBar.buttonRects[i].right, portraitBar.buttonRects[i + 1].left);
             }
         }
-        EXPECT_LE(portraitBar.buttonRects[4].right, static_cast<float>(portraitBar.barWidth));
+        EXPECT_LE(portraitBar.buttonRects[6].right, static_cast<float>(portraitBar.barWidth)); // Cancel
+        EXPECT_LE(portraitBar.buttonRects[7].right, static_cast<float>(portraitBar.barWidth)); // Confirm
+        EXPECT_LE(portraitBar.buttonRects.back().right, static_cast<float>(portraitBar.barWidth));
     }
 }
 
@@ -12631,27 +12634,44 @@ TEST(ScrollFilmstripDockTest, SmartPlacementInPlaceCropDragAndZeroContextSwitchD
     EXPECT_LE(fullPlace.dockRect.right, work.right);
     EXPECT_FALSE(scrollDockRectsOverlap(fullPlace.dockRect, ctrlBar, 2));
 
-    // 2. 顶/底裁切柄拖拽映射与最小保留高度防交叉护栏 + 4 枚直达按钮命中
+    // 2. 顶/底裁切柄拖拽映射、最小保留高度防交叉护栏 + 单一行动中心（胶片舱底部 0 冗余 2x2 按钮）
     const auto layout = computeScrollDockLayout(
         static_cast<float>(sz.cx), static_cast<float>(sz.cy),
         900, 2000, 200, 1800, 0.0f, true, 1.0f);
     EXPECT_TRUE(layout.showResetBtn);
+    EXPECT_FLOAT_EQ(layout.footerRect.right - layout.footerRect.left, 0.0f);
+    EXPECT_FLOAT_EQ(layout.footerRect.bottom - layout.footerRect.top, 0.0f);
     EXPECT_EQ(hitTestScrollDock(layout,
         (layout.resetBtnRect.left + layout.resetBtnRect.right) * 0.5f,
         (layout.resetBtnRect.top + layout.resetBtnRect.bottom) * 0.5f, true, 1.0f),
         ScrollDockHitTarget::ResetCrop);
     EXPECT_EQ(hitTestScrollDock(layout,
-        (layout.actionRects[0].left + layout.actionRects[0].right) * 0.5f,
-        (layout.actionRects[0].top + layout.actionRects[0].bottom) * 0.5f, true, 1.0f),
-        ScrollDockHitTarget::ActionCopy);
-    EXPECT_EQ(hitTestScrollDock(layout,
-        (layout.actionRects[3].left + layout.actionRects[3].right) * 0.5f,
-        (layout.actionRects[3].top + layout.actionRects[3].bottom) * 0.5f, true, 1.0f),
-        ScrollDockHitTarget::ActionAnnotate);
-    EXPECT_EQ(hitTestScrollDock(layout,
         (layout.topHandleRect.left + layout.topHandleRect.right) * 0.5f,
         layout.topCropLineY, true, 1.0f),
         ScrollDockHitTarget::CropTopHandle);
+
+    // 横向与全向 4 边裁切柄命中验证（左右裁切柄精准可拖）
+    const SIZE hSz = computeScrollDockTargetSize(2600, 720, work, 1.0f, /*dockOrientation=*/1);
+    const auto hLayout = computeScrollDockLayout(
+        static_cast<float>(hSz.cx), static_cast<float>(hSz.cy),
+        2600, 720, 0, 720, 0.0f, true, 1.0f, true, 120, 2400, 0.0f, /*dockOrientation=*/1);
+    EXPECT_TRUE(hLayout.enableHorizontalCrop);
+    EXPECT_FALSE(hLayout.enableVerticalCrop);
+    EXPECT_EQ(hitTestScrollDock(hLayout,
+        hLayout.leftCropLineX,
+        (hLayout.leftHandleRect.top + hLayout.leftHandleRect.bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::CropLeftHandle);
+
+    const SIZE omniSz = computeScrollDockTargetSize(1600, 1200, work, 1.0f, /*dockOrientation=*/2);
+    const auto omniLayout = computeScrollDockLayout(
+        static_cast<float>(omniSz.cx), static_cast<float>(omniSz.cy),
+        1600, 1200, 100, 1100, 0.0f, true, 1.0f, true, 100, 1500, 0.0f, /*dockOrientation=*/2);
+    EXPECT_TRUE(omniLayout.enableVerticalCrop);
+    EXPECT_TRUE(omniLayout.enableHorizontalCrop);
+    EXPECT_EQ(hitTestScrollDock(omniLayout,
+        omniLayout.rightCropLineX,
+        (omniLayout.rightHandleRect.top + omniLayout.rightHandleRect.bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::CropRightHandle);
 
     // 将顶柄拉到超过底柄下方时必须自动夹取保留 >= 24px 绝不反转
     const auto dragged = applyDockCropDrag(1, layout.imageContentRect.bottom + 50.0f, layout, 900, 2000, 200, 1800);
@@ -16439,19 +16459,20 @@ TEST(ScrollCaptureUiPolishRegressionTest, ControlBarIsInteractiveAndConfirmClick
     EXPECT_NE(exStyle & WS_EX_NOACTIVATE, 0);
     EXPECT_NE(exStyle & WS_EX_TOPMOST, 0);
 
-    // 硬门禁 2：验证暂停/继续按钮 (index 0) 点击可真实切换运行状态
-    const D2D1_RECT_F pauseRect = overlay.buttonRectForTest(0);
-    ASSERT_GT(pauseRect.right, pauseRect.left);
-    const LPARAM pauseCenter = MAKELPARAM(
-        static_cast<int>((pauseRect.left + pauseRect.right) * 0.5f),
-        static_cast<int>((pauseRect.top + pauseRect.bottom) * 0.5f));
+    // 硬门禁 2：验证独立自动滚动矢量开关按钮 (index 1) 点击可真实切换自动滚动/手动暂停状态
+    const D2D1_RECT_F autoBtnRect = overlay.buttonRectForTest(1);
+    ASSERT_GT(autoBtnRect.right, autoBtnRect.left);
+    const LPARAM autoCenter = MAKELPARAM(
+        static_cast<int>((autoBtnRect.left + autoBtnRect.right) * 0.5f),
+        static_cast<int>((autoBtnRect.top + autoBtnRect.bottom) * 0.5f));
+    const bool wasAuto = sc.isAutoScrolling();
     const bool wasPaused = sc.isPaused();
-    SendMessageW(ctrlHwnd, WM_LBUTTONDOWN, MK_LBUTTON, pauseCenter);
-    SendMessageW(ctrlHwnd, WM_LBUTTONUP, 0, pauseCenter);
-    EXPECT_NE(sc.isPaused(), wasPaused);
+    SendMessageW(ctrlHwnd, WM_LBUTTONDOWN, MK_LBUTTON, autoCenter);
+    SendMessageW(ctrlHwnd, WM_LBUTTONUP, 0, autoCenter);
+    EXPECT_TRUE(sc.isAutoScrolling() != wasAuto || sc.isPaused() != wasPaused);
 
-    // 硬门禁 3：验证点击「完成」按钮 (index 4)，即使按下期间发生预览刷新与 2px 边缘手抖偏移，依然 100% 触发 Confirm！
-    const D2D1_RECT_F confirmRect = overlay.buttonRectForTest(4);
+    // 硬门禁 3：验证点击「完成并复制」主按钮 (index 7)，即使按下期间发生预览刷新与 2px 边缘手抖偏移，依然 100% 触发 Confirm！
+    const D2D1_RECT_F confirmRect = overlay.buttonRectForTest(7);
     ASSERT_GT(confirmRect.right, confirmRect.left);
     const int confirmX = static_cast<int>((confirmRect.left + confirmRect.right) * 0.5f);
     const int confirmY = static_cast<int>((confirmRect.top + confirmRect.bottom) * 0.5f);
@@ -19466,6 +19487,122 @@ TEST(InPlaceTranslateEngineTest, IsTranslatableTextSupportsArabicThaiVietnameseA
         "Update the configuration before restarting."));
     EXPECT_TRUE(InPlaceTranslateEngine::isTranslatableText(
         "If you get results from the above query, try the following solution:"));
+}
+
+TEST(InPlaceTranslateEngineTest, Issue428CommitListThirteenRowsStandaloneBulletsAndInlinePillErasure) {
+    using namespace tools3000::capture;
+
+    // 1. 复现 #428：13 条紧凑左对齐 GitHub Commit 日志（OCR 未带圆点），必须 100% 独立成 13 个单行段落
+    const std::vector<std::string> commitLines = {
+        "2026-12-21 — fix(gui): Fix window layout flicker on resize (#3022) (0fa443b)",
+        "2026-12-20 — feat(core): Add workflow category filter (#3018) (87cb61b)",
+        "2026-12-19 — perf(ocr): Optimize batch recognition pipeline (#3015) (a1b2c3d)",
+        "2026-12-18 — refactor(capture): Unify pin hover bar metrics (#3011) (4e5f6a7)",
+        "2026-12-17 — docs(readme): Update build toolchain instructions (#3009) (9c8d7e6)",
+        "2026-12-16 — chore(ci): Upgrade test runner cache key (#3005) (1a2b3c4)",
+        "2026-12-15 — fix(translate): Guard UTF-8 codepoint boundary (#3001) (5d6e7f8)",
+        "2026-12-14 — feat(search): Support pinyin fuzzy prefix match (#2998) (2f3e4d5)",
+        "2026-12-13 — perf(ui): Reduce idle memory working set (#2992) (7a8b9c0)",
+        "2026-12-12 — fix(hotkey): Prevent alt menu activation leak (#2989) (3c4d5e6)",
+        "2026-12-11 — feat(todo): Add recurring task reminder trigger (#2985) (6b7c8d9)",
+        "2026-12-10 — refactor(ipc): Simplify async handler lifecycle (#2980) (8e9f0a1)",
+        "2026-12-09 — fix(clipboard): Restore snapshot after paste (#2976) (0b1c2d3)",
+    };
+    {
+        std::vector<PinOcrBlock> blocks;
+        for (size_t i = 0; i < commitLines.size(); ++i) {
+            const int y = 24 + static_cast<int>(i) * 24; // 行高 18, 行距 6 (0.33x 平均行高，最容易被误合并)
+            blocks.push_back(PinOcrBlock{commitLines[i], cv::Rect(36, y, 560, 18), {}, 0, static_cast<int>(i)});
+        }
+        const auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(blocks, cv::Size(720, 420));
+        ASSERT_EQ(paras.size(), 13u);
+        for (size_t i = 0; i < paras.size(); ++i) {
+            EXPECT_TRUE(paras[i].isSingleLine) << "row " << i;
+            EXPECT_EQ(paras[i].lineRects.size(), 1u) << "row " << i;
+        }
+    }
+
+    // 2. 左侧孤立圆点块被 OCR 单独切走：即使右侧文本无日期/无特殊前缀，依然必须独立产出 13 段
+    {
+        std::vector<PinOcrBlock> blocks;
+        for (size_t i = 0; i < 13; ++i) {
+            const int y = 24 + static_cast<int>(i) * 24;
+            // 左侧孤立圆点（会被 isTranslatableText 过滤，但应被左侧对齐守卫识别）
+            blocks.push_back(PinOcrBlock{"•", cv::Rect(16, y + 2, 8, 14), {}, 0, static_cast<int>(i)});
+            blocks.push_back(PinOcrBlock{
+                "Improve desktop responsiveness for workflow panel item number " + std::to_string(i + 1),
+                cv::Rect(34, y, 420, 18), {}, 0, static_cast<int>(i)});
+        }
+        const auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(blocks, cv::Size(640, 420));
+        ASSERT_EQ(paras.size(), 13u);
+        for (size_t i = 0; i < paras.size(); ++i) {
+            EXPECT_TRUE(paras[i].isSingleLine) << "bullet row " << i;
+            EXPECT_EQ(paras[i].lineRects.size(), 1u) << "bullet row " << i;
+        }
+    }
+
+    // 3. Conventional Commits、时间戳、[Tag] 标签与 key: value 短键值相邻行绝不误合并
+    {
+        std::vector<PinOcrBlock> structured;
+        structured.push_back(PinOcrBlock{"fix(gui): Prevent modal flicker on DPI switch", cv::Rect(20, 20, 360, 18), {}, 0, 0});
+        structured.push_back(PinOcrBlock{"feat(core): Support custom interpreter executable path", cv::Rect(20, 44, 380, 18), {}, 0, 1});
+        structured.push_back(PinOcrBlock{"12:34:56 Connected to native IPC pipe server", cv::Rect(20, 68, 340, 18), {}, 0, 2});
+        structured.push_back(PinOcrBlock{"12:35:02 Loaded workflow definitions cleanly", cv::Rect(20, 92, 340, 18), {}, 0, 3});
+        structured.push_back(PinOcrBlock{"[INFO] Background index warmup finished", cv::Rect(20, 116, 320, 18), {}, 0, 4});
+        structured.push_back(PinOcrBlock{"[WARN] Fallback provider selected due to timeout", cv::Rect(20, 140, 350, 18), {}, 0, 5});
+        structured.push_back(PinOcrBlock{"Author: Alice", cv::Rect(20, 164, 180, 18), {}, 0, 6});
+        structured.push_back(PinOcrBlock{"Branch: main", cv::Rect(20, 188, 180, 18), {}, 0, 7});
+
+        const auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(structured, cv::Size(520, 260));
+        ASSERT_EQ(paras.size(), 8u);
+    }
+
+    // 4. 同行行尾蓝色超链接 hash pill 被 OCR 切出：自动吸收进主行并集，原位渲染后完整擦净零蓝底叠字残影
+    {
+        std::vector<PinOcrBlock> splitRow;
+        splitRow.push_back(PinOcrBlock{"•", cv::Rect(12, 32, 8, 14), {}, 0, 0});
+        splitRow.push_back(PinOcrBlock{"2026-12-20 — feat(core): Add quick action category", cv::Rect(28, 30, 340, 18), {}, 0, 0});
+        splitRow.push_back(PinOcrBlock{"(#3018)", cv::Rect(374, 30, 54, 18), {}, 1, 0});
+        splitRow.push_back(PinOcrBlock{"(87cb61b)", cv::Rect(434, 30, 68, 18), {}, 1, 0});
+
+        auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(splitRow, cv::Size(560, 100));
+        ASSERT_EQ(paras.size(), 1u);
+        EXPECT_EQ(paras[0].unionRect.x, 28);
+        EXPECT_GE(paras[0].unionRect.x + paras[0].unionRect.width, 502);
+        EXPECT_NE(paras[0].originalText.find("(#3018)"), std::string::npos);
+        EXPECT_NE(paras[0].originalText.find("(87cb61b)"), std::string::npos);
+
+        // 构造白底 + 左侧正文 + 右侧行尾蓝色超链接 pill (BGR: 235, 130, 35)
+        cv::Mat canvas(100, 560, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::putText(canvas, "2026-12-20 feat Add category", cv::Point(30, 44), cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(30, 30, 30), 1);
+        cv::rectangle(canvas, cv::Rect(434, 30, 68, 18), cv::Scalar(235, 130, 35), cv::FILLED);
+
+        paras[0].translatedText = "2026-12-20 — 新增快捷动作分类";
+        const std::vector<cv::Rect> rawObstacles = {
+            cv::Rect(12, 32, 8, 14),
+            cv::Rect(28, 30, 340, 18),
+            cv::Rect(374, 30, 54, 18),
+            cv::Rect(434, 30, 68, 18),
+        };
+        const auto renderRes = InPlaceTranslateEngine::renderTranslatedCanvas(canvas, paras, "zh-CN", rawObstacles);
+        ASSERT_TRUE(renderRes.success);
+        // 行尾蓝色 pill 区域 (x=440..495, y=34..44) 必须已被擦净恢复纯白背景，无蓝色残影
+        const cv::Vec3b afterPill = renderRes.translatedCanvas.at<cv::Vec3b>(39, 470);
+        EXPECT_GT(afterPill[0], 235);
+        EXPECT_GT(afterPill[1], 235);
+        EXPECT_GT(afterPill[2], 235);
+    }
+
+    // 5. 回归保护：普通连续散文多行依然正常合并，不被过度拆分
+    {
+        std::vector<PinOcrBlock> prose;
+        prose.push_back(PinOcrBlock{"This release improves rendering smoothness across", cv::Rect(24, 24, 320, 18), {}, 0, 0});
+        prose.push_back(PinOcrBlock{"mixed high DPI monitors without extra GPU usage.", cv::Rect(24, 48, 315, 18), {}, 0, 1});
+        const auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(prose, cv::Size(480, 120));
+        ASSERT_EQ(paras.size(), 1u);
+        EXPECT_EQ(paras[0].lineRects.size(), 2u);
+        EXPECT_FALSE(paras[0].isSingleLine);
+    }
 }
 
 TEST(PinWindowActionPreferenceTest, ParsesAndProtectsDoubleClickAndMiddleClickActions) {
@@ -23537,16 +23674,18 @@ TEST(CaptureActionShortcutsTest, ParseNormalizeRoutingAndFullChainDynamicSync) {
         }
         EXPECT_TRUE(foundPinSpec);
         const auto barLayout = ScrollCaptureOverlay::buildControlBarLayout(1.0f, true, false, 0);
-        EXPECT_EQ(barLayout.keycaps[1], L"Alt+P");
+        EXPECT_TRUE(barLayout.keycaps[4].empty());
+        EXPECT_NE(barLayout.tooltips[4].find(L"Alt+P"), std::wstring::npos);
 
-        // 清空贴图快捷键后，长截图不再注册贴图瞬态热键且控制栏隐藏键帽
+        // 清空贴图快捷键后，长截图不再注册贴图瞬态热键且悬停 Tooltip 同步剥离旧键位
         cfg.set<std::string>("/capture/shortcutPin", "");
         const auto unboundSpecs = ScrollCaptureOverlay::transientHotkeySpecs(true);
         for (const auto& sp : unboundSpecs) {
             EXPECT_NE(sp.id, ScrollCaptureHotkeyIds::kPin);
         }
         const auto unboundBar = ScrollCaptureOverlay::buildControlBarLayout(1.0f, true, false, 0);
-        EXPECT_TRUE(unboundBar.keycaps[1].empty());
+        EXPECT_TRUE(unboundBar.keycaps[4].empty());
+        EXPECT_EQ(unboundBar.tooltips[4].find(L"Alt+P"), std::wstring::npos);
     }
 }
 
@@ -26645,21 +26784,22 @@ TEST(ScrollFilmstripDockWorldClassTest, NonClippedOuterHandlesJumpPillsAutoScrol
 
     const RECT work{0, 0, 1920, 1040};
     const SIZE dockSz = computeScrollDockTargetSize(900, 5400, work, 1.0f);
-    // 1. 胶片舱默认宽度舒展至 276px，高分更清晰
-    EXPECT_GE(dockSz.cx, 276);
+    // 1. 胶片舱在 1080p 屏宽舒展为 268px（2K+ 为 296px），零底栏全视野清晰呈现
+    EXPECT_GE(dockSz.cx, 268);
 
     // 2. 顶部裁切柄贴于裁切线上侧、底部裁切柄贴于裁切线下侧，均永不被 viewportRect 裁剪
     const auto topView = computeScrollDockLayout(
         static_cast<float>(dockSz.cx), static_cast<float>(dockSz.cy),
         900, 5400, 0, 5400, 0.0f, false, 1.0f, true);
-    EXPECT_NEAR(topView.innerPadY, 16.0f, 0.1f);
+    EXPECT_NEAR(topView.innerPadY, 15.0f, 0.1f);
     EXPECT_GE(topView.topHandleRect.top, topView.viewportRect.top);
     EXPECT_NEAR(topView.topHandleRect.bottom, topView.topCropLineY, 0.1f);
     EXPECT_FALSE(topView.topCropOutOfView);
     EXPECT_TRUE(topView.bottomCropOutOfView);
     EXPECT_TRUE(topView.showUndoBtn);
+    EXPECT_TRUE(topView.undoEnabled);
 
-    // 滚动到最底端：底部抓手永不被视口底边裁剪，顶部裁切线滚出视口触发吸顶回跳微胶囊
+    // 滚动到最底端：底部抓手永不被视口底边裁剪，顶部裁切线滚出视口触发吸顶回跳微胶囊；撤回按钮常驻占位且无段时禁用防跳动
     const auto botView = computeScrollDockLayout(
         static_cast<float>(dockSz.cx), static_cast<float>(dockSz.cy),
         900, 5400, 0, 5400, topView.maxScrollPx, false, 1.0f, false);
@@ -26667,9 +26807,10 @@ TEST(ScrollFilmstripDockWorldClassTest, NonClippedOuterHandlesJumpPillsAutoScrol
     EXPECT_NEAR(botView.bottomHandleRect.top, botView.bottomCropLineY, 0.1f);
     EXPECT_TRUE(botView.topCropOutOfView);
     EXPECT_FALSE(botView.bottomCropOutOfView);
-    EXPECT_FALSE(botView.showUndoBtn);
+    EXPECT_TRUE(botView.showUndoBtn);
+    EXPECT_FALSE(botView.undoEnabled);
 
-    // 3. 全宽裁切线命中测试（左右两侧边缘 ±9px 均命中）+ 吸顶/吸底回跳胶囊 + 顶栏速度/撤回按钮命中
+    // 3. 全宽裁切线命中测试（左右两侧边缘 ±7px 均命中）+ 吸顶/吸底回跳胶囊 + 精简顶栏撤回按钮命中（速度控制已收口至主控制栏）
     EXPECT_EQ(hitTestScrollDock(topView, topView.imageContentRect.left + 2.0f, topView.topCropLineY + 7.0f, true, 1.0f),
               ScrollDockHitTarget::CropTopHandle);
     EXPECT_EQ(hitTestScrollDock(topView, topView.imageContentRect.right - 2.0f, topView.topCropLineY - 7.0f, true, 1.0f),
@@ -26682,10 +26823,7 @@ TEST(ScrollFilmstripDockWorldClassTest, NonClippedOuterHandlesJumpPillsAutoScrol
         (botView.jumpToTopRect.left + botView.jumpToTopRect.right) * 0.5f,
         (botView.jumpToTopRect.top + botView.jumpToTopRect.bottom) * 0.5f, true, 1.0f),
         ScrollDockHitTarget::JumpToTopCrop);
-    EXPECT_EQ(hitTestScrollDock(topView,
-        (topView.speedBtnRect.left + topView.speedBtnRect.right) * 0.5f,
-        (topView.speedBtnRect.top + topView.speedBtnRect.bottom) * 0.5f, true, 1.0f),
-        ScrollDockHitTarget::CycleSpeed);
+    EXPECT_FLOAT_EQ(topView.speedBtnRect.right - topView.speedBtnRect.left, 0.0f);
     EXPECT_EQ(hitTestScrollDock(topView,
         (topView.undoBtnRect.left + topView.undoBtnRect.right) * 0.5f,
         (topView.undoBtnRect.top + topView.undoBtnRect.bottom) * 0.5f, true, 1.0f),
@@ -28959,14 +29097,13 @@ TEST(CaptureModule4RegressionTest, Issue162SaveAsTemplateAndIssue377ScrollHoverA
         formatSaveAsCaptureFilename("CON", "", ctx, "png"),
         "CON_.png");
 
-    // 2. Issue #377-2a: 长截图按钮接入悬停方向选择子菜单策略
+    // 2. 长截图一键直入契约：彻底移除进入前 4 项悬停下拉，点击直入纵向手动就绪态（方向切至控制栏内 3 选 1）
     CaptureState st{};
     st.mode = OverlayMode::Screenshot;
     ToolbarButton scrollBtn{};
     scrollBtn.command = ToolbarCommand::ScrollCapture;
-    EXPECT_TRUE(isHoverExpandableToolbarButton(scrollBtn, st));
-    st.dropdownMenu.type = DropdownType::ScrollCaptureMode;
-    EXPECT_TRUE(isHoverMenuCurrentlyOpenForButton(st, scrollBtn));
+    EXPECT_FALSE(isHoverExpandableToolbarButton(scrollBtn, st));
+    EXPECT_FALSE(isHoverMenuCurrentlyOpenForButton(st, scrollBtn));
 
     // 3. Issue #377-5: CaptureSelected Compact 提示去重，展示隐藏高阶快捷键 WASD / Ctrl+框外拖 / [ / ]
     const auto compactItems = ShortcutHintOverlay::instance().getVisibleItemsForContext(
@@ -30217,4 +30354,659 @@ TEST(NumberBadgeMetricsTest, Issue402GhostCursorVisibilityAndEightHandleExclusio
     EXPECT_TRUE(isPointOnSelectionEightHandles(500.0f, 400.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
     EXPECT_FALSE(isPointOnSelectionEightHandles(300.0f, 250.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
     EXPECT_FALSE(isPointOnSelectionEightHandles(200.0f, 102.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
+}
+
+// -----------------------------------------------------------------------------
+// Issue #403 / #422 / 首次截图微晶引导胶囊回归单元测试
+// -----------------------------------------------------------------------------
+#include "capture/CaptureFirstRunGuide.h"
+#include "core/config/MicroGuideState.h"
+
+TEST(WindowElementDetectorTest, Issue403StandardVsFineGranularityDefaultLayerAndWrapperDedup) {
+    using namespace tools3000::capture;
+
+    EXPECT_EQ(parseElementDetectGranularity("standard"), ElementDetectGranularity::Standard);
+    EXPECT_EQ(parseElementDetectGranularity("fine"), ElementDetectGranularity::Fine);
+    EXPECT_EQ(parseElementDetectGranularity("unknown_value"), ElementDetectGranularity::Standard);
+    EXPECT_STREQ(elementDetectGranularityToString(ElementDetectGranularity::Standard), "standard");
+    EXPECT_STREQ(elementDetectGranularityToString(ElementDetectGranularity::Fine), "fine");
+
+    // 1. 冗余套娃 div/Pane/Group 去重：面积增幅 < 15% 且四边最大差 < 10px 必须合并
+    DetectedElementCandidate cardBase{
+        RECT{200, 200, 500, 400}, L"Card", 6.0f,
+        DetectedCandidateKind::UiaElement, 66, false, uia_control_type::kGroup
+    };
+    DetectedElementCandidate wrapperDiv{
+        RECT{194, 195, 507, 406}, L"WrapperDiv", 6.0f,
+        DetectedCandidateKind::UiaElement, 60, true, uia_control_type::kPane
+    }; // 313x211 = 66043 vs 300x200 = 60000 -> ratio 1.1007 < 1.15, maxEdgeDelta = 7 < 10
+    EXPECT_TRUE(shouldMergeRedundantHierarchyLayer(cardBase, wrapperDiv));
+
+    // 2. 构建典型网页元素层级栈（保留精细小控件供滚轮下钻，但 Standard 默认跳过碎小节点）
+    std::vector<DetectedElementCandidate> stack;
+    stack.push_back({RECT{120, 120, 136, 136}, L"Icon16", 2.0f, DetectedCandidateKind::UiaElement, 72, false, uia_control_type::kImage});
+    stack.push_back({RECT{118, 118, 190, 138}, L"ShortLink", 2.0f, DetectedCandidateKind::UiaElement, 71, false, uia_control_type::kHyperlink});
+    stack.push_back({RECT{116, 116, 156, 156}, L"IconBtn40", 4.0f, DetectedCandidateKind::UiaElement, 74, false, uia_control_type::kButton});
+    stack.push_back({RECT{110, 110, 350, 140}, L"SearchInput", 6.0f, DetectedCandidateKind::UiaElement, 74, false, uia_control_type::kEdit});
+    stack.push_back({RECT{100, 100, 460, 300}, L"ResultCard", 8.0f, DetectedCandidateKind::UiaElement, 64, true, uia_control_type::kGroup});
+    stack.push_back({RECT{0, 60, 1920, 1040}, L"Client", 0.0f, DetectedCandidateKind::WindowClient, 30, true, 0});
+    stack.push_back({RECT{0, 0, 1920, 1080}, L"Display", 0.0f, DetectedCandidateKind::MonitorDisplay, 10, true, 0});
+
+    EXPECT_TRUE(isFragmentCandidateForStandardMode(stack[0], 1.0f));
+    EXPECT_TRUE(isFragmentCandidateForStandardMode(stack[1], 1.0f));
+    EXPECT_TRUE(isFragmentCandidateForStandardMode(stack[2], 1.0f));
+    EXPECT_FALSE(isFragmentCandidateForStandardMode(stack[3], 1.0f)); // 240x30 宽输入框保留
+    EXPECT_FALSE(isFragmentCandidateForStandardMode(stack[4], 1.0f)); // 360x200 语义卡片保留
+
+    // Standard 模式默认停在 index 3（完整输入框），底层 0..2 仍保留供向下滚轮下钻
+    EXPECT_EQ(resolveDefaultHierarchyIndex(stack, ElementDetectGranularity::Standard, 1.0f), 3);
+    // Fine 模式恒停在 index 0（最细有效控件）
+    EXPECT_EQ(resolveDefaultHierarchyIndex(stack, ElementDetectGranularity::Fine, 1.0f), 0);
+
+    // 高 DPI (150%) 校验：72x42 物理像素 = 48x28 DIP (< 56x32)，在 Standard 模式下应判定为碎片跳过
+    DetectedElementCandidate hidpiSmallBtn{
+        RECT{100, 100, 172, 142}, L"HiDpiSmallBtn", 4.0f,
+        DetectedCandidateKind::UiaElement, 74, false, uia_control_type::kButton
+    };
+    EXPECT_FALSE(isFragmentCandidateForStandardMode(hidpiSmallBtn, 1.0f));
+    EXPECT_TRUE(isFragmentCandidateForStandardMode(hidpiSmallBtn, 1.5f));
+}
+
+TEST(WindowElementDetectorTest, Issue403HoverDebounceAndShortRangeHierarchyLockHysteresis) {
+    using namespace tools3000::capture;
+
+    // 1. 悬停 40ms 防抖与速度滞回
+    EXPECT_EQ(kHoverProbeDebounceMs, 40u);
+    EXPECT_FALSE(shouldDebounceHoverProbe(800.0f, 1.0f, /*hasActiveVisualRect=*/false, 5.0));
+    EXPECT_TRUE(shouldDebounceHoverProbe(500.0f, 1.0f, /*hasActiveVisualRect=*/true, 100.0));
+    EXPECT_TRUE(shouldDebounceHoverProbe(80.0f, 1.0f, /*hasActiveVisualRect=*/true, 20.0));
+    EXPECT_FALSE(shouldDebounceHoverProbe(80.0f, 1.0f, /*hasActiveVisualRect=*/true, 45.0));
+    // 200% DPI 下速率按 scale 缩放
+    EXPECT_FALSE(shouldDebounceHoverProbe(500.0f, 2.0f, /*hasActiveVisualRect=*/true, 60.0));
+    EXPECT_TRUE(shouldDebounceHoverProbe(900.0f, 2.0f, /*hasActiveVisualRect=*/true, 60.0));
+
+    // 2. 滚轮选定层级后的短距锁定滞回（< 12 DIP 微抖不重置；移出框且超阈值解除）
+    const RECT lockedRect{200, 200, 400, 320};
+    const POINT anchor{400, 260};
+    EXPECT_FALSE(shouldPreserveUserLockedHierarchy(false, POINT{250, 250}, lockedRect, anchor, anchor, 1.0f));
+    // 刚移出右边界 8px（距锚点 8px < 12 DIP）-> 保持锁定
+    EXPECT_TRUE(shouldPreserveUserLockedHierarchy(true, POINT{408, 260}, lockedRect, POINT{408, 260}, anchor, 1.0f));
+    // 移出右边界 20px（超出 6px 框容差且距锚点 20px >= 12 DIP）-> 解除锁定
+    EXPECT_FALSE(shouldPreserveUserLockedHierarchy(true, POINT{420, 260}, lockedRect, POINT{420, 260}, anchor, 1.0f));
+    // 仍在当前锁定框内部（即便距锚点位移 50px）-> 保持锁定
+    EXPECT_TRUE(shouldPreserveUserLockedHierarchy(true, POINT{260, 260}, lockedRect, POINT{350, 260}, anchor, 1.0f));
+    // 200% DPI 下 20px = 10 DIP (< 12 DIP) 保持锁定，30px = 15 DIP 解除锁定
+    EXPECT_TRUE(shouldPreserveUserLockedHierarchy(true, POINT{420, 260}, lockedRect, POINT{420, 260}, anchor, 2.0f));
+    EXPECT_FALSE(shouldPreserveUserLockedHierarchy(true, POINT{430, 260}, lockedRect, POINT{430, 260}, anchor, 2.0f));
+}
+
+TEST(CaptureTextEditorTest, Issue422InsertTextAtCaretAndReplaceSelectionForClipboardPaste) {
+    using namespace tools3000::capture;
+
+    // 1. 空文本框直接插入多行剪贴板文本
+    std::wstring buf;
+    size_t caret = 0;
+    size_t anchor = 0;
+    CaptureTextEditor::insertText(buf, caret, anchor, L"Hello\nTools3000");
+    EXPECT_EQ(buf, L"Hello\nTools3000");
+    EXPECT_EQ(caret, buf.size());
+    EXPECT_EQ(anchor, buf.size());
+
+    // 2. 光标位于中段原地插入
+    caret = 5;
+    anchor = 5;
+    CaptureTextEditor::insertText(buf, caret, anchor, L", World");
+    EXPECT_EQ(buf, L"Hello, World\nTools3000");
+    EXPECT_EQ(caret, 12u);
+    EXPECT_EQ(anchor, 12u);
+
+    // 3. 存在反向选区（anchor > caret）时精准替换选区并把光标置于新内容末尾
+    anchor = 12;
+    caret = 7; // 选中 "World"
+    CaptureTextEditor::insertText(buf, caret, anchor, L"PinEdit");
+    EXPECT_EQ(buf, L"Hello, PinEdit\nTools3000");
+    EXPECT_EQ(caret, 14u);
+    EXPECT_EQ(anchor, 14u);
+}
+
+TEST(CaptureFirstRunGuideTest, VisibilityGateLayoutNonOverlapAndClickActions) {
+    using namespace tools3000::capture;
+
+    CaptureOptions opts{};
+    EXPECT_TRUE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(false, false, false, false, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, true, false, false, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, true, false, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, true, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, true, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, opts, false));
+    {
+        auto q = opts;
+        q.suppressFirstRunGuide = true;
+        EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, q, true));
+    }
+    {
+        auto q = opts;
+        q.hasInitialRegion = true;
+        EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, q, true));
+    }
+
+    // 验证中文文案严格对齐负责人要求（截图标注 / 截图并复制 / 直接 OCR / 直接翻译 / 标准区块 / 精细控件 / 知道了）
+    const auto zhLabels = resolveFirstRunGuideLabels(true);
+    EXPECT_EQ(zhLabels.buttons[0], L"标准区块");
+    EXPECT_EQ(zhLabels.buttons[1], L"精细控件");
+    EXPECT_EQ(zhLabels.buttons[2], L"截图标注");
+    EXPECT_EQ(zhLabels.buttons[3], L"截图并复制");
+    EXPECT_EQ(zhLabels.buttons[4], L"直接 OCR");
+    EXPECT_EQ(zhLabels.buttons[5], L"直接翻译");
+    EXPECT_EQ(zhLabels.buttons[6], L"知道了");
+
+    auto verifyLayoutAndHit = [](const D2D1_RECT_F& host, float scale, bool expectTwoRow) {
+        CaptureFirstRunGuideState st{};
+        st.activeInSession = true;
+        FirstRunGuideTextWidths widths{};
+        widths.groupSnapW = 54.0f * scale;
+        widths.groupAfterW = 66.0f * scale;
+        for (float& w : widths.buttonTextW) w *= scale;
+
+        computeFirstRunGuideLayout(host, scale, widths, st);
+        EXPECT_EQ(st.twoRowLayout, expectTwoRow);
+        EXPECT_GE(st.panelRect.left, host.left);
+        EXPECT_LE(st.panelRect.right, host.right);
+        EXPECT_GE(st.panelRect.top, host.top);
+        EXPECT_LE(st.panelRect.bottom, host.bottom);
+
+        for (std::size_t i = 0; i < kFirstRunGuideButtonCount; ++i) {
+            const auto& r = st.btnRects[i];
+            EXPECT_GT(r.right, r.left);
+            EXPECT_GT(r.bottom, r.top);
+            EXPECT_GE(r.left, st.panelRect.left);
+            EXPECT_LE(r.right, st.panelRect.right);
+            const float cx = (r.left + r.right) * 0.5f;
+            const float cy = (r.top + r.bottom) * 0.5f;
+            EXPECT_EQ(hitTestFirstRunGuide(st, cx, cy), static_cast<FirstRunGuideHit>(static_cast<int>(i)));
+
+            for (std::size_t j = i + 1; j < kFirstRunGuideButtonCount; ++j) {
+                const auto& o = st.btnRects[j];
+                const bool overlap = (r.left < o.right && r.right > o.left && r.top < o.bottom && r.bottom > o.top);
+                EXPECT_FALSE(overlap) << "Buttons " << i << " and " << j << " overlapped";
+            }
+        }
+        EXPECT_EQ(hitTestFirstRunGuide(st, st.panelRect.left + 2.0f, st.panelRect.top + 2.0f), FirstRunGuideHit::PanelBody);
+        EXPECT_EQ(hitTestFirstRunGuide(st, st.panelRect.left - 10.0f, st.panelRect.top), FirstRunGuideHit::None);
+    };
+
+    verifyLayoutAndHit(D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f), 1.0f, false);
+    verifyLayoutAndHit(D2D1::RectF(0.0f, 0.0f, 2560.0f, 1440.0f), 1.5f, false);
+    verifyLayoutAndHit(D2D1::RectF(0.0f, 0.0f, 820.0f, 720.0f), 1.5f, true);
+
+    // 验证点击实时切换与关闭隐藏
+    CaptureFirstRunGuideState clickSt{};
+    clickSt.activeInSession = true;
+    const auto rFine = applyFirstRunGuideClick(FirstRunGuideHit::GranularityFine, opts, clickSt, true);
+    EXPECT_TRUE(rFine.consumed && rFine.granularityChanged);
+    EXPECT_EQ(opts.elementDetectGranularity, "fine");
+
+    const auto rOcr = applyFirstRunGuideClick(FirstRunGuideHit::AfterOcr, opts, clickSt, true);
+    EXPECT_TRUE(rOcr.consumed && rOcr.afterActionChanged);
+    EXPECT_EQ(opts.afterSelectionAction, "ocr");
+
+    const auto rDismiss = applyFirstRunGuideClick(FirstRunGuideHit::Dismiss, opts, clickSt, true);
+    EXPECT_TRUE(rDismiss.consumed && rDismiss.dismissed);
+    EXPECT_FALSE(clickSt.activeInSession);
+}
+
+// -----------------------------------------------------------------------------
+// Issue #434: 横向 / 2D FreePan 4 边静态栏检测与 3 层动态核心无损合成回归测试套件
+// -----------------------------------------------------------------------------
+namespace {
+
+// 统计模板在画布上的独立局部峰值出现次数（带最小像素间距非极大值抑制），用于验证固定栏零重复印章
+int countTemplateOccurrences(const cv::Mat& image, const cv::Mat& tpl,
+                             double threshold, int minSeparationPx,
+                             std::vector<cv::Point>* outLocations = nullptr) {
+    if (image.cols < tpl.cols || image.rows < tpl.rows) return 0;
+    cv::Mat result;
+    cv::matchTemplate(image, tpl, result, cv::TM_CCOEFF_NORMED);
+
+    std::vector<std::pair<double, cv::Point>> peaks;
+    for (int y = 0; y < result.rows; ++y) {
+        const float* row = result.ptr<float>(y);
+        for (int x = 0; x < result.cols; ++x) {
+            const float score = row[x];
+            if (std::isfinite(score) && score >= static_cast<float>(threshold)) {
+                peaks.emplace_back(static_cast<double>(score), cv::Point(x, y));
+            }
+        }
+    }
+    std::sort(peaks.begin(), peaks.end(), [](const auto& a, const auto& b) {
+        return a.first > b.first;
+    });
+
+    std::vector<cv::Point> accepted;
+    for (const auto& [score, pt] : peaks) {
+        bool nearExisting = false;
+        for (const auto& prev : accepted) {
+            if (std::abs(pt.x - prev.x) < minSeparationPx &&
+                std::abs(pt.y - prev.y) < minSeparationPx) {
+                nearExisting = true;
+                break;
+            }
+        }
+        if (!nearExisting) {
+            accepted.push_back(pt);
+        }
+    }
+    if (outLocations) *outLocations = accepted;
+    return static_cast<int>(accepted.size());
+}
+
+// 构造逼真 Excel/WPS 表格：左侧灰底行号列 + 冻结第一列（含文字、空白、冻结竖线）+ 动态宽表 + 右侧滚动条
+struct SyntheticExcelHorizontalScene {
+    int viewW = 720;
+    int viewH = 420;
+    int rowNumW = 44;
+    int frozenColW = 100;
+    int fixedLeftW = 144;   // rowNumW + frozenColW
+    int scrollbarW = 16;
+    int dynVisibleW = 560;  // viewW - fixedLeftW - scrollbarW
+    int totalDynW = 1680;
+    cv::Mat fixedLeft;
+    cv::Mat fixedRight;
+    cv::Mat dynamicSheet;
+
+    SyntheticExcelHorizontalScene() {
+        // 1. 左侧固定区：灰底行号列 (0..43) + 白底冻结第一列 (44..143)
+        fixedLeft = cv::Mat(viewH, fixedLeftW, CV_8UC3, cv::Scalar(255, 255, 255));
+        fixedLeft.colRange(0, rowNumW).setTo(cv::Scalar(236, 239, 244));
+        for (int y = 0; y < viewH; y += 28) {
+            const int rowIdx = y / 28 + 1;
+            cv::line(fixedLeft, {0, y}, {fixedLeftW - 1, y}, cv::Scalar(205, 210, 218), 1);
+            cv::putText(fixedLeft, std::to_string(rowIdx), {10, y + 20},
+                        cv::FONT_HERSHEY_SIMPLEX, 0.52, cv::Scalar(48, 54, 66), 1, cv::LINE_AA);
+            // 冻结首列文字位于左半，右半保留单元格留白，验证安全桥接至冻结分隔线
+            cv::putText(fixedLeft, "P" + std::to_string(rowIdx * 11), {rowNumW + 8, y + 20},
+                        cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(24, 30, 42), 1, cv::LINE_AA);
+        }
+        cv::line(fixedLeft, {rowNumW - 1, 0}, {rowNumW - 1, viewH - 1}, cv::Scalar(178, 184, 194), 1);
+        // 冻结窗格深灰分隔竖线
+        cv::line(fixedLeft, {fixedLeftW - 2, 0}, {fixedLeftW - 2, viewH - 1}, cv::Scalar(132, 138, 150), 2);
+
+        // 2. 右侧垂直滚动条 (16px)
+        fixedRight = cv::Mat(viewH, scrollbarW, CV_8UC3, cv::Scalar(234, 236, 240));
+        cv::line(fixedRight, {0, 0}, {0, viewH - 1}, cv::Scalar(175, 180, 190), 1);
+        cv::rectangle(fixedRight, {3, 24, scrollbarW - 6, 136}, cv::Scalar(168, 174, 184), cv::FILLED);
+        cv::rectangle(fixedRight, {2, 4, scrollbarW - 4, 12}, cv::Scalar(135, 142, 154), cv::FILLED);
+        cv::rectangle(fixedRight, {2, viewH - 16, scrollbarW - 4, 12}, cv::Scalar(135, 142, 154), cv::FILLED);
+
+        // 3. 动态可滚动宽表：含重复网格线、刻意插入的整列空白单元格与各列唯一数据
+        dynamicSheet = cv::Mat(viewH, totalDynW, CV_8UC3, cv::Scalar(255, 255, 255));
+        for (int y = 0; y < viewH; y += 28) {
+            cv::line(dynamicSheet, {0, y}, {totalDynW - 1, y}, cv::Scalar(214, 218, 224), 1);
+        }
+        for (int col = 0; col * 120 < totalDynW; ++col) {
+            const int x = col * 120;
+            cv::line(dynamicSheet, {x, 0}, {x, viewH - 1}, cv::Scalar(214, 218, 224), 1);
+            // 每隔 4 列保留一列稀疏空白列，模拟真实 Excel 大片空单元格
+            for (int row = 0; row * 28 < viewH; ++row) {
+                if (col % 4 == 2 && row % 3 != 0) continue;
+                const int y = row * 28;
+                const std::string label = "C" + std::to_string(col) + "_" + std::to_string((col + 3) * (row + 7));
+                cv::putText(dynamicSheet, label, {x + 10, y + 20},
+                            cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(26, 36, 54), 1, cv::LINE_AA);
+            }
+        }
+    }
+
+    cv::Mat renderViewport(int scrollX) const {
+        cv::Mat frame(viewH, viewW, CV_8UC3, cv::Scalar(255, 255, 255));
+        fixedLeft.copyTo(frame.colRange(0, fixedLeftW));
+        dynamicSheet(cv::Rect(scrollX, 0, dynVisibleW, viewH))
+            .copyTo(frame.colRange(fixedLeftW, fixedLeftW + dynVisibleW));
+        fixedRight.copyTo(frame.colRange(viewW - scrollbarW, viewW));
+        return frame;
+    }
+};
+
+} // namespace
+
+TEST(ScrollPanStaticMarginTest, ExcelHorizontalFrozenLeftStripAndRightScrollbarNoDuplication) {
+    using namespace tools3000::capture;
+
+    const SyntheticExcelHorizontalScene scene;
+    ScrollPanCanvas canvas;
+    constexpr size_t kBudget = 32u * 1024u * 1024u;
+
+    const std::vector<int> scrollXs = {0, 140, 280, 420, 560, 700, 840};
+    for (int sx : scrollXs) {
+        ASSERT_EQ(canvas.add(scene.renderViewport(sx), /*horizontal=*/true, kBudget),
+                  ScrollPanCanvas::Result::Updated) << "scrollX=" << sx;
+    }
+
+    // 1. 精准检出左固定区（行号列 + 冻结首列）与右侧滚动条
+    EXPECT_GE(canvas.stickyLeftCols(), scene.fixedLeftW - 3);
+    EXPECT_LE(canvas.stickyLeftCols(), scene.fixedLeftW + 2);
+    EXPECT_GE(canvas.stickyRightCols(), scene.scrollbarW - 2);
+    EXPECT_LE(canvas.stickyRightCols(), scene.scrollbarW + 2);
+    EXPECT_EQ(canvas.stickyTopRows(), 0);
+    EXPECT_EQ(canvas.stickyBottomRows(), 0);
+
+    // 2. 总宽度严格等于 单次左固定区 + 全量动态区 + 单次右滚动条 = viewW + maxScrollX
+    const int expectedWidth = scene.viewW + scrollXs.back();
+    ASSERT_EQ(canvas.image().rows, scene.viewH);
+    ASSERT_NEAR(canvas.image().cols, expectedWidth, 2);
+
+    // 3. 模板匹配防重断言：左侧行号条（1..15）在整张成品图中必须有且仅在 x = 0 出现 1 次，正文内 0 次！
+    const cv::Mat rowNumTpl = scene.fixedLeft(cv::Rect(2, 8, scene.rowNumW - 6, scene.viewH - 16));
+    std::vector<cv::Point> rowNumHits;
+    const int rowNumCount = countTemplateOccurrences(canvas.image(), rowNumTpl, 0.92, 20, &rowNumHits);
+    EXPECT_EQ(rowNumCount, 1);
+    ASSERT_FALSE(rowNumHits.empty());
+    EXPECT_LE(rowNumHits[0].x, 4);
+
+    // 正文内部（x >= stickyLeftCols）绝不能再匹配出左侧行号条或冻结第一列
+    const cv::Mat interior = canvas.image().colRange(canvas.stickyLeftCols(), canvas.image().cols);
+    {
+        cv::Mat res;
+        cv::matchTemplate(interior, rowNumTpl, res, cv::TM_CCOEFF_NORMED);
+        double maxInteriorCorr = 0.0;
+        cv::minMaxLoc(res, nullptr, &maxInteriorCorr);
+        EXPECT_LT(maxInteriorCorr, 0.80);
+    }
+    {
+        const cv::Mat frozenColTpl = scene.fixedLeft(cv::Rect(scene.rowNumW + 4, 8, 56, scene.viewH - 16));
+        std::vector<cv::Point> frozenHits;
+        EXPECT_EQ(countTemplateOccurrences(canvas.image(), frozenColTpl, 0.92, 20, &frozenHits), 1);
+        ASSERT_FALSE(frozenHits.empty());
+        EXPECT_NEAR(frozenHits[0].x, scene.rowNumW + 4, 3);
+    }
+
+    // 4. 动态核心像素级还原校验
+    const int dynSpan = scene.dynVisibleW + scrollXs.back();
+    if (canvas.image().cols == expectedWidth) {
+        const cv::Mat stitchedDyn = canvas.image()(cv::Rect(scene.fixedLeftW, 0, dynSpan, scene.viewH));
+        const cv::Mat expectedDyn = scene.dynamicSheet(cv::Rect(0, 0, dynSpan, scene.viewH));
+        cv::Mat diff;
+        cv::absdiff(stitchedDyn, expectedDyn, diff);
+        const cv::Scalar meanDiff = cv::mean(diff);
+        EXPECT_LT((meanDiff[0] + meanDiff[1] + meanDiff[2]) / 3.0, 0.5);
+    }
+}
+
+TEST(ScrollPanStaticMarginTest, PureScrollableHorizontalBlankMarginsAndGridZeroCropping) {
+    using namespace tools3000::capture;
+
+    // 100% 可滚动表格：左右两侧各有 48px 纯白留白，内部含周期浅灰网格线与稀疏单元格文字
+    constexpr int kViewW = 640;
+    constexpr int kViewH = 360;
+    constexpr int kDocW = 1440;
+    constexpr int kColStep = 120;
+    cv::Mat doc(kViewH, kDocW, CV_8UC3, cv::Scalar(255, 255, 255));
+
+    for (int y = 24; y < kViewH - 20; y += 30) {
+        cv::line(doc, {48, y}, {kDocW - 49, y}, cv::Scalar(212, 216, 222), 1);
+    }
+    for (int x = 48; x <= kDocW - 48; x += kColStep) {
+        cv::line(doc, {x, 24}, {x, kViewH - 21}, cv::Scalar(212, 216, 222), 1);
+    }
+    for (int col = 0; 48 + (col + 1) * kColStep <= kDocW - 48; ++col) {
+        const int x = 48 + col * kColStep;
+        for (int row = 0; 24 + (row + 1) * 30 < kViewH - 20; ++row) {
+            if ((col + row) % 2 != 0) continue;
+            const int y = 24 + row * 30;
+            cv::putText(doc, "V" + std::to_string(col * 31 + row * 7), {x + 12, y + 21},
+                        cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(30, 36, 48), 1, cv::LINE_AA);
+        }
+    }
+
+    ScrollPanCanvas canvas;
+    constexpr size_t kBudget = 32u * 1024u * 1024u;
+    // 首步刻意取正好等于列宽 kColStep (120) 的步长，专门压力测试重复网格线与白边绝对零误判
+    for (int sx : {0, 120, 295, 510, 800}) {
+        ASSERT_EQ(canvas.add(doc(cv::Rect(sx, 0, kViewW, kViewH)), /*horizontal=*/true, kBudget),
+                  ScrollPanCanvas::Result::Updated) << "scrollX=" << sx;
+    }
+
+    EXPECT_EQ(canvas.stickyLeftCols(), 0);
+    EXPECT_EQ(canvas.stickyRightCols(), 0);
+    EXPECT_EQ(canvas.stickyTopRows(), 0);
+    EXPECT_EQ(canvas.stickyBottomRows(), 0);
+    ASSERT_EQ(canvas.image().size(), doc.size());
+    EXPECT_EQ(cv::norm(canvas.image(), doc, cv::NORM_INF), 0);
+}
+
+TEST(ScrollPanStaticMarginTest, HorizontalBackAndForthIdempotentWithFixedLeftPane) {
+    using namespace tools3000::capture;
+
+    const SyntheticExcelHorizontalScene scene;
+    ScrollPanCanvas canvas;
+    constexpr size_t kBudget = 32u * 1024u * 1024u;
+
+    // 往返滚序列：从中间出发 -> 向右扩展 -> 轻微回滚 -> 向左越过起点反向扩展 -> 再向右回扫并继续扩展
+    const std::vector<int> path = {160, 320, 480, 360, 200, 40, 280, 560};
+    for (int sx : path) {
+        ASSERT_EQ(canvas.add(scene.renderViewport(sx), /*horizontal=*/true, kBudget),
+                  ScrollPanCanvas::Result::Updated) << "scrollX=" << sx;
+    }
+
+    EXPECT_GE(canvas.stickyLeftCols(), scene.fixedLeftW - 3);
+    EXPECT_GE(canvas.stickyRightCols(), scene.scrollbarW - 2);
+
+    const int minX = 40;
+    const int maxX = 560;
+    const int expectedWidth = scene.viewW + (maxX - minX);
+    ASSERT_EQ(canvas.image().rows, scene.viewH);
+    ASSERT_NEAR(canvas.image().cols, expectedWidth, 2);
+
+    // 左侧行号条依然只能出现恰好 1 次（在 x=0）
+    const cv::Mat rowNumTpl = scene.fixedLeft(cv::Rect(2, 8, scene.rowNumW - 6, scene.viewH - 16));
+    std::vector<cv::Point> hits;
+    EXPECT_EQ(countTemplateOccurrences(canvas.image(), rowNumTpl, 0.92, 20, &hits), 1);
+    ASSERT_FALSE(hits.empty());
+    EXPECT_LE(hits[0].x, 4);
+
+    // 动态区完整且无损地对应原表 [minX, maxX + dynVisibleW)
+    const int dynSpan = (maxX - minX) + scene.dynVisibleW;
+    if (canvas.image().cols == expectedWidth) {
+        const cv::Mat stitchedDyn = canvas.image()(cv::Rect(scene.fixedLeftW, 0, dynSpan, scene.viewH));
+        const cv::Mat expectedDyn = scene.dynamicSheet(cv::Rect(minX, 0, dynSpan, scene.viewH));
+        cv::Mat diff;
+        cv::absdiff(stitchedDyn, expectedDyn, diff);
+        const cv::Scalar meanDiff = cv::mean(diff);
+        EXPECT_LT((meanDiff[0] + meanDiff[1] + meanDiff[2]) / 3.0, 0.5);
+    }
+}
+
+TEST(ScrollPanStaticMarginTest, FreePan2DFrozenTopHeaderAndLeftColumnBothAxes) {
+    using namespace tools3000::capture;
+
+    // 2D Excel 双向冻结窗格：顶部冻结列标行 (40px) + 左侧冻结行号/首列 (112px) + 2D 动态内容网格
+    constexpr int kViewW = 640;
+    constexpr int kViewH = 440;
+    constexpr int kFrozenTop = 40;
+    constexpr int kFrozenLeft = 112;
+    constexpr int kDynVisW = kViewW - kFrozenLeft; // 528
+    constexpr int kDynVisH = kViewH - kFrozenTop;  // 400
+    constexpr int kTotalDynW = 1040;
+    constexpr int kTotalDynH = 800;
+
+    // 左上冻结交叉角
+    cv::Mat corner(kFrozenTop, kFrozenLeft, CV_8UC3, cv::Scalar(226, 232, 240));
+    cv::putText(corner, "ID / COL", {12, 26}, cv::FONT_HERSHEY_SIMPLEX, 0.52, cv::Scalar(32, 40, 56), 1, cv::LINE_AA);
+    cv::line(corner, {0, kFrozenTop - 1}, {kFrozenLeft - 1, kFrozenTop - 1}, cv::Scalar(120, 128, 142), 2);
+    cv::line(corner, {kFrozenLeft - 1, 0}, {kFrozenLeft - 1, kFrozenTop - 1}, cv::Scalar(120, 128, 142), 2);
+
+    // 顶部冻结表头条带（随横向滚动移动列标，纵滚时固定在 y=0）
+    cv::Mat topHeaderDoc(kFrozenTop, kTotalDynW, CV_8UC3, cv::Scalar(232, 237, 245));
+    for (int col = 0; col * 110 < kTotalDynW; ++col) {
+        const int x = col * 110;
+        cv::line(topHeaderDoc, {x, 0}, {x, kFrozenTop - 1}, cv::Scalar(178, 185, 198), 1);
+        cv::putText(topHeaderDoc, "COL_" + std::to_string(col + 1), {x + 12, 26},
+                    cv::FONT_HERSHEY_SIMPLEX, 0.52, cv::Scalar(25, 34, 52), 1, cv::LINE_AA);
+    }
+    cv::line(topHeaderDoc, {0, kFrozenTop - 2}, {kTotalDynW - 1, kFrozenTop - 2}, cv::Scalar(120, 128, 142), 2);
+
+    // 左侧冻结行号+首列条带（随纵向滚动移动行号，横滚时固定在 x=0）
+    cv::Mat leftColDoc(kTotalDynH, kFrozenLeft, CV_8UC3, cv::Scalar(238, 241, 246));
+    for (int row = 0; row * 32 < kTotalDynH; ++row) {
+        const int y = row * 32;
+        cv::line(leftColDoc, {0, y}, {kFrozenLeft - 1, y}, cv::Scalar(195, 200, 210), 1);
+        cv::putText(leftColDoc, "ROW_" + std::to_string(row + 1), {12, y + 22},
+                    cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(30, 38, 52), 1, cv::LINE_AA);
+    }
+    cv::line(leftColDoc, {kFrozenLeft - 2, 0}, {kFrozenLeft - 2, kTotalDynH - 1}, cv::Scalar(120, 128, 142), 2);
+
+    // 中间 2D 动态单元格网格
+    cv::Mat dynGrid(kTotalDynH, kTotalDynW, CV_8UC3, cv::Scalar(255, 255, 255));
+    for (int y = 0; y < kTotalDynH; y += 32) {
+        cv::line(dynGrid, {0, y}, {kTotalDynW - 1, y}, cv::Scalar(218, 222, 228), 1);
+    }
+    for (int col = 0; col * 110 < kTotalDynW; ++col) {
+        const int x = col * 110;
+        cv::line(dynGrid, {x, 0}, {x, kTotalDynH - 1}, cv::Scalar(218, 222, 228), 1);
+        for (int row = 0; row * 32 < kTotalDynH; ++row) {
+            const int y = row * 32;
+            const std::string txt = "D" + std::to_string(row) + "x" + std::to_string(col);
+            cv::putText(dynGrid, txt, {x + 10, y + 22},
+                        cv::FONT_HERSHEY_SIMPLEX, 0.46, cv::Scalar(34, 42, 58), 1, cv::LINE_AA);
+        }
+    }
+
+    auto render2D = [&](int sx, int sy) {
+        cv::Mat f(kViewH, kViewW, CV_8UC3, cv::Scalar(255, 255, 255));
+        corner.copyTo(f(cv::Rect(0, 0, kFrozenLeft, kFrozenTop)));
+        topHeaderDoc(cv::Rect(sx, 0, kDynVisW, kFrozenTop)).copyTo(f(cv::Rect(kFrozenLeft, 0, kDynVisW, kFrozenTop)));
+        leftColDoc(cv::Rect(0, sy, kFrozenLeft, kDynVisH)).copyTo(f(cv::Rect(0, kFrozenTop, kFrozenLeft, kDynVisH)));
+        dynGrid(cv::Rect(sx, sy, kDynVisW, kDynVisH)).copyTo(f(cv::Rect(kFrozenLeft, kFrozenTop, kDynVisW, kDynVisH)));
+        return f;
+    };
+
+    ScrollPanCanvas canvas;
+    constexpr size_t kBudget = 32u * 1024u * 1024u;
+    const std::vector<cv::Point> path = {
+        {0, 0}, {160, 0}, {320, 0},
+        {320, 120}, {320, 240},
+        {160, 240}, {0, 240}, {0, 120}
+    };
+    for (const auto& pt : path) {
+        ASSERT_EQ(canvas.add(render2D(pt.x, pt.y), /*horizontal=*/false, kBudget),
+                  ScrollPanCanvas::Result::Updated) << "pt=(" << pt.x << "," << pt.y << ")";
+        EXPECT_EQ(canvas.currentPosition(), pt) << "at path pt=(" << pt.x << "," << pt.y << ")";
+    }
+
+    // 1. 双轴冻结窗格精准检出
+    EXPECT_GE(canvas.stickyLeftCols(), kFrozenLeft - 3);
+    EXPECT_LE(canvas.stickyLeftCols(), kFrozenLeft + 2);
+    EXPECT_GE(canvas.stickyTopRows(), kFrozenTop - 3);
+    EXPECT_LE(canvas.stickyTopRows(), kFrozenTop + 2);
+    EXPECT_EQ(canvas.stickyRightCols(), 0);
+    EXPECT_EQ(canvas.stickyBottomRows(), 0);
+
+    // 2. 总画布尺寸精确匹配 (viewW + 320, viewH + 240) = (960, 680)
+    const int expectedW = kViewW + 320;
+    const int expectedH = kViewH + 240;
+    ASSERT_NEAR(canvas.image().cols, expectedW, 2);
+    ASSERT_NEAR(canvas.image().rows, expectedH, 2);
+
+    // 3. 冻结顶行与冻结左列在动态核心内部绝对零重复
+    const cv::Mat coreRegion = canvas.image()(
+        cv::Rect(canvas.stickyLeftCols(), canvas.stickyTopRows(),
+                 canvas.image().cols - canvas.stickyLeftCols(),
+                 canvas.image().rows - canvas.stickyTopRows()));
+    {
+        const cv::Mat headerSample = topHeaderDoc(cv::Rect(0, 2, 220, kFrozenTop - 4));
+        cv::Mat res;
+        cv::matchTemplate(coreRegion, headerSample, res, cv::TM_CCOEFF_NORMED);
+        double maxCorr = 0.0;
+        cv::minMaxLoc(res, nullptr, &maxCorr);
+        EXPECT_LT(maxCorr, 0.80);
+    }
+    {
+        const cv::Mat leftSample = leftColDoc(cv::Rect(2, 0, kFrozenLeft - 4, 180));
+        cv::Mat res;
+        cv::matchTemplate(coreRegion, leftSample, res, cv::TM_CCOEFF_NORMED);
+        double maxCorr = 0.0;
+        cv::minMaxLoc(res, nullptr, &maxCorr);
+        EXPECT_LT(maxCorr, 0.80);
+    }
+
+    // 4. 动态核心区 + 延展顶部表头 + 延展左侧行号列全像素吻合
+    if (canvas.image().cols == expectedW && canvas.image().rows == expectedH) {
+        const int spanW = kDynVisW + 320;
+        const int spanH = kDynVisH + 240;
+        cv::Mat diffCore, diffTop, diffLeft;
+        cv::absdiff(canvas.image()(cv::Rect(kFrozenLeft, kFrozenTop, spanW, spanH)),
+                    dynGrid(cv::Rect(0, 0, spanW, spanH)), diffCore);
+        cv::absdiff(canvas.image()(cv::Rect(kFrozenLeft, 0, spanW, kFrozenTop)),
+                    topHeaderDoc(cv::Rect(0, 0, spanW, kFrozenTop)), diffTop);
+        cv::absdiff(canvas.image()(cv::Rect(0, kFrozenTop, kFrozenLeft, spanH)),
+                    leftColDoc(cv::Rect(0, 0, kFrozenLeft, spanH)), diffLeft);
+        const cv::Scalar mCore = cv::mean(diffCore);
+        const cv::Scalar mTop = cv::mean(diffTop);
+        const cv::Scalar mLeft = cv::mean(diffLeft);
+        EXPECT_LT((mCore[0] + mCore[1] + mCore[2]) / 3.0, 0.5)
+            << "stickyL=" << canvas.stickyLeftCols() << " stickyT=" << canvas.stickyTopRows()
+            << " stickyR=" << canvas.stickyRightCols() << " stickyB=" << canvas.stickyBottomRows();
+        EXPECT_LT((mTop[0] + mTop[1] + mTop[2]) / 3.0, 0.5)
+            << "stickyL=" << canvas.stickyLeftCols() << " stickyT=" << canvas.stickyTopRows();
+        EXPECT_LT((mLeft[0] + mLeft[1] + mLeft[2]) / 3.0, 0.5)
+            << "stickyL=" << canvas.stickyLeftCols() << " stickyT=" << canvas.stickyTopRows();
+    }
+}
+
+TEST(ScrollPanStaticMarginTest, BoundedUndoHistoryRevertsPixelsAndRetroactiveSplitCleanly) {
+    using namespace tools3000::capture;
+
+    const SyntheticExcelHorizontalScene scene;
+    ScrollPanCanvas canvas;
+    constexpr size_t kBudget = 32u * 1024u * 1024u;
+
+    // 帧 1：初始不可撤回
+    ASSERT_EQ(canvas.add(scene.renderViewport(0), /*horizontal=*/true, kBudget),
+              ScrollPanCanvas::Result::Updated);
+    const cv::Mat frame1 = canvas.image().clone();
+    EXPECT_FALSE(canvas.canUndo());
+    EXPECT_EQ(canvas.undoDepth(), 0u);
+    EXPECT_FALSE(canvas.undoLast());
+
+    // 帧 2：触发回溯静态边拆分
+    ASSERT_EQ(canvas.add(scene.renderViewport(160), /*horizontal=*/true, kBudget),
+              ScrollPanCanvas::Result::Updated);
+    const cv::Mat frame2 = canvas.image().clone();
+    const int stickyLeftAfter2 = canvas.stickyLeftCols();
+    EXPECT_GT(stickyLeftAfter2, 0);
+    EXPECT_TRUE(canvas.canUndo());
+    EXPECT_EQ(canvas.undoDepth(), 1u);
+
+    // 帧 3：继续向右扩展
+    ASSERT_EQ(canvas.add(scene.renderViewport(320), /*horizontal=*/true, kBudget),
+              ScrollPanCanvas::Result::Updated);
+    EXPECT_EQ(canvas.undoDepth(), 2u);
+    EXPECT_GT(canvas.image().cols, frame2.cols);
+
+    // 撤回帧 3 -> 精确回到帧 2 的尺寸与像素
+    ASSERT_TRUE(canvas.undoLast());
+    EXPECT_EQ(canvas.undoDepth(), 1u);
+    EXPECT_EQ(canvas.image().size(), frame2.size());
+    EXPECT_EQ(cv::norm(canvas.image(), frame2, cv::NORM_INF), 0);
+    EXPECT_EQ(canvas.stickyLeftCols(), stickyLeftAfter2);
+
+    // 撤回帧 2 -> 连同回溯静态边拆分一并无损回到帧 1
+    ASSERT_TRUE(canvas.undoLast());
+    EXPECT_FALSE(canvas.canUndo());
+    EXPECT_EQ(canvas.stickyLeftCols(), 0);
+    EXPECT_EQ(canvas.stickyRightCols(), 0);
+    EXPECT_EQ(canvas.image().size(), frame1.size());
+    EXPECT_EQ(cv::norm(canvas.image(), frame1, cv::NORM_INF), 0);
+
+    // 撤回后继续拼接 + 超过 8 步时有界淘汰最旧快照
+    for (int step = 1; step <= 10; ++step) {
+        ASSERT_EQ(canvas.add(scene.renderViewport(step * 45), /*horizontal=*/true, kBudget),
+                  ScrollPanCanvas::Result::Updated) << "step=" << step;
+    }
+    EXPECT_LE(canvas.undoDepth(), 8u);
+    EXPECT_GE(canvas.undoDepth(), 1u);
+    const int widthBeforeUndo = canvas.image().cols;
+    ASSERT_TRUE(canvas.undoLast());
+    EXPECT_LT(canvas.image().cols, widthBeforeUndo);
 }

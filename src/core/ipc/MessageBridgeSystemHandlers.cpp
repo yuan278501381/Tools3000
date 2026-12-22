@@ -6,6 +6,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/AutoStartPolicy.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/config/ConfigManager.h"
 #include "core/text/ChineseScriptConverter.h"
 #include "core/utils/WinUtils.h"
@@ -1749,6 +1750,9 @@ void registerSystemHandlers(MessageBridge& bridge) {
         const std::wstring langArg = buildPicasaViewerLangArg();
         std::string error;
         const bool ok = launchPicasaViewerDetached(langArg, error);
+        if (ok) {
+            StatsManager::instance().recordFeatureUsage("use_pv");
+        }
         return {{"success", ok}, {"error", error}};
     });
 

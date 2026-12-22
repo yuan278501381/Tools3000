@@ -1,14 +1,14 @@
 ﻿# -----------------------------------------------------------------------------
-# test_scroll_capture_all_modes_e2e.ps1 — 长截图 4 模式（纵向自动/纵向手动/横向/全向）实机 E2E 门禁 (#383)
+# test_scroll_capture_all_modes_e2e.ps1 — 长截图新交互全模式（1键直进手动 / 控制栏自动开关 / 实时切换横向自动 / 全向2D+Ctrl+Z撤回）实机 E2E 门禁
 # -----------------------------------------------------------------------------
 # @t3k-e2e-id: scroll-capture-all-modes
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 44
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/ScrollCapture.h, src/capture/ScrollCapture.cpp, src/capture/ScrollPanCanvas.h, src/capture/ScrollCaptureOverlay.cpp, src/capture/CaptureInputCommands.cpp, scripts/test_scroll_capture_all_modes_e2e.ps1
+# @t3k-e2e-paths: src/capture/ScrollCapture.h, src/capture/ScrollCapture.cpp, src/capture/ScrollCapturePan.cpp, src/capture/ScrollPanCanvas.h, src/capture/ScrollFilmstripDockPolicy.h, src/capture/ScrollCaptureOverlay.h, src/capture/ScrollCaptureOverlay.cpp, src/capture/ScrollCaptureOverlayControlBar.cpp, src/capture/ScrollCaptureOverlayDock.cpp, src/capture/ScrollCaptureOverlayLoupe.cpp, src/capture/CaptureInputCommands.cpp, scripts/test_scroll_capture_all_modes_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
-# @t3k-e2e-desc: 纵向自动、纵向手动(回归0帧P0)、横向与带固定吸顶栏/悬浮控件干扰的2D全向长截图实机 E2E
+# @t3k-e2e-desc: 1键直进纵向手动、悬浮控制栏独立自动滚动开关、实时切换横向并触发双通道横向自动滚动、以及带固定UI干扰的2D全向与Ctrl+Z撤回实机 E2E
 # -----------------------------------------------------------------------------
 param(
     [string]$ExePath = ""
@@ -18,7 +18,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 Write-Host "===============================================================================" -ForegroundColor Cyan
-Write-Host " Tools3000 长截图全 4 模式 (纵向自动 / 纵向手动 / 横向 / 全向) 实机 E2E 门禁 " -ForegroundColor Cyan
+Write-Host " Tools3000 长截图全模式 (1键直进 / 独立自动开关 / 横向自动 / 全向+撤回) 实机 E2E " -ForegroundColor Cyan
 Write-Host "===============================================================================" -ForegroundColor Cyan
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -44,7 +44,7 @@ $winFormsRefs = @(
     [System.ComponentModel.Component].Assembly.Location,
     "System.Threading.Thread"
 ) + ([AppDomain]::CurrentDomain.GetAssemblies() |
-    Where-Object { -not $_.IsDynamic -and -not [string]::IsNullOrWhiteSpace($_.Location) -and ($_.GetName().Name -like "System.Private.Windows.*" -or $_.GetName().Name -like "System.Drawing*") } |
+    Where-Object { -not $_.IsDynamic -and -not [string]::IsNullOrWhiteSpace($_.Location) -and ($_.GetName().Name -like "System.Private.Windows.*" -or $_.GetName().Name -like "System.Drawing*" -or $_.GetName().Name -like "System.Windows.Forms*") } |
     ForEach-Object { $_.Location }) | Select-Object -Unique
 
 Add-Type -ReferencedAssemblies $winFormsRefs @"
@@ -59,6 +59,7 @@ public sealed class ScrollTargetCanvasForm : Form {
     public int OffsetX = 0;
     public int OffsetY = 0;
     private readonly Bitmap _doc;
+    private const int WM_MOUSEHWHEEL = 0x020E;
 
     protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -118,7 +119,22 @@ public sealed class ScrollTargetCanvasForm : Form {
     protected override void OnMouseWheel(MouseEventArgs e) {
         base.OnMouseWheel(e);
         int step = (e.Delta < 0) ? 110 : -110;
-        PanBy(0, step);
+        if ((Control.ModifierKeys & Keys.Shift) != 0) {
+            PanBy(step, 0);
+        } else {
+            PanBy(0, step);
+        }
+    }
+
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == WM_MOUSEHWHEEL) {
+            short delta = unchecked((short)((m.WParam.ToInt64() >> 16) & 0xFFFF));
+            int step = (delta > 0) ? 120 : -120;
+            PanBy(step, 0);
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     protected override void OnPaint(PaintEventArgs e) {
@@ -216,6 +232,7 @@ public static class ScrollE2ENative {
     public const uint WM_LBUTTONUP = 0x0202;
     public const uint WM_HOTKEY = 0x0312;
     public const uint WM_ACCESSIBILITY_INVOKE_TOOLBAR = 0x804A;
+    public const uint WM_QUERY_SCROLL_CTRL_BTN_CENTER = 0x8052;
     public const int MK_LBUTTON = 0x0001;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
@@ -264,6 +281,15 @@ public static class ScrollE2ENative {
         Thread.Sleep(40);
     }
 
+    public static void TapChord(ushort modVk, ushort keyVk) {
+        HoldModifier(modVk, true);
+        try {
+            TapKey(keyVk);
+        } finally {
+            HoldModifier(modVk, false);
+        }
+    }
+
     public static void SendRealLeftClick() {
         INPUT[] down = new INPUT[1];
         down[0].type = 0;
@@ -274,7 +300,7 @@ public static class ScrollE2ENative {
         up[0].type = 0;
         up[0].mi.dwFlags = MOUSEEVENTF_LEFTUP;
         SendInput(1, up, Marshal.SizeOf(typeof(INPUT)));
-        Thread.Sleep(60);
+        Thread.Sleep(70);
     }
 
     public static void HoldModifier(ushort vk, bool down) {
@@ -342,6 +368,50 @@ function Pump-Sleep([int]$Ms) {
     }
 }
 
+function Click-ScrollControlButton([uint32]$TargetPid, [int]$SlotIndex) {
+    $barHwnd = Wait-ForClass -TargetPid $TargetPid -ClassName "Tools3000_ScrollCaptureControlBar" -TimeoutMs 4000
+    if ($barHwnd -eq [IntPtr]::Zero) {
+        throw "[ERROR] 未找到长截图悬浮控制栏 Tools3000_ScrollCaptureControlBar"
+    }
+    $barRect = New-Object ScrollE2ENative+RECT
+    [void][ScrollE2ENative]::GetWindowRect($barHwnd, [ref]$barRect)
+    $packed = [ScrollE2ENative]::SendMessageW($barHwnd, [ScrollE2ENative]::WM_QUERY_SCROLL_CTRL_BTN_CENTER, [IntPtr]$SlotIndex, [IntPtr]::Zero).ToInt64()
+    if ($packed -eq 0) {
+        throw "[ERROR] 控制栏尚未完成布局，无法获取按钮 slot=$SlotIndex 坐标"
+    }
+    $cx = [int]($packed -band 0xFFFF)
+    $cy = [int](($packed -shr 16) -band 0xFFFF)
+    $sx = $barRect.Left + $cx
+    $sy = $barRect.Top + $cy
+    $hitAtBtn = [ScrollE2ENative]::WindowFromPoint([System.Drawing.Point]::new($sx, $sy))
+    Write-Host "[INFO] Click-ScrollControlButton slot=$SlotIndex barHwnd=$barHwnd bar=($($barRect.Left),$($barRect.Top),$($barRect.Right),$($barRect.Bottom)) click=($sx,$sy) hit=$hitAtBtn" -ForegroundColor DarkGray
+    [void][ScrollE2ENative]::SetCursorPos($sx, $sy)
+    Pump-Sleep 60
+    [ScrollE2ENative]::SendRealLeftClick()
+    Pump-Sleep 120
+}
+
+function Select-ControlBarDirection([uint32]$TargetPid, [int]$DirectionItemIndex) {
+    # 0=纵向, 1=横向, 2=全向
+    Click-ScrollControlButton -TargetPid $TargetPid -SlotIndex 0
+    $popHwnd = Wait-ForClass -TargetPid $TargetPid -ClassName "Tools3000_ScrollPopover" -TimeoutMs 3000
+    if ($popHwnd -eq [IntPtr]::Zero) {
+        throw "[ERROR] 点击方向切换胶囊后未弹出玻璃菜单 Tools3000_ScrollPopover"
+    }
+    $popRect = New-Object ScrollE2ENative+RECT
+    [void][ScrollE2ENative]::GetWindowRect($popHwnd, [ref]$popRect)
+    $popW = $popRect.Right - $popRect.Left
+    $popH = $popRect.Bottom - $popRect.Top
+    # 方向 Popover 固定 3 行等高 (padY=6, rowH=30, totalH=102)
+    $relY = (6.0 + ($DirectionItemIndex + 0.5) * 30.0) / 102.0
+    $sx = $popRect.Left + [int]($popW * 0.5)
+    $sy = $popRect.Top + [int]($popH * $relY)
+    [void][ScrollE2ENative]::SetCursorPos($sx, $sy)
+    Pump-Sleep 60
+    [ScrollE2ENative]::SendRealLeftClick()
+    Pump-Sleep 180
+}
+
 $hk = Get-FreeScreenshotHotkey
 $origCursor = [System.Windows.Forms.Cursor]::Position
 $canvasForm = $null
@@ -350,9 +420,7 @@ $HarnessRoot = Join-Path $ProjectRoot "build\scroll-capture-modes-e2e-$PID"
 function Invoke-ScrollModeSession {
     param(
         [string]$ModeLabel,
-        [bool]$ScrollAutoStart,
-        [int]$ModifierVk,        # 0=none, 0x12=Alt(Horizontal), 0x10=Shift(FreePan)
-        [int]$HoverMenuItemIndex = -1,
+        [bool]$ScrollAutoStart = $false,
         [scriptblock]$DriveAction,
         [int]$MinExpectedWidth,
         [int]$MinExpectedHeight
@@ -390,8 +458,6 @@ function Invoke-ScrollModeSession {
     [System.IO.File]::WriteAllText((Join-Path $cfgDir "config.json"), $cfg, [System.Text.UTF8Encoding]::new($false))
 
     $canvasForm.ResetScroll()
-    # 后台控制台/自动化宿主进程调用 WinForms BringToFront/TopMost 易触发 Windows Foreground Lock 导致被普通前台窗口压住；
-    # 必须通过 SW_SHOWNOACTIVATE + SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE | SWP_SHOWWINDOW) 稳定置顶并做 WindowFromPoint 实测断言
     [ScrollE2ENative]::EnsureTopMostNoActivate($canvasForm.Handle, $canvasForm.Left, $canvasForm.Top, $canvasForm.Width, $canvasForm.Height)
     Pump-Sleep 80
     $probePt = [System.Drawing.Point]::new($canvasForm.Left + 280, $canvasForm.Top + 200)
@@ -435,60 +501,15 @@ function Invoke-ScrollModeSession {
         if ($overlay -eq [IntPtr]::Zero) { throw "[$ModeLabel] 截图覆盖层未弹出。" }
         Pump-Sleep 140
 
-        # 框选靶窗中央 520x340（完整包含顶部固定吸顶栏和右下角固定悬浮按钮；按 overlay 真实屏幕原点做客户端坐标换算以兼容负坐标副屏）
+        # 框选靶窗中央 520x340（包含固定吸顶栏和右下角 FAB）
         $x1 = $canvasForm.Left + 40
         $y1 = $canvasForm.Top + 10
         $x2 = $canvasForm.Left + 560
         $y2 = $canvasForm.Top + 350
         [ScrollE2ENative]::DragScreenRectOnOverlay($overlay, $x1, $y1, $x2, $y2, 10)
 
-        # 启动长截图：
-        # - HoverMenuItemIndex >= 0: 真实悬停工具栏长截图按钮展开下拉菜单并点击指定模式项（0=纵向自动,1=纵向手动,2=横向,3=全向）
-        # - ModifierVk != 0: 通过 UIA 定位长截图按钮并真实按住修饰键（如 Shift）左键点击
-        # - 其余: 走无障碍按钮调用（按 scrollAutoStart 启动纵向自动/纵向手动）
-        if ($ModifierVk -eq 0 -and $HoverMenuItemIndex -lt 0) {
-            [void][ScrollE2ENative]::SendMessageW($overlay, [ScrollE2ENative]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]13, [IntPtr]::Zero)
-        } else {
-            $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($overlay)
-            $cond = New-Object System.Windows.Automation.PropertyCondition(
-                [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
-                "Tools3000.CaptureToolbar.13"
-            )
-            $btnEl = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-            if ($null -eq $btnEl) {
-                throw "[$ModeLabel] 未能经由 UIA 定位工具栏长截图按钮 Tools3000.CaptureToolbar.13！"
-            }
-            $btnRect = $btnEl.Current.BoundingRectangle
-            $bx = [int](($btnRect.Left + $btnRect.Right) / 2)
-            $by = [int](($btnRect.Top + $btnRect.Bottom) / 2)
-            $btnH = [double]($btnRect.Bottom - $btnRect.Top)
-            $estScale = [math]::Max(1.0, $btnH / 26.0)
-            [void][ScrollE2ENative]::SetCursorPos($bx, $by)
-            if ($HoverMenuItemIndex -ge 0) {
-                # 悬停超过 320ms 触发展开 ScrollCaptureMode 玻璃下拉菜单（位于主工具栏按钮正上方，4 项）
-                Pump-Sleep 480
-                $itemH = 32.0 * $estScale
-                $padY = 7.0 * $estScale
-                $gapY = 6.0 * $estScale
-                $menuH = 2.0 * $padY + 4.0 * $itemH
-                $menuTop = [double]$btnRect.Top - $menuH - $gapY
-                if ($menuTop -lt 8.0) { $menuTop = [double]$btnRect.Bottom + $gapY }
-                $ix = [int]([double]$btnRect.Left + 56.0 * $estScale)
-                $iy = [int]($menuTop + $padY + ($HoverMenuItemIndex + 0.5) * $itemH)
-                [void][ScrollE2ENative]::SetCursorPos($ix, $iy)
-                Pump-Sleep 80
-                [ScrollE2ENative]::SendRealLeftClick()
-            } else {
-                Pump-Sleep 80
-                [ScrollE2ENative]::HoldModifier([uint16]$ModifierVk, $true)
-                Pump-Sleep 60
-                try {
-                    [ScrollE2ENative]::SendRealLeftClick()
-                } finally {
-                    [ScrollE2ENative]::HoldModifier([uint16]$ModifierVk, $false)
-                }
-            }
-        }
+        # 全新 1 键直入长截图（零进入前下拉菜单，直接点工具栏长截图按钮立刻进入）
+        [void][ScrollE2ENative]::SendMessageW($overlay, [ScrollE2ENative]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]13, [IntPtr]::Zero)
 
         $scOverlay = Wait-ForClass -TargetPid $targetPid -ClassName "Tools3000_ScrollCaptureOverlay" -TimeoutMs 5000
         if ($scOverlay -eq [IntPtr]::Zero) {
@@ -496,20 +517,21 @@ function Invoke-ScrollModeSession {
             if ($tail.Length -gt 1200) { $tail = $tail.Substring($tail.Length - 1200) }
             throw "[$ModeLabel] 长截图覆盖层 Tools3000_ScrollCaptureOverlay 未出现！日志尾部:`n$tail"
         }
+        $ctrlBar = Wait-ForClass -TargetPid $targetPid -ClassName "Tools3000_ScrollCaptureControlBar" -TimeoutMs 4000
+        if ($ctrlBar -eq [IntPtr]::Zero) {
+            throw "[$ModeLabel] 紧凑悬浮控制栏 Tools3000_ScrollCaptureControlBar 未出现！"
+        }
 
-        # 将靶窗重新前置并把鼠标移入靶窗内，确保自动/手动滚轮与平移 100% 精准命中靶窗
         [void][ScrollE2ENative]::SetCursorPos($canvasForm.Left + 280, $canvasForm.Top + 200)
-        Pump-Sleep 280
+        Pump-Sleep 260
 
-        # 执行各模式真实滚动/平移驱动
-        & $DriveAction
+        # 执行各模式真实控制栏操作与滚动/平移驱动
+        & $DriveAction $targetPid
         Write-Host "[INFO] [$ModeLabel] 靶窗滚动/平移终态: Offset=($($canvasForm.OffsetX), $($canvasForm.OffsetY))" -ForegroundColor Gray
 
         Pump-Sleep 350
-        # 按 Enter 完成长截图交付（触发落盘 PNG）
         [ScrollE2ENative]::TapKey(0x0D)
 
-        # 如果弹出编辑器窗口则再按 Enter 直接保存完成
         Pump-Sleep 400
         $edWnd = [ScrollE2ENative]::FindByClassForProcess("Tools3000_CaptureOverlay", $targetPid, $true)
         if ($edWnd -ne [IntPtr]::Zero) {
@@ -552,29 +574,40 @@ try {
     $canvasForm.Show()
     Pump-Sleep 200
 
-    # 1. 纵向自动滚动（验证引擎自动注入滚轮驱动靶窗向下拼接）
-    Invoke-ScrollModeSession -ModeLabel "VerticalAuto" -ScrollAutoStart $true -ModifierVk 0 -MinExpectedWidth 500 -MinExpectedHeight 520 -DriveAction {
-        Pump-Sleep 1900
-    }
-
-    # 2. 纵向手动滚动（回归锁死 0 帧 P0 Bug：ScrollMode::Manual 必须拉起后台抓帧线程，用户手动滚轮持续扩高）
-    Invoke-ScrollModeSession -ModeLabel "VerticalManual" -ScrollAutoStart $false -ModifierVk 0 -MinExpectedWidth 500 -MinExpectedHeight 520 -DriveAction {
+    # 1. 默认 1 键直进纵向手动就绪态（scrollAutoStart=false）-> 真实物理滚轮向下扩高
+    Invoke-ScrollModeSession -ModeLabel "VerticalManualDirect" -ScrollAutoStart $false -MinExpectedWidth 500 -MinExpectedHeight 520 -DriveAction {
+        param([uint32]$targetPid)
         for ($s = 0; $s -lt 4; $s++) {
             [ScrollE2ENative]::SendWheel(-120)
             Pump-Sleep 280
         }
     }
 
-    # 3. 横向长截图（悬停工具栏长截图按钮展开 ScrollCaptureMode 下拉菜单 -> 点选「横向长截图」，向右水平平移扩宽）
-    Invoke-ScrollModeSession -ModeLabel "Horizontal" -ScrollAutoStart $true -ModifierVk 0 -HoverMenuItemIndex 2 -MinExpectedWidth 720 -MinExpectedHeight 320 -DriveAction {
-        for ($s = 0; $s -lt 4; $s++) {
-            $canvasForm.PanBy(140, 0)
-            Pump-Sleep 280
+    # 2. 默认 1 键直进后，真实点击紧凑悬浮控制栏的独立自动滚动开关 [AutoDown] (slot 1) -> 自动向下拼接
+    Invoke-ScrollModeSession -ModeLabel "VerticalAutoToggle" -ScrollAutoStart $false -MinExpectedWidth 500 -MinExpectedHeight 520 -DriveAction {
+        param([uint32]$targetPid)
+        Click-ScrollControlButton -TargetPid $targetPid -SlotIndex 1
+        [void][ScrollE2ENative]::SetCursorPos($canvasForm.Left + 280, $canvasForm.Top + 200)
+        Pump-Sleep 1950
+    }
+
+    # 3. 控制栏方向切换胶囊 [↕ 纵向 ⌄] -> 实时切换至「横向」-> 点击独立自动滚动开关 [AutoRight] -> 验证双通道横向自动滚动
+    Invoke-ScrollModeSession -ModeLabel "HorizontalLiveSwitchAndAuto" -ScrollAutoStart $false -MinExpectedWidth 720 -MinExpectedHeight 320 -DriveAction {
+        param([uint32]$targetPid)
+        Select-ControlBarDirection -TargetPid $targetPid -DirectionItemIndex 1
+        Click-ScrollControlButton -TargetPid $targetPid -SlotIndex 1
+        [void][ScrollE2ENative]::SetCursorPos($canvasForm.Left + 340, $canvasForm.Top + 200)
+        Pump-Sleep 1900
+        if ($canvasForm.OffsetX -lt 200) {
+            throw "[HorizontalLiveSwitchAndAuto] 双通道横向自动滚动未驱动靶窗水平滚动 (OffsetX=$($canvasForm.OffsetX))！"
         }
     }
 
-    # 4. 全向自由拼接（Shift+左键点击工具栏长截图按钮直入全向 + 固定吸顶栏/悬浮控件干扰下先右后下 2D 扩幅）
-    Invoke-ScrollModeSession -ModeLabel "OmniFreePan" -ScrollAutoStart $true -ModifierVk 0x10 -HoverMenuItemIndex -1 -MinExpectedWidth 700 -MinExpectedHeight 500 -DriveAction {
+    # 4. 控制栏方向切换胶囊 -> 实时切换至「全向」-> 固定吸顶栏/悬浮控件干扰下 2D 自由平移 + Ctrl+Z 撤回验证
+    Invoke-ScrollModeSession -ModeLabel "OmniLiveSwitchAndUndo" -ScrollAutoStart $false -MinExpectedWidth 700 -MinExpectedHeight 500 -DriveAction {
+        param([uint32]$targetPid)
+        Select-ControlBarDirection -TargetPid $targetPid -DirectionItemIndex 2
+        [void][ScrollE2ENative]::SetCursorPos($canvasForm.Left + 280, $canvasForm.Top + 200)
         for ($s = 0; $s -lt 3; $s++) {
             $canvasForm.PanBy(140, 0)
             Pump-Sleep 280
@@ -583,9 +616,14 @@ try {
             $canvasForm.PanBy(0, 120)
             Pump-Sleep 280
         }
+        # 额外向右扩 1 步后按 Ctrl+Z 撤回，验证全向模式 Undo 链路稳定无崩且已拼主体尺寸完好
+        $canvasForm.PanBy(120, 0)
+        Pump-Sleep 280
+        [ScrollE2ENative]::TapChord(0x11, 0x5A)
+        Pump-Sleep 280
     }
 
-    Write-Host "`n[OK] 长截图全 4 模式 (纵向自动 / 纵向手动 / 横向 / 全向) 实机 E2E 门禁 100% 通过！" -ForegroundColor Green
+    Write-Host "`n[OK] 长截图全 4 模式 (1键直进 / 独立自动开关 / 横向双通道自动 / 全向2D+撤回) 实机 E2E 门禁 100% 通过！" -ForegroundColor Green
 } finally {
     try { [void][ScrollE2ENative]::SetCursorPos($origCursor.X, $origCursor.Y) } catch {}
     if ($canvasForm) { try { $canvasForm.Close(); $canvasForm.Dispose() } catch {} }

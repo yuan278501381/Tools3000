@@ -304,7 +304,13 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w(px(210.0))
-                            .child(Input::new(self.lazy_input(super::LazyInputSlot::HistorySearch)).cleanable(true)),
+                            .child(
+                                crate::ui_primitives::t3k_input(
+                                    self.lazy_input(super::LazyInputSlot::HistorySearch),
+                                    BTN_H_STANDARD,
+                                )
+                                .cleanable(true),
+                            ),
                     )
                     .child(
                         segmented_track(pal)

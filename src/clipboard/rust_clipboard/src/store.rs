@@ -211,6 +211,20 @@ impl ClipboardStore {
         self.inner.lock().ok()?.toggle_pin(id)
     }
 
+    pub fn move_pinned_item(&mut self, id: u64, action: i32, visible_pinned_ids: &[u64]) -> bool {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.move_pinned_item(id, action, visible_pinned_ids))
+            .unwrap_or(false)
+    }
+
+    pub fn reorder_pinned_item(&mut self, drag_id: u64, target_id: u64, insert_after: bool) -> bool {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.reorder_pinned_item(drag_id, target_id, insert_after))
+            .unwrap_or(false)
+    }
+
     pub fn delete_item(&mut self, id: u64) -> bool {
         self.inner
             .lock()
@@ -470,6 +484,7 @@ impl StoreInner {
                     let master = &mut deduped[master_idx];
                     if entry.pinned {
                         master.pinned = true;
+                        master.pin_order = master.pin_order.max(entry.pin_order);
                     }
                     if master.group_id.is_empty() && !entry.group_id.is_empty() {
                         master.group_id = entry.group_id;
@@ -735,6 +750,7 @@ impl StoreInner {
             created_ms: now,
             updated_ms: now,
             pinned: false,
+            pin_order: 0,
             copy_count: 1,
             group_id: String::new(),
             html_rel_path,
@@ -825,12 +841,19 @@ impl StoreInner {
     }
 
     pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
-        let entry = self.entries.iter_mut().find(|e| e.id == id && !e.is_trashed())?;
-        entry.pinned = !entry.pinned;
-        let now_pinned = entry.pinned;
+        let pos = self.entries.iter().position(|e| e.id == id && !e.is_trashed())?;
+        let next_pinned = !self.entries[pos].pinned;
+        if next_pinned {
+            let next_order = crate::pin_order::next_top_pin_order(&self.entries);
+            self.entries[pos].pinned = true;
+            self.entries[pos].pin_order = next_order;
+        } else {
+            self.entries[pos].pinned = false;
+            self.entries[pos].pin_order = 0;
+        }
         sort_entries(&mut self.entries);
         let _ = self.persist();
-        Some(now_pinned)
+        Some(next_pinned)
     }
 
     fn set_item_note(&mut self, id: u64, raw_note: &str) -> bool {
@@ -906,6 +929,7 @@ impl StoreInner {
         // 若开启去重且编辑后内容与已有条目冲突，安全合重：保留置顶态、分组、累计复制次数并清理孤儿 blob
         if self.dedup_enabled {
             let mut merged_pinned = false;
+            let mut merged_pin_order = 0i64;
             let mut merged_group = String::new();
             let mut merged_copy_add = 0u32;
             let mut merged_min_created = u64::MAX;
@@ -916,6 +940,7 @@ impl StoreInner {
                     conflict_ids.insert(other.id);
                     if other.pinned {
                         merged_pinned = true;
+                        merged_pin_order = merged_pin_order.max(other.pin_order);
                     }
                     if merged_group.is_empty() && !other.group_id.is_empty() {
                         merged_group = other.group_id.clone();
@@ -935,6 +960,7 @@ impl StoreInner {
                 if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                     if merged_pinned {
                         entry.pinned = true;
+                        entry.pin_order = entry.pin_order.max(merged_pin_order);
                     }
                     if entry.group_id.is_empty() && !merged_group.is_empty() {
                         entry.group_id = merged_group;
@@ -1490,6 +1516,11 @@ impl StoreInner {
             };
 
             let pinned = item.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+            let pin_order = if pinned {
+                item.get("pinOrder").and_then(|v| v.as_i64()).unwrap_or(0)
+            } else {
+                0
+            };
             let copy_count = item
                 .get("copyCount")
                 .and_then(|v| v.as_u64())
@@ -1568,6 +1599,7 @@ impl StoreInner {
                     }) {
                         if pinned && !existing.pinned {
                             existing.pinned = true;
+                            existing.pin_order = existing.pin_order.max(pin_order);
                             changed = true;
                         }
                         if existing.group_id.is_empty() && !resolved_group_id.is_empty() {
@@ -1622,6 +1654,7 @@ impl StoreInner {
                         created_ms,
                         updated_ms,
                         pinned,
+                        pin_order,
                         copy_count,
                         group_id: resolved_group_id,
                         html_rel_path: String::new(),
@@ -1671,6 +1704,7 @@ impl StoreInner {
                     }) {
                         if pinned && !existing.pinned {
                             existing.pinned = true;
+                            existing.pin_order = existing.pin_order.max(pin_order);
                             changed = true;
                         }
                         if existing.group_id.is_empty() && !resolved_group_id.is_empty() {
@@ -1738,6 +1772,7 @@ impl StoreInner {
                         created_ms,
                         updated_ms,
                         pinned,
+                        pin_order,
                         copy_count,
                         group_id: resolved_group_id,
                         html_rel_path, rtf_rel_path,
@@ -1816,6 +1851,8 @@ fn append_backup_entry_json(
     out.push_str(&entry.updated_ms.to_string());
     out.push_str(",\"pinned\":");
     out.push_str(if entry.pinned { "true" } else { "false" });
+    out.push_str(",\"pinOrder\":");
+    out.push_str(&entry.pin_order.to_string());
     out.push_str(",\"copyCount\":");
     out.push_str(&entry.copy_count.to_string());
     out.push_str(",\"groupId\":");
@@ -1870,14 +1907,9 @@ pub(crate) fn monotonic_now_ms(entries: &[ClipboardEntry], now: u64) -> u64 {
     }
 }
 
-/// 置顶优先，同优先级按最近更新时间戳倒序排列
+/// 置顶优先（pin_order 降序），非置顶按最近更新时间戳倒序排列（单一事实源）
 pub(crate) fn sort_entries(entries: &mut [ClipboardEntry]) {
-    entries.sort_by(|a, b| {
-        b.pinned
-            .cmp(&a.pinned)
-            .then_with(|| b.updated_ms.cmp(&a.updated_ms))
-            .then_with(|| b.id.cmp(&a.id))
-    });
+    entries.sort_by(crate::pin_order::compare_entries);
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {

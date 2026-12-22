@@ -19,7 +19,7 @@ mod generated {
 
 use crate::core::config::parse_hex_color;
 use crate::core::constants::WM_WK_INTERNAL_SLINT_EVENT;
-use crate::core::geometry::RectI;
+use crate::core::geometry::{clamp_finite_f32, RectI};
 use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::topology::{apply_cross_os_popup_chrome, should_use_win11_hardware_corners};
 use crate::core::ui_scale::{
@@ -675,10 +675,14 @@ impl QsThumbState {
 
         let dest_rect = if self.preview_in_desktop_pos {
             if let Some((nx, ny, nw, nh)) = self.preview_norm_rect {
-                let l = (slot_left + nx.clamp(0.0, 0.95) * slot_w).round() as i32;
-                let t = (slot_top + ny.clamp(0.0, 0.95) * slot_h).round() as i32;
-                let r = (l as f32 + (nw.clamp(0.08, 1.0) * slot_w)).round() as i32;
-                let b = (t as f32 + (nh.clamp(0.08, 1.0) * slot_h)).round() as i32;
+                let safe_nx = clamp_finite_f32(nx, 0.0, 0.92);
+                let safe_ny = clamp_finite_f32(ny, 0.0, 0.92);
+                let safe_nw = clamp_finite_f32(nw, 0.08, (1.0 - safe_nx).max(0.08));
+                let safe_nh = clamp_finite_f32(nh, 0.08, (1.0 - safe_ny).max(0.08));
+                let l = (slot_left + safe_nx * slot_w).round() as i32;
+                let t = (slot_top + safe_ny * slot_h).round() as i32;
+                let r = (l as f32 + (safe_nw * slot_w)).round() as i32;
+                let b = (t as f32 + (safe_nh * slot_h)).round() as i32;
                 RECT {
                     left: l,
                     top: t,
@@ -782,7 +786,7 @@ fn sd_capsule(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f
     let bax = bx - ax;
     let bay = by - ay;
     let denom = (bax * bax + bay * bay).max(1e-6);
-    let h = ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0);
+    let h = clamp_finite_f32((pax * bax + pay * bay) / denom, 0.0, 1.0);
     let dx = pax - bax * h;
     let dy = pay - bay * h;
     (dx * dx + dy * dy).sqrt() - r
@@ -856,7 +860,7 @@ fn rasterize_hand_cursor_bgra(size_px: u32, grabbing: bool) -> Vec<u8> {
     let aa_w = (scale * 0.85).max(0.35);
 
     let smoothstep = |e0: f32, e1: f32, v: f32| -> f32 {
-        let t = ((v - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        let t = clamp_finite_f32((v - e0) / (e1 - e0), 0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
 

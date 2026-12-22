@@ -218,6 +218,9 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/ScrollCapturePan.cpp
     src/capture/ScrollCaptureEditorOverlay.cpp
     src/capture/ScrollCaptureOverlay.cpp
+    src/capture/ScrollCaptureOverlayControlBar.cpp
+    src/capture/ScrollCaptureOverlayDock.cpp
+    src/capture/ScrollCaptureOverlayLoupe.cpp
     src/capture/ShortcutHintOverlay.cpp
     src/capture/HudAvoidanceEngine.cpp
     src/capture/WindowElementDetector.cpp
@@ -386,8 +389,10 @@ add_custom_command(
         "${RUST_CLIPBOARD_SRC}"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/dedup.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/model.rs"
+        "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/pin_order.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/storage.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/store.rs"
+        "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/trash.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/ffi.rs"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/Cargo.toml"
     COMMENT "Building Rust persistent clipboard kernel (tools3000_clipboard_rs.lib)..."
@@ -414,6 +419,7 @@ set(UI_OBJECT_SOURCES
     src/keyboard_remapper/KeyboardRemapper.cpp
     src/clipboard/ClipboardManager.cpp
     src/clipboard/ClipboardNoteSync.cpp
+    src/clipboard/ClipboardPinOrderBridge.cpp
     src/clipboard/ClipboardTrashBridge.cpp
     src/clipboard/ClipboardNativeDrag.cpp
     src/clipboard/PasteQueueEngine.cpp

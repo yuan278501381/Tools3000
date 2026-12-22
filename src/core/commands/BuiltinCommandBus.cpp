@@ -187,6 +187,52 @@ HWND normalizeRootHwnd(HWND hwnd) noexcept {
     return root;
 }
 
+HWND resolveCloseableWindowCore(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return nullptr;
+    auto isBlocked = [](HWND h) noexcept -> bool {
+        if (!h || !IsWindow(h)) return false;
+        const std::wstring cls = WinUtils::getWindowClassName(h);
+        return isSystemDesktopOrShellClassNameCore(cls);
+    };
+    if (isBlocked(hwnd)) return nullptr;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root && isBlocked(root)) return nullptr;
+    HWND ownerRoot = GetAncestor(hwnd, GA_ROOTOWNER);
+    if (ownerRoot && isBlocked(ownerRoot)) return nullptr;
+    HWND closeTarget = ownerRoot ? ownerRoot : (root ? root : hwnd);
+    if (!closeTarget || !IsWindow(closeTarget)) return nullptr;
+
+    const std::string exe = WinUtils::toLower(WinUtils::getProcessNameFromWindow(closeTarget));
+    if (exe == "explorer.exe") {
+        const std::wstring cls = WinUtils::getWindowClassName(closeTarget);
+        if (cls != L"CabinetWClass") {
+            return nullptr;
+        }
+    }
+    return closeTarget;
+}
+
+bool postedCloseStillPendingCore(HWND hwnd, DWORD timeoutMs) noexcept {
+    if (!hwnd) return false;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeoutMs);
+    while (IsWindow(hwnd) != FALSE && IsWindowVisible(hwnd) != FALSE) {
+        MSG msg{};
+        while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (IsWindow(hwnd) == FALSE || IsWindowVisible(hwnd) == FALSE) {
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
 }  // namespace
 
 std::string urlEncodeUtf8(std::string_view utf8) {
@@ -343,6 +389,7 @@ VOID CALLBACK volumeFeedbackTimerCallback(PTP_CALLBACK_INSTANCE, PVOID, PTP_TIME
 
 BuiltinCommandBus::BuiltinCommandBus() {
     reloadVolumeFeedbackSoundFromConfig();
+    reloadCloseTabFallbackPolicyFromConfig();
 }
 
 BuiltinCommandBus::~BuiltinCommandBus() {
@@ -431,6 +478,23 @@ void BuiltinCommandBus::reloadVolumeFeedbackSoundFromConfig() noexcept {
     try {
         const bool enabled = ConfigManager::instance().get<bool>("/general/volumeFeedbackSound", false);
         m_volumeFeedbackSoundEnabled.store(enabled, std::memory_order_release);
+    } catch (...) {
+    }
+}
+
+void BuiltinCommandBus::setCloseTabFallbackPolicy(CloseTabFallbackPolicy policy) noexcept {
+    m_closeTabFallbackPolicy.store(policy, std::memory_order_release);
+}
+
+CloseTabFallbackPolicy BuiltinCommandBus::closeTabFallbackPolicy() const noexcept {
+    return m_closeTabFallbackPolicy.load(std::memory_order_acquire);
+}
+
+void BuiltinCommandBus::reloadCloseTabFallbackPolicyFromConfig() noexcept {
+    try {
+        const std::string raw = ConfigManager::instance().get<std::string>(
+            "/gesture/closeTabFallbackPolicy", "passthrough");
+        m_closeTabFallbackPolicy.store(parseCloseTabFallbackPolicy(raw), std::memory_order_release);
     } catch (...) {
     }
 }
@@ -702,9 +766,52 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
             }
 
             // ── 标签页 / 编辑 ──────────────────────────────────────────────────
-            case BuiltinCommand::CloseTab:
-                dispatchComboKey(MOD_CONTROL, 'W', ctx, false);
+            case BuiltinCommand::CloseTab: {
+                HWND target = resolveTargetHwnd(ctx);
+                if (!target || !IsWindow(target)) {
+                    break;
+                }
+                const std::wstring targetCls = WinUtils::getWindowClassName(target);
+                if (isProtectedSystemShellWindow(target) || isSystemDesktopOrShellClassNameCore(targetCls)) {
+                    break;
+                }
+
+                // 鼠标手势路径优先委托手势按键注入管线（内部已与 Core 共享同一 CloseTabFallbackPolicy SSOT）
+                if (!ctx.preferForegroundWindow) {
+                    KeySenderHook keySender;
+                    {
+                        std::shared_lock lock(m_mutex);
+                        keySender = m_gestureKeySender;
+                    }
+                    if (keySender) {
+                        try {
+                            keySender(MOD_CONTROL, 'W', static_cast<void*>(target));
+                            break;
+                        } catch (...) {
+                        }
+                    }
+                }
+
+                // 键盘重映射 / 触发角或无手势钩子直通路径：与 KeyStroke("Ctrl+W") 100% 复用同一策略判定与兜底关窗
+                const CloseTabFallbackPolicy policy = m_closeTabFallbackPolicy.load(std::memory_order_acquire);
+                std::string targetExeLower;
+                if (policy == CloseTabFallbackPolicy::SmartClose) {
+                    targetExeLower = WinUtils::toLower(WinUtils::getProcessNameFromWindow(target));
+                }
+                if (shouldCloseWindowForCloseTabAction(targetCls, policy, targetExeLower)) {
+                    HWND closeTarget = resolveCloseableWindowCore(target);
+                    if (closeTarget) {
+                        PostMessageW(closeTarget, WM_SYSCOMMAND, SC_CLOSE, 0);
+                        PostMessageW(closeTarget, WM_CLOSE, 0, 0);
+                        if (postedCloseStillPendingCore(closeTarget, kCoreCloseObserveTimeoutMs)) {
+                            sendCoreCommandKeyCombo(MOD_ALT, VK_F4, static_cast<void*>(closeTarget));
+                        }
+                    }
+                    break;
+                }
+                sendCoreCommandKeyCombo(MOD_CONTROL, 'W', static_cast<void*>(target));
                 break;
+            }
             case BuiltinCommand::RestoreClosedTab:
                 dispatchComboKey(MOD_CONTROL | MOD_SHIFT, 'T', ctx, false);
                 break;

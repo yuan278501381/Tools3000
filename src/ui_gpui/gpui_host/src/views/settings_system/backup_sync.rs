@@ -567,9 +567,9 @@ impl SettingsAppView {
                             .child(sync_coverage_chip("mouse-pointer-click", "鼠标手势与多应用规则", pal))
                             .child(sync_coverage_chip("maximize-2", "默认窗口尺寸与贴图缩放", pal))
                             .child(sync_coverage_chip("search", "划词与快捷搜索引擎", pal))
-                            .child(sync_coverage_chip("workflow", "动作流与超级面板", pal))
+                            .child(sync_coverage_chip("zap", "动作流与超级面板", pal))
                             .child(sync_coverage_chip("text-cursor-input", "文本扩展短语库", pal))
-                            .child(sync_coverage_chip("languages", "翻译历史与生词本", pal))
+                            .child(sync_coverage_chip("book-open", "翻译历史与生词本", pal))
                             .child(sync_coverage_chip("layout-grid", "WindowKit 分屏与规则", pal)),
                     ),
             )

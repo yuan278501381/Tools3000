@@ -423,6 +423,23 @@ impl TodoAppView {
     }
 }
 
+/// To Do 侧栏、任务卡片与底部悬浮微晶任务录入器的呼吸感几何令牌（单一事实源）
+pub const TODO_SIDEBAR_SEARCH_H_DIP: f32 = 34.0;
+pub const TODO_SIDEBAR_SMART_ROW_H_DIP: f32 = 36.0;
+pub const TODO_SIDEBAR_LIST_ROW_H_DIP: f32 = 34.0;
+pub const TODO_SIDEBAR_FOOTER_CTRL_H_DIP: f32 = 34.0;
+pub const TODO_TASK_CARD_MIN_H_DIP: f32 = 48.0;
+pub const TODO_TASK_CARD_RADIUS_DIP: f32 = 8.0;
+pub const TODO_COMPOSER_MIN_H_DIP: f32 = 50.0;
+pub const TODO_COMPOSER_RADIUS_DIP: f32 = 10.0;
+pub const TODO_COMPOSER_PLUS_BADGE_DIP: f32 = 26.0;
+
+/// 判断底部任务录入器是否处于多行态（含显式换行或软折行超过 1 行），
+/// 单行态采用 `items_center` 三段严格同轴居中，多行态平滑切换 `items_end` 贴底锚定
+pub fn is_composer_multiline(text: &str, wrap_row_count: usize) -> bool {
+    text.contains('\n') || text.contains('\r') || wrap_row_count > 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +564,73 @@ mod tests {
             236.0,
         );
         assert!(capped <= 1000.0 - MIN_MAIN_CANVAS_WIDTH_DIP - 236.0 - 2.0 * SPLITTER_HIT_WIDTH_DIP + 0.5);
+    }
+
+    #[test]
+    fn todo_composer_and_sidebar_breathing_tokens_meet_craft_floors() {
+        assert!(TODO_SIDEBAR_SEARCH_H_DIP >= 34.0);
+        assert!(TODO_SIDEBAR_SMART_ROW_H_DIP >= 36.0);
+        assert!(TODO_SIDEBAR_LIST_ROW_H_DIP >= 34.0);
+        assert!(TODO_SIDEBAR_FOOTER_CTRL_H_DIP >= 34.0);
+        assert!(TODO_TASK_CARD_MIN_H_DIP >= 48.0);
+        assert!(TODO_TASK_CARD_RADIUS_DIP >= 8.0);
+        assert!(TODO_COMPOSER_MIN_H_DIP >= 50.0);
+        assert!(TODO_COMPOSER_RADIUS_DIP >= 10.0);
+        assert!(TODO_COMPOSER_PLUS_BADGE_DIP >= 26.0);
+
+        // 单行空态 / 单行输入均居中对齐，换行或软折行立即平滑切换多行态
+        assert!(!is_composer_multiline("", 0));
+        assert!(!is_composer_multiline("买牛奶", 1));
+        assert!(is_composer_multiline("第一行\n第二行", 1));
+        assert!(is_composer_multiline("第一行\r\n第二行", 1));
+        assert!(is_composer_multiline("单行超长文本触发自动软折行", 2));
+    }
+
+    #[test]
+    fn issue_432_scroll_flex_shrink_guards_and_unified_form_primitives_stay_enforced() {
+        let todo_mod_src = include_str!("mod.rs").replace("\r\n", "\n");
+        let detail_src = include_str!("detail_pane.rs").replace("\r\n", "\n");
+        let popovers_src = include_str!("popovers.rs").replace("\r\n", "\n");
+        let ledger_src = include_str!("ledger_view.rs").replace("\r\n", "\n");
+        let quick_add_src = include_str!("quick_add.rs").replace("\r\n", "\n");
+        let ai_panel_src = include_str!("ai_panel.rs").replace("\r\n", "\n");
+        let reminder_src = include_str!("reminder_popup.rs").replace("\r\n", "\n");
+        let todo_settings_src = include_str!("../settings_media/todo_settings.rs").replace("\r\n", "\n");
+        let settings_view_src = include_str!("../settings_view.rs").replace("\r\n", "\n");
+
+        // 1. 48+ 列表绝不挤压顶部 8 个智能视图 + 详情抽屉防收缩保护
+        assert!(todo_mod_src.contains(".id(\"todo-sidebar-scroll-body\")"));
+        assert!(todo_mod_src.contains(".id(\"sidebar-ungrouped-dropzone\")"));
+        assert!(todo_mod_src.contains(".h(spx(TODO_SIDEBAR_SMART_ROW_H_DIP))\n                            .flex_shrink_0()"));
+        assert!(todo_mod_src.contains(".h(spx(TODO_SIDEBAR_LIST_ROW_H_DIP))\n            .flex_shrink_0()"));
+        assert!(todo_mod_src.contains("let single_line_row = !show_meta && !task.title.contains('\\n');"));
+        assert!(detail_src.contains(".id(\"todo-detail-scroll-body\")"));
+        assert!(settings_view_src.contains(".id(SharedString::from(format!(\"rail-{}\", page.id))).relative().size(px(32.0)).flex_shrink_0()"));
+        assert!(settings_view_src.contains(".id(SharedString::from(format!(\"nav-{}\", page.id)))\n                                    .relative()\n                                    .h(spx(34.0))\n                                    .flex_shrink_0()"));
+
+        // 2. To Do 全域清零裸 Button::new，统一收敛至 t3k_button
+        for (name, src) in [
+            ("todo/mod.rs", todo_mod_src.as_str()),
+            ("todo/popovers.rs", popovers_src.as_str()),
+            ("todo/ledger_view.rs", ledger_src.as_str()),
+            ("todo/quick_add.rs", quick_add_src.as_str()),
+            ("todo/ai_panel.rs", ai_panel_src.as_str()),
+            ("todo/reminder_popup.rs", reminder_src.as_str()),
+        ] {
+            assert!(
+                !src.contains("Button::new("),
+                "{name} must use t3k_button instead of raw gpui-component Button::new"
+            );
+        }
+
+        // 3. 底部悬浮微晶任务录入器禁用 input_py(8px) 底白泄漏并接入 t3k_button
+        assert!(todo_mod_src.contains("Textarea::new(&self.new_task_input)"));
+        assert!(todo_mod_src.contains(".xsmall()"));
+        assert!(todo_mod_src.contains("t3k_button(\"todo-quick-add\""));
+        assert!(todo_mod_src.contains("todo-composer-plus-badge"));
+
+        // 4. 设置页待办工作台快速录入行严格对齐 BTN_H_STANDARD + items_center
+        assert!(todo_settings_src.contains("crate::ui_primitives::t3k_input("));
+        assert!(todo_settings_src.contains("BTN_H_STANDARD"));
     }
 }

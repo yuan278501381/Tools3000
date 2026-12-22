@@ -66,6 +66,13 @@ inline constexpr double kFastSweepIdleSettleMs = 20.0;        // 鼠标完全停
 inline constexpr double kVelocityDecayWindowMs = 80.0;        // 超过 80ms 无移动则认为瞬时速率已衰减归零
 inline constexpr double kVelocityResetGapMs = 120.0;          // 两次采样间隔 > 120ms 时直接重启测速基线
 
+// 第 3 层 (#403)：温和悬停时间防抖 (40ms Hover Debounce) 与滚轮层级短距锁定滞回 (12 DIP)
+inline constexpr UINT kHoverProbeDebounceMs = 40u;
+inline constexpr float kHoverDebounceSpeedDipPerSec = 420.0f;
+inline constexpr float kHoverMicroJitterDip = 3.0f;
+inline constexpr float kHierarchyUnlockDistanceDip = 12.0f;
+inline constexpr int kHierarchyLockGuardMarginDip = 6;
+
 enum class CursorDetectionAction {
     ApplySyncImmediately,
     KeepActiveAwaitAsync,
@@ -342,6 +349,63 @@ struct CursorVelocityTracker {
     float dtSeconds) noexcept {
     return stepSelectionSpringRectWithParams(
         current, target, velocity, dtSeconds, kHierarchySpringStiffness, kHierarchySpringDamping);
+}
+
+/// 判定是否命中 #403 悬停探测防抖（Hover Debounce & Hysteresis）：
+///   - 首帧尚无高亮框时永不延迟（0ms 立刻高亮）；
+///   - 当已有高亮框且鼠标正在快速划过页面（速度 >= 420 DIP/s）或距离上次探测不足 40ms 时，
+///     走 40ms 时间防抖合批，彻底消除每移动 2px 就疯狂重算切换框体导致的闪跳感。
+[[nodiscard]] inline bool shouldDebounceHoverProbe(
+    float speedPxPerSec,
+    float dpiScale,
+    bool hasActiveVisualRect,
+    double msSinceLastProbe) noexcept {
+    if (!hasActiveVisualRect) {
+        return false;
+    }
+    const float scale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+    if (speedPxPerSec >= kHoverDebounceSpeedDipPerSec * scale) {
+        return true;
+    }
+    return msSinceLastProbe >= 0.0 && msSinceLastProbe < static_cast<double>(kHoverProbeDebounceMs);
+}
+
+/// 判定用户通过滚轮/Tab 手动选定层级后，当前光标位置是否仍应保持短距层级锁定：
+///   - 鼠标微抖距锁定锚点 < 12 DIP：保持当前选定层不重置；
+///   - 光标仍在当前锁定框（含 6 DIP 容差）内：保持当前选定层；
+///   - 移出当前框且位移超过 12 DIP 阈值：解除锁定恢复自由探测。
+[[nodiscard]] inline bool shouldPreserveUserLockedHierarchy(
+    bool userLocked,
+    POINT cursorClientPt,
+    const RECT& lockedRect,
+    POINT cursorScreenPt,
+    POINT lockAnchorScreenPt,
+    float dpiScale) noexcept {
+    if (!userLocked) {
+        return false;
+    }
+    const float scale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+    const double unlockDistPx = static_cast<double>(kHierarchyUnlockDistanceDip * scale);
+    if (lockAnchorScreenPt.x != INT_MIN && lockAnchorScreenPt.y != INT_MIN) {
+        const double dx = static_cast<double>(cursorScreenPt.x - lockAnchorScreenPt.x);
+        const double dy = static_cast<double>(cursorScreenPt.y - lockAnchorScreenPt.y);
+        if (std::hypot(dx, dy) < unlockDistPx) {
+            return true;
+        }
+    }
+    if (lockedRect.right > lockedRect.left && lockedRect.bottom > lockedRect.top) {
+        const int margin = static_cast<int>(std::lround(static_cast<float>(kHierarchyLockGuardMarginDip) * scale));
+        RECT guardRect{
+            lockedRect.left - margin,
+            lockedRect.top - margin,
+            lockedRect.right + margin,
+            lockedRect.bottom + margin
+        };
+        if (PtInRect(&guardRect, cursorClientPt) != FALSE) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace tools3000::capture

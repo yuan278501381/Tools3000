@@ -55,35 +55,37 @@ GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
 
 ```http
 # 常规月度稳态上报
-GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,td,te,use_cap,use_ocr,use_pin,use_sch_ft&ocr=winml_gpu&idx=500k_2m&c=5
+GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,td,te,use_cap,use_clp,use_ocr,use_pin,use_sch,use_sch_ft&ocr=winml_gpu&idx=500k_2m&c=6
 
 # 可选同月目录修订增量补报（当月已报旧目录后升级到新目录修订时触发，仅计新目录分母与新增项）
-GET https://api.tools3000.org/v1/mod?f=use_pin,use_sch_ft&ocr=winml_gpu&idx=500k_2m&c=5&cu=1
+GET https://api.tools3000.org/v1/mod?f=use_clp,use_inpaint,use_sch&ocr=winml_gpu&idx=500k_2m&c=6&cu=1
 ```
 
 | 参数 | 含义 | 允许白名单 |
 | :--- | :--- | :--- |
-| `f` | 当前已开启的内置主模块、窗口子模块与当月真实触发过的子功能短码（逗号分隔去重；子功能仅布尔态，无频次、无路径、无内容、无时间戳） | 核心 15 项（含 `td`）+ 窗口 8 子模块（`wm_*`，`c>=2`）+ 子功能真实月活一期 8 项（`c>=4`：`use_cap`, `use_rec`, `use_ocr`, `use_tr`, `use_pq`, `use_fm_3p`, `use_draw`, `use_wf`）+ 子功能真实月活二期 9 项（`c>=5`：`use_pin`, `use_scroll`, `use_collage`, `use_sch_ft`, `use_sch_pin`, `use_hc`, `use_tr_win`, `use_cli_mcp`, `use_clp_trash`） |
+| `f` | 当前已开启的内置主模块、窗口子模块与当月真实触发过的子功能短码（逗号分隔去重；子功能仅布尔态，无频次、无路径、无内容、无时间戳） | 核心 15 项（含 `td`）+ 窗口 8 子模块（`wm_*`，`c>=2`）+ 子功能真实月活一期 8 项（`c>=4`：`use_cap`, `use_rec`, `use_ocr`, `use_tr`, `use_pq`, `use_fm_3p`, `use_draw`, `use_wf`）+ 子功能真实月活二期 9 项（`c>=5`：`use_pin`, `use_scroll`, `use_collage`, `use_sch_ft`, `use_sch_pin`, `use_hc`, `use_tr_win`, `use_cli_mcp`, `use_clp_trash`）+ 子功能真实月活三期 19 项（`c>=6`：`use_sch`, `use_clp`, `use_gst`, `use_dlg`, `use_te`, `use_ql`, `use_pv`, `use_td`, `use_cl`, `use_fl`, `use_sp`, `use_kc`, `use_rb`, `use_inpaint`, `use_cap_beauty`, `use_pin_live`, `use_ev_ipc`, `use_superpanel`, `use_backup`） |
 | `ocr` | 离线 OCR 最近实际运行的推理后端（绝不主动加载模型） | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
 | `idx` | 搜索快照索引条数粗桶（只读头部，绝不唤醒搜索服务） | `off`, `lt500k`, `500k_2m`, `gt2m` |
-| `c` | 内置模块目录修订代号（用于新增功能分母隔离，非版本号） | 整数 `1`..`99`（当前 `c=5`） |
+| `c` | 内置模块目录修订代号（用于新增功能分母隔离，非版本号） | 整数 `1`..`99`（当前 `c=6`） |
 | `cu` | 可选同月目录修订增量补报标记（仅递增 `mod_cat` 与 `since == c` 新增项，绝不重计主样本与旧项） | `0` 或 `1`（为 `1` 时要求 `c >= 2`，常规月报省略） |
 
 ### 槽 4：每月 1 次核心默认偏好与粗粒度区域桶（`GET /v1/pref` · 安装满 72 小时才触发）
 
-与槽 1、槽 2、槽 3 彻底物理隔离（剥离版本、系统、语言、所有硬件信息与模块列表）；同样严格受 **72 小时**安装稳态门控，每月最多发送 1 次，由同一匿名开关（`/general/anonymousUpdatePing`）一键彻底停发：
+与槽 1、槽 2、槽 3 彻底物理隔离（剥离版本、系统、语言、所有硬件信息与模块列表）；同样严格受 **72 小时**安装稳态门控，每月最多发送 1 次，由同一匿名开关（`/general/anonymousUpdatePing`）一键彻底停发（100% 向下兼容旧客户端 6 参数请求）：
 
 ```http
-GET https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&sw=0&tm=free&sm=trim&rg=cn
+GET https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&cg=std&sw=0&tm=free&sm=trim&mat=mica&rg=cn
 ```
 
 | 参数 | 含义 | 允许白名单 |
 | :--- | :--- | :--- |
-| `sh` | 搜索空态默认启动页 | `files`, `launcher` |
-| `cp` | 截图框选后默认动作 | `toolbar`, `pin`, `copy` |
+| `sh` | 搜索空态默认启动页 | `files`, `launcher`, `recent` |
+| `cp` | 截图框选后默认动作 | `toolbar`, `pin`, `copy`, `ocr`, `translate` |
+| `cg` | 截图智能识别粒度 | `std`, `fine`, `off` |
 | `sw` | 是否接管系统 `Win+S` 快捷键 | `0`, `1` |
 | `tm` | 翻译引擎路由模式 | `free`, `byok`, `local` |
 | `sm` | 搜索后台服务内存策略 | `full`, `trim`, `stop` |
+| `mat` | 窗口背景材质偏好 | `mica`, `acrylic`, `solid` |
 | `rg` | Windows 系统地区粗桶（仅读取系统区域设置并映射 Top-20 白名单 + `other`，绝不读 IP 定位） | `cn`, `us`, `tw`, `hk`, `jp`, `kr`, `de`, `fr`, `gb`, `ru`, `br`, `es`, `it`, `pl`, `tr`, `vn`, `id`, `in`, `ca`, `au`, `other` |
 
 ## 本地测试
@@ -172,10 +174,10 @@ Cloudflare R2 对公开自定义域（`dl.tools3000.org`）出站流量永久 **
 - `GET /v1/health`：公开健康检查（返回 `zero_pii: true`）。
 - `GET /v1/latest`：更新检查缓存接口与活跃聚合计数（与 GitHub Release JSON 兼容，仅透传官方信任下载链接）。
 - `GET /v1/env`：每月 1 次静态环境粗桶聚合接口（当场拆散为独立单维计数，0 原报文留存）。
-- `GET /v1/mod`：满 72h 稳态内置模块启用态、子功能月活（`c=5`）与引擎粗桶聚合接口（当场拆散为独立单维计数）。
-- `GET /v1/pref`：满 72h 稳态核心默认偏好与 Windows Top-20 粗粒度区域聚合接口（当场拆散为独立单维计数，0 IP、0 原报文留存）。
+- `GET /v1/mod`：满 72h 稳态内置模块启用态、子功能月活（`c=6`，59 项全量目录）与引擎粗桶聚合接口（当场拆散为独立单维计数）。
+- `GET /v1/pref`：满 72h 稳态 8 项核心默认偏好与 Windows Top-20 粗粒度区域聚合接口（当场拆散为独立单维计数，0 IP、0 原报文留存，100% 向下兼容旧版 6 参数请求）。
 - `POST /v1/feedback`：应用内免登录反馈一键直提接口（SHA-256 PoW + D1 防重放 + 全局零 IP 限流 + 多图魔术字节校验与 512 KiB D1 分片托管 + 兜底脱敏 + 自动建单并回传 `#IssueNumber`）。
 - `GET /v1/feedback/asset/:id`：脱敏反馈截图只读二进制分发接口（严格 32 位十六进制 ID、90 天 TTL、`nosniff` + `CSP: default-src 'none'`）。
-- `GET /v1/public-stats`：面向官网公开统计页（`https://tools3000.org/stats.html`）的免 Token 只读聚合 JSON 接口，启用 CORS 与 5 分钟边缘缓存保护 D1 免费额度。
+- `GET /v1/public-stats`：面向官网公开统计页（`https://tools3000.org/stats.html`）的免 Token 只读聚合 JSON 接口，输出近 30 天 DAU、近 12 周 ISO WAU（`weeklySeries`）、近 12 个月 MAU、前日/上上周基准与全套四槽分布，启用 CORS 与 5 分钟边缘缓存保护 D1 免费额度。
 - `GET /v1/stats`：需携带 `Authorization: Bearer <STATS_TOKEN>` 或 `?token=<STATS_TOKEN>`，返回实时无缓存 JSON 聚合统计。
 - `GET /stats`：需携带 `?token=<STATS_TOKEN>`，渲染零外部 CDN 深浅自适应私人统计看板。

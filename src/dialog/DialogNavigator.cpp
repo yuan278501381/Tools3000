@@ -9,6 +9,7 @@
 #include "DialogNavigator.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 
 #include <shlobj.h>
@@ -1615,6 +1616,9 @@ void DialogNavigator::navigateToFolderAsync(HWND dialogHwnd,
                 return;
             }
             const bool ok = navigateToFolderInternal(dialogHwnd, folderPath, epoch);
+            if (ok) {
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_dlg");
+            }
             if (cb) cb(ok);
         };
     }
@@ -1649,6 +1653,9 @@ void DialogNavigator::navigateToSearchResultAsync(HWND dialogHwnd,
             }
             const bool ok = navigateToSearchResultInternal(
                 dialogHwnd, itemPath, itemIsDirectory, mode, ctrlPressed, shiftPressed, epoch);
+            if (ok) {
+                tools3000::core::StatsManager::instance().recordFeatureUsage("use_dlg");
+            }
             if (cb) cb(ok);
         };
     }
@@ -2094,7 +2101,11 @@ std::string DialogNavigator::getSelectedPath(HWND dialogHwnd) {
 // navigateToFolder / navigateToSearchResult
 // ============================================================
 bool DialogNavigator::navigateToFolder(HWND dialogHwnd, const std::string& folderPath) {
-    return navigateToFolderInternal(dialogHwnd, folderPath, 0);
+    const bool ok = navigateToFolderInternal(dialogHwnd, folderPath, 0);
+    if (ok) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_dlg");
+    }
+    return ok;
 }
 
 bool DialogNavigator::navigateToFolderInternal(HWND dialogHwnd,
@@ -2191,8 +2202,12 @@ bool DialogNavigator::navigateToSearchResult(HWND dialogHwnd,
                                              DialogMode mode,
                                              bool ctrlPressed,
                                              bool shiftPressed) {
-    return navigateToSearchResultInternal(
+    const bool ok = navigateToSearchResultInternal(
         dialogHwnd, itemPath, itemIsDirectory, mode, ctrlPressed, shiftPressed, 0);
+    if (ok) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_dlg");
+    }
+    return ok;
 }
 
 bool DialogNavigator::navigateToSearchResultInternal(HWND dialogHwnd,

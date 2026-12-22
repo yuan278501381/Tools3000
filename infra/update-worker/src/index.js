@@ -66,38 +66,60 @@ export const MODULE_CATALOG = Object.freeze({
   wm_fb:   { since: 2, parent: 'wm', zh: '焦点窗口高亮边框', en: 'Focus Border' },
   wm_mm:   { since: 2, parent: 'wm', zh: '多屏与新窗自动居中', en: 'Multi-Monitor & Auto-Center' },
   // 细粒度子功能真实月活分布（since: 4，按 c>=4 样本独立计算分母，仅记录当月是否真实触发过）
-  use_cap:   { since: 4, kind: 'usage', zh: '截图 (区域/窗口/长截屏/贴图)', en: 'Screenshot & Pin' },
-  use_rec:   { since: 4, kind: 'usage', zh: '屏幕录制 (视频/GIF)', en: 'Screen Recording' },
-  use_ocr:   { since: 4, kind: 'usage', zh: 'OCR 文字识别', en: 'OCR Text Recognition' },
-  use_tr:    { since: 4, kind: 'usage', zh: '划词与截屏原位翻译', en: 'In-Place & Capture Translate' },
-  use_pq:    { since: 4, kind: 'usage', zh: '剪贴板粘贴队列', en: 'Clipboard Paste Queue' },
+  use_cap:   { since: 4, kind: 'usage', coreModule: 'cap', primaryUsageOf: 'cap', zh: '截图 (区域/窗口/长截屏/贴图)', en: 'Screenshot & Pin' },
+  use_rec:   { since: 4, kind: 'usage', coreModule: 'cap', zh: '屏幕录制 (视频/GIF)', en: 'Screen Recording' },
+  use_ocr:   { since: 4, kind: 'usage', coreModule: 'cap', zh: 'OCR 文字识别', en: 'OCR Text Recognition' },
+  use_tr:    { since: 4, kind: 'usage', coreModule: 'cap', zh: '划词与截屏原位翻译', en: 'In-Place & Capture Translate' },
+  use_pq:    { since: 4, kind: 'usage', coreModule: 'clp', zh: '剪贴板粘贴队列', en: 'Clipboard Paste Queue' },
   use_fm_3p: { since: 4, kind: 'usage', zh: '第三方文件管理器适配', en: '3rd-Party File Manager Integration' },
-  use_draw:  { since: 4, kind: 'usage', zh: '屏幕实时画图与标注', en: 'Screen Drawing & Annotation' },
+  use_draw:  { since: 4, kind: 'usage', coreModule: 'cap', zh: '屏幕实时画图与标注', en: 'Screen Drawing & Annotation' },
   use_wf:    { since: 4, kind: 'usage', zh: '动作流与超级面板', en: 'Workflows & Super Panel' },
   // 细粒度子功能真实月活分布二期（since: 5，按 c>=5 样本独立计算分母，仅记录当月是否真实触发过）
-  use_pin:       { since: 5, kind: 'usage', zh: '桌面贴图 (F3)', en: 'Desktop Pin (F3)' },
-  use_scroll:    { since: 5, kind: 'usage', zh: '长截图与全向拼接', en: 'Scrolling & 2D Pan Capture' },
-  use_collage:   { since: 5, kind: 'usage', zh: '多图拼图工作台', en: 'Collage Workbench' },
-  use_sch_ft:    { since: 5, kind: 'usage', zh: '正文全文检索 (content:)', en: 'Full-Text Content Search' },
-  use_sch_pin:   { since: 5, kind: 'usage', zh: '搜索快捷启动固定项', en: 'Search Quick-Launch Pins' },
-  use_hc:        { since: 5, kind: 'usage', zh: '屏幕触发角与贴边', en: 'Hot Corners & Edges' },
+  use_pin:       { since: 5, kind: 'usage', coreModule: 'cap', zh: '桌面贴图 (F3)', en: 'Desktop Pin (F3)' },
+  use_scroll:    { since: 5, kind: 'usage', coreModule: 'cap', zh: '长截图与全向拼接', en: 'Scrolling & 2D Pan Capture' },
+  use_collage:   { since: 5, kind: 'usage', coreModule: 'cap', zh: '多图拼图工作台', en: 'Collage Workbench' },
+  use_sch_ft:    { since: 5, kind: 'usage', coreModule: 'sch', zh: '正文全文检索 (content:)', en: 'Full-Text Content Search' },
+  use_sch_pin:   { since: 5, kind: 'usage', coreModule: 'sch', zh: '搜索快捷启动固定项', en: 'Search Quick-Launch Pins' },
+  use_hc:        { since: 5, kind: 'usage', coreModule: 'gst', zh: '屏幕触发角与贴边', en: 'Hot Corners & Edges' },
   use_tr_win:    { since: 5, kind: 'usage', zh: '独立多引擎翻译工作台', en: 'Standalone Multi-Engine Translator' },
   use_cli_mcp:   { since: 5, kind: 'usage', zh: '外部 CLI 与 AI MCP 管道', en: 'External CLI & AI MCP Pipe' },
-  use_clp_trash: { since: 5, kind: 'usage', zh: '剪贴板回收站还原', en: 'Clipboard Trash Restore' },
+  use_clp_trash: { since: 5, kind: 'usage', coreModule: 'clp', zh: '剪贴板回收站还原', en: 'Clipboard Trash Restore' },
+  // 细粒度子功能真实月活分布三期（since: 6，按 c>=6 样本独立计算分母，覆盖全 14 核心模块真实使用 + 进阶功能）
+  use_sch:        { since: 6, kind: 'usage', coreModule: 'sch', primaryUsageOf: 'sch', zh: '全局快速搜索使用', en: 'Omni Search Usage' },
+  use_clp:        { since: 6, kind: 'usage', coreModule: 'clp', primaryUsageOf: 'clp', zh: '剪贴板历史呼出与粘贴', en: 'Clipboard History Usage' },
+  use_gst:        { since: 6, kind: 'usage', coreModule: 'gst', primaryUsageOf: 'gst', zh: '鼠标手势触发', en: 'Mouse Gestures Trigger' },
+  use_dlg:        { since: 6, kind: 'usage', coreModule: 'dlg', primaryUsageOf: 'dlg', zh: '文件对话框快捷跳转', en: 'Dialog Enhancer Jump' },
+  use_te:         { since: 6, kind: 'usage', coreModule: 'te', primaryUsageOf: 'te', zh: '文本扩展器短语展开', en: 'Text Expander Trigger' },
+  use_ql:         { since: 6, kind: 'usage', coreModule: 'ql', primaryUsageOf: 'ql', zh: '空格快速预览文件', en: 'QuickLook File Preview' },
+  use_pv:         { since: 6, kind: 'usage', coreModule: 'pv', primaryUsageOf: 'pv', zh: 'Picasa 看图器打开', en: 'Picasa Viewer Open' },
+  use_td:         { since: 6, kind: 'usage', coreModule: 'td', primaryUsageOf: 'td', zh: '待办清单 (To Do) 使用', en: 'To Do List Usage' },
+  use_cl:         { since: 6, kind: 'usage', coreModule: 'cl', primaryUsageOf: 'cl', zh: '键盘映射规则触发', en: 'Keyboard Remapper Trigger' },
+  use_fl:         { since: 6, kind: 'usage', coreModule: 'fl', primaryUsageOf: 'fl', zh: '文件占用解锁查询', en: 'File Locksmith Inspect' },
+  use_sp:         { since: 6, kind: 'usage', coreModule: 'sp', primaryUsageOf: 'sp', zh: '聚光灯与鼠标特效触发', en: 'Spotlight & Mouse FX Trigger' },
+  use_kc:         { since: 6, kind: 'usage', coreModule: 'kc', primaryUsageOf: 'kc', zh: '屏幕按键回显触发', en: 'Keycast OSD Trigger' },
+  use_rb:         { since: 6, kind: 'usage', coreModule: 'rb', primaryUsageOf: 'rb', zh: '远程协助增强生效', en: 'Remote Boost Activation' },
+  use_inpaint:    { since: 6, kind: 'usage', coreModule: 'cap', zh: 'AI 无痕擦除 (MI-GAN)', en: 'AI Inpaint Eraser (MI-GAN)' },
+  use_cap_beauty: { since: 6, kind: 'usage', coreModule: 'cap', zh: '截图美化外壳导出', en: 'Screenshot Beauty Frame' },
+  use_pin_live:   { since: 6, kind: 'usage', coreModule: 'cap', zh: '贴图原位实况选字', en: 'Pin Live Text Selection' },
+  use_ev_ipc:     { since: 6, kind: 'usage', coreModule: 'sch', zh: 'Everything 1.4 外部协议桥接', en: 'Everything 1.4 External IPC Bridge' },
+  use_superpanel: { since: 6, kind: 'usage', zh: '上下文超级面板呼出', en: 'Context Super Panel' },
+  use_backup:     { since: 6, kind: 'usage', zh: '云端/本地配置自动备份', en: 'Auto Config Backup' },
 });
-export const CURRENT_MODULE_CATALOG_REV = 5;
+export const CURRENT_MODULE_CATALOG_REV = 6;
 export const ALLOWED_MODULES = new Set(Object.keys(MODULE_CATALOG));
 export const ALLOWED_OCR = new Set(['none', 'winml_gpu', 'winml_cpu', 'opencv']);
 export const ALLOWED_INDEX = new Set(['off', 'lt500k', '500k_2m', 'gt2m']);
-const MAX_MODULES_PER_REQUEST = 64;
+export const MAX_MODULES_PER_REQUEST = 96;
 const MAX_MODULE_CATALOG_REV = 99;
 
 // Slot 4 (/v1/pref) strict whitelists — 72h steady-state core default preferences & coarse Windows Region
-export const ALLOWED_PREF_SEARCH_HOME = new Set(['files', 'launcher']);
-export const ALLOWED_PREF_CAPTURE_POST = new Set(['toolbar', 'pin', 'copy']);
+export const ALLOWED_PREF_SEARCH_HOME = new Set(['files', 'launcher', 'recent']);
+export const ALLOWED_PREF_CAPTURE_POST = new Set(['toolbar', 'pin', 'copy', 'ocr', 'translate']);
+export const ALLOWED_PREF_CAPTURE_GRAN = new Set(['std', 'fine', 'off']);
 export const ALLOWED_PREF_WIN_S = new Set(['0', '1']);
 export const ALLOWED_PREF_TRANSLATE_MODE = new Set(['free', 'byok', 'local']);
 export const ALLOWED_PREF_SEARCH_MEM = new Set(['full', 'trim', 'stop']);
+export const ALLOWED_PREF_SURFACE_MATERIAL = new Set(['mica', 'acrylic', 'solid']);
 export const ALLOWED_PREF_REGION = new Set([
   'cn', 'us', 'tw', 'hk', 'jp', 'kr', 'de', 'fr', 'gb', 'ru',
   'br', 'es', 'it', 'pl', 'tr', 'vn', 'id', 'in', 'ca', 'au', 'other',
@@ -512,16 +534,18 @@ export function extractModIncrements(searchParams, now = new Date()) {
 /**
  * Slot 4 (/v1/pref): 校验满 72 小时稳态核心默认偏好与粗粒度 Windows 区域白名单，立即拆散为独立单维月度计数。
  * - 严格忽略任何跨槽字段 (v/a/o/l/ol/p/f/ocr/idx/s/m/dpi/ram/th/adm) 与任何不在白名单的未知值；
- * - 只要 6 个参数中至少有 1 个命中白名单，即生成当月 pref_sample 与对应单维计数器增量，零 IP 读取、零原报文留存。
+ * - 只要 8 个参数中至少有 1 个命中白名单（100% 向下兼容旧客户端 6 参数请求），即生成当月 pref_sample 与对应单维计数器增量，零 IP 读取、零原报文留存。
  */
 export function extractPrefIncrements(searchParams, now = new Date()) {
   const { month } = getUtcCalendarBuckets(now);
 
   const sh = (searchParams.get('sh') || '').trim().toLowerCase();
   const cp = (searchParams.get('cp') || '').trim().toLowerCase();
+  const cg = (searchParams.get('cg') || '').trim().toLowerCase();
   const sw = (searchParams.get('sw') || '').trim().toLowerCase();
   const tm = (searchParams.get('tm') || '').trim().toLowerCase();
   const sm = (searchParams.get('sm') || '').trim().toLowerCase();
+  const mat = (searchParams.get('mat') || '').trim().toLowerCase();
   const rg = (searchParams.get('rg') || '').trim().toLowerCase();
 
   const dimKeys = [];
@@ -531,6 +555,9 @@ export function extractPrefIncrements(searchParams, now = new Date()) {
   if (ALLOWED_PREF_CAPTURE_POST.has(cp)) {
     dimKeys.push(`pref_cp:${month}:${cp}`);
   }
+  if (ALLOWED_PREF_CAPTURE_GRAN.has(cg)) {
+    dimKeys.push(`pref_cg:${month}:${cg}`);
+  }
   if (ALLOWED_PREF_WIN_S.has(sw)) {
     dimKeys.push(`pref_sw:${month}:${sw}`);
   }
@@ -539,6 +566,9 @@ export function extractPrefIncrements(searchParams, now = new Date()) {
   }
   if (ALLOWED_PREF_SEARCH_MEM.has(sm)) {
     dimKeys.push(`pref_sm:${month}:${sm}`);
+  }
+  if (ALLOWED_PREF_SURFACE_MATERIAL.has(mat)) {
+    dimKeys.push(`pref_mat:${month}:${mat}`);
   }
   if (ALLOWED_PREF_REGION.has(rg)) {
     dimKeys.push(`pref_rg:${month}:${rg}`);
@@ -738,6 +768,15 @@ function listRecentDays(now, count) {
   return days;
 }
 
+function listRecentWeeks(now, count) {
+  const weeks = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i * 7));
+    weeks.push(getUtcCalendarBuckets(d).week);
+  }
+  return weeks;
+}
+
 function listRecentMonths(now, count) {
   const months = [];
   for (let i = count - 1; i >= 0; i--) {
@@ -762,8 +801,14 @@ export function aggregateStatsRows(rows, now = new Date()) {
   const yesterday = getUtcCalendarBuckets(
     new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1))
   ).day;
+  const dayBeforeYesterday = getUtcCalendarBuckets(
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 2))
+  ).day;
   const prevWeek = getUtcCalendarBuckets(
     new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 7))
+  ).week;
+  const twoWeeksAgoWeek = getUtcCalendarBuckets(
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 14))
   ).week;
   const prevMonth = getUtcCalendarBuckets(
     new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
@@ -772,6 +817,11 @@ export function aggregateStatsRows(rows, now = new Date()) {
   const dailySeries = listRecentDays(now, 30).map((day) => ({
     day,
     count: map.get(`dau:${day}`) || 0,
+  }));
+
+  const weeklySeries = listRecentWeeks(now, 12).map((week) => ({
+    week,
+    count: map.get(`wau:${week}`) || 0,
   }));
 
   const monthlySeries = listRecentMonths(now, 12).map((month) => ({
@@ -833,6 +883,8 @@ export function aggregateStatsRows(rows, now = new Date()) {
       since,
       parent: meta?.parent || null,
       kind: meta?.kind || 'module',
+      coreModule: meta?.coreModule || null,
+      primaryUsageOf: meta?.primaryUsageOf || null,
       eligibleSamples: since <= 1
         ? (eligibleSamples > 0 ? eligibleSamples : modSamplesThisMonth)
         : eligibleSamples,
@@ -847,6 +899,8 @@ export function aggregateStatsRows(rows, now = new Date()) {
       since: meta.since,
       parent: meta.parent || null,
       kind: meta.kind || 'module',
+      coreModule: meta.coreModule || null,
+      primaryUsageOf: meta.primaryUsageOf || null,
       eligibleSamples: computeEligibleSamples(meta.since),
     };
   }
@@ -863,18 +917,23 @@ export function aggregateStatsRows(rows, now = new Date()) {
     currentBuckets: cur,
     previousBuckets: {
       day: yesterday,
+      dayBeforeYesterday,
       week: prevWeek,
+      twoWeeksAgoWeek,
       month: prevMonth,
     },
     summary: {
       dauToday: map.get(`dau:${cur.day}`) || 0,
       dauYesterday: map.get(`dau:${yesterday}`) || 0,
+      dauDayBeforeYesterday: map.get(`dau:${dayBeforeYesterday}`) || 0,
       wauThisWeek: map.get(`wau:${cur.week}`) || 0,
       wauLastWeek: map.get(`wau:${prevWeek}`) || 0,
+      wauTwoWeeksAgo: map.get(`wau:${twoWeeksAgoWeek}`) || 0,
       mauThisMonth: map.get(`mau:${cur.month}`) || 0,
       mauLastMonth: map.get(`mau:${prevMonth}`) || 0,
     },
     dailySeries,
+    weeklySeries,
     monthlySeries,
     breakdowns: {
       version: extractBreakdown('ver'),
@@ -906,9 +965,11 @@ export function aggregateStatsRows(rows, now = new Date()) {
         sample: prefSamplesThisMonth,
         searchHome: extractBreakdown('pref_sh'),
         capturePost: extractBreakdown('pref_cp'),
+        captureGranularity: extractBreakdown('pref_cg'),
         takeoverWinS: extractBreakdown('pref_sw'),
         translateMode: extractBreakdown('pref_tm'),
         searchMem: extractBreakdown('pref_sm'),
+        surfaceMaterial: extractBreakdown('pref_mat'),
         region: extractBreakdown('pref_rg'),
       },
     },
@@ -1047,11 +1108,19 @@ const ENV_LABEL_MAPS = Object.freeze({
   prefSearchHome: {
     files: '文件搜索视图 (files)',
     launcher: '快捷启动页 (launcher)',
+    recent: '最近使用与历史 (recent)',
   },
   prefCapturePost: {
     toolbar: '展开标注工具栏 (toolbar)',
     pin: '直接贴图到桌面 (pin)',
     copy: '直接复制到剪贴板 (copy)',
+    ocr: '直接 OCR 识字 (ocr)',
+    translate: '直接截屏翻译 (translate)',
+  },
+  prefCaptureGran: {
+    std: '标准窗口识别 (std)',
+    fine: '精细控件识别 (fine)',
+    off: '关闭智能识别 (off)',
   },
   prefWinS: {
     '1': '接管系统 Win+S (1)',
@@ -1066,6 +1135,11 @@ const ENV_LABEL_MAPS = Object.freeze({
     full: '全量常驻极速响应 (full)',
     trim: '闲置自动收缩工作集 (trim)',
     stop: '闲置自动停服释放 (stop)',
+  },
+  prefSurfaceMaterial: {
+    mica: 'Mica 云母材质 (mica)',
+    acrylic: 'Acrylic 亚克力材质 (acrylic)',
+    solid: '纯色不透明表面 (solid)',
   },
   prefRegion: {
     cn: '中国大陆 (cn)',
@@ -1144,7 +1218,7 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
   }
   const getKind = (it) => it.kind || moduleMeta?.[it.label]?.kind || 'module';
   const topItems = items.filter((it) => !(it.parent || moduleMeta?.[it.label]?.parent) && getKind(it) !== 'usage');
-  const wmItems = items.filter((it) => (it.parent || moduleMeta?.[it.label]?.parent) === 'wm');
+  const wmItems = items.filter((it) => (it.parent || moduleMeta?.[it.label]?.parent) === 'wm' && getKind(it) !== 'usage');
   const usageItems = items.filter((it) => getKind(it) === 'usage');
 
   const renderRows = (list, fallbackDenom) => list.map((it) => {
@@ -1166,7 +1240,7 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
   if (wmEligible > 0 || wmItems.length > 0) {
     const wmCountMap = new Map(wmItems.map((it) => [it.label, it.count]));
     const fullWmRows = Object.entries(MODULE_CATALOG)
-      .filter(([, meta]) => meta.parent === 'wm')
+      .filter(([, meta]) => meta.parent === 'wm' && meta.kind !== 'usage')
       .map(([code, meta]) => ({
         label: code,
         count: wmCountMap.get(code) || 0,
@@ -1183,7 +1257,8 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
 
   const usageV4Eligible = Number(moduleMeta?.use_cap?.eligibleSamples || 0);
   const usageV5Eligible = Number(moduleMeta?.use_pin?.eligibleSamples || 0);
-  const usageEligible = Math.max(usageV4Eligible, usageV5Eligible);
+  const usageV6Eligible = Number(moduleMeta?.use_sch?.eligibleSamples || 0);
+  const usageEligible = Math.max(usageV4Eligible, usageV5Eligible, usageV6Eligible);
   let usageSubHtml = '';
   if (usageEligible > 0 || usageItems.length > 0) {
     const usageCountMap = new Map(usageItems.map((it) => [it.label, it.count]));
@@ -1192,7 +1267,7 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
       .map(([code, meta]) => {
         const metaDenom = moduleMeta && moduleMeta[code] && Number.isFinite(Number(moduleMeta[code].eligibleSamples))
           ? Number(moduleMeta[code].eligibleSamples)
-          : (meta.since >= 5 ? usageV5Eligible : usageV4Eligible);
+          : (meta.since >= 6 ? usageV6Eligible : (meta.since >= 5 ? usageV5Eligible : usageV4Eligible));
         return {
           label: code,
           count: usageCountMap.get(code) || 0,
@@ -1207,8 +1282,11 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
         const rb = b.eligibleSamples > 0 ? b.count / b.eligibleSamples : -1;
         return rb - ra || b.count - a.count || a.label.localeCompare(b.label);
       });
-    const usageDenomSummary = usageV5Eligible > 0
-      ? `c>=4 基数: ${usageV4Eligible} 台 · c>=5 基数: ${usageV5Eligible} 台`
+    const denomParts = [`c>=4 基数: ${usageV4Eligible} 台`];
+    if (usageV5Eligible > 0) denomParts.push(`c>=5 基数: ${usageV5Eligible} 台`);
+    if (usageV6Eligible > 0) denomParts.push(`c>=6 基数: ${usageV6Eligible} 台`);
+    const usageDenomSummary = denomParts.length > 1
+      ? denomParts.join(' · ')
       : `c>=4 · 有效稳态基数: ${usageV4Eligible} 台`;
     usageSubHtml = `<div class="bd-subgroup bd-subgroup--sep">
       <div class="bd-subhead">细粒度子功能真实月活分布 (${usageDenomSummary}，按各自目录基数独立计算，仅记录当月真实触发过的内置功能)</div>
@@ -1241,9 +1319,11 @@ export function renderDashboardHtml(stats) {
       sample: 0,
       searchHome: [],
       capturePost: [],
+      captureGranularity: [],
       takeoverWinS: [],
       translateMode: [],
       searchMem: [],
+      surfaceMaterial: [],
       region: [],
     },
   };
@@ -1251,9 +1331,11 @@ export function renderDashboardHtml(stats) {
     sample: Number(ins.prefSamplesThisMonth) || 0,
     searchHome: [],
     capturePost: [],
+    captureGranularity: [],
     takeoverWinS: [],
     translateMode: [],
     searchMem: [],
+    surfaceMaterial: [],
     region: [],
   };
   const prefSampleCount = Number(prefIns.sample || ins.prefSamplesThisMonth || 0);
@@ -1381,12 +1463,12 @@ export function renderDashboardHtml(stats) {
       <article class="card">
         <div class="kpi-label">今日活跃 DAU (${dayLabel})</div>
         <div class="kpi-num">${s.dauToday}</div>
-        <div class="kpi-sub">昨日: ${s.dauYesterday}</div>
+        <div class="kpi-sub">昨日: ${s.dauYesterday}${Number.isFinite(s.dauDayBeforeYesterday) ? ` · 前日: ${s.dauDayBeforeYesterday}` : ''}</div>
       </article>
       <article class="card">
         <div class="kpi-label">本周活跃 WAU (${weekLabel})</div>
         <div class="kpi-num">${s.wauThisWeek}</div>
-        <div class="kpi-sub">上周: ${s.wauLastWeek}</div>
+        <div class="kpi-sub">上周: ${s.wauLastWeek}${Number.isFinite(s.wauTwoWeeksAgo) ? ` · 上上周: ${s.wauTwoWeeksAgo}` : ''}</div>
       </article>
       <article class="card">
         <div class="kpi-label">本月活跃 MAU (${monthLabel})</div>
@@ -1399,6 +1481,11 @@ export function renderDashboardHtml(stats) {
       <h2>近 30 天 DAU 趋势</h2>
       ${renderBarSvg(stats.dailySeries, 'day')}
     </section>
+
+    ${Array.isArray(stats.weeklySeries) && stats.weeklySeries.length > 0 ? `<section class="card">
+      <h2>近 12 周 WAU 趋势</h2>
+      ${renderBarSvg(stats.weeklySeries, 'week')}
+    </section>` : ''}
 
     <section class="card">
       <h2>近 12 个月 MAU 趋势</h2>
@@ -1452,12 +1539,14 @@ export function renderDashboardHtml(stats) {
         { label: '界面外观主题', items: ins.theme, labelMap: ENV_LABEL_MAPS.theme },
         { label: '离线 OCR 推理后端', items: ins.ocr, labelMap: ENV_LABEL_MAPS.ocr },
       ], `环境样本基数: ${ins.envSamplesThisMonth} 台 · OCR 样本基数: ${ins.modSamplesThisMonth} 台`)}
-      ${renderGroupedBreakdownCard(`搜索启动页与后台内存策略 (${monthLabel})`, [
+      ${renderGroupedBreakdownCard(`搜索启动页、后台内存策略与窗口材质 (${monthLabel})`, [
         { label: '搜索空态启动页 (sh)', items: prefIns.searchHome || [], labelMap: ENV_LABEL_MAPS.prefSearchHome },
         { label: '搜索服务内存策略 (sm)', items: prefIns.searchMem || [], labelMap: ENV_LABEL_MAPS.prefSearchMem },
+        { label: '窗口背景材质 (mat)', items: prefIns.surfaceMaterial || [], labelMap: ENV_LABEL_MAPS.prefSurfaceMaterial },
       ], `偏好样本基数 (Slot 4 · 满 72h): ${prefSampleCount} 台`)}
-      ${renderGroupedBreakdownCard(`截图后默认动作、Win+S 与翻译模式 (${monthLabel})`, [
+      ${renderGroupedBreakdownCard(`截图默认动作、识别粒度、Win+S 与翻译模式 (${monthLabel})`, [
         { label: '截图框选后默认动作 (cp)', items: prefIns.capturePost || [], labelMap: ENV_LABEL_MAPS.prefCapturePost },
+        { label: '截图智能识别粒度 (cg)', items: prefIns.captureGranularity || [], labelMap: ENV_LABEL_MAPS.prefCaptureGran },
         { label: '接管系统 Win+S (sw)', items: prefIns.takeoverWinS || [], labelMap: ENV_LABEL_MAPS.prefWinS },
         { label: '翻译引擎模式 (tm)', items: prefIns.translateMode || [], labelMap: ENV_LABEL_MAPS.prefTranslateMode },
       ], `偏好样本基数 (Slot 4 · 满 72h): ${prefSampleCount} 台`)}

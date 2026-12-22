@@ -675,6 +675,13 @@ jobs:
             Remove-Item -LiteralPath $UiDataDir -Recurse -Force -ErrorAction SilentlyContinue
           }
 
+      - name: Run Packaged Artifact Smoke & UI Heartbeat Anti-Blocking Watchdog Gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\verify-packaged-smoke.ps1" -BinDirectory "deploy_dist"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged artifact smoke & heartbeat watchdog gate failed with exit code $LASTEXITCODE" }
+
       - name: Azure OIDC Login for Trusted Signing (Zero Static Secrets)
         if: needs.preflight.outputs.signing_provider == 'azure'
         uses: azure/login@v2

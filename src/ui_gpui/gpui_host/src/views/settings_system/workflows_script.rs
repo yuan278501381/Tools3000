@@ -23,6 +23,10 @@ pub struct WorkflowScriptUiState {
     pub ext_timeout_ms: i64,
     /// 后端探测到的本机解释器状态列表（来自 workflow.getAll -> detectedInterpreters）
     pub detected_interpreters: Vec<Value>,
+    /// 超级面板内置项目录（来自 workflow.getAll -> superPanelBuiltins）
+    pub super_panel_builtins: Vec<Value>,
+    /// 超级面板已隐藏内置项 ID 集合（同步至 workflow.setSuperPanelBuiltins）
+    pub super_panel_hidden_ids: HashSet<String>,
 }
 
 impl Default for WorkflowScriptUiState {
@@ -31,6 +35,8 @@ impl Default for WorkflowScriptUiState {
             ext_interpreter: "auto".to_string(),
             ext_timeout_ms: 5000,
             detected_interpreters: Vec::new(),
+            super_panel_builtins: Vec::new(),
+            super_panel_hidden_ids: HashSet::new(),
         }
     }
 }
@@ -146,6 +152,9 @@ pub(super) fn wf_script_friendly_error(err: &str) -> Option<String> {
         "external_script_empty" => Some(i18n::tr_zh_str("请先填写外部脚本路径或内联脚本代码")),
         "external_script_timeout" => Some(i18n::tr_zh_str("外部脚本执行超时，已强制终止子进程树")),
         "script_file_not_found" => Some(i18n::tr_zh_str("未找到指定的外部脚本文件，请检查路径")),
+        "invalid_interpreter_path" => Some(i18n::tr_zh_str(
+            "自定义解释器路径无效，请填写本地 .exe 可执行文件绝对路径",
+        )),
         _ if trimmed.starts_with("interpreter_not_found:") => Some(i18n::tr_zh_str(
             "本机未检测到对应的脚本解释器，请先安装或指定自定义路径",
         )),
@@ -302,19 +311,27 @@ impl SettingsAppView {
             .and_then(|e| e.get("interpreter"))
             .and_then(Value::as_str)
             .unwrap_or("auto");
-        let interp_path = ext_obj
-            .and_then(|e| e.get("interpreterPath"))
+        let interp_path = wf
+            .and_then(|v| v.get("externalInterpreterPath"))
             .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                ext_obj
+                    .and_then(|e| e.get("interpreterPath"))
+                    .and_then(Value::as_str)
+            })
             .unwrap_or("")
             .to_string();
         let script_path = ext_obj
             .and_then(|e| e.get("scriptPath"))
             .and_then(Value::as_str)
+            .or_else(|| wf.and_then(|v| v.get("externalScriptPath")).and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
         let script_code = ext_obj
             .and_then(|e| e.get("scriptCode"))
             .and_then(Value::as_str)
+            .or_else(|| wf.and_then(|v| v.get("externalScriptBody")).and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
         let args = ext_obj
@@ -325,11 +342,14 @@ impl SettingsAppView {
         let timeout_ms = ext_obj
             .and_then(|e| e.get("timeoutMs"))
             .and_then(Value::as_i64)
+            .or_else(|| wf.and_then(|v| v.get("externalTimeoutMs")).and_then(Value::as_i64))
             .unwrap_or(5000)
             .clamp(500, 30000);
 
         self.workflow_script_ui.ext_interpreter = normalize_ext_interpreter_ui(interp);
         self.workflow_script_ui.ext_timeout_ms = timeout_ms;
+        self.ui_flags.insert("wf_script_dry_run_loading".into(), false);
+        self.ui_values.remove("wf_script_dry_run_result");
 
         let lua_area = self.get_or_create_textarea(
             "wf-lua-script",
@@ -343,11 +363,23 @@ impl SettingsAppView {
 
         let ext_interp_inp = self.get_or_create_input(
             "wf-ext-interp-path",
-            &i18n::tr_zh_str("自定义解释器路径（如 C:\\Program Files\\AutoHotkey\\v2\\AutoHotkey64.exe）"),
+            &i18n::tr_zh_str(
+                "留空则自动使用系统环境变量 PATH 中的解释器，例如 C:\\Python312\\python.exe",
+            ),
             window,
             cx,
         );
         ext_interp_inp.update(cx, |s, cx| s.set_value(interp_path, window, cx));
+
+        let test_sample_inp = self.get_or_create_input(
+            "wf-script-test-sample",
+            &i18n::tr_zh_str("输入试跑样例文本（支持 \\n 换行）..."),
+            window,
+            cx,
+        );
+        test_sample_inp.update(cx, |s, cx| {
+            s.set_value("HTTPServerURL\\nTools3000 Workflow Script".to_string(), window, cx)
+        });
 
         let ext_path_inp = self.get_or_create_input(
             "wf-ext-script-path",
@@ -419,6 +451,308 @@ impl SettingsAppView {
         )
     }
 
+    /// 发起编辑器内联草稿脚本一键试跑（直通后端 `workflow.dryRun` 草稿参数契约）
+    fn trigger_workflow_script_draft_test(&mut self, cx: &mut Context<Self>) {
+        let raw_sample = self
+            .text_inputs
+            .get("wf-script-test-sample")
+            .map(|e| e.read(cx).value().to_string())
+            .unwrap_or_default();
+        let expanded = super::workflows::wf_expand_sample_escapes(&raw_sample);
+        if expanded.trim().is_empty() {
+            self.ui_flags.insert("wf_script_dry_run_loading".into(), false);
+            self.ui_values.insert(
+                "wf_script_dry_run_result".into(),
+                json!({
+                    "success": false,
+                    "output": "",
+                    "error": "empty_input",
+                }),
+            );
+            cx.notify();
+            return;
+        }
+        let steps = self.read_workflow_draft_steps();
+        let (lua_script, ext_script) = self.collect_workflow_script_payload(cx);
+        let ext_interp = ext_script
+            .get("interpreter")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_string();
+        let ext_interp_path = ext_script
+            .get("interpreterPath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let ext_script_path = ext_script
+            .get("scriptPath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let ext_script_body = ext_script
+            .get("scriptCode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let ext_timeout_ms = ext_script
+            .get("timeoutMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(5000);
+
+        if is_ipc_connected() {
+            self.ui_flags.insert("wf_script_dry_run_loading".into(), true);
+            self.fetch_rpc_into(
+                "_wf_script_dry_run",
+                "workflow.dryRun",
+                json!({
+                    "steps": steps,
+                    "luaScript": lua_script,
+                    "externalInterpreter": ext_interp,
+                    "externalInterpreterPath": ext_interp_path,
+                    "externalScriptPath": ext_script_path,
+                    "externalScriptBody": ext_script_body,
+                    "externalTimeoutMs": ext_timeout_ms,
+                    "externalScript": ext_script,
+                    "sampleInput": expanded,
+                    "sampleText": expanded,
+                }),
+                cx,
+            );
+        } else {
+            self.ui_flags.insert("wf_script_dry_run_loading".into(), false);
+            self.ui_values.insert(
+                "wf_script_dry_run_result".into(),
+                json!({
+                    "success": false,
+                    "output": "",
+                    "error": i18n::tr_zh_str("脚本步骤需从 Tools3000.exe 联机试跑"),
+                }),
+            );
+        }
+        cx.notify();
+    }
+
+    /// 渲染脚本编辑器底部紧凑「样例输入 + 测试脚本」条与内联试跑结果面板
+    fn render_script_inline_test_panel(
+        &self,
+        slot_prefix: &'static str,
+        sample_inp: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let loading = self
+            .ui_flags
+            .get("wf_script_dry_run_loading")
+            .copied()
+            .unwrap_or(false);
+        let result = self.ui_values.get("wf_script_dry_run_result").cloned();
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .pt(px(6.0))
+            .border_t_1()
+            .border_color(pal.border_hairline)
+            .gap(px(7.0))
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(sample_inp).cleanable(true)),
+                    )
+                    .child(
+                        std_button(
+                            SharedString::from(format!("wf-{slot_prefix}-test-btn")),
+                            if loading {
+                                i18n::tr_zh_str("测试中...")
+                            } else {
+                                i18n::tr_zh_str("测试脚本")
+                            },
+                            BTN_H_COMPACT,
+                        )
+                        .primary()
+                        .flex_shrink_0()
+                        .disabled(loading)
+                        .icon(t3k_btn_icon(if loading { "loader-circle" } else { "play" }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_workflow_script_draft_test(cx);
+                        })),
+                    ),
+            )
+            .when_some(result, |box_c, res| {
+                let ok = res.get("success").and_then(Value::as_bool).unwrap_or(false);
+                let output = res
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let err_raw = res
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let stderr_text = res
+                    .get("stderr")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                let exit_code = res.get("exitCode").and_then(Value::as_i64);
+                let elapsed_ms = res.get("elapsedMs").and_then(Value::as_u64);
+                let out_copy = output.clone();
+
+                box_c.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .p(px(9.0))
+                        .rounded(px(6.0))
+                        .bg(pal.surface_bg)
+                        .border_1()
+                        .border_color(if ok { pal.accent_border } else { pal.danger })
+                        .gap(px(6.0))
+                        .child(
+                            h_dir()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .child(
+                                    h_dir()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            lucide_svg(
+                                                if ok { "check-circle-2" } else { "circle-alert" },
+                                                13.5,
+                                            )
+                                            .text_color(if ok { pal.success } else { pal.danger }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_CAPTION,
+                                                ))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(if ok {
+                                                    pal.text_primary
+                                                } else {
+                                                    pal.danger
+                                                })
+                                                .child(if ok {
+                                                    i18n::tr_zh("脚本试跑成功")
+                                                } else {
+                                                    i18n::tr_zh("脚本试跑失败")
+                                                }),
+                                        )
+                                        .when_some(elapsed_ms, |row, ms| {
+                                            row.child(micro_tag(format!("{ms} ms"), false, pal))
+                                        })
+                                        .when_some(
+                                            exit_code.filter(|&c| !ok || c != 0),
+                                            |row, code| {
+                                                let cs = code.to_string();
+                                                row.child(micro_tag(
+                                                    i18n::tr_zh_fmt_str(
+                                                        "退出码 {{code}}",
+                                                        &[("code", cs.as_str())],
+                                                    ),
+                                                    false,
+                                                    pal,
+                                                ))
+                                            },
+                                        ),
+                                )
+                                .when(ok && !output.is_empty(), |hdr| {
+                                    hdr.child(
+                                        std_button(
+                                            SharedString::from(format!("wf-{slot_prefix}-copy-out")),
+                                            i18n::tr_zh_str("复制输出"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .ghost()
+                                        .icon(t3k_btn_icon("copy"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                                out_copy.clone(),
+                                            ));
+                                            this.toast_text = Some((
+                                                i18n::tr_zh_str("已复制脚本试跑输出"),
+                                                false,
+                                            ));
+                                            cx.notify();
+                                        })),
+                                    )
+                                }),
+                        )
+                        .when(ok, |panel| {
+                            panel.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(5.0))
+                                    .bg(pal.surface_elevated)
+                                    .font_family(cached_mono_font_family())
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .child(if output.is_empty() {
+                                        i18n::tr_zh_str("（空输出）")
+                                    } else {
+                                        output
+                                    }),
+                            )
+                        })
+                        .when(!ok, |panel| {
+                            let friendly = if err_raw.is_empty() {
+                                i18n::tr_zh_str("脚本执行失败，请检查脚本语法与解释器配置")
+                            } else {
+                                super::workflows::wf_friendly_dry_run_error(&err_raw)
+                            };
+                            panel
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.danger)
+                                        .child(friendly),
+                                )
+                                .when(!stderr_text.is_empty(), |p| {
+                                    p.child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .px(px(8.0))
+                                            .py(px(6.0))
+                                            .rounded(px(5.0))
+                                            .bg(pal.surface_elevated)
+                                            .font_family(cached_mono_font_family())
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_CAPTION,
+                                            ))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(stderr_text),
+                                    )
+                                })
+                        }),
+                )
+            })
+    }
+
     /// 按需展开内联 Lua 脚本编辑器与外部脚本解释器配置区
     pub(super) fn render_workflow_script_editors(
         &mut self,
@@ -433,6 +767,13 @@ impl SettingsAppView {
         if !has_lua && !has_ext {
             return None;
         }
+
+        let test_sample_inp = self.get_or_create_input(
+            "wf-script-test-sample",
+            &i18n::tr_zh_str("输入试跑样例文本（支持 \\n 换行）..."),
+            window,
+            cx,
+        );
 
         let lua_area = if has_lua {
             Some(self.get_or_create_textarea(
@@ -450,7 +791,9 @@ impl SettingsAppView {
         let ext_controls = if has_ext {
             let interp_inp = self.get_or_create_input(
                 "wf-ext-interp-path",
-                &i18n::tr_zh_str("自定义解释器路径（如 C:\\Program Files\\AutoHotkey\\v2\\AutoHotkey64.exe）"),
+                &i18n::tr_zh_str(
+                    "留空则自动使用系统环境变量 PATH 中的解释器，例如 C:\\Python312\\python.exe",
+                ),
                 window,
                 cx,
             );
@@ -583,7 +926,8 @@ impl SettingsAppView {
                             .child(i18n::tr_zh_str(
                                 "注入变量：input（当前输入文本）、ctx.workflowId / ctx.inputSource；直接 return 返回转换结果。",
                             )),
-                    ),
+                    )
+                    .child(self.render_script_inline_test_panel("lua", &test_sample_inp, pal, cx)),
             );
         }
 
@@ -726,9 +1070,21 @@ impl SettingsAppView {
                                     }))
                             })),
                     )
-                    .when(cur_interp == "custom", |box_c| {
-                        box_c.child(div().w_full().min_w_0().child(Input::new(&interp_inp).cleanable(true)))
-                    })
+                    // 自定义解释器路径（始终可见且可选；留空自动回退系统 PATH 探测）
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::tr_zh("自定义解释器路径")),
+                            )
+                            .child(div().w_full().min_w_0().child(Input::new(&interp_inp).cleanable(true))),
+                    )
                     .child(
                         div()
                             .w_full()
@@ -755,7 +1111,8 @@ impl SettingsAppView {
                             .child(i18n::tr_zh_str(
                                 "静默无黑框通过 UTF-8 stdin 传入文本并读取 stdout；同时注入 TOOLS3000_INPUT_FILE / TOOLS3000_OUTPUT_FILE 供 AutoHotkey 等脚本读写。",
                             )),
-                    ),
+                    )
+                    .child(self.render_script_inline_test_panel("ext", &test_sample_inp, pal, cx)),
             );
         }
 

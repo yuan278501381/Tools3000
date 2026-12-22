@@ -2799,30 +2799,7 @@ void initializeSubsystems(HWND hwnd) {
         return {{"success", ok}, {"error", err}, {"hotkey", ok ? normalized : wf.hotkey}};
     });
     tools3000::core::MessageBridge::instance().registerAsyncHostHandler("workflow.dryRun", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::string id = trimAsciiWhitespace(jsonStringOr(params, "id"));
-        const std::string sampleText = jsonStringOr(params, "sampleText");
-        tools3000::core::WorkflowDefinition wf;
-        if (!tools3000::core::ActionPipelineEngine::instance().findWorkflowById(id, wf)) {
-            return {
-                {"success", false},
-                {"id", id},
-                {"input", sampleText},
-                {"output", ""},
-                {"outputAction", ""},
-                {"providerUsed", ""},
-                {"error", "workflow_not_found"},
-            };
-        }
-        const auto res = tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, sampleText);
-        return {
-            {"success", res.success},
-            {"id", wf.id},
-            {"input", sampleText},
-            {"output", res.output},
-            {"outputAction", wf.outputAction},
-            {"providerUsed", res.providerUsed},
-            {"error", res.error},
-        };
+        return tools3000::core::ActionPipelineEngine::instance().dryRunFromJson(params);
     });
     tools3000::core::MessageBridge::instance().registerHostHandler("workflow.execute", [](const nlohmann::json& params) -> nlohmann::json {
         const std::string id = jsonStringOr(params, "id");
@@ -5655,6 +5632,7 @@ bool openTodoWindowForView(const std::string& view, const std::string& taskId, s
                 payload["taskId"] = taskId;
             }
             (void)gpui.sendCommand("todo", "show", payload);
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_td");
             return true;
         }
     }
@@ -5717,6 +5695,7 @@ void showSearchWindowForActiveEngine(const std::string& initialQuery, bool allow
             "search",
             allowToggleMinimize ? "toggle" : "show",
             {{"initialQuery", initialQuery}});
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_sch");
     }
 }
 

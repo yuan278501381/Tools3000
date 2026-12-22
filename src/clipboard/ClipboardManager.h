@@ -154,6 +154,10 @@ public:
         size_t maxMissingExtractPerCall = 0) const;
     nlohmann::json getItem(uint64_t id) const;
     int togglePin(uint64_t id);
+    /// 多条置顶自定义排序接口（实现于 ClipboardPinOrderBridge.cpp）：
+    /// action: -1=上移一位, +1=下移一位, -2=移至最顶, +2=移至置顶区底部
+    bool movePinnedItem(uint64_t id, int action, const std::vector<uint64_t>& visiblePinnedIds = {});
+    bool reorderPinnedItem(uint64_t dragId, uint64_t targetId, bool insertAfter);
     bool deleteItem(uint64_t id);
     uint32_t deleteItems(const std::vector<uint64_t>& ids, bool skipPinned = false);
     bool updateItemText(uint64_t id, const std::string& newTextUtf8);

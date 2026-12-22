@@ -1599,8 +1599,8 @@ impl SettingsAppView {
                                 } else {
                                     solid_win_bg
                                 })
-                                .when(is_hovered, |d| d.border_2().border_color(pal.accent))
-                                .when(!is_hovered, |d| d.border_1().border_color(pal.border_strong))
+                                .border_1()
+                                .border_color(if is_hovered { pal.accent } else { pal.border_strong })
                                 .when(is_dimmed, |d| d.opacity(0.26))
                                 .shadow(pill_shadows(pal.dark))
                                 .on_hover(cx.listener(move |this, entered, _, cx| {
@@ -1622,7 +1622,7 @@ impl SettingsAppView {
                                 .child(
                                     div()
                                         .w_full()
-                                        .h(px(if is_hovered { 4.5 } else { 3.5 }))
+                                        .h(px(4.0))
                                         .flex_shrink_0()
                                         .bg(if is_hovered {
                                             pal.accent
@@ -1642,7 +1642,7 @@ impl SettingsAppView {
                                         .child(render_ws_app_icon(
                                             app,
                                             is_folder,
-                                            if is_hovered { 20.0 } else { 17.0 },
+                                            18.0,
                                             if is_hovered {
                                                 pal.accent_text
                                             } else {
@@ -1753,14 +1753,13 @@ impl SettingsAppView {
                                         } else {
                                             pal.surface_elevated
                                         })
-                                        .when(is_active, |d| {
-                                            d.border_2()
-                                                .border_color(pal.accent)
-                                                .shadow(pill_shadows(pal.dark))
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            pal.accent
+                                        } else {
+                                            pal.border_hairline
                                         })
-                                        .when(!is_active, |d| {
-                                            d.border_1().border_color(pal.border_hairline)
-                                        })
+                                        .when(is_active, |d| d.shadow(pill_shadows(pal.dark)))
                                         .tooltip(move |w, cx| {
                                             Tooltip::new(i18n::tr_zh_fmt(
                                                 "已最小化至任务栏 · {{name}}",
@@ -1846,27 +1845,28 @@ impl SettingsAppView {
             h_dir()
                 .w_full()
                 .min_w_0()
-                .min_h(px(28.0))
-                .py(px(3.0))
+                .h(px(30.0))
                 .px(px(10.0))
                 .rounded(px(7.0))
                 .bg(pal.accent_soft)
                 .border_1()
                 .border_color(pal.accent)
                 .gap(px(7.0))
-                .flex_wrap()
                 .items_center()
                 .justify_center()
-                .child(micro_tag(
-                    if is_min {
-                        i18n::tr_zh_str("底部任务栏 · 已最小化")
-                    } else {
-                        i18n::tr_zh_fmt_str("屏幕 {{index}} · 打开状态", &[("index", &s_num.to_string())])
-                    },
-                    true,
-                    pal,
-                ))
-                .child(render_ws_app_icon(app, is_folder, 14.0, pal.accent_text))
+                .overflow_hidden()
+                .child(
+                    div().flex_shrink_0().child(micro_tag(
+                        if is_min {
+                            i18n::tr_zh_str("底部任务栏 · 已最小化")
+                        } else {
+                            i18n::tr_zh_fmt_str("屏幕 {{index}} · 打开状态", &[("index", &s_num.to_string())])
+                        },
+                        true,
+                        pal,
+                    )),
+                )
+                .child(div().flex_shrink_0().child(render_ws_app_icon(app, is_folder, 14.0, pal.accent_text)))
                 .child(
                     div()
                         .min_w_0()
@@ -1879,6 +1879,7 @@ impl SettingsAppView {
                 .child(
                     div()
                         .min_w_0()
+                        .truncate()
                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
@@ -1889,8 +1890,7 @@ impl SettingsAppView {
             h_dir()
                 .w_full()
                 .min_w_0()
-                .min_h(px(28.0))
-                .py(px(4.0))
+                .h(px(30.0))
                 .px(px(10.0))
                 .rounded(px(7.0))
                 .bg(pal.surface_elevated)
@@ -1898,10 +1898,12 @@ impl SettingsAppView {
                 .border_color(pal.border_hairline)
                 .items_center()
                 .justify_center()
+                .overflow_hidden()
                 .child(
                     div()
                         .w_full()
                         .min_w_0()
+                        .truncate()
                         .text_center()
                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)

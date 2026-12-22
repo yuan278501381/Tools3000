@@ -26,7 +26,8 @@ use std::path::{Path, PathBuf};
 const MAGIC: &[u8; 8] = b"T3KCLIP1";
 const FORMAT_VERSION_V1: u32 = 1;
 const FORMAT_VERSION_V2: u32 = 2;
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION_V3: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_STRING_FIELD_BYTES: usize = 2 * 1024 * 1024;
 
@@ -146,6 +147,7 @@ pub fn save_snapshot_with_sync(
         write_str_field(&mut payload, &e.rtf_rel_path);
         write_str_field(&mut payload, &e.note);
         payload.extend_from_slice(&e.deleted_at_ms.to_le_bytes());
+        payload.extend_from_slice(&e.pin_order.to_le_bytes());
     }
 
     let checksum = fnv1a_64(&payload);
@@ -232,7 +234,11 @@ fn load_snapshot_file(path: &Path) -> Option<LoadedSnapshot> {
     }
     let mut pos = 8usize;
     let ver = read_u32(body, &mut pos)?;
-    if ver != FORMAT_VERSION_V1 && ver != FORMAT_VERSION_V2 && ver != FORMAT_VERSION {
+    if ver != FORMAT_VERSION_V1
+        && ver != FORMAT_VERSION_V2
+        && ver != FORMAT_VERSION_V3
+        && ver != FORMAT_VERSION
+    {
         return None;
     }
 
@@ -286,8 +292,13 @@ fn load_snapshot_file(path: &Path) -> Option<LoadedSnapshot> {
         } else {
             String::new()
         };
-        let deleted_at_ms = if ver >= FORMAT_VERSION {
+        let deleted_at_ms = if ver >= FORMAT_VERSION_V3 {
             (read_u64(body, &mut pos)? as i64).max(0)
+        } else {
+            0
+        };
+        let pin_order = if ver >= FORMAT_VERSION {
+            read_u64(body, &mut pos)? as i64
         } else {
             0
         };
@@ -310,6 +321,7 @@ fn load_snapshot_file(path: &Path) -> Option<LoadedSnapshot> {
             created_ms,
             updated_ms,
             pinned,
+            pin_order,
             copy_count,
             group_id,
             html_rel_path,

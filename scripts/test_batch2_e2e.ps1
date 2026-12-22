@@ -91,6 +91,12 @@ public static class Batch2E2E {
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+    [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hWnd, StringBuilder sb, int maxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder sb, int maxCount);
@@ -152,6 +158,47 @@ public static class Batch2E2E {
         SendMouseAbs(x, y, MOUSEEVENTF_LEFTDOWN);
         Thread.Sleep(30);
         SendMouseAbs(x, y, MOUSEEVENTF_LEFTUP);
+    }
+
+    public static bool ForceTopmostAndActivate(IntPtr hwnd, int safeClickRelX, int safeClickRelY) {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        const uint SWP_NOSIZE = 0x0001u;
+        const uint SWP_NOMOVE = 0x0002u;
+        const uint SWP_SHOWWINDOW = 0x0040u;
+        // 置于所有 HWND_TOPMOST 窗口之顶（防止宿主桌面已有置顶贴图/窗口遮挡测试窗）
+        SetWindowPos(hwnd, (IntPtr)(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        uint curTid = GetCurrentThreadId();
+        IntPtr fg = GetForegroundWindow();
+        uint dummyPid;
+        uint fgTid = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, out dummyPid) : 0u;
+        uint tgtTid = GetWindowThreadProcessId(hwnd, out dummyPid);
+        bool attFg = (fgTid != 0 && fgTid != curTid) && AttachThreadInput(curTid, fgTid, true);
+        bool attTgt = (tgtTid != 0 && tgtTid != curTid && tgtTid != fgTid) && AttachThreadInput(curTid, tgtTid, true);
+        try {
+            SwitchToThisWindow(hwnd, true);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        } finally {
+            if (attTgt) AttachThreadInput(curTid, tgtTid, false);
+            if (attFg) AttachThreadInput(curTid, fgTid, false);
+        }
+        Thread.Sleep(60);
+        if (GetForegroundWindow() != hwnd && safeClickRelX > 0 && safeClickRelY > 0) {
+            RECT rc;
+            if (GetWindowRect(hwnd, out rc)) {
+                ClickScreen(rc.Left + safeClickRelX, rc.Top + safeClickRelY);
+                Thread.Sleep(80);
+            }
+        }
+        return GetForegroundWindow() == hwnd;
+    }
+
+    public static void DemoteTopmost(IntPtr hwnd) {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+        const uint SWP_NOSIZE = 0x0001u;
+        const uint SWP_NOMOVE = 0x0002u;
+        const uint SWP_NOACTIVATE = 0x0010u;
+        SetWindowPos(hwnd, (IntPtr)(-2), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     public static void DoubleClickScreen(int x, int y) {
@@ -343,6 +390,9 @@ public static class Batch2E2E {
     }
 }
 "@
+
+# 必须启用 Per-Monitor V2 DPI 感知（与 Tools3000 / GPUI 宿主和 test_batch1_e2e.ps1 保持物理像素坐标 100% 一致，防止 150%+ 高分屏下双重缩放偏移）
+try { [void][Batch2E2E]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
 
 function Get-LogTextSafe([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return "" }
@@ -864,9 +914,14 @@ try {
         Start-Sleep -Milliseconds 60
     }
     if ($rustyHwnd -eq [IntPtr]::Zero) { throw "[1/5] 模拟 rustyfiles.exe 窗口未能出现。" }
-    [void][Batch2E2E]::SetForegroundWindow($rustyHwnd)
-    [void][Batch2E2E]::BringWindowToTop($rustyHwnd)
-    Start-Sleep -Milliseconds 350
+    if (-not [Batch2E2E]::ForceTopmostAndActivate($rustyHwnd, 80, 80)) {
+        Start-Sleep -Milliseconds 150
+        [void][Batch2E2E]::ForceTopmostAndActivate($rustyHwnd, 120, 120)
+    }
+    Start-Sleep -Milliseconds 250
+    if ([Batch2E2E]::GetForegroundWindow() -ne $rustyHwnd) {
+        throw "[1/5] 无法将模拟 rustyfiles.exe 窗口激活到前台 (fg=$([Batch2E2E]::GetForegroundWindow()), rusty=$rustyHwnd)！"
+    }
 
     Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Toggle Search"
 
@@ -885,6 +940,9 @@ try {
         Start-Sleep -Milliseconds 120
     }
     if ($searchHwnd -eq [IntPtr]::Zero) { throw "[1/5] 在 rustyfiles.exe 前台触发搜索热键后，隔离 GPUI 搜索窗未出现！" }
+    # Toggle Search 已完成同步目录探测并把 folderScope 传给搜索窗；立刻降级并隐藏模拟 rustyfiles.exe，避免其 TopMost 遮挡搜索框点击！
+    [Batch2E2E]::DemoteTopmost($rustyHwnd)
+    [void][Batch2E2E]::ShowWindow($rustyHwnd, 0)
 
     # 等待隔离搜索服务索引探针文件入库
     $pipeShortName = "Tools3000SearchPipe-$PipeToken"
@@ -922,10 +980,15 @@ try {
     $srchDpi = [Batch2E2E]::GetDpiForWindow($searchHwnd)
     if ($srchDpi -lt 96) { $srchDpi = 96 }
     $dpiScale = [double]$srchDpi / 96.0
-    [void][Batch2E2E]::SetForegroundWindow($searchHwnd)
-    [void][Batch2E2E]::BringWindowToTop($searchHwnd)
-    Start-Sleep -Milliseconds 150
-    [Batch2E2E]::ClickScreen($srchRc.Left + [int]([Math]::Round(240.0 * $dpiScale)), $srchRc.Top + [int]([Math]::Round(68.0 * $dpiScale)))
+    $logicalW = [double]$srchW / $dpiScale
+    # 避开左侧文件夹作用域胶囊（宽约 47..268px，含清除按钮 x）与右侧操作按钮，精准点中输入框中央
+    $inputLogicalX = [Math]::Min([Math]::Max(360.0, $logicalW * 0.48), [Math]::Max(360.0, $logicalW - 220.0))
+    $inputRelX = [int]([Math]::Round($inputLogicalX * $dpiScale))
+    $inputRelY = [int]([Math]::Round(68.0 * $dpiScale))
+    # 临时置顶搜索窗，防止宿主桌面已有的置顶贴图/窗口遮挡输入点击与结果双击
+    [void][Batch2E2E]::ForceTopmostAndActivate($searchHwnd, $inputRelX, $inputRelY)
+    Start-Sleep -Milliseconds 120
+    [Batch2E2E]::ClickScreen($srchRc.Left + $inputRelX, $srchRc.Top + $inputRelY)
     Start-Sleep -Milliseconds 120
     [Batch2E2E]::SendUnicodeText($ProbePrefix)
     Start-Sleep -Milliseconds 950
@@ -965,7 +1028,8 @@ try {
     }
     try { $revealedExplorer.Quit() } catch {}
     # 按 Esc 隐藏搜索窗，并关闭模拟 rustyfiles.exe
-    [void][Batch2E2E]::SetForegroundWindow($searchHwnd)
+    [void][Batch2E2E]::ForceTopmostAndActivate($searchHwnd, 0, 0)
+    [Batch2E2E]::DemoteTopmost($searchHwnd)
     [Batch2E2E]::KeyTap(0x1B)
     Start-Sleep -Milliseconds 180
     try { if ($rustyProc -and -not $rustyProc.HasExited) { $rustyProc.Kill() } } catch {}
@@ -1071,8 +1135,7 @@ public static class TargetWndHost {
     $canvasCy = $tRc.Top + 360
 
     function Focus-TargetEdit {
-        [void][Batch2E2E]::SetForegroundWindow($targetHwnd)
-        [void][Batch2E2E]::BringWindowToTop($targetHwnd)
+        [void][Batch2E2E]::ForceTopmostAndActivate($targetHwnd, 0, 0)
         Start-Sleep -Milliseconds 80
         [Batch2E2E]::ClickScreen($editClickX, $editClickY)
         Start-Sleep -Milliseconds 80
@@ -1237,8 +1300,7 @@ public static class TargetWndHost {
     }
     if ($settingsHwnd -eq [IntPtr]::Zero) { throw "[5/5] 发送 WM_TOOLS3000_SHOW_SETTINGS 后隔离 GPUI 设置窗未弹出！" }
 
-    [void][Batch2E2E]::SetForegroundWindow($settingsHwnd)
-    [void][Batch2E2E]::BringWindowToTop($settingsHwnd)
+    [void][Batch2E2E]::ForceTopmostAndActivate($settingsHwnd, 0, 0)
     Start-Sleep -Milliseconds 700
 
     $setRc = New-Object Batch2E2E+RECT
@@ -1302,6 +1364,7 @@ public static class TargetWndHost {
     if ($diffBoxQueryVsAfterNav -lt 0.008) {
         throw "[5/5] 全局搜索态下点击左侧菜单后，左上搜索框未自动清空！(diffBoxQueryVsAfterNav=$diffBoxQueryVsAfterNav)"
     }
+    [Batch2E2E]::DemoteTopmost($settingsHwnd)
     Write-Host "[OK] [5/5] 设置页全局搜索态点击左侧导航自动清空搜索框并即时切换右侧视图实机闭环通过！" -ForegroundColor Green
 
     Write-Host "`n===============================================================================" -ForegroundColor Green
@@ -1310,6 +1373,23 @@ public static class TargetWndHost {
     exit 0
 }
 catch {
+    Write-Host "`n=== tools3000.log key lines (ActiveFolder/Rusty/folderScope/search.openFolder) ===" -ForegroundColor Yellow
+    try {
+        (Get-LogTextSafe $HarnessLogFile) -split "`r?`n" | Where-Object {
+            ($_ -match 'Rusty|folderScope|ActiveFolder|目录|作用域|openFolder|reveal|Toggle Search|showSearch|applyScope|search\.openFile') -and ($_ -notmatch 'search\.openViewport')
+        } | Select-Object -Last 60 | ForEach-Object {
+            Write-Host "  $_" -ForegroundColor DarkCyan
+        }
+    } catch {}
+    Write-Host "`n=== shellApp.Windows() current paths ===" -ForegroundColor Yellow
+    try {
+        foreach ($w in $shellApp.Windows()) {
+            try {
+                $isBefore = $openedExplorerWindowsBefore -contains $w.HWND
+                Write-Host ("  hwnd={0} before={1} path={2}" -f $w.HWND, $isBefore, $w.Document.Folder.Self.Path) -ForegroundColor DarkCyan
+            } catch {}
+        }
+    } catch {}
     Write-Host "`n=== tools3000.log tail (last 40 lines) ===" -ForegroundColor Yellow
     try {
         (Get-LogTextSafe $HarnessLogFile) -split "`r?`n" | Select-Object -Last 40 | ForEach-Object {

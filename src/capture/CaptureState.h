@@ -8,6 +8,8 @@
 #include "capture/BeautyShell.h"
 #include "capture/CaptureToolbarCustomizer.h"
 #include "capture/ScreenRecorder.h"
+#include "capture/WindowElementDetector.h"
+#include "capture/CaptureFirstRunGuide.h"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -751,7 +753,11 @@ public:
     std::vector<RECT> detectedWindowHierarchy;
     std::vector<std::wstring> detectedWindowHierarchyDescriptions;
     std::vector<float> detectedWindowHierarchyRadii;
+    std::vector<DetectedElementCandidate> detectedWindowCandidates;
     int detectedWindowHierarchyIndex = 0;
+    bool detectedWindowHierarchyUserLocked = false;
+    POINT detectedWindowHierarchyLockAnchorScreenPt{INT_MIN, INT_MIN};
+    CaptureFirstRunGuideState firstRunGuide{};
     POINT lastMousePos{};
 
     // 智能选区物理阻尼弹簧微动效 (Spring Damping Lerp) 与微晶提示
@@ -1139,6 +1145,44 @@ public:
 
     bool historyMode = false;
     int historyIndex = 0;
+
+    struct HistoryRecallState {
+        cv::Mat savedFrozenScreen;
+        OverlayState savedOverlayState = OverlayState::Selecting;
+        POINT savedDragStart{0, 0};
+        POINT savedDragEnd{0, 0};
+        std::string savedSourceApp;
+        std::string savedSourceWindowTitle;
+        RECT imageBounds{0, 0, 0, 0};
+        cv::Mat originalImage;
+        bool isDownscaled = false;
+        int totalCount = 0;
+
+        D2D1_RECT_F panelRect{};
+        D2D1_RECT_F prevBtnRect{};
+        D2D1_RECT_F nextBtnRect{};
+        D2D1_RECT_F exitBtnRect{};
+        int hoveredBtn = -1; // -1=无, 0=上一张, 1=下一张, 2=返回实时截屏
+
+        void reset() noexcept {
+            savedFrozenScreen.release();
+            savedOverlayState = OverlayState::Selecting;
+            savedDragStart = {0, 0};
+            savedDragEnd = {0, 0};
+            savedSourceApp.clear();
+            savedSourceWindowTitle.clear();
+            imageBounds = {0, 0, 0, 0};
+            originalImage.release();
+            isDownscaled = false;
+            totalCount = 0;
+            panelRect = {};
+            prevBtnRect = {};
+            nextBtnRect = {};
+            exitBtnRect = {};
+            hoveredBtn = -1;
+        }
+    };
+    HistoryRecallState historyRecall{};
 
     // ── 长截图全功能画布视口与 Smartisan 无损裁切控制器 (SSOT Long-Image Studio) ──
     enum class LongCanvasDragMode {

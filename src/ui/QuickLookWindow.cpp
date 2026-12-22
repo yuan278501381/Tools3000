@@ -1,5 +1,6 @@
 #include "ui/QuickLookWindow.h"
 #include "core/i18n/UiI18n.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
@@ -1585,6 +1586,7 @@ void QuickLookWindow::show(const std::wstring& filePath, HINSTANCE /*hInstance*/
         if (host.sendCommand("quicklook", "show", {
                 {"path", tools3000::core::WinUtils::wstringToUtf8(normalizedPath)}
             })) {
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_ql");
             return;
         }
     }
@@ -1609,9 +1611,11 @@ void QuickLookWindow::previewFile(const std::wstring& filePath) {
 
     auto& host = NativeUiHostClient::gpuiInstance();
     if (host.ensureConnected(4000)) {
-        (void)host.sendCommand("quicklook", "preview", {
+        if (host.sendCommand("quicklook", "preview", {
             {"path", tools3000::core::WinUtils::wstringToUtf8(normalizedPath)}
-        });
+        })) {
+            tools3000::core::StatsManager::instance().recordFeatureUsage("use_ql");
+        }
     } else {
         m_gpuiVisible.store(false, std::memory_order_release);
     }

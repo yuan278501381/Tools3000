@@ -52,6 +52,7 @@ extern "C" {
 #include "capture/PinAlphaUtils.h"
 #include "capture/PinZoomStage.h"
 #include "capture/CaptureHistory.h"
+#include "capture/CaptureHistoryRecallHelper.h"
 #include "capture/StudioExportWorker.h"
 #include "capture/RecordEncodeWorker.h"
 #include "capture/StudioPreviewWindow.h"
@@ -474,4 +475,301 @@ TEST(CaptureAndOcrPluginBridgeTest, PinBorderStyleNoneAndOcrPlacementModeIpcRoun
 
     EXPECT_FALSE(invokeRpc(9915, "ocr.updateSettings", {{"resultWindowPlacementMode", "floating_invalid"}}).value("success", true));
     EXPECT_EQ(invokeRpc(9916, "ocr.getSettings", nlohmann::json::object()).value("resultWindowPlacementMode", ""), "near_anchor");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #437: 截图历史回溯（, / . / /）活画布可编辑架构回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(CaptureHistoryRecallTest, Issue437LiveEditableCanvasMountCropFullResAndRestore) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::capture_history_recall;
+
+    auto& history = CaptureHistory::instance();
+    const bool prevPersist = history.isPersistEnabled();
+    history.setPersistEnabled(false);
+
+    // 注入两条差异显著的历史截图：旧图=超屏长图 1200x3600 (绿)，新图=常规 320x200 (蓝)
+    cv::Mat tallImg(3600, 1200, CV_8UC3, cv::Scalar(40, 210, 60));
+    cv::Mat normalImg(200, 320, CV_8UC3, cv::Scalar(220, 80, 30));
+    history.push(tallImg, CaptureRegion{0, 0, 1200, 3600}, "", nullptr, "TallApp.exe", "TallDoc");
+    const auto tallMeta = history.getMetadata(0);
+    ASSERT_TRUE(tallMeta.has_value());
+    const uint64_t tallId = tallMeta->id;
+
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    history.push(normalImg, CaptureRegion{vx + 120, vy + 140, 320, 200}, "", nullptr, "Code.exe", "NormalDoc");
+    const auto normMeta = history.getMetadata(0);
+    ASSERT_TRUE(normMeta.has_value());
+    const uint64_t normId = normMeta->id;
+
+    struct ScopeGuard {
+        CaptureHistory& h;
+        uint64_t id1;
+        uint64_t id2;
+        bool persist;
+        ~ScopeGuard() {
+            h.removeById(id1);
+            h.removeById(id2);
+            h.setPersistEnabled(persist);
+        }
+    } cleanup{history, normId, tallId, prevPersist};
+
+    CaptureState state{};
+    state.mode = OverlayMode::Screenshot;
+    state.state = OverlayState::Selecting;
+    state.dpiScale = 1.0f;
+    state.currentCursor = {200, 200};
+    // 原始冻结桌面底色为暗红 (30, 30, 180, 255)
+    state.frozenScreen = cv::Mat(1080, 1920, CV_8UC4, cv::Scalar(30, 30, 180, 255));
+    const cv::Mat origSnapshot = state.frozenScreen.clone();
+
+    // 1. 载入最新历史（index=0）为活画布：原位 1:1 复现且进入 OverlayState::Selected
+    ASSERT_TRUE(mountHistoryEntryAsLiveCanvas(state, nullptr, 0));
+    EXPECT_TRUE(state.historyMode);
+    EXPECT_EQ(state.historyIndex, 0);
+    EXPECT_EQ(state.state.load(), OverlayState::Selected);
+    EXPECT_FALSE(state.historyRecall.isDownscaled);
+    EXPECT_EQ(state.dragStart.x, 120);
+    EXPECT_EQ(state.dragStart.y, 140);
+    EXPECT_EQ(state.dragEnd.x, 440);
+    EXPECT_EQ(state.dragEnd.y, 340);
+    EXPECT_EQ(state.sourceApp, "Code.exe");
+    EXPECT_TRUE(state.markupBaseReady);
+    // 选区内像素应已替换为蓝色历史图，选区外仍保持原始冻结桌面底色
+    const cv::Vec4b insidePx = state.frozenScreen.at<cv::Vec4b>(200, 200);
+    EXPECT_EQ(insidePx[0], 220);
+    EXPECT_EQ(insidePx[1], 80);
+    EXPECT_EQ(insidePx[2], 30);
+    const cv::Vec4b outsidePx = state.frozenScreen.at<cv::Vec4b>(10, 10);
+    EXPECT_EQ(outsidePx[2], 180);
+
+    // 2. 8 向控点二次裁剪严格夹取在历史图物理边界内，绝不越界露底桌面
+    const RECT fullBounds = state.historyRecall.imageBounds;
+    const RECT outwardAttempt = clampSelectionAdjustToHistoryBounds(state, fullBounds, HitArea::LT, -200, -200);
+    EXPECT_EQ(outwardAttempt.left, fullBounds.left);
+    EXPECT_EQ(outwardAttempt.top, fullBounds.top);
+    const RECT inwardCrop = clampSelectionAdjustToHistoryBounds(state, fullBounds, HitArea::LT, 40, 30);
+    EXPECT_EQ(inwardCrop.left, fullBounds.left + 40);
+    EXPECT_EQ(inwardCrop.top, fullBounds.top + 30);
+    EXPECT_EQ(inwardCrop.right, fullBounds.right);
+    EXPECT_EQ(inwardCrop.bottom, fullBounds.bottom);
+
+    // 3. 切换到超屏长图（index=1）：等比缩放预览、无上一张残影、未编辑确认自动无损直出 1200x3600 全分辨率原图
+    ASSERT_TRUE(mountHistoryEntryAsLiveCanvas(state, nullptr, 1));
+    EXPECT_EQ(state.historyIndex, 1);
+    EXPECT_TRUE(state.historyRecall.isDownscaled);
+    EXPECT_EQ(state.historyRecall.originalImage.cols, 1200);
+    EXPECT_EQ(state.historyRecall.originalImage.rows, 3600);
+    const int dispW = state.dragEnd.x - state.dragStart.x;
+    const int dispH = state.dragEnd.y - state.dragStart.y;
+    EXPECT_GT(dispW, 0);
+    EXPECT_LT(dispH, 1080);
+    EXPECT_NEAR(static_cast<double>(dispW) / static_cast<double>(dispH), 1200.0 / 3600.0, 0.03);
+
+    cv::Mat delivered(dispH, dispW, CV_8UC4, cv::Scalar(0, 0, 0, 255));
+    const cv::Rect fullDispRect(state.dragStart.x, state.dragStart.y, dispW, dispH);
+    resolveFullResIfUnedited(state, fullDispRect, delivered);
+    EXPECT_EQ(delivered.cols, 1200);
+    EXPECT_EQ(delivered.rows, 3600);
+
+    // 一旦发生内缩裁剪，交付裁剪后的局部图而不覆盖为整张原图
+    cv::Mat croppedDelivered(dispH - 40, dispW - 20, CV_8UC4, cv::Scalar(1, 2, 3, 255));
+    resolveFullResIfUnedited(state, cv::Rect(state.dragStart.x + 10, state.dragStart.y + 20, dispW - 20, dispH - 40), croppedDelivered);
+    EXPECT_EQ(croppedDelivered.cols, dispW - 20);
+    EXPECT_EQ(croppedDelivered.rows, dispH - 40);
+
+    // 4. 退出历史回溯：零重捕瞬间还原原始冻结桌面并清零大图缓存
+    ASSERT_TRUE(restoreLiveScreenFromHistoryRecall(state));
+    EXPECT_FALSE(state.historyMode);
+    EXPECT_EQ(state.state.load(), OverlayState::Selecting);
+    EXPECT_TRUE(state.historyRecall.originalImage.empty());
+    EXPECT_EQ(cv::norm(state.frozenScreen, origSnapshot, cv::NORM_INF), 0);
+}
+
+TEST(CaptureHistoryRecallTest, Issue437ShortcutsAllowFullEditingAndHierarchicalEscape) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::capture_history_recall;
+
+    CaptureKeyContext ctx{};
+    ctx.mode = OverlayMode::Screenshot;
+    ctx.overlayState = OverlayState::Selected;
+    ctx.historyMode = true;
+    const auto defaults = CaptureActionShortcuts::defaults();
+
+    // 历史活画布模式下，确认/复制/另存/贴图/OCR/翻译/标注快捷键 100% 放行，绝不再被 ConsumeInHistoryMode 吞掉
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, VK_RETURN, false, false, false, defaults).action,
+              CaptureShortcutAction::ConfirmOrCommitUi);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'C', true, false, false, defaults).action,
+              CaptureShortcutAction::CopySelectionAndFinish);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'S', true, false, false, defaults).action,
+              CaptureShortcutAction::SaveSelectionAs);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'T', true, false, false, defaults).action,
+              CaptureShortcutAction::PinSelection);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'O', true, false, false, defaults).action,
+              CaptureShortcutAction::ExtractTextFromSelection);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'T', true, true, false, defaults).action,
+              CaptureShortcutAction::TranslateSelection);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, 'R', false, false, false, defaults).action,
+              CaptureShortcutAction::ToggleMarkupTool);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, VK_OEM_COMMA, false, false, false, defaults).action,
+              CaptureShortcutAction::StepHistoryPrev);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, VK_OEM_PERIOD, false, false, false, defaults).action,
+              CaptureShortcutAction::StepHistoryNext);
+    EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(ctx, VK_OEM_2, false, false, false, defaults).action,
+              CaptureShortcutAction::ToggleHistoryMode);
+
+    // Esc 分级退出顺序：弹窗 > 文本编辑 > 已落笔标注工具 > 退出历史回溯到实时画面 > 取消截图
+    CaptureEscapeContext esc{};
+    esc.mode = OverlayMode::Screenshot;
+    esc.overlayState = OverlayState::Selected;
+    esc.historyMode = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ExitHistoryMode);
+
+    // 尚未落笔的空工具态不拖泥带水，直接退出历史回溯
+    esc.isMarkupToolActive = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ExitHistoryMode);
+
+    // 一旦已落笔标注，优先退回选区浏览态保住创作成果
+    esc.hasAnyMarkup = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ExitMarkupEditing);
+
+    esc.editingText = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ExitTextEdit);
+
+    esc.hasOpenPopup = true;
+    EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(esc), CaptureEscapeStep::ClosePopups);
+
+    // 顶部交互式历史回溯条命中测试
+    CaptureState st{};
+    st.historyMode = true;
+    st.historyRecall.panelRect = D2D1::RectF(100, 10, 420, 48);
+    st.historyRecall.prevBtnRect = D2D1::RectF(110, 16, 136, 42);
+    st.historyRecall.nextBtnRect = D2D1::RectF(260, 16, 286, 42);
+    st.historyRecall.exitBtnRect = D2D1::RectF(300, 16, 410, 42);
+    EXPECT_TRUE(isPointInHistoryRecallBar(st, POINT{200, 25}));
+    EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{120, 25}), 0);
+    EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{270, 25}), 1);
+    EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{350, 25}), 2);
+    EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{200, 25}), -1);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 全屏半透明企业水印 + 固定边栏 + 大步长横/纵/全向长截图鲁棒性回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+/// 在视口帧上叠加固定屏幕坐标的斜向半透明企业防泄密水印（1:1 复现真实办公桌面水印）
+void applyFixedScreenEnterpriseWatermark(cv::Mat& viewport) {
+    cv::Mat overlay = viewport.clone();
+    for (int y = -viewport.rows; y < viewport.rows * 2; y += 130) {
+        for (int x = -200; x < viewport.cols + 200; x += 280) {
+            cv::putText(overlay, "yuan2 - LAPTOP-YXXX - 2026-12-22",
+                        cv::Point(x, y + (x / 5)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.58, cv::Scalar(170, 174, 180), 1, cv::LINE_AA);
+        }
+    }
+    cv::addWeighted(overlay, 0.28, viewport, 0.72, 0.0, viewport);
+}
+} // namespace
+
+TEST(ScrollWatermarkResilienceTest, HorizontalAndOmniPanCaptureUnderFullScreenEnterpriseWatermark) {
+    using namespace tools3000::capture;
+
+    // 构造 2800x1600 稀疏白底多列表格世界文档（高度模拟真实 Excel / Web 宽表）
+    const int worldW = 2800;
+    const int worldH = 1600;
+    const int viewW = 900;
+    const int viewH = 540;
+    const int frozenLeftW = 88;
+    cv::Mat world(worldH, worldW, CV_8UC3, cv::Scalar(252, 253, 255));
+    for (int r = 0; r < worldH; r += 34) {
+        cv::line(world, {0, r}, {worldW, r}, cv::Scalar(235, 238, 242), 1);
+    }
+    for (int c = 0; c < worldW; c += 150) {
+        cv::line(world, {c, 0}, {c, worldH}, cv::Scalar(235, 238, 242), 1);
+    }
+    for (int r = 24; r < worldH - 12; r += 34) {
+        for (int c = 14; c < worldW - 120; c += 150) {
+            const std::string txt = "R" + std::to_string(r / 34) + "C" + std::to_string(c / 150) +
+                                    "#" + std::to_string(((r * 13 + c * 7) % 97));
+            cv::putText(world, txt, {c, r}, cv::FONT_HERSHEY_SIMPLEX, 0.48,
+                        cv::Scalar(36, 42, 52), 1, cv::LINE_AA);
+        }
+    }
+
+    auto renderView = [&](int wx, int wy, bool withFrozenLeft) {
+        cv::Mat vp = world(cv::Rect(wx, wy, viewW, viewH)).clone();
+        if (withFrozenLeft) {
+            cv::rectangle(vp, cv::Rect(0, 0, frozenLeftW, viewH), cv::Scalar(240, 242, 246), cv::FILLED);
+            cv::line(vp, {frozenLeftW - 1, 0}, {frozenLeftW - 1, viewH}, cv::Scalar(195, 200, 210), 2);
+            for (int r = 24; r < viewH - 12; r += 34) {
+                cv::putText(vp, std::to_string(1 + (wy + r) / 34), {18, r},
+                            cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(70, 76, 86), 1, cv::LINE_AA);
+            }
+        }
+        applyFixedScreenEnterpriseWatermark(vp);
+        return vp;
+    };
+
+    // 1. 横向模式：满屏企业水印 + 固定左侧行号列 + 大步长单次横滑 (240px / 520px / 620px > 68% 屏宽)
+    {
+        ScrollPanCanvas hCanvas;
+        constexpr size_t kBudget = 128u * 1024u * 1024u;
+        ASSERT_EQ(hCanvas.add(renderView(0, 0, true), true, kBudget), ScrollPanCanvas::Result::Updated);
+        ASSERT_EQ(hCanvas.add(renderView(240, 0, true), true, kBudget), ScrollPanCanvas::Result::Updated);
+        EXPECT_GT(hCanvas.stickyLeftCols(), 0);
+        ASSERT_EQ(hCanvas.add(renderView(760, 0, true), true, kBudget), ScrollPanCanvas::Result::Updated);
+        ASSERT_EQ(hCanvas.add(renderView(1380, 0, true), true, kBudget), ScrollPanCanvas::Result::Updated);
+        EXPECT_NEAR(hCanvas.image().cols, viewW + 1380, 16);
+        EXPECT_EQ(hCanvas.image().rows, viewH);
+    }
+
+    // 2. 全向 2D 模式：满屏企业水印下斜向自由平移（同时向右 + 向下滚动）
+    {
+        ScrollPanCanvas oCanvas;
+        constexpr size_t kBudget = 128u * 1024u * 1024u;
+        ASSERT_EQ(oCanvas.add(renderView(0, 0, false), false, kBudget), ScrollPanCanvas::Result::Updated);
+        ASSERT_EQ(oCanvas.add(renderView(220, 160, false), false, kBudget), ScrollPanCanvas::Result::Updated);
+        ASSERT_EQ(oCanvas.add(renderView(520, 380, false), false, kBudget), ScrollPanCanvas::Result::Updated);
+        EXPECT_NEAR(oCanvas.image().cols, viewW + 520, 12);
+        EXPECT_NEAR(oCanvas.image().rows, viewH + 380, 12);
+    }
+}
+
+TEST(ScrollWatermarkResilienceTest, VerticalScrollCapturesCleanlyUnderFullScreenEnterpriseWatermark) {
+    using namespace tools3000::capture;
+
+    // 构造稀疏白底纵向列表 + 满屏固定斜向企业水印，验证小步长 (68px) 与大步长 (240px) 均绝不被误判为静止
+    const int w = 960;
+    const int h = 640;
+    cv::Mat doc(1800, w, CV_8UC3, cv::Scalar(253, 253, 255));
+    for (int r = 32; r < 1760; r += 40) {
+        const std::string line = "Item #" + std::to_string(r / 40) +
+                                 "  Project_Module_Alpha_" + std::to_string((r * 19) % 1000) +
+                                 "  2026-12-22 20:09";
+        cv::putText(doc, line, {36, r}, cv::FONT_HERSHEY_SIMPLEX, 0.54,
+                    cv::Scalar(32, 36, 44), 1, cv::LINE_AA);
+    }
+
+    auto renderVert = [&](int yOff) {
+        cv::Mat vp = doc(cv::Rect(0, yOff, w, h)).clone();
+        applyFixedScreenEnterpriseWatermark(vp);
+        return vp;
+    };
+
+    const cv::Mat f0 = renderVert(0);
+    const cv::Mat fSmall = renderVert(68);
+    const cv::Mat fLarge = renderVert(240);
+
+    const auto trSmall = ScrollCapture::instance().analyzeFrameTransition(f0, fSmall);
+    EXPECT_FALSE(trSmall.isUnchanged);
+    EXPECT_TRUE(trSmall.matched);
+    EXPECT_NEAR(trSmall.scrollDelta, 68, 2);
+
+    const auto trLarge = ScrollCapture::instance().analyzeFrameTransition(f0, fLarge);
+    EXPECT_FALSE(trLarge.isUnchanged);
+    EXPECT_TRUE(trLarge.matched);
+    EXPECT_NEAR(trLarge.scrollDelta, 240, 2);
 }

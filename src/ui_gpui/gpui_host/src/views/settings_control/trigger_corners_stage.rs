@@ -1,19 +1,20 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_control/trigger_corners_stage.rs — 现代真实比例空间显示器 8 热区可视化舞台
+// settings_control/trigger_corners_stage.rs — 现代 Studio Glass 空间显示器 8 热区舞台
 //
-// 设计目标（Apple / Raycast / BetterTouchTool 级空间交互体验）：
-//   1. 真实物理宽高比显示器建模：横屏 [1.25, 2.35]（4:3 / 16:10 / 16:9 / 21:9 肉眼区分），
-//      竖屏 [0.55, 0.85] 自动收窄拉高，无探测默认 16:10 (2560×1600)；
-//   2. 真实物理热区形态：4 角 = 贴角 L 形双边发光折角 + 渐晕扇垫；4 边 = 贴边修长胶囊光条
-//      （扩大隐形易点命中热区，严格零重叠且物理方位免疫阿拉伯语 RTL 镜像）；
-//   3. 中央通透悬浮微晶焦点卡（Center HUD）：释放 65%+ 画面呼吸感，支持悬停即时预览与
-//      多屏共享拼缝避让状态可视化；
-//   4. 全量几何纯函数与图标资产自带单元测试，保障 0 重叠、0 裁切、0 缺图。
+// 设计目标（macOS Hot Corners + Studio Display + Raycast 融合美学）：
+//   1. 悬浮星光钛银 / 深空石墨极窄双层玻璃机身：告别厚黑框与 T 字灰杠，采用柔光弥散
+//      接地投影与极光氛围桌面壁纸（轻透微窗剪影 + 居中磨砂 Dock 轮廓），释放 75%+ 留白；
+//   2. 屏内纯粹几何表达（零角内截断文字）：4 角 = 贴角精密光学 L 形折角 + 内弧光晕
+//      + 极小计数微圆标；4 边 = 统一居中纤细贴边胶囊光轨（隐形大点击热区，零重叠）；
+//   3. 屏外 macOS 式对称呼出标注胶囊（宽屏自动展开）：利用左右上下留白完整呈现已配置
+//      热区的触发图标与完整动作名，彻底消灭「区域...」省略号截断，未配置项极简静默；
+//   4. 屏内中央轻盈微晶焦点胶囊 + 底部唯一分辨率铭牌（消灭 3 处信息重复），全量兼容
+//      横屏/带鱼屏/竖屏、窄窗自适应、深浅主题、6 大动态主题色与阿拉伯语 RTL。
 //
 // 版权声明: Copyright (c) 2026 Yy1 (yuan278501381). All rights reserved.
 // ─────────────────────────────────────────────────────────────────────────────
 
-use gpui_kit::{linear_color_stop, linear_gradient, Entity, Hsla};
+use gpui_kit::{linear_color_stop, linear_gradient, point, BoxShadow, Entity, Hsla};
 use gpui_kit::component::input::{InputState, TextareaState};
 
 use super::*;
@@ -84,10 +85,6 @@ pub(super) struct MonitorStageGeometry {
     pub(super) left_right_edge_hit_w: f32,
     pub(super) hud_max_w: f32,
     pub(super) hud_max_h: f32,
-    pub(super) stand_neck_w: f32,
-    pub(super) stand_neck_h: f32,
-    pub(super) stand_base_w: f32,
-    pub(super) stand_base_h: f32,
 }
 
 impl MonitorStageGeometry {
@@ -172,7 +169,7 @@ pub(super) fn compute_monitor_stage_geometry(
     };
 
     let safe_max_w = container_max_w.max(200.0);
-    let safe_max_h = container_max_h.max(180.0);
+    let safe_max_h = container_max_h.max(176.0);
 
     let mut w = safe_max_w;
     let mut h = w / aspect;
@@ -182,10 +179,11 @@ pub(super) fn compute_monitor_stage_geometry(
     }
 
     // 保障在极限小容器下仍保有最小可交互舞台尺寸
-    let screen_w = w.round().max(if is_portrait { 196.0 } else { 280.0 });
-    let screen_h = h.round().max(if is_portrait { 260.0 } else { 190.0 });
+    let screen_w = w.round().max(if is_portrait { 188.0 } else { 268.0 });
+    let screen_h = h.round().max(if is_portrait { 248.0 } else { 182.0 });
 
-    let bezel_px = 5.0;
+    // 极纤细阳极氧化金属外框厚度（2px 铝边 + 1.5px 玻璃内收边）
+    let bezel_px = 2.5;
     let inset = if is_portrait { 5.0 } else { 6.0 };
 
     // 最小可点击热区与角-边安全呼吸间隙不变量
@@ -194,16 +192,16 @@ pub(super) fn compute_monitor_stage_geometry(
     const MIN_EDGE_SPAN_Y: f32 = 56.0;
     const MIN_GAP: f32 = 6.0;
 
-    // 4 角视觉折角臂长（对齐 C++ HotCornerGeometry.h 14% 角落避让比例并兼顾点击友好性）
-    let target_arm_w = if is_portrait {
-        (screen_w * 0.21).clamp(MIN_CORNER_HIT, 62.0)
+    // 4 角点击命中盒：保留宽裕易点面积，视觉折角线条则收敛为精密 42%~58% 光学短臂
+    let target_hit_w = if is_portrait {
+        (screen_w * 0.23).clamp(MIN_CORNER_HIT, 54.0)
     } else {
-        (screen_w * 0.165).clamp(52.0, 92.0)
+        (screen_w * 0.145).clamp(46.0, 64.0)
     };
-    let target_arm_h = if is_portrait {
-        (screen_h * 0.175).clamp(48.0, 70.0)
+    let target_hit_h = if is_portrait {
+        (screen_h * 0.175).clamp(44.0, 58.0)
     } else {
-        (screen_h * 0.225).clamp(44.0, 72.0)
+        (screen_h * 0.215).clamp(42.0, 58.0)
     };
 
     let max_corner_w = ((screen_w - 2.0 * inset - MIN_EDGE_SPAN_X - 2.0 * MIN_GAP) * 0.5)
@@ -211,48 +209,44 @@ pub(super) fn compute_monitor_stage_geometry(
     let max_corner_h = ((screen_h - 2.0 * inset - MIN_EDGE_SPAN_Y - 2.0 * MIN_GAP) * 0.5)
         .max(MIN_CORNER_HIT);
 
-    let corner_hit_w = target_arm_w.min(max_corner_w).round();
-    let corner_hit_h = target_arm_h.min(max_corner_h).round();
-    let corner_arm_w = corner_hit_w;
-    let corner_arm_h = corner_hit_h;
+    let corner_hit_w = target_hit_w.min(max_corner_w).round();
+    let corner_hit_h = target_hit_h.min(max_corner_h).round();
+    // 精密 L 形折角视觉臂长（优雅克制，绝不显得笨重）
+    let corner_arm_w = (corner_hit_w * 0.68).clamp(24.0, 38.0).round();
+    let corner_arm_h = (corner_hit_h * 0.68).clamp(24.0, 36.0).round();
 
     let gap_x = if is_portrait {
-        (screen_w * 0.03).clamp(MIN_GAP, 10.0).round()
+        (screen_w * 0.032).clamp(MIN_GAP, 10.0).round()
     } else {
-        (screen_w * 0.026).clamp(8.0, 14.0).round()
+        (screen_w * 0.032).clamp(8.0, 14.0).round()
     };
     let gap_y = if is_portrait {
-        (screen_h * 0.032).clamp(8.0, 14.0).round()
+        (screen_h * 0.034).clamp(8.0, 14.0).round()
     } else {
-        (screen_h * 0.032).clamp(7.0, 12.0).round()
+        (screen_h * 0.036).clamp(7.0, 12.0).round()
     };
 
-    // 上下边缘热区：水平居中夹在左右两角之间，命中高度 >= 30px 极易点击
+    // 上下边缘热区：水平居中夹在左右两角之间，命中高度 >= 30px 极易点中
     let tb_x = inset + corner_hit_w + gap_x;
     let tb_w = (screen_w - 2.0 * tb_x).max(MIN_EDGE_SPAN_X).round();
     let tb_x_centered = ((screen_w - tb_w) * 0.5).round();
-    let top_bottom_edge_hit_h = if screen_h < 220.0 { 30.0 } else { 34.0 };
+    let top_bottom_edge_hit_h = if screen_h < 210.0 { 30.0 } else { 32.0 };
 
-    // 左右边缘热区：垂直居中夹在上下两角之间，命中宽度 >= 34px 极易点击
+    // 左右边缘热区：垂直居中夹在上下两角之间，命中宽度 >= 34px 极易点中
     let lr_y = inset + corner_hit_h + gap_y;
     let lr_h = (screen_h - 2.0 * lr_y).max(MIN_EDGE_SPAN_Y).round();
     let lr_y_centered = ((screen_h - lr_h) * 0.5).round();
-    let left_right_edge_hit_w = if is_portrait { 34.0 } else { 38.0 };
+    let left_right_edge_hit_w = if is_portrait { 34.0 } else { 36.0 };
 
-    // 中央 HUD 悬浮状态卡安全留白包围盒（绝不侵入左右/上下边缘命中热区）
-    let hud_side_pad = if is_portrait { 6.0 } else { 14.0 };
-    let hud_vert_pad = if screen_h < 250.0 { 6.0 } else { 12.0 };
+    // 屏内中央轻盈焦点胶囊安全留白包围盒（绝不侵入左右/上下边缘命中热区）
+    let hud_side_pad = if is_portrait { 6.0 } else { 12.0 };
+    let hud_vert_pad = if screen_h < 220.0 { 6.0 } else { 10.0 };
     let hud_max_w = (screen_w - 2.0 * (inset + left_right_edge_hit_w + hud_side_pad))
-        .clamp(112.0, 324.0)
+        .clamp(102.0, 260.0)
         .round();
     let hud_max_h = (screen_h - 2.0 * (inset + top_bottom_edge_hit_h + hud_vert_pad))
-        .clamp(92.0, 190.0)
+        .clamp(72.0, 132.0)
         .round();
-
-    let stand_neck_w = (screen_w * 0.09).clamp(26.0, 44.0).round();
-    let stand_neck_h = if is_portrait { 12.0 } else { 14.0 };
-    let stand_base_w = (screen_w * 0.28).clamp(84.0, 144.0).round();
-    let stand_base_h = 5.0;
 
     MonitorStageGeometry {
         raw_aspect,
@@ -274,14 +268,10 @@ pub(super) fn compute_monitor_stage_geometry(
         left_right_edge_hit_w,
         hud_max_w,
         hud_max_h,
-        stand_neck_w,
-        stand_neck_h,
-        stand_base_w,
-        stand_base_h,
     }
 }
 
-/// 精简动作短文本（用于贴角紧凑标签与中央 HUD 胶囊，去除冗余类型前缀避免拥挤截断）
+/// 精简动作短文本（用于屏外呼出胶囊与屏中焦点胶囊，去除冗余类型前缀避免拥挤截断）
 pub(super) fn format_zone_compact_action_chip(
     domains: &std::collections::HashMap<String, Value>,
     parsed: &ParsedHotCornerAction,
@@ -312,8 +302,7 @@ pub(super) fn format_zone_compact_action_chip(
                 .map(str::trim)
                 .find(|l| !l.is_empty())
                 .unwrap_or("Shell");
-            let short: String = first.chars().take(18).collect();
-            short
+            first.chars().take(18).collect()
         }
         HotCornerActionKind::Lua => {
             let first = parsed
@@ -350,13 +339,14 @@ pub(super) struct StageSlotInputs {
     pub(super) lua: Entity<TextareaState>,
 }
 
-/// 单个热区的渲染快照（与状态配色逻辑解耦）
+/// 单个热区的渲染快照（屏内几何热区与屏外呼出胶囊共享同一事实源）
 struct ZoneVisualState {
     title: String,
     is_selected: bool,
     is_hovered: bool,
     is_shared_blocked: bool,
     binding_count: usize,
+    first_trigger_icon: Option<&'static str>,
     compact_first_action: Option<String>,
     tooltip_text: SharedString,
 }
@@ -365,166 +355,257 @@ impl ZoneVisualState {
     fn configured(&self) -> bool {
         self.binding_count > 0
     }
+
+    fn emphasized(&self) -> bool {
+        self.is_selected || self.is_hovered
+    }
 }
 
-/// 统一计算热区视觉色彩（全量响应深浅色 + 6 大动态主题强调色 + 选中/悬停/已配置/拼缝避让态）
+/// 统一计算热区光学视觉色板（全量响应深浅色 + 6 大动态主题强调色 + 选中/悬停/已配置/拼缝避让态）
 struct ZoneTone {
     stroke: Hsla,
     glow: Hsla,
     pad_bg: Hsla,
     badge_bg: Hsla,
-    label_color: Hsla,
-    label_opacity: f32,
+    connector: Hsla,
+    callout_bg: Hsla,
+    callout_border: Hsla,
+    callout_title: Hsla,
+    callout_sub: Hsla,
 }
 
 fn resolve_zone_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneTone {
     let configured = st.configured();
+    let success_hex = if pal.dark { 0x34D399 } else { 0x10B981 };
+
     if st.is_selected {
         return ZoneTone {
             stroke: pal.accent,
-            glow: hex_alpha(pal.accent_hex, if pal.dark { 0x4A } else { 0x36 }),
+            glow: hex_alpha(pal.accent_hex, if pal.dark { 0x52 } else { 0x38 }),
             pad_bg: hex_alpha(pal.accent_hex, if pal.dark { 0x26 } else { 0x1A }),
             badge_bg: pal.accent,
-            label_color: pal.accent_text,
-            label_opacity: 1.0,
+            connector: hex_alpha(pal.accent_hex, if pal.dark { 0xAA } else { 0x88 }),
+            callout_bg: pal.accent_soft,
+            callout_border: pal.accent_border,
+            callout_title: pal.accent_text,
+            callout_sub: pal.accent_text,
         };
     }
+
     if st.is_shared_blocked {
+        let warn_alpha = if st.is_hovered { 0x88 } else { 0x40 };
         return ZoneTone {
             stroke: if st.is_hovered {
                 pal.warning
             } else if pal.dark {
-                hsla(0.0, 0.0, 1.0, 0.22)
+                hsla(0.0, 0.0, 1.0, 0.20)
             } else {
-                hex_alpha(0x18181B, 0x24)
+                hex_alpha(0x18181B, 0x20)
             },
             glow: hsla(0.0, 0.0, 0.0, 0.0),
             pad_bg: if st.is_hovered {
-                hex_alpha(0xF59E0B, if pal.dark { 0x1E } else { 0x16 })
+                hex_alpha(0xF59E0B, if pal.dark { 0x1E } else { 0x14 })
             } else {
                 hsla(0.0, 0.0, 0.0, 0.0)
             },
-            badge_bg: pal.text_muted,
-            label_color: if st.is_hovered { pal.warning } else { pal.text_muted },
-            label_opacity: if st.is_hovered { 0.92 } else { 0.64 },
+            badge_bg: pal.warning,
+            connector: hex_alpha(0xF59E0B, warn_alpha),
+            callout_bg: if st.is_hovered {
+                hex_alpha(0xF59E0B, if pal.dark { 0x1C } else { 0x12 })
+            } else {
+                hsla(0.0, 0.0, 0.0, 0.0)
+            },
+            callout_border: if st.is_hovered {
+                hex_alpha(0xF59E0B, 0x58)
+            } else {
+                hsla(0.0, 0.0, 0.0, 0.0)
+            },
+            callout_title: if st.is_hovered { pal.warning } else { pal.text_muted },
+            callout_sub: pal.warning,
         };
     }
+
     if configured {
-        let success_hex = if pal.dark { 0x34D399 } else { 0x059669 };
         return ZoneTone {
             stroke: if st.is_hovered { pal.accent } else { pal.success },
             glow: if st.is_hovered {
-                hex_alpha(pal.accent_hex, if pal.dark { 0x3A } else { 0x2A })
+                hex_alpha(pal.accent_hex, if pal.dark { 0x42 } else { 0x2C })
             } else {
-                hex_alpha(success_hex, if pal.dark { 0x2E } else { 0x20 })
+                hex_alpha(success_hex, if pal.dark { 0x36 } else { 0x24 })
             },
             pad_bg: if st.is_hovered {
                 hex_alpha(pal.accent_hex, if pal.dark { 0x20 } else { 0x14 })
             } else {
-                hex_alpha(success_hex, if pal.dark { 0x1B } else { 0x12 })
+                hex_alpha(success_hex, if pal.dark { 0x1A } else { 0x12 })
             },
             badge_bg: if st.is_hovered { pal.accent } else { pal.success },
-            label_color: if st.is_hovered { pal.accent_text } else { pal.text_primary },
-            label_opacity: 1.0,
+            connector: if st.is_hovered {
+                hex_alpha(pal.accent_hex, if pal.dark { 0x99 } else { 0x7A })
+            } else {
+                hex_alpha(success_hex, if pal.dark { 0x76 } else { 0x66 })
+            },
+            callout_bg: if st.is_hovered {
+                pal.accent_soft
+            } else if pal.dark {
+                hex_alpha(0x1E2536, 0xCC)
+            } else {
+                hex_alpha(0xFFFFFF, 0xEC)
+            },
+            callout_border: if st.is_hovered {
+                pal.accent_border
+            } else if pal.dark {
+                hex_alpha(success_hex, 0x48)
+            } else {
+                hex_alpha(success_hex, 0x46)
+            },
+            callout_title: if st.is_hovered { pal.accent_text } else { pal.text_primary },
+            callout_sub: if st.is_hovered { pal.accent_text } else { pal.text_secondary },
         };
     }
+
     if st.is_hovered {
         return ZoneTone {
-            stroke: pal.accent_border,
-            glow: hex_alpha(pal.accent_hex, if pal.dark { 0x2A } else { 0x1C }),
+            stroke: pal.accent,
+            glow: hex_alpha(pal.accent_hex, if pal.dark { 0x34 } else { 0x22 }),
             pad_bg: hex_alpha(pal.accent_hex, if pal.dark { 0x18 } else { 0x10 }),
             badge_bg: pal.accent,
-            label_color: pal.accent_text,
-            label_opacity: 0.96,
+            connector: hex_alpha(pal.accent_hex, if pal.dark { 0x77 } else { 0x5E }),
+            callout_bg: if pal.dark {
+                hsla(0.0, 0.0, 1.0, 0.06)
+            } else {
+                hex_alpha(0xFFFFFF, 0xCC)
+            },
+            callout_border: pal.accent_border,
+            callout_title: pal.accent_text,
+            callout_sub: pal.text_muted,
         };
     }
+
     ZoneTone {
         stroke: if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.20)
+            hsla(0.0, 0.0, 1.0, 0.22)
         } else {
-            hex_alpha(0x18181B, 0x22)
+            hex_alpha(0x334155, 0x28)
         },
         glow: hsla(0.0, 0.0, 0.0, 0.0),
-        pad_bg: if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.025)
-        } else {
-            hex_alpha(0x18181B, 0x05)
-        },
+        pad_bg: hsla(0.0, 0.0, 0.0, 0.0),
         badge_bg: pal.border_strong,
-        label_color: pal.text_muted,
-        label_opacity: 0.56,
+        connector: if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.08)
+        } else {
+            hex_alpha(0x334155, 0x14)
+        },
+        callout_bg: hsla(0.0, 0.0, 0.0, 0.0),
+        callout_border: hsla(0.0, 0.0, 0.0, 0.0),
+        callout_title: pal.text_muted,
+        callout_sub: pal.text_muted,
     }
 }
 
-/// 屏幕内部柔和现代壁纸感斜向渐变（浅色冷瓷微雾 / 深色午夜曜石微雾）
-fn screen_canvas_gradient(pal: GpuiPalette) -> gpui_kit::Background {
-    let (top_left, bottom_right) = if pal.dark {
-        (calibrated_rgb(0x0E131F), calibrated_rgb(0x171D2E))
+/// 桌面极光氛围壁纸底层渐变（浅色晨雾星河 / 深色午夜极光）
+fn wallpaper_base_gradient(pal: GpuiPalette) -> gpui_kit::Background {
+    let (a, b) = if pal.dark {
+        (calibrated_rgb(0x0D1426), calibrated_rgb(0x18233C))
     } else {
-        (calibrated_rgb(0xF5F7FC), calibrated_rgb(0xE8EEF8))
+        (calibrated_rgb(0xEBF1FC), calibrated_rgb(0xDFEAFA))
     };
-    linear_gradient(
-        135.0,
-        linear_color_stop(top_left, 0.0),
-        linear_color_stop(bottom_right, 1.0),
-    )
+    linear_gradient(135.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0))
 }
 
-/// 屏幕壁纸叠加极轻动态主题色斜向柔雾（呼应全局 6 大宝石主题强调色）
-fn screen_accent_mist_gradient(pal: GpuiPalette) -> gpui_kit::Background {
-    let mist_a = hex_alpha(pal.accent_hex, if pal.dark { 0x19 } else { 0x11 });
-    let mist_b = hsla(0.0, 0.0, 0.0, 0.0);
-    linear_gradient(
-        145.0,
-        linear_color_stop(mist_a, 0.0),
-        linear_color_stop(mist_b, 0.68),
-    )
+/// 桌面极光第一柔光层（左上方主题宝石色微光漫射）
+fn wallpaper_aurora_primary(pal: GpuiPalette) -> gpui_kit::Background {
+    let glow = hex_alpha(pal.accent_hex, if pal.dark { 0x36 } else { 0x26 });
+    let clear = hsla(0.0, 0.0, 0.0, 0.0);
+    linear_gradient(140.0, linear_color_stop(glow, 0.0), linear_color_stop(clear, 0.62))
 }
 
-/// 现代阳极氧化铝合金/曜石微边框渐变
-fn monitor_bezel_gradient(pal: GpuiPalette) -> gpui_kit::Background {
+/// 桌面极光第二柔光层（右下方柔和暖霞/青雾层次）
+fn wallpaper_aurora_secondary(pal: GpuiPalette) -> gpui_kit::Background {
+    let glow = if pal.dark {
+        hex_alpha(0x38BDF8, 0x24)
+    } else {
+        hex_alpha(0x818CF8, 0x1C)
+    };
+    let clear = hsla(0.0, 0.0, 0.0, 0.0);
+    linear_gradient(320.0, linear_color_stop(glow, 0.0), linear_color_stop(clear, 0.58))
+}
+
+/// 阳极氧化星光钛银 / 深空石墨极窄外框渐变（告别廉价粗黑铁框）
+fn studio_bezel_gradient(pal: GpuiPalette) -> gpui_kit::Background {
     let (top, bot) = if pal.dark {
-        (calibrated_rgb(0x2A303E), calibrated_rgb(0x1B1F2A))
+        (calibrated_rgb(0x3D465A), calibrated_rgb(0x232938))
     } else {
-        (calibrated_rgb(0x3B4252), calibrated_rgb(0x252A36))
+        (calibrated_rgb(0xE7ECF5), calibrated_rgb(0xC9D3E3))
     };
-    linear_gradient(
-        180.0,
-        linear_color_stop(top, 0.0),
-        linear_color_stop(bot, 1.0),
-    )
+    linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bot, 1.0))
 }
 
-/// 极简铝合金支架立柱拉丝渐变
-fn monitor_stand_neck_gradient(pal: GpuiPalette) -> gpui_kit::Background {
-    let (top, bot) = if pal.dark {
-        (calibrated_rgb(0x272C38), calibrated_rgb(0x3A4152))
+/// 悬浮显示器柔和多层空气投影 + 金属顶部 1px 高光反射
+fn studio_display_shadows(pal: GpuiPalette) -> Vec<BoxShadow> {
+    if pal.dark {
+        vec![
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.56),
+                offset: point(px(0.0), px(14.0)),
+                blur_radius: px(32.0),
+                spread_radius: px(-6.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.30),
+                offset: point(px(0.0), px(3.0)),
+                blur_radius: px(8.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 1.0, 0.16),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+        ]
     } else {
-        (calibrated_rgb(0xAEB6C4), calibrated_rgb(0xCFD5DF))
-    };
-    linear_gradient(
-        180.0,
-        linear_color_stop(top, 0.0),
-        linear_color_stop(bot, 1.0),
-    )
+        vec![
+            BoxShadow {
+                color: hex_alpha(0x0F172A, 0x1F),
+                offset: point(px(0.0), px(14.0)),
+                blur_radius: px(30.0),
+                spread_radius: px(-8.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hex_alpha(0x0F172A, 0x0E),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(6.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 1.0, 0.90),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+        ]
+    }
 }
 
-/// 极简铝合金支架横托盘渐变
-fn monitor_stand_base_gradient(pal: GpuiPalette) -> gpui_kit::Background {
-    let (top, bot) = if pal.dark {
-        (calibrated_rgb(0x454D60), calibrated_rgb(0x2C3240))
-    } else {
-        (calibrated_rgb(0xDDE2EA), calibrated_rgb(0xB6BECA))
-    };
-    linear_gradient(
-        180.0,
-        linear_color_stop(top, 0.0),
-        linear_color_stop(bot, 1.0),
-    )
+/// 轻盈浮空胶囊阴影（用于屏外选中/已配置标注胶囊与屏中微晶状态条）
+fn subtle_pill_shadows(dark: bool) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, if dark { 0.32 } else { 0.07 }),
+        offset: point(px(0.0), px(2.0)),
+        blur_radius: px(8.0),
+        spread_radius: px(-2.0),
+        inset: false,
+    }]
 }
 
 impl SettingsAppView {
-    /// 渲染「触发角与贴边」现代真实比例空间显示器热区可视化舞台（替代旧版 3×3 方块卡片）
+    /// 渲染「触发角与贴边」现代 Studio Glass 空间显示器 8 热区可视化舞台
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_hotcorner_spatial_stage(
         &self,
@@ -563,13 +644,21 @@ impl SettingsAppView {
             });
 
         let is_portrait_ref = ph > pw;
-        let max_w = if is_narrow { 410.0 } else { 560.0 };
-        let max_h = if is_portrait_ref {
-            if is_narrow { 340.0 } else { 378.0 }
-        } else if is_narrow {
-            270.0
+        // 宽屏为屏外 macOS 式对称标注胶囊留出充裕呼吸感；窄屏收敛为单屏居中舞台
+        let show_outer_callouts = !is_narrow;
+        let max_w = if is_narrow {
+            390.0
+        } else if is_portrait_ref {
+            218.0
         } else {
-            326.0
+            396.0
+        };
+        let max_h = if is_portrait_ref {
+            if is_narrow { 310.0 } else { 290.0 }
+        } else if is_narrow {
+            246.0
+        } else {
+            248.0
         };
         let geo = compute_monitor_stage_geometry(pw, ph, max_w, max_h);
 
@@ -586,7 +675,7 @@ impl SettingsAppView {
         let aspect_badge = format_monitor_aspect_badge(pw, ph);
         let resolution_badge = ltr_isolate(&format!("{pw}×{ph} ({aspect_badge})"));
 
-        // 构造单个热区的状态快照与 Tooltip
+        // 构造单个热区的状态快照与 Tooltip（屏内热区与屏外呼出胶囊共享）
         let build_zone_state = |zkey: &'static str| -> ZoneVisualState {
             let zspec = find_zone_spec(zkey);
             let title = i18n::t_or_str("", zspec.label_zh, zspec.label_en);
@@ -594,6 +683,7 @@ impl SettingsAppView {
             let is_hovered = hovered_zone == Some(zkey);
             let is_shared_blocked = shared_mask.is_blocked(zkey);
             let (binding_count, first_opt) = summarize_zone_bindings(&domains_snap, sel_scope, zkey);
+            let first_trigger_icon = first_opt.as_ref().map(|(t, _)| t.icon);
             let compact_first_action = first_opt
                 .as_ref()
                 .map(|(_, parsed)| format_zone_compact_action_chip(&domains_snap, parsed));
@@ -629,12 +719,13 @@ impl SettingsAppView {
                 is_hovered,
                 is_shared_blocked,
                 binding_count,
+                first_trigger_icon,
                 compact_first_action,
                 tooltip_text,
             }
         };
 
-        // 统一点击选中 + 悬停实时预览事件绑定器（100% 保留原有状态联动与表单水合契约）
+        // 统一点击选中 + 悬停联动绑定器（100% 保留既有状态联动与 5 表单实体水合契约）
         let attach_zone_interactions = |el: Stateful<Div>,
                                         zkey: &'static str,
                                         tip: SharedString,
@@ -716,23 +807,27 @@ impl SettingsAppView {
                 }))
         };
 
-        // ── 4 个角落 L 形双边发光折角渲染器（严格物理四角坐标，免疫 RTL 镜像） ──
+        // ── 1. 屏内 4 个角落：纯几何精密光学 L 形折角 + 内弧光晕 + 极小徽章（零截断文字） ──
         let render_corner = |zkey: &'static str, cx: &mut Context<Self>| {
             let st = build_zone_state(zkey);
             let tone = resolve_zone_tone(&st, pal);
             let rect = geo.zone_hit_rect(zkey);
             let is_top = matches!(zkey, "topLeft" | "topRight");
             let is_left = matches!(zkey, "topLeft" | "bottomLeft");
+
             let arm_thick = if st.is_selected {
-                6.0
-            } else if st.configured() || st.is_hovered {
-                5.5
-            } else {
                 4.5
+            } else if st.is_hovered {
+                4.0
+            } else if st.configured() {
+                3.5
+            } else {
+                2.5
             };
-            let glow_thick = arm_thick + 3.5;
-            let show_glow = st.is_selected || st.is_hovered || (st.configured() && !st.is_shared_blocked);
-            let show_short_action = !geo.is_portrait && rect.w >= 76.0;
+            let glow_thick = arm_thick + 4.0;
+            let show_glow =
+                st.is_selected || st.is_hovered || (st.configured() && !st.is_shared_blocked);
+            let show_pad = st.is_selected || st.is_hovered || st.configured();
 
             let mut container = div()
                 .id(SharedString::from(format!("hc-zone-{zkey}")))
@@ -741,48 +836,48 @@ impl SettingsAppView {
                 .top(px(rect.y))
                 .w(px(rect.w))
                 .h(px(rect.h))
-                .bg(tone.pad_bg)
-                .when(st.is_shared_blocked && !st.is_selected, |el| el.opacity(0.46));
+                .when(show_pad, |el| el.bg(tone.pad_bg))
+                .when(st.is_shared_blocked && !st.is_selected, |el| el.opacity(0.48));
 
-            // 外角贴合屏幕玻璃微弧，内角采用柔美大扇形圆角
+            // 外角紧贴屏幕内圆弧，内角柔和收束为大扇形微光
             container = match zkey {
                 "topLeft" => container
-                    .rounded_tl(px(6.0))
-                    .rounded_tr(px(6.0))
-                    .rounded_bl(px(6.0))
-                    .rounded_br(px(18.0)),
+                    .rounded_tl(px(7.0))
+                    .rounded_tr(px(5.0))
+                    .rounded_bl(px(5.0))
+                    .rounded_br(px(22.0)),
                 "topRight" => container
-                    .rounded_tr(px(6.0))
-                    .rounded_tl(px(6.0))
-                    .rounded_br(px(6.0))
-                    .rounded_bl(px(18.0)),
+                    .rounded_tr(px(7.0))
+                    .rounded_tl(px(5.0))
+                    .rounded_br(px(5.0))
+                    .rounded_bl(px(22.0)),
                 "bottomLeft" => container
-                    .rounded_bl(px(6.0))
-                    .rounded_tl(px(6.0))
-                    .rounded_br(px(6.0))
-                    .rounded_tr(px(18.0)),
+                    .rounded_bl(px(7.0))
+                    .rounded_tl(px(5.0))
+                    .rounded_br(px(5.0))
+                    .rounded_tr(px(22.0)),
                 _ => container
-                    .rounded_br(px(6.0))
-                    .rounded_tr(px(6.0))
-                    .rounded_bl(px(6.0))
-                    .rounded_tl(px(18.0)),
+                    .rounded_br(px(7.0))
+                    .rounded_tr(px(5.0))
+                    .rounded_bl(px(5.0))
+                    .rounded_tl(px(22.0)),
             };
 
             let tip = st.tooltip_text.clone();
             container = attach_zone_interactions(container, zkey, tip, cx);
 
-            // 1. 折角柔和光晕背衬（仅选中 / 悬停 / 已配置）
+            // 折角柔光光晕背衬
             if show_glow {
                 let mut h_glow = div()
                     .absolute()
-                    .w(px(geo.corner_arm_w))
+                    .w(px(geo.corner_arm_w + 3.0))
                     .h(px(glow_thick))
                     .rounded(px(99.0))
                     .bg(tone.glow);
                 let mut v_glow = div()
                     .absolute()
                     .w(px(glow_thick))
-                    .h(px(geo.corner_arm_h))
+                    .h(px(geo.corner_arm_h + 3.0))
                     .rounded(px(99.0))
                     .bg(tone.glow);
                 h_glow = if is_top { h_glow.top_0() } else { h_glow.bottom_0() };
@@ -792,7 +887,7 @@ impl SettingsAppView {
                 container = container.child(h_glow).child(v_glow);
             }
 
-            // 2. L 形双边实心发光折角（水平臂 + 垂直臂在角顶点无缝融合）
+            // 精密 L 形双边实心光学折角
             let mut h_arm = div()
                 .absolute()
                 .w(px(geo.corner_arm_w))
@@ -811,122 +906,72 @@ impl SettingsAppView {
             v_arm = if is_left { v_arm.left_0() } else { v_arm.right_0() };
             container = container.child(h_arm).child(v_arm);
 
-            // 3. 角内侧紧凑状态标识（计数圆标 + 可选超精简动作短标签，绝不越界）
-            let mut inner_box = div()
-                .absolute()
-                .max_w(px((rect.w - 12.0).max(24.0)))
-                .overflow_hidden();
-            inner_box = if is_top {
-                inner_box.top(px(10.0))
-            } else {
-                inner_box.bottom(px(10.0))
-            };
-            inner_box = if is_left {
-                inner_box.left(px(10.0))
-            } else {
-                inner_box.right(px(10.0))
-            };
-
-            if st.is_shared_blocked {
-                let mut row = h_flex().items_center().gap(px(3.0));
-                if !is_left {
-                    row = row.justify_end();
-                }
-                row = row.child(lucide_svg("unlink", 12.0).text_color(tone.label_color));
-                if st.configured() {
-                    row = row.child(
-                        div()
-                            .h(px(17.0))
-                            .min_w(px(17.0))
-                            .px(px(4.5))
-                            .rounded(px(99.0))
-                            .bg(tone.badge_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tabular_nums()
-                            .text_color(gpui_kit::white())
-                            .child(st.binding_count.to_string()),
-                    );
-                }
-                container = container.child(inner_box.child(row));
-            } else if st.configured() {
-                let count_pill = div()
-                    .h(px(18.0))
-                    .min_w(px(18.0))
-                    .px(px(5.0))
-                    .flex_shrink_0()
-                    .rounded(px(99.0))
-                    .bg(tone.badge_bg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .tabular_nums()
-                    .text_color(gpui_kit::white())
-                    .child(st.binding_count.to_string());
-
-                let mut row = h_flex().items_center().gap(px(4.0)).min_w_0();
-                if !is_left {
-                    row = row.justify_end();
-                }
-                let short_lbl = st.compact_first_action.clone().unwrap_or_default();
-                if show_short_action && !short_lbl.is_empty() {
-                    let lbl_el = div()
-                        .min_w_0()
-                        .max_w(px((rect.w - 36.0).max(28.0)))
-                        .truncate()
-                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tone.label_color)
-                        .child(short_lbl);
-                    if is_left {
-                        row = row.child(count_pill).child(lbl_el);
-                    } else {
-                        row = row.child(lbl_el).child(count_pill);
-                    }
+            // 角内侧仅保留极精致小圆点/计数微标（彻底拒绝截断文字）
+            if st.is_shared_blocked || st.configured() {
+                let mut marker_wrap = div().absolute();
+                marker_wrap = if is_top {
+                    marker_wrap.top(px(10.0))
                 } else {
-                    row = row.child(count_pill);
-                }
-                container = container.child(inner_box.child(row));
-            } else if st.is_selected || st.is_hovered {
-                let mut row = h_flex().items_center().gap(px(4.0));
-                if !is_left {
-                    row = row.justify_end();
-                }
-                row = row.child(
+                    marker_wrap.bottom(px(10.0))
+                };
+                marker_wrap = if is_left {
+                    marker_wrap.left(px(10.0))
+                } else {
+                    marker_wrap.right(px(10.0))
+                };
+
+                let marker = if st.is_shared_blocked {
                     div()
-                        .truncate()
+                        .size(px(18.0))
+                        .rounded(px(99.0))
+                        .bg(hex_alpha(0xF59E0B, if pal.dark { 0x30 } else { 0x22 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lucide_svg("unlink", 11.0).text_color(pal.warning))
+                        .into_any_element()
+                } else {
+                    div()
+                        .h(px(17.0))
+                        .min_w(px(17.0))
+                        .px(px(4.5))
+                        .rounded(px(99.0))
+                        .bg(tone.badge_bg)
+                        .shadow(subtle_pill_shadows(pal.dark))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tone.label_color)
-                        .child(st.title.clone()),
-                );
-                container = container.child(inner_box.child(row));
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(gpui_kit::white())
+                        .child(st.binding_count.to_string())
+                        .into_any_element()
+                };
+                container = container.child(marker_wrap.child(marker));
             }
 
             container
         };
 
-        // ── 上 / 下贴边修长光条渲染器（视觉光条 7~9px，隐形命中热区 >= 30px 极易点中） ──
+        // ── 2. 屏内 4 条边缘：统一纤细居中光学光轨（彻底消除灰字与突兀箭头） ──
         let render_h_edge = |zkey: &'static str, cx: &mut Context<Self>| {
             let st = build_zone_state(zkey);
             let tone = resolve_zone_tone(&st, pal);
             let rect = geo.zone_hit_rect(zkey);
             let is_top = zkey == "topEdge";
-            let bar_h = if st.is_selected {
-                9.0
-            } else if st.configured() || st.is_hovered {
-                8.0
+            let rail_w = (rect.w * 0.72).clamp(46.0, 172.0).round();
+            let rail_h = if st.is_selected {
+                5.0
+            } else if st.is_hovered || st.configured() {
+                4.0
             } else {
-                6.5
+                3.0
             };
-            let show_glow = st.is_selected || st.is_hovered || (st.configured() && !st.is_shared_blocked);
-
+            let show_glow =
+                st.is_selected || st.is_hovered || (st.configured() && !st.is_shared_blocked);
             let show_pad = st.is_selected || st.is_hovered;
+
             let mut container = div()
                 .id(SharedString::from(format!("hc-zone-{zkey}")))
                 .absolute()
@@ -937,32 +982,31 @@ impl SettingsAppView {
                 .flex()
                 .flex_col()
                 .items_center()
+                .gap(px(4.0))
                 .when(is_top, |d| {
                     d.justify_start()
-                        .rounded_tl(px(5.0))
-                        .rounded_tr(px(5.0))
-                        .rounded_bl(px(12.0))
-                        .rounded_br(px(12.0))
+                        .rounded_tl(px(4.0))
+                        .rounded_tr(px(4.0))
+                        .rounded_bl(px(14.0))
+                        .rounded_br(px(14.0))
                 })
                 .when(!is_top, |d| {
                     d.justify_end()
-                        .rounded_bl(px(5.0))
-                        .rounded_br(px(5.0))
-                        .rounded_tl(px(12.0))
-                        .rounded_tr(px(12.0))
+                        .rounded_bl(px(4.0))
+                        .rounded_br(px(4.0))
+                        .rounded_tl(px(14.0))
+                        .rounded_tr(px(14.0))
                 })
                 .when(show_pad, |d| d.bg(tone.pad_bg))
-                .gap(px(2.5))
-                .when(st.is_shared_blocked && !st.is_selected, |el| el.opacity(0.46));
+                .when(st.is_shared_blocked && !st.is_selected, |el| el.opacity(0.48));
 
             let tip = st.tooltip_text.clone();
             container = attach_zone_interactions(container, zkey, tip, cx);
 
-            // 贴边修长圆润胶囊光条（自带外发光环）
-            let bar_wrap = div()
+            let rail = div()
                 .relative()
-                .w_full()
-                .h(px(bar_h))
+                .w(px(rail_w))
+                .h(px(6.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -970,119 +1014,76 @@ impl SettingsAppView {
                     el.child(
                         div()
                             .absolute()
-                            .left(px(-2.0))
-                            .right(px(-2.0))
-                            .top(px(-2.0))
-                            .bottom(px(-2.0))
+                            .left(px(-3.0))
+                            .right(px(-3.0))
+                            .top(px(-1.5))
+                            .bottom(px(-1.5))
                             .rounded(px(99.0))
                             .bg(tone.glow),
                     )
                 })
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(bar_h))
-                        .rounded(px(99.0))
-                        .bg(tone.stroke),
-                );
+                .child(div().w_full().h(px(rail_h)).rounded(px(99.0)).bg(tone.stroke));
 
-            // 贴条内侧的极简微标签（共享边显示拼缝避让；已配置显示胶囊；未配置极克制淡显）
-            let label_el = if st.is_shared_blocked {
-                h_dir()
-                    .items_center()
-                    .gap(px(4.0))
-                    .opacity(tone.label_opacity)
-                    .child(lucide_svg("unlink", 11.5).text_color(tone.label_color))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tone.label_color)
-                            .child(i18n::t_or_str("", "拼缝避让", "Shared Seam")),
-                    )
-                    .into_any_element()
+            let badge = if st.is_shared_blocked {
+                Some(
+                    div()
+                        .size(px(16.0))
+                        .rounded(px(99.0))
+                        .bg(hex_alpha(0xF59E0B, if pal.dark { 0x30 } else { 0x22 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lucide_svg("unlink", 10.5).text_color(pal.warning))
+                        .into_any_element(),
+                )
             } else if st.configured() {
-                let short_text = st
-                    .compact_first_action
-                    .as_deref()
-                    .filter(|s| !s.is_empty() && !geo.is_portrait)
-                    .map(|s| format!("{} · {}", st.title, s))
-                    .unwrap_or_else(|| st.title.clone());
-                h_dir()
-                    .max_w(px((rect.w - 8.0).max(52.0)))
-                    .items_center()
-                    .gap(px(5.0))
-                    .px(px(6.0))
-                    .py(px(0.5))
-                    .rounded(px(99.0))
-                    .bg(tone.pad_bg)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tone.label_color)
-                            .child(short_text),
-                    )
-                    .child(
-                        div()
-                            .h(px(16.0))
-                            .min_w(px(16.0))
-                            .px(px(4.0))
-                            .flex_shrink_0()
-                            .rounded(px(99.0))
-                            .bg(tone.badge_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tabular_nums()
-                            .text_color(gpui_kit::white())
-                            .child(st.binding_count.to_string()),
-                    )
-                    .into_any_element()
+                Some(
+                    div()
+                        .h(px(16.0))
+                        .min_w(px(16.0))
+                        .px(px(4.5))
+                        .rounded(px(99.0))
+                        .bg(tone.badge_bg)
+                        .shadow(subtle_pill_shadows(pal.dark))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(gpui_kit::white())
+                        .child(st.binding_count.to_string())
+                        .into_any_element(),
+                )
             } else {
-                div()
-                    .opacity(tone.label_opacity)
-                    .truncate()
-                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                    .font_weight(if st.is_selected || st.is_hovered {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(tone.label_color)
-                    .child(st.title.clone())
-                    .into_any_element()
+                None
             };
 
             if is_top {
-                container.child(bar_wrap).child(label_el)
+                container.child(rail).when_some(badge, |c, b| c.child(b))
             } else {
-                container.child(label_el).child(bar_wrap)
+                container.when_some(badge, |c, b| c.child(b)).child(rail)
             }
         };
 
-        // ── 左 / 右贴边垂直修长光条渲染器（视觉光条宽 7~9px，隐形命中热区 >= 34px 极易点中） ──
         let render_v_edge = |zkey: &'static str, cx: &mut Context<Self>| {
             let st = build_zone_state(zkey);
             let tone = resolve_zone_tone(&st, pal);
             let rect = geo.zone_hit_rect(zkey);
             let is_left = zkey == "leftEdge";
-            let bar_w = if st.is_selected {
-                9.0
-            } else if st.configured() || st.is_hovered {
-                8.0
+            let rail_h = (rect.h * 0.72).clamp(40.0, 128.0).round();
+            let rail_w = if st.is_selected {
+                5.0
+            } else if st.is_hovered || st.configured() {
+                4.0
             } else {
-                6.5
+                3.0
             };
-            let show_glow = st.is_selected || st.is_hovered || (st.configured() && !st.is_shared_blocked);
-
-            // 严格物理水平排布（绝不走 h_dir() 防止 RTL 颠倒光条贴壁侧）
+            let show_glow =
+                st.is_selected || st.is_hovered || (st.configured() && !st.is_shared_blocked);
             let show_pad = st.is_selected || st.is_hovered;
+
+            // 严格物理水平排布（免疫 RTL 镜像颠倒左右贴边光轨）
             let mut container = div()
                 .id(SharedString::from(format!("hc-zone-{zkey}")))
                 .absolute()
@@ -1093,31 +1094,31 @@ impl SettingsAppView {
                 .flex()
                 .flex_row()
                 .items_center()
+                .gap(px(5.0))
                 .when(is_left, |d| {
                     d.justify_start()
-                        .rounded_tl(px(5.0))
-                        .rounded_bl(px(5.0))
-                        .rounded_tr(px(12.0))
-                        .rounded_br(px(12.0))
+                        .rounded_tl(px(4.0))
+                        .rounded_bl(px(4.0))
+                        .rounded_tr(px(14.0))
+                        .rounded_br(px(14.0))
                 })
                 .when(!is_left, |d| {
                     d.justify_end()
-                        .rounded_tr(px(5.0))
-                        .rounded_br(px(5.0))
-                        .rounded_tl(px(12.0))
-                        .rounded_bl(px(12.0))
+                        .rounded_tr(px(4.0))
+                        .rounded_br(px(4.0))
+                        .rounded_tl(px(14.0))
+                        .rounded_bl(px(14.0))
                 })
                 .when(show_pad, |d| d.bg(tone.pad_bg))
-                .gap(px(5.0))
-                .when(st.is_shared_blocked && !st.is_selected, |el| el.opacity(0.46));
+                .when(st.is_shared_blocked && !st.is_selected, |el| el.opacity(0.48));
 
             let tip = st.tooltip_text.clone();
             container = attach_zone_interactions(container, zkey, tip, cx);
 
-            let bar_wrap = div()
+            let rail = div()
                 .relative()
-                .w(px(bar_w))
-                .h_full()
+                .w(px(6.0))
+                .h(px(rail_h))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1125,100 +1126,309 @@ impl SettingsAppView {
                     el.child(
                         div()
                             .absolute()
-                            .left(px(-2.0))
-                            .right(px(-2.0))
-                            .top(px(-2.0))
-                            .bottom(px(-2.0))
+                            .left(px(-1.5))
+                            .right(px(-1.5))
+                            .top(px(-3.0))
+                            .bottom(px(-3.0))
                             .rounded(px(99.0))
                             .bg(tone.glow),
                     )
                 })
-                .child(
-                    div()
-                        .w(px(bar_w))
-                        .h_full()
-                        .rounded(px(99.0))
-                        .bg(tone.stroke),
-                );
+                .child(div().w(px(rail_w)).h_full().rounded(px(99.0)).bg(tone.stroke));
 
-            let side_indicator = if st.is_shared_blocked {
-                v_flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(3.0))
-                    .opacity(tone.label_opacity)
-                    .child(lucide_svg("unlink", 12.0).text_color(tone.label_color))
-                    .when(st.configured(), |col| {
-                        col.child(
-                            div()
-                                .h(px(16.0))
-                                .min_w(px(16.0))
-                                .px(px(4.0))
-                                .rounded(px(99.0))
-                                .bg(tone.badge_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .tabular_nums()
-                                .text_color(gpui_kit::white())
-                                .child(st.binding_count.to_string()),
-                        )
-                    })
-                    .into_any_element()
+            let badge = if st.is_shared_blocked {
+                Some(
+                    div()
+                        .size(px(16.0))
+                        .rounded(px(99.0))
+                        .bg(hex_alpha(0xF59E0B, if pal.dark { 0x30 } else { 0x22 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lucide_svg("unlink", 10.5).text_color(pal.warning))
+                        .into_any_element(),
+                )
             } else if st.configured() {
-                v_flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .h(px(18.0))
-                            .min_w(px(18.0))
-                            .px(px(5.0))
-                            .rounded(px(99.0))
-                            .bg(tone.badge_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tabular_nums()
-                            .text_color(gpui_kit::white())
-                            .child(st.binding_count.to_string()),
-                    )
+                Some(
+                    div()
+                        .h(px(16.0))
+                        .min_w(px(16.0))
+                        .px(px(4.5))
+                        .rounded(px(99.0))
+                        .bg(tone.badge_bg)
+                        .shadow(subtle_pill_shadows(pal.dark))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(gpui_kit::white())
+                        .child(st.binding_count.to_string())
+                        .into_any_element(),
+                )
+            } else {
+                None
+            };
+
+            if is_left {
+                container.child(rail).when_some(badge, |c, b| c.child(b))
+            } else {
+                container.when_some(badge, |c, b| c.child(b)).child(rail)
+            }
+        };
+
+        // ── 3. 屏外 macOS 式对称呼出标注胶囊（完整显示动作名，零截断，双向悬停/点击联动） ──
+        let render_outer_callout = |zkey: &'static str,
+                                    side: CalloutSide,
+                                    cx: &mut Context<Self>|
+         -> Div {
+            let st = build_zone_state(zkey);
+            let tone = resolve_zone_tone(&st, pal);
+            let active_surface = st.is_selected || st.is_hovered || st.configured();
+
+            let dot_color = if st.is_selected {
+                pal.accent
+            } else if st.is_shared_blocked {
+                pal.warning
+            } else if st.configured() {
+                if st.is_hovered { pal.accent } else { pal.success }
+            } else if st.is_hovered {
+                pal.accent
+            } else if pal.dark {
+                hsla(0.0, 0.0, 1.0, 0.20)
+            } else {
+                hex_alpha(0x334155, 0x26)
+            };
+
+            let status_dot = if st.is_shared_blocked {
+                lucide_svg("unlink", 11.5)
+                    .text_color(pal.warning)
                     .into_any_element()
             } else {
                 div()
-                    .opacity(if st.is_selected || st.is_hovered { 0.92 } else { 0.42 })
+                    .size(px(7.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(
-                        lucide_svg(if is_left { "arrow-left" } else { "arrow-right" }, 12.0)
-                            .text_color(tone.label_color),
+                        div()
+                            .size(px(if st.configured() || st.emphasized() { 7.0 } else { 5.5 }))
+                            .rounded(px(99.0))
+                            .bg(dot_color),
                     )
                     .into_any_element()
             };
 
-            if is_left {
-                container.child(bar_wrap).child(side_indicator)
+            let is_horizontal_edge = matches!(side, CalloutSide::Top | CalloutSide::Bottom);
+
+            let pill_content = if st.configured() {
+                let action_text = st.compact_first_action.clone().unwrap_or_default();
+                let extra = st.binding_count.saturating_sub(1);
+                if is_horizontal_edge {
+                    h_dir()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(status_dot)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_muted)
+                                .child(st.title.clone()),
+                        )
+                        .when_some(st.first_trigger_icon, |r, ic| {
+                            r.child(lucide_svg(ic, 11.0).text_color(tone.callout_sub))
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(tone.callout_title)
+                                .child(action_text),
+                        )
+                        .when(extra > 0, |r| {
+                            r.child(
+                                div()
+                                    .px(px(4.5))
+                                    .h(px(15.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(99.0))
+                                    .bg(tone.badge_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tabular_nums()
+                                    .text_color(gpui_kit::white())
+                                    .child(format!("+{extra}")),
+                            )
+                        })
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .when(matches!(side, CalloutSide::Left), |c| c.items_end())
+                        .when(matches!(side, CalloutSide::Right), |c| c.items_start())
+                        .child(
+                            h_dir()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(status_dot)
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if st.is_selected {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(st.title.clone()),
+                                )
+                                .when(extra > 0, |r| {
+                                    r.child(
+                                        div()
+                                            .px(px(4.5))
+                                            .h(px(15.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(99.0))
+                                            .bg(tone.badge_bg)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .tabular_nums()
+                                            .text_color(gpui_kit::white())
+                                            .child(format!("+{extra}")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_dir()
+                                .min_w_0()
+                                .max_w(px(158.0))
+                                .items_center()
+                                .gap(px(4.0))
+                                .when_some(st.first_trigger_icon, |r, ic| {
+                                    r.child(lucide_svg(ic, 11.0).text_color(tone.callout_sub))
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tone.callout_title)
+                                        .child(action_text),
+                                ),
+                        )
+                        .into_any_element()
+                }
             } else {
-                container.child(side_indicator).child(bar_wrap)
+                // 未配置热区保持极致轻盈低噪：仅柔和显示方位名与极小圆点
+                h_dir()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(status_dot)
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(if st.emphasized() {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(tone.callout_title)
+                            .child(st.title.clone()),
+                    )
+                    .into_any_element()
+            };
+
+            let mut pill = div()
+                .id(SharedString::from(format!("hc-callout-{zkey}")))
+                .px(px(9.0))
+                .py(px(if st.configured() && !is_horizontal_edge {
+                    5.5
+                } else {
+                    4.0
+                }))
+                .rounded(px(9.0))
+                .bg(tone.callout_bg)
+                .border_1()
+                .border_color(tone.callout_border)
+                .when(active_surface, |d| d.shadow(subtle_pill_shadows(pal.dark)))
+                .when(!active_surface, |d| d.opacity(0.64))
+                .child(pill_content);
+
+            let tip = st.tooltip_text.clone();
+            pill = attach_zone_interactions(pill, zkey, tip, cx);
+
+            let h_connector = div()
+                .w(px(14.0))
+                .h(px(1.5))
+                .flex_shrink_0()
+                .rounded(px(99.0))
+                .bg(tone.connector);
+            let v_connector = div()
+                .w(px(1.5))
+                .h(px(10.0))
+                .flex_shrink_0()
+                .rounded(px(99.0))
+                .bg(tone.connector);
+
+            match side {
+                CalloutSide::Left => h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(2.0))
+                    .child(pill)
+                    .child(h_connector),
+                CalloutSide::Right => h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_start()
+                    .gap(px(2.0))
+                    .child(h_connector)
+                    .child(pill),
+                CalloutSide::Top => v_flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(pill)
+                    .child(v_connector),
+                CalloutSide::Bottom => v_flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(v_connector)
+                    .child(pill),
             }
         };
 
-        // ── 中央通透悬浮微晶焦点状态卡（先于 8 热区挂载，绝不遮挡任何边缘/角落点击） ──
+        // ── 4. 屏内中央极轻盈微晶焦点胶囊（释放 75%+ 极光桌面呼吸感，绝不重复分辨率） ──
         let hud_zone_key = hovered_zone.unwrap_or(sel_zone);
         let hud_is_preview = hovered_zone.is_some_and(|h| h != sel_zone);
         let hud_zone_spec = find_zone_spec(hud_zone_key);
         let hud_zone_title = i18n::t_or_str("", hud_zone_spec.label_zh, hud_zone_spec.label_en);
         let hud_bindings = collect_zone_bindings(&domains_snap, sel_scope, hud_zone_key);
         let hud_shared_blocked = shared_mask.is_blocked(hud_zone_key);
-        let center_hud = render_center_hud_card(
+        let center_hud = render_center_glass_pill(
             &domains_snap,
             &geo,
             hud_zone_key,
             &hud_zone_title,
-            &resolution_badge,
             sel_trig,
             hud_is_preview,
             hud_shared_blocked,
@@ -1227,74 +1437,128 @@ impl SettingsAppView {
             pal,
         );
 
-        // ── 现代屏幕玻璃内壁（底部极淡 Dock 暗示线 + 中央 HUD + 8 物理热区） ──
-        let show_subtle_dock = !geo.is_portrait && geo.screen_h >= 248.0;
+        // ── 5. 屏内桌面画布（双层极光壁纸 + 轻透微窗剪影 + 居中磨砂 Dock + 焦点胶囊 + 8 几何热区） ──
+        let show_desktop_ambience = geo.screen_h >= 200.0 && geo.screen_w >= 230.0;
+        let show_dock_pill = geo.screen_h >= 196.0;
+
         let screen_interior = div()
             .relative()
             .w(px(geo.screen_w))
             .h(px(geo.screen_h))
-            .rounded(px(9.0))
+            .rounded(px(9.5))
             .overflow_hidden()
-            .bg(screen_canvas_gradient(pal))
-            .border_1()
-            .border_color(if pal.dark {
-                hsla(0.0, 0.0, 1.0, 0.07)
-            } else {
-                hex_alpha(0x18181B, 0x0E)
+            .bg(wallpaper_base_gradient(pal))
+            // 极光双层氛围柔雾
+            .child(div().absolute().inset_0().bg(wallpaper_aurora_primary(pal)))
+            .child(div().absolute().inset_0().bg(wallpaper_aurora_secondary(pal)))
+            // 极淡抽象磨砂桌面窗口剪影（轻盈桌面氛围，绝不抢热区焦点）
+            .when(show_desktop_ambience, |el| {
+                let win_w = (geo.screen_w * 0.42).clamp(96.0, 164.0).round();
+                let win_h = (geo.screen_h * 0.36).clamp(64.0, 96.0).round();
+                let win_bg = if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.045)
+                } else {
+                    hsla(0.0, 0.0, 1.0, 0.44)
+                };
+                let win_border = if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.07)
+                } else {
+                    hsla(0.0, 0.0, 1.0, 0.72)
+                };
+                let dot_idle = if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.16)
+                } else {
+                    hex_alpha(0x64748B, 0x38)
+                };
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px((geo.screen_w * 0.15).round()))
+                        .top(px((geo.screen_h * 0.21).round()))
+                        .w(px(win_w))
+                        .h(px(win_h))
+                        .rounded(px(8.0))
+                        .bg(win_bg)
+                        .border_1()
+                        .border_color(win_border)
+                        .p(px(6.0))
+                        .child(
+                            h_flex()
+                                .gap(px(3.5))
+                                .child(div().size(px(3.5)).rounded(px(99.0)).bg(dot_idle))
+                                .child(div().size(px(3.5)).rounded(px(99.0)).bg(dot_idle))
+                                .child(div().size(px(3.5)).rounded(px(99.0)).bg(dot_idle)),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right(px((geo.screen_w * 0.14).round()))
+                        .bottom(px((geo.screen_h * 0.23).round()))
+                        .w(px((win_w * 0.76).round()))
+                        .h(px((win_h * 0.72).round()))
+                        .rounded(px(7.0))
+                        .bg(if pal.dark {
+                            hsla(0.0, 0.0, 1.0, 0.03)
+                        } else {
+                            hsla(0.0, 0.0, 1.0, 0.30)
+                        })
+                        .border_1()
+                        .border_color(if pal.dark {
+                            hsla(0.0, 0.0, 1.0, 0.05)
+                        } else {
+                            hsla(0.0, 0.0, 1.0, 0.54)
+                        }),
+                )
             })
-            // 极淡主题斜向壁纸氛围微雾
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(screen_accent_mist_gradient(pal)),
-            )
-            // 底部纤细现代桌面 Dock / 任务栏暗示线（浮于下边缘热区安全带之上，零点击干扰）
-            .when(show_subtle_dock, |el| {
+            // 底部精致悬浮磨砂 Dock / 任务栏轮廓（严格置于下边缘安全带上方）
+            .when(show_dock_pill, |el| {
+                let dock_bg = if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.075)
+                } else {
+                    hsla(0.0, 0.0, 1.0, 0.58)
+                };
+                let dock_border = if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.10)
+                } else {
+                    hsla(0.0, 0.0, 1.0, 0.85)
+                };
+                let icon_muted = if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.18)
+                } else {
+                    hex_alpha(0x64748B, 0x38)
+                };
                 el.child(
                     h_flex()
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom(px(geo.inset + geo.top_bottom_edge_hit_h + 2.0))
+                        .bottom(px(geo.inset + geo.top_bottom_edge_hit_h - 6.0))
                         .justify_center()
                         .child(
                             h_flex()
-                                .px(px(10.0))
-                                .h(px(4.5))
+                                .px(px(7.0))
+                                .h(px(11.0))
                                 .rounded(px(99.0))
                                 .items_center()
-                                .gap(px(5.0))
-                                .bg(if pal.dark {
-                                    hsla(0.0, 0.0, 1.0, 0.055)
-                                } else {
-                                    hex_alpha(0x18181B, 0x08)
-                                })
+                                .gap(px(4.5))
+                                .bg(dock_bg)
+                                .border_1()
+                                .border_color(dock_border)
                                 .child(
                                     div()
-                                        .w(px(12.0))
-                                        .h(px(2.0))
-                                        .rounded(px(99.0))
-                                        .bg(hex_alpha(pal.accent_hex, if pal.dark { 0x66 } else { 0x55 })),
+                                        .size(px(5.0))
+                                        .rounded(px(2.0))
+                                        .bg(hex_alpha(pal.accent_hex, if pal.dark { 0xB8 } else { 0x9E })),
                                 )
-                                .child(
-                                    div()
-                                        .w(px(5.0))
-                                        .h(px(2.0))
-                                        .rounded(px(99.0))
-                                        .bg(pal.border_strong),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(5.0))
-                                        .h(px(2.0))
-                                        .rounded(px(99.0))
-                                        .bg(pal.border_strong),
-                                ),
+                                .child(div().size(px(5.0)).rounded(px(2.0)).bg(icon_muted))
+                                .child(div().size(px(5.0)).rounded(px(2.0)).bg(icon_muted))
+                                .child(div().size(px(5.0)).rounded(px(2.0)).bg(icon_muted))
+                                .child(div().size(px(5.0)).rounded(px(2.0)).bg(icon_muted)),
                         ),
                 )
             })
-            // 中央通透悬浮微晶焦点状态卡（置于 8 热区下层，彻底零拦截）
+            // 屏内中央微晶焦点胶囊（置于 8 热区下层，彻底零拦截）
             .child(
                 div()
                     .absolute()
@@ -1304,7 +1568,7 @@ impl SettingsAppView {
                     .justify_center()
                     .child(center_hud),
             )
-            // 4 个贴角 L 形双边发光折角 + 4 条贴边修长光条（顶层可交互层）
+            // 顶层 8 物理热区（4 精密光学折角 + 4 纤细贴边光轨）
             .child(render_corner("topLeft", cx))
             .child(render_corner("topRight", cx))
             .child(render_corner("bottomLeft", cx))
@@ -1314,7 +1578,33 @@ impl SettingsAppView {
             .child(render_v_edge("leftEdge", cx))
             .child(render_v_edge("rightEdge", cx));
 
-        // ── 底座铭牌与图例行 ──
+        // ── 6. 悬浮星光钛银 / 深空石墨极窄双层机身 ──
+        let monitor_body = div()
+            .flex_shrink_0()
+            .p(px(geo.bezel_px))
+            .rounded(px(13.5))
+            .bg(studio_bezel_gradient(pal))
+            .border_1()
+            .border_color(if pal.dark {
+                hsla(0.0, 0.0, 1.0, 0.14)
+            } else {
+                hex_alpha(0x0F172A, 0x1A)
+            })
+            .shadow(studio_display_shadows(pal))
+            .child(
+                // 极细 1.5px 屏幕玻璃收边过渡层
+                div()
+                    .p(px(1.5))
+                    .rounded(px(11.0))
+                    .bg(if pal.dark {
+                        calibrated_rgb(0x090D16)
+                    } else {
+                        calibrated_rgb(0x1E2534)
+                    })
+                    .child(screen_interior),
+            );
+
+        // ── 7. 底座唯一铭牌与图例行（分辨率全局仅展示 1 次，告别 3 处重复） ──
         let scope_label = if let Some(m) = cur_monitor_info {
             format!("{} · {}", m.display_name, resolution_badge)
         } else if sel_scope == SHARED_MONITOR_SCOPE {
@@ -1324,25 +1614,130 @@ impl SettingsAppView {
             resolution_badge.to_string()
         };
 
-        render_modern_monitor_shell(
-            &geo,
-            screen_interior,
-            scope_label,
-            shared_mask.any_blocked(),
-            pal,
-        )
-        .when(hc_disabled || mon_is_disabled, |el| el.opacity(0.58))
+        let footer_legend = h_dir()
+            .pt(crate::typography::spx(10.0))
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .tabular_nums()
+                    .text_color(pal.text_secondary)
+                    .child(scope_label),
+            )
+            .child(stage_legend_dot(
+                pal.accent,
+                i18n::t_or_str("", "当前编辑", "Selected"),
+                pal,
+            ))
+            .child(stage_legend_dot(
+                pal.success,
+                i18n::t_or_str("", "已配置", "Configured"),
+                pal,
+            ))
+            .when(shared_mask.any_blocked(), |row| {
+                row.child(
+                    h_dir()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(lucide_svg("unlink", 11.5).text_color(pal.warning))
+                        .child(
+                            div()
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_muted)
+                                .child(i18n::t_or_str("", "拼缝避让", "Shared Seam")),
+                        ),
+                )
+            });
+
+        // ── 8. 空间舞台总装（宽屏：屏外四向对称呼出胶囊；窄屏：纯净悬浮单屏） ──
+        let stage_core = if show_outer_callouts {
+            let monitor_outer_h = geo.screen_h + (geo.bezel_px + 1.5) * 2.0;
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(2.0))
+                // 上边缘外置呼出胶囊
+                .child(render_outer_callout("topEdge", CalloutSide::Top, cx))
+                // 物理左外翼 + 悬浮显示器机身 + 物理右外翼（免疫 RTL 镜像，保持物理方向一一对应）
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(124.0))
+                                .max_w(px(196.0))
+                                .h(px(monitor_outer_h))
+                                .justify_between()
+                                .py(px(4.0))
+                                .child(render_outer_callout("topLeft", CalloutSide::Left, cx))
+                                .child(render_outer_callout("leftEdge", CalloutSide::Left, cx))
+                                .child(render_outer_callout("bottomLeft", CalloutSide::Left, cx)),
+                        )
+                        .child(monitor_body)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(124.0))
+                                .max_w(px(196.0))
+                                .h(px(monitor_outer_h))
+                                .justify_between()
+                                .py(px(4.0))
+                                .child(render_outer_callout("topRight", CalloutSide::Right, cx))
+                                .child(render_outer_callout("rightEdge", CalloutSide::Right, cx))
+                                .child(render_outer_callout("bottomRight", CalloutSide::Right, cx)),
+                        ),
+                )
+                // 下边缘外置呼出胶囊
+                .child(render_outer_callout("bottomEdge", CalloutSide::Bottom, cx))
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .child(monitor_body)
+                .into_any_element()
+        };
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .py(px(8.0))
+            .items_center()
+            .child(stage_core)
+            .child(footer_legend)
+            .when(hc_disabled || mon_is_disabled, |el| el.opacity(0.58))
     }
 }
 
-/// 渲染屏幕正中央的通透微晶悬浮焦点状态卡（支持横屏 / 21:9 扁屏 / 9:16 竖屏自适应排版）
+#[derive(Clone, Copy)]
+enum CalloutSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// 渲染屏内正中央的极轻盈通透毛玻璃焦点胶囊（告别厚重大白框与重复分辨率）
 #[allow(clippy::too_many_arguments)]
-fn render_center_hud_card(
+fn render_center_glass_pill(
     domains: &std::collections::HashMap<String, Value>,
     geo: &MonitorStageGeometry,
     zone_key: &'static str,
     zone_title: &str,
-    resolution_badge: &str,
     sel_trig: &'static str,
     is_preview: bool,
     is_shared_blocked: bool,
@@ -1350,408 +1745,161 @@ fn render_center_hud_card(
     bindings: &[(&'static HotTriggerSpec, ParsedHotCornerAction)],
     pal: GpuiPalette,
 ) -> Div {
-    let is_ultra_short = !geo.is_portrait && geo.screen_h < 252.0;
-    let is_compact = geo.is_portrait || is_ultra_short;
-    let max_visible_chips: usize = if geo.is_portrait {
-        2
-    } else if is_ultra_short {
-        3
+    let pill_bg = if pal.dark {
+        hex_alpha(0x111827, 0xCC)
     } else {
-        4
+        hex_alpha(0xFFFFFF, 0xD8)
     };
-
-    let card_bg = if pal.dark {
-        hex_alpha(0x181D2B, 0xD8)
-    } else {
-        hex_alpha(0xFFFFFF, 0xDF)
-    };
-    let card_border = if is_preview {
+    let pill_border = if is_preview {
         pal.accent_border
     } else if pal.dark {
-        hsla(0.0, 0.0, 1.0, 0.12)
+        hsla(0.0, 0.0, 1.0, 0.14)
     } else {
-        hex_alpha(0x18181B, 0x14)
+        hsla(0.0, 0.0, 1.0, 0.92)
     };
 
-    let icon_badge = div()
-        .size(px(24.0))
-        .flex_shrink_0()
-        .rounded(px(7.0))
-        .bg(pal.accent_soft)
-        .border_1()
-        .border_color(pal.accent_border)
-        .flex()
+    let active_binding = bindings
+        .iter()
+        .find(|(t, _)| !is_preview && t.key == sel_trig)
+        .or_else(|| bindings.first());
+    let extra_count = bindings.len().saturating_sub(1);
+
+    let title_row = h_dir()
+        .min_w_0()
         .items_center()
         .justify_center()
-        .child(lucide_svg(zone_direction_icon(zone_key), 13.0).text_color(pal.accent_text));
+        .gap(px(5.0))
+        .child(
+            div()
+                .size(px(19.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .bg(pal.accent_soft)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(lucide_svg(zone_direction_icon(zone_key), 11.5).text_color(pal.accent_text)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.text_primary)
+                .child(zone_title.to_string()),
+        )
+        .when(is_preview, |row| {
+            row.child(
+                div()
+                    .px(px(5.0))
+                    .py(px(0.5))
+                    .flex_shrink_0()
+                    .rounded(px(99.0))
+                    .bg(pal.accent_soft)
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.accent_text)
+                    .child(i18n::t_or_str("", "预览", "Preview")),
+            )
+        });
 
-    let preview_pill = is_preview.then(|| {
-        div()
-            .px(px(6.0))
-            .py(px(1.0))
-            .flex_shrink_0()
-            .rounded(px(99.0))
-            .bg(pal.accent_soft)
-            .border_1()
-            .border_color(pal.accent_border)
-            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(pal.accent_text)
-            .child(i18n::t_or_str("", "预览", "Preview"))
-    });
-
-    let header = if geo.is_portrait {
-        v_flex()
-            .w_full()
+    let detail_row = if is_shared_blocked {
+        h_dir()
+            .id("hc-stage-center-summary")
             .min_w_0()
             .items_center()
+            .justify_center()
             .gap(px(4.0))
-            .child(
-                h_dir()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.0))
-                    .child(icon_badge)
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_primary)
-                            .child(zone_title.to_string()),
-                    ),
-            )
+            .child(lucide_svg("unlink", 11.0).text_color(pal.warning))
             .child(
                 div()
+                    .min_w_0()
                     .truncate()
                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
-                    .tabular_nums()
-                    .text_color(pal.text_muted)
-                    .child(resolution_badge.to_string()),
+                    .text_color(pal.warning)
+                    .child(i18n::t_or_str("", "拼缝避让", "Shared Seam")),
             )
             .into_any_element()
-    } else {
+    } else if let Some((trig, parsed)) = active_binding {
+        let trig_lbl = i18n::t_or_str("", trig.label_zh, trig.label_en);
+        let act_lbl = format_zone_compact_action_chip(domains, parsed);
         h_dir()
-            .w_full()
+            .id("hc-stage-center-summary")
             .min_w_0()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
+            .justify_center()
+            .gap(px(4.0))
+            .child(lucide_svg(trig.icon, 11.0).text_color(pal.accent_text))
             .child(
-                h_dir()
-                    .flex_1()
+                div()
                     .min_w_0()
-                    .items_center()
-                    .gap(px(7.0))
-                    .child(icon_badge)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.0))
-                            .child(
-                                h_dir()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(zone_title.to_string()),
-                                    )
-                                    .when_some(preview_pill, |row, pill| row.child(pill)),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .tabular_nums()
-                                    .text_color(pal.text_muted)
-                                    .child(resolution_badge.to_string()),
-                            ),
-                    ),
+                    .truncate()
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.accent_text)
+                    .child(format!("{trig_lbl} · {act_lbl}")),
             )
+            .when(extra_count > 0, |row| {
+                row.child(
+                    div()
+                        .px(px(4.5))
+                        .flex_shrink_0()
+                        .rounded(px(99.0))
+                        .bg(pal.accent_soft)
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(pal.accent_text)
+                        .child(format!("+{extra_count}")),
+                )
+            })
             .into_any_element()
-    };
-
-    let body = if bindings.is_empty() {
+    } else {
         let guide = if stage_disabled {
             i18n::t_or_str(
                 "",
                 "当前已暂停生效，可在下方预先配置动作",
                 "Paused now · Pre-configure actions below",
             )
-        } else if geo.is_portrait {
-            i18n::t_or_str(
-                "",
-                "未绑定动作，在下方配置",
-                "Unbound · Configure below",
-            )
         } else {
-            i18n::t_or_str(
-                "",
-                "当前热区未绑定动作，在下方选择交互方式即可配置",
-                "No actions bound yet. Choose a trigger below to configure.",
-            )
+            i18n::t_or_str("", "未绑定动作，在下方配置", "Unbound · Configure below")
         };
         div()
             .id("hc-stage-center-summary")
-            .w_full()
+            .min_w_0()
+            .truncate()
             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
-            .when(geo.is_portrait, |d| d.text_center())
+            .text_center()
             .child(guide)
-            .into_any_element()
-    } else {
-        let overflow_count = bindings.len().saturating_sub(max_visible_chips);
-        let visible = &bindings[..bindings.len().min(max_visible_chips)];
-        h_dir()
-            .id("hc-stage-center-summary")
-            .w_full()
-            .min_w_0()
-            .flex_wrap()
-            .when(geo.is_portrait, |r| r.justify_center())
-            .gap(px(5.0))
-            .children(visible.iter().map(|(trig, parsed)| {
-                let trig_lbl = i18n::t_or_str("", trig.label_zh, trig.label_en);
-                let act_lbl = format_zone_compact_action_chip(domains, parsed);
-                let is_active_trig = !is_preview && trig.key == sel_trig;
-                h_dir()
-                    .max_w(px((geo.hud_max_w - 22.0).max(96.0)))
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .gap(px(4.0))
-                    .items_center()
-                    .rounded(px(7.0))
-                    .bg(if is_active_trig {
-                        pal.accent_soft
-                    } else if pal.dark {
-                        hsla(0.0, 0.0, 1.0, 0.065)
-                    } else {
-                        hex_alpha(0x18181B, 0x06)
-                    })
-                    .border_1()
-                    .border_color(if is_active_trig {
-                        pal.accent_border
-                    } else {
-                        pal.border_hairline
-                    })
-                    .child(lucide_svg(trig.icon, 11.5).text_color(if is_active_trig {
-                        pal.accent_text
-                    } else {
-                        pal.text_muted
-                    }))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(if is_active_trig {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if is_active_trig {
-                                pal.accent_text
-                            } else {
-                                pal.text_primary
-                            })
-                            .child(format!("{trig_lbl} · {act_lbl}")),
-                    )
-            }))
-            .when(overflow_count > 0, |row| {
-                row.child(
-                    div()
-                        .px(px(6.5))
-                        .py(px(3.0))
-                        .rounded(px(7.0))
-                        .bg(pal.wash_strong)
-                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tabular_nums()
-                        .text_color(pal.text_secondary)
-                        .child(format!("+{overflow_count}")),
-                )
-            })
             .into_any_element()
     };
 
     v_flex()
-        .w(px(geo.hud_max_w))
+        .max_w(px(geo.hud_max_w))
         .max_h(px(geo.hud_max_h))
         .overflow_hidden()
-        .px(px(if is_compact { 9.0 } else { 13.0 }))
-        .py(px(if is_compact { 7.0 } else { 10.0 }))
-        .gap(px(if is_compact { 5.0 } else { 8.0 }))
-        .rounded(px(12.0))
-        .bg(card_bg)
-        .border_1()
-        .border_color(card_border)
-        .shadow(floating_shadows(pal.dark))
-        .child(header)
-        .when(is_shared_blocked, |card| {
-            card.child(
-                h_dir()
-                    .w_full()
-                    .min_w_0()
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .gap(px(5.0))
-                    .items_center()
-                    .rounded(px(6.0))
-                    .bg(hex_alpha(0xF59E0B, if pal.dark { 0x20 } else { 0x14 }))
-                    .child(lucide_svg("unlink", 11.5).text_color(pal.warning))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.warning)
-                            .child(i18n::t_or_str(
-                                "",
-                                "多屏共享拼缝 · 已启用防误触避让",
-                                "Shared monitor seam · Bypassed",
-                            )),
-                    ),
-            )
-        })
-        .child(body)
-}
-
-/// 现代超窄边金属/曜石硬件显示器外壳 + 微摄像头点 + 极简铝合金支架底座 + 底部铭牌与图例
-fn render_modern_monitor_shell(
-    geo: &MonitorStageGeometry,
-    screen_interior: Div,
-    caption: String,
-    has_shared_seam: bool,
-    pal: GpuiPalette,
-) -> Div {
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .py(px(6.0))
+        .px(px(12.0))
+        .py(px(7.0))
+        .gap(px(3.5))
         .items_center()
-        // 1. 现代超窄微圆角金属/曜石显示面板外框（顶部内嵌微摄像头点）
-        .child(
-            div()
-                .relative()
-                .p(px(geo.bezel_px))
-                .rounded(px(13.0))
-                .bg(monitor_bezel_gradient(pal))
-                .border_1()
-                .border_color(if pal.dark {
-                    hsla(0.0, 0.0, 1.0, 0.14)
-                } else {
-                    hex_alpha(0x18181B, 0x2A)
-                })
-                .shadow(floating_shadows(pal.dark))
-                // 顶部边框正中极简微摄像头点
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(1.5))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .size(px(3.5))
-                                .rounded(px(99.0))
-                                .bg(calibrated_rgb(0x111827))
-                                .border_1()
-                                .border_color(hsla(210.0 / 360.0, 0.45, 0.65, 0.35)),
-                        ),
-                )
-                .child(screen_interior),
-        )
-        // 2. 极简铝合金窄颈支架
-        .child(
-            div()
-                .w(px(geo.stand_neck_w))
-                .h(px(geo.stand_neck_h))
-                .bg(monitor_stand_neck_gradient(pal))
-                .border_l_1()
-                .border_r_1()
-                .border_color(if pal.dark {
-                    hsla(0.0, 0.0, 1.0, 0.08)
-                } else {
-                    hex_alpha(0x18181B, 0x14)
-                }),
-        )
-        // 3. 纤细圆润铝合金水平底座托盘
-        .child(
-            div()
-                .w(px(geo.stand_base_w))
-                .h(px(geo.stand_base_h))
-                .rounded(px(99.0))
-                .bg(monitor_stand_base_gradient(pal))
-                .border_t_1()
-                .border_color(if pal.dark {
-                    hsla(0.0, 0.0, 1.0, 0.16)
-                } else {
-                    hsla(0.0, 0.0, 1.0, 0.65)
-                }),
-        )
-        // 4. 底座铭牌与极简状态图例（零 Emoji，纯矢量色点）
-        .child(
-            h_dir()
-                .pt(crate::typography::spx(8.0))
-                .w_full()
-                .min_w_0()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .tabular_nums()
-                        .text_color(pal.text_secondary)
-                        .child(caption),
-                )
-                .child(stage_legend_dot(
-                    pal.accent,
-                    i18n::t_or_str("", "当前编辑", "Selected"),
-                    pal,
-                ))
-                .child(stage_legend_dot(
-                    pal.success,
-                    i18n::t_or_str("", "已配置", "Configured"),
-                    pal,
-                ))
-                .when(has_shared_seam, |row| {
-                    row.child(
-                        h_dir()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(lucide_svg("unlink", 11.5).text_color(pal.warning))
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_muted)
-                                    .child(i18n::t_or_str("", "拼缝避让", "Shared Seam")),
-                            ),
-                    )
-                }),
-        )
+        .rounded(px(11.0))
+        .bg(pill_bg)
+        .border_1()
+        .border_color(pill_border)
+        .shadow(subtle_pill_shadows(pal.dark))
+        .child(title_row)
+        .child(detail_row)
 }
 
 fn stage_legend_dot(color: Hsla, label: String, pal: GpuiPalette) -> Div {
     h_dir()
         .items_center()
-        .gap(px(4.5))
-        .child(div().size(px(7.0)).rounded(px(99.0)).bg(color))
+        .gap(px(5.0))
+        .child(div().size(px(6.5)).rounded(px(99.0)).bg(color))
         .child(
             div()
                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
@@ -1775,7 +1923,10 @@ mod tests {
 
         for &(key, r) in &rects {
             assert!(
-                r.x >= 0.0 && r.y >= 0.0 && r.right() <= geo.screen_w + 0.01 && r.bottom() <= geo.screen_h + 0.01,
+                r.x >= 0.0
+                    && r.y >= 0.0
+                    && r.right() <= geo.screen_w + 0.01
+                    && r.bottom() <= geo.screen_h + 0.01,
                 "{label}: zone {key} rect {r:?} overflows screen ({}x{})",
                 geo.screen_w,
                 geo.screen_h
@@ -1784,6 +1935,14 @@ mod tests {
                 assert!(
                     r.w >= 42.0 && r.h >= 42.0,
                     "{label}: corner {key} hit box {r:?} below minimum clickable floor 42x42"
+                );
+                assert!(
+                    geo.corner_arm_w <= r.w && geo.corner_arm_h <= r.h,
+                    "{label}: visual corner arms ({}x{}) exceed hit box ({}x{})",
+                    geo.corner_arm_w,
+                    geo.corner_arm_h,
+                    r.w,
+                    r.h
                 );
             } else if matches!(key, "topEdge" | "bottomEdge") {
                 assert!(
@@ -1809,35 +1968,35 @@ mod tests {
             }
         }
 
-        // 中央 HUD 留白区域与上下/左右边缘热区严格分离
+        // 中央焦点胶囊留白区域与上下/左右边缘热区严格分离
         let left_r = geo.zone_hit_rect("leftEdge");
         let right_r = geo.zone_hit_rect("rightEdge");
         let top_r = geo.zone_hit_rect("topEdge");
         let bottom_r = geo.zone_hit_rect("bottomEdge");
         assert!(
             left_r.right() + geo.hud_max_w <= right_r.x + 0.01,
-            "{label}: center HUD width {} collides with left/right edge hit bands",
+            "{label}: center pill width {} collides with left/right edge hit bands",
             geo.hud_max_w
         );
         assert!(
             top_r.bottom() + geo.hud_max_h <= bottom_r.y + 0.01,
-            "{label}: center HUD height {} collides with top/bottom edge hit bands",
+            "{label}: center pill height {} collides with top/bottom edge hit bands",
             geo.hud_max_h
         );
     }
 
     #[test]
     fn true_aspect_ratio_distinguishes_standard_ultrawide_and_portrait_monitors() {
-        // 1. 16:9 标准 QHD
-        let g16_9 = compute_monitor_stage_geometry(2560, 1440, 560.0, 326.0);
+        // 1. 16:9 标准 QHD（Studio Glass 宽屏尺寸预算）
+        let g16_9 = compute_monitor_stage_geometry(2560, 1440, 396.0, 248.0);
         assert!(!g16_9.is_portrait);
         assert!((g16_9.aspect - 16.0 / 9.0).abs() < 0.01);
-        assert!(g16_9.screen_w >= 460.0 && g16_9.screen_w <= 560.0);
-        assert!(g16_9.screen_h >= 250.0 && g16_9.screen_h <= 330.0);
+        assert!(g16_9.screen_w >= 350.0 && g16_9.screen_w <= 396.0);
+        assert!(g16_9.screen_h >= 200.0 && g16_9.screen_h <= 248.0);
         assert_all_eight_zones_valid_and_disjoint(&g16_9, "16:9");
 
-        // 2. 16:10 笔记本高分屏
-        let g16_10 = compute_monitor_stage_geometry(2560, 1600, 560.0, 326.0);
+        // 2. 16:10 笔记本高分屏 (如 Dell XPS 3456×2160)
+        let g16_10 = compute_monitor_stage_geometry(3456, 2160, 396.0, 248.0);
         assert!(!g16_10.is_portrait);
         assert!((g16_10.aspect - 1.6).abs() < 0.01);
         assert!(
@@ -1847,37 +2006,40 @@ mod tests {
         assert_all_eight_zones_valid_and_disjoint(&g16_10, "16:10");
 
         // 3. 21:9 带鱼屏（肉眼显著修长，钳制在 <= 2.35）
-        let g21_9 = compute_monitor_stage_geometry(3440, 1440, 560.0, 326.0);
+        let g21_9 = compute_monitor_stage_geometry(3440, 1440, 396.0, 248.0);
         assert!(!g21_9.is_portrait);
         assert!((g21_9.aspect - 2.35).abs() < 0.001);
-        assert!(g21_9.screen_h < g16_9.screen_h - 40.0, "21:9 ultrawide should be noticeably sleeker");
+        assert!(
+            g21_9.screen_h < g16_9.screen_h - 30.0,
+            "21:9 ultrawide should be noticeably sleeker"
+        );
         assert_all_eight_zones_valid_and_disjoint(&g21_9, "21:9");
 
         // 4. 4:3 传统屏（钳制在 >= 1.25）
-        let g4_3 = compute_monitor_stage_geometry(1600, 1200, 560.0, 326.0);
+        let g4_3 = compute_monitor_stage_geometry(1600, 1200, 396.0, 248.0);
         assert!(!g4_3.is_portrait);
         assert!((g4_3.aspect - 4.0 / 3.0).abs() < 0.01);
         assert!(g4_3.screen_w < g16_10.screen_w - 40.0);
         assert_all_eight_zones_valid_and_disjoint(&g4_3, "4:3");
 
         // 5. 9:16 竖屏副屏（自动收窄拉高，钳制在 [0.55, 0.85]）
-        let g9_16 = compute_monitor_stage_geometry(1080, 1920, 560.0, 378.0);
+        let g9_16 = compute_monitor_stage_geometry(1080, 1920, 218.0, 290.0);
         assert!(g9_16.is_portrait);
         assert!(g9_16.aspect >= 0.55 && g9_16.aspect <= 0.85);
         assert!(g9_16.screen_h > g9_16.screen_w);
         assert_all_eight_zones_valid_and_disjoint(&g9_16, "9:16 portrait");
 
         // 6. 极窄竖屏与极端 32:9 超宽屏安全钳制 + 零重叠
-        let g_extreme_tall = compute_monitor_stage_geometry(720, 2400, 410.0, 340.0);
+        let g_extreme_tall = compute_monitor_stage_geometry(720, 2400, 218.0, 290.0);
         assert!((g_extreme_tall.aspect - 0.55).abs() < 0.001);
         assert_all_eight_zones_valid_and_disjoint(&g_extreme_tall, "extreme tall");
 
-        let g_extreme_wide = compute_monitor_stage_geometry(5120, 1440, 410.0, 270.0);
+        let g_extreme_wide = compute_monitor_stage_geometry(5120, 1440, 390.0, 246.0);
         assert!((g_extreme_wide.aspect - 2.35).abs() < 0.001);
         assert_all_eight_zones_valid_and_disjoint(&g_extreme_wide, "32:9 narrow container");
 
         // 7. 无探测 (0, 0) 默认回退 16:10 (2560×1600)
-        let g_fallback = compute_monitor_stage_geometry(0, 0, 560.0, 326.0);
+        let g_fallback = compute_monitor_stage_geometry(0, 0, 396.0, 248.0);
         assert_eq!(g_fallback.screen_w, g16_10.screen_w);
         assert_eq!(g_fallback.screen_h, g16_10.screen_h);
         assert_all_eight_zones_valid_and_disjoint(&g_fallback, "fallback 16:10");

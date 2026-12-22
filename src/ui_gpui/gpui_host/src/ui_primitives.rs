@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariant, ButtonVariants};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable, Icon, Selectable, Sizable, Size,
@@ -55,9 +56,11 @@ pub const TITLEBAR_H: f32 = 36.0;
 pub const STATUSBAR_H: f32 = 26.0;
 
 /// 微晶物理按钮标准字号锚点：`Size::Size(px(19.0))` 让标准按钮内置图标落于 `19.0 * 0.75 = 14.25px` 黄金比例，
-/// 紧凑按钮 (`<= 28px`) 采用 `18.0` (`13.5px` 图标)，同时显式锁定 `.text_size(fpx(TYPE_BODY))` 杜绝任何 rem 漂移。
+/// 紧凑按钮 (`<= 28px`) 采用 `18.0` (`13.5px` 图标)，内嵌自管居中内容行彻底规避 `gpui-component` `button_text_size` 覆盖与 `gap_2` 偏置。
 pub const BTN_SIZE_TOKEN_PX: f32 = 19.0;
 pub const BTN_SIZE_TOKEN_COMPACT_PX: f32 = 18.0;
+pub const BTN_ICON_GAP_STANDARD_PX: f32 = 5.5;
+pub const BTN_ICON_GAP_COMPACT_PX: f32 = 5.0;
 /// 微晶物理按钮统一圆角（8px 温润现代圆角）
 pub const BTN_RADIUS_PX: f32 = 8.0;
 
@@ -133,18 +136,17 @@ pub fn button_semantic_shadows(dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
-/// Tools3000 全站微晶物理按键原语（零侵入透明包装 `gpui-component::Button`）
-///
-/// 5 大根治升级（单一事实源，自动覆盖全软件所有调用方）：
-///   1. 通过 `Size::Size(px(19.0))` 彻底打破 `gpui-component` `.text_sm()` 11.375px 蚂蚁字死锁 -> 精确 `13.0px` + `14.25px` 图标；
-///   2. 默认字重 `MEDIUM (500)`、主按钮/危险实心按钮自动升格 `SEMIBOLD (600)`，饱满锐利零发虚；
-///   3. `.outline()` 次级按钮走白瓷/暗钛实体底色 (`theme.colors.button`) + 清晰 1px 边框 (`theme.colors.input`)，
-///      彻底消除浅色亚克力/云母材质下 `input_background()` 全透明糊成一团的缺陷；
-///   4. 仅对非禁用实体/主/语义按键挂载克制两~三层微晶触地微影与顶部 1px 釉面内高光；
-///   5. `.ghost()` / `.link()` / `.text()` 100% 保持纯净零阴影零边框，`.disabled(true)` 自动撤影。
+/// Tools3000 全站微晶物理按键原语（透明包装 `gpui-component::Button`，自管对称居中内容行）
 #[derive(IntoElement)]
 pub struct T3kButton {
     inner: Button,
+    height: f32,
+    label: Option<SharedString>,
+    icon: Option<Icon>,
+    loading: bool,
+    loading_icon: Option<Icon>,
+    accessibility_label: Option<SharedString>,
+    extra_children: Vec<AnyElement>,
     variant: ButtonVariant,
     outline: bool,
     disabled: bool,
@@ -155,89 +157,61 @@ impl T3kButton {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, height: f32) -> Self {
         let is_standard = height >= BTN_H_STANDARD;
         let pad_x = if is_standard { 12.0 } else { 10.0 };
-        let size_token = if is_standard {
-            BTN_SIZE_TOKEN_PX
-        } else {
-            BTN_SIZE_TOKEN_COMPACT_PX
-        };
+        let size_token = if is_standard { BTN_SIZE_TOKEN_PX } else { BTN_SIZE_TOKEN_COMPACT_PX };
+        let label_str: SharedString = label.into();
         let inner = Button::new(id.into())
             .with_size(Size::Size(spx(size_token)))
             .h(spx(height))
             .px(spx(pad_x))
             .rounded(spx(BTN_RADIUS_PX))
             .text_size(fpx(TYPE_BODY))
-            .font_weight(FontWeight::MEDIUM)
-            .label(label.into());
+            .font_weight(FontWeight::MEDIUM);
         Self {
             inner,
+            height,
+            label: (!label_str.is_empty()).then_some(label_str),
+            icon: None,
+            loading: false,
+            loading_icon: None,
+            accessibility_label: None,
+            extra_children: Vec::new(),
             variant: ButtonVariant::Default,
             outline: false,
             disabled: false,
         }
     }
 
-    /// 标记次级描边/实体风格；Default 变体自动保留白瓷/暗钛实体按键表面，彻底避免透明糊底。
-    pub fn outline(mut self) -> Self {
-        self.outline = true;
-        self
-    }
-
+    pub fn outline(mut self) -> Self { self.outline = true; self }
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.inner = self.inner.label(label);
+        let s: SharedString = label.into();
+        self.label = (!s.is_empty()).then_some(s);
         self
     }
-
-    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.inner = self.inner.icon(icon.into());
-        self
-    }
-
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self { self.icon = Some(icon.into()); self }
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.inner = self.inner.tooltip(tooltip);
-        self
+        self.inner = self.inner.tooltip(tooltip); self
     }
-
-    pub fn loading(mut self, loading: bool) -> Self {
-        self.inner = self.inner.loading(loading);
-        self
-    }
-
+    pub fn loading(mut self, loading: bool) -> Self { self.loading = loading; self }
     pub fn loading_icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.inner = self.inner.loading_icon(icon.into());
-        self
+        self.loading_icon = Some(icon.into()); self
     }
-
     pub fn compact(mut self) -> Self {
-        self.inner = self.inner.compact();
-        self
+        self.inner = self.inner.compact().px(spx(8.0)); self
     }
-
     pub fn rounded(mut self, rounded: impl Into<ButtonRounded>) -> Self {
-        self.inner = self.inner.rounded(rounded);
-        self
+        self.inner = self.inner.rounded(rounded); self
     }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.inner = self.inner.on_click(handler);
-        self
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.inner = self.inner.on_click(handler); self
     }
-
     pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
-        self.inner = self.inner.on_hover(handler);
-        self
+        self.inner = self.inner.on_hover(handler); self
     }
-
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.inner = self.inner.accessibility_label(label);
-        self
+        self.accessibility_label = Some(label.into()); self
     }
-
     pub fn dropdown_caret(mut self, dropdown_caret: bool) -> Self {
-        self.inner = self.inner.dropdown_caret(dropdown_caret);
-        self
+        self.inner = self.inner.dropdown_caret(dropdown_caret); self
     }
 }
 
@@ -258,47 +232,27 @@ impl Disableable for T3kButton {
 }
 
 impl Selectable for T3kButton {
-    fn selected(mut self, selected: bool) -> Self {
-        self.inner = self.inner.selected(selected);
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        self.inner.is_selected()
-    }
-
-    fn open(mut self, open: bool) -> Self {
-        self.inner = self.inner.open(open);
-        self
-    }
-
-    fn is_open(&self) -> bool {
-        self.inner.is_open()
-    }
+    fn selected(mut self, selected: bool) -> Self { self.inner = self.inner.selected(selected); self }
+    fn is_selected(&self) -> bool { self.inner.is_selected() }
+    fn open(mut self, open: bool) -> Self { self.inner = self.inner.open(open); self }
+    fn is_open(&self) -> bool { self.inner.is_open() }
 }
 
 impl Sizable for T3kButton {
-    fn with_size(mut self, size: impl Into<Size>) -> Self {
-        self.inner = self.inner.with_size(size);
-        self
-    }
+    fn with_size(mut self, size: impl Into<Size>) -> Self { self.inner = self.inner.with_size(size); self }
 }
 
 impl gpui_kit::Styled for T3kButton {
-    fn style(&mut self) -> &mut StyleRefinement {
-        self.inner.style()
-    }
+    fn style(&mut self) -> &mut StyleRefinement { self.inner.style() }
 }
 
 impl InteractiveElement for T3kButton {
-    fn interactivity(&mut self) -> &mut Interactivity {
-        self.inner.interactivity()
-    }
+    fn interactivity(&mut self) -> &mut Interactivity { self.inner.interactivity() }
 }
 
 impl ParentElement for T3kButton {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.inner.extend(elements);
+        self.extra_children.extend(elements);
     }
 }
 
@@ -306,44 +260,65 @@ impl RenderOnce for T3kButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_dark = cx.theme().is_dark();
         let accent = cx.theme().primary;
+        let is_standard = self.height >= BTN_H_STANDARD;
+        let icon_px = spx(if is_standard { BTN_SIZE_TOKEN_PX } else { BTN_SIZE_TOKEN_COMPACT_PX } * 0.75);
+        let icon_gap = spx(if is_standard { BTN_ICON_GAP_STANDARD_PX } else { BTN_ICON_GAP_COMPACT_PX });
         let mut btn = self.inner;
+        let resolved_text_size = btn.style().text.font_size.unwrap_or_else(|| fpx(TYPE_BODY).into());
+
+        if let Some(a11y) = self.accessibility_label.or_else(|| self.label.clone()) {
+            btn = btn.accessibility_label(a11y);
+        }
+        if self.loading {
+            btn = btn.loading(true).with_size(Size::Small);
+            if let Some(li) = self.loading_icon {
+                btn = btn.loading_icon(li);
+            }
+        }
+
+        // 自管水平/垂直双轴绝对居中内容行，彻底打破 gpui-component `button_text_size` 覆盖与 `gap_2` 偏置
+        let content_row = h_dir()
+            .min_w_0()
+            .max_w_full()
+            .items_center()
+            .justify_center()
+            .gap(icon_gap)
+            .text_size(resolved_text_size)
+            .line_height(gpui_kit::relative(1.25))
+            .when(!self.loading, |row| {
+                row.when_some(self.icon, |row, icon| {
+                    row.child(icon.with_size(Size::Size(icon_px)).flex_shrink_0())
+                })
+            })
+            .when_some(self.label, |row, label| {
+                row.child(div().min_w_0().whitespace_nowrap().text_ellipsis().child(label))
+            })
+            .children(self.extra_children);
+        btn = btn.child(content_row);
 
         match self.variant {
-            ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text => {
-                // 幽灵 / 链接 / 文本按钮 100% 保持清爽，绝不挂载实体边界或投影
-            }
+            ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text => {}
             ButtonVariant::Primary if !self.outline => {
                 let rim = if is_dark {
                     hsla(accent.h, accent.s, (accent.l + 0.14).min(0.86), 0.34)
                 } else {
                     hsla(accent.h, accent.s, (accent.l - 0.10).max(0.12), 0.68)
                 };
-                btn = btn
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .border_1()
-                    .border_color(rim);
+                btn = btn.font_weight(FontWeight::SEMIBOLD).border_1().border_color(rim);
                 if !self.disabled {
                     btn = btn.shadow(button_primary_shadows(is_dark, accent));
                 }
             }
-            ButtonVariant::Danger
-            | ButtonVariant::Warning
-            | ButtonVariant::Success
-            | ButtonVariant::Info
+            ButtonVariant::Danger | ButtonVariant::Warning | ButtonVariant::Success | ButtonVariant::Info
                 if !self.outline =>
             {
                 let rim = hsla(0.0, 0.0, if is_dark { 1.0 } else { 0.0 }, if is_dark { 0.18 } else { 0.16 });
-                btn = btn
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .border_1()
-                    .border_color(rim);
+                btn = btn.font_weight(FontWeight::SEMIBOLD).border_1().border_color(rim);
                 if !self.disabled {
                     btn = btn.shadow(button_semantic_shadows(is_dark));
                 }
             }
             ButtonVariant::Default | ButtonVariant::Secondary => {
-                // Default + .outline() 不再转发给 gpui-component 的透明 input_background()，
-                // 而是直接使用 theme.colors.button 白瓷/暗钛实体底色 + theme.colors.input 1px 清晰边框 + 两层微晶光影！
                 if !self.disabled {
                     btn = btn.shadow(button_surface_shadows(is_dark));
                 }
@@ -357,7 +332,6 @@ impl RenderOnce for T3kButton {
                 }
             }
         }
-
         btn
     }
 }
@@ -369,6 +343,31 @@ pub fn t3k_button(
     height: f32,
 ) -> T3kButton {
     T3kButton::new(id, label, height)
+}
+
+/// 统一单行带框输入框原语（消除 gpui-component 默认 `input_py(8px)` 挤压与 `11.375px` 偏小字号；
+/// 显式走 `Styled::h` 避开 `Input::h` 仅多行生效陷阱，严格对齐同排 `t3k_button` 高度与垂直中线）
+pub fn t3k_input(state: &gpui_kit::Entity<InputState>, height: f32) -> Input {
+    let input = Input::new(state)
+        .px(spx(10.0))
+        .py(px(0.0))
+        .rounded(spx(R_CONTROL))
+        .text_size(fpx(TYPE_BODY))
+        .font_weight(FontWeight::MEDIUM);
+    gpui_kit::Styled::h(input, spx(height))
+}
+
+/// 无边框嵌入态单行输入框原语（用于搜索条、新建列表、添加步骤等自定义容器内，
+/// 清除默认 `input_px(10)/input_py(8)` 挤压并锁定 `TYPE_BODY` / `MEDIUM`，确保文字与图标严格同轴居中）
+pub fn t3k_input_bare(state: &gpui_kit::Entity<InputState>) -> Input {
+    let input = Input::new(state)
+        .appearance(false)
+        .xsmall()
+        .px(px(0.0))
+        .py(px(0.0))
+        .text_size(fpx(TYPE_BODY))
+        .font_weight(FontWeight::MEDIUM);
+    gpui_kit::Styled::h_full(input)
 }
 
 /// 同心圆圆角阶梯（r_5 芯片键帽 / r_7 常规控件 / r_10 纸张卡片 / r_14 浮窗）
@@ -1779,7 +1778,7 @@ pub fn pulsing_status_pill(
 
 /// 120ms 轻盈滑入微动画容器（用于可滚动内容区，严禁锁定高度以免裁切顶部）
 pub fn animated_page_enter(anim_id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
-    div().w_full().min_w_0().child(content).relative().with_animation(
+    div().w_full().min_w_0().flex_shrink_0().child(content).relative().with_animation(
         anim_id,
         Animation::new(Duration::from_millis(120)).with_easing(ease_out_cubic),
         |el, delta| el.top(px(4.0 * (1.0 - delta))).opacity(0.45 + 0.55 * delta),
@@ -3791,8 +3790,14 @@ mod tests {
         // 标准/紧凑按钮图标黄金比例（19*0.75 = 14.25px, 18*0.75 = 13.5px），且内文显式锁定 fpx(TYPE_BODY)
         assert!((BTN_SIZE_TOKEN_PX * 0.75 - 14.25).abs() < 0.01);
         assert!((BTN_SIZE_TOKEN_COMPACT_PX * 0.75 - 13.5).abs() < 0.01);
+        assert!(BTN_ICON_GAP_STANDARD_PX >= 5.0 && BTN_ICON_GAP_STANDARD_PX < 7.0);
+        assert!(BTN_ICON_GAP_COMPACT_PX >= 4.5 && BTN_ICON_GAP_COMPACT_PX <= BTN_ICON_GAP_STANDARD_PX);
         let prim_src = include_str!("ui_primitives.rs");
         assert!(prim_src.contains(".text_size(fpx(TYPE_BODY))"));
+        assert!(prim_src.contains("gpui_kit::Styled::h(input, spx(height))"));
+        assert!(prim_src.contains("gpui_kit::Styled::h_full(input)"));
+        assert!(prim_src.contains(".py(px(0.0))"));
+        assert!(prim_src.contains("resolved_text_size"));
 
         for dark in [false, true] {
             let surf = button_surface_shadows(dark);

@@ -12,6 +12,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub mod ai_panel;
+mod attachments;
 pub mod detail_pane;
 pub mod layout_state;
 pub mod ledger_view;
@@ -25,12 +26,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{Datelike, Local, NaiveDate, Weekday};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{v_flex, TitleBar};
+use gpui_kit::component::{v_flex, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgba, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
@@ -63,10 +64,11 @@ use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlSty
 use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    animated_page_enter, desktop_status_bar, elevated_card, flat_divider, floating_shadows,
-    kbd_cap_compact, kbd_combo_compact, mono_nav_icon, pill_shadows, t3k_btn_icon,
-    titlebar_clickable, tools3000_brand_logo, truncated_text_with_tooltip, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CONTROL,
+    animated_page_enter, card_shadows, desktop_status_bar, elevated_card, flat_divider,
+    floating_shadows, fpx, kbd_cap_compact, kbd_combo_compact, lh_subhead_px, mono_nav_icon,
+    pill_shadows, scale_dim, spx, t3k_btn_icon, t3k_button, t3k_input_bare, titlebar_clickable,
+    tools3000_brand_logo, truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
+    R_CONTROL, TYPE_CAPTION, TYPE_SUBHEAD,
 };
 use crate::window_shell::{
     enter_compact_topmost_window, exit_compact_topmost_window,
@@ -74,8 +76,12 @@ use crate::window_shell::{
 };
 
 use self::layout_state::{
-    resolve_canvas_corner_radii_for_dir, should_use_drawer_nav, TodoLayoutWidths,
-    TodoPaneResizeDrag, TodoResizePane, DEFAULT_DETAIL_PANE_WIDTH_DIP, SIDEBAR_DRAWER_WIDTH_DIP,
+    is_composer_multiline, resolve_canvas_corner_radii_for_dir, should_use_drawer_nav,
+    TodoLayoutWidths, TodoPaneResizeDrag, TodoResizePane, DEFAULT_DETAIL_PANE_WIDTH_DIP,
+    SIDEBAR_DRAWER_WIDTH_DIP, TODO_COMPOSER_MIN_H_DIP, TODO_COMPOSER_PLUS_BADGE_DIP,
+    TODO_COMPOSER_RADIUS_DIP, TODO_SIDEBAR_FOOTER_CTRL_H_DIP, TODO_SIDEBAR_LIST_ROW_H_DIP,
+    TODO_SIDEBAR_SEARCH_H_DIP, TODO_SIDEBAR_SMART_ROW_H_DIP, TODO_TASK_CARD_MIN_H_DIP,
+    TODO_TASK_CARD_RADIUS_DIP,
 };
 use self::theme::{render_list_theme_backdrop, ResolvedListTheme};
 
@@ -84,7 +90,7 @@ const COMPACT_WIDTH_DIP: f32 = 368.0;
 const COMPACT_HEIGHT_DIP: f32 = 596.0;
 const COMPLETED_PAGE_STEP: usize = 60;
 const MAX_INLINE_TITLE_LINES: usize = 8;
-const TASK_CARD_RADIUS: f32 = 5.0;
+const TASK_CARD_RADIUS: f32 = TODO_TASK_CARD_RADIUS_DIP;
 const DETAIL_PANE_WIDTH_DIP: f32 = DEFAULT_DETAIL_PANE_WIDTH_DIP;
 const EXTERNAL_SYNC_POLL_INTERVAL_MS: u64 = 1200;
 
@@ -794,6 +800,51 @@ impl TodoAppView {
         })
         .detach();
 
+        // 管理员提权 UIPI 穿透文件拖放桥（WM_DROPFILES）：
+        // - 非管理员态：install_elevated_uipi_drop_bridge 立即返回 false，100% 保留 GPUI 原生 OLE `.on_drop::<ExternalPaths>` 零干扰；
+        // - 管理员提权态：从普通权限 Arke / Explorer 拖入的文件穿透 UIPI 投递至主线程并复用同一套 `handle_external_dropped_paths` 逻辑。
+        {
+            let (drop_tx, drop_rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
+            let drop_rx = Arc::new(Mutex::new(drop_rx));
+            let tx_bridge = drop_tx.clone();
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let installed = crate::window_shell::install_elevated_uipi_drop_bridge(
+                    TODO_WINDOW_TITLE,
+                    move |paths| {
+                        let _ = tx_bridge.send(paths);
+                    },
+                );
+                if !installed {
+                    return;
+                }
+                loop {
+                    let rx_clone = drop_rx.clone();
+                    let next = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rx_clone.lock().ok().and_then(|g| g.recv().ok())
+                        })
+                        .await;
+                    let Some(paths) = next else {
+                        break;
+                    };
+                    let ok = weak
+                        .update(cx, |this, cx| {
+                            this.handle_external_dropped_paths(&paths, cx);
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let _ = drop_tx;
+        }
+
         // 独立无宿主调试模式下，每 15 秒轻检一次到点提醒用于状态栏实时反馈
         if !is_ipc_connected() {
             cx.spawn(async move |this, cx| loop {
@@ -1466,118 +1517,6 @@ impl TodoAppView {
         true
     }
 
-    pub(super) fn attach_dropped_paths(
-        &mut self,
-        task_id: &str,
-        paths: &[PathBuf],
-        cx: &mut Context<Self>,
-    ) {
-        let mut added = 0usize;
-        for p in paths {
-            if p.is_file()
-                && self
-                    .store
-                    .add_local_file_attachment(task_id, p.as_path(), false)
-                    .is_ok()
-            {
-                added += 1;
-            }
-        }
-        if added > 0 {
-            let cnt = added.to_string();
-            self.status_notice = Some(i18n::tr_zh_fmt_str(
-                "已拖拽挂载 {{count}} 个文件引用",
-                &[("count", &cnt)],
-            ));
-            cx.notify();
-        }
-    }
-
-    pub(super) fn trigger_browse_attachment_files(
-        &mut self,
-        task_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if !is_ipc_connected() {
-            self.status_notice = Some(i18n::tr_zh_str(
-                "独立离线模式无法唤起系统文件选择器，可直接拖拽文件进任务详情",
-            ));
-            cx.notify();
-            return;
-        }
-        let tid = task_id.to_string();
-        let queue = self.async_outcomes.clone();
-        call_rpc("todo", "todo.browseAttachmentFiles", json!({}), move |val| {
-            let paths: Vec<String> = val
-                .get("paths")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !paths.is_empty() {
-                Self::push_async_outcome(&queue, AsyncTodoOutcome::AttachmentsPicked(tid, paths));
-            }
-        });
-        self.spawn_async_outcome_poller(cx, 6000);
-    }
-
-    pub(super) fn trigger_paste_clipboard_attachment(
-        &mut self,
-        task_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if !is_ipc_connected() {
-            self.status_notice = Some(i18n::tr_zh_str("独立离线模式下暂不支持粘贴剪贴板位图"));
-            cx.notify();
-            return;
-        }
-        let tid = task_id.to_string();
-        let queue = self.async_outcomes.clone();
-        call_rpc(
-            "todo",
-            "todo.saveClipboardAttachment",
-            json!({}),
-            move |val| {
-                let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
-                if ok {
-                    let kind = val
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("files")
-                        .to_string();
-                    let paths: Vec<String> = val
-                        .get("paths")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(String::from)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    Self::push_async_outcome(
-                        &queue,
-                        AsyncTodoOutcome::ClipboardAttachmentSaved(tid, kind, paths),
-                    );
-                } else {
-                    Self::push_async_outcome(
-                        &queue,
-                        AsyncTodoOutcome::ToastError(i18n::tr_zh_str(
-                            "剪贴板中未检测到截图或已复制的文件",
-                        )),
-                    );
-                }
-            },
-        );
-        self.spawn_async_outcome_poller(cx, 200);
-    }
-
     pub(super) fn trigger_browse_theme_image(&mut self, view_id: &str, cx: &mut Context<Self>) {
         if !is_ipc_connected() {
             self.status_notice = Some(i18n::tr_zh_str(
@@ -1955,6 +1894,7 @@ impl TodoAppView {
                 h_dir()
                     .w_full()
                     .min_w_0()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
@@ -2065,12 +2005,11 @@ impl TodoAppView {
                                     ),
                             )
                             .child(
-                                Button::new("ms-todo-rescan")
+                                t3k_button("ms-todo-rescan", i18n::tr_zh("重新扫描"), BTN_H_COMPACT)
                                     .outline()
-                                    .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .px(crate::typography::spx(9.0))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .px(spx(9.0))
                                     .icon(t3k_btn_icon("refresh-cw"))
-                                    .label(i18n::tr_zh("重新扫描"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.rescan_ms_todo_dbs(cx);
                                     })),
@@ -2162,20 +2101,24 @@ impl TodoAppView {
                                     ),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("ms-db-import-{idx}")))
-                                    .primary()
-                                    .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .px(crate::typography::spx(12.0))
-                                    .icon(t3k_btn_icon("download"))
-                                    .label(i18n::tr_zh("立即导入"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_import_from_ms_db(path_clone.clone(), cx);
-                                    })),
+                                t3k_button(
+                                    SharedString::from(format!("ms-db-import-{idx}")),
+                                    i18n::tr_zh("立即导入"),
+                                    BTN_H_COMPACT,
+                                )
+                                .primary()
+                                .text_size(fpx(TYPE_CAPTION))
+                                .px(spx(12.0))
+                                .icon(t3k_btn_icon("download"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_import_from_ms_db(path_clone.clone(), cx);
+                                })),
                             )
                     })),
             )
             .child(
                 h_dir()
+                    .flex_shrink_0()
                     .p(px(11.0))
                     .rounded(px(R_CARD))
                     .bg(pal.surface_elevated)
@@ -2244,21 +2187,23 @@ impl TodoAppView {
                             )
                             .into_any_element()
                     } else {
-                        Button::new("todo-browse-import-file")
-                            .outline()
-                            .h(crate::typography::spx(BTN_H_STANDARD)).text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                            .px(crate::typography::spx(12.0))
-                            .icon(t3k_btn_icon("folder-open"))
-                            .label(i18n::tr_zh("选择导出文件"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.trigger_browse_import_file(cx);
-                            }))
-                            .into_any_element()
+                        t3k_button(
+                            "todo-browse-import-file",
+                            i18n::tr_zh("选择导出文件"),
+                            BTN_H_STANDARD,
+                        )
+                        .outline()
+                        .icon(t3k_btn_icon("folder-open"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_browse_import_file(cx);
+                        }))
+                        .into_any_element()
                     }),
             )
             .when_some(self.import_error.clone(), |col, err| {
                 col.child(
                     h_dir()
+                        .flex_shrink_0()
                         .p(px(9.0))
                         .rounded(px(R_CONTROL))
                         .bg(hex_alpha(0xE11D48, if pal.dark { 0x1E } else { 0x0E }))
@@ -2289,6 +2234,7 @@ impl TodoAppView {
                 let warning_count_s = warning_count.to_string();
                 col.child(
                     v_flex()
+                        .flex_shrink_0()
                         .p(px(10.0))
                         .rounded(px(R_CONTROL))
                         .bg(pal.surface_elevated)
@@ -2328,11 +2274,9 @@ impl TodoAppView {
                                 )
                                 .when(warning_count > 0, |row| {
                                     row.child(
-                                        Button::new("toggle-import-warnings")
-                                            .ghost()
-                                            .h(crate::typography::spx(BTN_H_COMPACT))
-                                            .px(crate::typography::spx(8.0))
-                                            .label(if self.import_warnings_expanded {
+                                        t3k_button(
+                                            "toggle-import-warnings",
+                                            if self.import_warnings_expanded {
                                                 i18n::tr_zh_fmt(
                                                     "收起 {{count}} 条提示",
                                                     &[("count", warning_count_s.as_str())],
@@ -2342,12 +2286,17 @@ impl TodoAppView {
                                                     "查看 {{count}} 条提示",
                                                     &[("count", warning_count_s.as_str())],
                                                 )
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.import_warnings_expanded =
-                                                    !this.import_warnings_expanded;
-                                                cx.notify();
-                                            })),
+                                            },
+                                            BTN_H_COMPACT,
+                                        )
+                                        .ghost()
+                                        .text_size(fpx(TYPE_CAPTION))
+                                        .px(spx(8.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.import_warnings_expanded =
+                                                !this.import_warnings_expanded;
+                                            cx.notify();
+                                        })),
                                     )
                                 }),
                         )
@@ -2410,6 +2359,7 @@ impl TodoAppView {
                                         div()
                                             .w_full()
                                             .min_w_0()
+                                            .flex_shrink_0()
                                             .text_start_dir()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
@@ -2430,9 +2380,9 @@ impl TodoAppView {
         }
         div()
             .flex_shrink_0()
-            .min_w(px(20.0))
-            .h(px(19.0))
-            .px(px(6.5))
+            .min_w(spx(22.0))
+            .h(spx(20.0))
+            .px(spx(7.0))
             .rounded(px(99.0))
             .flex()
             .items_center()
@@ -2488,13 +2438,14 @@ impl TodoAppView {
         h_dir()
             .id(SharedString::from(format!("clist-{}", list.id)))
             .relative()
-            .h(px(32.0))
-            .when(!rtl, |d| d.pl(px(start_pad)).pr(px(8.0)))
-            .when(rtl, |d| d.pr(px(start_pad)).pl(px(8.0)))
-            .rounded(px(R_CONTROL))
+            .h(spx(TODO_SIDEBAR_LIST_ROW_H_DIP))
+            .flex_shrink_0()
+            .when(!rtl, |d| d.pl(spx(start_pad)).pr(spx(9.0)))
+            .when(rtl, |d| d.pr(spx(start_pad)).pl(spx(9.0)))
+            .rounded(spx(R_CONTROL))
             .items_center()
             .justify_between()
-            .gap(px(6.0))
+            .gap(spx(8.0))
             .cursor_pointer()
             .when(active, |el| {
                 el.bg(pal.nav_active_bg)
@@ -2547,9 +2498,9 @@ impl TodoAppView {
                         .absolute()
                         .when(!rtl, |d| d.left(px(0.0)))
                         .when(rtl, |d| d.right(px(0.0)))
-                        .top(px(8.0))
-                        .h(px(16.0))
-                        .w(px(3.0))
+                        .top(spx(8.0))
+                        .h(spx(18.0))
+                        .w(spx(3.0))
                         .rounded(px(99.0))
                         .bg(if has_custom_theme {
                             list_theme.dot_color
@@ -2563,9 +2514,9 @@ impl TodoAppView {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .gap(px(8.0))
+                    .gap(spx(9.0))
                     .items_center()
-                    .child(lucide_svg("list", 14.5).flex_shrink_0().text_color(icon_color))
+                    .child(lucide_svg("list", scale_dim(15.0)).flex_shrink_0().text_color(icon_color))
                     .child(
                         truncated_text_with_tooltip(
                             SharedString::from(format!("clist-lbl-{}", list.id)),
@@ -2653,9 +2604,9 @@ impl TodoAppView {
                     .border_color(pal.overlay_border)
                     .shadow(floating_shadows(pal.dark))
             })
-            .pt(px(if as_drawer { 8.0 } else { 6.0 }))
-            .pb(px(10.0))
-            .gap(px(8.0))
+            .pt(spx(if as_drawer { 10.0 } else { 8.0 }))
+            .pb(spx(12.0))
+            .gap(spx(10.0))
             // 覆盖式抽屉顶部对称汉堡收起按钮（1:1 对齐 Microsoft To Do 窄窗/微窗抽屉体验）
             .when(as_drawer, |col| {
                 col.child(
@@ -2712,27 +2663,25 @@ impl TodoAppView {
             })
             // 搜索框
             .child(
-                div().w_full().px(px(10.0)).child(
+                div().w_full().flex_shrink_0().px(spx(10.0)).child(
                     h_dir()
-                        .h(px(30.0))
+                        .h(spx(TODO_SIDEBAR_SEARCH_H_DIP))
                         .items_center()
-                        .gap(px(6.0))
-                        .px(px(9.0))
-                        .rounded(px(R_CONTROL))
+                        .gap(spx(7.0))
+                        .px(spx(10.0))
+                        .rounded(spx(R_CONTROL))
                         .bg(pal.surface_bg)
                         .border_1()
                         .border_color(pal.border_subtle)
-                        .child(lucide_svg("search", 13.5).flex_shrink_0().text_color(pal.text_muted))
+                        .child(lucide_svg("search", scale_dim(14.0)).flex_shrink_0().text_color(pal.text_muted))
                         .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.search_input)
-                                    .appearance(false)
-                                    .cleanable(true),
+                            div().flex_1().min_w_0().h_full().child(
+                                t3k_input_bare(&self.search_input).cleanable(true),
                             ),
                         ),
                 ),
             )
-            // 智能视图 + 分组树 + 顶层自定义列表（独立 16px 末端滚动条走廊，彻底杜绝滚动条截断数字徽章）
+            // 智能视图 + 分组树 + 顶层自定义列表（内层 flex_shrink_0 内容壳 + 独立 16px 滚动走廊，48+ 列表绝不挤压顶部 8 项）
             .child(
                 div()
                     .relative()
@@ -2745,17 +2694,22 @@ impl TodoAppView {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.sidebar_scroll_handle)
-                            .pl(px(if rtl { 16.0 } else { 10.0 }))
-                            .pr(px(if rtl { 10.0 } else { 16.0 }))
-                            .gap(px(2.0))
                             .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            if this.is_any_text_input_focused(window, cx) {
-                                this.release_input_focus(window, cx);
-                            }
-                        }),
-                    )
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    if this.is_any_text_input_focused(window, cx) {
+                                        this.release_input_focus(window, cx);
+                                    }
+                                }),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .pl(spx(if rtl { 16.0 } else { 10.0 }))
+                                    .pr(spx(if rtl { 10.0 } else { 16.0 }))
+                                    .pb(spx(6.0))
+                                    .gap(spx(3.0))
                     .children(smart_items.into_iter().map(|(id, label, icon_name, count)| {
                         let active =
                             self.active_view == id && self.search_query.trim().is_empty();
@@ -2763,12 +2717,13 @@ impl TodoAppView {
                         h_dir()
                             .id(SharedString::from(format!("smart-{id}")))
                             .relative()
-                            .h(px(32.0))
-                            .px(px(9.0))
-                            .rounded(px(R_CONTROL))
+                            .h(spx(TODO_SIDEBAR_SMART_ROW_H_DIP))
+                            .flex_shrink_0()
+                            .px(spx(10.0))
+                            .rounded(spx(R_CONTROL))
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(spx(8.0))
                             .cursor_pointer()
                             .when(active, |el| {
                                 el.bg(pal.nav_active_bg)
@@ -2799,9 +2754,9 @@ impl TodoAppView {
                                         .absolute()
                                         .when(!rtl, |d| d.left(px(0.0)))
                                         .when(rtl, |d| d.right(px(0.0)))
-                                        .top(px(8.0))
-                                        .h(px(16.0))
-                                        .w(px(3.0))
+                                        .top(spx(9.0))
+                                        .h(spx(18.0))
+                                        .w(spx(3.0))
                                         .rounded(px(99.0))
                                         .bg(pal.accent),
                                 )
@@ -2809,11 +2764,11 @@ impl TodoAppView {
                             .child(
                                 h_dir()
                                     .flex_1()
-                                    .gap(px(8.0))
+                                    .gap(spx(9.0))
                                     .items_center()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .child(mono_nav_icon(icon_name, active, pal, 14.5))
+                                    .child(mono_nav_icon(icon_name, active, pal, 15.5))
                                     .child(
                                         truncated_text_with_tooltip(
                                             SharedString::from(format!("smart-lbl-{id}")),
@@ -2837,14 +2792,15 @@ impl TodoAppView {
                                 el.child(Self::render_count_pill(count, active, pal))
                             })
                     }))
-                    .child(div().my(px(6.0)).child(flat_divider(pal)))
+                    .child(div().w_full().flex_shrink_0().my(spx(6.0)).child(flat_divider(pal)))
                     // 顶层清单与分组树按持久化顺序统一混排（新建组精确落位当前选中条目正下方，支持拖出分组回到顶层）
                     .child(
                         v_flex()
                             .id("sidebar-ungrouped-dropzone")
                             .w_full()
-                            .gap(px(2.0))
-                            .rounded(px(R_CONTROL))
+                            .flex_shrink_0()
+                            .gap(spx(3.0))
+                            .rounded(spx(R_CONTROL))
                             .drag_over::<DraggedListPayload>({
                                 let bg = pal.accent_soft;
                                 move |s, _, _, _| s.bg(bg)
@@ -2890,16 +2846,18 @@ impl TodoAppView {
 
                                     v_flex()
                                         .w_full()
-                                        .gap(px(2.0))
+                                        .flex_shrink_0()
+                                        .gap(spx(2.5))
                                         .child(
                                             h_dir()
                                                 .id(SharedString::from(format!("grp-hdr-{gid}")))
-                                                .h(px(33.0))
-                                                .px(px(9.0))
-                                                .rounded(px(R_CONTROL))
+                                                .h(spx(TODO_SIDEBAR_LIST_ROW_H_DIP))
+                                                .flex_shrink_0()
+                                                .px(spx(10.0))
+                                                .rounded(spx(R_CONTROL))
                                                 .items_center()
                                                 .justify_between()
-                                                .gap(px(6.0))
+                                                .gap(spx(6.0))
                                                 .cursor_pointer()
                                                 .bg(if pal.dark {
                                                     rgba(0xFFFFFF07)
@@ -2964,8 +2922,8 @@ impl TodoAppView {
                                                             div()
                                                                 .flex_1()
                                                                 .min_w_0()
-                                                                .px(px(5.0))
-                                                                .py(px(1.5))
+                                                                .h(spx(24.0))
+                                                                .px(spx(6.0))
                                                                 .rounded(px(4.0))
                                                                 .bg(pal.surface_bg)
                                                                 .border_1()
@@ -2974,10 +2932,7 @@ impl TodoAppView {
                                                                     MouseButton::Left,
                                                                     |_, _, cx| cx.stop_propagation(),
                                                                 )
-                                                                .child(
-                                                                    Input::new(&self.rename_group_input)
-                                                                        .appearance(false),
-                                                                )
+                                                                .child(t3k_input_bare(&self.rename_group_input))
                                                                 .into_any_element()
                                                         } else {
                                                             let display_group_name = if group.name == "未命名的组" {
@@ -3024,11 +2979,13 @@ impl TodoAppView {
                                         .when(!group.collapsed, |col| {
                                             col.child(
                                                 v_flex()
-                                                    .when(!rtl, |d| d.ml(px(12.0)).pl(px(6.0)))
-                                                    .when(rtl, |d| d.mr(px(12.0)).pr(px(6.0)))
+                                                    .w_full()
+                                                    .flex_shrink_0()
+                                                    .when(!rtl, |d| d.ml(spx(12.0)).pl(spx(6.0)))
+                                                    .when(rtl, |d| d.mr(spx(12.0)).pr(spx(6.0)))
                                                     .border_start_1()
                                                     .border_color(pal.border_hairline)
-                                                    .gap(px(2.0))
+                                                    .gap(spx(2.5))
                                                     .when(members.is_empty(), |empty_col| {
                                                         empty_col.child(
                                                             div()
@@ -3072,6 +3029,7 @@ impl TodoAppView {
                                         .into_any_element()
                                 }
                             })),
+                            ),
                     ),
                 )
                 .child(
@@ -3090,42 +3048,46 @@ impl TodoAppView {
             // 底栏：「+ 新建列表」+ 右侧独立「新建组」按钮（导入入口已统一收口至顶栏，杜绝重复冗余）
             .child(
                 v_flex()
-                    .px(px(10.0))
-                    .gap(px(6.0))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(spx(10.0))
+                    .pt(spx(2.0))
+                    .pb(spx(4.0))
+                    .gap(spx(8.0))
                     .child(flat_divider(pal))
                     .child(
                         h_dir()
-                            .gap(px(5.0))
+                            .gap(spx(6.0))
                             .items_center()
                             .child(
                                 h_dir()
                                     .flex_1()
                                     .min_w_0()
-                                    .h(px(30.0))
+                                    .h(spx(TODO_SIDEBAR_FOOTER_CTRL_H_DIP))
                                     .items_center()
-                                    .gap(px(6.0))
-                                    .px(px(8.0))
-                                    .rounded(px(R_CONTROL))
+                                    .gap(spx(7.0))
+                                    .px(spx(10.0))
+                                    .rounded(spx(R_CONTROL))
                                     .bg(pal.surface_bg)
                                     .border_1()
                                     .border_color(pal.border_subtle)
                                     .child(
-                                        lucide_svg("plus", 14.0)
+                                        lucide_svg("plus", scale_dim(14.5))
                                             .flex_shrink_0()
                                             .text_color(pal.text_muted),
                                     )
                                     .child(
-                                        div().flex_1().min_w_0().child(
-                                            Input::new(&self.new_list_input).appearance(false),
+                                        div().flex_1().min_w_0().h_full().child(
+                                            t3k_input_bare(&self.new_list_input),
                                         ),
                                     ),
                             )
                             .child(
                                 div()
                                     .id("sidebar-new-group-btn")
-                                    .size(px(30.0))
+                                    .size(spx(TODO_SIDEBAR_FOOTER_CTRL_H_DIP))
                                     .flex_shrink_0()
-                                    .rounded(px(R_CONTROL))
+                                    .rounded(spx(R_CONTROL))
                                     .bg(pal.surface_bg)
                                     .border_1()
                                     .border_color(pal.border_subtle)
@@ -3153,7 +3115,7 @@ impl TodoAppView {
                                         }
                                     }))
                                     .child(
-                                        lucide_svg("folder-plus", 14.5)
+                                        lucide_svg("folder-plus", scale_dim(15.0))
                                             .text_color(pal.text_secondary),
                                     ),
                             ),
@@ -3342,22 +3304,24 @@ impl TodoAppView {
             DueUrgency::Archived | DueUrgency::None => pal.text_muted,
         };
 
+        let single_line_row = !show_meta && !task.title.contains('\n');
         v_flex()
             .w_full()
+            .flex_shrink_0()
             .when(card_rows, |c| {
-                c.px(px(if compact_layout { 12.0 } else { 18.0 }))
-                    .py(px(1.5))
+                c.px(spx(if compact_layout { 12.0 } else { 18.0 }))
+                    .py(spx(3.0))
             })
             .child(
                 h_dir()
                     .id(SharedString::from(format!("task-{}", task.id)))
                     .relative()
                     .w_full()
-                    .min_h(px(40.0))
-                    .px(px(if card_rows { 13.0 } else { 18.0 }))
-                    .py(px(7.5))
+                    .min_h(spx(TODO_TASK_CARD_MIN_H_DIP))
+                    .px(spx(if card_rows { 14.0 } else { 18.0 }))
+                    .py(spx(10.0))
                     .when(card_rows, |r| {
-                        r.rounded(px(TASK_CARD_RADIUS))
+                        r.rounded(spx(TASK_CARD_RADIUS))
                             .border_1()
                             .border_color(if selected {
                                 list_theme.check_accent
@@ -3368,8 +3332,9 @@ impl TodoAppView {
                     })
                     .bg(row_bg)
                     .hover(move |s| s.bg(row_hover))
-                    .items_start()
-                    .gap(px(10.0))
+                    .when(single_line_row, |r| r.items_center())
+                    .when(!single_line_row, |r| r.items_start())
+                    .gap(spx(11.0))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Right,
@@ -3406,8 +3371,8 @@ impl TodoAppView {
                     .child(
                         div()
                             .id(SharedString::from(format!("chk-{}", task.id)))
-                            .mt(px(1.0))
-                            .size(px(18.0))
+                            .when(!single_line_row, |d| d.mt(px(1.5)))
+                            .size(spx(18.5))
                             .flex_shrink_0()
                             .rounded(px(99.0))
                             .border_1()
@@ -3643,8 +3608,8 @@ impl TodoAppView {
                     .child(
                         div()
                             .id(SharedString::from(format!("star-{}", task.id)))
-                            .mt(px(-1.5))
-                            .size(px(24.0))
+                            .when(!single_line_row, |d| d.mt(px(-1.0)))
+                            .size(spx(26.0))
                             .flex_shrink_0()
                             .rounded(px(R_CONTROL))
                             .flex()
@@ -3755,7 +3720,12 @@ impl Render for TodoAppView {
         };
         let show_bottom_add_bar = self.active_view != LIST_COMPLETED;
         let add_focused = self.new_task_input.focus_handle(cx).is_focused(window);
-        let add_has_text = !self.new_task_input.read(cx).value().trim().is_empty();
+        let add_text = self.new_task_input.read(cx).value();
+        let add_has_text = !add_text.trim().is_empty();
+        let add_is_multiline = is_composer_multiline(
+            &add_text,
+            self.new_task_input.read(cx).display_map().wrap_row_count(),
+        );
 
         let active_theme_id = self
             .preview_theme_override
@@ -3872,37 +3842,37 @@ impl Render for TodoAppView {
                                             .child(if is_renaming_here {
                                                 h_dir()
                                                     .w_full()
-                                                    .gap(px(6.0))
+                                                    .gap(spx(6.0))
                                                     .items_center()
                                                     .child(
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
-                                                            .px(px(8.0))
-                                                            .py(px(3.0))
-                                                            .rounded(px(R_CONTROL))
+                                                            .h(spx(BTN_H_COMPACT))
+                                                            .px(spx(8.0))
+                                                            .rounded(spx(R_CONTROL))
                                                             .bg(pal.surface_bg)
                                                             .border_1()
                                                             .border_color(pal.accent)
-                                                            .child(
-                                                                Input::new(&self.rename_list_input)
-                                                                    .appearance(false),
-                                                            ),
+                                                            .child(t3k_input_bare(&self.rename_list_input)),
                                                     )
                                                     .child(
-                                                        Button::new("rename-save-btn")
-                                                            .primary()
-                                                            .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                            .px(crate::typography::spx(9.0))
-                                                            .label(i18n::tr_zh("保存"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                let v = this
-                                                                    .rename_list_input
-                                                                    .read(cx)
-                                                                    .value()
-                                                                    .to_string();
-                                                                this.commit_rename_list(&v, cx);
-                                                            })),
+                                                        t3k_button(
+                                                            "rename-save-btn",
+                                                            i18n::tr_zh("保存"),
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .primary()
+                                                        .text_size(fpx(TYPE_CAPTION))
+                                                        .px(spx(10.0))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            let v = this
+                                                                .rename_list_input
+                                                                .read(cx)
+                                                                .value()
+                                                                .to_string();
+                                                            this.commit_rename_list(&v, cx);
+                                                        })),
                                                     )
                                                     .into_any_element()
                                             } else {
@@ -4299,6 +4269,7 @@ impl Render for TodoAppView {
                                     h_dir()
                                         .id("toggle-done-sec")
                                         .w_full()
+                                        .flex_shrink_0()
                                         .px(px(if use_drawer_nav { 12.0 } else { 18.0 }))
                                         .pt(px(12.0))
                                         .pb(px(6.0))
@@ -4391,6 +4362,7 @@ impl Render for TodoAppView {
                                         c3.child(
                                             h_dir()
                                                 .w_full()
+                                                .flex_shrink_0()
                                                 .flex_wrap()
                                                 .px(px(if use_drawer_nav {
                                                     12.0
@@ -4470,29 +4442,21 @@ impl Render for TodoAppView {
                             })
                             .overflow_y_scrollbar(),
                     )
-                    // 底部固定停靠「+ 添加任务」悬浮微霜卡（长列表随时可达，统一 5px Fluent 2 精工圆角）
+                    // 底部固定停靠悬浮微晶任务录入器（单行严格三段同轴居中零底白，多行平滑延展贴底锚定）
                     .when(show_bottom_add_bar, |col| {
                         let add_bg = if immersive {
                             if add_focused || add_has_text {
-                                if pal.dark {
-                                    rgba(0x232938FF).into()
-                                } else {
-                                    gpui_kit::rgb(0xFFFFFF).into()
-                                }
+                                if pal.dark { rgba(0x232938FF).into() } else { gpui_kit::rgb(0xFFFFFF).into() }
                             } else if pal.dark {
-                                rgba(0x1B202CEB).into()
+                                rgba(0x1B202CF0).into()
                             } else {
-                                rgba(0xFFFFFFEA).into()
+                                rgba(0xFFFFFFF0).into()
                             }
                         } else {
                             list_theme.task_card_bg
                         };
                         let add_hover_bg = if immersive {
-                            if pal.dark {
-                                rgba(0x232938FA).into()
-                            } else {
-                                rgba(0xFFFFFFFA).into()
-                            }
+                            if pal.dark { rgba(0x262D3EFA).into() } else { rgba(0xFFFFFFFF).into() }
                         } else {
                             list_theme.task_card_hover
                         };
@@ -4501,34 +4465,70 @@ impl Render for TodoAppView {
                         } else {
                             list_theme.task_card_border
                         };
+                        let mut composer_shadows = card_shadows(pal.dark);
+                        if add_focused {
+                            composer_shadows.push(gpui_kit::BoxShadow {
+                                color: list_theme.check_accent.opacity(if pal.dark { 0.30 } else { 0.22 }),
+                                offset: gpui_kit::point(px(0.0), px(0.0)),
+                                blur_radius: px(0.0),
+                                spread_radius: px(2.0),
+                                inset: false,
+                            });
+                        }
+                        let plus_active = add_focused || add_has_text;
+                        let plus_badge_bg = if plus_active {
+                            list_theme.check_accent.opacity(if pal.dark { 0.24 } else { 0.14 })
+                        } else {
+                            pal.control_track
+                        };
+                        let plus_badge_border = if plus_active {
+                            list_theme.check_accent.opacity(0.36)
+                        } else {
+                            pal.border_hairline
+                        };
                         col.child(
                             v_flex()
                                 .w_full()
                                 .flex_shrink_0()
-                                .px(px(if use_drawer_nav { 12.0 } else { 18.0 }))
-                                .pt(px(6.0))
-                                .pb(px(if self.compact_topmost { 12.0 } else { 14.0 }))
+                                .px(spx(if use_drawer_nav { 12.0 } else { 18.0 }))
+                                .pt(spx(8.0))
+                                .pb(spx(if self.compact_topmost { 14.0 } else { 18.0 }))
                                 .children(self.render_bottom_nlp_preview(pal, cx))
                                 .child(
                                     h_dir()
                                         .w_full()
-                                        .px(px(13.0))
-                                        .py(px(7.0))
-                                        .gap(px(9.0))
-                                        .items_start()
-                                        .rounded(px(TASK_CARD_RADIUS))
+                                        .min_h(spx(TODO_COMPOSER_MIN_H_DIP))
+                                        .px(spx(14.0))
+                                        .py(spx(8.0))
+                                        .gap(spx(11.0))
+                                        .when(!add_is_multiline, |r| r.items_center())
+                                        .when(add_is_multiline, |r| r.items_end())
+                                        .rounded(spx(TODO_COMPOSER_RADIUS_DIP))
                                         .bg(add_bg)
                                         .border_1()
                                         .border_color(add_border)
-                                        .shadow(pill_shadows(pal.dark))
+                                        .shadow(composer_shadows)
                                         .hover(move |s| s.bg(add_hover_bg))
                                         .child(
                                             div()
-                                                .mt(px(4.0))
+                                                .id("todo-composer-plus-badge")
+                                                .size(spx(TODO_COMPOSER_PLUS_BADGE_DIP))
+                                                .when(add_is_multiline, |d| d.mb(spx(3.0)))
                                                 .flex_shrink_0()
+                                                .rounded(px(99.0))
+                                                .bg(plus_badge_bg)
+                                                .border_1()
+                                                .border_color(plus_badge_border)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.new_task_input.update(cx, |s, cx| s.focus(window, cx));
+                                                }))
                                                 .child(
-                                                    lucide_svg("plus", 16.0).text_color(
-                                                        if add_focused || add_has_text {
+                                                    lucide_svg("plus", scale_dim(14.5)).text_color(
+                                                        if plus_active {
                                                             list_theme.check_accent
                                                         } else {
                                                             pal.text_secondary
@@ -4537,46 +4537,37 @@ impl Render for TodoAppView {
                                                 ),
                                         )
                                         .child(
-                                            div().flex_1().min_w_0().child(
-                                                Textarea::new(&self.new_task_input)
-                                                    .appearance(false),
-                                            ),
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .when(add_is_multiline, |d| d.py(spx(4.0)))
+                                                .child(
+                                                    Textarea::new(&self.new_task_input)
+                                                        .appearance(false)
+                                                        .xsmall()
+                                                        .text_size(fpx(TYPE_SUBHEAD))
+                                                        .line_height(lh_subhead_px())
+                                                        .font_weight(FontWeight::MEDIUM),
+                                                ),
                                         )
                                         .when(!use_drawer_nav || add_has_text, |row| {
-                                            let btn = Button::new("todo-quick-add")
-                                                .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .px(crate::typography::spx(10.0))
-                                                .label(i18n::tr_zh("添加"))
+                                            let btn = t3k_button("todo-quick-add", i18n::tr_zh("添加"), BTN_H_STANDARD)
+                                                .px(spx(14.0))
                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                    let raw = this
-                                                        .new_task_input
-                                                        .read(cx)
-                                                        .value()
-                                                        .replace("\r\n", "\n")
-                                                        .replace('\r', "\n");
+                                                    let raw = this.new_task_input.read(cx).value().replace("\r\n", "\n").replace('\r', "\n");
                                                     let trimmed = raw.trim().to_string();
                                                     if trimmed.is_empty() {
-                                                        this.status_notice = Some(i18n::tr_zh_str(
-                                                            "请先输入任务标题",
-                                                        ));
-                                                        this.new_task_input.update(cx, |s, cx| {
-                                                            s.focus(window, cx);
-                                                        });
+                                                        this.status_notice = Some(i18n::tr_zh_str("请先输入任务标题"));
+                                                        this.new_task_input.update(cx, |s, cx| s.focus(window, cx));
                                                         cx.notify();
                                                     } else {
                                                         if this.add_new_task_smart(&trimmed, cx) {
-                                                            this.new_task_input.update(cx, |s, cx| {
-                                                                s.set_value("", window, cx);
-                                                            });
+                                                            this.new_task_input.update(cx, |s, cx| s.set_value("", window, cx));
                                                         }
                                                         cx.notify();
                                                     }
                                                 }));
-                                            row.child(if add_has_text {
-                                                btn.primary()
-                                            } else {
-                                                btn.outline()
-                                            })
+                                            row.child(if add_has_text { btn.primary() } else { btn.outline() })
                                         }),
                                 ),
                         )
@@ -4607,9 +4598,7 @@ impl Render for TodoAppView {
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(tid) = this.selected_task_id.clone() {
-                    this.attach_dropped_paths(&tid, paths.paths(), cx);
-                }
+                this.handle_external_dropped_paths(paths.paths(), cx);
             }))
             .child(
                 v_flex()

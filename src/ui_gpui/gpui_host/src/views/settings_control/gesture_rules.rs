@@ -2790,55 +2790,59 @@ impl SettingsAppView {
 
                                 let ops_el = h_dir()
                                     .when(use_wide_5col, |d| d.w(col_ops_w).flex_shrink_0())
+                                    .flex_shrink_0()
                                     .justify_end()
                                     .gap(px(2.0))
                                     .items_center()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .when(is_row_hovered && orig_idx > 0, |r| {
-                                        r.child(
-                                            icon_button(
-                                                SharedString::from(format!("gst-m-up-{orig_idx}")),
-                                                "arrow-up",
-                                                i18n::tr_zh_str("上移顺序"),
-                                                24.0,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
-                                                    "gesture.reorderMappings",
-                                                    json!({
-                                                        "profile": prof_up,
-                                                        "fromIndex": orig_idx,
-                                                        "toIndex": orig_idx - 1,
-                                                    }),
-                                                    i18n::tr_zh_str("已上移手势顺序"),
-                                                    "gesture",
-                                                    cx,
-                                                );
-                                            })),
+                                    // 悬停排序按钮在未悬停时以等宽透明占位盒保位，彻底杜绝 hover 挤动开关/文本列引发水平与垂直回流
+                                    .child(if is_row_hovered && orig_idx > 0 {
+                                        icon_button(
+                                            SharedString::from(format!("gst-m-up-{orig_idx}")),
+                                            "arrow-up",
+                                            i18n::tr_zh_str("上移顺序"),
+                                            24.0,
                                         )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.invoke_host_action_and_refresh(
+                                                "gesture.reorderMappings",
+                                                json!({
+                                                    "profile": prof_up,
+                                                    "fromIndex": orig_idx,
+                                                    "toIndex": orig_idx - 1,
+                                                }),
+                                                i18n::tr_zh_str("已上移手势顺序"),
+                                                "gesture",
+                                                cx,
+                                            );
+                                        }))
+                                        .into_any_element()
+                                    } else {
+                                        div().size(px(24.0)).flex_shrink_0().into_any_element()
                                     })
-                                    .when(is_row_hovered && orig_idx + 1 < total_mappings, |r| {
-                                        r.child(
-                                            icon_button(
-                                                SharedString::from(format!("gst-m-dn-{orig_idx}")),
-                                                "arrow-down",
-                                                i18n::tr_zh_str("下移顺序"),
-                                                24.0,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
-                                                    "gesture.reorderMappings",
-                                                    json!({
-                                                        "profile": prof_dn,
-                                                        "fromIndex": orig_idx,
-                                                        "toIndex": orig_idx + 1,
-                                                    }),
-                                                    i18n::tr_zh_str("已下移手势顺序"),
-                                                    "gesture",
-                                                    cx,
-                                                );
-                                            })),
+                                    .child(if is_row_hovered && orig_idx + 1 < total_mappings {
+                                        icon_button(
+                                            SharedString::from(format!("gst-m-dn-{orig_idx}")),
+                                            "arrow-down",
+                                            i18n::tr_zh_str("下移顺序"),
+                                            24.0,
                                         )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.invoke_host_action_and_refresh(
+                                                "gesture.reorderMappings",
+                                                json!({
+                                                    "profile": prof_dn,
+                                                    "fromIndex": orig_idx,
+                                                    "toIndex": orig_idx + 1,
+                                                }),
+                                                i18n::tr_zh_str("已下移手势顺序"),
+                                                "gesture",
+                                                cx,
+                                            );
+                                        }))
+                                        .into_any_element()
+                                    } else {
+                                        div().size(px(24.0)).flex_shrink_0().into_any_element()
                                     })
                                     .children(self.render_rule_restore_inherit_button(
                                         orig_idx,

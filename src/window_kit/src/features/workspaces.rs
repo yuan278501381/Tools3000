@@ -24,8 +24,8 @@ use crate::core::constants::{
     WORKSPACE_POST_VERIFY_TOLERANCE_PX,
 };
 use crate::core::geometry::{
-    detect_strict_snapped_zone_indices, max_edge_diff_px, merge_zone_rects, resolve_zone_by_index,
-    RectI,
+    clamp_finite_f32, clamp_i32_safe, detect_strict_snapped_zone_indices, max_edge_diff_px,
+    merge_zone_rects, resolve_zone_by_index, RectI,
 };
 use crate::core::json::JsonValue;
 use crate::core::project_resolver::{
@@ -1477,10 +1477,13 @@ pub fn resolve_workspace_app_target_rect(
 }
 
 fn clamp_rect_inside_work(rect: RectI, work: RectI) -> RectI {
-    let w = rect.width().clamp(120.min(work.width()), work.width());
-    let h = rect.height().clamp(80.min(work.height()), work.height());
-    let x = rect.left.clamp(work.left, (work.right - w).max(work.left));
-    let y = rect.top.clamp(work.top, (work.bottom - h).max(work.top));
+    if !work.is_valid() {
+        return rect;
+    }
+    let w = clamp_i32_safe(rect.width(), 120.min(work.width()), work.width());
+    let h = clamp_i32_safe(rect.height(), 80.min(work.height()), work.height());
+    let x = clamp_i32_safe(rect.left, work.left, (work.right - w).max(work.left));
+    let y = clamp_i32_safe(rect.top, work.top, (work.bottom - h).max(work.top));
     RectI::from_xywh(x, y, w, h)
 }
 
@@ -1552,7 +1555,7 @@ impl WorkspaceProgressOverlay {
         let ratio = if total == 0 {
             1.0
         } else {
-            (placed as f32 / total as f32).clamp(0.0, 1.0)
+            clamp_finite_f32(placed as f32 / total as f32, 0.0, 1.0)
         };
         let status_text = if collapsed_screens > 0 {
             lang.ws_progress_collapsed(placed, total, collapsed_screens)

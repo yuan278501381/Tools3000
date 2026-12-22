@@ -41,15 +41,16 @@ namespace {
 
 constexpr uint32_t kDefaultExplorerTimeoutMs = 80;
 constexpr uint32_t kForcedExplorerTimeoutMs = 120;
-constexpr uint32_t kDopusSearchTimeoutMs = 220;
-constexpr uint32_t kDopusForcedSearchTimeoutMs = 260;
-constexpr uint32_t kDopusPrewarmTimeoutMs = 260;
+constexpr uint32_t kDopusSearchTimeoutMs = 320;
+constexpr uint32_t kDopusForcedSearchTimeoutMs = 380;
+constexpr uint32_t kDopusPrewarmTimeoutMs = 500;
 constexpr uint64_t kDopusWarmCacheMaxAgeMs = 2500;
-constexpr uint32_t kDopusAsyncFallbackTimeoutMs = 450;
+constexpr uint32_t kDopusAsyncFallbackTimeoutMs = 1000;
 constexpr uint32_t kRustyFilesSearchTimeoutMs = 110;
 constexpr uint32_t kRustyFilesForcedSearchTimeoutMs = 160;
 constexpr uint32_t kUiaConnectionTimeoutMs = 70;
 constexpr int kMaxUiaScanElements = 32;
+constexpr int kDopusMaxUiaScanElements = 64;
 
 bool equalsAsciiIgnoreCaseW(std::wstring_view a, std::wstring_view b) noexcept {
     if (a.size() != b.size()) return false;
@@ -348,8 +349,21 @@ std::string queryExplorerFolderOnSta(HWND targetTopHwnd) {
     return {};
 }
 
-std::wstring extractValidDirFromUiaElement(IUIAutomationElement* elem) {
-    if (!elem) return {};
+void collectUniqueUiaElementTexts(IUIAutomationElement* elem, std::vector<std::wstring>& outTexts) {
+    outTexts.clear();
+    if (!elem) return;
+
+    auto pushUnique = [&](std::wstring_view raw) {
+        if (raw.empty() || raw.size() > 1024u) return;
+        const std::wstring cleaned = rustyfiles_detail::trimW(rustyfiles_detail::stripBidiChars(raw));
+        if (cleaned.empty()) return;
+        for (const auto& existing : outTexts) {
+            if (rustyfiles_detail::equalsIgnoreCaseW(existing, cleaned)) {
+                return;
+            }
+        }
+        outTexts.push_back(cleaned);
+    };
 
     // 1. ValuePattern（DOpus 13 现代地址栏/编辑控件与 Files/OneCommander 地址栏）
     ComPtr<IUIAutomationValuePattern> valPat;
@@ -358,22 +372,16 @@ std::wstring extractValidDirFromUiaElement(IUIAutomationElement* elem) {
         if (SUCCEEDED(valPat->get_CurrentValue(&bstr)) && bstr) {
             std::wstring val(bstr);
             SysFreeString(bstr);
-            const std::wstring dir = extractDirectoryPathFromText(val);
-            if (!dir.empty() && isDirectoryValidFast(dir)) {
-                return dir;
-            }
+            pushUnique(val);
         }
     }
 
-    // 2. UIA Name（DOpus 13 面包屑/地址栏常将当前完整路径或 "Address: C:\..." 暴露于 Name）
+    // 2. UIA Name（DOpus 13 面包屑按钮与地址栏常将目录片段或完整路径暴露于 Name）
     BSTR nameBstr = nullptr;
     if (SUCCEEDED(elem->get_CurrentName(&nameBstr)) && nameBstr) {
         std::wstring name(nameBstr);
         SysFreeString(nameBstr);
-        const std::wstring dir = extractDirectoryPathFromText(name);
-        if (!dir.empty() && isDirectoryValidFast(dir)) {
-            return dir;
-        }
+        pushUnique(name);
     }
 
     // 3. MSAA LegacyIAccessible Value（兼容自绘 Win32 控件与旧皮肤）
@@ -383,10 +391,18 @@ std::wstring extractValidDirFromUiaElement(IUIAutomationElement* elem) {
         if (SUCCEEDED(legacyPat->get_CurrentValue(&legacyVal)) && legacyVal) {
             std::wstring val(legacyVal);
             SysFreeString(legacyVal);
-            const std::wstring dir = extractDirectoryPathFromText(val);
-            if (!dir.empty() && isDirectoryValidFast(dir)) {
-                return dir;
-            }
+            pushUnique(val);
+        }
+    }
+}
+
+std::wstring extractValidDirFromUiaElement(IUIAutomationElement* elem) {
+    std::vector<std::wstring> texts;
+    collectUniqueUiaElementTexts(elem, texts);
+    for (const auto& text : texts) {
+        const std::wstring dir = extractDirectoryPathFromText(text);
+        if (!dir.empty() && isDirectoryValidFast(dir)) {
+            return dir;
         }
     }
     return {};
@@ -430,17 +446,96 @@ ComPtr<IUIAutomationCondition> combineOrCondition(
     return acc;
 }
 
+std::wstring inspectDopusBreadcrumbContainerUia(
+    IUIAutomation* uia,
+    IUIAutomationElement* containerElem,
+    std::wstring_view titleFolderHint,
+    const std::chrono::steady_clock::time_point& deadline,
+    std::wstring& outDriveRootFallback) {
+    if (!uia || !containerElem) return {};
+
+    std::vector<std::wstring> tokens;
+    tokens.reserve(32);
+    std::vector<std::wstring> elemTexts;
+    elemTexts.reserve(4);
+
+    auto inspectNodeTexts = [&](IUIAutomationElement* node) -> std::wstring {
+        collectUniqueUiaElementTexts(node, elemTexts);
+        for (const auto& txt : elemTexts) {
+            const std::wstring directDir = extractDirectoryPathFromText(txt);
+            if (!directDir.empty() && isDirectoryValidFast(directDir)) {
+                if (!isDriveRootOnlyW(directDir)) {
+                    return directDir;
+                }
+                if (outDriveRootFallback.empty()) {
+                    outDriveRootFallback = directDir;
+                }
+            }
+            if (txt.size() <= 240u) {
+                tokens.push_back(txt);
+            }
+        }
+        return {};
+    };
+
+    if (const std::wstring selfHit = inspectNodeTexts(containerElem); !selfHit.empty()) {
+        return selfHit;
+    }
+
+    ComPtr<IUIAutomationCondition> childCond = createControlTypeCondition(uia, UIA_ButtonControlTypeId);
+    childCond = combineOrCondition(uia, childCond, createControlTypeCondition(uia, UIA_TextControlTypeId));
+    childCond = combineOrCondition(uia, childCond, createControlTypeCondition(uia, UIA_EditControlTypeId));
+    childCond = combineOrCondition(uia, childCond, createControlTypeCondition(uia, UIA_SplitButtonControlTypeId));
+    childCond = combineOrCondition(uia, childCond, createControlTypeCondition(uia, UIA_MenuItemControlTypeId));
+    childCond = combineOrCondition(uia, childCond, createControlTypeCondition(uia, UIA_ComboBoxControlTypeId));
+    childCond = combineOrCondition(uia, childCond, createControlTypeCondition(uia, UIA_ListItemControlTypeId));
+
+    if (childCond && std::chrono::steady_clock::now() < deadline) {
+        ComPtr<IUIAutomationElementArray> children;
+        if (SUCCEEDED(containerElem->FindAll(TreeScope_Descendants, childCond.Get(), &children)) && children) {
+            int count = 0;
+            children->get_Length(&count);
+            const int capped = (std::min)(count, 48);
+            for (int i = 0; i < capped; ++i) {
+                if (std::chrono::steady_clock::now() >= deadline) break;
+                ComPtr<IUIAutomationElement> child;
+                if (FAILED(children->GetElement(i, &child)) || !child) continue;
+                if (const std::wstring hit = inspectNodeTexts(child.Get()); !hit.empty()) {
+                    return hit;
+                }
+            }
+        }
+    }
+
+    if (!tokens.empty()) {
+        const std::wstring assembled = assembleBreadcrumbDirectoryPathW(
+            tokens,
+            [](std::wstring_view p) { return isDirectoryValidFast(std::wstring(p)); },
+            titleFolderHint);
+        if (!assembled.empty()) {
+            if (!isDriveRootOnlyW(assembled)) {
+                return assembled;
+            }
+            if (outDriveRootFallback.empty()) {
+                outDriveRootFallback = assembled;
+            }
+        }
+    }
+    return {};
+}
+
 std::string queryFolderViaUiaOnSta(HWND targetTopHwnd, FileManagerKind kind,
                                    const std::vector<HWND>& hintChildHwnds) {
     if (!targetTopHwnd || !IsWindow(targetTopHwnd)) return {};
 
     const ProbeStrategy strategy = FileManagerAdapterRegistry::probeStrategyOf(kind);
+    const std::wstring title = readWindowTextFast(targetTopHwnd);
+    const std::wstring titleHint = extractFolderHintFromManagerTitleW(title, kind);
+
     // RustyFiles (GPUI AccessKit) 与现代第三方自绘管理器：走统一扩展有界 UIA（支持面包屑片段组装）
     if (strategy == ProbeStrategy::RustyFilesMultiChannel ||
         strategy == ProbeStrategy::ModernUiaAndTitle ||
         strategy == ProbeStrategy::OneCommanderUia) {
-        const std::wstring title = readWindowTextFast(targetTopHwnd);
-        const std::wstring titleHint = extractFolderNameHintFromTitleW(title);
         const std::wstring dir = queryModernManagerFolderViaUiaBounded(
             targetTopHwnd,
             /*includeBreadcrumbControls=*/true,
@@ -467,43 +562,69 @@ std::string queryFolderViaUiaOnSta(HWND targetTopHwnd, FileManagerKind kind,
         (void)uia2->put_TransactionTimeout(kUiaConnectionTimeoutMs);
     }
 
-    // 快速通道（1~3ms）：直接针对 Win32 已定位的 DOpus 路径栏子控件句柄读取 UIA，免整树扫描
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(kUiaConnectionTimeoutMs + 55u);
+    std::wstring driveRootFallback;
+
+    // 快速通道（1~5ms）：直接针对 Win32 已按焦点窗格排序定位的 DOpus 路径栏/面包屑子控件做 UIA 读取与面包屑组装
     for (HWND childHwnd : hintChildHwnds) {
+        if (std::chrono::steady_clock::now() >= deadline) break;
         if (!childHwnd || !IsWindow(childHwnd)) continue;
         ComPtr<IUIAutomationElement> elem;
         if (SUCCEEDED(uia->ElementFromHandle(childHwnd, &elem)) && elem) {
-            const std::wstring dir = extractValidDirFromUiaElement(elem.Get());
-            if (!dir.empty()) {
-                return normalizeFolderScopePath(dir);
+            if (kind == FileManagerKind::DirectoryOpus) {
+                const std::wstring dir = inspectDopusBreadcrumbContainerUia(
+                    uia.Get(), elem.Get(), titleHint, deadline, driveRootFallback);
+                if (!dir.empty()) {
+                    return normalizeFolderScopePath(dir);
+                }
+            } else {
+                const std::wstring dir = extractValidDirFromUiaElement(elem.Get());
+                if (!dir.empty()) {
+                    return normalizeFolderScopePath(dir);
+                }
             }
         }
     }
 
     ComPtr<IUIAutomationElement> root;
     if (FAILED(uia->ElementFromHandle(targetTopHwnd, &root)) || !root) {
-        return {};
+        return driveRootFallback.empty() ? std::string{} : normalizeFolderScopePath(driveRootFallback);
     }
 
     ComPtr<IUIAutomationCondition> cond = createControlTypeCondition(uia.Get(), UIA_EditControlTypeId);
     if (kind == FileManagerKind::DirectoryOpus) {
         cond = combineOrCondition(uia.Get(), cond, createControlTypeCondition(uia.Get(), UIA_ComboBoxControlTypeId));
+        cond = combineOrCondition(uia.Get(), cond, createControlTypeCondition(uia.Get(), UIA_ButtonControlTypeId));
+        cond = combineOrCondition(uia.Get(), cond, createControlTypeCondition(uia.Get(), UIA_TextControlTypeId));
+        cond = combineOrCondition(uia.Get(), cond, createControlTypeCondition(uia.Get(), UIA_SplitButtonControlTypeId));
+        cond = combineOrCondition(uia.Get(), cond, createControlTypeCondition(uia.Get(), UIA_MenuItemControlTypeId));
         cond = combineOrCondition(uia.Get(), cond, createClassNameCondition(uia.Get(), L"dopus.pathfield"));
         cond = combineOrCondition(uia.Get(), cond, createClassNameCondition(uia.Get(), L"dopus.lister.pathfield"));
         cond = combineOrCondition(uia.Get(), cond, createClassNameCondition(uia.Get(), L"dopus.breadcrumb"));
         cond = combineOrCondition(uia.Get(), cond, createClassNameCondition(uia.Get(), L"dopus.lister.breadcrumb"));
     }
-    if (!cond) return {};
+    if (!cond) {
+        return driveRootFallback.empty() ? std::string{} : normalizeFolderScopePath(driveRootFallback);
+    }
 
     ComPtr<IUIAutomationElementArray> matched;
     if (FAILED(root->FindAll(TreeScope_Descendants, cond.Get(), &matched)) || !matched) {
-        return {};
+        return driveRootFallback.empty() ? std::string{} : normalizeFolderScopePath(driveRootFallback);
     }
 
     int count = 0;
     matched->get_Length(&count);
-    const int capped = (std::min)(count, kind == FileManagerKind::DirectoryOpus ? kMaxUiaScanElements : 24);
+    const int capped = (std::min)(count, kind == FileManagerKind::DirectoryOpus ? kDopusMaxUiaScanElements : 24);
     std::wstring fallbackDir;
+    std::vector<std::wstring> allBreadcrumbTokens;
+    std::vector<std::wstring> elemTexts;
+    if (kind == FileManagerKind::DirectoryOpus) {
+        allBreadcrumbTokens.reserve(static_cast<size_t>(capped));
+    }
+
     for (int i = 0; i < capped; ++i) {
+        if (std::chrono::steady_clock::now() >= deadline) break;
         ComPtr<IUIAutomationElement> elem;
         if (FAILED(matched->GetElement(i, &elem)) || !elem) continue;
 
@@ -516,17 +637,47 @@ std::string queryFolderViaUiaOnSta(HWND targetTopHwnd, FileManagerKind kind,
             }
         }
 
-        const std::wstring dir = extractValidDirFromUiaElement(elem.Get());
-        if (dir.empty()) continue;
-        if (isPreferredDopus || kind != FileManagerKind::DirectoryOpus) {
-            return normalizeFolderScopePath(dir);
-        }
-        if (fallbackDir.empty()) {
-            fallbackDir = dir;
+        collectUniqueUiaElementTexts(elem.Get(), elemTexts);
+        for (const auto& txt : elemTexts) {
+            const std::wstring dir = extractDirectoryPathFromText(txt);
+            if (!dir.empty() && isDirectoryValidFast(dir)) {
+                if (kind == FileManagerKind::DirectoryOpus && isDriveRootOnlyW(dir)) {
+                    // 纯盘符根暂存而不立刻返回，避免截断后续面包屑子目录片段
+                    if (driveRootFallback.empty()) {
+                        driveRootFallback = dir;
+                    }
+                } else if (isPreferredDopus || kind != FileManagerKind::DirectoryOpus) {
+                    return normalizeFolderScopePath(dir);
+                } else if (fallbackDir.empty()) {
+                    fallbackDir = dir;
+                }
+            }
+            if (kind == FileManagerKind::DirectoryOpus && txt.size() <= 240u) {
+                allBreadcrumbTokens.push_back(txt);
+            }
         }
     }
-    if (!fallbackDir.empty()) {
+
+    if (kind == FileManagerKind::DirectoryOpus && !allBreadcrumbTokens.empty()) {
+        const std::wstring assembled = assembleBreadcrumbDirectoryPathW(
+            allBreadcrumbTokens,
+            [](std::wstring_view p) { return isDirectoryValidFast(std::wstring(p)); },
+            titleHint);
+        if (!assembled.empty() && !isDriveRootOnlyW(assembled)) {
+            return normalizeFolderScopePath(assembled);
+        }
+        if (!fallbackDir.empty()) {
+            return normalizeFolderScopePath(fallbackDir);
+        }
+        if (!assembled.empty()) {
+            return normalizeFolderScopePath(assembled);
+        }
+    } else if (!fallbackDir.empty()) {
         return normalizeFolderScopePath(fallbackDir);
+    }
+
+    if (!driveRootFallback.empty()) {
+        return normalizeFolderScopePath(driveRootFallback);
     }
     return {};
 }
@@ -694,11 +845,19 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, FileManagerKind kind, uin
     }
 
     if (strategy == ProbeStrategy::DopusRtAndWin32) {
-        const uint32_t dopusBudgetMs = std::clamp(timeoutMs, 80u, 500u);
+        const uint32_t dopusBudgetMs = std::clamp(timeoutMs, 120u, 1000u);
         const auto dopusSnap = queryDirectoryOpusPaths(topHwnd, dopusBudgetMs);
         if (dopusSnap.valid && !dopusSnap.activeFolderW.empty() &&
             isDirectoryValidFast(dopusSnap.activeFolderW)) {
+            LOG_DEBUG_L("Directory Opus 目录探测命中 dopusrt 官方通道 (budget={}ms)",
+                        "Directory Opus folder probe hit official dopusrt channel (budget={}ms)",
+                        dopusBudgetMs);
             return normalizeFolderScopePath(dopusSnap.activeFolderW);
+        }
+        if (dopusSnap.targetListerMatchedVirtualOnly) {
+            LOG_DEBUG_L("Directory Opus 目标窗口当前位于虚拟路径（如 coll://），跳过回退探测以避免误限定",
+                        "Directory Opus target lister is on a virtual location (e.g. coll://); skipping fallback probes");
+            return {};
         }
     }
 
@@ -851,30 +1010,78 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, FileManagerKind kind, uin
         return TRUE;
     }, reinterpret_cast<LPARAM>(&ctx));
 
+    const std::wstring title = readWindowTextFast(topHwnd);
+    const std::wstring dopusTitleHint = (kind == FileManagerKind::DirectoryOpus)
+        ? extractFolderHintFromManagerTitleW(title, kind)
+        : std::wstring{};
+
     const std::wstring& chosen = !ctx.focusedPreferred.empty()
         ? ctx.focusedPreferred
         : (!ctx.preferred.empty() ? ctx.preferred : ctx.fallback);
+    std::wstring deferredDopusDriveRoot;
     if (!chosen.empty()) {
-        return normalizeFolderScopePath(chosen);
+        // 若 DOpus 标题显示处于具体子目录，但 Win32 子控件仅拿到盘符根（如辅助控件文本），先暂存继续让 UIA 面包屑拼全子目录
+        if (kind == FileManagerKind::DirectoryOpus &&
+            isDriveRootOnlyW(chosen) &&
+            !dopusTitleHint.empty() &&
+            !doesFolderPathMatchTitleHintW(chosen, dopusTitleHint)) {
+            deferredDopusDriveRoot = chosen;
+        } else {
+            if (kind == FileManagerKind::DirectoryOpus) {
+                LOG_DEBUG_L("Directory Opus 目录探测命中 Win32 子控件通道",
+                            "Directory Opus folder probe hit Win32 child control channel");
+            }
+            return normalizeFolderScopePath(chosen);
+        }
     }
 
-    const std::wstring title = readWindowTextFast(topHwnd);
     const std::wstring fromTitle = extractDirectoryPathFromText(title);
     const std::wstring resolvedTitleDir = (kind == FileManagerKind::WinRar)
         ? resolveValidDirectoryOrArchiveParent(fromTitle)
         : (isDirectoryValidFast(fromTitle) ? fromTitle : std::wstring{});
     if (!resolvedTitleDir.empty()) {
+        if (kind == FileManagerKind::DirectoryOpus) {
+            LOG_DEBUG_L("Directory Opus 目录探测命中窗口标题通道",
+                        "Directory Opus folder probe hit window title channel");
+        }
         return normalizeFolderScopePath(resolvedTitleDir);
     }
 
-    // Directory Opus 13 现代面包屑/地址栏有界 UIA 兜底（当 dopusrt.exe 不可用或超时且 WM_GETTEXT/标题无路径时）
+    // Directory Opus 13 现代面包屑/地址栏有界 UIA 兜底（含面包屑片段组装）与受控进程目录句柄兜底
     if (kind == FileManagerKind::DirectoryOpus) {
         std::vector<HWND> hints;
         hints.reserve(ctx.focusedPathHints.size() + ctx.otherPathHints.size());
         hints.insert(hints.end(), ctx.focusedPathHints.begin(), ctx.focusedPathHints.end());
         hints.insert(hints.end(), ctx.otherPathHints.begin(), ctx.otherPathHints.end());
-        const uint32_t uiaBudgetMs = std::clamp(timeoutMs / 2u, 60u, 140u);
-        return StaFolderProbeService::instance().probeUiaWithTimeout(topHwnd, kind, hints, uiaBudgetMs);
+        const uint32_t uiaBudgetMs = std::clamp(timeoutMs / 2u, 80u, 160u);
+        const std::string fromUia = StaFolderProbeService::instance().probeUiaWithTimeout(
+            topHwnd, kind, hints, uiaBudgetMs);
+        if (!fromUia.empty()) {
+            LOG_DEBUG_L("Directory Opus 目录探测命中 UIA 面包屑兜底通道 (hints={}, budget={}ms)",
+                        "Directory Opus folder probe hit UIA breadcrumb fallback channel (hints={}, budget={}ms)",
+                        hints.size(), uiaBudgetMs);
+            return fromUia;
+        }
+
+        // L3 受控兜底：仅当标题包含明确的非盘符子目录名提示且进程目录句柄末级名精确匹配时采纳，零误报
+        if (!dopusTitleHint.empty() &&
+            rustyfiles_detail::extractDriveRootFromTokenW(dopusTitleHint).empty()) {
+            const std::wstring fromHandle = queryProcessDirectoryHandleFallbackW(topHwnd, dopusTitleHint);
+            if (!fromHandle.empty() &&
+                isDirectoryValidFast(fromHandle) &&
+                doesFolderPathMatchTitleHintW(fromHandle, dopusTitleHint)) {
+                LOG_DEBUG_L("Directory Opus 目录探测命中进程目录句柄与标题消歧兜底通道",
+                            "Directory Opus folder probe hit process directory handle with title-hint disambiguation fallback");
+                return normalizeFolderScopePath(fromHandle);
+            }
+        }
+
+        if (!deferredDopusDriveRoot.empty()) {
+            return normalizeFolderScopePath(deferredDopusDriveRoot);
+        }
+        LOG_DEBUG_L("Directory Opus 全部探测通道均未命中活动目录 (hints={}, hasTitleHint={})",
+                    "Directory Opus all probe channels missed active folder (hints={}, hasTitleHint={})",
+                    hints.size(), !dopusTitleHint.empty());
     }
     return {};
 }
@@ -1015,6 +1222,8 @@ void stripUnmatchedEnclosingDelimiters(std::wstring& candidate, wchar_t prevChar
 }  // namespace
 
 std::string normalizeFolderScopePath(std::wstring_view rawPath) {
+    const std::wstring bidiCleaned = rustyfiles_detail::stripBidiChars(rawPath);
+    rawPath = bidiCleaned;
     while (!rawPath.empty() && (std::iswspace(rawPath.front()) || rawPath.front() == L'"')) {
         rawPath.remove_prefix(1);
     }
@@ -1095,7 +1304,7 @@ std::string normalizeFolderScopePath(std::wstring_view rawPath) {
 
 std::wstring extractDirectoryPathFromText(std::wstring_view rawText) {
     if (rawText.empty()) return {};
-    std::wstring text(rawText);
+    std::wstring text = rustyfiles_detail::stripBidiChars(rawText);
 
     auto scanEnd = [&](size_t startPos) -> size_t {
         size_t end = startPos;
@@ -1227,8 +1436,15 @@ std::string detectActiveFolderForSearch(HWND fgHwnd, bool forceCurrentFolderScop
             const auto cached = tryGetCachedDirectoryOpusPaths(root, kDopusWarmCacheMaxAgeMs);
             if (cached.valid && !cached.activeFolderW.empty() &&
                 isDirectoryValidFast(cached.activeFolderW)) {
+                LOG_DEBUG_L("Directory Opus 目录探测命中 0ms 预热缓存",
+                            "Directory Opus folder probe hit 0ms warm cache");
                 StatsManager::instance().recordFeatureUsage("use_fm_3p");
                 return normalizeFolderScopePath(cached.activeFolderW);
+            }
+            if (cached.targetListerMatchedVirtualOnly) {
+                LOG_DEBUG_L("Directory Opus 预热缓存确认目标窗口位于虚拟路径，跳过搜索作用域限定",
+                            "Directory Opus warm cache confirmed target lister is on a virtual location; skipping folder scope");
+                return {};
             }
             const uint32_t budgetMs = forceCurrentFolderScope
                 ? kDopusForcedSearchTimeoutMs : kDopusSearchTimeoutMs;
@@ -1502,7 +1718,7 @@ std::wstring queryModernManagerFolderViaUiaBounded(
                     driveRootFallback = dir;
                 }
             }
-            if (includeBreadcrumbControls && rawText.size() <= 160u) {
+            if (includeBreadcrumbControls && rawText.size() <= 240u) {
                 const std::wstring trimmed = rustyfiles_detail::trimW(rawText);
                 if (!trimmed.empty()) {
                     breadcrumbTokens.push_back(trimmed);
@@ -1511,39 +1727,19 @@ std::wstring queryModernManagerFolderViaUiaBounded(
             return {};
         };
 
-        ComPtr<IUIAutomationValuePattern> valPat;
-        if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
-            BSTR bstr = nullptr;
-            if (SUCCEEDED(valPat->get_CurrentValue(&bstr)) && bstr) {
-                std::wstring val(bstr);
-                SysFreeString(bstr);
-                const std::wstring hit = inspectText(val);
-                if (!hit.empty()) return hit;
-            }
-        }
-
-        BSTR nameBstr = nullptr;
-        if (SUCCEEDED(elem->get_CurrentName(&nameBstr)) && nameBstr) {
-            std::wstring name(nameBstr);
-            SysFreeString(nameBstr);
-            const std::wstring hit = inspectText(name);
+        std::vector<std::wstring> elemTexts;
+        collectUniqueUiaElementTexts(elem.Get(), elemTexts);
+        for (const auto& txt : elemTexts) {
+            const std::wstring hit = inspectText(txt);
             if (!hit.empty()) return hit;
-        }
-
-        ComPtr<IUIAutomationLegacyIAccessiblePattern> legacyPat;
-        if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId, IID_PPV_ARGS(&legacyPat))) && legacyPat) {
-            BSTR legacyVal = nullptr;
-            if (SUCCEEDED(legacyPat->get_CurrentValue(&legacyVal)) && legacyVal) {
-                std::wstring val(legacyVal);
-                SysFreeString(legacyVal);
-                const std::wstring hit = inspectText(val);
-                if (!hit.empty()) return hit;
-            }
         }
     }
 
     if (includeBreadcrumbControls && !breadcrumbTokens.empty()) {
-        const std::wstring assembled = assemblePathFromBreadcrumbTokens(breadcrumbTokens, titleFolderHint);
+        const std::wstring assembled = assembleBreadcrumbDirectoryPathW(
+            breadcrumbTokens,
+            [](std::wstring_view p) { return isDirectoryValidFast(std::wstring(p)); },
+            titleFolderHint);
         if (!assembled.empty()) {
             return assembled;
         }
@@ -1962,6 +2158,187 @@ std::wstring queryProcessDirectoryHandleFallbackW(
 
     const ProcessDirHandleFilterContext filterCtx = buildDefaultProcessDirHandleFilterContextW(topHwnd);
     return selectBestDirectoryFromHandleCandidatesW(rawDirCandidates, filterCtx, windowTitle);
+}
+
+namespace {
+
+bool isInlineBreadcrumbArrowCharW(wchar_t ch) noexcept {
+    return ch == L'>' || ch == L'\u203A' || ch == L'\u00BB' ||
+           ch == L'\u2192' || ch == L'\u25B8' || ch == L'\u25B6' ||
+           ch == L'\u25BE' || ch == L'\u25BC';
+}
+
+bool isBreadcrumbNoiseOrSeparatorTokenW(std::wstring_view tok) noexcept {
+    if (rustyfiles_detail::isSeparatorOnlyBreadcrumbToken(tok)) {
+        return true;
+    }
+    for (wchar_t ch : tok) {
+        if (std::iswspace(ch) || isInlineBreadcrumbArrowCharW(ch) ||
+            ch == L'\u2026' || ch == L'\u22EF' || ch == L'\\') {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool isManagerBrandTitleSegmentW(std::wstring_view seg, FileManagerKind kind) noexcept {
+    const std::wstring_view trimmed = rustyfiles_detail::trimViewW(seg);
+    if (trimmed.empty()) return true;
+    if (kind == FileManagerKind::DirectoryOpus) {
+        return equalsAsciiIgnoreCaseW(trimmed, L"Directory Opus") ||
+               equalsAsciiIgnoreCaseW(trimmed, L"Directory Opus Pro") ||
+               equalsAsciiIgnoreCaseW(trimmed, L"Directory Opus Light") ||
+               equalsAsciiIgnoreCaseW(trimmed, L"DOpus");
+    }
+    if (const auto* desc = FileManagerAdapterRegistry::findDescriptor(kind)) {
+        if (fm_registry_detail::equalsAsciiIgnoreCaseWA(trimmed, desc->displayName)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+std::wstring extractFolderHintFromManagerTitleW(
+    std::wstring_view rawTitle,
+    FileManagerKind kind) {
+    const auto hints = extractFolderNameHintsFromTitleW(rawTitle);
+    for (const auto& seg : hints) {
+        if (!isManagerBrandTitleSegmentW(seg, kind)) {
+            return seg;
+        }
+    }
+    return {};
+}
+
+std::wstring assembleBreadcrumbDirectoryPathW(
+    const std::vector<std::wstring>& rawTokens,
+    const std::function<bool(std::wstring_view)>& existsFn,
+    std::wstring_view titleFolderHint) {
+    if (rawTokens.empty() || !existsFn) return {};
+
+    // 1. 预处理：剥离 Bidi 字符并拆分内联箭头面包屑文本（如 "本地磁盘 (D:) > Work > Project"）
+    std::vector<std::wstring> tokens;
+    tokens.reserve(rawTokens.size() + 8);
+    for (const auto& rawTok : rawTokens) {
+        const std::wstring cleaned = rustyfiles_detail::trimW(rustyfiles_detail::stripBidiChars(rawTok));
+        if (cleaned.empty()) continue;
+
+        bool hasInlineArrow = false;
+        for (wchar_t ch : cleaned) {
+            if (isInlineBreadcrumbArrowCharW(ch)) {
+                hasInlineArrow = true;
+                break;
+            }
+        }
+        if (!hasInlineArrow) {
+            if (!isBreadcrumbNoiseOrSeparatorTokenW(cleaned)) {
+                tokens.push_back(cleaned);
+            }
+            continue;
+        }
+
+        size_t segStart = 0;
+        for (size_t i = 0; i <= cleaned.size(); ++i) {
+            if (i == cleaned.size() || isInlineBreadcrumbArrowCharW(cleaned[i])) {
+                const std::wstring part = rustyfiles_detail::trimW(
+                    std::wstring_view(cleaned).substr(segStart, i - segStart));
+                if (!part.empty() && !isBreadcrumbNoiseOrSeparatorTokenW(part)) {
+                    tokens.push_back(part);
+                }
+                segStart = i + 1;
+            }
+        }
+    }
+    if (tokens.empty()) return {};
+
+    // 2. 枚举每个盘符根 / UNC 根 / 完整折叠前缀作为起点，贪婪向后延伸并按标题提示与深度择优
+    struct Candidate {
+        std::wstring pathW;
+        int depth = -1;
+        bool matchesHint = false;
+    };
+    Candidate best{};
+
+    auto considerCandidate = [&](const std::wstring& pathW) {
+        if (pathW.empty()) return;
+        const int depth = computeNormalizedDirectoryDepthW(pathW);
+        if (depth < 0) return;
+        const bool hintMatch = !titleFolderHint.empty() &&
+                               doesFolderPathMatchTitleHintW(pathW, titleFolderHint);
+        const bool better = best.pathW.empty() ||
+            (hintMatch && !best.matchesHint) ||
+            (hintMatch == best.matchesHint && depth > best.depth);
+        if (better) {
+            best = Candidate{pathW, depth, hintMatch};
+        }
+    };
+
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        std::wstring basePath;
+        size_t nextIdx = i + 1;
+
+        // 起点 A：单片段自带完整路径或折叠前缀（如 "D:\Work" 后接 "Project"，或直接 "D:\Work\Project"）
+        const std::wstring full = extractFullDirectoryPathFromTitleW(tokens[i], /*verifyExists=*/false);
+        if (!full.empty() && existsFn(full)) {
+            basePath = full;
+        } else {
+            // 起点 B：盘符根（如 "D:" / "D:\" / "本地磁盘 (D:)" / "Data (D:)"）或分段 UNC 根
+            std::wstring root = rustyfiles_detail::extractDriveRootFromTokenW(tokens[i]);
+            if (root.empty()) {
+                const std::wstring& t0 = tokens[i];
+                if (t0.size() >= 3 && t0[0] == L'\\' && t0[1] == L'\\' &&
+                    t0.find(L'\\', 2) == std::wstring::npos && i + 1 < tokens.size()) {
+                    const std::wstring& share = tokens[i + 1];
+                    if (rustyfiles_detail::isSafePathSegmentName(share)) {
+                        root = t0 + L"\\" + share;
+                        nextIdx = i + 2;
+                    }
+                }
+            }
+            if (!root.empty()) {
+                const std::wstring normRoot = normalizeRustyFilesDirectoryW(root);
+                if (!normRoot.empty() && existsFn(normRoot)) {
+                    basePath = normRoot;
+                }
+            }
+        }
+        if (basePath.empty()) continue;
+
+        std::wstring current = basePath;
+        considerCandidate(current);
+        bool skippedMirrorOnce = false;
+        for (size_t j = nextIdx; j < tokens.size(); ++j) {
+            const std::wstring& tok = tokens[j];
+            if (isBreadcrumbNoiseOrSeparatorTokenW(tok)) {
+                continue;
+            }
+            if (!rustyfiles_detail::isSafePathSegmentName(tok)) {
+                break;
+            }
+            std::wstring nextPath = current;
+            if (nextPath.back() != L'\\') nextPath.push_back(L'\\');
+            nextPath.append(tok);
+            if (existsFn(nextPath)) {
+                current = std::move(nextPath);
+                considerCandidate(current);
+                skippedMirrorOnce = false;
+                continue;
+            }
+            // 容错：若 UIA 容器与其内部文本子节点重复暴露了当前末级目录名（且磁盘上无同名嵌套子目录），允许跳过 1 次继续向后拼接
+            const std::wstring curLeaf = extractLastPathComponentW(current);
+            if (!skippedMirrorOnce && !curLeaf.empty() && !isDriveRootOnlyW(current) &&
+                rustyfiles_detail::equalsIgnoreCaseW(tok, curLeaf)) {
+                skippedMirrorOnce = true;
+                continue;
+            }
+            break;
+        }
+    }
+
+    return best.pathW;
 }
 
 }  // namespace tools3000::core

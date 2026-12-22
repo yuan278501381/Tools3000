@@ -5,6 +5,7 @@
 
 use crate::core::config::WindowKitConfig;
 use crate::core::constants::{OPACITY_MAX_PERCENT, OPACITY_MIN_PERCENT_FLOOR};
+use crate::core::geometry::clamp_i32_safe;
 use crate::core::win_utils::{
     is_hung_window, is_manageable_window, register_opacity_recovery_hwnd,
     resolve_foreground_or_target_hwnd, unregister_opacity_recovery_hwnd,
@@ -86,8 +87,16 @@ impl OpacityManager {
         }
         let current = self.read_current_percent(hwnd);
         let step = cfg.opacity.step_percent.max(1) as i32;
-        let min_p = cfg.opacity.min_percent.max(OPACITY_MIN_PERCENT_FLOOR) as i32;
-        let next = (current as i32 + delta_steps * step).clamp(min_p, OPACITY_MAX_PERCENT as i32) as u8;
+        let min_p = cfg
+            .opacity
+            .min_percent
+            .max(OPACITY_MIN_PERCENT_FLOOR)
+            .min(OPACITY_MAX_PERCENT) as i32;
+        let next = clamp_i32_safe(
+            current as i32 + delta_steps * step,
+            min_p,
+            OPACITY_MAX_PERCENT as i32,
+        ) as u8;
         self.set_window_percent(hwnd, next, cfg, trace_id)
     }
 
@@ -104,8 +113,12 @@ impl OpacityManager {
         {
             return false;
         }
-        let min_p = cfg.opacity.min_percent.max(OPACITY_MIN_PERCENT_FLOOR);
-        let clamped = percent.clamp(min_p, OPACITY_MAX_PERCENT);
+        let min_p = cfg
+            .opacity
+            .min_percent
+            .max(OPACITY_MIN_PERCENT_FLOOR)
+            .min(OPACITY_MAX_PERCENT);
+        let clamped = clamp_i32_safe(percent as i32, min_p as i32, OPACITY_MAX_PERCENT as i32) as u8;
         let key = hwnd.0 as isize;
 
         unsafe {

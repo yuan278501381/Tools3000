@@ -166,6 +166,48 @@ pub extern "C" fn t3k_clip_toggle_pin(id: u64) -> i32 {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn t3k_clip_move_pinned_item(
+    id: u64,
+    action: i32,
+    visible_pinned_ids: *const u64,
+    visible_count: u32,
+) -> i32 {
+    let visible: &[u64] = if visible_pinned_ids.is_null() || visible_count == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(visible_pinned_ids, visible_count as usize)
+    };
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return if store.move_pinned_item(id, action, visible) {
+                1
+            } else {
+                0
+            };
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn t3k_clip_reorder_pinned_item(
+    drag_id: u64,
+    target_id: u64,
+    insert_after: i32,
+) -> i32 {
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return if store.reorder_pinned_item(drag_id, target_id, insert_after != 0) {
+                1
+            } else {
+                0
+            };
+        }
+    }
+    0
+}
+
+#[no_mangle]
 pub extern "C" fn t3k_clip_delete_item(id: u64) -> i32 {
     if let Ok(mut guard) = store_slot().lock() {
         if let Some(store) = guard.as_mut() {

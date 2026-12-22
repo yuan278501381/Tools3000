@@ -706,7 +706,7 @@ pub(crate) struct UiControllerState {
     pub(crate) search_query: String,
     filter_kind: String,
     active_group_id: String,
-    multi_select_mode: bool,
+    pub(crate) multi_select_mode: bool,
     merge_sep_index: i32,
     ctx_menu_row: i32,
     last_reported_preview_image_id: u64,
@@ -721,6 +721,7 @@ pub(crate) struct UiControllerState {
     scroll_idle_timer: Option<Timer>,
     hover_preview: crate::hover_preview::HoverPreviewState,
     pub(crate) trash: crate::trash_ops::TrashUiState,
+    pub(crate) pin_order: crate::pin_order::PinOrderUiState,
     pending_init: PendingHwndInit,
     pending_fixed_toast: bool,
     group_wheel_acc: GroupWheelAccumulator,
@@ -773,6 +774,7 @@ impl UiControllerState {
             scroll_idle_timer: None,
             hover_preview: crate::hover_preview::HoverPreviewState::default(),
             trash: crate::trash_ops::TrashUiState::default(),
+            pin_order: crate::pin_order::PinOrderUiState::default(),
             pending_init: PendingHwndInit::default(),
             pending_fixed_toast: false,
             group_wheel_acc: GroupWheelAccumulator::default(),
@@ -809,7 +811,7 @@ fn resolve_assign_group_item_ids(
 }
 
 /// 防波堤包装：阻断单个 Slint UI 回调中的任何未预期 panic 穿透事件循环杀死 Tools3000-ClipSlint 线程。
-fn run_ui_callback_guarded(f: impl FnOnce()) {
+pub(crate) fn run_ui_callback_guarded(f: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
 
@@ -1005,6 +1007,7 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     sync_queue_bar_to_window(win, &locale, &settings, &queue);
     sync_selection_bar_to_window(win, &locale, sel_cnt);
     crate::trash_ops::sync_trash_i18n_and_chrome(win);
+    crate::pin_order::sync_pin_order_i18n(win);
 }
 
 fn sync_queue_bar_to_window(
@@ -1579,6 +1582,7 @@ fn finish_local_hide_cleanup(win: &ClipboardPopupWindow) {
     win.set_group_picker_mode(0);
     win.set_clear_history_confirm(false);
     crate::trash_ops::reset_on_hide(win);
+    crate::pin_order::reset_pin_drag_state(win);
     win.set_detail_is_editing(false);
     win.set_creating_group(false);
     win.set_renaming_group_id(SharedString::default());
@@ -1689,6 +1693,7 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         win.set_bounds_locked(ws.lock_bounds);
     }
     apply_i18n_and_theme_to_window(win);
+    crate::pin_order::sync_can_reorder_pinned(win);
     sync_groups_to_window(win);
     sync_detail_pane_to_window(win);
 }
@@ -2580,6 +2585,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                 w.set_ctx_menu_has_rich(has_rich);
                 w.set_ctx_menu_pinned(pinned);
                 w.set_ctx_menu_can_pin_screen(can_pin_screen);
+                crate::pin_order::apply_context_menu_pin_order_flags(&w, idx);
                 w.set_ctx_menu_x(gx);
                 w.set_ctx_menu_y(gy);
                 w.set_ctx_menu_open(true);
@@ -2626,6 +2632,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             if row < 0 { return; }
             let idx = row as usize;
             if crate::trash_ops::handle_trash_row_action(idx, act.as_str()) { return; }
+            if crate::pin_order::handle_pin_order_ctx_action(idx, act.as_str()) { return; }
             match act.as_str() {
                 "paste" => activate_item_index(idx, None, Some(true)),
                 "pastePlain" => activate_item_index(idx, Some(true), Some(true)),
@@ -2926,6 +2933,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         handle_keyboard_command(key.as_str(), alt, ctrl, shift);
     });
     crate::trash_ops::wire_trash_callbacks(win);
+    crate::pin_order::wire_pin_order_callbacks(win);
 }
 
 fn open_note_editor_for_row(idx: usize) {
@@ -2945,6 +2953,7 @@ fn open_note_editor_for_row(idx: usize) {
 fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
     let Some(win) = clone_window() else { return };
     if crate::trash_ops::intercept_keyboard_command(&win, key, alt, ctrl, shift) { return; }
+    if crate::pin_order::handle_pin_move_shortcut(&win, key) { return; }
 
     if key == "Escape" {
         win32_host::mark_escape_handled_by_slint();
@@ -4185,7 +4194,7 @@ pub fn set_items_snapshot(snapshot: QuerySnapshotDto, request_seq: u64) {
             st.trash.trash_count = snapshot.trash_count;
             if st.trash.trash_mode { return None; }
             let ordered: Vec<u64> = snapshot.items.iter().map(|i| i.id).collect();
-            let (sel_cnt, update_plan) = {
+            let (sel_cnt, update_plan, follow_row) = {
                 enum ModelUpdatePlan {
                     ChangedRows(Vec<usize>),
                     PrefixAppended { old_len: usize, added: usize, changed_prefix: Vec<usize> },
@@ -4243,64 +4252,40 @@ pub fn set_items_snapshot(snapshot: QuerySnapshotDto, request_seq: u64) {
 
                 inner.items = snapshot.items;
                 inner.selection = prune_selection_state(&prev_sel, &ordered);
+                let inner_mut = &mut *inner;
+                let follow_row = crate::pin_order::apply_pending_focus_id(&inner_mut.items, &mut inner_mut.selection, &mut st.pin_order.pending_focus_item_id);
                 let sel_changed = inner.selection != prev_sel;
                 let final_plan = match base_plan {
-                    ModelUpdatePlan::ChangedRows(diff) if !sel_changed => {
-                        (0u8, diff, 0usize, 0usize)
-                    }
-                    ModelUpdatePlan::ChangedRows(_) => {
-                        (0u8, (0..inner.items.len()).collect(), 0usize, 0usize)
-                    }
-                    ModelUpdatePlan::PrefixAppended {
-                        old_len: ol,
-                        added,
-                        changed_prefix,
-                    } if !sel_changed => (1u8, changed_prefix, ol, added),
-                    ModelUpdatePlan::PrefixAppended {
-                        old_len: ol,
-                        added,
-                        ..
-                    } => (1u8, (0..ol).collect(), ol, added),
+                    ModelUpdatePlan::ChangedRows(diff) if !sel_changed => (0u8, diff, 0usize, 0usize),
+                    ModelUpdatePlan::ChangedRows(_) => (0u8, (0..inner.items.len()).collect(), 0usize, 0usize),
+                    ModelUpdatePlan::PrefixAppended { old_len: ol, added, changed_prefix } if !sel_changed => (1u8, changed_prefix, ol, added),
+                    ModelUpdatePlan::PrefixAppended { old_len: ol, added, .. } => (1u8, (0..ol).collect(), ol, added),
                     ModelUpdatePlan::FullReset => (2u8, Vec::new(), 0usize, 0usize),
                 };
-                (inner.selection.selected_ids.len(), final_plan)
+                (inner.selection.selected_ids.len(), final_plan, follow_row)
             };
             match update_plan {
-                (0u8, rows, _, _) => {
-                    if !rows.is_empty() {
-                        st.list_model.notify_rows_changed(&rows);
-                    }
-                }
+                (0u8, rows, _, _) => if !rows.is_empty() { st.list_model.notify_rows_changed(&rows); },
                 (1u8, changed_prefix, old_len, added) => {
-                    // 两阶段平滑补齐（首屏 48 条 -> 全量 5000 条）：原地追加不触发 reset，0 滚动条跳动、0 闪烁！
-                    if !changed_prefix.is_empty() {
-                        st.list_model.notify_rows_changed(&changed_prefix);
-                    }
+                    if !changed_prefix.is_empty() { st.list_model.notify_rows_changed(&changed_prefix); }
                     st.list_model.notify_rows_added(old_len, added);
                 }
-                _ => {
-                    st.list_model.reset_all();
-                }
+                _ => st.list_model.reset_all(),
             }
-            let show_toggle = st.filter_kind != "pinned"
-                && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
+            let show_toggle = st.filter_kind != "pinned" && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
             let has_clearable = st.total_count > st.pinned_count;
-            Some((st.total_count, sel_cnt, show_toggle, has_clearable, st.locale.clone()))
+            Some((st.total_count, sel_cnt, show_toggle, has_clearable, st.locale.clone(), follow_row))
         })
         .flatten();
 
-        if let (Some((total, sel_cnt, show_toggle, has_clearable, locale)), Some(w)) =
-            (info, clone_window())
-        {
+        if let (Some((total, sel_cnt, show_toggle, has_clearable, locale, follow_row)), Some(w)) = (info, clone_window()) {
             w.set_is_loading(false);
             w.set_show_hide_pinned_toggle(show_toggle);
             w.set_has_clearable_items(has_clearable);
-            if !has_clearable {
-                w.set_clear_history_confirm(false);
-            }
-            w.global::<I18nStrings>().set_total_count_text(SharedString::from(
-                locale.tr_fmt("totalCountBadge", &[("count", &total.to_string())]),
-            ));
+            if !has_clearable { w.set_clear_history_confirm(false); }
+            w.global::<I18nStrings>().set_total_count_text(SharedString::from(locale.tr_fmt("totalCountBadge", &[("count", &total.to_string())])));
+            crate::pin_order::sync_can_reorder_pinned(&w);
+            if let Some(row) = follow_row { w.invoke_scroll_list_to_row(row as i32); }
             sync_selection_bar_to_window(&w, &locale, sel_cnt);
             sync_detail_pane_to_window(&w);
             crate::trash_ops::sync_trash_badge_to_window(&w);

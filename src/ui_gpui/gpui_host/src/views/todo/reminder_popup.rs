@@ -7,8 +7,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use chrono::{Duration, Local};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{v_flex, Icon};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -17,12 +17,13 @@ use gpui_kit::{
 use serde_json::Value;
 use tools3000_todo_engine::{snooze_reminder_from, TodoStore};
 
-use crate::assets_icons::{lucide_svg, t3k_icon_path};
+use crate::assets_icons::lucide_svg;
 use crate::host_router::{push_host_command, HostUiCommand};
 use crate::i18n::{self, h_dir, RtlStyledExt};
 use crate::theme_bridge::{current_surface_material, hex_alpha, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
-    floating_shadows, tools3000_brand_logo, truncated_text_with_tooltip, BTN_H_COMPACT, R_CONTROL,
+    floating_shadows, fpx, spx, t3k_btn_icon, t3k_button, tools3000_brand_logo,
+    truncated_text_with_tooltip, BTN_H_COMPACT, R_CONTROL, TYPE_CAPTION,
 };
 use crate::window_shell::hide_own_window_by_title;
 
@@ -356,65 +357,50 @@ impl Render for TodoReminderView {
                             .border_t_1()
                             .border_color(pal.border_hairline)
                             .child(
-                                Button::new("rem-done")
+                                t3k_button("rem-done", i18n::tr_zh("完成"), BTN_H_COMPACT)
                                     .primary()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(9.0))
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .icon(Icon::empty().path(t3k_icon_path("check")))
-                                    .label(i18n::tr_zh("完成"))
+                                    .px(spx(9.0))
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .icon(t3k_btn_icon("check"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.complete_task(cx);
                                     })),
                             )
                             .child(
-                                Button::new("rem-snooze-10m")
+                                t3k_button("rem-snooze-10m", i18n::tr_zh("+10分"), BTN_H_COMPACT)
                                     .outline()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(7.0))
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .label(i18n::tr_zh("+10分"))
+                                    .px(spx(8.0))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let next = snooze_reminder_from(Local::now(), 10);
                                         this.snooze_to(next, cx);
                                     })),
                             )
                             .child(
-                                Button::new("rem-snooze-1h")
+                                t3k_button("rem-snooze-1h", i18n::tr_zh("+1小时"), BTN_H_COMPACT)
                                     .outline()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(7.0))
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .label(i18n::tr_zh("+1小时"))
+                                    .px(spx(8.0))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let next = snooze_reminder_from(Local::now(), 60);
                                         this.snooze_to(next, cx);
                                     })),
                             )
                             .child(
-                                Button::new("rem-snooze-tmr")
+                                t3k_button("rem-snooze-tmr", i18n::tr_zh("明早9点"), BTN_H_COMPACT)
                                     .outline()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(7.0))
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .label(i18n::tr_zh("明早9点"))
+                                    .px(spx(8.0))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.snooze_to(tomorrow_9am.clone(), cx);
                                     })),
                             )
-                            .child(div().flex_1().min_w(crate::typography::spx(4.0)))
+                            .child(div().flex_1().min_w(spx(4.0)))
                             .child(
-                                Button::new("rem-open")
+                                t3k_button("rem-open", i18n::tr_zh("查看"), BTN_H_COMPACT)
                                     .ghost()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(7.0))
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .label(i18n::tr_zh("查看"))
+                                    .px(spx(8.0))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_task_in_todo(cx);
                                     })),

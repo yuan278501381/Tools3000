@@ -451,6 +451,15 @@ pub(crate) fn resolve_win32_shortcut_command(
         if (0x61..=0x69).contains(&vk) {
             return Some(("AltDigit", (vk - 0x60) as i32));
         }
+        if !shift {
+            match vk {
+                // VK_UP=0x26, VK_DOWN=0x28, VK_HOME=0x24：多条置顶极速调序（直接吃掉 WM_SYSKEYDOWN 零蜂鸣）
+                0x26 => return Some(("PinMoveUp", 0)),
+                0x28 => return Some(("PinMoveDown", 0)),
+                0x24 => return Some(("PinMoveTop", 0)),
+                _ => {}
+            }
+        }
     }
     if !ctrl && !alt && !shift && vk == 0x71 {
         // VK_F2 = 0x71：任何获焦态/中文 IME 态下按下 F2 零延迟直达编辑备注

@@ -12,8 +12,8 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -38,8 +38,8 @@ use crate::i18n::{self, h_dir, RtlStyledExt};
 use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{current_surface_material, hex_alpha, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
-    animated_popup_enter, flat_divider, floating_shadows, kbd_combo_compact,
-    tools3000_brand_logo, BTN_H_COMPACT, R_CONTROL, R_OVERLAY,
+    animated_popup_enter, flat_divider, floating_shadows, fpx, kbd_combo_compact, spx, t3k_button,
+    t3k_input_bare, tools3000_brand_logo, BTN_H_COMPACT, R_CONTROL, R_OVERLAY, TYPE_SUBHEAD,
 };
 use crate::window_shell::{
     find_own_window_by_title, hide_own_window_by_title, is_own_window_visible,
@@ -766,20 +766,22 @@ impl Render for TodoQuickAddView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(Input::new(&self.title_input).appearance(false)),
+                                    .h_full()
+                                    .child(
+                                        t3k_input_bare(&self.title_input)
+                                            .text_size(fpx(TYPE_SUBHEAD)),
+                                    ),
                             )
                             .child({
-                                let add_btn = Button::new("todo-qa-submit-btn")
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(12.0))
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .label(i18n::tr_zh("添加"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_task(false, window, cx);
-                                    }));
+                                let add_btn = t3k_button(
+                                    "todo-qa-submit-btn",
+                                    i18n::tr_zh("添加"),
+                                    BTN_H_COMPACT,
+                                )
+                                .px(spx(12.0))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_task(false, window, cx);
+                                }));
                                 if has_text {
                                     add_btn.primary()
                                 } else {

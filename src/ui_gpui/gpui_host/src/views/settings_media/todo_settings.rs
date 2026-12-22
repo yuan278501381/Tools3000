@@ -162,12 +162,19 @@ impl SettingsAppView {
                         h_dir()
                             .w_full()
                             .min_w_0()
+                            .items_center()
                             .gap(px(8.0))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::TodoQuickAdd)).cleanable(true)),
+                                    .child(
+                                        crate::ui_primitives::t3k_input(
+                                            self.lazy_input(super::LazyInputSlot::TodoQuickAdd),
+                                            BTN_H_STANDARD,
+                                        )
+                                        .cleanable(true),
+                                    ),
                             )
                             .child(
                                 std_button("todo-quick-add-btn", i18n::tr_zh_str("添加"), BTN_H_STANDARD)

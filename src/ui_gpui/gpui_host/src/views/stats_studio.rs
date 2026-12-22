@@ -975,12 +975,16 @@ impl SettingsAppView {
                             .gap(px(12.0))
                             .child(
                                 h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .h(px(26.0))
                                     .items_center()
                                     .justify_between()
-                                    .flex_wrap()
                                     .gap(px(8.0))
+                                    .overflow_hidden()
                                     .child(
                                         h_dir()
+                                            .flex_shrink_0()
                                             .gap(px(7.0))
                                             .items_center()
                                             .child(
@@ -996,62 +1000,92 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
+                                                    .whitespace_nowrap()
                                                     .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(trend_title),
                                             ),
                                     )
-                                    .child(if let Some(hpt) = hovered_trend_pt {
+                                    .child(
                                         h_dir()
-                                            .px(px(8.0))
-                                            .py(px(2.5))
-                                            .rounded(px(R_CHIP))
-                                            .bg(pal.accent_soft)
-                                            .border_1()
-                                            .border_color(pal.accent_border)
-                                            .gap(px(6.0))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(26.0))
                                             .items_center()
-                                            .child(
-                                                div()
-                                                    .font_family(mono.clone())
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.accent_text)
-                                                    .child(ltr_isolate(&hpt.tooltip_title)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_primary)
-                                                    .child(fmt_bilingual(
-                                                        "敲击 {{keys}} · 点击 {{clicks}}",
-                                                        "Keys {{keys}} · Clicks {{clicks}}",
-                                                        &[
-                                                            ("keys", &format_thousands(hpt.keys)),
-                                                            ("clicks", &format_thousands(hpt.clicks)),
-                                                        ],
-                                                    )),
-                                            )
-                                            .into_any_element()
-                                    } else {
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_muted)
-                                            .child(fmt_bilingual(
-                                                "总计 {{total}} · 日均 {{avg}} ({{days}}天) · 峰值 {{peak}}",
-                                                "Total {{total}} · Avg {{avg}}/d ({{days}}d) · Peak {{peak}}",
-                                                &[
-                                                    ("total", &format_thousands(trend_total)),
-                                                    ("avg", &format_thousands(trend_avg)),
-                                                    ("days", &denom_days.to_string()),
-                                                    ("peak", &format_thousands(trend_peak)),
-                                                ],
-                                            ))
-                                            .into_any_element()
-                                    }),
+                                            .justify_end()
+                                            .overflow_hidden()
+                                            .child(if let Some(hpt) = hovered_trend_pt {
+                                                h_dir()
+                                                    .h(px(24.0))
+                                                    .min_w_0()
+                                                    .max_w_full()
+                                                    .px(px(8.0))
+                                                    .rounded(px(R_CHIP))
+                                                    .bg(pal.accent_soft)
+                                                    .border_1()
+                                                    .border_color(pal.accent_border)
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .whitespace_nowrap()
+                                                            .font_family(mono.clone())
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(pal.accent_text)
+                                                            .child(ltr_isolate(&hpt.tooltip_title)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_primary)
+                                                            .child(fmt_bilingual(
+                                                                "敲击 {{keys}} · 点击 {{clicks}}",
+                                                                "Keys {{keys}} · Clicks {{clicks}}",
+                                                                &[
+                                                                    ("keys", &format_thousands(hpt.keys)),
+                                                                    ("clicks", &format_thousands(hpt.clicks)),
+                                                                ],
+                                                            )),
+                                                    )
+                                                    .into_any_element()
+                                            } else {
+                                                h_dir()
+                                                    .h(px(24.0))
+                                                    .min_w_0()
+                                                    .max_w_full()
+                                                    .px(px(4.0))
+                                                    .border_1()
+                                                    .border_color(gpui_kit::transparent_black())
+                                                    .items_center()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_muted)
+                                                            .child(fmt_bilingual(
+                                                                "总计 {{total}} · 日均 {{avg}} ({{days}}天) · 峰值 {{peak}}",
+                                                                "Total {{total}} · Avg {{avg}}/d ({{days}}d) · Peak {{peak}}",
+                                                                &[
+                                                                    ("total", &format_thousands(trend_total)),
+                                                                    ("avg", &format_thousands(trend_avg)),
+                                                                    ("days", &denom_days.to_string()),
+                                                                    ("peak", &format_thousands(trend_peak)),
+                                                                ],
+                                                            )),
+                                                    )
+                                                    .into_any_element()
+                                            }),
+                                    ),
                             )
                             .child(self.render_smooth_area_chart(&trend_points, trend_peak, pal, cx)),
                     )
@@ -2530,8 +2564,12 @@ impl SettingsAppView {
                                                 col.child(
                                                     div()
                                                         .mt(px(1.0))
+                                                        .h(px(18.0))
                                                         .px(px(6.0))
-                                                        .py(px(1.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .whitespace_nowrap()
                                                         .rounded(px(99.0))
                                                         .bg(if is_hov {
                                                             pal.accent_soft
@@ -2559,11 +2597,14 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 底部 0.00px 同轴 X 轴日期标签
+            // 底部 0.00px 同轴 X 轴日期标签（恒定单行高，字体粗细切换零垂直位移）
             .child(
                 h_flex()
                     .pl(px(48.0))
                     .w_full()
+                    .h(px(18.0))
+                    .items_center()
+                    .overflow_hidden()
                     .children(points.iter().enumerate().map(|(idx, pt)| {
                         let is_active = hover_idx == Some(idx) || (hover_idx.is_none() && peak_idx == Some(idx));
                         let show_label = idx == 0
@@ -2571,7 +2612,12 @@ impl SettingsAppView {
                             || (idx % label_step == 0 && (n - 1 - idx) >= (label_step / 2).max(1));
                         div()
                             .flex_1()
-                            .text_center()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
                             .font_family(mono.clone())
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(if is_active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })

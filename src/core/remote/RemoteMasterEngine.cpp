@@ -5,6 +5,7 @@
 #include "core/hotkey/HotkeyPolicy.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/events/EventBus.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
@@ -1057,6 +1058,9 @@ void RemoteMasterEngine::onRemoteForegroundGained(HWND hwnd) {
     // 临时让出本地全局热键（如 F1/F3/Alt+Space/QuickLook）并同步静默 WindowKit，确保按键无截胡送达远端主机
     const bool wasSuspended = HotkeyManager::instance().isRemoteSuspended();
     applyRemoteSuspendedState(true);
+    if (!m_mockActive.load(std::memory_order_acquire)) {
+        StatsManager::instance().recordFeatureUsage("use_rb");
+    }
     if (!wasSuspended && !m_mockActive.load(std::memory_order_acquire) &&
         m_hotkeyTunnelAtomic.load(std::memory_order_relaxed)) {
         const bool zh = isUiLanguageChinese();
@@ -1327,6 +1331,7 @@ void RemoteMasterEngine::flushModifiers(HWND targetHwnd, bool manualRescue) {
     m_otherKeyPressedSinceRightCtrl.store(false, std::memory_order_relaxed);
 
     // 4. 触发全局轻量通知反馈
+    StatsManager::instance().recordFeatureUsage("use_rb");
     EventBus::instance().publish(ShowToastEvent{
         tools3000::core::trWCstr(L"已释放卡住的修饰键与鼠标按键", L"Released stuck modifier keys and mouse buttons")
     });

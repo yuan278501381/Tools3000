@@ -50,8 +50,6 @@ inline bool isHoverExpandableToolbarButton(const ToolbarButton& btn, const Captu
         case ToolbarCommand::RecordCycleClickEffect:
         case ToolbarCommand::RecordToggleSettingsMenu:
             return true;
-        case ToolbarCommand::ScrollCapture:
-            return !state.isLongImageMode() && state.mode == OverlayMode::Screenshot;
         case ToolbarCommand::RecordSelectMicSource:
             return state.recordSetup.format != RecordFormat::GIF;
         default:
@@ -153,8 +151,6 @@ inline bool isHoverMenuCurrentlyOpenForButton(const CaptureState& state, const T
             return state.dropdownMenu.type == DropdownType::RecordMicSource;
         case ToolbarCommand::RecordToggleSettingsMenu:
             return state.dropdownMenu.type == DropdownType::RecordMoreSettings;
-        case ToolbarCommand::ScrollCapture:
-            return state.dropdownMenu.type == DropdownType::ScrollCaptureMode;
         default:
             return false;
     }

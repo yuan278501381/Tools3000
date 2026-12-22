@@ -10,6 +10,7 @@
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 
@@ -1947,6 +1948,8 @@ void KeyboardRemapper::injectorWorkerLoop() {
 
 void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept {
     try {
+        // 异步注入工作线程真实执行映射动作（绝不在 WH_KEYBOARD_LL 钩子内加锁）
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_cl");
         auto& kh = tools3000::core::KeyboardHook::instance();
 
         if (task.kind == kActionKeyDown && task.vk != 0) {
@@ -2331,8 +2334,10 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
                     t.generation = taskGen;
                     deferredTasks.push_back(std::move(t));
                 } else {
-                    // 普通单键映射与 Caps 引导层保持极速同步直发并 100% 透传修饰键
+                    // 普通单键映射与 Caps 引导层保持极速同步直发并 100% 透传修饰键；
+                    // 仅置无锁原子位掩码，绝不在钩子热路径加锁或触碰 I/O
                     sendSingleKeyImmediate(act.vk, act.kind == kActionKeyUp);
+                    tools3000::core::StatsManager::instance().recordFeatureUsageLockFree("use_cl");
                 }
             } else if (act.kind == kActionSendCombo ||
                        act.kind == kActionTapToggleCaps ||

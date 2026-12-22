@@ -59,7 +59,7 @@ struct EnvInsightSnapshot {
 };
 
 /// 槽 3（/v1/mod）内置模块目录修订号单一事实源（随新增模块/子模块/子功能递增，供服务端分母精准统计零稀释）
-inline constexpr int kBuiltinModuleCatalogRev = 5;
+inline constexpr int kBuiltinModuleCatalogRev = 6;
 
 struct PrefInsightSnapshot;
 
