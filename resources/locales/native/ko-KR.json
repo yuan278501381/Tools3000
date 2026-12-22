@@ -1938,5 +1938,6 @@
   "+Zoom": "+줌",
   "+ Click to insert auto zoom": "+ 클릭하여 자동 줌 삽입",
   "+ Add zoom": "+ 줌 추가",
-  "Add or drag marks from panel": "왼쪽 패널에서 주석을 클릭하거나 드래그하여 추가"
+  "Add or drag marks from panel": "왼쪽 패널에서 주석을 클릭하거나 드래그하여 추가",
+  "Scrolling capture in progress; finish or press Esc first": "스크롤 캡처가 진행 중입니다. 완료하거나 Esc 키로 먼저 종료하세요"
 }

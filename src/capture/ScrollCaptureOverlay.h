@@ -177,6 +177,9 @@ public:
         return hasFlashNow || lastHadFlash;
     }
 
+    /// 在长截图顶部短时展示一条状态横幅（UI 线程调用）
+    void showBriefFeedbackBanner(const std::wstring& text, int tone, uint64_t durationMs = 1700);
+
 private:
     enum class ControlButtonId : int {
         None = -1,
@@ -259,7 +262,6 @@ private:
     void updateStatusBanner(bool overlapLost, bool resyncFlash, const std::wstring& overrideText, int overrideTone);
     void hideStatusBanner() noexcept;
     void destroyStatusBanner() noexcept;
-    void showBriefFeedbackBanner(const std::wstring& text, int tone, uint64_t durationMs = 1700);
 
     // ── 悬浮控制栏、玻璃 Tooltip 与 Popover (ScrollCaptureOverlayControlBar.cpp) ──
     ScrollControlBarLayoutSnapshot rebuildLayout(

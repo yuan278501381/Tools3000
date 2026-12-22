@@ -1938,5 +1938,6 @@
   "+Zoom": "+運鏡",
   "+ Click to insert auto zoom": "+ 點擊插入自動運鏡",
   "+ Add zoom": "+ 點擊新增運鏡",
-  "Add or drag marks from panel": "拖入或點擊左側標註即可新增"
+  "Add or drag marks from panel": "拖入或點擊左側標註即可新增",
+  "Scrolling capture in progress; finish or press Esc first": "長截圖進行中，請先完成或按 Esc 取消"
 }

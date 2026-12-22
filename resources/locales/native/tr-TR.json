@@ -1938,5 +1938,6 @@
   "+Zoom": "+Yakın.",
   "+ Click to insert auto zoom": "+ Otomatik yakınlaştırma eklemek için tıklayın",
   "+ Add zoom": "+ Yakınlaştırma ekle",
-  "Add or drag marks from panel": "Sol panelden açıklama tıklayın veya sürükleyin"
+  "Add or drag marks from panel": "Sol panelden açıklama tıklayın veya sürükleyin",
+  "Scrolling capture in progress; finish or press Esc first": "Kaydırmalı yakalama sürüyor; önce tamamlayın veya Esc tuşuna basın"
 }

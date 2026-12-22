@@ -482,3 +482,75 @@ TEST(ScrollCaptureV2Test, DockViewportRadarGeometryMappingAndBounds) {
     ScrollViewportRadar invalidRadar{};
     EXPECT_FALSE(computeDockViewportRadarRect(vLayout, invalidRadar).visible);
 }
+
+TEST(ScrollCaptureV2Test, DockAutoFollowJumpAndTopPrependCropPreservationRegression) {
+    using namespace tools3000::capture;
+
+    // 1. 双向向上补帧后雷达停在画布顶部 (viewY == 0)：
+    //    - 自动跟随态应揭示顶部 (scrollY == 0)；
+    //    - 纯 extendedEdgeFlash 熄灭不算视口移动，绝不可重新劫持用户点击「回到底部裁切」后的底端视角！
+    const ScrollDockLayout vPrelim = computeScrollDockLayout(
+        268.0f, 520.0f, 1151, 4356, 0, 4356, 0.0f, false, 1.0f, true, 0, 1151, 0.0f, 0);
+    ASSERT_GT(vPrelim.maxScrollPx, 100.0f);
+
+    ScrollViewportRadar topRadar{};
+    topRadar.canvasWidth = 1151;
+    topRadar.canvasHeight = 4356;
+    topRadar.viewX = 0;
+    topRadar.viewY = 0;
+    topRadar.viewWidth = 1151;
+    topRadar.viewHeight = 1094;
+    topRadar.valid = true;
+    topRadar.extendedEdgeFlash = true;
+
+    const auto topFollow = computeDockAutoFollowScrollOffsets(vPrelim, topRadar);
+    EXPECT_NEAR(topFollow.scrollOffsetYPx, 0.0f, 0.1f);
+
+    // 仅脉冲闪烁结束时不算视口移动
+    ScrollViewportRadar topRadarFlashOff = topRadar;
+    topRadarFlashOff.extendedEdgeFlash = false;
+    EXPECT_FALSE(hasDockRadarViewportMoved(topRadar, topRadarFlashOff));
+
+    // 用户真实在目标窗口向下滚动 318px 后才判定为视口移动，自动跟随可重新唤醒
+    ScrollViewportRadar midRadar = topRadarFlashOff;
+    midRadar.viewY = 318;
+    EXPECT_TRUE(hasDockRadarViewportMoved(topRadarFlashOff, midRadar));
+
+    // 雷达到达底部时自动跟随贴底
+    ScrollViewportRadar botRadar = topRadarFlashOff;
+    botRadar.viewY = 4356 - 1094;
+    const auto botFollow = computeDockAutoFollowScrollOffsets(vPrelim, botRadar);
+    EXPECT_NEAR(botFollow.scrollOffsetYPx, vPrelim.maxScrollPx, 0.5f);
+
+    // 横向向左补帧后雷达在左端：自动跟随贴左 (scrollX == 0)
+    const ScrollDockLayout hPrelim = computeScrollDockLayout(
+        420.0f, 220.0f, 3600, 900, 0, 900, 0.0f, false, 1.0f, true, 0, 3600, 0.0f, 1);
+    ASSERT_GT(hPrelim.maxScrollXPx, 50.0f);
+    ScrollViewportRadar leftRadar{};
+    leftRadar.canvasWidth = 3600;
+    leftRadar.canvasHeight = 900;
+    leftRadar.viewX = 0;
+    leftRadar.viewY = 0;
+    leftRadar.viewWidth = 900;
+    leftRadar.viewHeight = 900;
+    leftRadar.valid = true;
+    const auto leftFollow = computeDockAutoFollowScrollOffsets(hPrelim, leftRadar);
+    EXPECT_NEAR(leftFollow.scrollOffsetXPx, 0.0f, 0.1f);
+
+    // 2. 顶部前插 +390 行时，用户此前手动裁切的底部边缘 (1500/1716) 经引擎平移为 1890 后
+    //    绝不可因 1890 >= prevFullH(1716) 而被误重置为新画布全高 2106！
+    const ScrollCropRange beforePrepend{0, 1500, 0, 1151};
+    const ScrollCropRect shiftedByEngine{390, 1890, 0, 1151};
+    const ScrollCropRange afterPrepend = syncDockCropAfterEngineUpdate(
+        beforePrepend, 1151, 1716, 1151, 2106, shiftedByEngine, false);
+    EXPECT_EQ(afterPrepend.topRow, 390);
+    EXPECT_EQ(afterPrepend.bottomRow, 1890);
+
+    // 若更新前底边本来就未裁切 (1716 == prevFullH)，向下继续追加到 1916 时底边应平滑跟随扩展到 1916
+    const ScrollCropRange topOnlyCropped{100, 1716, 0, 1151};
+    const ScrollCropRect engineUnshifted{100, 1716, 0, 1151};
+    const ScrollCropRange afterAppend = syncDockCropAfterEngineUpdate(
+        topOnlyCropped, 1151, 1716, 1151, 1916, engineUnshifted, false);
+    EXPECT_EQ(afterAppend.topRow, 100);
+    EXPECT_EQ(afterAppend.bottomRow, 1916);
+}

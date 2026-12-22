@@ -1938,5 +1938,6 @@
   "+Zoom": "+Zoom",
   "+ Click to insert auto zoom": "+ Clic para insertar zoom automático",
   "+ Add zoom": "+ Añadir zoom",
-  "Add or drag marks from panel": "Haz clic o arrastra anotaciones desde el panel izquierdo"
+  "Add or drag marks from panel": "Haz clic o arrastra anotaciones desde el panel izquierdo",
+  "Scrolling capture in progress; finish or press Esc first": "Captura con desplazamiento en curso; finalízala o pulsa Esc primero"
 }

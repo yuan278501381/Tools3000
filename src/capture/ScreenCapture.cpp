@@ -1162,6 +1162,27 @@ void ScreenCapture::startCapture(const CaptureOptions& options) {
     if (isDelayedCaptureActive()) {
         cancelDelayedCapture();
     }
+    // 长截图进行中禁止叠加拉起普通截图覆盖层，防止双会话并发导致长截图底层钩子劫持 Ctrl+C 并覆盖剪贴板
+    if (ScrollCapture::instance().isRunning()) {
+        LOG_WARN("Scroll capture active; skipping overlapping screenshot trigger");
+        auto showGuardBanner = []() {
+            if (!ScrollCapture::instance().isRunning()) return;
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            ScrollCaptureOverlay::instance().showBriefFeedbackBanner(
+                tools3000::core::trWCstrFor(
+                    isZh,
+                    L"长截图进行中，请先完成或按 Esc 取消",
+                    L"Scrolling capture in progress; finish or press Esc first"),
+                1, 1800);
+        };
+        auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+        if (dispatcher.isInitialized() && !dispatcher.isOwnerThread()) {
+            dispatcher.post(std::move(showGuardBanner));
+        } else {
+            showGuardBanner();
+        }
+        return;
+    }
     if (options.autoBypassFullscreen) {
         HWND fg = GetForegroundWindow();
         if (fg && tools3000::core::WinUtils::shouldBypassCaptureForWindow(fg)) {
@@ -1205,6 +1226,11 @@ void ScreenCapture::startDelayedCapture(const CaptureOptions& options, int delay
 
     auto launchOnUiThread = [this, opts = options, clampedSec, gen]() {
         if (m_delayedCaptureGen.load(std::memory_order_acquire) != gen) {
+            return;
+        }
+        if (ScrollCapture::instance().isRunning()) {
+            m_delayedCaptureActive.store(false, std::memory_order_release);
+            LOG_WARN("Scroll capture active; skipping delayed screenshot trigger");
             return;
         }
         // 若已有活跃截图覆盖层，先安全取消避免窗口叠层冲突

@@ -1938,5 +1938,6 @@
   "+Zoom": "+ズーム",
   "+ Click to insert auto zoom": "+ クリックで自動ズームを挿入",
   "+ Add zoom": "+ ズームを追加",
-  "Add or drag marks from panel": "左パネルから注釈をクリックまたはドラッグして追加"
+  "Add or drag marks from panel": "左パネルから注釈をクリックまたはドラッグして追加",
+  "Scrolling capture in progress; finish or press Esc first": "スクロールキャプチャ実行中です。完了するか Esc で終了してください"
 }

@@ -1938,5 +1938,6 @@
   "+Zoom": "+تقريب",
   "+ Click to insert auto zoom": "+ انقر لإدراج تقريب تلقائي",
   "+ Add zoom": "+ إضافة تقريب",
-  "Add or drag marks from panel": "انقر أو اسحب التعليقات من اللوحة اليسرى"
+  "Add or drag marks from panel": "انقر أو اسحب التعليقات من اللوحة اليسرى",
+  "Scrolling capture in progress; finish or press Esc first": "التقاط التمرير قيد التقدم؛ أنهِه أو اضغط Esc أولاً"
 }
