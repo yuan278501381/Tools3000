@@ -25,7 +25,7 @@
   - `#429` 安装包跨桌面（含 OneDrive 同步桌面 `{userdesktop}` 与 `{commondesktop}`）快捷方式去重与静默升级幂等；
   - `#403` 智能吸附分层治理：`/capture/elementDetectGranularity` 默认 `"standard"`（可选 `"fine"`）、40ms 悬停迟滞防抖与滚轮父子层级锁定；
   - `#422` 截图标注/贴图文本编辑子模式动态释放剪贴板历史快捷键，支持置顶浮窗与原位光标插入、`Esc` 精确还焦；
-  - `#421` + 全仓 GPUI Hover 审计：修复数据统计 7 日趋势图悬停表头/X 轴回流及另外 2 处全仓悬停抖动；
+  - `#421` + 全仓 GPUI Hover 审计 & 触发角舞台重塑：修复数据统计 7 日趋势图悬停表头/X 轴回流及另外 2 处全仓悬停抖动；将 `trigger_corners_stage.rs` 重塑为 Studio Glass 悬浮星光钛银/深空石墨极窄玻璃屏 + 极光氛围桌面 + 屏内纯几何精密光学折角/贴边光轨 + 屏外四向无截断指向标注胶囊（全悬停零抖动、宽窄屏自适应）；
   - `#424` 管理员提权态 UIPI 拖拽放行桥 (`settings_system/drop_bridge.rs`、`todo/attachments.rs`) 全覆盖 To Do 与设置页；
   - `#404` 动作流脚本与超级面板演进：PowerShell 5.1 显式透传 `$LASTEXITCODE`、脚本失败真实 Toast、外置解释器路径校验、未保存草稿 `workflow.dryRun` 试跑、动作流分类与 22 项超级面板内置项配置 (`workflows_superpanel.rs`)；同步补齐 16 语种 + 14 原生语言包与 6 处架构行数棘轮模块化拆分。
 
