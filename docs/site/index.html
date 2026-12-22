@@ -842,6 +842,154 @@
       padding: 0;
     }
 
+    /* ── Community & QQ Group Modal ─────────────────────────────────────────── */
+    .community-card {
+      margin-top: 24px;
+      padding: 22px 24px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+    .community-meta {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      flex: 1 1 320px;
+      min-width: 0;
+    }
+    .community-meta h3 {
+      font-size: 1.06rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin-bottom: 4px;
+    }
+    .community-meta p {
+      font-size: 0.9rem;
+      color: var(--text-secondary);
+      line-height: 1.55;
+    }
+    .community-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .qq-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--border-strong);
+      background: var(--primary-soft);
+      color: var(--text);
+      font-size: 0.86rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .qq-badge code {
+      font-family: var(--font-mono);
+      font-size: 0.88rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--text);
+    }
+    .qq-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 110;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(5, 8, 17, 0.78);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+    .qq-modal.open { display: flex; }
+    .qq-modal__card {
+      position: relative;
+      width: min(376px, 94vw);
+      padding: 24px 22px 22px;
+      border-radius: 20px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 14px;
+    }
+    .qq-modal__close {
+      position: absolute;
+      top: 12px;
+      inset-inline-end: 12px;
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .qq-modal__close:hover {
+      background: var(--bg-card-hover);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    .qq-modal__title {
+      font-size: 1.08rem;
+      font-weight: 700;
+      color: var(--text);
+      padding-inline: 28px;
+    }
+    .qq-modal__sub {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+    .qq-modal__qr-wrap {
+      padding: 10px;
+      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow: 0 10px 28px -14px rgba(15, 23, 42, 0.35);
+    }
+    .qq-modal__qr-wrap img {
+      display: block;
+      width: min(244px, 66vw);
+      height: auto;
+      border-radius: 10px;
+    }
+    .qq-modal__foot {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+    }
+    .qq-modal__id {
+      font-family: var(--font-mono);
+      font-size: 0.94rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
     /* ── Footer ─────────────────────────────────────────────────────────────── */
     footer {
       margin-top: 48px;
@@ -857,8 +1005,21 @@
       align-items: center;
       gap: 16px;
     }
-    .foot-links { display: flex; flex-wrap: wrap; gap: 16px; }
-    .foot-links a:hover { color: var(--text); }
+    .foot-links { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+    .foot-links a:hover, .foot-link-btn:hover { color: var(--text); }
+    .foot-link-btn {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: inherit;
+      font-size: inherit;
+      font-weight: 550;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: color 0.15s;
+    }
 
     /* ── Container & Responsive Breakpoints (PC / Tablet / Mobile) ──────────── */
     @container (max-width: 960px) {
@@ -1295,6 +1456,33 @@
           </div>
         </div>
       </div>
+
+      <div class="community-card" id="community">
+        <div class="community-meta">
+          <span class="panel-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </span>
+          <div>
+            <h3 data-i18n="communityTitle">Official User Community &amp; Feedback</h3>
+            <p data-i18n="communityDesc">Join the official QQ user group (Group 1) or GitHub Discussions to share workflows, mouse gestures, tips, and direct feedback.</p>
+          </div>
+        </div>
+        <div class="community-actions">
+          <span class="qq-badge">
+            <span data-i18n="communityQqLabel">QQ Group 1</span>
+            <code class="num">1057244703</code>
+          </span>
+          <button type="button" class="pill-btn" id="copyQqBtn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span data-i18n="communityCopyQq">Copy Group ID</span>
+          </button>
+          <button type="button" class="pill-btn" id="openQqModalBtn" style="border-color:var(--border-strong);background:var(--primary-soft);">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M20 14h1v7h-7v-1"/><path d="M14 20h3"/></svg>
+            <span data-i18n="communityQrBtn">Scan QR Code</span>
+          </button>
+          <a class="pill-btn" href="https://github.com/yuan278501381/Tools3000/discussions" target="_blank" rel="noopener" data-i18n="communityDiscussions">GitHub Discussions</a>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -1305,6 +1493,26 @@
     <div class="lightbox__inner">
       <img id="lightboxImg" src="" alt="" />
       <div class="lightbox__cap" id="lightboxCap"></div>
+    </div>
+  </div>
+
+  <div class="qq-modal" id="qqModal" role="dialog" aria-modal="true" aria-labelledby="qqModalTitle">
+    <div class="qq-modal__card">
+      <button type="button" class="qq-modal__close" id="qqModalCloseBtn" aria-label="Close QQ group modal">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+      <div class="qq-modal__title" id="qqModalTitle" data-i18n="communityQqName">Tools3000 交流群1</div>
+      <div class="qq-modal__sub" data-i18n="qqModalHint">Scan with QQ mobile app or copy the group number below to join directly.</div>
+      <div class="qq-modal__qr-wrap">
+        <img src="./images/qq-group-1057244703.png" alt="Tools3000 交流群1 (1057244703) QR Code" loading="lazy" />
+      </div>
+      <div class="qq-modal__foot">
+        <span class="qq-modal__id num">1057244703</span>
+        <button type="button" class="pill-btn" id="qqModalCopyBtn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span data-i18n="communityCopyQq">Copy Group ID</span>
+        </button>
+      </div>
     </div>
   </div>
 
@@ -1324,6 +1532,9 @@
       </div>
       <div class="foot-links">
         <a href="https://github.com/yuan278501381/Tools3000">GitHub</a>
+        <button type="button" class="foot-link-btn" id="footerQqBtn">
+          <span data-i18n="footerQqLink">QQ Group (1057244703)</span>
+        </button>
         <a href="mailto:hi@tools3000.org">hi@tools3000.org</a>
         <a href="./stats.html">Public Stats</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md">Privacy &amp; Network Transparency</a>
@@ -1526,7 +1737,16 @@
         privacyAuditBtn: 'Privacy Policy & Audit',
         navStats: 'Public Stats',
         kernelCompareBtn: 'Full 40-Run Comparison ->',
-        openCompareBtn: '28-Feature Parity & RAM Calculator ->'
+        openCompareBtn: '28-Feature Parity & RAM Calculator ->',
+        communityTitle: 'Official User Community & Feedback',
+        communityDesc: 'Join Tools3000 QQ Group 1 (CN) or GitHub Discussions to share workflows, mouse gestures, usage tips, and direct feedback.',
+        communityQqName: 'Tools3000 QQ Group 1 (交流群1)',
+        communityQqLabel: 'QQ Group 1',
+        communityCopyQq: 'Copy Group ID',
+        communityQrBtn: 'Scan QR Code',
+        communityDiscussions: 'GitHub Discussions',
+        footerQqLink: 'QQ Group (1057244703)',
+        qqModalHint: 'Scan with the QQ mobile app or copy the group number below to join directly.'
       },
       zh: {
         navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与微内核', navCompare: '同类对比', navStats: '公开统计', navReleases: '版本下载',
@@ -1570,7 +1790,16 @@
         publicStatsBtn: '官网公开统计看板',
         privacyAuditBtn: '隐私原则与源码审计',
         kernelCompareBtn: '查看 40 组完整实测 ->',
-        openCompareBtn: '查看 28 项平替清单与自由内存测算 ->'
+        openCompareBtn: '查看 28 项平替清单与自由内存测算 ->',
+        communityTitle: '加入官方用户交流社区',
+        communityDesc: '欢迎加入 Tools3000 官方 QQ 交流群 1 群或 GitHub Discussions，交流高效玩法、动作流/手势规则并反馈建议。',
+        communityQqName: 'Tools3000 交流群1',
+        communityQqLabel: '官方 QQ 群 1',
+        communityCopyQq: '复制群号',
+        communityQrBtn: '扫码入群',
+        communityDiscussions: 'GitHub 讨论区',
+        footerQqLink: 'QQ 交流群 (1057244703)',
+        qqModalHint: '打开手机 QQ 扫码入群，或点击下方按钮一键复制群号搜索加入。'
       }
     };
 
@@ -1966,6 +2195,23 @@
       };
     });
 
+    const QQ_GROUP_ID = '1057244703';
+    const qqModal = document.getElementById('qqModal');
+    function openQqModal() { qqModal.classList.add('open'); }
+    function closeQqModal() { qqModal.classList.remove('open'); }
+    document.getElementById('copyQqBtn').onclick = (e) => {
+      const labelEl = e.currentTarget.querySelector('span') || e.currentTarget;
+      copyTextWithFeedback(QQ_GROUP_ID, labelEl);
+    };
+    document.getElementById('qqModalCopyBtn').onclick = (e) => {
+      const labelEl = e.currentTarget.querySelector('span') || e.currentTarget;
+      copyTextWithFeedback(QQ_GROUP_ID, labelEl);
+    };
+    document.getElementById('openQqModalBtn').onclick = openQqModal;
+    document.getElementById('footerQqBtn').onclick = openQqModal;
+    document.getElementById('qqModalCloseBtn').onclick = closeQqModal;
+    qqModal.onclick = (e) => { if (e.target === qqModal) closeQqModal(); };
+
     // Lightbox zoom preview
     const lightbox = document.getElementById('lightbox');
     const lightboxImg = document.getElementById('lightboxImg');
@@ -1990,6 +2236,7 @@
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeLightbox();
+        closeQqModal();
         langPopoverEl.classList.remove('open');
         langBtnEl.setAttribute('aria-expanded', 'false');
         mobileDrawer.classList.remove('open');
