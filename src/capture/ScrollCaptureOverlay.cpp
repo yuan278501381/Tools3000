@@ -586,6 +586,9 @@ void ScrollCaptureOverlay::hide() {
     m_resyncFlashUntilMs = 0;
     m_briefBannerUntilMs = 0;
     m_briefBannerText.clear();
+    m_lastTopmostCheckTickMs = 0;
+    m_lastTopmostBlockerHwnd = nullptr;
+    m_unbeatableTopmostHwnds.clear();
     resetOverlayBorderDirtyState();
 
     handleBannerTargetDeviceLost();
@@ -987,6 +990,9 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     m_resyncFlashUntilMs = 0;
     m_briefBannerUntilMs = 0;
     m_briefBannerText.clear();
+    m_lastTopmostCheckTickMs = 0;
+    m_lastTopmostBlockerHwnd = nullptr;
+    m_unbeatableTopmostHwnds.clear();
     resetOverlayBorderDirtyState();
 
     m_dockVisible = false;
@@ -1521,11 +1527,13 @@ void ScrollCaptureOverlay::render() {
 }
 
 void ScrollCaptureOverlay::ensureTopmostZOrder() noexcept {
-    // 节流至 >= 1500ms 巡检一次，并永久豁免系统高 Band 任务栏/壳窗口与不可逾越的外部 TOPMOST 窗，
-    // 彻底杜绝 30Hz 跨进程 SetWindowPos(HWND_TOPMOST) 乒乓死循环与 Win32k 内核态 CPU 暴烧！
+    // 120ms 轻量巡检（无遮挡时零 SetWindowPos 开销）：
+    // - 普通 Always-on-Top 目标窗在焦点回归时 120ms 内自动把控制栏拉回顶层，确保随时可点；
+    // - 若同一外部窗口在 1 次拉顶后下个 120ms 周期仍压在上方（更高 Z-Band 或持续抢顶的第三方悬浮窗），
+    //   立刻记入本会话退避黑名单，总计最多拉顶 1 次，彻底杜绝跨进程 Z-order 乒乓风暴与 Win32k CPU 暴烧！
     const uint64_t nowMs = GetTickCount64();
     if (m_lastTopmostCheckTickMs > 0 && nowMs >= m_lastTopmostCheckTickMs &&
-        (nowMs - m_lastTopmostCheckTickMs) < 1500ULL) {
+        (nowMs - m_lastTopmostCheckTickMs) < 120ULL) {
         return;
     }
     m_lastTopmostCheckTickMs = nowMs;
@@ -1559,7 +1567,7 @@ void ScrollCaptureOverlay::ensureTopmostZOrder() noexcept {
         if (!GetWindowRect(target, &targetRc)) return nullptr;
         HWND prev = GetWindow(target, GW_HWNDPREV);
         int hops = 0;
-        while (prev && hops < 12) {
+        while (prev && hops < 64) {
             if (!isOwnOverlayHwnd(prev) && IsWindowVisible(prev) && !isUnbeatableOrSystemShell(prev)) {
                 const LONG_PTR ex = GetWindowLongPtrW(prev, GWL_EXSTYLE);
                 if ((ex & WS_EX_TOPMOST) != 0 && (ex & WS_EX_TRANSPARENT) == 0) {
