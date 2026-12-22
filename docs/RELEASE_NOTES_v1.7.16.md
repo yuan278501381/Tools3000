@@ -86,9 +86,24 @@ Welcome to **Tools3000 v1.7.16** (compared against **v1.7.15**). This release in
 - **标准安装版手动覆盖**：下载 `Tools3000-v1.7.16-Setup.exe` 直接覆盖安装（100% 保留全部配置、热键、手势、剪贴板历史、待办与离线模型）；
 - **绿色便携版**：下载 `Tools3000-v1.7.16-win-x64-portable.zip` 解压覆盖程序目录（保留 `data/` 目录即可）；
 - **Scoop 用户**：在终端执行 `scoop update tools3000`。
-
 ---
 
 ### 文件完整性校验与安全查验 (SHA-256 / VirusTotal)
 
-*(SHA-256 哈希将在 `release.ps1` 构建签名完成后自动回写。)*
+| 发布文件 | SHA-256 | 安全检测 |
+| :--- | :--- | :--- |
+| `Tools3000-v1.7.16-Setup.exe` | `6501b65c103aee81bed36e05433d11c50f48f553b18eb9ef9ad81bf3df6a6b5a` | [VirusTotal 查验](https://www.virustotal.com/gui/file/6501b65c103aee81bed36e05433d11c50f48f553b18eb9ef9ad81bf3df6a6b5a) |
+| `Tools3000-v1.7.16-win-x64-portable.zip` | `8bed9201bec7f93b708427d1d96baab14ac142c08cabee2d4d01120e7e5217ec` | [VirusTotal 查验](https://www.virustotal.com/gui/file/8bed9201bec7f93b708427d1d96baab14ac142c08cabee2d4d01120e7e5217ec) |
+
+下载后可在 PowerShell 中快速核对本地文件哈希：
+
+```powershell
+Get-FileHash .\Tools3000-v1.7.16-Setup.exe -Algorithm SHA256
+```
+本版本全部资产由 **GitHub Actions 官方托管云环境** 从公开源码零干预透明构建，并签发不可伪造的 **GitHub SLSA Build Provenance** 构建溯源证明，可通过 GitHub CLI 一键验真：
+
+```powershell
+gh attestation verify .\Tools3000-v1.7.16-Setup.exe -R yuan278501381/Tools3000
+```
+
+> **安全信任说明**：本版本由 GitHub Actions 云端透明构建并附带官方 SLSA 溯源证明（待 SignPath Foundation 正式代码签名证书启用后，同一条流水线将无缝叠加公网 CA 签名）。如首次运行遇 Windows Defender SmartScreen 未知发布者提示，请先通过上述 `gh attestation verify` 或 SHA-256 / VirusTotal 验真无误后点击「更多信息 -> 仍要运行」；安装包与便携包内均随附 `SBOM.spdx.json` 软件物料清单。
