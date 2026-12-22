@@ -34,6 +34,10 @@
 #define DETECT_FAST_SWEEP_SETTLE_TIMER_ID 5
 #endif
 
+#ifndef DETECT_HOVER_DEBOUNCE_TIMER_ID
+#define DETECT_HOVER_DEBOUNCE_TIMER_ID 6
+#endif
+
 namespace tools3000::capture::input_detail {
 
 float getTargetAspectRatio(AspectRatioPreset preset);

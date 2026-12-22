@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "Изображение области сохранено в папку снимков экрана",
   "Region image copied to clipboard": "Изображение области скопировано в буфер обмена",
   "Region Workflow": "Сценарий области",
-  "Release: {0} · {1}x{2} · Esc to cancel": "Отпустите: {0} · {1}×{2} · Esc — отмена"
+  "Release: {0} · {1}x{2} · Esc to cancel": "Отпустите: {0} · {1}×{2} · Esc — отмена",
+  "Element Snap": "Привязка",
+  "After Select": "После выбора",
+  "Standard": "Стандартный",
+  "Direct OCR": "Сразу OCR",
+  "Direct Translate": "Сразу перевод",
+  "Got it": "Понятно"
 }

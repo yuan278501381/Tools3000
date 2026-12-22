@@ -57,9 +57,20 @@ std::string queryProcessBaseName(HWND hwnd) noexcept {
 std::string queryWindowTitleUtf8(HWND hwnd) noexcept {
     if (!hwnd || !IsWindow(hwnd)) return {};
     wchar_t buf[256] = {};
-    const int n = GetWindowTextW(hwnd, buf, static_cast<int>(std::size(buf)));
-    if (n <= 0) return {};
-    return tools3000::core::WinUtils::wstringToUtf8(std::wstring(buf, static_cast<size_t>(n)));
+    // 严禁对跨线程/外部目标窗直接调用无超时 GetWindowTextW（同进程跨线程假死窗会同步发 WM_GETTEXT 永久卡死），
+    // 统一使用 SendMessageTimeoutW + SMTO_ABORTIFHUNG 80ms 有界探测
+    DWORD_PTR copied = 0;
+    const LRESULT ok = SendMessageTimeoutW(
+        hwnd,
+        WM_GETTEXT,
+        static_cast<WPARAM>(std::size(buf)),
+        reinterpret_cast<LPARAM>(buf),
+        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+        80,
+        &copied);
+    if (ok == 0 || copied == 0) return {};
+    const size_t len = (std::min)(static_cast<size_t>(copied), std::size(buf) - 1);
+    return tools3000::core::WinUtils::wstringToUtf8(std::wstring(buf, len));
 }
 
 void writeUtf8ToClipboardPublic(const std::string& utf8) noexcept {
@@ -310,6 +321,8 @@ nlohmann::json buildRegionWorkflowPayload(
         {"stepReplacement", wf.stepReplacement},
         {"luaScript", wf.luaScript},
         {"externalScript", tools3000::core::externalScriptSpecToJson(wf.externalScript)},
+        {"externalInterpreterPath", wf.externalInterpreterPath},
+        {"category", wf.category},
         {"interactive", interactive},
     };
     if (rect) {
@@ -454,6 +467,37 @@ void NativeSuperPanelHost::ensureSubscriptions() {
             }
         });
 
+    // 升级版编辑器内联试跑 IPC：支持已保存 id 与未保存草稿字段，返回 stderr/exitCode/elapsedMs/failedStep 详细诊断
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler(
+        "workflow.dryRun",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            return tools3000::core::ActionPipelineEngine::instance().dryRunFromJson(params);
+        });
+
+    // 超级面板内置项显隐持久化 IPC：接收 { hiddenBuiltinIds: [...] } 并持久化至 /superPanel/hiddenBuiltinIds
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "workflow.setSuperPanelBuiltins",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object() || !params.contains("hiddenBuiltinIds") || !params["hiddenBuiltinIds"].is_array()) {
+                return {{"success", false}, {"error", "invalid_hidden_builtin_ids"}};
+            }
+            std::vector<std::string> hiddenIds;
+            hiddenIds.reserve(params["hiddenBuiltinIds"].size());
+            for (const auto& item : params["hiddenBuiltinIds"]) {
+                if (item.is_string()) {
+                    hiddenIds.push_back(item.get<std::string>());
+                }
+            }
+            auto& engine = tools3000::core::ActionPipelineEngine::instance();
+            const bool ok = engine.setSuperPanelHiddenBuiltinIds(hiddenIds);
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            return {
+                {"success", ok},
+                {"hiddenBuiltinIds", engine.getSuperPanelHiddenBuiltinIds()},
+                {"superPanelBuiltins", engine.buildSuperPanelBuiltinsJson(isZh)},
+            };
+        });
+
     // 供 capture/RegionWorkflowBridge 零反向依赖回调原生划词翻译浮窗
     tools3000::core::MessageBridge::instance().registerHostHandler(
         "superpanel.showQuickTranslate",
@@ -593,6 +637,8 @@ void NativeSuperPanelHost::destroy() {
     if (m_subscribed.exchange(false, std::memory_order_acq_rel)) {
         NativeUiHostClient::gpuiInstance().unregisterTargetEventListener("superpanel");
         tools3000::core::MessageBridge::instance().unregisterHandler("superpanel.showQuickTranslate");
+        tools3000::core::MessageBridge::instance().unregisterHandler("workflow.dryRun");
+        tools3000::core::MessageBridge::instance().unregisterHandler("workflow.setSuperPanelBuiltins");
         if (m_configChangeId != 0) {
             tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeId);
             m_configChangeId = 0;
@@ -706,6 +752,10 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
                         tools3000::core::UiI18n::trW(
                             L"已在设置页试运行并写入剪贴板（在外部输入框触发时将静默原位替换）",
                             L"Executed on clipboard text and copied (replaces in-place in target editors)")});
+                } else {
+                    const std::wstring errMsg = InPlaceTextReplacer::formatTransformFailureToastW(
+                        res, /*isPureTranslate=*/false, tools3000::core::isUiLanguageChinese());
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{errMsg});
                 }
             }).detach();
             return;
@@ -718,13 +768,18 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
             if (QuickTranslateZhConvertHelper::dispatchPresetIfMatched(wf.id, pt, savedExternalHwnd)) {
                 return;
             }
+            const bool isPureTranslate =
+                wf.id == "preset.translate_replace" ||
+                wf.id == "preset.translate_inplace" ||
+                (wf.steps.size() == 1 && wf.steps[0] == "translate");
             InPlaceTextReplacer::instance().runTransformAndReplaceAsync(
                 [wf](const std::string& selectedUtf8) {
                     return tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, selectedUtf8);
                 },
                 pt,
                 savedExternalHwnd,
-                /*fallbackPopupOnReadOnly=*/true);
+                /*fallbackPopupOnReadOnly=*/true,
+                isPureTranslate);
         }).detach();
         return;
     }
@@ -821,6 +876,9 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
                 msg = tools3000::core::UiI18n::trW(
                     L"请先在翻译或 OCR 设置中配置多模态视觉模型后再使用 AI 识图",
                     L"Configure a vision-capable multimodal model first to use AI VLM OCR");
+            } else if (!res.error.empty() || !res.stderrOutput.empty() || res.exitCode != 0) {
+                msg = InPlaceTextReplacer::formatTransformFailureToastW(
+                    res, /*isPureTranslate=*/false, tools3000::core::isUiLanguageChinese());
             } else {
                 msg = tools3000::core::UiI18n::trW(
                     L"动作流执行未产生有效输出",
@@ -921,10 +979,11 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
 }
 
 void NativeSuperPanelHost::executeActionId(
-    const std::string& actionId,
+    const std::string& rawActionId,
     const tools3000::core::DetectedContextSnapshot& ctx) {
     using tools3000::core::BuiltinCommand;
     auto& bus = tools3000::core::BuiltinCommandBus::instance();
+    const std::string actionId = tools3000::core::ActionPipelineEngine::resolveSuperPanelBuiltinActionId(rawActionId);
 
     if (actionId.rfind("preset.", 0) == 0 || actionId.rfind("workflow.", 0) == 0) {
         (void)tools3000::core::ActionPipelineEngine::instance().dispatchWorkflow(actionId, ctx);

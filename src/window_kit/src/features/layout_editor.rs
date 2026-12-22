@@ -21,7 +21,8 @@ use crate::core::constants::{
     LAYOUT_EDITOR_WINDOW_CLASS, WM_WK_INTERNAL_EDITOR_EVENT,
 };
 use crate::core::geometry::{
-    resolve_canvas_zones, resolve_grid_zones, NormalizedZone, RectI, ResolvedZone,
+    clamp_finite_f32, clamp_finite_f64, clamp_i32_safe, resolve_canvas_zones, resolve_grid_zones,
+    NormalizedZone, RectI, ResolvedZone,
 };
 use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::json::JsonValue;
@@ -621,10 +622,10 @@ pub fn compute_grid_slicer_preview(
         (zone_local.left, zone_local.right, cursor_local.0, work_w)
     };
     let z_len = (z_end - z_start).max(1);
-    let min_inset = ((z_len as f64 * 0.12).round() as i32).clamp(1, (z_len / 2).max(1));
+    let min_inset = clamp_i32_safe((z_len as f64 * 0.12).round() as i32, 1, (z_len / 2).max(1));
     let clamp_lo = z_start + min_inset;
     let clamp_hi = (z_end - min_inset).max(clamp_lo);
-    let clamped_raw = raw_px.clamp(clamp_lo, clamp_hi);
+    let clamped_raw = clamp_i32_safe(raw_px, clamp_lo, clamp_hi);
 
     let (cut_px, snapped, snap_label, snap_from_window) = if alt_disable_snap || threshold_px <= 0 {
         (clamped_raw, false, None, false)
@@ -696,7 +697,7 @@ pub fn compute_grid_slicer_preview(
         }
         match best {
             Some((_, prio, t)) => (
-                t.pos_px.clamp(clamp_lo, clamp_hi),
+                clamp_i32_safe(t.pos_px, clamp_lo, clamp_hi),
                 true,
                 Some(t.label.clone()),
                 prio >= 2,
@@ -705,12 +706,12 @@ pub fn compute_grid_slicer_preview(
         }
     };
 
-    let local_ratio = ((cut_px - z_start) as f64 / z_len as f64).clamp(0.12, 0.88);
-    let first_pct = ((local_ratio * 100.0).round() as i32).clamp(1, 99);
+    let local_ratio = clamp_finite_f64((cut_px - z_start) as f64 / z_len as f64, 0.12, 0.88);
+    let first_pct = clamp_i32_safe((local_ratio * 100.0).round() as i32, 1, 99);
     let second_pct = 100 - first_pct;
     let first_px = (cut_px - z_start).max(1);
     let second_px = (z_end - cut_px).max(1);
-    let abs_fraction = (cut_px as f64 / work_len as f64).clamp(0.02, 0.98);
+    let abs_fraction = clamp_finite_f64(cut_px as f64 / work_len as f64, 0.02, 0.98);
 
     GridSlicerPreview {
         horizontal,
@@ -789,10 +790,10 @@ pub fn build_snap_targets(
 
     // 3. 底层真实桌面窗口的精确可视边缘（超越原版 FancyZones 核心增强！）
     for win in real_windows {
-        let wl = (win.rect.left - work_area.left).clamp(0, w);
-        let wr = (win.rect.right - work_area.left).clamp(0, w);
-        let wt = (win.rect.top - work_area.top).clamp(0, h);
-        let wb = (win.rect.bottom - work_area.top).clamp(0, h);
+        let wl = clamp_i32_safe(win.rect.left - work_area.left, 0, w);
+        let wr = clamp_i32_safe(win.rect.right - work_area.left, 0, w);
+        let wt = clamp_i32_safe(win.rect.top - work_area.top, 0, h);
+        let wb = clamp_i32_safe(win.rect.bottom - work_area.top, 0, h);
         let short_name = if win.process_name.is_empty() {
             lang.text(UiKey::EdDesktopWindow).to_string()
         } else {
@@ -873,10 +874,12 @@ pub fn capture_zones_from_real_windows(
             continue;
         }
 
-        let nx = ((clipped.left - work_area.left) as f64 / work_w).clamp(0.0, 1.0 - MIN_CANVAS_W);
-        let ny = ((clipped.top - work_area.top) as f64 / work_h).clamp(0.0, 1.0 - MIN_CANVAS_H);
-        let nw = (clipped.width() as f64 / work_w).clamp(MIN_CANVAS_W, 1.0 - nx);
-        let nh = (clipped.height() as f64 / work_h).clamp(MIN_CANVAS_H, 1.0 - ny);
+        let nx = clamp_finite_f64((clipped.left - work_area.left) as f64 / work_w, 0.0, 1.0 - MIN_CANVAS_W);
+        let ny = clamp_finite_f64((clipped.top - work_area.top) as f64 / work_h, 0.0, 1.0 - MIN_CANVAS_H);
+        let max_w = clamp_finite_f64(1.0 - nx, MIN_CANVAS_W, 1.0);
+        let max_h = clamp_finite_f64(1.0 - ny, MIN_CANVAS_H, 1.0);
+        let nw = clamp_finite_f64(clipped.width() as f64 / work_w, MIN_CANVAS_W, max_w);
+        let nh = clamp_finite_f64(clipped.height() as f64 / work_h, MIN_CANVAS_H, max_h);
 
         // 保留千分位精度（0.1%），兼顾精确对齐与 JSON 整洁度
         let rx = (nx * 1000.0).round() / 1000.0;
@@ -952,10 +955,10 @@ fn compact_cell_map(map: &[Vec<usize>]) -> Vec<Vec<usize>> {
 }
 
 fn clamp_canvas_zone(mut z: NormalizedZone) -> NormalizedZone {
-    z.width = z.width.clamp(MIN_CANVAS_W, 1.0);
-    z.height = z.height.clamp(MIN_CANVAS_H, 1.0);
-    z.x = z.x.clamp(0.0, (1.0 - z.width).max(0.0));
-    z.y = z.y.clamp(0.0, (1.0 - z.height).max(0.0));
+    z.width = clamp_finite_f64(z.width, MIN_CANVAS_W, 1.0);
+    z.height = clamp_finite_f64(z.height, MIN_CANVAS_H, 1.0);
+    z.x = clamp_finite_f64(z.x, 0.0, (1.0 - z.width).max(0.0));
+    z.y = clamp_finite_f64(z.y, 0.0, (1.0 - z.height).max(0.0));
     z
 }
 
@@ -1278,7 +1281,7 @@ impl EditorSnapshot {
             // 在第 c0 列内部按精确比例一分为二
             let col_start = col_starts[c0];
             let col_span = (self.col_weights[c0] / 100.0).max(0.01);
-            let local_ratio = ((abs_fraction - col_start) / col_span).clamp(0.12, 0.88);
+            let local_ratio = clamp_finite_f64((abs_fraction - col_start) / col_span, 0.12, 0.88);
             let total_w = self.col_weights[c0];
             let w_left = (total_w * local_ratio).max(MIN_GRID_TRACK_PCT / 2.0);
             let w_right = (total_w - w_left).max(MIN_GRID_TRACK_PCT / 2.0);
@@ -1329,7 +1332,7 @@ impl EditorSnapshot {
             }
             let row_start = row_starts[r0];
             let row_span = (self.row_weights[r0] / 100.0).max(0.01);
-            let local_ratio = ((abs_fraction - row_start) / row_span).clamp(0.12, 0.88);
+            let local_ratio = clamp_finite_f64((abs_fraction - row_start) / row_span, 0.12, 0.88);
             let total_h = self.row_weights[r0];
             let h_top = (total_h * local_ratio).max(MIN_GRID_TRACK_PCT / 2.0);
             let h_bot = (total_h - h_top).max(MIN_GRID_TRACK_PCT / 2.0);
@@ -1383,11 +1386,11 @@ impl EditorSnapshot {
         if !horizontal && c0 == c1 {
             let start: f64 = self.col_weights[..c0].iter().sum::<f64>() / 100.0;
             let span = self.col_weights[c0] / 100.0;
-            (start + slicer.local_ratio * span).clamp(0.01, 0.99)
+            clamp_finite_f64(start + slicer.local_ratio * span, 0.01, 0.99)
         } else if horizontal && r0 == r1 {
             let start: f64 = self.row_weights[..r0].iter().sum::<f64>() / 100.0;
             let span = self.row_weights[r0] / 100.0;
-            (start + slicer.local_ratio * span).clamp(0.01, 0.99)
+            clamp_finite_f64(start + slicer.local_ratio * span, 0.01, 0.99)
         } else {
             slicer.abs_fraction
         }
@@ -1532,8 +1535,8 @@ impl EditorSnapshot {
         };
         let prefix: f64 = weights[..track_index].iter().sum();
         let pair_sum = weights[track_index] + weights[track_index + 1];
-        let min_w = MIN_GRID_TRACK_PCT.min(pair_sum * 0.4);
-        let desired_first = (new_pos_fraction * 100.0 - prefix).clamp(min_w, pair_sum - min_w);
+        let min_w = MIN_GRID_TRACK_PCT.min((pair_sum * 0.4).max(0.0));
+        let desired_first = clamp_finite_f64(new_pos_fraction * 100.0 - prefix, min_w, pair_sum - min_w);
         let next_first = (desired_first * 10.0).round() / 10.0;
         let next_second = ((pair_sum - next_first) * 10.0).round() / 10.0;
         if (weights[track_index] - next_first).abs() < 0.05 {
@@ -2496,7 +2499,7 @@ impl EditorSession {
                 + (total_w - specs.iter().map(|sp| sp.2).sum::<i32>());
             let flex_w = (total_w - fixed_w).max(1);
             let avail_flex = (max_dock_w - fixed_w).max(120);
-            let ratio = (avail_flex as f32 / flex_w as f32).clamp(0.55, 1.0);
+            let ratio = clamp_finite_f32(avail_flex as f32 / flex_w as f32, 0.55, 1.0);
             for sp in &mut specs {
                 if !matches!(
                     sp.0,
@@ -2510,8 +2513,8 @@ impl EditorSession {
         if center_horizontally {
             self.dock_x = ((w - total_w) / 2).max(12);
         }
-        self.dock_x = self.dock_x.clamp(12, (w - total_w - 12).max(12));
-        self.dock_y = self.dock_y.clamp(12, (h - dock_h - 48).max(12));
+        self.dock_x = clamp_i32_safe(self.dock_x, 12, (w - total_w - 12).max(12));
+        self.dock_y = clamp_i32_safe(self.dock_y, 12, (h - dock_h - 48).max(12));
         self.dock_rect = RectI::from_xywh(self.dock_x, self.dock_y, total_w, dock_h);
 
         let mut cursor_x = self.dock_x + pad_x;
@@ -2838,7 +2841,7 @@ impl EditorSession {
                     } else {
                         self.work_h() as f64
                     };
-                    let frac = (snapped_px as f64 / denom).clamp(0.02, 0.98);
+                    let frac = clamp_finite_f64(snapped_px as f64 / denom.max(1.0), 0.02, 0.98);
                     let _ = self
                         .state
                         .move_grid_divider(is_vertical, track_index, frac);
@@ -2996,30 +2999,30 @@ impl EditorSession {
             CanvasHandle::Move => {
                 let bw = orig_r - orig_l;
                 let bh = orig_b - orig_t;
-                let mut raw_l = (orig_l + dx).clamp(0, (w - bw).max(0));
-                let mut raw_t = (orig_t + dy).clamp(0, (h - bh).max(0));
+                let mut raw_l = clamp_i32_safe(orig_l + dx, 0, (w - bw).max(0));
+                let mut raw_t = clamp_i32_safe(orig_t + dy, 0, (h - bh).max(0));
                 if !self.alt_down {
                     // 优先尝试左边缘磁吸，否则右边缘磁吸
                     let (sl, gl) = snap_coord_to_targets(raw_l, &xs, thr, true);
                     if let Some(g) = gl {
-                        raw_l = sl.clamp(0, (w - bw).max(0));
+                        raw_l = clamp_i32_safe(sl, 0, (w - bw).max(0));
                         guides.push(g);
                     } else {
                         let (sr, gr) = snap_coord_to_targets(raw_l + bw, &xs, thr, true);
                         if let Some(g) = gr {
-                            raw_l = (sr - bw).clamp(0, (w - bw).max(0));
+                            raw_l = clamp_i32_safe(sr - bw, 0, (w - bw).max(0));
                             guides.push(g);
                         }
                     }
                     // 优先尝试上边缘磁吸，否则下边缘磁吸
                     let (st, gt) = snap_coord_to_targets(raw_t, &ys, thr, false);
                     if let Some(g) = gt {
-                        raw_t = st.clamp(0, (h - bh).max(0));
+                        raw_t = clamp_i32_safe(st, 0, (h - bh).max(0));
                         guides.push(g);
                     } else {
                         let (sb, gb) = snap_coord_to_targets(raw_t + bh, &ys, thr, false);
                         if let Some(g) = gb {
-                            raw_t = (sb - bh).clamp(0, (h - bh).max(0));
+                            raw_t = clamp_i32_safe(sb - bh, 0, (h - bh).max(0));
                             guides.push(g);
                         }
                     }
@@ -3036,49 +3039,49 @@ impl EditorSession {
                 let adj_b = matches!(handle, CanvasHandle::S | CanvasHandle::SW | CanvasHandle::SE);
 
                 if adj_l {
-                    let raw = (orig_l + dx).clamp(0, orig_r - min_w_px);
+                    let raw = clamp_i32_safe(orig_l + dx, 0, orig_r - min_w_px);
                     let (sv, g) = if self.alt_down {
                         (raw, None)
                     } else {
                         snap_coord_to_targets(raw, &xs, thr, true)
                     };
-                    nl = sv.clamp(0, orig_r - min_w_px);
+                    nl = clamp_i32_safe(sv, 0, orig_r - min_w_px);
                     if let Some(gg) = g {
                         guides.push(gg);
                     }
                 }
                 if adj_r {
-                    let raw = (orig_r + dx).clamp(orig_l + min_w_px, w);
+                    let raw = clamp_i32_safe(orig_r + dx, orig_l + min_w_px, w);
                     let (sv, g) = if self.alt_down {
                         (raw, None)
                     } else {
                         snap_coord_to_targets(raw, &xs, thr, true)
                     };
-                    nr = sv.clamp(orig_l + min_w_px, w);
+                    nr = clamp_i32_safe(sv, orig_l + min_w_px, w);
                     if let Some(gg) = g {
                         guides.push(gg);
                     }
                 }
                 if adj_t {
-                    let raw = (orig_t + dy).clamp(0, orig_b - min_h_px);
+                    let raw = clamp_i32_safe(orig_t + dy, 0, orig_b - min_h_px);
                     let (sv, g) = if self.alt_down {
                         (raw, None)
                     } else {
                         snap_coord_to_targets(raw, &ys, thr, false)
                     };
-                    nt = sv.clamp(0, orig_b - min_h_px);
+                    nt = clamp_i32_safe(sv, 0, orig_b - min_h_px);
                     if let Some(gg) = g {
                         guides.push(gg);
                     }
                 }
                 if adj_b {
-                    let raw = (orig_b + dy).clamp(orig_t + min_h_px, h);
+                    let raw = clamp_i32_safe(orig_b + dy, orig_t + min_h_px, h);
                     let (sv, g) = if self.alt_down {
                         (raw, None)
                     } else {
                         snap_coord_to_targets(raw, &ys, thr, false)
                     };
-                    nb = sv.clamp(orig_t + min_h_px, h);
+                    nb = clamp_i32_safe(sv, orig_t + min_h_px, h);
                     if let Some(gg) = g {
                         guides.push(gg);
                     }
@@ -3223,9 +3226,9 @@ impl EditorSession {
                         let slicer = self.compute_slicer_for_zone(lr, (lx, ly), horiz);
                         self.state.zone_split_abs_fraction(zid, horiz, &slicer)
                     } else if horiz {
-                        (ly as f64 / self.work_h() as f64).clamp(0.05, 0.95)
+                        clamp_finite_f64(ly as f64 / self.work_h().max(1) as f64, 0.05, 0.95)
                     } else {
-                        (lx as f64 / self.work_w() as f64).clamp(0.05, 0.95)
+                        clamp_finite_f64(lx as f64 / self.work_w().max(1) as f64, 0.05, 0.95)
                     };
                     self.push_undo();
                     if !self.state.split_grid_zone_at(zid, horiz, frac) {
@@ -3997,8 +4000,11 @@ impl EditorSession {
                                         )
                                     })
                                     .unwrap_or_else(|| sub_line.chars().count() as f32 * 7.6 * s);
-                                let cap_w = (top_w.max(sub_w) + 26.0 * s)
-                                    .clamp(146.0 * s, (w - 32.0 * s).max(260.0 * s));
+                                let cap_w = clamp_finite_f32(
+                                    top_w.max(sub_w) + 26.0 * s,
+                                    146.0 * s,
+                                    (w - 32.0 * s).max(260.0 * s),
+                                );
                                 let cap_h = 44.0 * s;
                                 let gap_off = splitter_half + 12.0 * s;
 
@@ -4020,8 +4026,8 @@ impl EditorSession {
                                     (x_pref, cy as f32 - cap_h * 0.5)
                                 };
 
-                                let cap_x = raw_x.clamp(12.0 * s, (w - cap_w - 12.0 * s).max(12.0 * s));
-                                let cap_y = raw_y.clamp(12.0 * s, (h - cap_h - 54.0 * s).max(12.0 * s));
+                                let cap_x = clamp_finite_f32(raw_x, 12.0 * s, (w - cap_w - 12.0 * s).max(12.0 * s));
+                                let cap_y = clamp_finite_f32(raw_y, 12.0 * s, (h - cap_h - 54.0 * s).max(12.0 * s));
                                 let cap_rc = rect_f(cap_x, cap_y, cap_x + cap_w, cap_y + cap_h);
                                 let cap_rr = rounded_rect(cap_rc, 9.0 * s);
 
@@ -4085,10 +4091,10 @@ impl EditorSession {
                     let measured_mw =
                         measure_dwrite_text_width(&self.surface.dwrite_factory, &merge_txt, fmt)
                             .unwrap_or_else(|| merge_txt.chars().count() as f32 * 8.4 * s);
-                    let mw = (measured_mw + 28.0 * s).clamp(150.0 * s, (w - 32.0 * s).max(160.0 * s));
+                    let mw = clamp_finite_f32(measured_mw + 28.0 * s, 150.0 * s, (w - 32.0 * s).max(160.0 * s));
                     let mh = 28.0 * s;
-                    let mx = ((mf.left + mf.right - mw) * 0.5).clamp(12.0 * s, (w - mw - 12.0 * s).max(12.0 * s));
-                    let my = ((mf.top + mf.bottom - mh) * 0.5).clamp(12.0 * s, (h - mh - 54.0 * s).max(12.0 * s));
+                    let mx = clamp_finite_f32((mf.left + mf.right - mw) * 0.5, 12.0 * s, (w - mw - 12.0 * s).max(12.0 * s));
+                    let my = clamp_finite_f32((mf.top + mf.bottom - mh) * 0.5, 12.0 * s, (h - mh - 54.0 * s).max(12.0 * s));
                     let pill = rect_f(mx, my, mx + mw, my + mh);
                     let pill_rr = rounded_rect(pill, mh * 0.5);
                     rt.FillRoundedRectangle(&pill_rr, if marquee_hit_count >= 2 { &b_accent } else { &b_card_bg });
@@ -4124,17 +4130,17 @@ impl EditorSession {
                     let measured_tw =
                         measure_dwrite_text_width(&self.surface.dwrite_factory, &txt, fmt)
                             .unwrap_or_else(|| txt.chars().count() as f32 * 8.0 * s);
-                    let tw = (measured_tw + 18.0 * s).clamp(68.0 * s, (w * 0.4).max(180.0 * s));
+                    let tw = clamp_finite_f32(measured_tw + 18.0 * s, 68.0 * s, (w * 0.4).max(180.0 * s));
                     let th = 22.0 * s;
                     let (lx, ly) = if g.is_vertical {
                         (
-                            (g.local_px as f32 + 8.0 * s).clamp(12.0 * s, (w - tw - 12.0 * s).max(12.0 * s)),
-                            (self.cursor_local.1 as f32 - 28.0 * s).clamp(76.0 * s, h - 64.0 * s),
+                            clamp_finite_f32(g.local_px as f32 + 8.0 * s, 12.0 * s, (w - tw - 12.0 * s).max(12.0 * s)),
+                            clamp_finite_f32(self.cursor_local.1 as f32 - 28.0 * s, 76.0 * s, h - 64.0 * s),
                         )
                     } else {
                         (
-                            (self.cursor_local.0 as f32 + 12.0 * s).clamp(16.0 * s, (w - tw - 12.0 * s).max(16.0 * s)),
-                            (g.local_px as f32 - 28.0 * s).clamp(76.0 * s, h - 64.0 * s),
+                            clamp_finite_f32(self.cursor_local.0 as f32 + 12.0 * s, 16.0 * s, (w - tw - 12.0 * s).max(16.0 * s)),
+                            clamp_finite_f32(g.local_px as f32 - 28.0 * s, 76.0 * s, h - 64.0 * s),
                         )
                     };
                     let tr = rect_f(lx, ly, lx + tw, ly + th);
@@ -4277,9 +4283,9 @@ impl EditorSession {
                 let measured_cw =
                     measure_dwrite_text_width(&self.surface.dwrite_factory, &ctx_text, fmt)
                         .unwrap_or_else(|| ctx_text.chars().count() as f32 * 7.6 * s);
-                let cw = (measured_cw + 28.0 * s).clamp(220.0 * s, (w - 32.0 * s).max(240.0 * s));
+                let cw = clamp_finite_f32(measured_cw + 28.0 * s, 220.0 * s, (w - 32.0 * s).max(240.0 * s));
                 let ch = 24.0 * s;
-                let cx0 = ((dr.left + dr.right) * 0.5 - cw * 0.5).clamp(12.0 * s, (w - cw - 12.0 * s).max(12.0 * s));
+                let cx0 = clamp_finite_f32((dr.left + dr.right) * 0.5 - cw * 0.5, 12.0 * s, (w - cw - 12.0 * s).max(12.0 * s));
                 let cy0 = dr.bottom + 6.0 * s;
                 let cr = rect_f(cx0, cy0, cx0 + cw, cy0 + ch);
                 rt.FillRoundedRectangle(&rounded_rect(cr, ch * 0.5), &b_card_bg);
@@ -4312,7 +4318,7 @@ impl EditorSession {
                 let measured_bw =
                     measure_dwrite_text_width(&self.surface.dwrite_factory, &bar_text, fmt)
                         .unwrap_or_else(|| bar_text.chars().count() as f32 * 8.2 * s);
-                let bw = (measured_bw + 36.0 * s).clamp(320.0 * s, (w - 32.0 * s).max(320.0 * s));
+                let bw = clamp_finite_f32(measured_bw + 36.0 * s, 320.0 * s, (w - 32.0 * s).max(320.0 * s));
                 let bh = 30.0 * s;
                 let bx = (w - bw) * 0.5;
                 let by = h - bh - 14.0 * s;

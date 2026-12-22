@@ -5,6 +5,92 @@
 use super::*;
 
 impl SettingsAppView {
+    /// 统一处理拖入反馈弹窗的本地截图路径（原生 OLE on_drop 与管理员 UIPI 穿透桥共享 SSOT）
+    pub(in crate::views::settings_view) fn handle_feedback_dropped_paths(
+        &mut self,
+        dropped: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        if dropped.is_empty() {
+            return;
+        }
+        let mut items = load_feedback_screenshots(&self.ui_strings);
+        let mut added_count = 0usize;
+        let mut last_idx = items.len();
+        let mut last_name = String::new();
+        let mut skipped_limit = 0usize;
+        let mut last_err: Option<String> = None;
+
+        for path in dropped {
+            if items.len() >= FEEDBACK_MAX_IMAGES {
+                skipped_limit += 1;
+                continue;
+            }
+            match load_local_image_as_data_uri(path) {
+                Ok((uri, name, sz)) => {
+                    if let Ok((idx, final_name)) =
+                        append_feedback_screenshot(&mut items, &name, sz, uri)
+                    {
+                        added_count += 1;
+                        last_idx = idx;
+                        last_name = final_name;
+                    }
+                }
+                Err(err_msg) => {
+                    last_err = Some(err_msg);
+                }
+            }
+        }
+
+        if added_count > 0 {
+            save_feedback_screenshots(&mut self.ui_strings, &items);
+            self.ui_strings.remove("fb_error");
+            let msg = if added_count == 1 && skipped_limit == 0 && last_err.is_none() {
+                fmt_bilingual(
+                    "已添加第 {{index}} 张截图 ({{name}})",
+                    "Added screenshot #{{index}} ({{name}})",
+                    &[
+                        ("index", &last_idx.to_string()),
+                        ("name", &last_name),
+                    ],
+                )
+            } else if skipped_limit > 0 || last_err.is_some() {
+                fmt_bilingual(
+                    "已拖放添加 {{added}} 张截图（当前 {{total}} / 5 张，部分文件因超限或格式不支持已略过）",
+                    "Dropped {{added}} screenshots ({{total}} / 5 total; some files were skipped due to limits or unsupported format)",
+                    &[
+                        ("added", &added_count.to_string()),
+                        ("total", &items.len().to_string()),
+                    ],
+                )
+            } else {
+                fmt_bilingual(
+                    "已拖放添加 {{added}} 张截图（当前共 {{total}} / 5 张，最新：{{name}}）",
+                    "Dropped {{added}} screenshots ({{total}} / 5 total; latest: {{name}})",
+                    &[
+                        ("added", &added_count.to_string()),
+                        ("total", &items.len().to_string()),
+                        ("name", &last_name),
+                    ],
+                )
+            };
+            self.toast_text = Some((msg, false));
+        } else if skipped_limit > 0 {
+            self.toast_text = Some((
+                i18n::t_or_str(
+                    "",
+                    "已附满 5 张截图，请先移除不需要的图片后再添加",
+                    "Maximum of 5 screenshots reached; remove one before adding another",
+                ),
+                true,
+            ));
+        } else if let Some(err_msg) = last_err {
+            self.ui_strings.insert("fb_error".into(), err_msg.clone());
+            self.toast_text = Some((err_msg, true));
+        }
+        cx.notify();
+    }
+
     /// 关闭反馈弹窗时立即释放大 Base64 截图、解码缩略图与诊断预览缓存，杜绝隐式常驻内存滞留
     pub(in crate::views::settings_view) fn clear_feedback_heavy_cache(&mut self) {
         self.ui_strings.remove(FB_SCREENSHOTS_JSON_KEY);
@@ -2517,84 +2603,7 @@ impl SettingsAppView {
                                     .border_color(pal.border_hairline)
                                     .gap(px(8.0))
                                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                                        if paths.paths().is_empty() {
-                                            return;
-                                        }
-                                        let mut items = load_feedback_screenshots(&this.ui_strings);
-                                        let mut added_count = 0usize;
-                                        let mut last_idx = items.len();
-                                        let mut last_name = String::new();
-                                        let mut skipped_limit = 0usize;
-                                        let mut last_err: Option<String> = None;
-
-                                        for path in paths.paths() {
-                                            if items.len() >= FEEDBACK_MAX_IMAGES {
-                                                skipped_limit += 1;
-                                                continue;
-                                            }
-                                            match load_local_image_as_data_uri(path) {
-                                                Ok((uri, name, sz)) => {
-                                                    if let Ok((idx, final_name)) =
-                                                        append_feedback_screenshot(&mut items, &name, sz, uri)
-                                                    {
-                                                        added_count += 1;
-                                                        last_idx = idx;
-                                                        last_name = final_name;
-                                                    }
-                                                }
-                                                Err(err_msg) => {
-                                                    last_err = Some(err_msg);
-                                                }
-                                            }
-                                        }
-
-                                        if added_count > 0 {
-                                            save_feedback_screenshots(&mut this.ui_strings, &items);
-                                            this.ui_strings.remove("fb_error");
-                                            let msg = if added_count == 1 && skipped_limit == 0 && last_err.is_none() {
-                                                fmt_bilingual(
-                                                    "已添加第 {{index}} 张截图 ({{name}})",
-                                                    "Added screenshot #{{index}} ({{name}})",
-                                                    &[
-                                                        ("index", &last_idx.to_string()),
-                                                        ("name", &last_name),
-                                                    ],
-                                                )
-                                            } else if skipped_limit > 0 || last_err.is_some() {
-                                                fmt_bilingual(
-                                                    "已拖放添加 {{added}} 张截图（当前 {{total}} / 5 张，部分文件因超限或格式不支持已略过）",
-                                                    "Dropped {{added}} screenshots ({{total}} / 5 total; some files were skipped due to limits or unsupported format)",
-                                                    &[
-                                                        ("added", &added_count.to_string()),
-                                                        ("total", &items.len().to_string()),
-                                                    ],
-                                                )
-                                            } else {
-                                                fmt_bilingual(
-                                                    "已拖放添加 {{added}} 张截图（当前共 {{total}} / 5 张，最新：{{name}}）",
-                                                    "Dropped {{added}} screenshots ({{total}} / 5 total; latest: {{name}})",
-                                                    &[
-                                                        ("added", &added_count.to_string()),
-                                                        ("total", &items.len().to_string()),
-                                                        ("name", &last_name),
-                                                    ],
-                                                )
-                                            };
-                                            this.toast_text = Some((msg, false));
-                                        } else if skipped_limit > 0 {
-                                            this.toast_text = Some((
-                                                i18n::t_or_str(
-                                                    "",
-                                                    "已附满 5 张截图，请先移除不需要的图片后再添加",
-                                                    "Maximum of 5 screenshots reached; remove one before adding another",
-                                                ),
-                                                true,
-                                            ));
-                                        } else if let Some(err_msg) = last_err {
-                                            this.ui_strings.insert("fb_error".into(), err_msg.clone());
-                                            this.toast_text = Some((err_msg, true));
-                                        }
-                                        cx.notify();
+                                        this.handle_feedback_dropped_paths(paths.paths(), cx);
                                     }))
                                     .child(
                                         h_dir()

@@ -532,6 +532,8 @@ pub fn monitor_for_point(x: i32, y: i32, monitors: &[MonitorInfo]) -> Option<Mon
         .cloned()
 }
 
+pub use crate::core::topology::monitor_for_rect;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. 非阻塞跨进程窗口属性探测与安全枚举（严禁阻塞 SendMessageW）
 // ─────────────────────────────────────────────────────────────────────────────

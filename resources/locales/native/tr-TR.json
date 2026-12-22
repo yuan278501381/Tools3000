@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "Alan görseli ekran görüntüleri klasörüne kaydedildi",
   "Region image copied to clipboard": "Alan görseli panoya kopyalandı",
   "Region Workflow": "Alan İş Akışı",
-  "Release: {0} · {1}x{2} · Esc to cancel": "Bırak: {0} · {1}×{2} · İptal için Esc"
+  "Release: {0} · {1}x{2} · Esc to cancel": "Bırak: {0} · {1}×{2} · İptal için Esc",
+  "Element Snap": "Öğe yakalama",
+  "After Select": "Seçim sonrası",
+  "Standard": "Standart",
+  "Direct OCR": "Doğrudan OCR",
+  "Direct Translate": "Doğrudan çevir",
+  "Got it": "Anladım"
 }

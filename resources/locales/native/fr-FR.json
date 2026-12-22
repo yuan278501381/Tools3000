@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "Image de la zone enregistrée dans le dossier des captures",
   "Region image copied to clipboard": "Image de la zone copiée dans le presse-papiers",
   "Region Workflow": "Flux de zone",
-  "Release: {0} · {1}x{2} · Esc to cancel": "Relâcher : {0} · {1}×{2} · Échap pour annuler"
+  "Release: {0} · {1}x{2} · Esc to cancel": "Relâcher : {0} · {1}×{2} · Échap pour annuler",
+  "Element Snap": "Aimantation",
+  "After Select": "Après sélection",
+  "Standard": "Standard",
+  "Direct OCR": "OCR direct",
+  "Direct Translate": "Traduire direct",
+  "Got it": "Compris"
 }

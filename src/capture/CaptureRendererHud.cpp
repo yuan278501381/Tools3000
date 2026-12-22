@@ -2450,15 +2450,21 @@ void CaptureRenderer::render(CaptureState& state) {
                    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
         };
 
-        // 录屏取景态顶部悬浮模式舱（选区域 / 选窗口 / 选全屏）
+        // 录屏取景态顶部悬浮模式舱（选区域 / 选窗口 / 选全屏）与普通首次截图微晶引导胶囊
         drawRecordModeDock(state);
+        drawFirstRunGuide(state);
 
+        const bool cursorOverFirstRunGuide =
+            (state.mode == OverlayMode::Screenshot) &&
+            state.firstRunGuide.activeInSession &&
+            ptInRect(state.firstRunGuide.panelRect, curFx, curFy);
         const bool cursorOverRecordUi =
-            (state.mode == OverlayMode::RecordRegion) &&
-            (ptInRect(state.recordModeDock.dockRect, curFx, curFy) ||
-             (state.dropdownMenu.type != DropdownType::None &&
-              (ptInRect(state.dropdownMenu.menuRect, curFx, curFy) ||
-               ptInRect(state.dropdownMenu.childMenuRect, curFx, curFy))));
+            cursorOverFirstRunGuide ||
+            ((state.mode == OverlayMode::RecordRegion) &&
+             (ptInRect(state.recordModeDock.dockRect, curFx, curFy) ||
+              (state.dropdownMenu.type != DropdownType::None &&
+               (ptInRect(state.dropdownMenu.menuRect, curFx, curFy) ||
+                ptInRect(state.dropdownMenu.childMenuRect, curFx, curFy)))));
 
         if (state.options.showCrosshair && !cursorOverRecordUi) {
             drawCrosshair(curFx, curFy, &state);
@@ -2655,6 +2661,21 @@ void CaptureRenderer::drawRecordModeDock(CaptureState& state) {
     drawSeg(0, state.recordModeDock.btnRegionRect, lblRegion, regActive, false);
     drawSeg(1, state.recordModeDock.btnWindowRect, lblWindow, winActive, true);
     drawSeg(2, state.recordModeDock.btnFullscreenRect, lblFull, fullActive, multiMon);
+}
+
+void CaptureRenderer::drawFirstRunGuide(CaptureState& state) {
+    if (!m_renderTarget || !m_infoTextFormat || state.mode != OverlayMode::Screenshot ||
+        state.dragging || !state.firstRunGuide.activeInSession) { state.firstRunGuide.clearLayout(); return; }
+    const auto size = m_renderTarget->GetSize();
+    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    D2D1_RECT_F monRect{}, workRect{};
+    resolveMonitorBoundsInCanvas(static_cast<float>(state.currentCursor.x), static_cast<float>(state.currentCursor.y), size, monRect, workRect);
+    const D2D1_RECT_F hostRect = (workRect.right - workRect.left > 240.0f * scale) ? workRect : monRect;
+    const D2D1_COLOR_F accent = m_borderBrush ? m_borderBrush->GetColor() : D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.96f);
+    drawCaptureFirstRunGuideD2D(
+        m_renderTarget.Get(), m_infoTextFormat.Get(),
+        [this](const std::wstring& txt) { return measureText(txt, m_infoTextFormat.Get()).width; },
+        hostRect, scale, m_cachedHudDark, accent, state.options, state.firstRunGuide);
 }
 
 void CaptureRenderer::drawOutlinedText(ID2D1RenderTarget* rt,

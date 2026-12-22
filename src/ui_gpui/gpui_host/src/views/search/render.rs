@@ -1237,6 +1237,30 @@ impl Render for SearchAppView {
                     )
                 },
             )
+            // 4b. 裸空输入且切换为「全部文件」预览态时，保持首次启动页偏好微引导可见以便随时实时切回对比
+            .when_some(
+                if !is_empty_home
+                    && self.query.trim().is_empty()
+                    && self.folder_scope.is_none()
+                    && self.active_web_engine_id.is_none()
+                    && self.calc_result.is_none()
+                {
+                    self.render_search_home_mode_guide_bar(pal, cx)
+                } else {
+                    None
+                },
+                |col, guide_bar| {
+                    col.child(
+                        div()
+                            .w_full()
+                            .px(spx(14.0))
+                            .pt(spx(8.0))
+                            .pb(spx(4.0))
+                            .bg(canvas_bg)
+                            .child(guide_bar),
+                    )
+                },
+            )
             // 5. 全宽无缝纯白主舞台（0 外套框！逻辑末端 14px 4 态自适应滚动条物理贴齐窗口边缘！）
             .child(
                 h_dir()

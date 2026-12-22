@@ -919,11 +919,11 @@ pub fn load_image_file_to_rgba8(path: &Path, target_px: u32) -> Option<(u32, u32
             (sz, sz)
         } else if src_w >= src_h {
             let h = ((src_h as u64 * sz as u64 + (src_w as u64 / 2)) / src_w as u64)
-                .clamp(1, sz as u64) as u32;
+                .clamp(1, (sz as u64).max(1)) as u32;
             (sz, h)
         } else {
             let w = ((src_w as u64 * sz as u64 + (src_h as u64 / 2)) / src_h as u64)
-                .clamp(1, sz as u64) as u32;
+                .clamp(1, (sz as u64).max(1)) as u32;
             (w, sz)
         };
 

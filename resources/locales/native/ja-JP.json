@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "選択範囲の画像をスクリーンショットフォルダーに保存しました",
   "Region image copied to clipboard": "選択範囲の画像をクリップボードにコピーしました",
   "Region Workflow": "範囲指定ワークフロー",
-  "Release: {0} · {1}x{2} · Esc to cancel": "離して実行: {0} · {1}×{2} · Esc でキャンセル"
+  "Release: {0} · {1}x{2} · Esc to cancel": "離して実行: {0} · {1}×{2} · Esc でキャンセル",
+  "Element Snap": "要素吸着",
+  "After Select": "選択後",
+  "Standard": "標準ブロック",
+  "Direct OCR": "直接 OCR",
+  "Direct Translate": "直接翻訳",
+  "Got it": "了解"
 }

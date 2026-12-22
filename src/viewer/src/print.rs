@@ -2,20 +2,30 @@
 // print.rs — Picasa 极速看图器原生双通道打印引擎（零阻塞异步 STA 线程 + 100% 系统兜底）
 //
 // 架构分层：
-//   1. 格式与变换智能物化（Format & Transform Materialization）
-//      - 旋转 / 翻转 / 动图当前帧 / 现代或非传统位图格式（WebP/AVIF/SVG/HEIC/ICO/PSD/TGA/QOI/JXL/RAW 等）
-//        自动按当前渲染姿态无损物化为 `%TEMP%\Tools3000_Print\print_<pid>_<ts>_<seq>.png`；
-//      - 传统静态无变换图片（JPG/PNG/BMP/TIF/GIF 静态单帧）零拷贝直通原文件；
+//   1. 格式、魔数与路径安全物化（Format, Magic & Shell-Path Materialization）
+//      - 旋转 / 翻转 / 动图当前帧 / 非传统静态格式（WebP/AVIF/SVG/HEIC/ICO/GIF/JFIF/RAW 等）
+//        自动按当前渲染姿态无损物化为安全短路径标准 PNG；
+//      - 文件头魔数嗅探：自动识别伪装扩展名（例如 `.jpg` 实为 WebP/AVIF/PNG），不匹配时强制物化，
+//        杜绝 `photowiz.dll`（WIC / GDI+）解码失败报「Windows 无法找到此图片」；
+//      - 路径与文件属性安检：超长路径（>= 240 UTF-16，规避 `photowiz.dll` 固定 `WCHAR[260]` 截断）、
+//        `\\?\` 前缀、UNC 网络盘、`#`/`%`/`?`/`;`/`,` 特殊字符、云盘占位（OneDrive 仅在线文件）
+//        均自动安全物化为本地规范短路径 PNG；
+//      - 仅对本地短路径、真实魔数与扩展名严格吻合的静态无变换 `jpg/jpeg/png/bmp/tif/tiff` 零拷贝直通；
 //      - 惰性清理超过 1 小时的残留临时打印文件，绝不在向导/打印后台读取期间过早删除当前文件。
-//   2. 双通道原生打印引擎
-//      - 主通道 1A：标准 COM `CLSID_PhotoPrintingWizard` (`shimgvw.dll`) + Shell `IDataObject` + `IDropTarget::Drop`
-//        （与 Windows 资源管理器右键「打印」100% 同源，支持 Microsoft Print to PDF、整页/多图拼版、纸张与裁剪）；
-//      - 主通道 1B：若 COM DropTarget 异常，静默尝试 `ShellExecuteExW(lpVerb = "print", SEE_MASK_FLAG_NO_UI)`；
+//   2. 双通道原生打印引擎（含完整异步 STA 生命周期托管）
+//      - 主通道 1A：进程内优先 COM `CLSID_PhotoPrintingWizard` (`photowiz.dll`) + Shell `IDataObject` + `IDropTarget::Drop`；
+//        关键根治：`photowiz.dll` 的 `IDropTarget::Drop` 会将 `IDataObject` 经 `CoMarshalInterThreadInterfaceInStream`
+//        封送至 `SHCreateThread(CTF_COINIT_STA | CTF_PROCESS_REF)` 异步新线程后立刻返回。
+//        本引擎通过 `SHSetInstanceExplorer` 注册轻量 `ShellProcessRef` COM 对象，在 `Drop` 后持续运行 STA
+//        消息循环（`MsgWaitForMultipleObjects` + `PeekMessageW`/`DispatchMessageW`）服务跨线程 COM RPC，
+//        直至向导线程完整退出并释放进程引用计数后才清理并 `OleUninitialize()`，彻底根治 `RPC_E_DISCONNECTED`
+//        导致的 `photowiz.dll` ID=3006「Windows 无法找到此图片。请检查此位置，然后重试。」；
+//      - 主通道 1B：若 COM 不可用，先经 `AssocQueryStringW` 防自身回环自检，再静默尝试 `ShellExecuteExW(lpVerb = "print")`；
 //      - 兜底通道 2：原生 Win32 GDI `PrintDlgW` + 自动匹配横纵纸张方向 + `StartDocW` + 高画质 `StretchDIBits`
 //        （透明像素精准合成至白纸底色，按可打印区域物理 DPI 等比自适应居中，兼容 Win10/11/Server/精简版 LTSC）。
 //   3. 线程安全与防重入
 //      - 打印在独立后台 STA 线程执行，绝不阻塞 Direct2D 渲染消息循环；
-//      - 原子防重入守卫阻止连按 Ctrl+P 并发弹出多个打印对话框，完成后通过 `WM_VIEWER_PRINT_DONE` 通知 UI。
+//      - 原子防重入守卫阻止连按 Ctrl+P 并发弹出多个打印对话框，向导彻底关闭后通过 `WM_VIEWER_PRINT_DONE` 通知 UI。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::decode::decode_image_file;
@@ -28,19 +38,27 @@ use crate::types::{
     DecodeError, DecodedImage, ImageFrame, RotationQuarter, SharedImage, ToolbarAction,
 };
 use std::borrow::Cow;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::{c_void, OsStr, OsString};
+use std::io::Read;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use windows::core::{GUID, PCWSTR};
-use windows::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, LPARAM, POINTL, WPARAM};
+use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, E_NOINTERFACE, E_POINTER, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, POINTL, S_OK,
+    WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     DeleteDC, GetDeviceCaps, SetBrushOrgEx, SetStretchBltMode, StretchDIBits, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DEVMODEW, DIB_RGB_COLORS, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT,
     DM_ORIENTATION, GET_DEVICE_CAPS_INDEX, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY,
     SRCCOPY, VERTRES,
+};
+use windows::Win32::Storage::FileSystem::{
+    GetFileAttributesW, GetShortPathNameW, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, INVALID_FILE_ATTRIBUTES,
 };
 use windows::Win32::Storage::Xps::{AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
 use windows::Win32::System::Com::{
@@ -51,21 +69,26 @@ use windows::Win32::System::Ole::{
     IDropTarget, OleInitialize, OleUninitialize, DROPEFFECT_COPY,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, PrintDlgW, PD_NOPAGENUMS, PD_NOSELECTION, PD_RETURNDC, PD_RETURNDEFAULT,
     PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGW,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHCreateDataObject, ShellExecuteExW,
-    SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW,
+    AssocQueryStringW, ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHCreateDataObject,
+    SHSetInstanceExplorer, ShellExecuteExW, ASSOCF_NONE, ASSOCSTR_EXECUTABLE, SEE_MASK_FLAG_NO_UI,
+    SHELLEXECUTEINFOW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, TranslateMessage, MSG,
+    PM_REMOVE, QS_ALLINPUT, SW_SHOWNORMAL, WM_APP,
+};
 
 /// 后台打印任务结束通知消息（紧接 cache.rs 的 WM_APP + 101..103）
 pub const WM_VIEWER_PRINT_DONE: u32 = WM_APP + 104;
 
-/// Windows 系统原生「打印图片向导」COM CLSID (`shimgvw.dll` -> `{60fd46de-f830-4894-a628-6fa81bc0190d}`)
+/// Windows 系统原生「打印图片向导」COM CLSID (`photowiz.dll` -> `{60fd46de-f830-4894-a628-6fa81bc0190d}`)
 pub const CLSID_PHOTO_PRINTING_WIZARD: GUID =
     GUID::from_u128(0x60fd46de_f830_4894_a628_6fa81bc0190d);
 
@@ -78,10 +101,51 @@ pub const PRINT_TEMP_FILE_PREFIX: &str = "print_";
 /// 残留临时打印文件惰性清扫宽限时长（1 小时 = 3600 秒）
 pub const STALE_TEMP_PRINT_MAX_AGE: Duration = Duration::from_secs(3600);
 
-/// Windows 照片打印向导 (`shimgvw.dll`) 原生稳妥直通的传统静态位图扩展名白名单
-pub const WIZARD_DIRECT_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "bmp", "tif", "tiff", "gif",
-];
+/// `photowiz.dll` 内部固定 `WCHAR[260]` 路径缓冲区安全上限（留足 20 字符安全裕量，防止 `SHGetPathFromIDListW` 截断）
+pub const WIZARD_SAFE_MAX_PATH_UTF16: usize = 240;
+
+/// 异步向导线程附着观测宽限时长（毫秒）：应对极端慢调度下 `Drop()` 返回后稍晚触发的 `AddRef`
+const ASYNC_WIZARD_ATTACH_GRACE_MS: u64 = 250;
+
+/// STA 消息泵单次等待超时（毫秒），兼顾零 CPU 休眠与状态变更快速响应
+const STA_PUMP_POLL_MS: u32 = 100;
+
+/// Windows 照片打印向导 (`photowiz.dll`) 原生稳妥直通的传统静态光栅扩展名白名单
+/// （注：`photowiz.dll` 对 `.gif`/`.ico`/`.rle`/`.dib` 设有特殊过滤标记，`.jpe`/`.jfif` 在部分精简系统中缺失映射，
+/// 故统一无损物化为标准 `.png` 以保 100% 打印成功率）
+pub const WIZARD_DIRECT_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "tif", "tiff"];
+
+/// 真实文件头魔数嗅探类别（防御伪装扩展名，如 `.jpg` 实为 WebP/AVIF/PNG 导致 `photowiz.dll` 报错）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetectedImageMagic {
+    Jpeg,
+    Png,
+    Bmp,
+    Tiff,
+    Gif,
+    WebP,
+    IsoBmff,
+    Unknown,
+}
+
+/// 触发临时标准 PNG 物化的明确根因分类（单一事实源，便于诊断与回归测试）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaterializationReason {
+    /// 无需物化，可直接零拷贝直通原文件
+    None,
+    /// 看图器内存在旋转或水平/垂直镜像翻转
+    Transformed,
+    /// 多帧动图，必须固化当前停驻帧
+    Animated,
+    /// 扩展名不在 `photowiz.dll` 稳妥直通白名单内
+    ExtensionNotDirect,
+    /// 路径存在超长、UNC、`\\?\` 或 `photowiz`/`urlmon` 敏感字符风险
+    UnsafeShellPath,
+    /// 源文件缺失、不可读、零字节或属于云盘占位（仅在线）文件
+    SourceUnavailableOrCloudPlaceholder,
+    /// 文件头魔数与扩展名不匹配（例如伪装成 `.jpg` 的 WebP/AVIF）
+    MagicMismatch,
+}
 
 /// GDI 打印失败时的最小错误描述与防重入标志
 static PRINT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
@@ -261,14 +325,213 @@ pub fn is_print_in_progress() -> bool {
     PRINT_IN_PROGRESS.load(Ordering::Acquire)
 }
 
-/// 纯函数：判断当前图片在交给 Windows 照片打印向导前是否必须物化为无损临时 PNG。
+/// 纯函数：依据文件前若干字节精准识别真实图像文件头魔数
+pub fn detect_image_magic(header: &[u8]) -> DetectedImageMagic {
+    if header.len() >= 3 && header[0..3] == [0xFF, 0xD8, 0xFF] {
+        return DetectedImageMagic::Jpeg;
+    }
+    if header.len() >= 8 && header[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        return DetectedImageMagic::Png;
+    }
+    if header.len() >= 2 && &header[0..2] == b"BM" {
+        return DetectedImageMagic::Bmp;
+    }
+    if header.len() >= 4 && (&header[0..4] == b"II*\0" || &header[0..4] == b"MM\0*") {
+        return DetectedImageMagic::Tiff;
+    }
+    if header.len() >= 6 && (&header[0..6] == b"GIF87a" || &header[0..6] == b"GIF89a") {
+        return DetectedImageMagic::Gif;
+    }
+    if header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        return DetectedImageMagic::WebP;
+    }
+    if header.len() >= 12 && &header[4..8] == b"ftyp" {
+        return DetectedImageMagic::IsoBmff;
+    }
+    DetectedImageMagic::Unknown
+}
+
+/// 纯函数：判断文件扩展名与真实文件头魔数是否严格匹配且属于 `photowiz.dll` 稳妥直通格式
+pub fn magic_matches_wizard_direct_extension(ext: &str, magic: DetectedImageMagic) -> bool {
+    if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        magic == DetectedImageMagic::Jpeg
+    } else if ext.eq_ignore_ascii_case("png") {
+        magic == DetectedImageMagic::Png
+    } else if ext.eq_ignore_ascii_case("bmp") {
+        magic == DetectedImageMagic::Bmp
+    } else if ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff") {
+        magic == DetectedImageMagic::Tiff
+    } else {
+        false
+    }
+}
+
+/// 纯函数：将任意路径规整为适配 Windows Shell / `photowiz.dll` 的规范 Win32 路径：
+/// - 剥离 `\\?\UNC\` 前缀为 `\\`；
+/// - 剥离短路径（< 256 UTF-16 码元）上的 `\\?\` verbatim 前缀；
+/// - 统一将正斜杠 `/` 转为反斜杠 `\`，并折叠路径中间多余重复反斜杠（保留 UNC / 设备前缀的起始 `\\`）。
+pub fn normalize_path_for_shell(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let replaced = raw.replace('/', "\\");
+    let stripped = if let Some(rest) = replaced.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = replaced.strip_prefix(r"\\?\") {
+        if rest.encode_utf16().count() < 256 {
+            rest.to_string()
+        } else {
+            replaced
+        }
+    } else {
+        replaced
+    };
+
+    // 保留起始的 `\\`（UNC / verbatim / device 路径），折叠后续重复的 `\`
+    let (prefix, tail) = if let Some(rest) = stripped.strip_prefix(r"\\") {
+        (r"\\", rest)
+    } else {
+        ("", stripped.as_str())
+    };
+    let mut cleaned = String::with_capacity(stripped.len());
+    cleaned.push_str(prefix);
+    let mut prev_sep = false;
+    for ch in tail.chars() {
+        if ch == '\\' {
+            if !prev_sep {
+                cleaned.push('\\');
+                prev_sep = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_sep = false;
+        }
+    }
+    PathBuf::from(cleaned)
+}
+
+/// 纯函数：判断给定路径是否对 `photowiz.dll` 存在解析截断或找不到文件风险，从而必须物化到本地安全短路径 PNG：
+/// - UTF-16 长度 >= `WIZARD_SAFE_MAX_PATH_UTF16` (240)，避免撞上 `photowiz.dll` 固定 `WCHAR[260]` 上限；
+/// - 仍带 `\\?\` / `\\.\` 前缀或属于 UNC 网络路径 `\\server\share\...`（跨权限/网络映射易丢凭据）；
+/// - 不是标准驱动器绝对路径（例如 `X:\...`）；
+/// - 包含 `photowiz.dll` / `urlmon` (`file://` / `CoInternetParseUrl`) 或 Shell 命令行敏感字符：`#`, `%`, `?`, `;`, `,`。
+pub fn path_needs_temp_png_for_wizard(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.is_empty() {
+        return true;
+    }
+    if s.encode_utf16().count() >= WIZARD_SAFE_MAX_PATH_UTF16 {
+        return true;
+    }
+    if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") || s.starts_with(r"\\") {
+        return true;
+    }
+    // 必须具备标准本地盘符绝对路径头（例如 `C:\...`）
+    let bytes = s.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return true;
+    }
+    // 防御 `urlmon` / `CoInternetParseUrl` / `file://` 解析截断与 `rundll32` 分隔符暗坑
+    if s.chars()
+        .any(|c| matches!(c, '#' | '%' | '?' | ';' | ',' | '/'))
+    {
+        return true;
+    }
+    false
+}
+
+/// 读取文件前 16 字节探测真实图像魔数（极速、只读）
+fn probe_file_magic(path: &Path) -> Option<DetectedImageMagic> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut header = [0u8; 16];
+    let n = f.read(&mut header).ok()?;
+    if n < 2 {
+        return None;
+    }
+    Some(detect_image_magic(&header[..n]))
+}
+
+/// 检查磁盘文件属性是否属于云盘占位（如 OneDrive 仅在线文件）或不可访问状态
+fn file_attributes_need_materialization(path: &Path) -> bool {
+    let wide = to_wide_os(path.as_os_str());
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return true;
+    }
+    let cloud_placeholder_mask = FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+    (attrs & cloud_placeholder_mask) != 0
+}
+
+/// 纯函数：基于变换状态、动图标记与扩展名做静态分类（单一事实源，供全量文件评估与纯函数判定复用）
+fn classify_static_materialization(
+    path: &Path,
+    rotation: RotationQuarter,
+    flip_h: bool,
+    flip_v: bool,
+    is_animated: bool,
+) -> MaterializationReason {
+    if rotation != RotationQuarter::Deg0 || flip_h || flip_v {
+        return MaterializationReason::Transformed;
+    }
+    if is_animated {
+        return MaterializationReason::Animated;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return MaterializationReason::ExtensionNotDirect;
+    };
+    if !WIZARD_DIRECT_EXTENSIONS
+        .iter()
+        .any(|&allowed| ext.eq_ignore_ascii_case(allowed))
+    {
+        return MaterializationReason::ExtensionNotDirect;
+    }
+    MaterializationReason::None
+}
+
+/// 综合评估图片文件在送入 Windows 照片打印向导前是否需要物化为标准本地短路径 PNG 及具体原因
+pub fn assess_materialization_for_file(
+    io_path: &Path,
+    shell_path: &Path,
+    rotation: RotationQuarter,
+    flip_h: bool,
+    flip_v: bool,
+    is_animated: bool,
+) -> MaterializationReason {
+    let static_reason =
+        classify_static_materialization(shell_path, rotation, flip_h, flip_v, is_animated);
+    if static_reason != MaterializationReason::None {
+        return static_reason;
+    }
+    if path_needs_temp_png_for_wizard(shell_path) {
+        return MaterializationReason::UnsafeShellPath;
+    }
+    let Ok(meta) = std::fs::metadata(io_path) else {
+        return MaterializationReason::SourceUnavailableOrCloudPlaceholder;
+    };
+    if !meta.is_file() || meta.len() == 0 || file_attributes_need_materialization(io_path) {
+        return MaterializationReason::SourceUnavailableOrCloudPlaceholder;
+    }
+    let Some(magic) = probe_file_magic(io_path) else {
+        return MaterializationReason::SourceUnavailableOrCloudPlaceholder;
+    };
+    let ext = shell_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    if !magic_matches_wizard_direct_extension(ext, magic) {
+        return MaterializationReason::MagicMismatch;
+    }
+    MaterializationReason::None
+}
+
+/// 纯函数：判断当前图片在交给 Windows 照片打印向导前是否必须物化为无损临时 PNG（基于变换/动图/扩展名）。
 ///
 /// 满足以下任一条件即必须物化：
 /// - 存在看图器内旋转 (`rotation != Deg0`) 或水平/垂直镜像翻转 (`flip_h || flip_v`)；
 /// - 属于多帧动图（必须固化当前停驻/展示帧）；
-/// - 扩展名不在传统静态位图白名单（`jpg/jpeg/jpe/jfif/png/bmp/tif/tiff/gif`）内，
-///   如 `.webp`、`.avif`、`.svg`、`.svgz`、`.heic`、`.heif`、`.ico`、`.psd`、`.tga`、
-///   `.qoi`、`.jxl`、`.dds`、`.exr`、`.hdr`、`.raw`、`.dng` 等现代或专业格式。
+/// - 扩展名不在传统静态光栅直通白名单（`jpg/jpeg/png/bmp/tif/tiff`）内，
+///   如 `.webp`、`.avif`、`.gif`、`.jfif`、`.svg`、`.heic`、`.ico`、`.psd`、`.tga`、`.qoi`、`.jxl`、`.raw` 等。
+#[allow(dead_code)]
 pub fn needs_temp_png_materialization(
     path: &Path,
     rotation: RotationQuarter,
@@ -276,15 +539,8 @@ pub fn needs_temp_png_materialization(
     flip_v: bool,
     is_animated: bool,
 ) -> bool {
-    if rotation != RotationQuarter::Deg0 || flip_h || flip_v || is_animated {
-        return true;
-    }
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return true;
-    };
-    !WIZARD_DIRECT_EXTENSIONS
-        .iter()
-        .any(|&allowed| ext.eq_ignore_ascii_case(allowed))
+    classify_static_materialization(path, rotation, flip_h, flip_v, is_animated)
+        != MaterializationReason::None
 }
 
 /// 纯函数：按看图器当前旋转与翻转状态无损变换像素帧（单一事实源复用 `integration::apply_transform_to_frame`）
@@ -457,18 +713,65 @@ pub fn cleanup_stale_temp_print_files() -> usize {
     cleanup_stale_print_files_in_dir(&dir, STALE_TEMP_PRINT_MAX_AGE, SystemTime::now())
 }
 
-/// 剥离短路径上的 `\\?\` verbatim 前缀，避免部分旧版 Shell / `shimgvw.dll` 解析失败
-fn strip_verbatim_prefix_for_shell(path: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        if rest.len() < 256 {
-            return PathBuf::from(rest);
+/// 尝试通过 Win32 `GetShortPathNameW` 将路径转换为 8.3 短路径（应对用户名含 `#`/`%` 或目录层级极深的 `%TEMP%`）
+fn try_get_short_path(path: &Path) -> Option<PathBuf> {
+    let wide = to_wide_os(path.as_os_str());
+    unsafe {
+        let needed = GetShortPathNameW(PCWSTR(wide.as_ptr()), None);
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; needed as usize + 1];
+        let written = GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf));
+        if written > 0 && (written as usize) < buf.len() {
+            return Some(PathBuf::from(OsString::from_wide(&buf[..written as usize])));
         }
     }
-    path.to_path_buf()
+    None
+}
+
+/// 构造适配 `photowiz.dll` 的安全短路径临时 PNG：
+/// 1. 优先落盘至 `%TEMP%\Tools3000_Print\print_<pid>_<ts>_<seq>.png`；
+/// 2. 若 `%TEMP%` 路径本身超长或含 `#`/`%`/`,` 等敏感字符，先尝试 `GetShortPathNameW` 转为 8.3 短路径；
+/// 3. 若卷禁用 8.3 短名且路径仍不安全，自动回退尝试 `%PUBLIC%\Documents\Tools3000_Print` 或 `%ProgramData%\Tools3000\PrintTemp`。
+fn materialize_safe_temp_print_png(frame: &ImageFrame) -> Result<PathBuf, String> {
+    let primary = materialize_temp_print_png(frame);
+    if let Ok(path) = primary {
+        let norm = normalize_path_for_shell(&normalize_full_path(&path));
+        if !path_needs_temp_png_for_wizard(&norm) {
+            return Ok(norm);
+        }
+        if let Some(short) = try_get_short_path(&norm) {
+            let short_norm = normalize_path_for_shell(&short);
+            if !path_needs_temp_png_for_wizard(&short_norm) {
+                return Ok(short_norm);
+            }
+        }
+        // `%TEMP%` 本身包含敏感字符且无 8.3 短名时，尝试公共安全短目录
+        let mut fallbacks = Vec::new();
+        if let Ok(public_dir) = std::env::var("PUBLIC") {
+            fallbacks.push(PathBuf::from(public_dir).join("Documents").join(PRINT_TEMP_SUBDIR));
+        }
+        if let Ok(prog_data) = std::env::var("ProgramData") {
+            fallbacks.push(PathBuf::from(prog_data).join("Tools3000").join(PRINT_TEMP_SUBDIR));
+        }
+        for dir in fallbacks {
+            let _ = cleanup_stale_print_files_in_dir(
+                &dir,
+                STALE_TEMP_PRINT_MAX_AGE,
+                SystemTime::now(),
+            );
+            if let Ok(alt) = materialize_temp_print_png_in_dir(frame, &dir) {
+                let alt_norm = normalize_path_for_shell(&normalize_full_path(&alt));
+                if !path_needs_temp_png_for_wizard(&alt_norm) {
+                    let _ = std::fs::remove_file(&path);
+                    return Ok(alt_norm);
+                }
+            }
+        }
+        return Ok(norm);
+    }
+    primary
 }
 
 fn to_wide_os(s: &OsStr) -> Vec<u16> {
@@ -488,7 +791,7 @@ impl Drop for PrintBusyGuard {
     }
 }
 
-/// OLE STA 生命周期 RAII 守卫（`shimgvw.dll` 照片打印向导要求完整 OLE STA 环境）
+/// OLE STA 生命周期 RAII 守卫（`photowiz.dll` Windows 照片打印向导要求完整 OLE STA 环境）
 struct OleStaGuard {
     should_uninit: bool,
 }
@@ -586,45 +889,331 @@ pub fn spawn_print_job(
     true
 }
 
+/// 托管手动重置 Win32 Event 句柄（线程安全 RAII，归属 `Arc<ShellProcessRefState>`，杜绝 UAF 与句柄泄漏）
+struct OwnedEventHandle(isize);
+
+impl OwnedEventHandle {
+    fn new_manual_reset() -> Option<Self> {
+        unsafe {
+            CreateEventW(None, true, false, PCWSTR::null())
+                .ok()
+                .filter(|h| !h.is_invalid())
+                .map(|h| Self(h.0 as isize))
+        }
+    }
+
+    fn as_handle(&self) -> HANDLE {
+        HANDLE(self.0 as *mut c_void)
+    }
+
+    fn signal(&self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = SetEvent(self.as_handle());
+            }
+        }
+    }
+}
+
+impl Drop for OwnedEventHandle {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = CloseHandle(self.as_handle());
+            }
+            self.0 = 0;
+        }
+    }
+}
+
+/// 跨线程共享的 Shell 进程引用生命周期状态（与 `SHSetInstanceExplorer` 配合精准追踪 `photowiz.dll` 异步向导线程）
+struct ShellProcessRefState {
+    /// 仅在 `SHSetInstanceExplorer(Some)` 完成注册后置 `true`，将注册自身与后续外部线程引用精准分离
+    tracking_armed: AtomicBool,
+    /// `tracking_armed` 之后至少被外部（例如 `photowiz.dll` 内 `SHCreateThread(CTF_PROCESS_REF)`）`AddRef` 过
+    external_addref_seen: AtomicBool,
+    /// COM 引用计数已彻底归零并释放 `ShellProcessRefObject`
+    completed: AtomicBool,
+    /// 引用彻底归零时置位的手动重置 Win32 Event，用于零轮询唤醒 STA 消息泵
+    done_event: Option<OwnedEventHandle>,
+}
+
+impl ShellProcessRefState {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            tracking_armed: AtomicBool::new(false),
+            external_addref_seen: AtomicBool::new(false),
+            completed: AtomicBool::new(false),
+            done_event: OwnedEventHandle::new_manual_reset(),
+        })
+    }
+
+    fn mark_completed(&self) {
+        self.completed.store(true, Ordering::Release);
+        if let Some(ref evt) = self.done_event {
+            evt.signal();
+        }
+    }
+}
+
+/// 标准 COM ABI 兼容的极简 `IUnknown` 进程引用对象（专供 `SHSetInstanceExplorer` 接收 `CTF_PROCESS_REF` 引用计数）
+#[repr(C)]
+struct ShellProcessRefObject {
+    vtbl: *const IUnknown_Vtbl,
+    ref_count: AtomicU32,
+    state: Arc<ShellProcessRefState>,
+}
+
+static SHELL_PROCESS_REF_VTBL: IUnknown_Vtbl = IUnknown_Vtbl {
+    QueryInterface: shell_process_ref_query_interface,
+    AddRef: shell_process_ref_add_ref,
+    Release: shell_process_ref_release,
+};
+
+unsafe extern "system" fn shell_process_ref_query_interface(
+    this: *mut c_void,
+    iid: *const GUID,
+    interface: *mut *mut c_void,
+) -> HRESULT {
+    if interface.is_null() {
+        return E_POINTER;
+    }
+    *interface = std::ptr::null_mut();
+    if !iid.is_null() && *iid == IUnknown::IID {
+        *interface = this;
+        shell_process_ref_add_ref(this);
+        S_OK
+    } else {
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn shell_process_ref_add_ref(this: *mut c_void) -> u32 {
+    let obj = &*(this as *const ShellProcessRefObject);
+    let next = obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1;
+    if obj.state.tracking_armed.load(Ordering::Acquire) {
+        obj.state.external_addref_seen.store(true, Ordering::Release);
+    }
+    next
+}
+
+unsafe extern "system" fn shell_process_ref_release(this: *mut c_void) -> u32 {
+    let prev = (*this.cast::<ShellProcessRefObject>())
+        .ref_count
+        .fetch_sub(1, Ordering::AcqRel);
+    let next = prev.saturating_sub(1);
+    if next == 0 {
+        // 严格内存序：与最后一次 Release 同步后安全接管并彻底释放 Box，再唤醒等待线程（数学级零 UAF 与零别名）
+        std::sync::atomic::fence(Ordering::Acquire);
+        let state = {
+            let boxed = Box::from_raw(this.cast::<ShellProcessRefObject>());
+            Arc::clone(&boxed.state)
+        };
+        state.mark_completed();
+    }
+    next
+}
+
+/// 创建一对 `(IUnknown, Arc<ShellProcessRefState>)` 用于注册 `SHSetInstanceExplorer`
+fn create_shell_process_ref() -> (IUnknown, Arc<ShellProcessRefState>) {
+    let state = ShellProcessRefState::new();
+    let raw = Box::into_raw(Box::new(ShellProcessRefObject {
+        vtbl: &SHELL_PROCESS_REF_VTBL,
+        ref_count: AtomicU32::new(1),
+        state: Arc::clone(&state),
+    }));
+    let unk = unsafe { IUnknown::from_raw(raw as *mut c_void) };
+    (unk, state)
+}
+
+/// `SHSetInstanceExplorer` 进程级注册 RAII 守卫（保证任何正常/异常路径 100% 撤销注册）
+struct InstanceExplorerGuard {
+    active: bool,
+}
+
+impl InstanceExplorerGuard {
+    unsafe fn register(unk: &IUnknown) -> Self {
+        SHSetInstanceExplorer(Some(unk));
+        Self { active: true }
+    }
+
+    fn clear(&mut self) {
+        if self.active {
+            self.active = false;
+            unsafe {
+                SHSetInstanceExplorer(None::<&IUnknown>);
+            }
+        }
+    }
+}
+
+impl Drop for InstanceExplorerGuard {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// 排空当前 STA 线程消息队列，及时分发所有跨线程 COM 封送 RPC 消息（防止 `IDataObject` 调用挂起或断开）
+fn drain_sta_messages() {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// 在当前 STA 线程中运行消息循环，直至 `state.completed` 置位（向导线程彻底退出释放进程引用）
+fn pump_sta_messages_until_completed(state: &ShellProcessRefState) {
+    loop {
+        drain_sta_messages();
+        if state.completed.load(Ordering::Acquire) {
+            break;
+        }
+        unsafe {
+            let wait_res = if let Some(ref evt) = state.done_event {
+                let handles = [evt.as_handle()];
+                MsgWaitForMultipleObjects(Some(&handles), false, STA_PUMP_POLL_MS, QS_ALLINPUT)
+            } else {
+                MsgWaitForMultipleObjects(None, false, STA_PUMP_POLL_MS, QS_ALLINPUT)
+            };
+            if wait_res == WAIT_OBJECT_0 || state.completed.load(Ordering::Acquire) {
+                break;
+            }
+        }
+    }
+    // 向导线程退出前可能刚投递跨 STA `IDataObject::Release` RPC，最后再排空一次确保零残留
+    drain_sta_messages();
+}
+
+/// 在极罕见未同步观测到 `external_addref_seen` 时，短暂泵送 STA 消息观测异步附着窗口
+fn pump_sta_attach_grace_window(state: &ShellProcessRefState, max_wait: Duration) {
+    let deadline = Instant::now() + max_wait;
+    while Instant::now() < deadline {
+        drain_sta_messages();
+        if state.external_addref_seen.load(Ordering::Acquire) {
+            return;
+        }
+        let remain_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 25) as u32;
+        unsafe {
+            let _ = MsgWaitForMultipleObjects(None, false, remain_ms, QS_ALLINPUT);
+        }
+    }
+    drain_sta_messages();
+}
+
+/// 纯函数：判断系统为指定图片扩展名关联的 `print` 处理程序是否意外指向当前看图器自身（防止 `ShellExecuteExW` 无限回环）
+pub fn is_shell_print_target_self(target_exe: &Path, current_exe: &Path) -> bool {
+    let norm_target = normalize_path_for_shell(target_exe);
+    let norm_current = normalize_path_for_shell(current_exe);
+    let t_str = norm_target.to_string_lossy().trim().trim_matches('"').to_string();
+    let c_str = norm_current.to_string_lossy().trim().trim_matches('"').to_string();
+    if t_str.is_empty() || c_str.is_empty() {
+        return false;
+    }
+    if t_str.eq_ignore_ascii_case(&c_str) {
+        return true;
+    }
+    match (
+        Path::new(&t_str).file_name().and_then(|n| n.to_str()),
+        Path::new(&c_str).file_name().and_then(|n| n.to_str()),
+    ) {
+        (Some(tn), Some(cn)) => tn.eq_ignore_ascii_case(cn),
+        _ => false,
+    }
+}
+
+/// 查询系统注册表中某文件扩展名针对 `print` verb 关联的可执行程序路径
+fn query_shell_print_executable(image_path: &Path) -> Option<PathBuf> {
+    let ext = image_path.extension().and_then(|e| e.to_str())?;
+    let dot_ext = format!(".{ext}");
+    let ext_w = to_wide_str(&dot_ext);
+    let verb_w = to_wide_str("print");
+    unsafe {
+        let mut len: u32 = 0;
+        let hr = AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            PCWSTR(ext_w.as_ptr()),
+            PCWSTR(verb_w.as_ptr()),
+            PWSTR(std::ptr::null_mut()),
+            &mut len,
+        );
+        if !hr.is_ok() || len <= 1 || len > 32768 {
+            return None;
+        }
+        let mut buf = vec![0u16; len as usize];
+        let hr2 = AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            PCWSTR(ext_w.as_ptr()),
+            PCWSTR(verb_w.as_ptr()),
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        if !hr2.is_ok() {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if end == 0 {
+            return None;
+        }
+        Some(PathBuf::from(OsString::from_wide(&buf[..end])))
+    }
+}
+
 /// 后台 STA 线程核心打印管线：
-/// 惰性清理 -> 智能物化 -> 主通道 COM 照片打印向导 -> Shell print -> GDI 原生打印兜底
+/// 惰性清理 -> 魔数/路径/变换智能物化 -> 主通道 COM 照片打印向导（含 STA 生命周期托管） -> 安全受控 Shell print -> GDI 原生打印兜底
 fn execute_print_pipeline(req: PrintJobRequest) -> PrintOutcome {
     let _ole = OleStaGuard::init();
     let _ = cleanup_stale_temp_print_files();
 
-    let abs_source = strip_verbatim_prefix_for_shell(&normalize_full_path(&req.source_path));
-    let must_materialize = needs_temp_png_materialization(
-        &abs_source,
+    // `source_for_io` 保留完整 Win32 读写路径（兼容 longPathAware > 260 字符）；
+    // `shell_source` 剥离短路径 `\\?\` 并规整斜杠供 `photowiz.dll` 评估与直通。
+    let source_for_io = normalize_full_path(&req.source_path);
+    let shell_source = normalize_path_for_shell(&source_for_io);
+    let mat_reason = assess_materialization_for_file(
+        &source_for_io,
+        &shell_source,
         req.rotation,
         req.flip_h,
         req.flip_v,
         req.is_animated,
-    ) || !abs_source.is_file();
+    );
 
     let mut cached_oriented_frame: Option<ImageFrame> = None;
 
-    let wizard_path = if must_materialize {
-        let raw_frame = match resolve_request_frame(&req, &abs_source) {
+    let wizard_path = if mat_reason != MaterializationReason::None {
+        let raw_frame = match resolve_request_frame(&req, &source_for_io) {
             Ok(f) => f,
-            Err(err) => return PrintOutcome::Failed(err),
+            Err(err) => {
+                return PrintOutcome::Failed(format!(
+                    "[ERROR] print materialization ({mat_reason:?}) decode failed: {err}"
+                ));
+            }
         };
         let oriented =
             apply_pixel_transforms(&raw_frame, req.rotation, req.flip_h, req.flip_v).into_owned();
-        let temp_png = match materialize_temp_print_png(&oriented) {
+        let temp_png = match materialize_safe_temp_print_png(&oriented) {
             Ok(p) => p,
             Err(err) => {
                 // 即使临时目录不可写，也直接带着内存像素走 GDI 原生打印兜底！
-                return print_via_gdi_fallback(&oriented, &abs_source)
+                return print_via_gdi_fallback(&oriented, &shell_source)
                     .unwrap_or_else(|gdi_err| PrintOutcome::Failed(format!("{err}; {gdi_err}")));
             }
         };
         cached_oriented_frame = Some(oriented);
-        strip_verbatim_prefix_for_shell(&normalize_full_path(&temp_png))
+        normalize_path_for_shell(&normalize_full_path(&temp_png))
     } else {
-        abs_source.clone()
+        shell_source.clone()
     };
 
-    // 主通道 1A：Windows 原生「打印图片向导」(CLSID_PhotoPrintingWizard / shimgvw.dll)
+    // 主通道 1A：Windows 原生「打印图片向导」(CLSID_PhotoPrintingWizard / photowiz.dll)
+    // 通过进程内优先激活 + SHSetInstanceExplorer 追踪 + STA 消息泵完整托管异步向导生命周期
     let start = Instant::now();
     let com_err = match launch_photo_printing_wizard_com(&wizard_path) {
         Ok(()) => {
@@ -635,7 +1224,7 @@ fn execute_print_pipeline(req: PrintJobRequest) -> PrintOutcome {
         Err(e) => e,
     };
 
-    // 主通道 1B：静默尝试系统 Shell "print" verb（SEE_MASK_FLAG_NO_UI 防止弹出丑陋系统报错框）
+    // 主通道 1B：仅在 COM 失败时尝试系统 Shell "print" verb（先自检防回环自身 EXE，SEE_MASK_FLAG_NO_UI 防止弹出丑陋系统报错框）
     let shell_err = match launch_shell_execute_print(&wizard_path) {
         Ok(()) => {
             return PrintOutcome::WizardCompleted {
@@ -649,21 +1238,23 @@ fn execute_print_pipeline(req: PrintJobRequest) -> PrintOutcome {
     let oriented_frame = if let Some(frame) = cached_oriented_frame {
         frame
     } else {
-        match resolve_request_frame(&req, &abs_source) {
+        match resolve_request_frame(&req, &source_for_io) {
             Ok(raw) => {
                 apply_pixel_transforms(&raw, req.rotation, req.flip_h, req.flip_v).into_owned()
             }
             Err(decode_err) => {
                 return PrintOutcome::Failed(format!(
-                    "{com_err}; {shell_err}; {decode_err}"
+                    "[ERROR] all print channels failed ({mat_reason:?}): com={com_err}; shell={shell_err}; decode={decode_err}"
                 ));
             }
         }
     };
 
-    match print_via_gdi_fallback(&oriented_frame, &abs_source) {
+    match print_via_gdi_fallback(&oriented_frame, &shell_source) {
         Ok(outcome) => outcome,
-        Err(gdi_err) => PrintOutcome::Failed(gdi_err),
+        Err(gdi_err) => PrintOutcome::Failed(format!(
+            "[ERROR] GDI fallback failed ({mat_reason:?}): com={com_err}; shell={shell_err}; gdi={gdi_err}"
+        )),
     }
 }
 
@@ -688,10 +1279,14 @@ fn resolve_request_frame(req: &PrintJobRequest, abs_source: &Path) -> Result<Ima
 
 /// 为单个本地图片构造标准 Shell `IDataObject`（支持 `CF_HDROP` 与 `Shell IDList Array`）
 unsafe fn create_shell_data_object_for_file(path: &Path) -> Result<IDataObject, String> {
-    let wide = to_wide_os(path.as_os_str());
+    let norm_path = normalize_path_for_shell(path);
+    let wide = to_wide_os(norm_path.as_os_str());
     let pidl_raw = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
     if pidl_raw.is_null() {
-        return Err("ILCreateFromPathW returned null".to_string());
+        return Err(format!(
+            "ILCreateFromPathW returned null for {}",
+            norm_path.display()
+        ));
     }
     let _pidl_guard = PidlGuard(pidl_raw);
 
@@ -710,7 +1305,7 @@ unsafe fn create_shell_data_object_for_file(path: &Path) -> Result<IDataObject, 
     }
 
     // 二级备选：使用 SHCreateDataObject 直接基于父路径 PIDL 与相对子 PIDL 构造 IDataObject
-    let parent_wide = path
+    let parent_wide = norm_path
         .parent()
         .map(|p| to_wide_os(p.as_os_str()))
         .ok_or_else(|| "file has no parent directory".to_string())?;
@@ -727,16 +1322,29 @@ unsafe fn create_shell_data_object_for_file(path: &Path) -> Result<IDataObject, 
     .map_err(|e| format!("SHCreateDataObject failed: {e}"))
 }
 
-/// 主通道 1A：通过 COM `CLSID_PhotoPrintingWizard` + `IDropTarget::Drop` 呼出 Windows 系统「打印图片」向导
+/// 主通道 1A：通过进程内优先 COM `CLSID_PhotoPrintingWizard` (`photowiz.dll`) + `IDropTarget::Drop`
+/// 呼出 Windows 系统「打印图片」向导，并在当前 STA 线程持续泵送 COM RPC 消息直至向导线程彻底退出。
 fn launch_photo_printing_wizard_com(image_path: &Path) -> Result<(), String> {
+    if !image_path.is_file() {
+        return Err(format!("print target file missing: {}", image_path.display()));
+    }
+
     unsafe {
         let data_obj = create_shell_data_object_for_file(image_path)?;
-        let drop_target: IDropTarget = CoCreateInstance(
-            &CLSID_PHOTO_PRINTING_WIZARD,
-            None,
-            CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
-        )
-        .map_err(|e| format!("CoCreateInstance(PhotoPrintingWizard) failed: {e}"))?;
+        // 优先 CLSCTX_INPROC_SERVER：在当前进程内加载 photowiz.dll，确保管理员提权与标准用户下拥有 100% 一致的
+        // 访问令牌、映射盘符与临时目录权限，避免跨进程 COM 代理降权丢失文件可见性。
+        let drop_target: IDropTarget =
+            CoCreateInstance(&CLSID_PHOTO_PRINTING_WIZARD, None, CLSCTX_INPROC_SERVER)
+                .or_else(|_| {
+                    CoCreateInstance(&CLSID_PHOTO_PRINTING_WIZARD, None, CLSCTX_LOCAL_SERVER)
+                })
+                .map_err(|e| format!("CoCreateInstance(PhotoPrintingWizard) failed: {e}"))?;
+
+        let (process_ref_unk, process_ref_state) = create_shell_process_ref();
+        let mut explorer_guard = InstanceExplorerGuard::register(&process_ref_unk);
+        process_ref_state
+            .tracking_armed
+            .store(true, Ordering::Release);
 
         let mut effect = DROPEFFECT_COPY;
         let pt = POINTL { x: 0, y: 0 };
@@ -748,14 +1356,48 @@ fn launch_photo_printing_wizard_com(image_path: &Path) -> Result<(), String> {
         drop_target
             .Drop(&data_obj, MODIFIERKEYS_FLAGS(0), pt, &mut effect)
             .map_err(|e| format!("PhotoPrintingWizard::Drop failed: {e}"))?;
+
+        // `photowiz.dll::Drop` 会同步通过 `SHCreateThread(CTF_COINIT_STA | CTF_PROCESS_REF)` 持有
+        // `process_ref_unk` 引用后立即返回；若尚未观测到外部附着，先在保持注册态下短暂泵送 STA 消息。
+        if !process_ref_state.external_addref_seen.load(Ordering::Acquire) {
+            pump_sta_attach_grace_window(
+                &process_ref_state,
+                Duration::from_millis(ASYNC_WIZARD_ATTACH_GRACE_MS),
+            );
+        }
+
+        // 撤销全局注册并释放本地引用：
+        // - 若向导线程仍存活，此时 `ShellProcessRefObject` 仅由向导线程持有，泵送 STA 消息直至向导关闭归零唤醒；
+        // - 若向导已同步完成或已关闭，此处归零立刻置位 `completed`，循环立即安全退场。
+        explorer_guard.clear();
+        drop(process_ref_unk);
+
+        pump_sta_messages_until_completed(&process_ref_state);
+
+        // 显式在向导完全退出且排空全部 RPC 消息后再销毁 `data_obj` 与 `drop_target`
+        drop(data_obj);
+        drop(drop_target);
         Ok(())
     }
 }
 
-/// 主通道 1B：通过 `ShellExecuteExW(lpVerb = "print")` 尝试触发系统关联的打印命令（静默错误不弹窗）
+/// 主通道 1B：通过 `ShellExecuteExW(lpVerb = "print")` 尝试触发系统关联的打印命令（先防自身回环，静默错误不弹窗）
 fn launch_shell_execute_print(image_path: &Path) -> Result<(), String> {
+    if let (Some(target_exe), Ok(current_exe)) = (
+        query_shell_print_executable(image_path),
+        std::env::current_exe(),
+    ) {
+        if is_shell_print_target_self(&target_exe, &current_exe) {
+            return Err(format!(
+                "blocked self-loop shell print verb pointing to {}",
+                target_exe.display()
+            ));
+        }
+    }
+
+    let norm_path = normalize_path_for_shell(image_path);
     let verb = to_wide_str("print");
-    let file = to_wide_os(image_path.as_os_str());
+    let file = to_wide_os(norm_path.as_os_str());
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_FLAG_NO_UI,
@@ -929,17 +1571,14 @@ mod tests {
 
     #[test]
     fn materialization_detects_transforms_animations_and_modern_formats() {
-        // 1. 传统静态无变换格式直接直通照片打印向导，无需物化临时 PNG
+        // 1. `photowiz.dll` 稳妥直通的静态无变换传统光栅格式直接直通，无需物化临时 PNG
         for direct in [
             "photo.jpg",
             "PHOTO.JPEG",
-            "pic.jpe",
-            "shot.jfif",
             "diagram.png",
             "bitmap.bmp",
             "scan.tif",
             "scan.TIFF",
-            "static.gif",
         ] {
             assert!(
                 !needs_temp_png_materialization(
@@ -949,7 +1588,7 @@ mod tests {
                     false,
                     false
                 ),
-                "静态无变换传统格式 {direct} 应直接直通打印向导"
+                "静态无变换传统光栅格式 {direct} 应允许直通打印向导"
             );
         }
 
@@ -1006,8 +1645,11 @@ mod tests {
             true
         ));
 
-        // 4. 现代格式、矢量格式、RAW、无扩展名等必须物化临时 PNG
+        // 4. 现代格式、矢量格式、`photowiz.dll` 过滤/非常规后缀（gif/jfif/jpe）、RAW、无扩展名等必须物化临时 PNG
         for modern in [
+            "static.gif",
+            "pic.jpe",
+            "shot.jfif",
             "pic.webp",
             "pic.AVIF",
             "logo.svg",
@@ -1036,7 +1678,7 @@ mod tests {
                     false,
                     false
                 ),
-                "现代/非传统格式 {modern} 必须先物化为临时 PNG"
+                "现代/非稳妥直通格式 {modern} 必须先物化为临时 PNG"
             );
         }
     }
@@ -1211,17 +1853,250 @@ mod tests {
     #[test]
     fn strip_verbatim_prefix_handles_drive_and_unc_paths() {
         assert_eq!(
-            strip_verbatim_prefix_for_shell(Path::new(r"\\?\C:\Photos\cat.jpg")),
+            normalize_path_for_shell(Path::new(r"\\?\C:\Photos\cat.jpg")),
             PathBuf::from(r"C:\Photos\cat.jpg")
         );
         assert_eq!(
-            strip_verbatim_prefix_for_shell(Path::new(r"\\?\UNC\nas\share\dog.png")),
+            normalize_path_for_shell(Path::new(r"\\?\UNC\nas\share\dog.png")),
             PathBuf::from(r"\\nas\share\dog.png")
         );
         assert_eq!(
-            strip_verbatim_prefix_for_shell(Path::new(r"D:\Images\a.webp")),
+            normalize_path_for_shell(Path::new(r"D:\Images\a.webp")),
             PathBuf::from(r"D:\Images\a.webp")
         );
+        // 正斜杠与冗余斜杠规整
+        assert_eq!(
+            normalize_path_for_shell(Path::new("C:/Photos//sub/cat.jpg")),
+            PathBuf::from(r"C:\Photos\sub\cat.jpg")
+        );
+        assert_eq!(
+            normalize_path_for_shell(Path::new(r"\\?\C:/Photos/cat.jpg")),
+            PathBuf::from(r"C:\Photos\cat.jpg")
+        );
+        // 超长 verbatim 路径（>= 256 字符）保留 `\\?\` 并会被安全审查触发短路径物化
+        let long_ver = format!(r"\\?\C:\{}\photo.jpg", "a".repeat(260));
+        let norm_long = normalize_path_for_shell(Path::new(&long_ver));
+        assert!(norm_long.to_string_lossy().starts_with(r"\\?\"));
+        assert!(path_needs_temp_png_for_wizard(&norm_long));
+    }
+
+    #[test]
+    fn wizard_path_safety_rejects_long_paths_unc_and_special_chars() {
+        // 正常本地短路径（含中文与空格）安全直通
+        assert!(!path_needs_temp_png_for_wizard(Path::new(
+            r"C:\Users\Alice\Pictures\家庭 合照 2026.jpg"
+        )));
+        assert!(!path_needs_temp_png_for_wizard(Path::new(
+            r"D:\work\diagram_01.png"
+        )));
+
+        // 超长路径（>= 240 UTF-16 码元，逼近 photowiz.dll WCHAR[260] 上限）必须物化
+        let long_path = format!(r"C:\{}\pic.jpg", "dir_".repeat(65));
+        assert!(path_needs_temp_png_for_wizard(Path::new(&long_path)));
+
+        // UNC 网络路径、verbatim/device 前缀与相对路径必须物化
+        assert!(path_needs_temp_png_for_wizard(Path::new(
+            r"\\nas\share\photo.jpg"
+        )));
+        assert!(path_needs_temp_png_for_wizard(Path::new(
+            r"\\?\C:\Photos\a.jpg"
+        )));
+        assert!(path_needs_temp_png_for_wizard(Path::new(
+            r"\\.\C:\Photos\a.jpg"
+        )));
+        assert!(path_needs_temp_png_for_wizard(Path::new(
+            r"relative\photo.jpg"
+        )));
+
+        // 含 `#`、`%`、`?`、`;`、`,` 或正斜杠 `/` 的路径必须物化
+        for risky in [
+            r"C:\Photos\trip #1\a.jpg",
+            r"C:\Photos\100%pure\a.jpg",
+            r"C:\Photos\a,b\c.png",
+            r"C:\Photos\a;b\c.png",
+            "C:/Photos/a.jpg",
+        ] {
+            assert!(
+                path_needs_temp_png_for_wizard(Path::new(risky)),
+                "含敏感字符的路径 {risky} 必须触发安全短路径 PNG 物化"
+            );
+        }
+    }
+
+    #[test]
+    fn magic_detection_catches_disguised_extensions_like_webp_named_jpg() {
+        let jpeg_hdr = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        let png_hdr = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00];
+        let bmp_hdr = [b'B', b'M', 0x36, 0x00];
+        let tiff_le_hdr = [b'I', b'I', b'*', 0x00, 0x08, 0x00];
+        let tiff_be_hdr = [b'M', b'M', 0x00, b'*', 0x00, 0x08];
+        let gif_hdr = b"GIF89a\x01\x00";
+        let webp_hdr = b"RIFF\x24\x00\x00\x00WEBPVP8 ";
+        let avif_hdr = b"\x00\x00\x00\x1Cftypavif";
+
+        assert_eq!(detect_image_magic(&jpeg_hdr), DetectedImageMagic::Jpeg);
+        assert_eq!(detect_image_magic(&png_hdr), DetectedImageMagic::Png);
+        assert_eq!(detect_image_magic(&bmp_hdr), DetectedImageMagic::Bmp);
+        assert_eq!(detect_image_magic(&tiff_le_hdr), DetectedImageMagic::Tiff);
+        assert_eq!(detect_image_magic(&tiff_be_hdr), DetectedImageMagic::Tiff);
+        assert_eq!(detect_image_magic(gif_hdr), DetectedImageMagic::Gif);
+        assert_eq!(detect_image_magic(webp_hdr), DetectedImageMagic::WebP);
+        assert_eq!(detect_image_magic(avif_hdr), DetectedImageMagic::IsoBmff);
+        assert_eq!(detect_image_magic(b"not_an_image"), DetectedImageMagic::Unknown);
+
+        // 真后缀匹配放行，伪装后缀（如 `.jpg` 实为 WebP / AVIF / PNG）坚决拦截
+        assert!(magic_matches_wizard_direct_extension("jpg", DetectedImageMagic::Jpeg));
+        assert!(magic_matches_wizard_direct_extension("JPEG", DetectedImageMagic::Jpeg));
+        assert!(magic_matches_wizard_direct_extension("png", DetectedImageMagic::Png));
+        assert!(magic_matches_wizard_direct_extension("bmp", DetectedImageMagic::Bmp));
+        assert!(magic_matches_wizard_direct_extension("tiff", DetectedImageMagic::Tiff));
+
+        assert!(!magic_matches_wizard_direct_extension("jpg", DetectedImageMagic::WebP));
+        assert!(!magic_matches_wizard_direct_extension("jpg", DetectedImageMagic::IsoBmff));
+        assert!(!magic_matches_wizard_direct_extension("jpg", DetectedImageMagic::Png));
+        assert!(!magic_matches_wizard_direct_extension("png", DetectedImageMagic::WebP));
+        assert!(!magic_matches_wizard_direct_extension("png", DetectedImageMagic::Jpeg));
+        assert!(!magic_matches_wizard_direct_extension("gif", DetectedImageMagic::Gif));
+
+        // 端到端落盘测试：伪装为 `.jpg` 的 WebP 文件触发 MagicMismatch，真实合法 PNG 返回 None
+        let dir = std::env::temp_dir().join(format!(
+            "t3k_print_magic_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create magic test dir");
+
+        let fake_jpg = dir.join("disguised.jpg");
+        std::fs::write(&fake_jpg, webp_hdr).expect("write disguised jpg");
+        let fake_norm = normalize_path_for_shell(&normalize_full_path(&fake_jpg));
+        if !path_needs_temp_png_for_wizard(&fake_norm) {
+            assert_eq!(
+                assess_materialization_for_file(
+                    &fake_jpg,
+                    &fake_norm,
+                    RotationQuarter::Deg0,
+                    false,
+                    false,
+                    false
+                ),
+                MaterializationReason::MagicMismatch
+            );
+        }
+
+        let real_png = dir.join("valid.png");
+        let frame = make_2x2_marker_frame();
+        save_premul_bgra_as_png(&frame, &real_png).expect("write valid png");
+        let real_norm = normalize_path_for_shell(&normalize_full_path(&real_png));
+        if !path_needs_temp_png_for_wizard(&real_norm) {
+            assert_eq!(
+                assess_materialization_for_file(
+                    &real_png,
+                    &real_norm,
+                    RotationQuarter::Deg0,
+                    false,
+                    false,
+                    false
+                ),
+                MaterializationReason::None
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_print_self_loop_guard_blocks_self_invocation() {
+        let cur = Path::new(r"C:\Program Files\Tools3000\Tools3000_Picasa_Viewer.exe");
+        assert!(is_shell_print_target_self(
+            Path::new(r"c:/program files/tools3000/tools3000_picasa_viewer.exe"),
+            cur
+        ));
+        assert!(is_shell_print_target_self(
+            Path::new(r"\\?\C:\Program Files\Tools3000\Tools3000_Picasa_Viewer.exe"),
+            cur
+        ));
+        assert!(is_shell_print_target_self(
+            Path::new(r"D:\Other\Tools3000_Picasa_Viewer.exe"),
+            cur
+        ));
+        assert!(!is_shell_print_target_self(
+            Path::new(r"C:\Windows\System32\rundll32.exe"),
+            cur
+        ));
+        assert!(!is_shell_print_target_self(
+            Path::new(r"C:\Windows\System32\mspaint.exe"),
+            cur
+        ));
+    }
+
+    #[test]
+    fn shell_process_ref_tracks_async_com_lifetime_and_pumps_sta_messages() {
+        use windows::Win32::UI::Shell::SHGetInstanceExplorer;
+
+        let _ole = OleStaGuard::init();
+        let (unk, state) = create_shell_process_ref();
+        let mut guard = unsafe { InstanceExplorerGuard::register(&unk) };
+        state.tracking_armed.store(true, Ordering::Release);
+
+        // 模拟 `photowiz.dll` 内 `SHCreateThread(CTF_PROCESS_REF)` 同步调用 `SHGetInstanceExplorer` 拿取进程引用
+        let held_by_wizard =
+            unsafe { SHGetInstanceExplorer() }.expect("SHGetInstanceExplorer 应拿到已注册的进程引用");
+        assert!(
+            state.external_addref_seen.load(Ordering::Acquire),
+            "外部取得引用后必须观测到 external_addref_seen"
+        );
+
+        // 撤销全局注册并释放本地持有引用：此时对象仍由模拟向导线程存活持有，`completed` 必须为 false
+        guard.clear();
+        drop(unk);
+        assert!(
+            !state.completed.load(Ordering::Acquire),
+            "向导线程尚未释放引用前绝不能提前完成"
+        );
+
+        // 将 COM 指针转为裸地址交给后台线程 45ms 后释放，验证主 STA 消息泵精准阻塞等待并被 Event 瞬间唤醒
+        let raw_held = held_by_wizard.into_raw() as usize;
+        let t0 = Instant::now();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(45));
+            unsafe {
+                let reclaimed = IUnknown::from_raw(raw_held as *mut c_void);
+                drop(reclaimed);
+            }
+        });
+
+        pump_sta_messages_until_completed(&state);
+        let elapsed = t0.elapsed();
+        worker.join().expect("join mock wizard thread");
+
+        assert!(state.completed.load(Ordering::Acquire));
+        assert!(
+            elapsed >= Duration::from_millis(30) && elapsed < Duration::from_secs(3),
+            "STA 消息泵应精确等待向导释放而非提前退出或超时: elapsed={elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn create_shell_data_object_succeeds_for_real_temp_png() {
+        let _ole = OleStaGuard::init();
+        let dir = std::env::temp_dir().join(format!(
+            "t3k_print_dataobj_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dataobj test dir");
+
+        let frame = make_2x2_marker_frame();
+        let png_path = materialize_temp_print_png_in_dir(&frame, &dir).expect("materialize png");
+        let data_obj = unsafe { create_shell_data_object_for_file(&png_path) };
+        assert!(
+            data_obj.is_ok(),
+            "标准本地 PNG 必须能成功构造 Shell IDataObject: {:?}",
+            data_obj.err()
+        );
+        drop(data_obj);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

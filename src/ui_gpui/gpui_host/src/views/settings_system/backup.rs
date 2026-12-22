@@ -1674,13 +1674,59 @@ impl SettingsAppView {
             .child(self.render_sync_compat_and_secrets_row(pal, cx))
     }
 
+    /// 统一处理拖入本地 `.t3kpack` / `.enc.t3kpack` / `.t3kbak` 备份包（原生 OLE on_drop 与管理员 UIPI 穿透桥共享 SSOT）
+    pub(in crate::views::settings_view) fn handle_backup_dropped_package_path(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_ipc_connected() {
+            self.toast_text = Some((i18n::tr_zh_str("独立预览模式无法解析本地备份包"), true));
+            cx.notify();
+            return;
+        }
+        let path_str = path.to_string_lossy().to_string();
+        if path_str.trim().is_empty() {
+            return;
+        }
+        if let Some(inp) = self.try_lazy_input(LazyInputSlot::BackupRestorePass).cloned() {
+            inp.update(cx, |st, cx| st.set_value("", window, cx));
+        }
+        self.ui_flags.insert("gen_simple_open_backup".into(), true);
+        self.backup_local_busy = true;
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| i18n::tr_zh_str("备份包"));
+        self.toast_text = Some((
+            i18n::tr_zh_fmt_str("正在核验本地备份包：{{name}}...", &[("name", fname.as_str())]),
+            false,
+        ));
+        let q = self.pending_action_results.clone();
+        let dirty = self.async_dirty.clone();
+        call_rpc(
+            "settings",
+            "backup.inspectLocalFile",
+            json!({ "path": path_str }),
+            move |v| {
+                if let Ok(mut g) = q.lock() {
+                    g.push(("_backup_inspect_local".to_string(), v));
+                }
+                dirty.store(true, Ordering::Release);
+            },
+        );
+        cx.notify();
+    }
+
     /// 区块 B：本地单文件 .t3kpack 导入导出快捷条 + 就地核验与选择性还原内联卡片
     fn render_local_pack_section(
         &self,
         pal: GpuiPalette,
         has_enc_pass: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let any_scope = self.has_any_backup_scope_selected();
         let preview_card = self
             .backup_local_inspect_path
@@ -1688,6 +1734,7 @@ impl SettingsAppView {
             .map(|p| self.render_local_inspect_card(p, pal, has_enc_pass, cx));
 
         v_flex()
+            .id("bak-local-pack-dropzone")
             .w_full()
             .p(px(12.0))
             .rounded(px(R_CARD))
@@ -1695,6 +1742,14 @@ impl SettingsAppView {
             .border_1()
             .border_color(pal.border_hairline)
             .gap(px(10.0))
+            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                if let Some(pkg) = paths.paths().iter().find(|p| {
+                    let lower = p.to_string_lossy().to_ascii_lowercase();
+                    lower.ends_with(".t3kpack") || lower.ends_with(".t3kbak")
+                }) {
+                    this.handle_backup_dropped_package_path(pkg, window, cx);
+                }
+            }))
             .child(
                 h_dir()
                     .w_full()

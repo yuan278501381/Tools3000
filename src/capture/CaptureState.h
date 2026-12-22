@@ -8,6 +8,8 @@
 #include "capture/BeautyShell.h"
 #include "capture/CaptureToolbarCustomizer.h"
 #include "capture/ScreenRecorder.h"
+#include "capture/WindowElementDetector.h"
+#include "capture/CaptureFirstRunGuide.h"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -751,7 +753,11 @@ public:
     std::vector<RECT> detectedWindowHierarchy;
     std::vector<std::wstring> detectedWindowHierarchyDescriptions;
     std::vector<float> detectedWindowHierarchyRadii;
+    std::vector<DetectedElementCandidate> detectedWindowCandidates;
     int detectedWindowHierarchyIndex = 0;
+    bool detectedWindowHierarchyUserLocked = false;
+    POINT detectedWindowHierarchyLockAnchorScreenPt{INT_MIN, INT_MIN};
+    CaptureFirstRunGuideState firstRunGuide{};
     POINT lastMousePos{};
 
     // 智能选区物理阻尼弹簧微动效 (Spring Damping Lerp) 与微晶提示

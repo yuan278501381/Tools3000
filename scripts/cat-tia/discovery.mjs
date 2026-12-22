@@ -486,6 +486,7 @@ export function discoverStaticGateUnits(projectRoot) {
     'check-dpi-scale-ssot.mjs': () => [...cppSourceFiles],
     'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-resilience.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
   };
 
   const gateScripts = fs.readdirSync(gatesDir)

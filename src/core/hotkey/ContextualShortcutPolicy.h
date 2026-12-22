@@ -164,6 +164,29 @@ inline constexpr bool shouldSuspendHotkeyDuringCaptureModal(std::string_view sco
     return scope != "recording";
 }
 
+/// 判定热键名称是否为剪贴板历史呼出命令（兼容正式注册名 "Toggle Clipboard" 与别名 "Clipboard History"）
+inline constexpr bool isClipboardHistoryHotkeyName(std::string_view hotkeyName) noexcept {
+    return hotkeyName == "Toggle Clipboard" || hotkeyName == "Clipboard History";
+}
+
+/// 截图/贴图覆盖层活跃期间的精细热键放行裁决：
+///   - 常规框选/标注非输入态：沿用基础作用域策略（仅保留 recording 作用域）；
+///   - 文字标注框活跃输入子模态 (captureTextEditingActive = true)：
+///     额外精确放行剪贴板历史快捷键，让用户可在贴图/截图文字框内无缝唤出历史记录并原地插入；
+///     其余非录屏全局热键依然保持挂起防误触。
+inline constexpr bool shouldSuspendHotkeyDuringCaptureModal(
+    std::string_view scope,
+    std::string_view hotkeyName,
+    bool captureTextEditingActive) noexcept {
+    if (!shouldSuspendHotkeyDuringCaptureModal(scope)) {
+        return false;
+    }
+    if (captureTextEditingActive && isClipboardHistoryHotkeyName(hotkeyName)) {
+        return false;
+    }
+    return true;
+}
+
 /// 剪贴板悬浮窗上下文贴图 (Pin Paste) 裁决：
 ///   - 未置顶且可见（常规呼出浏览态）或置顶且本身处于前台获焦时，按 Pin Paste 直接贴出当前高亮历史图片；
 ///   - 若剪贴板已图钉置顶在桌面角落、而用户已切去其他软件办公，放行 Pin Paste 给常规桌面/历史贴图，绝不误贴旧图或关掉置顶面板。

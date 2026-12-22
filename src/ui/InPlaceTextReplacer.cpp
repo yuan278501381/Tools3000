@@ -702,7 +702,8 @@ void InPlaceTextReplacer::triggerSilentTranslateReplace(POINT cursorPt, HWND pre
         },
         cursorPt,
         preferredHwnd,
-        /*fallbackPopupOnReadOnly=*/true);
+        /*fallbackPopupOnReadOnly=*/true,
+        /*isPureTranslate=*/true);
 }
 
 void InPlaceTextReplacer::triggerSilentChineseConvertReplace(POINT cursorPt, HWND preferredHwnd) {
@@ -982,9 +983,8 @@ void InPlaceTextReplacer::triggerTripleSpaceLineTranslate(POINT cursorPt, HWND p
                 return;
             }
             if (!res.success || res.output.empty()) {
-                const std::wstring msg = tools3000::core::UiI18n::trW(
-                    L"静默翻译失败，请检查翻译设置或网络状态",
-                    L"Silent translation failed. Check translation settings or network.");
+                const std::wstring msg = formatTransformFailureToastW(
+                    res, /*isPureTranslate=*/true, tools3000::core::isUiLanguageChinese());
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
                 return;
             }
@@ -1031,15 +1031,162 @@ void InPlaceTextReplacer::triggerTripleSpaceLineTranslate(POINT cursorPt, HWND p
     }).detach();
 }
 
+std::wstring InPlaceTextReplacer::formatTransformFailureToastW(
+    const tools3000::core::TextTransformResult& res,
+    bool isPureTranslate,
+    bool isChineseUi) {
+    auto compactUtf8 = [](std::string_view raw, size_t maxBytes) -> std::string {
+        const std::string clean = tools3000::core::WinUtils::sanitizeUtf8(raw);
+        std::string flat;
+        flat.reserve(clean.size());
+        bool prevSp = false;
+        for (unsigned char ch : clean) {
+            if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ') {
+                if (!flat.empty() && !prevSp) {
+                    flat.push_back(' ');
+                    prevSp = true;
+                }
+            } else if (ch >= 0x20u && ch != 0x7Fu) {
+                flat.push_back(static_cast<char>(ch));
+                prevSp = false;
+            }
+        }
+        while (!flat.empty() && flat.back() == ' ') flat.pop_back();
+        if (flat.size() <= maxBytes) return flat;
+        return tools3000::core::WinUtils::truncateUtf8Head(flat, maxBytes) + "...";
+    };
+
+    const std::string err = compactUtf8(res.error, 180);
+    const std::string stderrBrief = compactUtf8(res.stderrOutput, 160);
+    const std::string failedStep = compactUtf8(res.failedStep, 48);
+
+    if (err.empty() && stderrBrief.empty() && res.exitCode == 0) {
+        if (isPureTranslate) {
+            return tools3000::core::UiI18n::trW(
+                L"静默翻译失败，请检查翻译设置或网络状态",
+                L"Silent translation failed. Check translation settings or network.");
+        }
+        return tools3000::core::UiI18n::trW(
+            L"动作流执行未产生有效输出",
+            L"Action workflow produced no output");
+    }
+
+    auto toWide = [](const std::string& s) {
+        return tools3000::core::WinUtils::utf8ToWstring(s);
+    };
+
+    // 1. 外部脚本精准错误分类与 stderr/退出码摘要
+    const bool isExternalScriptErr =
+        failedStep == "external_script" ||
+        err.rfind("external_script_", 0) == 0 ||
+        err.rfind("interpreter_not_found:", 0) == 0 ||
+        err == "invalid_interpreter_path" ||
+        err == "script_file_not_found" ||
+        err == "pipe_create_failed" ||
+        err == "temp_script_write_failed" ||
+        err.rfind("create_process_failed:", 0) == 0;
+    if (isExternalScriptErr) {
+        if (err == "external_script_empty") {
+            return isChineseUi
+                ? L"外部脚本执行失败: 未配置脚本路径或内联代码"
+                : L"External script failed: script path or inline code is empty";
+        }
+        if (err == "external_script_timeout") {
+            return isChineseUi
+                ? L"外部脚本执行超时，已强制终止子进程树"
+                : L"External script timed out and process tree was terminated";
+        }
+        if (err == "script_file_not_found") {
+            return isChineseUi
+                ? L"外部脚本执行失败: 找不到指定的脚本文件"
+                : L"External script failed: script file not found";
+        }
+        if (err == "invalid_interpreter_path") {
+            return isChineseUi
+                ? L"外部脚本执行失败: 自定义解释器路径无效或包含非法字符"
+                : L"External script failed: custom interpreter path is invalid or unsafe";
+        }
+        if (err.rfind("interpreter_not_found:", 0) == 0) {
+            const std::string interp = err.substr(std::strlen("interpreter_not_found:"));
+            return (isChineseUi ? L"外部脚本执行失败: 未找到解释器 " : L"External script failed: interpreter not found: ") +
+                   toWide(interp.empty() ? "auto" : interp);
+        }
+        std::string detail = stderrBrief;
+        if (detail.empty()) {
+            constexpr std::string_view kPrefix = "external_script_failed:";
+            if (err.rfind(kPrefix, 0) == 0) {
+                detail = compactUtf8(std::string_view(err).substr(kPrefix.size()), 160);
+            } else {
+                detail = err;
+            }
+        }
+        if (res.exitCode != 0) {
+            const std::string codeTag = "exit " + std::to_string(res.exitCode);
+            if (detail.empty()) {
+                detail = codeTag;
+            } else if (detail.find(std::to_string(res.exitCode)) == std::string::npos) {
+                detail += " (" + codeTag + ")";
+            }
+        }
+        return (isChineseUi ? L"外部脚本执行失败: " : L"External script failed: ") + toWide(detail);
+    }
+
+    // 2. Lua 脚本精准报错
+    const bool isLuaErr =
+        failedStep == "lua_inline" ||
+        failedStep.rfind("lua:", 0) == 0 ||
+        err.rfind("lua_", 0) == 0;
+    if (isLuaErr) {
+        if (err == "lua_script_empty") {
+            return isChineseUi
+                ? L"Lua 脚本执行失败: 未填写脚本代码"
+                : L"Lua script failed: script code is empty";
+        }
+        if (err == "lua_inline_timeout") {
+            return isChineseUi
+                ? L"Lua 脚本执行超时（已触发 5 秒沙箱中断）"
+                : L"Lua script timed out (5s sandbox limit reached)";
+        }
+        return (isChineseUi ? L"Lua 脚本执行失败: " : L"Lua script failed: ") + toWide(err);
+    }
+
+    // 3. 翻译步骤错误（仅纯翻译且无详细错误码时回退通用提示）
+    if (failedStep == "translate" || isPureTranslate) {
+        if (err == "missing_api_key") {
+            return isChineseUi
+                ? L"翻译失败: 请先在翻译设置中配置 API Key"
+                : L"Translation failed: configure an API key in Translation Settings";
+        }
+        if (err == "translate_failed" && stderrBrief.empty()) {
+            return tools3000::core::UiI18n::trW(
+                L"静默翻译失败，请检查翻译设置或网络状态",
+                L"Silent translation failed. Check translation settings or network.");
+        }
+        return (isChineseUi ? L"翻译失败: " : L"Translation failed: ") + toWide(err.empty() ? stderrBrief : err);
+    }
+
+    // 4. 其余动作流步骤精准透传错误与失败步骤名
+    std::string detail = !err.empty() ? err : stderrBrief;
+    if (res.exitCode != 0 && detail.find(std::to_string(res.exitCode)) == std::string::npos) {
+        detail += (detail.empty() ? "" : " ") + std::string("(exit ") + std::to_string(res.exitCode) + ")";
+    }
+    if (!failedStep.empty()) {
+        return (isChineseUi ? L"动作流执行失败 [" : L"Workflow failed [") +
+               toWide(failedStep) + L"]: " + toWide(detail);
+    }
+    return (isChineseUi ? L"动作流执行失败: " : L"Workflow failed: ") + toWide(detail);
+}
+
 void InPlaceTextReplacer::runTransformAndReplaceAsync(
     TransformFn transformFn,
     POINT cursorPt,
     HWND preferredHwnd,
-    bool fallbackPopupOnReadOnly) {
+    bool fallbackPopupOnReadOnly,
+    bool isPureTranslate) {
     if (!transformFn) return;
     const uint64_t reqId = m_requestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
 
-    std::thread([this, reqId, fn = std::move(transformFn), cursorPt, preferredHwnd, fallbackPopupOnReadOnly]() {
+    std::thread([this, reqId, fn = std::move(transformFn), cursorPt, preferredHwnd, fallbackPopupOnReadOnly, isPureTranslate]() {
         try {
             // 护栏 2 + 3：记录焦点指纹并探测是否只读
             FocusFingerprint beforeFp = captureFocusFingerprint(preferredHwnd);
@@ -1076,9 +1223,8 @@ void InPlaceTextReplacer::runTransformAndReplaceAsync(
                 return;
             }
             if (!res.success || res.output.empty()) {
-                const std::wstring msg = tools3000::core::UiI18n::trW(
-                    L"静默翻译失败，请检查翻译设置或网络状态",
-                    L"Silent translation failed. Check translation settings or network.");
+                const std::wstring msg = formatTransformFailureToastW(
+                    res, isPureTranslate, tools3000::core::isUiLanguageChinese());
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
                 return;
             }

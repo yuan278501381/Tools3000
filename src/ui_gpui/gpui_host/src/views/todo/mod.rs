@@ -12,6 +12,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub mod ai_panel;
+mod attachments;
 pub mod detail_pane;
 pub mod layout_state;
 pub mod ledger_view;
@@ -794,6 +795,51 @@ impl TodoAppView {
         })
         .detach();
 
+        // 管理员提权 UIPI 穿透文件拖放桥（WM_DROPFILES）：
+        // - 非管理员态：install_elevated_uipi_drop_bridge 立即返回 false，100% 保留 GPUI 原生 OLE `.on_drop::<ExternalPaths>` 零干扰；
+        // - 管理员提权态：从普通权限 Arke / Explorer 拖入的文件穿透 UIPI 投递至主线程并复用同一套 `handle_external_dropped_paths` 逻辑。
+        {
+            let (drop_tx, drop_rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
+            let drop_rx = Arc::new(Mutex::new(drop_rx));
+            let tx_bridge = drop_tx.clone();
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let installed = crate::window_shell::install_elevated_uipi_drop_bridge(
+                    TODO_WINDOW_TITLE,
+                    move |paths| {
+                        let _ = tx_bridge.send(paths);
+                    },
+                );
+                if !installed {
+                    return;
+                }
+                loop {
+                    let rx_clone = drop_rx.clone();
+                    let next = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rx_clone.lock().ok().and_then(|g| g.recv().ok())
+                        })
+                        .await;
+                    let Some(paths) = next else {
+                        break;
+                    };
+                    let ok = weak
+                        .update(cx, |this, cx| {
+                            this.handle_external_dropped_paths(&paths, cx);
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let _ = drop_tx;
+        }
+
         // 独立无宿主调试模式下，每 15 秒轻检一次到点提醒用于状态栏实时反馈
         if !is_ipc_connected() {
             cx.spawn(async move |this, cx| loop {
@@ -1464,118 +1510,6 @@ impl TodoAppView {
         }
         cx.notify();
         true
-    }
-
-    pub(super) fn attach_dropped_paths(
-        &mut self,
-        task_id: &str,
-        paths: &[PathBuf],
-        cx: &mut Context<Self>,
-    ) {
-        let mut added = 0usize;
-        for p in paths {
-            if p.is_file()
-                && self
-                    .store
-                    .add_local_file_attachment(task_id, p.as_path(), false)
-                    .is_ok()
-            {
-                added += 1;
-            }
-        }
-        if added > 0 {
-            let cnt = added.to_string();
-            self.status_notice = Some(i18n::tr_zh_fmt_str(
-                "已拖拽挂载 {{count}} 个文件引用",
-                &[("count", &cnt)],
-            ));
-            cx.notify();
-        }
-    }
-
-    pub(super) fn trigger_browse_attachment_files(
-        &mut self,
-        task_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if !is_ipc_connected() {
-            self.status_notice = Some(i18n::tr_zh_str(
-                "独立离线模式无法唤起系统文件选择器，可直接拖拽文件进任务详情",
-            ));
-            cx.notify();
-            return;
-        }
-        let tid = task_id.to_string();
-        let queue = self.async_outcomes.clone();
-        call_rpc("todo", "todo.browseAttachmentFiles", json!({}), move |val| {
-            let paths: Vec<String> = val
-                .get("paths")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !paths.is_empty() {
-                Self::push_async_outcome(&queue, AsyncTodoOutcome::AttachmentsPicked(tid, paths));
-            }
-        });
-        self.spawn_async_outcome_poller(cx, 6000);
-    }
-
-    pub(super) fn trigger_paste_clipboard_attachment(
-        &mut self,
-        task_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if !is_ipc_connected() {
-            self.status_notice = Some(i18n::tr_zh_str("独立离线模式下暂不支持粘贴剪贴板位图"));
-            cx.notify();
-            return;
-        }
-        let tid = task_id.to_string();
-        let queue = self.async_outcomes.clone();
-        call_rpc(
-            "todo",
-            "todo.saveClipboardAttachment",
-            json!({}),
-            move |val| {
-                let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
-                if ok {
-                    let kind = val
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("files")
-                        .to_string();
-                    let paths: Vec<String> = val
-                        .get("paths")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(String::from)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    Self::push_async_outcome(
-                        &queue,
-                        AsyncTodoOutcome::ClipboardAttachmentSaved(tid, kind, paths),
-                    );
-                } else {
-                    Self::push_async_outcome(
-                        &queue,
-                        AsyncTodoOutcome::ToastError(i18n::tr_zh_str(
-                            "剪贴板中未检测到截图或已复制的文件",
-                        )),
-                    );
-                }
-            },
-        );
-        self.spawn_async_outcome_poller(cx, 200);
     }
 
     pub(super) fn trigger_browse_theme_image(&mut self, view_id: &str, cx: &mut Context<Self>) {
@@ -4607,9 +4541,7 @@ impl Render for TodoAppView {
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(tid) = this.selected_task_id.clone() {
-                    this.attach_dropped_paths(&tid, paths.paths(), cx);
-                }
+                this.handle_external_dropped_paths(paths.paths(), cx);
             }))
             .child(
                 v_flex()

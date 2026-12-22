@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "Obraz obszaru zapisano w folderze zrzutów ekranu",
   "Region image copied to clipboard": "Obraz obszaru skopiowano do schowka",
   "Region Workflow": "Przepływ obszaru",
-  "Release: {0} · {1}x{2} · Esc to cancel": "Puść: {0} · {1}×{2} · Esc, aby anulować"
+  "Release: {0} · {1}x{2} · Esc to cancel": "Puść: {0} · {1}×{2} · Esc, aby anulować",
+  "Element Snap": "Przyciąganie",
+  "After Select": "Po zaznaczeniu",
+  "Standard": "Standard",
+  "Direct OCR": "Szybki OCR",
+  "Direct Translate": "Szybkie tłumaczenie",
+  "Got it": "Rozumiem"
 }

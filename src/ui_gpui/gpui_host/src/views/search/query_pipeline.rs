@@ -1528,6 +1528,29 @@ impl SearchAppView {
                     ok,
                     not_found,
                 } => self.finish_open_hit(name, reveal, ok, not_found),
+                AsyncUiUpdate::MicroGuidesLoaded(store) => {
+                    self.micro_guides = store;
+                    if !self.search_home_guide_counted {
+                        self.search_home_guide_counted = true;
+                        let show = self
+                            .micro_guides
+                            .should_show(crate::views::micro_guide::TIP_SEARCH_HOME_MODE);
+                        self.search_home_guide_visible = show;
+                        if show {
+                            let changed = self.micro_guides.record_use(
+                                crate::views::micro_guide::TIP_SEARCH_HOME_MODE,
+                                crate::views::micro_guide::DEFAULT_MICRO_GUIDE_GRADUATE_USES,
+                            );
+                            if changed {
+                                crate::views::micro_guide::persist_micro_guide_tip(
+                                    "search",
+                                    crate::views::micro_guide::TIP_SEARCH_HOME_MODE,
+                                    &self.micro_guides,
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1553,6 +1576,23 @@ impl SearchAppView {
     }
 
     // ── 远程配置、统计、历史、驱动器、Live Watch 拉取 ────────────────────────
+
+    pub(super) fn fetch_micro_guides(&mut self, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            if !self.search_home_guide_counted {
+                self.search_home_guide_counted = true;
+                self.search_home_guide_visible = self
+                    .micro_guides
+                    .should_show(crate::views::micro_guide::TIP_SEARCH_HOME_MODE);
+            }
+            return;
+        }
+        let q = self.async_queue.clone();
+        self.ensure_async_pump(cx);
+        crate::views::micro_guide::fetch_micro_guides("search", move |store| {
+            Self::push_async(&q, AsyncUiUpdate::MicroGuidesLoaded(store));
+        });
+    }
 
     pub(super) fn fetch_remote_settings(&mut self, is_initial: bool, cx: &mut Context<Self>) {
         if !is_ipc_connected() {

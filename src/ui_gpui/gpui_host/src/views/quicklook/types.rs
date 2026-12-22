@@ -812,8 +812,8 @@ pub fn compute_quicklook_window_size_dip(
         }
     };
 
-    w = w.clamp(560.0, max_w);
-    h = h.clamp(360.0, max_h);
+    w = w.clamp(560.0_f32.min(max_w), max_w);
+    h = h.clamp(360.0_f32.min(max_h), max_h);
     (w.round(), h.round())
 }
 

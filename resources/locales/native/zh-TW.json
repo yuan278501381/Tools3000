@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "選區圖像已儲存至擷圖資料夾",
   "Region image copied to clipboard": "選區圖像已複製到剪貼簿",
   "Region Workflow": "框選動作流",
-  "Release: {0} · {1}x{2} · Esc to cancel": "放開執行：{0} · {1}×{2} · 按 Esc 取消"
+  "Release: {0} · {1}x{2} · Esc to cancel": "放開執行：{0} · {1}×{2} · 按 Esc 取消",
+  "Element Snap": "元素吸附",
+  "After Select": "框選放開後",
+  "Standard": "標準區塊",
+  "Direct OCR": "直接 OCR",
+  "Direct Translate": "直接翻譯",
+  "Got it": "知道了"
 }

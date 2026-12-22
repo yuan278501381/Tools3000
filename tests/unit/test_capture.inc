@@ -19468,6 +19468,122 @@ TEST(InPlaceTranslateEngineTest, IsTranslatableTextSupportsArabicThaiVietnameseA
         "If you get results from the above query, try the following solution:"));
 }
 
+TEST(InPlaceTranslateEngineTest, Issue428CommitListThirteenRowsStandaloneBulletsAndInlinePillErasure) {
+    using namespace tools3000::capture;
+
+    // 1. 复现 #428：13 条紧凑左对齐 GitHub Commit 日志（OCR 未带圆点），必须 100% 独立成 13 个单行段落
+    const std::vector<std::string> commitLines = {
+        "2026-12-21 — fix(gui): Fix window layout flicker on resize (#3022) (0fa443b)",
+        "2026-12-20 — feat(core): Add workflow category filter (#3018) (87cb61b)",
+        "2026-12-19 — perf(ocr): Optimize batch recognition pipeline (#3015) (a1b2c3d)",
+        "2026-12-18 — refactor(capture): Unify pin hover bar metrics (#3011) (4e5f6a7)",
+        "2026-12-17 — docs(readme): Update build toolchain instructions (#3009) (9c8d7e6)",
+        "2026-12-16 — chore(ci): Upgrade test runner cache key (#3005) (1a2b3c4)",
+        "2026-12-15 — fix(translate): Guard UTF-8 codepoint boundary (#3001) (5d6e7f8)",
+        "2026-12-14 — feat(search): Support pinyin fuzzy prefix match (#2998) (2f3e4d5)",
+        "2026-12-13 — perf(ui): Reduce idle memory working set (#2992) (7a8b9c0)",
+        "2026-12-12 — fix(hotkey): Prevent alt menu activation leak (#2989) (3c4d5e6)",
+        "2026-12-11 — feat(todo): Add recurring task reminder trigger (#2985) (6b7c8d9)",
+        "2026-12-10 — refactor(ipc): Simplify async handler lifecycle (#2980) (8e9f0a1)",
+        "2026-12-09 — fix(clipboard): Restore snapshot after paste (#2976) (0b1c2d3)",
+    };
+    {
+        std::vector<PinOcrBlock> blocks;
+        for (size_t i = 0; i < commitLines.size(); ++i) {
+            const int y = 24 + static_cast<int>(i) * 24; // 行高 18, 行距 6 (0.33x 平均行高，最容易被误合并)
+            blocks.push_back(PinOcrBlock{commitLines[i], cv::Rect(36, y, 560, 18), {}, 0, static_cast<int>(i)});
+        }
+        const auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(blocks, cv::Size(720, 420));
+        ASSERT_EQ(paras.size(), 13u);
+        for (size_t i = 0; i < paras.size(); ++i) {
+            EXPECT_TRUE(paras[i].isSingleLine) << "row " << i;
+            EXPECT_EQ(paras[i].lineRects.size(), 1u) << "row " << i;
+        }
+    }
+
+    // 2. 左侧孤立圆点块被 OCR 单独切走：即使右侧文本无日期/无特殊前缀，依然必须独立产出 13 段
+    {
+        std::vector<PinOcrBlock> blocks;
+        for (size_t i = 0; i < 13; ++i) {
+            const int y = 24 + static_cast<int>(i) * 24;
+            // 左侧孤立圆点（会被 isTranslatableText 过滤，但应被左侧对齐守卫识别）
+            blocks.push_back(PinOcrBlock{"•", cv::Rect(16, y + 2, 8, 14), {}, 0, static_cast<int>(i)});
+            blocks.push_back(PinOcrBlock{
+                "Improve desktop responsiveness for workflow panel item number " + std::to_string(i + 1),
+                cv::Rect(34, y, 420, 18), {}, 0, static_cast<int>(i)});
+        }
+        const auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(blocks, cv::Size(640, 420));
+        ASSERT_EQ(paras.size(), 13u);
+        for (size_t i = 0; i < paras.size(); ++i) {
+            EXPECT_TRUE(paras[i].isSingleLine) << "bullet row " << i;
+            EXPECT_EQ(paras[i].lineRects.size(), 1u) << "bullet row " << i;
+        }
+    }
+
+    // 3. Conventional Commits、时间戳、[Tag] 标签与 key: value 短键值相邻行绝不误合并
+    {
+        std::vector<PinOcrBlock> structured;
+        structured.push_back(PinOcrBlock{"fix(gui): Prevent modal flicker on DPI switch", cv::Rect(20, 20, 360, 18), {}, 0, 0});
+        structured.push_back(PinOcrBlock{"feat(core): Support custom interpreter executable path", cv::Rect(20, 44, 380, 18), {}, 0, 1});
+        structured.push_back(PinOcrBlock{"12:34:56 Connected to native IPC pipe server", cv::Rect(20, 68, 340, 18), {}, 0, 2});
+        structured.push_back(PinOcrBlock{"12:35:02 Loaded workflow definitions cleanly", cv::Rect(20, 92, 340, 18), {}, 0, 3});
+        structured.push_back(PinOcrBlock{"[INFO] Background index warmup finished", cv::Rect(20, 116, 320, 18), {}, 0, 4});
+        structured.push_back(PinOcrBlock{"[WARN] Fallback provider selected due to timeout", cv::Rect(20, 140, 350, 18), {}, 0, 5});
+        structured.push_back(PinOcrBlock{"Author: Alice", cv::Rect(20, 164, 180, 18), {}, 0, 6});
+        structured.push_back(PinOcrBlock{"Branch: main", cv::Rect(20, 188, 180, 18), {}, 0, 7});
+
+        const auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(structured, cv::Size(520, 260));
+        ASSERT_EQ(paras.size(), 8u);
+    }
+
+    // 4. 同行行尾蓝色超链接 hash pill 被 OCR 切出：自动吸收进主行并集，原位渲染后完整擦净零蓝底叠字残影
+    {
+        std::vector<PinOcrBlock> splitRow;
+        splitRow.push_back(PinOcrBlock{"•", cv::Rect(12, 32, 8, 14), {}, 0, 0});
+        splitRow.push_back(PinOcrBlock{"2026-12-20 — feat(core): Add quick action category", cv::Rect(28, 30, 340, 18), {}, 0, 0});
+        splitRow.push_back(PinOcrBlock{"(#3018)", cv::Rect(374, 30, 54, 18), {}, 1, 0});
+        splitRow.push_back(PinOcrBlock{"(87cb61b)", cv::Rect(434, 30, 68, 18), {}, 1, 0});
+
+        auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(splitRow, cv::Size(560, 100));
+        ASSERT_EQ(paras.size(), 1u);
+        EXPECT_EQ(paras[0].unionRect.x, 28);
+        EXPECT_GE(paras[0].unionRect.x + paras[0].unionRect.width, 502);
+        EXPECT_NE(paras[0].originalText.find("(#3018)"), std::string::npos);
+        EXPECT_NE(paras[0].originalText.find("(87cb61b)"), std::string::npos);
+
+        // 构造白底 + 左侧正文 + 右侧行尾蓝色超链接 pill (BGR: 235, 130, 35)
+        cv::Mat canvas(100, 560, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::putText(canvas, "2026-12-20 feat Add category", cv::Point(30, 44), cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(30, 30, 30), 1);
+        cv::rectangle(canvas, cv::Rect(434, 30, 68, 18), cv::Scalar(235, 130, 35), cv::FILLED);
+
+        paras[0].translatedText = "2026-12-20 — 新增快捷动作分类";
+        const std::vector<cv::Rect> rawObstacles = {
+            cv::Rect(12, 32, 8, 14),
+            cv::Rect(28, 30, 340, 18),
+            cv::Rect(374, 30, 54, 18),
+            cv::Rect(434, 30, 68, 18),
+        };
+        const auto renderRes = InPlaceTranslateEngine::renderTranslatedCanvas(canvas, paras, "zh-CN", rawObstacles);
+        ASSERT_TRUE(renderRes.success);
+        // 行尾蓝色 pill 区域 (x=440..495, y=34..44) 必须已被擦净恢复纯白背景，无蓝色残影
+        const cv::Vec3b afterPill = renderRes.translatedCanvas.at<cv::Vec3b>(39, 470);
+        EXPECT_GT(afterPill[0], 235);
+        EXPECT_GT(afterPill[1], 235);
+        EXPECT_GT(afterPill[2], 235);
+    }
+
+    // 5. 回归保护：普通连续散文多行依然正常合并，不被过度拆分
+    {
+        std::vector<PinOcrBlock> prose;
+        prose.push_back(PinOcrBlock{"This release improves rendering smoothness across", cv::Rect(24, 24, 320, 18), {}, 0, 0});
+        prose.push_back(PinOcrBlock{"mixed high DPI monitors without extra GPU usage.", cv::Rect(24, 48, 315, 18), {}, 0, 1});
+        const auto paras = InPlaceTranslateEngine::buildTranslationParagraphs(prose, cv::Size(480, 120));
+        ASSERT_EQ(paras.size(), 1u);
+        EXPECT_EQ(paras[0].lineRects.size(), 2u);
+        EXPECT_FALSE(paras[0].isSingleLine);
+    }
+}
+
 TEST(PinWindowActionPreferenceTest, ParsesAndProtectsDoubleClickAndMiddleClickActions) {
     using tools3000::capture::PinWindow;
 
@@ -30217,4 +30333,204 @@ TEST(NumberBadgeMetricsTest, Issue402GhostCursorVisibilityAndEightHandleExclusio
     EXPECT_TRUE(isPointOnSelectionEightHandles(500.0f, 400.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
     EXPECT_FALSE(isPointOnSelectionEightHandles(300.0f, 250.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
     EXPECT_FALSE(isPointOnSelectionEightHandles(200.0f, 102.0f, 100.0f, 100.0f, 500.0f, 400.0f, 9.0f));
+}
+
+// -----------------------------------------------------------------------------
+// Issue #403 / #422 / 首次截图微晶引导胶囊回归单元测试
+// -----------------------------------------------------------------------------
+#include "capture/CaptureFirstRunGuide.h"
+#include "core/config/MicroGuideState.h"
+
+TEST(WindowElementDetectorTest, Issue403StandardVsFineGranularityDefaultLayerAndWrapperDedup) {
+    using namespace tools3000::capture;
+
+    EXPECT_EQ(parseElementDetectGranularity("standard"), ElementDetectGranularity::Standard);
+    EXPECT_EQ(parseElementDetectGranularity("fine"), ElementDetectGranularity::Fine);
+    EXPECT_EQ(parseElementDetectGranularity("unknown_value"), ElementDetectGranularity::Standard);
+    EXPECT_STREQ(elementDetectGranularityToString(ElementDetectGranularity::Standard), "standard");
+    EXPECT_STREQ(elementDetectGranularityToString(ElementDetectGranularity::Fine), "fine");
+
+    // 1. 冗余套娃 div/Pane/Group 去重：面积增幅 < 15% 且四边最大差 < 10px 必须合并
+    DetectedElementCandidate cardBase{
+        RECT{200, 200, 500, 400}, L"Card", 6.0f,
+        DetectedCandidateKind::UiaElement, 66, false, uia_control_type::kGroup
+    };
+    DetectedElementCandidate wrapperDiv{
+        RECT{194, 195, 507, 406}, L"WrapperDiv", 6.0f,
+        DetectedCandidateKind::UiaElement, 60, true, uia_control_type::kPane
+    }; // 313x211 = 66043 vs 300x200 = 60000 -> ratio 1.1007 < 1.15, maxEdgeDelta = 7 < 10
+    EXPECT_TRUE(shouldMergeRedundantHierarchyLayer(cardBase, wrapperDiv));
+
+    // 2. 构建典型网页元素层级栈（保留精细小控件供滚轮下钻，但 Standard 默认跳过碎小节点）
+    std::vector<DetectedElementCandidate> stack;
+    stack.push_back({RECT{120, 120, 136, 136}, L"Icon16", 2.0f, DetectedCandidateKind::UiaElement, 72, false, uia_control_type::kImage});
+    stack.push_back({RECT{118, 118, 190, 138}, L"ShortLink", 2.0f, DetectedCandidateKind::UiaElement, 71, false, uia_control_type::kHyperlink});
+    stack.push_back({RECT{116, 116, 156, 156}, L"IconBtn40", 4.0f, DetectedCandidateKind::UiaElement, 74, false, uia_control_type::kButton});
+    stack.push_back({RECT{110, 110, 350, 140}, L"SearchInput", 6.0f, DetectedCandidateKind::UiaElement, 74, false, uia_control_type::kEdit});
+    stack.push_back({RECT{100, 100, 460, 300}, L"ResultCard", 8.0f, DetectedCandidateKind::UiaElement, 64, true, uia_control_type::kGroup});
+    stack.push_back({RECT{0, 60, 1920, 1040}, L"Client", 0.0f, DetectedCandidateKind::WindowClient, 30, true, 0});
+    stack.push_back({RECT{0, 0, 1920, 1080}, L"Display", 0.0f, DetectedCandidateKind::MonitorDisplay, 10, true, 0});
+
+    EXPECT_TRUE(isFragmentCandidateForStandardMode(stack[0], 1.0f));
+    EXPECT_TRUE(isFragmentCandidateForStandardMode(stack[1], 1.0f));
+    EXPECT_TRUE(isFragmentCandidateForStandardMode(stack[2], 1.0f));
+    EXPECT_FALSE(isFragmentCandidateForStandardMode(stack[3], 1.0f)); // 240x30 宽输入框保留
+    EXPECT_FALSE(isFragmentCandidateForStandardMode(stack[4], 1.0f)); // 360x200 语义卡片保留
+
+    // Standard 模式默认停在 index 3（完整输入框），底层 0..2 仍保留供向下滚轮下钻
+    EXPECT_EQ(resolveDefaultHierarchyIndex(stack, ElementDetectGranularity::Standard, 1.0f), 3);
+    // Fine 模式恒停在 index 0（最细有效控件）
+    EXPECT_EQ(resolveDefaultHierarchyIndex(stack, ElementDetectGranularity::Fine, 1.0f), 0);
+
+    // 高 DPI (150%) 校验：72x42 物理像素 = 48x28 DIP (< 56x32)，在 Standard 模式下应判定为碎片跳过
+    DetectedElementCandidate hidpiSmallBtn{
+        RECT{100, 100, 172, 142}, L"HiDpiSmallBtn", 4.0f,
+        DetectedCandidateKind::UiaElement, 74, false, uia_control_type::kButton
+    };
+    EXPECT_FALSE(isFragmentCandidateForStandardMode(hidpiSmallBtn, 1.0f));
+    EXPECT_TRUE(isFragmentCandidateForStandardMode(hidpiSmallBtn, 1.5f));
+}
+
+TEST(WindowElementDetectorTest, Issue403HoverDebounceAndShortRangeHierarchyLockHysteresis) {
+    using namespace tools3000::capture;
+
+    // 1. 悬停 40ms 防抖与速度滞回
+    EXPECT_EQ(kHoverProbeDebounceMs, 40u);
+    EXPECT_FALSE(shouldDebounceHoverProbe(800.0f, 1.0f, /*hasActiveVisualRect=*/false, 5.0));
+    EXPECT_TRUE(shouldDebounceHoverProbe(500.0f, 1.0f, /*hasActiveVisualRect=*/true, 100.0));
+    EXPECT_TRUE(shouldDebounceHoverProbe(80.0f, 1.0f, /*hasActiveVisualRect=*/true, 20.0));
+    EXPECT_FALSE(shouldDebounceHoverProbe(80.0f, 1.0f, /*hasActiveVisualRect=*/true, 45.0));
+    // 200% DPI 下速率按 scale 缩放
+    EXPECT_FALSE(shouldDebounceHoverProbe(500.0f, 2.0f, /*hasActiveVisualRect=*/true, 60.0));
+    EXPECT_TRUE(shouldDebounceHoverProbe(900.0f, 2.0f, /*hasActiveVisualRect=*/true, 60.0));
+
+    // 2. 滚轮选定层级后的短距锁定滞回（< 12 DIP 微抖不重置；移出框且超阈值解除）
+    const RECT lockedRect{200, 200, 400, 320};
+    const POINT anchor{400, 260};
+    EXPECT_FALSE(shouldPreserveUserLockedHierarchy(false, POINT{250, 250}, lockedRect, anchor, anchor, 1.0f));
+    // 刚移出右边界 8px（距锚点 8px < 12 DIP）-> 保持锁定
+    EXPECT_TRUE(shouldPreserveUserLockedHierarchy(true, POINT{408, 260}, lockedRect, POINT{408, 260}, anchor, 1.0f));
+    // 移出右边界 20px（超出 6px 框容差且距锚点 20px >= 12 DIP）-> 解除锁定
+    EXPECT_FALSE(shouldPreserveUserLockedHierarchy(true, POINT{420, 260}, lockedRect, POINT{420, 260}, anchor, 1.0f));
+    // 仍在当前锁定框内部（即便距锚点位移 50px）-> 保持锁定
+    EXPECT_TRUE(shouldPreserveUserLockedHierarchy(true, POINT{260, 260}, lockedRect, POINT{350, 260}, anchor, 1.0f));
+    // 200% DPI 下 20px = 10 DIP (< 12 DIP) 保持锁定，30px = 15 DIP 解除锁定
+    EXPECT_TRUE(shouldPreserveUserLockedHierarchy(true, POINT{420, 260}, lockedRect, POINT{420, 260}, anchor, 2.0f));
+    EXPECT_FALSE(shouldPreserveUserLockedHierarchy(true, POINT{430, 260}, lockedRect, POINT{430, 260}, anchor, 2.0f));
+}
+
+TEST(CaptureTextEditorTest, Issue422InsertTextAtCaretAndReplaceSelectionForClipboardPaste) {
+    using namespace tools3000::capture;
+
+    // 1. 空文本框直接插入多行剪贴板文本
+    std::wstring buf;
+    size_t caret = 0;
+    size_t anchor = 0;
+    CaptureTextEditor::insertText(buf, caret, anchor, L"Hello\nTools3000");
+    EXPECT_EQ(buf, L"Hello\nTools3000");
+    EXPECT_EQ(caret, buf.size());
+    EXPECT_EQ(anchor, buf.size());
+
+    // 2. 光标位于中段原地插入
+    caret = 5;
+    anchor = 5;
+    CaptureTextEditor::insertText(buf, caret, anchor, L", World");
+    EXPECT_EQ(buf, L"Hello, World\nTools3000");
+    EXPECT_EQ(caret, 12u);
+    EXPECT_EQ(anchor, 12u);
+
+    // 3. 存在反向选区（anchor > caret）时精准替换选区并把光标置于新内容末尾
+    anchor = 12;
+    caret = 7; // 选中 "World"
+    CaptureTextEditor::insertText(buf, caret, anchor, L"PinEdit");
+    EXPECT_EQ(buf, L"Hello, PinEdit\nTools3000");
+    EXPECT_EQ(caret, 14u);
+    EXPECT_EQ(anchor, 14u);
+}
+
+TEST(CaptureFirstRunGuideTest, VisibilityGateLayoutNonOverlapAndClickActions) {
+    using namespace tools3000::capture;
+
+    CaptureOptions opts{};
+    EXPECT_TRUE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(false, false, false, false, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, true, false, false, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, true, false, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, true, false, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, true, opts, true));
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, opts, false));
+    {
+        auto q = opts;
+        q.suppressFirstRunGuide = true;
+        EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, q, true));
+    }
+    {
+        auto q = opts;
+        q.hasInitialRegion = true;
+        EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, q, true));
+    }
+
+    // 验证中文文案严格对齐负责人要求（截图标注 / 截图并复制 / 直接 OCR / 直接翻译 / 标准区块 / 精细控件 / 知道了）
+    const auto zhLabels = resolveFirstRunGuideLabels(true);
+    EXPECT_EQ(zhLabels.buttons[0], L"标准区块");
+    EXPECT_EQ(zhLabels.buttons[1], L"精细控件");
+    EXPECT_EQ(zhLabels.buttons[2], L"截图标注");
+    EXPECT_EQ(zhLabels.buttons[3], L"截图并复制");
+    EXPECT_EQ(zhLabels.buttons[4], L"直接 OCR");
+    EXPECT_EQ(zhLabels.buttons[5], L"直接翻译");
+    EXPECT_EQ(zhLabels.buttons[6], L"知道了");
+
+    auto verifyLayoutAndHit = [](const D2D1_RECT_F& host, float scale, bool expectTwoRow) {
+        CaptureFirstRunGuideState st{};
+        st.activeInSession = true;
+        FirstRunGuideTextWidths widths{};
+        widths.groupSnapW = 54.0f * scale;
+        widths.groupAfterW = 66.0f * scale;
+        for (float& w : widths.buttonTextW) w *= scale;
+
+        computeFirstRunGuideLayout(host, scale, widths, st);
+        EXPECT_EQ(st.twoRowLayout, expectTwoRow);
+        EXPECT_GE(st.panelRect.left, host.left);
+        EXPECT_LE(st.panelRect.right, host.right);
+        EXPECT_GE(st.panelRect.top, host.top);
+        EXPECT_LE(st.panelRect.bottom, host.bottom);
+
+        for (std::size_t i = 0; i < kFirstRunGuideButtonCount; ++i) {
+            const auto& r = st.btnRects[i];
+            EXPECT_GT(r.right, r.left);
+            EXPECT_GT(r.bottom, r.top);
+            EXPECT_GE(r.left, st.panelRect.left);
+            EXPECT_LE(r.right, st.panelRect.right);
+            const float cx = (r.left + r.right) * 0.5f;
+            const float cy = (r.top + r.bottom) * 0.5f;
+            EXPECT_EQ(hitTestFirstRunGuide(st, cx, cy), static_cast<FirstRunGuideHit>(static_cast<int>(i)));
+
+            for (std::size_t j = i + 1; j < kFirstRunGuideButtonCount; ++j) {
+                const auto& o = st.btnRects[j];
+                const bool overlap = (r.left < o.right && r.right > o.left && r.top < o.bottom && r.bottom > o.top);
+                EXPECT_FALSE(overlap) << "Buttons " << i << " and " << j << " overlapped";
+            }
+        }
+        EXPECT_EQ(hitTestFirstRunGuide(st, st.panelRect.left + 2.0f, st.panelRect.top + 2.0f), FirstRunGuideHit::PanelBody);
+        EXPECT_EQ(hitTestFirstRunGuide(st, st.panelRect.left - 10.0f, st.panelRect.top), FirstRunGuideHit::None);
+    };
+
+    verifyLayoutAndHit(D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f), 1.0f, false);
+    verifyLayoutAndHit(D2D1::RectF(0.0f, 0.0f, 2560.0f, 1440.0f), 1.5f, false);
+    verifyLayoutAndHit(D2D1::RectF(0.0f, 0.0f, 820.0f, 720.0f), 1.5f, true);
+
+    // 验证点击实时切换与关闭隐藏
+    CaptureFirstRunGuideState clickSt{};
+    clickSt.activeInSession = true;
+    const auto rFine = applyFirstRunGuideClick(FirstRunGuideHit::GranularityFine, opts, clickSt, true);
+    EXPECT_TRUE(rFine.consumed && rFine.granularityChanged);
+    EXPECT_EQ(opts.elementDetectGranularity, "fine");
+
+    const auto rOcr = applyFirstRunGuideClick(FirstRunGuideHit::AfterOcr, opts, clickSt, true);
+    EXPECT_TRUE(rOcr.consumed && rOcr.afterActionChanged);
+    EXPECT_EQ(opts.afterSelectionAction, "ocr");
+
+    const auto rDismiss = applyFirstRunGuideClick(FirstRunGuideHit::Dismiss, opts, clickSt, true);
+    EXPECT_TRUE(rDismiss.consumed && rDismiss.dismissed);
+    EXPECT_FALSE(clickSt.activeInSession);
 }

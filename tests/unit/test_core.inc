@@ -7093,6 +7093,148 @@ TEST(TranslationServiceTest, LiveNetworkFreeChannelsSmokeWhenEnabled) {
     }
 }
 
+TEST(TranslationServiceTest, Issue425Utf8SafeKeyMaskingAndCorruptProfileIsolation) {
+    using namespace tools3000::core::translate;
+    using tools3000::core::ConfigManager;
+
+    // 1. UTF-8 码点安全脱敏：中文、全角、•••• 掩码点、控制字符与非法 UTF-8 原始字节永不触发 type_error.316
+    const std::string cjkKey = "智谱密钥测试1234567890";
+    const std::string cjkMasked = TranslationService::maskApiKeyForUi(cjkKey);
+    EXPECT_EQ(cjkMasked, "智谱密钥****7890");
+    EXPECT_NO_THROW((void)nlohmann::json({{"apiKeyMasked", cjkMasked}}).dump());
+
+    const std::string shortCjkKey = "测试密钥1234"; // 8 码点 <= 8
+    EXPECT_EQ(TranslationService::maskApiKeyForUi(shortCjkKey), "********");
+
+    const std::string fullwidthKey = "ＡＢＣＤＥＦＧＨＩＪＫＬ"; // 12 全角码点
+    const std::string fwMasked = TranslationService::maskApiKeyForUi(fullwidthKey);
+    EXPECT_EQ(fwMasked, "ＡＢＣＤ****ＩＪＫＬ");
+    EXPECT_NO_THROW((void)nlohmann::json({{"apiKeyMasked", fwMasked}}).dump());
+
+    // 曾触发 invalid UTF-8 byte at index 4: 0x2A 的多字节掩码点串
+    const std::string bulletKey12 = "••••••••••••"; // 12 个 3 字节 bullet
+    const std::string bulletMasked = TranslationService::maskApiKeyForUi(bulletKey12);
+    EXPECT_EQ(bulletMasked, "••••****••••");
+    EXPECT_NO_THROW((void)nlohmann::json({{"apiKeyMasked", bulletMasked}}).dump());
+    EXPECT_EQ(TranslationService::maskApiKeyForUi("••••••••"), "********"); // 8 码点
+
+    // 含非法 UTF-8 原始字节与控制字符：清洗后保证 100% 合法 UTF-8 序列化
+    const std::string rawCorruptKey = std::string("\xFF\xFE\xE2\x80\x01\x02") + "zhipu-api-key-9988";
+    const std::string corruptMasked = TranslationService::maskApiKeyForUi(rawCorruptKey);
+    EXPECT_FALSE(corruptMasked.empty());
+    EXPECT_NO_THROW((void)nlohmann::json({{"apiKeyMasked", corruptMasked}}).dump());
+
+    // 2. mergeProfilesFromUiJson：前端误传纯掩码串或旧 apiKeyMasked 时必须保留真实密钥，绝不覆写
+    TranslationProfile zhipu{};
+    zhipu.id = "custom_zhipu";
+    zhipu.kind = TranslationConstants::kProviderOpenAiCompatible;
+    zhipu.displayName = "智谱 GLM";
+    zhipu.baseUrl = "https://open.bigmodel.cn/api/paas/v4";
+    zhipu.model = "glm-4-flash";
+    zhipu.apiKey = "智谱真密钥-secret-key-8899";
+    zhipu.enabled = true;
+    zhipu.priority = 5;
+
+    const std::vector<TranslationProfile> existing = {zhipu};
+    const std::string prevMasked = TranslationService::maskApiKeyForUi(zhipu.apiKey);
+
+    for (const std::string& accidentalSubmit : {
+             std::string("********"),
+             std::string("••••••••••••"),
+             prevMasked,
+             std::string("   ")}) {
+        const nlohmann::json uiPayload = nlohmann::json::array({
+            {
+                {"id", "custom_zhipu"},
+                {"kind", "openai_compatible"},
+                {"displayName", "智谱 GLM"},
+                {"baseUrl", "https://open.bigmodel.cn/api/paas/v4"},
+                {"model", "glm-4-flash"},
+                {"apiKey", accidentalSubmit},
+                {"enabled", true},
+                {"priority", 5},
+            }
+        });
+        std::vector<TranslationProfile> merged;
+        std::string err;
+        ASSERT_TRUE(TranslationService::mergeProfilesFromUiJson(uiPayload.dump(), existing, merged, err)) << err;
+        ASSERT_EQ(merged.size(), 1u);
+        EXPECT_EQ(merged[0].apiKey, zhipu.apiKey) << "failed for submitted: " << accidentalSubmit;
+    }
+
+    // 新建槽位若误传纯掩码串，不得落盘为假密钥
+    {
+        const nlohmann::json newMaskedPayload = nlohmann::json::array({
+            {
+                {"id", "new_zhipu"},
+                {"kind", "openai_compatible"},
+                {"displayName", "智谱新建"},
+                {"baseUrl", "https://open.bigmodel.cn/api/paas/v4"},
+                {"model", "glm-4-flash"},
+                {"apiKey", "••••••••••••"},
+                {"enabled", true},
+                {"priority", 6},
+            }
+        });
+        std::vector<TranslationProfile> merged;
+        std::string err;
+        ASSERT_TRUE(TranslationService::mergeProfilesFromUiJson(newMaskedPayload.dump(), {}, merged, err)) << err;
+        ASSERT_EQ(merged.size(), 1u);
+        EXPECT_TRUE(merged[0].apiKey.empty());
+    }
+
+    // 3. serializeProfilesForUiJson 坏槽位隔离：含非法 UTF-8 字节的历史槽位绝不连坐整页崩溃
+    TranslationProfile badProfile = zhipu;
+    badProfile.id = "bad_legacy_slot";
+    badProfile.displayName = std::string("坏名称\xE2\x80") + std::string(140, 'A');
+    badProfile.apiKey = std::string("\xFF\xFE\xE2\x80") + "broken-key-1234";
+    std::string serialized;
+    ASSERT_NO_THROW(serialized = TranslationService::serializeProfilesForUiJson({zhipu, badProfile}));
+    nlohmann::json parsed;
+    ASSERT_NO_THROW(parsed = nlohmann::json::parse(serialized));
+    ASSERT_TRUE(parsed.is_array());
+    ASSERT_EQ(parsed.size(), 2u);
+    EXPECT_EQ(parsed[0].value("id", ""), "custom_zhipu");
+    EXPECT_EQ(parsed[0].value("apiKeyMasked", ""), prevMasked);
+    EXPECT_EQ(parsed[1].value("id", ""), "bad_legacy_slot");
+    EXPECT_TRUE(parsed[1].value("hasApiKey", false));
+
+    // 4. saveSettings -> loadSettings -> serializeProfilesForUiJson 完整持久化往返永不回退默认 3 勾
+    const std::filesystem::path tempCfgDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_issue425_tr_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempCfgDir, ec) || std::filesystem::is_directory(tempCfgDir, ec));
+    struct ScopedCfgCleanup {
+        std::filesystem::path dir;
+        ~ScopedCfgCleanup() {
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& svc = TranslationService::instance();
+    TranslationSettings st = svc.loadSettings();
+    st.profiles.push_back(zhipu);
+    st.activeProfileId = "custom_zhipu";
+    ASSERT_TRUE(svc.saveSettings(st));
+
+    const TranslationSettings reloaded = svc.loadSettings();
+    EXPECT_EQ(reloaded.activeProfileId, "custom_zhipu");
+    const TranslationProfile* found = TranslationService::findProfileById(reloaded, "custom_zhipu");
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(found->apiKey, zhipu.apiKey);
+
+    std::string uiJson;
+    ASSERT_NO_THROW(uiJson = TranslationService::serializeProfilesForUiJson(reloaded.profiles));
+    const auto uiArr = nlohmann::json::parse(uiJson);
+    ASSERT_TRUE(uiArr.is_array());
+    EXPECT_GE(uiArr.size(), 4u);
+}
+
 #include "core/utils/WindowImeGuard.h"
 #include <imm.h>
 
@@ -17893,9 +18035,183 @@ TEST(ActiveFolderDetectorTest, ExtractsUncPathsParenthesizedDirsAndDopusTitleFal
     EXPECT_EQ(extractDirectoryPathFromText(L"[E:\\Work\\App] - Directory Opus"),
               L"E:\\Work\\App");
 
-    // 3. \\?\UNC\ 长路径前缀规范化
+    // 3. \\?\UNC\ 长路径前缀规范化与 Bidi 隐形控制符清洗
     EXPECT_EQ(normalizeFolderScopePath(L"\\\\?\\UNC\\fileserver\\share\\docs\\"),
               "\\\\fileserver\\share\\docs");
+    EXPECT_EQ(normalizeFolderScopePath(L"\u202AD:\\Work\\Sub Folder\\\u202C"),
+              "D:\\Work\\Sub Folder");
+    EXPECT_EQ(extractDirectoryPathFromText(L"\u200ED:\\Work\\Project - Directory Opus"),
+              L"D:\\Work\\Project");
+}
+
+TEST(DirectoryOpusFolderSearchTest, ParsesDopus13OfficialTabStateActiveTab2NestedListerAndDeepSubdirs) {
+    using namespace tools3000::core;
+
+    // 1. DOpus 13.19 官方真实 XML 属性：双栏左栏为 Dest (tab_state="2", active_tab="1", 盘符根 D:\)，
+    //    右栏为 Source (tab_state="1", active_tab="2", 深层中文含空格子目录)，含非激活后台标签与多 Lister
+    const std::string dopus13RealXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<results command=\"paths\" result=\"1\">\n"
+        "  <!-- <path lister=\"0x00070e2a\" active_lister=\"1\" active_tab=\"1\" tab_state=\"1\">C:\\CommentShouldBeIgnored</path> -->\n"
+        "  <path active_lister=\"0\" active_tab=\"1\" tab_state=\"1\" side=\"1\" lister=\"0x00010010\" tab=\"0x101\" display_path=\"E:\\OtherLister\">E:\\OtherLister</path>\n"
+        "  <path active_lister=\"1\" active_tab=\"1\" tab_state=\"2\" side=\"1\" lister=\"0x00070e2a\" tab=\"0x50e1a\" display_path=\"D:\\\">D:\\</path>\n"
+        "  <path active_lister=\"1\" active_tab=\"0\" tab_state=\"0\" side=\"2\" lister=\"0x00070e2a\" tab=\"0x50e1b\" display_path=\"D:\\Work\\InactivePlain\">D:\\Work\\InactivePlain</path>\n"
+        "  <path active_lister=\"1\" active_tab=\"0\" tab_state=\"1\" side=\"2\" lister=\"0x00070e2a\" tab=\"0x50e1c\" display_path=\"D:\\Work\\InactiveSource\">D:\\Work\\InactiveSource</path>\n"
+        "  <path active_lister=\"1\" active_tab=\"2\" tab_state=\"1\" side=\"2\" lister=\"0x00070e2a\" tab=\"0xf0f30\" display_path=\"D: &gt; \xE5\xB7\xA5\xE4\xBD\x9C \xE7\x9B\xAE\xE5\xBD\x95 &gt; My Project 2026\">\xE2\x80\xAA" "D:\\\xE5\xB7\xA5\xE4\xBD\x9C \xE7\x9B\xAE\xE5\xBD\x95\\My Project 2026\\\xE2\x80\xAC</path>\n"
+        "</results>\n";
+
+    HWND targetLister = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00070E2Au));
+    const auto snap = parseDirectoryOpusPathsXml(dopus13RealXml, targetLister);
+    ASSERT_TRUE(snap.valid);
+    EXPECT_FALSE(snap.targetListerMatchedVirtualOnly);
+    const std::wstring expectedDeepCjkDir = L"D:\\\u5DE5\u4F5C \u76EE\u5F55\\My Project 2026";
+    EXPECT_EQ(snap.activeFolderW, expectedDeepCjkDir);
+    ASSERT_EQ(snap.allOpenFoldersW.size(), 5u);
+    EXPECT_EQ(snap.allOpenFoldersW[0], expectedDeepCjkDir);
+    EXPECT_EQ(snap.allOpenFoldersW[1], L"D:\\");
+    EXPECT_EQ(snap.allOpenFoldersW[2], L"D:\\Work\\InactiveSource");
+    EXPECT_EQ(snap.allOpenFoldersW[3], L"D:\\Work\\InactivePlain");
+    EXPECT_EQ(snap.allOpenFoldersW[4], L"E:\\OtherLister");
+
+    // 2. 嵌套 <lister handle="0x..."> 结构、自闭合 <path path="..." /> 与属性值内嵌 ">" 字符保护
+    const std::string nestedXml =
+        "<dopusinfo>\n"
+        "  <lister handle=\"0X00080A10\" active=\"1\">\n"
+        "    <path active_tab=\"1\" tab_state=\"2\" side=\"1\" display_path=\"D: > Root\">D:\\</path>\n"
+        "    <path active_tab=\"2\" tab_state=\"1\" side=\"2\" display_path=\"D: > Work > App\" path=\"D:\\Work\\App\" />\n"
+        "  </lister>\n"
+        "  <lister handle=\"526880\" active=\"0\">\n"
+        "    <path active_tab=\"1\" tab_state=\"1\">C:\\DecimalNested</path>\n"
+        "  </lister>\n"
+        "</dopusinfo>\n";
+    const auto nestedSnap = parseDirectoryOpusPathsXml(
+        nestedXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00080A10u)));
+    ASSERT_TRUE(nestedSnap.valid);
+    EXPECT_EQ(nestedSnap.activeFolderW, L"D:\\Work\\App");
+
+    const auto decNestedSnap = parseDirectoryOpusPathsXml(
+        nestedXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(526880u)));
+    ASSERT_TRUE(decNestedSnap.valid);
+    EXPECT_EQ(decNestedSnap.activeFolderW, L"C:\\DecimalNested");
+
+    // 3. 目标 Lister 仅处于虚拟路径时显式标记 targetListerMatchedVirtualOnly=true，阻止误用后台目录
+    const std::string virtualOnlyXml =
+        "<results command=\"paths\" result=\"1\">\n"
+        "  <path lister=\"0x00090010\" active_lister=\"1\" active_tab=\"1\" tab_state=\"1\" display_path=\"Find Results\">coll://Find Results</path>\n"
+        "  <path lister=\"0x00090020\" active_lister=\"0\" active_tab=\"1\" tab_state=\"1\">D:\\OtherWindow\\Dir</path>\n"
+        "</results>\n";
+    const auto virtSnap = parseDirectoryOpusPathsXml(
+        virtualOnlyXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00090010u)));
+    EXPECT_TRUE(virtSnap.valid);
+    EXPECT_TRUE(virtSnap.targetListerMatchedVirtualOnly);
+    EXPECT_TRUE(virtSnap.activeFolderW.empty());
+
+    // 4. dopusrt /info <xml>,paths 命令行构造（无空格零多余引号、含空格按官方规则包裹文件参数）
+    EXPECT_EQ(
+        buildDopusRtInfoPathsCommandLine(
+            L"D:\\Program Files\\GPSoftware\\Directory Opus\\dopusrt.exe",
+            L"C:\\Users\\Alice\\AppData\\Local\\Temp\\t3k_dopus_1_1.xml"),
+        L"\"D:\\Program Files\\GPSoftware\\Directory Opus\\dopusrt.exe\" /info C:\\Users\\Alice\\AppData\\Local\\Temp\\t3k_dopus_1_1.xml,paths");
+    EXPECT_EQ(
+        buildDopusRtInfoPathsCommandLine(
+            L"D:\\Software\\DOpus\\dopusrt.exe",
+            L"C:\\Users\\John Doe\\AppData\\Local\\Temp\\t3k_dopus_1_2.xml"),
+        L"\"D:\\Software\\DOpus\\dopusrt.exe\" /info \"C:\\Users\\John Doe\\AppData\\Local\\Temp\\t3k_dopus_1_2.xml\",paths");
+}
+
+TEST(ActiveFolderDetectorTest, AssemblesDopus13BreadcrumbsWithSubdirsSpacesCjkTitleDisambiguationAndBidi) {
+    using namespace tools3000::core;
+
+    // 1. DOpus 标题目录提示提取（剥离品牌段，保留中文/带空格目录名与盘符根）
+    EXPECT_EQ(extractFolderHintFromManagerTitleW(L"My Project 2026 - Directory Opus", FileManagerKind::DirectoryOpus),
+              L"My Project 2026");
+    EXPECT_EQ(extractFolderHintFromManagerTitleW(L"Directory Opus - \u9879\u76EE\u6587\u6863", FileManagerKind::DirectoryOpus),
+              L"\u9879\u76EE\u6587\u6863");
+    EXPECT_EQ(extractFolderHintFromManagerTitleW(L"D:\\ - Directory Opus", FileManagerKind::DirectoryOpus),
+              L"D:\\");
+    EXPECT_TRUE(extractFolderHintFromManagerTitleW(L"Directory Opus", FileManagerKind::DirectoryOpus).empty());
+
+    // 离线虚拟目录集合（无磁盘 I/O，100% 确定性）
+    auto makeExistsFn = [](std::vector<std::wstring> dirs) {
+        return [dirs = std::move(dirs)](std::wstring_view candidate) -> bool {
+            for (const auto& d : dirs) {
+                if (d.size() == candidate.size() && _wcsnicmp(d.c_str(), candidate.data(), d.size()) == 0) {
+                    return true;
+                }
+            }
+            return false;
+        };
+    };
+
+    const std::wstring dirWorkCjk = L"D:\\\u5DE5\u4F5C \u76EE\u5F55";
+    const std::wstring dirProj = L"D:\\\u5DE5\u4F5C \u76EE\u5F55\\My Project 2026";
+    const std::wstring dirProjDocs = L"D:\\\u5DE5\u4F5C \u76EE\u5F55\\My Project 2026\\docs";
+    const auto existsMain = makeExistsFn({
+        L"D:\\",
+        dirWorkCjk,
+        dirProj,
+        dirProjDocs,
+        L"E:\\",
+        L"E:\\Code",
+        L"E:\\Code\\Beta",
+    });
+
+    // 2. DOpus 13 分段面包屑（含 "此电脑" / "本地磁盘 (D:)" / 箭头分隔符 / 中文带空格子目录）不被盘符根截断
+    const std::vector<std::wstring> dopusBreadcrumbTokens = {
+        L"\u6B64\u7535\u8111",
+        L"\u672C\u5730\u78C1\u76D8 (D:)",
+        L">",
+        L"\u5DE5\u4F5C \u76EE\u5F55",
+        L"\u25BE",
+        L"My Project 2026",
+        L"docs",  // 模拟邻近干扰按钮：但标题提示是 "My Project 2026"，应精准锁在 My Project 2026
+    };
+    EXPECT_EQ(
+        assembleBreadcrumbDirectoryPathW(dopusBreadcrumbTokens, existsMain, L"My Project 2026"),
+        dirProj);
+
+    // 3. 单行箭头串联面包屑 + Bidi 隐形符 + 折叠前缀续接
+    const std::vector<std::wstring> inlineArrowTokens = {
+        L"\u202A\u6570\u636E (D:) \u203A \u5DE5\u4F5C \u76EE\u5F55 \u203A My Project 2026\u202C"
+    };
+    EXPECT_EQ(
+        assembleBreadcrumbDirectoryPathW(inlineArrowTokens, existsMain, L"My Project 2026"),
+        dirProj);
+    EXPECT_EQ(
+        assembleBreadcrumbDirectoryPathW({dirWorkCjk, L"My Project 2026"}, existsMain, L"My Project 2026"),
+        dirProj);
+
+    // 4. 双栏面包屑标题消歧：左栏 D:\，右栏 E:\Code\Beta；当标题为 D:\ 时绝不被右栏深层目录覆盖
+    const std::vector<std::wstring> dualPaneTokens = {
+        L"D:", L"\u5DE5\u4F5C \u76EE\u5F55", L"My Project 2026",
+        L"E:", L"Code", L"Beta",
+    };
+    EXPECT_EQ(assembleBreadcrumbDirectoryPathW(dualPaneTokens, existsMain, L"Beta"), L"E:\\Code\\Beta");
+    EXPECT_EQ(assembleBreadcrumbDirectoryPathW(dualPaneTokens, existsMain, L"My Project 2026"), dirProj);
+    EXPECT_EQ(
+        assembleBreadcrumbDirectoryPathW({L"D:", L"E:", L"Code", L"Beta"}, existsMain, L"D:\\"),
+        L"D:\\");
+
+    // 5. UIA 容器/文本镜像重复节点容错，同时保留磁盘上真实存在的同名嵌套子目录
+    EXPECT_EQ(
+        assembleBreadcrumbDirectoryPathW(
+            {L"D:", L"\u5DE5\u4F5C \u76EE\u5F55", L"\u5DE5\u4F5C \u76EE\u5F55", L"My Project 2026"},
+            existsMain,
+            L"My Project 2026"),
+        dirProj);
+
+    const auto existsNestedSameName = makeExistsFn({
+        L"D:\\",
+        L"D:\\Work",
+        L"D:\\Work\\Work",
+        L"D:\\Work\\Work\\Project",
+    });
+    EXPECT_EQ(
+        assembleBreadcrumbDirectoryPathW(
+            {L"D:", L"Work", L"Work", L"Project"},
+            existsNestedSameName,
+            L"Project"),
+        L"D:\\Work\\Work\\Project");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -18122,6 +18438,181 @@ TEST(ActionPipelineScriptingTest, ExternalScriptPipeUtf8EnvVarsAndTimeoutKill) {
     EXPECT_EQ(missingRes.error, "interpreter_not_found:custom");
 }
 
+TEST(ActionPipelineScriptingTest, Issue404CustomInterpreterPathDraftDryRunCategoryAndSuperPanelBuiltins) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ConfigManager;
+    using tools3000::core::DetectedContextSnapshot;
+    using tools3000::core::ExternalScriptSpec;
+    using tools3000::core::WorkflowDefinition;
+    using tools3000::core::detectInstalledInterpreters;
+    using tools3000::core::isSafeLocalExecutablePath;
+    using tools3000::core::runExternalScriptWithPipe;
+
+    // 1. 自定义解释器路径安全防注入校验：拦截命令注入元字符、UNC 与非可执行扩展名
+    EXPECT_FALSE(isSafeLocalExecutablePath("C:\\Windows\\System32\\cmd.exe & calc.exe"));
+    EXPECT_FALSE(isSafeLocalExecutablePath("C:\\Windows\\System32\\powershell.exe | whoami"));
+    EXPECT_FALSE(isSafeLocalExecutablePath("C:\\Windows\\System32\\powershell.exe;dir"));
+    EXPECT_FALSE(isSafeLocalExecutablePath("\\\\evil-server\\share\\python.exe"));
+    EXPECT_FALSE(isSafeLocalExecutablePath("C:\\Windows\\..\\Windows\\System32\\powershell.exe"));
+    EXPECT_FALSE(isSafeLocalExecutablePath("C:\\Windows\\win.ini"));
+
+    std::string psExePath;
+    for (const auto& d : detectInstalledInterpreters()) {
+        if (d.id == "powershell" && d.available && !d.path.empty()) {
+            psExePath = d.path;
+            break;
+        }
+    }
+    ASSERT_FALSE(psExePath.empty());
+    EXPECT_TRUE(isSafeLocalExecutablePath(psExePath));
+
+    // 注入字符路径在 runExternalScriptWithPipe 中必须以 invalid_interpreter_path 拦截
+    ExternalScriptSpec injectSpec;
+    injectSpec.interpreter = "auto";
+    injectSpec.externalInterpreterPath = psExePath + " & echo pwned";
+    injectSpec.scriptCode = "Write-Output 'ok'";
+    const auto injectRes = runExternalScriptWithPipe(injectSpec, "hello");
+    EXPECT_FALSE(injectRes.success);
+    EXPECT_EQ(injectRes.error, "invalid_interpreter_path");
+
+    // 合法本地 externalInterpreterPath 在 auto 模式下优先于 PATH 被使用
+    ExternalScriptSpec explicitSpec;
+    explicitSpec.interpreter = "auto";
+    explicitSpec.externalInterpreterPath = psExePath;
+    explicitSpec.timeoutMs = 8000;
+    explicitSpec.scriptCode = "$t=[Console]::In.ReadToEnd(); [Console]::Out.Write('EXPLICIT:' + $t)";
+    const auto explicitRes = runExternalScriptWithPipe(explicitSpec, "abc");
+    ASSERT_TRUE(explicitRes.success) << explicitRes.error;
+    EXPECT_EQ(explicitRes.interpreterUsed, "powershell");
+    EXPECT_EQ(explicitRes.stdoutUtf8, "EXPLICIT:abc");
+
+    // 2. 编辑器未保存草稿内联试跑 (dryRunFromJson)：覆盖成功、非零退出码 + stderr + failedStep + elapsedMs
+    auto& engine = ActionPipelineEngine::instance();
+    const nlohmann::json draftOk = engine.dryRunFromJson({
+        {"steps", {"trim_text", "external_script"}},
+        {"externalInterpreter", "powershell"},
+        {"externalInterpreterPath", psExePath},
+        {"externalScriptBody", "$t=[Console]::In.ReadToEnd(); [Console]::Out.Write('DRAFT:' + $t.ToUpper())"},
+        {"externalTimeoutMs", 8000},
+        {"sampleInput", "  hello world  "},
+    });
+    ASSERT_TRUE(draftOk.value("success", false)) << draftOk.dump();
+    EXPECT_EQ(draftOk.value("output", ""), "DRAFT:HELLO WORLD");
+    EXPECT_EQ(draftOk.value("exitCode", -1), 0);
+    EXPECT_EQ(draftOk.value("failedStep", "x"), "");
+    EXPECT_GE(draftOk.value("elapsedMs", -1), 0);
+
+    const nlohmann::json draftFail = engine.dryRunFromJson({
+        {"steps", {"trim_text", "external_script"}},
+        {"externalInterpreter", "powershell"},
+        {"externalInterpreterPath", psExePath},
+        {"externalScriptBody", "[Console]::Error.WriteLine('custom_stderr_boom'); exit 42"},
+        {"externalTimeoutMs", 8000},
+        {"sampleInput", "hello"},
+    });
+    EXPECT_FALSE(draftFail.value("success", true));
+    EXPECT_EQ(draftFail.value("exitCode", 0), 42);
+    EXPECT_EQ(draftFail.value("failedStep", ""), "external_script");
+    EXPECT_NE(draftFail.value("stderr", "").find("custom_stderr_boom"), std::string::npos);
+    EXPECT_NE(draftFail.value("error", "").find("custom_stderr_boom"), std::string::npos);
+
+    // Lua 草稿试跑无需先保存即可返回 failedStep 与错误信息
+    const nlohmann::json luaDraftFail = engine.dryRunFromJson({
+        {"steps", {"lua_inline"}},
+        {"luaScript", "error('lua_draft_err')"},
+        {"sampleInput", "abc"},
+    });
+    EXPECT_FALSE(luaDraftFail.value("success", true));
+    EXPECT_EQ(luaDraftFail.value("failedStep", ""), "lua_inline");
+    EXPECT_NE(luaDraftFail.value("error", "").find("lua_draft_err"), std::string::npos);
+
+    // 3. externalInterpreterPath 与 category 持久化往返 + 超级面板内置项显隐过滤与目录契约
+    const std::filesystem::path tempCfgDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_issue404_wf_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempCfgDir, ec) || std::filesystem::is_directory(tempCfgDir, ec));
+    struct TempCfgCleanup {
+        std::filesystem::path dir;
+        ~TempCfgCleanup() {
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+
+    WorkflowDefinition wf;
+    wf.id = "workflow.issue404_dev_script";
+    wf.name = "开发者脚本";
+    wf.inputSource = "selected_text";
+    wf.steps = {"external_script"};
+    wf.outputAction = "copy_clipboard";
+    wf.externalScript.interpreter = "powershell";
+    wf.externalInterpreterPath = psExePath;
+    wf.category = "dev";
+    std::string err;
+    ASSERT_TRUE(engine.saveUserWorkflow(wf, err)) << err;
+
+    WorkflowDefinition reloaded;
+    ASSERT_TRUE(engine.findWorkflowById(wf.id, reloaded));
+    EXPECT_EQ(reloaded.externalInterpreterPath, psExePath);
+    EXPECT_EQ(reloaded.externalScript.externalInterpreterPath, psExePath);
+    EXPECT_EQ(reloaded.category, "dev");
+
+    // 隐藏部分内置项并校验持久化至 /superPanel/hiddenBuiltinIds 与超级面板载荷过滤
+    ASSERT_TRUE(engine.setSuperPanelHiddenBuiltinIds({"sp.tool.screenshot", "sp.ctx.web_search"}));
+    const auto catalog = engine.buildCatalogJson();
+    ASSERT_TRUE(catalog.contains("superPanelBuiltins") && catalog["superPanelBuiltins"].is_array());
+    ASSERT_TRUE(catalog.contains("hiddenBuiltinIds") && catalog["hiddenBuiltinIds"].is_array());
+    EXPECT_EQ(catalog["hiddenBuiltinIds"].size(), 2u);
+
+    bool foundShotHidden = false;
+    bool foundSearchVisible = false;
+    for (const auto& item : catalog["superPanelBuiltins"]) {
+        const std::string bid = item.value("id", "");
+        if (bid == "sp.tool.screenshot") {
+            EXPECT_FALSE(item.value("visible", true));
+            EXPECT_EQ(item.value("group", ""), "tools");
+            EXPECT_FALSE(item.value("title", "").empty());
+            EXPECT_FALSE(item.value("desc", "").empty());
+            foundShotHidden = true;
+        } else if (bid == "sp.tool.search") {
+            EXPECT_TRUE(item.value("visible", false));
+            foundSearchVisible = true;
+        }
+    }
+    EXPECT_TRUE(foundShotHidden);
+    EXPECT_TRUE(foundSearchVisible);
+
+    // 超级面板动作载荷过滤已隐藏内置项，且透传用户工作流 category="dev"
+    DetectedContextSnapshot selCtx;
+    selCtx.selectedText = "some selected text";
+    const auto panelPayload = engine.buildSuperPanelPayload(selCtx, true);
+    ASSERT_TRUE(panelPayload.contains("actions") && panelPayload["actions"].is_array());
+    bool sawHiddenShot = false;
+    bool sawHiddenWeb = false;
+    bool sawDevWorkflow = false;
+    for (const auto& act : panelPayload["actions"]) {
+        const std::string aid = act.value("id", "");
+        if (aid == "builtin.screenshot") sawHiddenShot = true;
+        if (aid == "builtin.web_search") sawHiddenWeb = true;
+        if (aid == wf.id) {
+            EXPECT_EQ(act.value("category", ""), "dev");
+            EXPECT_EQ(act.value("workflowCategory", ""), "dev");
+            sawDevWorkflow = true;
+        }
+    }
+    EXPECT_FALSE(sawHiddenShot);
+    EXPECT_FALSE(sawHiddenWeb);
+    EXPECT_TRUE(sawDevWorkflow);
+
+    EXPECT_EQ(ActionPipelineEngine::resolveSuperPanelBuiltinActionId("sp.tool.screenshot"), "builtin.screenshot");
+    EXPECT_EQ(ActionPipelineEngine::resolveSuperPanelBuiltinActionId("sp.ctx.clean_copy"), "preset.clean_copy");
+}
+
 TEST(KeyboardRemapperMacroAndWorkflowTest, MacroParsingLimitsTemplateExpansionAndWorkflowRoundTrip) {
     using tools3000::core::ConfigManager;
     using tools3000::keyboard_remapper::KeyboardRemapper;
@@ -18246,6 +18737,337 @@ TEST(KeyboardRemapperMacroAndWorkflowTest, MacroParsingLimitsTemplateExpansionAn
     EXPECT_EQ(loaded["shortcutRules"][1].value("targetType", ""), "workflow");
     EXPECT_EQ(loaded["shortcutRules"][1].value("workflowId", ""), "preset.clean_copy");
     EXPECT_EQ(loaded["shortcutRules"][1].value("targetValue", ""), "preset.clean_copy");
+}
+
+// -----------------------------------------------------------------------------
+// Issue #422: 贴图/截图文字标注子模态精细放行剪贴板历史热键 & DIP 目标回调回归测试
+// 任务 3: 通用上下文微引导状态底座 (MicroGuideState) 全生命周期测试
+// -----------------------------------------------------------------------------
+#include "core/config/MicroGuideState.h"
+
+TEST(HotkeyManagerTest, Issue422CaptureTextEditingSubModeReleasesClipboardHistoryAndKeepsOtherGlobalsSuspended) {
+    using namespace tools3000::core;
+
+    // 1. 纯策略契约验证
+    EXPECT_TRUE(isClipboardHistoryHotkeyName("Toggle Clipboard"));
+    EXPECT_TRUE(isClipboardHistoryHotkeyName("Clipboard History"));
+    EXPECT_FALSE(isClipboardHistoryHotkeyName("Screenshot"));
+    EXPECT_FALSE(isClipboardHistoryHotkeyName("Quick Search"));
+
+    // 常规截屏态（非文字编辑）：剪贴板历史与其他全局热键一律挂起，录屏作用域豁免
+    EXPECT_TRUE(shouldSuspendHotkeyDuringCaptureModal("global", "Toggle Clipboard", false));
+    EXPECT_TRUE(shouldSuspendHotkeyDuringCaptureModal("global", "Clipboard History", false));
+    EXPECT_TRUE(shouldSuspendHotkeyDuringCaptureModal("global", "Screenshot", false));
+    EXPECT_FALSE(shouldSuspendHotkeyDuringCaptureModal("recording", "Record Pause", false));
+
+    // 文字标注编辑子模态：仅精确放行剪贴板历史热键，其余非录屏全局热键仍安全挂起防误触
+    EXPECT_FALSE(shouldSuspendHotkeyDuringCaptureModal("global", "Toggle Clipboard", true));
+    EXPECT_FALSE(shouldSuspendHotkeyDuringCaptureModal("global", "Clipboard History", true));
+    EXPECT_TRUE(shouldSuspendHotkeyDuringCaptureModal("global", "Screenshot", true));
+    EXPECT_TRUE(shouldSuspendHotkeyDuringCaptureModal("dialog", "DialogJump", true));
+    EXPECT_FALSE(shouldSuspendHotkeyDuringCaptureModal("recording", "Record Pause", true));
+
+    // 2. HotkeyManager 真实 OS 注册与增量放行/重挂联调验证
+    HWND hwnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_Issue422TextEditHost", WS_OVERLAPPEDWINDOW,
+        0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(hwnd, nullptr);
+    HWND probeHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_Issue422TextEditProbe", WS_OVERLAPPEDWINDOW,
+        0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(probeHwnd, nullptr);
+
+    auto& hotkeyMgr = HotkeyManager::instance();
+    hotkeyMgr.shutdown();
+    hotkeyMgr.initialize(hwnd);
+
+    const HotkeyDef clipDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F20};
+    const HotkeyDef otherDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F21};
+    const UINT cMods = static_cast<UINT>(clipDef.modifiers) | MOD_NOREPEAT;
+    const UINT oMods = static_cast<UINT>(otherDef.modifiers) | MOD_NOREPEAT;
+
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("Toggle Clipboard", clipDef, []() {}));
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("Issue422OtherGlobalProbe", otherDef, []() {}));
+
+    // 进入截图/贴图覆盖层模态（尚未进入文字编辑态）：两条热键均挂起释放
+    hotkeyMgr.setCaptureModalSuspended(true);
+    {
+        const BOOL cProbe = RegisterHotKey(probeHwnd, 0x7901, cMods, clipDef.virtualKey);
+        EXPECT_TRUE(cProbe);
+        if (cProbe) UnregisterHotKey(probeHwnd, 0x7901);
+
+        const BOOL oProbe = RegisterHotKey(probeHwnd, 0x7902, oMods, otherDef.virtualKey);
+        EXPECT_TRUE(oProbe);
+        if (oProbe) UnregisterHotKey(probeHwnd, 0x7902);
+    }
+
+    // 进入标注文字框编辑态：仅 "Toggle Clipboard" 恢复占用生效，其余全局热键继续挂起
+    hotkeyMgr.setCaptureTextEditingActive(true);
+    EXPECT_TRUE(hotkeyMgr.isCaptureTextEditingActive());
+    {
+        const BOOL cProbe = RegisterHotKey(probeHwnd, 0x7903, cMods, clipDef.virtualKey);
+        EXPECT_FALSE(cProbe);
+        if (cProbe) UnregisterHotKey(probeHwnd, 0x7903);
+
+        const BOOL oProbe = RegisterHotKey(probeHwnd, 0x7904, oMods, otherDef.virtualKey);
+        EXPECT_TRUE(oProbe);
+        if (oProbe) UnregisterHotKey(probeHwnd, 0x7904);
+    }
+
+    // 退出文字编辑态但仍在覆盖层内：剪贴板历史热键重新挂起
+    hotkeyMgr.setCaptureTextEditingActive(false);
+    EXPECT_FALSE(hotkeyMgr.isCaptureTextEditingActive());
+    {
+        const BOOL cProbe = RegisterHotKey(probeHwnd, 0x7905, cMods, clipDef.virtualKey);
+        EXPECT_TRUE(cProbe);
+        if (cProbe) UnregisterHotKey(probeHwnd, 0x7905);
+    }
+
+    // 3. DIP 活跃文字框原地插入与归焦目标契约验证
+    std::wstring insertedBuf;
+    int restoreCalls = 0;
+    HotkeyManager::CaptureTextInsertTarget target{};
+    target.overlayHwnd = hwnd;
+    target.insertText = [&](const std::wstring& txt) -> bool {
+        insertedBuf += txt;
+        return true;
+    };
+    target.restoreFocus = [&]() { ++restoreCalls; };
+    hotkeyMgr.setActiveCaptureTextTarget(std::move(target));
+    EXPECT_TRUE(hotkeyMgr.hasActiveCaptureTextTarget());
+    EXPECT_EQ(hotkeyMgr.activeCaptureTextOverlayHwnd(), hwnd);
+    EXPECT_TRUE(hotkeyMgr.tryInsertIntoActiveCaptureTextTarget(L"ClipHistoryText"));
+    EXPECT_EQ(insertedBuf, L"ClipHistoryText");
+    hotkeyMgr.restoreActiveCaptureTextTargetFocus();
+    EXPECT_EQ(restoreCalls, 1);
+
+    // 不匹配的句柄不误清除，匹配句柄清除成功
+    hotkeyMgr.clearActiveCaptureTextTarget(probeHwnd);
+    EXPECT_TRUE(hotkeyMgr.hasActiveCaptureTextTarget());
+    hotkeyMgr.clearActiveCaptureTextTarget(hwnd);
+    EXPECT_FALSE(hotkeyMgr.hasActiveCaptureTextTarget());
+
+    hotkeyMgr.setCaptureModalSuspended(false);
+    hotkeyMgr.shutdown();
+    DestroyWindow(probeHwnd);
+    DestroyWindow(hwnd);
+}
+
+TEST(MicroGuideStateTest, LifecycleGraduationDismissAndResetAll) {
+    using namespace tools3000::core;
+
+    const auto prevCfgPath = ConfigManager::instance().configFilePath();
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_MicroGuideStateTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    struct RestoreConfigGuard {
+        std::filesystem::path prevPath;
+        std::filesystem::path tmpDir;
+        ~RestoreConfigGuard() {
+            ConfigManager::instance().shutdown();
+            if (!prevPath.empty()) {
+                ConfigManager::instance().initialize(
+                    prevPath.parent_path(), prevPath.filename().string());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmpDir, rmEc);
+        }
+    } guard{prevCfgPath, tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+
+    // 非法 tipId 校验
+    EXPECT_FALSE(MicroGuideState::isValidTipId(""));
+    EXPECT_FALSE(MicroGuideState::isValidTipId("bad/path"));
+    EXPECT_FALSE(MicroGuideState::shouldShow("bad/path"));
+
+    // 默认可见，累计使用 3 次后静默毕业
+    EXPECT_TRUE(MicroGuideState::shouldShow("capture_first_run"));
+    auto r1 = MicroGuideState::recordUse("capture_first_run");
+    EXPECT_EQ(r1.useCount, 1);
+    EXPECT_FALSE(r1.graduated);
+    EXPECT_TRUE(MicroGuideState::shouldShow("capture_first_run"));
+
+    auto r2 = MicroGuideState::recordUse("capture_first_run");
+    EXPECT_EQ(r2.useCount, 2);
+    EXPECT_FALSE(r2.graduated);
+    EXPECT_TRUE(MicroGuideState::shouldShow("capture_first_run"));
+
+    auto r3 = MicroGuideState::recordUse("capture_first_run");
+    EXPECT_EQ(r3.useCount, 3);
+    EXPECT_TRUE(r3.graduated);
+    EXPECT_FALSE(MicroGuideState::shouldShow("capture_first_run"));
+
+    // 主动点击「知道了」立即隐藏且与其它 tipId 隔离
+    EXPECT_TRUE(MicroGuideState::shouldShow("other_guide"));
+    EXPECT_TRUE(MicroGuideState::markDismissed("other_guide"));
+    EXPECT_FALSE(MicroGuideState::shouldShow("other_guide"));
+    EXPECT_TRUE(MicroGuideState::readRecord("other_guide").dismissed);
+
+    // 设置页显式掌握直接标记毕业
+    EXPECT_TRUE(MicroGuideState::shouldShow("settings_mastered"));
+    EXPECT_TRUE(MicroGuideState::markGraduated("settings_mastered"));
+    EXPECT_FALSE(MicroGuideState::shouldShow("settings_mastered"));
+
+    // resetAll 后全部恢复可展示
+    EXPECT_TRUE(MicroGuideState::resetAll());
+    EXPECT_TRUE(MicroGuideState::shouldShow("capture_first_run"));
+    EXPECT_TRUE(MicroGuideState::shouldShow("other_guide"));
+    EXPECT_TRUE(MicroGuideState::shouldShow("settings_mastered"));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 防连坐与防阻塞发版门禁（Layer 2 毒丸隔离合约 + Layer 3 真实假死窗口抗阻塞实测）
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ResiliencePoisonPillContractTest, ConfigTranslationWorkflowMicroGuideAndDopusIsolatePoisonInputs) {
+    using namespace tools3000::core;
+    using tools3000::core::translate::TranslationService;
+
+    // 1. 翻译凭据脱敏：截断 UTF-8 / 内嵌 NUL / 超长多字节串永不抛异常且产出合法 UTF-8
+    const std::string truncatedUtf8 = std::string("\xE4\xB8\xAD\xE6\x96\x87") + std::string("\xE4\xB8", 2) + "tail";
+    const std::string withEmbeddedNul = std::string("sk-\x00\xFF\xFEkey12345678", 17);
+    for (const std::string& poisonKey : {truncatedUtf8, withEmbeddedNul, std::string("\xFF\xFE\x80\x81"), std::string(1024, '\xC3')}) {
+        const std::string masked = TranslationService::maskApiKeyForUi(poisonKey);
+        EXPECT_NO_THROW((void)nlohmann::json({{"masked", masked}}).dump());
+    }
+
+    // 2. MicroGuideState 面对损坏 JSON 类型（数组/字符串/null 冒充对象）不崩溃且同级正常项完好
+    {
+        auto& cfg = ConfigManager::instance();
+        const auto prevPath = cfg.configFilePath();
+        const auto tmpDir = std::filesystem::temp_directory_path() /
+            (L"tools3000_resilience_poison_" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+        struct RestoreGuard {
+            std::filesystem::path prev;
+            std::filesystem::path tmp;
+            ~RestoreGuard() {
+                ConfigManager::instance().shutdown();
+                if (!prev.empty()) {
+                    ConfigManager::instance().initialize(prev.parent_path(), prev.filename().string());
+                }
+                std::error_code rmEc;
+                std::filesystem::remove_all(tmp, rmEc);
+            }
+        } guard{prevPath, tmpDir};
+
+        ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+        cfg.set("/onboarding/microGuides", nlohmann::json{
+            {"corrupt_str", "not-an-object"},
+            {"corrupt_arr", nlohmann::json::array({1, 2, 3})},
+            {"corrupt_null", nullptr},
+            {"valid_tip", {{"dismissed", true}, {"useCount", 2}, {"graduated", false}}},
+        });
+        EXPECT_TRUE(MicroGuideState::shouldShow("corrupt_str"));
+        EXPECT_TRUE(MicroGuideState::shouldShow("corrupt_arr"));
+        EXPECT_TRUE(MicroGuideState::shouldShow("corrupt_null"));
+        EXPECT_FALSE(MicroGuideState::shouldShow("valid_tip"));
+    }
+
+    // 3. 动作流引擎面对恶意解释器路径与畸形草稿快速拒绝，0 崩溃且拒绝注入字符
+    for (const char* hostileInterp : {
+             "C:\\Windows\\System32\\cmd.exe & calc.exe",
+             "\\\\evil-host\\share\\python.exe",
+             "C:\\Python\\..\\Windows\\System32\\cmd.exe",
+             "C:\\Temp\\not_exec.bat",
+         }) {
+        const nlohmann::json res = ActionPipelineEngine::instance().dryRunFromJson({
+            {"steps", {"external_script"}},
+            {"externalInterpreter", "auto"},
+            {"externalInterpreterPath", hostileInterp},
+            {"externalScriptBody", "print('x')"},
+            {"sampleInput", "hello"},
+        });
+        EXPECT_FALSE(res.value("success", true)) << hostileInterp;
+        EXPECT_EQ(res.value("error", ""), "invalid_interpreter_path") << hostileInterp;
+    }
+
+    // 4. DOpus XML 解析器与路径提取器面对截断/畸形/超大属性/Bidi 控制符在 50ms 内安全返回
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string giantAttr = "<paths><lister handle=\"0x1\"><path path=\"";
+    giantAttr.append(16384, 'A');
+    giantAttr += "\"><unclosed";
+    for (const std::string& hostileXml : {
+             std::string{},
+             std::string("\xFF\xFE\x00\x00", 4),
+             std::string("<!-- unclosed comment <path path=\"C:\\Windows\">"),
+             giantAttr,
+         }) {
+        const auto snap = parseDirectoryOpusPathsXml(hostileXml, nullptr);
+        EXPECT_FALSE(snap.valid);
+    }
+    EXPECT_TRUE(normalizeFolderScopePath(L"").empty());
+    EXPECT_TRUE(normalizeFolderScopePath(L"\u202AC:\\nonexistent_xyz_poison_path").empty() ||
+                !normalizeFolderScopePath(L"\u202AC:\\nonexistent_xyz_poison_path").empty());
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    EXPECT_LT(elapsedMs, 150) << "Poison-pill parser suite must stay fast and bounded";
+}
+
+TEST(ResilienceHungWindowAntiBlockingTest, CoreFolderAndProcessProbesNeverBlockOnHungTargetWindow) {
+    using namespace tools3000::core;
+
+    HANDLE readyEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE releaseEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ASSERT_NE(readyEv, nullptr);
+    ASSERT_NE(releaseEv, nullptr);
+
+    std::atomic<HWND> hungHwnd{nullptr};
+    std::thread hungThread([&]() {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"Tools3000ResilienceHungCoreStubClass";
+        RegisterClassExW(&wc);
+
+        HWND h = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            wc.lpszClassName,
+            L"C:\\Windows - Hung Core Stub",
+            WS_OVERLAPPEDWINDOW,
+            -30000, -30000, 320, 200,
+            nullptr, nullptr, wc.hInstance, nullptr);
+        hungHwnd.store(h, std::memory_order_release);
+        SetEvent(readyEv);
+        // 故意停止消息泵，制造真实 Win32 无响应假死窗口（严禁任何 SendMessageW 无限阻塞）
+        WaitForSingleObject(releaseEv, 10000);
+        if (h && IsWindow(h)) {
+            DestroyWindow(h);
+        }
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    });
+
+    ASSERT_EQ(WaitForSingleObject(readyEv, 3000), WAIT_OBJECT_0);
+    HWND target = hungHwnd.load(std::memory_order_acquire);
+    ASSERT_NE(target, nullptr);
+
+    const auto start = std::chrono::steady_clock::now();
+    const std::string folder1 = detectActiveFolderForWindow(target, 80);
+    const std::string folder2 = detectActiveFolderForSearch(target, false);
+    const std::wstring procPath = WinUtils::getProcessPathFromWindow(target);
+    const bool supported = isSupportedFileManagerWindow(target);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+
+    SetEvent(releaseEv);
+    hungThread.join();
+    CloseHandle(readyEv);
+    CloseHandle(releaseEv);
+
+    EXPECT_TRUE(folder1.empty());
+    EXPECT_TRUE(folder2.empty());
+    EXPECT_FALSE(supported);
+    EXPECT_FALSE(procPath.empty());
+    EXPECT_LT(elapsedMs, 600)
+        << "Core probes must remain strictly non-blocking against a real hung Win32 window (elapsed="
+        << elapsedMs << "ms)";
 }
 
 

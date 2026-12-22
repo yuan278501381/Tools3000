@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "Gambar area disimpan ke folder tangkapan layar",
   "Region image copied to clipboard": "Gambar area disalin ke papan klip",
   "Region Workflow": "Alur Area",
-  "Release: {0} · {1}x{2} · Esc to cancel": "Lepas: {0} · {1}×{2} · Esc untuk batal"
+  "Release: {0} · {1}x{2} · Esc to cancel": "Lepas: {0} · {1}×{2} · Esc untuk batal",
+  "Element Snap": "Tempel elemen",
+  "After Select": "Setelah pilih",
+  "Standard": "Standar",
+  "Direct OCR": "OCR langsung",
+  "Direct Translate": "Terjemah langsung",
+  "Got it": "Mengerti"
 }

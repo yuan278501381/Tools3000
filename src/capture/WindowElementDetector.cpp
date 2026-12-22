@@ -2165,6 +2165,7 @@ void WindowElementDetector::workerLoop() {
                         cand.kind = DetectedCandidateKind::UiaElement;
                         cand.zPriority = decision.zPriority;
                         cand.isContainerFallback = decision.isContainerFallback;
+                        cand.uiaControlType = static_cast<long>(node.controlType);
                         cand.cornerRadius = cornerRadiusForUiaControl(decision.localRect, node.controlType);
                         cand.description = formatCandidateDesc(
                             uiaControlTypeLabel(node.controlType, isZh),

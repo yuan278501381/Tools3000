@@ -31,6 +31,8 @@ struct DirectoryOpusSnapshot {
     std::wstring activeFolderW;
     /// 全部已打开 DOpus Lister / 双栏 / 多标签页的去重有效真实目录列表（按活跃优先级排序）
     std::vector<std::wstring> allOpenFoldersW;
+    /// 目标 Lister 在 XML 中明确存在且其全部标签页均为虚拟路径（如 coll:// / ftp://），调用方可据此短路回退探测
+    bool targetListerMatchedVirtualOnly = false;
 };
 
 /// 判定 Win32 子控件类名是否为 Directory Opus 12/13 地址栏或面包屑控件（大小写无关）
@@ -39,7 +41,12 @@ TOOLS3000CORE_API bool isDirectoryOpusPathControlClass(std::wstring_view classNa
 /// 极速判定给定窗口（自动归约至顶层窗口）是否为 Directory Opus 主文件管理窗口
 TOOLS3000CORE_API bool isDirectoryOpusWindow(HWND hwnd) noexcept;
 
-/// 纯逻辑解析 `dopusrt.exe /info <file>,paths` 输出 XML（支持 UTF-8/UTF-16LE/UTF-16BE BOM、本地代码页回退与全格式 HWND 匹配）
+/// 纯函数：构造 `dopusrt.exe /info <xml>,paths` 命令行（无空格路径零多余引号，含空格/逗号路径按官方规则加引号）
+TOOLS3000CORE_API std::wstring buildDopusRtInfoPathsCommandLine(
+    std::wstring_view dopusRtExePath,
+    std::wstring_view outputXmlPath);
+
+/// 纯逻辑解析 `dopusrt.exe /info <file>,paths` 输出 XML（支持 UTF-8/UTF-16LE/UTF-16BE BOM、本地代码页回退、嵌套 <lister> 与 DOpus 13 tab_state/active_tab=2/全格式 HWND 匹配）
 TOOLS3000CORE_API DirectoryOpusSnapshot parseDirectoryOpusPathsXml(
     std::string_view rawBytes,
     HWND targetListerHwnd = nullptr);

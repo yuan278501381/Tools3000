@@ -57,6 +57,7 @@ struct DetectedElementCandidate {
     DetectedCandidateKind kind = DetectedCandidateKind::WindowFrame;
     int zPriority = 0;         // 近似重合合并时的语义仲裁权重，越大越优先
     bool isContainerFallback = false; // true: 通用布局容器/文档/客户区/整窗/全屏，用于非对称防闪烁扩张滞后判定
+    long uiaControlType = 0;   // UIA ControlTypeId (0 表示非 UIA 或未分类)，供标准区块粒度默认层过滤微碎片使用
 };
 
 /// 异步细化结果载荷（由 UI 线程在收到 WM_CAPTURE_ELEMENT_REFINED 时消费）

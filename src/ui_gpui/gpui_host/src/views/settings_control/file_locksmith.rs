@@ -5,6 +5,32 @@
 use super::*;
 
 impl SettingsAppView {
+    /// 统一处理拖入「文件占用解锁」的文件/目录路径（原生 OLE on_drop 与管理员 UIPI 穿透桥共享 SSOT）
+    pub(in crate::views::settings_view) fn handle_file_locksmith_dropped_paths(
+        &mut self,
+        dropped: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = dropped.first() else {
+            return;
+        };
+        let norm = normalize_windows_path(&first.to_string_lossy());
+        if norm.is_empty() {
+            return;
+        }
+        let fill = norm.clone();
+        if let Some(inp) = self.text_inputs.get("fl-manual-path").cloned() {
+            inp.update(cx, |s, cx| s.set_value(fill, window, cx));
+        }
+        self.invoke_host_action(
+            "system.openFileLocksmith",
+            json!({ "path": norm }),
+            i18n::tr_zh_fmt_str("已开始检测占用进程：{{norm}}", &[("norm", &format!("{}", norm))]),
+            cx,
+        );
+    }
+
     // ═════════════════════════════════════════════════════════════════════════
     // 7. 文件占用解锁 (file_locksmith) — 紧凑一体极简诊断卡片
     // ═════════════════════════════════════════════════════════════════════════
@@ -24,7 +50,6 @@ impl SettingsAppView {
             cx,
         );
         let manual_path_for_btn = manual_path_inp.clone();
-        let manual_path_for_drop = manual_path_inp.clone();
 
         let fl_dom = self.domains.get("file_locksmith");
         let shell_enabled = fl_dom
@@ -41,21 +66,7 @@ impl SettingsAppView {
             .p(px(14.0))
             .gap(px(10.0))
             .on_drop(cx.listener(move |this, paths: &gpui_kit::ExternalPaths, window, cx| {
-                let Some(first) = paths.paths().first() else {
-                    return;
-                };
-                let norm = normalize_windows_path(&first.to_string_lossy());
-                if norm.is_empty() {
-                    return;
-                }
-                let fill = norm.clone();
-                manual_path_for_drop.update(cx, |s, cx| s.set_value(fill, window, cx));
-                this.invoke_host_action(
-                    "system.openFileLocksmith",
-                    json!({ "path": norm }),
-                    i18n::tr_zh_fmt_str("已开始检测占用进程：{{norm}}", &[("norm", &format!("{}", norm))]),
-                    cx,
-                );
+                this.handle_file_locksmith_dropped_paths(paths.paths(), window, cx);
             }))
             // 顶部精炼单行标题 + 右侧轻量状态胶囊
             .child(

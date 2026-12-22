@@ -1834,5 +1834,11 @@
   "Region image saved to screenshots folder": "Bereichsbild im Screenshot-Ordner gespeichert",
   "Region image copied to clipboard": "Bereichsbild in die Zwischenablage kopiert",
   "Region Workflow": "Bereichs-Workflow",
-  "Release: {0} · {1}x{2} · Esc to cancel": "Loslassen: {0} · {1}×{2} · Esc zum Abbrechen"
+  "Release: {0} · {1}x{2} · Esc to cancel": "Loslassen: {0} · {1}×{2} · Esc zum Abbrechen",
+  "Element Snap": "Element-Fang",
+  "After Select": "Nach Auswahl",
+  "Standard": "Standard",
+  "Direct OCR": "Direkt-OCR",
+  "Direct Translate": "Direkt übersetzen",
+  "Got it": "Verstanden"
 }
