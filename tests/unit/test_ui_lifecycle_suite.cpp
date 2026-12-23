@@ -23,6 +23,7 @@
 #include "ui/NativeSuperPanelHost.h"
 #include "ui/QuickRegionMarqueeOverlay.h"
 #include "ui/NativeUiHostClient.h"
+#include "core/utils/WinUtilsShellWorkers.h"
 #include "ui/UiEnginePolicy.h"
 #include "ui/TodoReminderService.h"
 #include "core/commands/ActionPipelineEngine.h"
@@ -1877,4 +1878,31 @@ TEST(SuperPanelPerAppPriorityTest, LabelsForegroundAppMarksAppSpecificAndPinsToT
     EXPECT_FALSE(enriched["actions"][4].value("appSpecific", true));
     EXPECT_EQ(enriched["actions"][5].value("id", ""), "workflow.code_disabled");
     EXPECT_FALSE(enriched["actions"][5].value("appSpecific", true));
+}
+
+TEST(NativeUiHostClientLifecycleTest, Issue466MediumIlFallbackAndSameUserTokenGuard) {
+    // 1. Medium-IL 握手失败必须自动触发 1 次标准继承权限重试，非 Medium-IL 或握手成功不再重试
+    EXPECT_TRUE(tools3000::ui::shouldRetryInheritedAfterMediumIlHandshakeFailure(true, false));
+    EXPECT_FALSE(tools3000::ui::shouldRetryInheritedAfterMediumIlHandshakeFailure(true, true));
+    EXPECT_FALSE(tools3000::ui::shouldRetryInheritedAfterMediumIlHandshakeFailure(false, false));
+    EXPECT_FALSE(tools3000::ui::shouldRetryInheritedAfterMediumIlHandshakeFailure(false, true));
+
+    // 2. 令牌同用户校验：自身令牌与自身相等为 true，空句柄必须 Fail-Closed 返回 false
+    EXPECT_FALSE(tools3000::core::shell_launch_detail::areTokensSameUser(nullptr, nullptr));
+    HANDLE rawSelfToken = nullptr;
+    ASSERT_TRUE(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawSelfToken));
+    ASSERT_NE(rawSelfToken, nullptr);
+    EXPECT_TRUE(tools3000::core::shell_launch_detail::areTokensSameUser(rawSelfToken, rawSelfToken));
+    EXPECT_FALSE(tools3000::core::shell_launch_detail::areTokensSameUser(rawSelfToken, nullptr));
+    CloseHandle(rawSelfToken);
+
+    // 3. 命名管道 SDDL 校验：合法 SID 精确收口至当前用户 + BA + SY + Medium IL；注入串立即回退
+    const std::wstring validSddl =
+        tools3000::ui::buildCurrentUserMediumIlPipeSddl(L"S-1-5-21-100-200-300-1001");
+    EXPECT_NE(validSddl.find(L"S-1-5-21-100-200-300-1001"), std::wstring::npos);
+    EXPECT_NE(validSddl.find(L"S:(ML;;NW;;;ME)"), std::wstring::npos);
+    EXPECT_EQ(validSddl.find(L";;;WD"), std::wstring::npos);
+    EXPECT_EQ(
+        tools3000::ui::buildCurrentUserMediumIlPipeSddl(L"S-1-5-21)(A;;GA;;;WD"),
+        tools3000::ui::kFallbackPipeSddl);
 }

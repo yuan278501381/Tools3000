@@ -3155,22 +3155,31 @@ end;
 
 function LaunchTools3000Resilient(SilentMode: Boolean): Boolean;
 var
-  TargetDir, TargetExe, PromptText: String;
+  TargetDir, TargetExe, CoreDll, PromptText: String;
   Attempt, ResultCode, LastErrorCode: Integer;
   AclRepaired: Boolean;
 begin
   Result := False;
   TargetDir := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{app}')));
   TargetExe := TargetDir + '\Tools3000.exe';
+  CoreDll := TargetDir + '\Tools3000Core.dll';
   LastErrorCode := 0;
   AclRepaired := False;
 
-  if not FileExists(TargetExe) then
+  // 安装完成启动前先校验核心可执行文件与 Tools3000Core.dll 完整性 (#466)：
+  // 若被杀软在落盘瞬间静默隔离，提前给出单条清晰本土化提示，避免 Windows 加载器连续弹出两条晦涩系统报错框。
+  if (not FileExists(TargetExe)) or (not FileExists(CoreDll)) then
   begin
-    Log('LaunchTools3000Resilient: Target executable missing after install -> ' + TargetExe);
+    if not FileExists(TargetExe) then
+      Log('LaunchTools3000Resilient: Target executable missing after install -> ' + TargetExe)
+    else
+      Log('LaunchTools3000Resilient: Core runtime DLL missing after install -> ' + CoreDll);
     if not SilentMode then
     begin
-      PromptText := FmtMessage(CustomMessage('PostInstallExeMissingPrompt'), [TargetExe]);
+      if not FileExists(TargetExe) then
+        PromptText := FmtMessage(CustomMessage('PostInstallExeMissingPrompt'), [TargetExe])
+      else
+        PromptText := FmtMessage(CustomMessage('PostInstallExeMissingPrompt'), [CoreDll]);
       SuppressibleMsgBox(PromptText, mbInformation, MB_OK, IDOK);
     end;
     Exit;

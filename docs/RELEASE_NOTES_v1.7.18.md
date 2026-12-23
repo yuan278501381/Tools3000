@@ -12,15 +12,17 @@ Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release st
    - **Short-Lived Isolated Shell Workers**: High-risk Windows Shell & COM operations—including third-party Explorer context menus (`IContextMenu`), file property sheets, shell file/program launch fallbacks, and shell thumbnail extraction—now run inside on-demand, short-lived isolated worker processes (`0 MB` idle memory) instead of inside the main `Tools3000.exe` process.
    - **No More Cascade Freezes or Crashes**: If a buggy third-party shell extension or codec handler hangs or crashes, your open pinned screenshots, active Recording Studio session, clipboard history, and global hotkeys stay 100% unaffected.
 
-2. **Automatic Crash Recovery for Desktop Pins & Recording Studio**
+2. **Automatic Crash Recovery & Startup Resilience (`#466`)**
    - **Desktop Pin Hot-Checkpoint Recovery**: Even when *Restore pinned images on startup* is turned off, Tools3000 continuously maintains a lightweight `600ms`-debounced hot recovery checkpoint while pins are open. A clean exit wipes it automatically; after an unexpected crash or power loss, your open pins (including notes, markups, and positions) are restored automatically on next launch.
    - **Recording Studio Lossless Project Auto-Save**: Recording Studio automatically saves a lightweight project snapshot (`500ms` debounce, referencing your raw recording with zero video duplication) on every trim, speed change, zoom segment, annotation, subtitle, watermark, backdrop, or export tweak. Closing via Export, Keep Raw, or Discard cleans up the checkpoint; after an unexpected shutdown, your unfinished edits reopen automatically on next startup.
+   - **4-Layer Startup & Medium-IL Host Resilience (`#466` — thanks `@hbzyb`)**: Hardened post-upgrade launch and cross-account UAC compatibility—`Tools3000_GpuiHost.exe` now fails closed on hosted IPC errors (never opening a fake disconnected Settings window) and transparently forwards accidental direct double-clicks to `Tools3000.exe`; `NativeUiHostClient` enforces same-user SID verification for Medium-IL tokens and automatically falls back to standard launch if a Medium-IL handshake ever fails; the installer verifies both `Tools3000.exe` and `Tools3000Core.dll` before post-install launch.
 
 3. **True Zero-Leak Portable Mode (`#456`)**
    - **100% Self-Contained in `<AppDir>\data\`**: In portable mode (`portable.flag`), every single runtime artifact—settings, logs, crash dumps, search index & history, pin snapshots, Recording Studio checkpoints, clipboard history, To Do database, UI placement cache, and Window Manager layouts—now lives exclusively inside `<AppDir>\data\` with zero leakage into `C:\Users\...\AppData\Local\Tools3000` or `%APPDATA%\Tools3000`.
    - **Automatic One-Time Migration**: Existing portable installations transparently migrate legacy `AppData` remnants (search index, To Do store, UI cache, Window Manager profiles) into `<AppDir>\data\` on first launch without losing any user data.
 
-4. **Mouse Button Remapping, Full `F13–F24` Extended Keys & Per-App Context Super Panel (`#202`, `#442`, `#299`)**
+4. **Mouse Button Remapping, Multi-App Keyboard Remap Groups (`#470`), `F13–F24` Extended Keys & Per-App Context Super Panel (`#202`, `#442`, `#299`)**
+   - **Keyboard Remapper Multi-App Groups & Cross-Profile Rule Reuse (`#470` — thanks `@studentluo`)**: Keyboard remapping profiles now support binding **multiple applications to a single shared group** (e.g., `VS Code + Notepad++ + Cursor`), adding/removing bound apps or renaming groups anytime, copying rules when creating a new group, importing selected rules from another profile, and copying individual rules across profiles—with deterministic priority (*Single-App > Multi-App Group > Global Default*) and zero hot-path overhead.
    - **Native Mouse Button Remapper (`#202`, `#442` — thanks `@xiaomaimainp`)**: Added a dedicated *Mouse Mapping* tab inside *Input Remapper* supporting **Middle Button, Side X1 / X2, and Tilt Wheel Left / Right**, with **Single Click / Double Click / Long Press** triggers, optional native middle-click auto-scroll suppression, per-app whitelist/blacklist rules, and optional hardware VID/PID device filtering for multi-mouse setups (e.g., Logitech MX Master / G HUB).
    - **Full `F13–F24` Extended Function Key Support**: Both *Keyboard Remapper* and global shortcut/workflow recorders now natively recognize and pass through driver-injected `F13–F24` keys from Logitech Options+, G HUB, Razer Synapse, QMK, and VIA keyboards/mice.
    - **Per-App Context Super Panel (`#299`)**: Workflows with an `appWhitelist` matching the active foreground app (such as `Code.exe`, `Figma.exe`, or `Photoshop.exe`) now automatically pin into a dedicated **App-Specific** section at the top of Super Panel—and can be launched with a single mouse button press via the Mouse Remapper.
@@ -35,7 +37,7 @@ Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release st
 
 7. **OCR Workbench Text-Pane Translation (`#463`), Draggable Floating Workflow Editor (`#462`), Local-Timezone Backup History (`#461`) & Redesigned Trigger Corners Stage**
    - **OCR Right Text-Pane Translation (`#463`)**: The OCR result window's right text pane now features an inline **Translate / Original** toggle alongside Traditional/Simplified conversion—supporting in-place translation (reusing your active translation engine and target language with instant cache toggling) and seamless copy of the active view.
-   - **Floating Draggable Workflow Editor Modal (`#462` — thanks `@EyoungShieh1992`)**: Editing or creating a workflow now opens in a centered, draggable floating modal overlay with instant `Esc` dismissal—preserving your exact scroll position in the underlying workflow list.
+   - **Floating Draggable Workflow Editor & Gesture Rule Editor Redesign (`#462` — thanks `@EyoungShieh1992`)**: Both the centered draggable Workflow Editor modal (preserving underlying list scroll position) and the Gesture Rule Editor modal have been redesigned into a calm, single-focus causal flow—collapsing templates, step/built-in pickers, and secondary options by default, eliminating dual-scrollbar conflicts and truncated `...` labels while keeping 100% of capabilities one click away.
    - **Local-Timezone Timestamps (`#461` — thanks `@EyoungShieh1992`)**: Backup archive filenames, restore history, cloud sync logs, and feedback history now display in your machine's local timezone instead of UTC (fixing the 8-hour offset for UTC+8 users).
    - **Studio Display Trigger Corners Redesign**: Fixed the top-corner screen bleed in the shared monitor mockup (exact concentric `7.5px` screen radius across Trigger Corners and Window Manager) and replaced detached L-brackets and floating edge sticks with flush concentric corner pockets, flush magnetic edge docks, quiet unbound states, and a refined dual-theme desktop canvas.
 
@@ -51,15 +53,17 @@ Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release st
 - **高危外壳操作全面移出主进程**：系统右键菜单（`IContextMenu`）、文件属性弹窗、Shell 兜底启动与外壳缩略图提取，现按需在独立的短命隔离进程中执行，用完立即退出并由系统 100% 回收内存与三方 DLL，闲置期间 **0 MB 额外常驻内存**。
 - **彻底防连坐**：即便遇到异常的第三方右键菜单扩展或损坏的缩略图解码器导致卡顿/崩溃，桌面上贴着的多张贴图、正在剪辑的录屏演播室、历史剪贴板与全局热键均不会受到任何波及。
 
-### 2. 桌面贴图与录屏演播室「热检查点」崩溃自动恢复
+### 2. 桌面贴图与录屏演播室崩溃自动恢复 + 启动链路四层加固（`#466`）
 - **桌面贴图 600ms 崩溃热保护**：即使关闭了「开机恢复上次贴图」，只要屏幕上存在打开的贴图，后台也会以 `600ms` 轻量防抖持续维护独立崩溃恢复检查点；正常退出时自动清空不留残影，遇到意外闪退或断电后，下次启动自动将所有贴图（含位置、备注与标注）原样恢复。
 - **录屏演播室 500ms 无损工程自动存档**：在演播室中进行拆分、变速、自动运镜、标注、字幕、水印、背景与导出参数调整时，每 `500ms` 自动原子保存轻量工程描述文件（仅关联原片路径，不复制大视频）；主动点「导出 / 保留原片 / 不保存退出」会自动清理存档，意外崩溃后下次启动自动拉回未完成的剪辑现场。
+- **更新启动与跨账户 UAC 四层纵深加固（`#466` 感谢 `@hbzyb`）**：`Tools3000_GpuiHost.exe` 托管管道断连时严格快速退出不再弹出未连主程序的假设置窗，误直接双击时自动转发启动 `Tools3000.exe`；`NativeUiHostClient` 增加同用户 SID 校验并在 Medium-IL 宿主握手异常时自动降级标准权限重试；安装完成启动前同步校验 `Tools3000.exe` 与 `Tools3000Core.dll` 完整性并给出清晰本土化提示。
 
 ### 3. 零泄漏真绿色便携模式（`#456`）
 - **全模块 100% 收敛至 `<程序目录>\data\`**：便携模式（存在 `portable.flag`）下，所有配置、日志、崩溃转储、搜索索引与历史、贴图快照、录屏工程缓存、剪贴板历史、待办数据库、窗口几何缓存与窗口管理配置全部统一写入 `<程序目录>\data\`，实现 `C:\Users\...\AppData\Local\Tools3000` 与 `%APPDATA%\Tools3000` **零文件残留**。
 - **老版本便携目录自动静默迁移**：首次升级启动时自动将此前散落在 `AppData` 中的旧版索引、待办与界面缓存迁移至程序目录 `data\`，零数据丢失、拔走 U 盘即完整带走。
 
-### 4. 鼠标按键映射、`F13–F24` 扩展功能键与「应用专属」超级面板（`#202`、`#442`、`#299`）
+### 4. 鼠标按键映射、键盘映射多应用分组（`#470`）、`F13–F24` 扩展键与「应用专属」超级面板（`#202`、`#442`、`#299`）
+- **键盘映射多应用分组与跨方案规则复用（`#470` 感谢 `@studentluo`）**：键盘映射方案现支持**一套规则集同时绑定多个应用进程**（如把 VS Code、Notepad++、Cursor 归入同一「代码编辑器」分组改一处全联动），支持随时增删已绑定应用与重命名分组、新建方案时直接复制已有方案规则、跨方案批量导入或单条复制规则，并严格遵循「单应用专属 > 多应用分组 > 全局默认」优先级（热路径 0 额外开销）。
 - **原生鼠标按键映射（`#202` 感谢 `@xiaomaimainp`，`#442`）**：在「键盘与鼠标映射」中新增独立「鼠标映射」页签，原生支持 **鼠标中键、侧键 X1 / X2、左右倾轮**，支持 **单击 / 双击 / 长按** 三种触发方式、按需屏蔽原生中键自动滚动图标、应用黑白名单，以及多鼠标场景下的可选硬件设备（VID/PID）定向过滤。
 - **全量支持 `F13–F24` 扩展功能键**：键盘映射引擎与全局快捷键/动作流录制现全面放行罗技 Options+ / G HUB、雷蛇 Synapse、QMK / VIA 等外设驱动注入的 `F13–F24` 键，可自由绑定任意功能或直呼超级面板。
 - **应用专属上下文超级面板（`#299`）**：为动作流设置「生效应用白名单」（如 `Code.exe`、`Figma.exe`、`Photoshop.exe` 等）后，在该软件内呼出超级面板时，专属动作会自动置顶归入顶部「应用专属」分组，搭配鼠标中键/侧键映射即可一键呼出当前软件的专属工具栏。
@@ -74,7 +78,7 @@ Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release st
 
 ### 7. OCR 文本区一键译文切换（`#463`）、动作流悬浮弹窗（`#462`）、本地时区备份时间（`#461`）与触发角舞台精雕
 - **OCR 右侧文本区「译文 / 原文」即时切换（`#463`）**：OCR 结果窗口右侧文本区工具栏新增独立「翻译 / 原文」切换按钮（与简繁互转并列），直接复用当前默认翻译引擎与目标语言对识别文本进行异步翻译、本地缓存秒切对照，复制时同步跟随当前显示的原文或译文。
-- **动作流编辑升级为可拖拽居中悬浮弹窗（`#462` 感谢 `@EyoungShieh1992`）**：新建或编辑动作流时以居中可拖拽悬浮窗打开（支持 `Esc` 快速关闭），关闭后底层动作流列表停留在原滚动位置不跳动。
+- **动作流与手势新建/编辑弹窗「单焦点因果流」降噪重塑（`#462` 感谢 `@EyoungShieh1992`）**：动作流编辑升级为可拖拽居中悬浮窗（关闭后保留底层列表滚动位），并与「新建/编辑手势规则」弹窗统一采用低认知负荷单列因果流设计——模板、步骤积木与 60 项内置功能选择器默认收起、点选即用即收，彻底消除双滚轴打架、冗余角标与满屏 `...` 截断。
 - **备份文件名与历史记录本地时区对齐（`#461` 感谢 `@EyoungShieh1992`）**：修复手动/自动备份压缩包文件名、备份历史、同步日志与反馈历史按 UTC 显示导致东八区相差 8 小时的问题，全链路统一按系统本地时区呈现。
 - **Studio Display 触发角舞台重塑与显示器零漏角修复**：修复全站显示器预览外壳的顶角圆角外溢问题（严格对齐 `7.5px` 数学同心内圆角，同步惠及触发角与窗口管理分屏预览）；彻底移除旧版游离 L 折线与悬浮细条，升级为「贴角同心扇面口袋 + 贴边磁吸感应岛」一体化交互，未绑定热区静谧降噪，深浅双主题更通透高级。
 

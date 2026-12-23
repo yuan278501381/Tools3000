@@ -87,6 +87,7 @@ mod gesture_rules;
 mod gesture_shapes;
 mod keycast;
 mod keyboard_remapper;
+mod keyboard_remapper_groups;
 mod keyboard_remapper_macro;
 mod mouse_remapper;
 mod mouse_remapper_editor;

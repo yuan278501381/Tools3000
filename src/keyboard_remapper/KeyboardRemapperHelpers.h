@@ -591,6 +591,314 @@ inline std::string expandTextTemplateVariablesImpl(
     return out;
 }
 
+inline std::string normalizeExeBaseLowerImpl(std::string_view raw) {
+    std::string s = trimAsciiHelper(raw);
+    if (!s.empty() && s.front() == '"' && s.back() == '"' && s.size() >= 2) {
+        s = s.substr(1, s.size() - 2);
+    }
+    const size_t pos = s.find_last_of("\\/");
+    if (pos != std::string::npos) {
+        s = s.substr(pos + 1);
+    }
+    return toLowerAsciiHelper(s);
+}
+
+inline std::string normalizeRunModeImpl(const std::string& raw) {
+    const std::string lower = toLowerAsciiHelper(trimAsciiHelper(raw));
+    if (lower == "toggle_or_run") return "toggle_or_run";
+    if (lower == "always_new") return "always_new";
+    return "activate_or_run";
+}
+
+inline nlohmann::json normalizeProgramJsonImpl(
+    const nlohmann::json& rawProg,
+    const std::string& fallbackPath) {
+    std::string path = fallbackPath;
+    std::string args;
+    std::string workingDir;
+    bool hideWindow = true;
+    bool runAsAdmin = false;
+    std::string runMode = "activate_or_run";
+
+    if (rawProg.is_object()) {
+        if (rawProg.contains("path") && rawProg["path"].is_string()) {
+            path = trimAsciiHelper(rawProg["path"].get<std::string>());
+        }
+        if (rawProg.contains("args") && rawProg["args"].is_string()) {
+            args = rawProg["args"].get<std::string>();
+        }
+        if (rawProg.contains("workingDir") && rawProg["workingDir"].is_string()) {
+            workingDir = trimAsciiHelper(rawProg["workingDir"].get<std::string>());
+        }
+        if (rawProg.contains("hideWindow") && rawProg["hideWindow"].is_boolean()) {
+            hideWindow = rawProg["hideWindow"].get<bool>();
+        }
+        if (rawProg.contains("runAsAdmin") && rawProg["runAsAdmin"].is_boolean()) {
+            runAsAdmin = rawProg["runAsAdmin"].get<bool>();
+        }
+        if (rawProg.contains("runMode") && rawProg["runMode"].is_string()) {
+            runMode = normalizeRunModeImpl(rawProg["runMode"].get<std::string>());
+        }
+    }
+
+    return {
+        {"path", path},
+        {"args", args},
+        {"workingDir", workingDir},
+        {"hideWindow", hideWindow},
+        {"runAsAdmin", runAsAdmin},
+        {"runMode", runMode}
+    };
+}
+
+inline ProgramLaunchSpec parseProgramSpecImpl(
+    const nlohmann::json& rawProg,
+    const std::string& fallbackPath) {
+    ProgramLaunchSpec spec;
+    const nlohmann::json norm = normalizeProgramJsonImpl(rawProg, fallbackPath);
+    spec.path = norm.value("path", std::string{});
+    spec.args = norm.value("args", std::string{});
+    spec.workingDir = norm.value("workingDir", std::string{});
+    spec.hideWindow = norm.value("hideWindow", true);
+    spec.runAsAdmin = norm.value("runAsAdmin", false);
+    spec.runMode = norm.value("runMode", std::string("activate_or_run"));
+    return spec;
+}
+
+inline nlohmann::json normalizeRuleArrayImpl(const nlohmann::json& rawArr, const char* idPrefix) {
+    nlohmann::json out = nlohmann::json::array();
+    if (!rawArr.is_array()) return out;
+    size_t idx = 0;
+    for (const auto& item : rawArr) {
+        if (!item.is_object()) continue;
+        const std::string trigger = trimAsciiHelper(
+            item.value("trigger", item.value("key", std::string{})));
+        if (trigger.empty()) continue;
+
+        std::string targetType = toLowerAsciiHelper(item.value("targetType", std::string("key")));
+        if (targetType == "command") {
+            targetType = "builtin";
+        }
+        if (targetType != "key" &&
+            targetType != "combo" &&
+            targetType != "text" &&
+            targetType != "program" &&
+            targetType != "disabled" &&
+            targetType != "builtin" &&
+            targetType != "macro" &&
+            targetType != "workflow") {
+            targetType = "key";
+        }
+
+        std::string targetValue;
+        if (item.contains("targetValue")) {
+            if (item["targetValue"].is_string()) {
+                targetValue = item["targetValue"].get<std::string>();
+            } else if (item["targetValue"].is_number_integer()) {
+                targetValue = std::to_string(item["targetValue"].get<int>());
+            }
+        } else if (item.contains("target")) {
+            if (item["target"].is_string()) {
+                targetValue = item["target"].get<std::string>();
+            } else if (item["target"].is_number_integer()) {
+                targetValue = std::to_string(item["target"].get<int>());
+            }
+        }
+        std::string commandParam;
+        if (item.contains("commandParam") && item["commandParam"].is_string()) {
+            commandParam = trimAsciiHelper(item["commandParam"].get<std::string>());
+        } else if (item.contains("builtinParam") && item["builtinParam"].is_string()) {
+            commandParam = trimAsciiHelper(item["builtinParam"].get<std::string>());
+        }
+
+        nlohmann::json programObj;
+        nlohmann::json macroStepsJson;
+        std::string workflowId;
+        if (targetType == "program") {
+            programObj = normalizeProgramJsonImpl(
+                item.contains("program") ? item["program"] : nlohmann::json::object(),
+                targetValue);
+            const std::string p = programObj.value("path", std::string{});
+            if (p.empty()) continue;
+            if (targetValue.empty()) {
+                targetValue = p;
+            }
+        } else if (targetType == "disabled") {
+            targetValue.clear();
+        } else if (targetType == "builtin") {
+            const auto cmdOpt = KeyboardRemapper::parseBuiltinCommandValue(targetValue);
+            if (!cmdOpt) continue;
+            targetValue = std::to_string(static_cast<int>(*cmdOpt));
+        } else if (targetType == "macro") {
+            nlohmann::json rawSteps = item.contains("macroSteps") ? item["macroSteps"] : nlohmann::json::array();
+            if ((!rawSteps.is_array() || rawSteps.empty()) && !targetValue.empty() && targetValue.front() == '[') {
+                try {
+                    rawSteps = nlohmann::json::parse(targetValue);
+                } catch (...) {
+                    rawSteps = nlohmann::json::array();
+                }
+            }
+            const auto steps = parseMacroStepsJsonImpl(rawSteps);
+            if (steps.empty()) continue;
+            macroStepsJson = serializeMacroStepsJsonImpl(steps);
+            targetValue = formatMacroStepsSummaryImpl(steps);
+        } else if (targetType == "workflow") {
+            if (item.contains("workflowId") && item["workflowId"].is_string()) {
+                workflowId = trimAsciiHelper(item["workflowId"].get<std::string>());
+            }
+            if (workflowId.empty()) {
+                workflowId = trimAsciiHelper(targetValue);
+            }
+            if (workflowId.empty()) continue;
+            targetValue = workflowId;
+        } else {
+            if (targetValue.empty()) continue;
+        }
+
+        std::string id = item.value("id", std::string{});
+        if (id.empty()) {
+            id = std::string(idPrefix) + "-" + std::to_string(idx);
+        }
+
+        nlohmann::json normalized = {
+            {"id", id},
+            {"trigger", trigger},
+            {"targetType", targetType},
+            {"targetValue", targetValue},
+            {"label", item.value("label", targetValue)},
+            {"enabled", item.value("enabled", true)}
+        };
+        if (targetType == "program") {
+            normalized["program"] = std::move(programObj);
+        } else if (targetType == "builtin" && !commandParam.empty()) {
+            normalized["commandParam"] = commandParam;
+        } else if (targetType == "macro") {
+            normalized["macroSteps"] = std::move(macroStepsJson);
+        } else if (targetType == "workflow") {
+            normalized["workflowId"] = workflowId;
+        }
+        if (item.contains("onlyWithoutModifiers") &&
+            item["onlyWithoutModifiers"].is_boolean() &&
+            item["onlyWithoutModifiers"].get<bool>()) {
+            normalized["onlyWithoutModifiers"] = true;
+        }
+        out.push_back(std::move(normalized));
+        ++idx;
+    }
+    return out;
+}
+
+inline nlohmann::json normalizeExcludedAppsImpl(const nlohmann::json& rawArr) {
+    nlohmann::json cleaned = nlohmann::json::array();
+    if (!rawArr.is_array()) return cleaned;
+    for (const auto& item : rawArr) {
+        if (!item.is_string()) continue;
+        const std::string exe = normalizeExeBaseLowerImpl(item.get<std::string>());
+        if (!exe.empty()) {
+            bool exists = false;
+            for (const auto& existing : cleaned) {
+                if (existing.get<std::string>() == exe) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) cleaned.push_back(exe);
+        }
+    }
+    return cleaned;
+}
+
+inline nlohmann::json normalizePassthroughShortcutsImpl(const nlohmann::json& rawArr) {
+    nlohmann::json cleaned = nlohmann::json::array();
+    if (!rawArr.is_array()) return cleaned;
+    std::vector<std::pair<uint8_t, uint32_t>> seenKeys;
+    for (const auto& item : rawArr) {
+        if (!item.is_string()) continue;
+        const std::string text = trimAsciiHelper(item.get<std::string>());
+        if (text.empty()) continue;
+        uint8_t mods = 0;
+        uint32_t vk = 0;
+        if (!parseComboStringImpl(text, mods, vk)) {
+            continue;
+        }
+        const std::pair<uint8_t, uint32_t> sig{static_cast<uint8_t>(mods & 0x0Fu), vk};
+        if (std::find(seenKeys.begin(), seenKeys.end(), sig) == seenKeys.end()) {
+            seenKeys.push_back(sig);
+            cleaned.push_back(text);
+        }
+    }
+    return cleaned;
+}
+
+inline std::vector<std::string> normalizeProfileProcessNamesImpl(const nlohmann::json& profileJson) {
+    std::vector<std::string> result;
+    if (!profileJson.is_object()) {
+        return result;
+    }
+    auto pushUnique = [&](std::string_view raw) {
+        const std::string norm = normalizeExeBaseLowerImpl(raw);
+        if (norm.empty()) return;
+        if (std::find(result.begin(), result.end(), norm) == result.end()) {
+            result.push_back(norm);
+        }
+    };
+    if (profileJson.contains("processNames") && profileJson["processNames"].is_array()) {
+        for (const auto& item : profileJson["processNames"]) {
+            if (item.is_string()) {
+                pushUnique(item.get<std::string>());
+            }
+        }
+    }
+    if (result.empty() && profileJson.contains("processName") && profileJson["processName"].is_string()) {
+        pushUnique(profileJson["processName"].get<std::string>());
+    }
+    return result;
+}
+
+inline nlohmann::json normalizeAppProfilesArrayImpl(const nlohmann::json& rawProfiles, bool isLegacyCapsLayer) {
+    nlohmann::json profiles = nlohmann::json::array();
+    if (!rawProfiles.is_array()) return profiles;
+    for (const auto& p : rawProfiles) {
+        if (!p.is_object()) continue;
+        const auto procs = normalizeProfileProcessNamesImpl(p);
+        const std::string primaryProc = procs.empty() ? std::string{} : procs.front();
+        nlohmann::json procArr = nlohmann::json::array();
+        for (const auto& proc : procs) {
+            procArr.push_back(proc);
+        }
+
+        std::string dispName;
+        if (p.contains("name") && p["name"].is_string()) {
+            dispName = trimAsciiHelper(p["name"].get<std::string>());
+        }
+        if (dispName.empty()) {
+            dispName = primaryProc.empty() ? std::string("App") : primaryProc;
+        }
+
+        nlohmann::json keyRules = isLegacyCapsLayer
+            ? nlohmann::json::array()
+            : normalizeRuleArrayImpl(p.value("keyRules", nlohmann::json::array()), "key");
+        nlohmann::json shortcutRules = isLegacyCapsLayer
+            ? nlohmann::json::array()
+            : normalizeRuleArrayImpl(p.value("shortcutRules", nlohmann::json::array()), "sc");
+        nlohmann::json capsRules = isLegacyCapsLayer
+            ? normalizeRuleArrayImpl(p.value("mappings", nlohmann::json::array()), "caps")
+            : normalizeRuleArrayImpl(p.value("capsRules", nlohmann::json::array()), "caps");
+
+        profiles.push_back({
+            {"id", p.value("id", std::string("app"))},
+            {"name", std::move(dispName)},
+            {"processName", primaryProc},
+            {"processNames", std::move(procArr)},
+            {"enabled", p.value("enabled", true)},
+            {"keyRules", std::move(keyRules)},
+            {"shortcutRules", std::move(shortcutRules)},
+            {"capsRules", std::move(capsRules)}
+        });
+    }
+    return profiles;
+}
+
 }  // namespace tools3000::keyboard_remapper::detail
 
 #endif  // TOOLS3000_KEYBOARD_REMAPPER_HELPERS_H

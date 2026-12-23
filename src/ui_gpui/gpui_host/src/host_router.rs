@@ -431,11 +431,101 @@ fn handle_envelope(env: HostEnvelope) {
     }
 }
 
-/// 若通过 `--pipe` / `--c2h --h2c` 由主进程拉起，则启动全双工命名管道会话并返回 `true`
-pub fn try_connect_parent_pipe(diag: &GpuiHostDiagnostics) -> bool {
+/// 托管管道连接结果（严格区分「未请求管道」「连接成功」「请求管道但失败」，防止静默降级为假设置窗 #466）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipeConnectOutcome {
+    NotRequested,
+    Connected,
+    Failed(String),
+}
+
+/// GPUI 宿主启动路由裁决（纯状态机，供启动热路径与离线单测共享单一事实源 #466）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuiHostBootAction {
+    /// 正常托管模式：已成功连接父进程双单向 IPC 管道
+    HostedIpc,
+    /// 托管模式握手失败：立即记录诊断日志并带非零退出码退出，触发 C++ 宿主毫秒级标准回退，严禁弹出假设置窗
+    FailClosedExit(String),
+    /// 用户直接双击目录内的 Tools3000_GpuiHost.exe：静默转发拉起同目录 Tools3000.exe 后自身退出
+    ForwardToMainExe,
+    /// 显式 `--standalone=<mode>` 预览或无同目录 Tools3000.exe 的开发调试直启
+    Standalone(String),
+}
+
+/// 纯函数：依据管道连接结果、显式 `--standalone` 参数与同目录 `Tools3000.exe` 存在性裁决启动动作
+pub fn resolve_gpui_host_boot_action(
+    pipe_outcome: &PipeConnectOutcome,
+    standalone_mode: Option<&str>,
+    sibling_main_exe_exists: bool,
+) -> GpuiHostBootAction {
+    if let Some(mode) = standalone_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        return GpuiHostBootAction::Standalone(mode.to_string());
+    }
+    match pipe_outcome {
+        PipeConnectOutcome::Connected => GpuiHostBootAction::HostedIpc,
+        PipeConnectOutcome::Failed(err) => GpuiHostBootAction::FailClosedExit(err.clone()),
+        PipeConnectOutcome::NotRequested => {
+            if sibling_main_exe_exists {
+                GpuiHostBootAction::ForwardToMainExe
+            } else {
+                GpuiHostBootAction::Standalone("settings".to_string())
+            }
+        }
+    }
+}
+
+/// 探测同目录下是否存在主程序 `Tools3000.exe`
+pub fn sibling_main_exe_path() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let cand = exe.parent()?.join("Tools3000.exe");
+    cand.is_file().then_some(cand)
+}
+
+/// 用户误直接双击 `Tools3000_GpuiHost.exe` 时，转发拉起同目录真正的 `Tools3000.exe`（含托盘与真实配置）
+pub fn try_forward_launch_sibling_main_exe() -> bool {
+    let Some(main_exe) = sibling_main_exe_path() else {
+        return false;
+    };
+    let mut cmd = std::process::Command::new(&main_exe);
+    if let Some(dir) = main_exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().is_ok()
+}
+
+/// 将托管管道连接失败原因写入权威数据目录下的 `logs/gpui_host_boot.log`（严格遵循 #456 便携路径 SSOT）
+pub fn write_boot_failure_diagnostic(reason: &str) {
+    let Some(data_dir) = tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir() else {
+        return;
+    };
+    let log_dir = data_dir.join("logs");
+    if std::fs::create_dir_all(&log_dir).is_err() {
+        return;
+    }
+    let log_path = log_dir.join("gpui_host_boot.log");
+    let pid = std::process::id();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!(
+        "[ts={ts}] [pid={pid}] [ERROR] Hosted IPC pipe connection failed (fail-closed exit): {reason}\n"
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
+        use std::io::Write as _;
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// 若通过 `--pipe` / `--c2h --h2c` 由主进程拉起，则启动全双工命名管道会话并返回精确连接结果
+pub fn try_connect_parent_pipe_detailed(diag: &GpuiHostDiagnostics) -> PipeConnectOutcome {
     let args: Vec<String> = std::env::args().collect();
     let Some(pipe_args) = parse_host_pipe_args(&args) else {
-        return false;
+        return PipeConnectOutcome::NotRequested;
     };
 
     // 复用同一份共享 Arc 注册全部路由目标，与信封总线按指针去重形成双保险，杜绝 8 倍广播风暴
@@ -472,9 +562,9 @@ pub fn try_connect_parent_pipe(diag: &GpuiHostDiagnostics) -> bool {
             if let Ok(mut g) = slot.lock() {
                 *g = Some(handle);
             }
-            true
+            PipeConnectOutcome::Connected
         }
-        Err(_) => false,
+        Err(e) => PipeConnectOutcome::Failed(e),
     }
 }
 
@@ -733,5 +823,42 @@ mod tests {
             rx.try_recv().expect("expected QuickAddTodo"),
             HostUiCommand::QuickAddTodo { .. }
         ));
+    }
+
+    #[test]
+    fn issue_466_boot_action_fails_closed_on_hosted_pipe_error_and_forwards_direct_click() {
+        // 1. 托管拉起且握手成功 -> HostedIpc
+        assert_eq!(
+            resolve_gpui_host_boot_action(&PipeConnectOutcome::Connected, None, true),
+            GpuiHostBootAction::HostedIpc
+        );
+
+        // 2. 托管拉起但管道握手失败 -> 严禁弹出假设置窗，必须 FailClosedExit
+        assert_eq!(
+            resolve_gpui_host_boot_action(
+                &PipeConnectOutcome::Failed("access denied".into()),
+                None,
+                true
+            ),
+            GpuiHostBootAction::FailClosedExit("access denied".into())
+        );
+
+        // 3. 用户误双击目录里的 Tools3000_GpuiHost.exe（无 --pipe 且同目录存在 Tools3000.exe）-> 转发主程序
+        assert_eq!(
+            resolve_gpui_host_boot_action(&PipeConnectOutcome::NotRequested, None, true),
+            GpuiHostBootAction::ForwardToMainExe
+        );
+
+        // 4. 开发期 cargo run（无 --pipe 且无同目录 Tools3000.exe）-> Standalone("settings")
+        assert_eq!(
+            resolve_gpui_host_boot_action(&PipeConnectOutcome::NotRequested, None, false),
+            GpuiHostBootAction::Standalone("settings".into())
+        );
+
+        // 5. 显式 --standalone=<view> 始终优先进入指定预览模式
+        assert_eq!(
+            resolve_gpui_host_boot_action(&PipeConnectOutcome::NotRequested, Some("search"), true),
+            GpuiHostBootAction::Standalone("search".into())
+        );
     }
 }

@@ -713,12 +713,14 @@ impl SettingsAppView {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.ui_strings.remove("wf_editing_id");
                                                 this.ui_flags.insert("wf_duplicating_preset".into(), false);
+                                                this.wf_new_input = "selected_text";
+                                                this.wf_new_output = "copy_clipboard";
                                                 this.ui_strings
                                                     .insert("wf_draft_input".into(), this.wf_new_input.to_string());
                                                 this.ui_strings
                                                     .insert("wf_draft_output".into(), this.wf_new_output.to_string());
                                                 this.ui_values
-                                                    .insert("wf_draft_steps".into(), json!([this.wf_new_step]));
+                                                    .insert("wf_draft_steps".into(), json!([]));
                                                 this.lazy_input(super::LazyInputSlot::WfName)
                                                     .update(cx, |s, cx| s.set_value("", window, cx));
                                                 this.lazy_input(super::LazyInputSlot::WfDesc)
@@ -727,7 +729,7 @@ impl SettingsAppView {
                                                 this.load_workflow_extended_draft(None, window, cx);
                                                 this.load_workflow_category_draft(None, window, cx);
                                                 this.reconcile_workflow_draft_output();
-                                                this.reset_workflow_modal_position();
+                                                this.reset_workflow_modal_open_state();
                                                 this.wf_create_open = true;
                                                 cx.notify();
                                             })),
@@ -2001,7 +2003,7 @@ impl SettingsAppView {
                                                 this.load_workflow_extended_draft(Some(&wf_for_dup), window, cx);
                                                 this.load_workflow_category_draft(Some(&wf_for_dup), window, cx);
                                                 this.reconcile_workflow_draft_output();
-                                                this.reset_workflow_modal_position();
+                                                this.reset_workflow_modal_open_state();
                                                 this.wf_create_open = true;
                                                 this.toast_text = Some((wf_tf("workflows.duplicate_loaded_toast", "已基于「{{name}}」创建副本草稿，可自由增删步骤后保存", "Duplicated \"{{name}}\" into the editor. Customize steps and save.", &[("name", name_dup.as_str())]), false));
                                                 cx.notify();
@@ -2025,7 +2027,7 @@ impl SettingsAppView {
                                                 this.load_workflow_extended_draft(Some(&wf_for_edit), window, cx);
                                                 this.load_workflow_category_draft(Some(&wf_for_edit), window, cx);
                                                 this.reconcile_workflow_draft_output();
-                                                this.reset_workflow_modal_position();
+                                                this.reset_workflow_modal_open_state();
                                                 this.wf_create_open = true;
                                                 this.toast_text = Some((i18n::tr_zh_fmt_str("已载入动作流「{{name_edit}}」，修改后点击「保存修改」生效", &[("name_edit", name_edit.as_str())]), false));
                                                 cx.notify();

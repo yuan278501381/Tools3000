@@ -18,6 +18,7 @@ use super::*;
 use crate::ui_primitives::micro_tag;
 
 /// 修饰键 + 鼠标透明直框触发器配置项（对应 C++ `mouseDragTrigger`）
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MouseDragTriggerOption {
     pub id: &'static str,
@@ -26,6 +27,7 @@ pub(super) struct MouseDragTriggerOption {
 }
 
 /// 修饰键 + 鼠标透明直框快捷选项目录（含 Alt+左键、中键与全套经典推荐组合）
+#[allow(dead_code)]
 pub(super) const MOUSE_DRAG_TRIGGER_OPTIONS: &[MouseDragTriggerOption] = &[
     MouseDragTriggerOption {
         id: "",
@@ -172,6 +174,7 @@ pub(super) fn normalize_mouse_drag_trigger(raw: &str) -> String {
         .unwrap_or_default()
 }
 
+#[allow(dead_code)]
 pub(super) fn find_mouse_drag_option(trigger_id: &str) -> Option<&'static MouseDragTriggerOption> {
     let key = normalize_mouse_drag_trigger(trigger_id);
     if key.is_empty() {
@@ -837,7 +840,7 @@ impl SettingsAppView {
         .when_some(cur_badge, |row, badge| row.child(micro_tag(badge, true, pal)))
     }
 
-    /// 渲染动作流编辑器「4. 修饰键 + 鼠标透明直框触发」配置块（含交互录制、快捷芯片、冲突化解与排除进程名单）
+    /// 渲染动作流编辑器精简透明直框触发配置块（1 个交互录制感应框 + 3 枚高频快选 + 清除 + 冲突化解 + 排除应用）
     pub(super) fn render_wf_drag_trigger_box(
         &self,
         draft_mouse_drag: &str,
@@ -846,21 +849,6 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let norm_drag = normalize_mouse_drag_trigger(draft_mouse_drag);
-        let heading = i18n::t_or(
-            "workflows.drag_trigger_heading",
-            "4. 修饰键 + 鼠标透明直框触发（无暗罩闪动）",
-            "4. Modifier + Transparent Mouse Drag Trigger (No Dim Overlay)",
-        );
-        let tag = i18n::t_or(
-            "workflows.drag_trigger_tag",
-            "免切全屏暗罩 · 松手即执行",
-            "No Dim Flash · Runs on Release",
-        );
-        let desc = i18n::t_or(
-            "workflows.drag_trigger_desc",
-            "按住组合键并拖拽鼠标即可在桌面直接拉出透明选框，松开鼠标瞬间执行本动作流",
-            "Hold the selected trigger and drag directly on screen to draw a transparent box; releases straight into this workflow",
-        );
         let conflict =
             detect_windowkit_alt_drag_conflict(&norm_drag, self.domains.get("window_manager"));
         let capture_zone = self.render_interactive_drag_capture_zone(
@@ -894,8 +882,14 @@ impl SettingsAppView {
                 cx,
             )
         });
-        let custom_non_preset = !norm_drag.is_empty() && find_mouse_drag_option(&norm_drag).is_none();
-        let custom_label = if custom_non_preset {
+        let quick_picks: [(&'static str, SharedString); 3] = [
+            ("alt+left", i18n::t_or("", "Alt + 左键", "Alt + Left")),
+            ("alt+right", i18n::t_or("", "Alt + 右键", "Alt + Right")),
+            ("middle", i18n::t_or("", "中键", "Middle")),
+        ];
+        let is_custom_non_quick =
+            !norm_drag.is_empty() && !quick_picks.iter().any(|(id, _)| *id == norm_drag);
+        let custom_label = if is_custom_non_quick {
             format_mouse_drag_trigger_label(&norm_drag)
         } else {
             String::new()
@@ -903,18 +897,8 @@ impl SettingsAppView {
 
         v_flex()
             .w_full()
-            .p(px(11.0))
-            .rounded(px(R_CONTROL))
-            .bg(pal.surface_elevated)
-            .border_1()
-            .border_color(if conflict.is_some() {
-                pal.warning
-            } else if !norm_drag.is_empty() {
-                pal.accent_border
-            } else {
-                pal.border_hairline
-            })
-            .gap(px(9.0))
+            .min_w_0()
+            .gap(px(8.0))
             .child(
                 h_dir()
                     .w_full()
@@ -926,120 +910,77 @@ impl SettingsAppView {
                         h_dir()
                             .gap(px(6.0))
                             .items_center()
-                            .child(lucide_svg("crosshair", 14.0).text_color(pal.accent_text))
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child(heading),
-                            ),
-                    )
-                    .child(micro_tag(tag, !norm_drag.is_empty(), pal)),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .text_start_dir()
-                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_muted)
-                    .child(desc),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(5.0))
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
+                            .child(lucide_svg("crosshair", 13.0).text_color(pal.accent_text))
                             .child(
                                 div()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_secondary)
                                     .child(i18n::t_or(
-                                        "workflows.drag_editor_capture_title",
-                                        "交互录制感应区",
-                                        "Interactive Recorder",
+                                        "",
+                                        "框选直框触发",
+                                        "Transparent Drag Trigger",
                                     )),
-                            )
-                            .when(custom_non_preset, |r| {
-                                r.child(micro_tag(custom_label.clone(), true, pal))
-                            }),
+                            ),
                     )
-                    .child(capture_zone),
+                    .when(is_custom_non_quick, |row| {
+                        row.child(micro_tag(custom_label.clone(), true, pal))
+                    }),
             )
+            .child(capture_zone)
             .child(
                 h_dir()
                     .w_full()
-                    .gap(px(5.5))
+                    .gap(px(6.0))
                     .flex_wrap()
                     .items_center()
-                    .children(MOUSE_DRAG_TRIGGER_OPTIONS.iter().map(|opt| {
-                        let opt_id = opt.id;
+                    .children(quick_picks.into_iter().map(|(opt_id, label)| {
                         let active = norm_drag == opt_id;
                         let v_s = opt_id.to_string();
-                        let chip_id = if opt_id.is_empty() {
-                            "wf-drag-none".to_string()
-                        } else {
-                            format!("wf-drag-{}", opt_id.replace('+', "-"))
-                        };
-                        selectable_chip(SharedString::from(chip_id), opt.title.resolve(), active, pal)
-                            .when(opt.recommended && !active, |chip| {
-                                chip.border_color(pal.accent_border)
-                            })
+                        let chip_id = format!("wf-drag-{}", opt_id.replace('+', "-"));
+                        selectable_chip(SharedString::from(chip_id), label.to_string(), active, pal)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.ui_strings.insert("wf_draft_mouse_drag".into(), v_s.clone());
                                 cx.notify();
                             }))
-                    })),
+                    }))
+                    .when(!norm_drag.is_empty(), |row| {
+                        row.child(
+                            std_button(
+                                "wf-drag-none",
+                                i18n::t_or("", "清除", "Clear"),
+                                BTN_H_COMPACT,
+                            )
+                            .ghost()
+                            .icon(t3k_btn_icon("x"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui_strings.insert("wf_draft_mouse_drag".into(), String::new());
+                                cx.notify();
+                            })),
+                        )
+                    }),
             )
             .when_some(conflict_el, |col, el| col.child(el))
             .when(!norm_drag.is_empty(), |col| {
                 col.child(
                     v_flex()
                         .w_full()
-                        .pt(px(8.0))
+                        .pt(px(6.0))
                         .border_t_1()
                         .border_color(pal.border_hairline)
                         .gap(px(5.0))
                         .child(
-                            h_dir()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(
-                                            crate::typography::TYPE_CAPTION,
-                                        ))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_secondary)
-                                        .child(i18n::t_or(
-                                            "workflows.drag_blacklist_label",
-                                            "排除应用进程（选填）",
-                                            "Excluded Processes (Optional)",
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(
-                                            crate::typography::TYPE_CAPTION,
-                                        ))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::t_or(
-                                            "workflows.drag_blacklist_hint",
-                                            "在这些设计、3D 或 IDE 软件中自动放行鼠标组合键，不拦截拖拽",
-                                            "Pass mouse drag combinations through untouched in these design, 3D, or IDE apps",
-                                        )),
-                                ),
+                            div()
+                                .text_size(crate::typography::fpx(
+                                    crate::typography::TYPE_CAPTION,
+                                ))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_secondary)
+                                .child(i18n::t_or(
+                                    "workflows.drag_blacklist_label",
+                                    "排除应用进程（选填）",
+                                    "Excluded Processes (Optional)",
+                                )),
                         )
                         .child(
                             div()

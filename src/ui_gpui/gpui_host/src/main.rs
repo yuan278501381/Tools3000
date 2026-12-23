@@ -39,7 +39,9 @@ use serde_json::{json, Value};
 
 use crate::assets_icons::Tools3000Assets;
 use crate::host_router::{
-    init_command_channel, try_connect_parent_pipe, HostUiCommand, TrayAnchorSpec,
+    init_command_channel, resolve_gpui_host_boot_action, sibling_main_exe_path,
+    try_connect_parent_pipe_detailed, try_forward_launch_sibling_main_exe,
+    write_boot_failure_diagnostic, GpuiHostBootAction, HostUiCommand, TrayAnchorSpec,
 };
 use crate::memory_governor::{
     announce_graceful_idle_exit, trim_own_working_set, GpuiMemoryConfig, GpuiMemoryPolicy,
@@ -1946,7 +1948,27 @@ fn main() {
 
     let rx = init_command_channel();
     let standalone = parse_standalone_mode();
-    let ipc_ok = try_connect_parent_pipe(&diag);
+    let pipe_outcome = try_connect_parent_pipe_detailed(&diag);
+    let boot_action = resolve_gpui_host_boot_action(
+        &pipe_outcome,
+        standalone.as_deref(),
+        sibling_main_exe_path().is_some(),
+    );
+    let (ipc_ok, initial_open_mode) = match boot_action {
+        GpuiHostBootAction::HostedIpc => (true, "ipc".to_string()),
+        GpuiHostBootAction::FailClosedExit(reason) => {
+            write_boot_failure_diagnostic(&reason);
+            std::process::exit(2);
+        }
+        GpuiHostBootAction::ForwardToMainExe => {
+            if try_forward_launch_sibling_main_exe() {
+                return;
+            }
+            write_boot_failure_diagnostic("direct launch forward to sibling Tools3000.exe failed");
+            std::process::exit(3);
+        }
+        GpuiHostBootAction::Standalone(mode) => (false, mode),
+    };
 
     let initial_dark = if has_flag("--dark") {
         true
@@ -2047,9 +2069,7 @@ fn main() {
                 })
                 .detach();
             }
-            let open_mode = standalone
-                .clone()
-                .unwrap_or_else(|| if ipc_ok { "ipc".into() } else { "settings".into() });
+            let open_mode = initial_open_mode.clone();
 
             let initial_page = parse_flag_value("--page");
             let initial_sub_tab = parse_flag_value("--sub-tab");

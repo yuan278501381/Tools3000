@@ -521,6 +521,23 @@ bool NativeUiHostClient::ensureConnected(uint32_t timeoutMs) {
 }
 
 bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
+    bool usedMediumIl = false;
+    if (tryStartSessionOnceLocked(/*allowMediumIl=*/true, timeoutMs, usedMediumIl)) {
+        return true;
+    }
+    if (shouldRetryInheritedAfterMediumIlHandshakeFailure(usedMediumIl, false)) {
+        LOG_WARN(
+            "NativeUiHostClient: medium-IL host handshake failed; retrying once with inherited CreateProcessW fallback");
+        bool fallbackMedium = false;
+        return tryStartSessionOnceLocked(/*allowMediumIl=*/false, timeoutMs, fallbackMedium);
+    }
+    return false;
+}
+
+bool NativeUiHostClient::tryStartSessionOnceLocked(bool allowMediumIl,
+                                                   uint32_t timeoutMs,
+                                                   bool& outUsedMediumIl) {
+    outUsedMediumIl = false;
     stopSessionInternal(/*sendShutdownFrame=*/false);
 
     const auto hostExe = resolveHostExePath(m_exeName.c_str());
@@ -602,7 +619,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     BOOL spawnedFinal = FALSE;
     const char* launchIlLabel = "inherited";
     const bool parentElevated = tools3000::core::WinUtils::isCurrentProcessElevated();
-    if (parentElevated && sec.mediumIlApplied) {
+    if (allowMediumIl && parentElevated && sec.mediumIlApplied) {
         DWORD unelevatedErr = ERROR_SUCCESS;
         if (tools3000::core::shell_launch_detail::tryCreateProcessUnelevatedViaShellToken(
                 hostExe.wstring(),
@@ -611,9 +628,11 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
                 CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
                 pi,
                 &unelevatedErr,
-                /*inheritCallerEnvironment=*/true)) {
+                /*inheritCallerEnvironment=*/true,
+                /*requireSameUser=*/true)) {
             spawnedFinal = TRUE;
             launchIlLabel = "medium";
+            outUsedMediumIl = true;
         } else {
             LOG_WARN(
                 "NativeUiHostClient: medium-IL shell token launch unavailable (err={}); falling back to inherited CreateProcessW",

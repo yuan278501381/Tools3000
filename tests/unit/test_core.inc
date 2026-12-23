@@ -20419,6 +20419,344 @@ TEST(OutOfProcessShellWorkerTest, TestModeGuardAndWorkerEntrypointsFailClosedCle
     EXPECT_FALSE(std::filesystem::exists(wrongForMenu, ec));
 }
 
+// -----------------------------------------------------------------------------
+// Issue #470: 键盘映射多应用分组 (processNames[]) + 向下兼容 + 确定性优先级回归测试
+// -----------------------------------------------------------------------------
+TEST(KeyboardRemapperIssue470Test, NormalizeProfileProcessNamesCompatibilityAndDeduplication) {
+    using tools3000::core::ConfigManager;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+
+    // 1. processNames[] 归一化：去路径、去引号、小写、去重保序、忽略空项与非字符串项
+    const nlohmann::json multiJson = {
+        {"id", "editors"},
+        {"name", "Code Editors"},
+        {"processName", "legacy_ignored.exe"},
+        {"processNames", nlohmann::json::array({
+            " \"C:\\Program Files\\VS Code\\Code.EXE\" ",
+            "notepad++.exe",
+            "CODE.EXE",
+            "",
+            "   ",
+            12345,
+            "D:/Apps/Cursor/Cursor.exe",
+            "NOTEPAD++.EXE",
+        })}
+    };
+    const auto normalizedMulti = KeyboardRemapper::normalizeProfileProcessNames(multiJson);
+    ASSERT_EQ(normalizedMulti.size(), 3u);
+    EXPECT_EQ(normalizedMulti[0], "code.exe");
+    EXPECT_EQ(normalizedMulti[1], "notepad++.exe");
+    EXPECT_EQ(normalizedMulti[2], "cursor.exe");
+
+    // 2. 缺失 processNames 时无缝回退旧单字段 processName
+    const nlohmann::json legacyOnly = {
+        {"id", "legacy"},
+        {"processName", "C:\\Windows\\System32\\NOTEPAD.EXE"}
+    };
+    const auto normalizedLegacy = KeyboardRemapper::normalizeProfileProcessNames(legacyOnly);
+    ASSERT_EQ(normalizedLegacy.size(), 1u);
+    EXPECT_EQ(normalizedLegacy[0], "notepad.exe");
+
+    // 3. processNames 为空数组或全无效时同样回退旧单字段 processName
+    const nlohmann::json emptyArrFallback = {
+        {"processName", "WeChat.exe"},
+        {"processNames", nlohmann::json::array({"", "   "})}
+    };
+    const auto normalizedFallback = KeyboardRemapper::normalizeProfileProcessNames(emptyArrFallback);
+    ASSERT_EQ(normalizedFallback.size(), 1u);
+    EXPECT_EQ(normalizedFallback[0], "wechat.exe");
+
+    // 4. 非对象输入安全返回空数组
+    EXPECT_TRUE(KeyboardRemapper::normalizeProfileProcessNames(nlohmann::json::array()).empty());
+
+    // 5. 序列化落盘同时写出 processNames 与首项 processName（100% 向后兼容）
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_rm_issue470_norm_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec) || std::filesystem::is_directory(tempDir, ec));
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            KeyboardRemapper::instance().shutdown();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempDir, "config.json"));
+    auto& rm = KeyboardRemapper::instance();
+    rm.shutdown();
+    rm.initialize();
+
+    const auto updated = rm.updateSettings({
+        {"enabled", false},
+        {"appProfiles", nlohmann::json::array({
+            {
+                {"id", "grp-editors"},
+                {"name", "Editors"},
+                {"processNames", nlohmann::json::array({"Code.exe", "notepad++.exe", "CODE.EXE"})},
+                {"enabled", true},
+                {"keyRules", nlohmann::json::array()},
+                {"shortcutRules", nlohmann::json::array()},
+                {"capsRules", nlohmann::json::array()},
+            },
+            {
+                {"id", "legacy-single"},
+                {"name", "Legacy"},
+                {"processName", "Chrome.EXE"},
+                {"enabled", true},
+                {"keyRules", nlohmann::json::array()},
+                {"shortcutRules", nlohmann::json::array()},
+                {"capsRules", nlohmann::json::array()},
+            }
+        })}
+    });
+    ASSERT_TRUE(updated.value("success", false));
+    const auto saved = rm.getSettingsJson();
+    ASSERT_TRUE(saved.contains("appProfiles") && saved["appProfiles"].is_array());
+    ASSERT_EQ(saved["appProfiles"].size(), 2u);
+
+    EXPECT_EQ(saved["appProfiles"][0].value("processName", ""), "code.exe");
+    ASSERT_TRUE(saved["appProfiles"][0].contains("processNames"));
+    ASSERT_EQ(saved["appProfiles"][0]["processNames"].size(), 2u);
+    EXPECT_EQ(saved["appProfiles"][0]["processNames"][0].get<std::string>(), "code.exe");
+    EXPECT_EQ(saved["appProfiles"][0]["processNames"][1].get<std::string>(), "notepad++.exe");
+
+    EXPECT_EQ(saved["appProfiles"][1].value("processName", ""), "chrome.exe");
+    ASSERT_TRUE(saved["appProfiles"][1].contains("processNames"));
+    ASSERT_EQ(saved["appProfiles"][1]["processNames"].size(), 1u);
+    EXPECT_EQ(saved["appProfiles"][1]["processNames"][0].get<std::string>(), "chrome.exe");
+}
+
+TEST(KeyboardRemapperIssue470Test, MultiAppGroupBindsAllProcessesAndIsolatesNonMembers) {
+    using tools3000::core::ConfigManager;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+    using tools3000::keyboard_remapper::REMAP_MOD_CTRL;
+    using tools3000::keyboard_remapper::REMAP_MOD_ALT;
+
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_rm_issue470_group_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec) || std::filesystem::is_directory(tempDir, ec));
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            KeyboardRemapper::instance().setEnabled(false);
+            KeyboardRemapper::instance().shutdown();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempDir, "config.json"));
+    auto& rm = KeyboardRemapper::instance();
+    rm.shutdown();
+    rm.initialize();
+
+    const auto updated = rm.updateSettings({
+        {"enabled", true},
+        {"capsLayer", {
+            {"enabled", true},
+            {"tapAction", "toggle_caps"},
+            {"shiftCapsTogglesNative", true},
+            {"rules", nlohmann::json::array({
+                {{"id", "g-caps-g"}, {"trigger", "G"}, {"targetType", "key"}, {"targetValue", "F20"}, {"enabled", true}},
+            })}
+        }},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "g-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F19"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"appProfiles", nlohmann::json::array({
+            {
+                {"id", "grp-editors"},
+                {"name", "Editors"},
+                {"processNames", nlohmann::json::array({"code.exe", "notepad++.exe", "cursor.exe"})},
+                {"enabled", true},
+                {"keyRules", nlohmann::json::array({
+                    {{"id", "e-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F15"}, {"enabled", true}},
+                    {{"id", "e-f18"}, {"trigger", "F18"}, {"targetType", "disabled"}, {"targetValue", ""}, {"enabled", true}},
+                })},
+                {"shortcutRules", nlohmann::json::array({
+                    {{"id", "e-sc"}, {"trigger", "Ctrl+Alt+F14"}, {"targetType", "text"}, {"targetValue", "editor-group"}, {"enabled", true}},
+                })},
+                {"capsRules", nlohmann::json::array({
+                    {{"id", "e-caps-g"}, {"trigger", "G"}, {"targetType", "key"}, {"targetValue", "F16"}, {"enabled", true}},
+                })}
+            }
+        })}
+    });
+    ASSERT_TRUE(updated.value("success", false));
+
+    // 组内 3 个进程（含完整路径与大写变体）均命中分组单键、快捷键与 Caps 层规则
+    for (const std::string& member : {
+             std::string("code.exe"),
+             std::string("C:\\Program Files\\Notepad++\\NOTEPAD++.EXE"),
+             std::string("cursor.exe")}) {
+        const auto singleHit = rm.probeKeyForTesting(VK_F13, 0, member);
+        EXPECT_TRUE(singleHit.consumed) << member;
+        EXPECT_EQ(singleHit.targetVk, static_cast<uint32_t>(VK_F15)) << member;
+
+        const auto scHit = rm.probeKeyForTesting(VK_F14, REMAP_MOD_CTRL | REMAP_MOD_ALT, member);
+        EXPECT_TRUE(scHit.consumed) << member;
+        EXPECT_EQ(scHit.text, "editor-group") << member;
+
+        const auto capsHit = rm.probeKeyForTesting('G', 0, member, true);
+        EXPECT_TRUE(capsHit.consumed) << member;
+        EXPECT_EQ(capsHit.targetVk, static_cast<uint32_t>(VK_F16)) << member;
+    }
+
+    // 组外进程自动回退至全局规则或原样放行
+    const auto nonMemberSingle = rm.probeKeyForTesting(VK_F13, 0, "explorer.exe");
+    EXPECT_TRUE(nonMemberSingle.consumed);
+    EXPECT_EQ(nonMemberSingle.targetVk, static_cast<uint32_t>(VK_F19));
+    EXPECT_FALSE(rm.probeKeyForTesting(VK_F14, REMAP_MOD_CTRL | REMAP_MOD_ALT, "explorer.exe").consumed);
+    const auto nonMemberCaps = rm.probeKeyForTesting('G', 0, "explorer.exe", true);
+    EXPECT_TRUE(nonMemberCaps.consumed);
+    EXPECT_EQ(nonMemberCaps.targetVk, static_cast<uint32_t>(VK_F20));
+
+    // 验证真实底层钩子链路对多应用分组 disabled 规则的消费与放行（0 SendInput 副作用）
+    KBDLLHOOKSTRUCT f18Event{};
+    f18Event.vkCode = VK_F18;
+    f18Event.flags = LLKHF_INJECTED;
+
+    rm.updateForegroundProcess("notepad++.exe");
+    EXPECT_TRUE(rm.handleLowLevelKey(f18Event, WM_KEYDOWN));
+    EXPECT_TRUE(rm.handleLowLevelKey(f18Event, WM_KEYUP));
+
+    rm.updateForegroundProcess("cursor.exe");
+    EXPECT_TRUE(rm.handleLowLevelKey(f18Event, WM_KEYDOWN));
+    EXPECT_TRUE(rm.handleLowLevelKey(f18Event, WM_KEYUP));
+
+    rm.updateForegroundProcess("explorer.exe");
+    EXPECT_FALSE(rm.handleLowLevelKey(f18Event, WM_KEYDOWN));
+    EXPECT_FALSE(rm.handleLowLevelKey(f18Event, WM_KEYUP));
+}
+
+TEST(KeyboardRemapperIssue470Test, SingleAppOverridesMultiAppGroupAndEarlierWinsSameTier) {
+    using tools3000::core::ConfigManager;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_rm_issue470_prio_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec) || std::filesystem::is_directory(tempDir, ec));
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            KeyboardRemapper::instance().setEnabled(false);
+            KeyboardRemapper::instance().shutdown();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempDir, "config.json"));
+    auto& rm = KeyboardRemapper::instance();
+    rm.shutdown();
+    rm.initialize();
+
+    const nlohmann::json singleCode = {
+        {"id", "single-code"},
+        {"name", "VS Code"},
+        {"processNames", nlohmann::json::array({"code.exe"})},
+        {"enabled", true},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "s-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F14"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"capsRules", nlohmann::json::array()},
+    };
+    const nlohmann::json disabledSingleNotepad = {
+        {"id", "disabled-single-npp"},
+        {"name", "Disabled NPP"},
+        {"processNames", nlohmann::json::array({"notepad++.exe"})},
+        {"enabled", false},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "dis-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F24"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"capsRules", nlohmann::json::array()},
+    };
+    const nlohmann::json groupPrimary = {
+        {"id", "grp-primary"},
+        {"name", "Primary Editors"},
+        {"processNames", nlohmann::json::array({"code.exe", "notepad++.exe"})},
+        {"enabled", true},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "gp-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F15"}, {"enabled", true}},
+            {{"id", "gp-f16"}, {"trigger", "F16"}, {"targetType", "key"}, {"targetValue", "F17"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"capsRules", nlohmann::json::array()},
+    };
+    const nlohmann::json groupSecondary = {
+        {"id", "grp-secondary"},
+        {"name", "Secondary Editors"},
+        {"processNames", nlohmann::json::array({"notepad++.exe", "cursor.exe"})},
+        {"enabled", true},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "gs-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F18"}, {"enabled", true}},
+            {{"id", "gs-f20"}, {"trigger", "F20"}, {"targetType", "key"}, {"targetValue", "F21"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"capsRules", nlohmann::json::array()},
+    };
+
+    // 测试两种排列：单应用在分组之前 vs 单应用在分组之后，均须严格满足 单应用 > 多应用分组（靠前优先） > 全局
+    const std::array<nlohmann::json, 2> orders = {
+        nlohmann::json::array({singleCode, disabledSingleNotepad, groupPrimary, groupSecondary}),
+        nlohmann::json::array({groupPrimary, groupSecondary, disabledSingleNotepad, singleCode}),
+    };
+
+    for (size_t pass = 0; pass < orders.size(); ++pass) {
+        const auto updated = rm.updateSettings({
+            {"enabled", true},
+            {"keyRules", nlohmann::json::array({
+                {{"id", "g-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F22"}, {"enabled", true}},
+            })},
+            {"shortcutRules", nlohmann::json::array()},
+            {"appProfiles", orders[pass]}
+        });
+        ASSERT_TRUE(updated.value("success", false)) << "pass=" << pass;
+
+        // 1. code.exe：F13 走单应用专属 (F14)，未冲突的 F16 继续继承多应用分组 (F17)
+        const auto codeF13 = rm.probeKeyForTesting(VK_F13, 0, "code.exe");
+        EXPECT_TRUE(codeF13.consumed) << "pass=" << pass;
+        EXPECT_EQ(codeF13.targetVk, static_cast<uint32_t>(VK_F14)) << "pass=" << pass;
+
+        const auto codeF16 = rm.probeKeyForTesting(VK_F16, 0, "code.exe");
+        EXPECT_TRUE(codeF16.consumed) << "pass=" << pass;
+        EXPECT_EQ(codeF16.targetVk, static_cast<uint32_t>(VK_F17)) << "pass=" << pass;
+
+        // 2. notepad++.exe：停用的单应用绝不干扰；F13 同级靠前分组胜出 (F15)；靠后分组独有 F20 保留生效 (F21)
+        const auto nppF13 = rm.probeKeyForTesting(VK_F13, 0, "notepad++.exe");
+        EXPECT_TRUE(nppF13.consumed) << "pass=" << pass;
+        EXPECT_EQ(nppF13.targetVk, static_cast<uint32_t>(VK_F15)) << "pass=" << pass;
+
+        const auto nppF20 = rm.probeKeyForTesting(VK_F20, 0, "notepad++.exe");
+        EXPECT_TRUE(nppF20.consumed) << "pass=" << pass;
+        EXPECT_EQ(nppF20.targetVk, static_cast<uint32_t>(VK_F21)) << "pass=" << pass;
+
+        // 3. cursor.exe：命中 groupSecondary (F18)
+        const auto cursorF13 = rm.probeKeyForTesting(VK_F13, 0, "cursor.exe");
+        EXPECT_TRUE(cursorF13.consumed) << "pass=" << pass;
+        EXPECT_EQ(cursorF13.targetVk, static_cast<uint32_t>(VK_F18)) << "pass=" << pass;
+
+        // 4. 其他未配置进程：回退全局默认规则 (F22)
+        const auto otherF13 = rm.probeKeyForTesting(VK_F13, 0, "mspaint.exe");
+        EXPECT_TRUE(otherF13.consumed) << "pass=" << pass;
+        EXPECT_EQ(otherF13.targetVk, static_cast<uint32_t>(VK_F22)) << "pass=" << pass;
+    }
+}
+
+
 
 
 
