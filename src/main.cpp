@@ -59,6 +59,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinCallbackGuard.h"
+#include "core/utils/SharedGpuContext.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/QuickLookCompatPipeServer.h"
@@ -5561,6 +5562,7 @@ void shutdownSubsystems() {
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();
     tools3000::ui::ScreenAnnotatorOverlay::instance().shutdown();
+    tools3000::core::gpu::releaseSharedGpuContext();
     tools3000::core::RemoteMasterEngine::instance().shutdown();
     tools3000::core::WinUtils::emergencyFlushInputState();
     tools3000::core::StatsManager::instance().shutdown();
@@ -5701,6 +5703,8 @@ static void cleanupQuietIdleWorkingSet(HWND hwnd) {
     // 严禁传入 dwUnloadDelay = 0：按系统版本自适应宽限期（Win11 10s / Win10 与老 Server 15s）杜绝异步 COM 工厂被提前强拆。
     const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
     CoFreeUnusedLibrariesEx(resBudgets.idleComUnloadGraceMs, 0);
+    // 静默冷态顺手清退共享 DXGI/D2D1 表面池，确保已销毁全屏 SwapChain 异步退役帧彻底归还系统提交内存
+    tools3000::core::gpu::trimSharedGpuDevice();
     // force=true 绕过 2s 节流，但 allowHddEviction=false 严守机械硬盘零 pagefile 换页保护。
     tools3000::core::WinUtils::trimWorkingSet(true, false);
     g_lastQuietIdleTrimTick.store(GetTickCount64(), std::memory_order_release);

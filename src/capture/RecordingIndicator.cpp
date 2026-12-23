@@ -8,6 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureBindings.h"
+#include "core/utils/SharedGpuContext.h"
 #include "capture/RecordingIndicator.h"
 #include "capture/RecordingIndicatorMetrics.h"
 #include "capture/PinGifDecoder.h"
@@ -726,7 +727,7 @@ bool RecordingIndicator::createRenderResources() {
     HRESULT hr = S_OK;
 
     if (!m_d2dFactory) {
-        hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.ReleaseAndGetAddressOf());
+        hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.ReleaseAndGetAddressOf());
         if (FAILED(hr)) return false;
     }
 
@@ -1759,7 +1760,7 @@ LRESULT CALLBACK RecordingIndicator::countdownWndProc(HWND hwnd, UINT msg, WPARA
 void RecordingIndicator::renderCountdownLayered() {
     if (!m_countdownHwnd || !IsWindow(m_countdownHwnd)) return;
     if (!m_d2dFactory) {
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.ReleaseAndGetAddressOf()))) {
+        if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.ReleaseAndGetAddressOf()))) {
             return;
         }
     }

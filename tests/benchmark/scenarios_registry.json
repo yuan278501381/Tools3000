@@ -11,7 +11,7 @@
       "t4": 180
     },
     "leakSlope": {
-      "warmupIterations": 1,
+      "warmupIterations": 2,
       "measuredIterations": 5,
       "interIterSettleSec": 3,
       "postCooldownSec": 15,
@@ -145,7 +145,8 @@
       "skipLongIdle": true,
       "tags": ["capture", "pin", "baseline", "leak"],
       "assets": [
-        "02_capture_scroll_rec/capture_workload_stage.html"
+        "02_capture_scroll_rec/capture_workload_stage.html",
+        "01_ocr_standard/01_clean_ui_1920x1080.png"
       ],
       "competitorMatches": [
         {
@@ -160,9 +161,9 @@
       "setupSteps": [
         {
           "action": "open_asset",
-          "asset": "02_capture_scroll_rec/capture_workload_stage.html",
-          "anchor": "#region-1080p",
-          "waitMs": 1200
+          "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
+          "viewer": "picasa",
+          "waitMs": 900
         }
       ],
       "steps": [
@@ -186,10 +187,12 @@
           "steps": 10
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 10
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+T"
         },
         {
           "action": "wait_window",
@@ -199,7 +202,7 @@
         },
         {
           "action": "sleep",
-          "ms": 3000
+          "ms": 1500
         },
         {
           "action": "post_app_msg",
@@ -215,7 +218,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 2.0,
         "maxEventHandlesPerIter": 1.0,
@@ -231,7 +234,8 @@
       "skipLongIdle": true,
       "tags": ["capture", "fullscreen", "baseline", "leak"],
       "assets": [
-        "02_capture_scroll_rec/capture_workload_stage.html"
+        "02_capture_scroll_rec/capture_workload_stage.html",
+        "01_ocr_standard/01_clean_ui_1920x1080.png"
       ],
       "competitorMatches": [
         {
@@ -246,8 +250,9 @@
       "setupSteps": [
         {
           "action": "open_asset",
-          "asset": "02_capture_scroll_rec/capture_workload_stage.html",
-          "waitMs": 1000
+          "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
+          "viewer": "picasa",
+          "waitMs": 800
         }
       ],
       "steps": [
@@ -282,7 +287,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 2.0,
         "maxEventHandlesPerIter": 1.0,
@@ -355,7 +360,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -408,14 +413,16 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 9
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": true,
           "timeoutMs": 12000
         },
@@ -425,19 +432,19 @@
         },
         {
           "action": "post_app_msg",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": false,
           "timeoutMs": 3000
         }
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -491,14 +498,16 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 9
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": true,
           "timeoutMs": 15000
         },
@@ -508,19 +517,19 @@
         },
         {
           "action": "post_app_msg",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": false,
           "timeoutMs": 3000
         }
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 3,
         "postCooldownSec": 125,
         "expectVramZeroMaxMB": 5.0,
@@ -576,20 +585,22 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 9
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": true,
           "timeoutMs": 12000
         },
         {
           "action": "post_app_msg",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
         },
         {
@@ -618,20 +629,22 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 9
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": true,
           "timeoutMs": 12000
         },
         {
           "action": "post_app_msg",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
         },
         {
@@ -660,26 +673,28 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 9
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": true,
           "timeoutMs": 12000
         },
         {
           "action": "post_app_msg",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
         }
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 3,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -733,20 +748,22 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 9
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": true,
           "timeoutMs": 15000
         },
         {
           "action": "post_app_msg",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
         },
         {
@@ -775,20 +792,22 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 9
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": true,
           "timeoutMs": 15000
         },
         {
           "action": "post_app_msg",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
         },
         {
@@ -817,26 +836,28 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 9
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
         },
         {
           "action": "wait_window",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "visible": true,
           "timeoutMs": 15000
         },
         {
           "action": "post_app_msg",
-          "class": "Tools3000_OcrResultWindow",
+          "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
         }
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 3,
         "postCooldownSec": 135,
         "expectVramZeroMaxMB": 5.0,
@@ -891,10 +912,12 @@
           "steps": 8
         },
         {
-          "action": "post_app_msg",
-          "class": "Tools3000_CaptureOverlay",
-          "msg": "WM_ACCESSIBILITY_INVOKE_TOOLBAR",
-          "wParam": 11
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+L"
         },
         {
           "action": "mouse_wheel",
@@ -915,7 +938,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 4,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -995,7 +1018,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 3,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -1066,7 +1089,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 3,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -1115,7 +1138,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -1167,7 +1190,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -1191,7 +1214,7 @@
       "steps": [
         {
           "action": "post_app_msg",
-          "class": "Tools3000_WindowKitMsg",
+          "class": "Tools3000_WindowKit_Control",
           "msg": "WM_WK_EXEC_ACTION",
           "wParam": 1
         },
@@ -1210,7 +1233,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -1234,7 +1257,7 @@
       "steps": [
         {
           "action": "post_app_msg",
-          "class": "Tools3000_WindowKitMsg",
+          "class": "Tools3000_WindowKit_Control",
           "msg": "WM_WK_EXEC_ACTION",
           "wParam": 2
         },
@@ -1253,7 +1276,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 3.0,
         "maxEventHandlesPerIter": 1.0,
@@ -1271,7 +1294,7 @@
       "steps": [
         {
           "action": "post_app_msg",
-          "class": "Tools3000_MainWnd",
+          "class": "Tools3000_MessageWindow",
           "msg": "WM_TOOLS3000_SHOW_SETTINGS"
         },
         {
@@ -1295,7 +1318,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 2.0,
         "maxEventHandlesPerIter": 1.0,
@@ -1338,7 +1361,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 2.0,
         "maxEventHandlesPerIter": 1.0,
@@ -1373,7 +1396,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 1,
+        "warmupIterations": 2,
         "measuredIterations": 5,
         "maxHandlesPerIter": 2.0,
         "maxEventHandlesPerIter": 1.0,

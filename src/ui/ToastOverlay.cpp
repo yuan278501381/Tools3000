@@ -1,4 +1,5 @@
 #include "ui/ToastOverlay.h"
+#include "core/utils/SharedGpuContext.h"
 #include "core/i18n/UiI18n.h"
 #include "ui/ToastStyle.h"
 #include "core/config/ConfigManager.h"
@@ -137,8 +138,7 @@ bool ToastOverlay::initialize(HINSTANCE hInstance) {
     SetWindowLongPtrW(m_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     tools3000::core::WinUtils::applyTaskbarSafeOverlayStyle(m_hwnd);
 
-    if (FAILED(D2D1CreateFactory(
-            D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf())) ||
+    if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf())) ||
         FAILED(DWriteCreateFactory(
             DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(m_dwriteFactory.GetAddressOf())))) {

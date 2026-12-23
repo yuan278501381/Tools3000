@@ -11,6 +11,7 @@
 
 #include <windows.h>
 #include <d2d1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <dwrite.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -69,7 +70,7 @@ struct TranslateD2dFactories {
                 reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()));
         }
         if (!d2d) {
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf());
+            tools3000::core::gpu::acquireSharedD2DFactory(d2d.GetAddressOf());
         }
         if (!wic) {
             CoCreateInstance(

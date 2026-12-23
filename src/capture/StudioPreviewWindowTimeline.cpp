@@ -19,6 +19,7 @@
 
 #include <opencv2/imgproc.hpp>
 #include <d2d1_1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <dwmapi.h>
 #include <objbase.h>
 #include <shlobj.h>
@@ -880,7 +881,7 @@ cv::Mat StudioPreviewWindow::renderCoachCardPreviewForTest(int coachSlot, float 
 
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IDWriteFactory> dw;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf())) || !d2d) return {};
+    if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(d2d.GetAddressOf())) || !d2d) return {};
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(dw.GetAddressOf()))) || !dw) return {};
 
@@ -1702,7 +1703,7 @@ cv::Mat StudioPreviewWindow::renderTimelineStripPreviewForTest(
     bool isZh) {
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IDWriteFactory> dw;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf())) || !d2d) return {};
+    if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(d2d.GetAddressOf())) || !d2d) return {};
     if (FAILED(DWriteCreateFactory(
             DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(dw.GetAddressOf()))) || !dw) {

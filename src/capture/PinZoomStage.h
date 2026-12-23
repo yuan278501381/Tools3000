@@ -29,6 +29,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <d2d1_1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <d3d11.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -958,11 +959,7 @@ private:
         if (FAILED(hr) || !dxgiDevice) return false;
 
         D2D1_FACTORY_OPTIONS opts{};
-        hr = D2D1CreateFactory(
-            D2D1_FACTORY_TYPE_SINGLE_THREADED,
-            __uuidof(ID2D1Factory1),
-            &opts,
-            reinterpret_cast<void**>(m_d2dFactory.ReleaseAndGetAddressOf()));
+        hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.ReleaseAndGetAddressOf());
         if (FAILED(hr) || !m_d2dFactory) return false;
 
         hr = m_d2dFactory->CreateDevice(dxgiDevice.Get(), m_d2dDevice.ReleaseAndGetAddressOf());

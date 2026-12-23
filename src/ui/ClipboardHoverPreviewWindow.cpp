@@ -17,6 +17,7 @@
 #include "core/utils/WinUtils.h"
 
 #include <d2d1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <dwrite.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -401,7 +402,7 @@ ClipboardHoverPreviewWindow::~ClipboardHoverPreviewWindow() {
 
 bool ClipboardHoverPreviewWindow::ensureWindowAndFactories() {
     if (!m_d2dFactory) {
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &m_d2dFactory))) {
+        if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(&m_d2dFactory))) {
             return false;
         }
     }

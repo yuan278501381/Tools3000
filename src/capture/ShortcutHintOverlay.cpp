@@ -1,4 +1,5 @@
 #include "capture/CaptureBindings.h"
+#include "core/utils/SharedGpuContext.h"
 #include "capture/ShortcutHintOverlay.h"
 #include "core/i18n/UiI18n.h"
 #include "core/accessibility/OverlayAnnouncement.h"
@@ -551,8 +552,7 @@ bool ShortcutHintOverlay::createWindow() {
 }
 
 bool ShortcutHintOverlay::createResources(float scale) {
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                                 m_d2dFactory.ReleaseAndGetAddressOf()))) return false;
+    if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.ReleaseAndGetAddressOf()))) return false;
     if (FAILED(DWriteCreateFactory(
             DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(m_dwriteFactory.ReleaseAndGetAddressOf())))) return false;

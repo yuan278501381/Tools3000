@@ -22,6 +22,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <d2d1_1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <dwmapi.h>
 #include <objbase.h>
 #include <shlobj.h>
@@ -1656,8 +1657,7 @@ bool StudioPreviewWindow::ensureRenderResources() {
     if (!m_hwnd || !IsWindow(m_hwnd) || m_renderTargetUnavailable) return false;
 
     if (!m_d2dFactory) {
-        const HRESULT hrFactory = D2D1CreateFactory(
-            D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
+        const HRESULT hrFactory = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
         if (FAILED(hrFactory)) {
             LOG_ERROR("StudioPreviewWindow: D2D1CreateFactory failed (hr=0x{:08X})",
                       static_cast<uint32_t>(hrFactory));

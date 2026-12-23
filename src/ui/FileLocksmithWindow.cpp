@@ -11,6 +11,7 @@
 #include "../resource.h"
 
 #include <d2d1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <dwrite.h>
 #include <imm.h>
 #include <windowsx.h>
@@ -99,7 +100,7 @@ public:
     explicit FileLocksmithDialog(std::wstring targetPath)
         : m_targetPath(std::move(targetPath)),
           m_dark(tools3000::core::NativeThemePalette::isEffectiveDarkMode()) {
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
+        tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                             reinterpret_cast<IUnknown**>(m_dwriteFactory.GetAddressOf()));
     }

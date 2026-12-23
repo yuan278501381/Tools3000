@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/ScreenAnnotatorOverlay.h"
+#include "core/utils/SharedGpuContext.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/KeyboardPipeline.h"
 
@@ -723,8 +724,7 @@ bool ScreenAnnotatorOverlay::initHardwareCanvasPipeline(int width, int height) {
     }
 
     const D2D1_FACTORY_OPTIONS opts{};
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
-                                 reinterpret_cast<void**>(m_d2dFactory1.GetAddressOf()))) || !m_d2dFactory1 ||
+    if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory1.GetAddressOf())) || !m_d2dFactory1 ||
         FAILED(m_d2dFactory1->CreateDevice(dxgiDevice.Get(), m_d2dDevice.GetAddressOf())) || !m_d2dDevice ||
         FAILED(m_d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, m_d2dContext.GetAddressOf())) || !m_d2dContext) {
         return false;
@@ -790,8 +790,7 @@ bool ScreenAnnotatorOverlay::initFallbackLayeredCanvas(int width, int height) {
     }
     if (!m_d2dFactory1) {
         const D2D1_FACTORY_OPTIONS opts{};
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
-                                     reinterpret_cast<void**>(m_d2dFactory1.GetAddressOf()))) || !m_d2dFactory1) {
+        if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory1.GetAddressOf())) || !m_d2dFactory1) {
             return false;
         }
     }
@@ -1112,7 +1111,7 @@ void ScreenAnnotatorOverlay::renderCanvas() {
 
 bool ScreenAnnotatorOverlay::ensureToolbarResources() {
     if (!m_toolbarD2dFactory &&
-        (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_toolbarD2dFactory.GetAddressOf())) || !m_toolbarD2dFactory)) {
+        (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_toolbarD2dFactory.GetAddressOf())) || !m_toolbarD2dFactory)) {
         return false;
     }
     if (!ensureDWriteFactory()) {

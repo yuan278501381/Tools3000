@@ -1,4 +1,5 @@
 #include "capture/ScrollCaptureOverlay.h"
+#include "core/utils/SharedGpuContext.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/FloatingGlassBar.h"
 #include "capture/ScrollCapture.h"
@@ -638,7 +639,7 @@ void ScrollCaptureOverlay::reloadTheme() {
 
 bool ScrollCaptureOverlay::createResources() {
     if (!m_d2dFactory) {
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) {
+        if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf()))) {
             return false;
         }
     }

@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/PasteQueueOverlay.h"
+#include "core/utils/SharedGpuContext.h"
 #include "ui/ToastStyle.h"
 
 #include "core/accessibility/OverlayAnnouncement.h"
@@ -346,7 +347,7 @@ bool PasteQueueOverlay::initialize(HINSTANCE hInstance) {
     }
     m_hwnd.store(hwnd, std::memory_order_release);
 
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf())) ||
+    if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf())) ||
         FAILED(DWriteCreateFactory(
             DWRITE_FACTORY_TYPE_SHARED,
             __uuidof(IDWriteFactory),

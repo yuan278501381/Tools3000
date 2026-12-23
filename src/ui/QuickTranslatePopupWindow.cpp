@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/QuickTranslatePopupWindow.h"
+#include "core/utils/SharedGpuContext.h"
 #include "ui/QuickTranslateZhConvertHelper.h"
 
 #include "core/config/ConfigManager.h"
@@ -480,7 +481,7 @@ bool QuickTranslatePopupWindow::initialize(HINSTANCE hInstance) {
     RegisterClassExW(&wc);
 
     if (!m_d2dFactory) {
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
+        tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
     }
     if (!m_dwriteFactory) {
         DWriteCreateFactory(

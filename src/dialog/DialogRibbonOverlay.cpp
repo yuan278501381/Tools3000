@@ -7,6 +7,7 @@
  */
 
 #include "DialogRibbonOverlay.h"
+#include "core/utils/SharedGpuContext.h"
 #include "DialogEngine.h"
 #include "DialogEventAndLayoutPolicy.h"
 #include "DialogNavigator.h"
@@ -329,7 +330,7 @@ bool DialogRibbonOverlay::init() {
     RegisterClassExW(&searchWc);
 
     if (!m_d2dFactory) {
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, m_d2dFactory.GetAddressOf());
+        tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
     }
     if (!m_dwriteFactory) {
         DWriteCreateFactory(

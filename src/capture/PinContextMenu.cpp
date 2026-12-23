@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PinContextMenu.h"
+#include "core/utils/SharedGpuContext.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "capture/FloatingGlassBar.h"
@@ -170,7 +171,7 @@ bool PinContextMenu::ensureGraphicsResources(float dpiScale, bool isChinese) {
                                        tools3000::core::dpi::MaxEffectiveUiScale);
 
     if (!m_d2dFactory) {
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) {
+        if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf()))) {
             return false;
         }
     }

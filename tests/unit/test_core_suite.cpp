@@ -97,6 +97,7 @@
 #include "core/logger/WideUniversalRotatingFileSink.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/ElevationPolicy.h"
+#include "core/utils/SharedGpuContext.h"
 #include "core/utils/PathOperations.h"
 #include "core/utils/ShellContextMenuService.h"
 #include "core/utils/UiThreadJoin.h"
@@ -749,4 +750,99 @@ TEST(HotkeyShiftSingleKeyPolicyTest, Issue475SafetyMatrixRebindPersistenceReload
     const auto afterClearMap = ConfigManager::instance().get<nlohmann::json>(
         "/hotkeys/confirmedDangerousCommon", nlohmann::json::object());
     EXPECT_FALSE(afterClearMap.contains(hkPrimary));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SharedGpuContext 防回退回归测试：
+//   验证进程级共享 ID2D1Factory1 / D3D11/D2D1 设备复用指针一致性，
+//   杜绝反复 D2D1CreateFactory 导致的 Win11 WDDM 匿名 Event 句柄线性泄漏
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(SharedGpuContextTest, SharedD2DFactoryReuseAndZeroHandleGrowth) {
+    namespace gpu = tools3000::core::gpu;
+
+    // 预热 2 轮，让系统首次懒加载 DLL 与显卡驱动句柄池稳定
+    Microsoft::WRL::ComPtr<ID2D1Factory1> firstFac;
+    ASSERT_HRESULT_SUCCEEDED(gpu::acquireSharedD2DFactory(firstFac.GetAddressOf()));
+    ASSERT_NE(firstFac.Get(), nullptr);
+
+    ID2D1Factory1* const canonicalPtr = firstFac.Get();
+    firstFac.Reset();
+
+    Microsoft::WRL::ComPtr<ID2D1Factory> legacyFac;
+    ASSERT_HRESULT_SUCCEEDED(gpu::acquireSharedD2DFactory(legacyFac.GetAddressOf()));
+    ASSERT_NE(legacyFac.Get(), nullptr);
+    EXPECT_EQ(static_cast<ID2D1Factory*>(canonicalPtr), legacyFac.Get());
+    legacyFac.Reset();
+
+    DWORD handlesBefore = 0;
+    ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handlesBefore));
+
+    for (int i = 0; i < 32; ++i) {
+        Microsoft::WRL::ComPtr<ID2D1Factory1> fac1;
+        ASSERT_HRESULT_SUCCEEDED(gpu::acquireSharedD2DFactory(fac1.GetAddressOf()));
+        EXPECT_EQ(fac1.Get(), canonicalPtr);
+        fac1.Reset();
+
+        Microsoft::WRL::ComPtr<ID2D1Factory> fac0;
+        ASSERT_HRESULT_SUCCEEDED(gpu::acquireSharedD2DFactory(fac0.GetAddressOf()));
+        EXPECT_EQ(fac0.Get(), static_cast<ID2D1Factory*>(canonicalPtr));
+        fac0.Reset();
+    }
+
+    DWORD handlesAfter = 0;
+    ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handlesAfter));
+    EXPECT_LE(static_cast<int>(handlesAfter) - static_cast<int>(handlesBefore), 2)
+        << "Shared D2D factory repeated acquire/release leaked handles: before="
+        << handlesBefore << ", after=" << handlesAfter;
+}
+
+TEST(SharedGpuContextTest, SharedD2DDeviceReuseAndColdTrimZeroHandleGrowth) {
+    namespace gpu = tools3000::core::gpu;
+
+    Microsoft::WRL::ComPtr<ID3D11Device> d3d0;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx0;
+    Microsoft::WRL::ComPtr<ID2D1Device> d2d0;
+    Microsoft::WRL::ComPtr<IDXGIFactory2> dxgi0;
+    const HRESULT hrInit = gpu::acquireSharedD2DDevice(
+        d3d0.GetAddressOf(), ctx0.GetAddressOf(),
+        d2d0.GetAddressOf(), dxgi0.GetAddressOf());
+    if (FAILED(hrInit)) {
+        GTEST_SKIP() << "Headless environment without D3D11/WARP device";
+    }
+    ID3D11Device* const canonicalD3d = d3d0.Get();
+    ID2D1Device* const canonicalD2d = d2d0.Get();
+    d3d0.Reset();
+    ctx0.Reset();
+    d2d0.Reset();
+    dxgi0.Reset();
+    gpu::trimSharedGpuDevice();
+
+    DWORD handlesBefore = 0;
+    ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handlesBefore));
+
+    for (int i = 0; i < 12; ++i) {
+        Microsoft::WRL::ComPtr<ID3D11Device> d3d;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+        Microsoft::WRL::ComPtr<ID2D1Device> d2d;
+        Microsoft::WRL::ComPtr<IDXGIFactory2> dxgi;
+        ASSERT_HRESULT_SUCCEEDED(gpu::acquireSharedD2DDevice(
+            d3d.GetAddressOf(), ctx.GetAddressOf(),
+            d2d.GetAddressOf(), dxgi.GetAddressOf()));
+        EXPECT_EQ(d3d.Get(), canonicalD3d);
+        EXPECT_EQ(d2d.Get(), canonicalD2d);
+        ASSERT_NE(ctx.Get(), nullptr);
+        ASSERT_NE(dxgi.Get(), nullptr);
+        dxgi.Reset();
+        d2d.Reset();
+        ctx.Reset();
+        d3d.Reset();
+        gpu::trimSharedGpuDevice();
+    }
+
+    DWORD handlesAfter = 0;
+    ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handlesAfter));
+    EXPECT_LE(static_cast<int>(handlesAfter) - static_cast<int>(handlesBefore), 2)
+        << "Shared D3D11/D2D1 device reuse + trim leaked handles: before="
+        << handlesBefore << ", after=" << handlesAfter;
 }

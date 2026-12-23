@@ -1203,22 +1203,31 @@ impl SettingsAppView {
             }
         }));
 
+        // 拦截关闭按钮：托管模式先落盘跨屏位置、释放瞬态重型缓存再温和隐藏（0ms 秒开复用 + 零句柄泄漏 + 纳入空闲 SwapChain 回收）；
+        // 独立 CLI 预览模式仍直接关闭退出。
         let weak_close = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_window, cx| {
-            if weak_close
-                .update(cx, |this, cx| {
-                    this.cancel_hotkey_recording(cx);
-                })
-                .is_err()
-                && is_ipc_connected()
-            {
-                call_rpc_fire_and_forget(
-                    "settings",
-                    "hotkey.setPaused",
-                    json!({ "paused": false, "nativeCapture": false }),
-                );
-            }
             crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
+            if !is_ipc_connected() {
+                if weak_close
+                    .update(cx, |this, cx| {
+                        this.cancel_hotkey_recording(cx);
+                    })
+                    .is_err()
+                {}
+                return true;
+            }
+            if let Some(ent) = weak_close.upgrade() {
+                ent.update(cx, |this, cx| {
+                    this.hide_self(cx);
+                });
+                return false;
+            }
+            call_rpc_fire_and_forget(
+                "settings",
+                "hotkey.setPaused",
+                json!({ "paused": false, "nativeCapture": false }),
+            );
             true
         });
 
@@ -1897,6 +1906,36 @@ impl SettingsAppView {
         if has_backup_inputs {
             self.sync_backup_inputs_hydration_state(window, cx);
         }
+    }
+
+    pub fn hide_self(&mut self, cx: &mut Context<Self>) {
+        self.cancel_hotkey_recording(cx);
+        self.active_modal = None;
+        self.active_topbar_popover = None;
+        crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
+        self.release_transient_caches(cx);
+        Self::clear_all_settings_static_caches();
+        let _ = crate::window_shell::hide_own_window_by_title("Tools3000 设置中心");
+        // 关窗隐藏 450ms 后在冷路径执行一次温和工作集修剪（避开隐藏动画热路径并遵守 HDD 护栏），
+        // 兼得二次秒开零句柄泄漏与关窗后低物理内存占用。
+        let is_hdd = crate::memory_governor::current_host_is_hdd();
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(450))
+                .await;
+            if !crate::window_shell::is_own_window_visible("Tools3000 设置中心") {
+                let _ = crate::memory_governor::trim_own_working_set(false, is_hdd);
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn refresh_current_page_on_reopen(&mut self, cx: &mut Context<Self>) {
+        let cur = self.active_page.clone();
+        self.fetch_domain_for_page(&cur, cx);
+        self.prefetch_process_icons_for_current_state(cx);
+        cx.notify();
     }
 
     pub fn release_transient_caches(&mut self, cx: &mut Context<Self>) {

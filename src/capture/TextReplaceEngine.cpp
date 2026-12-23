@@ -12,6 +12,7 @@
 
 #include <windows.h>
 #include <d2d1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <d3d11.h>
 #include <dxgi1_3.h>
 #include <dwrite.h>
@@ -954,7 +955,7 @@ struct ThreadTextFactories {
         ensureComInitOnThread();
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                             reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()));
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf());
+        tools3000::core::gpu::acquireSharedD2DFactory(d2d.GetAddressOf());
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                          IID_PPV_ARGS(wic.GetAddressOf()));
         return (dwrite && d2d && wic);
