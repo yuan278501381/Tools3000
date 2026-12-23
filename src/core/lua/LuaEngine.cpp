@@ -201,23 +201,9 @@ void sendKeys(const std::string& combo) {
     SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
 }
 
-// ── 剪贴板读取 (UTF-8，带 GlobalSize 边界保护) ────────────────────────────────
+// ── 剪贴板读取 (UTF-8，复用 WinUtils::getClipboardText 统一有界重试与边界保护) ──
 std::string clipboardGetText() {
-    if (!OpenClipboard(nullptr)) return {};
-    std::string result;
-    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-        const SIZE_T byteSize = GlobalSize(h);
-        const size_t maxChars = byteSize / sizeof(wchar_t);
-        if (maxChars > 0) {
-            if (const auto* wptr = static_cast<const wchar_t*>(GlobalLock(h))) {
-                const size_t len = wcsnlen(wptr, maxChars);
-                result = WinUtils::wstringToUtf8(std::wstring(wptr, len));
-                GlobalUnlock(h);
-            }
-        }
-    }
-    CloseClipboard();
-    return result;
+    return WinUtils::getClipboardText();
 }
 
 // ── 原生轻量输入对话框 (DialogBoxIndirectParamW 内存模板，零剪贴板触碰) ──────

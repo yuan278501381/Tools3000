@@ -20756,6 +20756,69 @@ TEST(KeyboardRemapperIssue470Test, SingleAppOverridesMultiAppGroupAndEarlierWins
     }
 }
 
+TEST(WinUtilsTest, ClipboardReadWriteRetryRecoversUnderTransientContention) {
+    const std::string savedOriginal = WinUtils::getClipboardText();
+    const std::string probeText = "T3K_CLIPBOARD_CONTENTION_RETRY_PROBE_v1_7_18";
+
+    auto holdClipboardForMs = [](DWORD holdMs, std::atomic<bool>& lockedFlag, std::atomic<bool>& lockFailed) {
+        HWND tempOwner = CreateWindowExW(
+            0, L"STATIC", L"T3K_Test_ClipContend", 0,
+            0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+        bool opened = false;
+        for (int i = 0; i < 20; ++i) {
+            if (OpenClipboard(tempOwner)) {
+                opened = true;
+                break;
+            }
+            Sleep(5);
+        }
+        if (!opened) {
+            lockFailed.store(true, std::memory_order_release);
+            lockedFlag.store(true, std::memory_order_release);
+            if (tempOwner) DestroyWindow(tempOwner);
+            return;
+        }
+        lockedFlag.store(true, std::memory_order_release);
+        Sleep(holdMs);
+        CloseClipboard();
+        if (tempOwner) DestroyWindow(tempOwner);
+    };
+
+    // 1. 模拟另一线程瞬时占锁 60ms，验证 WinUtils::copyToClipboard 自动重试并写入成功
+    {
+        std::atomic<bool> locked{false};
+        std::atomic<bool> failed{false};
+        std::thread contender(holdClipboardForMs, 60u, std::ref(locked), std::ref(failed));
+        while (!locked.load(std::memory_order_acquire)) {
+            Sleep(1);
+        }
+        const bool wrote = WinUtils::copyToClipboard(probeText);
+        contender.join();
+        if (!failed.load(std::memory_order_acquire)) {
+            EXPECT_TRUE(wrote);
+        }
+    }
+
+    // 2. 再次瞬时占锁 60ms，验证 WinUtils::getClipboardText 自动重试并读回完全一致的文本
+    {
+        std::atomic<bool> locked{false};
+        std::atomic<bool> failed{false};
+        std::thread contender(holdClipboardForMs, 60u, std::ref(locked), std::ref(failed));
+        while (!locked.load(std::memory_order_acquire)) {
+            Sleep(1);
+        }
+        const std::string readBack = WinUtils::getClipboardText();
+        contender.join();
+        EXPECT_EQ(readBack, probeText);
+    }
+
+    // 3. 恢复原剪贴板文本（若原本非空）
+    if (!savedOriginal.empty()) {
+        (void)WinUtils::copyToClipboard(savedOriginal);
+    }
+}
+
+
 
 
 

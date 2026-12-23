@@ -48,10 +48,22 @@ inline std::string toLowerAsciiHelper(std::string_view sv) {
     return out;
 }
 
+constexpr int kRemapperClipboardReadRetries = 12;
+constexpr int kRemapperClipboardWriteRetries = 16;
+constexpr DWORD kRemapperClipboardRetryDelayMs = 10;
+
 /// 捕获常见剪贴板数据格式快照（仅保存可通过 GlobalLock 复制的全局内存格式，用于多行文本无损粘贴）
 inline bool captureClipboardSnapshot(std::vector<RemapperClipboardSlot>& outSlots) noexcept {
     outSlots.clear();
-    if (!OpenClipboard(nullptr)) {
+    bool opened = false;
+    for (int attempt = 0; attempt < kRemapperClipboardReadRetries; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        Sleep(kRemapperClipboardRetryDelayMs);
+    }
+    if (!opened) {
         return false;
     }
     size_t totalBytes = 0;
@@ -83,8 +95,16 @@ inline bool captureClipboardSnapshot(std::vector<RemapperClipboardSlot>& outSlot
 }
 
 inline bool writeUtf16ToClipboardWithRetry(const std::wstring& wtext) noexcept {
-    for (int attempt = 0; attempt < 5; ++attempt) {
-        if (OpenClipboard(nullptr)) {
+    HWND owner = CreateWindowExW(
+        0, L"STATIC", L"Tools3000 Remapper Clipboard Owner", 0,
+        0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    struct OwnerGuard {
+        HWND hwnd;
+        ~OwnerGuard() { if (hwnd) DestroyWindow(hwnd); }
+    } ownerGuard{owner};
+
+    for (int attempt = 0; attempt < kRemapperClipboardWriteRetries; ++attempt) {
+        if (OpenClipboard(owner)) {
             bool ok = false;
             if (EmptyClipboard()) {
                 const SIZE_T bytes = (wtext.size() + 1) * sizeof(wchar_t);
@@ -106,14 +126,22 @@ inline bool writeUtf16ToClipboardWithRetry(const std::wstring& wtext) noexcept {
             CloseClipboard();
             if (ok) return true;
         }
-        Sleep(10);
+        Sleep(kRemapperClipboardRetryDelayMs);
     }
     return false;
 }
 
 inline void restoreClipboardSnapshot(const std::vector<RemapperClipboardSlot>& slots) noexcept {
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        if (OpenClipboard(nullptr)) {
+    HWND owner = CreateWindowExW(
+        0, L"STATIC", L"Tools3000 Remapper Clipboard Owner", 0,
+        0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    struct OwnerGuard {
+        HWND hwnd;
+        ~OwnerGuard() { if (hwnd) DestroyWindow(hwnd); }
+    } ownerGuard{owner};
+
+    for (int attempt = 0; attempt < kRemapperClipboardWriteRetries; ++attempt) {
+        if (OpenClipboard(owner)) {
             if (EmptyClipboard()) {
                 for (const auto& slot : slots) {
                     if (slot.bytes.empty()) continue;
@@ -133,7 +161,7 @@ inline void restoreClipboardSnapshot(const std::vector<RemapperClipboardSlot>& s
             CloseClipboard();
             return;
         }
-        Sleep(10);
+        Sleep(kRemapperClipboardRetryDelayMs);
     }
 }
 

@@ -105,6 +105,10 @@ std::wstring WinUtils::toLower(std::wstring str) {
     return str;
 }
 
+constexpr int kClipboardOpenWriteMaxRetries = 20;
+constexpr int kClipboardOpenReadMaxRetries = 16;
+constexpr DWORD kClipboardOpenRetryDelayMs = 10;
+
 bool WinUtils::copyToClipboard(const std::wstring& wtext, HWND owner) {
     if (wtext.empty()) return false;
 
@@ -125,14 +129,14 @@ bool WinUtils::copyToClipboard(const std::wstring& wtext, HWND owner) {
         ~TemporaryOwnerGuard() { if (hwnd) DestroyWindow(hwnd); }
     } temporaryOwnerGuard{temporaryOwner};
 
-    // 剪贴板可能被其他进程瞬时独占（如剪贴板管理器、Office），进行有界重试
+    // 剪贴板可能被其他进程瞬时独占（如剪贴板管理器、Windows 剪贴板历史、Office、RDP），进行有界重试
     bool opened = false;
-    for (int retry = 0; retry < 5; ++retry) {
+    for (int retry = 0; retry < kClipboardOpenWriteMaxRetries; ++retry) {
         if (OpenClipboard(owner)) {
             opened = true;
             break;
         }
-        Sleep(10);
+        Sleep(kClipboardOpenRetryDelayMs);
     }
     if (!opened) return false;
     struct ClipboardGuard {
@@ -164,7 +168,7 @@ bool WinUtils::copyToClipboard(const std::string& text, HWND owner) {
 }
 
 std::string WinUtils::getClipboardText() {
-    for (int retry = 0; retry < 5; ++retry) {
+    for (int retry = 0; retry < kClipboardOpenReadMaxRetries; ++retry) {
         if (OpenClipboard(nullptr)) {
             struct ClipboardGuard {
                 ~ClipboardGuard() { CloseClipboard(); }
@@ -182,7 +186,7 @@ std::string WinUtils::getClipboardText() {
             }
             return {};
         }
-        Sleep(5);
+        Sleep(kClipboardOpenRetryDelayMs);
     }
     return {};
 }
@@ -227,12 +231,12 @@ bool WinUtils::copyFileToClipboard(const std::wstring& filePath, HWND owner) {
     } temporaryOwnerGuard{temporaryOwner};
 
     bool opened = false;
-    for (int retry = 0; retry < 5; ++retry) {
+    for (int retry = 0; retry < kClipboardOpenWriteMaxRetries; ++retry) {
         if (OpenClipboard(owner)) {
             opened = true;
             break;
         }
-        Sleep(10);
+        Sleep(kClipboardOpenRetryDelayMs);
     }
     if (!opened) {
         GlobalFree(hGlobal);
@@ -367,12 +371,12 @@ bool WinUtils::copyGifToClipboard(const std::wstring& filePath, HWND owner) {
     } temporaryOwnerGuard{temporaryOwner};
 
     bool opened = false;
-    for (int retry = 0; retry < 5; ++retry) {
+    for (int retry = 0; retry < kClipboardOpenWriteMaxRetries; ++retry) {
         if (OpenClipboard(owner)) {
             opened = true;
             break;
         }
-        Sleep(10);
+        Sleep(kClipboardOpenRetryDelayMs);
     }
     if (!opened) {
         if (hDropGlobal) GlobalFree(hDropGlobal);

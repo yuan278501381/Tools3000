@@ -74,36 +74,20 @@ std::string queryWindowTitleUtf8(HWND hwnd) noexcept {
     return tools3000::core::WinUtils::wstringToUtf8(std::wstring(buf, len));
 }
 
-void writeUtf8ToClipboardPublic(const std::string& utf8) noexcept {
-    const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(utf8);
-    if (!OpenClipboard(nullptr)) return;
-    EmptyClipboard();
-    const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
-    if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-        if (void* ptr = GlobalLock(h)) {
-            std::memcpy(ptr, wide.c_str(), bytes);
-            GlobalUnlock(h);
-            if (!SetClipboardData(CF_UNICODETEXT, h)) {
-                GlobalFree(h);
-            }
-        } else {
-            GlobalFree(h);
-        }
+bool writeUtf8ToClipboardPublic(const std::string& utf8) noexcept {
+    if (utf8.empty()) {
+        return false;
     }
-    CloseClipboard();
+    const bool ok = tools3000::core::WinUtils::copyToClipboard(utf8);
+    if (!ok) {
+        LOG_WARN("NativeSuperPanelHost: failed to write workflow output to clipboard after retries (bytes={})",
+                 utf8.size());
+    }
+    return ok;
 }
 
 std::string readCurrentClipboardTextUtf8() noexcept {
-    if (!OpenClipboard(nullptr)) return {};
-    std::wstring wide;
-    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-        if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(h))) {
-            wide.assign(ptr);
-            GlobalUnlock(h);
-        }
-    }
-    CloseClipboard();
-    return tools3000::core::WinUtils::wstringToUtf8(wide);
+    return tools3000::core::WinUtils::getClipboardText();
 }
 
 bool hasImageOnClipboardNow() noexcept {
@@ -156,7 +140,17 @@ std::string trimWhitespaceSimple(std::string_view s) {
 
 /// 将剪贴板 CF_DIB 零依赖快速落盘为临时 BMP（供动作流「剪贴板图片 -> 离线 OCR 识字」调用）
 bool saveClipboardDibToTempBmp(std::filesystem::path& outPath) noexcept {
-    if (!OpenClipboard(nullptr)) return false;
+    constexpr int kDibClipboardOpenRetries = 12;
+    constexpr DWORD kDibClipboardRetryDelayMs = 10;
+    bool opened = false;
+    for (int attempt = 0; attempt < kDibClipboardOpenRetries; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        Sleep(kDibClipboardRetryDelayMs);
+    }
+    if (!opened) return false;
     bool ok = false;
     if (HANDLE hDib = GetClipboardData(CF_DIB)) {
         const SIZE_T dibSize = GlobalSize(hDib);
@@ -919,11 +913,17 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
             std::thread([wf, clipTrimmed]() {
                 const auto res = tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, clipTrimmed);
                 if (res.success && !res.output.empty()) {
-                    writeUtf8ToClipboardPublic(res.output);
-                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                        tools3000::core::UiI18n::trW(
-                            L"已在设置页试运行并写入剪贴板（在外部输入框触发时将静默原位替换）",
-                            L"Executed on clipboard text and copied (replaces in-place in target editors)")});
+                    if (writeUtf8ToClipboardPublic(res.output)) {
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            tools3000::core::UiI18n::trW(
+                                L"已在设置页试运行并写入剪贴板（在外部输入框触发时将静默原位替换）",
+                                L"Executed on clipboard text and copied (replaces in-place in target editors)")});
+                    } else {
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            tools3000::core::UiI18n::trW(
+                                L"剪贴板被占用，复制失败，请重试",
+                                L"Clipboard is busy; copy failed, please retry")});
+                    }
                 } else {
                     const std::wstring errMsg = InPlaceTextReplacer::formatTransformFailureToastW(
                         res, /*isPureTranslate=*/false, tools3000::core::isUiLanguageChinese());
@@ -1123,7 +1123,13 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
         }
 
         if (wf.outputAction == "pin_clipboard") {
-            writeUtf8ToClipboardPublic(res.output);
+            if (!writeUtf8ToClipboardPublic(res.output)) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::UiI18n::trW(
+                        L"剪贴板被占用，复制失败，请重试",
+                        L"Clipboard is busy; copy failed, please retry")});
+                return;
+            }
             tools3000::core::MainThreadDispatcher::instance().post([]() {
                 tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::PasteAsPin);
             });
@@ -1141,7 +1147,13 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
         }
 
         // copy_clipboard 默认输出
-        writeUtf8ToClipboardPublic(res.output);
+        if (!writeUtf8ToClipboardPublic(res.output)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::UiI18n::trW(
+                    L"剪贴板被占用，复制失败，请重试",
+                    L"Clipboard is busy; copy failed, please retry")});
+            return;
+        }
         const std::wstring msg = tools3000::core::UiI18n::trW(
             L"已执行动作流并复制到剪贴板",
             L"Action workflow completed and copied to clipboard");
@@ -1176,22 +1188,28 @@ void NativeSuperPanelHost::executeActionId(
             tools3000::core::WinUtils::utf8ToWstring(ctx.selectedText.empty() ? ctx.clipboardText : ctx.selectedText));
         if (!url.empty()) (void)tools3000::core::WinUtils::openUrl(url);
     } else if (actionId == "builtin.base64_encode") {
-        writeUtf8ToClipboardPublic(tools3000::core::ActionPipelineEngine::base64Encode(ctx.selectedText));
+        const bool copied = writeUtf8ToClipboardPublic(tools3000::core::ActionPipelineEngine::base64Encode(ctx.selectedText));
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::UiI18n::trW(L"已 Base64 编码并复制", L"Base64 encoded and copied")});
+            copied
+                ? tools3000::core::UiI18n::trW(L"已 Base64 编码并复制", L"Base64 encoded and copied")
+                : tools3000::core::UiI18n::trW(L"剪贴板被占用，复制失败，请重试", L"Clipboard is busy; copy failed, please retry")});
     } else if (actionId == "builtin.url_encode") {
-        writeUtf8ToClipboardPublic(tools3000::core::urlEncodeUtf8(ctx.selectedText));
+        const bool copied = writeUtf8ToClipboardPublic(tools3000::core::urlEncodeUtf8(ctx.selectedText));
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::UiI18n::trW(L"已 URL 编码并复制", L"URL encoded and copied")});
+            copied
+                ? tools3000::core::UiI18n::trW(L"已 URL 编码并复制", L"URL encoded and copied")
+                : tools3000::core::UiI18n::trW(L"剪贴板被占用，复制失败，请重试", L"Clipboard is busy; copy failed, please retry")});
     } else if (actionId == "builtin.copy_file_paths" && !ctx.selectedFiles.empty()) {
         std::string joined;
         for (size_t i = 0; i < ctx.selectedFiles.size(); ++i) {
             if (i > 0) joined += "\r\n";
             joined += ctx.selectedFiles[i];
         }
-        writeUtf8ToClipboardPublic(joined);
+        const bool copied = writeUtf8ToClipboardPublic(joined);
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::UiI18n::trW(L"已复制文件路径", L"File path copied")});
+            copied
+                ? tools3000::core::UiI18n::trW(L"已复制文件路径", L"File path copied")
+                : tools3000::core::UiI18n::trW(L"剪贴板被占用，复制失败，请重试", L"Clipboard is busy; copy failed, please retry")});
     } else if (actionId == "builtin.pin_image_file" && !ctx.selectedFiles.empty()) {
         tools3000::core::EventBus::instance().publish(
             tools3000::core::ActionPinImageFileEvent{ctx.selectedFiles[0], false, false});
