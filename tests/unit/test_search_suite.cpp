@@ -39,6 +39,8 @@
 #include "service/MftParser.h"
 #include "service/ViewportSession.h"
 #include "service/content/ContentSearchEngine.h"
+#include "service/content/ContentSearchPolicy.h"
+#include "service/content/ContentPlanCache.h"
 #include "service/content/PlainTextExtractor.h"
 #include "service/content/ZipXmlExtractor.h"
 #include "service/content/PsdAiExtractor.h"

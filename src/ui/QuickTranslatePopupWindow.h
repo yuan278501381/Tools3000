@@ -17,6 +17,7 @@
 #define TOOLS3000_UI_QUICKTRANSLATEPOPUPWINDOW_H
 
 #include "core/translate/TranslationTypes.h"
+#include "core/utils/ReapableThreadSlot.h"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -229,7 +230,7 @@ private:
     // 后台异步捕获与翻译任务管理
     std::mutex m_workerMutex;
     std::shared_ptr<std::atomic<bool>> m_activeCancelFlag;
-    std::jthread m_workerThread;
+    tools3000::core::ReapableThreadSlot m_workerThread;
 
     // UI 展示数据（仅在 UI 线程读写）
     uint64_t m_activeUiRequestId = 0;

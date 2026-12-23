@@ -11,6 +11,7 @@
 #include "capture/StudioSessionStore.h"
 #include "capture/StudioVideoCompositor.h"
 #include "capture/StudioSingleLineEditor.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WindowImeGuard.h"
 
 #include <windows.h>
@@ -452,7 +453,7 @@ private:
     // 独立异步 STA 文件选择线程状态
     std::atomic<bool> m_fileDialogInFlight{false};
     std::mutex m_fileDialogMutex;
-    std::thread m_fileDialogWorker;
+    tools3000::core::ReapableThreadSlot m_fileDialogWorker;
     std::wstring m_pendingCustomBgWide;
     std::wstring m_pendingWatermarkImgWide;
     std::wstring m_pendingExportDirWide;
@@ -488,7 +489,7 @@ private:
     std::atomic<bool> m_exporting{false};
     std::atomic<bool> m_cancelExport{false};
     std::atomic<double> m_exportProgress{0.0};
-    std::thread m_exportWorker;
+    tools3000::core::ReapableThreadSlot m_exportWorker;
     std::mutex m_exportMutex;
 
     // Direct2D / DirectWrite 渲染资源与当前页 28 槽正方形背景缩略图缓存

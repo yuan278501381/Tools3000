@@ -29,6 +29,7 @@
 #include "core/logger/Logger.h"
 #include "core/translate/TranslationService.h"
 #include "core/translate/VlmVisionOcr.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WinUtils.h"
 #include "ocr/OcrEngine.h"
 
@@ -770,7 +771,7 @@ inline void dispatchSilentGestureBoundsOcrCopy(
     bool autoBypassFullscreen,
     std::atomic<uint64_t>& ocrTaskGeneration,
     std::atomic<bool>& ocrRunning,
-    std::jthread& ocrWorker,
+    tools3000::core::ReapableThreadSlot& ocrWorker,
     std::function<void()> fallbackInteractiveSilentCopy,
     std::function<void()> onCompletedTrimMemory) {
     if (autoBypassFullscreen) {
@@ -845,13 +846,9 @@ inline void dispatchSilentGestureBoundsOcrCopy(
     const uint64_t myGen = ocrTaskGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
     ocrRunning.store(true, std::memory_order_release);
     const DWORD startClipSeq = GetClipboardSequenceNumber();
-    std::jthread prevWorker = std::move(ocrWorker);
-    ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(captured), region, myGen, startClipSeq,
-                              &ocrTaskGeneration, &ocrRunning,
-                              trimMem = std::move(onCompletedTrimMemory)]() mutable {
-        if (prev.joinable()) {
-            prev.join();
-        }
+    ocrWorker.startChained([img = std::move(captured), region, myGen, startClipSeq,
+                            &ocrTaskGeneration, &ocrRunning,
+                            trimMem = std::move(onCompletedTrimMemory)]() mutable {
         if (ocrTaskGeneration.load(std::memory_order_acquire) != myGen) {
             return;
         }

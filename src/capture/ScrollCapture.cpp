@@ -1232,7 +1232,7 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
         LOG_WARN("长截图已在运行中");
         return;
     }
-    if (m_scrollThread.joinable()) m_scrollThread.join();
+    m_scrollThread.join();
 
     tools3000::core::TraceId::Scope scope;
     {
@@ -1298,7 +1298,7 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
 
     if (launchWorker) {
         m_workerInLoop.store(true, std::memory_order_release);
-        m_scrollThread = std::thread([this]() {
+        m_scrollThread.start([this]() {
             workerLoop();
         });
     }
@@ -1313,9 +1313,7 @@ void ScrollCapture::stop(ScrollFinishAction action) {
     m_finishAction.store(action, std::memory_order_release);
     m_autoScrolling.store(false, std::memory_order_release);
     m_running.store(false, std::memory_order_release);
-    if (m_scrollThread.joinable() && m_scrollThread.get_id() != std::this_thread::get_id()) {
-        m_scrollThread.join();
-    }
+    m_scrollThread.join();
     m_runtimeState.store(ScrollRuntimeState::Idle, std::memory_order_release);
     std::string err;
     {
@@ -1330,9 +1328,7 @@ void ScrollCapture::requestFinish(ScrollFinishAction action) {
     m_autoScrolling.store(false, std::memory_order_release);
     m_running.store(false, std::memory_order_release);
     if (!m_workerInLoop.load(std::memory_order_acquire)) {
-        if (m_scrollThread.joinable() && m_scrollThread.get_id() != std::this_thread::get_id()) {
-            m_scrollThread.join();
-        }
+        m_scrollThread.join();
         m_runtimeState.store(ScrollRuntimeState::Idle, std::memory_order_release);
         std::string err;
         {
@@ -1416,9 +1412,7 @@ void ScrollCapture::shutdown() {
     m_suppressCompletion.store(true, std::memory_order_release);
     m_autoScrolling.store(false, std::memory_order_release);
     m_running.store(false, std::memory_order_release);
-    if (m_scrollThread.joinable() && m_scrollThread.get_id() != std::this_thread::get_id()) {
-        m_scrollThread.join();
-    }
+    m_scrollThread.join();
     m_workerInLoop.store(false, std::memory_order_release);
     m_runtimeState.store(ScrollRuntimeState::Idle, std::memory_order_release);
     {

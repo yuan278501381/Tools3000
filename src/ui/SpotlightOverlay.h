@@ -260,7 +260,7 @@ private:
     SpotlightSettings m_settings;
     mutable std::recursive_mutex m_mutex;
 
-    AnimState m_animState = AnimState::Idle;
+    std::atomic<AnimState> m_animState{AnimState::Idle};
     std::chrono::steady_clock::time_point m_animStartTime;
     std::chrono::steady_clock::time_point m_holdStartTime;
     POINT m_targetPos{0, 0};
@@ -279,7 +279,7 @@ private:
     CtrlDoubleTapState m_ctrlState = CtrlDoubleTapState::Idle;
     std::chrono::steady_clock::time_point m_firstCtrlDownTime{};
     std::chrono::steady_clock::time_point m_firstCtrlUpTime{};
-    bool m_ctrlIsPhysicallyDown = false;
+    std::atomic<bool> m_ctrlIsPhysicallyDown{false};
 
     // 摇晃鼠标双轴抗误触状态机与末帧渲染锚点
     tools3000::core::MouseShakeDetector m_shakeDetector{};

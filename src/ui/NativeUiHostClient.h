@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <nlohmann/json.hpp>
 
+#include "core/utils/ReapableThreadSlot.h"
 #include "ui/HungHostRecoveryPolicy.h"
 
 namespace tools3000::ui {
@@ -171,7 +172,7 @@ private:
     std::thread m_readerThread;
     std::mutex m_recoveryMutex;
     std::condition_variable m_recoveryCv;
-    std::thread m_recoveryThread;
+    tools3000::core::ReapableThreadSlot m_recoveryThread;
     bool m_eventPusherRegistered = false;
 
     std::mutex m_outboundMutex;

@@ -221,7 +221,6 @@ bool CinemaZoomEngine::toggle(POINT anchorPt, const CinemaZoomConfig& config) {
 }
 
 bool CinemaZoomEngine::activate(POINT anchorPt, const CinemaZoomConfig& config) {
-    std::jthread oldThreadToJoin;
     {
         std::lock_guard lock(m_mutex);
         if (!ensureMagnificationApiLoaded()) {
@@ -246,24 +245,18 @@ bool CinemaZoomEngine::activate(POINT anchorPt, const CinemaZoomConfig& config) 
             return true;
         }
 
-        if (m_workerThread.joinable()) {
-            oldThreadToJoin = std::move(m_workerThread);
-        }
-
         m_workerRunning = true;
         m_phase.store(static_cast<uint8_t>(Phase::ZoomingIn), std::memory_order_release);
         m_active.store(true, std::memory_order_release);
         m_wheelAdjustActive.store(m_config.wheelAdjust, std::memory_order_release);
     }
 
-    if (oldThreadToJoin.joinable()) {
-        tools3000::core::joinWorkerWhilePumpingSentMessages(oldThreadToJoin, 1500);
-    }
+    (void)m_workerThread.joinWhilePumpingSentMessages(1500);
 
     {
         std::lock_guard lock(m_mutex);
         const std::string traceId = tools3000::core::TraceId::current();
-        m_workerThread = std::jthread([this, anchorPt, traceId]() {
+        m_workerThread.startChained([this, anchorPt, traceId]() {
             workerLoop(anchorPt, traceId);
         });
     }
@@ -386,21 +379,15 @@ void CinemaZoomEngine::handleSystemInterruption(const char* reason) {
 }
 
 void CinemaZoomEngine::shutdown() {
-    std::jthread threadToJoin;
     {
         std::lock_guard lock(m_mutex);
         m_wheelAdjustActive.store(false, std::memory_order_release);
         m_immediateReset.store(true, std::memory_order_release);
         m_phase.store(static_cast<uint8_t>(Phase::ZoomingOut), std::memory_order_release);
         m_cv.notify_all();
-        if (m_workerThread.joinable()) {
-            threadToJoin = std::move(m_workerThread);
-        }
     }
 
-    if (threadToJoin.joinable()) {
-        tools3000::core::joinWorkerWhilePumpingSentMessages(threadToJoin, 2500);
-    }
+    (void)m_workerThread.joinWhilePumpingSentMessages(2500);
 
     // 二重兜底：若系统仍曾处于放大态，无条件确保复位 1.0x
     if (g_crashZoomEngaged.exchange(false, std::memory_order_acq_rel)) {

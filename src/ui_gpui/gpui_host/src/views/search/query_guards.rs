@@ -36,6 +36,109 @@ impl SettingsFetchSingleflight {
     }
 }
 
+/// Live Watch 轮询与 `openViewport` 并发防堆叠状态机（Single-Flight Coalescing）：
+/// 1. 追踪所有在途 `search.openViewport` 请求（含 `silent: true` 的后台静默刷新），
+///    彻底消除静默刷新未置 `searching = true` 时每 3~6s 叠发新 `openViewport` 导致的 30s 车队超时；
+/// 2. 限制 `search.getIndexGeneration` 轮询同时最多 1 路在途；
+/// 3. 在途期间若检测到索引代次变化，仅置 `dirty_pending = true` 合并记脏，
+///    待当前在途请求全部落地后再按节流窗口触发至多 1 次最新刷新；
+/// 4. 内置安全过期阈值（45s/30s），杜绝极端断链场景下状态机永久锁死。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LiveWatchGenerationAction {
+    DispatchNow,
+    DeferredUntilIdle,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct LiveWatchRefreshGuard {
+    viewport_open_in_flight: Vec<(u64, Instant)>,
+    poll_in_flight_since: Option<Instant>,
+    dirty_pending: bool,
+}
+
+impl LiveWatchRefreshGuard {
+    pub(super) const VIEWPORT_OPEN_STALE_TIMEOUT: Duration = Duration::from_secs(45);
+    pub(super) const POLL_STALE_TIMEOUT: Duration = Duration::from_secs(30);
+
+    fn prune_stale(&mut self, now: Instant) {
+        self.viewport_open_in_flight.retain(|(_, started)| {
+            now.saturating_duration_since(*started) < Self::VIEWPORT_OPEN_STALE_TIMEOUT
+        });
+        if let Some(since) = self.poll_in_flight_since {
+            if now.saturating_duration_since(since) >= Self::POLL_STALE_TIMEOUT {
+                self.poll_in_flight_since = None;
+            }
+        }
+    }
+
+    pub(super) fn begin_viewport_open(&mut self, seq: u64, now: Instant) {
+        self.prune_stale(now);
+        if !self.viewport_open_in_flight.iter().any(|(s, _)| *s == seq) {
+            self.viewport_open_in_flight.push((seq, now));
+        }
+        // 新发出的 openViewport 已覆盖当前最新索引代次，清除旧的挂起脏标记
+        self.dirty_pending = false;
+    }
+
+    /// 结清一条已返回或取消的 `openViewport` 在途记录；返回当前是否已完全空闲且存在挂起脏刷新。
+    pub(super) fn finish_viewport_open(&mut self, seq: u64, now: Instant) -> bool {
+        self.viewport_open_in_flight.retain(|(s, _)| *s != seq);
+        self.prune_stale(now);
+        self.viewport_open_in_flight.is_empty() && self.dirty_pending
+    }
+
+    pub(super) fn has_viewport_open_in_flight(&mut self, now: Instant) -> bool {
+        self.prune_stale(now);
+        !self.viewport_open_in_flight.is_empty()
+    }
+
+    pub(super) fn begin_generation_poll(&mut self, now: Instant) -> bool {
+        self.prune_stale(now);
+        if self.poll_in_flight_since.is_some() || !self.viewport_open_in_flight.is_empty() {
+            return false;
+        }
+        self.poll_in_flight_since = Some(now);
+        true
+    }
+
+    pub(super) fn finish_generation_poll(&mut self) {
+        self.poll_in_flight_since = None;
+    }
+
+    pub(super) fn on_generation_changed(
+        &mut self,
+        now: Instant,
+        throttle_ok: bool,
+    ) -> LiveWatchGenerationAction {
+        self.prune_stale(now);
+        if !self.viewport_open_in_flight.is_empty() || !throttle_ok {
+            self.dirty_pending = true;
+            return LiveWatchGenerationAction::DeferredUntilIdle;
+        }
+        self.dirty_pending = false;
+        LiveWatchGenerationAction::DispatchNow
+    }
+
+    pub(super) fn has_dirty_pending(&self) -> bool {
+        self.dirty_pending
+    }
+
+    pub(super) fn consume_dirty_pending(&mut self) -> bool {
+        let was_dirty = self.dirty_pending;
+        self.dirty_pending = false;
+        was_dirty
+    }
+
+    pub(super) fn clear_dirty_pending(&mut self) {
+        self.dirty_pending = false;
+    }
+
+    pub(super) fn has_any_in_flight(&mut self, now: Instant) -> bool {
+        self.prune_stale(now);
+        self.poll_in_flight_since.is_some() || !self.viewport_open_in_flight.is_empty()
+    }
+}
+
 /// Issue #318：联机冷启且空输入无目录作用域时，在首次 `search.getSettings` 落定前暂缓发起全盘首搜，
 /// 避免默认 `empty_query_show_all = true` 抢跑拉回全盘文件并覆盖用户已保存的「快捷启动页」偏好。
 pub(super) fn should_defer_initial_empty_search(
@@ -613,5 +716,63 @@ mod lazy_service_tests {
         assert!(query_requires_file_service(&s, "content:hello", "content:hello", "all", "name", false, false));
         assert!(query_requires_file_service(&s, "readme", "readme", "all", "content", false, false));
         assert!(query_requires_file_service(&s, "", "", "all", "name", true, false));
+    }
+
+    #[test]
+    fn live_watch_single_flight_coalesces_changes_and_blocks_open_viewport_pileup() {
+        let mut guard = LiveWatchRefreshGuard::default();
+        let t0 = Instant::now();
+
+        // 1. 正常空闲态允许发起 1 路 getIndexGeneration 轮询，在途期间拒绝重复叠发
+        assert!(guard.begin_generation_poll(t0));
+        assert!(!guard.begin_generation_poll(t0 + Duration::from_secs(3)));
+        guard.finish_generation_poll();
+
+        // 2. 发起静默 openViewport(seq=10) 后，即使 3s/6s 定时器连续触发也禁止叠发新轮询或新 openViewport
+        guard.begin_viewport_open(10, t0 + Duration::from_secs(4));
+        assert!(guard.has_viewport_open_in_flight(t0 + Duration::from_secs(7)));
+        assert!(!guard.begin_generation_poll(t0 + Duration::from_secs(7)));
+        assert!(!guard.begin_generation_poll(t0 + Duration::from_secs(10)));
+
+        // 3. 在途期间若旧轮询回包报告代次变化，仅置 dirty_pending 延迟合并，绝不立即叠发
+        assert_eq!(
+            guard.on_generation_changed(t0 + Duration::from_secs(8), true),
+            LiveWatchGenerationAction::DeferredUntilIdle
+        );
+        assert!(guard.has_dirty_pending());
+
+        // 4. 在途期间又来了一条新请求 seq=11（用户交互覆盖），seq=10 先返回时仍未空闲，seq=11 返回后才结清
+        guard.begin_viewport_open(11, t0 + Duration::from_secs(9));
+        // 新发出的 seq=11 已覆盖之前代次，清除了旧脏标记；模拟 seq=11 在途期间再次发生索引变更
+        assert!(!guard.has_dirty_pending());
+        assert_eq!(
+            guard.on_generation_changed(t0 + Duration::from_secs(11), true),
+            LiveWatchGenerationAction::DeferredUntilIdle
+        );
+        assert!(!guard.finish_viewport_open(10, t0 + Duration::from_secs(12)));
+        assert!(guard.has_viewport_open_in_flight(t0 + Duration::from_secs(12)));
+
+        // seq=11 落地：全部在途清空且提示存在合并后的 1 次脏刷新待补发
+        assert!(guard.finish_viewport_open(11, t0 + Duration::from_secs(13)));
+        assert!(!guard.has_viewport_open_in_flight(t0 + Duration::from_secs(13)));
+        assert!(guard.consume_dirty_pending());
+        assert!(!guard.consume_dirty_pending());
+
+        // 5. 节流未满时收到代次变化也延迟挂起，空闲且节流已满时立即放行
+        assert_eq!(
+            guard.on_generation_changed(t0 + Duration::from_secs(14), false),
+            LiveWatchGenerationAction::DeferredUntilIdle
+        );
+        assert!(guard.has_dirty_pending());
+        assert_eq!(
+            guard.on_generation_changed(t0 + Duration::from_secs(21), true),
+            LiveWatchGenerationAction::DispatchNow
+        );
+        assert!(!guard.has_dirty_pending());
+
+        // 6. 极端断链安全超时回收，确保永不永久锁死
+        guard.begin_viewport_open(99, t0 + Duration::from_secs(22));
+        assert!(!guard.has_viewport_open_in_flight(t0 + Duration::from_secs(22) + LiveWatchRefreshGuard::VIEWPORT_OPEN_STALE_TIMEOUT));
+        assert!(guard.begin_generation_poll(t0 + Duration::from_secs(22) + LiveWatchRefreshGuard::VIEWPORT_OPEN_STALE_TIMEOUT));
     }
 }

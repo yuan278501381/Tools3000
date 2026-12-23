@@ -213,6 +213,134 @@ struct SessionDescriptor {
     return eventType == WTS_SESSION_LOGOFF && remainingInteractiveSessions == 0;
 }
 
+/// 空闲内存修剪锁内二次重检与合作式让权中止原因（防 Watchdog TOCTOU 竞态撞死活跃查询）
+enum class IdleTrimAbortReason : uint8_t {
+    Allowed = 0,
+    ServiceStopping = 1,
+    IndexNotReady = 2,
+    FullResidentMode = 3,
+    ActiveUserQuery = 4,
+    BackgroundJobActive = 5,
+    NotIdleLongEnough = 6,
+    ActivityEpochAdvanced = 7,
+};
+
+[[nodiscard]] constexpr const char* idleTrimAbortReasonToString(IdleTrimAbortReason reason) noexcept {
+    switch (reason) {
+        case IdleTrimAbortReason::Allowed: return "allowed";
+        case IdleTrimAbortReason::ServiceStopping: return "service_stopping";
+        case IdleTrimAbortReason::IndexNotReady: return "index_not_ready";
+        case IdleTrimAbortReason::FullResidentMode: return "full_resident_mode";
+        case IdleTrimAbortReason::ActiveUserQuery: return "active_user_query";
+        case IdleTrimAbortReason::BackgroundJobActive: return "background_job_active";
+        case IdleTrimAbortReason::NotIdleLongEnough: return "not_idle_long_enough";
+        case IdleTrimAbortReason::ActivityEpochAdvanced: return "activity_epoch_advanced";
+        default: return "unknown";
+    }
+}
+
+/// 计算单调时钟下的真实用户闲置时长（毫秒），免疫回绕与未初始化时间戳
+[[nodiscard]] constexpr uint64_t computeElapsedIdleMs(
+    uint64_t nowTickMs,
+    uint64_t lastUserActivityTickMs) noexcept {
+    return (lastUserActivityTickMs > 0ULL && nowTickMs > lastUserActivityTickMs)
+        ? (nowTickMs - lastUserActivityTickMs)
+        : 0ULL;
+}
+
+struct IdleTrimEligibilityInput {
+    bool isManualTrim = false;
+    bool serviceRunning = true;
+    bool searchIndexReady = true;
+    bool isFullResidentMode = false;
+    int inFlightUserQueries = 0;
+    bool rebuildInProgress = false;
+    bool snapshotInProgress = false;
+    int initialIndexWorkers = 0;
+    int dynamicIndexWorkers = 0;
+    uint64_t nowTickMs = 0;
+    uint64_t lastUserActivityTickMs = 0;
+    uint64_t trimThresholdMs = 0;
+};
+
+/// 锁内权威二次原子重检（Watchdog TOCTOU 根治单一事实源）：
+/// - 手动修剪（isManualTrim == true）：遵循用户显式意图，不受闲置阈值或 FullResident 限制（仅要求服务运行中）；
+/// - 自动后台修剪（isManualTrim == false）：在持有 g_MemoryTrimMutex 后实时重采样全部原子状态与单调时钟，
+///   只要存在在途查询、索引/快照后台任务或实时闲置时长不足阈值，立即中止返回（零清缓存、零抢写锁、零工作集驱逐）。
+[[nodiscard]] constexpr IdleTrimAbortReason evaluateIdleTrimEligibility(
+    const IdleTrimEligibilityInput& in) noexcept {
+    if (!in.serviceRunning) {
+        return IdleTrimAbortReason::ServiceStopping;
+    }
+    if (in.isManualTrim) {
+        return IdleTrimAbortReason::Allowed;
+    }
+    if (!in.searchIndexReady) {
+        return IdleTrimAbortReason::IndexNotReady;
+    }
+    if (in.isFullResidentMode) {
+        return IdleTrimAbortReason::FullResidentMode;
+    }
+    if (in.inFlightUserQueries > 0) {
+        return IdleTrimAbortReason::ActiveUserQuery;
+    }
+    if (in.rebuildInProgress || in.snapshotInProgress ||
+        in.initialIndexWorkers > 0 || in.dynamicIndexWorkers > 0) {
+        return IdleTrimAbortReason::BackgroundJobActive;
+    }
+    if (computeElapsedIdleMs(in.nowTickMs, in.lastUserActivityTickMs) < in.trimThresholdMs) {
+        return IdleTrimAbortReason::NotIdleLongEnough;
+    }
+    return IdleTrimAbortReason::Allowed;
+}
+
+[[nodiscard]] constexpr bool shouldProceedWithMemoryTrim(
+    const IdleTrimEligibilityInput& in) noexcept {
+    return evaluateIdleTrimEligibility(in) == IdleTrimAbortReason::Allowed;
+}
+
+struct CooperativeTrimCheckpointInput {
+    bool isManualTrim = false;
+    bool serviceRunning = true;
+    int inFlightUserQueries = 0;
+    bool rebuildInProgress = false;
+    bool snapshotInProgress = false;
+    int initialIndexWorkers = 0;
+    int dynamicIndexWorkers = 0;
+    uint64_t startActivityEpoch = 0;
+    uint64_t currentActivityEpoch = 0;
+};
+
+/// 后台自动修剪多阶段合作式让权检查点（Cooperative Abort）：
+/// 在清缓存、逐卷 MftParser 写锁、HeapCompact、SetProcessWorkingSetSizeEx 驱逐热页及切换冷态前逐段校验；
+/// 只要中途有任意用户查询进入（inFlight > 0）或活动代次推进（currentEpoch != startEpoch），
+/// 立即合作式让权中止，绝不在用户刚换回热页后又抽干工作集。
+[[nodiscard]] constexpr IdleTrimAbortReason evaluateCooperativeTrimYield(
+    const CooperativeTrimCheckpointInput& in) noexcept {
+    if (!in.serviceRunning) {
+        return IdleTrimAbortReason::ServiceStopping;
+    }
+    if (in.isManualTrim) {
+        return IdleTrimAbortReason::Allowed;
+    }
+    if (in.inFlightUserQueries > 0) {
+        return IdleTrimAbortReason::ActiveUserQuery;
+    }
+    if (in.currentActivityEpoch != in.startActivityEpoch) {
+        return IdleTrimAbortReason::ActivityEpochAdvanced;
+    }
+    if (in.rebuildInProgress || in.snapshotInProgress ||
+        in.initialIndexWorkers > 0 || in.dynamicIndexWorkers > 0) {
+        return IdleTrimAbortReason::BackgroundJobActive;
+    }
+    return IdleTrimAbortReason::Allowed;
+}
+
+[[nodiscard]] constexpr bool shouldContinueCooperativeTrim(
+    const CooperativeTrimCheckpointInput& in) noexcept {
+    return evaluateCooperativeTrimYield(in) == IdleTrimAbortReason::Allowed;
+}
+
 }  // namespace tools3000::service::lifecycle
 
 #endif  // TOOLS3000_SERVICE_SERVICELIFECYCLEPOLICY_H

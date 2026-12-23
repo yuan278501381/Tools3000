@@ -10,6 +10,7 @@
 #include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyConflictValidator.h"
 #include "core/hotkey/KeyboardHook.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WinUtils.h"
 #include "search/ServiceStartupPolicy.h"
 #include "search/BrowserBookmarkIndex.h"
@@ -94,8 +95,7 @@ static std::atomic<bool> g_memoryPolicySynced{false};
 static std::atomic<bool> g_searchWindowExplicitlyShown{false};
 static std::atomic<bool> g_searchPluginShuttingDown{false};
 static std::atomic<bool> g_warmupInFlight{false};
-static std::mutex g_warmupThreadMutex;
-static std::thread g_warmupWorker;
+static tools3000::core::ReapableThreadSlot g_warmupWorker;
 
 bool isPipePresentOrBusy(const std::string& pipeName, DWORD waitMs) noexcept {
     if (pipeName.empty()) return false;
@@ -2605,11 +2605,7 @@ public:
                 return {{"available", true}};
             }
             if (!g_warmupInFlight.exchange(true, std::memory_order_acq_rel)) {
-                std::lock_guard<std::mutex> lock(g_warmupThreadMutex);
-                if (g_warmupWorker.joinable()) {
-                    g_warmupWorker.join();
-                }
-                g_warmupWorker = std::thread([]() {
+                g_warmupWorker.startChained([]() {
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     if (ensureSearchServiceRunning()) {
                         (void)pushMemoryPolicyToRunningService(true);
@@ -3606,13 +3602,8 @@ public:
     void shutdown() override {
         LOG_INFO("SearchPlugin: 关闭");
         tools3000::search::UserFolderIndexWorker::instance().shutdown();
-        {
-            std::lock_guard<std::mutex> lock(g_warmupThreadMutex);
-            if (g_warmupWorker.joinable()) {
-                g_warmupWorker.join();
-            }
-            g_warmupInFlight.store(false, std::memory_order_release);
-        }
+        g_warmupWorker.join();
+        g_warmupInFlight.store(false, std::memory_order_release);
         // 主程序退出前：
         // - 当用户显式开启 /search/stopServiceOnExit 时，仅在服务已在线的情况下优雅发送停服并落盘快照
         //   （若服务原本未启动，绝对 0 唤醒、0 触碰）；

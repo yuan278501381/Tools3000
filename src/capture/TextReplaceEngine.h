@@ -8,6 +8,7 @@
 #define TOOLS3000_CAPTURE_TEXTREPLACEENGINE_H
 
 #include "core/network/ResilientModelDownloader.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include <nlohmann/json.hpp>
 #include <opencv2/core.hpp>
 #include <array>
@@ -176,11 +177,11 @@ private:
 
     std::mutex m_idleMutex;
     std::condition_variable_any m_idleCv;
-    std::jthread m_idleReaper;
+    tools3000::core::ReapableThreadSlot m_idleReaper;
     std::atomic<bool> m_idleReaperRunning{false};
 
     mutable std::mutex m_downloadMutex;
-    std::thread m_downloadWorker;
+    tools3000::core::ReapableThreadSlot m_downloadWorker;
     std::shared_ptr<tools3000::core::net::DownloadCancelToken> m_downloadCancelToken;
     std::atomic<bool> m_downloading{false};
     std::atomic<bool> m_cancelDownload{false};

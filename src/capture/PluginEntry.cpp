@@ -16,6 +16,8 @@
 #include "core/translate/TranslationService.h"
 #include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/translate/VlmVisionOcr.h"
+#include "core/utils/ReapableThreadSlot.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/UiThreadJoin.h"
 #include "capture/PluginTranslateBridge.h"
 #include "capture/ScreenCapture.h"
@@ -50,6 +52,7 @@
 #include "capture/ScrollCapture.h"
 #include "capture/ScrollCaptureOverlay.h"
 #include "common/AtomicFile.h"
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include "ocr/OcrEngine.h"
 #include "ocr/DeepOcrEngine.h"
@@ -815,7 +818,7 @@ bool encodeAndWriteImageFile(const cv::Mat& image, const std::filesystem::path& 
 static std::atomic<bool> g_ocrPending{false};
 static std::atomic<bool> g_ocrRunning{false};
 static std::atomic<uint64_t> g_ocrTaskGeneration{0};
-static std::jthread g_ocrWorker;
+static tools3000::core::ReapableThreadSlot g_ocrWorker;
 
 static void releaseOcrTransientMemory() {
     tools3000::core::WinUtils::trimWorkingSet();
@@ -1019,12 +1022,8 @@ static void startMemoryOcrTask(
     }
 
     const DWORD startClipSeq = GetClipboardSequenceNumber();
-    std::jthread prevWorker = std::move(g_ocrWorker);
-    g_ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(img), myGen, startClipSeq,
-                                hasAnchor, anchorRc, presentation, useWorkbench, usePin, showResultWindow]() mutable {
-        if (prev.joinable()) {
-            prev.join();
-        }
+    g_ocrWorker.startChained([img = std::move(img), myGen, startClipSeq,
+                              hasAnchor, anchorRc, presentation, useWorkbench, usePin, showResultWindow]() mutable {
         if (g_ocrTaskGeneration.load(std::memory_order_acquire) != myGen) {
             return;
         }
@@ -1177,8 +1176,7 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
             tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
     }
     const DWORD startClipSeq = GetClipboardSequenceNumber();
-    if (g_ocrWorker.joinable()) g_ocrWorker.join();
-    g_ocrWorker = std::jthread([path, startClipSeq]() {
+    g_ocrWorker.start([path, startClipSeq]() {
         const bool zh = tools3000::core::isUiLanguageChinese();
         struct FileStageGuard {
             ~FileStageGuard() {
@@ -1347,6 +1345,16 @@ public:
 
     bool initialize() override {
         LOG_INFO("CapturePlugin: 初始化截图/录屏引擎");
+        // 首入口即锁定主进程 OpenCV ConcRT 并行线程上限 (2~4 线程)，杜绝 16~32 核主机因零星截图操作
+        // 触发默认进程级 ConcRT 调度器常驻 20+ 条 CONCRT140 线程与数百个匿名 Event 句柄
+        {
+            const unsigned int hwThreads = std::thread::hardware_concurrency();
+            const int cvThreads = tools3000::core::resolveOpenCvThreadLimit(
+                hwThreads, tools3000::core::OpenCvConcurrencyRole::MainHostDesktop);
+            cv::setNumThreads(cvThreads);
+            LOG_INFO("CapturePlugin: configured OpenCV thread limit (role=main_host, hwThreads={}, requested={}, effective={})",
+                     hwThreads, cvThreads, cv::getNumThreads());
+        }
         PinWindow::resetModuleShutdown();
         PinWindow::setGlobalShowShadow(tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
         PinWindow::setGlobalShowBorder(tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true));
@@ -4780,9 +4788,7 @@ public:
         // 阶段 1: 先取消并等待(join)所有后台异步 OCR、长截图、录屏与捕获工作线程彻底合并，
         // 确保不会再有残留后台线程向 MainThreadDispatcher 投递 UI 回调
         g_ocrPending.store(false);
-        if (g_ocrWorker.joinable()) {
-            tools3000::core::joinWorkerWhilePumpingSentMessages(g_ocrWorker, 3000);
-        }
+        (void)g_ocrWorker.joinWhilePumpingSentMessages(3000);
         g_ocrRunning.store(false);
         ScrollCapture::instance().shutdown();
         ScreenRecorder::instance().waitForAsyncStop();

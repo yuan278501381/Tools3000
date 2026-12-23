@@ -11,6 +11,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WinUtils.h"
 #include "common/search_protocol/PipeEndpoint.h"
 #include "common/search_protocol/PipeProtocol.h"
@@ -218,7 +219,7 @@ struct SearchPipeClient::Impl {
 
     std::mutex launchMutex;
     std::mutex warmupMutex;
-    std::thread warmupWorker;
+    tools3000::core::ReapableThreadSlot warmupWorker;
     std::vector<std::function<void(bool)>> warmupCallbacks;
     std::atomic<bool> warmupInFlight{false};
     std::atomic<bool> serviceSpawnedByUs{false};
@@ -726,17 +727,12 @@ void SearchPipeClient::warmupAsync(std::function<void(bool ready)> onReady) {
             m_impl->warmupCallbacks.push_back(std::move(onReady));
         }
         if (!m_impl->warmupInFlight.exchange(true, std::memory_order_acq_rel)) {
-            if (m_impl->warmupWorker.joinable() &&
-                m_impl->warmupWorker.get_id() != std::this_thread::get_id()) {
-                m_impl->warmupWorker.join();
-            }
             shouldSpawnWorker = true;
         }
     }
 
     if (shouldSpawnWorker) {
-        std::lock_guard lock(m_impl->warmupMutex);
-        m_impl->warmupWorker = std::thread([impl = m_impl]() noexcept {
+        m_impl->warmupWorker.startChained([impl = m_impl]() noexcept {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             bool ready = false;
             try {
@@ -778,18 +774,11 @@ void SearchPipeClient::shutdown() {
     if (!m_impl) return;
     m_impl->shuttingDown.store(true, std::memory_order_release);
     cancelActiveQueries();
-    std::thread workerToJoin;
     {
         std::lock_guard lock(m_impl->warmupMutex);
         m_impl->warmupCallbacks.clear();
-        if (m_impl->warmupWorker.joinable() &&
-            m_impl->warmupWorker.get_id() != std::this_thread::get_id()) {
-            workerToJoin = std::move(m_impl->warmupWorker);
-        }
     }
-    if (workerToJoin.joinable()) {
-        workerToJoin.join();
-    }
+    m_impl->warmupWorker.join();
 }
 
 SearchQueryResponse SearchPipeClient::queryFiles(

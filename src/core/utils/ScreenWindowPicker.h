@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/utils/Export.h"
+#include "core/utils/ReapableThreadSlot.h"
 
 #include <windows.h>
 
@@ -89,7 +90,7 @@ private:
     std::atomic<bool> m_cancelRequested{false};
     uint64_t m_sessionSeq = 0;
     DWORD m_workerThreadId = 0;
-    std::thread m_workerThread;
+    ReapableThreadSlot m_workerThread;
     PickedCallback m_onPicked;
     CancelledCallback m_onCancelled;
 };

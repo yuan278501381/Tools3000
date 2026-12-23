@@ -18,6 +18,7 @@
 #include "capture/AudioCapture.h"
 #include "capture/RecordingGpuProbe.h"
 #include "capture/StudioTimeline.h"
+#include "core/utils/ReapableThreadSlot.h"
 
 #include <opencv2/core.hpp>
 #include <windows.h>
@@ -335,7 +336,7 @@ private:
     std::mutex m_inFlightCaptureMutex;
     std::thread m_recordThread;
     std::mutex m_stopThreadMutex;
-    std::thread m_stopThread;
+    tools3000::core::ReapableThreadSlot m_stopThread;
     std::string m_lastAsyncCompletedPath;
     RecordOptions m_options;
     RecordStats m_stats;

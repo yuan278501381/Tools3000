@@ -10,6 +10,7 @@
 #include "core/update/UpdateTrustPolicy.h"
 #include "core/utils/DirectoryOpusHelper.h"
 #include "core/utils/OutOfProcessShellWorker.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "ui/NativeUiHostClient.h"
 #include "ui/SelectionTranslateTrigger.h"
 
@@ -20816,6 +20817,230 @@ TEST(WinUtilsTest, ClipboardReadWriteRetryRecoversUnderTransientContention) {
     if (!savedOriginal.empty()) {
         (void)WinUtils::copyToClipboard(savedOriginal);
     }
+}
+
+TEST(KeyboardHookHealthSplitTest, FocusRestoreIgnoresIdleWhileExternalTriggerSelfHeals) {
+    using tools3000::core::KeyboardHook;
+    using Status = KeyboardHook::HookHealthStatus;
+
+    // 1. 纯策略矩阵：焦点恢复只校验结构健康，与闲置时长完全解耦
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(false, false, false, false, false, false),
+              Status::NotInstalled);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, false, true, true, true, false),
+              Status::HandleMissing);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, false, true, true, false),
+              Status::HandleMissing);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, true, false, false, false),
+              Status::ThreadExited);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, true, true, false, false),
+              Status::ThreadUnresponsive);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, true, true, false, true),
+              Status::Healthy);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, true, true, true, false),
+              Status::Healthy);
+
+    // 2. 纯策略矩阵：WM_HOTKEY 外部物理键盘强证据按阈值判定内核静默摘钩
+    EXPECT_EQ(KeyboardHook::evaluateExternalTriggerHealth(false, 10000, 1000, 1000, 3000),
+              Status::NotInstalled);
+    EXPECT_EQ(KeyboardHook::evaluateExternalTriggerHealth(true, 10000, 7001, 1000, 3000),
+              Status::Healthy);
+    EXPECT_EQ(KeyboardHook::evaluateExternalTriggerHealth(true, 10000, 7000, 1000, 3000),
+              Status::StaleOnExternalKeyTrigger);
+    EXPECT_EQ(KeyboardHook::evaluateExternalTriggerHealth(true, 10000, 1000, 8000, 3000),
+              Status::Healthy);
+
+    // 3. 运行时端到端回归：模拟远控停驻 15 秒（idleMs >> 3000ms）后切回本地
+    auto& kh = KeyboardHook::instance();
+    const bool wasInstalled = kh.isInstalled();
+    struct RestoreGuard {
+        KeyboardHook& hook;
+        bool originallyInstalled;
+        ~RestoreGuard() {
+            hook.resetHealthCheckStateForTesting();
+            if (!originallyInstalled) {
+                hook.uninstall();
+            }
+        }
+    } guard{kh, wasInstalled};
+
+    ASSERT_TRUE(kh.install());
+    kh.resetHealthCheckStateForTesting();
+
+    const uint64_t nowMs = GetTickCount64();
+    const uint64_t staleTick = (nowMs > 15000ULL) ? (nowMs - 15000ULL) : 1ULL;
+    kh.setLastHookEventTickMsForTesting(staleTick);
+
+    // 连续多次焦点恢复校验（模拟反复切出 ToDesk/VMware 远控窗口）：绝不误判重装
+    EXPECT_TRUE(kh.ensureHealthyOnFocusRestore());
+    EXPECT_TRUE(kh.ensureHealthyOnFocusRestore());
+    EXPECT_TRUE(kh.ensureHealthyOnFocusRestore());
+    EXPECT_EQ(kh.reinstallCount(), 0ULL);
+
+    // 外部真实物理热键 WM_HOTKEY 触发且超过 3000ms 阈值：必须精准触发自愈重装
+    EXPECT_TRUE(kh.ensureHealthyOnExternalTrigger(KeyboardHook::kDefaultExternalStaleThresholdMs));
+    EXPECT_TRUE(kh.isInstalled());
+    EXPECT_EQ(kh.reinstallCount(), 1ULL);
+
+    // 5 秒防抖冷却期内再次遇到超阈值：拒绝重装风暴
+    const uint64_t nowAfter = GetTickCount64();
+    kh.setLastHookEventTickMsForTesting((nowAfter > 15000ULL) ? (nowAfter - 15000ULL) : 1ULL);
+    EXPECT_FALSE(kh.ensureHealthyOnExternalTrigger(KeyboardHook::kDefaultExternalStaleThresholdMs));
+    EXPECT_EQ(kh.reinstallCount(), 1ULL);
+
+    // 显式卸载后调用焦点恢复校验：绝不越权自动安装
+    kh.uninstall();
+    EXPECT_FALSE(kh.ensureHealthyOnFocusRestore());
+    EXPECT_FALSE(kh.isInstalled());
+    EXPECT_EQ(kh.reinstallCount(), 1ULL);
+}
+
+TEST(KeyboardHookLatencySplitTest, IsolatesSelfLatencyFromDownstreamChainLatency) {
+    using tools3000::core::KeyboardHook;
+    using Severity = KeyboardHook::HookLatencySeverity;
+
+    // 1. 纯分类函数边界覆盖
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(0, 0), Severity::Normal);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(49, 199), Severity::Normal);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(50, 0), Severity::SelfSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(50, 2313), Severity::SelfSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(120, 297), Severity::SelfSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(0, 200), Severity::DownstreamSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(4, 297), Severity::DownstreamSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(49, 2313), Severity::DownstreamSlow);
+
+    // 2. 计数器与归因隔离校验：下游慢绝不污染 slowCallbackCount
+    auto& kh = KeyboardHook::instance();
+    kh.resetHealthCheckStateForTesting();
+
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(2, 297), Severity::DownstreamSlow);
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(1, 2313), Severity::DownstreamSlow);
+    EXPECT_EQ(kh.slowCallbackCount(), 0ULL);
+    EXPECT_EQ(kh.downstreamSlowCallbackCount(), 2ULL);
+
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(12, 85), Severity::Normal);
+    EXPECT_EQ(kh.slowCallbackCount(), 0ULL);
+    EXPECT_EQ(kh.downstreamSlowCallbackCount(), 2ULL);
+
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(50, 3), Severity::SelfSlow);
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(78, 250), Severity::SelfSlow);
+    EXPECT_EQ(kh.slowCallbackCount(), 2ULL);
+    EXPECT_EQ(kh.downstreamSlowCallbackCount(), 2ULL);
+
+    kh.resetHealthCheckStateForTesting();
+}
+
+TEST(SystemResourceProfileTest, OpenCvThreadBudgetConvergesMainHostAndPreservesOcrWorker) {
+    using tools3000::core::OpenCvConcurrencyRole;
+    using tools3000::core::resolveOpenCvThreadLimit;
+
+    // 主进程桌面常驻策略：clamp(hw / 4, 2, 4)，彻底杜绝 16~32 核主机常驻 20+ CONCRT140 线程
+    EXPECT_EQ(resolveOpenCvThreadLimit(0u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(1u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(2u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(4u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(8u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(12u, OpenCvConcurrencyRole::MainHostDesktop), 3);
+    EXPECT_EQ(resolveOpenCvThreadLimit(16u, OpenCvConcurrencyRole::MainHostDesktop), 4);
+    EXPECT_EQ(resolveOpenCvThreadLimit(24u, OpenCvConcurrencyRole::MainHostDesktop), 4);
+    EXPECT_EQ(resolveOpenCvThreadLimit(32u, OpenCvConcurrencyRole::MainHostDesktop), 4);
+    EXPECT_EQ(resolveOpenCvThreadLimit(64u, OpenCvConcurrencyRole::MainHostDesktop), 4);
+
+    // 独立短命 OCR Worker 策略：clamp(hw / 2, 2, 8)，保护 OCR 并行吞吐不被主进程限流误伤
+    EXPECT_EQ(resolveOpenCvThreadLimit(0u, OpenCvConcurrencyRole::OcrWorkerProcess), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(4u, OpenCvConcurrencyRole::OcrWorkerProcess), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(8u, OpenCvConcurrencyRole::OcrWorkerProcess), 4);
+    EXPECT_EQ(resolveOpenCvThreadLimit(12u, OpenCvConcurrencyRole::OcrWorkerProcess), 6);
+    EXPECT_EQ(resolveOpenCvThreadLimit(16u, OpenCvConcurrencyRole::OcrWorkerProcess), 8);
+    EXPECT_EQ(resolveOpenCvThreadLimit(32u, OpenCvConcurrencyRole::OcrWorkerProcess), 8);
+}
+
+TEST(ReapableThreadSlotTest, AutoReapsExitedThreadHandleViaCoreDispatcherZeroZombie) {
+    using tools3000::core::MainThreadDispatcher;
+    using tools3000::core::ReapableThreadSlot;
+
+    HWND msgHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_Test_ReapableSlot", 0,
+        0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+
+    auto& dispatcher = MainThreadDispatcher::instance();
+    const bool wasInit = dispatcher.isInitialized();
+    dispatcher.initialize(msgHwnd);
+    struct DispatcherGuard {
+        HWND hwnd;
+        bool originallyInit;
+        ~DispatcherGuard() {
+            if (!originallyInit) {
+                MainThreadDispatcher::instance().shutdown();
+            }
+            if (hwnd && IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+        }
+    } dispGuard{msgHwnd, wasInit};
+
+    // 1. 短命任务自然退出后，主线程消费 Core 层回收回调即彻底归零句柄 (joinable() == false)
+    ReapableThreadSlot slot;
+    std::atomic<bool> workDone{false};
+    slot.start([&workDone]() {
+        workDone.store(true, std::memory_order_release);
+    });
+
+    const ULONGLONG deadline1 = GetTickCount64() + 3000ULL;
+    while (!slot.isFinished() && GetTickCount64() < deadline1) {
+        Sleep(2);
+    }
+    EXPECT_TRUE(workDone.load(std::memory_order_acquire));
+    ASSERT_TRUE(slot.isFinished());
+
+    const ULONGLONG reapDeadline1 = GetTickCount64() + 3000ULL;
+    while (slot.joinable() && GetTickCount64() < reapDeadline1) {
+        dispatcher.drain();
+        Sleep(2);
+    }
+    EXPECT_FALSE(slot.joinable());
+    EXPECT_EQ(slot.autoReapedCount(), 1ULL);
+
+    // 2. startChained 连续替换：前任务协作停止并由新线程串行回收，末任务退出后同样自动归零句柄
+    std::atomic<bool> firstEntered{false};
+    std::atomic<bool> firstSawStop{false};
+    std::atomic<bool> secondDone{false};
+    slot.startChained([&firstEntered, &firstSawStop](std::stop_token st) {
+        firstEntered.store(true, std::memory_order_release);
+        for (int i = 0; i < 200 && !st.stop_requested(); ++i) {
+            Sleep(5);
+        }
+        firstSawStop.store(st.stop_requested(), std::memory_order_release);
+    });
+    while (!firstEntered.load(std::memory_order_acquire)) {
+        Sleep(1);
+    }
+    slot.startChained([&secondDone]() {
+        secondDone.store(true, std::memory_order_release);
+    }, /*requestStopPrevious=*/true);
+
+    const ULONGLONG deadline2 = GetTickCount64() + 3000ULL;
+    while ((!secondDone.load(std::memory_order_acquire) || slot.joinable()) && GetTickCount64() < deadline2) {
+        dispatcher.drain();
+        Sleep(2);
+    }
+    EXPECT_TRUE(firstSawStop.load(std::memory_order_acquire));
+    EXPECT_TRUE(secondDone.load(std::memory_order_acquire));
+    EXPECT_FALSE(slot.joinable());
+    EXPECT_GE(slot.autoReapedCount(), 2ULL);
+
+    // 3. 销毁前竞态安全：宿主在异步回收回调执行前提前析构，迟到回调自动安全空操作、零 UAF
+    {
+        ReapableThreadSlot transientSlot;
+        std::atomic<bool> ran{false};
+        transientSlot.start([&ran]() {
+            ran.store(true, std::memory_order_release);
+        });
+        while (!ran.load(std::memory_order_acquire)) {
+            Sleep(1);
+        }
+    }
+    dispatcher.drain();
 }
 
 

@@ -28,19 +28,87 @@ public:
     void uninstall();
     bool isInstalled() const;
 
+    /// WH_KEYBOARD_LL 自愈判定结果（强证据 vs 结构健康分治 SSOT）
+    enum class HookHealthStatus : uint8_t {
+        NotInstalled = 0,
+        Healthy = 1,
+        HandleMissing = 2,
+        ThreadExited = 3,
+        ThreadUnresponsive = 4,
+        StaleOnExternalKeyTrigger = 5,
+    };
+
+    /// WH_KEYBOARD_LL 回调延迟归因等级（自身耗时 vs 下游 CallNextHookEx 耗时彻底隔离）
+    enum class HookLatencySeverity : uint8_t {
+        Normal = 0,
+        SelfSlow = 1,
+        DownstreamSlow = 2,
+    };
+
+    /// 钩子健康校验与延迟归因常量（单一事实源，零硬编码魔术字面量）
+    static constexpr uint64_t kDefaultExternalStaleThresholdMs = 3000;
+    static constexpr uint64_t kAutoReinstallCooldownMs = 5000;
+    static constexpr DWORD kFocusRestoreHealthProbeTimeoutMs = 250;
+    static constexpr uint64_t kHookSlowCallbackWarnMs = 50;
+    static constexpr uint64_t kHookDownstreamSlowDebugMs = 200;
+    static constexpr uint64_t kHookSlowCallbackLogThrottleMs = 2000;
+    static constexpr uint64_t kHookDownstreamSlowLogThrottleMs = 10000;
+
     /// 安全重装 WH_KEYBOARD_LL：卸载可能已被内核静默摘除的旧句柄并重建独立输入线程，
     /// 100% 保留所有已注册回调与 m_hookHotkeys / m_registeredHookVks / m_doubleTapMask。
     bool reinstall();
 
-    /// 在 OS WM_HOTKEY 等外部真实按键触发时自检 WH_KEYBOARD_LL 健康状态：
-    /// 若距上次回调及上次安装已超过 staleThresholdMs，证明钩子已被系统静默摘除，带 5 秒冷却自动重装自愈。
-    bool ensureHealthyOnExternalTrigger(uint64_t staleThresholdMs = 3000);
+    /// 在 OS WM_HOTKEY 等外部真实物理按键强证据触发时自检 WH_KEYBOARD_LL 健康状态：
+    /// 仅当外部物理按键刚刚触发但钩子距上次回调及上次安装已超过 staleThresholdMs 时，
+    /// 判定为高置信度内核静默摘钩，带 5 秒冷却自动重装自愈。
+    bool ensureHealthyOnExternalTrigger(uint64_t staleThresholdMs = kDefaultExternalStaleThresholdMs);
+
+    /// 在离开远控/焦点切回本地等「非键盘触发事件」时校验 WH_KEYBOARD_LL 结构健康状态：
+    /// 绝不以 idleMs >= 3000 误判正常闲置为死钩；仅在钩子句柄丢失、输入线程已退出或
+    /// 轻量消息泵活性探针确认线程无响应时才带 5 秒冷却重装自愈。
+    bool ensureHealthyOnFocusRestore();
+
+    /// 纯策略函数：基于外部物理键盘强证据评估 WH_KEYBOARD_LL 健康状态
+    static HookHealthStatus evaluateExternalTriggerHealth(
+        bool installed,
+        uint64_t nowMs,
+        uint64_t lastEventMs,
+        uint64_t lastInstallMs,
+        uint64_t staleThresholdMs = kDefaultExternalStaleThresholdMs) noexcept;
+
+    /// 纯策略函数：基于焦点恢复结构健康证据评估 WH_KEYBOARD_LL 健康状态（签名级免疫闲置误报）
+    static HookHealthStatus evaluateFocusRestoreHealth(
+        bool desiredInstalled,
+        bool hasHookHandle,
+        bool hasThreadId,
+        bool threadAlive,
+        bool probeResponded,
+        bool callbackActiveOrRecentEvent) noexcept;
+
+    /// 纯策略函数：拆分归因 WH_KEYBOARD_LL 自身耗时与下游 CallNextHookEx 耗时
+    static HookLatencySeverity classifyHookLatency(
+        uint64_t selfElapsedMs,
+        uint64_t downstreamElapsedMs,
+        uint64_t selfWarnThresholdMs = kHookSlowCallbackWarnMs,
+        uint64_t downstreamDebugThresholdMs = kHookDownstreamSlowDebugMs) noexcept;
 
     /// 返回最近一次收到 WH_KEYBOARD_LL 回调的系统 Tick（毫秒，0 表示尚未收到）
     uint64_t lastHookEventTickMs() const noexcept;
 
-    /// 返回累计超过 50ms 回调耗时阈值的慢回调观测次数
+    /// 返回累计自身回调耗时 >= 50ms 的慢回调观测次数（不受下游钩子卡顿污染）
     uint64_t slowCallbackCount() const noexcept;
+
+    /// 返回自身快但下游 CallNextHookEx 链耗时 >= 200ms 的观测次数
+    uint64_t downstreamSlowCallbackCount() const noexcept;
+
+    /// 返回累计成功重装 WH_KEYBOARD_LL 的次数（供诊断与防回退单元测试验证）
+    uint64_t reinstallCount() const noexcept;
+
+    /// 仅供单元测试：设置上次回调时间并重置健康检查冷却与延迟计数
+    void setLastHookEventTickMsForTesting(uint64_t tickMs) noexcept;
+    void resetHealthCheckStateForTesting() noexcept;
+    HookLatencySeverity recordHookLatencySampleForTesting(
+        uint64_t selfElapsedMs, uint64_t downstreamElapsedMs) noexcept;
 
     void setKeycastCallback(std::function<void(const std::string&)> cb);
     void setKeycastKeyInfoCallback(std::function<void(const KeycastKeyInfo&)> cb);
@@ -226,6 +294,14 @@ private:
 
     static LRESULT CALLBACK lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
     void inputThreadWorker(HANDLE readyEvent);
+    void uninstallInternal(bool clearDesiredInstalled);
+    bool tryAcquireAutoReinstallCooldown(uint64_t nowMs) noexcept;
+    HookLatencySeverity recordHookLatencySample(
+        uint64_t selfElapsedMs,
+        uint64_t downstreamElapsedMs,
+        DWORD vk,
+        WPARAM wParam,
+        uint64_t nowTickMs) noexcept;
     void reclaimRetiredCallbacksLocked() noexcept;
     void rebuildHookHotkeyIndicesLocked() noexcept;
     void clearConsumedTextExpanderVks() noexcept;
@@ -253,13 +329,21 @@ private:
     std::atomic<HHOOK> m_hookHandle{nullptr};
     std::atomic<DWORD> m_threadId{0};
     std::jthread m_inputThread;
+    std::atomic<bool> m_desiredInstalled{false};
     std::atomic<uint32_t> m_activeHookCalls{0};
     std::atomic<bool> m_reinstalling{false};
+    std::atomic<uint64_t> m_reinstallCount{0};
     std::atomic<uint64_t> m_lastHookEventTickMs{0};
     std::atomic<uint64_t> m_lastInstallTickMs{0};
     std::atomic<uint64_t> m_lastAutoReinstallTickMs{0};
     std::atomic<uint64_t> m_lastSlowLogTickMs{0};
+    std::atomic<uint64_t> m_lastDownstreamSlowLogTickMs{0};
     std::atomic<uint64_t> m_slowCallbackCount{0};
+    std::atomic<uint64_t> m_downstreamSlowCallbackCount{0};
+    HANDLE m_healthProbeEvent{nullptr};
+    std::atomic<uint64_t> m_healthProbeSeq{0};
+    std::atomic<uint64_t> m_healthProbeAckSeq{0};
+    std::mutex m_healthProbeMutex;
     std::mutex m_lifecycleMutex;
 
     std::atomic<bool> m_paused{false};

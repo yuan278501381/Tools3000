@@ -5824,3 +5824,19 @@
 
 
 
+
+### 7. v1.7.18 实机日志领域级根治、全仓零僵尸线程治理、安装器 SSOT 完整性校验与全栈文档同步（2026-12-23 `feat/shell-worker-and-crash-recovery`）
+1. **搜索服务合作式冷修剪 + Live Watch Single-Flight 合并（根治 `openViewport` 4s~32.1s 卡顿）**：
+   - `src/service/ServiceLifecyclePolicy.h` 与 `src/service/main.cpp` 将 `ScopedInFlightUserQuery` 提至所有搜索入口最前端（早于 `markUserActivity()`），引入单调 `g_ActivityEpoch`，在 `MemoryPolicyWatchdogThread` 废弃 60s IOCTL 检查前的过期 `idleMs` 并在 `PerformServiceMemoryTrim` 拿锁后与每个重阶段边界（含 `SetProcessWorkingSetSizeEx(-1,-1)` 驱逐工作集前）执行合作式让权中止，彻底消灭后台冷修剪与活跃搜索的 TOCTOU 撞锁。
+   - GPUI 搜索窗 `src/ui_gpui/gpui_host/src/views/search/query_guards.rs` 新增 `LiveWatchRefreshGuard` Single-Flight 状态机，修复 `silent == true` 刷新未置在途态导致的每 3~6s 叠发 `openViewport` 车队超时。
+2. **全文内容搜索三层快慢车道 + Bulkhead 舱壁闸门 + 毒丸慢文件熔断（根治冷启动 20s 0 命中）**：
+   - 新建 `src/service/content/ContentSearchPolicy.h` 与 `ContentPlanCache.h`：未显式限定重格式时纯文本/代码优先于重型 PDF / COM IFilter 扫描；分片并发内以 `HeavyFormatBulkhead` 限 1~2 路重型 worker 防止队头阻塞；单文件慢于 `1000ms` 自动记入有界 `mtime/size` 感知 LRU 负缓存并记录脱敏英文 `[warn]` 日志；日常增量 USN flush (`RoutineUsnFlush`) 不再误杀进行中渐进 `planId`；收紧 `WindowsIFilterExtractor` 上限至 `700ms` 并补齐 `PdfExtractor` / `ZipXmlExtractor` 取消步长。
+3. **底层键钩防误报自愈、延迟归因拆分与全仓 26 处僵尸线程句柄清零**：
+   - `KeyboardHook` 抽离 `evaluateExternalTriggerHealth`（仅 `WM_HOTKEY` 强证据）与 `evaluateFocusRestoreHealth`（`RemoteMasterEngine::onRemoteForegroundLost` 仅核验句柄/线程存活与轻量 `WM_APP+0x37` 消息泵探针，零 `idleMs` 误判，彻底根除每天 100+ 次切出远控假死钩重装）；
+   - `HookLatencyGuard` 改用高精度 QPC 将 `selfElapsedMs` 与下游 `CallNextHookEx` 的 `downstreamElapsedMs` 彻底分离，下游慢不再污染 `m_slowCallbackCount`；`SpotlightOverlay::onKeyboardEvent` 增加 3ns 原子无锁快路径。
+   - `SystemResourceProfile.h` 收敛主进程 OpenCV `CONCRT140` 线程上限为 `clamp(hw/4, 2, 4)`（根除 16~32 核主机 23 条常驻 `CONCRT140` 线程与上千匿名 `Event`），独立 `--worker=ocr` 保持 `clamp(hw/2, 2, 8)`；新增跨 DLL 零僵尸线程原语 `ReapableThreadSlot.h`（核心层 `MainThreadDispatcher` 异步 `join()` 回收，杜绝插件卸载 UAF），一口气清零 Core/Capture/Search/OCR/UI 全仓 26 处一次性后台线程槽位的 `EXITED_ZOMBIE` 句柄。
+4. **安装器编译期 SSOT 全量载荷校验（`#466` 杀软拦截 `libwebp.dll` 防半残）**：
+   - `packaging/installer/installer.iss` 利用 ISPP 编译期 `#for` 枚举 `{#DeployDir}` 自动生成全量 52 项必选载荷清单（6 核心 EXE + 39 根目录 DLL 含 `libwebp.dll` + 5 `Plugin_*.dll` + 2 核心资源，内置 `<10`/`<3` 编译期防空断言；暗坑记录：ISPP `FindFirst` 必须传 `faAnyFile` 且 `#expr Handle = FindFirst(...)` 独立于 `#for` 初始化，绝不可写 C 风格链式赋值 `a = b = FindFirst(...)`）。
+   - 启动前校验存在 + `FileSize64 > 0` + 可读（3 轮退避），缺失即落盘 `installer_integrity_error.log` 并在交互安装与应用内 `/SILENT /AUTOUPDATE` 均弹出 16 语种精准点名提示（保留 `/VERYSILENT` 静默）；`IsFileLocked` 遇到 `ERROR_ACCESS_DENIED (5)` 清只读重试并联动改名腾位。
+5. **对外文档与官网全量对齐 `v1.7.18` 实装事实**：
+   - 同步刷新 16 语种 README、中英 `FEATURES`、`ARCHITECTURE_V2_NATIVE.md`、`BENCHMARK_AND_COMPARISON.md` 与 `docs/site/{index.html,compare.html,locales/index/*.json}`，修正过时的 NAS / Espanso / DOpus QuickLook / v1.7.13 升级提示，40 组实机内存原账严格保持 0 篡改。

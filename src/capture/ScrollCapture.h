@@ -27,6 +27,7 @@
 #include <filesystem>
 
 #include "capture/CaptureBackend.h"
+#include "core/utils/ReapableThreadSlot.h"
 
 namespace tools3000::capture {
 
@@ -361,7 +362,7 @@ private:
     std::atomic<ScrollRuntimeState> m_runtimeState{ScrollRuntimeState::Idle};
     std::atomic<ScrollFinishAction> m_finishAction{ScrollFinishAction::Confirm};
     std::atomic<bool> m_resumeNudgeCursor{false};
-    std::thread m_scrollThread;
+    tools3000::core::ReapableThreadSlot m_scrollThread;
     ScrollCaptureOptions m_options;
     std::vector<cv::Mat> m_headSegments;         // 向上越顶前插分段（倒序存储：back() 为逻辑最顶段）
     std::vector<cv::Mat> m_segments;             // 首帧及向下追加分段（正序存储：back() 为逻辑最底段）

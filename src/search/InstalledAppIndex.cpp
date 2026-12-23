@@ -1544,13 +1544,11 @@ size_t InstalledAppIndex::customShortcutCount() const {
 }
 
 void InstalledAppIndex::clearCache() {
-    std::thread workerToJoin;
+    bool shouldReap = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_configVersion;
-        if (!m_refreshInFlight && m_refreshWorker.joinable()) {
-            workerToJoin = std::move(m_refreshWorker);
-        }
+        shouldReap = !m_refreshInFlight;
         m_entries.clear();
         m_entries.shrink_to_fit();
         m_desktopShortcuts.clear();
@@ -1559,20 +1557,16 @@ void InstalledAppIndex::clearCache() {
         m_lastRefreshTickMs = 0;
         m_dirty = true;
     }
-    if (workerToJoin.joinable()) {
-        workerToJoin.join();
+    if (shouldReap) {
+        (void)m_refreshWorker.reapIfFinished();
     }
 }
 
 void InstalledAppIndex::shutdown() {
     m_shuttingDown.store(true, std::memory_order_release);
-    std::thread workerToJoin;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_configVersion;
-        if (m_refreshWorker.joinable()) {
-            workerToJoin = std::move(m_refreshWorker);
-        }
         m_entries.clear();
         m_entries.shrink_to_fit();
         m_desktopShortcuts.clear();
@@ -1581,9 +1575,7 @@ void InstalledAppIndex::shutdown() {
         m_lastRefreshTickMs = 0;
         m_dirty = true;
     }
-    if (workerToJoin.joinable()) {
-        workerToJoin.join();
-    }
+    m_refreshWorker.join();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_refreshInFlight = false;
@@ -1631,14 +1623,11 @@ void InstalledAppIndex::launchAsyncRefreshLocked(
     if (m_refreshInFlight || m_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
-    if (m_refreshWorker.joinable()) {
-        m_refreshWorker.join();
-    }
     m_refreshInFlight = true;
-    m_refreshWorker = std::thread([this,
-                                   initVersion = expectedVersion,
-                                   initPortableDirs = std::move(portableDirs),
-                                   initCustomDirs = std::move(customShortcutDirs)]() mutable {
+    m_refreshWorker.startChained([this,
+                                  initVersion = expectedVersion,
+                                  initPortableDirs = std::move(portableDirs),
+                                  initCustomDirs = std::move(customShortcutDirs)]() mutable {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         uint64_t curVersion = initVersion;
         std::vector<std::string> curPortableDirs = std::move(initPortableDirs);

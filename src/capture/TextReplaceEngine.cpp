@@ -1394,9 +1394,7 @@ AiInpaintEngine& AiInpaintEngine::instance() {
 
 AiInpaintEngine::~AiInpaintEngine() {
     cancelModelDownload();
-    if (m_downloadWorker.joinable()) {
-        m_downloadWorker.join();
-    }
+    m_downloadWorker.join();
     stopIdleReaper();
     releaseResources();
 }
@@ -1746,9 +1744,7 @@ bool AiInpaintEngine::startModelDownload() {
     if (m_downloading.exchange(true, std::memory_order_acq_rel)) {
         return true;
     }
-    if (m_downloadWorker.joinable()) {
-        m_downloadWorker.join();
-    }
+    m_downloadWorker.join();
 
     m_cancelDownload.store(false, std::memory_order_release);
     m_progressPercent.store(0, std::memory_order_release);
@@ -1767,7 +1763,7 @@ bool AiInpaintEngine::startModelDownload() {
     }
 
     const auto destPath = resolveModelDirectory(nullptr) / kInpaintModelFileName;
-    m_downloadWorker = std::thread([this, destPath, cancelToken]() {
+    m_downloadWorker.start([this, destPath, cancelToken]() {
         std::error_code ec;
         std::filesystem::create_directories(destPath.parent_path(), ec);
         const std::filesystem::path partPath = destPath.wstring() + L".part";
@@ -1893,9 +1889,7 @@ void AiInpaintEngine::cancelModelDownload() {
 
 bool AiInpaintEngine::deleteModel() {
     cancelModelDownload();
-    if (m_downloadWorker.joinable()) {
-        m_downloadWorker.join();
-    }
+    m_downloadWorker.join();
     releaseResources();
     TextReplaceEngine::clearPatchCache();
 
@@ -1943,82 +1937,67 @@ void AiInpaintEngine::ensureIdleReaperStarted() {
     if (m_idleReaperRunning.load(std::memory_order_acquire)) {
         return;
     }
-    std::jthread oldWorker;
-    {
-        std::lock_guard<std::mutex> lock(m_idleMutex);
-        if (m_idleReaperRunning.load(std::memory_order_acquire)) {
-            return;
-        }
-        if (m_idleReaper.joinable() && m_idleReaper.get_id() != std::this_thread::get_id()) {
-            oldWorker = std::move(m_idleReaper);
-        }
-        m_idleReaperRunning.store(true, std::memory_order_release);
-        m_idleReaper = std::jthread([this](std::stop_token st) {
-            struct RunningGuard {
-                std::atomic<bool>& flag;
-                ~RunningGuard() { flag.store(false, std::memory_order_release); }
-            } guard{m_idleReaperRunning};
+    std::lock_guard<std::mutex> lock(m_idleMutex);
+    if (m_idleReaperRunning.load(std::memory_order_acquire)) {
+        return;
+    }
+    m_idleReaperRunning.store(true, std::memory_order_release);
+    m_idleReaper.startChained([this](std::stop_token st) {
+        struct RunningGuard {
+            std::atomic<bool>& flag;
+            ~RunningGuard() { flag.store(false, std::memory_order_release); }
+        } guard{m_idleReaperRunning};
 
-            while (!st.stop_requested()) {
-                const uint64_t overrideTimeout = m_idleUnloadTimeoutMs.load(std::memory_order_acquire);
-                const uint64_t adaptiveTimeout = tools3000::core::currentInpaintExecutionPlan().idleUnloadTimeoutMs;
-                const uint64_t timeoutMs = (std::max<uint64_t>)(
-                    1000ULL, overrideTimeout > 0 ? overrideTimeout : adaptiveTimeout);
-                const uint64_t pollMs = (std::min<uint64_t>)(15000ULL, (std::max<uint64_t>)(200ULL, timeoutMs / 3ULL));
-                {
-                    std::unique_lock<std::mutex> waitLock(m_idleMutex);
-                    m_idleCv.wait_for(waitLock, st, std::chrono::milliseconds(pollMs), [&st]() {
-                        return st.stop_requested();
-                    });
-                }
-                if (st.stop_requested()) break;
+        while (!st.stop_requested()) {
+            const uint64_t overrideTimeout = m_idleUnloadTimeoutMs.load(std::memory_order_acquire);
+            const uint64_t adaptiveTimeout = tools3000::core::currentInpaintExecutionPlan().idleUnloadTimeoutMs;
+            const uint64_t timeoutMs = (std::max<uint64_t>)(
+                1000ULL, overrideTimeout > 0 ? overrideTimeout : adaptiveTimeout);
+            const uint64_t pollMs = (std::min<uint64_t>)(15000ULL, (std::max<uint64_t>)(200ULL, timeoutMs / 3ULL));
+            {
+                std::unique_lock<std::mutex> waitLock(m_idleMutex);
+                m_idleCv.wait_for(waitLock, st, std::chrono::milliseconds(pollMs), [&st]() {
+                    return st.stop_requested();
+                });
+            }
+            if (st.stop_requested()) break;
 
-                const uint64_t lastTick = m_lastUsedTick.load(std::memory_order_acquire);
-                const uint64_t nowTick = GetTickCount64();
-                if (lastTick == 0 || nowTick < lastTick || (nowTick - lastTick) < timeoutMs) {
-                    continue;
-                }
+            const uint64_t lastTick = m_lastUsedTick.load(std::memory_order_acquire);
+            const uint64_t nowTick = GetTickCount64();
+            if (lastTick == 0 || nowTick < lastTick || (nowTick - lastTick) < timeoutMs) {
+                continue;
+            }
 
-                bool released = false;
-                {
-                    std::lock_guard<std::mutex> inferLock(m_inferMutex);
-                    const uint64_t recheckLast = m_lastUsedTick.load(std::memory_order_acquire);
-                    const uint64_t recheckNow = GetTickCount64();
-                    if (!m_winMl) {
-                        break;
-                    }
-                    if (recheckLast == 0 || (recheckNow >= recheckLast && (recheckNow - recheckLast) >= timeoutMs)) {
-                        m_winMl.reset();
-                        m_usingGpu.store(false, std::memory_order_release);
-                        released = true;
-                    }
-                }
-                if (released) {
-                    releaseIdleModelMemoryColdPath();
-                    LOG_INFO("AiInpaintEngine: idle timeout reached, released WinML session and trimmed memory");
+            bool released = false;
+            {
+                std::lock_guard<std::mutex> inferLock(m_inferMutex);
+                const uint64_t recheckLast = m_lastUsedTick.load(std::memory_order_acquire);
+                const uint64_t recheckNow = GetTickCount64();
+                if (!m_winMl) {
                     break;
                 }
+                if (recheckLast == 0 || (recheckNow >= recheckLast && (recheckNow - recheckLast) >= timeoutMs)) {
+                    m_winMl.reset();
+                    m_usingGpu.store(false, std::memory_order_release);
+                    released = true;
+                }
             }
-        });
-    }
-    if (oldWorker.joinable()) {
-        oldWorker.join();
-    }
+            if (released) {
+                releaseIdleModelMemoryColdPath();
+                LOG_INFO("AiInpaintEngine: idle timeout reached, released WinML session and trimmed memory");
+                break;
+            }
+        }
+    });
 }
 
 void AiInpaintEngine::stopIdleReaper() {
-    std::jthread worker;
     {
         std::lock_guard<std::mutex> lock(m_idleMutex);
-        if (m_idleReaper.joinable() && m_idleReaper.get_id() != std::this_thread::get_id()) {
-            m_idleReaper.request_stop();
-            m_idleCv.notify_all();
-            worker = std::move(m_idleReaper);
-        }
+        m_idleReaper.requestStop();
+        m_idleCv.notify_all();
     }
-    if (worker.joinable()) {
-        worker.join();
-    }
+    m_idleReaper.join();
 }
 
 void AiInpaintEngine::releaseResources() {

@@ -666,14 +666,7 @@ ScreenWindowPicker::ScreenWindowPicker() = default;
 
 ScreenWindowPicker::~ScreenWindowPicker() {
     cancel("shutdown");
-    std::thread toJoin;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        toJoin = std::move(m_workerThread);
-    }
-    if (toJoin.joinable()) {
-        toJoin.join();
-    }
+    m_workerThread.join();
 }
 
 bool ScreenWindowPicker::isActive() const noexcept {
@@ -793,15 +786,7 @@ bool ScreenWindowPicker::start(PickedCallback onPicked,
                                uint32_t timeoutMs) {
     // 若已有活跃会话，先安全终止并等待其退出，避免两个低级钩子互相打架
     cancel("restarted");
-
-    std::thread prevThread;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        prevThread = std::move(m_workerThread);
-    }
-    if (prevThread.joinable()) {
-        prevThread.join();
-    }
+    m_workerThread.join();
 
     const uint32_t clampedTimeout = std::clamp<uint32_t>(timeoutMs, 5000u, 180000u);
 
@@ -830,13 +815,9 @@ bool ScreenWindowPicker::start(PickedCallback onPicked,
         m_onCancelled = std::move(onCancelled);
         m_cancelRequested.store(false, std::memory_order_release);
         m_active.store(true, std::memory_order_release);
-        m_workerThread = std::thread(
-            &ScreenWindowPicker::workerMain,
-            this,
-            sessionId,
-            originHostHwnd,
-            hidOriginHost,
-            clampedTimeout);
+        m_workerThread.startChained([this, sessionId, originHostHwnd, hidOriginHost, clampedTimeout]() {
+            workerMain(sessionId, originHostHwnd, hidOriginHost, clampedTimeout);
+        });
     }
 
     LOG_INFO("ScreenWindowPicker started (session={}, hidHost={}, timeoutMs={})",

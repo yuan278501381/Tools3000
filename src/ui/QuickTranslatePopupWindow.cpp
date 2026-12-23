@@ -502,9 +502,7 @@ void QuickTranslatePopupWindow::shutdown() {
         std::lock_guard lock(m_workerMutex);
         cancelActiveWorkerLocked();
     }
-    if (m_workerThread.joinable()) {
-        tools3000::core::joinWorkerWhilePumpingSentMessages(m_workerThread, 1500);
-    }
+    (void)m_workerThread.joinWhilePumpingSentMessages(1500);
 
     discardDeviceResources();
     m_badgeFormat.Reset();
@@ -548,13 +546,11 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
 
     LOG_INFO("Global selection/clipboard translate triggered: reqId={}, hotkey={}", reqId, hotkeyDisplay);
 
-    std::jthread prevWorker;
     {
         std::lock_guard lock(m_workerMutex);
         cancelActiveWorkerLocked();
         m_activeCancelFlag = cancelFlag;
-        prevWorker = std::move(m_workerThread);
-        m_workerThread = std::jthread([this, reqId, cursorPt, foregroundHwnd, hotkeyDisplay, cancelFlag, traceId]() {
+        m_workerThread.startChained([this, reqId, cursorPt, foregroundHwnd, hotkeyDisplay, cancelFlag, traceId]() {
             tools3000::core::TraceId::setCurrent(traceId);
             if (cancelFlag->load(std::memory_order_acquire)) {
                 return;
@@ -714,9 +710,6 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
             }
         });
     }
-    if (prevWorker.joinable()) {
-        prevWorker.detach();
-    }
 }
 
 void QuickTranslatePopupWindow::translateTextAsync(
@@ -772,13 +765,11 @@ void QuickTranslatePopupWindow::translateTextAsync(
         startAsyncWordLookup(reqId, cleaned, cancelFlag);
     }
 
-    std::jthread prevWorker;
     {
         std::lock_guard lock(m_workerMutex);
         cancelActiveWorkerLocked();
         m_activeCancelFlag = cancelFlag;
-        prevWorker = std::move(m_workerThread);
-        m_workerThread = std::jthread([this, reqId, cleaned, sourcePref, targetPref, effectiveTarget, lockTarget, uiLangTag, settings, providerLabel, bypassCache, cancelFlag, traceId]() {
+        m_workerThread.startChained([this, reqId, cleaned, sourcePref, targetPref, effectiveTarget, lockTarget, uiLangTag, settings, providerLabel, bypassCache, cancelFlag, traceId]() {
             tools3000::core::TraceId::setCurrent(traceId);
             if (cancelFlag->load(std::memory_order_acquire)) return;
 
@@ -854,9 +845,6 @@ void QuickTranslatePopupWindow::translateTextAsync(
                     });
             }
         });
-    }
-    if (prevWorker.joinable()) {
-        prevWorker.detach();
     }
 }
 

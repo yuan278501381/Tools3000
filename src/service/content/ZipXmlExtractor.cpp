@@ -200,12 +200,20 @@ bool isCellSeparatorTag(std::string_view tagName) noexcept {
            tagName == "a:tab";
 }
 
-std::wstring stripXmlTags(const std::string& xml) {
+std::wstring stripXmlTags(const std::string& xml, const CancellationCheck& isCancelled = {}) {
     std::string currentText;
     currentText.reserve(xml.size() / 2);
 
+    constexpr size_t kXmlCancelCheckStride = 16384u;
+    size_t nextCancelCheck = kXmlCancelCheckStride;
     size_t i = 0;
     while (i < xml.size()) {
+        if (i >= nextCancelCheck) {
+            if (isCancelled && isCancelled()) {
+                return {};
+            }
+            nextCancelCheck = i + kXmlCancelCheckStride;
+        }
         if (xml[i] == '<') {
             // Handle XML comments <!-- ... -->
             if (i + 3 < xml.size() && xml.compare(i, 4, "<!--") == 0) {
@@ -456,12 +464,24 @@ std::string_view extractXmlAttrValue(std::string_view xml, size_t attrStart, siz
 }
 
 // Extract concatenated <t>...</t> runs within an XML fragment while skipping phonetic <rPh>...</rPh> blocks.
-void extractSpreadsheetTextRuns(std::string_view fragment, std::string& outUtf8) {
+void extractSpreadsheetTextRuns(
+    std::string_view fragment,
+    std::string& outUtf8,
+    const CancellationCheck& isCancelled = {}
+) {
+    constexpr size_t kRunCancelCheckStride = 16384u;
+    size_t nextCancelCheck = kRunCancelCheckStride;
     size_t pos = 0;
     bool inT = false;
     int rPhDepth = 0;
 
     while (pos < fragment.size()) {
+        if (pos >= nextCancelCheck) {
+            if (isCancelled && isCancelled()) {
+                return;
+            }
+            nextCancelCheck = pos + kRunCancelCheckStride;
+        }
         const size_t lt = fragment.find('<', pos);
         if (lt == std::string_view::npos) {
             if (inT && rPhDepth == 0) {
@@ -568,8 +588,12 @@ void parseXlsxSharedStrings(
             itemUtf8.clear();
             extractSpreadsheetTextRuns(
                 xml.substr(tag.closeBracket + 1, siCloseStart - (tag.closeBracket + 1)),
-                itemUtf8
+                itemUtf8,
+                isCancelled
             );
+            if (isCancelled && isCancelled()) {
+                return;
+            }
             outSharedStrings.push_back(utf8ToWide(itemUtf8));
             pos = siAfterClose;
             continue;
@@ -1071,7 +1095,10 @@ bool ZipXmlExtractor::extractZipEntriesText(
 
     auto appendGenericXmlEntry = [&](const std::string& uncompData) -> bool {
         if (uncompData.empty()) return true;
-        return appendPlainTextBlock(stripXmlTags(uncompData));
+        if (isCancelled && isCancelled()) return false;
+        const std::wstring stripped = stripXmlTags(uncompData, isCancelled);
+        if (isCancelled && isCancelled()) return false;
+        return appendPlainTextBlock(stripped);
     };
 
     auto readEntryPayloadByCd = [&](const ZipTargetEntry& entry, std::string& outXml, bool& outPageErr) -> bool {

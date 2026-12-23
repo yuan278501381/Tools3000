@@ -4,6 +4,7 @@
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/FileLocksmithEngine.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 
@@ -102,9 +103,7 @@ public:
 
     ~FileLocksmithDialog() {
         m_closing.store(true);
-        if (m_scanThread.joinable()) {
-            m_scanThread.join();
-        }
+        m_scanThread.join();
     }
 
     int run(HINSTANCE hInstance) {
@@ -219,12 +218,12 @@ private:
 
     void startScanAsync() {
         if (m_scanning.exchange(true)) return;
-        if (m_scanThread.joinable()) m_scanThread.join();
+        m_scanThread.join();
         m_statusBanner.clear();
         InvalidateRect(m_hwnd, nullptr, FALSE);
 
         const std::wstring target = m_targetPath;
-        m_scanThread = std::thread([this, target]() {
+        m_scanThread.start([this, target]() {
             auto res = tools3000::core::FileLocksmithEngine::scanTargetLocks(target, 3500);
             {
                 std::lock_guard lock(m_resultMutex);
@@ -638,6 +637,7 @@ private:
                     break;
                 }
                 case WM_LOCKSMITH_SCAN_DONE:
+                    (void)self->m_scanThread.reapIfFinished();
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 case WM_DESTROY:
@@ -674,7 +674,7 @@ private:
     HitButton m_pressedButton{};
     std::atomic<bool> m_scanning{false};
     std::atomic<bool> m_closing{false};
-    std::thread m_scanThread;
+    tools3000::core::ReapableThreadSlot m_scanThread;
 };
 
 }  // namespace

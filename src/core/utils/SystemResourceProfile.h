@@ -722,6 +722,46 @@ inline bool currentReducedGpuEffects() noexcept {
     return s_reduced;
 }
 
+/// OpenCV 并行线程上限治理角色（严格区分常驻桌面宿主与独立短生命周期 OCR 子进程）
+enum class OpenCvConcurrencyRole : uint8_t {
+    MainHostDesktop  = 0,  ///< Tools3000.exe 常驻桌面宿主（截图/拼图/美化等零星操作，严控 ConcRT 线程膨胀）
+    OcrWorkerProcess = 1   ///< 独立短命 --worker=ocr 子进程（保留更高并行吞吐，任务结束后随进程退出 100% 回收）
+};
+
+namespace OpenCvConcurrencyConstants {
+    inline constexpr unsigned int kMainHostMinThreads  = 2u;
+    inline constexpr unsigned int kMainHostMaxThreads  = 4u;
+    inline constexpr unsigned int kMainHostCoreDivisor = 4u;
+
+    inline constexpr unsigned int kOcrWorkerMinThreads  = 2u;
+    inline constexpr unsigned int kOcrWorkerMaxThreads  = 8u;
+    inline constexpr unsigned int kOcrWorkerCoreDivisor = 2u;
+}  // namespace OpenCvConcurrencyConstants
+
+/// 纯函数：按宿主角色与 CPU 逻辑核数计算 OpenCV ConcRT 并行线程上限 (SSOT)。
+/// - MainHostDesktop: clamp(hw / 4, 2, 4)
+///   * 0/1/2/4/8 核 -> 2；12 核 -> 3；16/24/32+ 核 -> 4
+///   * 既满足 OpenCV HAVE_CONCURRENCY 要求（>= 2，避免退化单线程），又彻底杜绝在 16~32 核主机上
+///     因零星截图操作常驻拉起 20+ 条 CONCRT140.dll 线程与数百个匿名 Event 句柄。
+/// - OcrWorkerProcess: clamp(hw / 2, 2, 8)
+///   * 保障独立短命 OCR 进程吞吐不被主进程限流误伤，同时限制 32~64 核主机过度争抢。
+[[nodiscard]] inline constexpr int resolveOpenCvThreadLimit(
+    unsigned int hardwareConcurrency,
+    OpenCvConcurrencyRole role = OpenCvConcurrencyRole::MainHostDesktop) noexcept {
+    if (role == OpenCvConcurrencyRole::OcrWorkerProcess) {
+        const unsigned int scaled = hardwareConcurrency / OpenCvConcurrencyConstants::kOcrWorkerCoreDivisor;
+        return static_cast<int>(std::clamp(
+            scaled,
+            OpenCvConcurrencyConstants::kOcrWorkerMinThreads,
+            OpenCvConcurrencyConstants::kOcrWorkerMaxThreads));
+    }
+    const unsigned int scaled = hardwareConcurrency / OpenCvConcurrencyConstants::kMainHostCoreDivisor;
+    return static_cast<int>(std::clamp(
+        scaled,
+        OpenCvConcurrencyConstants::kMainHostMinThreads,
+        OpenCvConcurrencyConstants::kMainHostMaxThreads));
+}
+
 }  // namespace tools3000::core
 
 #endif  // TOOLS3000_CORE_UTILS_SYSTEM_RESOURCE_PROFILE_H

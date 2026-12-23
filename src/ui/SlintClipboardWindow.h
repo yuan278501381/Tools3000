@@ -14,6 +14,7 @@
 #define TOOLS3000_UI_SLINTCLIPBOARDWINDOW_H
 
 #include "core/utils/DiskAwareWarmupScheduler.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "ui/ClipboardUiFfi.h"
 #include "ui/IClipboardPopupHost.h"
@@ -157,7 +158,7 @@ private:
     std::atomic<RuntimeLoadState> m_loadState{RuntimeLoadState::Unloaded};
     std::atomic<bool> m_pendingShowAfterLoad{false};
     std::mutex m_loadThreadMutex;
-    std::thread m_loadThread;
+    tools3000::core::ReapableThreadSlot m_loadThread;
 
     // 独立于搜索/其他模块的纯通用预热与低内存守护实例（功能开关关闭立即 cancel，零连坐）
     tools3000::core::DiskAwareWarmupController m_warmupController;

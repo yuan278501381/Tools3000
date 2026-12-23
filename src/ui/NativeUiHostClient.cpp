@@ -895,18 +895,11 @@ void NativeUiHostClient::stopSessionInternal(bool sendShutdownFrame) {
 void NativeUiHostClient::shutdown() {
     m_shuttingDown.store(true, std::memory_order_release);
     m_recoveryCv.notify_all();
-    std::thread recoveryToJoin;
     {
         std::lock_guard<std::mutex> lock(m_lifecycleMutex);
         if (m_eventPusherRegistered) {
             tools3000::core::MessageBridge::instance().unregisterEventPusher(m_eventPusherName);
             m_eventPusherRegistered = false;
-        }
-        {
-            std::lock_guard<std::mutex> rl(m_recoveryMutex);
-            if (m_recoveryThread.joinable()) {
-                recoveryToJoin = std::move(m_recoveryThread);
-            }
         }
         stopSessionInternal(/*sendShutdownFrame=*/true);
         {
@@ -914,9 +907,7 @@ void NativeUiHostClient::shutdown() {
             m_hungRecoveryPolicy.reset();
         }
     }
-    if (recoveryToJoin.joinable() && recoveryToJoin.get_id() != std::this_thread::get_id()) {
-        recoveryToJoin.join();
-    }
+    m_recoveryThread.join();
 }
 
 bool NativeUiHostClient::enqueueOutboundJson(std::string jsonPayload, bool isControl, bool isShutdown) {
@@ -1364,14 +1355,10 @@ void NativeUiHostClient::scheduleCrashRecovery(uint64_t failedSessionId) {
         backoffMs = 100u * static_cast<uint32_t>(1u << (m_recentCrashTicksMs.size() - 1));
     }
 
-    std::thread prevRecovery;
     {
         std::lock_guard<std::mutex> rl(m_recoveryMutex);
         if (m_shuttingDown.load(std::memory_order_acquire)) return;
-        if (m_recoveryThread.joinable()) {
-            prevRecovery = std::move(m_recoveryThread);
-        }
-        m_recoveryThread = std::thread([this, failedSessionId, backoffMs]() {
+        m_recoveryThread.startChained([this, failedSessionId, backoffMs]() {
             {
                 std::unique_lock<std::mutex> wl(m_recoveryMutex);
                 m_recoveryCv.wait_for(wl, std::chrono::milliseconds(backoffMs), [this]() {
@@ -1388,9 +1375,6 @@ void NativeUiHostClient::scheduleCrashRecovery(uint64_t failedSessionId) {
                 LOG_INFO("NativeUiHostClient: crash self-heal succeeded after {}ms backoff", backoffMs);
             }
         });
-    }
-    if (prevRecovery.joinable() && prevRecovery.get_id() != std::this_thread::get_id()) {
-        prevRecovery.join();
     }
 }
 

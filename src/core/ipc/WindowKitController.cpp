@@ -1533,30 +1533,27 @@ void WindowKitController::startWatchdogLocked() {
         ResetEvent(m_watchdogWakeEvent);
     }
     m_watchdogRunning.store(true, std::memory_order_release);
-    m_watchdogThread = std::thread(&WindowKitController::watchdogLoop, this);
+    m_watchdogThread.startChained([this]() { watchdogLoop(); });
 }
 
 void WindowKitController::stopWatchdog() {
-    std::thread toJoin;
     HANDLE wakeToClose = nullptr;
     {
         std::lock_guard wLock(m_watchdogLifecycleMutex);
-        if (!m_watchdogRunning.exchange(false, std::memory_order_acq_rel)) {
+        const bool wasRunning = m_watchdogRunning.exchange(false, std::memory_order_acq_rel);
+        if (m_watchdogWakeEvent) {
+            SetEvent(m_watchdogWakeEvent);
+        }
+        m_watchdogCv.notify_all();
+        if (!wasRunning && !m_watchdogThread.joinable()) {
             if (m_watchdogWakeEvent) {
                 CloseHandle(m_watchdogWakeEvent);
                 m_watchdogWakeEvent = nullptr;
             }
             return;
         }
-        if (m_watchdogWakeEvent) {
-            SetEvent(m_watchdogWakeEvent);
-        }
-        m_watchdogCv.notify_all();
-        toJoin = std::move(m_watchdogThread);
     }
-    if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
-        toJoin.join();
-    }
+    m_watchdogThread.join();
     {
         std::lock_guard wLock(m_watchdogLifecycleMutex);
         if (!m_watchdogRunning.load(std::memory_order_acquire) && m_watchdogWakeEvent) {
@@ -1570,6 +1567,13 @@ void WindowKitController::stopWatchdog() {
 }
 
 void WindowKitController::watchdogLoop() {
+    struct WatchdogRunningGuard {
+        std::atomic<bool>& running;
+        ~WatchdogRunningGuard() noexcept {
+            running.store(false, std::memory_order_release);
+        }
+    } runningGuard{m_watchdogRunning};
+
     while (m_watchdogRunning.load(std::memory_order_acquire)) {
         HANDLE waitHandle = nullptr;
         HANDLE wakeEvent = nullptr;

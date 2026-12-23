@@ -43,17 +43,10 @@ using Microsoft::WRL::ComPtr;
 using namespace studio_detail;
 
 void StudioPreviewWindow::joinFileDialogWorkerIfDone(bool wait) {
-    std::thread toJoin;
-    {
-        std::lock_guard lock(m_fileDialogMutex);
-        if (m_fileDialogWorker.joinable() && (wait || !m_fileDialogInFlight.load(std::memory_order_acquire))) {
-            if (std::this_thread::get_id() != m_fileDialogWorker.get_id()) {
-                toJoin = std::move(m_fileDialogWorker);
-            }
-        }
-    }
-    if (toJoin.joinable()) {
-        toJoin.join();
+    if (wait) {
+        m_fileDialogWorker.join();
+    } else if (!m_fileDialogInFlight.load(std::memory_order_acquire)) {
+        (void)m_fileDialogWorker.reapIfFinished();
     }
 }
 
@@ -66,8 +59,7 @@ void StudioPreviewWindow::browseCustomWallpaperImageAsync() {
     const HWND targetHwnd = m_hwnd;
     const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
 
-    std::lock_guard lock(m_fileDialogMutex);
-    m_fileDialogWorker = std::thread([this, targetHwnd, isZh]() {
+    m_fileDialogWorker.start([this, targetHwnd, isZh]() {
         tools3000::core::FileDialogRequest req;
         req.mode = tools3000::core::FileDialogMode::OpenFile;
         req.title = tools3000::core::trWCstrFor(isZh, L"选择自定义背景图片", L"Select Custom Background Image");
@@ -98,8 +90,7 @@ void StudioPreviewWindow::browseExportDirectoryAsync() {
     const std::wstring initDir = m_exportDirectoryWide;
     const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
 
-    std::lock_guard lock(m_fileDialogMutex);
-    m_fileDialogWorker = std::thread([this, targetHwnd, initDir, isZh]() {
+    m_fileDialogWorker.start([this, targetHwnd, initDir, isZh]() {
         tools3000::core::FileDialogRequest req;
         req.mode = tools3000::core::FileDialogMode::PickFolder;
         req.title = tools3000::core::trWCstrFor(isZh, L"选择导出保存目录", L"Select Export Directory");
@@ -184,8 +175,7 @@ void StudioPreviewWindow::browseWatermarkLogoImageAsync() {
     const HWND targetHwnd = m_hwnd;
     const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
 
-    std::lock_guard lock(m_fileDialogMutex);
-    m_fileDialogWorker = std::thread([this, targetHwnd, isZh]() {
+    m_fileDialogWorker.start([this, targetHwnd, isZh]() {
         tools3000::core::FileDialogRequest req;
         req.mode = tools3000::core::FileDialogMode::OpenFile;
         req.title = tools3000::core::trWCstrFor(isZh, L"导入水印图片 / 企业 Logo", L"Import Watermark Logo Image");
@@ -1100,8 +1090,7 @@ void StudioPreviewWindow::startAsyncExport() {
     const double durSec = computeEffectiveDurationSec();
     const std::string stagingPath = finalPath + ".part";
 
-    std::lock_guard lock(m_exportMutex);
-    m_exportWorker = std::thread([this, sourceMasterPath, stagingPath, finalPath, timelineCopy, configCopy, exportOptsCopy, durSec]() {
+    m_exportWorker.start([this, sourceMasterPath, stagingPath, finalPath, timelineCopy, configCopy, exportOptsCopy, durSec]() {
         tools3000::core::TraceId::Scope traceScope;
         auto progressCb = [this](double p) {
             m_exportProgress.store(p, std::memory_order_relaxed);
@@ -1494,17 +1483,10 @@ void StudioPreviewWindow::keepOriginalAndClose(bool preserveRecovery) {
 }
 
 void StudioPreviewWindow::joinExportWorkerIfDone(bool wait) {
-    std::thread toJoin;
-    {
-        std::lock_guard lock(m_exportMutex);
-        if (m_exportWorker.joinable() && (wait || !m_exporting.load(std::memory_order_acquire))) {
-            if (std::this_thread::get_id() != m_exportWorker.get_id()) {
-                toJoin = std::move(m_exportWorker);
-            }
-        }
-    }
-    if (toJoin.joinable()) {
-        toJoin.join();
+    if (wait) {
+        m_exportWorker.join();
+    } else if (!m_exporting.load(std::memory_order_acquire)) {
+        (void)m_exportWorker.reapIfFinished();
     }
 }
 

@@ -806,13 +806,9 @@ void ScreenCapture::runOcrOnCapturedImage(const CaptureRegion& region, const cv:
 
     const DWORD startClipSeq = GetClipboardSequenceNumber();
     std::string traceId = tools3000::core::TraceId::current();
-    std::jthread prevWorker = std::move(m_ocrWorker);
-    m_ocrWorker = std::jthread([this, prev = std::move(prevWorker), img = std::move(img),
-                                weakLivePin, anchorRc, presentation, usePin, useWorkbench,
-                                myGen, startClipSeq, traceId]() mutable {
-        if (prev.joinable()) {
-            prev.join();
-        }
+    m_ocrWorker.startChained([this, img = std::move(img),
+                              weakLivePin, anchorRc, presentation, usePin, useWorkbench,
+                              myGen, startClipSeq, traceId]() mutable {
         if (m_ocrGeneration.load(std::memory_order_acquire) != myGen) {
             if (weakLivePin.lock()) {
                 tools3000::core::MainThreadDispatcher::instance().post([weakLivePin]() {
@@ -1138,16 +1134,14 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
 
 void ScreenCapture::shutdown() {
     m_clipboardRetryGen.fetch_add(1, std::memory_order_acq_rel);
-    if (m_clipboardRetryWorker.joinable()) {
-        m_clipboardRetryWorker.request_stop();
-        m_clipboardRetryWorker.join();
-    }
+    m_clipboardRetryWorker.requestStop();
+    m_clipboardRetryWorker.join();
     cancelDelayedCapture();
     m_delayedController.reset();
     ScrollCapture::instance().shutdown();
     ScrollCaptureOverlay::instance().hide();
     ScrollCaptureEditorOverlay::instance().hide();
-    if (m_ocrWorker.joinable()) m_ocrWorker.join();
+    m_ocrWorker.join();
     m_ocrRunning.store(false);
     CaptureOverlay::instance().shutdown();
     m_capturing.store(false);
@@ -1671,17 +1665,10 @@ void ScreenCapture::scheduleClipboardCopyRetry(const cv::Mat& image,
         regionCopy = *sourceRegion;
     }
 
-    std::jthread prevRetry = std::move(m_clipboardRetryWorker);
-    if (prevRetry.joinable()) {
-        prevRetry.request_stop();
-    }
-    m_clipboardRetryWorker = std::jthread(
-        [this, prev = std::move(prevRetry), retryGen, baselineSeq,
+    m_clipboardRetryWorker.startChained(
+        [this, retryGen, baselineSeq,
          imgCopy = std::move(imgCopy), filePath, regionCopy, padX, padY,
          preEncodedPng = std::move(preEncodedPng), recordedHistory, emitSuccessToast](std::stop_token st) mutable {
-            if (prev.joinable()) {
-                prev.join();
-            }
             static constexpr int kRetryDelaysMs[3] = {120, 300, 600};
             bool copied = false;
             bool superseded = false;
@@ -1735,7 +1722,8 @@ void ScreenCapture::scheduleClipboardCopyRetry(const cv::Mat& image,
                               L"剪贴板被占用，复制失败，请重试",
                               L"Clipboard is busy; copy failed, please retry")});
             }
-        });
+        },
+        /*requestStopPrevious=*/true);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

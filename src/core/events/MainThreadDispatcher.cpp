@@ -1,5 +1,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
+#include "core/utils/ReapableThreadSlot.h"
+#include "core/utils/UiThreadJoin.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -7,6 +9,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 namespace tools3000::core {
@@ -172,6 +175,296 @@ void MainThreadDispatcher::drain() {
             LOG_ERROR("MainThreadDispatcher task failed with unknown exception");
         }
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ReapableThreadSlot — 跨 DLL 零 EXITED_ZOMBIE 句柄单槽后台线程托管实现
+// （全部回收闭包驻留于常驻 Tools3000Core.dll，永不向主线程投递插件 DLL 代码指针）
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct ReapableThreadSlot::State {
+    std::mutex mutex;
+    std::jthread thread;
+    uint64_t generation = 0;
+    bool finished = true;
+    std::atomic<uint64_t> autoReapedCount{0};
+};
+
+ReapableThreadSlot::ReapableThreadSlot()
+    : m_state(std::make_shared<State>()) {}
+
+ReapableThreadSlot::~ReapableThreadSlot() {
+    join();
+}
+
+ReapableThreadSlot::ReapableThreadSlot(ReapableThreadSlot&&) noexcept = default;
+ReapableThreadSlot& ReapableThreadSlot::operator=(ReapableThreadSlot&&) noexcept = default;
+
+void ReapableThreadSlot::scheduleCoreReap(std::weak_ptr<State> weakState, uint64_t generation) noexcept {
+    auto& dispatcher = MainThreadDispatcher::instance();
+    if (!dispatcher.isInitialized()) {
+        return;
+    }
+    // 重要：该 lambda 的代码段完全驻留于 Tools3000Core.dll，且仅持有 weak_ptr<State>，
+    // 绝不引用任何插件 DLL 代码或业务对象，彻底免疫插件卸载与宿主析构竞态。
+    (void)dispatcher.postDeferred([weakState = std::move(weakState), generation]() noexcept {
+        auto state = weakState.lock();
+        if (!state) {
+            return;
+        }
+        std::jthread toJoin;
+        {
+            std::lock_guard lock(state->mutex);
+            if (state->generation == generation &&
+                state->finished &&
+                state->thread.joinable() &&
+                state->thread.get_id() != std::this_thread::get_id()) {
+                toJoin = std::move(state->thread);
+            }
+        }
+        if (toJoin.joinable()) {
+            try {
+                toJoin.join();
+                state->autoReapedCount.fetch_add(1, std::memory_order_acq_rel);
+            } catch (...) {
+            }
+        }
+    });
+}
+
+void ReapableThreadSlot::launchInternal(StoppableTask task, bool requestStopPrevious, bool chainPrevious) {
+    if (!m_state) {
+        m_state = std::make_shared<State>();
+    }
+    auto state = m_state;
+
+    std::jthread chainedPrev;
+    if (chainPrevious) {
+        std::lock_guard lock(state->mutex);
+        if (state->thread.joinable()) {
+            if (requestStopPrevious) {
+                state->thread.request_stop();
+            }
+            if (state->thread.get_id() != std::this_thread::get_id()) {
+                chainedPrev = std::move(state->thread);
+            }
+        }
+        const uint64_t gen = ++state->generation;
+        state->finished = false;
+        std::weak_ptr<State> weakState = state;
+        state->thread = std::jthread(
+            [stateRef = state, weakState, gen, prev = std::move(chainedPrev),
+             fn = std::move(task)](std::stop_token st) mutable {
+                if (prev.joinable() && prev.get_id() != std::this_thread::get_id()) {
+                    try {
+                        prev.join();
+                    } catch (...) {
+                    }
+                }
+                struct FinishGuard {
+                    std::shared_ptr<State> st;
+                    std::weak_ptr<State> weak;
+                    StoppableTask* taskPtr;
+                    uint64_t generation;
+                    ~FinishGuard() noexcept {
+                        if (taskPtr) {
+                            *taskPtr = nullptr;
+                        }
+                        if (st) {
+                            {
+                                std::lock_guard guardLock(st->mutex);
+                                if (st->generation == generation) {
+                                    st->finished = true;
+                                }
+                            }
+                            st.reset();
+                        }
+                        ReapableThreadSlot::scheduleCoreReap(std::move(weak), generation);
+                    }
+                } finishGuard{std::move(stateRef), weakState, &fn, gen};
+                try {
+                    if (fn) {
+                        fn(st);
+                    }
+                } catch (...) {
+                }
+            });
+        return;
+    }
+
+    // 非链式模式：始终在锁外同步回收旧线程，严防持有 state->mutex 期间 join 死锁
+    for (;;) {
+        std::jthread prevToJoin;
+        {
+            std::lock_guard lock(state->mutex);
+            if (state->thread.joinable()) {
+                if (requestStopPrevious) {
+                    state->thread.request_stop();
+                }
+                if (state->thread.get_id() != std::this_thread::get_id()) {
+                    prevToJoin = std::move(state->thread);
+                }
+            }
+            if (!prevToJoin.joinable()) {
+                const uint64_t gen = ++state->generation;
+                state->finished = false;
+                std::weak_ptr<State> weakState = state;
+                state->thread = std::jthread(
+                    [stateRef = state, weakState, gen, fn = std::move(task)](std::stop_token st) mutable {
+                        struct FinishGuard {
+                            std::shared_ptr<State> st;
+                            std::weak_ptr<State> weak;
+                            StoppableTask* taskPtr;
+                            uint64_t generation;
+                            ~FinishGuard() noexcept {
+                                if (taskPtr) {
+                                    *taskPtr = nullptr;
+                                }
+                                if (st) {
+                                    {
+                                        std::lock_guard guardLock(st->mutex);
+                                        if (st->generation == generation) {
+                                            st->finished = true;
+                                        }
+                                    }
+                                    st.reset();
+                                }
+                                ReapableThreadSlot::scheduleCoreReap(std::move(weak), generation);
+                            }
+                        } finishGuard{std::move(stateRef), weakState, &fn, gen};
+                        try {
+                            if (fn) {
+                                fn(st);
+                            }
+                        } catch (...) {
+                        }
+                    });
+                return;
+            }
+        }
+        try {
+            prevToJoin.join();
+        } catch (...) {
+        }
+    }
+}
+
+void ReapableThreadSlot::start(StoppableTask task, bool requestStopPrevious) {
+    launchInternal(std::move(task), requestStopPrevious, /*chainPrevious=*/false);
+}
+
+void ReapableThreadSlot::start(SimpleTask task, bool requestStopPrevious) {
+    launchInternal(
+        [fn = std::move(task)](std::stop_token) mutable {
+            if (fn) fn();
+        },
+        requestStopPrevious,
+        /*chainPrevious=*/false);
+}
+
+void ReapableThreadSlot::startChained(StoppableTask task, bool requestStopPrevious) {
+    launchInternal(std::move(task), requestStopPrevious, /*chainPrevious=*/true);
+}
+
+void ReapableThreadSlot::startChained(SimpleTask task, bool requestStopPrevious) {
+    launchInternal(
+        [fn = std::move(task)](std::stop_token) mutable {
+            if (fn) fn();
+        },
+        requestStopPrevious,
+        /*chainPrevious=*/true);
+}
+
+void ReapableThreadSlot::requestStop() noexcept {
+    if (!m_state) return;
+    std::lock_guard lock(m_state->mutex);
+    if (m_state->thread.joinable()) {
+        m_state->thread.request_stop();
+    }
+}
+
+void ReapableThreadSlot::join() noexcept {
+    if (!m_state) return;
+    std::jthread toJoin;
+    {
+        std::lock_guard lock(m_state->mutex);
+        if (m_state->thread.joinable() &&
+            m_state->thread.get_id() != std::this_thread::get_id()) {
+            toJoin = std::move(m_state->thread);
+        }
+    }
+    if (toJoin.joinable()) {
+        try {
+            toJoin.join();
+        } catch (...) {
+        }
+    }
+}
+
+bool ReapableThreadSlot::joinWhilePumpingSentMessages(DWORD timeoutMs) noexcept {
+    if (!m_state) return true;
+    std::jthread toJoin;
+    {
+        std::lock_guard lock(m_state->mutex);
+        if (m_state->thread.joinable() &&
+            m_state->thread.get_id() != std::this_thread::get_id()) {
+            toJoin = std::move(m_state->thread);
+        }
+    }
+    if (!toJoin.joinable()) {
+        return true;
+    }
+    try {
+        return tools3000::core::joinWorkerWhilePumpingSentMessages(toJoin, timeoutMs);
+    } catch (...) {
+        return false;
+    }
+}
+
+bool ReapableThreadSlot::reapIfFinished() noexcept {
+    if (!m_state) return false;
+    std::jthread toJoin;
+    {
+        std::lock_guard lock(m_state->mutex);
+        if (m_state->finished &&
+            m_state->thread.joinable() &&
+            m_state->thread.get_id() != std::this_thread::get_id()) {
+            toJoin = std::move(m_state->thread);
+        }
+    }
+    if (!toJoin.joinable()) {
+        return false;
+    }
+    try {
+        toJoin.join();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool ReapableThreadSlot::joinable() const noexcept {
+    if (!m_state) return false;
+    std::lock_guard lock(m_state->mutex);
+    return m_state->thread.joinable();
+}
+
+bool ReapableThreadSlot::isFinished() const noexcept {
+    if (!m_state) return true;
+    std::lock_guard lock(m_state->mutex);
+    return m_state->finished;
+}
+
+bool ReapableThreadSlot::isCurrentThread() const noexcept {
+    if (!m_state) return false;
+    std::lock_guard lock(m_state->mutex);
+    return m_state->thread.joinable() &&
+           m_state->thread.get_id() == std::this_thread::get_id();
+}
+
+uint64_t ReapableThreadSlot::autoReapedCount() const noexcept {
+    if (!m_state) return 0;
+    return m_state->autoReapedCount.load(std::memory_order_acquire);
 }
 
 }  // namespace tools3000::core

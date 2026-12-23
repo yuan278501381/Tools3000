@@ -278,16 +278,10 @@ void OcrWorkerClient::closeWorkerLocked(bool sendShutdownCmd) {
 
 void OcrWorkerClient::shutdownWorker() {
     {
-        std::jthread pendingPrewarm;
-        {
-            std::lock_guard<std::mutex> pLock(m_prewarmMutex);
-            pendingPrewarm = std::move(m_prewarmThread);
-        }
-        if (pendingPrewarm.joinable()) {
-            pendingPrewarm.request_stop();
-            pendingPrewarm.join();
-        }
+        std::lock_guard<std::mutex> pLock(m_prewarmMutex);
+        m_prewarmThread.requestStop();
     }
+    m_prewarmThread.join();
     std::lock_guard<std::mutex> lock(m_mutex);
     closeWorkerLocked(/*sendShutdownCmd=*/true);
 }
@@ -329,15 +323,10 @@ void OcrWorkerClient::prewarmAsync() {
         return;
     }
 
-    std::jthread prevPrewarm;
     {
         std::lock_guard<std::mutex> pLock(m_prewarmMutex);
-        prevPrewarm = std::move(m_prewarmThread);
-        m_prewarmThread = std::jthread(
-            [this, prev = std::move(prevPrewarm), exePath, modelTier, modelDir](std::stop_token st) mutable {
-                if (prev.joinable()) {
-                    prev.join();
-                }
+        m_prewarmThread.startChained(
+            [this, exePath, modelTier, modelDir](std::stop_token st) mutable {
                 struct PrewarmGuard {
                     std::atomic<bool>& flag;
                     ~PrewarmGuard() { flag.store(false, std::memory_order_release); }

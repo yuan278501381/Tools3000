@@ -263,11 +263,8 @@ void PinOcrScheduler::ensureWorkerThreadStartedLocked() {
     if (m_workerRunning) {
         return;
     }
-    if (m_workerThread.joinable()) {
-        m_workerThread.join();
-    }
     m_workerRunning = true;
-    m_workerThread = std::thread(&PinOcrScheduler::workerLoop, this);
+    m_workerThread.startChained([this]() { workerLoop(); });
 }
 
 void PinOcrScheduler::submit(JobRequest request) {
@@ -372,8 +369,8 @@ void PinOcrScheduler::cancelPending(uint64_t pinId) {
 
 bool PinOcrScheduler::shutdownAndDrain(uint32_t timeoutMs) noexcept {
     std::vector<CompleteTaskFn> droppedCallbacks;
-    std::thread threadToJoin;
     bool drained = true;
+    bool canJoinNow = false;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
         m_shuttingDown = true;
@@ -389,9 +386,7 @@ bool PinOcrScheduler::shutdownAndDrain(uint32_t timeoutMs) noexcept {
             lock,
             std::chrono::milliseconds(timeoutMs),
             [this]() { return !m_workerRunning && !m_jobActive; });
-        if (!m_workerRunning && m_workerThread.joinable()) {
-            threadToJoin = std::move(m_workerThread);
-        }
+        canJoinNow = !m_workerRunning;
     }
 
     for (auto& cb : droppedCallbacks) {
@@ -401,10 +396,8 @@ bool PinOcrScheduler::shutdownAndDrain(uint32_t timeoutMs) noexcept {
         } catch (...) {}
     }
 
-    if (threadToJoin.joinable()) {
-        try {
-            threadToJoin.join();
-        } catch (...) {}
+    if (canJoinNow) {
+        m_workerThread.join();
     }
     return drained;
 }
