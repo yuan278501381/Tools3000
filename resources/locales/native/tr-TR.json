@@ -1939,5 +1939,13 @@
   "+ Click to insert auto zoom": "+ Otomatik yakınlaştırma eklemek için tıklayın",
   "+ Add zoom": "+ Yakınlaştırma ekle",
   "Add or drag marks from panel": "Sol panelden açıklama tıklayın veya sürükleyin",
-  "Scrolling capture in progress; finish or press Esc first": "Kaydırmalı yakalama sürüyor; önce tamamlayın veya Esc tuşuna basın"
+  "Scrolling capture in progress; finish or press Esc first": "Kaydırmalı yakalama sürüyor; önce tamamlayın veya Esc tuşuna basın",
+  "No text recognized in the drawn region": "Çizilen bölgede metin tanınmadı",
+  "Silent OCR recognition failed": "Sessiz OCR tanıma başarısız oldu",
+  "Recognized and copied {0} chars": "{0} karakter tanındı ve kopyalandı",
+  "Recognized {0} chars (clipboard changed; skipped overwrite)": "{0} karakter tanındı (pano değişti; üzerine yazma atlandı)",
+  "Recognized {0} chars, but clipboard copy failed": "{0} karakter tanındı ancak panoya kopyalama başarısız oldu",
+  "Gesture Drawn Region": "Hareketle Çizilen Bölge",
+  "Draw-to-Select Screenshot": "Hareket Çerçevesiyle Ekran Görüntüsü",
+  "Draw-to-OCR Silent Copy": "Hareket Çerçevesiyle Sessiz OCR Kopyala"
 }

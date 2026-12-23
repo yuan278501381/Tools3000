@@ -73,6 +73,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/stats/StatsManager.h"
 #include "core/crash/CrashHandler.h"
+#include "core/crash/CrashSessionTracker.h"
 #include "core/audio/AppVolumeController.h"
 #include "core/commands/BuiltinCommandBus.h"
 #include "core/commands/ActionPipelineEngine.h"
@@ -499,6 +500,7 @@ bool writePerformanceBaselineSnapshot(const std::filesystem::path& outputPath) {
 
 void releaseSingleInstanceMutex() {
     if (!g_singleInstanceMutex) return;
+    tools3000::core::CrashSessionTracker::markCleanShutdownIfArmed();
     ReleaseMutex(g_singleInstanceMutex);
     CloseHandle(g_singleInstanceMutex);
     g_singleInstanceMutex = nullptr;
@@ -1149,6 +1151,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     tools3000::core::UiI18n::setConfiguredLanguage(startupLanguage);
     tools3000::core::Logger::setLanguage(startupLanguage);
 
+    // ── 4a. 上一会话异常退出哨兵与临终日志快照（必须在 Logger::initialize 冲刷旧日志前执行）──
+    const auto sessionStartupReport = tools3000::core::CrashSessionTracker::onProcessStartup(
+        tools3000::core::WinUtils::getAppDataDirectory() / L"crashes",
+        tools3000::core::WinUtils::getLogDirectory() / L"tools3000.log",
+        GetCurrentProcessId(),
+        tools3000::version::string());
+
     // ── 4b. 日志系统初始化 ──────────────────────────────────────────────
     tools3000::core::LoggerConfig logConfig;
     logConfig.logDir = tools3000::core::WinUtils::getLogDirectory();
@@ -1162,6 +1171,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
              GetCurrentProcessId(),
              tools3000::core::SessionIsolation::currentSessionId(),
              tools3000::core::WinUtils::isCurrentProcessElevated());
+    if (sessionStartupReport.detectedUncleanShutdown) {
+        LOG_WARN("CrashSessionTracker: previous session ended uncleanly (prevPid={}, prevVersion={}, snapshotWritten={}, bytes={}, lines={})",
+                 sessionStartupReport.previousPid,
+                 sessionStartupReport.previousVersion,
+                 sessionStartupReport.snapshotWritten,
+                 sessionStartupReport.snapshotBytes,
+                 sessionStartupReport.snapshotLines);
+    }
     LOG_INFO("========================================");
 
     // ── 5a. 性能监控启动 ─────────────────────────────────────────────
@@ -4419,6 +4436,9 @@ void initializeSubsystems(HWND hwnd) {
                 {"singleClickPaste", s.singleClickPaste},
                 {"autoFocusSearchOnShow", s.autoFocusSearchOnShow},
                 {"listDensity", s.listDensity},
+                {"rememberDensityPerCategory", s.rememberDensityPerCategory}, {"densityScopeHintDismissed", s.densityScopeHintDismissed || s.rememberDensityPerCategory},
+                {"listDensityByCategory", tools3000::clipboard::ClipboardManager::listDensityByCategoryToJson(s.listDensityByCategory)},
+                {"hasLastAnchor", s.hasLastAnchor}, {"lastX", s.lastX}, {"lastY", s.lastY}, {"lastMonitorDevice", s.lastMonitorDevice},
                 {"showPreviewPane", s.showPreviewPane},
                 {"minimalMode", s.minimalMode},
                 {"hoverPreviewMode", s.hoverPreviewMode},
@@ -4476,10 +4496,7 @@ void initializeSubsystems(HWND hwnd) {
             if (params.contains("autoFocusSearchOnShow") && params["autoFocusSearchOnShow"].is_boolean()) {
                 s.autoFocusSearchOnShow = params["autoFocusSearchOnShow"].get<bool>();
             }
-            if (params.contains("listDensity") && params["listDensity"].is_string()) {
-                s.listDensity = tools3000::clipboard::ClipboardManager::normalizeListDensity(
-                    params["listDensity"].get<std::string>());
-            }
+            (void)tools3000::clipboard::ClipboardManager::applyDensitySettingsPatch(s, params); // handles "listDensity", "rememberDensityPerCategory", "listDensityByCategory", "resetListDensityByCategory"
             bool placementChanged = false;
             if (params.contains("showPreviewPane") && params["showPreviewPane"].is_boolean()) {
                 s.showPreviewPane = params["showPreviewPane"].get<bool>();

@@ -7,6 +7,7 @@
  */
 
 #include "DialogRibbonOverlay.h"
+#include "DialogEngine.h"
 #include "DialogEventAndLayoutPolicy.h"
 #include "DialogNavigator.h"
 #include "ExplorerTracker.h"
@@ -540,7 +541,9 @@ void DialogRibbonOverlay::attachValidatedOnUiThread(HWND dialogHwnd,
                                                     const std::string& processName,
                                                     DialogArchitecture architecture,
                                                     DialogMode mode,
-                                                    const std::string& initialFolder) {
+                                                    const std::string& initialFolder,
+                                                    NonStandardDialogKind nonStandardKind,
+                                                    const std::wstring& windowClassName) {
     if (!dialogHwnd || !IsWindow(dialogHwnd) || processId == 0) return;
     if (!PathMemoryManager::instance().isRibbonEnabled()) return;
 
@@ -559,6 +562,7 @@ void DialogRibbonOverlay::attachValidatedOnUiThread(HWND dialogHwnd,
 
     {
         std::lock_guard lock(m_mutex);
+        const bool sameTarget = (m_targetDialog == dialogHwnd);
         // P1 修复：绝不因 m_targetDialog 刚切换就把同一 dialogHwnd 已写入的 m_cachedDialogFolder 清空！
         if (m_cachedFolderOwner != dialogHwnd) {
             m_cachedFolderOwner = dialogHwnd;
@@ -569,10 +573,12 @@ void DialogRibbonOverlay::attachValidatedOnUiThread(HWND dialogHwnd,
         m_targetDialog = dialogHwnd;
         m_targetProcessId = processId;
         m_targetProcess = processName;
-        if (architecture != DialogArchitecture::Unknown) {
+        m_targetNonStandardKind = nonStandardKind;
+        m_targetWindowClass = windowClassName;
+        if (!sameTarget || architecture != DialogArchitecture::Unknown) {
             m_targetArchitecture = architecture;
         }
-        if (mode != DialogMode::Unknown) {
+        if (!sameTarget || mode != DialogMode::Unknown) {
             m_targetDialogMode = mode;
         }
         m_targetIsExplorer = false;
@@ -587,21 +593,46 @@ void DialogRibbonOverlay::attachValidatedOnUiThread(HWND dialogHwnd,
     }
 }
 
+void DialogRibbonOverlay::dispatchFolderNavigationAsync(HWND targetDialog,
+                                                        NonStandardDialogKind nonStdKind,
+                                                        const std::string& folderPath) {
+    if (!targetDialog || !IsWindow(targetDialog) || folderPath.empty()) return;
+    auto onDone = [this, targetDialog, folderPath](bool ok) {
+        if (ok) {
+            setCachedDialogFolder(targetDialog, folderPath);
+            DialogEngine::instance().notifyDialogNavigatedFolder(targetDialog, folderPath);
+        }
+        updatePosition();
+    };
+    if (nonStdKind != NonStandardDialogKind::None) {
+        DialogNavigator::instance().navigateNonStandardDialogAsync(
+            targetDialog, nonStdKind, folderPath, std::move(onDone));
+    } else {
+        DialogNavigator::instance().navigateToFolderAsync(
+            targetDialog, folderPath, std::move(onDone));
+    }
+}
+
 void DialogRibbonOverlay::attachToDialog(HWND dialogHwnd, const std::string& processName) {
-    attachToDialog(dialogHwnd, processName, DialogArchitecture::Unknown, DialogMode::Unknown, "");
+    attachToDialog(dialogHwnd, processName, DialogArchitecture::Unknown, DialogMode::Unknown, "",
+                   NonStandardDialogKind::None, {});
 }
 
 void DialogRibbonOverlay::attachToDialog(HWND dialogHwnd,
                                          const std::string& processName,
                                          DialogArchitecture architecture,
                                          DialogMode mode,
-                                         const std::string& initialFolder) {
+                                         const std::string& initialFolder,
+                                         NonStandardDialogKind nonStandardKind,
+                                         const std::wstring& expectedClassName) {
     if (!dialogHwnd || !IsWindow(dialogHwnd)) return;
     if (!PathMemoryManager::instance().isRibbonEnabled()) return;
 
-    wchar_t className[64]{};
-    if (GetClassNameW(dialogHwnd, className, static_cast<int>(std::size(className))) <= 0 ||
-        wcscmp(className, L"#32770") != 0) {
+    wchar_t className[128]{};
+    const int clsLen = GetClassNameW(dialogHwnd, className, static_cast<int>(std::size(className)));
+    if (clsLen <= 0) return;
+    const std::wstring actualClass(className, static_cast<size_t>(clsLen));
+    if (!validateOverlayTargetWindowClass(nonStandardKind, actualClass, expectedClassName)) {
         return;
     }
 
@@ -610,49 +641,54 @@ void DialogRibbonOverlay::attachToDialog(HWND dialogHwnd,
     if (processId == 0) return;
 
     auto& disp = tools3000::core::MainThreadDispatcher::instance();
-    if (architecture == DialogArchitecture::Unknown && disp.isInitialized() && disp.isOwnerThread()) {
-        // 严禁在主 UI 线程直接做跨进程 inspectDialog
-        DialogNavigator::instance().postAsyncTask([this, dialogHwnd, processId, processName, initialFolder]() {
-            if (!IsWindow(dialogHwnd)) return;
+    if (nonStandardKind == NonStandardDialogKind::None) {
+        if (architecture == DialogArchitecture::Unknown && disp.isInitialized() && disp.isOwnerThread()) {
+            // 严禁在主 UI 线程直接做跨进程 inspectDialog
+            DialogNavigator::instance().postAsyncTask([this, dialogHwnd, processId, processName, initialFolder, actualClass]() {
+                if (!IsWindow(dialogHwnd)) return;
+                const DialogControlSnapshot snap = DialogNavigator::inspectDialog(dialogHwnd, true);
+                if (snap.isProgressOrTransfer || snap.isPropertySheet ||
+                    snap.architecture == DialogArchitecture::Unknown) {
+                    return;
+                }
+                std::string folder = initialFolder;
+                if (folder.empty()) {
+                    HWND tb = snap.addressToolbarHwnd;
+                    folder = DialogNavigator::getCurrentDialogFolderFast(dialogHwnd, tb);
+                    if (folder.empty()) {
+                        folder = DialogNavigator::getCurrentDialogFolder(dialogHwnd);
+                    }
+                }
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [this, dialogHwnd, processId, processName, arch = snap.architecture, m = snap.mode, folder, actualClass]() {
+                        attachValidatedOnUiThread(dialogHwnd, processId, processName, arch, m, folder,
+                                                  NonStandardDialogKind::None, actualClass);
+                    });
+            });
+            return;
+        }
+
+        if (architecture == DialogArchitecture::Unknown) {
             const DialogControlSnapshot snap = DialogNavigator::inspectDialog(dialogHwnd, true);
             if (snap.isProgressOrTransfer || snap.isPropertySheet ||
                 snap.architecture == DialogArchitecture::Unknown) {
                 return;
             }
-            std::string folder = initialFolder;
-            if (folder.empty()) {
-                HWND tb = snap.addressToolbarHwnd;
-                folder = DialogNavigator::getCurrentDialogFolderFast(dialogHwnd, tb);
-                if (folder.empty()) {
-                    folder = DialogNavigator::getCurrentDialogFolder(dialogHwnd);
-                }
-            }
-            tools3000::core::MainThreadDispatcher::instance().post(
-                [this, dialogHwnd, processId, processName, arch = snap.architecture, m = snap.mode, folder]() {
-                    attachValidatedOnUiThread(dialogHwnd, processId, processName, arch, m, folder);
-                });
-        });
-        return;
-    }
-
-    if (architecture == DialogArchitecture::Unknown) {
-        const DialogControlSnapshot snap = DialogNavigator::inspectDialog(dialogHwnd, true);
-        if (snap.isProgressOrTransfer || snap.isPropertySheet ||
-            snap.architecture == DialogArchitecture::Unknown) {
-            return;
+            architecture = snap.architecture;
+            mode = snap.mode;
         }
-        architecture = snap.architecture;
-        mode = snap.mode;
     }
 
     if (disp.isInitialized() && !disp.isOwnerThread()) {
-        disp.post([this, dialogHwnd, processId, processName, architecture, mode, initialFolder]() {
-            attachValidatedOnUiThread(dialogHwnd, processId, processName, architecture, mode, initialFolder);
+        disp.post([this, dialogHwnd, processId, processName, architecture, mode, initialFolder, nonStandardKind, actualClass]() {
+            attachValidatedOnUiThread(dialogHwnd, processId, processName, architecture, mode,
+                                      initialFolder, nonStandardKind, actualClass);
         });
         return;
     }
 
-    attachValidatedOnUiThread(dialogHwnd, processId, processName, architecture, mode, initialFolder);
+    attachValidatedOnUiThread(dialogHwnd, processId, processName, architecture, mode,
+                              initialFolder, nonStandardKind, actualClass);
 }
 
 void DialogRibbonOverlay::updatePosition() {
@@ -703,17 +739,28 @@ void DialogRibbonOverlay::toggleInlineSearchForDialog(
     const std::string& processName,
     DialogArchitecture architecture,
     DialogMode mode,
-    const std::string& cachedFolder) {
+    const std::string& cachedFolder,
+    NonStandardDialogKind nonStandardKind,
+    const std::wstring& expectedClassName) {
     if (!dialogHwnd || !IsWindow(dialogHwnd)) return;
+    std::wstring resolvedClass = expectedClassName;
+    if (resolvedClass.empty()) {
+        wchar_t clsBuf[128]{};
+        const int len = GetClassNameW(dialogHwnd, clsBuf, static_cast<int>(std::size(clsBuf)));
+        if (len > 0) resolvedClass.assign(clsBuf, static_cast<size_t>(len));
+    }
     {
         std::lock_guard lock(m_mutex);
-        if (m_targetDialog != dialogHwnd || m_targetIsExplorer) {
+        if (m_targetDialog != dialogHwnd || m_targetIsExplorer ||
+            m_targetNonStandardKind != nonStandardKind) {
             m_targetDialog = dialogHwnd;
             m_targetIsExplorer = false;
             GetWindowThreadProcessId(dialogHwnd, &m_targetProcessId);
             m_targetProcess = processName;
             m_targetArchitecture = architecture;
             m_targetDialogMode = mode;
+            m_targetNonStandardKind = nonStandardKind;
+            m_targetWindowClass = std::move(resolvedClass);
             m_cachedFolderOwner = dialogHwnd;
             m_cachedDialogFolder = cachedFolder;
             const float winScale = tools3000::core::dpi::scaleForWindow(dialogHwnd); // dpi-ssot: host-dialog-dpi
@@ -743,6 +790,8 @@ void DialogRibbonOverlay::openInlineSearchForDialogWithInitialText(
         m_targetProcess = processName;
         m_targetArchitecture = architecture;
         m_targetDialogMode = mode;
+        m_targetNonStandardKind = NonStandardDialogKind::None;
+        m_targetWindowClass = L"#32770";
         m_cachedFolderOwner = dialogHwnd;
         m_cachedDialogFolder = cachedFolder;
         m_pendingSearchInitialText = initialText;
@@ -771,6 +820,8 @@ void DialogRibbonOverlay::openInlineSearchForExplorerWithInitialText(
         m_targetProcess = "explorer.exe";
         m_targetArchitecture = DialogArchitecture::ModernIFileDialog;
         m_targetDialogMode = DialogMode::OpenFile;
+        m_targetNonStandardKind = NonStandardDialogKind::None;
+        m_targetWindowClass.clear();
         m_cachedFolderOwner = explorerHwnd;
         m_cachedDialogFolder = currentFolder;
         m_pendingSearchInitialText = initialText;
@@ -848,6 +899,8 @@ void DialogRibbonOverlay::resetStateLocked() {
     m_targetProcessId = 0;
     m_targetArchitecture = DialogArchitecture::Unknown;
     m_targetDialogMode = DialogMode::Unknown;
+    m_targetNonStandardKind = NonStandardDialogKind::None;
+    m_targetWindowClass.clear();
     m_targetProcess.clear();
     m_cachedFolderOwner = nullptr;
     m_cachedDialogFolder.clear();
@@ -877,6 +930,8 @@ bool DialogRibbonOverlay::doUpdatePosition() {
     HWND dismissedDialog = nullptr;
     DWORD targetProcessId = 0;
     std::string targetProcess;
+    NonStandardDialogKind targetNonStandardKind = NonStandardDialogKind::None;
+    std::wstring targetWindowClass;
     bool menuOpen = false;
     bool targetIsExplorer = false;
     bool needFullRebuild = false;
@@ -892,6 +947,8 @@ bool DialogRibbonOverlay::doUpdatePosition() {
         dismissedDialog = m_dismissedDialog;
         targetProcessId = m_targetProcessId;
         targetProcess = m_targetProcess;
+        targetNonStandardKind = m_targetNonStandardKind;
+        targetWindowClass = m_targetWindowClass;
         menuOpen = m_menuOpen;
         needFullRebuild = m_buttons.empty() || m_renderedWidth <= 0;
         oldDpiScale = m_dpiScale;
@@ -918,12 +975,15 @@ bool DialogRibbonOverlay::doUpdatePosition() {
             return false;
         }
 
-        wchar_t className[64]{};
+        wchar_t className[128]{};
         DWORD currentProcessId = 0;
         GetWindowThreadProcessId(targetDialog, &currentProcessId);
+        const int clsLen = GetClassNameW(targetDialog, className, static_cast<int>(std::size(className)));
+        const std::wstring_view actualClass = (clsLen > 0)
+            ? std::wstring_view(className, static_cast<size_t>(clsLen))
+            : std::wstring_view{};
         if (currentProcessId != targetProcessId ||
-            GetClassNameW(targetDialog, className, static_cast<int>(std::size(className))) <= 0 ||
-            wcscmp(className, L"#32770") != 0) {
+            !validateOverlayTargetWindowClass(targetNonStandardKind, actualClass, targetWindowClass)) {
             doHide();
             return false;
         }
@@ -1871,6 +1931,7 @@ void DialogRibbonOverlay::onLButtonDown(int x, int y) {
     bool hit = false;
     HWND hwnd = nullptr;
     HWND targetDialog = nullptr;
+    NonStandardDialogKind targetNonStdKind = NonStandardDialogKind::None;
     int width = 0;
     int height = 0;
     float dpiScale = 1.0f;
@@ -1879,6 +1940,7 @@ void DialogRibbonOverlay::onLButtonDown(int x, int y) {
         std::lock_guard lock(m_mutex);
         hwnd = m_hwnd;
         targetDialog = m_targetDialog;
+        targetNonStdKind = m_targetNonStandardKind;
         width = m_width;
         height = m_height;
         dpiScale = m_dpiScale;
@@ -1929,16 +1991,7 @@ void DialogRibbonOverlay::onLButtonDown(int x, int y) {
 
     if (clickedBtn.type == RibbonButtonRect::Type::ExplorerSync) {
         if (!clickedBtn.extraData.empty() && targetDialog && IsWindow(targetDialog)) {
-            const std::string navPath = clickedBtn.extraData;
-            DialogNavigator::instance().navigateToFolderAsync(
-                targetDialog,
-                navPath,
-                [this, targetDialog, navPath](bool ok) {
-                    if (ok) {
-                        setCachedDialogFolder(targetDialog, navPath);
-                    }
-                    updatePosition();
-                });
+            dispatchFolderNavigationAsync(targetDialog, targetNonStdKind, clickedBtn.extraData);
         }
     } else if (clickedBtn.type == RibbonButtonRect::Type::Recent) {
         showRecentMenu(screenPt.x, screenPt.y, rightAlign);
@@ -1951,12 +2004,14 @@ void DialogRibbonOverlay::showRecentMenu(int screenX, int screenY, bool rightAli
     HWND localHwnd = nullptr;
     HWND localTargetDialog = nullptr;
     DWORD localTargetPid = 0;
+    NonStandardDialogKind localTargetNonStdKind = NonStandardDialogKind::None;
     std::string localTargetProcess;
     {
         std::lock_guard lock(m_mutex);
         localHwnd = m_hwnd;
         localTargetDialog = m_targetDialog;
         localTargetPid = m_targetProcessId;
+        localTargetNonStdKind = m_targetNonStandardKind;
         localTargetProcess = m_targetProcess;
         m_menuOpen = true;
     }
@@ -2023,15 +2078,7 @@ void DialogRibbonOverlay::showRecentMenu(int screenX, int screenY, bool rightAli
             GetWindowThreadProcessId(localTargetDialog, &currentPid);
         }
         if (localTargetDialog && currentPid != 0 && currentPid == localTargetPid) {
-            DialogNavigator::instance().navigateToFolderAsync(
-                localTargetDialog,
-                chosenPath,
-                [this, localTargetDialog, chosenPath](bool ok) {
-                    if (ok) {
-                        setCachedDialogFolder(localTargetDialog, chosenPath);
-                    }
-                    updatePosition();
-                });
+            dispatchFolderNavigationAsync(localTargetDialog, localTargetNonStdKind, chosenPath);
         }
     } else {
         updatePosition();
@@ -2057,6 +2104,7 @@ void DialogRibbonOverlay::showFavoritesMenu(int screenX, int screenY, bool right
     HWND localHwnd = nullptr;
     HWND localTargetDialog = nullptr;
     DWORD localTargetPid = 0;
+    NonStandardDialogKind localTargetNonStdKind = NonStandardDialogKind::None;
     std::string localTargetProcess;
     std::string localCurFolder;
     {
@@ -2064,6 +2112,7 @@ void DialogRibbonOverlay::showFavoritesMenu(int screenX, int screenY, bool right
         localHwnd = m_hwnd;
         localTargetDialog = m_targetDialog;
         localTargetPid = m_targetProcessId;
+        localTargetNonStdKind = m_targetNonStandardKind;
         localTargetProcess = m_targetProcess;
         localCurFolder = m_cachedDialogFolder;
         m_menuOpen = true;
@@ -2134,19 +2183,21 @@ void DialogRibbonOverlay::showFavoritesMenu(int screenX, int screenY, bool right
         SetForegroundWindow(localTargetDialog);
     }
 
-    auto resolveFolderAndRun = [this, localTargetDialog, localTargetPid, localCurFolder](
+    auto resolveFolderAndRun = [this, localTargetDialog, localTargetPid, localTargetNonStdKind, localCurFolder](
                                    std::function<void(const std::string&)> action) {
         if (!localCurFolder.empty()) {
             action(localCurFolder);
             return;
         }
         DialogNavigator::instance().postAsyncTask(
-            [this, localTargetDialog, localTargetPid, cb = std::move(action)]() {
+            [this, localTargetDialog, localTargetPid, localTargetNonStdKind, cb = std::move(action)]() {
                 DWORD pid = 0;
                 if (!localTargetDialog || !IsWindow(localTargetDialog)) return;
                 GetWindowThreadProcessId(localTargetDialog, &pid);
                 if (pid == 0 || pid != localTargetPid) return;
-                const std::string resolved = DialogNavigator::getCurrentDialogFolder(localTargetDialog);
+                const std::string resolved = (localTargetNonStdKind != NonStandardDialogKind::None)
+                    ? DialogNavigator::getNonStandardDialogFolder(localTargetDialog, localTargetNonStdKind)
+                    : DialogNavigator::getCurrentDialogFolder(localTargetDialog);
                 if (!resolved.empty()) {
                     setCachedDialogFolder(localTargetDialog, resolved);
                     cb(resolved);
@@ -2171,15 +2222,7 @@ void DialogRibbonOverlay::showFavoritesMenu(int screenX, int screenY, bool right
             GetWindowThreadProcessId(localTargetDialog, &currentPid);
         }
         if (localTargetDialog && currentPid != 0 && currentPid == localTargetPid) {
-            DialogNavigator::instance().navigateToFolderAsync(
-                localTargetDialog,
-                chosenPath,
-                [this, localTargetDialog, chosenPath](bool ok) {
-                    if (ok) {
-                        setCachedDialogFolder(localTargetDialog, chosenPath);
-                    }
-                    updatePosition();
-                });
+            dispatchFolderNavigationAsync(localTargetDialog, localTargetNonStdKind, chosenPath);
         }
     } else {
         updatePosition();
@@ -2764,12 +2807,14 @@ void DialogRibbonOverlay::executeSelectedSearchResult(bool ctrlPressed, bool shi
     HWND targetDialog = nullptr;
     DWORD targetPid = 0;
     DialogMode targetMode = DialogMode::Unknown;
+    NonStandardDialogKind targetNonStdKind = NonStandardDialogKind::None;
     bool targetIsExplorer = false;
     {
         std::lock_guard lock(m_mutex);
         targetDialog = m_targetDialog;
         targetPid = m_targetProcessId;
         targetMode = m_targetDialogMode;
+        targetNonStdKind = m_targetNonStandardKind;
         targetIsExplorer = m_targetIsExplorer;
     }
 
@@ -2790,19 +2835,22 @@ void DialogRibbonOverlay::executeSelectedSearchResult(bool ctrlPressed, bool shi
     }
 
     const std::string dirToCache = chosen.isDirectory ? chosen.path : chosen.parentDir;
-    DialogNavigator::instance().navigateToSearchResultAsync(
-        targetDialog,
-        chosen.path,
-        chosen.isDirectory,
-        targetMode,
-        ctrlPressed,
-        shiftPressed,
-        [this, targetDialog, dirToCache](bool ok) {
-            if (ok && !dirToCache.empty()) {
-                setCachedDialogFolder(targetDialog, dirToCache);
-            }
-            updatePosition();
-        });
+    auto onNavDone = [this, targetDialog, dirToCache](bool ok) {
+        if (ok && !dirToCache.empty()) {
+            setCachedDialogFolder(targetDialog, dirToCache);
+            DialogEngine::instance().notifyDialogNavigatedFolder(targetDialog, dirToCache);
+        }
+        updatePosition();
+    };
+    if (targetNonStdKind != NonStandardDialogKind::None) {
+        DialogNavigator::instance().navigateNonStandardSearchResultAsync(
+            targetDialog, targetNonStdKind, chosen.path, chosen.isDirectory,
+            targetMode, ctrlPressed, shiftPressed, std::move(onNavDone));
+    } else {
+        DialogNavigator::instance().navigateToSearchResultAsync(
+            targetDialog, chosen.path, chosen.isDirectory,
+            targetMode, ctrlPressed, shiftPressed, std::move(onNavDone));
+    }
 }
 
 void DialogRibbonOverlay::onSearchPopupMouseMove(int x, int y) {

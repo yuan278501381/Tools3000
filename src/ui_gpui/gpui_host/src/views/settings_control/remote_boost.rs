@@ -771,7 +771,7 @@ impl SettingsAppView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::RemoteProc)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::RemoteProc), BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 std_button("rem-add-proc", i18n::tr_zh_str("添加远控进程"), BTN_H_STANDARD)
@@ -961,7 +961,7 @@ impl SettingsAppView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(&cls_inp).cleanable(true)),
+                                    .child(t3k_input(&cls_inp, BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 std_button("rem-add-cls", i18n::tr_zh_str("添加窗口类名"), BTN_H_STANDARD)

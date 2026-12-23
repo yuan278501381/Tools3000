@@ -54,6 +54,7 @@ extern "C" {
 #include "capture/PinZoomStage.h"
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureHistoryRecallHelper.h"
+#include "core/commands/BuiltinCommandBus.h"
 #include "capture/StudioExportWorker.h"
 #include "capture/RecordEncodeWorker.h"
 #include "capture/StudioPreviewWindow.h"

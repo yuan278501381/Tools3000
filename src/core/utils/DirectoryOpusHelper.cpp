@@ -778,9 +778,18 @@ std::filesystem::path preferSafeShortTempDir(const std::filesystem::path& rawDir
     return rawDir;
 }
 
+enum class DopusRtInfoCommand : uint8_t {
+    Paths = 0,
+    ListSel = 1,
+};
+
 std::atomic<uint64_t> g_dopusTempSeq{0};
 
-std::string runDopusRtExportXml(HWND dopusRootHwnd, uint32_t timeoutMs, HANDLE stopEvent) noexcept {
+std::string runDopusRtExportXml(
+    HWND dopusRootHwnd,
+    uint32_t timeoutMs,
+    HANDLE stopEvent,
+    DopusRtInfoCommand infoCommand = DopusRtInfoCommand::Paths) noexcept {
     try {
         const auto startClock = std::chrono::steady_clock::now();
         const DopusRtLocation rtLoc = locateDopusRtBesideWindow(dopusRootHwnd);
@@ -851,12 +860,16 @@ std::string runDopusRtExportXml(HWND dopusRootHwnd, uint32_t timeoutMs, HANDLE s
 
         ScopedTempXmlFile tempXml{};
         const uint64_t seq = g_dopusTempSeq.fetch_add(1, std::memory_order_relaxed) + 1;
+        const wchar_t* filePrefix = (infoCommand == DopusRtInfoCommand::ListSel)
+            ? L"t3k_dopus_sel_"
+            : L"t3k_dopus_";
         tempXml.path = tempBaseDir /
-                       (L"t3k_dopus_" + std::to_wstring(GetCurrentProcessId()) +
+                       (std::wstring(filePrefix) + std::to_wstring(GetCurrentProcessId()) +
                         L"_" + std::to_wstring(seq) + L".xml");
 
-        const std::wstring cmdLineTemplate =
-            buildDopusRtInfoPathsCommandLine(rtLoc.path.wstring(), tempXml.path.wstring());
+        const std::wstring cmdLineTemplate = (infoCommand == DopusRtInfoCommand::ListSel)
+            ? (L"\"" + rtLoc.path.wstring() + L"\" " + buildDirectoryOpusListSelArgs(tempXml.path.wstring()))
+            : buildDopusRtInfoPathsCommandLine(rtLoc.path.wstring(), tempXml.path.wstring());
 
         STARTUPINFOW si{};
         si.cb = sizeof(si);
@@ -1154,6 +1167,8 @@ public:
         }
     }
 
+    HANDLE stopEventHandle() const noexcept { return m_stopEvent; }
+
     void shutdown() noexcept {
         std::thread toJoin;
         {
@@ -1368,6 +1383,29 @@ std::wstring buildDopusRtInfoPathsCommandLine(
     return cmd;
 }
 
+std::wstring buildDirectoryOpusListSelArgs(const std::wstring& tempXmlPath) {
+    std::wstring args;
+    args.reserve(tempXmlPath.size() + 20);
+    args.append(L"/info ");
+
+    bool needsQuotes = false;
+    for (wchar_t ch : tempXmlPath) {
+        if (std::iswspace(ch) || ch == L',' || ch == L';') {
+            needsQuotes = true;
+            break;
+        }
+    }
+    if (needsQuotes) {
+        args.push_back(L'"');
+        args.append(tempXmlPath);
+        args.append(L"\",listsel");
+    } else {
+        args.append(tempXmlPath);
+        args.append(L",listsel");
+    }
+    return args;
+}
+
 DirectoryOpusSnapshot parseDirectoryOpusPathsXml(std::string_view rawBytes, HWND targetListerHwnd) {
     DirectoryOpusSnapshot snap{};
     const std::wstring xml = decodeXmlBytesToWide(rawBytes);
@@ -1567,6 +1605,345 @@ DirectoryOpusSnapshot parseDirectoryOpusPathsXml(std::string_view rawBytes, HWND
     return snap;
 }
 
+std::vector<std::wstring> parseDirectoryOpusListSelXml(std::string_view rawBytes, HWND targetListerHwnd) {
+    std::vector<std::wstring> results;
+    const std::wstring xml = decodeXmlBytesToWide(rawBytes);
+    if (xml.empty()) return results;
+
+    auto isExplicitlyFalsy = [](std::wstring_view val) noexcept -> bool {
+        const std::wstring trimmed = trimW(val);
+        return trimmed == L"0" ||
+               equalsAsciiIgnoreCase(trimmed, L"false") ||
+               equalsAsciiIgnoreCase(trimmed, L"no");
+    };
+
+    auto extractDirAttr = [](std::wstring_view attrs) -> std::wstring {
+        for (const wchar_t* attrName : {L"path", L"real_path", L"display_path", L"dir", L"folder"}) {
+            const std::wstring val = extractXmlAttribute(attrs, attrName);
+            if (!val.empty() && !isVirtualOpusUriW(val)) {
+                std::wstring norm = normalizeRealFilesystemPathW(val);
+                if (!norm.empty()) return norm;
+            }
+        }
+        return {};
+    };
+
+    auto joinDirAndName = [](const std::wstring& dir, std::wstring_view rawName) -> std::wstring {
+        if (dir.empty()) return {};
+        std::wstring clean = trimW(stripBidiCharsW(rawName));
+        if (clean.size() >= 2 && clean.front() == L'"' && clean.back() == L'"') {
+            clean = trimW(std::wstring_view(clean).substr(1, clean.size() - 2));
+        }
+        if (clean.empty() || clean == L"." || clean == L".." || isVirtualOpusUriW(clean)) {
+            return {};
+        }
+        if (clean.find(L'\\') != std::wstring::npos || clean.find(L'/') != std::wstring::npos ||
+            clean.find(L':') != std::wstring::npos || clean.find(L'*') != std::wstring::npos ||
+            clean.find(L'?') != std::wstring::npos || clean.find(L'<') != std::wstring::npos ||
+            clean.find(L'>') != std::wstring::npos || clean.find(L'|') != std::wstring::npos) {
+            return {};
+        }
+        std::wstring joined = dir;
+        if (joined.back() != L'\\' && joined.back() != L'/') {
+            joined.push_back(L'\\');
+        }
+        joined.append(clean);
+        return normalizeRealFilesystemPathW(joined);
+    };
+
+    struct SelectedEntry {
+        std::wstring pathW;
+        int priority = 0;
+        size_t order = 0;
+        bool matchedTarget = false;
+    };
+    std::vector<SelectedEntry> entries;
+    const uint64_t targetVal = reinterpret_cast<uint64_t>(targetListerHwnd);
+    bool sawTargetListerTag = false;
+
+    // 作用域上下文：兼容 <results><items lister="..." path="..."><item .../></items></results>
+    // 与嵌套 <lister handle="..." active="1"><tab active="1" path="..."><item>/<selected>...</tab></lister>
+    std::wstring currentListerHandle;
+    bool currentListerActive = false;
+
+    std::wstring currentItemsLister;
+    std::wstring currentItemsDir;
+    bool currentItemsActive = false;
+    bool currentItemsSource = false;
+
+    std::wstring currentTabLister;
+    std::wstring currentTabDir;
+    bool currentTabActive = false;
+    bool currentTabSource = false;
+
+    size_t pos = 0;
+    size_t seq = 0;
+    while (pos < xml.size()) {
+        const size_t lt = xml.find(L'<', pos);
+        if (lt == std::wstring::npos || lt + 1 >= xml.size()) break;
+
+        if (lt + 3 < xml.size() && xml[lt + 1] == L'!' && xml[lt + 2] == L'-' && xml[lt + 3] == L'-') {
+            const size_t commentEnd = xml.find(L"-->", lt + 4);
+            if (commentEnd == std::wstring::npos) break;
+            pos = commentEnd + 3;
+            continue;
+        }
+        if (xml[lt + 1] == L'?' || xml[lt + 1] == L'!') {
+            const size_t gt = xml.find(L'>', lt + 2);
+            if (gt == std::wstring::npos) break;
+            pos = gt + 1;
+            continue;
+        }
+
+        const bool isClosingTag = (xml[lt + 1] == L'/');
+        const size_t nameStart = lt + (isClosingTag ? 2u : 1u);
+        size_t nameEnd = nameStart;
+        while (nameEnd < xml.size() && !std::iswspace(xml[nameEnd]) &&
+               xml[nameEnd] != L'>' && xml[nameEnd] != L'/') {
+            ++nameEnd;
+        }
+        const std::wstring_view tagName(xml.data() + nameStart, nameEnd - nameStart);
+        const size_t tagEnd = findTagEndRespectingQuotes(xml, nameEnd);
+        if (tagEnd == std::wstring_view::npos) break;
+
+        if (isClosingTag) {
+            if (equalsAsciiIgnoreCase(tagName, L"lister")) {
+                currentListerHandle.clear();
+                currentListerActive = false;
+            } else if (equalsAsciiIgnoreCase(tagName, L"items")) {
+                currentItemsLister.clear();
+                currentItemsDir.clear();
+                currentItemsActive = false;
+                currentItemsSource = false;
+            } else if (equalsAsciiIgnoreCase(tagName, L"tab")) {
+                currentTabLister.clear();
+                currentTabDir.clear();
+                currentTabActive = false;
+                currentTabSource = false;
+            }
+            pos = tagEnd + 1;
+            continue;
+        }
+
+        const bool isSelfClosing = (tagEnd > nameEnd && xml[tagEnd - 1] == L'/');
+        const size_t attrsEnd = isSelfClosing ? (tagEnd - 1) : tagEnd;
+        const std::wstring_view attrs(xml.data() + nameEnd, attrsEnd - nameEnd);
+
+        auto pickListerAttr = [&](std::wstring_view a) -> std::wstring {
+            for (const wchar_t* k : {L"lister", L"lister_hwnd", L"hwnd", L"handle", L"id"}) {
+                std::wstring v = extractXmlAttribute(a, k);
+                if (!v.empty()) return v;
+            }
+            return {};
+        };
+
+        if (equalsAsciiIgnoreCase(tagName, L"lister")) {
+            const std::wstring lh = pickListerAttr(attrs);
+            if (matchesTargetHwndAttribute(lh, targetVal)) {
+                sawTargetListerTag = true;
+            }
+            if (!isSelfClosing) {
+                currentListerHandle = lh;
+                currentListerActive = isAttrTruthy(extractXmlAttribute(attrs, L"active")) ||
+                                      isAttrTruthy(extractXmlAttribute(attrs, L"active_lister")) ||
+                                      isAttrTruthy(extractXmlAttribute(attrs, L"lister_active"));
+            }
+            pos = tagEnd + 1;
+            continue;
+        }
+
+        if (equalsAsciiIgnoreCase(tagName, L"items")) {
+            std::wstring lh = extractXmlAttribute(attrs, L"lister");
+            if (lh.empty()) lh = extractXmlAttribute(attrs, L"lister_hwnd");
+            if (lh.empty()) lh = extractXmlAttribute(attrs, L"hwnd");
+            if (matchesTargetHwndAttribute(lh, targetVal)) {
+                sawTargetListerTag = true;
+            }
+            if (!isSelfClosing) {
+                currentItemsLister = lh;
+                currentItemsDir = extractDirAttr(attrs);
+                currentItemsActive = isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"active_tab")) ||
+                                     isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"tab_active")) ||
+                                     isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"active"));
+                const std::wstring st = trimW(extractXmlAttribute(attrs, L"tab_state"));
+                const std::wstring tp = trimW(extractXmlAttribute(attrs, L"type"));
+                currentItemsSource = st == L"1" ||
+                                     equalsAsciiIgnoreCase(st, L"source") ||
+                                     equalsAsciiIgnoreCase(tp, L"source");
+            }
+            pos = tagEnd + 1;
+            continue;
+        }
+
+        if (equalsAsciiIgnoreCase(tagName, L"tab")) {
+            std::wstring lh = extractXmlAttribute(attrs, L"lister");
+            if (lh.empty()) lh = extractXmlAttribute(attrs, L"lister_hwnd");
+            if (lh.empty()) lh = extractXmlAttribute(attrs, L"hwnd");
+            if (matchesTargetHwndAttribute(lh, targetVal)) {
+                sawTargetListerTag = true;
+            }
+            if (!isSelfClosing) {
+                currentTabLister = lh;
+                currentTabDir = extractDirAttr(attrs);
+                currentTabActive = isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"active_tab")) ||
+                                   isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"tab_active")) ||
+                                   isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"active"));
+                const std::wstring st = trimW(extractXmlAttribute(attrs, L"tab_state"));
+                const std::wstring tp = trimW(extractXmlAttribute(attrs, L"type"));
+                currentTabSource = st == L"1" ||
+                                   equalsAsciiIgnoreCase(st, L"source") ||
+                                   equalsAsciiIgnoreCase(tp, L"source");
+            }
+            pos = tagEnd + 1;
+            continue;
+        }
+
+        const bool isItemTag = equalsAsciiIgnoreCase(tagName, L"item");
+        const bool isSelectedTag = equalsAsciiIgnoreCase(tagName, L"selected");
+        if (!isItemTag && !isSelectedTag) {
+            pos = tagEnd + 1;
+            continue;
+        }
+
+        std::wstring_view body;
+        if (isSelfClosing) {
+            pos = tagEnd + 1;
+        } else {
+            const std::wstring closeTag = isItemTag ? L"</item>" : L"</selected>";
+            const size_t closePos = findAsciiIgnoreCase(xml, closeTag, tagEnd + 1);
+            if (closePos == std::wstring::npos) break;
+            body = std::wstring_view(xml.data() + tagEnd + 1, closePos - (tagEnd + 1));
+            // 兼容 <selected><item>...</item></selected> 容器形式与 <selected>C:\a.txt</selected> 叶子形式
+            if (isSelectedTag && findAsciiIgnoreCase(body, L"<item", 0) != std::wstring_view::npos) {
+                pos = tagEnd + 1;
+                continue;
+            }
+            pos = closePos + closeTag.size();
+        }
+
+        // 若条目显式标记 sel="0" / selected="false"，跳过未选中项
+        const std::wstring selAttr = extractXmlAttribute(attrs, L"sel");
+        const std::wstring selectedAttr = extractXmlAttribute(attrs, L"selected");
+        if ((!selAttr.empty() && isExplicitlyFalsy(selAttr)) ||
+            (!selectedAttr.empty() && isExplicitlyFalsy(selectedAttr))) {
+            continue;
+        }
+
+        std::wstring listerAttr = extractXmlAttribute(attrs, L"lister");
+        if (listerAttr.empty()) listerAttr = extractXmlAttribute(attrs, L"lister_hwnd");
+        if (listerAttr.empty()) listerAttr = extractXmlAttribute(attrs, L"hwnd");
+        if (listerAttr.empty()) listerAttr = currentTabLister;
+        if (listerAttr.empty()) listerAttr = currentItemsLister;
+        if (listerAttr.empty()) listerAttr = currentListerHandle;
+
+        const bool matchedTarget = matchesTargetHwndAttribute(listerAttr, targetVal);
+        if (matchedTarget) {
+            sawTargetListerTag = true;
+        }
+
+        std::wstring parentDir;
+        for (const wchar_t* dirAttr : {L"dir", L"folder"}) {
+            const std::wstring v = extractXmlAttribute(attrs, dirAttr);
+            if (!v.empty() && !isVirtualOpusUriW(v)) {
+                parentDir = normalizeRealFilesystemPathW(v);
+                if (!parentDir.empty()) break;
+            }
+        }
+        if (parentDir.empty()) parentDir = currentTabDir;
+        if (parentDir.empty()) parentDir = currentItemsDir;
+
+        std::wstring normalized;
+        bool explicitVirtual = false;
+
+        // 1. 优先尝试标签体文本（<item>C:\Path\a.txt</item> 或 <selected>C:\Path\a.txt</selected>）
+        const std::wstring unescapedBody = unescapeXmlEntities(body);
+        if (!unescapedBody.empty()) {
+            if (isVirtualOpusUriW(unescapedBody)) {
+                explicitVirtual = true;
+            } else {
+                normalized = normalizeRealFilesystemPathW(unescapedBody);
+            }
+        }
+
+        // 2. 次选 path / fullpath / real_path / file 属性（DOpus 官方 listsel 标准字段）
+        if (normalized.empty() && !explicitVirtual) {
+            for (const wchar_t* attrName : {L"path", L"fullpath", L"real_path", L"file"}) {
+                const std::wstring val = extractXmlAttribute(attrs, attrName);
+                if (val.empty()) continue;
+                if (isVirtualOpusUriW(val)) {
+                    explicitVirtual = true;
+                    break;
+                }
+                normalized = normalizeRealFilesystemPathW(val);
+                if (!normalized.empty()) break;
+            }
+        }
+
+        // 3. 回退 name 属性或相对文件名体文本 + 当前容器目录拼接
+        if (normalized.empty() && !explicitVirtual) {
+            const std::wstring nameAttr = extractXmlAttribute(attrs, L"name");
+            if (!nameAttr.empty() && !isVirtualOpusUriW(nameAttr)) {
+                normalized = normalizeRealFilesystemPathW(nameAttr);
+                if (normalized.empty()) {
+                    normalized = joinDirAndName(parentDir, nameAttr);
+                }
+            }
+            if (normalized.empty() && !unescapedBody.empty()) {
+                normalized = joinDirAndName(parentDir, unescapedBody);
+            }
+        }
+
+        if (normalized.empty()) continue;
+
+        const bool activeLister = currentListerActive ||
+                                  isAttrTruthy(extractXmlAttribute(attrs, L"active_lister")) ||
+                                  isAttrTruthy(extractXmlAttribute(attrs, L"lister_active"));
+        const bool activeTab = currentTabActive || currentItemsActive ||
+                               isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"active_tab")) ||
+                               isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"tab_active")) ||
+                               isActiveTabAttrTruthy(extractXmlAttribute(attrs, L"active"));
+        const std::wstring itemTabState = trimW(extractXmlAttribute(attrs, L"tab_state"));
+        const bool isSource = currentTabSource || currentItemsSource ||
+                              itemTabState == L"1" ||
+                              equalsAsciiIgnoreCase(itemTabState, L"source");
+
+        int score = 0;
+        if (matchedTarget) score += 2000;
+        if (activeLister) score += 400;
+        if (activeTab) score += 150;
+        if (isSource) score += 100;
+
+        entries.push_back(SelectedEntry{std::move(normalized), score, seq++, matchedTarget});
+    }
+
+    if (entries.empty()) return results;
+
+    // 若明确指定 targetListerHwnd 且 XML 中存在该 Lister 节点，严格隔离目标 Lister 选中项避免跨窗串台
+    if (targetVal != 0 && sawTargetListerTag) {
+        entries.erase(
+            std::remove_if(entries.begin(), entries.end(),
+                           [](const SelectedEntry& e) { return !e.matchedTarget; }),
+            entries.end());
+        if (entries.empty()) return results;
+    }
+
+    std::stable_sort(entries.begin(), entries.end(), [](const SelectedEntry& a, const SelectedEntry& b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return a.order < b.order;
+    });
+
+    std::unordered_set<std::wstring> seen;
+    seen.reserve(entries.size());
+    results.reserve(entries.size());
+    for (auto& e : entries) {
+        const std::wstring key = toLowerW(e.pathW);
+        if (seen.insert(key).second) {
+            results.push_back(std::move(e.pathW));
+        }
+    }
+    return results;
+}
+
 DirectoryOpusSnapshot tryGetCachedDirectoryOpusPaths(HWND dopusListerHwnd, uint64_t maxAgeMs) noexcept {
     HWND root = resolveRootWindowFast(dopusListerHwnd);
     if (!root) return {};
@@ -1577,6 +1954,24 @@ DirectoryOpusSnapshot queryDirectoryOpusPaths(HWND dopusListerHwnd, uint32_t tim
     HWND root = resolveRootWindowFast(dopusListerHwnd);
     if (!root) return {};
     return DopusQueryCoordinator::instance().query(root, timeoutMs);
+}
+
+std::vector<std::wstring> queryDirectoryOpusSelectedFiles(HWND dopusListerHwnd, uint32_t timeoutMs) noexcept {
+    try {
+        HWND root = resolveRootWindowFast(dopusListerHwnd);
+        if (!root || !isDirectoryOpusWindow(root)) return {};
+        const std::string rawXml = runDopusRtExportXml(
+            root,
+            timeoutMs,
+            DopusQueryCoordinator::instance().stopEventHandle(),
+            DopusRtInfoCommand::ListSel);
+        if (rawXml.empty()) return {};
+        auto parsed = parseDirectoryOpusListSelXml(rawXml, root);
+        LOG_DEBUG("Directory Opus listsel parsed: count={}", parsed.size());
+        return parsed;
+    } catch (...) {
+        return {};
+    }
 }
 
 void prewarmDirectoryOpusPathsAsync(HWND dopusListerHwnd, uint32_t timeoutMs) noexcept {

@@ -1,5 +1,4 @@
 use super::*;
-use gpui_kit::component::input::Textarea;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -410,7 +409,7 @@ impl SearchAppView {
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .child(Textarea::new(&self.batch_input)
+                                    .child(t3k_textarea(&self.batch_input)
                                         .h(gpui_kit::relative(1.0))
                                         .readonly(batch.busy || batch.completed != 0)),
                             )
@@ -440,25 +439,27 @@ impl SearchAppView {
                             .flex_shrink_0()
                             .justify_end()
                             .child(
-                                Button::new("batch-close")
+                                t3k_button("batch-close", i18n::tr_zh("关闭"), BTN_H_STANDARD)
                                     .outline()
-                                    .label(i18n::tr_zh("关闭"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_batch(window, cx)
                                     })),
                             )
                             .when(ready, |row| {
                                 row.child(
-                                    Button::new("batch-apply")
-                                        .primary()
-                                        .label(format!(
+                                    t3k_button(
+                                        "batch-apply",
+                                        format!(
                                             "{}  ({})",
                                             i18n::tr_zh_str("重命名"),
                                             draft.changes
-                                        ))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.submit_batch(cx)),
                                         ),
+                                        BTN_H_STANDARD,
+                                    )
+                                    .primary()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.submit_batch(cx)),
+                                    ),
                                 )
                             })
                             .when(batch.busy, |row| {

@@ -27,7 +27,6 @@ pub(in self) use std::sync::{Mutex, OnceLock};
 pub(in self) use std::time::Duration;
 
 pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::input::{Input, Textarea};
 pub(in self) use gpui_kit::component::scroll::ScrollableElement;
 pub(in self) use gpui_kit::component::switch::Switch;
 pub(in self) use gpui_kit::component::tooltip::Tooltip;
@@ -72,7 +71,8 @@ pub(in self) use crate::ui_primitives::{
     format_monitor_aspect_badge, get_cached_process_icon, kbd_cap, kbd_combo, kbd_combo_compact,
     micro_tag, notice_banner, pulsing_status_pill, removable_entity_chip,
     removable_entity_chip_custom_icon, segmented_item, segmented_track, status_pill, t3k_btn_icon,
-    truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    t3k_input, t3k_textarea, truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
+    R_CHIP, R_CONTROL,
     R_OVERLAY,
 };
 
@@ -598,9 +598,9 @@ mod control_page_tests {
             active_cmds.len(),
             "active builtin command count must match non-deprecated filtered commands"
         );
-        assert_eq!(active_cmds.len(), 58);
+        assert_eq!(active_cmds.len(), 60);
 
-        // 锁定屏幕、区域截图、切换虚拟桌面及新增 #51~#59 扩展命令必须使用语义图标而非硬编码闪电 zap
+        // 锁定屏幕、区域截图、切换虚拟桌面及新增 #51~#61 扩展命令必须使用语义图标而非硬编码闪电 zap
         assert_eq!(SettingsAppView::builtin_command_icon(8), "lock");
         assert_eq!(SettingsAppView::builtin_command_icon(10), "camera");
         assert_eq!(SettingsAppView::builtin_command_icon(24), "volume-x");
@@ -613,6 +613,8 @@ mod control_page_tests {
         assert_eq!(SettingsAppView::builtin_command_icon(57), "pencil");
         assert_eq!(SettingsAppView::builtin_command_icon(58), "globe");
         assert_eq!(SettingsAppView::builtin_command_icon(59), "scan-text");
+        assert_eq!(SettingsAppView::builtin_command_icon(60), "camera");
+        assert_eq!(SettingsAppView::builtin_command_icon(61), "scan-text");
 
         let mut distinct_icons = std::collections::HashSet::new();
         for cmd in &active_cmds {

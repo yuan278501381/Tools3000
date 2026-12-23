@@ -1294,7 +1294,7 @@ impl SettingsAppView {
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh_str("原始编码：")),
                                                     )
-                                                    .child(div().flex_1().child(Input::new(&gst_code_inp).cleanable(true)))
+                                                    .child(div().flex_1().min_w_0().child(t3k_input(&gst_code_inp, BTN_H_STANDARD).cleanable(true)))
                                                     .when(!track_segs.is_empty(), |r| {
                                                         r.child(micro_tag(i18n::tr_zh_fmt_str("{{count}}/8 段", &[("count", &format!("{}", track_segs.len()))]), false, pal))
                                                     }),
@@ -1460,7 +1460,7 @@ impl SettingsAppView {
                                                         h_dir()
                                                             .gap(px(8.0))
                                                             .items_center()
-                                                            .child(div().flex_1().child(Input::new(&gst_ks_inp).cleanable(true)))
+                                                            .child(div().flex_1().min_w_0().child(t3k_input(&gst_ks_inp, BTN_H_STANDARD).cleanable(true)))
                                                             .child(
                                                                 div()
                                                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1521,7 +1521,7 @@ impl SettingsAppView {
                                                 .gap(px(8.0))
                                                 .when_some(gst_builtin_picker_el, |c, el| c.child(el))
                                                 .when(cur_bcmd_id == 39 || cur_bcmd_id == 40 || cur_bcmd_id == 55, |c| {
-                                                    c.child(div().w_full().child(Input::new(&gst_bparam_inp).cleanable(true)))
+                                                    c.child(div().w_full().min_w_0().child(t3k_input(&gst_bparam_inp, BTN_H_STANDARD).cleanable(true)))
                                                 })
                                                 .into_any_element(),
                                             3 => {
@@ -1538,8 +1538,8 @@ impl SettingsAppView {
                                                             .when(is_narrow, |d| d.flex_col())
                                                             .when(!is_narrow, |d| d.flex_row_dir())
                                                             .gap(px(8.0))
-                                                            .child(div().flex_1().child(Input::new(&gst_ppath_inp).cleanable(true)))
-                                                            .child(div().flex_1().child(Input::new(&gst_pargs_inp).cleanable(true))),
+                                                            .child(div().flex_1().min_w_0().child(t3k_input(&gst_ppath_inp, BTN_H_STANDARD).cleanable(true)))
+                                                            .child(div().flex_1().min_w_0().child(t3k_input(&gst_pargs_inp, BTN_H_STANDARD).cleanable(true))),
                                                     )
                                                     .child(
                                                         h_dir()
@@ -1576,8 +1576,8 @@ impl SettingsAppView {
                                                             .when(is_narrow, |d| d.flex_col())
                                                             .when(!is_narrow, |d| d.flex_row_dir())
                                                             .gap(px(8.0))
-                                                            .child(div().flex_1().child(Input::new(&gst_match_cmd_inp).cleanable(true)))
-                                                            .child(div().flex_1().child(Input::new(&gst_match_title_inp).cleanable(true))),
+                                                            .child(div().flex_1().min_w_0().child(t3k_input(&gst_match_cmd_inp, BTN_H_STANDARD).cleanable(true)))
+                                                            .child(div().flex_1().min_w_0().child(t3k_input(&gst_match_title_inp, BTN_H_STANDARD).cleanable(true))),
                                                     )
                                                     .into_any_element()
                                             }
@@ -1707,7 +1707,7 @@ impl SettingsAppView {
                                                                 })),
                                                             )
                                                             .when(shell_wdmode_now == "custom", |r| {
-                                                                r.child(div().flex_1().min_w(px(200.0)).child(Input::new(&gst_sdir_inp).cleanable(true)))
+                                                                r.child(div().flex_1().min_w(px(200.0)).child(t3k_input(&gst_sdir_inp, BTN_H_STANDARD).cleanable(true)))
                                                             }),
                                                     )
                                                     .child(
@@ -1771,7 +1771,7 @@ impl SettingsAppView {
                                                                 }))
                                                             })),
                                                     )
-                                                    .child(Textarea::new(&gst_scmd_area))
+                                                    .child(t3k_textarea(&gst_scmd_area))
                                                     .into_any_element()
                                             }
                                             5 => h_dir()
@@ -1830,7 +1830,7 @@ impl SettingsAppView {
                                                             "Types the text directly via Unicode input events (supports multiline text without touching clipboard)",
                                                         )),
                                                 )
-                                                .child(Textarea::new(&gst_send_text_area))
+                                                .child(t3k_textarea(&gst_send_text_area))
                                                 .into_any_element(),
                                             _ => {
                                                 let perm_cnt_s = cur_lua_perms.len().to_string();
@@ -1980,7 +1980,7 @@ impl SettingsAppView {
                                                                     .child(ltr_isolate(snippet))
                                                             })),
                                                     )
-                                                    .child(Textarea::new(&gst_lua_area))
+                                                    .child(t3k_textarea(&gst_lua_area))
                                                     .into_any_element()
                                             }
                                         }),
@@ -2028,7 +2028,7 @@ impl SettingsAppView {
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::tr_zh_str("动作名称")),
                                                         )
-                                                        .child(Input::new(&gst_name_inp).cleanable(true)),
+                                                        .child(t3k_input(&gst_name_inp, BTN_H_STANDARD).cleanable(true)),
                                                 )
                                                 .child(
                                                     v_flex()
@@ -2042,7 +2042,7 @@ impl SettingsAppView {
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::tr_zh_str("备注说明（可选）")),
                                                         )
-                                                        .child(Input::new(&gst_desc_inp).cleanable(true)),
+                                                        .child(t3k_input(&gst_desc_inp, BTN_H_STANDARD).cleanable(true)),
                                                 ),
                                         ),
                                 )

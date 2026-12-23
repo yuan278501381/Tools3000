@@ -213,7 +213,7 @@ impl SettingsAppView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::DlgFavPath)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::DlgFavPath), BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 std_button("dlg-add-fav", i18n::tr_zh_str("添加收藏目录"), BTN_H_STANDARD)
@@ -710,7 +710,7 @@ impl SettingsAppView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::DlgBlacklist)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::DlgBlacklist), BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 std_button("dlg-add-bl", i18n::tr_zh_str("添加排除进程"), BTN_H_STANDARD)

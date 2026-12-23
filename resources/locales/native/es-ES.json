@@ -1939,5 +1939,13 @@
   "+ Click to insert auto zoom": "+ Clic para insertar zoom automático",
   "+ Add zoom": "+ Añadir zoom",
   "Add or drag marks from panel": "Haz clic o arrastra anotaciones desde el panel izquierdo",
-  "Scrolling capture in progress; finish or press Esc first": "Captura con desplazamiento en curso; finalízala o pulsa Esc primero"
+  "Scrolling capture in progress; finish or press Esc first": "Captura con desplazamiento en curso; finalízala o pulsa Esc primero",
+  "No text recognized in the drawn region": "No se reconoció texto en el área dibujada",
+  "Silent OCR recognition failed": "Error en el reconocimiento OCR silencioso",
+  "Recognized and copied {0} chars": "{0} caracteres reconocidos y copiados",
+  "Recognized {0} chars (clipboard changed; skipped overwrite)": "{0} caracteres reconocidos (portapapeles modificado; sobrescritura omitida)",
+  "Recognized {0} chars, but clipboard copy failed": "{0} caracteres reconocidos, pero falló la copia al portapapeles",
+  "Gesture Drawn Region": "Región dibujada por gesto",
+  "Draw-to-Select Screenshot": "Captura por marco de gesto",
+  "Draw-to-OCR Silent Copy": "OCR silencioso con copia por gesto"
 }

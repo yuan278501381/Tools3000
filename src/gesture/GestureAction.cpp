@@ -1036,7 +1036,7 @@ std::string localizeKnownPresetGestureName(const std::string& rawName) {
         {"调高屏幕亮度", "Brightness Up"},
         {"调低屏幕亮度", "Brightness Down"},
     }};
-    static constexpr std::array<PresetNamePair, 8> kPresetNamesExtra = {{
+    static constexpr std::array<PresetNamePair, 10> kPresetNamesExtra = {{
         {"调高当前应用音量", "Active App Volume Up"},
         {"调低当前应用音量", "Active App Volume Down"},
         {"静音当前应用", "Mute Active App"},
@@ -1045,6 +1045,8 @@ std::string localizeKnownPresetGestureName(const std::string& rawName) {
         {"全局秒搜", "Instant Search"},
         {"一步框选 OCR 识字", "One-Step Region OCR"},
         {"一步框选 OCR 并复制", "One-Step Region OCR & Copy"},
+        {"画框即截图（按手势轨迹预选）", "Draw-to-Select Screenshot"},
+        {"画框无感 OCR 并复制（按手势轨迹）", "Draw-to-OCR Silent Copy"},
     }};
     for (const auto& item : kPresetNames) {
         if (rawName == item.zh || rawName == item.en) {
@@ -1086,7 +1088,7 @@ struct BuiltinCommandStringEntry {
     std::string_view snakeAlias;
 };
 
-constexpr std::array<BuiltinCommandStringEntry, 60> kBuiltinCommandStringTable = {{
+constexpr std::array<BuiltinCommandStringEntry, 62> kBuiltinCommandStringTable = {{
     {BuiltinCommand::CloseWindow, "CloseWindow", "close_window"},
     {BuiltinCommand::CloseTab, "CloseTab", "close_tab"},
     {BuiltinCommand::MaximizeWindow, "MaximizeWindow", "maximize_window"},
@@ -1147,6 +1149,8 @@ constexpr std::array<BuiltinCommandStringEntry, 60> kBuiltinCommandStringTable =
     {BuiltinCommand::ToggleScreenAnnotator, "ToggleScreenAnnotator", "toggle_screen_annotator"},
     {BuiltinCommand::ConvertChineseScript, "ConvertChineseScript", "convert_chinese_script"},
     {BuiltinCommand::CaptureRegionOcrSilentCopy, "CaptureRegionOcrSilentCopy", "capture_region_ocr_silent_copy"},
+    {BuiltinCommand::TakeScreenshotFromGestureBounds, "TakeScreenshotFromGestureBounds", "take_screenshot_from_gesture_bounds"},
+    {BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds, "CaptureRegionOcrSilentCopyFromGestureBounds", "capture_region_ocr_silent_copy_from_gesture_bounds"},
 }};
 
 bool equalsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept {
@@ -1218,6 +1222,16 @@ std::string builtinCommandDisplayName(BuiltinCommand cmd) {
             return localizeGestureActionText("一步框选 OCR 识字", "一步框選 OCR 識字", "One-Step Region OCR");
         case BuiltinCommand::CaptureRegionOcrSilentCopy:
             return localizeGestureActionText("一步框选 OCR 并复制", "一步框選 OCR 並複製", "One-Step Region OCR & Copy");
+        case BuiltinCommand::TakeScreenshotFromGestureBounds:
+            return localizeGestureActionText(
+                "画框即截图（按手势轨迹预选）",
+                "畫框即截圖（依手勢軌跡預選）",
+                "Draw-to-Select Screenshot");
+        case BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds:
+            return localizeGestureActionText(
+                "画框无感 OCR 并复制（按手势轨迹）",
+                "畫框無感 OCR 並複製（依手勢軌跡）",
+                "Draw-to-OCR Silent Copy");
         case BuiltinCommand::CaptureRegionTranslate:
             return localizeGestureActionText("框选区域一步原位译图", "框選區域一步原位譯圖", "Region OCR & Translate");
         case BuiltinCommand::TakeScreenshot:
@@ -1231,7 +1245,9 @@ std::string builtinCommandDisplayName(BuiltinCommand cmd) {
 
 // ── GestureAction::execute ───────────────────────────────────────────────────
 
-bool GestureAction::execute(void* targetWindowPtr) const {
+bool GestureAction::execute(
+    void* targetWindowPtr,
+    const std::optional<GestureSpatialContext>& spatialContext) const {
     if (type == ActionType::None) {
         return true;
     }
@@ -1282,7 +1298,17 @@ bool GestureAction::execute(void* targetWindowPtr) const {
 
         case ActionType::BuiltinCommand: {
             LOG_DEBUG("执行手势动作: BuiltinCommand, cmd={}", static_cast<int>(builtinCmd));
-            BuiltinCommandDispatcher::instance().execute(builtinCmd, targetWindowPtr, builtinParam);
+            if (spatialContext && spatialContext->hasValidScreenBounds()) {
+                tools3000::core::CommandExecutionContext ctx{};
+                ctx.targetWindow = targetWindowPtr;
+                ctx.param = builtinParam;
+                ctx.preferForegroundWindow = false;
+                ctx.spatialBounds = spatialContext->screenBounds;
+                ctx.spatialDpiScale = spatialContext->dpiScale;
+                tools3000::core::BuiltinCommandBus::instance().execute(builtinCmd, ctx);
+            } else {
+                BuiltinCommandDispatcher::instance().execute(builtinCmd, targetWindowPtr, builtinParam);
+            }
             return true;
         }
 

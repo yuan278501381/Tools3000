@@ -1504,17 +1504,36 @@ pub fn is_current_process_elevated() -> bool {
     }
 }
 
+/// UIPI 跨完整性级别文件拖放兜底通道必须放行的 3 个 Win32 消息 ID（单一事实源）：
+/// - `WM_DROPFILES` (0x0233)
+/// - `WM_COPYDATA` (0x004A)
+/// - `WM_COPYGLOBALDATA` (0x0049)
+pub(crate) const UIPI_DROP_ALLOWED_MESSAGES: [u32; 3] = [
+    windows::Win32::UI::WindowsAndMessaging::WM_DROPFILES,
+    windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA,
+    0x0049,
+];
+
+/// 纯策略判定：仅当 UI 宿主意外仍处于管理员提权态（例如极端无 explorer.exe 降权回退）时
+/// 才启用 UIPI `WM_DROPFILES` 桥；Medium IL 常态返回 `false`，100% 保留 GPUI 原生 OLE `IDropTarget`
+/// 高亮框、系统原生 `+` 光标与 `.on_drop::<ExternalPaths>`。
+#[inline]
+pub const fn should_install_elevated_uipi_drop_bridge(process_elevated: bool) -> bool {
+    process_elevated
+}
+
 /// 为处于管理员提权状态的 GPUI 窗口挂载 UIPI 穿透文件拖放桥（WM_DROPFILES）：
-/// - 非管理员态：100% 保留 GPUI 原生 OLE `.on_drop::<ExternalPaths>` 零干扰；
-/// - 管理员提权态：Windows UIPI 默认拦截普通桌面/资源管理器向高权限窗发起的 OLE Drag&Drop；
-///   此处自动撤销高权限 OLE IDropTarget (`RevokeDragDrop`)，显式放行 `WM_DROPFILES` /
-///   `WM_COPYDATA` / `WM_COPYGLOBALDATA(0x0049)` 并挂载 `DragAcceptFiles` + 子类化接收器，
-///   保障从桌面/资源管理器直接拖入 `.exe` / `.lnk` / 文件夹 100% 穿透生效且原样保留 `.lnk`。
+/// - 非管理员态（Medium IL 标准架构）：100% 保留 GPUI 原生 OLE `.on_drop::<ExternalPaths>` 零干扰；
+/// - 管理员提权回退态：Windows UIPI 默认拦截普通桌面/资源管理器向高权限窗发起的 OLE Drag&Drop；
+///   此处自动撤销高权限 OLE IDropTarget (`RevokeDragDrop`)，同时在进程级 (`ChangeWindowMessageFilter`)
+///   与窗口级 (`ChangeWindowMessageFilterEx`) 显式放行 `WM_DROPFILES` / `WM_COPYDATA` /
+///   `WM_COPYGLOBALDATA(0x0049)` 并挂载 `DragAcceptFiles` + 子类化接收器，
+///   保障极端降权回退态下拖入 `.exe` / `.lnk` / 文件夹依然不漏消息。
 pub fn install_elevated_uipi_drop_bridge<F>(expected_title: &str, on_drop: F) -> bool
 where
     F: Fn(Vec<std::path::PathBuf>) + Send + Sync + 'static,
 {
-    if !is_current_process_elevated() {
+    if !should_install_elevated_uipi_drop_bridge(is_current_process_elevated()) {
         return false;
     }
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
@@ -1534,12 +1553,11 @@ where
         SetWindowSubclass, HDROP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        ChangeWindowMessageFilterEx, CHANGEFILTERSTRUCT, MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES,
-        WM_NCDESTROY,
+        ChangeWindowMessageFilter, ChangeWindowMessageFilterEx, CHANGEFILTERSTRUCT, MSGFLT_ADD,
+        MSGFLT_ALLOW, WM_DROPFILES, WM_NCDESTROY,
     };
 
     const ELEVATED_DROP_SUBCLASS_ID: usize = 0x5433_4B44;
-    const WM_COPYGLOBALDATA_CODE: u32 = 0x0049;
 
     type DropCb = Arc<dyn Fn(Vec<std::path::PathBuf>) + Send + Sync + 'static>;
     static CALLBACKS: OnceLock<Mutex<HashMap<isize, DropCb>>> = OnceLock::new();
@@ -1616,14 +1634,11 @@ where
             cbSize: std::mem::size_of::<CHANGEFILTERSTRUCT>() as u32,
             ..Default::default()
         };
-        let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, Some(&mut cfs));
-        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, Some(&mut cfs));
-        let _ = ChangeWindowMessageFilterEx(
-            hwnd,
-            WM_COPYGLOBALDATA_CODE,
-            MSGFLT_ALLOW,
-            Some(&mut cfs),
-        );
+        // 进程级 + 窗口级双保险放行 UIPI 拖放消息，防止极端降权回退态下全局过滤漏放 WM_DROPFILES / 0x0049
+        for &msg_id in &UIPI_DROP_ALLOWED_MESSAGES {
+            let _ = ChangeWindowMessageFilter(msg_id, MSGFLT_ADD);
+            let _ = ChangeWindowMessageFilterEx(hwnd, msg_id, MSGFLT_ALLOW, Some(&mut cfs));
+        }
         DragAcceptFiles(hwnd, true);
         SetWindowSubclass(
             hwnd,
@@ -1720,5 +1735,12 @@ mod tests {
                 "missing material popup in backdrop registry: {required_popup}"
             );
         }
+    }
+
+    #[test]
+    fn uipi_drop_bridge_skips_medium_il_and_allows_all_three_drop_messages_in_elevated_fallback() {
+        assert!(!should_install_elevated_uipi_drop_bridge(false));
+        assert!(should_install_elevated_uipi_drop_bridge(true));
+        assert_eq!(UIPI_DROP_ALLOWED_MESSAGES, [0x0233, 0x004A, 0x0049]);
     }
 }

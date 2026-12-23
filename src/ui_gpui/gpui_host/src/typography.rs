@@ -627,4 +627,195 @@ mod tests {
         assert_eq!(parse_ui_scale_shortcut_delta("=", false, false, false, false), None);
         assert_eq!(parse_ui_scale_shortcut_delta("c", true, false, false, false), None);
     }
+
+    /// 遍历生产源码行（自动剔除 `#[cfg(test)]` 块、行注释与块注释）用于表单/组件静态防回退门禁
+    fn iter_production_lines(content: &str) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        let mut in_block_comment = false;
+        let mut pending_cfg_test = false;
+        let mut cfg_test_brace_depth: usize = 0;
+
+        for (idx, raw_line) in content.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            if cfg_test_brace_depth > 0 {
+                for ch in raw_line.chars() {
+                    if ch == '{' {
+                        cfg_test_brace_depth += 1;
+                    } else if ch == '}' {
+                        cfg_test_brace_depth = cfg_test_brace_depth.saturating_sub(1);
+                    }
+                }
+                continue;
+            }
+            if pending_cfg_test {
+                if trimmed.is_empty() || trimmed.starts_with("#[") || trimmed.starts_with("//") {
+                    continue;
+                }
+                let opens = raw_line.chars().filter(|&c| c == '{').count();
+                let closes = raw_line.chars().filter(|&c| c == '}').count();
+                if opens > closes {
+                    cfg_test_brace_depth = opens - closes;
+                    pending_cfg_test = false;
+                    continue;
+                }
+                if trimmed.ends_with(';') || (opens > 0 && opens == closes) {
+                    pending_cfg_test = false;
+                    continue;
+                }
+                continue;
+            }
+            if trimmed.starts_with("#[cfg(test)]") {
+                pending_cfg_test = true;
+                continue;
+            }
+
+            // 剥离单行内的块注释与 `//` 行注释
+            let mut cleaned = String::with_capacity(raw_line.len());
+            let bytes = raw_line.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if in_block_comment {
+                    if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        in_block_comment = false;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                    break;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    in_block_comment = true;
+                    i += 2;
+                    continue;
+                }
+                cleaned.push(bytes[i] as char);
+                i += 1;
+            }
+            if !cleaned.trim().is_empty() {
+                out.push((idx + 1, cleaned));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn t3k_input_bare_and_textarea_primitives_enforce_height_padding_and_typography_contracts() {
+        let _guard = lock_ui_scale_for_test();
+        let prim_src = include_str!("ui_primitives.rs");
+
+        // 1. t3k_input 必须清除 gpui-component 默认 input_py(8px) 挤压并显式走 Styled::h 锁定高度与居中
+        let t3k_input_fn = prim_src
+            .split("pub fn t3k_input(")
+            .nth(1)
+            .and_then(|s| s.split("pub fn t3k_input_bare(").next())
+            .expect("t3k_input definition");
+        assert!(t3k_input_fn.contains(".py(px(0.0))"), "t3k_input must clear input_py(8px)");
+        assert!(t3k_input_fn.contains(".px(spx(10.0))"), "t3k_input must use scaled horizontal padding");
+        assert!(t3k_input_fn.contains(".items_center()"), "t3k_input must enforce vertical centering");
+        assert!(t3k_input_fn.contains(".min_w_0()"), "t3k_input must prevent flex overflow");
+        assert!(t3k_input_fn.contains(".text_size(fpx(TYPE_BODY))"), "t3k_input must enforce TYPE_BODY");
+        assert!(
+            t3k_input_fn.contains(".line_height(gpui_kit::relative(1.25))"),
+            "t3k_input must align line_height with T3kButton"
+        );
+        assert!(t3k_input_fn.contains(".font_weight(FontWeight::MEDIUM)"), "t3k_input must enforce MEDIUM weight");
+        assert!(
+            t3k_input_fn.contains("gpui_kit::Styled::h(input, spx(height))"),
+            "t3k_input must bypass Input::h multiline-only trap"
+        );
+
+        // 2. t3k_input_bare 必须去边框/去 padding 且填满宿主容器高度
+        let t3k_bare_fn = prim_src
+            .split("pub fn t3k_input_bare(")
+            .nth(1)
+            .and_then(|s| s.split("pub fn t3k_textarea(").next())
+            .expect("t3k_input_bare definition");
+        assert!(t3k_bare_fn.contains(".appearance(false)"));
+        assert!(t3k_bare_fn.contains(".xsmall()"));
+        assert!(t3k_bare_fn.contains(".px(px(0.0))"));
+        assert!(t3k_bare_fn.contains(".py(px(0.0))"));
+        assert!(t3k_bare_fn.contains(".items_center()"));
+        assert!(t3k_bare_fn.contains(".text_size(fpx(TYPE_BODY))"));
+        assert!(t3k_bare_fn.contains(".line_height(gpui_kit::relative(1.25))"));
+        assert!(t3k_bare_fn.contains("gpui_kit::Styled::h_full(input)"));
+
+        // 3. t3k_textarea 必须保留多行自适应高度（严禁压扁成固定单行高度或 py=0），且守住字号/字重/行高底线
+        let t3k_ta_fn = prim_src
+            .split("pub fn t3k_textarea(")
+            .nth(1)
+            .and_then(|s| s.split("/// 同心圆圆角阶梯").next())
+            .expect("t3k_textarea definition");
+        assert!(t3k_ta_fn.contains("Textarea::new(state)"));
+        assert!(t3k_ta_fn.contains(".text_size(fpx(TYPE_BODY))"));
+        assert!(t3k_ta_fn.contains(".line_height(lh_body_px())"));
+        assert!(t3k_ta_fn.contains(".font_weight(FontWeight::MEDIUM)"));
+        assert!(!t3k_ta_fn.contains("Styled::h("), "t3k_textarea must not flatten multiline height");
+        assert!(!t3k_ta_fn.contains(".py(px(0.0))"), "t3k_textarea must preserve editor_paddings");
+
+        // 4. 在 85%~150% 全缩放档位下，单行输入框内容盒净高 (spx(height) - 2px) 必须严格大于行高 (1.25 * fpx(TYPE_BODY))，
+        // 彻底杜绝文字与右侧 clear/mask_toggle 图标溢出顶边或错位
+        for preset in ["85", "100", "110", "125", "150"] {
+            set_ui_scale_pref(preset);
+            let line_h = f32::from(fpx(TYPE_BODY)) * 1.25;
+            for h_tok in [crate::ui_primitives::BTN_H_COMPACT, crate::ui_primitives::BTN_H_STANDARD] {
+                let box_h = f32::from(spx(h_tok));
+                let content_h = box_h - 2.0; // 上下 border_1 各 1px，py = 0
+                assert!(
+                    content_h > line_h + 2.0,
+                    "preset={preset} h={h_tok}: content_h({content_h}) must comfortably exceed line_h({line_h})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn views_forbid_raw_input_new_outside_ui_primitives() {
+        let views_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("views");
+        let mut raw_input_hits = Vec::new();
+        let mut raw_button_hits = Vec::new();
+        let mut stack = vec![views_root.clone()];
+
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                    continue;
+                }
+                let Ok(content) = std::fs::read_to_string(&path) else { continue };
+                let rel = path
+                    .strip_prefix(&views_root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                for (lineno, line) in iter_production_lines(&content) {
+                    if line.contains("Input::new(") {
+                        raw_input_hits.push(format!("{rel}:{lineno} -> {}", line.trim()));
+                    }
+                    // 仅允许 settings_view.rs 中的通用无文字 icon_button 原语直接封装 Button::new
+                    if line.contains("Button::new(") && rel != "settings_view.rs" {
+                        raw_button_hits.push(format!("{rel}:{lineno} -> {}", line.trim()));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            raw_input_hits.is_empty(),
+            "Found forbidden raw Input::new(...) in views/ (must use ui_primitives::t3k_input / t3k_input_bare): {raw_input_hits:#?}"
+        );
+        assert!(
+            raw_button_hits.is_empty(),
+            "Found forbidden raw Button::new(...) in views/ (must use ui_primitives::t3k_button / std_button): {raw_button_hits:#?}"
+        );
+    }
 }

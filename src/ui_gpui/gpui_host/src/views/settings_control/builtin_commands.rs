@@ -8,8 +8,8 @@ use super::*;
 // 1. 通用工具函数（零 Emoji、路径归一化、时间格式化、对比度计算、命令反查）
 // ═════════════════════════════════════════════════════════════════════════════
 
-/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=59，共 60 项）
-pub(super) const MAX_BUILTIN_COMMAND_ID: i64 = 59;
+/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=61，共 62 项）
+pub(super) const MAX_BUILTIN_COMMAND_ID: i64 = 61;
 
 /// #59 一步框选 OCR 并静默复制到剪贴板补充规格（兼容 settings_model/catalog.rs 尚未同步前的平滑展示，同步后自动去重）
 const EXTRA_BUILTIN_CMD_OCR_SILENT_COPY: tools3000_settings_model::BuiltinCmdSpec =
@@ -24,7 +24,7 @@ const EXTRA_BUILTIN_CMD_OCR_SILENT_COPY: tools3000_settings_model::BuiltinCmdSpe
 
 /// 判定内置命令是否归属「截图与识字」专属高频语义分组
 fn is_capture_ocr_builtin_command(index: usize) -> bool {
-    matches!(index, 10 | 11 | 18 | 53 | 59 | 54 | 57)
+    matches!(index, 10 | 11 | 18 | 53 | 59 | 54 | 57 | 60 | 61)
 }
 
 /// 匹配附加内置命令 #59（避免与已同步的 catalog::BUILTIN_COMMANDS 重复）
@@ -168,7 +168,7 @@ impl SettingsAppView {
             7 => "layers",
             8 => "lock",
             9 => "pause",
-            10 => "camera",
+            10 | 60 => "camera",
             11 => "video",
             12 => "undo-2",
             13 | 18 => "pin",
@@ -188,7 +188,7 @@ impl SettingsAppView {
             50 => "shield",
             51 | 54 | 58 => "globe",
             52 => "sparkles",
-            53 | 59 => "scan-text",
+            53 | 59 | 61 => "scan-text",
             55 => "play",
             56 => "square-check",
             57 => "pencil",
@@ -654,7 +654,7 @@ impl SettingsAppView {
                         .child(
                             v_flex()
                                 .gap(px(7.0))
-                                .child(Input::new(&search_inp).cleanable(true))
+                                .child(t3k_input(&search_inp, BTN_H_STANDARD).cleanable(true))
                                 .child(
                                     h_dir().child(
                                         segmented_track(pal)

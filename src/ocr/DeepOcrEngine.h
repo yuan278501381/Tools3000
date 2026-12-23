@@ -254,6 +254,12 @@ public:
     /// 供独立短命 Worker 进程或贴图临时覆写识别语种模式（传空恢复读取配置）
     void setScriptModeOverrideForWorker(const std::string& scriptMode);
 
+    /// 读取当前配置的离线 OCR 计算后端偏好 ("auto" | "gpu" | "cpu")
+    std::string configuredComputeBackend() const;
+
+    /// 供独立短命 Worker 进程在纯内存中覆写计算后端偏好（传空恢复读取配置）
+    void setComputeBackendOverrideForWorker(const std::string& backend);
+
     /// 检查某个多语种扩展识别包是否已在本地就绪
     bool isScriptPackInstalled(const std::string& packId) const;
 
@@ -533,6 +539,8 @@ private:
     std::filesystem::path m_loadedModelDir;
     std::string m_loadedModelTier;
     std::string m_loadedEngineGen;
+    std::string m_loadedComputeBackend;
+    std::string m_loadedGpuProbeSignature;
     std::unique_ptr<WinMlContext> m_winMl;
     cv::dnn::Net m_detNet;
     cv::dnn::Net m_clsNet;
@@ -560,6 +568,7 @@ private:
     std::filesystem::path m_customTestModelDir;
     std::string m_workerModelTierOverride;
     std::string m_workerScriptModeOverride;
+    std::string m_workerComputeBackendOverride;
 
     mutable std::mutex m_statsMutex;
     DeepOcrRunStats m_lastRunStats{};

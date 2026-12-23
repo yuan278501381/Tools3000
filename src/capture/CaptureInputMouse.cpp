@@ -199,6 +199,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
         }
         case WM_LBUTTONDOWN: {
             if (!this) break;
+            m_state->firstClickMarkupArtifact.reset();
             CaptureShortcutPolicy::cancelShiftTapCandidate(m_state->shiftTapCandidate);
             SetForegroundWindow(hwnd);
             SetFocus(hwnd);
@@ -2224,16 +2225,26 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
 
             if (m_state->isErasingStroke) {
+                const POINT releasePt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                const bool didMutate = m_state->eraserMutated;
                 m_state->isErasingStroke = false;
                 m_state->hasLastEraserPt = false;
                 if (m_state->hasEraserSnapshot) {
                     m_state->hasEraserSnapshot = false;
-                    if (m_state->eraserMutated) {
+                    if (didMutate) {
                         m_state->markup.commitUndoSnapshot(std::move(m_state->eraserStartSnapshot));
                         m_renderer->markMarkupDirty();
                     }
                 }
                 m_state->eraserMutated = false;
+                m_state->firstClickMarkupArtifact.reset();
+                if (didMutate && m_state->doubleClickCopyWhileMarking) {
+                    m_state->firstClickMarkupArtifact.active = true;
+                    m_state->firstClickMarkupArtifact.erasedContent = true;
+                    m_state->firstClickMarkupArtifact.screenPt = releasePt;
+                    m_state->firstClickMarkupArtifact.timestampMs = GetTickCount();
+                    m_state->firstClickMarkupArtifact.tool = MarkupTool::Eraser;
+                }
                 m_renderer->invalidate();
                 updateHoverCursor(m_state->currentCursor);
                 return 0;
@@ -2358,7 +2369,58 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     updateHoverCursor(m_state->currentCursor);
                     return 0;
                 }
-                finishMarkup({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+                const POINT releasePt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                const bool trackFirstClickArtifact =
+                    m_state->doubleClickCopyWhileMarking &&
+                    m_state->isMarkupToolActive &&
+                    isDragDrawnMarkupTool(m_state->currentTool);
+                const size_t prevElemCount = m_state->markup.elementCount();
+                const uint32_t prevLastId =
+                    (prevElemCount > 0 && m_state->markup.elements().back())
+                        ? m_state->markup.elements().back()->id
+                        : 0u;
+                const bool prevWasMultiPoint = m_state->isDrawingMultiPointLine;
+                const MarkupTool toolBefore = m_state->currentTool;
+                const POINT startDocPt = m_state->markupStart;
+                const POINT endDocPt = m_state->screenToDocPoint(releasePt);
+                const int gestureSpan = trackFirstClickArtifact
+                    ? computeMarkupGestureMaxSpan(startDocPt, endDocPt, m_state->penPoints)
+                    : 0;
+
+                finishMarkup(releasePt);
+
+                m_state->firstClickMarkupArtifact.reset();
+                if (trackFirstClickArtifact) {
+                    const int sysDblX = (std::max)(4, GetSystemMetrics(SM_CXDOUBLECLK));
+                    const int sysDblY = (std::max)(4, GetSystemMetrics(SM_CYDOUBLECLK));
+                    const float zoom = m_state->isLongImageMode() ? (std::max)(0.15f, m_state->longCanvas.zoom) : 1.0f;
+                    const int microSpanThreshold = (std::max)(
+                        6,
+                        static_cast<int>(std::ceil(static_cast<float>((std::max)(sysDblX, sysDblY) + 2) / zoom)));
+
+                    if (!prevWasMultiPoint &&
+                        m_state->isDrawingMultiPointLine &&
+                        m_state->multiPointDocVertices.size() == 1 &&
+                        gestureSpan <= microSpanThreshold) {
+                        m_state->firstClickMarkupArtifact.active = true;
+                        m_state->firstClickMarkupArtifact.createdMultiPointDraft = true;
+                        m_state->firstClickMarkupArtifact.committedElementId = 0u;
+                        m_state->firstClickMarkupArtifact.screenPt = releasePt;
+                        m_state->firstClickMarkupArtifact.timestampMs = GetTickCount();
+                        m_state->firstClickMarkupArtifact.tool = toolBefore;
+                    } else if (m_state->markup.elementCount() == prevElemCount + 1 &&
+                               gestureSpan <= microSpanThreshold) {
+                        const auto& backElem = m_state->markup.elements().back();
+                        if (backElem && backElem->id != prevLastId) {
+                            m_state->firstClickMarkupArtifact.active = true;
+                            m_state->firstClickMarkupArtifact.createdMultiPointDraft = false;
+                            m_state->firstClickMarkupArtifact.committedElementId = backElem->id;
+                            m_state->firstClickMarkupArtifact.screenPt = releasePt;
+                            m_state->firstClickMarkupArtifact.timestampMs = GetTickCount();
+                            m_state->firstClickMarkupArtifact.tool = toolBefore;
+                        }
+                    }
+                }
                 m_renderer->invalidate();
                 updateHoverCursor(m_state->currentCursor);
                 return 0;
@@ -2440,18 +2502,24 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 syncDpiToCurrentSelectionMonitor(hwnd, true);
                 const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
                 const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                const bool hasCustomImageCallback = static_cast<bool>(m_state->options.onImageCaptured);
+                const bool allowAutoConfirmCustomCallback = m_state->options.autoConfirmOnRelease;
                 const auto releaseAction = resolveSelectionReleaseAction(
                     m_state->options.afterSelectionAction,
                     m_state->mode,
-                    static_cast<bool>(m_state->options.onImageCaptured),
+                    hasCustomImageCallback,
                     m_state->isLongImageMode(),
                     CaptureOverlay::instance().isEditingPinned(),
                     altDown,
-                    ctrlDown);
+                    ctrlDown,
+                    allowAutoConfirmCustomCallback);
                 if (releaseAction == SelectionReleaseAction::CopyAndExit) {
-                    // 跳过二维码后台扫描与快捷键 HUD，0 延迟直接复制并退出（遵循自动保存开关）
+                    // 跳过二维码后台扫描与快捷键 HUD，0 延迟直接完成并退出：
+                    // 常规截图走 Copy（遵循自动保存开关），自定义回调直达模式（如框选动作流）走 Default 防原图覆写剪贴板
                     if (m_confirmCb) {
-                        m_confirmCb({CaptureCompletionAction::Copy});
+                        m_confirmCb({resolveCopyAndExitCompletionAction(
+                            hasCustomImageCallback,
+                            allowAutoConfirmCustomCallback)});
                     }
                     return;
                 }
@@ -2592,9 +2660,34 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     return 0;
                 }
                 auto* hitBtn = hitTestToolbar(pt);
-                if (m_state->isDrawingMultiPointLine && hitBtn == nullptr &&
+
+                const DWORD nowTick = GetTickCount();
+                const DWORD dblClickWindowMs = (std::max<DWORD>)(250u, GetDoubleClickTime());
+                const int dblTolX = (std::max)(8, GetSystemMetrics(SM_CXDOUBLECLK) * 2);
+                const int dblTolY = (std::max)(8, GetSystemMetrics(SM_CYDOUBLECLK) * 2);
+                const bool matchedFirstClickArtifact =
+                    m_state->doubleClickCopyWhileMarking &&
+                    isMatchingFirstClickMarkupArtifact(
+                        m_state->firstClickMarkupArtifact, pt, nowTick, dblClickWindowMs, dblTolX, dblTolY);
+
+                // 橡皮擦第一击若刚刚擦除了图元，原地紧随第二击视为连续擦除，绝不误退
+                if (matchedFirstClickArtifact && m_state->firstClickMarkupArtifact.erasedContent) {
+                    m_state->firstClickMarkupArtifact.reset();
+                    return handleMessage(hwnd, WM_LBUTTONDOWN, wParam, lParam);
+                }
+
+                const bool isFirstClickMultiPointDraft =
+                    matchedFirstClickArtifact &&
+                    m_state->firstClickMarkupArtifact.createdMultiPointDraft &&
+                    m_state->isDrawingMultiPointLine &&
+                    m_state->multiPointDocVertices.size() == 1;
+                const uint32_t ghostElementIdToIgnore =
+                    matchedFirstClickArtifact ? m_state->firstClickMarkupArtifact.committedElementId : 0u;
+
+                if (m_state->isDrawingMultiPointLine && !isFirstClickMultiPointDraft && hitBtn == nullptr &&
                     !isPointInsideRectF(pt, m_state->primaryToolbarRect) &&
                     !isPointInsideRectF(pt, m_state->secondaryToolbarRect)) {
+                    m_state->firstClickMarkupArtifact.reset();
                     finalizeMultiPointLine(m_state->multiPointDocVertices.size() >= 2);
                     updateHoverCursor(pt);
                     return 0;
@@ -2608,19 +2701,26 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     static_cast<int>(std::lround(rawDocPt.x - selRectF.left)),
                     static_cast<int>(std::lround(rawDocPt.y - selRectF.top)));
                 const cv::Point local = inSel ? toMarkupPoint(pt) : rawLocal;
+                const bool ignoreActiveGhost =
+                    (ghostElementIdToIgnore != 0u && m_state->activeElement &&
+                     m_state->activeElement->id == ghostElementIdToIgnore);
                 const HitArea activeElemDblHit =
-                    (m_state->activeElement && m_state->activeElement->isActive)
-                        ? m_state->activeElement->hitTestEx(local, 5, markupHandleScale)
+                    (m_state->activeElement && m_state->activeElement->isActive && !ignoreActiveGhost)
+                        ? MarkupEngine::hitTestElementForDoubleClick(
+                              *m_state->activeElement, local, 5, markupHandleScale)
                         : HitArea::None;
                 if (selBoxHit == HitArea::CornerRadius &&
                     activeElemDblHit == HitArea::CornerRadius &&
-                    m_state->activeElement && m_state->activeElement->supportsCornerRadiusHandles()) {
+                    m_state->activeElement && !ignoreActiveGhost &&
+                    m_state->activeElement->supportsCornerRadiusHandles()) {
                     selBoxHit = HitArea::None;
                 }
 
                 // 双击棒棒糖旋转柄（即使伸出选区边界）：一键无损归零 0°
-                if (m_state->activeElement && m_state->activeElement->isActive && m_state->activeElement->supportsRotation()) {
+                if (m_state->activeElement && m_state->activeElement->isActive &&
+                    !ignoreActiveGhost && m_state->activeElement->supportsRotation()) {
                     if (activeElemDblHit == HitArea::Rotate) {
+                        m_state->firstClickMarkupArtifact.reset();
                         if (transform2d::isRotated(m_state->activeElement->rotationDeg)) {
                             auto snapBefore = m_state->markup.captureSnapshot();
                             m_state->activeElement->rotationDeg = 0.0f;
@@ -2640,11 +2740,26 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
                 const bool activeElemHit = inSel && (activeElemDblHit != HitArea::None);
                 HitResult hit = (inSel && !activeElemHit)
-                    ? m_state->markup.getElementAtEx(local, 5, markupHandleScale)
+                    ? m_state->markup.getElementAtForDoubleClick(
+                          local, 5, markupHandleScale, ghostElementIdToIgnore)
                     : HitResult{};
 
+                // 若本次双击匹配直线工具第一击刚种下的单点草稿，临时掩蔽该单点草稿位以准确评估确认意图；
+                // 已成型（>=2 顶点）或多点延后双击绝不进入此路径，100% 保护多点折线功能。
+                bool maskedFirstClickMultiPointDraft = false;
+                if (isFirstClickMultiPointDraft) {
+                    m_state->isDrawingMultiPointLine = false;
+                    maskedFirstClickMultiPointDraft = true;
+                }
                 const DoubleClickIntent intent = resolveDoubleClickIntent(
                     *m_state, pt, inSel, selBoxHit, activeElemHit || (hit.element != nullptr), hitBtn);
+                if (maskedFirstClickMultiPointDraft && intent != DoubleClickIntent::ConfirmSelectionAndCopy) {
+                    m_state->isDrawingMultiPointLine = true;
+                    finalizeMultiPointLine(false);
+                }
+                if (intent != DoubleClickIntent::ConfirmSelectionAndCopy) {
+                    m_state->firstClickMarkupArtifact.reset();
+                }
 
                 switch (intent) {
                     case DoubleClickIntent::ForwardPointerDown:
@@ -2888,6 +3003,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         return 0;
 
                     case DoubleClickIntent::ConfirmSelectionAndCopy:
+                        if (cleanupFirstClickArtifactsBeforeConfirm(*m_state, ghostElementIdToIgnore)) {
+                            m_renderer->markMarkupDirty();
+                        }
                         if (m_confirmCb) m_confirmCb({CaptureCompletionAction::Default});
                         return 0;
                 }
@@ -2897,6 +3015,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
         case WM_RBUTTONUP: {
             if (!this) break;
+            m_state->firstClickMarkupArtifact.reset();
             m_state->pressedToolbarButton.cancel();
             CaptureShortcutPolicy::cancelShiftTapCandidate(m_state->shiftTapCandidate);
 

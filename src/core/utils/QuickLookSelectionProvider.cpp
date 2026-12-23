@@ -6,6 +6,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/ArkeIntegrationClient.h"
+#include "core/utils/DirectoryOpusHelper.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/WindowContextResolver.h"
 
@@ -31,6 +32,8 @@ constexpr const char* kCfgAdapterTc = "/quickLook/adapters/totalCommander";
 constexpr const char* kCfgAdapterCoodesker = "/quickLook/adapters/coodesker";
 constexpr const char* kCfgAdapterOneCommander = "/quickLook/adapters/oneCommander";
 constexpr const char* kCfgAdapterArke = "/quickLook/adapters/arke";
+constexpr const char* kCfgAdapterDirectoryOpus = "/quickLook/adapters/directoryOpus";
+constexpr const char* kCfgAdapterDesktop360 = "/quickLook/adapters/desktop360";
 
 struct ScopedStaComGuard {
     HRESULT hr = E_FAIL;
@@ -353,6 +356,156 @@ bool equalsInsensitiveW(std::wstring_view a, std::wstring_view b) noexcept {
     return true;
 }
 
+bool startsWithInsensitiveW(std::wstring_view hay, std::wstring_view prefix) noexcept {
+    if (prefix.empty() || hay.size() < prefix.size()) return false;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        if (std::towlower(hay[i]) != std::towlower(prefix[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool endsWithInsensitiveW(std::wstring_view hay, std::wstring_view suffix) noexcept {
+    if (suffix.empty() || hay.size() < suffix.size()) return false;
+    const size_t offset = hay.size() - suffix.size();
+    for (size_t i = 0; i < suffix.size(); ++i) {
+        if (std::towlower(hay[offset + i]) != std::towlower(suffix[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isDirectoryOpusNonListControlClass(std::wstring_view className) noexcept {
+    if (className.empty()) return false;
+    return QuickLookSelectionRegistry::isTextInputControlClass(className) ||
+           tools3000::core::isDirectoryOpusPathControlClass(className) ||
+           equalsInsensitiveW(className, L"dopus.tree") ||
+           equalsInsensitiveW(className, L"dopus.metapane") ||
+           equalsInsensitiveW(className, L"dopus.findfield") ||
+           equalsInsensitiveW(className, L"dopus.searchfield") ||
+           equalsInsensitiveW(className, L"dopus.fayt") ||
+           equalsInsensitiveW(className, L"dopus.commandfield") ||
+           startsWithInsensitiveW(className, L"dopus.inlinerename") ||
+           equalsInsensitiveW(className, L"dopus.utilitypanel");
+}
+
+bool hasVisibleDirectEditChildFast(HWND parentHwnd) noexcept {
+    if (!parentHwnd || !IsWindow(parentHwnd)) return false;
+    for (HWND child = FindWindowExW(parentHwnd, nullptr, L"Edit", nullptr);
+         child != nullptr;
+         child = FindWindowExW(parentHwnd, child, L"Edit", nullptr)) {
+        if (IsWindowVisible(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isHwndOrAncestorDesktop360Layer(HWND candidate, HWND stopRoot) noexcept {
+    HWND cur = candidate;
+    for (int depth = 0; depth < 6 && cur && IsWindow(cur); ++depth) {
+        const std::wstring cls = getClassNameW(cur);
+        const std::wstring proc = getProcessNameLowerFast(cur);
+        if (QuickLookSelectionRegistry::isDesktop360Window(cls, proc)) {
+            return true;
+        }
+        if (cur == stopRoot) break;
+        cur = GetParent(cur);
+    }
+    return false;
+}
+
+std::wstring readTopWindowTitleFastW(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return {};
+    wchar_t buf[512]{};
+    const int len = GetWindowTextW(hwnd, buf, static_cast<int>(std::size(buf)));
+    return len > 0 ? std::wstring(buf, static_cast<size_t>(len)) : std::wstring{};
+}
+
+bool isTargetProcess32Bit(HANDLE hProc) noexcept {
+    if (!hProc) return false;
+    using IsWow64Process2Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+    static const auto s_isWow64Process2 = []() -> IsWow64Process2Fn {
+        if (HMODULE k32 = GetModuleHandleW(L"kernel32.dll")) {
+            return reinterpret_cast<IsWow64Process2Fn>(GetProcAddress(k32, "IsWow64Process2"));
+        }
+        return nullptr;
+    }();
+    if (s_isWow64Process2) {
+        USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+        USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+        if (s_isWow64Process2(hProc, &processMachine, &nativeMachine)) {
+            if (processMachine == IMAGE_FILE_MACHINE_I386 ||
+                processMachine == IMAGE_FILE_MACHINE_ARM ||
+                processMachine == IMAGE_FILE_MACHINE_ARMNT) {
+                return true;
+            }
+            if (processMachine == IMAGE_FILE_MACHINE_AMD64 ||
+                processMachine == IMAGE_FILE_MACHINE_ARM64) {
+                return false;
+            }
+            // processMachine == UNKNOWN means native architecture; on 64-bit Windows that is 64-bit.
+            return nativeMachine == IMAGE_FILE_MACHINE_I386 ||
+                   nativeMachine == IMAGE_FILE_MACHINE_ARM ||
+                   nativeMachine == IMAGE_FILE_MACHINE_ARMNT;
+        }
+    }
+    BOOL isWow64 = FALSE;
+    if (IsWow64Process(hProc, &isWow64)) {
+        return isWow64 != FALSE;
+    }
+    return false;
+}
+
+#pragma pack(push, 4)
+struct LvItemW32 {
+    UINT mask;
+    int iItem;
+    int iSubItem;
+    UINT state;
+    UINT stateMask;
+    uint32_t pszText;
+    int cchTextMax;
+    int iImage;
+    int32_t lParam;
+    int iIndent;
+    int iGroupId;
+    UINT cColumns;
+    uint32_t puColumns;
+    uint32_t piColFmt;
+    int iGroup;
+};
+#pragma pack(pop)
+static_assert(sizeof(LvItemW32) == 60, "32-bit LVITEMW layout must match Win32 ABI");
+
+HWND findVisibleListViewChildBounded(HWND rootHwnd, int maxVisits = 64) noexcept {
+    if (!rootHwnd || !IsWindow(rootHwnd)) return nullptr;
+    if (equalsInsensitiveW(getClassNameW(rootHwnd), L"SysListView32")) {
+        return rootHwnd;
+    }
+    struct SearchCtx {
+        HWND found = nullptr;
+        int visited = 0;
+        int limit = 64;
+    } ctx{nullptr, 0, maxVisits};
+    EnumChildWindows(
+        rootHwnd,
+        [](HWND child, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<SearchCtx*>(lp);
+            if (++c->visited > c->limit) return FALSE;
+            if (!IsWindowVisible(child)) return TRUE;
+            if (equalsInsensitiveW(getClassNameW(child), L"SysListView32")) {
+                c->found = child;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
 bool hasCoodeskerDesktopChildLayers(HWND hostHwnd) noexcept {
     if (!hostHwnd || !IsWindow(hostHwnd)) return false;
 
@@ -430,7 +583,7 @@ public:
         HWND fgRoot,
         std::wstring_view rootClass,
         std::wstring_view,
-        HWND,
+        HWND focusHwnd,
         std::wstring_view focusClass,
         bool hasCaret,
         bool inMenuMode) const noexcept override {
@@ -446,11 +599,17 @@ public:
         if (!focusClass.empty() && QuickLookSelectionRegistry::isTextInputControlClass(focusClass)) {
             return false;
         }
-        // 防串台保护：若桌面已被酷呆桌面 (_cls_desk_ / _cls_shellbrowser_) 接管，
+        // 防串台保护：若桌面已被酷呆桌面 (_cls_desk_ / _cls_shellbrowser_) 或 360 桌面分区盒托管层接管，
         // 严禁走原生 Explorer 桌面回退读取 SWC_DESKTOP 残留旧项！
-        if ((rootClass == L"Progman" || rootClass == L"WorkerW") &&
-            QuickLookSelectionRegistry::isCoodeskerDesktopTakeover(fgRoot)) {
-            return false;
+        if (rootClass == L"Progman" || rootClass == L"WorkerW") {
+            if (QuickLookSelectionRegistry::isCoodeskerDesktopTakeover(fgRoot)) {
+                return false;
+            }
+            if (focusHwnd &&
+                (QuickLookSelectionRegistry::instance().adapterMask() & QuickLookAdapterMask::kDesktop360) != 0 &&
+                isHwndOrAncestorDesktop360Layer(focusHwnd, fgRoot)) {
+                return false;
+            }
         }
         return WinUtils::isExplorerWindowReadyForQuickLook(fgRoot);
     }
@@ -771,6 +930,292 @@ public:
     }
 };
 
+// ── Provider 6: Directory Opus 13 (官方 dopusrt /info listsel + 路径/UIA 回退) ─
+
+class DirectoryOpusQuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "directory_opus"; }
+    bool isEnabled(uint32_t mask) const noexcept override {
+        return (mask & QuickLookAdapterMask::kDirectoryOpus) != 0;
+    }
+
+    bool canHandleFast(
+        HWND fgRoot,
+        std::wstring_view rootClass,
+        std::wstring_view processNameLower,
+        HWND focusHwnd,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        if (!QuickLookSelectionRegistry::evaluateDirectoryOpusFastPath(
+                rootClass, processNameLower, focusClass, hasCaret, inMenuMode)) {
+            return false;
+        }
+        // 额外 Win32 运行时护栏：校验焦点祖先不包含地址栏/搜索/内联重命名等非列表容器，且无可见行内重命名 Edit
+        if (focusHwnd && IsWindow(focusHwnd)) {
+            if (hasVisibleDirectEditChildFast(focusHwnd)) {
+                return false;
+            }
+            HWND cur = GetParent(focusHwnd);
+            for (int depth = 0; depth < 4 && cur && cur != fgRoot && IsWindow(cur); ++depth) {
+                if (isDirectoryOpusNonListControlClass(getClassNameW(cur))) {
+                    return false;
+                }
+                cur = GetParent(cur);
+            }
+        }
+        return true;
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
+        auto res = resolveSelectedFileEx(fgRoot);
+        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+            return res.filePath;
+        }
+        return std::nullopt;
+    }
+
+    QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
+        QuickLookResolveResult out{};
+        if (!fgRoot || !IsWindow(fgRoot)) return out;
+
+        // 轨 0（UIA 编辑框护栏）：确保地址栏、FAYT 快速过滤框或内联重命名编辑框获焦时安全透传空格
+        const FocusedUiaSnapshot uiaFast = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/false);
+        if (uiaFast.isEditableTextInput) {
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
+        }
+
+        // 轨 1（官方金标准）：dopusrt.exe /info <xml>,listsel 零剪贴板查询当前 Lister 选中文件/目录
+        const auto selectedFiles = tools3000::core::queryDirectoryOpusSelectedFiles(fgRoot, 220);
+        for (const auto& path : selectedFiles) {
+            if (!path.empty() && pathExistsFast(path)) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = path;
+                return out;
+            }
+        }
+
+        // 轨 2（稳态回退）：dopusrt.exe /info <xml>,paths 获取当前激活目录 + UIA 焦点列表项名称解析
+        const DirectoryOpusSnapshot dirSnap = tools3000::core::queryDirectoryOpusPaths(fgRoot, 180);
+        if (dirSnap.targetListerMatchedVirtualOnly) {
+            return out;
+        }
+
+        std::vector<std::wstring> candidateDirs;
+        auto pushUniqueDir = [&](const std::wstring& dir) {
+            if (dir.empty() || !pathExistsFast(dir)) return;
+            for (const auto& existing : candidateDirs) {
+                if (_wcsicmp(existing.c_str(), dir.c_str()) == 0) return;
+            }
+            candidateDirs.push_back(dir);
+        };
+        if (!dirSnap.activeFolderW.empty()) {
+            pushUniqueDir(dirSnap.activeFolderW);
+        }
+        if (candidateDirs.empty()) {
+            const WindowContextInfo ctx = resolveWindowContext(fgRoot);
+            if (!ctx.workingDir.empty()) {
+                pushUniqueDir(WinUtils::utf8ToWstring(ctx.workingDir));
+            }
+        }
+        if (candidateDirs.empty()) {
+            return out;
+        }
+
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/true);
+        if (uia.isEditableTextInput) {
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
+        }
+        for (const auto& raw : uia.candidateLabels) {
+            if (auto direct = extractExistingFilePathFromRawText(raw); direct.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*direct);
+                return out;
+            }
+        }
+        for (const auto& raw : uia.candidateLabels) {
+            const std::wstring itemName = QuickLookSelectionRegistry::parseOneCommanderItemName(raw);
+            if (itemName.empty()) continue;
+            if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(itemName, candidateDirs);
+                hit.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*hit);
+                return out;
+            }
+        }
+        return out;
+    }
+};
+
+// ── Provider 7: 360 桌面助手 (独立分区盒 + 托管桌面 3 级零污染解析) ──────────
+
+class Desktop360QuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "desktop360"; }
+    bool isEnabled(uint32_t mask) const noexcept override {
+        return (mask & QuickLookAdapterMask::kDesktop360) != 0;
+    }
+
+    bool canHandleFast(
+        HWND fgRoot,
+        std::wstring_view rootClass,
+        std::wstring_view processNameLower,
+        HWND focusHwnd,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        const std::wstring focusProc = focusHwnd ? getProcessNameLowerFast(focusHwnd) : std::wstring{};
+        bool matched = QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+            rootClass, processNameLower, focusClass, focusProc, hasCaret, inMenuMode);
+        if (!matched && !hasCaret && !inMenuMode &&
+            (rootClass == L"Progman" || rootClass == L"WorkerW") && focusHwnd) {
+            if (focusClass.empty() || !QuickLookSelectionRegistry::isTextInputControlClass(focusClass)) {
+                matched = isHwndOrAncestorDesktop360Layer(focusHwnd, fgRoot);
+            }
+        }
+        if (!matched) {
+            return false;
+        }
+        if (focusHwnd && IsWindow(focusHwnd) && hasVisibleDirectEditChildFast(focusHwnd)) {
+            return false;
+        }
+        return true;
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
+        auto res = resolveSelectedFileEx(fgRoot);
+        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+            return res.filePath;
+        }
+        return std::nullopt;
+    }
+
+    QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
+        QuickLookResolveResult out{};
+        if (!fgRoot || !IsWindow(fgRoot)) return out;
+
+        const std::wstring rootClass = getClassNameW(fgRoot);
+        const std::wstring procLower = getProcessNameLowerFast(fgRoot);
+        const bool isStandalone360Box = QuickLookSelectionRegistry::isDesktop360Window(rootClass, procLower);
+
+        // 获取当前焦点控件句柄（供标题目录提取、L2 SysListView32 读取与 L3 安全回退共用）
+        HWND focusHwnd = nullptr;
+        const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (fgTid != 0 && GetGUIThreadInfo(fgTid, &gti) && gti.hwndFocus) {
+            focusHwnd = gti.hwndFocus;
+        } else {
+            GUITHREADINFO globalGti{};
+            globalGti.cbSize = sizeof(globalGti);
+            if (GetGUIThreadInfo(0, &globalGti) && globalGti.hwndFocus) {
+                focusHwnd = globalGti.hwndFocus;
+            }
+        }
+
+        // 构建候选目录优先级列表：映射盒标题/控件目录 -> 用户桌面 -> 公共桌面
+        std::vector<std::wstring> candidateDirs;
+        auto pushUniqueDir = [&](const std::wstring& dir) {
+            if (dir.empty() || !pathExistsFast(dir)) return;
+            for (const auto& existing : candidateDirs) {
+                if (_wcsicmp(existing.c_str(), dir.c_str()) == 0) return;
+            }
+            candidateDirs.push_back(dir);
+        };
+
+        const std::wstring titleDir = extractExistingDirectoryFromText(readTopWindowTitleFastW(fgRoot));
+        if (!titleDir.empty()) {
+            pushUniqueDir(titleDir);
+        }
+        if (focusHwnd && focusHwnd != fgRoot) {
+            const std::wstring focusTitleDir = extractExistingDirectoryFromText(readTopWindowTitleFastW(focusHwnd));
+            if (!focusTitleDir.empty()) {
+                pushUniqueDir(focusTitleDir);
+            }
+        }
+        const std::wstring userHomeW = WinUtils::utf8ToWstring(getUserHomeDirectoryUtf8());
+        const WindowContextInfo ctx = resolveWindowContext(fgRoot);
+        if (!ctx.workingDir.empty()) {
+            const std::wstring ctxDirW = WinUtils::utf8ToWstring(ctx.workingDir);
+            if (!ctxDirW.empty() && _wcsicmp(ctxDirW.c_str(), userHomeW.c_str()) != 0) {
+                pushUniqueDir(ctxDirW);
+            }
+        }
+        pushUniqueDir(getKnownFolderW(FOLDERID_Desktop));
+        pushUniqueDir(getKnownFolderW(FOLDERID_PublicDesktop));
+
+        // L1（UIA 焦点元素）：编辑框立即透传空格；优先直取完整路径，再按候选目录解析（含隐藏扩展名与 .lnk/.url）
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/true);
+        if (uia.isEditableTextInput) {
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
+        }
+        for (const auto& raw : uia.candidateLabels) {
+            if (auto direct = extractExistingFilePathFromRawText(raw); direct.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*direct);
+                return out;
+            }
+        }
+        for (const auto& raw : uia.candidateLabels) {
+            if (raw.empty()) continue;
+            if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(raw, candidateDirs);
+                hit.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*hit);
+                return out;
+            }
+        }
+
+        // L2（托管 SysListView32 选中项安全有界读取）：仅限标准 SysListView32，严格 RAII 防内存泄漏
+        HWND targetListView = nullptr;
+        if (focusHwnd && IsWindow(focusHwnd)) {
+            if (equalsInsensitiveW(getClassNameW(focusHwnd), L"SysListView32")) {
+                targetListView = focusHwnd;
+            } else {
+                targetListView = findVisibleListViewChildBounded(focusHwnd, 32);
+            }
+        }
+        if (!targetListView && isStandalone360Box) {
+            targetListView = findVisibleListViewChildBounded(fgRoot, 64);
+        }
+        if (targetListView) {
+            const std::wstring lvText = QuickLookSelectionRegistry::readListViewFocusedTextBounded(targetListView);
+            if (!lvText.empty()) {
+                if (auto direct = extractExistingFilePathFromRawText(lvText); direct.has_value()) {
+                    out.status = QuickLookResolveStatus::MatchedFile;
+                    out.filePath = std::move(*direct);
+                    return out;
+                }
+                if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(lvText, candidateDirs);
+                    hit.has_value()) {
+                    out.status = QuickLookResolveStatus::MatchedFile;
+                    out.filePath = std::move(*hit);
+                    return out;
+                }
+            }
+        }
+
+        // L3（未接管原生桌面安全回退）：仅当根窗口为 Progman/WorkerW 且焦点位于标准原生 SysListView32
+        // 而非 360 独立盒子/360 托管层时，才安全回退 Explorer 原生选中项，杜绝跨盒串台
+        const bool isDesktopHost = (rootClass == L"Progman" || rootClass == L"WorkerW");
+        if (isDesktopHost && !isStandalone360Box &&
+            focusHwnd && IsWindow(focusHwnd) &&
+            equalsInsensitiveW(getClassNameW(focusHwnd), L"SysListView32") &&
+            !isHwndOrAncestorDesktop360Layer(focusHwnd, fgRoot) &&
+            !QuickLookSelectionRegistry::isCoodeskerDesktopTakeover(fgRoot)) {
+            if (auto nativeSel = WinUtils::getSelectedExplorerFile(); nativeSel.has_value() && !nativeSel->empty()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*nativeSel);
+                return out;
+            }
+        }
+        return out;
+    }
+};
+
 struct CollectedQuickLookFocus {
     HWND focusHwnd = nullptr;
     std::wstring focusClass;
@@ -796,7 +1241,9 @@ bool isHwndInTreeOrDesktopOrCoodesker(HWND candidate, HWND fgRoot, std::wstring_
         const std::wstring candProc = getProcessNameLowerFast(candidate);
         const std::wstring candCls = getClassNameW(candidate);
         if (QuickLookSelectionRegistry::isCoodeskerWindow(candCls, candProc) ||
-            QuickLookSelectionRegistry::isCoodeskerWindow(candRootCls, candProc)) {
+            QuickLookSelectionRegistry::isCoodeskerWindow(candRootCls, candProc) ||
+            QuickLookSelectionRegistry::isDesktop360Window(candCls, candProc) ||
+            QuickLookSelectionRegistry::isDesktop360Window(candRootCls, candProc)) {
             return true;
         }
     }
@@ -877,9 +1324,11 @@ QuickLookSelectionRegistry& QuickLookSelectionRegistry::instance() {
 }
 
 QuickLookSelectionRegistry::QuickLookSelectionRegistry() {
-    // Coodesker 优先于 ExplorerDesktop 注册，确保被酷呆接管的桌面与映射盒绝不误落至 SWC_DESKTOP 残留选中项
+    // Coodesker 与 360 桌面助手优先于 ExplorerDesktop 注册，确保托管桌面与分区盒绝不误落至 SWC_DESKTOP 残留选中项
     m_providers.push_back(std::make_shared<CoodeskerQuickLookProvider>());
+    m_providers.push_back(std::make_shared<Desktop360QuickLookProvider>());
     m_providers.push_back(std::make_shared<ExplorerDesktopQuickLookProvider>());
+    m_providers.push_back(std::make_shared<DirectoryOpusQuickLookProvider>());
     m_providers.push_back(std::make_shared<TotalCommanderQuickLookProvider>());
     m_providers.push_back(std::make_shared<OneCommanderQuickLookProvider>());
     m_providers.push_back(std::make_shared<ArkeQuickLookProvider>());
@@ -898,6 +1347,8 @@ void QuickLookSelectionRegistry::reloadFromConfig() {
     s.coodesker = cfg.get<bool>(kCfgAdapterCoodesker, true);
     s.oneCommander = cfg.get<bool>(kCfgAdapterOneCommander, true);
     s.arke = cfg.get<bool>(kCfgAdapterArke, true);
+    s.directoryOpus = cfg.get<bool>(kCfgAdapterDirectoryOpus, true);
+    s.desktop360 = cfg.get<bool>(kCfgAdapterDesktop360, true);
     setAdapterSettings(s);
 }
 
@@ -907,6 +1358,8 @@ void QuickLookSelectionRegistry::setAdapterSettings(const QuickLookAdapterSettin
     if (settings.coodesker) mask |= QuickLookAdapterMask::kCoodesker;
     if (settings.oneCommander) mask |= QuickLookAdapterMask::kOneCommander;
     if (settings.arke) mask |= QuickLookAdapterMask::kArke;
+    if (settings.directoryOpus) mask |= QuickLookAdapterMask::kDirectoryOpus;
+    if (settings.desktop360) mask |= QuickLookAdapterMask::kDesktop360;
     m_adapterMask.store(mask, std::memory_order_release);
 }
 
@@ -917,6 +1370,8 @@ QuickLookAdapterSettings QuickLookSelectionRegistry::getAdapterSettings() const 
     s.coodesker = (mask & QuickLookAdapterMask::kCoodesker) != 0;
     s.oneCommander = (mask & QuickLookAdapterMask::kOneCommander) != 0;
     s.arke = (mask & QuickLookAdapterMask::kArke) != 0;
+    s.directoryOpus = (mask & QuickLookAdapterMask::kDirectoryOpus) != 0;
+    s.desktop360 = (mask & QuickLookAdapterMask::kDesktop360) != 0;
     return s;
 }
 
@@ -1021,6 +1476,249 @@ bool QuickLookSelectionRegistry::isArkeWindow(
         return true;
     }
     return processNameLower == L"arke.exe";
+}
+
+bool QuickLookSelectionRegistry::isDirectoryOpusWindow(
+    std::wstring_view rootClass,
+    std::wstring_view processNameLower) noexcept {
+    if (!equalsInsensitiveW(rootClass, L"dopus.lister")) {
+        return false;
+    }
+    if (processNameLower.empty()) {
+        return true;
+    }
+    const size_t slash = processNameLower.find_last_of(L"\\/");
+    const std::wstring_view base =
+        (slash != std::wstring_view::npos) ? processNameLower.substr(slash + 1) : processNameLower;
+    return equalsInsensitiveW(base, L"dopus.exe");
+}
+
+bool QuickLookSelectionRegistry::isDirectoryOpusFileListClass(std::wstring_view focusClass) noexcept {
+    if (focusClass.empty()) return false;
+    if (isDirectoryOpusNonListControlClass(focusClass)) {
+        return false;
+    }
+    return equalsInsensitiveW(focusClass, L"dopus.filedisplay") ||
+           equalsInsensitiveW(focusClass, L"dopus.filedisplaycontainer") ||
+           equalsInsensitiveW(focusClass, L"dopus.viewpane") ||
+           equalsInsensitiveW(focusClass, L"dopus.lister");
+}
+
+bool QuickLookSelectionRegistry::evaluateDirectoryOpusFastPath(
+    std::wstring_view rootClass,
+    std::wstring_view processNameLower,
+    std::wstring_view focusClass,
+    bool hasCaret,
+    bool inMenuMode) noexcept {
+    if (hasCaret || inMenuMode) return false;
+    if (!isDirectoryOpusWindow(rootClass, processNameLower)) return false;
+    if (focusClass.empty()) return false;
+    if (isTextInputControlClass(focusClass)) return false;
+    return isDirectoryOpusFileListClass(focusClass);
+}
+
+bool QuickLookSelectionRegistry::isDesktop360Window(
+    std::wstring_view rootClass,
+    std::wstring_view processNameLower) noexcept {
+    if (!processNameLower.empty()) {
+        const size_t slash = processNameLower.find_last_of(L"\\/");
+        const std::wstring_view base =
+            (slash != std::wstring_view::npos) ? processNameLower.substr(slash + 1) : processNameLower;
+        // 明确排除 360 浏览器 / 普通浏览器 / 编辑器 / 原生资源管理器，避免误伤
+        if (equalsInsensitiveW(base, L"360se.exe") ||
+            equalsInsensitiveW(base, L"360chrome.exe") ||
+            equalsInsensitiveW(base, L"360chromex.exe") ||
+            equalsInsensitiveW(base, L"chrome.exe") ||
+            equalsInsensitiveW(base, L"msedge.exe") ||
+            equalsInsensitiveW(base, L"firefox.exe") ||
+            equalsInsensitiveW(base, L"code.exe") ||
+            equalsInsensitiveW(base, L"notepad.exe") ||
+            equalsInsensitiveW(base, L"explorer.exe")) {
+            return false;
+        }
+        if (endsWithInsensitiveW(base, L".exe")) {
+            if (startsWithInsensitiveW(base, L"360desktop") ||
+                startsWithInsensitiveW(base, L"360desk") ||
+                startsWithInsensitiveW(base, L"desktopmgr") ||
+                startsWithInsensitiveW(base, L"360safebox")) {
+                return true;
+            }
+        }
+    }
+    if (rootClass.empty()) return false;
+    return containsInsensitiveW(rootClass, L"360Desktop") ||
+           containsInsensitiveW(rootClass, L"360Desk") ||
+           containsInsensitiveW(rootClass, L"Q360Desk") ||
+           containsInsensitiveW(rootClass, L"DeskBox") ||
+           containsInsensitiveW(rootClass, L"DesktopMgr");
+}
+
+bool QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+    std::wstring_view rootClass,
+    std::wstring_view processNameLower,
+    std::wstring_view focusClass,
+    std::wstring_view focusProcessNameLower,
+    bool hasCaret,
+    bool inMenuMode) noexcept {
+    if (hasCaret || inMenuMode) return false;
+    if (!focusClass.empty() && isTextInputControlClass(focusClass)) {
+        return false;
+    }
+    if (isDesktop360Window(rootClass, processNameLower)) {
+        return true;
+    }
+    if ((rootClass == L"Progman" || rootClass == L"WorkerW") &&
+        (!focusClass.empty() || !focusProcessNameLower.empty())) {
+        return isDesktop360Window(focusClass, focusProcessNameLower);
+    }
+    return false;
+}
+
+std::wstring QuickLookSelectionRegistry::readListViewFocusedTextBounded(HWND listViewHwnd) {
+    if (!listViewHwnd || !IsWindow(listViewHwnd)) return {};
+    if (!equalsInsensitiveW(getClassNameW(listViewHwnd), L"SysListView32")) {
+        return {};
+    }
+
+    auto queryIndex = [&](UINT flags) noexcept -> int {
+        DWORD_PTR res = 0;
+        if (!SendMessageTimeoutW(
+                listViewHwnd,
+                LVM_GETNEXTITEM,
+                static_cast<WPARAM>(-1),
+                MAKELPARAM(flags, 0),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                60,
+                &res)) {
+            return -1;
+        }
+        return static_cast<int>(static_cast<LRESULT>(res));
+    };
+
+    int idx = queryIndex(LVNI_FOCUSED | LVNI_SELECTED);
+    if (idx < 0) {
+        idx = queryIndex(LVNI_SELECTED);
+    }
+    if (idx < 0) {
+        return {};
+    }
+
+    constexpr size_t kMaxChars = 512;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(listViewHwnd, &pid);
+    if (pid == 0) return {};
+
+    // 同进程快路径（零 VirtualAllocEx，支持离线单测与本地控件）
+    if (pid == GetCurrentProcessId()) {
+        wchar_t textBuf[kMaxChars]{};
+        LVITEMW lvi{};
+        lvi.mask = LVIF_TEXT;
+        lvi.iItem = idx;
+        lvi.iSubItem = 0;
+        lvi.pszText = textBuf;
+        lvi.cchTextMax = static_cast<int>(kMaxChars);
+        DWORD_PTR copied = 0;
+        if (!SendMessageTimeoutW(
+                listViewHwnd,
+                LVM_GETITEMTEXTW,
+                static_cast<WPARAM>(idx),
+                reinterpret_cast<LPARAM>(&lvi),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                60,
+                &copied)) {
+            return {};
+        }
+        textBuf[kMaxChars - 1] = L'\0';
+        return std::wstring(textBuf, wcsnlen(textBuf, kMaxChars));
+    }
+
+    struct ScopedProcHandle {
+        HANDLE h = nullptr;
+        ~ScopedProcHandle() {
+            if (h) CloseHandle(h);
+        }
+    } proc{OpenProcess(
+        PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_LIMITED_INFORMATION,
+        FALSE,
+        pid)};
+    if (!proc.h) {
+        return {};
+    }
+
+    const bool target32 = isTargetProcess32Bit(proc.h);
+    const size_t itemStructSize = target32 ? sizeof(LvItemW32) : sizeof(LVITEMW);
+    const size_t textOffset = (itemStructSize + 15u) & ~static_cast<size_t>(15u);
+    const size_t totalBytes = textOffset + kMaxChars * sizeof(wchar_t);
+
+    struct ScopedRemoteMem {
+        HANDLE hProc = nullptr;
+        void* addr = nullptr;
+        ~ScopedRemoteMem() {
+            if (hProc && addr) {
+                VirtualFreeEx(hProc, addr, 0, MEM_RELEASE);
+            }
+        }
+    } remote{proc.h, VirtualAllocEx(proc.h, nullptr, totalBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)};
+    if (!remote.addr) {
+        return {};
+    }
+
+    const uintptr_t remoteBase = reinterpret_cast<uintptr_t>(remote.addr);
+    const uintptr_t remoteTextAddr = remoteBase + textOffset;
+    if (target32) {
+        if (remoteTextAddr > 0xFFFFFFFFull) {
+            return {};
+        }
+        LvItemW32 lvi32{};
+        lvi32.mask = LVIF_TEXT;
+        lvi32.iItem = idx;
+        lvi32.iSubItem = 0;
+        lvi32.pszText = static_cast<uint32_t>(remoteTextAddr);
+        lvi32.cchTextMax = static_cast<int>(kMaxChars);
+        SIZE_T written = 0;
+        if (!WriteProcessMemory(proc.h, remote.addr, &lvi32, sizeof(lvi32), &written) ||
+            written != sizeof(lvi32)) {
+            return {};
+        }
+    } else {
+        LVITEMW lvi64{};
+        lvi64.mask = LVIF_TEXT;
+        lvi64.iItem = idx;
+        lvi64.iSubItem = 0;
+        lvi64.pszText = reinterpret_cast<LPWSTR>(remoteTextAddr);
+        lvi64.cchTextMax = static_cast<int>(kMaxChars);
+        SIZE_T written = 0;
+        if (!WriteProcessMemory(proc.h, remote.addr, &lvi64, sizeof(lvi64), &written) ||
+            written != sizeof(lvi64)) {
+            return {};
+        }
+    }
+
+    DWORD_PTR msgRes = 0;
+    if (!SendMessageTimeoutW(
+            listViewHwnd,
+            LVM_GETITEMTEXTW,
+            static_cast<WPARAM>(idx),
+            reinterpret_cast<LPARAM>(remote.addr),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            60,
+            &msgRes)) {
+        return {};
+    }
+
+    wchar_t localBuf[kMaxChars]{};
+    SIZE_T bytesRead = 0;
+    if (!ReadProcessMemory(
+            proc.h,
+            reinterpret_cast<LPCVOID>(remoteTextAddr),
+            localBuf,
+            sizeof(localBuf),
+            &bytesRead) ||
+        bytesRead < sizeof(wchar_t)) {
+        return {};
+    }
+    localBuf[kMaxChars - 1] = L'\0';
+    return std::wstring(localBuf, wcsnlen(localBuf, kMaxChars));
 }
 
 std::wstring QuickLookSelectionRegistry::parseOneCommanderItemName(std::wstring_view rawItemText) {

@@ -434,6 +434,7 @@ void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
         : CaptureState::SizeUnit::Pixel;
     m_state.showPositionInHud = config.get<bool>("/capture/showSizePosition", true);
     m_state.showUnitInHud = config.get<bool>("/capture/showSizeUnit", true);
+    m_state.doubleClickCopyWhileMarking = config.get<bool>("/capture/doubleClickCopyWhileMarking", true);
 }
 
 void CaptureOverlay::startSelection(

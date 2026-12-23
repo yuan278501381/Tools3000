@@ -2175,6 +2175,8 @@ std::optional<GestureResult> GestureRecognizer::finalize() {
         minY = (std::min)(minY, m_points[i].y);
         maxY = (std::max)(maxY, m_points[i].y);
     }
+    result.screenBounds = RECT{minX, minY, maxX, maxY};
+    result.dpiScale = s;
     result.bboxWidth = maxX - minX;
     result.bboxHeight = maxY - minY;
 

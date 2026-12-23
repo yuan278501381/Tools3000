@@ -116,6 +116,9 @@ struct SuperPanelBuiltinItem {
     bool visible = true;
     std::string actionId;
     std::string icon;
+    std::string triggerScene;
+    std::string triggerHintZh;
+    std::string triggerHintEn;
 };
 
 struct TextTransformResult {

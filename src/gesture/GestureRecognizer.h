@@ -12,6 +12,8 @@
 #ifndef TOOLS3000_GESTURE_GESTURERECOGNIZER_H
 #define TOOLS3000_GESTURE_GESTURERECOGNIZER_H
 
+#include "core/commands/BuiltinCommandBus.h"
+
 #include <array>
 #include <cstdint>
 #include <string>
@@ -151,6 +153,48 @@ struct TrackPoint {
     int x;
     int y;
 };
+
+/// 手势空间几何上下文（一等公民：正交携带轨迹的物理屏幕坐标包围盒与触发显示器 DPI 缩放因子）
+struct GestureSpatialContext {
+    RECT screenBounds{0, 0, 0, 0};
+    double dpiScale = 1.0;
+
+    constexpr bool hasValidScreenBounds() const noexcept {
+        return screenBounds.right > screenBounds.left &&
+               screenBounds.bottom > screenBounds.top;
+    }
+};
+
+/// 从任意原始轨迹点零额外分配计算物理屏幕坐标包围盒 RECT（少于 2 点或退化无面积时返回空 RECT）
+inline RECT computeTrackPointsScreenBounds(const std::vector<TrackPoint>& pts) noexcept {
+    if (pts.size() < 2) {
+        return RECT{0, 0, 0, 0};
+    }
+    int minX = pts[0].x;
+    int maxX = pts[0].x;
+    int minY = pts[0].y;
+    int maxY = pts[0].y;
+    for (size_t i = 1; i < pts.size(); ++i) {
+        if (pts[i].x < minX) minX = pts[i].x;
+        if (pts[i].x > maxX) maxX = pts[i].x;
+        if (pts[i].y < minY) minY = pts[i].y;
+        if (pts[i].y > maxY) maxY = pts[i].y;
+    }
+    return RECT{minX, minY, maxX, maxY};
+}
+
+/// 纯逻辑手势空间选区规范化策略（100% 离线可单测）：
+/// - 若轨迹包围盒逻辑宽高任意一边小于 minEdgeDp（默认 44dp），返回 std::nullopt 以便下游优雅回退普通自由框选；
+/// - 有效时四周施加温和安全外扩（默认 6dp）防止切边，并严格钳位至 virtualScreenBounds（兼容多屏负坐标）。
+inline std::optional<RECT> normalizeGestureSpatialCaptureRect(
+    RECT rawBounds,
+    RECT virtualScreenBounds,
+    double dpiScale,
+    int minEdgeDp = tools3000::core::kDefaultGestureSpatialMinEdgeDp,
+    int paddingDp = tools3000::core::kDefaultGestureSpatialScreenshotPaddingDp) noexcept {
+    return tools3000::core::normalizeSpatialCaptureRect(
+        rawBounds, virtualScreenBounds, dpiScale, minEdgeDp, paddingDp);
+}
 
 /// 活跃 Profile 识别上下文提示（零配置自适应 4 方向 / 8 方向边界）
 struct ProfileRecognitionHints {
@@ -293,10 +337,23 @@ struct GestureResult {
     std::vector<RecognizedSegmentInfo> rawSegments;        // 化简前原始段诊断
     std::vector<RecognizedSegmentInfo> simplifiedSegments; // 化简后段诊断
     bool refinedByPath = false;                      // 是否由单段路径转角补救升级
+    RECT screenBounds{0, 0, 0, 0};                   // 轨迹精确物理屏幕坐标包围盒 (minX, minY, maxX, maxY)
+    double dpiScale = 1.0;                           // 触发显示器 DPI 缩放因子
     int bboxWidth = 0;                               // 轨迹包围盒宽度（像素）
     int bboxHeight = 0;                              // 轨迹包围盒高度（像素）
 
     bool isValid() const { return !directions.empty(); }
+
+    /// 判断轨迹是否围成有效二维物理屏幕包围盒
+    constexpr bool hasValidScreenBounds() const noexcept {
+        return screenBounds.right > screenBounds.left &&
+               screenBounds.bottom > screenBounds.top;
+    }
+
+    /// 构造一等公民手势空间几何上下文
+    constexpr GestureSpatialContext spatialContext() const noexcept {
+        return GestureSpatialContext{screenBounds, dpiScale};
+    }
 
     /// 人类可读的箭头表示
     std::string toArrowString() const {

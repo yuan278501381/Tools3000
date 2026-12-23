@@ -67,6 +67,7 @@ struct CaptureOptions {
     std::string afterSelectionAction = "toolbar";          // 选区松手即时动作: toolbar(停工具栏) | copy(立即复制并退出) | pin(立即贴图) | ocr(立即识字) | translate(立即翻译)
     std::string elementDetectGranularity = "standard";     // 智能元素吸附默认粒度: standard(标准区块，默认跳过碎小控件) | fine(精细控件，停在最细叶节点)
     bool suppressFirstRunGuide = false;                    // 快捷直达模式（Quick Pin/Copy/OCR/Translate 等）抑制首次截图引导胶囊
+    bool autoConfirmOnRelease = false;                     // 显式允许自定义图像回调（如框选动作流）在松手时直达确认（默认 false，保持传统回调停工具栏；按住 Alt 仍可停工具栏微调）
     int captureDelaySeconds = 3;       // 延时静态截图默认倒计时秒数 (1~30s)
     bool autoApplyLastRegion = false;  // 启动截图后自动套用最近一次历史选区（对应全局「复用上次区域截图」热键）
     bool hasInitialRegion = false;     // 启动截图后自动套用指定的固定选区（供设置页「按此选区立即截图」直达）

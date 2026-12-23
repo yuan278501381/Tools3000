@@ -1,5 +1,6 @@
 #include "core/diagnostics/FeedbackDiagnosticService.h"
 #include "core/diagnostics/FeedbackHistoryStore.h"
+#include "core/crash/CrashSessionTracker.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/i18n/UiI18n.h"
@@ -577,41 +578,73 @@ std::string encodeBase64Payload(const uint8_t* data, size_t size) {
 
 std::string readLatestCrashSummaryUtf8() {
     std::error_code ec;
-    const std::filesystem::path crashDir = WinUtils::getAppDataDirectory() / L"crashes";
-    if (!std::filesystem::is_directory(crashDir, ec) || ec) {
-        return {};
-    }
+    const std::filesystem::path appData = WinUtils::getAppDataDirectory();
+    const std::array<std::filesystem::path, 2> crashDirs = {
+        appData / L"crashes",
+        appData / L"crashdumps"
+    };
+
     std::filesystem::path newestPath;
     std::filesystem::file_time_type newestTime{};
     bool found = false;
     const auto now = std::filesystem::file_time_type::clock::now();
     constexpr auto kMaxCrashAge = std::chrono::hours(24 * 7);
 
-    for (const auto& entry : std::filesystem::directory_iterator(crashDir, ec)) {
-        if (ec) break;
-        if (!entry.is_regular_file(ec) || ec) continue;
-        const std::string ext = WinUtils::toLower(WinUtils::wstringToUtf8(entry.path().extension().wstring()));
-        if (ext != ".txt") continue;
-        const auto mtime = entry.last_write_time(ec);
-        if (ec) continue;
-        if (now > mtime && (now - mtime) > kMaxCrashAge) continue;
-        if (!found || mtime > newestTime) {
-            newestTime = mtime;
-            newestPath = entry.path();
-            found = true;
+    for (const auto& crashDir : crashDirs) {
+        ec.clear();
+        if (!std::filesystem::is_directory(crashDir, ec) || ec) {
+            continue;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(crashDir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec) || ec) continue;
+            const std::string ext = WinUtils::toLower(WinUtils::wstringToUtf8(entry.path().extension().wstring()));
+            if (ext != ".txt") continue;
+            const auto mtime = entry.last_write_time(ec);
+            if (ec) continue;
+            if (now > mtime && (now - mtime) > kMaxCrashAge) continue;
+            if (!found || mtime > newestTime) {
+                newestTime = mtime;
+                newestPath = entry.path();
+                found = true;
+            }
         }
     }
     if (!found || newestPath.empty()) return {};
 
     std::ifstream ifs(newestPath, std::ios::binary);
     if (!ifs) return {};
-    constexpr size_t kMaxCrashBytes = 16u * 1024u;
-    std::string buf(kMaxCrashBytes, '\0');
+    constexpr size_t kMaxRawReadBytes = 32u * 1024u;
+    constexpr size_t kMaxCrashUtf8Bytes = 16u * 1024u;
+    std::string buf(kMaxRawReadBytes, '\0');
     ifs.read(buf.data(), static_cast<std::streamsize>(buf.size()));
     const auto got = static_cast<size_t>(ifs.gcount());
     buf.resize(got);
     if (buf.empty()) return {};
-    return WinUtils::truncateUtf8Head(WinUtils::sanitizeUtf8(buf), kMaxCrashBytes);
+    const std::string decoded = CrashSessionTracker::decodeCrashReportBytesToUtf8(buf);
+    if (decoded.empty()) return {};
+    return WinUtils::truncateUtf8Head(decoded, kMaxCrashUtf8Bytes);
+}
+
+std::string buildCompactTailExcerptKeepingHeader(const std::string& fullText, size_t maxBytes) {
+    if (fullText.size() <= maxBytes) {
+        return fullText;
+    }
+    const size_t markerPos = fullText.find(CrashSessionTracker::kBreadcrumbLogMarker);
+    if (markerPos != std::string::npos) {
+        size_t headerEnd = fullText.find('\n', markerPos);
+        if (headerEnd != std::string::npos && headerEnd + 1 < fullText.size()) {
+            ++headerEnd;
+            const std::string header = fullText.substr(0, headerEnd);
+            const std::string body = fullText.substr(headerEnd);
+            const std::string elided = "...(earlier lines omitted)...\n";
+            if (header.size() + elided.size() + 64u < maxBytes) {
+                const size_t tailBudget = maxBytes - header.size() - elided.size();
+                return header + elided + WinUtils::truncateUtf8Tail(body, tailBudget, /*alignToLineStart=*/true);
+            }
+        }
+    }
+    return WinUtils::truncateUtf8Tail(fullText, maxBytes, /*alignToLineStart=*/true);
 }
 
 std::string decodeBase64Payload(std::string_view b64) {
@@ -1131,6 +1164,30 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
             preview.redactedLatestCrash = std::move(r.redactedText);
             redactions += r.totalReplacements;
         }
+
+        // #448 回捞上一会话非正常退出临终日志面包屑（7 天内有效，上限 16 KB，完整走 10 维脱敏管线）
+        const std::string rawUncleanTail = CrashSessionTracker::readRecentUncleanSessionTailUtf8(
+            WinUtils::getAppDataDirectory() / L"crashes",
+            CrashSessionTracker::kDefaultFeedbackTailMaxBytes);
+        if (!rawUncleanTail.empty()) {
+            auto r = redactSensitiveText(rawUncleanTail);
+            preview.redactedLastUncleanTail = std::move(r.redactedText);
+            redactions += r.totalReplacements;
+        }
+
+        // #448 纯只读回捞最近 24 小时本机 Windows Application Event Log 中的 Tools3000 崩溃摘要 (WER 1000/1001)
+        const auto werEvents = WerEventLogCollector::queryRecentTools3000Events();
+        const std::string rawWer = WerEventLogCollector::formatCrashSummaries(werEvents);
+        if (!rawWer.empty()) {
+            auto r = redactSensitiveText(rawWer);
+            preview.redactedWerCrashEvents = std::move(r.redactedText);
+            redactions += r.totalReplacements;
+            if (!preview.redactedLatestCrash.empty()) {
+                preview.redactedLatestCrash += "\n\n" + preview.redactedWerCrashEvents;
+            } else {
+                preview.redactedLatestCrash = preview.redactedWerCrashEvents;
+            }
+        }
     }
 
     auto descRed = redactSensitiveText(input.description);
@@ -1197,8 +1254,13 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
         md << "### Redacted Log Excerpt\n```text\n" << excerpt << "\n```\n";
     }
     if (input.includeLogs && !preview.redactedLatestCrash.empty()) {
-        const std::string crashExcerpt = WinUtils::truncateUtf8Head(preview.redactedLatestCrash, 1200);
+        const std::string crashExcerpt = WinUtils::truncateUtf8Head(preview.redactedLatestCrash, 2400);
         md << "\n### Latest Crash / Terminate Summary\n```text\n" << crashExcerpt << "\n```\n";
+    }
+    if (input.includeLogs && !preview.redactedLastUncleanTail.empty()) {
+        const std::string uncleanExcerpt = buildCompactTailExcerptKeepingHeader(
+            preview.redactedLastUncleanTail, 3200);
+        md << "\n### Previous Unclean Session Tail\n```text\n" << uncleanExcerpt << "\n```\n";
     }
     preview.markdownReport = WinUtils::sanitizeUtf8(md.str());
 
@@ -1234,7 +1296,12 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
 
     if (input.includeLogs && !preview.redactedLatestCrash.empty()) {
         urlHead << "### Latest Crash Summary\n```text\n"
-                << WinUtils::truncateUtf8Head(preview.redactedLatestCrash, 500)
+                << WinUtils::truncateUtf8Head(preview.redactedLatestCrash, 900)
+                << "\n```\n\n";
+    }
+    if (input.includeLogs && !preview.redactedLastUncleanTail.empty()) {
+        urlHead << "### Previous Unclean Session Tail\n```text\n"
+                << buildCompactTailExcerptKeepingHeader(preview.redactedLastUncleanTail, 800)
                 << "\n```\n\n";
     }
 
@@ -1319,6 +1386,9 @@ bool FeedbackDiagnosticService::exportDiagnosticZipBundle(
     if (input.includeLogs && !preview.redactedLatestCrash.empty()) {
         entries.emplace_back("latest_crash_redacted.txt", preview.redactedLatestCrash);
     }
+    if (input.includeLogs && !preview.redactedLastUncleanTail.empty()) {
+        entries.emplace_back("last_unclean_session_tail.log", preview.redactedLastUncleanTail);
+    }
 
     // 附带全部已校验截图（多图模式按 screenshot_1..N 打包，单图旧字段保持 screenshot.<ext> 向下兼容）
     const auto decodedAttachments = collectDecodedScreenshots(input);
@@ -1402,6 +1472,7 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
                 {"redactedServiceLog", input.includeLogs ? preview.redactedServiceLog : ""},
                 {"redactedWindowKitLog", input.includeLogs ? preview.redactedWindowKitLog : ""},
                 {"redactedLatestCrash", input.includeLogs ? preview.redactedLatestCrash : ""},
+                {"redactedLastUncleanTail", input.includeLogs ? preview.redactedLastUncleanTail : ""},
                 {"screenshotDataUri", legacySingleUri},
                 {"screenshots", std::move(relayShots)}
             };

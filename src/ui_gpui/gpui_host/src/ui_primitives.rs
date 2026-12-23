@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariant, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable, Icon, Selectable, Sizable, Size,
@@ -346,28 +346,51 @@ pub fn t3k_button(
 }
 
 /// 统一单行带框输入框原语（消除 gpui-component 默认 `input_py(8px)` 挤压与 `11.375px` 偏小字号；
-/// 显式走 `Styled::h` 避开 `Input::h` 仅多行生效陷阱，严格对齐同排 `t3k_button` 高度与垂直中线）
+/// 显式走 `Styled::h` 避开 `Input::h` 仅多行生效陷阱，并锁定 `items_center` 与 `relative(1.25)` 行高，
+/// 无论是否追加 `.cleanable(true)` / `.mask_toggle()` / `.prefix(...)` / `.suffix(...)`，
+/// 总高与同排 `t3k_button` 严格像素级等高，且文本/占位符/清除叉/眼睛图标 100% 共享同一水平中线）
 pub fn t3k_input(state: &gpui_kit::Entity<InputState>, height: f32) -> Input {
-    let input = Input::new(state)
+    let mut input = Input::new(state);
+    if scale_dim(10.0) >= 12.0 {
+        input = input.large();
+    }
+    let input = input
+        .min_w_0()
+        .items_center()
         .px(spx(10.0))
         .py(px(0.0))
         .rounded(spx(R_CONTROL))
         .text_size(fpx(TYPE_BODY))
+        .line_height(gpui_kit::relative(1.25))
         .font_weight(FontWeight::MEDIUM);
     gpui_kit::Styled::h(input, spx(height))
 }
 
-/// 无边框嵌入态单行输入框原语（用于搜索条、新建列表、添加步骤等自定义容器内，
-/// 清除默认 `input_px(10)/input_py(8)` 挤压并锁定 `TYPE_BODY` / `MEDIUM`，确保文字与图标严格同轴居中）
+/// 无边框嵌入态单行输入框原语（用于搜索条、新建列表、添加步骤、现代输入槽等自定义容器内，
+/// 清除默认 `input_px(10)/input_py(8)` 挤压并锁定 `TYPE_BODY` / `MEDIUM` / `relative(1.25)`，确保文字与图标严格同轴居中）
 pub fn t3k_input_bare(state: &gpui_kit::Entity<InputState>) -> Input {
     let input = Input::new(state)
         .appearance(false)
         .xsmall()
+        .min_w_0()
+        .items_center()
         .px(px(0.0))
         .py(px(0.0))
         .text_size(fpx(TYPE_BODY))
+        .line_height(gpui_kit::relative(1.25))
         .font_weight(FontWeight::MEDIUM);
     gpui_kit::Styled::h_full(input)
+}
+
+/// 统一多行带框文本域原语（对齐 `TYPE_BODY (13px)` / `FontWeight::MEDIUM` / `lh_body_px (>=1.46x)` 与统一圆角，
+/// 完整保留 `gpui-component::Textarea` 的多行自适应 `auto_grow`、垂直滚动与内部 `editor_paddings`，严禁压扁为单行）
+pub fn t3k_textarea(state: &gpui_kit::Entity<TextareaState>) -> Textarea {
+    Textarea::new(state)
+        .min_w_0()
+        .rounded(spx(R_CONTROL))
+        .text_size(fpx(TYPE_BODY))
+        .line_height(lh_body_px())
+        .font_weight(FontWeight::MEDIUM)
 }
 
 /// 同心圆圆角阶梯（r_5 芯片键帽 / r_7 常规控件 / r_10 纸张卡片 / r_14 浮窗）
@@ -1403,22 +1426,21 @@ pub fn hotkey_exclusion_trigger(
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
             .child(lucide_svg("shield", scale_dim(13.5)).text_color(pal.text_muted))
     } else {
-        let hover_bg = hex_alpha(pal.accent_hex, if pal.dark { 0x36 } else { 0x22 });
         let count_str = excluded_apps.len().to_string();
         h_dir()
             .id(id)
             .h(spx(24.0))
-            .px(spx(6.5))
+            .px(spx(8.0))
             .flex_shrink_0()
-            .rounded(spx(R_CHIP))
+            .rounded(px(999.0))
             .items_center()
             .justify_center()
             .gap(spx(3.5))
             .cursor_pointer()
-            .bg(pal.accent_soft)
+            .bg(pal.surface_elevated)
             .border_1()
             .border_color(pal.accent_border)
-            .hover(move |s| s.bg(hover_bg))
+            .hover(move |s| s.bg(pal.accent_soft))
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
             .child(lucide_svg("shield", scale_dim(12.0)).text_color(pal.accent_text))
             .child(
@@ -1719,16 +1741,16 @@ pub fn section_heading(title: impl Into<String>, pal: GpuiPalette) -> Div {
 /// 克制静谧状态胶囊（用于卡片内联状态指示，零过度饱和，支持 RTL）
 pub fn status_pill(dot_color: Hsla, text: impl Into<String>, pal: GpuiPalette) -> Div {
     h_dir()
-        .px(spx(8.0))
+        .px(spx(8.5))
         .py(spx(2.5))
         .flex_shrink_0()
-        .rounded(px(99.0))
+        .rounded(px(999.0))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
         .gap(spx(5.5))
         .items_center()
-        .child(div().size(spx(6.0)).flex_shrink_0().rounded(px(99.0)).bg(dot_color))
+        .child(div().size(spx(6.0)).flex_shrink_0().rounded(px(999.0)).bg(dot_color))
         .child(
             div()
                 .type_caption()
@@ -1747,17 +1769,17 @@ pub fn pulsing_status_pill(
     pal: GpuiPalette,
 ) -> Div {
     h_dir()
-        .px(spx(8.0))
+        .px(spx(8.5))
         .py(spx(2.5))
         .flex_shrink_0()
-        .rounded(px(99.0))
+        .rounded(px(999.0))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
         .gap(spx(5.5))
         .items_center()
         .child(
-            div().size(spx(6.5)).flex_shrink_0().rounded(px(99.0)).bg(dot_color).with_animation(
+            div().size(spx(6.5)).flex_shrink_0().rounded(px(999.0)).bg(dot_color).with_animation(
                 anim_id,
                 Animation::new(Duration::from_millis(1800))
                     .repeat()
@@ -1857,19 +1879,19 @@ pub fn t3k_btn_icon(name: &str) -> Icon {
     Icon::empty().path(t3k_icon_path(name))
 }
 
-/// Calm Technology 瑞士 5.5px 语义微点胶囊（1:1 对标旧版 WebView2 `.uikit-badge`，支持 RTL）
+/// Calm Technology 瑞士 5.5px 全圆角语义微点胶囊（Linear / Apple 级轻盈静谧胶囊，支持 RTL）
 pub fn calm_dot_badge(text: impl Into<String>, dot_color: Hsla, pal: GpuiPalette) -> Div {
     h_dir()
-        .px(spx(7.0))
+        .px(spx(8.5))
         .py(spx(1.5))
         .gap(spx(5.0))
         .items_center()
         .flex_shrink_0()
-        .rounded(spx(R_CHIP))
+        .rounded(px(999.0))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
-        .child(div().size(spx(5.5)).rounded(px(99.0)).flex_shrink_0().bg(dot_color))
+        .child(div().size(spx(5.5)).rounded(px(999.0)).flex_shrink_0().bg(dot_color))
         .child(
             div()
                 .text_size(fpx(TYPE_CAPTION))
@@ -1880,22 +1902,23 @@ pub fn calm_dot_badge(text: impl Into<String>, dot_color: Hsla, pal: GpuiPalette
         )
 }
 
-/// 紧凑单行微标签胶囊（Calm Technology 瑞士微点模式：中性沉降微灰底 + 炭黑字，杜绝满屏高饱和蓝膏药）
+/// 紧凑单行全圆角语义微标签胶囊（Calm Technology 瑞士微点模式：中性沉降微灰底 + 炭黑字，杜绝满屏高饱和蓝膏药）
 pub fn micro_tag(text: impl Into<String>, accent: bool, pal: GpuiPalette) -> Div {
     let label = text.into();
     if accent {
         calm_dot_badge(label, pal.accent, pal)
     } else {
         div()
-            .px(spx(6.5))
+            .px(spx(8.0))
             .py(spx(1.5))
             .flex_shrink_0()
-            .rounded(spx(R_CHIP))
+            .rounded(px(999.0))
             .bg(pal.control_track)
             .border_1()
             .border_color(pal.border_hairline)
             .type_caption()
             .tabular_nums()
+            .whitespace_nowrap()
             .text_color(pal.text_secondary)
             .child(label)
     }
@@ -3548,9 +3571,9 @@ pub fn inset_nav_row(
                 .when_some(trailing_badge, |row, badge| {
                     row.child(
                         div()
-                            .px(spx(7.5))
+                            .px(spx(8.5))
                             .py(spx(2.0))
-                            .rounded(spx(R_CHIP))
+                            .rounded(px(999.0))
                             .bg(pal.control_track)
                             .border_1()
                             .border_color(pal.border_hairline)
@@ -3796,7 +3819,9 @@ mod tests {
         assert!(prim_src.contains(".text_size(fpx(TYPE_BODY))"));
         assert!(prim_src.contains("gpui_kit::Styled::h(input, spx(height))"));
         assert!(prim_src.contains("gpui_kit::Styled::h_full(input)"));
+        assert!(prim_src.contains("pub fn t3k_textarea("));
         assert!(prim_src.contains(".py(px(0.0))"));
+        assert!(prim_src.contains(".line_height(gpui_kit::relative(1.25))"));
         assert!(prim_src.contains("resolved_text_size"));
 
         for dark in [false, true] {

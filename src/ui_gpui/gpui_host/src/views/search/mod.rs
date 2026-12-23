@@ -19,11 +19,11 @@ pub(in self) use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 pub(in self) use std::sync::{Arc, Mutex};
 pub(in self) use std::time::{Duration, Instant};
 
-pub(in self) use gpui_kit::component::button::{Button, ButtonVariants};
-pub(in self) use gpui_kit::component::input::{Input, InputEvent, InputState};
+pub(in self) use gpui_kit::component::button::ButtonVariants;
+pub(in self) use gpui_kit::component::input::{InputEvent, InputState};
 pub(in self) use gpui_kit::component::scroll::ScrollableElement;
 pub(in self) use gpui_kit::component::spinner::Spinner;
-pub(in self) use gpui_kit::component::{v_flex, Sizable, TitleBar};
+pub(in self) use gpui_kit::component::{v_flex, TitleBar};
 pub(in self) use gpui_kit::prelude::FluentBuilder;
 pub(in self) use gpui_kit::{
     div, hsla, img, px, rgb, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight,
@@ -155,8 +155,8 @@ pub(in self) use crate::typography::{
 pub(in self) use crate::ui_primitives::{
     clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows, kbd_cap_compact,
     kbd_combo_compact, menu_shortcut_hint, pulsing_status_pill, svg_squircle, t3k_btn_icon,
-    titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
-    R_CONTROL, R_OVERLAY, TITLEBAR_H,
+    t3k_button, t3k_input, t3k_input_bare, t3k_textarea, titlebar_clickable, tools3000_brand_logo,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY, TITLEBAR_H,
 };
 pub(in self) use crate::window_shell::{
     find_own_window_by_title, hide_own_window_by_title, is_foreground_exempt_from_search_blur,

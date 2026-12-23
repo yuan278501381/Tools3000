@@ -262,6 +262,21 @@ nlohmann::json fuseSearchResults(
         return toLowerAsciiAndUtf8(a.value("name", "")) < toLowerAsciiAndUtf8(b.value("name", ""));
     });
 
+    if (shortcuts.size() > 1) {
+        std::stable_sort(shortcuts.begin(), shortcuts.end(), [&](const nlohmann::json& a, const nlohmann::json& b) {
+            const bool exactA = a.value("exactAliasMatch", false);
+            const bool exactB = b.value("exactAliasMatch", false);
+            if (exactA != exactB) return exactA > exactB;
+            const double sa = launcherEffectiveScore(a);
+            const double sb = launcherEffectiveScore(b);
+            if (sa != sb) return sa > sb;
+            const bool localA = isLocalShortcutAppSource(a.value("appSource", ""));
+            const bool localB = isLocalShortcutAppSource(b.value("appSource", ""));
+            if (localA != localB) return localA > localB;
+            return toLowerAsciiAndUtf8(a.value("name", "")) < toLowerAsciiAndUtf8(b.value("name", ""));
+        });
+    }
+
     const size_t limit = options.maxTotalResults == 0 ? 100u : options.maxTotalResults;
     if (!options.resultTypeOrder.empty()) {
         const auto normOrder = normalizeResultTypeOrder(nlohmann::json(options.resultTypeOrder));
@@ -421,12 +436,12 @@ nlohmann::json fuseSearchResults(
                 if (beforeFiles) {
                     size_t pinnedShortcutCount = 0;
                     for (auto& sc : shortcutsBucket) {
-                        const bool isDesktopLocal = (sc.value("appSource", "") == "desktop_shortcut");
+                        const bool isLocalShortcut = isLocalShortcutAppSource(sc.value("appSource", ""));
                         const bool isExact = sc.value("exactAliasMatch", false);
                         const int baseScore = sc.value("launcherScore", sc.value("matchRank", 0));
                         const double frecency = sc.value("frecencyScore", 0.0);
-                        bool qualifies = !isDesktopLocal;
-                        if (isDesktopLocal) {
+                        bool qualifies = !isLocalShortcut;
+                        if (isLocalShortcut) {
                             if (options.profile == RankingProfile::LauncherFirst) {
                                 qualifies = pinnedShortcutCount < perLauncherTopCap;
                             } else if (options.profile == RankingProfile::FilesFirst) {
@@ -440,7 +455,7 @@ nlohmann::json fuseSearchResults(
                         }
                         if (qualifies) {
                             sc["topHitPinned"] = true;
-                            if (isDesktopLocal) ++pinnedShortcutCount;
+                            if (isLocalShortcut) ++pinnedShortcutCount;
                             pushCapped(std::move(sc));
                         } else {
                             sc["topHitPinned"] = false;
@@ -464,7 +479,36 @@ nlohmann::json fuseSearchResults(
         return merged;
     }
 
-    for (auto& sc : shortcuts) files.push_back(std::move(sc));
+    std::vector<nlohmann::json> topShortcuts;
+    std::vector<nlohmann::json> tailShortcuts;
+    for (auto& sc : shortcuts) {
+        const bool isLocalShortcut = isLocalShortcutAppSource(sc.value("appSource", ""));
+        if (!isLocalShortcut) {
+            files.push_back(std::move(sc));
+            continue;
+        }
+        const bool isExact = sc.value("exactAliasMatch", false);
+        const int baseScore = sc.value("launcherScore", sc.value("matchRank", 0));
+        const double frecency = sc.value("frecencyScore", 0.0);
+        bool qualifies = false;
+        if (options.profile == RankingProfile::LauncherFirst) {
+            qualifies = true;
+        } else if (options.profile == RankingProfile::FilesFirst) {
+            qualifies = isExact && topShortcuts.size() < options.balancedTopLauncherCap;
+        } else {
+            qualifies = (isExact ||
+                         baseScore >= options.balancedScoreThreshold ||
+                         frecency >= options.balancedFrecencyThreshold) &&
+                        topShortcuts.size() < options.balancedTopLauncherCap;
+        }
+        if (qualifies) {
+            sc["topHitPinned"] = true;
+            topShortcuts.push_back(std::move(sc));
+        } else {
+            sc["topHitPinned"] = false;
+            tailShortcuts.push_back(std::move(sc));
+        }
+    }
 
     std::vector<nlohmann::json> topLaunchers;
     std::vector<nlohmann::json> tailLaunchers;
@@ -526,10 +570,12 @@ nlohmann::json fuseSearchResults(
     };
 
     for (auto& item : topLaunchers) pushCapped(std::move(item));
+    for (auto& sc : topShortcuts) pushCapped(std::move(sc));
     for (auto& bm : topBookmarks) pushCapped(std::move(bm));
     if (options.profile == RankingProfile::FilesFirst) {
         for (auto& f : files) pushCapped(std::move(f));
         for (auto& item : tailLaunchers) pushCapped(std::move(item));
+        for (auto& sc : tailShortcuts) pushCapped(std::move(sc));
         for (auto& bm : tailBookmarks) pushCapped(std::move(bm));
     } else {
         const size_t leadFiles = (std::min)(files.size(), options.maxLeadFilesBeforeBookmarks);
@@ -537,6 +583,7 @@ nlohmann::json fuseSearchResults(
         for (auto& bm : tailBookmarks) pushCapped(std::move(bm));
         for (size_t i = leadFiles; i < files.size(); ++i) pushCapped(std::move(files[i]));
         for (auto& item : tailLaunchers) pushCapped(std::move(item));
+        for (auto& sc : tailShortcuts) pushCapped(std::move(sc));
     }
     return merged;
 }

@@ -27,6 +27,7 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace tools3000::ocr {
 
@@ -48,6 +49,10 @@ struct OcrGpuProbeSignatureInput {
 struct OcrGpuProbeCacheRecord {
     std::string signature;
     bool supportsBatchEval = true;
+    bool preferCpu = false;
+    int64_t gpuProbeMs = 0;
+    int64_t cpuProbeMs = 0;
+    std::string demotionReason;
 };
 
 class OcrProbeCache final {
@@ -106,6 +111,10 @@ public:
             OcrGpuProbeCacheRecord rec{};
             rec.signature = sig;
             rec.supportsBatchEval = doc.value("supportsBatchEval", true);
+            rec.preferCpu = doc.value("preferCpu", false);
+            rec.gpuProbeMs = doc.value("gpuProbeMs", int64_t{0});
+            rec.cpuProbeMs = doc.value("cpuProbeMs", int64_t{0});
+            rec.demotionReason = doc.value("demotionReason", std::string{});
             return rec;
         } catch (...) {
             return std::nullopt;
@@ -125,10 +134,78 @@ public:
                 {"version", kSchemaVersion},
                 {"signature", rec.signature},
                 {"supportsBatchEval", rec.supportsBatchEval},
+                {"preferCpu", rec.preferCpu},
+                {"gpuProbeMs", rec.gpuProbeMs},
+                {"cpuProbeMs", rec.cpuProbeMs},
+                {"demotionReason", rec.demotionReason},
             };
             const std::string body = doc.dump();
             return tools3000::common::atomicWriteBinaryFileWithFlush(
                 cachePath.wstring(), body.data(), body.size(), /*flushToDisk=*/false);
+        } catch (...) {
+            return false;
+        }
+    }
+
+    /// 基于当前硬件与模型指纹持久化慢 GPU 自动淘汰决定（preferCpu=true）
+    static bool savePreferCpuDecision(
+        const std::string& signature,
+        int64_t gpuProbeMs,
+        int64_t cpuProbeMs,
+        std::string_view demotionReason,
+        const std::filesystem::path& cachePath = defaultCachePath()) noexcept {
+        if (signature.empty()) return false;
+        OcrGpuProbeCacheRecord rec{};
+        rec.signature = signature;
+        rec.supportsBatchEval = false;
+        rec.preferCpu = true;
+        rec.gpuProbeMs = gpuProbeMs;
+        rec.cpuProbeMs = cpuProbeMs;
+        rec.demotionReason = std::string(demotionReason);
+        return save(rec, cachePath);
+    }
+
+    /// 宿主侧兜底：若本地已有有效探针缓存记录，保留其精确硬件指纹并将 preferCpu 置为 true
+    static bool markExistingAsPreferCpu(
+        int64_t gpuProbeMs,
+        std::string_view demotionReason,
+        const std::filesystem::path& cachePath = defaultCachePath()) noexcept {
+        if (cachePath.empty()) return false;
+        try {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(cachePath, ec) || ec) return false;
+            const auto sz = std::filesystem::file_size(cachePath, ec);
+            if (ec || sz == 0 || sz > 64u * 1024u) return false;
+            nlohmann::json doc;
+            {
+                std::ifstream ifs(cachePath, std::ios::binary);
+                if (!ifs) return false;
+                doc = nlohmann::json::parse(ifs, nullptr, false);
+            }
+            if (!doc.is_object() || doc.value("version", 0) != kSchemaVersion) return false;
+            const std::string sig = doc.value("signature", std::string{});
+            if (sig.empty()) return false;
+            const int64_t prevCpuMs = doc.value("cpuProbeMs", int64_t{0});
+            return savePreferCpuDecision(sig, gpuProbeMs, prevCpuMs, demotionReason, cachePath);
+        } catch (...) {
+            return false;
+        }
+    }
+
+    /// 轻量只读查询：当前缓存文件是否记录了慢 GPU 自动淘汰标记（供设置页状态展示）
+    static bool isPreferCpuCached(
+        const std::filesystem::path& cachePath = defaultCachePath()) noexcept {
+        if (cachePath.empty()) return false;
+        try {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(cachePath, ec) || ec) return false;
+            const auto sz = std::filesystem::file_size(cachePath, ec);
+            if (ec || sz == 0 || sz > 64u * 1024u) return false;
+            std::ifstream ifs(cachePath, std::ios::binary);
+            if (!ifs) return false;
+            const nlohmann::json doc = nlohmann::json::parse(ifs, nullptr, false);
+            if (!doc.is_object() || doc.value("version", 0) != kSchemaVersion) return false;
+            return doc.value("preferCpu", false);
         } catch (...) {
             return false;
         }

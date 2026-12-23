@@ -367,12 +367,14 @@ impl SettingsAppView {
         let any_pending_restart = self.plugins_restart_required
             || all_rows.iter().any(|r| r.state == "pendingRestart");
 
-        // QuickLook 真实 4 款第三方文件管理器适配芯片
-        let ql_adapters: [(&str, String); 4] = [
+        // QuickLook 真实 6 款第三方文件管理器 / 桌面整理器适配芯片
+        let ql_adapters: [(&str, String); 6] = [
             ("totalCommander", "Total Commander".to_string()),
             ("coodesker", i18n::tr_zh_str("酷呆桌面 (Coodesker)")),
             ("oneCommander", "OneCommander".to_string()),
             ("arke", "Arke".to_string()),
+            ("directoryOpus", "Directory Opus 13".to_string()),
+            ("desktop360", i18n::t_or_str("", "360 桌面助手", "360 Desktop")),
         ];
 
         let mut domains: Vec<(&'static str, String)> = vec![
@@ -401,7 +403,7 @@ impl SettingsAppView {
                             .max_w(px(360.0))
                             .gap(px(6.0))
                             .items_center()
-                            .child(div().flex_1().child(Input::new(&search_inp).cleanable(true))),
+                            .child(div().flex_1().min_w_0().child(t3k_input(&search_inp, BTN_H_STANDARD).cleanable(true))),
                     )
                     .child(
                         h_dir()
@@ -684,9 +686,9 @@ impl SettingsAppView {
                                                                                     row.norm_id, sub_pid
                                                                                 )))
                                                                                 .flex_shrink_0()
-                                                                                .px(px(7.0))
+                                                                                .px(px(8.5))
                                                                                 .py(px(1.5))
-                                                                                .rounded(px(R_CHIP))
+                                                                                .rounded(px(999.0))
                                                                                 .bg(if row_enabled {
                                                                                     pal.surface_elevated
                                                                                 } else {

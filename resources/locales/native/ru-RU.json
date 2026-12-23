@@ -1939,5 +1939,13 @@
   "+ Click to insert auto zoom": "+ Нажмите, чтобы вставить автозум",
   "+ Add zoom": "+ Добавить зум",
   "Add or drag marks from panel": "Нажмите или перетащите аннотацию с панели слева",
-  "Scrolling capture in progress; finish or press Esc first": "Идёт длинный снимок; сначала завершите или нажмите Esc"
+  "Scrolling capture in progress; finish or press Esc first": "Идёт длинный снимок; сначала завершите или нажмите Esc",
+  "No text recognized in the drawn region": "Текст в выделенной жестом области не распознан",
+  "Silent OCR recognition failed": "Ошибка тихого распознавания OCR",
+  "Recognized and copied {0} chars": "Распознано и скопировано {0} симв.",
+  "Recognized {0} chars (clipboard changed; skipped overwrite)": "Распознано {0} симв. (буфер обмена изменился; перезапись пропущена)",
+  "Recognized {0} chars, but clipboard copy failed": "Распознано {0} симв., но не удалось скопировать в буфер обмена",
+  "Gesture Drawn Region": "Область, нарисованная жестом",
+  "Draw-to-Select Screenshot": "Скриншот по рамке жеста",
+  "Draw-to-OCR Silent Copy": "Тихий OCR и копирование по рамке жеста"
 }

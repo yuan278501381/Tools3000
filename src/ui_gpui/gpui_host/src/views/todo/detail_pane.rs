@@ -30,8 +30,8 @@ use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    flat_divider, fpx, lh_subhead_px, spx, t3k_input_bare, BTN_H_STANDARD, R_CARD, R_CONTROL,
-    TYPE_SUBHEAD,
+    flat_divider, fpx, lh_subhead_px, spx, t3k_input_bare, t3k_textarea, BTN_H_STANDARD, R_CARD,
+    R_CONTROL, TYPE_SUBHEAD,
 };
 
 use super::{
@@ -1567,7 +1567,7 @@ impl TodoAppView {
                                     .text_start_dir()
                                     .child(i18n::tr_zh("备注")),
                             )
-                            .child(div().w_full().child(Textarea::new(&self.detail_note_input)))
+                            .child(div().w_full().child(t3k_textarea(&self.detail_note_input)))
                             .when_some(updated_label, |col, lbl| {
                                 col.child(div().w_full().pt(px(3.0)).child(flat_divider(pal))).child(
                                     h_dir()

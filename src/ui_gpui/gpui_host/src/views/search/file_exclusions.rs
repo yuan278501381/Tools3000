@@ -470,13 +470,13 @@ impl SearchAppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.excl_file_pattern_input).cleanable(true)),
+                            .child(t3k_input(&self.excl_file_pattern_input, BTN_H_COMPACT).cleanable(true)),
                     )
                     .child(
                         div()
                             .id("prefs-excl-file-add")
                             .flex_shrink_0()
-                            .h(px(28.0))
+                            .h(spx(BTN_H_COMPACT))
                             .px(px(10.0))
                             .rounded(px(6.0))
                             .bg(pal.surface_bg)

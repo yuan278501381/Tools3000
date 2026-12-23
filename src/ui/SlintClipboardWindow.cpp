@@ -653,7 +653,9 @@ void SlintClipboardWindow::pushSettingsNow() {
         {"hideOnPaste", s.hideOnPaste},
         {"keepOpenAfterDrag", s.keepOpenAfterDrag},
         {"singleClickPaste", s.singleClickPaste},
-        {"listDensity", s.listDensity},
+        {"listDensity", s.listDensity}, {"rememberDensityPerCategory", s.rememberDensityPerCategory},
+        {"densityScopeHintDismissed", s.densityScopeHintDismissed || s.rememberDensityPerCategory},
+        {"listDensityByCategory", tools3000::clipboard::ClipboardManager::listDensityByCategoryToJson(s.listDensityByCategory)},
         {"showPreviewPane", s.showPreviewPane},
         {"minimalMode", s.minimalMode},
         {"hoverPreviewMode", s.hoverPreviewMode},
@@ -1663,12 +1665,8 @@ void SlintClipboardWindow::resetPlacementToDefault() {
     s.singlePaneWidthDip = ClipboardPopupPolicy::DEFAULT_SINGLE_PANE_WIDTH_DIP;
     s.splitPaneWidthDip = ClipboardPopupPolicy::DEFAULT_SPLIT_PANE_WIDTH_DIP;
     s.windowHeightDip = 560;
-    s.hasFixedAnchor = false;
-    s.fixedX = 0;
-    s.fixedY = 0;
-    s.fixedRelX = 0.5;
-    s.fixedRelY = 0.38;
-    s.fixedMonitorDevice.clear();
+    s.hasFixedAnchor = false; s.fixedX = 0; s.fixedY = 0; s.fixedRelX = 0.5; s.fixedRelY = 0.38; s.fixedMonitorDevice.clear();
+    s.hasLastAnchor = false; s.lastX = 0; s.lastY = 0; s.lastRelX = 0.5; s.lastRelY = 0.38; s.lastMonitorDevice.clear();
     s.lockWindowBounds = false;
     m_maximized = false;
     (void)tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
@@ -1997,48 +1995,28 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
                     static_cast<int>(std::lround((bottom - top) / scale)),
                     ClipboardPopupPolicy::MIN_WINDOW_HEIGHT_DIP,
                     1600);
-                if (s.windowPositionMode == "remember_last" ||
-                    (s.windowPositionMode == "fixed" && !s.lockWindowBounds)) {
-                    // 记住上次模式 & 未锁定边界的固定位置模式：
-                    // 用户主动拖移/缩放结束后所见即所得更新锚点（开启 lockWindowBounds 时才完全焊死禁止拖缩），
-                    // 彻底根治“固定模式下挪动微调后下次又弹回旧位置”与“拖完点固定反而被取消固定”的反直觉体验。
-                    MONITORINFOEXW mi{};
-                    mi.cbSize = sizeof(mi);
+                bool hasMonInfo = false; double relX = 0.5, relY = 0.38; std::string dev;
+                if (s.windowPositionMode == "remember_last") {
+                    MONITORINFOEXW mi{}; mi.cbSize = sizeof(mi);
                     if (mon && GetMonitorInfoW(mon, &mi)) {
                         const double workW = (std::max)(1.0, static_cast<double>(mi.rcWork.right - mi.rcWork.left - (right - left)));
                         const double workH = (std::max)(1.0, static_cast<double>(mi.rcWork.bottom - mi.rcWork.top - (bottom - top)));
-                        const std::string dev = tools3000::core::WinUtils::wstringToUtf8(mi.szDevice);
-                        const bool changed = (s.windowWidthDip != dipW || s.windowHeightDip != dipH ||
-                                              !s.hasFixedAnchor || s.fixedX != left || s.fixedY != top ||
-                                              s.fixedMonitorDevice != dev);
-                        if (changed) {
-                            ClipboardPopupPolicy::persistModeWidthDip(s, dipW);
-                            s.windowHeightDip = dipH;
-                            s.hasFixedAnchor = true;
-                            s.fixedX = left;
-                            s.fixedY = top;
-                            s.fixedRelX = std::clamp((left - mi.rcWork.left) / workW, 0.0, 1.0);
-                            s.fixedRelY = std::clamp((top - mi.rcWork.top) / workH, 0.0, 1.0);
-                            s.fixedMonitorDevice = dev;
-                            (void)mgr.updateSettings(s);
-                            LOG_INFO(
-                                "SlintClipboardWindow: updated {} anchor x={}, y={}, {}x{} DIP on {}",
-                                s.windowPositionMode,
-                                s.fixedX,
-                                s.fixedY,
-                                s.windowWidthDip,
-                                s.windowHeightDip,
-                                s.fixedMonitorDevice);
-                        }
+                        relX = std::clamp((left - mi.rcWork.left) / workW, 0.0, 1.0);
+                        relY = std::clamp((top - mi.rcWork.top) / workH, 0.0, 1.0);
+                        dev = tools3000::core::WinUtils::wstringToUtf8(mi.szDevice);
+                        hasMonInfo = true;
                     }
-                } else if (s.windowPositionMode == "follow_mouse") {
-                    // 跟随鼠标模式：仅当逻辑 DIP 宽高真正变化时才保存，杜绝纯拖动窗口无谓写盘与广播事件风暴
-                    const bool isSingle = ClipboardPopupPolicy::isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
-                    const int curModeW = isSingle ? s.singlePaneWidthDip : s.splitPaneWidthDip;
-                    if (s.windowWidthDip != dipW || curModeW != dipW || s.windowHeightDip != dipH) {
-                        ClipboardPopupPolicy::persistModeWidthDip(s, dipW);
-                        s.windowHeightDip = dipH;
-                        (void)mgr.updateSettings(s);
+                }
+                const auto outcome = ClipboardPopupPolicy::applyBoundsChangedToSettings(
+                    s, left, top, dipW, dipH, hasMonInfo, relX, relY, dev);
+                if (outcome.settingsChanged) {
+                    (void)mgr.updateSettings(s);
+                    if (s.windowPositionMode == "remember_last") {
+                        LOG_INFO("SlintClipboardWindow: updated remember_last anchor x={}, y={}, {}x{} DIP on {}",
+                                 s.lastX, s.lastY, s.windowWidthDip, s.windowHeightDip, s.lastMonitorDevice);
+                    } else if (s.windowPositionMode == "fixed") {
+                        LOG_INFO("SlintClipboardWindow: updated fixed window size {}x{} DIP without altering fixed anchor ({}, {})",
+                                 s.windowWidthDip, s.windowHeightDip, s.fixedX, s.fixedY);
                     }
                 }
             }
@@ -2081,13 +2059,31 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         return;
     }
     if (action == "setListDensity") {
-        const std::string normalized = tools3000::clipboard::ClipboardManager::normalizeListDensity(
-            msg.value("density", "comfortable"));
+        const std::string normalized = tools3000::clipboard::ClipboardManager::normalizeListDensity(msg.value("density", "comfortable"));
+        const std::string category = tools3000::clipboard::ClipboardManager::normalizeDensityCategory(msg.value("category", std::string{}));
         auto s = mgr.getSettings();
-        if (s.listDensity != normalized) {
-            s.listDensity = normalized;
-            (void)mgr.updateSettings(s);
+        bool changed = false;
+        if (s.rememberDensityPerCategory && !category.empty()) {
+            const auto it = s.listDensityByCategory.find(category);
+            if (it == s.listDensityByCategory.end() || it->second != normalized) { s.listDensityByCategory[category] = normalized; changed = true; }
+        } else if (s.listDensity != normalized) {
+            s.listDensity = normalized; changed = true;
         }
+        if (changed) (void)mgr.updateSettings(s);
+        pushSettingsNow();
+        return;
+    }
+    if (action == "resolveDensityScopeHint") {
+        auto s = mgr.getSettings();
+        const bool enablePerCat = msg.value("enablePerCategory", false);
+        s.densityScopeHintDismissed = true;
+        s.rememberDensityPerCategory = enablePerCat;
+        if (enablePerCat) {
+            const std::string cat = tools3000::clipboard::ClipboardManager::normalizeDensityCategory(msg.value("category", std::string{}));
+            const std::string den = tools3000::clipboard::ClipboardManager::normalizeListDensity(msg.value("density", s.listDensity));
+            if (!cat.empty()) s.listDensityByCategory[cat] = den;
+        }
+        (void)mgr.updateSettings(s);
         pushSettingsNow();
         return;
     }

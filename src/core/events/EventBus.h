@@ -37,6 +37,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <typeindex>
 #include <unordered_map>
@@ -116,11 +117,21 @@ struct PluginLoadedEvent {
     bool success = false;
 };
 
-/// 触发截图事件
-struct ActionTriggerScreenshotEvent {};
+/// 触发截图事件（可选携带手势画框预选物理屏幕区域，默认空保持 100% 源码兼容）
+struct ActionTriggerScreenshotEvent {
+    std::optional<RECT> initialRegion = std::nullopt;
+    std::string initialRegionName;
+    double dpiScale = 1.0;
+};
 
 /// 触发离线 OCR 截图识字事件
 struct ActionTriggerOcrEvent {};
+
+/// 触发无感区域离线 OCR 并自动静默复制到剪贴板事件（携带有效区域时跳过黑幕直抓，无效时优雅降级一步框选 OCR 并复制）
+struct ActionTriggerRegionOcrSilentCopyEvent {
+    std::optional<RECT> initialRegion = std::nullopt;
+    double dpiScale = 1.0;
+};
 
 /// 触发框选区域一步原位译图事件
 struct ActionTriggerCaptureTranslateEvent {};

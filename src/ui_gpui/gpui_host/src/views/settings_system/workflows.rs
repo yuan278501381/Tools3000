@@ -1144,7 +1144,7 @@ impl SettingsAppView {
                                                 ),
                                         )
                                         .child(
-                                            Input::new(self.lazy_input(super::LazyInputSlot::WfSampleText))
+                                            t3k_input(self.lazy_input(super::LazyInputSlot::WfSampleText), BTN_H_STANDARD)
                                                 .cleanable(true),
                                         )
                                         .when(expanded_preview.contains('\n'), |box_col| {
@@ -1359,8 +1359,8 @@ impl SettingsAppView {
                                 .when(is_narrow, |d| d.flex_col())
                                 .when(!is_narrow, |d| d.flex_row_dir())
                                 .gap(px(10.0))
-                                .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::WfName)).cleanable(true)))
-                                .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::WfDesc)).cleanable(true))),
+                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::WfName), BTN_H_STANDARD).cleanable(true)))
+                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::WfDesc), BTN_H_STANDARD).cleanable(true))),
                         )
                         .when_some(composer_body_el, |card, body| card.child(body))
                         .child(
@@ -1665,57 +1665,72 @@ impl SettingsAppView {
                             sys_pipeline_flow_chips(&chip_steps, pal).into_any_element()
                         } else {
                             let rem = all_steps.len() - 3;
-                            let mut row = h_dir().gap(px(5.0)).items_center().flex_wrap();
+                            let mut row = h_dir().gap_x(px(5.0)).gap_y(px(5.0)).items_center().flex_wrap();
                             let visible_prefix: Vec<String> = std::iter::once(workflow_token_zh(&inp_tok))
                                 .chain(all_steps.iter().take(3).map(|s| workflow_token_zh(s)))
                                 .collect();
                             for (pi, lbl) in visible_prefix.into_iter().enumerate() {
                                 if pi > 0 {
-                                    row = row.child(lucide_svg(icon_chevron_forward(), 12.0).text_color(pal.text_muted));
+                                    row = row.child(
+                                        lucide_svg(icon_chevron_forward(), 11.5)
+                                            .flex_shrink_0()
+                                            .text_color(pal.text_muted),
+                                    );
                                 }
                                 row = row.child(
                                     div()
-                                        .px(px(8.0))
+                                        .px(px(8.5))
                                         .py(px(2.5))
-                                        .rounded(px(R_CHIP))
+                                        .rounded(px(6.0))
                                         .bg(pal.control_track)
                                         .border_1()
                                         .border_color(pal.border_hairline)
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
                                         .text_color(pal.text_secondary)
                                         .child(lbl),
                                 );
                             }
                             let tip_more = full_chain_tip.clone();
                             row = row
-                                .child(lucide_svg(icon_chevron_forward(), 12.0).text_color(pal.text_muted))
+                                .child(
+                                    lucide_svg(icon_chevron_forward(), 11.5)
+                                        .flex_shrink_0()
+                                        .text_color(pal.text_muted),
+                                )
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("wf-more-steps-{idx}")))
-                                        .px(px(8.0))
+                                        .px(px(8.5))
                                         .py(px(2.5))
-                                        .rounded(px(R_CHIP))
-                                        .bg(pal.accent_soft)
+                                        .rounded(px(999.0))
+                                        .bg(pal.surface_elevated)
                                         .border_1()
-                                        .border_color(pal.accent)
+                                        .border_color(pal.accent_border)
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
                                         .text_color(pal.accent_text)
                                         .tooltip(move |w, cx| Tooltip::new(tip_more.clone()).build(w, cx))
                                         .child(i18n::tr_zh_fmt_str("+{{rem}} 步", &[("rem", &format!("{}", rem))])),
                                 )
-                                .child(lucide_svg(icon_chevron_forward(), 12.0).text_color(pal.text_muted))
+                                .child(
+                                    lucide_svg(icon_chevron_forward(), 11.5)
+                                        .flex_shrink_0()
+                                        .text_color(pal.text_muted),
+                                )
                                 .child(
                                     div()
-                                        .px(px(8.0))
+                                        .px(px(8.5))
                                         .py(px(2.5))
-                                        .rounded(px(R_CHIP))
+                                        .rounded(px(6.0))
                                         .bg(pal.wash_strong)
                                         .border_1()
                                         .border_color(pal.border_subtle)
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
+                                        .whitespace_nowrap()
                                         .text_color(pal.text_primary)
                                         .child(workflow_token_zh(&out_tok)),
                                 );
@@ -1770,19 +1785,21 @@ impl SettingsAppView {
                             .items_center()
                             .justify_between()
                             .flex_wrap()
-                            .gap(px(12.0))
-                            // 左侧：图标 + 标题 + 人话场景小胶囊 + 描述 + 自然语言步骤流
+                            .gap_x(px(14.0))
+                            .gap_y(px(10.0))
+                            // 左侧：图标 + 标题 + 轻盈全圆角微晶场景胶囊 + 弱元标记 + 描述 + 自然语言步骤流
                             .child(
                                 v_flex()
                                     .flex_1()
-                                    .min_w(px(240.0))
+                                    .min_w(px(260.0))
                                     .overflow_hidden()
-                                    .gap(px(5.5))
+                                    .gap(px(6.0))
                                     .child(
                                         h_dir()
                                             .w_full()
                                             .min_w_0()
-                                            .gap(px(7.0))
+                                            .gap_x(px(7.0))
+                                            .gap_y(px(4.5))
                                             .items_center()
                                             .flex_wrap()
                                             .child(lucide_svg(icon_name, 14.5).flex_shrink_0().text_color(pal.accent_text))
@@ -1793,42 +1810,48 @@ impl SettingsAppView {
                                                 FontWeight::SEMIBOLD,
                                                 pal.text_primary,
                                             ))
-                                            // 人话场景小胶囊
+                                            // 轻盈全圆角微晶场景胶囊（Linear / Raycast 静谧低噪风格）
                                             .child(
                                                 h_dir()
                                                     .flex_shrink_0()
-                                                    .gap(px(4.0))
+                                                    .h(crate::typography::spx(20.0))
+                                                    .gap(px(4.5))
                                                     .items_center()
-                                                    .px(px(7.5))
-                                                    .py(px(2.0))
-                                                    .rounded(px(R_CHIP))
-                                                    .bg(pal.accent_soft)
+                                                    .px(px(8.5))
+                                                    .rounded(px(999.0))
+                                                    .bg(pal.surface_elevated)
                                                     .border_1()
-                                                    .border_color(pal.accent_border)
-                                                    .child(lucide_svg(scene_icon, 11.5).text_color(pal.accent_text))
+                                                    .border_color(pal.border_hairline)
+                                                    .child(
+                                                        lucide_svg(scene_icon, 11.5)
+                                                            .flex_shrink_0()
+                                                            .text_color(pal.accent_text),
+                                                    )
                                                     .child(
                                                         div()
                                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.accent_text)
+                                                            .whitespace_nowrap()
+                                                            .text_color(pal.text_secondary)
                                                             .child(scene_label),
                                                     ),
                                             )
-                                            // 领域九·第二步：修饰键 + 鼠标透明直框触发徽标（仅在框选流启用直框时展现）
+                                            // 修饰键 + 鼠标透明直框触发轻胶囊（与场景胶囊保持同一套静谧圆角语言）
                                             .when_some(mouse_drag_badge, |row, drag_lbl| {
                                                 row.child(
                                                     h_dir()
                                                         .flex_shrink_0()
-                                                        .gap(px(4.0))
+                                                        .h(crate::typography::spx(20.0))
+                                                        .gap(px(4.5))
                                                         .items_center()
-                                                        .px(px(7.5))
-                                                        .py(px(2.0))
-                                                        .rounded(px(R_CHIP))
+                                                        .px(px(8.5))
+                                                        .rounded(px(999.0))
                                                         .bg(pal.surface_elevated)
                                                         .border_1()
-                                                        .border_color(pal.accent_border)
+                                                        .border_color(pal.border_hairline)
                                                         .child(
                                                             lucide_svg("crosshair", 11.5)
+                                                                .flex_shrink_0()
                                                                 .text_color(pal.accent_text),
                                                         )
                                                         .child(
@@ -1836,27 +1859,48 @@ impl SettingsAppView {
                                                                 .text_size(crate::typography::fpx(
                                                                     crate::typography::TYPE_CAPTION,
                                                                 ))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(pal.text_primary)
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .whitespace_nowrap()
+                                                                .text_color(pal.text_secondary)
                                                                 .child(drag_lbl),
                                                         ),
                                                 )
                                             })
+                                            // 克制无框圆角弱元标记（避免与相邻胶囊边框硬碰硬）
                                             .child(
-                                                div()
+                                                h_dir()
                                                     .flex_shrink_0()
-                                                    .px(px(6.5))
-                                                    .py(px(2.0))
-                                                    .rounded(px(R_CHIP))
+                                                    .h(crate::typography::spx(20.0))
+                                                    .px(px(if is_builtin { 7.5 } else { 8.0 }))
+                                                    .gap(px(4.5))
+                                                    .items_center()
+                                                    .rounded(px(999.0))
                                                     .bg(pal.control_track)
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_muted)
-                                                    .child(if is_builtin {
-                                                        i18n::t_or("workflows.badge_builtin", "预设", "Preset")
-                                                    } else {
-                                                        i18n::t_or("workflows.badge_custom", "自定义", "Custom")
-                                                    }),
+                                                    .when(!is_builtin, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .size(px(5.0))
+                                                                .rounded(px(999.0))
+                                                                .flex_shrink_0()
+                                                                .bg(pal.accent),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .whitespace_nowrap()
+                                                            .text_color(if is_builtin {
+                                                                pal.text_muted
+                                                            } else {
+                                                                pal.text_secondary
+                                                            })
+                                                            .child(if is_builtin {
+                                                                i18n::t_or("workflows.badge_builtin", "预设", "Preset")
+                                                            } else {
+                                                                i18n::t_or("workflows.badge_custom", "自定义", "Custom")
+                                                            }),
+                                                    ),
                                             ),
                                     )
                                     .when(!desc.is_empty(), |c| {

@@ -57,6 +57,22 @@ struct DialogControlSnapshot {
     bool isPropertySheet{false};
 };
 
+// 异步有界 UIA 探测非标准文件对话框的结构与输入特征快照（零主线程阻塞）
+struct NonStandardDialogInspection {
+    bool verified{false};
+    bool hasFileListOrTree{false};
+    bool hasButton{false};
+    bool hasAddressBarEdit{false};
+    bool hasFileNameEdit{false};
+    bool hasBreadcrumbAddressContainer{false};
+    bool hasLocalPathIndicator{false};
+    bool looksCloudOnly{false};
+    int visitedNodes{0};
+    NonStandardEditRole primaryEditRole{NonStandardEditRole::None};
+    DialogMode detectedMode{DialogMode::Unknown};
+    std::string currentFolder;
+};
+
 class DialogNavigator {
 public:
     static DialogNavigator& instance();
@@ -64,10 +80,44 @@ public:
     // 尝试将目标文件对话框导航至指定文件夹路径（全球化通用、零语言依赖、实测验证到位）
     bool navigateToFolder(HWND dialogHwnd, const std::string& folderPath);
 
-    // 安全导航经 UIA 验证的非标准文件对话框（Qt QFileDialog / JetBrains SunAwtDialog），对纯 GPU 黑盒直接返回 false
+    // 安全导航经 UIA 验证的非标准文件对话框（Qt QFileDialog / WPS / JetBrains SunAwtDialog），对纯 GPU 黑盒直接返回 false
     bool navigateNonStandardDialog(HWND dialogHwnd,
                                    NonStandardDialogKind kind,
                                    const std::string& folderPath);
+
+    // 按模式安全执行非标准文件对话框的内嵌搜索结果跳转（SaveFile/Unknown 铁壁保护仅跳目录）
+    bool navigateNonStandardSearchResult(HWND dialogHwnd,
+                                         NonStandardDialogKind kind,
+                                         const std::string& itemPath,
+                                         bool itemIsDirectory,
+                                         DialogMode mode,
+                                         bool ctrlPressed = false,
+                                         bool shiftPressed = false);
+
+    // 异步投递非标准对话框目录导航至专用后台 MTA 工作线程（单槽覆盖旧导航）
+    void navigateNonStandardDialogAsync(HWND dialogHwnd,
+                                        NonStandardDialogKind kind,
+                                        const std::string& folderPath,
+                                        std::function<void(bool)> onComplete = {});
+
+    // 异步投递非标准对话框内嵌搜索结果跳转至专用后台 MTA 工作线程
+    void navigateNonStandardSearchResultAsync(HWND dialogHwnd,
+                                              NonStandardDialogKind kind,
+                                              const std::string& itemPath,
+                                              bool itemIsDirectory,
+                                              DialogMode mode,
+                                              bool ctrlPressed,
+                                              bool shiftPressed,
+                                              std::function<void(bool)> onComplete = {});
+
+    // 有限深度 BFS UIA 探测非标准文件对话框（仅限后台线程调用，节点预算 <= 96，跳过重型列表子树）
+    static NonStandardDialogInspection inspectNonStandardDialog(
+        HWND dialogHwnd,
+        NonStandardDialogKind kind,
+        bool isWpsOffice = false);
+
+    // 读取非标准文件对话框当前地址栏/面包屑中的本地目录（供路径记忆与收藏当前目录使用）
+    static std::string getNonStandardDialogFolder(HWND dialogHwnd, NonStandardDialogKind kind);
 
     // 按对话框模式安全执行内嵌搜索结果跳转：
     // - 目录 / Ctrl+Enter / SaveFile / PickFolder / Unknown：强制仅跳目录，绝不改写文件名、绝不提交；
@@ -176,6 +226,20 @@ private:
                                         bool ctrlPressed,
                                         bool shiftPressed,
                                         uint64_t navEpoch);
+    bool navigateNonStandardDialogInternal(HWND dialogHwnd,
+                                           NonStandardDialogKind kind,
+                                           const std::string& folderPath,
+                                           uint64_t navEpoch,
+                                           const std::wstring& fillFileNameAfterNav = {},
+                                           bool confirmAfterFillFileName = false);
+    bool navigateNonStandardSearchResultInternal(HWND dialogHwnd,
+                                                 NonStandardDialogKind kind,
+                                                 const std::string& itemPath,
+                                                 bool itemIsDirectory,
+                                                 DialogMode mode,
+                                                 bool ctrlPressed,
+                                                 bool shiftPressed,
+                                                 uint64_t navEpoch);
 
     // UIAutomation 辅助（仅在轻量化 Win32 读取失败或关闭取选中项时按需使用）
     static std::string uiaGetAddressBarPath(HWND dialogHwnd);

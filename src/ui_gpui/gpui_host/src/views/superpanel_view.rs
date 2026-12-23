@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -26,12 +26,13 @@ use tools3000_ipc_client::{call_rpc, emit_event};
 use tools3000_win32_shell::probe_backdrop_capabilities;
 
 use crate::assets_icons::lucide_svg;
-use crate::host_router::is_ipc_connected;
+use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{current_surface_material, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
     animated_popup_enter, clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows,
-    kbd_cap, truncated_text_with_tooltip, R_CONTROL, R_OVERLAY,
+    kbd_cap, t3k_btn_icon, t3k_button, t3k_input_bare, truncated_text_with_tooltip, BTN_H_COMPACT,
+    R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, should_auto_dismiss_popup,
@@ -42,7 +43,7 @@ pub const SUPERPANEL_WINDOW_TITLE: &str = "Tools3000 超级面板";
 const WATCHDOG_INTERVAL_MS: u64 = 80;
 const AUTO_DISMISS_GRACE_MS: u64 = 280;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuperPanelActionItem {
     pub id: String,
     pub label: String,
@@ -146,7 +147,8 @@ fn parse_action_item(v: &Value) -> Option<SuperPanelActionItem> {
     if id.is_empty() {
         return None;
     }
-    if v.get("hidden").and_then(Value::as_bool) == Some(true)
+    if v.get("enabled").and_then(Value::as_bool) == Some(false)
+        || v.get("hidden").and_then(Value::as_bool) == Some(true)
         || v.get("visible").and_then(Value::as_bool) == Some(false)
     {
         return None;
@@ -328,17 +330,47 @@ fn parse_context_summary(payload: &Value) -> SuperPanelContextSummary {
     }
 }
 
+/// 判断宿主推送的载荷动作清单是否为权威结果（即使为空数组 `[]` 也不得回退拉取或塞入假兜底）
+fn is_authoritative_actions_payload(payload: &Value) -> bool {
+    payload
+        .get("actionsAuthoritative")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || payload.get("actions").and_then(Value::as_array).is_some()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InitialPayloadActionResolution {
+    UseExact(Vec<SuperPanelActionItem>),
+    FetchFallbackRpc,
+    UseOfflineFallback,
+}
+
+fn resolve_initial_payload_actions(
+    payload: &Value,
+    ipc_connected: bool,
+) -> InitialPayloadActionResolution {
+    let parsed = parse_actions_from_value(payload);
+    if !parsed.is_empty() || is_authoritative_actions_payload(payload) {
+        InitialPayloadActionResolution::UseExact(parsed)
+    } else if ipc_connected {
+        InitialPayloadActionResolution::FetchFallbackRpc
+    } else {
+        InitialPayloadActionResolution::UseOfflineFallback
+    }
+}
+
 fn default_fallback_actions() -> Vec<SuperPanelActionItem> {
     vec![
         SuperPanelActionItem {
-            id: "preset.clean_pdf_newlines".into(),
+            id: "preset.clean_copy".into(),
             label: i18n::tr_zh_str("清理 PDF 硬折行并复制"),
             subtitle: i18n::tr_zh_str("合并段落断行、规范空白并写入剪贴板"),
             icon: "file-text",
             category: i18n::tr_zh_str("文本处理"),
         },
         SuperPanelActionItem {
-            id: "preset.quick_translate".into(),
+            id: "builtin.quick_translate".into(),
             label: i18n::tr_zh_str("划词即时翻译"),
             subtitle: i18n::tr_zh_str("弹出悬浮翻译卡片并自动识别语种"),
             icon: "globe",
@@ -575,45 +607,51 @@ impl SuperPanelView {
         });
 
         self.context = parse_context_summary(&payload);
-        let parsed = parse_actions_from_value(&payload);
-        if !parsed.is_empty() {
-            self.actions = parsed;
-            self.loading_fallback = false;
-        } else if is_ipc_connected() {
-            self.loading_fallback = true;
-            let slot = self.pending_workflows.clone();
-            call_rpc("superpanel", "workflow.getAll", json!({}), move |val| {
-                let mut list = parse_actions_from_value(&val);
-                if list.is_empty() {
-                    list = default_fallback_actions();
-                }
-                if let Ok(mut g) = slot.lock() {
-                    *g = Some(list);
-                }
-            });
-            cx.spawn(async move |this, cx| {
-                for _ in 0..40 {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(40))
-                        .await;
-                    let mut done = false;
-                    let ok = this
-                        .update(cx, |view, cx| {
-                            if view.drain_pending_workflows() {
-                                done = true;
-                                cx.notify();
-                            }
-                        })
-                        .is_ok();
-                    if !ok || done {
-                        break;
+        match resolve_initial_payload_actions(&payload, is_ipc_connected()) {
+            InitialPayloadActionResolution::UseExact(exact) => {
+                self.actions = exact;
+                self.loading_fallback = false;
+            }
+            InitialPayloadActionResolution::FetchFallbackRpc => {
+                self.loading_fallback = true;
+                let slot = self.pending_workflows.clone();
+                call_rpc("superpanel", "workflow.getAll", json!({}), move |val| {
+                    let has_authoritative_list = val.get("items").and_then(Value::as_array).is_some()
+                        || val.get("actions").and_then(Value::as_array).is_some()
+                        || val.get("workflows").and_then(Value::as_array).is_some();
+                    let mut list = parse_actions_from_value(&val);
+                    if list.is_empty() && !has_authoritative_list {
+                        list = default_fallback_actions();
                     }
-                }
-            })
-            .detach();
-        } else {
-            self.actions = default_fallback_actions();
-            self.loading_fallback = false;
+                    if let Ok(mut g) = slot.lock() {
+                        *g = Some(list);
+                    }
+                });
+                cx.spawn(async move |this, cx| {
+                    for _ in 0..40 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await;
+                        let mut done = false;
+                        let ok = this
+                            .update(cx, |view, cx| {
+                                if view.drain_pending_workflows() {
+                                    done = true;
+                                    cx.notify();
+                                }
+                            })
+                            .is_ok();
+                        if !ok || done {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            InitialPayloadActionResolution::UseOfflineFallback => {
+                self.actions = default_fallback_actions();
+                self.loading_fallback = false;
+            }
         }
 
         self.start_auto_dismiss_watchdog(cx);
@@ -949,7 +987,7 @@ impl Render for SuperPanelView {
                                     .flex_1()
                                     .min_w_0()
                                     .text_start_dir()
-                                    .child(Input::new(&self.filter_input).appearance(false)),
+                                    .child(t3k_input_bare(&self.filter_input)),
                             )
                             .when(!self.filter_query.is_empty(), |row| {
                                 row.child(
@@ -1337,8 +1375,15 @@ impl Render for SuperPanelView {
                     .p(crate::typography::spx(6.0))
                     .gap(crate::typography::spx(2.0))
                     .when(list_rows.is_empty(), |col| {
+                        let no_enabled_actions = self.actions.is_empty() && !self.loading_fallback;
                         let empty_msg = if self.loading_fallback {
                             i18n::tr_zh("正在加载可用动作流...")
+                        } else if no_enabled_actions {
+                            i18n::t_or(
+                                "",
+                                "当前场景无已启用的快捷动作",
+                                "No enabled quick actions for this context",
+                            )
                         } else {
                             i18n::tr_zh("未找到匹配的动作流，试试精简关键词")
                         };
@@ -1347,21 +1392,64 @@ impl Render for SuperPanelView {
                                 .w_full()
                                 .min_w_0()
                                 .flex_1()
-                                .py(crate::typography::spx(28.0))
-                                .px(crate::typography::spx(12.0))
+                                .py(crate::typography::spx(24.0))
+                                .px(crate::typography::spx(14.0))
                                 .items_center()
                                 .justify_center()
                                 .gap(crate::typography::spx(8.0))
-                                .child(lucide_svg("zap", crate::typography::scale_dim(20.0)).text_color(pal.text_muted))
+                                .child(
+                                    lucide_svg("zap", crate::typography::scale_dim(20.0))
+                                        .text_color(pal.text_muted),
+                                )
                                 .child(
                                     div()
                                         .w_full()
                                         .min_w_0()
                                         .text_center()
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_secondary)
                                         .child(empty_msg),
-                                ),
+                                )
+                                .when(no_enabled_actions, |empty_col| {
+                                    empty_col
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .text_center()
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_CAPTION,
+                                                ))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(i18n::t_or(
+                                                    "",
+                                                    "可前往「设置 → 动作流与超级面板」启用动作流或恢复内置项",
+                                                    "Enable workflows or restore built-in items in Settings -> Workflows & Super Panel",
+                                                )),
+                                        )
+                                        .child(
+                                            t3k_button(
+                                                "superpanel-open-workflow-settings",
+                                                i18n::t_or_str(
+                                                    "",
+                                                    "打开动作流与超级面板设置",
+                                                    "Open Workflow & Super Panel Settings",
+                                                ),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .icon(t3k_btn_icon("settings"))
+                                            .on_click(|_, _, _| {
+                                                Self::dismiss_window();
+                                                push_host_command(HostUiCommand::ShowSettings {
+                                                    page: Some("workflows".into()),
+                                                    sub_tab: None,
+                                                });
+                                            }),
+                                        )
+                                }),
                         )
                     })
                     .children(list_rows)
@@ -1476,5 +1564,62 @@ mod tests {
         // 指定分组子视图过滤
         let vis_cat = visible_superpanel_actions(&items, "", Some("开发类"), &collapsed);
         assert_eq!(vis_cat.len(), 2);
+    }
+
+    #[test]
+    fn issue404_authoritative_empty_actions_never_falls_back_and_blocks_disabled_items() {
+        // 1. 宿主返回 actionsAuthoritative: true + actions: [] 时，无论是否联机，都必须 100% 信任空数组
+        let auth_empty = json!({
+            "contextKind": "general",
+            "actionsAuthoritative": true,
+            "actions": []
+        });
+        assert!(is_authoritative_actions_payload(&auth_empty));
+        assert_eq!(
+            resolve_initial_payload_actions(&auth_empty, true),
+            InitialPayloadActionResolution::UseExact(Vec::new())
+        );
+        assert_eq!(
+            resolve_initial_payload_actions(&auth_empty, false),
+            InitialPayloadActionResolution::UseExact(Vec::new())
+        );
+
+        // 2. 只要包含 actions 数组键，哪怕未传 actionsAuthoritative，也直接采用空数组不回退假兜底
+        let array_only_empty = json!({ "actions": [] });
+        assert!(is_authoritative_actions_payload(&array_only_empty));
+        assert_eq!(
+            resolve_initial_payload_actions(&array_only_empty, true),
+            InitialPayloadActionResolution::UseExact(Vec::new())
+        );
+
+        // 3. 完全空载荷（离线独立预览场景）才走回退逻辑，且默认兜底列表不再包含废弃假 ID
+        let empty_obj = json!({});
+        assert!(!is_authoritative_actions_payload(&empty_obj));
+        assert_eq!(
+            resolve_initial_payload_actions(&empty_obj, true),
+            InitialPayloadActionResolution::FetchFallbackRpc
+        );
+        assert_eq!(
+            resolve_initial_payload_actions(&empty_obj, false),
+            InitialPayloadActionResolution::UseOfflineFallback
+        );
+        let fallback = default_fallback_actions();
+        assert!(!fallback.iter().any(|a| a.id == "preset.clean_pdf_newlines"));
+        assert!(!fallback.iter().any(|a| a.id == "preset.quick_translate"));
+        assert!(fallback.iter().any(|a| a.id == "preset.clean_copy"));
+        assert!(fallback.iter().any(|a| a.id == "builtin.quick_translate"));
+
+        // 4. parse_action_item / parse_actions_from_value 必须严格拦截 enabled: false 的动作流
+        let mixed_workflows = json!({
+            "items": [
+                { "id": "preset.translate_replace", "name": "无弹窗原位翻译替换", "enabled": false },
+                { "id": "workflow.disabled_custom", "name": "已禁用自定义流", "enabled": false },
+                { "id": "preset.clean_copy", "name": "去除换行并净化复制", "enabled": true }
+            ]
+        });
+        assert!(parse_action_item(&mixed_workflows["items"][0]).is_none());
+        let parsed = parse_actions_from_value(&mixed_workflows);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "preset.clean_copy");
     }
 }

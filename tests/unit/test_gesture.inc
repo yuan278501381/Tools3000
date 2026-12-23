@@ -3955,7 +3955,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 59);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 61);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3986,13 +3986,15 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleScreenAnnotator), 57);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ConvertChineseScript), 58);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopy), 59);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::TakeScreenshotFromGestureBounds), 60);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds), 61);
 
-    for (int idx = 0; idx <= 59; ++idx) {
+    for (int idx = 0; idx <= 61; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(60));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -4393,7 +4395,9 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(57));
     EXPECT_TRUE(isValidBuiltinCommandIndex(58));
     EXPECT_TRUE(isValidBuiltinCommandIndex(59));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(60));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(60));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(61));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -11504,9 +11508,9 @@ TEST(GestureIssue291Test, CaptureRegionOcrSilentCopyRoundTripAndBuiltinDispatch)
     using namespace tools3000::gesture;
 
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopy), 59);
-    EXPECT_EQ(kMaxBuiltinCommand, BuiltinCommand::CaptureRegionOcrSilentCopy);
+    EXPECT_GE(static_cast<int>(kMaxBuiltinCommand), 59);
     EXPECT_TRUE(isValidBuiltinCommandIndex(59));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(60));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(kMaxBuiltinCommand) + 1));
 
     // 字符串双向往返（枚举名 / 蛇形别名 / 数字串 / 大小写容错）
     EXPECT_EQ(builtinCommandToString(BuiltinCommand::CaptureRegionOcrSilentCopy), "CaptureRegionOcrSilentCopy");
@@ -11825,4 +11829,366 @@ TEST(GestureCloseTabPolicyPersistenceTest, CloseTabFallbackPolicyConfigRoundTrip
     engine.setCloseTabFallbackPolicy("unknown_value");
     EXPECT_EQ(engine.closeTabFallbackPolicy(), "passthrough");
     EXPECT_EQ(bus.closeTabFallbackPolicy(), CloseTabFallbackPolicy::Passthrough);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub Issue #445: 空间手势上下文 + 画框即截图 / 画框无感 OCR 回归防线
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(GestureIssue445SpatialBoundsTest, ClosedRectangleAllEightStartCornersAndDirectionsScreenBounds) {
+    struct RectStrokeCase {
+        const char* expectedCode;
+        std::array<TrackPoint, 5> corners;
+    };
+
+    // 涵盖主屏正坐标与副屏负坐标的 8 种起笔角顺/逆时针封闭矩形轨迹（严禁硬编码单一方向串）
+    const RECT primaryBox{120, 180, 440, 390};
+    const RECT negBox{-1420, -240, -980, 140};
+
+    auto buildCases = [](const RECT& b) -> std::array<RectStrokeCase, 8> {
+        const TrackPoint tl{b.left, b.top};
+        const TrackPoint tr{b.right, b.top};
+        const TrackPoint br{b.right, b.bottom};
+        const TrackPoint bl{b.left, b.bottom};
+        return {{
+            // 顺时针 4 种起笔角
+            {"R-D-L-U", {tl, tr, br, bl, tl}},
+            {"D-L-U-R", {tr, br, bl, tl, tr}},
+            {"L-U-R-D", {br, bl, tl, tr, br}},
+            {"U-R-D-L", {bl, tl, tr, br, bl}},
+            // 逆时针 4 种起笔角
+            {"D-R-U-L", {tl, bl, br, tr, tl}},
+            {"R-U-L-D", {bl, br, tr, tl, bl}},
+            {"U-L-D-R", {br, tr, tl, bl, br}},
+            {"L-D-R-U", {tr, tl, bl, br, tr}},
+        }};
+    };
+
+    auto feedSegment = [](GestureRecognizer& rec, TrackPoint a, TrackPoint b, int steps) {
+        for (int s = 1; s <= steps; ++s) {
+            const int x = a.x + (b.x - a.x) * s / steps;
+            const int y = a.y + (b.y - a.y) * s / steps;
+            rec.addPoint(x, y);
+        }
+    };
+
+    auto verifyBoxCases = [&](const RECT& box, double dpiScale) {
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 20;
+        cfg.samplingInterval = 2;
+        cfg.dpiScale = dpiScale;
+        GestureRecognizer rec(cfg);
+
+        for (const auto& c : buildCases(box)) {
+            rec.reset();
+            rec.addPoint(c.corners[0].x, c.corners[0].y);
+            for (size_t i = 0; i + 1 < c.corners.size(); ++i) {
+                feedSegment(rec, c.corners[i], c.corners[i + 1], 16);
+            }
+            const auto res = rec.finalize();
+            ASSERT_TRUE(res.has_value()) << "Failed to finalize rect gesture " << c.expectedCode;
+            EXPECT_EQ(res->code, c.expectedCode);
+            EXPECT_TRUE(res->hasValidScreenBounds());
+            EXPECT_EQ(res->screenBounds.left, box.left);
+            EXPECT_EQ(res->screenBounds.top, box.top);
+            EXPECT_EQ(res->screenBounds.right, box.right);
+            EXPECT_EQ(res->screenBounds.bottom, box.bottom);
+            EXPECT_EQ(res->bboxWidth, box.right - box.left);
+            EXPECT_EQ(res->bboxHeight, box.bottom - box.top);
+            EXPECT_DOUBLE_EQ(res->dpiScale, dpiScale);
+
+            const GestureSpatialContext ctx = res->spatialContext();
+            EXPECT_TRUE(ctx.hasValidScreenBounds());
+            EXPECT_EQ(ctx.screenBounds.left, box.left);
+            EXPECT_EQ(ctx.screenBounds.top, box.top);
+            EXPECT_EQ(ctx.screenBounds.right, box.right);
+            EXPECT_EQ(ctx.screenBounds.bottom, box.bottom);
+            EXPECT_DOUBLE_EQ(ctx.dpiScale, dpiScale);
+        }
+    };
+
+    verifyBoxCases(primaryBox, 1.0);
+    verifyBoxCases(negBox, 1.5);
+}
+
+TEST(GestureIssue445SpatialBoundsTest, NormalizeGestureSpatialCaptureRectBoundaryDpiAndMultiMonitor) {
+    const RECT primaryScreen{0, 0, 1920, 1080};
+    const RECT dualMonitorVirtual{-1920, -200, 3840, 1440};
+
+    // 1. 过小轨迹回退（默认 minEdgeDp = 44）
+    EXPECT_FALSE(normalizeGestureSpatialCaptureRect(RECT{100, 100, 143, 220}, primaryScreen, 1.0).has_value());
+    EXPECT_FALSE(normalizeGestureSpatialCaptureRect(RECT{100, 100, 220, 143}, primaryScreen, 1.0).has_value());
+    EXPECT_FALSE(normalizeGestureSpatialCaptureRect(RECT{100, 100, 125, 125}, primaryScreen, 1.0).has_value());
+
+    // 刚好达到 44x44dp 门槛：四周外扩默认 6dp
+    const auto exactMin = normalizeGestureSpatialCaptureRect(RECT{100, 100, 144, 144}, primaryScreen, 1.0);
+    ASSERT_TRUE(exactMin.has_value());
+    EXPECT_EQ(exactMin->left, 94);
+    EXPECT_EQ(exactMin->top, 94);
+    EXPECT_EQ(exactMin->right, 150);
+    EXPECT_EQ(exactMin->bottom, 150);
+
+    // 2. 高分屏 DPI 门槛与安全外扩（1.5x 与 2.0x，分别测试截图 6dp 与 OCR 8dp）
+    EXPECT_FALSE(normalizeGestureSpatialCaptureRect(RECT{200, 200, 265, 340}, primaryScreen, 1.5).has_value());
+    const auto dpi150Shot = normalizeGestureSpatialCaptureRect(RECT{200, 200, 266, 340}, primaryScreen, 1.5, 44, 6);
+    ASSERT_TRUE(dpi150Shot.has_value());
+    EXPECT_EQ(dpi150Shot->left, 191);   // 200 - round(6 * 1.5) = 191
+    EXPECT_EQ(dpi150Shot->top, 191);
+    EXPECT_EQ(dpi150Shot->right, 275);  // 266 + 9 = 275
+    EXPECT_EQ(dpi150Shot->bottom, 349);
+
+    const auto dpi150Ocr = normalizeGestureSpatialCaptureRect(RECT{200, 200, 266, 340}, primaryScreen, 1.5, 44, 8);
+    ASSERT_TRUE(dpi150Ocr.has_value());
+    EXPECT_EQ(dpi150Ocr->left, 188);    // 200 - round(8 * 1.5) = 188
+    EXPECT_EQ(dpi150Ocr->top, 188);
+    EXPECT_EQ(dpi150Ocr->right, 278);
+    EXPECT_EQ(dpi150Ocr->bottom, 352);
+
+    const auto dpi200Ocr = normalizeGestureSpatialCaptureRect(RECT{300, 300, 500, 460}, primaryScreen, 2.0, 44, 8);
+    ASSERT_TRUE(dpi200Ocr.has_value());
+    EXPECT_EQ(dpi200Ocr->left, 284);    // 300 - 16
+    EXPECT_EQ(dpi200Ocr->top, 284);
+    EXPECT_EQ(dpi200Ocr->right, 516);
+    EXPECT_EQ(dpi200Ocr->bottom, 476);
+
+    // 3. 多屏负坐标边界钳位（左副屏左上角与右副屏右下角）
+    const auto negClamped = normalizeGestureSpatialCaptureRect(
+        RECT{-1918, -198, -1620, 80}, dualMonitorVirtual, 1.0, 44, 8);
+    ASSERT_TRUE(negClamped.has_value());
+    EXPECT_EQ(negClamped->left, -1920);
+    EXPECT_EQ(negClamped->top, -200);
+    EXPECT_EQ(negClamped->right, -1612);
+    EXPECT_EQ(negClamped->bottom, 88);
+
+    const auto rightBottomClamped = normalizeGestureSpatialCaptureRect(
+        RECT{3600, 1300, 3838, 1438}, dualMonitorVirtual, 1.0, 44, 6);
+    ASSERT_TRUE(rightBottomClamped.has_value());
+    EXPECT_EQ(rightBottomClamped->left, 3594);
+    EXPECT_EQ(rightBottomClamped->top, 1294);
+    EXPECT_EQ(rightBottomClamped->right, 3840);
+    EXPECT_EQ(rightBottomClamped->bottom, 1440);
+
+    // 4. 倒置、空虚拟屏、完全越界矩形返回 std::nullopt
+    EXPECT_FALSE(normalizeGestureSpatialCaptureRect(RECT{300, 300, 200, 400}, primaryScreen, 1.0).has_value());
+    EXPECT_FALSE(normalizeGestureSpatialCaptureRect(RECT{200, 200, 400, 400}, RECT{0, 0, 0, 0}, 1.0).has_value());
+    EXPECT_FALSE(normalizeGestureSpatialCaptureRect(RECT{2500, 2500, 2800, 2800}, primaryScreen, 1.0).has_value());
+}
+
+TEST(GestureIssue445SpatialBoundsTest, BuiltinCommandsCodecZeroGhostingGuardAndEngineSpatialDispatch) {
+    // 1. 枚举值与上下界校验
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::TakeScreenshotFromGestureBounds), 60);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds), 61);
+    EXPECT_EQ(kMaxBuiltinCommand, BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+    EXPECT_TRUE(isValidBuiltinCommandIndex(60));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(61));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
+
+    // 2. 零轨迹残影同步清屏守卫（isScreenCaptureBuiltinCommand 必须全部返回 true）
+    EXPECT_TRUE(isScreenCaptureBuiltinCommand(BuiltinCommand::TakeScreenshotFromGestureBounds));
+    EXPECT_TRUE(isScreenCaptureBuiltinCommand(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds));
+    EXPECT_TRUE(isScreenCaptureBuiltinCommand(BuiltinCommand::TakeScreenshot));
+    EXPECT_TRUE(isScreenCaptureBuiltinCommand(BuiltinCommand::CaptureRegionOcrSilentCopy));
+    EXPECT_FALSE(isScreenCaptureBuiltinCommand(BuiltinCommand::CloseWindow));
+
+    // 3. Canonical / snake_case / 数字串双向往返
+    EXPECT_EQ(builtinCommandToString(BuiltinCommand::TakeScreenshotFromGestureBounds),
+              "TakeScreenshotFromGestureBounds");
+    EXPECT_EQ(builtinCommandToString(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds),
+              "CaptureRegionOcrSilentCopyFromGestureBounds");
+
+    BuiltinCommand parsed = BuiltinCommand::CloseWindow;
+    EXPECT_TRUE(tryParseBuiltinCommandString("TakeScreenshotFromGestureBounds", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::TakeScreenshotFromGestureBounds);
+    EXPECT_TRUE(tryParseBuiltinCommandString("take_screenshot_from_gesture_bounds", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::TakeScreenshotFromGestureBounds);
+    EXPECT_TRUE(tryParseBuiltinCommandString("60", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::TakeScreenshotFromGestureBounds);
+
+    EXPECT_TRUE(tryParseBuiltinCommandString("CaptureRegionOcrSilentCopyFromGestureBounds", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+    EXPECT_TRUE(tryParseBuiltinCommandString("capture_region_ocr_silent_copy_from_gesture_bounds", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+    EXPECT_TRUE(tryParseBuiltinCommandString("61", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+
+    EXPECT_FALSE(builtinCommandDisplayName(BuiltinCommand::TakeScreenshotFromGestureBounds).empty());
+    EXPECT_FALSE(builtinCommandDisplayName(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds).empty());
+
+    // 4. GestureAction JSON 数字与字符串双格式往返
+    GestureAction shotAct{};
+    shotAct.type = ActionType::BuiltinCommand;
+    shotAct.builtinCmd = BuiltinCommand::TakeScreenshotFromGestureBounds;
+    shotAct.name = "Draw-to-Select Screenshot";
+    EXPECT_TRUE(shotAct.isValid());
+    const auto shotJson = shotAct.toJson();
+    EXPECT_EQ(shotJson["builtinCmd"].get<int>(), 60);
+    EXPECT_EQ(GestureAction::fromJson(shotJson).builtinCmd, BuiltinCommand::TakeScreenshotFromGestureBounds);
+    EXPECT_EQ(GestureAction::fromJson(nlohmann::json{
+                  {"type", "builtin"},
+                  {"builtinCmd", "take_screenshot_from_gesture_bounds"}
+              }).builtinCmd,
+              BuiltinCommand::TakeScreenshotFromGestureBounds);
+
+    GestureAction ocrAct{};
+    ocrAct.type = ActionType::BuiltinCommand;
+    ocrAct.builtinCmd = BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds;
+    ocrAct.name = "Draw-to-OCR Silent Copy";
+    EXPECT_TRUE(ocrAct.isValid());
+    const auto ocrJson = ocrAct.toJson();
+    EXPECT_EQ(ocrJson["builtinCmd"].get<int>(), 61);
+    EXPECT_EQ(GestureAction::fromJson(ocrJson).builtinCmd, BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+    EXPECT_EQ(GestureAction::fromJson(nlohmann::json{
+                  {"type", "builtin"},
+                  {"builtinCmd", "capture_region_ocr_silent_copy_from_gesture_bounds"}
+              }).builtinCmd,
+              BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+
+    // 5. 端到端 GestureEngine -> GestureAction::execute -> BuiltinCommandBus spatialBounds 透传校验
+    ScopedAuditDummyWindow hostDummy(L"GestureSpatialHostWindow445", 0, 120, 120, 480, 360);
+    HWND hostWnd = hostDummy.hwnd;
+    ASSERT_NE(hostWnd, nullptr);
+    ShowWindow(hostWnd, SW_SHOWNOACTIVATE);
+
+    auto& engine = GestureEngine::instance();
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+    const auto oldDefaultProfile = engine.getProfile("default");
+    const auto oldRules = engine.scopeRules().getRules();
+    const bool oldPaused = engine.isPaused();
+    const bool oldBypass = engine.autoBypassFullscreen();
+    const bool oldTrail = engine.trailVisible();
+    const int oldTimeout = engine.initialTimeoutMs();
+    const int oldMinSeg = engine.minSegmentDistance();
+
+    struct ScopedSpatialTestCleanup {
+        GestureEngine& eng;
+        tools3000::core::BuiltinCommandBus& cmdBus;
+        std::optional<GestureProfile> savedProf;
+        std::vector<ScopeRule> savedRules;
+        bool savedPaused = false;
+        bool savedBypass = true;
+        bool savedTrail = true;
+        int savedTimeout = 0;
+        int savedMinSeg = 24;
+        ~ScopedSpatialTestCleanup() {
+            cmdBus.unregisterHandler(BuiltinCommand::TakeScreenshotFromGestureBounds);
+            cmdBus.unregisterHandler(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+            eng.cancelActiveGesture();
+            eng.setDpiScaleForTesting(0.0);
+            eng.setSuppressReinjectForTesting(false);
+            eng.setPaused(savedPaused);
+            eng.setAutoBypassFullscreen(savedBypass);
+            eng.setTrailVisible(savedTrail);
+            eng.setInitialTimeoutMs(savedTimeout);
+            eng.setMinSegmentDistance(savedMinSeg);
+            eng.scopeRules().clearRules();
+            for (const auto& r : savedRules) {
+                eng.scopeRules().addRule(r);
+            }
+            if (savedProf) eng.setProfile("default", *savedProf);
+        }
+    } cleanup{engine, bus, oldDefaultProfile, oldRules, oldPaused, oldBypass, oldTrail, oldTimeout, oldMinSeg};
+
+    std::mutex captureMu;
+    std::optional<RECT> receivedShotBounds;
+    double receivedShotDpi = 0.0;
+    int shotCount = 0;
+    std::optional<RECT> receivedOcrBounds;
+    double receivedOcrDpi = 0.0;
+    int ocrCount = 0;
+
+    bus.registerContextHandler(
+        BuiltinCommand::TakeScreenshotFromGestureBounds,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            std::lock_guard lock(captureMu);
+            ++shotCount;
+            receivedShotBounds = ctx.spatialBounds;
+            receivedShotDpi = ctx.spatialDpiScale;
+        });
+    bus.registerContextHandler(
+        BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            std::lock_guard lock(captureMu);
+            ++ocrCount;
+            receivedOcrBounds = ctx.spatialBounds;
+            receivedOcrDpi = ctx.spatialDpiScale;
+        });
+
+    // 无空间上下文直调（模拟热键/脚本触发）-> spatialBounds 为 std::nullopt，下游可平滑降级
+    EXPECT_TRUE(shotAct.execute(nullptr));
+    EXPECT_EQ(shotCount, 1);
+    EXPECT_FALSE(receivedShotBounds.has_value());
+
+    engine.cancelActiveGesture();
+    engine.setSuppressReinjectForTesting(true);
+    engine.setDpiScaleForTesting(1.5);
+    engine.setPaused(false);
+    engine.setRecordingMode(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setTriggerButton("right");
+    engine.setMinSegmentDistance(20);
+    engine.setInitialTimeoutMs(0);
+    engine.setTrailVisible(false);
+    engine.scopeRules().clearRules();
+
+    GestureProfile spatialProfile("default");
+    GestureMapping cwShot;
+    cwShot.id = "issue445-cw-shot";
+    cwShot.enabled = true;
+    cwShot.gestureCode = "R-D-L-U";
+    cwShot.action = shotAct;
+    spatialProfile.addMapping(cwShot);
+
+    GestureMapping ccwOcr;
+    ccwOcr.id = "issue445-ccw-ocr";
+    ccwOcr.enabled = true;
+    ccwOcr.gestureCode = "D-R-U-L";
+    ccwOcr.action = ocrAct;
+    spatialProfile.addMapping(ccwOcr);
+    engine.setProfile("default", spatialProfile);
+
+    auto drawRectStroke = [&](const std::array<TrackPoint, 5>& corners) {
+        const auto t0 = std::chrono::steady_clock::now();
+        int ms = 0;
+        EXPECT_TRUE(engine.handleMouseEventForTesting(MouseEvent{
+            MouseEventType::RightDown, {corners[0].x, corners[0].y}, t0, hostWnd, 0, ScreenEdgeZone::None, false}));
+        for (size_t seg = 0; seg + 1 < corners.size(); ++seg) {
+            for (int step = 1; step <= 10; ++step) {
+                ms += 4;
+                const int x = corners[seg].x + (corners[seg + 1].x - corners[seg].x) * step / 10;
+                const int y = corners[seg].y + (corners[seg + 1].y - corners[seg].y) * step / 10;
+                (void)engine.handleMouseEventForTesting(MouseEvent{
+                    MouseEventType::Move, {x, y}, t0 + std::chrono::milliseconds(ms), hostWnd, 0, ScreenEdgeZone::None, false});
+            }
+        }
+        EXPECT_TRUE(engine.handleMouseEventForTesting(MouseEvent{
+            MouseEventType::RightUp, {corners.back().x, corners.back().y},
+            t0 + std::chrono::milliseconds(ms + 10), hostWnd, 0, ScreenEdgeZone::None, false}));
+        pumpPendingThreadMessagesForGestureTest();
+    };
+
+    // 顺时针画框 R-D-L-U -> 命中画框即截图，精确透传包围盒 (160, 140, 480, 380) 与 DPI 1.5
+    drawRectStroke({TrackPoint{160, 140}, TrackPoint{480, 140}, TrackPoint{480, 380}, TrackPoint{160, 380}, TrackPoint{160, 140}});
+    {
+        std::lock_guard lock(captureMu);
+        EXPECT_EQ(shotCount, 2);
+        ASSERT_TRUE(receivedShotBounds.has_value());
+        EXPECT_EQ(receivedShotBounds->left, 160);
+        EXPECT_EQ(receivedShotBounds->top, 140);
+        EXPECT_EQ(receivedShotBounds->right, 480);
+        EXPECT_EQ(receivedShotBounds->bottom, 380);
+        EXPECT_DOUBLE_EQ(receivedShotDpi, 1.5);
+    }
+
+    // 逆时针画框 D-R-U-L -> 命中画框无感 OCR 并复制，精确透传包围盒 (210, 190, 530, 410) 与 DPI 1.5
+    drawRectStroke({TrackPoint{210, 190}, TrackPoint{210, 410}, TrackPoint{530, 410}, TrackPoint{530, 190}, TrackPoint{210, 190}});
+    {
+        std::lock_guard lock(captureMu);
+        EXPECT_EQ(ocrCount, 1);
+        ASSERT_TRUE(receivedOcrBounds.has_value());
+        EXPECT_EQ(receivedOcrBounds->left, 210);
+        EXPECT_EQ(receivedOcrBounds->top, 190);
+        EXPECT_EQ(receivedOcrBounds->right, 530);
+        EXPECT_EQ(receivedOcrBounds->bottom, 410);
+        EXPECT_DOUBLE_EQ(receivedOcrDpi, 1.5);
+    }
 }

@@ -67,7 +67,7 @@ use crate::ui_primitives::{
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
     segmented_track, t3k_btn_icon, t3k_button, t3k_input, t3k_input_bare,
     truncated_text_with_tooltip, T3kButton,
-    TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD,
+    TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL, TAB_H_STANDARD,
     TITLEBAR_H,
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
@@ -1576,6 +1576,8 @@ impl SettingsAppView {
                 "coodesker": true,
                 "oneCommander": true,
                 "arke": true,
+                "directoryOpus": true,
+                "desktop360": true,
             }),
             domains: HashMap::new(),
             async_dirty,
@@ -5795,7 +5797,7 @@ impl SettingsAppView {
                     .child(
                         std_button(SharedString::from(format!("dec-{}", def.id)), "-", BTN_H_COMPACT)
                             .outline()
-                            .w(px(BTN_H_COMPACT))
+                            .w(spx(BTN_H_COMPACT))
                             .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = (cur - step).clamp(min_v, max_v);
@@ -5824,7 +5826,7 @@ impl SettingsAppView {
                     .child(
                         std_button(SharedString::from(format!("inc-{}", def.id)), "+", BTN_H_COMPACT)
                             .outline()
-                            .w(px(BTN_H_COMPACT))
+                            .w(spx(BTN_H_COMPACT))
                             .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = (cur + step).clamp(min_v, max_v);
@@ -5858,7 +5860,7 @@ impl SettingsAppView {
                     .child(
                         std_button(SharedString::from(format!("fdec-{}", def.id)), "-", BTN_H_COMPACT)
                             .outline()
-                            .w(px(BTN_H_COMPACT))
+                            .w(spx(BTN_H_COMPACT))
                             .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next_h = (cur_h - step_h).clamp(def.min_val, def.max_val);
@@ -5888,7 +5890,7 @@ impl SettingsAppView {
                     .child(
                         std_button(SharedString::from(format!("finc-{}", def.id)), "+", BTN_H_COMPACT)
                             .outline()
-                            .w(px(BTN_H_COMPACT))
+                            .w(spx(BTN_H_COMPACT))
                             .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next_h = (cur_h + step_h).clamp(def.min_val, def.max_val);
@@ -6378,10 +6380,10 @@ impl SettingsAppView {
                     .when(modified && !policy_locked, |r| {
                         r.child(
                             div()
-                                .px(px(6.0))
-                                .py(px(1.0))
+                                .px(px(7.5))
+                                .py(px(1.5))
                                 .flex_shrink_0()
-                                .rounded(px(R_CHIP))
+                                .rounded(px(999.0))
                                 .bg(pal.accent_soft)
                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
@@ -6411,12 +6413,12 @@ impl SettingsAppView {
                     .when(policy_locked, |r| {
                         r.child(
                             h_dir()
-                                .px(px(7.0))
+                                .px(px(8.0))
                                 .py(px(1.5))
                                 .gap(px(4.0))
                                 .flex_shrink_0()
                                 .items_center()
-                                .rounded(px(R_CHIP))
+                                .rounded(px(999.0))
                                 .bg(pal.control_track)
                                 .border_1()
                                 .border_color(pal.warning)
@@ -6439,10 +6441,10 @@ impl SettingsAppView {
                         r.when_some(dep_disabled_hint, |r2, hint| {
                             r2.child(
                                 div()
-                                    .px(px(6.5))
-                                    .py(px(1.0))
+                                    .px(px(8.0))
+                                    .py(px(1.5))
                                     .max_w_full()
-                                    .rounded(px(R_CHIP))
+                                    .rounded(px(999.0))
                                     .bg(pal.control_track)
                                     .border_1()
                                     .border_color(pal.border_hairline)

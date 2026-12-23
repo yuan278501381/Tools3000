@@ -58,6 +58,55 @@ impl SettingsAppView {
                         }
                     }
                 }
+            } else if tag == "srch_browse_custom_shortcut_dir" {
+                let raw_path = val
+                    .as_str()
+                    .or_else(|| val.get("path").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                if let Some(p) = raw_path {
+                    let norm = normalize_windows_path(&p);
+                    if !norm.is_empty() {
+                        let existing: Vec<String> = self
+                            .domains
+                            .get("search")
+                            .and_then(|v| v.get("customShortcutDirs"))
+                            .and_then(Value::as_array)
+                            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                            .unwrap_or_default();
+                        let (next, added, dup, capped) = merge_excluded_paths(&existing, &[norm.clone()], 32);
+                        if added > 0 {
+                            let dom = self.domains.entry("search".into()).or_insert_with(|| json!({}));
+                            write_dotted_value(dom, "customShortcutDirs", json!(next));
+                            self.invoke_host_action_and_refresh(
+                                "search.saveSettings",
+                                json!({ "customShortcutDirs": next }),
+                                fmt_bilingual(
+                                    "已添加自定义快捷方式目录：{{norm}}",
+                                    "Added custom shortcut directory: {{norm}}",
+                                    &[("norm", &norm)],
+                                ),
+                                "search",
+                                cx,
+                            );
+                        } else if capped {
+                            self.toast_text = Some((
+                                i18n::t_or_str("", "自定义快捷方式目录已达 32 个上限", "Reached maximum of 32 custom shortcut directories"),
+                                true,
+                            ));
+                        } else if dup > 0 {
+                            self.toast_text = Some((
+                                fmt_bilingual(
+                                    "该目录已在自定义快捷方式列表中：{{norm}}",
+                                    "Directory already in custom shortcut list: {{norm}}",
+                                    &[("norm", &norm)],
+                                ),
+                                false,
+                            ));
+                        }
+                    }
+                }
             } else if tag == "srch_browse_ext_allowed" || tag == "srch_browse_ext_excl" {
                 let raw_path = val
                     .as_str()

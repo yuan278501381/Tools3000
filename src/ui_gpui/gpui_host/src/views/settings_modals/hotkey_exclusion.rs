@@ -268,7 +268,7 @@ impl SettingsAppView {
                     .gap(px(7.0))
                     .items_center()
                     .flex_wrap()
-                    .child(div().flex_1().min_w(px(200.0)).child(Input::new(&add_inp).cleanable(true)))
+                    .child(div().flex_1().min_w(px(200.0)).child(t3k_input(&add_inp, BTN_H_STANDARD).cleanable(true)))
                     .child(
                         std_button("hk-excl-add-btn", i18n::t_or("", "添加", "Add"), BTN_H_STANDARD)
                             .primary()

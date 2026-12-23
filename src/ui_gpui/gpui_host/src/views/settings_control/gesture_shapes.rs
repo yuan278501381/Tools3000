@@ -1223,7 +1223,7 @@ impl SettingsAppView {
                                     .w_full()
                                     .gap(px(6.0))
                                     .items_center()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&shape_name_inp).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(&shape_name_inp, BTN_H_COMPACT).cleanable(true)))
                                     .child(
                                         std_button("gst-shape-rec-clear", i18n::tr_zh_str("清空重画"), BTN_H_COMPACT)
                                             .ghost()

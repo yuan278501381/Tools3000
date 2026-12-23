@@ -523,7 +523,7 @@ impl SettingsAppView {
                     .w_full()
                     .min_w_0()
                     .font_family(cached_mono_font_family())
-                    .child(Textarea::new(&text_area)),
+                    .child(t3k_textarea(&text_area)),
             )
             .child(
                 div()
@@ -811,7 +811,7 @@ impl SettingsAppView {
                                     cx.notify();
                                 }))
                             })))
-                            .child(div().flex_1().min_w_0().child(Input::new(&step_val_inp).cleanable(true)))
+                            .child(div().flex_1().min_w_0().child(t3k_input(&step_val_inp, BTN_H_STANDARD).cleanable(true)))
                             .child(
                                 std_button("rm-ms-add", i18n::tr_zh_str("添加步骤"), BTN_H_STANDARD)
                                     .flex_shrink_0()
@@ -1046,7 +1046,7 @@ impl SettingsAppView {
                             }))
                     })),
             )
-            .child(div().w_full().min_w_0().child(Input::new(&wf_inp).cleanable(true)))
+            .child(div().w_full().min_w_0().child(t3k_input(&wf_inp, BTN_H_STANDARD).cleanable(true)))
             .into_any_element()
     }
 }

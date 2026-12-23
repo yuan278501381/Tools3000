@@ -40,8 +40,8 @@ use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    auto_tooltip_cell_text, flat_divider, floating_shadows, wrap_truncated_cell_tooltip, R_CHIP,
-    R_CONTROL, R_OVERLAY,
+    auto_tooltip_cell_text, flat_divider, floating_shadows, spx, t3k_input_bare,
+    wrap_truncated_cell_tooltip, R_CHIP, R_CONTROL, R_OVERLAY,
 };
 
 use super::search_properties::{
@@ -2466,11 +2466,14 @@ impl SearchAppView {
                                     .border_1()
                                     .border_color(pal.accent)
                                     .bg(pal.surface_bg)
+                                    .px(spx(6.0))
+                                    .flex()
+                                    .items_center()
                                     .cursor_text()
                                     .overflow_hidden()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                                    .child(super::Input::new(&self.rename_input).appearance(false))
+                                    .child(t3k_input_bare(&self.rename_input))
                                     .into_any_element()
                             } else {
                                 wrap_truncated_cell_tooltip(

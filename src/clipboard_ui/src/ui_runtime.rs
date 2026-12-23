@@ -21,6 +21,10 @@ use crate::font_loader;
 use crate::i18n::LocaleBundle;
 use crate::media::{DecodedMediaResult, MediaCache, SharedMediaCache};
 use crate::protocol::{
+    apply_density_scope_hint_decision, collapse_preview_single_line, cycle_list_density_for_state,
+    normalize_list_density, page_step_for_density, resolve_effective_list_density,
+    resolve_group_slot_index, resolve_next_group_id, sanitize_density_by_category,
+    should_show_density_scope_hint, should_show_group_bar, should_trigger_group_switch_key,
     AppMetaDto, AppearancePayload, ClipboardItemDto, DiagnosticsSnapshot, GroupDto,
     GroupsSnapshotDto, NavKeyPayload, QuerySnapshotDto, QueueStateDto, RectSpec, SettingsPayload,
     ShowPayload, WindowStatePayload,
@@ -312,121 +316,6 @@ pub(crate) fn clamp_ui_scale(raw: f32) -> f32 {
     } else {
         raw.clamp(0.85, 1.50)
     }
-}
-
-/// 规范化剪贴板列表显示密度（合法值: "comfortable" | "standard" | "compact"，未知输入兜底 "comfortable"）
-pub(crate) fn normalize_list_density(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "standard" => "standard",
-        "compact" => "compact",
-        _ => "comfortable",
-    }
-}
-
-/// 三档列表密度循环切换：comfortable (116px) -> standard (68px) -> compact (34px) -> comfortable
-pub(crate) fn next_list_density(current: &str) -> &'static str {
-    match normalize_list_density(current) {
-        "comfortable" => "standard",
-        "standard" => "compact",
-        _ => "comfortable",
-    }
-}
-
-/// 按当前列表密度返回键盘 PageUp / PageDown 翻页步长，确保三档密度手感一致顺滑
-pub(crate) fn page_step_for_density(density: &str) -> i32 {
-    match normalize_list_density(density) {
-        "compact" => 14,
-        "standard" => 8,
-        _ => 5,
-    }
-}
-
-/// 将多行摘要文本折叠为紧凑单行（把换行/制表/连续空白压缩为单空格，防止标准/紧凑单行卡片垂直裁切错位）
-pub(crate) fn collapse_preview_single_line(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(256));
-    let mut prev_space = true;
-    for ch in raw.chars() {
-        if ch.is_whitespace() {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-            prev_space = false;
-            if out.len() >= 240 {
-                break;
-            }
-        }
-    }
-    if out.ends_with(' ') {
-        out.pop();
-    }
-    out
-}
-
-/// 分组栏可见性判定（常规模式与简洁模式共用单一事实源）：
-/// 无任何分组、未处于新建态且未处于某个分组内时折叠为 0 高度；
-/// 一旦已有 >=1 个分组（或正在新建 / 处于某分组内），简洁模式也展示 28px 超紧凑分组胶囊条。
-pub(crate) fn should_show_group_bar(
-    group_count: usize,
-    creating_group: bool,
-    active_group_id: &str,
-) -> bool {
-    group_count > 0 || creating_group || !active_group_id.trim().is_empty()
-}
-
-/// 计算当前激活分组在逻辑槽位序列 `["", grp_0.id, grp_1.id, ...]` 中的下标（`0` = 全部；非法 ID 安全回退 `0`）。
-pub(crate) fn resolve_group_slot_index(groups: &[GroupDto], active_group_id: &str) -> usize {
-    if active_group_id.is_empty() {
-        return 0;
-    }
-    groups
-        .iter()
-        .position(|g| g.id == active_group_id)
-        .map(|pos| pos + 1)
-        .unwrap_or(0)
-}
-
-/// 纯函数：按逻辑序列 `["", grp_0.id, grp_1.id, ...]` 执行首尾循环（wrap-around）切分组。
-/// - `groups.is_empty()` 或 `step == 0` 时返回 `None`（静默无操作）；
-/// - 非法/已删除的 `current_group_id` 自动安全回退至槽位 `0`（全部）再步进，确保结果恒为有效槽位。
-pub(crate) fn resolve_next_group_id(
-    groups: &[GroupDto],
-    current_group_id: &str,
-    step: i32,
-) -> Option<String> {
-    if groups.is_empty() || step == 0 {
-        return None;
-    }
-    let total = groups.len() + 1;
-    let cur_idx = resolve_group_slot_index(groups, current_group_id);
-    let next_idx = (cur_idx as isize + step as isize).rem_euclid(total as isize) as usize;
-    if next_idx == 0 {
-        Some(String::new())
-    } else {
-        Some(groups[next_idx - 1].id.clone())
-    }
-}
-
-/// 纯函数：键盘切分组的焦点隔离与防误触策略（Slint 捕获路径、Win32 兜底路径与宿主无焦点转发路径统一复用）。
-/// - 编辑态（正文编辑 / 新建分组 / 重命名分组）或无自定义分组时严格屏蔽；
-/// - 组合快捷键（`Ctrl+Left/Right`、`Alt+Left/Right`、`Ctrl+Tab`、`Ctrl+Shift+Tab`）在搜索框有词时亦可无缝切组；
-/// - 裸方向键（`Left`/`Right`）仅当搜索框未聚焦或搜索词为空时才触发，绝不干扰打字移动光标。
-pub(crate) fn should_trigger_group_switch_key(
-    is_typing_in_editor: bool,
-    has_groups: bool,
-    search_focused: bool,
-    search_query_empty: bool,
-    is_chord_shortcut: bool,
-) -> bool {
-    if is_typing_in_editor || !has_groups {
-        return false;
-    }
-    if is_chord_shortcut {
-        return true;
-    }
-    !search_focused || search_query_empty
 }
 
 /// 分组条鼠标滚轮垂直滚动切组阈值（px）：普通机械滚轮单格（20~60px）一格即切，精密触控板平滑累加防连跳。
@@ -724,6 +613,7 @@ pub(crate) struct UiControllerState {
     pub(crate) pin_order: crate::pin_order::PinOrderUiState,
     pending_init: PendingHwndInit,
     pending_fixed_toast: bool,
+    density_scope_hint_visible: bool,
     group_wheel_acc: GroupWheelAccumulator,
     group_scroll_revision: i32,
 }
@@ -777,6 +667,7 @@ impl UiControllerState {
             pin_order: crate::pin_order::PinOrderUiState::default(),
             pending_init: PendingHwndInit::default(),
             pending_fixed_toast: false,
+            density_scope_hint_visible: false,
             group_wheel_acc: GroupWheelAccumulator::default(),
             group_scroll_revision: 0,
         }
@@ -986,6 +877,9 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     tr.set_density_standard(SharedString::from(locale.tr("densityStandard")));
     tr.set_density_compact(SharedString::from(locale.tr("densityCompact")));
     tr.set_tooltip_list_density(SharedString::from(locale.tr("tooltipListDensity")));
+    tr.set_density_scope_hint_text(SharedString::from(locale.tr("densityScopeHintText")));
+    tr.set_density_scope_hint_enable_btn(SharedString::from(locale.tr("densityScopeHintEnableBtn")));
+    tr.set_density_scope_hint_keep_btn(SharedString::from(locale.tr("densityScopeHintKeepBtn")));
     tr.set_tip_show_preview_pane(SharedString::from(locale.tr("tipShowPreviewPane")));
     tr.set_tip_hide_preview_pane(SharedString::from(locale.tr("tipHidePreviewPane")));
     tr.set_tip_enable_minimal_mode(SharedString::from(locale.tr("tipEnableMinimalMode")));
@@ -1642,12 +1536,14 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         let show_toggle = st.filter_kind != "pinned"
             && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
         let has_clearable = st.total_count > st.pinned_count;
-        let list_density = normalize_list_density(&st.settings.list_density);
+        let list_density = resolve_effective_list_density(&st.settings, &st.filter_kind);
         (
             st.search_query.clone(),
             st.filter_kind.clone(),
             st.settings.single_click_paste,
             list_density,
+            st.settings.remember_density_per_category,
+            st.density_scope_hint_visible && should_show_density_scope_hint(&st.settings),
             st.settings.show_preview_pane,
             st.settings.minimal_mode,
             st.settings.hide_pinned_in_other_categories,
@@ -1663,6 +1559,8 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         filter_kind,
         single_click_paste,
         list_density,
+        remember_density_per_category,
+        density_scope_hint_visible,
         show_preview_pane,
         minimal_mode,
         hide_pinned_active,
@@ -1677,6 +1575,8 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         win.set_filter_kind(SharedString::from(filter_kind));
         win.set_single_click_paste(single_click_paste);
         win.set_list_density(SharedString::from(list_density));
+        win.set_remember_density_per_category(remember_density_per_category);
+        win.set_density_scope_hint_visible(density_scope_hint_visible);
         win.set_show_preview_pane(show_preview_pane);
         win.set_minimal_mode(minimal_mode);
         win.set_hide_pinned_active(hide_pinned_active);
@@ -1938,18 +1838,28 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
 
     win.on_select_filter(|kind| {
         let k = kind.to_string();
-        let show_toggle = with_state(|st| {
+        let snapshot = with_state(|st| {
+            let prev_density = resolve_effective_list_density(&st.settings, &st.filter_kind);
             st.trash.trash_mode = false;
             st.list_model.inner.borrow_mut().trash_mode = false;
             st.list_model.inner.borrow_mut().selection.active_index = 0;
             st.filter_kind = k.clone();
-            k != "pinned" && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0)
-        }).unwrap_or(false);
-        if let Some(w) = clone_window() {
-            w.set_trash_mode(false);
-            w.set_filter_kind(kind);
-            w.set_show_hide_pinned_toggle(show_toggle);
-            restore_root_focus_if_interactive(&w);
+            let show_toggle = k != "pinned"
+                && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
+            let next_density = resolve_effective_list_density(&st.settings, &st.filter_kind);
+            (show_toggle, prev_density != next_density, next_density)
+        });
+        if let Some((show_toggle, density_changed, next_density)) = snapshot {
+            if let Some(w) = clone_window() {
+                w.set_trash_mode(false);
+                w.set_filter_kind(kind);
+                w.set_show_hide_pinned_toggle(show_toggle);
+                if density_changed {
+                    w.set_list_density(SharedString::from(next_density));
+                }
+                w.invoke_scroll_list_to_row(0);
+                restore_root_focus_if_interactive(&w);
+            }
         }
         trigger_host_query();
     });
@@ -2005,21 +1915,60 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     });
 
     win.on_cycle_list_density(|| {
-        let Some((next, active_idx)) = with_state(|st| {
-            let next = next_list_density(&st.settings.list_density);
-            st.settings.list_density = next.to_string();
+        let Some((next, active_idx, category_opt, show_hint)) = with_state(|st| {
+            let show_hint = should_show_density_scope_hint(&st.settings);
+            let (next, cat) = cycle_list_density_for_state(&mut st.settings, &st.filter_kind);
+            if show_hint {
+                st.density_scope_hint_visible = true;
+            }
             let idx = st.list_model.inner.borrow().selection.active_index;
-            (next, idx)
+            (next, idx, cat, show_hint)
         }) else {
             return;
         };
         if let Some(w) = clone_window() {
             w.set_list_density(SharedString::from(next));
+            if show_hint {
+                w.set_density_scope_hint_visible(true);
+            }
             w.invoke_scroll_list_to_row(active_idx as i32);
             restore_root_focus_if_interactive(&w);
         }
-        emit_host_action(json!({"action": "setListDensity", "density": next}));
+        if let Some(cat) = category_opt {
+            emit_host_action(json!({"action": "setListDensity", "density": next, "category": cat}));
+        } else {
+            emit_host_action(json!({"action": "setListDensity", "density": next}));
+        }
     });
+
+    let wire_density_scope_decision = |enable_per_category: bool| {
+        let Some((enabled, cat_density)) = with_state(|st| {
+            st.density_scope_hint_visible = false;
+            apply_density_scope_hint_decision(&mut st.settings, &st.filter_kind, enable_per_category)
+        }) else {
+            return;
+        };
+        if let Some(w) = clone_window() {
+            w.set_density_scope_hint_visible(false);
+            w.set_remember_density_per_category(enabled);
+            restore_root_focus_if_interactive(&w);
+        }
+        if let Some((cat, density)) = cat_density {
+            emit_host_action(json!({
+                "action": "resolveDensityScopeHint",
+                "enablePerCategory": true,
+                "category": cat,
+                "density": density
+            }));
+        } else {
+            emit_host_action(json!({
+                "action": "resolveDensityScopeHint",
+                "enablePerCategory": enabled
+            }));
+        }
+    };
+    win.on_density_scope_hint_enable(move || wire_density_scope_decision(true));
+    win.on_density_scope_hint_keep(move || wire_density_scope_decision(false));
 
     // 3. 分组管理
     win.on_select_group(|gid| {
@@ -3095,7 +3044,8 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
         }
         "PageUp" | "PageDown" => {
             let next = with_state(|st| {
-                let step = page_step_for_density(&st.settings.list_density);
+                let effective_density = resolve_effective_list_density(&st.settings, &st.filter_kind);
+                let step = page_step_for_density(effective_density);
                 let delta = if key == "PageUp" { -step } else { step };
                 let inner = st.list_model.inner.borrow();
                 let len = inner.items.len();
@@ -4401,16 +4351,52 @@ pub fn set_settings(mut settings: SettingsPayload) {
         return;
     }
     settings.list_density = normalize_list_density(&settings.list_density).to_string();
+    settings.list_density_by_category =
+        sanitize_density_by_category(&settings.list_density_by_category);
+    if settings.remember_density_per_category {
+        settings.density_scope_hint_dismissed = true;
+    }
     let _ = slint::invoke_from_event_loop(move || {
         let res = with_state(|st| {
+            let prev_density = resolve_effective_list_density(&st.settings, &st.filter_kind);
             st.settings = settings.clone();
+            if !should_show_density_scope_hint(&st.settings) {
+                st.density_scope_hint_visible = false;
+            }
+            let effective_density = resolve_effective_list_density(&st.settings, &st.filter_kind);
+            let active_idx = st.list_model.inner.borrow().selection.active_index;
             let show_toggle = st.filter_kind != "pinned"
                 && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
-            (st.locale.clone(), st.queue_state.clone(), show_toggle)
+            (
+                st.locale.clone(),
+                st.queue_state.clone(),
+                show_toggle,
+                effective_density,
+                prev_density != effective_density,
+                active_idx,
+                st.density_scope_hint_visible,
+            )
         });
-        if let (Some((locale, queue, show_toggle)), Some(w)) = (res, clone_window()) {
+        if let (
+            Some((
+                locale,
+                queue,
+                show_toggle,
+                effective_density,
+                density_changed,
+                active_idx,
+                hint_visible,
+            )),
+            Some(w),
+        ) = (res, clone_window())
+        {
             w.set_single_click_paste(settings.single_click_paste);
-            w.set_list_density(SharedString::from(settings.list_density.as_str()));
+            w.set_list_density(SharedString::from(effective_density));
+            w.set_remember_density_per_category(settings.remember_density_per_category);
+            w.set_density_scope_hint_visible(hint_visible);
+            if density_changed {
+                w.invoke_scroll_list_to_row(active_idx as i32);
+            }
             w.set_show_preview_pane(settings.show_preview_pane);
             w.set_minimal_mode(settings.minimal_mode);
             w.set_hide_pinned_active(settings.hide_pinned_in_other_categories);

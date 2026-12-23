@@ -19,8 +19,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -331,15 +333,86 @@ enum class BuiltinCommand {
     ToggleScreenAnnotator = 57,       // 57: 开启/切换屏幕实时画图与标注
     ConvertChineseScript = 58,        // 58: 离线简繁互转并静默原位替换选中文本
     CaptureRegionOcrSilentCopy = 59,  // 59: 一步框选离线 OCR 并自动静默复制到剪贴板（免弹窗免二次截图）
+    TakeScreenshotFromGestureBounds = 60,           // 60: 画框即截图（按手势轨迹包围盒自动预选并可手动微调）
+    CaptureRegionOcrSilentCopyFromGestureBounds = 61, // 61: 画框无感 OCR 并自动复制（按手势轨迹包围盒直接静默识别并写入剪贴板）
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,
     SwitchDesktopRight = NextVirtualDesktop
 };
 
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::CaptureRegionOcrSilentCopy;
+inline constexpr BuiltinCommand kMaxBuiltinCommand =
+    BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds;
 inline constexpr uint64_t kVolumeFeedbackSoundMinIntervalMs = 150;
 inline constexpr uint32_t kSystemVolumeFeedbackDelayMs = 25;
+inline constexpr int kDefaultGestureSpatialMinEdgeDp = 44;
+inline constexpr int kDefaultGestureSpatialScreenshotPaddingDp = 6;
+inline constexpr int kDefaultGestureSpatialOcrPaddingDp = 8;
+inline constexpr LONG kMinClampedSpatialCaptureEdgePx = 8;
+
+/// 纯几何策略（SSOT）：校验原始手势轨迹包围盒、按 DPI 四周施加温和安全外扩并严格钳位至虚拟屏幕边界。
+/// - 轨迹逻辑宽或高任一边小于 minEdgeDp（如随手画的极小符号框 < 44dp）时返回 std::nullopt，
+///   提示下游优雅回退普通自由框选，绝不强行截取无意义微小方格；
+/// - 有效时按 dpiScale 施加 paddingDp 安全外扩，避免手绘轨迹贴边切掉文字首尾字符；
+/// - 完整兼容多显示器负坐标虚拟桌面边界钳位。
+inline std::optional<RECT> normalizeSpatialCaptureRect(
+    RECT rawBounds,
+    RECT virtualScreenBounds,
+    double dpiScale = 1.0,
+    int minEdgeDp = kDefaultGestureSpatialMinEdgeDp,
+    int paddingDp = kDefaultGestureSpatialScreenshotPaddingDp) noexcept {
+    if (virtualScreenBounds.right <= virtualScreenBounds.left ||
+        virtualScreenBounds.bottom <= virtualScreenBounds.top) {
+        return std::nullopt;
+    }
+    if (rawBounds.right <= rawBounds.left || rawBounds.bottom <= rawBounds.top) {
+        return std::nullopt;
+    }
+
+    const double safeScale = (std::isfinite(dpiScale) && dpiScale > 0.0)
+        ? (std::clamp)(dpiScale, 1.0, 4.0)
+        : 1.0;
+
+    const int64_t rawWidth = static_cast<int64_t>(rawBounds.right) - static_cast<int64_t>(rawBounds.left);
+    const int64_t rawHeight = static_cast<int64_t>(rawBounds.bottom) - static_cast<int64_t>(rawBounds.top);
+    if (minEdgeDp > 0) {
+        const double minEdgePx = static_cast<double>(minEdgeDp) * safeScale;
+        if (static_cast<double>(rawWidth) < minEdgePx - 1e-6 ||
+            static_cast<double>(rawHeight) < minEdgePx - 1e-6) {
+            return std::nullopt;
+        }
+    }
+
+    const int64_t padPx = (paddingDp > 0)
+        ? static_cast<int64_t>(std::llround(static_cast<double>(paddingDp) * safeScale))
+        : 0;
+
+    const int64_t vLeft = static_cast<int64_t>(virtualScreenBounds.left);
+    const int64_t vTop = static_cast<int64_t>(virtualScreenBounds.top);
+    const int64_t vRight = static_cast<int64_t>(virtualScreenBounds.right);
+    const int64_t vBottom = static_cast<int64_t>(virtualScreenBounds.bottom);
+
+    const int64_t left = (std::clamp)(static_cast<int64_t>(rawBounds.left) - padPx, vLeft, vRight);
+    const int64_t top = (std::clamp)(static_cast<int64_t>(rawBounds.top) - padPx, vTop, vBottom);
+    const int64_t right = (std::clamp)(static_cast<int64_t>(rawBounds.right) + padPx, vLeft, vRight);
+    const int64_t bottom = (std::clamp)(static_cast<int64_t>(rawBounds.bottom) + padPx, vTop, vBottom);
+
+    const int64_t clampedW = right - left;
+    const int64_t clampedH = bottom - top;
+    const int64_t minClampedEdge = (minEdgeDp > 0)
+        ? static_cast<int64_t>(kMinClampedSpatialCaptureEdgePx)
+        : 1;
+    if (clampedW < minClampedEdge || clampedH < minClampedEdge) {
+        return std::nullopt;
+    }
+
+    return RECT{
+        static_cast<LONG>(left),
+        static_cast<LONG>(top),
+        static_cast<LONG>(right),
+        static_cast<LONG>(bottom)
+    };
+}
 
 inline constexpr bool isValidBuiltinCommandIndex(int index) noexcept {
     return index >= static_cast<int>(BuiltinCommand::CloseWindow) &&
@@ -392,7 +465,13 @@ struct CommandExecutionContext {
     /// true = 键盘触发模式（优先锁定当前前台焦点窗口，不飘向副屏鼠标下窗口）
     /// false = 鼠标手势模式（优先使用 targetWindow，缺失时回退前台或光标下窗口）
     bool preferForegroundWindow = false;
+    /// 可选手势轨迹物理屏幕坐标包围盒（正交透传给画框截图 / 画框无感 OCR 等空间内置动作）
+    std::optional<RECT> spatialBounds = std::nullopt;
+    /// 可选触发显示器 DPI 缩放因子 (1.0..4.0，默认 1.0)
+    double spatialDpiScale = 1.0;
 };
+
+using BuiltinCommandContext = CommandExecutionContext;
 
 /// RFC 3986 标准 UTF-8 百分号编码
 TOOLS3000CORE_API std::string urlEncodeUtf8(std::string_view utf8);

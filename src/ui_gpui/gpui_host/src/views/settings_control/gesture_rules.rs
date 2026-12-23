@@ -1125,7 +1125,7 @@ impl SettingsAppView {
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::tr_zh_str("目标进程名")),
                                         )
-                                        .child(Input::new(&gst_scope_proc_inp).cleanable(true)),
+                                        .child(t3k_input(&gst_scope_proc_inp, BTN_H_STANDARD).cleanable(true)),
                                 )
                                 .child(
                                     v_flex()
@@ -1139,7 +1139,7 @@ impl SettingsAppView {
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::tr_zh_str("显示名称")),
                                         )
-                                        .child(Input::new(&gst_scope_name_inp).cleanable(true)),
+                                        .child(t3k_input(&gst_scope_name_inp, BTN_H_STANDARD).cleanable(true)),
                                 ),
                         )
                         // 窗口标题匹配（支持通配符如 *YouTube* / *Figma* 或正则表达式）
@@ -1158,7 +1158,7 @@ impl SettingsAppView {
                                             "Window Title Match (optional, e.g. *YouTube* / *Figma*, blank matches all titles)",
                                         )),
                                 )
-                                .child(Input::new(&gst_scope_title_inp).cleanable(true)),
+                                .child(t3k_input(&gst_scope_title_inp, BTN_H_STANDARD).cleanable(true)),
                         )
                         .when(scope_adv_open, |box_col| {
                             box_col.child(
@@ -1171,7 +1171,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("高级：按窗口类名精准限定（支持 * / ? 通配符，留空匹配该软件所有窗口）")),
                                     )
-                                    .child(Input::new(&gst_scope_cls_inp).cleanable(true)),
+                                    .child(t3k_input(&gst_scope_cls_inp, BTN_H_STANDARD).cleanable(true)),
                             )
                         })
                         .child(
@@ -2145,7 +2145,7 @@ impl SettingsAppView {
                                     .min_w(px(150.0))
                                     .gap(px(6.0))
                                     .items_center()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&gst_search_inp).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(&gst_search_inp, BTN_H_COMPACT).cleanable(true)))
                                     .child(
                                         std_button(
                                             "gst-tbl-import",

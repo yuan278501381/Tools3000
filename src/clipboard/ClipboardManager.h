@@ -20,7 +20,10 @@
 #include <windows.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cctype>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -70,6 +73,12 @@ struct ClipboardSettings {
     bool autoFocusSearchOnShow = false;
     /// 历史列表显示密度: "comfortable" (舒适卡片 116px) | "standard" (标准双行 68px) | "compact" (紧凑单行 34px)
     std::string listDensity = "comfortable";
+    /// 是否按分类独立记忆列表密度（#450 方案 B：默认关闭全局统一；开启后 6 个分类各自独立记忆）
+    bool rememberDensityPerCategory = false;
+    /// 首次切换列表密度时的分栏记忆微引导是否已毕业（不再弹出）
+    bool densityScopeHintDismissed = false;
+    /// 按分类独立记忆的列表密度覆盖表（白名单键: all/pinned/text/image/files/color，值: comfortable/standard/compact）
+    std::unordered_map<std::string, std::string> listDensityByCategory;
     /// 是否显示右侧预览详情面板（默认开启；关闭后以单栏高密度呈现，且支持拉窄至 380px）
     bool showPreviewPane = true;
     /// 一键简洁模式（默认关闭；开启后隐藏分类栏、分组栏、预览栏与底栏提示，仅留搜索框与纯列表）
@@ -84,12 +93,20 @@ struct ClipboardSettings {
     /// 双栏预览模式独立记忆宽度 (DIP, 560..2400, 默认 760，#159)
     int splitPaneWidthDip = 760;
     int windowHeightDip = 560;
+    /// 固定位置 ("fixed") 专属锚点（仅在显式设置/捕获固定位置时修改，临时拖动绝不覆写，#453）
     bool hasFixedAnchor = false;
     int fixedX = 0;
     int fixedY = 0;
     double fixedRelX = 0.5;
     double fixedRelY = 0.38;
     std::string fixedMonitorDevice;
+    /// 记住上次 ("remember_last") 专属记忆锚点（与 fixed 物理隔离，互不污染，#453）
+    bool hasLastAnchor = false;
+    int lastX = 0;
+    int lastY = 0;
+    double lastRelX = 0.5;
+    double lastRelY = 0.38;
+    std::string lastMonitorDevice;
     bool lockWindowBounds = false;
     std::string excludedApps =
         "KeePass.exe,KeePassXC.exe,1Password.exe,Bitwarden.exe,Enpass.exe,LastPass.exe,RoboForm.exe";
@@ -128,7 +145,9 @@ public:
     void shutdown();
 
     /// 读取与更新配置（支持热启停监听与自动淘汰过期记录）
+    ClipboardSettings loadSettings() const;
     ClipboardSettings getSettings() const;
+    nlohmann::json getSettingsJson() const;
     bool updateSettings(const ClipboardSettings& next);
     void setEnabled(bool enabled);
     bool isEnabled() const noexcept { return m_enabled.load(std::memory_order_acquire); }
@@ -271,7 +290,169 @@ public:
         return "single_only";
     }
 
-    static std::string normalizeListDensity(std::string_view raw);
+    static inline std::string normalizeListDensity(std::string_view raw) {
+        size_t s = 0;
+        while (s < raw.size() && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
+        size_t e = raw.size();
+        while (e > s && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+        std::string lower(raw.substr(s, e - s));
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower == "standard" || lower == "compact") return lower;
+        return "comfortable";
+    }
+
+    /// 规范化按分类独立记忆列表密度的白名单分类键（仅接受 all/pinned/text/image/files/color，非法返回空串）
+    static inline std::string normalizeDensityCategory(std::string_view raw) {
+        size_t s = 0;
+        while (s < raw.size() && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
+        size_t e = raw.size();
+        while (e > s && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+        std::string lower(raw.substr(s, e - s));
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower == "all" || lower == "pinned" || lower == "text" ||
+            lower == "image" || lower == "files" || lower == "color") {
+            return lower;
+        }
+        return {};
+    }
+
+    static inline std::unordered_map<std::string, std::string> normalizeListDensityByCategory(
+        const std::unordered_map<std::string, std::string>& raw) {
+        std::unordered_map<std::string, std::string> out;
+        for (const auto& [k, v] : raw) {
+            const std::string canonKey = normalizeDensityCategory(k);
+            if (!canonKey.empty()) out[canonKey] = normalizeListDensity(v);
+        }
+        return out;
+    }
+
+    static inline std::unordered_map<std::string, std::string> parseListDensityByCategoryJson(
+        const nlohmann::json& j) {
+        std::unordered_map<std::string, std::string> out;
+        if (!j.is_object()) return out;
+        for (auto it = j.begin(); it != j.end(); ++it) {
+            if (!it.value().is_string()) continue;
+            const std::string canonKey = normalizeDensityCategory(it.key());
+            if (!canonKey.empty()) out[canonKey] = normalizeListDensity(it.value().get<std::string>());
+        }
+        return out;
+    }
+
+    static inline nlohmann::json listDensityByCategoryToJson(
+        const std::unordered_map<std::string, std::string>& map) {
+        static constexpr std::array<const char*, 6> kOrderedCategories = {
+            "all", "pinned", "text", "image", "files", "color"
+        };
+        const auto normalized = normalizeListDensityByCategory(map);
+        nlohmann::json obj = nlohmann::json::object();
+        for (const char* cat : kOrderedCategories) {
+            if (const auto it = normalized.find(cat); it != normalized.end()) obj[cat] = it->second;
+        }
+        return obj;
+    }
+
+    /// 按当前配置与目标分类解析生效列表密度（关闭按分类记忆时恒返回全局 listDensity）
+    static inline std::string resolveEffectiveListDensity(
+        const ClipboardSettings& settings,
+        std::string_view category) {
+        const std::string fallback = normalizeListDensity(settings.listDensity);
+        if (!settings.rememberDensityPerCategory) return fallback;
+        const std::string canonKey = normalizeDensityCategory(category);
+        if (canonKey.empty()) return fallback;
+        if (const auto it = settings.listDensityByCategory.find(canonKey);
+            it != settings.listDensityByCategory.end()) {
+            return normalizeListDensity(it->second);
+        }
+        for (const auto& [k, v] : settings.listDensityByCategory) {
+            if (normalizeDensityCategory(k) == canonKey) return normalizeListDensity(v);
+        }
+        return fallback;
+    }
+
+    static inline nlohmann::json settingsToJson(const ClipboardSettings& s) {
+        return {
+            {"enabled", s.enabled},
+            {"hotkey", s.hotkey},
+            {"maxItems", s.maxItems},
+            {"maxDays", s.maxDays},
+            {"trashRetentionDays", s.trashRetentionDays},
+            {"maxImageMb", s.maxImageMb},
+            {"autoPaste", s.autoPaste},
+            {"plainTextByDefault", s.plainTextByDefault},
+            {"captureImages", s.captureImages},
+            {"captureFiles", s.captureFiles},
+            {"hidePinnedInOtherCategories", s.hidePinnedInOtherCategories},
+            {"hideOnBlur", s.hideOnBlur},
+            {"hideOnPaste", s.hideOnPaste},
+            {"dedupEnabled", s.dedupEnabled},
+            {"promoteOnPaste", s.promoteOnPaste},
+            {"keepOpenAfterDrag", s.keepOpenAfterDrag},
+            {"singleClickPaste", s.singleClickPaste},
+            {"autoFocusSearchOnShow", s.autoFocusSearchOnShow},
+            {"listDensity", normalizeListDensity(s.listDensity)},
+            {"rememberDensityPerCategory", s.rememberDensityPerCategory},
+            {"densityScopeHintDismissed", s.densityScopeHintDismissed || s.rememberDensityPerCategory},
+            {"listDensityByCategory", listDensityByCategoryToJson(s.listDensityByCategory)},
+            {"showPreviewPane", s.showPreviewPane},
+            {"minimalMode", s.minimalMode},
+            {"hoverPreviewMode", normalizeHoverPreviewMode(s.hoverPreviewMode)},
+            {"windowPositionMode", s.windowPositionMode},
+            {"windowWidthDip", s.windowWidthDip},
+            {"singlePaneWidthDip", s.singlePaneWidthDip},
+            {"splitPaneWidthDip", s.splitPaneWidthDip},
+            {"windowHeightDip", s.windowHeightDip},
+            {"hasFixedAnchor", s.hasFixedAnchor},
+            {"fixedX", s.fixedX},
+            {"fixedY", s.fixedY},
+            {"fixedMonitorDevice", s.fixedMonitorDevice},
+            {"hasLastAnchor", s.hasLastAnchor},
+            {"lastX", s.lastX},
+            {"lastY", s.lastY},
+            {"lastMonitorDevice", s.lastMonitorDevice},
+            {"lockWindowBounds", s.lockWindowBounds},
+            {"excludedApps", s.excludedApps},
+            {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
+            {"pasteQueueRecordHotkey", s.pasteQueueRecordHotkey},
+            {"pasteQueueAutoFillHotkey", s.pasteQueueAutoFillHotkey},
+            {"pasteQueueHijackCtrlV", s.pasteQueueHijackCtrlV},
+            {"pasteQueueShowOverlay", s.pasteQueueShowOverlay},
+            {"pasteQueueTabDelayMs", s.pasteQueueTabDelayMs}
+        };
+    }
+
+    /// 应用密度相关设置补丁（支持 listDensity / rememberDensityPerCategory / listDensityByCategory / resetListDensityByCategory）
+    static inline bool applyDensitySettingsPatch(
+        ClipboardSettings& settings,
+        const nlohmann::json& params) {
+        if (!params.is_object()) return false;
+        bool touched = false;
+        if (params.contains("listDensity") && params["listDensity"].is_string()) {
+            settings.listDensity = normalizeListDensity(params["listDensity"].get<std::string>());
+            touched = true;
+        }
+        if (params.contains("rememberDensityPerCategory") && params["rememberDensityPerCategory"].is_boolean()) {
+            settings.rememberDensityPerCategory = params["rememberDensityPerCategory"].get<bool>();
+            if (settings.rememberDensityPerCategory) settings.densityScopeHintDismissed = true;
+            touched = true;
+        }
+        if (params.contains("densityScopeHintDismissed") && params["densityScopeHintDismissed"].is_boolean()) {
+            settings.densityScopeHintDismissed =
+                params["densityScopeHintDismissed"].get<bool>() || settings.rememberDensityPerCategory;
+            touched = true;
+        }
+        if (params.contains("resetListDensityByCategory") &&
+            params["resetListDensityByCategory"].is_boolean() &&
+            params["resetListDensityByCategory"].get<bool>()) {
+            settings.listDensityByCategory.clear();
+            touched = true;
+        } else if (params.contains("listDensityByCategory") && params["listDensityByCategory"].is_object()) {
+            settings.listDensityByCategory = parseListDensityByCategoryJson(params["listDensityByCategory"]);
+            touched = true;
+        }
+        return touched;
+    }
     static bool isExcludedProcessName(std::string_view processExeName, std::string_view excludedAppsCsv);
     static std::string normalizeProcessKey(std::string_view processExeName);
     static std::string normalizeFriendlyAppName(

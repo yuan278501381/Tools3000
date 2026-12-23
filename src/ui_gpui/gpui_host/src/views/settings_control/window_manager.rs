@@ -1224,10 +1224,8 @@ impl SettingsAppView {
                                                     .gap(px(4.0))
                                                     .child(
                                                         div().w_full().min_w_0().child(
-                                                            <Input as Styled>::h(
-                                                                Input::new(&rename_inp_card).cleanable(false),
-                                                                px(24.0),
-                                                            ),
+                                                            t3k_input(&rename_inp_card, BTN_H_COMPACT)
+                                                                .cleanable(false),
                                                         ),
                                                     )
                                                     .child(
@@ -2056,11 +2054,8 @@ impl SettingsAppView {
                                         .gap(px(10.0))
                                         .child(
                                             div().w_full().min_w_0().child(
-                                                <Input as Styled>::h(
-                                                    Input::new(&wm_new_lay_name_inp).cleanable(true),
-                                                    crate::typography::spx(BTN_H_STANDARD),
-                                                )
-                                                .py(px(6.0)),
+                                                t3k_input(&wm_new_lay_name_inp, BTN_H_STANDARD)
+                                                    .cleanable(true),
                                             ),
                                         )
                                         .child(
@@ -2405,8 +2400,9 @@ impl SettingsAppView {
                     h_dir()
                         .w_full()
                         .min_w_0()
+                        .items_center()
                         .gap(px(8.0))
-                        .child(div().flex_1().min_w_0().child(Input::new(&wm_snap_excl_inp).cleanable(true)))
+                        .child(div().flex_1().min_w_0().child(t3k_input(&wm_snap_excl_inp, BTN_H_STANDARD).cleanable(true)))
                         .child(
                             std_button("wm-snap-excl-add", i18n::tr_zh_str("添加排除"), BTN_H_STANDARD)
                                 .flex_shrink_0()

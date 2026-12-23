@@ -22,6 +22,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <nlohmann/json.hpp>
@@ -31,6 +32,24 @@
 namespace tools3000::ui {
 
 using json = nlohmann::json;
+
+/// 命名管道安全回退 SDDL（当用户 SID 意外不可用时兜底，严格拒绝低权限异用户）
+inline constexpr const wchar_t* kFallbackPipeSddl =
+    L"D:P(A;;GA;;;OW)(A;;GA;;;BA)(A;;GA;;;SY)";
+
+/// 纯函数：验证登录用户 SID 规范性并构造同用户 Medium-IL 命名管道 SDDL。
+/// 合法 SID -> "D:P(A;;GA;;;<USER_SID>)(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;ME)"
+/// 空串或含非法/注入字符 -> 安全回退 kFallbackPipeSddl。
+std::wstring buildCurrentUserMediumIlPipeSddl(const std::wstring& userSid);
+
+/// 查询当前进程令牌对应的登录用户 SID 字符串（GetTokenInformation(TokenUser) + ConvertSidToStringSidW）。
+std::wstring queryCurrentProcessUserSidString() noexcept;
+
+/// 纯策略判定：向 GPUI 宿主发送该命令前是否需提前调用 AllowSetForegroundWindow(hostPid)。
+bool shouldGrantForegroundForHostCommand(std::string_view method) noexcept;
+
+/// 纯策略判定：向 GPUI 宿主推送该事件前是否需提前调用 AllowSetForegroundWindow(hostPid)。
+bool shouldGrantForegroundForHostEvent(std::string_view method) noexcept;
 
 class NativeUiHostClient {
 public:

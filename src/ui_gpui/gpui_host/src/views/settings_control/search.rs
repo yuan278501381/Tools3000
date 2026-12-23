@@ -54,7 +54,7 @@ impl SettingsAppView {
             "general" | "" => {
                 let st = &self.search_service_status;
                 let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
-                elevated_card(pal)
+                let top_banner = elevated_card(pal)
                     .px(px(14.0))
                     .py(px(10.0))
                     .child(
@@ -119,7 +119,13 @@ impl SettingsAppView {
                                     });
                                 }),
                             ),
-                    )
+                    );
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(12.0))
+                    .child(top_banner)
+                    .child(self.render_custom_shortcut_dirs_card(pal, window, cx))
                     .into_any_element()
             }
             "service" => {
@@ -1444,8 +1450,9 @@ impl SettingsAppView {
                                 h_dir()
                                     .w_full()
                                     .min_w_0()
+                                    .items_center()
                                     .gap(px(6.0))
-                                    .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::SearchExcl)).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::SearchExcl), BTN_H_STANDARD).cleanable(true)))
                                     .child(
                                         std_button("srch-excl-browse", i18n::tr_zh_str("浏览并加入..."), BTN_H_STANDARD)
                                             .flex_shrink_0()
@@ -1930,7 +1937,7 @@ impl SettingsAppView {
                                             .min_w_0()
                                             .gap(px(8.0))
                                             .items_center()
-                                            .child(div().flex_1().min_w_0().child(Input::new(&srch_custom_ext_inp).cleanable(true)))
+                                            .child(div().flex_1().min_w_0().child(t3k_input(&srch_custom_ext_inp, BTN_H_STANDARD).cleanable(true)))
                                             .child(
                                                 std_button("srch-custom-ext-add", i18n::tr_zh_str("添加扩展名"), BTN_H_STANDARD)
                                                     .flex_shrink_0()

@@ -3,6 +3,7 @@
 #include "search/SearchTextMatcher.h"
 
 #include "common/AtomicFile.h"
+#include "core/config/ConfigManager.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -30,6 +31,7 @@ constexpr int kMaxPortableScanDepth = 2;
 constexpr size_t kMaxFrecencyRecords = 2000;
 constexpr size_t kMaxFrecencyFileBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxAliasesPerApp = 16;
+constexpr size_t kMaxCustomShortcutDirUtf8Bytes = 1024;
 
 inline constexpr GUID kFolderIdAppsFolder = {
     0x1e87508d, 0x89c2, 0x42f0, {0x8a, 0x7e, 0x64, 0x5a, 0x0f, 0x50, 0xca, 0x58}
@@ -249,6 +251,107 @@ bool isLocalDrivePathWide(std::wstring_view wpath) noexcept {
            ((wpath[0] >= L'A' && wpath[0] <= L'Z') || (wpath[0] >= L'a' && wpath[0] <= L'z')) &&
            wpath[1] == L':' &&
            (wpath[2] == L'\\' || wpath[2] == L'/');
+}
+
+bool isLocalShortcutExtensionWide(std::wstring_view extLower) noexcept {
+    return extLower == L".lnk" || extLower == L".url" ||
+           extLower == L".appref-ms" || extLower == L".desklink";
+}
+
+std::string normalizeSingleCustomShortcutDirUtf8(std::string_view rawDir) {
+    std::string cleaned = trimAsciiCopy(rawDir);
+    if (cleaned.size() >= 2 && cleaned.front() == '"' && cleaned.back() == '"') {
+        cleaned = trimAsciiCopy(std::string_view(cleaned).substr(1, cleaned.size() - 2));
+    }
+    if (cleaned.empty() || cleaned.size() > kMaxCustomShortcutDirUtf8Bytes) {
+        return {};
+    }
+    for (char& ch : cleaned) {
+        if (ch == '/') ch = '\\';
+    }
+    // 保留盘符根目录尾斜杠（如 D:\），移除其余目录多余尾斜杠
+    while (cleaned.size() > 3 && cleaned.back() == '\\') {
+        cleaned.pop_back();
+    }
+    return cleaned;
+}
+
+std::vector<std::string> normalizeCustomShortcutDirStrings(const std::vector<std::string>& rawDirs) {
+    std::vector<std::string> out;
+    out.reserve((std::min)(rawDirs.size(), kMaxCustomShortcutDirs));
+    std::unordered_set<std::string> seen;
+    seen.reserve((std::min)(rawDirs.size(), kMaxCustomShortcutDirs));
+    for (const auto& raw : rawDirs) {
+        if (out.size() >= kMaxCustomShortcutDirs) break;
+        std::string cleaned = normalizeSingleCustomShortcutDirUtf8(raw);
+        if (cleaned.empty()) continue;
+        const std::string dedupKey = normalizePathForDedup(cleaned);
+        if (!dedupKey.empty() && seen.insert(dedupKey).second) {
+            out.push_back(std::move(cleaned));
+        }
+    }
+    return out;
+}
+
+bool isSafeLocalDirForOfflineShortcutScan(const std::filesystem::path& dirPath) noexcept {
+    const std::wstring wpath = dirPath.wstring();
+    if (wpath.empty()) return false;
+
+    std::wstring_view view = wpath;
+    if (view.starts_with(L"\\\\?\\UNC\\") || view.starts_with(L"\\\\?\\unc\\")) {
+        return false;
+    }
+    if (view.starts_with(L"\\\\?\\")) {
+        view.remove_prefix(4);
+    } else if (view.starts_with(L"\\\\")) {
+        // 严禁在离线热路径同步扫描 UNC/SMB 网络路径，防止断网或高延迟挂载点挂起
+        return false;
+    }
+
+    if (view.size() >= 2 &&
+        ((view[0] >= L'A' && view[0] <= L'Z') || (view[0] >= L'a' && view[0] <= L'z')) &&
+        view[1] == L':') {
+        const wchar_t rootDrive[4] = {view[0], L':', L'\\', L'\0'};
+        const UINT driveType = GetDriveTypeW(rootDrive);
+        if (driveType == DRIVE_REMOTE || driveType == DRIVE_NO_ROOT_DIR ||
+            driveType == DRIVE_UNKNOWN || driveType == DRIVE_CDROM) {
+            return false;
+        }
+    }
+
+    const DWORD attrs = GetFileAttributesW(wpath.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+bool shouldSkipCustomShortcutSubdir(const std::filesystem::path& subdirPath, DWORD attrs) {
+    if (attrs == INVALID_FILE_ATTRIBUTES) return true;
+    // 跳过符号链接 / Junction 重解析点防目录环死循环，并跳过隐藏/系统目录
+    if ((attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0) {
+        return true;
+    }
+    const std::string nameLower = toLowerAsciiAndUtf8(
+        tools3000::core::WinUtils::pathToUtf8(subdirPath.filename()));
+    if (nameLower.empty() || nameLower.front() == '.') {
+        return true;
+    }
+    static constexpr std::array<std::string_view, 9> kIgnoredSubdirs = {
+        "node_modules", "$recycle.bin", "system volume information",
+        "__pycache__", "recycler", "windowsapps", "target", "vendor", "bower_components"
+    };
+    for (const auto ignored : kIgnoredSubdirs) {
+        if (nameLower == ignored) return true;
+    }
+    return false;
+}
+
+size_t countCustomShortcuts(const std::vector<InstalledAppEntry>& entries) noexcept {
+    size_t count = 0;
+    for (const auto& entry : entries) {
+        if (entry.source == "custom_shortcut") {
+            ++count;
+        }
+    }
+    return count;
 }
 
 int64_t currentEpochMs() noexcept {
@@ -594,6 +697,84 @@ struct ShortcutInspector {
         }
     }
 };
+
+void appendLocalShortcutFileEntry(
+    const std::filesystem::path& filePath,
+    const std::wstring& extLower,
+    const char* sourceTag,
+    ShortcutInspector& inspector,
+    std::vector<InstalledAppEntry>& out,
+    std::unordered_map<std::string, size_t>& seenPaths) {
+    const std::string utf8Path = tools3000::core::WinUtils::pathToUtf8(filePath);
+    const std::string pathKey = normalizePathForDedup(utf8Path);
+    if (pathKey.empty() || seenPaths.find(pathKey) != seenPaths.end()) {
+        return;
+    }
+    const std::string displayName = tools3000::core::WinUtils::pathToUtf8(filePath.filename());
+    std::string targetUtf8;
+    std::vector<std::string> extraAliases;
+    const std::string stemName = tools3000::core::WinUtils::pathToUtf8(filePath.stem());
+    if (!stemName.empty() && stemName != displayName) {
+        extraAliases.push_back(stemName);
+    }
+    if (extLower == L".lnk") {
+        inspector.inspect(filePath, targetUtf8, extraAliases);
+    }
+    InstalledAppEntry built = InstalledAppIndex::buildEntryForMatching(
+        displayName, utf8Path, sourceTag, std::move(targetUtf8), std::move(extraAliases));
+    if (built.name.empty() || built.path.empty()) return;
+    seenPaths.emplace(pathKey, out.size());
+    out.push_back(std::move(built));
+}
+
+void scanCustomShortcutDirRecursive(
+    const std::filesystem::path& dirPath,
+    int depth,
+    int maxDepth,
+    size_t maxTotalShortcuts,
+    ShortcutInspector& inspector,
+    std::vector<InstalledAppEntry>& out,
+    std::unordered_map<std::string, size_t>& seenPaths) {
+    if (depth > maxDepth || out.size() >= maxTotalShortcuts) {
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::directory_iterator it(
+        dirPath, std::filesystem::directory_options::skip_permission_denied, ec);
+    if (ec) {
+        return;
+    }
+    for (const auto& entry : it) {
+        if (out.size() >= maxTotalShortcuts) {
+            break;
+        }
+        std::error_code entryEc;
+        if (entry.is_symlink(entryEc)) {
+            continue;
+        }
+        if (entry.is_directory(entryEc)) {
+            if (depth < maxDepth) {
+                const DWORD subAttrs = GetFileAttributesW(entry.path().c_str());
+                if (!shouldSkipCustomShortcutSubdir(entry.path(), subAttrs)) {
+                    scanCustomShortcutDirRecursive(
+                        entry.path(), depth + 1, maxDepth, maxTotalShortcuts,
+                        inspector, out, seenPaths);
+                }
+            }
+            continue;
+        }
+        if (!entry.is_regular_file(entryEc)) {
+            continue;
+        }
+        const std::wstring extLower = tools3000::core::WinUtils::toLower(
+            entry.path().extension().wstring());
+        if (!isLocalShortcutExtensionWide(extLower)) {
+            continue;
+        }
+        appendLocalShortcutFileEntry(
+            entry.path(), extLower, "custom_shortcut", inspector, out, seenPaths);
+    }
+}
 
 void scanDirectoryRecursive(
     const std::filesystem::path& root,
@@ -1168,6 +1349,53 @@ std::vector<std::string> normalizeDisabledResultTypes(const nlohmann::json& raw)
     return out;
 }
 
+std::vector<std::string> normalizeCustomShortcutDirs(const nlohmann::json& raw) {
+    std::vector<std::string> candidates;
+    if (raw.is_array()) {
+        candidates.reserve(raw.size());
+        for (const auto& item : raw) {
+            if (item.is_string()) {
+                candidates.push_back(item.get<std::string>());
+            }
+        }
+    } else if (raw.is_string()) {
+        const auto& text = raw.get_ref<const std::string&>();
+        size_t start = 0;
+        while (start <= text.size() && candidates.size() < kMaxCustomShortcutDirs * 2) {
+            const size_t sep = text.find_first_of(";\r\n", start);
+            const std::string_view part = (sep == std::string::npos)
+                ? std::string_view(text).substr(start)
+                : std::string_view(text).substr(start, sep - start);
+            const std::string_view trimmed = text_match::trimAsciiView(part);
+            if (!trimmed.empty()) {
+                candidates.emplace_back(trimmed);
+            }
+            if (sep == std::string::npos) break;
+            start = sep + 1;
+        }
+    }
+    return normalizeCustomShortcutDirStrings(candidates);
+}
+
+std::vector<std::string> readCustomShortcutDirsFromConfig() {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto raw = cfg.get<nlohmann::json>("/search/customShortcutDirs", nlohmann::json::array());
+    auto normalized = normalizeCustomShortcutDirs(raw);
+    std::vector<std::string> expanded;
+    expanded.reserve(normalized.size());
+    for (const auto& dir : normalized) {
+        if (dir.find('%') != std::string::npos) {
+            const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(dir);
+            const std::wstring expWide = expandEnvWide(wide);
+            std::string expUtf8 = tools3000::core::WinUtils::wstringToUtf8(expWide);
+            expanded.push_back(expUtf8.empty() ? dir : std::move(expUtf8));
+        } else {
+            expanded.push_back(dir);
+        }
+    }
+    return normalizeCustomShortcutDirStrings(expanded);
+}
+
 InstalledAppIndex& InstalledAppIndex::instance() {
     static InstalledAppIndex inst;
     return inst;
@@ -1181,6 +1409,35 @@ AppQueryParseResult InstalledAppIndex::parseAppQuery(std::string_view rawQuery) 
         result.isExplicitAppQuery = true;
         result.cleanQuery = trimAsciiCopy(std::string_view(trimmed).substr(prefixLen));
         return result;
+    }
+    result.cleanQuery = trimmed;
+    return result;
+}
+
+ShortcutQueryParseResult InstalledAppIndex::parseShortcutQuery(std::string_view rawQuery) {
+    ShortcutQueryParseResult result{};
+    const std::string trimmed = trimAsciiCopy(rawQuery);
+    static constexpr std::array<std::string_view, 3> kAsciiPrefixes = {
+        "lnk", "shortcut", "shortcuts"
+    };
+    for (const auto pfx : kAsciiPrefixes) {
+        const size_t prefixLen = text_match::matchColonPrefixLength(trimmed, pfx);
+        if (prefixLen > 0) {
+            result.isExplicitShortcutQuery = true;
+            result.cleanQuery = trimAsciiCopy(std::string_view(trimmed).substr(prefixLen));
+            return result;
+        }
+    }
+    static constexpr std::array<std::string_view, 2> kZhPrefixes = {
+        "\xE5\xBF\xAB\xE6\x8D\xB7\xE6\x96\xB9\xE5\xBC\x8F:",        // 快捷方式:
+        "\xE5\xBF\xAB\xE6\x8D\xB7\xE6\x96\xB9\xE5\xBC\x8F\xEF\xBC\x9A"  // 快捷方式：
+    };
+    for (const auto pfx : kZhPrefixes) {
+        if (trimmed.starts_with(pfx)) {
+            result.isExplicitShortcutQuery = true;
+            result.cleanQuery = trimAsciiCopy(std::string_view(trimmed).substr(pfx.size()));
+            return result;
+        }
     }
     result.cleanQuery = trimmed;
     return result;
@@ -1263,6 +1520,29 @@ std::vector<std::string> InstalledAppIndex::getPortableAppDirs() const {
     return m_portableDirs;
 }
 
+void InstalledAppIndex::setCustomShortcutDirs(const std::vector<std::string>& dirs) {
+    std::vector<std::string> cleaned = normalizeCustomShortcutDirStrings(dirs);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (cleaned != m_customShortcutDirs) {
+        m_customShortcutDirs = std::move(cleaned);
+        ++m_configVersion;
+        m_dirty = true;
+        if (!m_shuttingDown.load(std::memory_order_acquire)) {
+            launchAsyncRefreshLocked(m_configVersion, m_portableDirs, m_customShortcutDirs);
+        }
+    }
+}
+
+std::vector<std::string> InstalledAppIndex::getCustomShortcutDirs() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_customShortcutDirs;
+}
+
+size_t InstalledAppIndex::customShortcutCount() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_customShortcutCount;
+}
+
 void InstalledAppIndex::clearCache() {
     std::thread workerToJoin;
     {
@@ -1275,6 +1555,7 @@ void InstalledAppIndex::clearCache() {
         m_entries.shrink_to_fit();
         m_desktopShortcuts.clear();
         m_desktopShortcuts.shrink_to_fit();
+        m_customShortcutCount = 0;
         m_lastRefreshTickMs = 0;
         m_dirty = true;
     }
@@ -1296,6 +1577,7 @@ void InstalledAppIndex::shutdown() {
         m_entries.shrink_to_fit();
         m_desktopShortcuts.clear();
         m_desktopShortcuts.shrink_to_fit();
+        m_customShortcutCount = 0;
         m_lastRefreshTickMs = 0;
         m_dirty = true;
     }
@@ -1311,25 +1593,27 @@ void InstalledAppIndex::shutdown() {
 
 void InstalledAppIndex::buildFreshEntries(
     const std::vector<std::string>& portableDirs,
+    const std::vector<std::string>& customShortcutDirs,
     std::vector<InstalledAppEntry>& outApps,
-    std::vector<InstalledAppEntry>& outDesktopShortcuts) {
+    std::vector<InstalledAppEntry>& outLocalShortcuts) {
     ScopedComInit comGuard;
 
     outApps.clear();
     outApps.reserve(320);
-    outDesktopShortcuts.clear();
-    outDesktopShortcuts.reserve(128);
+    outLocalShortcuts.clear();
+    outLocalShortcuts.reserve(128);
     std::unordered_map<std::string, size_t> seenPaths;
     std::unordered_map<std::string, size_t> seenStems;
     std::unordered_map<std::string, size_t> seenTargets;
     seenPaths.reserve(640);
     seenStems.reserve(640);
     seenTargets.reserve(512);
-    std::unordered_map<std::string, size_t> seenDesktopPaths;
-    seenDesktopPaths.reserve(192);
+    std::unordered_map<std::string, size_t> seenShortcutPaths;
+    seenShortcutPaths.reserve(256);
 
     scanKnownStartMenuFolders(outApps, seenPaths, seenStems, seenTargets);
-    scanKnownDesktopFolders(outDesktopShortcuts, seenDesktopPaths);
+    scanKnownDesktopFolders(outLocalShortcuts, seenShortcutPaths);
+    scanCustomShortcutDirectories(customShortcutDirs, outLocalShortcuts, seenShortcutPaths);
     if (comGuard.ok()) {
         scanAppsFolderShell(outApps, seenPaths, seenStems, seenTargets);
     }
@@ -1337,26 +1621,33 @@ void InstalledAppIndex::buildFreshEntries(
     scanPortableDirectories(portableDirs, outApps, seenPaths, seenStems, seenTargets);
 
     outApps.shrink_to_fit();
-    outDesktopShortcuts.shrink_to_fit();
+    outLocalShortcuts.shrink_to_fit();
 }
 
 void InstalledAppIndex::launchAsyncRefreshLocked(
     uint64_t expectedVersion,
-    std::vector<std::string> portableDirs) {
+    std::vector<std::string> portableDirs,
+    std::vector<std::string> customShortcutDirs) {
     if (m_refreshInFlight || m_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
     if (m_refreshWorker.joinable()) {
         m_refreshWorker.join();
     }
-    const bool isInitialColdLoad = m_entries.empty();
     m_refreshInFlight = true;
-    m_refreshWorker = std::thread([this, expectedVersion, isInitialColdLoad, dirs = std::move(portableDirs)]() {
+    m_refreshWorker = std::thread([this,
+                                   initVersion = expectedVersion,
+                                   initPortableDirs = std::move(portableDirs),
+                                   initCustomDirs = std::move(customShortcutDirs)]() mutable {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        std::vector<InstalledAppEntry> fresh;
-        std::vector<InstalledAppEntry> freshShortcuts;
-        try {
-            if (!m_shuttingDown.load(std::memory_order_acquire)) {
+        uint64_t curVersion = initVersion;
+        std::vector<std::string> curPortableDirs = std::move(initPortableDirs);
+        std::vector<std::string> curCustomDirs = std::move(initCustomDirs);
+
+        while (!m_shuttingDown.load(std::memory_order_acquire)) {
+            std::vector<InstalledAppEntry> fresh;
+            std::vector<InstalledAppEntry> freshShortcuts;
+            try {
                 ScopedComInit comGuard;
                 fresh.reserve(320);
                 freshShortcuts.reserve(128);
@@ -1366,28 +1657,36 @@ void InstalledAppIndex::launchAsyncRefreshLocked(
                 seenPaths.reserve(640);
                 seenStems.reserve(640);
                 seenTargets.reserve(512);
-                std::unordered_map<std::string, size_t> seenDesktopPaths;
-                seenDesktopPaths.reserve(192);
+                std::unordered_map<std::string, size_t> seenShortcutPaths;
+                seenShortcutPaths.reserve(256);
 
-                // Phase 1 (< 25ms)：先扫 Start Menu / Desktop 快捷方式 / App Paths / 便携目录，首次冷加载立即发布快照
+                // Phase 1 (< 25ms)：先扫 Start Menu / Desktop + Custom 多级快捷方式 / App Paths / 便携目录，立即发布快照
                 scanKnownStartMenuFolders(fresh, seenPaths, seenStems, seenTargets);
-                scanKnownDesktopFolders(freshShortcuts, seenDesktopPaths);
+                scanKnownDesktopFolders(freshShortcuts, seenShortcutPaths);
+                scanCustomShortcutDirectories(curCustomDirs, freshShortcuts, seenShortcutPaths);
                 scanAppPathsRegistry(fresh, seenPaths, seenStems, seenTargets);
-                scanPortableDirectories(dirs, fresh, seenPaths, seenStems, seenTargets);
+                scanPortableDirectories(curPortableDirs, fresh, seenPaths, seenStems, seenTargets);
 
-                if (isInitialColdLoad && (!fresh.empty() || !freshShortcuts.empty()) &&
-                    !m_shuttingDown.load(std::memory_order_acquire)) {
+                if (!m_shuttingDown.load(std::memory_order_acquire)) {
+                    const size_t phase1CustomCount = countCustomShortcuts(freshShortcuts);
+                    bool published = false;
                     {
                         std::lock_guard<std::mutex> lock(m_mutex);
                         if (!m_shuttingDown.load(std::memory_order_acquire) &&
-                            m_configVersion == expectedVersion &&
-                            m_entries.empty()) {
-                            m_entries = fresh;
+                            m_configVersion == curVersion) {
+                            // 快捷方式在 Phase 1 已 100% 完成，立即发布供主检索与设置页统计即时读取
                             m_desktopShortcuts = freshShortcuts;
-                            m_dirty = false;
+                            m_customShortcutCount = phase1CustomCount;
+                            if (m_entries.empty() && !fresh.empty()) {
+                                m_entries = fresh;
+                                m_dirty = false;
+                            }
+                            published = true;
                         }
                     }
-                    m_refreshCv.notify_all();
+                    if (published) {
+                        m_refreshCv.notify_all();
+                    }
                 }
 
                 // Phase 2：继续在低优先级后台线程合入 shell:AppsFolder（UWP/Store + 官方 AUMID/Keywords）
@@ -1396,27 +1695,46 @@ void InstalledAppIndex::launchAsyncRefreshLocked(
                 }
                 fresh.shrink_to_fit();
                 freshShortcuts.shrink_to_fit();
+            } catch (...) {
+                fresh.clear();
+                freshShortcuts.clear();
             }
-        } catch (...) {
-            fresh.clear();
-            freshShortcuts.clear();
-        }
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (!m_shuttingDown.load(std::memory_order_acquire) &&
-                m_configVersion == expectedVersion) {
-                if (!fresh.empty() || m_entries.empty()) {
-                    m_entries = std::move(fresh);
+
+            bool needRetry = false;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (m_shuttingDown.load(std::memory_order_acquire)) {
+                    m_refreshInFlight = false;
+                    break;
                 }
-                if (!freshShortcuts.empty() || m_desktopShortcuts.empty()) {
+                if (m_configVersion == curVersion) {
+                    if (!fresh.empty() || m_entries.empty()) {
+                        m_entries = std::move(fresh);
+                    }
+                    m_customShortcutCount = countCustomShortcuts(freshShortcuts);
                     m_desktopShortcuts = std::move(freshShortcuts);
+                    m_lastRefreshTickMs = GetTickCount64();
+                    m_dirty = false;
+                    m_refreshInFlight = false;
+                } else {
+                    // 扫描期间配置发生二次变更，直接原地刷新最新版本，避免丢弃热更新
+                    curVersion = m_configVersion;
+                    curPortableDirs = m_portableDirs;
+                    curCustomDirs = m_customShortcutDirs;
+                    needRetry = true;
                 }
-                m_lastRefreshTickMs = GetTickCount64();
-                m_dirty = false;
             }
-            m_refreshInFlight = false;
+            m_refreshCv.notify_all();
+            if (!needRetry) {
+                break;
+            }
         }
-        m_refreshCv.notify_all();
+
+        if (m_shuttingDown.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_refreshInFlight = false;
+            m_refreshCv.notify_all();
+        }
     });
 }
 
@@ -1431,7 +1749,7 @@ void InstalledAppIndex::warmupAsync() {
     if (!m_dirty && !m_entries.empty() && !expired) {
         return;
     }
-    launchAsyncRefreshLocked(m_configVersion, m_portableDirs);
+    launchAsyncRefreshLocked(m_configVersion, m_portableDirs, m_customShortcutDirs);
 }
 
 void InstalledAppIndex::scanKnownStartMenuFolders(
@@ -1477,37 +1795,48 @@ void InstalledAppIndex::scanKnownDesktopFolders(
                 dirPath, std::filesystem::directory_options::skip_permission_denied, ec);
             if (ec) continue;
             for (const auto& entry : it) {
-                if (out.size() >= 512u) break;
+                if (out.size() >= kMaxLocalShortcuts) break;
                 std::error_code entryEc;
                 if (entry.is_symlink(entryEc) || !entry.is_regular_file(entryEc)) continue;
                 const std::wstring extLower = tools3000::core::WinUtils::toLower(
                     entry.path().extension().wstring());
-                if (extLower != L".lnk" && extLower != L".url" &&
-                    extLower != L".appref-ms" && extLower != L".desklink") {
+                if (!isLocalShortcutExtensionWide(extLower)) {
                     continue;
                 }
-                const std::string utf8Path = tools3000::core::WinUtils::pathToUtf8(entry.path());
-                const std::string pathKey = normalizePathForDedup(utf8Path);
-                if (pathKey.empty() || seenPaths.find(pathKey) != seenPaths.end()) {
-                    continue;
-                }
-                const std::string displayName = tools3000::core::WinUtils::pathToUtf8(entry.path().filename());
-                std::string targetUtf8;
-                std::vector<std::string> extraAliases;
-                const std::string stemName = tools3000::core::WinUtils::pathToUtf8(entry.path().stem());
-                if (!stemName.empty() && stemName != displayName) {
-                    extraAliases.push_back(stemName);
-                }
-                if (extLower == L".lnk") {
-                    inspector.inspect(entry.path(), targetUtf8, extraAliases);
-                }
-                InstalledAppEntry built = InstalledAppIndex::buildEntryForMatching(
-                    displayName, utf8Path, "desktop_shortcut", std::move(targetUtf8), std::move(extraAliases));
-                if (built.name.empty() || built.path.empty()) continue;
-                seenPaths.emplace(pathKey, out.size());
-                out.push_back(std::move(built));
+                appendLocalShortcutFileEntry(
+                    entry.path(), extLower, "desktop_shortcut", inspector, out, seenPaths);
             }
         }
+    }
+}
+
+void InstalledAppIndex::scanCustomShortcutDirectories(
+    const std::vector<std::string>& dirs,
+    std::vector<InstalledAppEntry>& out,
+    std::unordered_map<std::string, size_t>& seenPaths,
+    size_t maxTotalShortcuts,
+    int maxDepth) {
+    if (dirs.empty() || maxTotalShortcuts == 0 || out.size() >= maxTotalShortcuts) {
+        return;
+    }
+    const int safeMaxDepth = (std::clamp)(maxDepth, 0, kMaxCustomShortcutScanDepth);
+    ScopedComInit comGuard;
+    ShortcutInspector inspector;
+    std::unordered_set<std::string> visitedRoots;
+    visitedRoots.reserve(dirs.size());
+    for (const auto& rawDir : dirs) {
+        if (out.size() >= maxTotalShortcuts) break;
+        const std::string normDir = normalizeSingleCustomShortcutDirUtf8(rawDir);
+        if (normDir.empty()) continue;
+        const std::string rootKey = normalizePathForDedup(normDir);
+        if (rootKey.empty() || !visitedRoots.insert(rootKey).second) continue;
+
+        const std::filesystem::path dirPath = tools3000::core::WinUtils::utf8ToPath(normDir);
+        if (!isSafeLocalDirForOfflineShortcutScan(dirPath)) {
+            continue;
+        }
+        scanCustomShortcutDirRecursive(
+            dirPath, 0, safeMaxDepth, maxTotalShortcuts, inspector, out, seenPaths);
     }
 }
 
@@ -1677,38 +2006,44 @@ void InstalledAppIndex::ensureFreshLocked(std::unique_lock<std::mutex>& lock) {
     const bool expired = (m_lastRefreshTickMs == 0 || now < m_lastRefreshTickMs ||
                           (now - m_lastRefreshTickMs) >= kAppRefreshThrottleMs);
 
+    const bool hasCachedSnapshot = !m_entries.empty() || !m_desktopShortcuts.empty() || m_lastRefreshTickMs != 0;
+
     // 1. 缓存有效：0ms 命中
-    if (!m_dirty && !m_entries.empty() && !expired) {
+    if (!m_dirty && hasCachedSnapshot && !expired) {
         return;
     }
 
     // 2. Stale-While-Revalidate (SWR)：已有历史缓存且非配置主动变更脏态 ->
     //    立刻 0ms 返回旧缓存，同时在后台低优先级线程静默热更新，彻底消灭 60s 周期同步卡顿。
-    if (!m_dirty && !m_entries.empty()) {
-        launchAsyncRefreshLocked(m_configVersion, m_portableDirs);
+    if (!m_dirty && hasCachedSnapshot) {
+        launchAsyncRefreshLocked(m_configVersion, m_portableDirs, m_customShortcutDirs);
         return;
     }
 
-    // 3. 若后台预热正好正在跑冷扫描，汇合等待至 Phase 1 (Start Menu < 25ms) 发布或整轮完成即立即返回
+    // 3. 若后台预热正好正在跑冷扫描或配置热刷新，汇合等待至最新快照发布或整轮完成即立即返回
     if (m_refreshInFlight) {
         m_refreshCv.wait(lock, [this]() {
-            return !m_entries.empty() || !m_refreshInFlight || m_shuttingDown.load(std::memory_order_acquire);
+            return (!m_dirty && (!m_entries.empty() || !m_desktopShortcuts.empty() || m_lastRefreshTickMs != 0)) ||
+                   !m_refreshInFlight ||
+                   m_shuttingDown.load(std::memory_order_acquire);
         });
-        if (!m_entries.empty() && !m_dirty) {
+        if (!m_dirty && (!m_entries.empty() || !m_desktopShortcuts.empty() || m_lastRefreshTickMs != 0)) {
             return;
         }
     }
 
-    // 4. 首次冷启动或便携目录刚变更：释放锁执行磁盘/注册表扫描，再在版本匹配时原子提交
+    // 4. 首次冷启动或便携/自定义快捷方式目录刚变更：释放锁执行磁盘/注册表扫描，再在版本匹配时原子提交
     const uint64_t expectedVersion = m_configVersion;
     const std::vector<std::string> dirsSnapshot = m_portableDirs;
+    const std::vector<std::string> customShortcutDirsSnapshot = m_customShortcutDirs;
     lock.unlock();
     std::vector<InstalledAppEntry> freshApps;
     std::vector<InstalledAppEntry> freshShortcuts;
-    buildFreshEntries(dirsSnapshot, freshApps, freshShortcuts);
+    buildFreshEntries(dirsSnapshot, customShortcutDirsSnapshot, freshApps, freshShortcuts);
     lock.lock();
     if (m_configVersion == expectedVersion) {
         m_entries = std::move(freshApps);
+        m_customShortcutCount = countCustomShortcuts(freshShortcuts);
         m_desktopShortcuts = std::move(freshShortcuts);
         m_lastRefreshTickMs = GetTickCount64();
         m_dirty = false;
@@ -1737,7 +2072,9 @@ nlohmann::json InstalledAppIndex::searchEntriesToJson(
             if (src == "start_menu") return 0;
             if (src == "apps_folder") return 1;
             if (src == "app_paths") return 2;
-            return 3;
+            if (src == "desktop_shortcut") return 3;
+            if (src == "custom_shortcut") return 4;
+            return 5;
         };
         std::sort(sorted.begin(), sorted.end(), [&](const InstalledAppEntry* a, const InstalledAppEntry* b) {
             const int oa = sourceOrder(a->source);

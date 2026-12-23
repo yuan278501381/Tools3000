@@ -6,6 +6,24 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-23] v1.7.17 十五项领域级功能、稳定性与 UI 精修 (`feat/v1.7.17-domain-fixes`)
+- **1. 最小权限 Medium-IL 纯原生 GPUI 宿主拆分与全局原生拖拽恢复 (`WinUtilsShellWorkers.h`, `NativeUiHostClient.{h,cpp}`, `window_shell.rs`, `views/search/pinned_categories.rs`)**:
+  - 根因：`Tools3000.exe` 提权至 High IL 后，继承 High IL 启动的 `Tools3000_GpuiHost.exe` 遭 Windows UIPI 拦截来自 Medium-IL Explorer 的 `WM_DROPFILES` / OLE `IDropTarget` 拖放。
+  - 终局架构：`NativeUiHostClient` 在自身处于提权态时通过 `tryCreateProcessUnelevatedViaShellToken(..., inheritCallerEnvironment=true)` 以标准 Medium IL 启动纯界面宿主 `Tools3000_GpuiHost.exe`，命名管道配置受限 Medium-IL 兼容 SDDL，主内核在 `show/focus` 命令前调用 `AllowSetForegroundWindow(gpuiPid)` 移交前台权；**Win32 暗坑**：`CreateProcessWithTokenW(..., lpEnvironment=nullptr)` 会抛弃调用方环境变量块改用默认注册表配置，导致便携/E2E 沙箱 `LOCALAPPDATA`/`APPDATA` 泄漏至真实用户目录，必须显式透传 `GetEnvironmentStringsW()` + `CREATE_UNICODE_ENVIRONMENT`。审计确认 GPUI 宿主 0 处 High-IL 独占本地操作，彻底恢复全站 100% 原生 OLE 拖放，并为搜索快速启动重复拖入补齐温和提示。
+- **2. OCR 冷启动超时、慢 DirectML GPU 自动降级与工作进程常驻控制 (`#454`, `OcrComputePolicy.h`, `OcrProbeCache.h`, `DeepOcrEngine.{h,cpp}`, `OcrWorkerHost.cpp`, `OcrWorkerClient.{h,cpp}`, `PluginEntry.cpp`, `schema.rs`, `views/settings_system/performance.rs`)**:
+  - 冷启动超时收紧至 `30s`、安全 CPU 锁存收紧至单次超时即降级；新增延迟感知慢 GPU 自动降级机制（持久化 `OcrProbeCache::preferCpu`），杜绝弱 GPU 单行识字卡死数十秒；暴露 `/ocr/computeBackend`（`auto | gpu | cpu`）与 `/ocr/workerIdleMinutes`（`-1` 自动、`0` 会话常驻配 Stage-1 柔化修剪、`1..1440` 自定义分钟）。
+- **3. 剪贴板固定坐标物理隔离 (`#453`) 与按分类独立密度记忆 + 首次微引导 (`#450`, `ClipboardManager.{h,cpp}`, `ClipboardPopupPolicy.h`, `SlintClipboardWindow.cpp`, `src/clipboard_ui/src/{protocol,ui_runtime,i18n}.rs`, `clipboard.slint`, `main.cpp`, `schema.rs`, `views/settings_media/clipboard.rs`)**:
+  - `fixedX/fixedY` 与 `lastX/lastY` 物理彻底解耦，固定坐标模式下拖拽绝不覆写用户锚点；新增 `/clipboard/rememberDensityPerCategory`（默认 `false`）与 6 分类密度映射，首次切换密度展示非阻塞 16 语种微引导条（`densityScopeHintDismissed`）并配套设置页一键重置；`schema_tests.rs` 对 `main.cpp` `clipboard.updateSettings` 块做字面键名静态扫描，委托辅助函数时须在调用处保留显式字段注释确保静态自检通过。
+- **4. 全站 GPUI 表单控件统一与永久静态源码门禁 (`#451`, `ui_primitives.rs`, `typography.rs`, `views/**/*.rs`) + 克制精雕全胶囊徽章体系**:
+  - 彻底清零生产代码中全部 132 处裸 `Input::new(`、17 处裸 `Textarea::new(` 与 29 处裸 `Button::new(`，并在 `typography.rs::views_forbid_raw_input_new_outside_ui_primitives` 落地永久编译期/单测静态源码门禁；同步将动作流场景标签与全站设置页状态徽章升级为 `999px` 全胶囊风格（物理按键键帽与代码微晶胶囊保留 `5px` 圆角矩形区分语义）。
+- **5. 框选动作流松手一步直达 + 原始截图剪贴板防污染 (`ScreenCapture.h`, `CaptureInteractionPolicy.h`, `CaptureInputMouse.cpp`, `RegionWorkflowBridge.h`)**:
+  - 新增 `CaptureOptions::autoConfirmOnRelease`（交互式 `capture.runRegionWorkflow` 默认为 `true`，松手按 `Alt` 可停留在工具栏微调，单击吸附窗口同效）；通过 `resolveCopyAndExitCompletionAction` 将带自定义回调的 `autoConfirmOnRelease` 路由至 `CaptureCompletionAction::Default`，避免 `Copy` 分支误把未识别原始 PNG 写入剪贴板并弹出假复制 Toast。
+- **6. 超级面板 16 项纯净内置 SSOT & 4 语言脚本模板 (`#404`)、QuickLook DOpus 13 & 360 桌面助手 (`#333`)、自定义多级快捷方式目录 (`#452`) 与 Wave 1 领域闭环 (`#445`–`#449`)**:
+  - `#404`：移除 `kSuperPanelBuiltinCatalog` 中 6 项重复 `preset.*`，收敛至 16 项 `builtin.*`；引入 `actionsAuthoritative: true` 与 `enabled: false` 硬过滤；`waitForForegroundWindowReady(220ms)` 替代 `Sleep(50)`；内置 PowerShell/Python/Node/AHK v2 四语言标准输入模板。
+  - `#333`：`DirectoryOpusHelper` + `QuickLookSelectionProvider` 新增 DOpus 13（Medium-IL `dopusrt.exe /info <xml>,listsel` + UIA 兜底）与 360 桌面助手（三层零剪贴板探测）并在 `plugins.rs` / `settings_view.rs` 暴露 6 枚独立适配开关。
+  - `#452`：`InstalledAppIndex` 支持 `/search/customShortcutDirs`（最多 32 目录、6 层递归、2048 项 `.lnk/.url`），零唤醒 MFT 服务享 Launcher-First 优先权。
+  - `#445`–`#449`：手势空间包围盒正交上下文与 2 项可选命令；WPS 自定义文件对话框 3 层防误判解耦适配器；翻译渠道后端 `activeProfileId` SSOT 防回弹并移除冲突底部三场景面板；工业 CAD/3D 安全几何降级 + `crashes/last_unclean_tail.log` + 只读脱敏 WER 1000/1001 摘要；截图标注拖拽类工具双击空白/空心区复制退出并原子清理首击微痕（`/capture/doubleClickCopyWhileMarking`）；同步加固 `GestureEngine::resolveContextInternal` 在测试隔离态屏蔽跨进程 `WindowFromPoint`（消除宿主机露桌面 `Progman` 触发 `special_desktop` 导致的 5 例偶发单测串味）。
+
 ### [2026-12-22] 工程基础设施全面升级：跨仓三层构建缓存 (`C:\DevCache` + `sccache`)、双仓资产剥离 (`tools3000-assets` / `assets.tools3000.org`)、第 10 重资产边界门禁与主仓 Git 历史瘦身 (`main`)
 - **1. 本机跨仓库三层统一构建缓存与加速 (`C:\DevCache`)**：
   - 统一落地 `C:\DevCache\{bin,sccache,vcpkg-archives,builds,backups}`，配置 Windows Defender 排除项（`C:\DevCache`、`D:\tmpDevTools`、`C:\vcpkg`、`C:\repo\Tools3000\{target,build}`），安装 `sccache 0.22.0`（`RUSTC_WRAPPER` + 20G 共享缓存，跨仓库实测冷到热 4.55× 提速），迁移全部 330 份 `vcpkg` 二进制缓存（4.52 GB）至 `VCPKG_DEFAULT_BINARY_CACHE`，清理 31.3 GB 闲置 `target/debug` 产物，并开启本仓 `core.fsmonitor` / `untrackedCache` / `feature.manyFiles` / `git maintenance`；新增 `.vscode/settings.json` 排除重型构建目录文件监听与 `.gitattributes` 二进制标记，根治 VS Code Git 卡顿。

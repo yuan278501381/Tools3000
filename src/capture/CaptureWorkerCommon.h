@@ -46,6 +46,7 @@ namespace Constants {
     inline constexpr const wchar_t* kFlagJobFile        = L"--job=";
     inline constexpr const wchar_t* kFlagCancelEvent    = L"--cancel-event=";
     inline constexpr const wchar_t* kFlagSafeCpuMode    = L"--safe-cpu=";
+    inline constexpr const wchar_t* kFlagComputeBackend = L"--compute-backend=";
 
     inline constexpr const wchar_t* kModeOcr            = L"ocr";
     inline constexpr const wchar_t* kModeStudioExport   = L"studio-export";
@@ -62,6 +63,11 @@ namespace Constants {
     inline constexpr int   kHighRamOcrWorkerIdleSeconds     = 300;  // 阶段 2: 32GB+ 桌面机默认闲置 5 分钟优雅退出（告别 15 分钟死锁 1.4GB+ 独显）
     inline constexpr int   kAutoExitPolicyOcrIdleCapSeconds = 90;   // 「智能退场归零 (auto_exit)」内存策略下的 OCR Worker 退场封顶（90s 内 100% 释放显存与提交）
     inline constexpr int   kLowRamOrRdpOcrWorkerIdleSeconds = 120;  // <=10GB 物理内存或远程桌面会话缩减至 120s
+    inline constexpr int   kOcrWorkerIdleMinutesAuto            = -1;   // 自动适配硬件与内存策略（默认）
+    inline constexpr int   kOcrWorkerIdleMinutesSessionResident = 0;    // 本次会话常驻（仅 Stage-1 软修剪，禁 Stage-2 闲置退出）
+    inline constexpr int   kOcrWorkerIdleMinutesMin             = 1;    // 用户自定义闲置退出下限（1 分钟）
+    inline constexpr int   kOcrWorkerIdleMinutesMax             = 1440; // 用户自定义闲置退出上限（1440 分钟 = 24 小时）
+    inline constexpr int   kOcrWorkerMaxIdleSeconds             = kOcrWorkerIdleMinutesMax * 60;
     inline constexpr uint64_t kLowRamOcrIdleThresholdBytes  = 10ULL * 1024ULL * 1024ULL * 1024ULL;
     inline constexpr uint64_t kSoftTrimHighRamThresholdBytes = 14ULL * 1024ULL * 1024ULL * 1024ULL; // 16GB 物理机扣除硬件保留后约 15.x GiB
     inline constexpr uint64_t kHighRamOcrIdleThresholdBytes = 28ULL * 1024ULL * 1024ULL * 1024ULL; // 32GB 物理机扣除硬件保留后约 31.x GiB
@@ -103,6 +109,74 @@ namespace Constants {
     return safeBase;
 }
 
+/// 规范化 OCR 计算后端偏好（SSOT）："auto" | "gpu" | "cpu"（未知或空值安全归一至 "auto"）
+[[nodiscard]] inline std::string normalizeOcrComputeBackend(std::string_view raw) {
+    size_t b = 0;
+    while (b < raw.size() && (raw[b] == ' ' || raw[b] == '\t' || raw[b] == '\r' || raw[b] == '\n')) ++b;
+    size_t e = raw.size();
+    while (e > b && (raw[e - 1] == ' ' || raw[e - 1] == '\t' || raw[e - 1] == '\r' || raw[e - 1] == '\n')) --e;
+    std::string lower;
+    lower.reserve(e - b);
+    for (size_t i = b; i < e; ++i) {
+        const char ch = raw[i];
+        lower.push_back((ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch);
+    }
+    if (lower == "gpu" || lower == "cpu" || lower == "auto") {
+        return lower;
+    }
+    return "auto";
+}
+
+/// 严格校验用户传入的 OCR 计算后端枚举字面量是否合法（大小写不敏感："auto" | "gpu" | "cpu"）
+[[nodiscard]] inline bool isValidOcrComputeBackendInput(std::string_view raw) {
+    size_t b = 0;
+    while (b < raw.size() && (raw[b] == ' ' || raw[b] == '\t' || raw[b] == '\r' || raw[b] == '\n')) ++b;
+    size_t e = raw.size();
+    while (e > b && (raw[e - 1] == ' ' || raw[e - 1] == '\t' || raw[e - 1] == '\r' || raw[e - 1] == '\n')) --e;
+    std::string lower;
+    lower.reserve(e - b);
+    for (size_t i = b; i < e; ++i) {
+        const char ch = raw[i];
+        lower.push_back((ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch);
+    }
+    return lower == "auto" || lower == "gpu" || lower == "cpu";
+}
+
+/// 规范化用户自定义的 OCR 独立进程闲置退出分钟数（SSOT）：
+/// - < 0 -> -1（自动适配硬件与内存策略）
+/// - == 0 -> 0（本次会话常驻：保留 Stage-1 软修剪，禁用 Stage-2 闲置自退出）
+/// - 1..1440 -> 原值（> 1440 自动钳位至 1440）
+[[nodiscard]] inline constexpr int normalizeOcrWorkerIdleMinutes(int rawMinutes) noexcept {
+    if (rawMinutes < 0) {
+        return Constants::kOcrWorkerIdleMinutesAuto;
+    }
+    if (rawMinutes == 0) {
+        return Constants::kOcrWorkerIdleMinutesSessionResident;
+    }
+    if (rawMinutes > Constants::kOcrWorkerIdleMinutesMax) {
+        return Constants::kOcrWorkerIdleMinutesMax;
+    }
+    return rawMinutes;
+}
+
+/// 综合硬件自适应基准、全局内存策略 (gpuiMemoryPolicy) 与用户自定义 /ocr/workerIdleMinutes 解析实际生效的闲置退出秒数：
+/// - userIdleMinutes == 0 -> 0（会话常驻，禁用 Stage-2 退出）
+/// - userIdleMinutes >= 1 -> 规范化分钟数 * 60（用户显式自定义优先于默认自适应与 auto_exit 封顶）
+/// - userIdleMinutes < 0 (-1 自动) -> 沿用硬件自适应 + 内存策略规则 (90s~300s)
+[[nodiscard]] inline constexpr int resolveEffectiveOcrWorkerIdleSeconds(
+    int hardwareBaseIdleSec,
+    std::string_view memoryPolicyId,
+    int userIdleMinutes) noexcept {
+    const int normalizedMin = normalizeOcrWorkerIdleMinutes(userIdleMinutes);
+    if (normalizedMin == Constants::kOcrWorkerIdleMinutesSessionResident) {
+        return 0;
+    }
+    if (normalizedMin > 0) {
+        return normalizedMin * 60;
+    }
+    return resolvePolicyAdjustedOcrWorkerIdleSeconds(hardwareBaseIdleSec, memoryPolicyId);
+}
+
 /// 根据硬件物理内存总量与远程桌面会话环境自适应解析阶段 1 软修剪延迟（>=16GB 机器 90s）
 [[nodiscard]] inline constexpr int resolveAdaptiveOcrWorkerSoftTrimSeconds(
     uint64_t totalPhysMemoryBytes,
@@ -118,23 +192,31 @@ struct OcrWorkerIdleSchedule {
     bool enableSoftTrim = false;
     int stage1Seconds = 0;
     int stage2Seconds = 0;
+    bool disableIdleExit = false;
 };
 
 /// 计算 OCR Worker 两阶段保活/退场时间表：
-/// - 若总闲置超时 <= 软修剪阈值（或软修剪 >= 60s 且总超时为 60s），直接跳过软修剪并在 idleSeconds 到期时优雅退场
+/// - 当 idleSeconds == 0（本次会话常驻）：严格启用 Stage-1 软修剪（DXGI Trim + 工作集收缩），禁用 Stage-2 闲置退出
+/// - 当 idleSeconds > 0 且 <= 软修剪阈值（或软修剪 >= 120s 且总超时 <= 120s）：跳过软修剪并在 idleSeconds 到期时优雅退场
 /// - 否则在 softTrimSeconds 执行阶段 1 软修剪，并在累计达到 idleSeconds 时执行阶段 2 彻底退场
 [[nodiscard]] inline constexpr OcrWorkerIdleSchedule computeOcrWorkerIdleSchedule(
     int idleSeconds,
     int softTrimSeconds = Constants::kDefaultOcrWorkerSoftTrimSeconds) noexcept {
+    if (idleSeconds == 0) {
+        const int safeSoft = (softTrimSeconds > 0)
+            ? softTrimSeconds
+            : Constants::kDefaultOcrWorkerSoftTrimSeconds;
+        return OcrWorkerIdleSchedule{true, safeSoft, 0, true};
+    }
     const int safeIdle = (idleSeconds < 1) ? 1 : idleSeconds;
     const bool enableSoft = (softTrimSeconds > 0) &&
                             (safeIdle > softTrimSeconds) &&
                             !(safeIdle <= Constants::kLowRamOrRdpOcrWorkerIdleSeconds &&
                               softTrimSeconds >= Constants::kLowRamOrRdpOcrWorkerIdleSeconds);
     if (enableSoft) {
-        return OcrWorkerIdleSchedule{true, softTrimSeconds, safeIdle - softTrimSeconds};
+        return OcrWorkerIdleSchedule{true, softTrimSeconds, safeIdle - softTrimSeconds, false};
     }
-    return OcrWorkerIdleSchedule{false, safeIdle, 0};
+    return OcrWorkerIdleSchedule{false, safeIdle, 0, false};
 }
 
 /// 从 DirectML 识别桶 LRU 访问时间戳表中挑选需要淘汰的最久未使用活跃槽位；

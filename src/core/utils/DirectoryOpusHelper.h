@@ -46,8 +46,17 @@ TOOLS3000CORE_API std::wstring buildDopusRtInfoPathsCommandLine(
     std::wstring_view dopusRtExePath,
     std::wstring_view outputXmlPath);
 
+/// 纯函数：构造 `dopusrt.exe /info <xml>,listsel` 参数串（无空格路径零多余引号，含空格/逗号/分号路径按官方规则加引号）
+TOOLS3000CORE_API std::wstring buildDirectoryOpusListSelArgs(const std::wstring& tempXmlPath);
+
 /// 纯逻辑解析 `dopusrt.exe /info <file>,paths` 输出 XML（支持 UTF-8/UTF-16LE/UTF-16BE BOM、本地代码页回退、嵌套 <lister> 与 DOpus 13 tab_state/active_tab=2/全格式 HWND 匹配）
 TOOLS3000CORE_API DirectoryOpusSnapshot parseDirectoryOpusPathsXml(
+    std::string_view rawBytes,
+    HWND targetListerHwnd = nullptr);
+
+/// 纯逻辑解析 `dopusrt.exe /info <file>,listsel` 输出 XML（支持 UTF-8/UTF-16LE/UTF-16BE BOM、本地代码页回退、
+/// <lister>/<items>/<tab>/<item>/<selected> 路径解析，按 targetListerHwnd 精准匹配激活 Lister 与激活 tab，回退首个有效文件路径）
+TOOLS3000CORE_API std::vector<std::wstring> parseDirectoryOpusListSelXml(
     std::string_view rawBytes,
     HWND targetListerHwnd = nullptr);
 
@@ -58,6 +67,11 @@ TOOLS3000CORE_API DirectoryOpusSnapshot tryGetCachedDirectoryOpusPaths(
 
 /// 有界查询指定 DOpus Lister 窗口的活动目录与全部打开标签页（优先命中缓存或合并在途预热请求，非 DOpus 窗口 0 开销返回空）
 TOOLS3000CORE_API DirectoryOpusSnapshot queryDirectoryOpusPaths(
+    HWND dopusListerHwnd,
+    uint32_t timeoutMs = 220) noexcept;
+
+/// 有界查询指定 DOpus Lister 窗口当前选中的完整文件/目录路径列表（零剪贴板污染、复刻 3 级定位与 Medium-IL 降权静默管线）
+TOOLS3000CORE_API std::vector<std::wstring> queryDirectoryOpusSelectedFiles(
     HWND dopusListerHwnd,
     uint32_t timeoutMs = 220) noexcept;
 

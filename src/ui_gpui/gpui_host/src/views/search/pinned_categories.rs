@@ -263,6 +263,28 @@ pub(super) fn filter_and_sort_pinned_items(
     list.into_iter().map(|(_, item)| item).collect()
 }
 
+/// 纯函数：根据本次拖入新增与已存在跳过的数量生成启动页反馈提示（零裸中文）
+pub(super) fn format_dropped_pinned_notice(
+    added: usize,
+    skipped_existing: usize,
+) -> Option<String> {
+    if added > 0 {
+        let cnt = added.to_string();
+        Some(i18n::tr_zh_fmt_str(
+            "已拖入并固定 {{count}} 个项目到启动页",
+            &[("count", cnt.as_str())],
+        ))
+    } else if skipped_existing > 0 {
+        Some(i18n::t_or_str(
+            "",
+            "所拖入项目已在快速启动中",
+            "Dropped items are already pinned in Quick Launch",
+        ))
+    } else {
+        None
+    }
+}
+
 impl SearchAppView {
     pub(super) fn persist_pinned_categories(&mut self, cx: &mut Context<Self>) {
         let payload = pinned_categories_to_json(&self.settings.pinned_categories);
@@ -512,6 +534,7 @@ impl SearchAppView {
             self.active_pinned_category_id.clone()
         };
         let mut added = 0usize;
+        let mut skipped_existing = 0usize;
         let base_ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -522,7 +545,11 @@ impl SearchAppView {
                 break;
             }
             let target = p.to_string_lossy().trim().to_string();
-            if target.is_empty() || self.find_pinned_item_by_target(&target).is_some() {
+            if target.is_empty() {
+                continue;
+            }
+            if self.find_pinned_item_by_target(&target).is_some() {
+                skipped_existing += 1;
                 continue;
             }
             let is_dir = p.is_dir();
@@ -544,19 +571,17 @@ impl SearchAppView {
             });
             added += 1;
         }
-        if added > 0 {
-            if !self.settings.show_pinned_items_on_empty {
-                self.settings.show_pinned_items_on_empty = true;
-                self.save_settings_patch(
-                    json!({ "uiPreferences": { "showPinnedItemsOnEmpty": true } }),
-                );
+        if let Some(notice) = format_dropped_pinned_notice(added, skipped_existing) {
+            if added > 0 {
+                if !self.settings.show_pinned_items_on_empty {
+                    self.settings.show_pinned_items_on_empty = true;
+                    self.save_settings_patch(
+                        json!({ "uiPreferences": { "showPinnedItemsOnEmpty": true } }),
+                    );
+                }
+                self.persist_pinned_items(cx);
             }
-            self.persist_pinned_items(cx);
-            let cnt = added.to_string();
-            self.action_notice = Some(i18n::tr_zh_fmt_str(
-                "已拖入并固定 {{count}} 个项目到启动页",
-                &[("count", cnt.as_str())],
-            ));
+            self.action_notice = Some(notice);
             cx.notify();
         }
     }
@@ -1155,7 +1180,7 @@ impl SearchAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .child(Input::new(&self.pcat_name_input).appearance(false)),
+                                                    .child(t3k_input_bare(&self.pcat_name_input)),
                                             ),
                                     ),
                             )
@@ -1363,5 +1388,21 @@ mod tests {
         let uncat = filter_and_sort_pinned_items(&items, &cats, UNCATEGORIZED_FILTER_ID, "manual");
         assert_eq!(uncat.len(), 1);
         assert_eq!(uncat[0].id, "c");
+    }
+
+    #[test]
+    fn dropped_pinned_notice_gives_gentle_feedback_when_all_items_already_exist() {
+        assert_eq!(format_dropped_pinned_notice(0, 0), None);
+        let added_notice = format_dropped_pinned_notice(2, 1)
+            .expect("should produce added notice when at least one item added");
+        assert!(added_notice.contains('2'));
+
+        let dup_notice = format_dropped_pinned_notice(0, 3)
+            .expect("should produce duplicate feedback when all dropped items exist");
+        assert!(
+            dup_notice.contains("已在快速启动中")
+                || dup_notice.contains("already pinned in Quick Launch"),
+            "unexpected duplicate notice: {dup_notice}"
+        );
     }
 }

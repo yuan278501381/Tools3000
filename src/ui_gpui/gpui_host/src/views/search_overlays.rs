@@ -13,7 +13,6 @@
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::time::Instant;
 
-use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,7 +31,8 @@ use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlSty
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     flat_divider, floating_shadows, inset_grouped_card, inset_switch_row, neutral_checkbox_tile,
-    segmented_item, segmented_track, R_CARD, R_CONTROL, R_OVERLAY,
+    segmented_item, segmented_track, spx, t3k_input, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
+    R_CONTROL, R_OVERLAY,
 };
 
 use super::search_table::{format_bytes_compact, SearchColumn, TableColId};
@@ -1958,7 +1958,7 @@ impl SearchAppView {
                                     .text_start_dir()
                                     .child(i18n::t("search.pinnedNameLabel")),
                             )
-                            .child(Input::new(&self.pin_name_input).cleanable(true)),
+                            .child(t3k_input(&self.pin_name_input, BTN_H_STANDARD).cleanable(true)),
                     )
                     .child(
                         v_flex()
@@ -1970,7 +1970,7 @@ impl SearchAppView {
                                     .text_start_dir()
                                     .child(i18n::tr_zh("搜索关键词（可留空仅固定目录或分类）")),
                             )
-                            .child(Input::new(&self.pin_query_input).cleanable(true)),
+                            .child(t3k_input(&self.pin_query_input, BTN_H_STANDARD).cleanable(true)),
                     )
                     .child(
                         v_flex()
@@ -1984,13 +1984,14 @@ impl SearchAppView {
                             )
                             .child(
                                 h_dir()
+                                    .items_center()
                                     .gap(px(6.0))
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.pin_folder_input).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(&self.pin_folder_input, BTN_H_STANDARD).cleanable(true)))
                                     .child(
                                         h_dir()
                                             .id("pin-editor-browse-folder")
                                             .flex_shrink_0()
-                                            .h(px(30.0))
+                                            .h(spx(BTN_H_STANDARD))
                                             .px(px(10.0))
                                             .gap(px(5.0))
                                             .rounded(px(R_CONTROL))
@@ -2869,12 +2870,12 @@ impl SearchAppView {
                                 h_dir()
                                     .gap(px(6.0))
                                     .items_center()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.excl_folder_input).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(&self.excl_folder_input, BTN_H_COMPACT).cleanable(true)))
                                     .child(
                                         div()
                                             .id("prefs-excl-add-manual")
                                             .flex_shrink_0()
-                                            .h(px(28.0))
+                                            .h(spx(BTN_H_COMPACT))
                                             .px(px(10.0))
                                             .rounded(px(6.0))
                                             .bg(pal.surface_bg)
@@ -3159,12 +3160,12 @@ impl SearchAppView {
                                 h_dir()
                                     .gap(px(6.0))
                                     .items_center()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.bm_folder_exclude_input).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(&self.bm_folder_exclude_input, BTN_H_COMPACT).cleanable(true)))
                                     .child(
                                         div()
                                             .id("prefs-bm-folder-add")
                                             .flex_shrink_0()
-                                            .h(px(28.0))
+                                            .h(spx(BTN_H_COMPACT))
                                             .px(px(10.0))
                                             .rounded(px(6.0))
                                             .bg(pal.accent_soft)
@@ -3603,12 +3604,12 @@ impl SearchAppView {
                                 h_dir()
                                     .gap(px(6.0))
                                     .items_center()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.custom_fmt_input).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(&self.custom_fmt_input, BTN_H_COMPACT).cleanable(true)))
                                     .child(
                                         div()
                                             .id("prefs-fmt-add-custom")
                                             .flex_shrink_0()
-                                            .h(px(28.0))
+                                            .h(spx(BTN_H_COMPACT))
                                             .px(px(10.0))
                                             .rounded(px(6.0))
                                             .bg(pal.accent_soft)

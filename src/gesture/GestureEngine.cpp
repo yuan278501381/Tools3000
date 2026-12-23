@@ -73,14 +73,6 @@ std::optional<GestureMapping> lookupGestureMapping(
     return probe(bareCode);
 }
 
-bool isScreenCaptureBuiltinCommand(BuiltinCommand cmd) noexcept {
-    return cmd == BuiltinCommand::TakeScreenshot ||
-           cmd == BuiltinCommand::StartRecording ||
-           cmd == BuiltinCommand::CaptureRegionOcr ||
-           cmd == BuiltinCommand::CaptureRegionOcrSilentCopy ||
-           cmd == BuiltinCommand::CaptureRegionTranslate;
-}
-
 std::string toUpperAscii(std::string_view text) {
     std::string out;
     out.reserve(text.size());
@@ -3013,8 +3005,14 @@ bool GestureEngine::handleStrokeSuffixLocked(const MouseEvent& event) {
             trail.endTrail(""); m_trailOverlayActivated = false;
         }
     }
+    std::optional<GestureSpatialContext> suffixSpatialCtx;
+    if (const RECT bounds = computeTrackPointsScreenBounds(m_recognizer.points());
+        bounds.right > bounds.left && bounds.bottom > bounds.top) {
+        suffixSpatialCtx = GestureSpatialContext{bounds, m_trackingDpiScale};
+    }
     executeActionInternal(action, m_gestureStartWindow, m_previousForeground, m_gestureStartPt,
-                          event.position, m_gestureEdgeZone != ScreenEdgeZone::None);
+                          event.position, m_gestureEdgeZone != ScreenEdgeZone::None,
+                          std::move(suffixSpatialCtx));
     return true;
 }
 
@@ -3032,14 +3030,24 @@ GestureEngine::AsyncContextResult GestureEngine::resolveContextInternal(HWND ini
         return isGesturePassThroughClassName(cls) ? nullptr : hwnd;
     };
 
-    if (isGestureExemptOverlayActiveAtPoint(startPt)) {
+    const bool testingIsolation = m_suppressReinjectForTesting.load(std::memory_order_relaxed);
+    if (!testingIsolation && isGestureExemptOverlayActiveAtPoint(startPt)) {
         res.disabled = true;
         return res;
     }
 
-    HWND fg = skipPassThrough(rootIfLive(initialFg ? initialFg : GetForegroundWindow()));
+    HWND fg = skipPassThrough(rootIfLive(initialFg ? initialFg : (testingIsolation ? nullptr : GetForegroundWindow())));
     HWND under = skipPassThrough(rootIfLive(WindowFromPoint(startPt)));
     if (under && !IsWindowVisible(under)) under = nullptr;
+    if (testingIsolation && under) {
+        // 单元测试合成坐标隔离：严禁嗅探宿主机其他进程窗口（如桌面 Progman、任务栏或外部游戏/CAD/贴图窗），
+        // 仅允许命中当前测试进程显式创建的可见测试窗口，彻底杜绝宿主机桌面状态导致单测偶发串味失败。
+        DWORD underPid = 0;
+        GetWindowThreadProcessId(under, &underPid);
+        if (underPid != GetCurrentProcessId()) {
+            under = nullptr;
+        }
+    }
     HWND target = under ? under : fg;
     res.targetWindow = target;
 
@@ -3954,13 +3962,19 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                 }
                 const POINT endPt = { event.position.x, event.position.y };
                 m_gestureEndPt = endPt;
+                std::optional<GestureSpatialContext> instantSpatialCtx;
+                if (const RECT bounds = computeTrackPointsScreenBounds(m_recognizer.points());
+                    bounds.right > bounds.left && bounds.bottom > bounds.top) {
+                    instantSpatialCtx = GestureSpatialContext{bounds, m_trackingDpiScale};
+                }
                 executeActionInternal(
                     resolved.mapping->action,
                     m_gestureStartWindow,
                     m_previousForeground,
                     m_gestureStartPt,
                     endPt,
-                    m_gestureEdgeZone != ScreenEdgeZone::None);
+                    m_gestureEdgeZone != ScreenEdgeZone::None,
+                    std::move(instantSpatialCtx));
                 if (callback) {
                     callback({}, dirs);
                 }
@@ -4313,13 +4327,22 @@ void GestureEngine::endTracking(const MouseEvent& event) {
             }
         }
 
+        std::optional<GestureSpatialContext> spatialCtx;
+        if (hasValidResult && result->hasValidScreenBounds()) {
+            spatialCtx = result->spatialContext();
+        } else if (const RECT fallbackBounds = computeTrackPointsScreenBounds(rawPointsSnap);
+                   fallbackBounds.right > fallbackBounds.left && fallbackBounds.bottom > fallbackBounds.top) {
+            spatialCtx = GestureSpatialContext{fallbackBounds, trackingDpiScaleSnap};
+        }
+
         executeActionInternal(
             action,
             startWindow,
             previousForeground,
             startPt,
             endPt,
-            edgeZoneSnap != ScreenEdgeZone::None);
+            edgeZoneSnap != ScreenEdgeZone::None,
+            std::move(spatialCtx));
     } else {
         // 未绑定：轨迹保持灰色并淡出即可，不再弹出「未绑定」卡片。
         LOG_INFO("未找到手势映射: fullCode={}, bareCode={}", fullCode, bareCode);
@@ -4345,7 +4368,8 @@ void GestureEngine::executeActionInternal(
     HWND previousForeground,
     POINT startPt,
     POINT endPt,
-    bool isEdgeTriggered) {
+    bool isEdgeTriggered,
+    std::optional<GestureSpatialContext> spatialContext) {
     if (action.type == ActionType::None) {
         LOG_DEBUG("Gesture executeActionInternal skipped no-op ActionType::None");
         return;
@@ -4360,7 +4384,7 @@ void GestureEngine::executeActionInternal(
         HWND edgeTarget = (previousForeground && IsWindow(previousForeground))
             ? previousForeground
             : GetForegroundWindow();
-        enqueueAction(action, m_gestureTraceId, edgeTarget);
+        enqueueAction(action, m_gestureTraceId, edgeTarget, std::move(spatialContext));
         return;
     }
 
@@ -4401,13 +4425,13 @@ void GestureEngine::executeActionInternal(
             BuiltinCommandDispatcher::instance().hasHandler(action.builtinCmd)) {
             GestureAction act = action;
             const std::string traceId = m_gestureTraceId;
-            if (!tools3000::core::MainThreadDispatcher::instance().postDeferred([act, traceId]() {
+            if (!tools3000::core::MainThreadDispatcher::instance().postDeferred([act, traceId, spatialContext]() {
                     tools3000::core::TraceId::setCurrent(traceId);
                     LOG_DEBUG("手势动作开始执行(输入线程): action={}, type={}, targetHwnd=0x{:X}",
                               act.name, static_cast<int>(act.type), 0);
                     try {
                         tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
-                        act.execute(nullptr);
+                        act.execute(nullptr, spatialContext);
                         LOG_DEBUG("手势动作执行完毕: action={}", act.name);
                     } catch (const std::exception& e) {
                         LOG_ERROR("手势动作执行异常: action={}, error={}", act.name, e.what());
@@ -4415,10 +4439,10 @@ void GestureEngine::executeActionInternal(
                         LOG_ERROR("手势动作执行未知异常: action={}", act.name);
                     }
                 })) {
-                enqueueAction(action, m_gestureTraceId, nullptr);
+                enqueueAction(action, m_gestureTraceId, nullptr, std::move(spatialContext));
             }
         } else {
-            enqueueAction(action, m_gestureTraceId, nullptr);
+            enqueueAction(action, m_gestureTraceId, nullptr, std::move(spatialContext));
         }
         return;
     }
@@ -4426,7 +4450,7 @@ void GestureEngine::executeActionInternal(
     if (gestureActionNeedsInputThread(action.type)) {
         GestureAction act = action;
         const std::string traceId = m_gestureTraceId;
-        auto selectAndRun = [this, act, startPt, endPt, keyTarget, previousForeground, targetMode, isEdgeTriggered](bool onInputThread) {
+        auto selectAndRun = [this, act, startPt, endPt, keyTarget, previousForeground, targetMode, isEdgeTriggered, spatialContext](bool onInputThread) {
             GestureTrailOverlay::instance().yieldZOrderForInput();
             HWND underStart = static_cast<HWND>(
                 windowFromPointSkippingGestureOverlay(startPt.x, startPt.y));
@@ -4465,7 +4489,7 @@ void GestureEngine::executeActionInternal(
             }
             try {
                 tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
-                act.execute(hwnd);
+                act.execute(hwnd, spatialContext);
                 LOG_DEBUG("手势动作执行完毕: action={}", act.name);
             } catch (const std::exception& e) {
                 LOG_ERROR("手势动作执行异常: action={}, error={}", act.name, e.what());
@@ -4488,16 +4512,16 @@ void GestureEngine::executeActionInternal(
                 if (m_actionWorker.joinable()) {
                     enqueueCustomAction(traceId, [selectAndRun]() { selectAndRun(false); });
                 } else {
-                    enqueueAction(action, m_gestureTraceId, keyTarget);
+                    enqueueAction(action, m_gestureTraceId, keyTarget, std::move(spatialContext));
                 }
             }
         } else if (m_actionWorker.joinable()) {
             enqueueCustomAction(traceId, [selectAndRun]() { selectAndRun(false); });
         } else {
-            enqueueAction(action, m_gestureTraceId, keyTarget);
+            enqueueAction(action, m_gestureTraceId, keyTarget, std::move(spatialContext));
         }
     } else {
-        enqueueAction(action, m_gestureTraceId, keyTarget);
+        enqueueAction(action, m_gestureTraceId, keyTarget, std::move(spatialContext));
     }
 }
 
@@ -4639,10 +4663,14 @@ bool GestureEngine::handleWheelGesture(const MouseEvent& event) {
     return true;
 }
 
-void GestureEngine::enqueueAction(GestureAction action, std::string traceId, HWND targetWindow) {
+void GestureEngine::enqueueAction(
+    GestureAction action,
+    std::string traceId,
+    HWND targetWindow,
+    std::optional<GestureSpatialContext> spatialContext) {
     if (!m_actionWorker.joinable()) {
         tools3000::core::TraceId::setCurrent(traceId);
-        action.execute(targetWindow);
+        action.execute(targetWindow, spatialContext);
         return;
     }
     {
@@ -4652,7 +4680,7 @@ void GestureEngine::enqueueAction(GestureAction action, std::string traceId, HWN
             LOG_WARN("手势动作队列已满，丢弃最旧动作");
             m_actionQueue.pop_front();
         }
-        m_actionQueue.push_back({std::move(action), std::move(traceId), targetWindow, nullptr});
+        m_actionQueue.push_back({std::move(action), std::move(traceId), targetWindow, std::move(spatialContext), nullptr});
     }
     m_actionCv.notify_one();
 }
@@ -4703,7 +4731,7 @@ void GestureEngine::actionWorkerLoop(std::stop_token stopToken) {
                   reinterpret_cast<uintptr_t>(job.targetWindow));
         try {
             tools3000::core::StatsManager::instance().recordFeatureUsage("use_gst");
-            job.action.execute(job.targetWindow);
+            job.action.execute(job.targetWindow, job.spatialContext);
             LOG_DEBUG("手势动作执行完毕: action={}", job.action.name);
         } catch (const std::exception& e) {
             LOG_ERROR("手势动作执行异常: action={}, error={}", job.action.name, e.what());

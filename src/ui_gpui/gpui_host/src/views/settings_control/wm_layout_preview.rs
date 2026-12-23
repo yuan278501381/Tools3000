@@ -529,7 +529,7 @@ pub(super) fn render_zone_pct_stepper(
     )
     .outline()
     .flex_shrink_0()
-    .w(px(26.0))
+    .w(crate::typography::spx(BTN_H_COMPACT))
     .px(px(0.0))
     .on_click(cx.listener(move |this, _, _, cx| {
         let mut next = zones_dec.clone();
@@ -544,7 +544,7 @@ pub(super) fn render_zone_pct_stepper(
     )
     .outline()
     .flex_shrink_0()
-    .w(px(26.0))
+    .w(crate::typography::spx(BTN_H_COMPACT))
     .px(px(0.0))
     .on_click(cx.listener(move |this, _, _, cx| {
         let mut next = zones_inc.clone();
@@ -569,13 +569,11 @@ pub(super) fn render_zone_pct_stepper(
         .child(dec)
         .child(
             div().flex_1().min_w(px(40.0)).child(
-                <Input as Styled>::h(
-                    Input::new(&pct_input).text_center(),
-                    crate::typography::spx(BTN_H_COMPACT),
-                )
-                .py(px(4.0))
-                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                .font_weight(FontWeight::SEMIBOLD),
+                t3k_input(&pct_input, BTN_H_COMPACT)
+                    .text_center()
+                    .px(crate::typography::spx(4.0))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD),
             ),
         )
         .child(inc)

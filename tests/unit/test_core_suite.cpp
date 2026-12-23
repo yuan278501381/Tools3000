@@ -50,6 +50,7 @@
 #include "core/utils/DiskAwareWarmupScheduler.h"
 #include "core/utils/DragCursorUtils.h"
 #include "core/utils/SystemResourceProfile.h"
+#include "core/utils/WinUtilsShellWorkers.h"
 #include "core/config/ConfigManager.h"
 #include "core/config/TrayClickPolicy.h"
 #include "core/events/EventBus.h"

@@ -197,7 +197,7 @@ impl SettingsAppView {
                             .flex_1()
                             .min_w(px(220.0))
                             .max_w(px(380.0))
-                            .child(Input::new(&search_inp).cleanable(true)),
+                            .child(t3k_input(&search_inp, BTN_H_COMPACT).cleanable(true)),
                     )
                     .child(
                         h_dir()
@@ -239,8 +239,8 @@ impl SettingsAppView {
                         h_dir()
                             .id(SharedString::from(format!("hk-health-{fid}")))
                             .h(crate::typography::spx(BTN_H_COMPACT))
-                            .px(crate::typography::spx(10.0))
-                            .rounded(px(R_CHIP))
+                            .px(crate::typography::spx(11.0))
+                            .rounded(px(999.0))
                             .gap(px(6.0))
                             .items_center()
                             .cursor_pointer()
@@ -255,7 +255,7 @@ impl SettingsAppView {
                                 this.ui_strings.insert("hk_health_filter".into(), next_f.clone());
                                 cx.notify();
                             }))
-                            .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot_col))
+                            .child(div().size(px(6.5)).rounded(px(999.0)).bg(dot_col))
                             .child(
                                 div()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))

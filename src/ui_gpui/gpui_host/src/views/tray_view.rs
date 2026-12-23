@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -40,7 +40,8 @@ use crate::theme_bridge::{
 };
 use crate::ui_primitives::{
     animated_popup_enter, flat_divider, floating_shadows, kbd_combo_compact, pill_shadows,
-    tools3000_brand_logo, truncated_text_with_tooltip, BTN_H_COMPACT, R_CARD, R_CONTROL, R_OVERLAY,
+    t3k_button, t3k_input_bare, tools3000_brand_logo, truncated_text_with_tooltip, BTN_H_COMPACT,
+    R_CARD, R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, resize_popup_keeping_bottom_anchor_dip,
@@ -2091,14 +2092,11 @@ impl TrayMenuView {
                     )
                     .child(
                         div().flex_shrink_0().child(
-                            Button::new("tray-update-action")
+                            t3k_button("tray-update-action", btn_label, BTN_H_COMPACT)
                                 .when(ready, |b| b.primary())
                                 .when(!ready, |b| b.outline())
-                                .h(crate::typography::spx(BTN_H_COMPACT))
                                 .px(crate::typography::spx(10.0))
                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::MEDIUM)
-                                .label(btn_label)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if downloading {
                                         return;
@@ -2170,13 +2168,10 @@ impl TrayMenuView {
             )
             .child(
                 div().flex_shrink_0().child(
-                    Button::new("tray-restart-now")
+                    t3k_button("tray-restart-now", i18n::t("tray.restartNow"), BTN_H_COMPACT)
                         .outline()
-                        .h(crate::typography::spx(BTN_H_COMPACT))
                         .px(crate::typography::spx(9.0))
                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .label(i18n::t("tray.restartNow"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pending_restart = false;
                             hide_own_window_by_title(TRAY_WINDOW_TITLE);
@@ -3229,8 +3224,10 @@ impl TrayMenuView {
                                                         .items_center()
                                                         .text_start_dir()
                                                         .child(
-                                                            Input::new(&self.pin_name_input)
-                                                                .appearance(false),
+                                                            t3k_input_bare(&self.pin_name_input)
+                                                                .text_size(crate::typography::fpx(
+                                                                    crate::typography::TYPE_CAPTION,
+                                                                )),
                                                         ),
                                                 )
                                                 .child(

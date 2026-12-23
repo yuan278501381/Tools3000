@@ -8,7 +8,6 @@
 //   3. 保持 workflows.rs 轻量清晰，不触碰 settings_view.rs 以外的冗余耦合。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use gpui_kit::component::input::Textarea;
 use gpui_kit::AnyElement;
 
 use super::*;
@@ -75,6 +74,41 @@ const LUA_INLINE_TEMPLATES: &[LuaSnippetTemplate] = &[
         id: "md_numbered_list",
         label_fn: lua_tpl_label_md_list,
         code: "-- Number each non-empty line as a Markdown ordered list\nlocal out, n = {}, 0\nfor line in (input .. \"\\n\"):gmatch(\"(.-)\\r?\\n\") do\n  local trimmed = line:gsub(\"^%s+\", \"\"):gsub(\"%s+$\", \"\")\n  if trimmed ~= \"\" then\n    n = n + 1\n    trimmed = trimmed:gsub(\"^[%-%*%+]%s+\", \"\"):gsub(\"^%d+%.%s+\", \"\")\n    table.insert(out, tostring(n) .. \". \" .. trimmed)\n  else\n    table.insert(out, \"\")\n  end\nend\nreturn table.concat(out, \"\\n\")",
+    },
+];
+
+/// 外部脚本 4 语言一键读取选中文本 (stdin -> stdout UTF-8) 标准范例模板
+struct ExternalScriptStdinTemplate {
+    id: &'static str,
+    label: &'static str,
+    interpreter: &'static str,
+    code: &'static str,
+}
+
+const EXTERNAL_SCRIPT_STDIN_TEMPLATES: &[ExternalScriptStdinTemplate] = &[
+    ExternalScriptStdinTemplate {
+        id: "powershell",
+        label: "PowerShell",
+        interpreter: "pwsh",
+        code: "# Read selected text from UTF-8 stdin and write result to stdout\n$utf8 = [System.Text.UTF8Encoding]::new($false)\n[Console]::InputEncoding = $utf8\n[Console]::OutputEncoding = $utf8\n$lines = [System.Collections.Generic.List[string]]::new()\nwhile ($null -ne ($line = [Console]::In.ReadLine())) {\n    $lines.Add($line)\n}\n$text = $lines -join \"`n\"\n# Replace with your own transformation:\n$result = $text.Trim()\n[Console]::Out.Write($result)",
+    },
+    ExternalScriptStdinTemplate {
+        id: "python",
+        label: "Python",
+        interpreter: "python",
+        code: "# Read selected text from UTF-8 stdin and write result to stdout\nimport sys\n\ntext = sys.stdin.read()\n# Replace with your own transformation:\nresult = text.strip()\nsys.stdout.write(result)",
+    },
+    ExternalScriptStdinTemplate {
+        id: "node",
+        label: "Node.js",
+        interpreter: "node",
+        code: "// Read selected text from UTF-8 stdin and write result to stdout\nconst fs = require('fs');\n\nconst text = fs.readFileSync(0, 'utf8');\n// Replace with your own transformation:\nconst result = text.trim();\nprocess.stdout.write(result);",
+    },
+    ExternalScriptStdinTemplate {
+        id: "ahk",
+        label: "AHK v2",
+        interpreter: "ahk",
+        code: "; Read selected text from UTF-8 stdin (with file fallback) and write result to stdout\n#Requires AutoHotkey v2.0\ntext := FileOpen(\"*\", \"r\", \"UTF-8\").Read()\nif (text = \"\" && EnvGet(\"TOOLS3000_INPUT_FILE\") != \"\")\n    text := FileRead(EnvGet(\"TOOLS3000_INPUT_FILE\"), \"UTF-8\")\n; Replace with your own transformation:\nresult := Trim(text)\nFileOpen(\"*\", \"w\", \"UTF-8\").Write(result)",
     },
 ];
 
@@ -564,7 +598,7 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(sample_inp).cleanable(true)),
+                            .child(t3k_input(sample_inp, BTN_H_COMPACT).cleanable(true)),
                     )
                     .child(
                         std_button(
@@ -916,7 +950,7 @@ impl SettingsAppView {
                             .w_full()
                             .min_w_0()
                             .font_family(cached_mono_font_family())
-                            .child(Textarea::new(&lua_ent)),
+                            .child(t3k_textarea(&lua_ent)),
                     )
                     .child(
                         div()
@@ -1083,7 +1117,7 @@ impl SettingsAppView {
                                     .text_color(pal.text_secondary)
                                     .child(i18n::tr_zh("自定义解释器路径")),
                             )
-                            .child(div().w_full().min_w_0().child(Input::new(&interp_inp).cleanable(true))),
+                            .child(div().w_full().min_w_0().child(t3k_input(&interp_inp, BTN_H_STANDARD).cleanable(true))),
                     )
                     .child(
                         div()
@@ -1093,15 +1127,74 @@ impl SettingsAppView {
                             .when(is_narrow, |d| d.flex_col())
                             .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(8.0))
-                            .child(div().flex_1().min_w_0().child(Input::new(&path_inp).cleanable(true)))
-                            .child(div().flex_1().min_w_0().child(Input::new(&args_inp).cleanable(true))),
+                            .child(div().flex_1().min_w_0().child(t3k_input(&path_inp, BTN_H_STANDARD).cleanable(true)))
+                            .child(div().flex_1().min_w_0().child(t3k_input(&args_inp, BTN_H_STANDARD).cleanable(true))),
                     )
+                    // 外部脚本 4 语言一键插入 stdin 读取示例模板微胶囊按钮组
+                    .child({
+                        let code_for_tpl = code_area.clone();
+                        let pwsh_available = detected_map
+                            .get("pwsh")
+                            .map(|(ok, _)| *ok)
+                            .unwrap_or(false);
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::t_or_str(
+                                        "",
+                                        "一键插入读取选中文本示例：",
+                                        "Insert stdin template:",
+                                    )),
+                            )
+                            .children(EXTERNAL_SCRIPT_STDIN_TEMPLATES.iter().map(|tpl| {
+                                let ent = code_for_tpl.clone();
+                                let code = tpl.code;
+                                let target_interp = if tpl.id == "powershell" && !pwsh_available {
+                                    "powershell"
+                                } else {
+                                    tpl.interpreter
+                                };
+                                std_button(
+                                    SharedString::from(format!("wf-ext-tpl-{}", tpl.id)),
+                                    tpl.label,
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .icon(t3k_btn_icon("sparkles"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    ent.update(cx, |s, cx| {
+                                        s.set_value(code.to_string(), window, cx)
+                                    });
+                                    this.workflow_script_ui.ext_interpreter =
+                                        target_interp.to_string();
+                                    this.toast_text = Some((
+                                        i18n::t_or_str(
+                                            "",
+                                            "已填入外部脚本读取选中文本示例并切换解释器",
+                                            "Inserted external script stdin template & switched interpreter",
+                                        ),
+                                        false,
+                                    ));
+                                    cx.notify();
+                                }))
+                            }))
+                    })
                     .child(
                         div()
                             .w_full()
                             .min_w_0()
                             .font_family(cached_mono_font_family())
-                            .child(Textarea::new(&code_area)),
+                            .child(t3k_textarea(&code_area)),
                     )
                     .child(
                         div()
@@ -1117,5 +1210,38 @@ impl SettingsAppView {
         }
 
         Some(container.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue404_external_script_stdin_templates_cover_four_languages() {
+        assert_eq!(EXTERNAL_SCRIPT_STDIN_TEMPLATES.len(), 4);
+        let by_id = |id: &str| {
+            EXTERNAL_SCRIPT_STDIN_TEMPLATES
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap_or_else(|| panic!("missing template {id}"))
+        };
+
+        let ps = by_id("powershell");
+        assert!(ps.code.contains("[Console]::InputEncoding"));
+        assert!(ps.code.contains("[Console]::OutputEncoding"));
+        assert!(ps.code.contains("ReadLine()"));
+
+        let py = by_id("python");
+        assert_eq!(py.interpreter, "python");
+        assert!(py.code.contains("sys.stdin.read()"));
+
+        let node = by_id("node");
+        assert_eq!(node.interpreter, "node");
+        assert!(node.code.contains("fs.readFileSync(0, 'utf8')"));
+
+        let ahk = by_id("ahk");
+        assert_eq!(ahk.interpreter, "ahk");
+        assert!(ahk.code.contains("FileOpen(\"*\", \"r\""));
     }
 }

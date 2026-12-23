@@ -273,7 +273,7 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&manual_path_inp).cleanable(true)),
+                            .child(t3k_input(&manual_path_inp, BTN_H_STANDARD).cleanable(true)),
                     )
                     .child(
                         std_button("fl-inspect-manual", i18n::tr_zh_str("检测占用"), BTN_H_STANDARD)

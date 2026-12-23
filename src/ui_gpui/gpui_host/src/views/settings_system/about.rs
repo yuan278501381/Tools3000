@@ -772,10 +772,10 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
-                                    .px(px(8.0))
+                                    .px(px(9.5))
                                     .py(px(2.5))
                                     .flex_shrink_0()
-                                    .rounded(px(R_CHIP))
+                                    .rounded(px(999.0))
                                     .bg(pal.control_track)
                                     .border_1()
                                     .border_color(pal.border_hairline)

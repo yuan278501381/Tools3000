@@ -1784,5 +1784,378 @@ TEST(RustyFilesFolderHelperTest, Channel4WindowAtomPropertyCwdGuardAndManagerInt
 }
 
 // -----------------------------------------------------------------------------
+// Issue #446 — WPS 定制另存为/打开对话框及非标准对话框可视化助手策略全量单测
+// -----------------------------------------------------------------------------
+
+TEST(Issue446WpsNonStandardDialogOverlayTest, IdentifiesWpsAllProcessesTitlesClassesAndOwnerlessWindows) {
+    using namespace tools3000::dialog;
+
+    auto makeWpsCandidate = [](std::wstring_view proc,
+                               std::wstring_view cls,
+                               std::wstring_view title,
+                               bool hasOwner = false,
+                               int w = 860,
+                               int h = 560,
+                               float dpi = 1.0f) {
+        DialogHostCandidateSignals s{};
+        s.processName = proc;
+        s.className = cls;
+        s.windowTitle = title;
+        s.isVisible = true;
+        s.isMinimized = false;
+        s.hasOwnerOrPopupStyle = hasOwner;
+        s.widthPx = w;
+        s.heightPx = h;
+        s.dpiScale = dpi;
+        return classifyDialogHostCandidate(s);
+    };
+
+    // 1. WPS 全系组件（含大小写与带路径进程名）+ 无 GW_OWNER 独立顶级窗 + 简/繁/英另存为/保存/导出标题
+    const std::wstring_view wpsProcs[] = {
+        L"wps.exe", L"ET.EXE", L"wpp.exe", L"wpspdf.exe", L"ksolaunch.exe",
+        L"C:\\Users\\Demo\\AppData\\Local\\Kingsoft\\WPS Office\\ksolaunch.exe"
+    };
+    const std::wstring_view saveTitles[] = {
+        L"另存为", L"另存为...", L"本地另存为", L"保存", L"保存副本", L"导出", L"导出为 PDF",
+        L"另存新檔", L"儲存", L"匯出", L"輸出",
+        L"Save As", L"Save As...", L"Save", L"Save Copy", L"Export", L"Export PDF"
+    };
+    for (const auto proc : wpsProcs) {
+        for (const auto title : saveTitles) {
+            const auto d = makeWpsCandidate(proc, L"Qt5QWindowIcon", title, /*hasOwner=*/false);
+            EXPECT_EQ(d.hostKind, DialogHostKind::NonStandardOverlay)
+                << "proc=" << tools3000::core::WinUtils::wstringToUtf8(std::wstring(proc));
+            EXPECT_EQ(d.nonStandardKind, NonStandardDialogKind::QtFileDialog);
+            EXPECT_EQ(d.inferredMode, DialogMode::SaveFile);
+            EXPECT_TRUE(d.isWpsOffice);
+            EXPECT_TRUE(d.supportsRibbonOverlay);
+            EXPECT_TRUE(d.supportsInlineSearch);
+            EXPECT_TRUE(d.requiresAsyncUiaVerification);
+        }
+    }
+
+    // 2. WPS 打开 / 插入 / 导入 / 选择文件 / 浏览（简/繁/英）-> OpenFile 模式
+    const std::wstring_view openTitles[] = {
+        L"打开", L"打开文件", L"打开本地文件", L"插入图片", L"插入文件", L"导入", L"选择文件", L"浏览",
+        L"開啟", L"開啟檔案", L"匯入", L"選取檔案", L"瀏覽",
+        L"Open", L"Open File", L"Insert Picture", L"Import", L"Browse", L"Select File"
+    };
+    for (const auto title : openTitles) {
+        const auto d = makeWpsCandidate(L"wps.exe", L"Qt6QWindowIcon", title, false);
+        EXPECT_EQ(d.hostKind, DialogHostKind::NonStandardOverlay);
+        EXPECT_EQ(d.inferredMode, DialogMode::OpenFile);
+    }
+
+    // 3. WPS 文件夹选择 -> PickFolder 模式
+    {
+        const auto dZh = makeWpsCandidate(L"et.exe", L"Qt5QWindowIcon", L"选择文件夹", false);
+        EXPECT_EQ(dZh.hostKind, DialogHostKind::NonStandardOverlay);
+        EXPECT_EQ(dZh.inferredMode, DialogMode::PickFolder);
+
+        const auto dEn = makeWpsCandidate(L"wpp.exe", L"Qt5QWindow", L"Select Folder", false);
+        EXPECT_EQ(dEn.hostKind, DialogHostKind::NonStandardOverlay);
+        EXPECT_EQ(dEn.inferredMode, DialogMode::PickFolder);
+    }
+
+    // 4. 全面兼容 WPS 定制 Qt5/Qt6/QWidget/自定义另存为类名
+    const std::wstring_view wpsClasses[] = {
+        L"Qt5QWindowIcon", L"Qt5QWindowToolSaveBits", L"Qt5QWindow",
+        L"Qt6QWindowIcon", L"Qt6QWindow", L"Qt5152QWindowIcon",
+        L"QWidget", L"KSaveAsDialog", L"KFileDialog", L"KxFileDialog", L"KWpsFileDialog"
+    };
+    for (const auto cls : wpsClasses) {
+        EXPECT_TRUE(isWpsCustomFileDialogClass(cls));
+        EXPECT_TRUE(isPotentialNonStandardDialogClassFast(cls));
+        const auto d = makeWpsCandidate(L"wps.exe", cls, L"另存为", false);
+        EXPECT_EQ(d.hostKind, DialogHostKind::NonStandardOverlay);
+    }
+
+    // 5. DPI 归一化尺寸阈值守卫（460dp x 300dp）
+    EXPECT_EQ(makeWpsCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", false, 460, 300, 1.0f).hostKind,
+              DialogHostKind::NonStandardOverlay);
+    EXPECT_EQ(makeWpsCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", false, 459, 300, 1.0f).hostKind,
+              DialogHostKind::None);
+    EXPECT_EQ(makeWpsCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", false, 460, 299, 1.0f).hostKind,
+              DialogHostKind::None);
+    // 150% DPI: 690x450 -> 460x300dp 通过；600x400 -> 400x267dp 拦截
+    EXPECT_EQ(makeWpsCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", false, 690, 450, 1.5f).hostKind,
+              DialogHostKind::NonStandardOverlay);
+    EXPECT_EQ(makeWpsCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", false, 600, 400, 1.5f).hostKind,
+              DialogHostKind::None);
+    // 200% DPI: 920x600 -> 460x300dp 通过
+    EXPECT_EQ(makeWpsCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", false, 920, 600, 2.0f).hostKind,
+              DialogHostKind::NonStandardOverlay);
+}
+
+TEST(Issue446WpsNonStandardDialogOverlayTest, BlocksWpsNoiseDialogsMainWindowsAndSmallPopups) {
+    using namespace tools3000::dialog;
+
+    auto makeCandidate = [](std::wstring_view proc,
+                            std::wstring_view cls,
+                            std::wstring_view title,
+                            bool visible = true,
+                            bool minimized = false,
+                            int w = 800,
+                            int h = 520) {
+        DialogHostCandidateSignals s{};
+        s.processName = proc;
+        s.className = cls;
+        s.windowTitle = title;
+        s.isVisible = visible;
+        s.isMinimized = minimized;
+        s.hasOwnerOrPopupStyle = true;
+        s.widthPx = w;
+        s.heightPx = h;
+        s.dpiScale = 1.0f;
+        return classifyDialogHostCandidate(s);
+    };
+
+    // 1. WPS 干扰弹窗标题 100% 拦截（字体/页面设置/打印/查找替换/关于/设置/模板/会员/广告/保存提示/主编辑窗）
+    const std::wstring_view noiseTitles[] = {
+        L"",
+        L"字体",
+        L"页面设置",
+        L"打印",
+        L"打印预览",
+        L"查找和替换",
+        L"关于 WPS Office",
+        L"选项",
+        L"自动保存设置",
+        L"保存提示",
+        L"是否保存对 文档1.docx 的更改？",
+        L"模板中心",
+        L"WPS 会员升级",
+        L"登录 WPS 账号",
+        L"插入表格",
+        L"插入函数",
+        L"插入图表",
+        L"文档密码设置",
+        L"段落",
+        L"文档1.docx - WPS 文字",
+        L"另存为操作指南.docx - WPS Office",
+        L"如何打开表格.xlsx - WPS 表格",
+        L"Export_Guide.pdf - WPS PDF",
+        L"Font",
+        L"Page Setup",
+        L"Print",
+        L"Find and Replace",
+        L"About WPS Office",
+        L"Settings",
+        L"Preferences",
+        L"Screensaver",
+        L"Reopened Tabs"
+    };
+    for (const auto title : noiseTitles) {
+        const auto d = makeCandidate(L"wps.exe", L"Qt5QWindowIcon", title);
+        EXPECT_EQ(d.hostKind, DialogHostKind::None)
+            << "Noise title leaked: " << tools3000::core::WinUtils::wstringToUtf8(std::wstring(title));
+    }
+
+    // 2. WPS 主框架与系统浮层类名 100% 排除（哪怕标题恰好写着“另存为”）
+    const std::wstring_view excludedClasses[] = {
+        L"OpusApp", L"XLMAIN", L"PP12FrameClass", L"ksolaunch",
+        L"Tooltips_class32", L"SysShadow", L"#32768", L"ComboLBox"
+    };
+    for (const auto cls : excludedClasses) {
+        EXPECT_FALSE(isWpsCustomFileDialogClass(cls));
+        EXPECT_EQ(makeCandidate(L"wps.exe", cls, L"另存为").hostKind, DialogHostKind::None);
+    }
+
+    // 3. 隐藏、最小化、小尺寸气泡提示 100% 拦截
+    EXPECT_EQ(makeCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", /*visible=*/false, false).hostKind,
+              DialogHostKind::None);
+    EXPECT_EQ(makeCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", true, /*minimized=*/true).hostKind,
+              DialogHostKind::None);
+    EXPECT_EQ(makeCandidate(L"wps.exe", L"Qt5QWindowIcon", L"另存为", true, false, 360, 220).hostKind,
+              DialogHostKind::None);
+}
+
+TEST(Issue446WpsNonStandardDialogOverlayTest, VerifiesBoundedUiaSignalsAndExcludesCloudOnlyAndNonFileWindows) {
+    using namespace tools3000::dialog;
+
+    // 1. WPS 展开态顶部地址栏 + 文件列表 + 按钮 -> 通过
+    {
+        NonStandardUiaVerificationSignals sig{};
+        sig.kind = NonStandardDialogKind::QtFileDialog;
+        sig.isWpsOffice = true;
+        sig.hasButton = true;
+        sig.hasFileListOrTree = true;
+        sig.hasLocalPathIndicator = true;
+        sig.bestEdit = {0, NonStandardEditRole::AddressBar, 255};
+        EXPECT_TRUE(verifyNonStandardDialogUiaSignals(sig));
+    }
+
+    // 2. WPS 折叠态面包屑地址栏 + 底部文件名框（典型 WPS 另存为默认态）-> 通过
+    {
+        NonStandardUiaVerificationSignals sig{};
+        sig.kind = NonStandardDialogKind::QtFileDialog;
+        sig.isWpsOffice = true;
+        sig.hasButton = true;
+        sig.hasFileListOrTree = true;
+        sig.hasBreadcrumbAddressContainer = true;
+        sig.bestEdit = {1, NonStandardEditRole::FileNameEdit, 185};
+        EXPECT_TRUE(verifyNonStandardDialogUiaSignals(sig));
+    }
+
+    // 3. WPS 仅暴露顶部折叠面包屑地址容器 + 文件列表 + 按钮（Edit 尚未展开）-> 通过
+    {
+        NonStandardUiaVerificationSignals sig{};
+        sig.kind = NonStandardDialogKind::QtFileDialog;
+        sig.isWpsOffice = true;
+        sig.hasButton = true;
+        sig.hasFileListOrTree = true;
+        sig.hasBreadcrumbAddressContainer = true;
+        sig.bestEdit = {-1, NonStandardEditRole::None, -10000};
+        EXPECT_TRUE(verifyNonStandardDialogUiaSignals(sig));
+    }
+
+    // 4. WPS 纯云端另存为弹窗（无地址栏、无面包屑、无本地路径特征、且呈现纯云端标识）-> 严拒挂载！
+    {
+        NonStandardUiaVerificationSignals sig{};
+        sig.kind = NonStandardDialogKind::QtFileDialog;
+        sig.isWpsOffice = true;
+        sig.hasButton = true;
+        sig.hasFileListOrTree = true;
+        sig.hasCloudOnlyIndicator = true;
+        sig.bestEdit = {0, NonStandardEditRole::FileNameEdit, 120};
+        EXPECT_FALSE(verifyNonStandardDialogUiaSignals(sig));
+    }
+
+    // 5. WPS 低置信度匿名 Edit（无地址栏/无面包屑/无本地路径且得分 < 85）-> 严拒挂载！
+    {
+        NonStandardUiaVerificationSignals sig{};
+        sig.kind = NonStandardDialogKind::QtFileDialog;
+        sig.isWpsOffice = true;
+        sig.hasButton = true;
+        sig.hasFileListOrTree = true;
+        sig.bestEdit = {0, NonStandardEditRole::FileNameEdit, 45};
+        EXPECT_FALSE(verifyNonStandardDialogUiaSignals(sig));
+    }
+
+    // 6. 仅有搜索框（bestEdit 无效）且无面包屑容器，或缺少文件列表（普通表单弹窗）-> 严拒挂载！
+    {
+        NonStandardUiaVerificationSignals onlySearch{};
+        onlySearch.kind = NonStandardDialogKind::QtFileDialog;
+        onlySearch.isWpsOffice = true;
+        onlySearch.hasButton = true;
+        onlySearch.hasFileListOrTree = true;
+        onlySearch.bestEdit = {-1, NonStandardEditRole::None, -10000};
+        EXPECT_FALSE(verifyNonStandardDialogUiaSignals(onlySearch));
+
+        NonStandardUiaVerificationSignals noList{};
+        noList.kind = NonStandardDialogKind::QtFileDialog;
+        noList.isWpsOffice = true;
+        noList.hasButton = true;
+        noList.hasFileListOrTree = false;
+        noList.bestEdit = {0, NonStandardEditRole::FileNameEdit, 180};
+        EXPECT_FALSE(verifyNonStandardDialogUiaSignals(noList));
+    }
+
+    // 7. JetBrains SunAwtDialog：必须具备文件树/列表 + 顶部地址栏 Edit
+    {
+        NonStandardUiaVerificationSignals jbOk{};
+        jbOk.kind = NonStandardDialogKind::JetBrainsFileDialog;
+        jbOk.hasButton = true;
+        jbOk.hasFileListOrTree = true;
+        jbOk.bestEdit = {0, NonStandardEditRole::AddressBar, 140};
+        EXPECT_TRUE(verifyNonStandardDialogUiaSignals(jbOk));
+
+        NonStandardUiaVerificationSignals jbBad = jbOk;
+        jbBad.bestEdit = {0, NonStandardEditRole::FileNameEdit, 140};
+        EXPECT_FALSE(verifyNonStandardDialogUiaSignals(jbBad));
+    }
+}
+
+TEST(Issue446WpsNonStandardDialogOverlayTest, PreservesStandard32770JetBrainsQtAndRejectsGpuBlackBox) {
+    using namespace tools3000::dialog;
+
+    // 1. 标准 #32770 对话框永远直通 StandardWin32（即使刚创建尺寸/标题尚未就绪）
+    {
+        DialogHostCandidateSignals stdSig{};
+        stdSig.className = L"#32770";
+        stdSig.processName = L"notepad.exe";
+        stdSig.isVisible = false;
+        stdSig.widthPx = 0;
+        stdSig.heightPx = 0;
+        const auto d = classifyDialogHostCandidate(stdSig);
+        EXPECT_EQ(d.hostKind, DialogHostKind::StandardWin32);
+        EXPECT_EQ(d.nonStandardKind, NonStandardDialogKind::None);
+        EXPECT_FALSE(d.requiresAsyncUiaVerification);
+    }
+
+    // 2. 通用 Qt5/Qt6 模态文件框（OBS）与 JetBrains SunAwtDialog 精准放行，非文件标题/无 owner 主窗拒绝
+    {
+        DialogHostCandidateSignals obsSave{};
+        obsSave.className = L"Qt6QWindowIcon";
+        obsSave.processName = L"obs64.exe";
+        obsSave.windowTitle = L"Save As";
+        obsSave.isVisible = true;
+        obsSave.hasOwnerOrPopupStyle = true;
+        obsSave.widthPx = 760;
+        obsSave.heightPx = 480;
+        const auto dObs = classifyDialogHostCandidate(obsSave);
+        EXPECT_EQ(dObs.hostKind, DialogHostKind::NonStandardOverlay);
+        EXPECT_EQ(dObs.nonStandardKind, NonStandardDialogKind::QtFileDialog);
+        EXPECT_EQ(dObs.inferredMode, DialogMode::SaveFile);
+
+        obsSave.hasOwnerOrPopupStyle = false;
+        EXPECT_EQ(classifyDialogHostCandidate(obsSave).hostKind, DialogHostKind::None);
+
+        DialogHostCandidateSignals jbOpen{};
+        jbOpen.className = L"SunAwtDialog";
+        jbOpen.processName = L"idea64.exe";
+        jbOpen.windowTitle = L"Open File or Project";
+        jbOpen.isVisible = true;
+        jbOpen.hasOwnerOrPopupStyle = true;
+        jbOpen.widthPx = 720;
+        jbOpen.heightPx = 540;
+        const auto dJb = classifyDialogHostCandidate(jbOpen);
+        EXPECT_EQ(dJb.hostKind, DialogHostKind::NonStandardOverlay);
+        EXPECT_EQ(dJb.nonStandardKind, NonStandardDialogKind::JetBrainsFileDialog);
+        EXPECT_EQ(dJb.inferredMode, DialogMode::OpenFile);
+
+        jbOpen.windowTitle = L"Settings";
+        EXPECT_EQ(classifyDialogHostCandidate(jbOpen).hostKind, DialogHostKind::None);
+    }
+
+    // 3. 纯 GPU 黑盒（Blender / Chrome）绝不误识别
+    {
+        DialogHostCandidateSignals blender{};
+        blender.className = L"GHOST_WindowClass";
+        blender.processName = L"blender.exe";
+        blender.windowTitle = L"Save As";
+        blender.isVisible = true;
+        blender.hasOwnerOrPopupStyle = true;
+        blender.widthPx = 1280;
+        blender.heightPx = 800;
+        EXPECT_EQ(classifyDialogHostCandidate(blender).hostKind, DialogHostKind::None);
+    }
+
+    // 4. DialogRibbonOverlay 目标窗口类名一致性校验契约
+    EXPECT_TRUE(validateOverlayTargetWindowClass(NonStandardDialogKind::None, L"#32770", L"#32770"));
+    EXPECT_FALSE(validateOverlayTargetWindowClass(NonStandardDialogKind::None, L"Qt5QWindowIcon", L"#32770"));
+    EXPECT_TRUE(validateOverlayTargetWindowClass(NonStandardDialogKind::QtFileDialog, L"Qt5QWindowIcon", L"Qt5QWindowIcon"));
+    EXPECT_FALSE(validateOverlayTargetWindowClass(NonStandardDialogKind::QtFileDialog, L"OpusApp", L"Qt5QWindowIcon"));
+    EXPECT_FALSE(validateOverlayTargetWindowClass(NonStandardDialogKind::QtFileDialog, L"", L"Qt5QWindowIcon"));
+
+    // 5. 零全局 SendInput 守卫延伸覆盖 DialogNonStandardUiaHelper.h
+    const std::filesystem::path helperPath =
+        std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+        "src" / "dialog" / "DialogNonStandardUiaHelper.h";
+    ASSERT_TRUE(std::filesystem::exists(helperPath)) << "DialogNonStandardUiaHelper.h not found";
+    std::ifstream ifs(helperPath);
+    ASSERT_TRUE(ifs.is_open());
+    std::string line;
+    int lineNo = 0;
+    while (std::getline(ifs, line)) {
+        ++lineNo;
+        const size_t commentPos = line.find("//");
+        const std::string codePart = (commentPos == std::string::npos) ? line : line.substr(0, commentPos);
+        EXPECT_EQ(codePart.find("SendInput("), std::string::npos)
+            << "Forbidden global SendInput() detected in DialogNonStandardUiaHelper.h:" << lineNo;
+    }
+}
+
+// -----------------------------------------------------------------------------
 // 56. 选区圆角手柄交互与实时调节测试套件
 // -----------------------------------------------------------------------------

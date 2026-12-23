@@ -24,12 +24,33 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace tools3000::search {
 
+inline constexpr int kMaxCustomShortcutScanDepth = 6;
+inline constexpr size_t kMaxLocalShortcuts = 2048;
+inline constexpr size_t kMaxCustomShortcutDirs = 32;
+
+/// 判定应用索引来源是否为本地快捷方式（桌面快捷方式或自定义快捷方式目录）
+inline constexpr bool isLocalShortcutAppSource(std::string_view src) noexcept {
+    return src == "desktop_shortcut" || src == "custom_shortcut";
+}
+
+/// 规范化自定义快捷方式目录列表（支持 JSON 数组或分号/换行分隔字符串；去空白、去引号、统一分隔符、去尾斜杠、忽略大小写去重、限 32 项）
+std::vector<std::string> normalizeCustomShortcutDirs(const nlohmann::json& raw);
+
+/// 从 `/search/customShortcutDirs` 读取并展开环境变量后的规范化自定义快捷方式目录列表
+std::vector<std::string> readCustomShortcutDirsFromConfig();
+
 struct AppQueryParseResult {
     bool isExplicitAppQuery = false;
+    std::string cleanQuery;
+};
+
+struct ShortcutQueryParseResult {
+    bool isExplicitShortcutQuery = false;
     std::string cleanQuery;
 };
 
@@ -66,6 +87,9 @@ public:
     /// 解析显式 `app:` 前缀查询（大小写不敏感）
     static AppQueryParseResult parseAppQuery(std::string_view rawQuery);
 
+    /// 解析显式快捷方式前缀查询（`lnk:` / `shortcut:` / `shortcuts:` / `快捷方式:`，大小写不敏感且兼容全角冒号）
+    static ShortcutQueryParseResult parseShortcutQuery(std::string_view rawQuery);
+
     /// 为 UTF-8 名称生成零外部依赖的轻量化拼音/英文词首字母索引（支持 GB2312 汉字、二级字与英文词首）
     static std::string buildInitialsAcronym(std::string_view utf8Name);
 
@@ -93,13 +117,30 @@ public:
     /// 获取当前配置的便携应用目录
     std::vector<std::string> getPortableAppDirs() const;
 
+    /// 更新用户自定义的快捷方式目录列表（配置变更时递增版本号、置脏并触发后台异步刷新，绝不唤醒 MFT 服务）
+    void setCustomShortcutDirs(const std::vector<std::string>& dirs);
+
+    /// 获取当前配置的自定义快捷方式目录列表
+    std::vector<std::string> getCustomShortcutDirs() const;
+
+    /// 获取当前已索引的自定义快捷方式条目数量（仅统计 appSource == "custom_shortcut"）
+    size_t customShortcutCount() const;
+
+    /// 离线递归扫描用户自定义快捷方式目录（支持多级子目录、跳过重解析点与系统垃圾目录、仅扫本地盘，便于单测直调）
+    static void scanCustomShortcutDirectories(
+        const std::vector<std::string>& dirs,
+        std::vector<InstalledAppEntry>& out,
+        std::unordered_map<std::string, size_t>& seenPaths,
+        size_t maxTotalShortcuts = kMaxLocalShortcuts,
+        int maxDepth = kMaxCustomShortcutScanDepth);
+
     /// 离线检索本地已安装/便携应用，返回标准 SearchResult JSON 数组
     nlohmann::json searchLocalApps(
         std::string_view query,
         size_t limit = 30,
         bool allowEmptyQuery = false);
 
-    /// 离线检索用户桌面与公共桌面快捷方式（.lnk / .url / .appref-ms / .desklink，兼容桌面路径重定向）
+    /// 离线检索本地快捷方式（用户/公共桌面 + 自定义多级快捷方式目录，支持 .lnk/.url/.appref-ms/.desklink）
     nlohmann::json searchLocalShortcuts(
         std::string_view query,
         size_t limit = 30,
@@ -119,11 +160,15 @@ private:
     ~InstalledAppIndex();
 
     void ensureFreshLocked(std::unique_lock<std::mutex>& lock);
-    void launchAsyncRefreshLocked(uint64_t expectedVersion, std::vector<std::string> portableDirs);
+    void launchAsyncRefreshLocked(
+        uint64_t expectedVersion,
+        std::vector<std::string> portableDirs,
+        std::vector<std::string> customShortcutDirs);
     void buildFreshEntries(
         const std::vector<std::string>& portableDirs,
+        const std::vector<std::string>& customShortcutDirs,
         std::vector<InstalledAppEntry>& outApps,
-        std::vector<InstalledAppEntry>& outDesktopShortcuts);
+        std::vector<InstalledAppEntry>& outLocalShortcuts);
     void scanKnownStartMenuFolders(
         std::vector<InstalledAppEntry>& out,
         std::unordered_map<std::string, size_t>& seenPaths,
@@ -154,6 +199,8 @@ private:
     std::vector<InstalledAppEntry> m_entries;
     std::vector<InstalledAppEntry> m_desktopShortcuts;
     std::vector<std::string> m_portableDirs;
+    std::vector<std::string> m_customShortcutDirs;
+    size_t m_customShortcutCount = 0;
     uint64_t m_lastRefreshTickMs = 0;
     uint64_t m_configVersion = 0;
     bool m_dirty = true;
