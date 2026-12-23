@@ -7,14 +7,14 @@
       "version": "1.7.18",
       "tag": "v1.7.18",
       "kind": "patch",
-      "publishedAt": "2026-12-23T18:03:47+08:00",
+      "publishedAt": "2026-12-23T21:20:24+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.18**（以已正式发布的 **v1.7.17** 为对比基线）。本次版本全面强化底层稳健性与极客定制能力，上线 **外部短命 Shell/COM 隔离**、**贴图与演播室崩溃自动恢复**、**零泄漏真绿色便携模式**、**鼠标按键映射 + `F13–F24` 扩展键 + 应用专属超级面板**、**文本扩展器动态通配/正则与脚本执行**、**OCR 文本区一键译文切换**、**可拖拽居中动作流编辑弹窗**、**全场景框选一步直达与 `Alt + 左键框选` 录制**，并重塑了 **Studio Display 触发角可视化舞台**：",
         "counts": {
           "feature": 2,
-          "improvement": 4,
+          "improvement": 5,
           "fix": 1,
-          "total": 7
+          "total": 8
         },
         "sections": [
           {
@@ -35,7 +35,7 @@
             "items": [
               "**桌面贴图 600ms 崩溃热保护**：即使关闭了「开机恢复上次贴图」，只要屏幕上存在打开的贴图，后台也会以 `600ms` 轻量防抖持续维护独立崩溃恢复检查点；正常退出时自动清空不留残影，遇到意外闪退或断电后，下次启动自动将所有贴图（含位置、备注与标注）原样恢复。",
               "**录屏演播室 500ms 无损工程自动存档**：在演播室中进行拆分、变速、自动运镜、标注、字幕、水印、背景与导出参数调整时，每 `500ms` 自动原子保存轻量工程描述文件（仅关联原片路径，不复制大视频）；主动点「导出 / 保留原片 / 不保存退出」会自动清理存档，意外崩溃后下次启动自动拉回未完成的剪辑现场。",
-              "**更新启动与跨账户 UAC 四层纵深加固（`#466` 感谢 `@hbzyb`）**：`Tools3000_GpuiHost.exe` 托管管道断连时严格快速退出不再弹出未连主程序的假设置窗，误直接双击时自动转发启动 `Tools3000.exe`；`NativeUiHostClient` 增加同用户 SID 校验并在 Medium-IL 宿主握手异常时自动降级标准权限重试；安装完成启动前同步校验 `Tools3000.exe` 与 `Tools3000Core.dll` 完整性并给出清晰本土化提示。"
+              "**更新启动、跨账户 UAC 与杀软拦截全量校验加固（`#466` 感谢 `@hbzyb`）**：`Tools3000_GpuiHost.exe` 托管管道断连时严格快速退出不再弹出未连主程序的假设置窗，误直接双击时自动转发启动 `Tools3000.exe`；`NativeUiHostClient` 增加同用户 SID 校验并在 Medium-IL 宿主握手异常时自动降级标准权限重试；安装器升级为**编译期 SSOT 全量必选文件完整性校验**（自动覆盖全部核心可执行文件、`libwebp.dll` / `opencv_*.dll` / `av*.dll` / `Tools3000Core.dll` / `Tools3000_ClipboardUi.dll` 等全部运行库与 `Plugin_*.dll`），遇到 `ERROR_ACCESS_DENIED` 主动尝试原地改名腾位，若任一必选文件被 360/Defender 等安全软件拦截或静默隔离，在手动安装与应用内自动更新场景下均阻断半残启动并单次弹窗精准点名缺失文件。"
             ]
           },
           {
@@ -93,6 +93,16 @@
               "**备份文件名与历史记录本地时区对齐（`#461` 感谢 `@EyoungShieh1992`）**：修复手动/自动备份压缩包文件名、备份历史、同步日志与反馈历史按 UTC 显示导致东八区相差 8 小时的问题，全链路统一按系统本地时区呈现。",
               "**Studio Display 触发角舞台重塑与显示器零漏角修复**：修复全站显示器预览外壳的顶角圆角外溢问题（严格对齐 `7.5px` 数学同心内圆角，同步惠及触发角与窗口管理分屏预览）；彻底移除旧版游离 L 折线与悬浮细条，升级为「贴角同心扇面口袋 + 贴边磁吸感应岛」一体化交互，未绑定热区静谧降噪，深浅双主题更通透高级。"
             ]
+          },
+          {
+            "title": "搜索服务防抢占冷修剪、全文快慢双车道、键钩防误报与宿主线程句柄瘦身",
+            "category": "improvement",
+            "items": [
+              "**搜索服务合作式冷修剪与 Live Watch 单飞合并刷新**：彻底根治后台闲置内存修剪 Watchdog 与活跃搜索之间的 TOCTOU 竞态（不再在用户搜索途中撞锁卡顿 4 秒或半路抽干热页），自动冷修剪在每个重阶段边界均向新到来的用户查询合作式让权；同步修复 GPUI 搜索窗 Live Watch 静默刷新在途叠发问题，根除高变动磁盘下的 30 秒查询车队超时。",
+              "**文档正文全文检索三层快慢车道与毒丸慢文件熔断**：未显式限定重格式时，正文检索优先扫纯文本/代码/轻文档实现冷启动秒出首屏，对重型 PDF/旧版 Office COM IFilter 施加舱壁并发上限防止单份毒丸文件卡死整个并发分片，单文件慢于 `1000ms` 自动记入本会话 `mtime` 感知有界负缓存并输出脱敏诊断日志；后台日常增量 USN 刷新不再误杀客户端正在翻页的渐进候选计划。",
+              "**远控切出零误报键钩自愈、延迟归因拆分与剪贴板撞锁自愈**：离开远控窗口（`RemoteMaster`）改为结构健康与轻量消息泵探针核验，彻底消除每次切出远控超 3 秒即误判死钩并反复重装的日志刷屏；键钩延迟监控彻底拆分为「本程序自身耗时」与「下游三方软件钩子链耗时」；`SpotlightOverlay` 补齐键盘钩子无锁快路径；剪贴板读写全链路加固瞬态锁竞争重试（写 20 次 / 读 16 次），防止动作流与多工具并发操作剪贴板时静默丢写。",
+              "**宿主线程与内核句柄瘦身（零僵尸线程句柄）**：统一收敛主进程 OpenCV `CONCRT140` 并行线程上限（桌面常驻主进程限 `2~4` 线程，独立短命 `--worker=ocr` 进程保持高吞吐独立策略），消除多核机器上常驻 20+ 条线程与数百匿名 `Event` 句柄的膨胀；全仓 26 处一次性后台线程槽位统一收口至自动回收原语 `ReapableThreadSlot`，任务完成立即关闭 OS 线程句柄，实现长驻零僵尸线程句柄。"
+            ]
           }
         ]
       },
@@ -100,9 +110,9 @@
         "summary": "Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release strengthens desktop reliability with **Out-of-Process Shell/COM Isolation**, **Desktop Pin & Recording Studio Crash Recovery**, and **True Zero-Leak Portable Mode**, while introducing **Mouse Button Remapping, `F13–F24` Extended Keys & Per-App Context Super Panel**, **Text Expander Dynamic Wildcard/Regex & Script Triggers**, **OCR Text-Pane In-Place Translation**, **Draggable Floating Workflow Editor**, **Unified One-Shot Region Actions & `Alt + Left-Drag` Triggers**, and a redesigned **Studio Display Trigger Corners** canvas:",
         "counts": {
           "feature": 1,
-          "improvement": 3,
+          "improvement": 4,
           "fix": 3,
-          "total": 7
+          "total": 8
         },
         "sections": [
           {
@@ -123,7 +133,7 @@
             "items": [
               "**Desktop Pin Hot-Checkpoint Recovery**: Even when *Restore pinned images on startup* is turned off, Tools3000 continuously maintains a lightweight `600ms`-debounced hot recovery checkpoint while pins are open. A clean exit wipes it automatically; after an unexpected crash or power loss, your open pins (including notes, markups, and positions) are restored automatically on next launch.",
               "**Recording Studio Lossless Project Auto-Save**: Recording Studio automatically saves a lightweight project snapshot (`500ms` debounce, referencing your raw recording with zero video duplication) on every trim, speed change, zoom segment, annotation, subtitle, watermark, backdrop, or export tweak. Closing via Export, Keep Raw, or Discard cleans up the checkpoint; after an unexpected shutdown, your unfinished edits reopen automatically on next startup.",
-              "**4-Layer Startup & Medium-IL Host Resilience (`#466` — thanks `@hbzyb`)**: Hardened post-upgrade launch and cross-account UAC compatibility—`Tools3000_GpuiHost.exe` now fails closed on hosted IPC errors (never opening a fake disconnected Settings window) and transparently forwards accidental direct double-clicks to `Tools3000.exe`; `NativeUiHostClient` enforces same-user SID verification for Medium-IL tokens and automatically falls back to standard launch if a Medium-IL handshake ever fails; the installer verifies both `Tools3000.exe` and `Tools3000Core.dll` before post-install launch."
+              "**4-Layer Startup, Medium-IL Host & Full-Payload Installer Resilience (`#466` — thanks `@hbzyb`)**: Hardened post-upgrade launch and antivirus-interception diagnostics—`Tools3000_GpuiHost.exe` now fails closed on hosted IPC errors (never opening a fake disconnected Settings window) and transparently forwards accidental direct double-clicks to `Tools3000.exe`; `NativeUiHostClient` enforces same-user SID verification for Medium-IL tokens and automatically falls back to standard launch if a Medium-IL handshake ever fails; the installer now validates **all packaged executables, runtime DLLs (including `libwebp.dll`, `opencv_*.dll`, `av*.dll`, `Tools3000Core.dll`, `Tools3000_ClipboardUi.dll`), and plugins** via a compile-time SSOT manifest before launch, attempts rename-aside evacuation on `ERROR_ACCESS_DENIED`, aborts broken launches, and displays a clear 16-language alert naming the exact quarantined/blocked file(s) during both manual installs and in-app `/SILENT /AUTOUPDATE` upgrades."
             ]
           },
           {
@@ -180,6 +190,16 @@
               "**Floating Draggable Workflow Editor & Gesture Rule Editor Redesign (`#462` — thanks `@EyoungShieh1992`)**: Both the centered draggable Workflow Editor modal (preserving underlying list scroll position) and the Gesture Rule Editor modal have been redesigned into a calm, single-focus causal flow—collapsing templates, step/built-in pickers, and secondary options by default, eliminating dual-scrollbar conflicts and truncated `...` labels while keeping 100% of capabilities one click away.",
               "**Local-Timezone Timestamps (`#461` — thanks `@EyoungShieh1992`)**: Backup archive filenames, restore history, cloud sync logs, and feedback history now display in your machine's local timezone instead of UTC (fixing the 8-hour offset for UTC+8 users).",
               "**Studio Display Trigger Corners Redesign**: Fixed the top-corner screen bleed in the shared monitor mockup (exact concentric `7.5px` screen radius across Trigger Corners and Window Manager) and replaced detached L-brackets and floating edge sticks with flush concentric corner pockets, flush magnetic edge docks, quiet unbound states, and a refined dual-theme desktop canvas."
+            ]
+          },
+          {
+            "title": "Search Service Anti-Preemption, Dual-Lane Content Search, Input Hook Hygiene & Host Resource Slimming",
+            "category": "improvement",
+            "items": [
+              "**Cooperative Non-Preemptive Idle Memory Trimming & Single-Flight Live Watch**: Fixed a TOCTOU race where background search-service idle trimming could collide with an active `openViewport` search (causing multi-second stalls and evicting warm working-set pages mid-query). Automatic trimming now cooperatively yields at every heavy checkpoint whenever a user query arrives, and GPUI Live Watch coalesces overlapping background refreshes into a single flight to eliminate 30-second query pile-ups.",
+              "**Fast/Slow Dual-Lane Content Search & Poison-File Circuit Breaker**: Unfiltered `content:` searches now prioritize fast plain-text/code/lightweight files ahead of heavy COM IFilter/PDF formats, cap heavy-format worker concurrency via a bulkhead so slow legacy `.doc`/PDF files never stall an entire progressive slice, record slow files (`>= 1000ms`) into a bounded mtime-aware session negative cache, and keep active progressive scan plans intact across routine background USN flushes.",
+              "**Zero-False-Positive Hook Health, Latency Attribution & Clipboard Contention Retry**: Leaving a remote desktop window (`RemoteMaster`) now verifies structural hook/thread health instead of falsely reinstalling `WH_KEYBOARD_LL` after 3 seconds of idle; hook latency diagnostics now separate Tools3000's own callback time from downstream third-party hook chains; `SpotlightOverlay` adds a lock-free keyboard fast path; clipboard read/write helpers retry transient OS clipboard lock contention (`20×10ms` / `16×10ms`) to prevent silent paste drops in workflows.",
+              "**Lower Background Threads & Zero Zombie Thread Handles**: Capped main-host OpenCV ConcRT parallel threads (`2–4` threads on desktop hosts while preserving full throughput for short-lived `--worker=ocr` processes) to eliminate 20+ resident `CONCRT140` threads and hundreds of anonymous `Event` handles, and migrated 26 one-shot background thread slots across Core, Capture, Search, OCR, and UI to an auto-reaping thread primitive (`ReapableThreadSlot`) that closes finished OS thread handles immediately."
             ]
           }
         ]
