@@ -1,16 +1,21 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// PinFoldPreview.cpp — 贴图双击折叠缩略方砖（截图一角缓存生成、状态切换与 D2D 渲染）
+// PinFoldPreview.cpp — 贴图折叠智能缩略图（显著性取景、轻量缓存、悬停轻预览与 D2D 渲染）
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PinWindowInternal.h"
 #include "capture/PinFoldThumbnailPolicy.h"
+#include "capture/PinFoldSaliency.h"
+#include "capture/PinFoldPeekWindow.h"
+#include "capture/PinContextMenu.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinNotePopup.h"
 #include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinSessionStore.h"
 #include "capture/FloatingGlassBar.h"
 #include "capture/CaptureVectorIcons.h"
+#include "core/config/ConfigManager.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
 
@@ -23,30 +28,121 @@ using Microsoft::WRL::ComPtr;
 
 namespace tools3000::capture {
 
+namespace {
+
+bool convertMatToPremultipliedBgra(const cv::Mat& resized, cv::Mat& outBgra, bool& hasTransparentPixels) {
+    if (resized.empty() || resized.cols <= 0 || resized.rows <= 0) {
+        return false;
+    }
+    cv::Mat bgra;
+    if (resized.channels() == 3) {
+        cv::cvtColor(resized, bgra, cv::COLOR_BGR2BGRA);
+    } else if (resized.channels() == 1) {
+        cv::cvtColor(resized, bgra, cv::COLOR_GRAY2BGRA);
+    } else if (resized.channels() == 4) {
+        bgra = resized.clone();
+        for (int r = 0; r < bgra.rows; ++r) {
+            auto* p = reinterpret_cast<cv::Vec4b*>(bgra.data + static_cast<size_t>(r) * bgra.step[0]);
+            for (int c = 0; c < bgra.cols; ++c) {
+                const uchar a = p[c][3];
+                if (a < 250) {
+                    hasTransparentPixels = true;
+                }
+                if (a == 0) {
+                    p[c][0] = 0; p[c][1] = 0; p[c][2] = 0;
+                } else if (a < 255) {
+                    p[c][0] = static_cast<uchar>((p[c][0] * a) / 255);
+                    p[c][1] = static_cast<uchar>((p[c][1] * a) / 255);
+                    p[c][2] = static_cast<uchar>((p[c][2] * a) / 255);
+                }
+            }
+        }
+    } else {
+        return false;
+    }
+    if (!bgra.isContinuous()) {
+        bgra = bgra.clone();
+    }
+    outBgra = std::move(bgra);
+    return !outBgra.empty();
+}
+
+}  // namespace
+
+PinFoldThumbnailMode PinWindow::configuredFoldThumbnailMode() noexcept {
+    return PinFoldThumbnailPolicy::parseMode(
+        tools3000::core::ConfigManager::instance().get<std::string>(
+            "/capture/pinFoldThumbnailMode", "smart"));
+}
+
+bool PinWindow::isFoldHoverPeekEnabled() noexcept {
+    return tools3000::core::ConfigManager::instance().get<bool>(
+        "/capture/pinFoldHoverPeek", true);
+}
+
 SIZE PinWindow::computeFoldCapsuleSize(float dpiScale) {
-    return PinFoldThumbnailPolicy::computeThumbWindowSize(dpiScale);
+    const PinFoldThumbnailMode mode = configuredFoldThumbnailMode();
+    return PinFoldThumbnailPolicy::computeThumbWindowSize(
+        dpiScale, m_origWidth, m_origHeight, mode);
 }
 
 void PinWindow::clearFoldPreviewCache() noexcept {
+    cancelFoldHoverPeek();
     m_foldPreviewBitmap.Reset();
     m_foldPreviewBgra.release();
+    m_foldPeekBgra.release();
     m_foldPreviewHasAlpha = false;
     m_foldPreviewCenteredFit = false;
+    m_foldPreviewContainFit = false;
+}
+
+void PinWindow::cancelFoldHoverPeek() noexcept {
+    if (m_foldPeekTimerArmed && m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kTimerIdFoldHoverPeek);
+    }
+    m_foldPeekTimerArmed = false;
+    if (m_hwnd) {
+        PinFoldPeekWindow::instance().hideIfOwnedBy(m_hwnd);
+    }
+}
+
+void PinWindow::prepareFoldPeekCacheFromSource(const cv::Mat& src, bool& hasTransparentPixels) {
+    m_foldPeekBgra.release();
+    if (src.empty() || src.cols <= 0 || src.rows <= 0) {
+        return;
+    }
+    cv::Mat resized;
+    const int maxDim = (std::max)(src.cols, src.rows);
+    if (maxDim > PinFoldThumbnailPolicy::kHoverPeekCacheMaxPx) {
+        const double ratio = static_cast<double>(PinFoldThumbnailPolicy::kHoverPeekCacheMaxPx) / static_cast<double>(maxDim);
+        const int dstW = (std::max)(1, static_cast<int>(std::lround(src.cols * ratio)));
+        const int dstH = (std::max)(1, static_cast<int>(std::lround(src.rows * ratio)));
+        cv::resize(src, resized, cv::Size(dstW, dstH), 0.0, 0.0, cv::INTER_AREA);
+    } else {
+        resized = src.clone();
+    }
+    (void)convertMatToPremultipliedBgra(resized, m_foldPeekBgra, hasTransparentPixels);
 }
 
 bool PinWindow::prepareFoldPreviewCache(const POINT* triggerClientPt) {
     m_foldPreviewBitmap.Reset();
     m_foldPreviewBgra.release();
+    m_foldPeekBgra.release();
     m_foldPreviewHasAlpha = false;
     m_foldPreviewCenteredFit = false;
+    m_foldPreviewContainFit = false;
 
     const cv::Mat& src = activeDisplayImage();
     if (src.empty() || src.cols <= 0 || src.rows <= 0) {
         return false;
     }
 
+    const PinFoldThumbnailMode mode = configuredFoldThumbnailMode();
+    m_foldCachedMode = mode;
+
     const float dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
-    const SIZE thumbSz = computeFoldCapsuleSize(dpiScale);
+    const SIZE thumbSz = PinFoldThumbnailPolicy::computeThumbWindowSize(
+        dpiScale, src.cols, src.rows, mode);
     const int thumbPx = (std::max)(static_cast<int>(thumbSz.cx), static_cast<int>(thumbSz.cy));
 
     bool hasTransparentPixels = false;
@@ -81,14 +177,16 @@ bool PinWindow::prepareFoldPreviewCache(const POINT* triggerClientPt) {
         }
     }
 
-    const PinFoldCropPlan plan = PinFoldThumbnailPolicy::computeSourceCropPlan(
-        src.cols,
-        src.rows,
-        m_scale,
-        thumbPx,
-        triggerClientPt,
-        !m_pinnedSourceText.empty(),
-        (hasTransparentPixels && nonTransBounds.valid()) ? &nonTransBounds : nullptr);
+    PinFoldSaliencyOptions salOpts{};
+    salOpts.mode = mode;
+    salOpts.displayScale = m_scale;
+    salOpts.thumbPx = thumbPx;
+    salOpts.triggerClientPt = triggerClientPt;
+    salOpts.isTextCard = !m_pinnedSourceText.empty();
+    salOpts.nonTransparentBounds = (hasTransparentPixels && nonTransBounds.valid()) ? &nonTransBounds : nullptr;
+
+    const PinFoldSaliencyResult salRes = computeSmartFoldCropPlan(src, salOpts);
+    const PinFoldCropPlan& plan = salRes.plan;
     if (!plan.srcRect.valid()) {
         return false;
     }
@@ -111,40 +209,100 @@ bool PinWindow::prepareFoldPreviewCache(const POINT* triggerClientPt) {
         resized = cropped.clone();
     }
 
-    cv::Mat bgra;
-    if (resized.channels() == 3) {
-        cv::cvtColor(resized, bgra, cv::COLOR_BGR2BGRA);
-    } else if (resized.channels() == 1) {
-        cv::cvtColor(resized, bgra, cv::COLOR_GRAY2BGRA);
-    } else if (resized.channels() == 4) {
-        bgra = resized.clone();
-        for (int r = 0; r < bgra.rows; ++r) {
-            auto* p = reinterpret_cast<cv::Vec4b*>(bgra.data + static_cast<size_t>(r) * bgra.step[0]);
-            for (int c = 0; c < bgra.cols; ++c) {
-                const uchar a = p[c][3];
-                if (a < 250) {
-                    hasTransparentPixels = true;
-                }
-                if (a == 0) {
-                    p[c][0] = 0; p[c][1] = 0; p[c][2] = 0;
-                } else if (a < 255) {
-                    p[c][0] = static_cast<uchar>((p[c][0] * a) / 255);
-                    p[c][1] = static_cast<uchar>((p[c][1] * a) / 255);
-                    p[c][2] = static_cast<uchar>((p[c][2] * a) / 255);
-                }
-            }
-        }
-    } else {
+    if (!convertMatToPremultipliedBgra(resized, m_foldPreviewBgra, hasTransparentPixels)) {
         return false;
     }
 
-    if (!bgra.isContinuous()) {
-        bgra = bgra.clone();
+    if (isFoldHoverPeekEnabled()) {
+        prepareFoldPeekCacheFromSource(src, hasTransparentPixels);
     }
-    m_foldPreviewBgra = std::move(bgra);
+
     m_foldPreviewHasAlpha = hasTransparentPixels || m_usePerPixelAlpha;
     m_foldPreviewCenteredFit = plan.centeredFit;
+    m_foldPreviewContainFit = plan.containFit;
     return !m_foldPreviewBgra.empty();
+}
+
+bool PinWindow::rebuildFoldPreviewForCurrentMode() {
+    if (!m_folded) return false;
+    cancelFoldHoverPeek();
+    const bool wasCold = isCpuImageColdCompressed();
+    const bool ok = prepareFoldPreviewCache(nullptr);
+    if (wasCold) {
+        (void)compressCpuImagesToCold();
+    }
+    return ok;
+}
+
+void PinWindow::onFoldedMouseMove() {
+    if (!m_folded || !m_hwnd || !IsWindow(m_hwnd) || m_isDragging || m_clickThrough) {
+        return;
+    }
+    if (!isFoldHoverPeekEnabled()) {
+        cancelFoldHoverPeek();
+        return;
+    }
+    if (PinContextMenu::instance().isOpen() || PinNotePopup::instance().isOpen()) {
+        cancelFoldHoverPeek();
+        return;
+    }
+    if (PinFoldPeekWindow::instance().isVisibleFor(m_hwnd)) {
+        return;
+    }
+    if (!m_foldPeekTimerArmed) {
+        m_foldPeekTimerArmed = true;
+        SetTimer(m_hwnd, kTimerIdFoldHoverPeek, PinFoldThumbnailPolicy::kHoverPeekDelayMs, nullptr);
+    }
+}
+
+void PinWindow::onFoldHoverPeekTimer() {
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kTimerIdFoldHoverPeek);
+    }
+    m_foldPeekTimerArmed = false;
+
+    if (!m_folded || !m_hwnd || !IsWindow(m_hwnd) || !IsWindowVisible(m_hwnd) ||
+        m_isDragging || m_clickThrough || !isFoldHoverPeekEnabled()) {
+        return;
+    }
+    if (PinContextMenu::instance().isOpen() || PinNotePopup::instance().isOpen()) {
+        return;
+    }
+
+    POINT cursorPt{};
+    RECT thumbRc{};
+    if (!GetCursorPos(&cursorPt) || !GetWindowRect(m_hwnd, &thumbRc) || !PtInRect(&thumbRc, cursorPt)) {
+        return;
+    }
+
+    // 若用户折叠后才在设置中打开「悬停缩略图轻预览」，惰性解一次轻量 <= 320px 缓冲并立即冷回压
+    if (m_foldPeekBgra.empty()) {
+        const bool wasCold = isCpuImageColdCompressed();
+        const cv::Mat& src = activeDisplayImage();
+        bool hasAlpha = m_foldPreviewHasAlpha;
+        prepareFoldPeekCacheFromSource(src, hasAlpha);
+        m_foldPreviewHasAlpha = hasAlpha || m_usePerPixelAlpha;
+        if (wasCold) {
+            (void)compressCpuImagesToCold();
+        }
+    }
+    if (m_foldPeekBgra.empty()) {
+        return;
+    }
+
+    const float dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
+    const auto pal = FloatingGlassBar::resolveThemePalette();
+
+    PinFoldPeekRequest req{};
+    req.ownerHwnd = m_hwnd;
+    req.thumbScreenRect = thumbRc;
+    req.fullPreviewBgra = m_foldPeekBgra;
+    req.origImageWidth = (m_origWidth > 0) ? m_origWidth : m_foldPeekBgra.cols;
+    req.origImageHeight = (m_origHeight > 0) ? m_origHeight : m_foldPeekBgra.rows;
+    req.hasAlpha = m_foldPreviewHasAlpha;
+    req.isDarkTheme = pal.isDark;
+    req.dpiScale = dpiScale;
+    PinFoldPeekWindow::instance().showForPin(req);
 }
 
 bool PinWindow::ensureFoldPreviewBitmap() {
@@ -168,6 +326,7 @@ bool PinWindow::ensureFoldPreviewBitmap() {
 
 void PinWindow::toggleFold(const POINT* triggerClientPt) {
     if (!m_hwnd) return;
+    cancelFoldHoverPeek();
     endResizeDrag();
     stopZoomAnimation(false);
     const float dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
@@ -236,24 +395,38 @@ void PinWindow::renderFoldedThumbnail(D2D1_SIZE_F size, bool isDark, const D2D1_
     m_dpiScale = dpiScale;
     const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
     const bool hasThumbBmp = ensureFoldPreviewBitmap();
+    const bool hasGroup = (m_groupId >= PinGroupConstants::kMinGroupId);
 
-    ComPtr<ID2D1SolidColorBrush> bgBrush, textBrush, accentBrush, innerHighlightBrush;
+    ComPtr<ID2D1SolidColorBrush> bgBrush, textBrush, borderBrush, innerHighlightBrush;
     const D2D1_COLOR_F opaqueBg = isDark
-        ? D2D1::ColorF(0.12f, 0.14f, 0.18f, 0.96f)
-        : D2D1::ColorF(0.95f, 0.96f, 0.98f, 0.97f);
+        ? D2D1::ColorF(0.11f, 0.13f, 0.17f, 0.96f)
+        : D2D1::ColorF(0.95f, 0.96f, 0.98f, 0.98f);
     m_renderTarget->CreateSolidColorBrush(opaqueBg, bgBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(textPrimary, textBrush.GetAddressOf());
-    const D2D1_COLOR_F foldAccent = m_clickThrough
-        ? D2D1::ColorF(0.06f, 0.72f, 0.88f, 0.96f)
-        : ((m_groupId >= PinGroupConstants::kMinGroupId)
-               ? PinGroupPalette::accentColor(m_groupId, m_isHovering ? 1.0f : 0.94f)
-               : D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, m_isHovering ? 1.0f : 0.90f));
-    m_renderTarget->CreateSolidColorBrush(foldAccent, accentBrush.GetAddressOf());
+
+    // 静置态保持 100% 干净轻量 1px 微晶边框（有分组或点击穿透时保留柔和色相标识），悬停态再轻亮强调边
+    D2D1_COLOR_F foldBorderColor{};
+    float foldStroke = 1.0f * dpiScale;
+    if (m_clickThrough) {
+        foldBorderColor = D2D1::ColorF(0.06f, 0.72f, 0.88f, m_isHovering ? 0.98f : 0.90f);
+        foldStroke = (m_isHovering ? 1.8f : 1.4f) * dpiScale;
+    } else if (hasGroup) {
+        foldBorderColor = PinGroupPalette::accentColor(m_groupId, m_isHovering ? 1.0f : 0.86f);
+        foldStroke = (m_isHovering ? 1.9f : 1.35f) * dpiScale;
+    } else if (m_isHovering) {
+        foldBorderColor = D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.96f);
+        foldStroke = 1.8f * dpiScale;
+    } else {
+        foldBorderColor = isDark
+            ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f)
+            : D2D1::ColorF(0.08f, 0.11f, 0.16f, 0.16f);
+        foldStroke = 1.0f * dpiScale;
+    }
+    m_renderTarget->CreateSolidColorBrush(foldBorderColor, borderBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(
-        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.65f),
+        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.62f),
         innerHighlightBrush.GetAddressOf());
 
-    const float foldStroke = (m_isHovering ? 2.1f : 1.5f) * dpiScale;
     const float foldInset = foldStroke * 0.5f;
     const float cornerR = static_cast<float>(PinFoldThumbnailPolicy::computeThumbCornerRadiusPx(dpiScale));
     const float capsuleR = (std::max)(2.0f, cornerR - foldInset);
@@ -309,12 +482,24 @@ void PinWindow::renderFoldedThumbnail(D2D1_SIZE_F size, bool isDark, const D2D1_
         const float innerH = (std::max)(1.0f, cardRect.bottom - cardRect.top);
         D2D1_RECT_F dstRect = cardRect;
         if (m_foldPreviewCenteredFit && bmpSz.width > 0.0f && bmpSz.height > 0.0f) {
-            const float drawW = (std::min)(innerW - 6.0f * dpiScale, bmpSz.width);
-            const float drawH = (std::min)(innerH - 6.0f * dpiScale, bmpSz.height);
+            const float availW = (std::max)(8.0f, innerW - 6.0f * dpiScale);
+            const float availH = (std::max)(8.0f, innerH - 6.0f * dpiScale);
+            const float scaleFit = (std::min)({1.0f, availW / bmpSz.width, availH / bmpSz.height});
+            const float drawW = bmpSz.width * scaleFit;
+            const float drawH = bmpSz.height * scaleFit;
+            const float dx = cardRect.left + (innerW - drawW) * 0.5f;
+            const float dy = cardRect.top + (innerH - drawH) * 0.5f;
+            dstRect = D2D1::RectF(dx, dy, dx + drawW, dy + drawH);
+        } else if (m_foldPreviewContainFit && bmpSz.width > 0.0f && bmpSz.height > 0.0f) {
+            // Smart / Full 模式保持零额外裁边：按等比 contain 清晰铺入自适应比例卡片
+            const float scaleFit = (std::min)(innerW / bmpSz.width, innerH / bmpSz.height);
+            const float drawW = bmpSz.width * scaleFit;
+            const float drawH = bmpSz.height * scaleFit;
             const float dx = cardRect.left + (innerW - drawW) * 0.5f;
             const float dy = cardRect.top + (innerH - drawH) * 0.5f;
             dstRect = D2D1::RectF(dx, dy, dx + drawW, dy + drawH);
         } else if (bmpSz.width > 0.0f && bmpSz.height > 0.0f) {
+            // Corner 模式沿用 #368 满铺方砖效果
             const float scaleCover = (std::max)(innerW / bmpSz.width, innerH / bmpSz.height);
             const float drawW = bmpSz.width * scaleCover;
             const float drawH = bmpSz.height * scaleCover;
@@ -352,8 +537,10 @@ void PinWindow::renderFoldedThumbnail(D2D1_SIZE_F size, bool isDark, const D2D1_
             CaptureIconId::ActionFold, fallbackIcon, textBrush.Get(), dpiScale);
     }
 
-    {
-        const float badgeSide = 17.0f * dpiScale;
+    // Issue #471：静置态彻底移除右下角常驻深色展开角标（0 遮挡）；仅在鼠标悬停时轻柔浮现展开提示角标
+    if (m_isHovering) {
+        const float hoverStrength = std::clamp(m_hoverAlpha > 0.01f ? m_hoverAlpha : 0.85f, 0.25f, 1.0f);
+        const float badgeSide = 16.0f * dpiScale;
         const float badgeMargin = 3.5f * dpiScale;
         const D2D1_RECT_F badgeRc = D2D1::RectF(
             (std::max)(cardRect.left + 2.0f, cardRect.right - badgeMargin - badgeSide),
@@ -363,10 +550,10 @@ void PinWindow::renderFoldedThumbnail(D2D1_SIZE_F size, bool isDark, const D2D1_
         const D2D1_ROUNDED_RECT badgeRr = D2D1::RoundedRect(badgeRc, 4.5f * dpiScale, 4.5f * dpiScale);
         ComPtr<ID2D1SolidColorBrush> badgeBg, badgeIcon;
         m_renderTarget->CreateSolidColorBrush(
-            D2D1::ColorF(0.08f, 0.10f, 0.14f, m_isHovering ? 0.86f : 0.72f),
+            D2D1::ColorF(0.08f, 0.10f, 0.14f, 0.78f * hoverStrength),
             badgeBg.GetAddressOf());
         m_renderTarget->CreateSolidColorBrush(
-            D2D1::ColorF(1.0f, 1.0f, 1.0f, m_isHovering ? 0.98f : 0.90f),
+            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f * hoverStrength),
             badgeIcon.GetAddressOf());
         if (badgeBg) m_renderTarget->FillRoundedRectangle(&badgeRr, badgeBg.Get());
         if (badgeIcon) {
@@ -395,8 +582,8 @@ void PinWindow::renderFoldedThumbnail(D2D1_SIZE_F size, bool isDark, const D2D1_
             (std::max)(1.0f, capsuleR - 1.0f * dpiScale));
         m_renderTarget->DrawRoundedRectangle(&innerRr, innerHighlightBrush.Get(), 0.75f * dpiScale);
     }
-    if (accentBrush) {
-        m_renderTarget->DrawRoundedRectangle(&capsule, accentBrush.Get(), foldStroke);
+    if (borderBrush) {
+        m_renderTarget->DrawRoundedRectangle(&capsule, borderBrush.Get(), foldStroke);
     }
 }
 

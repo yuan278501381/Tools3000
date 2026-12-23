@@ -233,6 +233,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/PinContextMenuModel.cpp
     src/capture/PinContextMenu.cpp
     src/capture/PinFloatingBarWindow.cpp
+    src/capture/PinFoldPeekWindow.cpp
     src/capture/PinNotePopup.cpp
     src/capture/PinNoteCaptionWindow.cpp
     src/capture/PinBorderChromeWindow.cpp

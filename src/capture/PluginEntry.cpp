@@ -35,6 +35,7 @@
 #include "capture/PinContextMenu.h"
 #include "capture/PinNotePopup.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinFoldPeekWindow.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinGroupBarOverlay.h"
@@ -1858,9 +1859,9 @@ public:
                 {"shortcutTranslate", actionShortcuts.translate.canonical},
                 {"shortcutQrCode", actionShortcuts.qrCode.canonical},
                 {"shortcutScrollCapture", actionShortcuts.scrollCapture.canonical},
-                {"pinDoubleClickAction", PinWindow::doubleClickActionToString(
-                    PinWindow::parseDoubleClickAction(
-                        config.get<std::string>("/capture/pinDoubleClickAction", "edit")))},
+                {"pinDoubleClickAction", PinWindow::doubleClickActionToString(PinWindow::parseDoubleClickAction(config.get<std::string>("/capture/pinDoubleClickAction", "edit")))},
+                {"pinFoldThumbnailMode", PinWindow::foldThumbnailModeToString(PinWindow::parseFoldThumbnailMode(config.get<std::string>("/capture/pinFoldThumbnailMode", "smart")))},
+                {"pinFoldHoverPeek", config.get<bool>("/capture/pinFoldHoverPeek", true)},
                 {"pinMiddleClickAction", PinWindow::middleClickActionToString(
                     config.get<bool>("/capture/pinMiddleClickClose", false)
                         ? PinWindow::MiddleClickAction::Close
@@ -2044,6 +2045,7 @@ public:
                 "shortcutPin", "shortcutOcr", "shortcutTranslate", "shortcutQrCode", "shortcutScrollCapture"
             };
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
+            static const std::unordered_set<std::string> pinFoldThumbnailModes = {"smart", "full", "corner"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
             static const std::unordered_set<std::string> pinToolbarTriggerModes = {"hover", "click", "never"};
@@ -2059,7 +2061,7 @@ public:
                     "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "beautyShellMinimalShadow", "beautyShellMinimalBorder", "copyColorAutoExit", "doubleClickCopyWhileMarking",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit", "scrollAutoStart",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
-                    "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
+                    "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage", "pinFoldHoverPeek"
                 };
                 // 截图流程音效开关（贴图/复制/保存/快速保存），键名取自原生单一事实源
                 const std::string capturePrefix = "/capture/";
@@ -2149,10 +2151,9 @@ public:
                         }
                     }
                 }
-                if (key == "pinDoubleClickAction" && (!value.is_string() || !pinDoubleClickActions.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid pinDoubleClickAction"}};
-                if (key == "pinMiddleClickAction" && (!value.is_string() || !pinMiddleClickActions.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid pinMiddleClickAction"}};
+                if (key == "pinDoubleClickAction" && (!value.is_string() || !pinDoubleClickActions.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid pinDoubleClickAction"}};
+                if (key == "pinFoldThumbnailMode" && (!value.is_string() || !pinFoldThumbnailModes.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid pinFoldThumbnailMode"}};
+                if (key == "pinMiddleClickAction" && (!value.is_string() || !pinMiddleClickActions.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid pinMiddleClickAction"}};
                 if (key == "pinInteractionMode" && (!value.is_string() || !pinInteractionModes.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinInteractionMode"}};
                 if (key == "pinToolbarTriggerMode" && (!value.is_string() || !pinToolbarTriggerModes.contains(value.get<std::string>())))
@@ -2182,7 +2183,7 @@ public:
                     key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
-                    key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
+                    key != "pinDoubleClickAction" && key != "pinFoldThumbnailMode" && key != "pinMiddleClickAction" &&
                     key != "pinInteractionMode" && key != "pinToolbarTriggerMode" && key != "pinBorderStyle" &&
                     key != "pinGroupBarMode" &&
                     key != "afterSelectionAction" && key != "elementDetectGranularity" &&
@@ -2264,7 +2265,8 @@ public:
                 if (shadowPatched || borderPatched || borderStylePatched || normalizedParams.contains("pinGroupBarMode") ||
                     normalizedParams.contains("pinToolbarShowAnnotate") || normalizedParams.contains("pinToolbarShowOcr") ||
                     normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinToolbarTriggerMode") ||
-                    normalizedParams.contains("pinInteractionMode")) {
+                    normalizedParams.contains("pinInteractionMode") || normalizedParams.contains("pinFoldThumbnailMode") ||
+                    normalizedParams.contains("pinFoldHoverPeek")) {
                     runOnUiThread([shadowPatched, borderPatched, borderStylePatched]() {
                         PinWindow::syncGlobalVisualsFromConfig(shadowPatched, borderPatched, borderStylePatched);
                     });
@@ -4800,6 +4802,7 @@ public:
         tools3000::core::MainThreadDispatcher::instance().drain();
         ScrollCaptureOverlay::instance().hide();
         PinFloatingBarWindow::instance().shutdown();
+        PinFoldPeekWindow::instance().shutdown();
         PinNotePopup::instance().shutdown();
         PinNoteCaptionWindow::instance().shutdown();
         PinBorderChromeWindow::instance().shutdown();
