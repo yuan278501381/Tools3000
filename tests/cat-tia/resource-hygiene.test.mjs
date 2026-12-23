@@ -432,4 +432,29 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
   const hygieneJson = JSON.parse(hygieneOut);
   assert.equal(hygieneJson.passed, true, '空隔离作用域 PostExitOrphanCheck 必须返回 passed=true');
   assert.equal(hygieneJson.mode, 'PostExitOrphanCheck');
+
+  // 6.6 防回退：NtQueryInformationThread(ThreadQuerySetWin32StartAddress) 必须申请 THREAD_QUERY_INFORMATION (0x0040)
+  // 否则对第三方输入法 (SogouPY.ime) 已退出线程句柄会返回 STATUS_ACCESS_DENIED，导致 Start=0x0 误报 SELF_ZOMBIE_THREAD
+  const auditorSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1'),
+    'utf8'
+  );
+  assert.match(auditorSrc, /THREAD_QUERY_INFORMATION\s*=\s*0x0040/);
+  assert.match(auditorSrc, /OpenThread\s*\(\s*THREAD_QUERY_INFORMATION/);
+  assert.match(auditorSrc, /DuplicateHandle\s*\([^;]*THREAD_QUERY_INFORMATION/);
+
+  // 6.7 防回退：非 -EmitJson 人类可读输出模式在 StrictMode 下空数组不得抛出 PropertyNotFound(.Count)
+  const humanProbeCmd = `
+    $ErrorActionPreference = 'Stop'
+    $allPre = @(Get-Process -Name 'Tools3000*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+    $a = @('-NoProfile','-ExecutionPolicy','Bypass','-File','${path.join(REPO_ROOT, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1').replace(/'/g, "''")}','-Mode','PostExitOrphanCheck','-Profile','SmokeCold','-BinDirectory','${path.join(REPO_ROOT, '__nonexistent_hygiene_probe__').replace(/'/g, "''")}')
+    if ($allPre.Count -gt 0) { $a += @('-ExcludePids', ($allPre -join ',')) }
+    & pwsh.exe @a
+  `;
+  const humanOut = execFileSync('pwsh.exe', ['-NoProfile', '-Command', humanProbeCmd], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.match(humanOut, /\[OK\] \[HYGIENE\/PostExitOrphanCheck\/SmokeCold\]/);
 });

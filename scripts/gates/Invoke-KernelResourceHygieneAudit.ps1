@@ -156,7 +156,9 @@ public static class Tools3000KernelHygiene {
     private const uint PROCESS_QUERY_INFORMATION = 0x0400;
     private const uint PROCESS_VM_READ = 0x0010;
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const uint THREAD_QUERY_INFORMATION = 0x0040;
     private const uint THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
+    private const uint DUPLICATE_SAME_ACCESS = 0x00000002;
     private const uint TH32CS_SNAPTHREAD = 0x00000004;
     private const uint LIST_MODULES_ALL = 0x03;
 
@@ -475,7 +477,11 @@ public static class Tools3000KernelHygiene {
                             if (te.th32OwnerProcessID != pid) continue;
                             m.ActiveThreadCount++;
                             if (mods.Count > 0) {
-                                IntPtr hThr = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, te.th32ThreadID);
+                                // ThreadQuerySetWin32StartAddress (9) 需要 THREAD_QUERY_INFORMATION (0x0040)
+                                IntPtr hThr = OpenThread(THREAD_QUERY_INFORMATION, false, te.th32ThreadID);
+                                if (hThr == IntPtr.Zero) {
+                                    hThr = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, te.th32ThreadID);
+                                }
                                 if (hThr != IntPtr.Zero) {
                                     try {
                                         IntPtr startAddr = IntPtr.Zero;
@@ -566,6 +572,7 @@ public static class Tools3000KernelHygiene {
                 int entrySize = Marshal.SizeOf(typeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX));
 
                 var typeIndexToName = new Dictionary<ushort, string>();
+                var typeResolveAttempts = new Dictionary<ushort, int>();
                 IntPtr curProc = GetCurrentProcess();
 
                 for (long i = 0; i < numHandles; i++) {
@@ -578,28 +585,47 @@ public static class Tools3000KernelHygiene {
 
                     string typeName;
                     if (!typeIndexToName.TryGetValue(entry.ObjectTypeIndex, out typeName)) {
-                        IntPtr dupForType = IntPtr.Zero;
-                        if (DuplicateHandle(hSrcProc, (IntPtr)(long)entry.HandleValue.ToUInt64(), curProc, out dupForType, 0, false, 0)) {
-                            try {
-                                typeName = QueryObjectTypeName(dupForType);
-                            } finally {
-                                CloseHandle(dupForType);
+                        int attempts = 0;
+                        typeResolveAttempts.TryGetValue(entry.ObjectTypeIndex, out attempts);
+                        string resolved = "";
+                        if (attempts < 4) {
+                            typeResolveAttempts[entry.ObjectTypeIndex] = attempts + 1;
+                            IntPtr dupForType = IntPtr.Zero;
+                            bool dupOk = DuplicateHandle(hSrcProc, (IntPtr)(long)entry.HandleValue.ToUInt64(), curProc, out dupForType, 0, false, 0);
+                            if (!dupOk) {
+                                dupOk = DuplicateHandle(hSrcProc, (IntPtr)(long)entry.HandleValue.ToUInt64(), curProc, out dupForType, 0, false, DUPLICATE_SAME_ACCESS);
                             }
+                            if (dupOk) {
+                                try {
+                                    resolved = QueryObjectTypeName(dupForType);
+                                } finally {
+                                    CloseHandle(dupForType);
+                                }
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(resolved)) {
+                            typeName = resolved;
+                            typeIndexToName[entry.ObjectTypeIndex] = typeName;
                         } else {
                             typeName = string.Format("Type_{0}", entry.ObjectTypeIndex);
+                            if (attempts + 1 >= 4) {
+                                typeIndexToName[entry.ObjectTypeIndex] = typeName;
+                            }
                         }
-                        if (string.IsNullOrEmpty(typeName)) {
-                            typeName = string.Format("Type_{0}", entry.ObjectTypeIndex);
-                        }
-                        typeIndexToName[entry.ObjectTypeIndex] = typeName;
                     }
 
                     int prevCnt;
                     result.HandleTypeHistogram[typeName] = result.HandleTypeHistogram.TryGetValue(typeName, out prevCnt) ? prevCnt + 1 : 1;
 
                     if (typeName.Equals("Thread", StringComparison.OrdinalIgnoreCase)) {
+                        // ThreadQuerySetWin32StartAddress (9) 需要 THREAD_QUERY_INFORMATION (0x0040)，
+                        // 仅用 THREAD_QUERY_LIMITED_INFORMATION (0x0800) 会返回 STATUS_ACCESS_DENIED 导致 Start=0x0 误判
                         IntPtr dupThr = IntPtr.Zero;
-                        if (DuplicateHandle(hSrcProc, (IntPtr)(long)entry.HandleValue.ToUInt64(), curProc, out dupThr, THREAD_QUERY_LIMITED_INFORMATION, false, 0)) {
+                        bool dupThrOk = DuplicateHandle(hSrcProc, (IntPtr)(long)entry.HandleValue.ToUInt64(), curProc, out dupThr, THREAD_QUERY_INFORMATION, false, 0);
+                        if (!dupThrOk) {
+                            dupThrOk = DuplicateHandle(hSrcProc, (IntPtr)(long)entry.HandleValue.ToUInt64(), curProc, out dupThr, THREAD_QUERY_LIMITED_INFORMATION, false, 0);
+                        }
+                        if (dupThrOk) {
                             try {
                                 uint exitCode = STILL_ACTIVE;
                                 if (GetExitCodeThread(dupThr, out exitCode) && exitCode != STILL_ACTIVE) {
@@ -997,6 +1023,13 @@ function Invoke-SingleLiveAudit {
     }
 }
 
+function Get-SafeCount {
+    param($Value)
+    if ($null -eq $Value) { return 0 }
+    if ($Value -is [System.Collections.ICollection]) { return $Value.Count }
+    return @($Value).Count
+}
+
 function Write-ReportOutput {
     param([PSCustomObject]$Report)
 
@@ -1016,19 +1049,25 @@ function Write-ReportOutput {
         return
     }
 
-    foreach ($w in $Report.warnings) {
-        Write-Host $w -ForegroundColor Yellow
+    foreach ($w in @($Report.warnings)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$w)) {
+            Write-Host $w -ForegroundColor Yellow
+        }
     }
+    $imeWarnCount = Get-SafeCount $Report.thirdPartyImeZombieThreads
+    $violationCount = Get-SafeCount $Report.violations
     if ($Report.passed) {
         Write-Host ("[OK] [HYGIENE/{0}/{1}] 资源卫生审计通过 (procs={2}, handles={3}, event={4}, gdi={5}, user={6}, threads={7}, selfZombieThr=0, selfZombieProc=0, forbiddenDlls=0, imeWarn={8})" -f `
             $Report.mode, $Report.profile, $Report.processCount, $Report.totals.handles, $Report.totals.eventHandles, `
-            $Report.totals.gdi, $Report.totals.user, $Report.totals.threads, $Report.thirdPartyImeZombieThreads.Count) -ForegroundColor Green
+            $Report.totals.gdi, $Report.totals.user, $Report.totals.threads, $imeWarnCount) -ForegroundColor Green
     } else {
-        Write-Host ("[ERROR] [HYGIENE/{0}/{1}] 内核资源卫生门禁拦截 {2} 项硬违规:" -f $Report.mode, $Report.profile, $Report.violations.Count) -ForegroundColor Red
-        foreach ($v in $Report.violations) {
-            Write-Host "  - $v" -ForegroundColor Red
+        Write-Host ("[ERROR] [HYGIENE/{0}/{1}] 内核资源卫生门禁拦截 {2} 项硬违规:" -f $Report.mode, $Report.profile, $violationCount) -ForegroundColor Red
+        foreach ($v in @($Report.violations)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$v)) {
+                Write-Host "  - $v" -ForegroundColor Red
+            }
         }
-        if ($Report.handleTypeHistogram -and $Report.handleTypeHistogram.Count -gt 0) {
+        if ($Report.handleTypeHistogram -and (Get-SafeCount $Report.handleTypeHistogram) -gt 0) {
             $topHist = ($Report.handleTypeHistogram.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ", "
             Write-Host "  [DIAG] Top Handle Types: $topHist" -ForegroundColor Yellow
         }
@@ -1083,14 +1122,14 @@ switch ($Mode) {
             passed                     = ($violations.Count -eq 0)
             processCount               = $orphans.Count
             totals                     = if ($orphanAudit) { $orphanAudit.totals } else { [PSCustomObject]@{ handles = 0; eventHandles = 0; gdi = 0; user = 0; threads = 0; hostConcRt = 0 } }
-            orphans                    = $orphans
-            processes                  = if ($orphanAudit) { $orphanAudit.processes } else { @() }
-            forbiddenDlls              = if ($orphanAudit) { $orphanAudit.forbiddenDlls } else { @() }
-            selfOwnedZombieThreads     = if ($orphanAudit) { $orphanAudit.selfOwnedZombieThreads } else { @() }
-            thirdPartyImeZombieThreads = if ($orphanAudit) { $orphanAudit.thirdPartyImeZombieThreads } else { @() }
-            selfOwnedZombieProcesses   = if ($orphanAudit) { $orphanAudit.selfOwnedZombieProcesses } else { @() }
+            orphans                    = @($orphans)
+            processes                  = @(if ($orphanAudit) { $orphanAudit.processes })
+            forbiddenDlls              = @(if ($orphanAudit) { $orphanAudit.forbiddenDlls })
+            selfOwnedZombieThreads     = @(if ($orphanAudit) { $orphanAudit.selfOwnedZombieThreads })
+            thirdPartyImeZombieThreads = @(if ($orphanAudit) { $orphanAudit.thirdPartyImeZombieThreads })
+            selfOwnedZombieProcesses   = @(if ($orphanAudit) { $orphanAudit.selfOwnedZombieProcesses })
             handleTypeHistogram        = if ($orphanAudit) { $orphanAudit.handleTypeHistogram } else { @{} }
-            skippedSystemPids          = if ($orphanAudit) { $orphanAudit.skippedSystemPids } else { @() }
+            skippedSystemPids          = @(if ($orphanAudit) { $orphanAudit.skippedSystemPids })
             violations                 = @($violations.ToArray())
             warnings                   = @($warnings.ToArray())
         }
@@ -1137,12 +1176,12 @@ switch ($Mode) {
                 if ($snap.totals.threads -gt $peakThreads) { $peakThreads = $snap.totals.threads }
                 if ($snap.totals.hostConcRt -gt $peakHostConcRt) { $peakHostConcRt = $snap.totals.hostConcRt }
 
-                $lastProcs = $snap.processes
+                $lastProcs = @($snap.processes)
                 if ($runDeep) { $lastHist = $snap.handleTypeHistogram }
-                if ($snap.forbiddenDlls.Count -gt 0) { $lastForbidden = $snap.forbiddenDlls }
-                if ($snap.selfOwnedZombieThreads.Count -gt 0) { $lastSelfZThr = $snap.selfOwnedZombieThreads }
-                if ($snap.thirdPartyImeZombieThreads.Count -gt 0) { $lastImeZThr = $snap.thirdPartyImeZombieThreads }
-                if ($snap.selfOwnedZombieProcesses.Count -gt 0) { $lastSelfZProc = $snap.selfOwnedZombieProcesses }
+                if ((Get-SafeCount $snap.forbiddenDlls) -gt 0) { $lastForbidden = @($snap.forbiddenDlls) }
+                if ((Get-SafeCount $snap.selfOwnedZombieThreads) -gt 0) { $lastSelfZThr = @($snap.selfOwnedZombieThreads) }
+                if ((Get-SafeCount $snap.thirdPartyImeZombieThreads) -gt 0) { $lastImeZThr = @($snap.thirdPartyImeZombieThreads) }
+                if ((Get-SafeCount $snap.selfOwnedZombieProcesses) -gt 0) { $lastSelfZProc = @($snap.selfOwnedZombieProcesses) }
 
                 foreach ($v in $snap.violations) { [void]$allViolations.Add($v) }
                 foreach ($w in $snap.warnings) { [void]$allWarnings.Add($w) }
