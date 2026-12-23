@@ -151,6 +151,16 @@ public static class Tools3000KernelHygiene {
     private const int ThreadQuerySetWin32StartAddress = 9;
     private const uint STATUS_INFO_LENGTH_MISMATCH = 0xC0000004;
     private const uint STILL_ACTIVE = 259;
+    public const long ZombieExitGraceMs = 1500;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME_RAW {
+        public uint dwLowDateTime;
+        public uint dwHighDateTime;
+        public long ToInt64() {
+            return (((long)dwHighDateTime) << 32) | (uint)dwLowDateTime;
+        }
+    }
 
     private const uint PROCESS_DUP_HANDLE = 0x0040;
     private const uint PROCESS_QUERY_INFORMATION = 0x0400;
@@ -249,6 +259,22 @@ public static class Tools3000KernelHygiene {
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetThreadTimes(
+        IntPtr hThread,
+        out FILETIME_RAW lpCreationTime,
+        out FILETIME_RAW lpExitTime,
+        out FILETIME_RAW lpKernelTime,
+        out FILETIME_RAW lpUserTime);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(
+        IntPtr hProcess,
+        out FILETIME_RAW lpCreationTime,
+        out FILETIME_RAW lpExitTime,
+        out FILETIME_RAW lpKernelTime,
+        out FILETIME_RAW lpUserTime);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint GetThreadId(IntPtr Thread);
@@ -419,14 +445,14 @@ public static class Tools3000KernelHygiene {
     }
 
     private static readonly Regex ThirdPartyImeRegex = new Regex(
-        @"(^|\\)(Sogou|Baidu|WeType|QQPinyin|Rime|iFly|Huayu|GooglePinyin|BingIME)[^\\]*$|\\IME\\|\.ime$",
+        @"(^|\\)(Sogou|Baidu|WeType|QQPinyin|Rime|iFly|Huayu|GooglePinyin|BingIME)[^\\]*$|\\(IME|SogouInput|SogouPY|BaiduPinyin|QQPinyin|WeType|iFlyIME|Weasel|Rime)\\|\.ime$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex SystemOrSelfDllRegex = new Regex(
         @"^(Tools3000|Plugin_|ucrtbase|msvcp|vcruntime|concrt140|ntdll|kernel32|kernelbase|combase|ole32|user32|shcore|shell32|advapi32|gdi32|win32u|rpcrt4|sechost|crypt32|d3d11|d2d1|dxgi|dcomp)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    private static string ClassifyZombieThreadAttribution(string modName, string modPath, string binDir) {
+    public static string ClassifyZombieThreadAttribution(string modName, string modPath, string binDir) {
         // Fail-Closed：地址不可解析、模块已卸载或路径缺失一律归入 self 阻断，绝不静默放行
         if (string.IsNullOrEmpty(modName) || modName == "<unknown>" || string.IsNullOrEmpty(modPath)) {
             return "self";
@@ -441,6 +467,18 @@ public static class Tools3000KernelHygiene {
             return "third_party_ime";
         }
         return "self";
+    }
+
+    private static bool IsProcessStillActive(IntPtr hProc) {
+        if (hProc == IntPtr.Zero) return false;
+        uint code = 0;
+        return GetExitCodeProcess(hProc, out code) && code == STILL_ACTIVE;
+    }
+
+    public static bool IsExitedBeyondGrace(long exitFileTimeUtc, long nowFileTimeUtc, long graceMs) {
+        if (exitFileTimeUtc <= 0) return false;
+        long elapsedTicks = nowFileTimeUtc - exitFileTimeUtc;
+        return elapsedTicks >= graceMs * 10000L;
     }
 
     public static ProcessBasicMetrics InspectProcessBasic(uint pid) {
@@ -537,6 +575,10 @@ public static class Tools3000KernelHygiene {
                     }
                     continue;
                 }
+                if (!IsProcessStillActive(hDup)) {
+                    CloseHandle(hDup);
+                    continue;
+                }
                 procHandles[pid] = hDup;
                 procModules[pid] = GetProcessModules(hDup);
             }
@@ -582,6 +624,7 @@ public static class Tools3000KernelHygiene {
 
                     var entry = Marshal.PtrToStructure<SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX>(entryPtr);
                     IntPtr hSrcProc = procHandles[ownerPid];
+                    if (!IsProcessStillActive(hSrcProc)) continue;
 
                     string typeName;
                     if (!typeIndexToName.TryGetValue(entry.ObjectTypeIndex, out typeName)) {
@@ -629,6 +672,15 @@ public static class Tools3000KernelHygiene {
                             try {
                                 uint exitCode = STILL_ACTIVE;
                                 if (GetExitCodeThread(dupThr, out exitCode) && exitCode != STILL_ACTIVE) {
+                                    // 过滤正常 ExitProcess / std::thread::join 瞬态收尾竞态（仅放行退出未满宽限期的瞬态句柄，绝不放行真实长期泄漏）
+                                    if (!IsProcessStillActive(hSrcProc)) continue;
+                                    FILETIME_RAW ftCreate, ftExit, ftKernel, ftUser;
+                                    if (GetThreadTimes(dupThr, out ftCreate, out ftExit, out ftKernel, out ftUser)) {
+                                        long nowFt = DateTime.UtcNow.ToFileTimeUtc();
+                                        if (!IsExitedBeyondGrace(ftExit.ToInt64(), nowFt, ZombieExitGraceMs)) {
+                                            continue;
+                                        }
+                                    }
                                     uint tid = GetThreadId(dupThr);
                                     IntPtr startAddr = IntPtr.Zero;
                                     int rLen = 0;
@@ -667,6 +719,15 @@ public static class Tools3000KernelHygiene {
                             try {
                                 uint exitCode = STILL_ACTIVE;
                                 if (GetExitCodeProcess(dupProc, out exitCode) && exitCode != STILL_ACTIVE) {
+                                    // 过滤正常子进程退出后 WaitForSingleObject + CloseHandle 瞬态窗口
+                                    if (!IsProcessStillActive(hSrcProc)) continue;
+                                    FILETIME_RAW ftCreate, ftExit, ftKernel, ftUser;
+                                    if (GetProcessTimes(dupProc, out ftCreate, out ftExit, out ftKernel, out ftUser)) {
+                                        long nowFt = DateTime.UtcNow.ToFileTimeUtc();
+                                        if (!IsExitedBeyondGrace(ftExit.ToInt64(), nowFt, ZombieExitGraceMs)) {
+                                            continue;
+                                        }
+                                    }
                                     uint targetPid = GetProcessId(dupProc);
                                     var sb = new StringBuilder(1024);
                                     uint sz = (uint)sb.Capacity;

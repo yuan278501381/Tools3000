@@ -457,4 +457,45 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
     windowsHide: true,
   });
   assert.match(humanOut, /\[OK\] \[HYGIENE\/PostExitOrphanCheck\/SmokeCold\]/);
+
+  // 6.8 防回退：验证第三方输入法组件子目录归属 (SogouInput\Components\*) 与退出宽限期防关闭 TOCTOU 语义
+  const runtimeLogicCmd = `
+    $ErrorActionPreference = 'Stop'
+    $src = [System.IO.File]::ReadAllText('${path.join(REPO_ROOT, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1').replace(/'/g, "''")}')
+    $m = [regex]::Match($src, 'Add-Type -TypeDefinition @"([\\s\\S]*?)"@ -ErrorAction Stop')
+    if (-not $m.Success) { throw 'Failed to locate Tools3000KernelHygiene C# definition' }
+    Add-Type -TypeDefinition $m.Groups[1].Value -ErrorAction Stop
+
+    $binDir = 'C:\\Program Files\\Tools3000\\'
+    $nowFt = [DateTime]::UtcNow.ToFileTimeUtc()
+    $res = [PSCustomObject]@{
+      sogouIchat    = [Tools3000KernelHygiene]::ClassifyZombieThreadAttribution('ichat_bundle64.dll', 'C:\\Program Files (x86)\\SogouInput\\Components\\IChat\\ichat_bundle64.dll', $binDir)
+      sogouHelper   = [Tools3000KernelHygiene]::ClassifyZombieThreadAttribution('isgpet_bundle64.dll', 'C:\\Program Files (x86)\\SogouInput\\Components\\SGHelper\\isgpet_bundle64.dll', $binDir)
+      sogouIme      = [Tools3000KernelHygiene]::ClassifyZombieThreadAttribution('SogouPY.ime', 'C:\\Windows\\System32\\SogouPY.ime', $binDir)
+      selfCore      = [Tools3000KernelHygiene]::ClassifyZombieThreadAttribution('Tools3000Core.dll', 'C:\\Program Files\\Tools3000\\Tools3000Core.dll', $binDir)
+      selfUnknown   = [Tools3000KernelHygiene]::ClassifyZombieThreadAttribution('<unknown>', '', $binDir)
+      selfConcRt    = [Tools3000KernelHygiene]::ClassifyZombieThreadAttribution('concrt140.dll', 'C:\\Windows\\System32\\concrt140.dll', $binDir)
+      selfInBinDir  = [Tools3000KernelHygiene]::ClassifyZombieThreadAttribution('ichat_bundle64.dll', 'C:\\Program Files\\Tools3000\\ichat_bundle64.dll', $binDir)
+      graceFresh    = [Tools3000KernelHygiene]::IsExitedBeyondGrace($nowFt - ([long]200 * [long]10000), $nowFt, [Tools3000KernelHygiene]::ZombieExitGraceMs)
+      graceZero     = [Tools3000KernelHygiene]::IsExitedBeyondGrace([long]0, $nowFt, [Tools3000KernelHygiene]::ZombieExitGraceMs)
+      graceStale    = [Tools3000KernelHygiene]::IsExitedBeyondGrace($nowFt - ([long]3000 * [long]10000), $nowFt, [Tools3000KernelHygiene]::ZombieExitGraceMs)
+    }
+    $res | ConvertTo-Json -Compress
+  `;
+  const runtimeLogicOut = execFileSync('pwsh.exe', ['-NoProfile', '-Command', runtimeLogicCmd], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  const logicJson = JSON.parse(runtimeLogicOut);
+  assert.equal(logicJson.sogouIchat, 'third_party_ime', 'SogouInput 组件目录 DLL 应归入 third_party_ime');
+  assert.equal(logicJson.sogouHelper, 'third_party_ime', 'SogouInput SGHelper DLL 应归入 third_party_ime');
+  assert.equal(logicJson.sogouIme, 'third_party_ime', 'SogouPY.ime 应归入 third_party_ime');
+  assert.equal(logicJson.selfCore, 'self', 'Tools3000Core.dll 必须 Fail-Closed 归入 self');
+  assert.equal(logicJson.selfUnknown, 'self', '<unknown> 必须 Fail-Closed 归入 self');
+  assert.equal(logicJson.selfConcRt, 'self', 'concrt140.dll 必须 Fail-Closed 归入 self');
+  assert.equal(logicJson.selfInBinDir, 'self', '位于 binDir 内的任何模块必须 Fail-Closed 归入 self');
+  assert.equal(logicJson.graceFresh, false, '退出 200ms 内的瞬态收尾句柄应受关闭竞态宽限期保护');
+  assert.equal(logicJson.graceZero, false, '尚未完成内核退出时间落盘(exitTime=0)的瞬态句柄不得误报');
+  assert.equal(logicJson.graceStale, true, '退出超过宽限期(3000ms)仍未 CloseHandle 的真实僵尸句柄必须拦截');
 });
