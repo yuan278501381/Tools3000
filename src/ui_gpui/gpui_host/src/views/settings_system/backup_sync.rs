@@ -220,6 +220,7 @@ fn parse_utc_iso_or_http_to_utc_components(raw: &str) -> Option<(i32, u32, u32, 
 }
 
 /// 纯函数：将 UTC 日期时间分量按给定分钟偏移（如东八区 `+480`、西五区 `-300`）转换为 `YYYY-MM-DD HH:MM:SS`
+#[cfg(test)]
 pub(crate) fn format_utc_components_with_offset_minutes(
     year: i32,
     month: u32,
