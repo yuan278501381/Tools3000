@@ -81,8 +81,8 @@ pub fn configure_gpu_fallback_before_app_start() -> (GpuEnvironmentReport, bool)
 }
 
 fn gpu_policy_cache_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(std::path::PathBuf::from(base).join("Tools3000").join("gpui_gpu_policy.cache"))
+    let root = tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir()?;
+    Some(root.join("gpui_gpu_policy.cache"))
 }
 
 /// 零 DXGI 极速冷启预判（命中缓存 <0.1 ms）：

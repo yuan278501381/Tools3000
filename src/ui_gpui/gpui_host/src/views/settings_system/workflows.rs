@@ -499,7 +499,7 @@ impl SettingsAppView {
         &mut self,
         pal: GpuiPalette,
         is_narrow: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.ensure_wm_domain_prefetched_for_workflows(cx);
@@ -509,30 +509,6 @@ impl SettingsAppView {
         } else {
             fallback_builtin_workflows()
         };
-
-        // 动作流新建 / 编辑 / 复制改写草稿态（需先于借用 self.domains 的闭包构建 composer_body_el，消除可变/不可变借用冲突）
-        let editing_id = self.ui_strings.get("wf_editing_id").cloned().unwrap_or_default();
-        let is_editing = !editing_id.is_empty();
-        let is_duplicating = self.ui_flags.get("wf_duplicating_preset").copied().unwrap_or(false);
-        let draft_input = self
-            .ui_strings
-            .get("wf_draft_input")
-            .cloned()
-            .unwrap_or_else(|| self.wf_new_input.to_string());
-        let draft_output = self
-            .ui_strings
-            .get("wf_draft_output")
-            .cloned()
-            .unwrap_or_else(|| self.wf_new_output.to_string());
-        let draft_steps: Vec<String> = self.read_workflow_draft_steps();
-        let composer_body_el = self.wf_create_open.then(|| {
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(10.0))
-                .child(self.render_workflow_category_selector(pal, window, cx))
-                .child(self.render_workflow_composer_body(&draft_input, &draft_steps, &draft_output, pal, is_narrow, window, cx))
-        });
 
         // 从真实热键状态读取指定全局热键及其冲突状态（杜绝任何硬编码假快捷键）
         let read_real_hotkey = |hk_name: &str| -> (String, bool) {
@@ -578,12 +554,6 @@ impl SettingsAppView {
             .cloned()
             .unwrap_or_default();
         let wm_domain_snap = self.domains.get("window_manager").cloned();
-
-        let mut draft_preview_chips: Vec<(String, u32)> = vec![(workflow_token_zh(&draft_input), pal.accent_hex)];
-        for st in &draft_steps {
-            draft_preview_chips.push((workflow_token_zh(st), pal.accent_hex));
-        }
-        draft_preview_chips.push((workflow_token_zh(&draft_output), pal.accent_hex));
 
         // 实时试炼沙盒状态
         let sandbox_wf_id = self
@@ -734,41 +704,31 @@ impl SettingsAppView {
                                         .child(
                                             std_button(
                                                 "wf-toggle-create",
-                                                if self.wf_create_open {
-                                                    i18n::t_or("workflows.btn_collapse_form", "收起表单", "Hide Form")
-                                                } else {
-                                                    i18n::t_or("workflows.btn_new_workflow", "新建动作流", "New Workflow")
-                                                },
+                                                i18n::t_or("workflows.btn_new_workflow", "新建动作流", "New Workflow"),
                                                 BTN_H_STANDARD,
                                             )
                                             .outline()
                                             .flex_shrink_0()
-                                            .icon(t3k_btn_icon(if self.wf_create_open { "x" } else { "plus" }))
+                                            .icon(t3k_btn_icon("plus"))
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                if this.wf_create_open {
-                                                    this.wf_create_open = false;
-                                                    this.ui_strings.remove("wf_editing_id");
-                                                    this.ui_flags.insert("wf_duplicating_preset".into(), false);
-                                                } else {
-                                                    this.ui_strings.remove("wf_editing_id");
-                                                    this.ui_flags.insert("wf_duplicating_preset".into(), false);
-                                                    this.ui_strings
-                                                        .insert("wf_draft_input".into(), this.wf_new_input.to_string());
-                                                    this.ui_strings
-                                                        .insert("wf_draft_output".into(), this.wf_new_output.to_string());
-                                                    this.ui_values
-                                                        .insert("wf_draft_steps".into(), json!([this.wf_new_step]));
-                                                    this.lazy_input(super::LazyInputSlot::WfName)
-                                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                                    this.lazy_input(super::LazyInputSlot::WfDesc)
-                                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                                    this.load_workflow_script_draft(None, window, cx);
-                                                    this.load_workflow_extended_draft(None, window, cx);
-                                                    this.load_workflow_category_draft(None, window, cx);
-                                                    this.reconcile_workflow_draft_output();
-                                                    this.wf_create_open = true;
-                                                    this.scroll_main_to_top();
-                                                }
+                                                this.ui_strings.remove("wf_editing_id");
+                                                this.ui_flags.insert("wf_duplicating_preset".into(), false);
+                                                this.ui_strings
+                                                    .insert("wf_draft_input".into(), this.wf_new_input.to_string());
+                                                this.ui_strings
+                                                    .insert("wf_draft_output".into(), this.wf_new_output.to_string());
+                                                this.ui_values
+                                                    .insert("wf_draft_steps".into(), json!([this.wf_new_step]));
+                                                this.lazy_input(super::LazyInputSlot::WfName)
+                                                    .update(cx, |s, cx| s.set_value("", window, cx));
+                                                this.lazy_input(super::LazyInputSlot::WfDesc)
+                                                    .update(cx, |s, cx| s.set_value("", window, cx));
+                                                this.load_workflow_script_draft(None, window, cx);
+                                                this.load_workflow_extended_draft(None, window, cx);
+                                                this.load_workflow_category_draft(None, window, cx);
+                                                this.reconcile_workflow_draft_output();
+                                                this.reset_workflow_modal_position();
+                                                this.wf_create_open = true;
                                                 cx.notify();
                                             })),
                                         ),
@@ -1300,224 +1260,7 @@ impl SettingsAppView {
                         ),
                 )
             })
-            // 3. 新建 / 编辑 / 复制改写动作流表单（强类型编排 × 渐进式分组选择器，彻底消灭 20+ 药丸墙）
-            .when(self.wf_create_open, |col| {
-                let draft_steps_for_save = draft_steps.clone();
-                let draft_input_for_save = draft_input.clone();
-                let draft_output_for_save = draft_output.clone();
-                let editing_id_for_save = editing_id.clone();
-
-                col.child(
-                    elevated_card(pal)
-                        .p(px(16.0))
-                        .gap(px(12.0))
-                        .child(
-                            h_dir()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(
-                                    h_dir()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(if is_editing {
-                                                    i18n::t_or(
-                                                        "workflows.form_edit_title",
-                                                        "编辑自定义动作流",
-                                                        "Edit Custom Workflow",
-                                                    )
-                                                } else if is_duplicating {
-                                                    i18n::t_or(
-                                                        "workflows.form_duplicate_title",
-                                                        "基于预设复制改写",
-                                                        "Customize from Preset",
-                                                    )
-                                                } else {
-                                                    i18n::t_or(
-                                                        "workflows.form_create_title",
-                                                        "新建自定义动作流",
-                                                        "New Custom Workflow",
-                                                    )
-                                                }),
-                                        )
-                                        .when(is_editing, |r| {
-                                            r.child(status_pill(
-                                                pal.accent,
-                                                i18n::t_or("workflows.form_badge_edit", "编辑模式", "Editing"),
-                                                pal,
-                                            ))
-                                        })
-                                        .when(!is_editing && is_duplicating, |r| {
-                                            r.child(status_pill(
-                                                pal.accent,
-                                                i18n::t_or("workflows.form_badge_copy", "副本草稿", "Draft Copy"),
-                                                pal,
-                                            ))
-                                        }),
-                                )
-                                .child(sys_pipeline_flow_chips(&draft_preview_chips, pal)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .when(is_narrow, |d| d.flex_col())
-                                .when(!is_narrow, |d| d.flex_row_dir())
-                                .gap(px(10.0))
-                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::WfName), BTN_H_STANDARD).cleanable(true)))
-                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::WfDesc), BTN_H_STANDARD).cleanable(true))),
-                        )
-                        .when_some(composer_body_el, |card, body| card.child(body))
-                        .child(
-                            h_dir()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    std_button("wf-create-cancel", i18n::tr_zh_str("取消"), BTN_H_STANDARD)
-                                        .ghost()
-                                        .flex_shrink_0()
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.wf_create_open = false;
-                                            this.ui_strings.remove("wf_editing_id");
-                                            this.ui_flags.insert("wf_duplicating_preset".into(), false);
-                                            this.lazy_input(super::LazyInputSlot::WfName)
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            this.lazy_input(super::LazyInputSlot::WfDesc)
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            this.load_workflow_script_draft(None, window, cx);
-                                            this.load_workflow_extended_draft(None, window, cx);
-                                            this.load_workflow_category_draft(None, window, cx);
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    std_button(
-                                        "wf-create-save",
-                                        if is_editing {
-                                            i18n::t_or("workflows.form_save_edit", "保存修改", "Save Changes")
-                                        } else {
-                                            i18n::t_or("workflows.form_save_new", "保存动作流", "Save Workflow")
-                                        },
-                                        BTN_H_STANDARD,
-                                    )
-                                    .primary()
-                                    .flex_shrink_0()
-                                    .icon(t3k_btn_icon("check"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let name = this
-                                            .lazy_input(super::LazyInputSlot::WfName)
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_string();
-                                        if name.is_empty() {
-                                            this.toast_text = Some((
-                                                i18n::t_or_str(
-                                                    "workflows.form_name_required",
-                                                    "请先填写动作流名称",
-                                                    "Please enter a workflow name",
-                                                ),
-                                                true,
-                                            ));
-                                            cx.notify();
-                                            return;
-                                        }
-                                        let desc = this
-                                            .lazy_input(super::LazyInputSlot::WfDesc)
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_string();
-                                        let editing_existing = !editing_id_for_save.is_empty();
-                                        let wf_id = if editing_existing {
-                                            editing_id_for_save.clone()
-                                        } else {
-                                            let unix_ms = SystemTime::now()
-                                                .duration_since(UNIX_EPOCH)
-                                                .map(|d| d.as_millis())
-                                                .unwrap_or(0);
-                                            format!("workflow.custom_{unix_ms}")
-                                        };
-                                        let existing_wf = if editing_existing {
-                                            this.workflows_catalog
-                                                .iter()
-                                                .find(|w| w.get("id").and_then(Value::as_str) == Some(wf_id.as_str()))
-                                        } else {
-                                            None
-                                        };
-                                        let keep_enabled = existing_wf
-                                            .and_then(|w| w.get("enabled").and_then(Value::as_bool))
-                                            .unwrap_or(true);
-                                        let keep_hotkey = existing_wf
-                                            .and_then(|w| w.get("hotkey").and_then(Value::as_str))
-                                            .unwrap_or("")
-                                            .to_string();
-                                        let (lua_script, external_script) =
-                                            this.collect_workflow_script_payload(cx);
-                                        let ext_interp_path = external_script
-                                            .get("interpreterPath")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string();
-                                        let draft_category = this.collect_workflow_category_draft(cx);
-                                        let (mouse_drag_trigger, step_pattern, step_replacement, draft_icon) =
-                                            this.collect_workflow_extended_payload(&draft_input_for_save, cx);
-                                        let app_blacklist = this.collect_workflow_app_blacklist(
-                                            &draft_input_for_save,
-                                            existing_wf,
-                                            cx,
-                                        );
-                                        let payload = json!({
-                                            "id": wf_id,
-                                            "name": name,
-                                            "description": desc,
-                                            "category": draft_category,
-                                            "enabled": keep_enabled,
-                                            "hotkey": keep_hotkey,
-                                            "input": draft_input_for_save,
-                                            "steps": draft_steps_for_save,
-                                            "output": draft_output_for_save,
-                                            "icon": draft_icon,
-                                            "mouseDragTrigger": mouse_drag_trigger,
-                                            "appBlacklist": app_blacklist,
-                                            "stepPattern": step_pattern,
-                                            "stepReplacement": step_replacement,
-                                            "luaScript": lua_script,
-                                            "externalInterpreterPath": ext_interp_path,
-                                            "externalScript": external_script,
-                                        });
-                                        this.lazy_input(super::LazyInputSlot::WfName)
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        this.lazy_input(super::LazyInputSlot::WfDesc)
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        this.load_workflow_script_draft(None, window, cx);
-                                        this.load_workflow_extended_draft(None, window, cx);
-                                        this.load_workflow_category_draft(None, window, cx);
-                                        this.ui_strings.remove("wf_editing_id");
-                                        this.ui_flags.insert("wf_duplicating_preset".into(), false);
-                                        this.ui_values
-                                            .insert("wf_draft_steps".into(), json!([this.wf_new_step]));
-                                        this.wf_create_open = false;
-                                        this.invoke_host_action_and_refresh(
-                                            "workflow.save",
-                                            payload,
-                                            if editing_existing {
-                                                i18n::tr_zh_str("已更新自定义动作流")
-                                            } else {
-                                                i18n::tr_zh_str("已创建并保存自定义动作流")
-                                            },
-                                            "workflows",
-                                            cx,
-                                        );
-                                    })),
-                                ),
-                        ),
-                )
-            })
+            // 3. 新建 / 编辑 / 复制改写编辑器已升级为可拖动居中浮层弹窗 (`workflows_modal.rs`)
             // 4. 全部动作流标题栏 + 轻巧「配置翻译引擎」快捷直达
             .child(
                 h_dir()
@@ -2258,8 +2001,8 @@ impl SettingsAppView {
                                                 this.load_workflow_extended_draft(Some(&wf_for_dup), window, cx);
                                                 this.load_workflow_category_draft(Some(&wf_for_dup), window, cx);
                                                 this.reconcile_workflow_draft_output();
+                                                this.reset_workflow_modal_position();
                                                 this.wf_create_open = true;
-                                                this.scroll_main_to_top();
                                                 this.toast_text = Some((wf_tf("workflows.duplicate_loaded_toast", "已基于「{{name}}」创建副本草稿，可自由增删步骤后保存", "Duplicated \"{{name}}\" into the editor. Customize steps and save.", &[("name", name_dup.as_str())]), false));
                                                 cx.notify();
                                             })),
@@ -2282,8 +2025,8 @@ impl SettingsAppView {
                                                 this.load_workflow_extended_draft(Some(&wf_for_edit), window, cx);
                                                 this.load_workflow_category_draft(Some(&wf_for_edit), window, cx);
                                                 this.reconcile_workflow_draft_output();
+                                                this.reset_workflow_modal_position();
                                                 this.wf_create_open = true;
-                                                this.scroll_main_to_top();
                                                 this.toast_text = Some((i18n::tr_zh_fmt_str("已载入动作流「{{name_edit}}」，修改后点击「保存修改」生效", &[("name_edit", name_edit.as_str())]), false));
                                                 cx.notify();
                                             })),

@@ -101,7 +101,10 @@ fn parse_date_offset_head(head: &str) -> Option<i64> {
         return Some(0);
     }
     let rest = head.strip_prefix("date")?;
-    let num_part = rest.strip_suffix('d').or_else(|| rest.strip_suffix('D'))?;
+    let num_part = rest
+        .strip_suffix('d')
+        .or_else(|| rest.strip_suffix('D'))
+        .unwrap_or(rest);
     if !(num_part.starts_with('+') || num_part.starts_with('-')) || num_part.len() < 2 {
         return None;
     }
@@ -113,8 +116,246 @@ fn parse_date_offset_head(head: &str) -> Option<i64> {
     }
 }
 
+fn parse_capture_index_token(token: &str) -> Option<usize> {
+    let digits = token
+        .strip_prefix("arg")
+        .or_else(|| token.strip_prefix('$'))?;
+    if digits.is_empty() || digits.len() > 2 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let idx = digits.parse::<usize>().ok()?;
+    if (1..=16).contains(&idx) {
+        Some(idx - 1)
+    } else {
+        None
+    }
+}
+
+/// 解析便携化导出文件路径（#456：统一走 win32_shell::resolve_tools3000_data_dir 单一事实源）
+pub(super) fn resolve_te_export_file_path() -> PathBuf {
+    let root = tools3000_win32_shell::resolve_tools3000_data_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join("Tools3000"));
+    root.join("exports").join("text_expander_export.json")
+}
+
+pub(super) fn normalize_te_match_mode(raw: Option<&Value>) -> &'static str {
+    match raw {
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("wildcard") => "wildcard",
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("regex") => "regex",
+        Some(Value::Number(n)) if n.as_i64() == Some(1) => "wildcard",
+        Some(Value::Number(n)) if n.as_i64() == Some(2) => "regex",
+        _ => "exact",
+    }
+}
+
+pub(super) fn normalize_te_content_mode(raw: Option<&Value>) -> &'static str {
+    match raw {
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("lua") => "lua",
+        Some(Value::String(s))
+            if s.eq_ignore_ascii_case("external_script") || s.eq_ignore_ascii_case("script") =>
+        {
+            "external_script"
+        }
+        Some(Value::Number(n)) if n.as_i64() == Some(1) => "lua",
+        Some(Value::Number(n)) if n.as_i64() == Some(2) => "external_script",
+        _ => "text",
+    }
+}
+
+pub(super) fn normalize_te_ext_lang(raw: Option<&Value>) -> &'static str {
+    match raw.and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("python" | "py" | "python3") => "python",
+        Some("node" | "nodejs" | "js") => "node",
+        Some("ahk" | "autohotkey") => "ahk",
+        _ => "powershell",
+    }
+}
+
+pub(super) fn clamp_te_ext_timeout_ms(ms: i64) -> i64 {
+    ms.clamp(500, 10_000)
+}
+
+pub(super) fn te_lua_template_code(id: &str) -> &'static str {
+    match id {
+        "upper_wrap" => "-- Trigger: tag-* (uses args[1], clipboard, and {cursor})\nlocal tag = string.upper(args[1] or \"NOTE\")\nreturn \"[\" .. tag .. \"] {cursor}\" .. (clipboard or \"\")",
+        _ => "-- Trigger: date-* (e.g. date-1, date-3, date-7)\nlocal days = tonumber(args[1]) or 0\nreturn os.date(\"%Y-%m-%d\", os.time() - days * 86400)",
+    }
+}
+
+pub(super) fn te_ext_template_code(lang: &str) -> &'static str {
+    match lang {
+        "python" => "# Trigger: date-* (reads TOOLS3000_ARG1)\nimport datetime, os, sys\ndays = int(os.environ.get(\"TOOLS3000_ARG1\", \"0\") or \"0\")\nsys.stdout.write((datetime.date.today() - datetime.timedelta(days=days)).isoformat())",
+        "node" => "// Trigger: date-* (reads TOOLS3000_ARG1)\nconst days = parseInt(process.env.TOOLS3000_ARG1 || \"0\", 10) || 0;\nconst d = new Date(Date.now() - days * 86400000);\nconst pad = (n) => String(n).padStart(2, \"0\");\nprocess.stdout.write(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);",
+        "ahk" => "; Trigger: date-* (reads TOOLS3000_ARG1)\n#Requires AutoHotkey v2.0\ndays := Integer(EnvGet(\"TOOLS3000_ARG1\") || \"0\")\ntarget := DateAdd(A_Now, -days, \"Days\")\nFileOpen(\"*\", \"w\", \"UTF-8\").Write(FormatTime(target, \"yyyy-MM-dd\"))",
+        _ => "# Trigger: date-* (reads TOOLS3000_ARG1)\n$d = 0\n[int]::TryParse($env:TOOLS3000_ARG1, [ref]$d) | Out-Null\n(Get-Date).AddDays(-$d).ToString(\"yyyy-MM-dd\")",
+    }
+}
+
+fn te_ext_lang_badge(lang: &str) -> &'static str {
+    match lang {
+        "python" => "Python",
+        "node" => "Node",
+        "ahk" => "AHK",
+        _ => "PS",
+    }
+}
+
+pub(super) fn te_friendly_rule_error(code: &str) -> String {
+    let trimmed = code.trim();
+    match trimmed {
+        "invalid_regex" => i18n::t_or_str("", "正则表达式语法无效，请检查括号与转义符", "Invalid regex syntax; check brackets and escapes"),
+        "wildcard_needs_literal" => i18n::t_or_str("", "通配符触发词必须包含至少一个固定字符（如 date-*）", "Wildcard trigger must include at least one literal character (e.g. date-*)"),
+        "empty_lua_script" => i18n::t_or_str("", "请先填写 Lua 脚本代码", "Please enter Lua script code"),
+        "empty_external_script" => i18n::t_or_str("", "请先填写外部脚本代码", "Please enter external script code"),
+        "lua_timeout" => i18n::t_or_str("", "Lua 脚本执行超时，已安全中断且未删除原触发词", "Lua script timed out; aborted safely without erasing input"),
+        "lua_empty_output" => i18n::t_or_str("", "Lua 脚本返回为空（请使用 return \"...\" 返回结果）", "Lua script returned empty output (use return \"...\")"),
+        "external_script_timeout" => i18n::t_or_str("", "外部脚本执行超时，已终止子进程树且保留原触发词", "External script timed out; process terminated safely"),
+        "external_script_empty_output" => i18n::t_or_str("", "外部脚本标准输出为空，未执行替换", "External script wrote empty output; expansion aborted"),
+        "empty_sample_input" => i18n::t_or_str("", "请先输入试跑示例（如 date-7）", "Enter a sample input first (e.g. date-7)"),
+        _ if trimmed.starts_with("interpreter_not_found:") => i18n::t_or_str(
+            "",
+            "未检测到对应脚本解释器，请确认已安装或填写自定义解释器路径",
+            "Interpreter not found; install it or specify a custom interpreter path",
+        ),
+        _ if trimmed.starts_with("lua_syntax_error:") || trimmed.starts_with("lua_runtime_error:") => {
+            trimmed.to_string()
+        }
+        _ => friendly_backend_error(trimmed),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_te_rule_payload(
+    id: &str,
+    trigger: &str,
+    replacement: &str,
+    label: &str,
+    enabled: bool,
+    mode: &str,
+    case_sensitive: bool,
+    fullwidth_sensitive: bool,
+    keep_delimiter: bool,
+    match_mode: &str,
+    content_mode: &str,
+    lua_script: &str,
+    ext_lang: &str,
+    ext_code: &str,
+    ext_interp_path: &str,
+    ext_timeout_ms: i64,
+) -> Value {
+    json!({
+        "id": id,
+        "trigger": trigger,
+        "replacement": replacement,
+        "label": label,
+        "enabled": enabled,
+        "mode": mode,
+        "caseSensitive": case_sensitive,
+        "fullwidthSensitive": fullwidth_sensitive,
+        "keepDelimiter": keep_delimiter,
+        "matchMode": match_mode,
+        "contentMode": content_mode,
+        "luaScript": lua_script,
+        "externalScript": {
+            "language": ext_lang,
+            "code": ext_code,
+            "interpreterPath": ext_interp_path.trim(),
+            "timeoutMs": clamp_te_ext_timeout_ms(ext_timeout_ms),
+        },
+    })
+}
+
+/// 离线简易通配符匹配（供脱离主程序预览模式试跑 text 规则）
+pub(super) fn te_offline_wildcard_match(
+    pattern: &str,
+    input: &str,
+    case_sens: bool,
+) -> Option<(String, Vec<String>)> {
+    let trimmed = input.trim_end_matches([' ', '\t', '\r', '\n']);
+    let tok = trimmed.rsplit([' ', '\t', '\r', '\n']).next().unwrap_or("");
+    if tok.is_empty() || pattern.is_empty() {
+        return None;
+    }
+    let norm = |s: &str| if case_sens { s.to_string() } else { s.to_lowercase() };
+    let p_chars: Vec<char> = norm(pattern).chars().collect();
+    let t_norm_chars: Vec<char> = norm(tok).chars().collect();
+    let t_orig_chars: Vec<char> = tok.chars().collect();
+    if t_norm_chars.len() != t_orig_chars.len() {
+        return None;
+    }
+
+    fn dfs(
+        pi: usize,
+        ti: usize,
+        p: &[char],
+        tn: &[char],
+        to: &[char],
+        caps: &mut Vec<String>,
+    ) -> bool {
+        if pi == p.len() {
+            return ti == tn.len();
+        }
+        match p[pi] {
+            '*' => {
+                let mut next_pi = pi + 1;
+                while next_pi < p.len() && p[next_pi] == '*' {
+                    next_pi += 1;
+                }
+                if next_pi == p.len() {
+                    if ti >= tn.len() {
+                        return false;
+                    }
+                    caps.push(to[ti..].iter().collect());
+                    return true;
+                }
+                for end in (ti + 1)..=tn.len() {
+                    caps.push(to[ti..end].iter().collect());
+                    if dfs(next_pi, end, p, tn, to, caps) {
+                        return true;
+                    }
+                    caps.pop();
+                }
+                false
+            }
+            '?' => {
+                if ti >= tn.len() {
+                    return false;
+                }
+                caps.push(to[ti].to_string());
+                if dfs(pi + 1, ti + 1, p, tn, to, caps) {
+                    return true;
+                }
+                caps.pop();
+                false
+            }
+            ch => {
+                if ti < tn.len() && tn[ti] == ch {
+                    dfs(pi + 1, ti + 1, p, tn, to, caps)
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    let mut caps = Vec::new();
+    if dfs(0, 0, &p_chars, &t_norm_chars, &t_orig_chars, &mut caps) {
+        Some((tok.to_string(), caps))
+    } else {
+        None
+    }
+}
+
 /// 将快捷短语正文展开为实时预览（返回 `(光标前文本, 是否含 {{cursor}}, 光标后文本)`）
 pub(super) fn expand_text_expander_preview(template: &str) -> (String, bool, String) {
+    expand_text_expander_preview_with_args(template, "", &[])
+}
+
+pub(super) fn expand_text_expander_preview_with_args(
+    template: &str,
+    matched: &str,
+    captures: &[String],
+) -> (String, bool, String) {
     let st = local_now();
     let year = st.year as i64;
     let month = st.month as u32;
@@ -203,13 +444,18 @@ pub(super) fn expand_text_expander_preview(template: &str) -> (String, bool, Str
                         "uuid" => target.push_str("550e8400-e29b-41d4-a716-446655440000"),
                         "timestamp" => target.push_str(&unix_ts),
                         "user" => target.push_str(&win_user),
+                        "match" => target.push_str(matched),
                         "cursor" => {
                             if !has_cursor {
                                 has_cursor = true;
                             }
                         }
                         other => {
-                            if let Some((head, pattern)) = other.split_once(':') {
+                            if let Some(cap_idx) = parse_capture_index_token(other) {
+                                if let Some(val) = captures.get(cap_idx) {
+                                    target.push_str(val);
+                                }
+                            } else if let Some((head, pattern)) = other.split_once(':') {
                                 if !pattern.is_empty()
                                     && !pattern.contains(['\r', '\n', '{', '}'])
                                 {
@@ -227,6 +473,28 @@ pub(super) fn expand_text_expander_preview(template: &str) -> (String, bool, Str
                             } else if let Some(delta) = parse_date_offset_head(other) {
                                 let (sy, sm, sd) = civil_from_days(base_days + delta);
                                 target.push_str(&format!("{sy:04}-{sm:02}-{sd:02}"));
+                            } else if let Some(rest) = other.strip_prefix("date") {
+                                let sign = rest.chars().next();
+                                let cap_ref = rest.get(1..).unwrap_or("").trim_end_matches(['d', 'D']);
+                                if matches!(sign, Some('+' | '-')) {
+                                    if let Some(ci) = parse_capture_index_token(cap_ref) {
+                                        if let Some(days) = captures
+                                            .get(ci)
+                                            .and_then(|s| s.trim().parse::<i64>().ok())
+                                            .filter(|v| *v >= 0 && *v <= 36_500)
+                                        {
+                                            let delta = if sign == Some('-') { -days } else { days };
+                                            let (sy, sm, sd) = civil_from_days(base_days + delta);
+                                            target.push_str(&format!("{sy:04}-{sm:02}-{sd:02}"));
+                                        } else {
+                                            consumed = false;
+                                        }
+                                    } else {
+                                        consumed = false;
+                                    }
+                                } else {
+                                    consumed = false;
+                                }
                             } else {
                                 consumed = false;
                             }
@@ -335,13 +603,64 @@ impl SettingsAppView {
             window,
             cx,
         );
+        let lua_area = self.get_or_create_textarea(
+            "te-lua-area",
+            &i18n::t_or_str(
+                "",
+                "输入 Lua 5.5 脚本（可用 trigger / args[1..N] / clipboard，用 return 返回替换文本，支持 {cursor}）...",
+                "Enter Lua 5.5 script (trigger / args[1..N] / clipboard available; return output text, supports {cursor})...",
+            ),
+            4,
+            10,
+            window,
+            cx,
+        );
+        let ext_code_area = self.get_or_create_textarea(
+            "te-ext-code-area",
+            &i18n::t_or_str(
+                "",
+                "输入外部脚本代码（stdin 为完整触发串，环境变量 TOOLS3000_ARG1..N / TOOLS3000_CLIPBOARD，stdout 为替换文本）...",
+                "Enter script code (stdin=matched trigger, env TOOLS3000_ARG1..N / TOOLS3000_CLIPBOARD, stdout=replacement)...",
+            ),
+            4,
+            10,
+            window,
+            cx,
+        );
+        let ext_interp_inp = self.get_or_create_input(
+            "te-ext-interp-inp",
+            &i18n::t_or_str("", "自定义解释器路径（可选，留空自动探测）", "Custom interpreter path (optional, auto-detected)"),
+            window,
+            cx,
+        );
+        let ext_timeout_inp = self.get_or_create_input(
+            "te-ext-timeout-inp",
+            &i18n::t_or_str("", "超时 ms（默认 3000，范围 500~10000）", "Timeout ms (default 3000, range 500..10000)"),
+            window,
+            cx,
+        );
+        let test_sample_inp = self.get_or_create_input(
+            "te-test-sample-inp",
+            &i18n::t_or_str("", "输入试跑示例（如 date-7）...", "Enter sample input (e.g. date-7)..."),
+            window,
+            cx,
+        );
 
-        let draft_mode = self
-            .ui_strings
-            .get("te_draft_mode")
+        let draft_mode = self.ui_strings.get("te_draft_mode")
             .filter(|s| matches!(s.as_str(), "immediate" | "delimiter"))
-            .cloned()
-            .unwrap_or_else(|| "immediate".to_string());
+            .cloned().unwrap_or_else(|| "immediate".to_string());
+        let draft_match_mode = self.ui_strings.get("te_draft_match_mode")
+            .filter(|s| matches!(s.as_str(), "exact" | "wildcard" | "regex"))
+            .cloned().unwrap_or_else(|| "exact".to_string());
+        let draft_content_mode = self.ui_strings.get("te_draft_content_mode")
+            .filter(|s| matches!(s.as_str(), "text" | "lua" | "external_script"))
+            .cloned().unwrap_or_else(|| "text".to_string());
+        let draft_ext_lang = self.ui_strings.get("te_draft_ext_lang")
+            .filter(|s| matches!(s.as_str(), "powershell" | "python" | "node" | "ahk"))
+            .cloned().unwrap_or_else(|| "powershell".to_string());
+        let test_running = self.ui_flags.get("te_test_running").copied().unwrap_or(false);
+        let test_result_val: Option<Value> = self.ui_strings.get("te_test_result_json")
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let draft_keep_delim = self
             .ui_flags
             .get("te_draft_keep_delim")
@@ -397,9 +716,13 @@ impl SettingsAppView {
                 let trig = r.get("trigger").and_then(Value::as_str).unwrap_or("");
                 let rep = r.get("replacement").and_then(Value::as_str).unwrap_or("");
                 let lbl = r.get("label").and_then(Value::as_str).unwrap_or("");
+                let lua = r.get("luaScript").and_then(Value::as_str).unwrap_or("");
+                let ext = r.get("externalScript").and_then(|v| v.get("code")).and_then(Value::as_str).unwrap_or("");
                 trig.to_ascii_lowercase().contains(&q)
                     || rep.to_ascii_lowercase().contains(&q)
                     || lbl.to_ascii_lowercase().contains(&q)
+                    || lua.to_ascii_lowercase().contains(&q)
+                    || ext.to_ascii_lowercase().contains(&q)
             })
             .cloned()
             .collect();
@@ -454,6 +777,16 @@ impl SettingsAppView {
         let body_for_save = body_area.clone();
         let body_for_macros = body_area.clone();
         let body_for_list_edit = body_area.clone();
+        let lua_for_new = lua_area.clone();
+        let ext_for_new = ext_code_area.clone();
+        let interp_for_new = ext_interp_inp.clone();
+        let timeout_for_new = ext_timeout_inp.clone();
+        let sample_for_new = test_sample_inp.clone();
+        let lua_for_list_edit = lua_area.clone();
+        let ext_for_list_edit = ext_code_area.clone();
+        let interp_for_list_edit = ext_interp_inp.clone();
+        let timeout_for_list_edit = ext_timeout_inp.clone();
+        let sample_for_list_edit = test_sample_inp.clone();
 
         let macro_groups = tools3000_settings_model::TEXT_EXPANDER_MACRO_GROUPS;
 
@@ -494,8 +827,12 @@ impl SettingsAppView {
                             this.te_form_open = !this.te_form_open;
                             if this.te_form_open {
                                 this.te_editing_id = None;
-                                this.ui_strings
-                                    .insert("te_draft_mode".into(), "immediate".into());
+                                this.ui_strings.insert("te_draft_mode".into(), "immediate".into());
+                                this.ui_strings.insert("te_draft_match_mode".into(), "exact".into());
+                                this.ui_strings.insert("te_draft_content_mode".into(), "text".into());
+                                this.ui_strings.insert("te_draft_ext_lang".into(), "powershell".into());
+                                this.ui_strings.remove("te_test_result_json");
+                                this.ui_flags.insert("te_test_running".into(), false);
                                 this.ui_flags.insert("te_draft_keep_delim".into(), true);
                                 this.ui_flags.insert("te_draft_case_sens".into(), false);
                                 this.ui_flags.insert("te_draft_fw_sens".into(), false);
@@ -505,6 +842,11 @@ impl SettingsAppView {
                                 this.lazy_input(super::LazyInputSlot::TeLabel)
                                     .update(cx, |s, cx| s.set_value("", window, cx));
                                 body_for_new.update(cx, |s, cx| s.set_value("", window, cx));
+                                lua_for_new.update(cx, |s, cx| s.set_value("", window, cx));
+                                ext_for_new.update(cx, |s, cx| s.set_value("", window, cx));
+                                interp_for_new.update(cx, |s, cx| s.set_value("", window, cx));
+                                timeout_for_new.update(cx, |s, cx| s.set_value("3000", window, cx));
+                                sample_for_new.update(cx, |s, cx| s.set_value("", window, cx));
                             }
                             cx.notify();
                         })),
@@ -594,13 +936,7 @@ impl SettingsAppView {
                                         .on_click({
                                             let imp_load = import_area.clone();
                                             cx.listener(move |this, _, window, cx| {
-                                                let base = std::env::var("LOCALAPPDATA")
-                                                    .map(PathBuf::from)
-                                                    .unwrap_or_else(|_| std::env::temp_dir());
-                                                let p = base
-                                                    .join("Tools3000")
-                                                    .join("exports")
-                                                    .join("text_expander_export.json");
+                                                let p = resolve_te_export_file_path();
                                                 match std::fs::read_to_string(&p) {
                                                     Ok(txt) => {
                                                         imp_load.update(cx, |s, cx| {
@@ -741,6 +1077,25 @@ impl SettingsAppView {
             .when(self.te_form_open, |col| {
                 let is_editing = self.te_editing_id.is_some();
                 let cur_mode_save = draft_mode.clone();
+                let cur_match_save = draft_match_mode.clone();
+                let cur_content_save = draft_content_mode.clone();
+                let cur_ext_lang_save = draft_ext_lang.clone();
+                let cur_mode_test = draft_mode.clone();
+                let cur_match_test = draft_match_mode.clone();
+                let cur_content_test = draft_content_mode.clone();
+                let cur_ext_lang_test = draft_ext_lang.clone();
+                let body_for_test = body_for_save.clone();
+                let lua_for_test = lua_area.clone();
+                let lua_for_save = lua_area.clone();
+                let ext_for_test = ext_code_area.clone();
+                let ext_for_save = ext_code_area.clone();
+                let interp_for_test = ext_interp_inp.clone();
+                let interp_for_save = ext_interp_inp.clone();
+                let timeout_for_test = ext_timeout_inp.clone();
+                let timeout_for_save = ext_timeout_inp.clone();
+                let sample_for_test = test_sample_inp.clone();
+                let sample_for_lua_tpl = test_sample_inp.clone();
+                let sample_for_ext_tpl = test_sample_inp.clone();
                 col.child(
                     elevated_card(pal)
                         .p(px(16.0))
@@ -762,11 +1117,7 @@ impl SettingsAppView {
                                 )
                                 .when(is_editing, |r| {
                                     r.child(status_pill(
-                                        if draft_enabled {
-                                            pal.success
-                                        } else {
-                                            pal.text_muted
-                                        },
+                                        if draft_enabled { pal.success } else { pal.text_muted },
                                         if draft_enabled { i18n::tr_zh_str("已启用") } else { i18n::tr_zh_str("已暂停") },
                                         pal,
                                     ))
@@ -779,19 +1130,85 @@ impl SettingsAppView {
                                 .when(is_narrow, |d| d.flex_col())
                                 .when(!is_narrow, |d| d.flex_row_dir())
                                 .gap(px(10.0))
+                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::TeTrigger), BTN_H_STANDARD).cleanable(true)))
+                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::TeLabel), BTN_H_STANDARD).cleanable(true))),
+                        )
+                        // 匹配方式 + 内容类型分段选择（#426：通配符/正则动态匹配 + Lua/外部脚本）
+                        .child(
+                            h_dir()
+                                .gap(px(10.0))
+                                .flex_wrap()
+                                .items_center()
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(t3k_input(self.lazy_input(super::LazyInputSlot::TeTrigger), BTN_H_STANDARD).cleanable(true)),
+                                    segmented_track(pal)
+                                        .child(segmented_item("te-mm-exact", i18n::t_or_str("", "精确短语", "Exact"), draft_match_mode == "exact", 25.0, pal).on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui_strings.insert("te_draft_match_mode".into(), "exact".into());
+                                            this.ui_strings.remove("te_test_result_json");
+                                            cx.notify();
+                                        })))
+                                        .child(segmented_item("te-mm-wild", i18n::t_or_str("", "通配符 (*)", "Wildcard (*)"), draft_match_mode == "wildcard", 25.0, pal).on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui_strings.insert("te_draft_match_mode".into(), "wildcard".into());
+                                            if this.ui_strings.get("te_draft_mode").map(String::as_str).unwrap_or("immediate") == "immediate" {
+                                                this.ui_strings.insert("te_draft_mode".into(), "delimiter".into());
+                                            }
+                                            this.ui_strings.remove("te_test_result_json");
+                                            cx.notify();
+                                        })))
+                                        .child(segmented_item("te-mm-regex", i18n::t_or_str("", "正则表达式", "Regex"), draft_match_mode == "regex", 25.0, pal).on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui_strings.insert("te_draft_match_mode".into(), "regex".into());
+                                            if this.ui_strings.get("te_draft_mode").map(String::as_str).unwrap_or("immediate") == "immediate" {
+                                                this.ui_strings.insert("te_draft_mode".into(), "delimiter".into());
+                                            }
+                                            this.ui_strings.remove("te_test_result_json");
+                                            cx.notify();
+                                        }))),
                                 )
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(t3k_input(self.lazy_input(super::LazyInputSlot::TeLabel), BTN_H_STANDARD).cleanable(true)),
+                                    segmented_track(pal)
+                                        .child(segmented_item("te-cm-text", i18n::t_or_str("", "固定/变量文本", "Text / Macros"), draft_content_mode == "text", 25.0, pal).on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui_strings.insert("te_draft_content_mode".into(), "text".into());
+                                            this.ui_strings.remove("te_test_result_json");
+                                            cx.notify();
+                                        })))
+                                        .child(segmented_item("te-cm-lua", i18n::t_or_str("", "Lua 脚本 (极速)", "Lua Script (Fast)"), draft_content_mode == "lua", 25.0, pal).on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui_strings.insert("te_draft_content_mode".into(), "lua".into());
+                                            this.ui_strings.remove("te_test_result_json");
+                                            cx.notify();
+                                        })))
+                                        .child(segmented_item("te-cm-ext", i18n::t_or_str("", "外部脚本", "External Script"), draft_content_mode == "external_script", 25.0, pal).on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui_strings.insert("te_draft_content_mode".into(), "external_script".into());
+                                            this.ui_strings.remove("te_test_result_json");
+                                            cx.notify();
+                                        }))),
                                 ),
                         )
+                        .when(draft_match_mode != "exact", |c| {
+                            c.child(
+                                h_dir()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .child(lucide_svg("info", 13.5).text_color(pal.accent_text))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(if draft_match_mode == "wildcard" {
+                                                i18n::t_or_str("", "通配符示例：date-*（* 匹配非空参数，? 匹配单字符）；推荐「边界键触发（空格/Tab/回车）」防止打 date-15 时抢跑展开 date-1。", "Wildcard e.g. date-* (* matches non-space arg, ? matches 1 char); delimiter trigger recommended to avoid premature expansion on date-15.")
+                                            } else {
+                                                i18n::t_or_str("", "正则示例：date-(\\d+)（锚定输入末尾，括号捕获组为 arg1..N）；推荐「边界键触发（空格/Tab/回车）」防抢跑。", "Regex e.g. date-(\\d+) (anchored at input tail, capture groups -> arg1..N); delimiter trigger recommended to avoid premature expansion.")
+                                            }),
+                                    ),
+                            )
+                        })
                         // 4 项触发与匹配属性（mode / keepDelimiter / caseSensitive / fullwidthSensitive）
                         .child(
                             h_dir()
@@ -882,16 +1299,211 @@ impl SettingsAppView {
                                     })),
                                 ),
                         )
-                        // 多行正文编辑器（实时按键同步预览）
-                        .child(
-                            div()
-                                .w_full()
-                                .on_key_up(cx.listener(|_, _, _, cx| {
-                                    cx.notify();
-                                }))
-                                .child(t3k_textarea(&body_area)),
-                        )
-                        // 展开效果实时预览框（蓝色 | 光标落点指示）
+                        // 内容区 A：固定/变量文本编辑器 + 实时预览 + 内置宏速查
+                        .when(draft_content_mode == "text", |col| {
+                            col.child(
+                                div()
+                                    .w_full()
+                                    .on_key_up(cx.listener(|_, _, _, cx| { cx.notify(); }))
+                                    .child(t3k_textarea(&body_area)),
+                            )
+                            .child(
+                                v_flex()
+                                    .p(px(11.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .gap(px(5.0))
+                                    .child(
+                                        h_dir()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(lucide_svg("eye", 13.0).text_color(pal.accent_text))
+                                            .child(
+                                                div()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::t_or_str(
+                                                        "",
+                                                        "展开效果实时预览（支持 {{date±Nd}}、{{date-arg1}}、{{match}} / {{arg1}} 与 {{date:YYYY-MM-DD}}）",
+                                                        "Live preview (supports {{date±Nd}}, {{date-arg1}}, {{match}} / {{arg1}} & {{date:YYYY-MM-DD}})",
+                                                    )),
+                                            ),
+                                    )
+                                    .child(if live_body_val.is_empty() {
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("输入展开正文或点击下方动态宏芯片，将在此实时预览展开结果与光标落点。"))
+                                            .into_any_element()
+                                    } else {
+                                        h_dir()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(1.0))
+                                            .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_BODY)).text_color(pal.text_primary).child(prev_before.replace('\n', " ↵ ")))
+                                            .when(prev_has_cursor, |r| {
+                                                r.child(
+                                                    h_dir().mx(px(2.0)).px(px(4.0)).py(px(1.0)).rounded(px(3.0)).bg(pal.accent_soft).border_1().border_color(pal.accent).items_center().gap(px(2.0))
+                                                        .child(div().w(px(2.0)).h(px(13.0)).bg(pal.accent))
+                                                        .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(pal.accent_text).child(i18n::tr_zh_str("光标"))),
+                                                )
+                                            })
+                                            .when(!prev_after.is_empty(), |r| {
+                                                r.child(div().text_size(crate::typography::fpx(crate::typography::TYPE_BODY)).text_color(pal.text_primary).child(prev_after.replace('\n', " ↵ ")))
+                                            })
+                                            .into_any_element()
+                                    }),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(8.0))
+                                    .child(
+                                        h_dir()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .justify_between()
+                                            .flex_wrap()
+                                            .gap(px(6.0))
+                                            .child(
+                                                h_dir()
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child(i18n::t_or_str("", "内置动态宏与格式函数（点击插入到展开正文）", "Built-in dynamic macros & format functions (click to insert)")))
+                                                    .when(!macros_collapsed, |r| {
+                                                        r.child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.text_muted).child(i18n::t_or_str("", "支持偏移与函数：如 {{date+7d}} / {{date:YYYY年MM月DD日}} / {{upper:clipboard}}", "Supports offsets & functions: e.g. {{date+7d}} / {{date:YYYY-MM-DD}} / {{upper:clipboard}}")))
+                                                    }),
+                                            )
+                                            .child(
+                                                std_button("te-macros-toggle", if macros_collapsed { i18n::t_or_str("", "展开动态宏速查", "Expand macro reference") } else { i18n::tr_zh_str("收起速查") }, BTN_H_COMPACT)
+                                                    .outline().flex_shrink_0().icon(t3k_btn_icon(if macros_collapsed { "chevron-down" } else { "chevron-up" }))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.ui_flags.insert("te_macros_collapsed".into(), !macros_collapsed);
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    )
+                                    .when(!macros_collapsed, |col| {
+                                        col.children(macro_groups.iter().enumerate().map(|(gi, gname)| {
+                                            let items: Vec<_> = REAL_TEXT_EXPANDER_MACROS.iter().filter(|m| m.group == *gname).collect();
+                                            let group_label = i18n::t_or_str("", gname, tools3000_settings_model::text_expander_macro_group_en(gname));
+                                            h_dir().gap(px(5.0)).flex_wrap().items_center()
+                                                .child(div().min_w(px(88.0)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.text_muted).child(i18n::tr_zh_fmt("{{group}}：", &[("group", &group_label)])))
+                                                .children(items.into_iter().enumerate().map(|(mi, m)| {
+                                                    let tok = m.token;
+                                                    let area_ins = body_for_macros.clone();
+                                                    let macro_label = i18n::t_or_str("", m.label, tools3000_settings_model::text_expander_macro_en(m.token).0);
+                                                    std_button(SharedString::from(format!("te-rmac-{gi}-{mi}")), format!("{} {}", ltr_isolate(m.token), macro_label), BTN_H_COMPACT)
+                                                        .outline().flex_shrink_0()
+                                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                                            let cur = area_ins.read(cx).value().to_string();
+                                                            area_ins.update(cx, |s, cx| s.set_value(format!("{cur}{tok}"), window, cx));
+                                                            cx.notify();
+                                                        }))
+                                                }))
+                                        }))
+                                    }),
+                            )
+                        })
+                        // 内容区 B：Lua 5.5 极速内嵌脚本编辑器（<1ms 无进程启动，一键填入模板）
+                        .when(draft_content_mode == "lua", |col| {
+                            let lua_tpl_date = lua_area.clone();
+                            let lua_tpl_wrap = lua_area.clone();
+                            let sample_date = sample_for_lua_tpl.clone();
+                            col.child(
+                                h_dir()
+                                    .w_full().min_w_0().items_center().justify_between().flex_wrap().gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(i18n::t_or_str("", "Lua 5.5 沙箱（<1ms）：可用 trigger / args[1..N] / clipboard，用 return 返回替换文本（支持 {cursor}）", "Lua 5.5 sandbox (<1ms): trigger / args[1..N] / clipboard available; return replacement text ({cursor} supported)")),
+                                    )
+                                    .child(
+                                        h_dir().gap(px(6.0)).flex_shrink_0().flex_wrap()
+                                            .child(
+                                                std_button("te-lua-tpl-date", i18n::t_or_str("", "填入 date-* N 天前日期模板", "Insert date-* offset template"), BTN_H_COMPACT)
+                                                    .outline().icon(t3k_btn_icon("sparkles"))
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        lua_tpl_date.update(cx, |s, cx| s.set_value(te_lua_template_code("date_offset"), window, cx));
+                                                        if this.lazy_input(super::LazyInputSlot::TeTrigger).read(cx).value().trim().is_empty() {
+                                                            this.lazy_input(super::LazyInputSlot::TeTrigger).update(cx, |s, cx| s.set_value("date-*", window, cx));
+                                                            this.ui_strings.insert("te_draft_match_mode".into(), "wildcard".into());
+                                                            this.ui_strings.insert("te_draft_mode".into(), "delimiter".into());
+                                                        }
+                                                        if sample_date.read(cx).value().trim().is_empty() {
+                                                            sample_date.update(cx, |s, cx| s.set_value("date-7", window, cx));
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                std_button("te-lua-tpl-wrap", i18n::t_or_str("", "参数+剪贴板模板", "Arg + clipboard template"), BTN_H_COMPACT)
+                                                    .outline().icon(t3k_btn_icon("code"))
+                                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                                        lua_tpl_wrap.update(cx, |s, cx| s.set_value(te_lua_template_code("upper_wrap"), window, cx));
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .child(div().w_full().font_family(cached_mono_font_family()).child(t3k_textarea(&lua_area)))
+                        })
+                        // 内容区 C：外部脚本编辑器（PowerShell / Python / Node / AHK，零黑框静默管道 + 超时保护）
+                        .when(draft_content_mode == "external_script", |col| {
+                            let ext_tpl_code = ext_code_area.clone();
+                            let ext_lang_for_tpl = draft_ext_lang.clone();
+                            let sample_ext = sample_for_ext_tpl.clone();
+                            col.child(
+                                h_dir()
+                                    .w_full().min_w_0().items_center().justify_between().flex_wrap().gap(px(8.0))
+                                    .child(
+                                        segmented_track(pal)
+                                            .child(segmented_item("te-ext-ps", "PowerShell", draft_ext_lang == "powershell", 25.0, pal).on_click(cx.listener(|this, _, _, cx| { this.ui_strings.insert("te_draft_ext_lang".into(), "powershell".into()); cx.notify(); })))
+                                            .child(segmented_item("te-ext-py", "Python", draft_ext_lang == "python", 25.0, pal).on_click(cx.listener(|this, _, _, cx| { this.ui_strings.insert("te_draft_ext_lang".into(), "python".into()); cx.notify(); })))
+                                            .child(segmented_item("te-ext-node", "Node.js", draft_ext_lang == "node", 25.0, pal).on_click(cx.listener(|this, _, _, cx| { this.ui_strings.insert("te_draft_ext_lang".into(), "node".into()); cx.notify(); })))
+                                            .child(segmented_item("te-ext-ahk", "AHK v2", draft_ext_lang == "ahk", 25.0, pal).on_click(cx.listener(|this, _, _, cx| { this.ui_strings.insert("te_draft_ext_lang".into(), "ahk".into()); cx.notify(); }))),
+                                    )
+                                    .child(
+                                        std_button("te-ext-tpl-date", i18n::t_or_str("", "填入当前语言 date-* 模板", "Insert date-* template"), BTN_H_COMPACT)
+                                            .outline().icon(t3k_btn_icon("sparkles"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                ext_tpl_code.update(cx, |s, cx| s.set_value(te_ext_template_code(&ext_lang_for_tpl), window, cx));
+                                                if this.lazy_input(super::LazyInputSlot::TeTrigger).read(cx).value().trim().is_empty() {
+                                                    this.lazy_input(super::LazyInputSlot::TeTrigger).update(cx, |s, cx| s.set_value("date-*", window, cx));
+                                                    this.ui_strings.insert("te_draft_match_mode".into(), "wildcard".into());
+                                                    this.ui_strings.insert("te_draft_mode".into(), "delimiter".into());
+                                                }
+                                                if sample_ext.read(cx).value().trim().is_empty() {
+                                                    sample_ext.update(cx, |s, cx| s.set_value("date-7", window, cx));
+                                                }
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::t_or_str("", "静默无黑框执行：stdin 传入命中触发串，环境变量注入 TOOLS3000_TRIGGER / TOOLS3000_ARG1..N / TOOLS3000_CLIPBOARD，stdout 作为替换输出。", "Silent pipe execution: stdin receives matched trigger; env provides TOOLS3000_TRIGGER / TOOLS3000_ARG1..N / TOOLS3000_CLIPBOARD; stdout is pasted.")),
+                            )
+                            .child(div().w_full().font_family(cached_mono_font_family()).child(t3k_textarea(&ext_code_area)))
+                            .child(
+                                div()
+                                    .flex().when(is_narrow, |d| d.flex_col()).when(!is_narrow, |d| d.flex_row_dir()).gap(px(8.0))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(&ext_interp_inp, BTN_H_STANDARD).cleanable(true)))
+                                    .child(div().w(px(210.0)).min_w_0().child(t3k_input(&ext_timeout_inp, BTN_H_STANDARD))),
+                            )
+                        })
+                        // 轻量沙箱「试跑测试」行（零真粘贴污染，实时展示捕获参数 arg1..N 与展开结果）
                         .child(
                             v_flex()
                                 .p(px(11.0))
@@ -899,215 +1511,134 @@ impl SettingsAppView {
                                 .bg(pal.surface_elevated)
                                 .border_1()
                                 .border_color(pal.border_hairline)
-                                .gap(px(5.0))
-                                .child(
-                                    h_dir()
-                                        .gap(px(6.0))
-                                        .items_center()
-                                        .child(lucide_svg("eye", 13.0).text_color(pal.accent_text))
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_secondary)
-                                                .child(i18n::t_or_str(
-                                                    "",
-                                                    "展开效果实时预览（支持 {{date±Nd}} 偏移与 {{date:YYYY-MM-DD}} 自定义格式）",
-                                                    "Live preview (supports {{date±Nd}} offsets & {{date:YYYY-MM-DD}} custom formats)",
-                                                )),
-                                        ),
-                                )
-                                .child(if live_body_val.is_empty() {
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::tr_zh_str("输入展开正文或点击下方动态宏芯片，将在此实时预览展开结果与光标落点。"))
-                                        .into_any_element()
-                                } else {
-                                    h_dir()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(1.0))
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                .text_color(pal.text_primary)
-                                                .child(prev_before.replace('\n', " ↵ ")),
-                                        )
-                                        .when(prev_has_cursor, |r| {
-                                            r.child(
-                                                h_dir()
-                                                    .mx(px(2.0))
-                                                    .px(px(4.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(3.0))
-                                                    .bg(pal.accent_soft)
-                                                    .border_1()
-                                                    .border_color(pal.accent)
-                                                    .items_center()
-                                                    .gap(px(2.0))
-                                                    .child(
-                                                        div()
-                                                            .w(px(2.0))
-                                                            .h(px(13.0))
-                                                            .bg(pal.accent),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(pal.accent_text)
-                                                            .child(i18n::tr_zh_str("光标")),
-                                                    ),
-                                            )
-                                        })
-                                        .when(!prev_after.is_empty(), |r| {
-                                            r.child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                    .text_color(pal.text_primary)
-                                                    .child(prev_after.replace('\n', " ↵ ")),
-                                            )
-                                        })
-                                        .into_any_element()
-                                }),
-                        )
-                        // 15 枚 100% 真实有效动态宏（Simple 模式下默认折叠为一键展开胶囊，突出正文编辑器）
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .min_w_0()
                                 .gap(px(8.0))
                                 .child(
                                     h_dir()
-                                        .w_full()
-                                        .min_w_0()
+                                        .gap(px(8.0))
                                         .items_center()
-                                        .justify_between()
                                         .flex_wrap()
-                                        .gap(px(6.0))
-                                        .child(
-                                            h_dir()
-                                                .gap(px(6.0))
-                                                .items_center()
-                                                .flex_wrap()
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(i18n::t_or_str(
-                                                            "",
-                                                            "内置动态宏与格式函数（点击插入到展开正文）",
-                                                            "Built-in dynamic macros & format functions (click to insert)",
-                                                        )),
-                                                )
-                                                .when(!macros_collapsed, |r| {
-                                                    r.child(
-                                                        div()
-                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_muted)
-                                                            .child(i18n::t_or_str(
-                                                                "",
-                                                                "支持偏移与函数：如 {{date+7d}} / {{date:YYYY年MM月DD日}} / {{upper:clipboard}}",
-                                                                "Supports offsets & functions: e.g. {{date+7d}} / {{date:YYYY-MM-DD}} / {{upper:clipboard}}",
-                                                            )),
-                                                    )
-                                                }),
-                                        )
+                                        .child(div().flex_1().min_w(px(180.0)).child(t3k_input(&test_sample_inp, BTN_H_STANDARD).cleanable(true)))
                                         .child(
                                             std_button(
-                                                "te-macros-toggle",
-                                                if macros_collapsed {
-                                                    i18n::t_or_str(
-                                                        "",
-                                                        "展开动态宏速查",
-                                                        "Expand macro reference",
-                                                    )
+                                                "te-test-run",
+                                                if test_running {
+                                                    i18n::t_or_str("", "试跑中...", "Testing...")
                                                 } else {
-                                                    i18n::tr_zh_str("收起速查")
+                                                    i18n::t_or_str("", "试跑测试", "Test Rule")
                                                 },
-                                                BTN_H_COMPACT,
+                                                BTN_H_STANDARD,
                                             )
                                             .outline()
-                                            .flex_shrink_0()
-                                            .icon(t3k_btn_icon(if macros_collapsed {
-                                                "chevron-down"
-                                            } else {
-                                                "chevron-up"
-                                            }))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.ui_flags.insert(
-                                                    "te_macros_collapsed".into(),
-                                                    !macros_collapsed,
+                                            .disabled(test_running)
+                                            .icon(t3k_btn_icon("play"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let trig = this.lazy_input(super::LazyInputSlot::TeTrigger).read(cx).value().trim().to_string();
+                                                let rep = body_for_test.read(cx).value().to_string();
+                                                let lbl = this.lazy_input(super::LazyInputSlot::TeLabel).read(cx).value().trim().to_string();
+                                                let lua_code = lua_for_test.read(cx).value().to_string();
+                                                let ext_code = ext_for_test.read(cx).value().to_string();
+                                                let ext_interp = interp_for_test.read(cx).value().trim().to_string();
+                                                let ext_timeout = timeout_for_test.read(cx).value().trim().parse::<i64>().unwrap_or(3000);
+                                                let sample = sample_for_test.read(cx).value().to_string();
+                                                if trig.is_empty() || sample.trim().is_empty() {
+                                                    this.toast_text = Some((i18n::t_or_str("", "请先填写触发词与试跑示例（如 date-7）", "Enter both trigger and sample input (e.g. date-7)"), true));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                if !is_ipc_connected() {
+                                                    let res = if cur_content_test != "text" {
+                                                        json!({ "success": false, "matched": false, "error": i18n::t_or_str("", "脚本规则试跑需通过 Tools3000.exe 联机执行", "Script testing requires Tools3000.exe host connection") })
+                                                    } else if cur_match_test == "wildcard" {
+                                                        match te_offline_wildcard_match(&trig, &sample, draft_case_sens) {
+                                                            Some((mt, caps)) => {
+                                                                let (b, _, a) = expand_text_expander_preview_with_args(&rep, &mt, &caps);
+                                                                json!({ "success": true, "matched": true, "matchedText": mt, "captures": caps, "output": format!("{b}{a}"), "elapsedMs": 0 })
+                                                            }
+                                                            None => json!({ "success": true, "matched": false }),
+                                                        }
+                                                    } else {
+                                                        let (b, _, a) = expand_text_expander_preview_with_args(&rep, sample.trim(), &[]);
+                                                        json!({ "success": true, "matched": true, "matchedText": sample.trim(), "captures": [], "output": format!("{b}{a}"), "elapsedMs": 0 })
+                                                    };
+                                                    this.ui_strings.insert("te_test_result_json".into(), res.to_string());
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let rule_payload = build_te_rule_payload(
+                                                    this.te_editing_id.as_deref().unwrap_or(""),
+                                                    &trig, &rep, &lbl, true, &cur_mode_test,
+                                                    draft_case_sens, draft_fw_sens, draft_keep_delim,
+                                                    &cur_match_test, &cur_content_test,
+                                                    &lua_code, &cur_ext_lang_test, &ext_code, &ext_interp, ext_timeout,
                                                 );
+                                                this.ui_flags.insert("te_test_running".into(), true);
+                                                this.ui_strings.remove("te_test_result_json");
                                                 cx.notify();
+                                                this.call_rpc_media_cb(
+                                                    "textExpander.testRule",
+                                                    json!({ "rule": rule_payload, "sampleInput": sample }),
+                                                    12_000,
+                                                    window,
+                                                    cx,
+                                                    |view, resp, _window, _cx| {
+                                                        view.ui_flags.insert("te_test_running".into(), false);
+                                                        view.ui_strings.insert("te_test_result_json".into(), resp.to_string());
+                                                    },
+                                                );
                                             })),
                                         ),
                                 )
-                                .when(!macros_collapsed, |col| {
-                                    col.children(macro_groups.iter().enumerate().map(
-                                        |(gi, gname)| {
-                                            let items: Vec<_> = REAL_TEXT_EXPANDER_MACROS
-                                                .iter()
-                                                .filter(|m| m.group == *gname)
-                                                .collect();
-                                            let group_label = i18n::t_or_str(
-                                                "",
-                                                gname,
-                                                tools3000_settings_model::text_expander_macro_group_en(gname),
-                                            );
-                                            h_dir()
-                                                .gap(px(5.0))
-                                                .flex_wrap()
-                                                .items_center()
-                                                .child(
+                                .when_some(test_result_val, |col, res| {
+                                    let ok = res.get("success").and_then(Value::as_bool).unwrap_or(false);
+                                    let matched = res.get("matched").and_then(Value::as_bool).unwrap_or(false);
+                                    let elapsed = res.get("elapsedMs").and_then(Value::as_i64).unwrap_or(0);
+                                    let out_str = res.get("output").and_then(Value::as_str).unwrap_or("").replace('\r', "").replace('\n', " ↵ ");
+                                    let err_raw = res.get("error").and_then(Value::as_str).unwrap_or("");
+                                    let caps: Vec<String> = res.get("captures").and_then(Value::as_array)
+                                        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                                        .unwrap_or_default();
+                                    col.child(
+                                        h_dir()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .items_center()
+                                            .child(status_pill(
+                                                if !ok { pal.danger } else if matched { pal.success } else { pal.warning },
+                                                if !ok {
+                                                    i18n::t_or_str("", "试跑失败", "Failed")
+                                                } else if matched {
+                                                    i18n::t_or_str("", "命中展开", "Matched")
+                                                } else {
+                                                    i18n::t_or_str("", "未命中", "No Match")
+                                                },
+                                                pal,
+                                            ))
+                                            .children(caps.into_iter().enumerate().map(|(ci, val)| {
+                                                inline_code_pill(format!("arg{}={}", ci + 1, val), pal)
+                                            }))
+                                            .when(ok && matched, |r| {
+                                                r.child(
                                                     div()
-                                                        .min_w(px(88.0))
+                                                        .flex_1().min_w_0()
+                                                        .font_family(cached_mono_font_family())
                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_muted)
-                                                        .child(i18n::tr_zh_fmt(
-                                                            "{{group}}：",
-                                                            &[("group", &group_label)],
-                                                        )),
+                                                        .text_color(pal.text_primary)
+                                                        .child(out_str),
                                                 )
-                                                .children(items.into_iter().enumerate().map(
-                                                    |(mi, m)| {
-                                                        let tok = m.token;
-                                                        let area_ins = body_for_macros.clone();
-                                                        let macro_label = i18n::t_or_str(
-                                                            "",
-                                                            m.label,
-                                                            tools3000_settings_model::text_expander_macro_en(m.token).0,
-                                                        );
-                                                        std_button(
-                                                            SharedString::from(format!(
-                                                                "te-rmac-{gi}-{mi}"
-                                                            )),
-                                                            format!("{} {}", ltr_isolate(m.token), macro_label),
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .outline()
-                                                        .flex_shrink_0()
-                                                        .on_click(cx.listener(
-                                                            move |_, _, window, cx| {
-                                                                let cur = area_ins
-                                                                    .read(cx)
-                                                                    .value()
-                                                                    .to_string();
-                                                                let next = format!("{cur}{tok}");
-                                                                area_ins.update(cx, |s, cx| {
-                                                                    s.set_value(next, window, cx)
-                                                                });
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                    },
-                                                ))
-                                        },
-                                    ))
+                                                .child(inline_code_pill(format!("{elapsed} ms"), pal))
+                                            })
+                                            .when(!ok && !err_raw.is_empty(), |r| {
+                                                r.child(
+                                                    div()
+                                                        .flex_1().min_w_0()
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.danger)
+                                                        .child(te_friendly_rule_error(err_raw)),
+                                                )
+                                            }),
+                                    )
                                 }),
                         )
                         // 保存 / 取消按钮
@@ -1121,6 +1652,7 @@ impl SettingsAppView {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.te_form_open = false;
                                             this.te_editing_id = None;
+                                            this.ui_strings.remove("te_test_result_json");
                                             cx.notify();
                                         })),
                                 )
@@ -1129,57 +1661,53 @@ impl SettingsAppView {
                                         .primary()
                                         .icon(t3k_btn_icon("check"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            let trig = this
-                                                .lazy_input(super::LazyInputSlot::TeTrigger)
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_string();
+                                            let trig = this.lazy_input(super::LazyInputSlot::TeTrigger).read(cx).value().trim().to_string();
                                             let rep = body_for_save.read(cx).value().to_string();
-                                            let lbl = this
-                                                .lazy_input(super::LazyInputSlot::TeLabel)
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_string();
-                                            if trig.is_empty() || rep.is_empty() {
-                                                this.toast_text = Some((
-                                                    i18n::tr_zh_str("请填写触发缩写与展开内容"),
-                                                    true,
-                                                ));
+                                            let lbl = this.lazy_input(super::LazyInputSlot::TeLabel).read(cx).value().trim().to_string();
+                                            let lua_code = lua_for_save.read(cx).value().to_string();
+                                            let ext_code = ext_for_save.read(cx).value().to_string();
+                                            let ext_interp = interp_for_save.read(cx).value().trim().to_string();
+                                            let ext_timeout = timeout_for_save.read(cx).value().trim().parse::<i64>().unwrap_or(3000);
+                                            let max_trig = if cur_match_save == "regex" { 128 } else { 64 };
+                                            if trig.is_empty() {
+                                                this.toast_text = Some((i18n::tr_zh_str("请填写触发缩写与展开内容"), true));
                                                 cx.notify();
                                                 return;
                                             }
-                                            if trig.chars().count() > 64 {
-                                                this.toast_text = Some((
-                                                    i18n::tr_zh_str("触发缩写长度不可超过 64 个字符"),
-                                                    true,
-                                                ));
+                                            if trig.chars().count() > max_trig {
+                                                this.toast_text = Some((i18n::tr_zh_str("触发缩写长度不可超过 64 个字符"), true));
                                                 cx.notify();
                                                 return;
                                             }
-                                            let eid = this
-                                                .te_editing_id
-                                                .take()
-                                                .unwrap_or_default();
-                                            let payload = json!({
-                                                "id": eid,
-                                                "trigger": trig,
-                                                "replacement": rep,
-                                                "label": lbl,
-                                                "enabled": draft_enabled,
-                                                "mode": cur_mode_save,
-                                                "caseSensitive": draft_case_sens,
-                                                "fullwidthSensitive": draft_fw_sens,
-                                                "keepDelimiter": draft_keep_delim,
-                                            });
+                                            let content_missing = match cur_content_save.as_str() {
+                                                "lua" => lua_code.trim().is_empty(),
+                                                "external_script" => ext_code.trim().is_empty(),
+                                                _ => rep.is_empty(),
+                                            };
+                                            if content_missing {
+                                                let msg = match cur_content_save.as_str() {
+                                                    "lua" => te_friendly_rule_error("empty_lua_script"),
+                                                    "external_script" => te_friendly_rule_error("empty_external_script"),
+                                                    _ => i18n::tr_zh_str("请填写触发缩写与展开内容"),
+                                                };
+                                                this.toast_text = Some((msg, true));
+                                                cx.notify();
+                                                return;
+                                            }
+                                            let eid = this.te_editing_id.take().unwrap_or_default();
+                                            let payload = build_te_rule_payload(
+                                                &eid, &trig, &rep, &lbl, draft_enabled, &cur_mode_save,
+                                                draft_case_sens, draft_fw_sens, draft_keep_delim,
+                                                &cur_match_save, &cur_content_save,
+                                                &lua_code, &cur_ext_lang_save, &ext_code, &ext_interp, ext_timeout,
+                                            );
                                             this.te_form_open = false;
-                                            this.lazy_input(super::LazyInputSlot::TeTrigger)
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            this.lazy_input(super::LazyInputSlot::TeLabel)
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            body_for_save
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            this.ui_strings.remove("te_test_result_json");
+                                            this.lazy_input(super::LazyInputSlot::TeTrigger).update(cx, |s, cx| s.set_value("", window, cx));
+                                            this.lazy_input(super::LazyInputSlot::TeLabel).update(cx, |s, cx| s.set_value("", window, cx));
+                                            body_for_save.update(cx, |s, cx| s.set_value("", window, cx));
+                                            lua_for_save.update(cx, |s, cx| s.set_value("", window, cx));
+                                            ext_for_save.update(cx, |s, cx| s.set_value("", window, cx));
                                             this.invoke_host_action_and_refresh(
                                                 "textExpander.upsertRule",
                                                 payload,
@@ -1351,10 +1879,15 @@ impl SettingsAppView {
                                 .get("fullwidthSensitive")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
-                            let keep_delim = r
-                                .get("keepDelimiter")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true);
+                            let keep_delim = r.get("keepDelimiter").and_then(Value::as_bool).unwrap_or(true);
+                            let match_mode = normalize_te_match_mode(r.get("matchMode"));
+                            let content_mode = normalize_te_content_mode(r.get("contentMode"));
+                            let lua_src = r.get("luaScript").and_then(Value::as_str).unwrap_or("").to_string();
+                            let ext_obj = r.get("externalScript");
+                            let ext_lang = normalize_te_ext_lang(ext_obj.and_then(|v| v.get("language")));
+                            let ext_code = ext_obj.and_then(|v| v.get("code")).and_then(Value::as_str).unwrap_or("").to_string();
+                            let ext_interp = ext_obj.and_then(|v| v.get("interpreterPath")).and_then(Value::as_str).unwrap_or("").to_string();
+                            let ext_timeout = clamp_te_ext_timeout_ms(ext_obj.and_then(|v| v.get("timeoutMs")).and_then(Value::as_i64).unwrap_or(3000));
                             let hits = r.get("hitCount").and_then(Value::as_u64).unwrap_or(0);
 
                             let id_t = id.clone();
@@ -1364,8 +1897,20 @@ impl SettingsAppView {
                             let trig_del = trig.clone();
                             let rep_e = rep.clone();
                             let lbl_e = lbl.clone();
+                            let lua_e = lua_src.clone();
+                            let ext_code_e = ext_code.clone();
+                            let ext_interp_e = ext_interp.clone();
                             let body_ed = body_for_list_edit.clone();
-                            let rep_preview = rep.replace('\r', "").replace('\n', " ↵ ");
+                            let lua_ed = lua_for_list_edit.clone();
+                            let ext_ed = ext_for_list_edit.clone();
+                            let interp_ed = interp_for_list_edit.clone();
+                            let timeout_ed = timeout_for_list_edit.clone();
+                            let sample_ed = sample_for_list_edit.clone();
+                            let rep_preview = match content_mode {
+                                "lua" => lua_src.replace('\r', "").replace('\n', " ↵ "),
+                                "external_script" => format!("[{}] {}", te_ext_lang_badge(ext_lang), ext_code.replace('\r', "").replace('\n', " ↵ ")),
+                                _ => rep.replace('\r', "").replace('\n', " ↵ "),
+                            };
 
                             h_dir()
                                 .w_full()
@@ -1440,6 +1985,22 @@ impl SettingsAppView {
                                                     },
                                                     pal,
                                                 ))
+                                                .when(match_mode == "wildcard", |r| {
+                                                    r.child(micro_tag(i18n::t_or_str("", "通配", "Wild"), true, pal))
+                                                })
+                                                .when(match_mode == "regex", |r| {
+                                                    r.child(micro_tag(i18n::t_or_str("", "正则", "Regex"), true, pal))
+                                                })
+                                                .when(content_mode == "lua", |r| {
+                                                    r.child(micro_tag("Lua", true, pal))
+                                                })
+                                                .when(content_mode == "external_script", |r| {
+                                                    r.child(micro_tag(
+                                                        format!("{} · {}", i18n::t_or_str("", "脚本", "Script"), te_ext_lang_badge(ext_lang)),
+                                                        true,
+                                                        pal,
+                                                    ))
+                                                })
                                                 .when(case_sens, |r| {
                                                     r.child(inline_code_pill("Aa", pal))
                                                 })
@@ -1501,29 +2062,24 @@ impl SettingsAppView {
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.te_editing_id = Some(id_e.clone());
                                                 this.te_form_open = true;
-                                                this.ui_strings.insert(
-                                                    "te_draft_mode".into(),
-                                                    mode.to_string(),
-                                                );
-                                                this.ui_flags.insert(
-                                                    "te_draft_keep_delim".into(),
-                                                    keep_delim,
-                                                );
-                                                this.ui_flags
-                                                    .insert("te_draft_case_sens".into(), case_sens);
-                                                this.ui_flags
-                                                    .insert("te_draft_fw_sens".into(), fw_sens);
-                                                this.ui_flags
-                                                    .insert("te_draft_enabled".into(), enabled);
-                                                this.lazy_input(super::LazyInputSlot::TeTrigger).update(cx, |s, cx| {
-                                                    s.set_value(trig_e.clone(), window, cx)
-                                                });
-                                                this.lazy_input(super::LazyInputSlot::TeLabel).update(cx, |s, cx| {
-                                                    s.set_value(lbl_e.clone(), window, cx)
-                                                });
-                                                body_ed.update(cx, |s, cx| {
-                                                    s.set_value(rep_e.clone(), window, cx)
-                                                });
+                                                this.ui_strings.insert("te_draft_mode".into(), mode.to_string());
+                                                this.ui_strings.insert("te_draft_match_mode".into(), match_mode.to_string());
+                                                this.ui_strings.insert("te_draft_content_mode".into(), content_mode.to_string());
+                                                this.ui_strings.insert("te_draft_ext_lang".into(), ext_lang.to_string());
+                                                this.ui_strings.remove("te_test_result_json");
+                                                this.ui_flags.insert("te_test_running".into(), false);
+                                                this.ui_flags.insert("te_draft_keep_delim".into(), keep_delim);
+                                                this.ui_flags.insert("te_draft_case_sens".into(), case_sens);
+                                                this.ui_flags.insert("te_draft_fw_sens".into(), fw_sens);
+                                                this.ui_flags.insert("te_draft_enabled".into(), enabled);
+                                                this.lazy_input(super::LazyInputSlot::TeTrigger).update(cx, |s, cx| s.set_value(trig_e.clone(), window, cx));
+                                                this.lazy_input(super::LazyInputSlot::TeLabel).update(cx, |s, cx| s.set_value(lbl_e.clone(), window, cx));
+                                                body_ed.update(cx, |s, cx| s.set_value(rep_e.clone(), window, cx));
+                                                lua_ed.update(cx, |s, cx| s.set_value(lua_e.clone(), window, cx));
+                                                ext_ed.update(cx, |s, cx| s.set_value(ext_code_e.clone(), window, cx));
+                                                interp_ed.update(cx, |s, cx| s.set_value(ext_interp_e.clone(), window, cx));
+                                                timeout_ed.update(cx, |s, cx| s.set_value(ext_timeout.to_string(), window, cx));
+                                                sample_ed.update(cx, |s, cx| s.set_value("", window, cx));
                                                 this.scroll_main_to_top();
                                                 cx.notify();
                                             })),
@@ -1851,5 +2407,47 @@ mod tests {
         let (raw_out, raw_cur, _) = expand_text_expander_preview(&overlong);
         assert!(!raw_cur);
         assert_eq!(raw_out, overlong);
+    }
+
+    #[test]
+    fn issue426_wildcard_script_modes_templates_and_payload_contract() {
+        assert_eq!(normalize_te_match_mode(Some(&json!("wildcard"))), "wildcard");
+        assert_eq!(normalize_te_match_mode(Some(&json!("regex"))), "regex");
+        assert_eq!(normalize_te_match_mode(None), "exact");
+        assert_eq!(normalize_te_content_mode(Some(&json!("lua"))), "lua");
+        assert_eq!(normalize_te_content_mode(Some(&json!("external_script"))), "external_script");
+        assert_eq!(normalize_te_content_mode(None), "text");
+        assert_eq!(normalize_te_ext_lang(Some(&json!("python"))), "python");
+        assert_eq!(normalize_te_ext_lang(Some(&json!("node"))), "node");
+        assert_eq!(normalize_te_ext_lang(Some(&json!("ahk"))), "ahk");
+        assert_eq!(normalize_te_ext_lang(None), "powershell");
+        assert_eq!(clamp_te_ext_timeout_ms(100), 500);
+        assert_eq!(clamp_te_ext_timeout_ms(3000), 3000);
+        assert_eq!(clamp_te_ext_timeout_ms(99_999), 10_000);
+
+        // 4 语言与 Lua 模板非空且引用参数变量
+        assert!(te_lua_template_code("date_offset").contains("args[1]"));
+        assert!(te_lua_template_code("upper_wrap").contains("{cursor}"));
+        for lang in ["powershell", "python", "node", "ahk"] {
+            assert!(te_ext_template_code(lang).contains("TOOLS3000_ARG1"), "missing arg env for {lang}");
+        }
+
+        // 离线通配符匹配与 {{match}} / {{arg1}} / {{date-arg1}} 预览展开
+        let (matched, caps) = te_offline_wildcard_match("date-*", "date-7 ", false).expect("match date-7");
+        assert_eq!(matched, "date-7");
+        assert_eq!(caps, vec!["7".to_string()]);
+        let (b, _, _) = expand_text_expander_preview_with_args("{{match}}|{{arg1}}|{{$1}}|{{date-arg1}}", &matched, &caps);
+        assert!(b.starts_with("date-7|7|7|20"), "unexpected preview: {b}");
+
+        // upsertRule / testRule 统一载荷结构校验
+        let p = build_te_rule_payload(
+            "r1", "date-*", "", "Offset Date", true, "delimiter",
+            false, false, true, "wildcard", "lua",
+            te_lua_template_code("date_offset"), "python", "", "", 50_000,
+        );
+        assert_eq!(p["matchMode"], json!("wildcard"));
+        assert_eq!(p["contentMode"], json!("lua"));
+        assert_eq!(p["externalScript"]["timeoutMs"], json!(10_000));
+        assert!(resolve_te_export_file_path().ends_with("exports\\text_expander_export.json"));
     }
 }

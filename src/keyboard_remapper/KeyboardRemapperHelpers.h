@@ -253,13 +253,43 @@ inline uint32_t parseKeyNameToVkImpl(const std::string& keyName) {
         return static_cast<uint32_t>(VK_NUMPAD0 + (s[3] - '0'));
     }
 
-    if (s.size() >= 2 && s[0] == 'f') {
-        try {
-            const int fn = std::stoi(s.substr(1));
+    if (s.size() >= 2 && s.size() <= 3 && s[0] == 'f') {
+        const std::string_view digits = std::string_view(s).substr(1);
+        bool allDigits = !digits.empty() && digits[0] != '0';
+        for (char c : digits) {
+            if (c < '0' || c > '9') {
+                allDigits = false;
+                break;
+            }
+        }
+        if (allDigits) {
+            int fn = 0;
+            for (char c : digits) {
+                fn = fn * 10 + (c - '0');
+            }
             if (fn >= 1 && fn <= 24) {
                 return static_cast<uint32_t>(VK_F1 + (fn - 1));
             }
-        } catch (...) {
+        }
+    }
+
+    if (s.rfind("vk_f", 0) == 0 && s.size() >= 5 && s.size() <= 6) {
+        const std::string_view digits = std::string_view(s).substr(4);
+        bool allDigits = !digits.empty() && digits[0] != '0';
+        for (char c : digits) {
+            if (c < '0' || c > '9') {
+                allDigits = false;
+                break;
+            }
+        }
+        if (allDigits) {
+            int fn = 0;
+            for (char c : digits) {
+                fn = fn * 10 + (c - '0');
+            }
+            if (fn >= 1 && fn <= 24) {
+                return static_cast<uint32_t>(VK_F1 + (fn - 1));
+            }
         }
     }
 
@@ -272,6 +302,105 @@ inline uint32_t parseKeyNameToVkImpl(const std::string& keyName) {
     }
 
     return 0;
+}
+
+inline constexpr bool isExtendedFunctionKeyVkImpl(uint32_t vk) noexcept {
+    return vk >= VK_F13 && vk <= VK_F24;
+}
+
+inline std::string formatVkToKeyNameImpl(uint32_t vk) {
+    if (vk >= static_cast<uint32_t>('A') && vk <= static_cast<uint32_t>('Z')) {
+        return std::string(1, static_cast<char>(vk));
+    }
+    if (vk >= static_cast<uint32_t>('0') && vk <= static_cast<uint32_t>('9')) {
+        return std::string(1, static_cast<char>(vk));
+    }
+    if (vk >= VK_F1 && vk <= VK_F24) {
+        return "F" + std::to_string(vk - VK_F1 + 1);
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
+        return "Num" + std::to_string(vk - VK_NUMPAD0);
+    }
+    switch (vk) {
+        case VK_UP: return "Up";
+        case VK_DOWN: return "Down";
+        case VK_LEFT: return "Left";
+        case VK_RIGHT: return "Right";
+        case VK_HOME: return "Home";
+        case VK_END: return "End";
+        case VK_PRIOR: return "PgUp";
+        case VK_NEXT: return "PgDn";
+        case VK_BACK: return "Backspace";
+        case VK_DELETE: return "Delete";
+        case VK_INSERT: return "Insert";
+        case VK_RETURN: return "Enter";
+        case VK_ESCAPE: return "Esc";
+        case VK_TAB: return "Tab";
+        case VK_SPACE: return "Space";
+        case VK_CAPITAL: return "CapsLock";
+        case VK_SNAPSHOT: return "PrintScreen";
+        case VK_SCROLL: return "ScrollLock";
+        case VK_NUMLOCK: return "NumLock";
+        case VK_PAUSE: return "Pause";
+        case VK_APPS: return "Apps";
+        case VK_LCONTROL: return "LCtrl";
+        case VK_RCONTROL: return "RCtrl";
+        case VK_LMENU: return "LAlt";
+        case VK_RMENU: return "RAlt";
+        case VK_LSHIFT: return "LShift";
+        case VK_RSHIFT: return "RShift";
+        case VK_LWIN: return "LWin";
+        case VK_RWIN: return "RWin";
+        case VK_OEM_1: return ";";
+        case VK_OEM_PLUS: return "=";
+        case VK_OEM_COMMA: return ",";
+        case VK_OEM_MINUS: return "-";
+        case VK_OEM_PERIOD: return ".";
+        case VK_OEM_2: return "/";
+        case VK_OEM_3: return "`";
+        case VK_OEM_4: return "[";
+        case VK_OEM_5: return "\\";
+        case VK_OEM_6: return "]";
+        case VK_OEM_7: return "'";
+        case VK_VOLUME_UP: return "VolumeUp";
+        case VK_VOLUME_DOWN: return "VolumeDown";
+        case VK_VOLUME_MUTE: return "VolumeMute";
+        case VK_MEDIA_PLAY_PAUSE: return "MediaPlayPause";
+        case VK_MEDIA_NEXT_TRACK: return "MediaNext";
+        case VK_MEDIA_PREV_TRACK: return "MediaPrev";
+        case VK_BROWSER_BACK: return "BrowserBack";
+        case VK_BROWSER_FORWARD: return "BrowserForward";
+        case VK_ADD: return "NumAdd";
+        case VK_SUBTRACT: return "NumSub";
+        case VK_MULTIPLY: return "NumMul";
+        case VK_DIVIDE: return "NumDiv";
+        case VK_DECIMAL: return "NumDec";
+        default: return {};
+    }
+}
+
+/// 统一判定底层键盘事件是否可进入 KeyboardRemapper 状态机：
+///   1. Tools3000 自身内部注入标签 (T3KR / T3KB / T3PQ / T3KT) 永远拒绝，彻底杜绝自循环递归与 Alt/F24 消歧误触；
+///   2. 扩展功能键 F13-F24 (0x7C..0x87)：显式放行来自罗技 Logi Options+ / G HUB / 雷蛇 Synapse 驱动的
+///      LLKHF_INJECTED 注入事件（这些外设驱动通常以软件注入方式发出第 6~11 颗扩展键）；
+///   3. 其余普通按键：非注入物理键直接放行，测试注入标签 (0x54455354 "TEST") 或显式环境开关允许放行，
+///      其它第三方软件模拟注入按键保守拒绝。
+inline bool shouldAcceptLowLevelKeyEventImpl(
+    const KBDLLHOOKSTRUCT& data,
+    bool isInternalTag,
+    bool allowInjectedEnvForTest) noexcept {
+    if (isInternalTag) {
+        return false;
+    }
+    const bool isInjected = (data.flags & LLKHF_INJECTED) != 0;
+    if (!isInjected) {
+        return true;
+    }
+    if (isExtendedFunctionKeyVkImpl(data.vkCode)) {
+        return true;
+    }
+    constexpr ULONG_PTR kUnitTestExtraInfoTag = 0x54455354u;  // "TEST"
+    return allowInjectedEnvForTest || data.dwExtraInfo == kUnitTestExtraInfoTag;
 }
 
 inline bool parseComboStringImpl(const std::string& comboStr, uint8_t& outMods, uint32_t& outVk) {

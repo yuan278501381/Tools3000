@@ -107,6 +107,7 @@
 #include "clipboard/ClipboardManager.h"
 #include "text_expander/TextExpanderManager.h"
 #include "keyboard_remapper/KeyboardRemapper.h"
+#include "keyboard_remapper/MouseRemapper.h"
 #include "core/ipc/WindowKitController.h"
 #include "ui/QuickLookNavigation.h"
 #include "ui/TodoReminderService.h"
@@ -280,6 +281,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
                (gestureBypassEnabled && tools3000::core::WinUtils::shouldSuspendGesturesForWindow(fg)));
 
     tools3000::keyboard_remapper::KeyboardRemapper::instance().updateForegroundProcess(fgProcName);
+    tools3000::keyboard_remapper::MouseRemapper::instance().updateForegroundProcess(fgProcName);
     const bool prevGloballyExcluded =
         g_foregroundGloballyExcluded.exchange(fgExcludedGlobally, std::memory_order_acq_rel);
     const auto prevFullscreenScope = hotkeyMgr.fullscreenSuspendScope();
@@ -306,6 +308,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
     if ((suspendHotkeysByFullscreen && !wasFullscreenSuspended) ||
         (fgExcludedGlobally && !prevGloballyExcluded)) {
         tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+        tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
     }
 
     const bool remoteActive = tools3000::core::RemoteMasterEngine::instance().isRemoteForeground() ||
@@ -4849,37 +4852,24 @@ void initializeSubsystems(HWND hwnd) {
                 params.is_object() ? params.value("id", std::string{}) : std::string{},
                 params.is_object() ? params.value("enabled", true) : true);
         });
-        mb.registerHostHandler("textExpander.importRules", [](const nlohmann::json& params) -> nlohmann::json {
-            return tools3000::text_expander::TextExpanderManager::instance().importRules(params);
-        });
-        mb.registerHostHandler("textExpander.exportRules", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::text_expander::TextExpanderManager::instance().exportRulesJson();
-        });
+        mb.registerHostHandler("textExpander.importRules", [](const nlohmann::json& params) -> nlohmann::json { return tools3000::text_expander::TextExpanderManager::instance().importRules(params); });
+        mb.registerHostHandler("textExpander.exportRules", [](const nlohmann::json&) -> nlohmann::json { return tools3000::text_expander::TextExpanderManager::instance().exportRulesJson(); });
+        mb.registerHostHandler("textExpander.testRule", [](const nlohmann::json& params) -> nlohmann::json { return tools3000::text_expander::TextExpanderManager::instance().testRuleJson(params); });
     }
-
-    // 5.8. KeyboardRemapper 统一键盘映射与分应用改键 (纯 Rust 零分配状态机，出厂默认关闭 <1ns 短路)
+    // 5.8. KeyboardRemapper 与 MouseRemapper 统一键鼠映射与分应用改键 (出厂默认关闭，复用唯一底层钩子)
     {
         tools3000::keyboard_remapper::KeyboardRemapper::instance().initialize();
         auto& mb = tools3000::core::MessageBridge::instance();
-        mb.registerHostHandler("keyboardRemapper.getSettings", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().getSettingsJson();
-        });
-        mb.registerHostHandler("keyboardRemapper.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().updateSettings(params);
-        });
+        mb.registerHostHandler("keyboardRemapper.getSettings", [](const nlohmann::json&) -> nlohmann::json { return tools3000::keyboard_remapper::KeyboardRemapper::instance().getSettingsJson(); });
+        mb.registerHostHandler("keyboardRemapper.updateSettings", [](const nlohmann::json& params) -> nlohmann::json { return tools3000::keyboard_remapper::KeyboardRemapper::instance().updateSettings(params); });
         mb.registerHostHandler("keyboardRemapper.applyPreset", [](const nlohmann::json& params) -> nlohmann::json {
-            const std::string presetId = params.is_object()
-                ? params.value("preset", params.value("presetId", std::string("arrows_ijkl")))
-                : std::string("arrows_ijkl");
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().applyPreset(presetId);
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().applyPreset(params.is_object() ? params.value("preset", params.value("presetId", std::string("arrows_ijkl"))) : std::string("arrows_ijkl"));
         });
         mb.registerHostHandler("keyboardRemapper.testLaunchProgram", [](const nlohmann::json& params) -> nlohmann::json {
-            const nlohmann::json prog = (params.is_object() && params.contains("program")) ? params["program"] : params;
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().testLaunchProgram(prog);
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().testLaunchProgram((params.is_object() && params.contains("program")) ? params["program"] : params);
         });
-        mb.registerHostHandler("keyboardRemapper.browseProgram", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().browseProgram(nullptr);
-        });
+        mb.registerHostHandler("keyboardRemapper.browseProgram", [](const nlohmann::json&) -> nlohmann::json { return tools3000::keyboard_remapper::KeyboardRemapper::instance().browseProgram(nullptr); });
+        tools3000::keyboard_remapper::MouseRemapper::instance().initializeAndRegisterIpc();
     }
 
     // 5.9. 纯 Rust 独立窗口管理引擎控制器 (Tools3000_WindowKit.exe，出厂默认全关 0 进程 0 占用)
@@ -5611,6 +5601,7 @@ void shutdownSubsystems() {
     tools3000::keyboard_remapper::KeyboardRemapper::instance().shutdown();
     tools3000::core::WindowKitController::instance().shutdown();
     tools3000::clipboard::ClipboardManager::instance().shutdown();
+    tools3000::keyboard_remapper::MouseRemapper::instance().shutdown();
     tools3000::core::MouseHook::instance().setPreInterceptor(nullptr);
     tools3000::core::MouseHook::instance().uninstall();
     tools3000::ui::CinemaZoomEngine::instance().shutdown();
@@ -6122,6 +6113,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_LOGOFF) {
             LOG_INFO("检测到 Windows 系统会话锁屏或注销 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+            tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
             tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("session_lock_or_logoff");
             tools3000::ui::SpotlightOverlay::instance().dismiss();
             tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
@@ -6154,6 +6146,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (wParam == PBT_APMSUSPEND) {
             LOG_INFO("检测到系统进入休眠或睡眠 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+            tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
             tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("power_suspend");
             tools3000::ui::SpotlightOverlay::instance().dismiss();
             tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();

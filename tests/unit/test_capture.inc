@@ -8062,7 +8062,7 @@ TEST(PinPasteCoordinatorTest, HexColorClipboardRendersColorSwatch) {
 TEST(ClipboardUtilsTest, ReadImageWithoutPinMetadataZeroesMagic) {
     using namespace tools3000::capture;
     auto putRawDibWithoutMetadata = []() -> bool {
-        for (int retry = 0; retry < 15; ++retry) {
+        for (int retry = 0; retry < 120; ++retry) {
             if (OpenClipboard(nullptr)) {
                 EmptyClipboard();
                 BITMAPINFOHEADER bi{};
@@ -8096,7 +8096,7 @@ TEST(ClipboardUtilsTest, ReadImageWithoutPinMetadataZeroesMagic) {
                 CloseClipboard();
                 return true;
             }
-            Sleep(10);
+            Sleep(15);
         }
         return false;
     };
@@ -8111,7 +8111,7 @@ TEST(ClipboardUtilsTest, ReadImageWithoutPinMetadataZeroesMagic) {
 
     // 验证全 0 Alpha 通道的 32-bit BI_RGB CF_DIB 被系统合成为 CF_DIBV5 时，自动转为不透明 CV_8UC3
     auto putZeroAlphaDib = []() -> bool {
-        for (int retry = 0; retry < 50; ++retry) {
+        for (int retry = 0; retry < 120; ++retry) {
             if (OpenClipboard(nullptr)) {
                 EmptyClipboard();
                 BITMAPINFOHEADER bi{};

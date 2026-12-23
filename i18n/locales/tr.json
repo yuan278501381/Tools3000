@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Taslak sürükleme tetikleyicisi kaydedildi: {{trigger}}",
     "drag_blacklist_label": "Hariç Tutulan İşlemler (İsteğe Bağlı)",
     "drag_blacklist_hint": "Bu tasarım, 3D veya IDE uygulamalarında fare kombinasyonlarını engellemeden iletir",
-    "drag_blacklist_placeholder": "Virgülle ayrılmış işlem adları (örn. photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Virgülle ayrılmış işlem adları (örn. photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Taşımak için başlığı sürükleyin · Ortalamak için çift tıklayın",
+    "modal_recenter_tip": "Pencereyi ortala",
+    "modal_close_tip": "Kapat (Esc)"
   },
   "backupSync": {
     "stateInSync": "Bulutla senkronize",

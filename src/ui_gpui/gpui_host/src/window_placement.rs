@@ -78,12 +78,8 @@ fn default_placement_version() -> u32 {
 
 impl SearchWindowPlacement {
     pub fn storage_path_for(file_name: &str) -> Option<std::path::PathBuf> {
-        let base = std::env::var_os("LOCALAPPDATA")?;
-        Some(
-            std::path::PathBuf::from(base)
-                .join("Tools3000")
-                .join(file_name),
-        )
+        let root = tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir()?;
+        Some(root.join(file_name))
     }
 
     pub fn storage_path() -> Option<std::path::PathBuf> {
@@ -97,6 +93,7 @@ impl SearchWindowPlacement {
         min_w: f32,
         min_h: f32,
     ) -> Option<Self> {
+        tools3000_win32_shell::portable_paths::migrate_legacy_file_if_portable(file_name);
         let path = Self::storage_path_for(file_name)?;
         let raw = std::fs::read_to_string(path).ok()?;
         let mut p = serde_json::from_str::<Self>(&raw).ok()?;

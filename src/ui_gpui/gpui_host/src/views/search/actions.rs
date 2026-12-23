@@ -1674,10 +1674,8 @@ impl SearchAppView {
             cx.notify();
             return;
         }
-        let base_dir = std::env::var("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir())
-            .join("Tools3000")
+        let base_dir = tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("Tools3000"))
             .join("exports");
         if let Err(e) = std::fs::create_dir_all(&base_dir) {
             let err_s = e.to_string();

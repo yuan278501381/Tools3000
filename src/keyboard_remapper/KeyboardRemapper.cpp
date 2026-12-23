@@ -562,6 +562,26 @@ uint32_t KeyboardRemapper::parseKeyNameToVk(const std::string& keyName) {
     return detail::parseKeyNameToVkImpl(keyName);
 }
 
+std::string KeyboardRemapper::formatVkToKeyName(uint32_t vk) {
+    return detail::formatVkToKeyNameImpl(vk);
+}
+
+bool KeyboardRemapper::isExtendedFunctionKeyVk(uint32_t vk) noexcept {
+    return detail::isExtendedFunctionKeyVkImpl(vk);
+}
+
+bool KeyboardRemapper::isInternalInjectedExtraInfo(ULONG_PTR extraInfo) noexcept {
+    return extraInfo == kRemapperInjectedTag ||
+           tools3000::core::KeyboardHook::isInternalSyntheticKeyboardExtraInfo(extraInfo);
+}
+
+bool KeyboardRemapper::shouldAcceptLowLevelKeyEvent(const KBDLLHOOKSTRUCT& data) noexcept {
+    static const bool s_allowInjectedEnv =
+        (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) > 0);
+    return detail::shouldAcceptLowLevelKeyEventImpl(
+        data, isInternalInjectedExtraInfo(data.dwExtraInfo), s_allowInjectedEnv);
+}
+
 bool KeyboardRemapper::parseComboString(const std::string& comboStr, uint8_t& outMods, uint32_t& outVk) {
     return detail::parseComboStringImpl(comboStr, outMods, outVk);
 }
@@ -2245,7 +2265,8 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
     if (!isEnabled()) {
         return false;
     }
-    if (data.dwExtraInfo == kRemapperInjectedTag) {
+    // 严格忽略 Tools3000 自身内部注入标签防自循环递归；显式放行罗技/雷蛇驱动注入的 F13-F24 扩展键
+    if (!shouldAcceptLowLevelKeyEvent(data)) {
         return false;
     }
 

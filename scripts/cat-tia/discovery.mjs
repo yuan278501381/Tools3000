@@ -487,6 +487,7 @@ export function discoverStaticGateUnits(projectRoot) {
     'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-resilience.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-portable-paths.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-asset-boundaries.mjs': () => [
       path.join(projectRoot, 'README.md'),
       path.join(projectRoot, '.github', 'workflows', 'pages.yml'),

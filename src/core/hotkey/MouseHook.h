@@ -72,10 +72,16 @@ public:
     void setOverlayWheelInterceptor(MouseHookRawCallback interceptor);
     /// 屏幕触发角/贴边多模态交互拦截槽（仅离散点击与滚轮消息触发，WM_MOUSEMOVE 0 开销跳过，独立于手势暂停门控）
     void setHotZoneInterceptor(MouseHookRawCallback interceptor);
-    /// 动作流「修饰键 + 鼠标拖拽」轻量透明直框拦截槽（位于暂停/全屏让位门控之后、preInterceptor 之前，无绑定时单次原子读 0 开销跳过）
+    /// 动作流「修饰键 + 鼠标拖拽」轻量透明直框拦截槽（位于暂停/全屏让位门控之后、mouseRemap 之前，无绑定时单次原子读 0 开销跳过）
     void setRegionDragInterceptor(MouseHookRawCallback interceptor);
+    /// 统一鼠标按键映射拦截槽（位于 regionDrag 之后、preInterceptor 之前，未启用时单次原子读 0 开销跳过）
+    void setMouseRemapInterceptor(MouseHookRawCallback interceptor);
     void setPreInterceptor(MouseHookRawCallback interceptor);
     void setInterceptor(MouseHookRawCallback interceptor);
+
+    /// 无锁原子记录/读取最近活动的 Raw Input 鼠标设备句柄（由被动 RIDEV_INPUTSINK 消息窗更新，0 拦截 0 延迟）
+    void setLastRawMouseDevice(HANDLE hDevice) noexcept;
+    HANDLE lastRawMouseDevice() const noexcept;
 
     bool isInstalled() const;
 
@@ -123,6 +129,13 @@ private:
     std::atomic<MouseHookRawCallback*> m_regionDragInterceptor{nullptr};
     std::unique_ptr<MouseHookRawCallback> m_regionDragInterceptorHolder;
     std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredRegionDragInterceptors;
+
+    std::atomic<bool> m_hasMouseRemapInterceptor{false};
+    std::atomic<MouseHookRawCallback*> m_mouseRemapInterceptor{nullptr};
+    std::unique_ptr<MouseHookRawCallback> m_mouseRemapInterceptorHolder;
+    std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredMouseRemapInterceptors;
+
+    std::atomic<HANDLE> m_lastRawMouseDevice{nullptr};
 
     std::atomic<bool> m_hasPreInterceptor{false};
     std::atomic<MouseHookRawCallback*> m_preInterceptor{nullptr};

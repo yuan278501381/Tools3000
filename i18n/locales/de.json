@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Entwurfs-Ziehauslöser aufgenommen: {{trigger}}",
     "drag_blacklist_label": "Ausgeschlossene Prozesse (Optional)",
     "drag_blacklist_hint": "Gibt Maus-Kombinationen in diesen Design-, 3D- oder IDE-Apps unverändert weiter",
-    "drag_blacklist_placeholder": "Prozessnamen kommagetrennt (z. B. photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Prozessnamen kommagetrennt (z. B. photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Titelleiste zum Verschieben ziehen · Doppelklick zum Zentrieren",
+    "modal_recenter_tip": "Dialog zentrieren",
+    "modal_close_tip": "Schließen (Esc)"
   },
   "backupSync": {
     "stateInSync": "Mit der Cloud synchronisiert",

@@ -1949,5 +1949,18 @@
   "Draw-to-Select Screenshot": "ジェスチャー囲み範囲スクリーンショット",
   "Draw-to-OCR Silent Copy": "ジェスチャー囲み無音 OCR コピー",
   "Recovered {0} pin(s) from unexpected shutdown": "予期しない終了から {0} 件のピンを自動復元しました",
-  "Restored unfinished Recording Studio session": "未完了の録画スタジオセッションを自動復元しました"
+  "Restored unfinished Recording Studio session": "未完了の録画スタジオセッションを自動復元しました",
+  "原位翻译||Translate": "インプレース翻訳",
+  "译文||Translate": "訳文",
+  "原文||Original": "原文",
+  "翻译中...||Translating...": "翻訳中...",
+  "Translating current text...": "現在のテキストを翻訳中...",
+  "Showing translation — click to view original": "訳文を表示中 — クリックで原文に戻る",
+  "Translate text in place": "現在のテキストをその場で翻訳",
+  "Translating text...": "テキストを翻訳中...",
+  "Switched to original": "原文に切り替えました",
+  "Showing translation": "訳文に切り替えました",
+  "Translation failed": "翻訳に失敗しました。再試行してください",
+  "No text to translate": "翻訳するテキストがありません",
+  "Text translation failed — please retry or test connection in Settings": "テキスト翻訳に失敗しました。再試行するか設定で接続をテストしてください"
 }

@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Записан триггер для черновика: {{trigger}}",
     "drag_blacklist_label": "Исключенные процессы (необязательно)",
     "drag_blacklist_hint": "В этих приложениях дизайна, 3D или IDE комбинации мыши передаются напрямую без перехвата",
-    "drag_blacklist_placeholder": "Процессы через запятую (напр.: photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Процессы через запятую (напр.: photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Перетащите заголовок для перемещения · Двойной клик для центрирования",
+    "modal_recenter_tip": "Отцентрировать окно",
+    "modal_close_tip": "Закрыть (Esc)"
   },
   "backupSync": {
     "stateInSync": "Синхронизировано с облаком",

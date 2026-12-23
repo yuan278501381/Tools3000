@@ -1949,5 +1949,18 @@
   "Draw-to-Select Screenshot": "Screenshot su area disegnata con gesto",
   "Draw-to-OCR Silent Copy": "OCR silenzioso e copia su area da gesto",
   "Recovered {0} pin(s) from unexpected shutdown": "Ripristinati {0} pin dopo una chiusura imprevista",
-  "Restored unfinished Recording Studio session": "Sessione incompleta dello Studio di registrazione ripristinata"
+  "Restored unfinished Recording Studio session": "Sessione incompleta dello Studio di registrazione ripristinata",
+  "原位翻译||Translate": "Traduzione sul posto",
+  "译文||Translate": "Traduzione",
+  "原文||Original": "Originale",
+  "翻译中...||Translating...": "Traduzione...",
+  "Translating current text...": "Traduzione del testo corrente...",
+  "Showing translation — click to view original": "Traduzione attiva — fai clic per vedere l'originale",
+  "Translate text in place": "Traduci il testo sul posto",
+  "Translating text...": "Traduzione del testo...",
+  "Switched to original": "Ripristinato l'originale",
+  "Showing translation": "Passato alla traduzione",
+  "Translation failed": "Traduzione non riuscita, riprova più tardi",
+  "No text to translate": "Nessun testo da tradurre",
+  "Text translation failed — please retry or test connection in Settings": "Traduzione del testo non riuscita — riprova o verifica la connessione nelle Impostazioni"
 }

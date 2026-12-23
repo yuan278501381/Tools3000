@@ -181,8 +181,12 @@ public:
         void reset() noexcept;
     };
 
-    /// 键名 <-> Windows 虚拟键码转换辅助（供单元测试与配置校验复用）
+    /// 键名 <-> Windows 虚拟键码转换辅助（含 F13-F24 全量支持，供单元测试与配置校验复用）
     static uint32_t parseKeyNameToVk(const std::string& keyName);
+    static std::string formatVkToKeyName(uint32_t vk);
+    static bool isExtendedFunctionKeyVk(uint32_t vk) noexcept;
+    static bool isInternalInjectedExtraInfo(ULONG_PTR extraInfo) noexcept;
+    static bool shouldAcceptLowLevelKeyEvent(const KBDLLHOOKSTRUCT& data) noexcept;
     static bool parseComboString(const std::string& comboStr, uint8_t& outMods, uint32_t& outVk);
     static bool isOsProtectedCombo(uint8_t mods, uint32_t vk) noexcept;
     static std::optional<tools3000::core::BuiltinCommand> parseBuiltinCommandValue(const std::string& raw) noexcept;

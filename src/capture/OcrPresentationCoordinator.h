@@ -16,6 +16,7 @@
 
 #include "capture/CaptureHistory.h"
 #include "capture/OcrPresentationPolicy.h"
+#include "capture/PinContextMenuModel.h"
 #include "capture/PinWindow.h"
 #include "capture/TransientResultOverlay.h"
 #include "core/config/ConfigManager.h"
@@ -50,6 +51,121 @@ inline bool isEffectiveUiChinese() noexcept {
     const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
     return lang == tools3000::core::UiLanguage::ZhCN ||
            lang == tools3000::core::UiLanguage::ZhTW;
+}
+
+inline std::wstring resolveTargetLangDisplayLabel(const std::string& langCode, bool zh) {
+    if (langCode.empty()) return {};
+    const std::string canonical =
+        tools3000::core::translate::TranslationService::canonicalizeLanguageCode(langCode);
+    if (const auto* opt = PinTranslateTargetParam::findByCode(canonical)) {
+        return zh ? opt->zhShort : opt->enShort;
+    }
+    if (const auto* optRaw = PinTranslateTargetParam::findByCode(langCode)) {
+        return zh ? optRaw->zhShort : optRaw->enShort;
+    }
+    return tools3000::core::WinUtils::utf8ToWstring(canonical.empty() ? langCode : canonical);
+}
+
+inline std::wstring buildTextTranslateFriendlyError(
+    const tools3000::core::translate::TranslationBatchResult& res,
+    bool zh) {
+    if (res.errorCode == "missing_api_key") {
+        return tools3000::core::trWCstrFor(
+            zh,
+            L"翻译未配置 API 密钥：请前往「设置 -> 文字识别」填写或切回免 Key 翻译引擎",
+            L"Translation API key missing: configure it in Settings > OCR or switch to Free Engine");
+    }
+    if (res.errorCode == "network") {
+        return tools3000::core::trWCstrFor(
+            zh,
+            L"翻译网络请求失败，请检查网络连接或在设置中切换翻译引擎",
+            L"Translation network request failed — check connectivity or switch provider in Settings");
+    }
+    if (res.errorCode == "rate_limited") {
+        return tools3000::core::trWCstrFor(
+            zh,
+            L"翻译服务触发频率限制，请稍后重试或切换其他翻译引擎",
+            L"Translation service rate-limited — please retry later or switch provider");
+    }
+    return tools3000::core::trWCstrFor(
+        zh,
+        L"文本翻译失败，请稍后重试或在设置中测试翻译连通性",
+        L"Text translation failed — please retry or test connection in Settings");
+}
+
+/// 按行切分纯文本翻译并 100% 保留原有行结构与空行段距，不触碰底图渲染
+inline bool translateWorkbenchTextPreservingLines(
+    const std::string& sourceTextUtf8,
+    const std::string& targetLangCode,
+    std::string& outTranslatedText,
+    std::wstring& outTargetLangLabel,
+    std::wstring& outErrorMsg) {
+    outTranslatedText.clear();
+    outTargetLangLabel.clear();
+    outErrorMsg.clear();
+    const bool zh = isEffectiveUiChinese();
+
+    struct LineSlot {
+        bool isBlank = false;
+        size_t textIndex = 0;
+    };
+    std::vector<LineSlot> slots;
+    std::vector<std::string> nonBlankLines;
+
+    size_t pos = 0;
+    while (pos <= sourceTextUtf8.size()) {
+        const size_t nl = sourceTextUtf8.find('\n', pos);
+        std::string seg = (nl == std::string::npos)
+            ? sourceTextUtf8.substr(pos)
+            : sourceTextUtf8.substr(pos, nl - pos);
+        if (!seg.empty() && seg.back() == '\r') seg.pop_back();
+        const bool blank = seg.find_first_not_of(" \t\r\n") == std::string::npos;
+        if (blank) {
+            slots.push_back(LineSlot{true, 0});
+        } else {
+            slots.push_back(LineSlot{false, nonBlankLines.size()});
+            nonBlankLines.push_back(std::move(seg));
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+
+    if (nonBlankLines.empty()) {
+        outErrorMsg = tools3000::core::trWCstrFor(zh, L"无可翻译文本", L"No text to translate");
+        return false;
+    }
+
+    const auto settings = tools3000::core::translate::TranslationService::instance().loadSettings();
+    const std::string effectivePref = !targetLangCode.empty()
+        ? PinTranslateTargetParam::normalizeCode(targetLangCode)
+        : PinTranslateTargetParam::loadPersistedTargetLang();
+
+    tools3000::core::translate::TranslationBatchRequest req;
+    req.uiLanguageCode = tools3000::core::UiI18n::getEffectiveLanguageTag();
+    if (!effectivePref.empty() && effectivePref != "auto") {
+        req.targetLangOverride = effectivePref;
+        req.lockTargetLanguage = true;
+    }
+    req.texts = std::move(nonBlankLines);
+
+    const auto batchRes = tools3000::core::translate::TranslationService::instance()
+                              .translateBatchWithSettings(req, settings);
+    if (!batchRes.success || batchRes.translations.size() != req.texts.size()) {
+        outErrorMsg = buildTextTranslateFriendlyError(batchRes, zh);
+        return false;
+    }
+
+    std::string rebuilt;
+    rebuilt.reserve(sourceTextUtf8.size() + 64u);
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (i > 0) rebuilt.push_back('\n');
+        if (!slots[i].isBlank && slots[i].textIndex < batchRes.translations.size()) {
+            rebuilt += batchRes.translations[slots[i].textIndex];
+        }
+    }
+    outTranslatedText = std::move(rebuilt);
+    outTargetLangLabel = resolveTargetLangDisplayLabel(batchRes.effectiveTargetLang, zh);
+    return !outTranslatedText.empty();
 }
 
 inline std::vector<tools3000::ocr::OcrResult> buildWorkbenchTranslatedBlocks(
@@ -143,9 +259,30 @@ inline tools3000::ocr::OcrWorkbenchPayload buildOcrWorkbenchPayload(
             wbTrans.translatedImage = std::move(out.translatedImage);
             wbTrans.translatedText = std::move(out.translatedText);
             wbTrans.providerBadge = std::move(out.providerShort);
+            wbTrans.targetLangLabel = resolveTargetLangDisplayLabel(
+                out.effectiveTargetLang, isEffectiveUiChinese());
             wbTrans.translatedBlocks = buildWorkbenchTranslatedBlocks(out.paragraphs);
             wbTrans.targetLangCode = out.effectiveTargetLang;
             deliver(out.success, std::move(wbTrans), std::move(out.friendlyError));
+            releaseTranslatedWorkbenchMemory();
+        }).detach();
+    };
+
+    payload.onRequestTranslateText = [](uint64_t /*requestId*/,
+                                        const std::string& sourceTextUtf8,
+                                        const std::string& targetLangCode,
+                                        tools3000::ocr::OcrWorkbenchPayload::TextTranslateDeliverFn deliver) {
+        if (!deliver) return;
+        std::string traceId = tools3000::core::TraceId::current();
+        std::thread([sourceTextUtf8, targetLangCode, deliver = std::move(deliver),
+                     traceId = std::move(traceId)]() mutable {
+            tools3000::core::TraceId::setCurrent(traceId);
+            std::string translatedText;
+            std::wstring targetLangLabel;
+            std::wstring errorMsg;
+            const bool ok = translateWorkbenchTextPreservingLines(
+                sourceTextUtf8, targetLangCode, translatedText, targetLangLabel, errorMsg);
+            deliver(ok, std::move(translatedText), std::move(targetLangLabel), std::move(errorMsg));
             releaseTranslatedWorkbenchMemory();
         }).detach();
     };
@@ -301,6 +438,7 @@ inline TransientResultOverlay::Callbacks buildTransientOverlayCallbacks() {
             initialTrans.translatedImage = snap.translatedImage.clone();
             initialTrans.translatedText = InPlaceTranslateEngine::joinTranslatedTexts(snap.translatedParagraphs);
             initialTrans.providerBadge = snap.providerShort;
+            initialTrans.targetLangLabel = resolveTargetLangDisplayLabel(snap.targetLang, zh);
             initialTrans.translatedBlocks = buildWorkbenchTranslatedBlocks(snap.translatedParagraphs);
             initialTrans.targetLangCode = snap.targetLang;
         }
@@ -371,6 +509,7 @@ inline void dispatchTranslatedCapture(const CaptureRegion& region, const cv::Mat
                 wbTrans.translatedImage = std::move(transOut.translatedImage);
                 wbTrans.translatedText = std::move(transOut.translatedText);
                 wbTrans.providerBadge = std::move(transOut.providerShort);
+                wbTrans.targetLangLabel = resolveTargetLangDisplayLabel(transOut.effectiveTargetLang, zhNow);
                 wbTrans.translatedBlocks = buildWorkbenchTranslatedBlocks(transOut.paragraphs);
                 wbTrans.targetLangCode = std::move(transOut.effectiveTargetLang);
             } else if (!transOut.friendlyError.empty()) {

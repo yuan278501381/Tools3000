@@ -1949,5 +1949,18 @@
   "Draw-to-Select Screenshot": "畫框即截圖（依手勢軌跡預選）",
   "Draw-to-OCR Silent Copy": "畫框無感 OCR 並複製（依手勢軌跡）",
   "Recovered {0} pin(s) from unexpected shutdown": "已從上次異常退出中自動恢復 {0} 張貼圖",
-  "Restored unfinished Recording Studio session": "已自動恢復上次未完成的錄影演播室專案"
+  "Restored unfinished Recording Studio session": "已自動恢復上次未完成的錄影演播室專案",
+  "原位翻译||Translate": "原位翻譯",
+  "译文||Translate": "譯文",
+  "原文||Original": "原文",
+  "翻译中...||Translating...": "翻譯中...",
+  "Translating current text...": "正在翻譯目前文字...",
+  "Showing translation — click to view original": "目前顯示譯文，點擊切回原文",
+  "Translate text in place": "就地翻譯目前文字",
+  "Translating text...": "正在翻譯文字...",
+  "Switched to original": "已切回原文",
+  "Showing translation": "已切至譯文",
+  "Translation failed": "翻譯失敗，請稍後重試",
+  "No text to translate": "無可翻譯文字",
+  "Text translation failed — please retry or test connection in Settings": "文字翻譯失敗，請稍後重試或在設定中測試翻譯連線"
 }

@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "已录制草稿拖框触发：{{trigger}}",
     "drag_blacklist_label": "排除应用进程（选填）",
     "drag_blacklist_hint": "在这些设计、3D 或 IDE 软件中自动放行鼠标组合键，不拦截拖拽",
-    "drag_blacklist_placeholder": "输入进程名，逗号分隔（如 photoshop.exe, blender.exe, code.exe）"
+    "drag_blacklist_placeholder": "输入进程名，逗号分隔（如 photoshop.exe, blender.exe, code.exe）",
+    "modal_drag_hint": "拖动顶栏可移动窗口 · 双击顶栏回中",
+    "modal_recenter_tip": "恢复居中位置",
+    "modal_close_tip": "关闭 (Esc)"
   },
   "backupSync": {
     "stateInSync": "本机与云端已同步",

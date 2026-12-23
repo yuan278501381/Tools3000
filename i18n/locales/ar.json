@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "تم تسجيل مشغل السحب للمسودة: {{trigger}}",
     "drag_blacklist_label": "العمليات المستثناة (اختياري)",
     "drag_blacklist_hint": "تمرير اختصارات سحب الفأرة دون اعتراض في تطبيقات التصميم أو 3D أو IDE هذه",
-    "drag_blacklist_placeholder": "أسماء العمليات مفصولة بفواصل (مثل photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "أسماء العمليات مفصولة بفواصل (مثل photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "اسحب الشريط العلوي للتحريك · انقر نقراً مزدوجاً للتوسيط",
+    "modal_recenter_tip": "إعادة توسيط النافذة",
+    "modal_close_tip": "إغلاق (Esc)"
   },
   "backupSync": {
     "stateInSync": "متزامن مع السحابة",

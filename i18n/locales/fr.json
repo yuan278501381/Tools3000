@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Déclencheur enregistré pour le brouillon : {{trigger}}",
     "drag_blacklist_label": "Processus exclus (Optionnel)",
     "drag_blacklist_hint": "Laisse passer les combinaisons souris sans interception dans ces apps de design, 3D ou IDE",
-    "drag_blacklist_placeholder": "Processus séparés par des virgules (ex. photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Processus séparés par des virgules (ex. photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Glisser l'en-tête pour déplacer · Double-clic pour recentrer",
+    "modal_recenter_tip": "Recentrer la fenêtre",
+    "modal_close_tip": "Fermer (Esc)"
   },
   "backupSync": {
     "stateInSync": "Synchronisé avec le cloud",

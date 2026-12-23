@@ -4743,8 +4743,7 @@ fn load_config_for_one_shot_capture(
             }
         }
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let base = PathBuf::from(appdata).join("Tools3000");
+    if let Some(base) = tools3000_win32_shell::resolve_tools3000_data_dir() {
         for name in ["window_kit_runtime.json", "window_kit_config.json"] {
             let candidate = base.join(name);
             if candidate.is_file() {

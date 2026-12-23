@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Comando registrato nella bozza: {{trigger}}",
     "drag_blacklist_label": "Processi esclusi (Opzionale)",
     "drag_blacklist_hint": "Lascia passare le combinazioni del mouse senza intercettarle in queste app di design, 3D o IDE",
-    "drag_blacklist_placeholder": "Processi separati da virgola (es. photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Processi separati da virgola (es. photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Trascina l'intestazione per spostare · Doppio clic per ricentrare",
+    "modal_recenter_tip": "Ricentra finestra",
+    "modal_close_tip": "Chiudi (Esc)"
   },
   "backupSync": {
     "stateInSync": "Sincronizzato con il cloud",

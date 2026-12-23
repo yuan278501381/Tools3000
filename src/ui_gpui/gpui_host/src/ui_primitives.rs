@@ -2197,8 +2197,15 @@ pub fn format_monitor_aspect_badge(phys_w: u32, phys_h: u32) -> String {
     }
 }
 
+/// 全站统一「阳极氧化铝合金显示器」几何单一事实源（外框圆角 - 边框厚度 = 屏幕同心内圆角）
+pub const MONITOR_BEZEL_OUTER_RADIUS: f32 = 12.0;
+pub const MONITOR_BEZEL_PADDING: f32 = 4.5;
+pub const MONITOR_SCREEN_INNER_RADIUS: f32 = MONITOR_BEZEL_OUTER_RADIUS - MONITOR_BEZEL_PADDING;
+pub const MONITOR_TASKBAR_HEIGHT: f32 = 10.0;
+
 /// 全站统一「超窄边阳极氧化铝合金微晶显示器」外壳（含仿真 Win11 底部任务栏、双段纤细金属立柱与椭圆形底座）：
 /// - 调用方只需提供真实比例的 `(screen_w, screen_h)` 及工作区内容 `screen_body`（自动位于底部 10px 仿真任务栏上方）；
+/// - 屏幕内框与顶部工作区 / 底部任务栏均严格对齐 `MONITOR_SCREEN_INNER_RADIUS`（`7.5px` 同心圆角），彻底杜绝 GPUI 直角溢出外框；
 /// - 可选底部轻注脚 `caption`（如 `主显示器 · 3456×2160 (16:10)`）。
 pub fn aluminum_monitor_mockup(
     screen_w: f32,
@@ -2209,7 +2216,7 @@ pub fn aluminum_monitor_mockup(
 ) -> Div {
     let stand_neck_w = (screen_w * 0.085).clamp(28.0, 42.0);
     let stand_base_w = (screen_w * 0.25).clamp(84.0, 128.0);
-    let usable_h = (screen_h - 10.0).max(60.0);
+    let usable_h = (screen_h - MONITOR_TASKBAR_HEIGHT).max(60.0);
 
     v_flex()
         .w_full()
@@ -2220,8 +2227,8 @@ pub fn aluminum_monitor_mockup(
         .child(
             // 超窄 4.5px 阳极氧化深钛铝合金外框
             div()
-                .p(px(4.5))
-                .rounded(px(12.0))
+                .p(px(MONITOR_BEZEL_PADDING))
+                .rounded(px(MONITOR_BEZEL_OUTER_RADIUS))
                 .bg(if pal.dark {
                     rgb(0x272B36)
                 } else {
@@ -2239,34 +2246,42 @@ pub fn aluminum_monitor_mockup(
                         .relative()
                         .w(px(screen_w))
                         .h(px(screen_h))
-                        .rounded(px(8.0))
+                        .rounded(px(MONITOR_SCREEN_INNER_RADIUS))
                         .bg(if pal.dark {
                             rgb(0x131722)
                         } else {
                             rgb(0xEEF2F8)
                         })
                         .overflow_hidden()
-                        // 屏幕工作区（精确避开底部 10px 仿真任务栏）
+                        // 屏幕工作区（显式同心顶圆角 7.5px，精确避开底部 10px 仿真任务栏）
                         .child(
                             div()
                                 .relative()
                                 .w(px(screen_w))
                                 .h(px(usable_h))
+                                .rounded_t(px(MONITOR_SCREEN_INNER_RADIUS))
                                 .overflow_hidden()
                                 .child(screen_body),
                         )
-                        // 底部 10px 极简仿真 Windows 11 居中任务栏指示条
+                        // 底部 10px 极简仿真 Windows 11 居中任务栏指示条（显式同心底圆角 7.5px）
                         .child(
                             h_flex()
                                 .absolute()
                                 .left_0()
                                 .right_0()
                                 .bottom_0()
-                                .h(px(10.0))
+                                .h(px(MONITOR_TASKBAR_HEIGHT))
+                                .rounded_b(px(MONITOR_SCREEN_INNER_RADIUS))
+                                .border_t_1()
+                                .border_color(if pal.dark {
+                                    hsla(0.0, 0.0, 1.0, 0.08)
+                                } else {
+                                    hex_alpha(0x0F172A, 0x14)
+                                })
                                 .bg(if pal.dark {
                                     hsla(0.0, 0.0, 1.0, 0.06)
                                 } else {
-                                    hex_alpha(0x18181B, 0x0C)
+                                    hex_alpha(0x0F172A, 0x0B)
                                 })
                                 .items_center()
                                 .justify_center()

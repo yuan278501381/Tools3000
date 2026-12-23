@@ -1497,12 +1497,14 @@ void WinUtils::emergencyFlushInputState() noexcept {
         INPUT neutralDown{};
         neutralDown.type = INPUT_KEYBOARD;
         neutralDown.ki.wVk = VK_F24;
+        neutralDown.ki.dwExtraInfo = KeyboardHook::kInternalKeyboardExtraInfoTag;
         inputs.push_back(neutralDown);
 
         INPUT neutralUp{};
         neutralUp.type = INPUT_KEYBOARD;
         neutralUp.ki.wVk = VK_F24;
         neutralUp.ki.dwFlags = KEYEVENTF_KEYUP;
+        neutralUp.ki.dwExtraInfo = KeyboardHook::kInternalKeyboardExtraInfoTag;
         inputs.push_back(neutralUp);
 
         addKeyUp(VK_MENU, false);

@@ -1949,5 +1949,18 @@
   "Draw-to-Select Screenshot": "Chụp ảnh màn hình theo khung cử chỉ",
   "Draw-to-OCR Silent Copy": "OCR im lặng và sao chép theo khung cử chỉ",
   "Recovered {0} pin(s) from unexpected shutdown": "Đã khôi phục {0} ghim sau khi thoát bất thường",
-  "Restored unfinished Recording Studio session": "Đã khôi phục phiên phòng thu ghi hình chưa hoàn tất"
+  "Restored unfinished Recording Studio session": "Đã khôi phục phiên phòng thu ghi hình chưa hoàn tất",
+  "原位翻译||Translate": "Dịch tại chỗ",
+  "译文||Translate": "Bản dịch",
+  "原文||Original": "Bản gốc",
+  "翻译中...||Translating...": "Đang dịch...",
+  "Translating current text...": "Đang dịch văn bản hiện tại...",
+  "Showing translation — click to view original": "Đang hiển thị bản dịch — nhấp để xem bản gốc",
+  "Translate text in place": "Dịch văn bản tại chỗ",
+  "Translating text...": "Đang dịch văn bản...",
+  "Switched to original": "Đã chuyển về bản gốc",
+  "Showing translation": "Đã chuyển sang bản dịch",
+  "Translation failed": "Dịch thất bại, vui lòng thử lại sau",
+  "No text to translate": "Không có văn bản để dịch",
+  "Text translation failed — please retry or test connection in Settings": "Dịch văn bản thất bại — vui lòng thử lại hoặc kiểm tra kết nối trong Cài đặt"
 }

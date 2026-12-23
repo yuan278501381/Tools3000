@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "已錄製草稿拖框觸發：{{trigger}}",
     "drag_blacklist_label": "排除應用程式（選填）",
     "drag_blacklist_hint": "在這些設計、3D 或 IDE 軟體中自動放行滑鼠組合鍵，不攔截拖曳",
-    "drag_blacklist_placeholder": "輸入行程名稱，以逗號分隔（如 photoshop.exe, blender.exe, code.exe）"
+    "drag_blacklist_placeholder": "輸入行程名稱，以逗號分隔（如 photoshop.exe, blender.exe, code.exe）",
+    "modal_drag_hint": "拖曳頂欄可移動視窗 · 雙擊頂欄回中",
+    "modal_recenter_tip": "恢復置中位置",
+    "modal_close_tip": "關閉 (Esc)"
   },
   "backupSync": {
     "stateInSync": "本機與雲端已同步",

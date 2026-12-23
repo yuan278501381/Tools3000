@@ -96,14 +96,39 @@ pub(super) fn format_remap_target_summary(
 
 
 impl SettingsAppView {
+    /// 统一重置键盘映射新增/编辑规则表单（单点维护，消除多处重复清空样板）
+    fn reset_rm_rule_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rm_editing_rule_id = None;
+        self.ui_strings.remove("rm_editing_idx");
+        self.rm_new_action_type = "key";
+        self.rm_new_only_no_mod = false;
+        self.rm_new_prog_hide = true;
+        self.rm_new_prog_admin = false;
+        self.ui_strings
+            .insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
+        self.lazy_input(super::LazyInputSlot::RmFromKey)
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.lazy_input(super::LazyInputSlot::RmToVal)
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        for key in [
+            "rm-new-label",
+            "rm-new-cmd-param",
+            "rm-new-prog-path",
+            "rm-new-prog-args",
+            "rm-new-prog-workdir",
+        ] {
+            if let Some(inp) = self.text_inputs.get(key).cloned() {
+                inp.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+        self.reset_remapper_macro_draft(window, cx);
+    }
+
     // ═══════════════════════════════════════════════════════════════════════════
-    // 5. 键盘映射工作台 (keyboard_remapper)
-    //    - 修复无 id 历史规则编辑产生重复的 P0 Bug（id 优先 + idx 精准原地替换）
-    //    - 5 项校验与冲突保护：系统保护键拦截 / shortcut 必须含修饰键 / 同域重复触发键拦截 /
-    //      CapsLock 单键与超键层冲突告警+一键关闭 / Esc 绑定窗口管理安全提示
-    //    - 源触发键、目标单键/组合键、透传白名单全量接入内联录键器
-    //    - Builtin 接入完整 51 命令 + 5 分类搜索 + #39/#40 布局/工作区联动
-    //    - 分应用与排除应用直开 WindowPicker；CapsLock 页签就近展示超键层摘要快捷控制
+    // 5. 键盘映射 & 鼠标按键映射双页签工作台 (keyboard_remapper)
+    //    - 顶部 2 项分段切换：键盘映射 | 鼠标按键映射（mouse_remapper.rs）
+    //    - 键盘映射支持 F13–F24 罗技/雷蛇多键鼠扩展快选与引导
+    //    - 5 项校验与冲突保护 + Builtin 全命令搜索联动 + CapsLock 超键层
     // ═══════════════════════════════════════════════════════════════════════════
     pub(in crate::views::settings_view) fn render_keyboard_remapper_workbench(
         &mut self,
@@ -113,6 +138,17 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.drain_control_async_queue(window, cx);
+
+        let subtab_bar = self.render_kbd_mouse_subtab_switcher(pal, cx);
+        if self.active_remapper_subtab() == "mouse" {
+            return v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(14.0))
+                .child(subtab_bar)
+                .child(self.render_mouse_remapper_workbench(pal, is_narrow, window, cx))
+                .into_any_element();
+        }
 
         let is_filters_tab = self.active_sub_tab == "filters";
         let rm_dom = self.domains.get("keyboard_remapper");
@@ -164,6 +200,7 @@ impl SettingsAppView {
                 .w_full()
                 .min_w_0()
                 .gap(px(14.0))
+                .child(subtab_bar)
                 .when(breaker_tripped, |col| col.child(Self::render_remapper_breaker_card(pal, cx)))
                 // 卡片 1：全局透传快捷键白名单（实体键帽紧凑标签流 + 未添加快捷预设 + 一体化添加栏）
                 .child(
@@ -773,6 +810,28 @@ impl SettingsAppView {
         } else {
             None
         };
+        let f13_from_bar = if self.rm_new_rule_open && active_tab != "caps" {
+            Some(self.render_f13_f24_quick_bar(
+                "rm-from",
+                "rm_f13_from_open",
+                super::LazyInputSlot::RmFromKey,
+                pal,
+                cx,
+            ))
+        } else {
+            None
+        };
+        let f13_to_bar = if self.rm_new_rule_open && self.rm_new_action_type == "key" {
+            Some(self.render_f13_f24_quick_bar(
+                "rm-to",
+                "rm_f13_to_open",
+                super::LazyInputSlot::RmToVal,
+                pal,
+                cx,
+            ))
+        } else {
+            None
+        };
 
         let rec_from = self.inline_hotkey_target.as_deref() == Some("rm-from");
         let rec_to = self.inline_hotkey_target.as_deref() == Some("rm-to");
@@ -821,24 +880,7 @@ impl SettingsAppView {
         let tab_now = active_tab;
         let s_idx_now = scope_idx;
 
-        let lbl_toggle = rm_label_inp.clone();
-        let cparam_toggle = rm_cmd_param_inp.clone();
-        let ppath_toggle = rm_prog_path_inp.clone();
-        let pargs_toggle = rm_prog_args_inp.clone();
-        let pdir_toggle = rm_prog_dir_inp.clone();
-
-        let lbl_empty_new = rm_label_inp.clone();
-        let cparam_empty_new = rm_cmd_param_inp.clone();
-        let ppath_empty_new = rm_prog_path_inp.clone();
-        let pargs_empty_new = rm_prog_args_inp.clone();
-        let pdir_empty_new = rm_prog_dir_inp.clone();
-
         let lbl_empty_ex = rm_label_inp.clone();
-        let cparam_empty_ex = rm_cmd_param_inp.clone();
-        let ppath_empty_ex = rm_prog_path_inp.clone();
-        let pargs_empty_ex = rm_prog_args_inp.clone();
-        let pdir_empty_ex = rm_prog_dir_inp.clone();
-
         let lbl_save = rm_label_inp.clone();
         let cparam_save = rm_cmd_param_inp.clone();
         let ppath_save = rm_prog_path_inp.clone();
@@ -858,6 +900,7 @@ impl SettingsAppView {
             .w_full()
             .min_w_0()
             .gap(px(14.0))
+            .child(subtab_bar)
             // 熔断保护告警条
             .when(breaker_tripped, |col| col.child(Self::render_remapper_breaker_card(pal, cx)))
             // 校验保护 #4：CapsLock 单键映射与 CapsLock 超键层冲突告警横幅 + 一键关闭按钮
@@ -1343,23 +1386,7 @@ impl SettingsAppView {
                                 .icon(t3k_btn_icon(if self.rm_new_rule_open { "x" } else { "plus" }))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.rm_new_rule_open = !this.rm_new_rule_open;
-                                    this.rm_editing_rule_id = None;
-                                    this.ui_strings.remove("rm_editing_idx");
-                                    if this.rm_new_rule_open {
-                                        this.rm_new_action_type = "key";
-                                        this.rm_new_only_no_mod = false;
-                                        this.rm_new_prog_hide = true;
-                                        this.rm_new_prog_admin = false;
-                                        this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
-                                        this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value("", window, cx));
-                                        this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value("", window, cx));
-                                        lbl_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        cparam_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ppath_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        pargs_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        pdir_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        this.reset_remapper_macro_draft(window, cx);
-                                    }
+                                    this.reset_rm_rule_form(window, cx);
                                     cx.notify();
                                 })),
                             ),
@@ -1683,7 +1710,8 @@ impl SettingsAppView {
                                                         cx.notify();
                                                     }))
                                                 })),
-                                        ),
+                                        )
+                                        .when_some(f13_from_bar, |box_c, el| box_c.child(el)),
                                 )
                                 // 校验提示 #5：Esc 绑定窗口管理内置命令安全提醒
                                 .when(esc_wm_warning, |box_c| {
@@ -1791,6 +1819,7 @@ impl SettingsAppView {
                                                     }))
                                                 })),
                                         )
+                                        .when_some(f13_to_bar, |box_c, el| box_c.child(el))
                                         .into_any_element(),
                                     "combo" => v_flex()
                                         .w_full()
@@ -1844,6 +1873,7 @@ impl SettingsAppView {
                                                     }))
                                                 })),
                                         )
+                                        .when_some(f13_to_bar, |box_c, el| box_c.child(el))
                                         .into_any_element(),
                                     "builtin" => v_flex()
                                         .w_full()
@@ -2259,17 +2289,7 @@ impl SettingsAppView {
                                                     next_rules.push(rule_obj);
                                                 }
 
-                                                this.rm_editing_rule_id = None;
-                                                this.ui_strings.remove("rm_editing_idx");
-                                                this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
-                                                this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value("", window, cx));
-                                                this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value("", window, cx));
-                                                lbl_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                cparam_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                ppath_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                pargs_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                pdir_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                this.reset_remapper_macro_draft(window, cx);
+                                                this.reset_rm_rule_form(window, cx);
                                                 this.rm_new_rule_open = false;
 
                                                 let patch = build_remap_rules_patch(s_idx_now, tab_now, next_rules, &profs_save);
@@ -2365,23 +2385,7 @@ impl SettingsAppView {
                                             .icon(t3k_btn_icon("plus"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.rm_new_rule_open = true;
-                                                this.rm_editing_rule_id = None;
-                                                this.ui_strings.remove("rm_editing_idx");
-                                                this.rm_new_action_type = "key";
-                                                this.rm_new_only_no_mod = false;
-                                                this.rm_new_prog_hide = true;
-                                                this.rm_new_prog_admin = false;
-                                                this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
-                                                this.lazy_input(super::LazyInputSlot::RmFromKey)
-                                                    .update(cx, |s, cx| s.set_value("", window, cx));
-                                                this.lazy_input(super::LazyInputSlot::RmToVal)
-                                                    .update(cx, |s, cx| s.set_value("", window, cx));
-                                                lbl_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                cparam_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                ppath_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                pargs_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                pdir_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                this.reset_remapper_macro_draft(window, cx);
+                                                this.reset_rm_rule_form(window, cx);
                                                 cx.notify();
                                             })),
                                         )
@@ -2400,13 +2404,8 @@ impl SettingsAppView {
                                                 .icon(t3k_btn_icon("sparkles"))
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.rm_new_rule_open = true;
-                                                    this.rm_editing_rule_id = None;
-                                                    this.ui_strings.remove("rm_editing_idx");
-                                                    this.rm_new_action_type = "key";
+                                                    this.reset_rm_rule_form(window, cx);
                                                     this.rm_new_only_no_mod = true;
-                                                    this.rm_new_prog_hide = true;
-                                                    this.rm_new_prog_admin = false;
-                                                    this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
                                                     this.lazy_input(super::LazyInputSlot::RmFromKey)
                                                         .update(cx, |s, cx| s.set_value("Insert", window, cx));
                                                     this.lazy_input(super::LazyInputSlot::RmToVal)
@@ -2418,11 +2417,6 @@ impl SettingsAppView {
                                                             cx,
                                                         )
                                                     });
-                                                    cparam_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    ppath_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    pargs_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    pdir_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    this.reset_remapper_macro_draft(window, cx);
                                                     cx.notify();
                                                 })),
                                             )

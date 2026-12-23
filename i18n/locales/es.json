@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Disparador de borrador grabado: {{trigger}}",
     "drag_blacklist_label": "Procesos excluidos (Opcional)",
     "drag_blacklist_hint": "Deja pasar las combinaciones de ratón sin interceptar en estas apps de diseño, 3D o IDE",
-    "drag_blacklist_placeholder": "Procesos separados por comas (ej. photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Procesos separados por comas (ej. photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Arrastra la barra superior para mover · Doble clic para centrar",
+    "modal_recenter_tip": "Centrar ventana",
+    "modal_close_tip": "Cerrar (Esc)"
   },
   "backupSync": {
     "stateInSync": "Sincronizado con la nube",

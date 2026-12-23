@@ -1243,12 +1243,15 @@ void RemoteMasterEngine::flushModifiers(HWND targetHwnd, bool manualRescue) {
     const bool middleDown = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
 
     // 注入中立 VK_F24 脉冲，彻底中和后续释放 Alt (VK_LMENU/VK_RMENU) 触发的 SC_KEYMENU 菜单模态死锁
+    constexpr ULONG_PTR kInternalKbTag = 0x54334B42u;
     INPUT neutral[2]{};
     neutral[0].type = INPUT_KEYBOARD;
     neutral[0].ki.wVk = VK_F24;
+    neutral[0].ki.dwExtraInfo = kInternalKbTag;
     neutral[1].type = INPUT_KEYBOARD;
     neutral[1].ki.wVk = VK_F24;
     neutral[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    neutral[1].ki.dwExtraInfo = kInternalKbTag;
     SendInput(2, neutral, sizeof(INPUT));
 
     // 1. 原子化 SendInput 发送 8 组修饰键 KEYUP 及实际处于物理按下态的鼠标键释放脉冲（杜绝未按右键时误弹右键菜单）

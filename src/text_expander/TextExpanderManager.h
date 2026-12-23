@@ -75,6 +75,25 @@ public:
     /// 导出规则 JSON 载荷（供 IPC textExpander.exportRules）
     nlohmann::json exportRulesJson() const;
 
+    /// 沙箱试跑单条规则草稿（支持精确/通配符/正则 + 文本/Lua/外部脚本，零真粘贴污染，供 IPC textExpander.testRule）
+    nlohmann::json testRuleJson(const nlohmann::json& params) const;
+
+    /// 单条规则求值结果（供异步展开线程、沙箱试跑与单元测试共用）
+    struct ScriptExpansionResult {
+        bool success = false;
+        std::wstring outputW;
+        size_t moveLeftSteps = 0;
+        std::string error;
+        int64_t elapsedMs = 0;
+    };
+
+    /// 纯沙箱求值单条规则展开输出（绝不触碰键盘或修改系统剪贴板）
+    static ScriptExpansionResult evaluateRuleExpansion(
+        const TextExpanderRule& rule,
+        const std::wstring& matchedTextW,
+        const std::vector<std::wstring>& capturesW,
+        std::wstring_view clipboardTextW);
+
     /// 可选注册规则命中回调（用于宿主额外观测或通知）
     void setOnRuleExpandedCallback(std::function<void(const std::string& ruleId, uint32_t hitCount)> cb);
 
@@ -123,7 +142,10 @@ private:
     struct ExpansionJob {
         std::string ruleId;
         size_t eraseCount = 0;
+        TextExpanderRule rule;
         std::wstring replacementW;
+        std::wstring matchedTextW;
+        std::vector<std::wstring> capturesW;
         bool restoreClipboard = true;
         bool triggeredByDelimiter = false;
         bool delimiterConsumed = false;

@@ -13,3 +13,4 @@ crate-type = ["rlib"]
 serde.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tools3000_win32_shell = { path = "../win32_shell" }

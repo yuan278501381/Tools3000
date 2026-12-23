@@ -6,24 +6,38 @@
 
 ## English Release Highlights
 
-Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release hardens desktop stability with **Out-of-Process High-Risk Shell & COM Isolation**, introduces **Crash Auto-Recovery for Desktop Pins & Recording Studio Projects**, unifies **One-Shot Release Across All Region Actions**, and launches **Interactive Modifier + Mouse Drag Workflow Triggers** (including `Alt + Left-Drag` with live Window Manager conflict arbitration):
+Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release strengthens desktop reliability with **Out-of-Process Shell/COM Isolation**, **Desktop Pin & Recording Studio Crash Recovery**, and **True Zero-Leak Portable Mode**, while introducing **Mouse Button Remapping, `F13–F24` Extended Keys & Per-App Context Super Panel**, **Text Expander Dynamic Wildcard/Regex & Script Triggers**, **OCR Text-Pane In-Place Translation**, **Draggable Floating Workflow Editor**, **Unified One-Shot Region Actions & `Alt + Left-Drag` Triggers**, and a redesigned **Studio Display Trigger Corners** canvas:
 
 1. **Out-of-Process Shell & COM Isolation (Zero-Idle Crash Containment)**
    - **Short-Lived Isolated Shell Workers**: High-risk Windows Shell & COM operations—including third-party Explorer context menus (`IContextMenu`), file property sheets, shell file/program launch fallbacks, and shell thumbnail extraction—now run inside on-demand, short-lived isolated worker processes (`0 MB` idle memory) instead of inside the main `Tools3000.exe` process.
    - **No More Cascade Freezes or Crashes**: If a buggy third-party shell extension or codec handler hangs or crashes, your open pinned screenshots, active Recording Studio session, clipboard history, and global hotkeys stay 100% unaffected.
 
 2. **Automatic Crash Recovery for Desktop Pins & Recording Studio**
-   - **Desktop Pin Hot-Checkpoint Recovery**: Even when *Restore pinned images on startup* is turned off, Tools3000 now continuously maintains a lightweight `600ms`-debounced hot recovery checkpoint while pins are open. A clean exit wipes it automatically; after an unexpected crash or power loss, your open pins (including notes, markups, and positions) are automatically restored on the next launch.
-   - **Recording Studio Lossless Project Auto-Save**: Recording Studio now automatically saves a lightweight project snapshot (`500ms` debounce, referencing your raw recording with zero video duplication) on every trim, speed change, zoom segment, annotation, subtitle, watermark, backdrop, or export tweak. Closing intentionally via Export, Keep Raw, or Discard cleans up the checkpoint; after an unexpected shutdown, your unfinished Studio edits reopen automatically on next startup.
+   - **Desktop Pin Hot-Checkpoint Recovery**: Even when *Restore pinned images on startup* is turned off, Tools3000 continuously maintains a lightweight `600ms`-debounced hot recovery checkpoint while pins are open. A clean exit wipes it automatically; after an unexpected crash or power loss, your open pins (including notes, markups, and positions) are restored automatically on next launch.
+   - **Recording Studio Lossless Project Auto-Save**: Recording Studio automatically saves a lightweight project snapshot (`500ms` debounce, referencing your raw recording with zero video duplication) on every trim, speed change, zoom segment, annotation, subtitle, watermark, backdrop, or export tweak. Closing via Export, Keep Raw, or Discard cleans up the checkpoint; after an unexpected shutdown, your unfinished edits reopen automatically on next startup.
 
-3. **Unified One-Shot Release for All Region Actions**
-   - **Zero Toolbar Pause on Direct Region Actions**: Preset region workflows (*Region OCR & Copy*, *Region OCR & Translate*), the **Try Capture** button in Settings, standalone Region OCR, and standalone Region Translate now share the same one-shot release behavior as custom region workflows—releasing your mouse (or clicking a detected window) delivers the OCR text or translation immediately without stopping on the capture toolbar or overwriting your clipboard with a raw screenshot.
-   - **Instant Fine-Tune Escape Hatch**: Hold `Alt` while releasing the mouse button whenever you want to pause on the toolbar to adjust bounds or annotate first. Regular `F1` screenshot mode remains unchanged.
+3. **True Zero-Leak Portable Mode (`#456`)**
+   - **100% Self-Contained in `<AppDir>\data\`**: In portable mode (`portable.flag`), every single runtime artifact—settings, logs, crash dumps, search index & history, pin snapshots, Recording Studio checkpoints, clipboard history, To Do database, UI placement cache, and Window Manager layouts—now lives exclusively inside `<AppDir>\data\` with zero leakage into `C:\Users\...\AppData\Local\Tools3000` or `%APPDATA%\Tools3000`.
+   - **Automatic One-Time Migration**: Existing portable installations transparently migrate legacy `AppData` remnants (search index, To Do store, UI cache, Window Manager profiles) into `<AppDir>\data\` on first launch without losing any user data.
 
-4. **Interactive Modifier + Mouse Drag Workflow Triggers (`Alt + Left-Drag`, Middle-Drag & More)**
-   - **Full Orthogonal Trigger Grammar**: Region workflows now support any safe modifier + mouse button combination (`Alt + Left`, `Ctrl + Left`, `Shift + Left`, `Ctrl + Alt + Left`, `Alt + Right`, `Middle`, `Alt + Middle`, `Side X1`, `Side X2`, etc.). Left/right buttons enforce at least one modifier key to protect normal clicking and context menus, while a `12 DIP` tap deadzone transparently passes short clicks (such as VS Code multi-cursor or browser `Alt + Click`) straight through to the underlying app.
-   - **Card-Level Live Recorder for Both Presets & Custom Workflows**: Every region-capture workflow card (including built-in presets, without needing to duplicate first) now includes a direct **Set Drag** slot next to **Set Key**—simply click it, hold your modifier (e.g. `Alt`), and click the mouse button to bind, plus quick-pick presets and per-workflow app exclusions (`appBlacklist`).
-   - **Smart Window Manager Conflict Arbitration**: When a drag trigger collides with *Window Manager -> Alt-Drag Move/Resize*, Tools3000 displays an inline conflict notice with one-click resolution options (switch Window Alt-Drag to `Ctrl + Alt`, disable Window Alt-Drag, or switch the workflow to a non-conflicting combo).
+4. **Mouse Button Remapping, Full `F13–F24` Extended Keys & Per-App Context Super Panel (`#202`, `#442`, `#299`)**
+   - **Native Mouse Button Remapper (`#202`, `#442` — thanks `@xiaomaimainp`)**: Added a dedicated *Mouse Mapping* tab inside *Input Remapper* supporting **Middle Button, Side X1 / X2, and Tilt Wheel Left / Right**, with **Single Click / Double Click / Long Press** triggers, optional native middle-click auto-scroll suppression, per-app whitelist/blacklist rules, and optional hardware VID/PID device filtering for multi-mouse setups (e.g., Logitech MX Master / G HUB).
+   - **Full `F13–F24` Extended Function Key Support**: Both *Keyboard Remapper* and global shortcut/workflow recorders now natively recognize and pass through driver-injected `F13–F24` keys from Logitech Options+, G HUB, Razer Synapse, QMK, and VIA keyboards/mice.
+   - **Per-App Context Super Panel (`#299`)**: Workflows with an `appWhitelist` matching the active foreground app (such as `Code.exe`, `Figma.exe`, or `Photoshop.exe`) now automatically pin into a dedicated **App-Specific** section at the top of Super Panel—and can be launched with a single mouse button press via the Mouse Remapper.
+
+5. **Text Expander Dynamic Wildcard/Regex Triggers & Script Execution (`#426` — thanks `@EyoungShieh1992`)**
+   - **Dynamic Parameterized Triggers**: Alongside classic static abbreviations, Text Expander now supports **Wildcard** (e.g., `date-*` where `*` maps to `args[1]`) and **Regex** (e.g., `date-(\d+)` with capture groups) triggers so a single rule handles unlimited dynamic inputs without creating dozens of duplicate entries.
+   - **Embedded Lua 5.5 (`<1ms`) & External Script Backends**: Run built-in Lua 5.5 scripts with zero external runtime overhead (full `date`, `os`, `math`, `string`, `args`, `clipboard`, and `ctx` helpers), or delegate asynchronously to **PowerShell / Python / Node.js / AutoHotkey v2** with configurable timeouts, stdin/env capture variables, and an interactive **Sandbox Tester** directly inside the editor.
+
+6. **Unified One-Shot Release for All Region Actions & Card-Level `Alt + Left-Drag` Workflow Triggers**
+   - **Zero Toolbar Pause on Direct Region Actions**: Preset region workflows (*Region OCR & Copy*, *Region OCR & Translate*), **Try Capture** in Settings, standalone Region OCR, and standalone Region Translate all deliver OCR text or translations immediately on mouse release (hold `Alt` during release whenever you want to pause on the toolbar to fine-tune). Also hardened against accidental click-jitter snaps and residual hotkey `Alt` state.
+   - **Card-Level Interactive Drag Trigger Recorder**: Every region-capture workflow card (including built-in presets) now offers a **Set Drag** recorder supporting `Alt + Left`, `Ctrl + Left`, `Shift + Left`, `Ctrl + Alt + Left`, `Alt + Right`, `Middle`, and `X1/X2` drags (`12px` click deadzone preserves normal clicking), plus live conflict arbitration with *Window Manager -> Alt-Drag Move/Resize*.
+
+7. **OCR Workbench Text-Pane Translation (`#463`), Draggable Floating Workflow Editor (`#462`), Local-Timezone Backup History (`#461`) & Redesigned Trigger Corners Stage**
+   - **OCR Right Text-Pane Translation (`#463`)**: The OCR result window's right text pane now features an inline **Translate / Original** toggle alongside Traditional/Simplified conversion—supporting in-place translation (reusing your active translation engine and target language with instant cache toggling) and seamless copy of the active view.
+   - **Floating Draggable Workflow Editor Modal (`#462` — thanks `@EyoungShieh1992`)**: Editing or creating a workflow now opens in a centered, draggable floating modal overlay with instant `Esc` dismissal—preserving your exact scroll position in the underlying workflow list.
+   - **Local-Timezone Timestamps (`#461` — thanks `@EyoungShieh1992`)**: Backup archive filenames, restore history, cloud sync logs, and feedback history now display in your machine's local timezone instead of UTC (fixing the 8-hour offset for UTC+8 users).
+   - **Studio Display Trigger Corners Redesign**: Fixed the top-corner screen bleed in the shared monitor mockup (exact concentric `7.5px` screen radius across Trigger Corners and Window Manager) and replaced detached L-brackets and floating edge sticks with flush concentric corner pockets, flush magnetic edge docks, quiet unbound states, and a refined dual-theme desktop canvas.
 
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.18-Setup.exe` / `Tools3000-v1.7.18-win-x64-portable.zip`, or run `scoop update tools3000`.
 
@@ -31,24 +45,38 @@ Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release ha
 
 ## 本次重点更新与体验改进
 
-欢迎升级至 **Tools3000 v1.7.18**（以已正式发布的 **v1.7.17** 为对比基线）。本次版本聚焦「防崩溃连坐与零数据丢失」及「框选动作流极致顺手体验」，全面上线 **外部短命高危 Shell/COM 隔离进程**、**桌面贴图与录屏演播室崩溃自动恢复**、**全部专项框选松手一步直达**，以及 **卡片级交互式 `Alt + 左键框选` 触发录制与智能冲突仲裁**：
+欢迎升级至 **Tools3000 v1.7.18**（以已正式发布的 **v1.7.17** 为对比基线）。本次版本全面强化底层稳健性与极客定制能力，上线 **外部短命 Shell/COM 隔离**、**贴图与演播室崩溃自动恢复**、**零泄漏真绿色便携模式**、**鼠标按键映射 + `F13–F24` 扩展键 + 应用专属超级面板**、**文本扩展器动态通配/正则与脚本执行**、**OCR 文本区一键译文切换**、**可拖拽居中动作流编辑弹窗**、**全场景框选一步直达与 `Alt + 左键框选` 录制**，并重塑了 **Studio Display 触发角可视化舞台**：
 
 ### 1. 外部短命高危 Shell / COM 进程隔离（杜绝三方插件卡死连坐，闲置 0 MB 占用）
 - **高危外壳操作全面移出主进程**：系统右键菜单（`IContextMenu`）、文件属性弹窗、Shell 兜底启动与外壳缩略图提取，现按需在独立的短命隔离进程中执行，用完立即退出并由系统 100% 回收内存与三方 DLL，闲置期间 **0 MB 额外常驻内存**。
-- **彻底防连坐**：即便遇到异常的第三方右键菜单扩展或损坏的缩略图解码器导致卡顿/崩溃，你在桌面上贴着的多张贴图、正在剪辑的录屏演播室、历史剪贴板与全局热键均不会受到任何波及。
+- **彻底防连坐**：即便遇到异常的第三方右键菜单扩展或损坏的缩略图解码器导致卡顿/崩溃，桌面上贴着的多张贴图、正在剪辑的录屏演播室、历史剪贴板与全局热键均不会受到任何波及。
 
 ### 2. 桌面贴图与录屏演播室「热检查点」崩溃自动恢复
-- **桌面贴图 600ms 崩溃热保护**：即使关闭了「开机恢复上次贴图」，只要屏幕上存在打开的贴图，后台也会以 `600ms` 轻量防抖持续维护独立的崩溃恢复检查点；正常退出时自动清空不留残影，一旦遇到意外闪退或异常断电，下次启动会自动将所有贴图（含位置、备注与标注）原样恢复并给出温和提示。
-- **录屏演播室 500ms 无损工程自动存档**：在演播室中进行视频拆分、变速、自动运镜、标注、字幕、水印、背景与导出参数调整时，每 `500ms` 自动原子保存轻量工程描述文件（仅关联原片路径，不复制大视频文件）；主动点「导出 / 保留原片 / 不保存退出」会自动清理存档，意外崩溃后下次启动自动拉回未完成的剪辑现场。
+- **桌面贴图 600ms 崩溃热保护**：即使关闭了「开机恢复上次贴图」，只要屏幕上存在打开的贴图，后台也会以 `600ms` 轻量防抖持续维护独立崩溃恢复检查点；正常退出时自动清空不留残影，遇到意外闪退或断电后，下次启动自动将所有贴图（含位置、备注与标注）原样恢复。
+- **录屏演播室 500ms 无损工程自动存档**：在演播室中进行拆分、变速、自动运镜、标注、字幕、水印、背景与导出参数调整时，每 `500ms` 自动原子保存轻量工程描述文件（仅关联原片路径，不复制大视频）；主动点「导出 / 保留原片 / 不保存退出」会自动清理存档，意外崩溃后下次启动自动拉回未完成的剪辑现场。
 
-### 3. 全部专项框选动作统一「松手一步直达」（不再卡截图工具栏）
-- **全场景行为一致、零停顿交付**：无论是预设动作流「框选一步识字并复制」「框选一步原位译图」、设置页点击「框选体验」，还是独立截图识字 / 截图翻译热键，现与自定义框选动作流统一走单意图直达通道——**鼠标拉框松手（或单击吸附窗口）即直接输出 OCR 文字或双语译文**，不再停留在截图工具栏等待二次确认，也不会用原始截图覆盖剪贴板。
-- **统一微调逃生舱**：若某次临时想先微调选区或加标注，**松手时按住 `Alt` 键**即可停留在工具栏精修；普通 `F1` 截图模式保持原样不变。
+### 3. 零泄漏真绿色便携模式（`#456`）
+- **全模块 100% 收敛至 `<程序目录>\data\`**：便携模式（存在 `portable.flag`）下，所有配置、日志、崩溃转储、搜索索引与历史、贴图快照、录屏工程缓存、剪贴板历史、待办数据库、窗口几何缓存与窗口管理配置全部统一写入 `<程序目录>\data\`，实现 `C:\Users\...\AppData\Local\Tools3000` 与 `%APPDATA%\Tools3000` **零文件残留**。
+- **老版本便携目录自动静默迁移**：首次升级启动时自动将此前散落在 `AppData` 中的旧版索引、待办与界面缓存迁移至程序目录 `data\`，零数据丢失、拔走 U 盘即完整带走。
 
-### 4. 动作流卡片级「设拖框」交互录制，原生支持 `Alt + 左键框选` 与智能冲突化解
-- **全面开放正交「修饰键 + 鼠标键」透明直框**：现原生支持 `Alt + 左键`、`Ctrl + 左键`、`Shift + 左键`、`Ctrl + Alt + 左键`、`Alt + 右键`、`鼠标中键`、`侧键 X1 / X2` 等全部安全组合（左/右键硬性要求配合至少 1 个修饰键防止劫持日常点击），拖拽出极简半透明框选线不闪暗幕、松手即出结果；内置 `12px` 轻点死区（`Alt + 左键轻点` 原样透传给 VS Code 多光标或浏览器下载链接）并自动抑制松开 `Alt` 误触发顶部菜单栏。
-- **预设与自定义卡片一键实时录制**：在所有「框选屏幕触发」动作流卡片操作区（**包含内置预设，无需先复制改写**），紧邻「设热键」新增同风格「设拖框」录制槽——点击后直接按住 `Alt` 再点一下鼠标左键即可录入 `Alt + 左键框选`，同时支持常用组合快选与排除应用进程名单。
-- **联动「窗口管理 · Alt 任意拖拽」智能冲突仲裁**：若录制的组合与已启用的「窗口管理 · Alt 拖移/缩放窗口」冲突，卡片下方会实时给出柔和提醒，并提供一键「拖窗改用 Ctrl+Alt（两者并存）」「停用窗口 Alt 拖拽」或「改用无冲突组合」。
+### 4. 鼠标按键映射、`F13–F24` 扩展功能键与「应用专属」超级面板（`#202`、`#442`、`#299`）
+- **原生鼠标按键映射（`#202` 感谢 `@xiaomaimainp`，`#442`）**：在「键盘与鼠标映射」中新增独立「鼠标映射」页签，原生支持 **鼠标中键、侧键 X1 / X2、左右倾轮**，支持 **单击 / 双击 / 长按** 三种触发方式、按需屏蔽原生中键自动滚动图标、应用黑白名单，以及多鼠标场景下的可选硬件设备（VID/PID）定向过滤。
+- **全量支持 `F13–F24` 扩展功能键**：键盘映射引擎与全局快捷键/动作流录制现全面放行罗技 Options+ / G HUB、雷蛇 Synapse、QMK / VIA 等外设驱动注入的 `F13–F24` 键，可自由绑定任意功能或直呼超级面板。
+- **应用专属上下文超级面板（`#299`）**：为动作流设置「生效应用白名单」（如 `Code.exe`、`Figma.exe`、`Photoshop.exe` 等）后，在该软件内呼出超级面板时，专属动作会自动置顶归入顶部「应用专属」分组，搭配鼠标中键/侧键映射即可一键呼出当前软件的专属工具栏。
+
+### 5. 文本扩展器动态通配/正则触发与脚本执行（`#426` 感谢 `@EyoungShieh1992`）
+- **一条规则覆盖无限动态参数**：除传统固定缩写外，现支持 **通配符触发**（如 `date-*`，`*` 自动捕获为参数）与 **正则表达式触发**（如 `date-(\d+)` 提取分组），输入 `date-3` 即可动态计算 3 天后的日期并原位替换。
+- **内置 Lua 5.5 零依赖毫秒执行 + 外部脚本异步桥接**：内嵌 Lua 5.5 引擎（`<1ms` 响应，零外部运行库依赖，内置参数、剪贴板、窗口上下文与日期函数），同时支持异步调用 **PowerShell / Python / Node.js / AutoHotkey v2** 外部脚本并配置超时，编辑器内自带实时沙箱试跑器，写完即可验证输出。
+
+### 6. 全部专项框选「松手一步直达」与卡片级 `Alt + 左键框选` 触发录制
+- **全场景零停顿直达**：预设动作流「框选一步识字并复制」「框选一步原位译图」、设置页「框选体验」以及独立截图识字 / 截图翻译热键统一走单意图直达通道——鼠标拉框松手（或单击吸附窗口）即直接输出 OCR 文字或双语译文，松手时按住 `Alt` 仍可停留在工具栏微调；同步加固热键残留 `Alt` 状态与误触单击全屏防抖。
+- **卡片级「设拖框」交互录制与智能冲突化解**：所有「框选屏幕触发」动作流卡片（含内置预设，无需先复制）紧邻「设热键」新增「设拖框」实时录制槽，原生支持 `Alt + 左键`、`Ctrl + 左键`、`Shift + 左键`、`Ctrl + Alt + 左键`、`Alt + 右键`、`鼠标中键`、`侧键 X1/X2` 等安全组合（`12px` 轻点死区不破坏 VS Code 多光标或正常点击），并与「窗口管理 · Alt 拖拽」实时冲突检测、一键化解。
+
+### 7. OCR 文本区一键译文切换（`#463`）、动作流悬浮弹窗（`#462`）、本地时区备份时间（`#461`）与触发角舞台精雕
+- **OCR 右侧文本区「译文 / 原文」即时切换（`#463`）**：OCR 结果窗口右侧文本区工具栏新增独立「翻译 / 原文」切换按钮（与简繁互转并列），直接复用当前默认翻译引擎与目标语言对识别文本进行异步翻译、本地缓存秒切对照，复制时同步跟随当前显示的原文或译文。
+- **动作流编辑升级为可拖拽居中悬浮弹窗（`#462` 感谢 `@EyoungShieh1992`）**：新建或编辑动作流时以居中可拖拽悬浮窗打开（支持 `Esc` 快速关闭），关闭后底层动作流列表停留在原滚动位置不跳动。
+- **备份文件名与历史记录本地时区对齐（`#461` 感谢 `@EyoungShieh1992`）**：修复手动/自动备份压缩包文件名、备份历史、同步日志与反馈历史按 UTC 显示导致东八区相差 8 小时的问题，全链路统一按系统本地时区呈现。
+- **Studio Display 触发角舞台重塑与显示器零漏角修复**：修复全站显示器预览外壳的顶角圆角外溢问题（严格对齐 `7.5px` 数学同心内圆角，同步惠及触发角与窗口管理分屏预览）；彻底移除旧版游离 L 折线与悬浮细条，升级为「贴角同心扇面口袋 + 贴边磁吸感应岛」一体化交互，未绑定热区静谧降噪，深浅双主题更通透高级。
 
 ---
 

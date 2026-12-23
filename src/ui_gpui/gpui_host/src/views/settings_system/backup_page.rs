@@ -236,6 +236,7 @@ mod tests {
             ("settings_system/backup.rs", "backup", false),
             ("settings_system/backup_page.rs", "backup", false),
             ("settings_system/workflows.rs", "workflows", false),
+            ("settings_system/workflows_modal.rs", "workflows", false),
             ("settings_system/workflows_picker.rs", "workflows", false),
             ("settings_media/todo_settings.rs", "todo", false),
             ("settings_media/capture.rs", "capture", false),

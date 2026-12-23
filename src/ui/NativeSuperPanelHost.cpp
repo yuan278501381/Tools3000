@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <unordered_set>
 
 namespace tools3000::ui {
 
@@ -364,7 +365,146 @@ nlohmann::json buildRegionWorkflowPayload(
     return payload;
 }
 
+std::string extractProcessBaseNameSimple(std::string_view raw) {
+    std::string s = trimWhitespaceSimple(raw);
+    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
+        s = s.substr(1, s.size() - 2);
+    }
+    const size_t slash = s.find_last_of("\\/");
+    if (slash != std::string::npos) {
+        s = s.substr(slash + 1);
+    }
+    return s;
+}
+
 }  // namespace
+
+/// 将前景进程名格式化为人类友好的应用显示名（如 "code.exe" -> "VS Code", "my_tool.exe" -> "My Tool"）
+std::string formatFriendlyAppLabel(std::string_view processName) {
+    std::string base = extractProcessBaseNameSimple(processName);
+    if (base.empty()) {
+        return {};
+    }
+    std::string lower = toLowerAsciiSimple(base);
+    if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".exe") == 0) {
+        base.resize(base.size() - 4);
+        lower.resize(lower.size() - 4);
+    }
+    if (lower.empty()) {
+        return {};
+    }
+
+    // 常见桌面应用品牌友好显示名映射
+    if (lower == "code" || lower == "code - insiders") return "VS Code";
+    if (lower == "chrome") return "Chrome";
+    if (lower == "msedge") return "Edge";
+    if (lower == "firefox") return "Firefox";
+    if (lower == "explorer") return "Explorer";
+    if (lower == "wechat" || lower == "weixin") return "WeChat";
+    if (lower == "qq") return "QQ";
+    if (lower == "windowsterminal" || lower == "wt") return "Windows Terminal";
+    if (lower == "powershell" || lower == "pwsh") return "PowerShell";
+    if (lower == "cmd") return "Command Prompt";
+    if (lower == "notepad") return "Notepad";
+    if (lower == "notepad++") return "Notepad++";
+    if (lower == "obsidian") return "Obsidian";
+    if (lower == "figma") return "Figma";
+    if (lower == "photoshop") return "Photoshop";
+    if (lower == "blender") return "Blender";
+    if (lower == "cursor") return "Cursor";
+    if (lower == "windsurf") return "Windsurf";
+    if (lower == "idea64") return "IntelliJ IDEA";
+    if (lower == "pycharm64") return "PyCharm";
+    if (lower == "clion64") return "CLion";
+    if (lower == "devenv") return "Visual Studio";
+    if (lower == "winword") return "Word";
+    if (lower == "excel") return "Excel";
+    if (lower == "powerpnt") return "PowerPoint";
+    if (lower == "wps") return "WPS Office";
+    if (lower == "dingtalk") return "DingTalk";
+    if (lower == "feishu" || lower == "lark") return "Feishu";
+    if (lower == "slack") return "Slack";
+    if (lower == "discord") return "Discord";
+    if (lower == "notion") return "Notion";
+    if (lower == "telegram") return "Telegram";
+    if (lower == "spotify") return "Spotify";
+
+    // 未知进程：按 _ / - / 空白分词并首字母大写
+    std::string pretty;
+    pretty.reserve(base.size());
+    bool capNext = true;
+    for (unsigned char ch : base) {
+        if (ch == '_' || ch == '-' || std::isspace(ch)) {
+            if (!pretty.empty() && pretty.back() != ' ') {
+                pretty.push_back(' ');
+            }
+            capNext = true;
+            continue;
+        }
+        if (capNext) {
+            pretty.push_back(static_cast<char>(std::toupper(ch)));
+            capNext = false;
+        } else {
+            pretty.push_back(static_cast<char>(ch));
+        }
+    }
+    return trimWhitespaceSimple(pretty);
+}
+
+/// 为发送给 GPUI 超级面板的上下文载荷注入当前应用专属动作标注 (appSpecific) 并稳定置顶排序 (#299)
+nlohmann::json enrichSuperPanelPayloadForForegroundApp(
+    nlohmann::json payload,
+    std::string_view foregroundProcess,
+    const std::vector<tools3000::core::WorkflowDefinition>& workflows) {
+    if (!payload.is_object()) {
+        payload = nlohmann::json::object();
+    }
+
+    std::string fgBase = extractProcessBaseNameSimple(foregroundProcess);
+    if (fgBase.empty() && payload.contains("foregroundProcess") && payload["foregroundProcess"].is_string()) {
+        fgBase = extractProcessBaseNameSimple(payload["foregroundProcess"].get<std::string>());
+    }
+    const std::string fgLower = toLowerAsciiSimple(fgBase);
+    payload["foregroundProcess"] = fgLower;
+    payload["foregroundAppLabel"] = formatFriendlyAppLabel(fgBase);
+
+    std::unordered_set<std::string> appSpecificIds;
+    if (!fgLower.empty()) {
+        for (const auto& wf : workflows) {
+            if (!wf.enabled || wf.appWhitelist.empty()) continue;
+            if (tools3000::core::ActionPipelineEngine::isAppAllowedForWorkflow(wf, fgLower)) {
+                appSpecificIds.insert(wf.id);
+            }
+        }
+    }
+
+    size_t appSpecificCount = 0;
+    if (payload.contains("actions") && payload["actions"].is_array()) {
+        nlohmann::json prioritized = nlohmann::json::array();
+        nlohmann::json remaining = nlohmann::json::array();
+        for (auto& item : payload["actions"]) {
+            if (!item.is_object()) {
+                remaining.push_back(std::move(item));
+                continue;
+            }
+            const std::string id = item.value("id", std::string{});
+            const bool isAppSpecific = !id.empty() && appSpecificIds.contains(id);
+            item["appSpecific"] = isAppSpecific;
+            if (isAppSpecific) {
+                ++appSpecificCount;
+                prioritized.push_back(std::move(item));
+            } else {
+                remaining.push_back(std::move(item));
+            }
+        }
+        for (auto& item : remaining) {
+            prioritized.push_back(std::move(item));
+        }
+        payload["actions"] = std::move(prioritized);
+    }
+    payload["appSpecificActionCount"] = appSpecificCount;
+    return payload;
+}
 
 NativeSuperPanelHost& NativeSuperPanelHost::instance() {
     static NativeSuperPanelHost inst;
@@ -629,7 +769,11 @@ void NativeSuperPanelHost::toggleAtCursor(POINT cursorPt, HWND preferredHwnd) {
             auto& cfg = tools3000::core::ConfigManager::instance();
             const std::string lang = cfg.get<std::string>("/general/language", "auto");
             const bool isZh = tools3000::core::isUiLanguageChinese();
-            auto payload = tools3000::core::ActionPipelineEngine::instance().buildSuperPanelPayload(snap, isZh);
+            auto& pipeline = tools3000::core::ActionPipelineEngine::instance();
+            auto payload = enrichSuperPanelPayloadForForegroundApp(
+                pipeline.buildSuperPanelPayload(snap, isZh),
+                snap.foregroundProcess,
+                pipeline.listAllWorkflows());
             payload["dark"] = tools3000::core::NativeThemePalette::isEffectiveDarkMode();
             payload["accentColor"] = cfg.get<std::string>("/general/accentColor", "blue");
             payload["languageTag"] = lang;

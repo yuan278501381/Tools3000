@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Nagrano wyzwalacz szkicu: {{trigger}}",
     "drag_blacklist_label": "Wykluczone procesy (Opcjonalne)",
     "drag_blacklist_hint": "Przepuszcza kombinacje myszy bez przechwytywania w tych aplikacjach graficznych, 3D lub IDE",
-    "drag_blacklist_placeholder": "Nazwy procesów po przecinku (np. photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Nazwy procesów po przecinku (np. photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Przeciągnij nagłówek, aby przenieść · Kliknij dwukrotnie, aby wyśrodkować",
+    "modal_recenter_tip": "Wyśrodkuj okno",
+    "modal_close_tip": "Zamknij (Esc)"
   },
   "backupSync": {
     "stateInSync": "Zsynchronizowano z chmurą",

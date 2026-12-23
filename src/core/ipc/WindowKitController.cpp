@@ -38,6 +38,31 @@ constexpr DWORD kGracefulShutdownTimeoutMs = 1500;
 constexpr int kCrashWindowSeconds = 30;
 constexpr size_t kMaxCrashesInWindow = 2;
 
+void ensurePortableDataRootEnvironment() noexcept {
+    try {
+        const DWORD existingLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+        if (existingLen > 1) {
+            std::vector<wchar_t> existingBuf(existingLen, L'\0');
+            const DWORD copied = GetEnvironmentVariableW(
+                L"TOOLS3000_DATA_ROOT", existingBuf.data(), existingLen);
+            if (copied > 0 && copied < existingLen) {
+                const std::filesystem::path existingPath(std::wstring(existingBuf.data(), copied));
+                if (existingPath.is_absolute()) {
+                    return;
+                }
+            }
+        }
+        if (!tools3000::core::WinUtils::isPortableMode()) {
+            return;
+        }
+        const auto dataDir = tools3000::core::WinUtils::getAppDataDirectory();
+        if (!dataDir.empty() && dataDir.is_absolute()) {
+            (void)SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", dataDir.c_str());
+        }
+    } catch (...) {
+    }
+}
+
 std::filesystem::path makeUniqueOneShotTempPath(const wchar_t* prefix) {
     static std::atomic<uint64_t> s_seq{0};
     const uint64_t seq = s_seq.fetch_add(1, std::memory_order_relaxed);
@@ -1429,6 +1454,8 @@ bool WindowKitController::launchManagedProcessLocked(const std::string& traceId)
     SharedInputCoherence::instance().ensureHostCreated();
     SharedInputCoherence::instance().clearQuickSwitchFlags();
 
+    ensurePortableDataRootEnvironment();
+
     const auto exePath = resolveBinaryPath();
     const auto cfgPath = resolveRuntimeConfigPath();
     std::wstring cmdLine = L"\"";
@@ -2409,6 +2436,8 @@ nlohmann::json WindowKitController::runBoundedOneShotCli(
     std::error_code ec;
     std::filesystem::create_directories(outputFile.parent_path(), ec);
     std::filesystem::remove(outputFile, ec);
+
+    ensurePortableDataRootEnvironment();
 
     const auto exePath = resolveBinaryPath();
     std::wstring cmdLine = L"\"";

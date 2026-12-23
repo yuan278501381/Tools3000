@@ -282,6 +282,33 @@ bool readExactPipeOverlapped(
     return true;
 }
 
+/// 便携模式下将权威数据根目录写入当前进程环境 `TOOLS3000_DATA_ROOT`，
+/// 确保 `CreateProcessWithTokenW(inheritCallerEnvironment=true)` 与 `CreateProcessW` 均精准透传给子进程。
+void ensureChildDataRootEnvironment() noexcept {
+    try {
+        const DWORD existingLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+        if (existingLen > 1) {
+            std::vector<wchar_t> existingBuf(existingLen, L'\0');
+            const DWORD copied = GetEnvironmentVariableW(
+                L"TOOLS3000_DATA_ROOT", existingBuf.data(), existingLen);
+            if (copied > 0 && copied < existingLen) {
+                const std::filesystem::path existingPath(std::wstring(existingBuf.data(), copied));
+                if (existingPath.is_absolute()) {
+                    return;
+                }
+            }
+        }
+        if (!tools3000::core::WinUtils::isPortableMode()) {
+            return;
+        }
+        const auto dataDir = tools3000::core::WinUtils::getAppDataDirectory();
+        if (!dataDir.empty() && dataDir.is_absolute()) {
+            (void)SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", dataDir.c_str());
+        }
+    } catch (...) {
+    }
+}
+
 std::wstring quoteCommandArg(const std::wstring& s) {
     std::wstring out = L"\"";
     for (wchar_t ch : s) {
@@ -558,6 +585,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
             hJob = nullptr;
         }
     }
+
+    ensureChildDataRootEnvironment();
 
     const auto appDir = tools3000::core::WinUtils::getExeDirectory();
     std::wstring cmdLine = quoteCommandArg(hostExe.wstring()) +

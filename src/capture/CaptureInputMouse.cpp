@@ -1459,6 +1459,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             m_state->lastMousePos = point;
             m_state->dragging = true;
             m_state->dragSpacePanActive = false;
+            m_state->altHeldAtDragStart = (GetKeyState(VK_MENU) & 0x8000) != 0;
             m_state->state = OverlayState::Selecting;
             m_state->isMarkupToolActive = false;
             SetCapture(hwnd);
@@ -2493,14 +2494,42 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     initialAvoid);
             };
 
-            auto finishNewSelection = [&]() {
+            auto finishNewSelection = [&](bool fromClickSnap) {
                 m_state->state = OverlayState::Selected;
                 m_state->isMarkupToolActive = false;
                 syncDpiToCurrentSelectionMonitor(hwnd, true);
-                const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                const bool rawAltDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
                 const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 const bool hasCustomImageCallback = static_cast<bool>(m_state->options.onImageCaptured);
                 const bool allowAutoConfirmCustomCallback = m_state->options.autoConfirmOnRelease;
+                const bool isDirectRegionAction = hasCustomImageCallback && allowAutoConfirmCustomCallback;
+                const bool altDown = shouldTreatAltAsReleaseEscapeHatch(
+                    rawAltDown, m_state->altHeldAtDragStart, isDirectRegionAction);
+                bool effectiveAutoConfirmCustom = allowAutoConfirmCustomCallback;
+                if (fromClickSnap && isDirectRegionAction) {
+                    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                    RECT selScreen{
+                        (std::min)(m_state->dragStart.x, m_state->dragEnd.x) + vx,
+                        (std::min)(m_state->dragStart.y, m_state->dragEnd.y) + vy,
+                        (std::max)(m_state->dragStart.x, m_state->dragEnd.x) + vx,
+                        (std::max)(m_state->dragStart.y, m_state->dragEnd.y) + vy
+                    };
+                    MONITORINFO mi{sizeof(mi)};
+                    int monW = GetSystemMetrics(SM_CXSCREEN);
+                    int monH = GetSystemMetrics(SM_CYSCREEN);
+                    if (HMONITOR hMon = MonitorFromRect(&selScreen, MONITOR_DEFAULTTONEAREST);
+                        hMon && GetMonitorInfoW(hMon, &mi)) {
+                        monW = static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left);
+                        monH = static_cast<int>(mi.rcMonitor.bottom - mi.rcMonitor.top);
+                    }
+                    if (!shouldAutoConfirmDirectClickSnap(
+                            static_cast<int>(selScreen.right - selScreen.left),
+                            static_cast<int>(selScreen.bottom - selScreen.top),
+                            monW, monH, true)) {
+                        effectiveAutoConfirmCustom = false;
+                    }
+                }
                 const auto releaseAction = resolveSelectionReleaseAction(
                     m_state->options.afterSelectionAction,
                     m_state->mode,
@@ -2509,7 +2538,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     CaptureOverlay::instance().isEditingPinned(),
                     altDown,
                     ctrlDown,
-                    allowAutoConfirmCustomCallback);
+                    effectiveAutoConfirmCustom);
                 if (releaseAction == SelectionReleaseAction::CopyAndExit) {
                     // 跳过二维码后台扫描与快捷键 HUD，0 延迟直接完成并退出：
                     // 常规截图走 Copy（遵循自动保存开关），自定义回调直达模式（如框选动作流）走 Default 防原图覆写剪贴板
@@ -2555,7 +2584,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->recordSetup.lockTargetWindow = false;
                 m_state->recordSetup.targetWindowHwnd = nullptr;
                 m_state->recordSetup.targetWindowTitle.clear();
-                finishNewSelection();
+                finishNewSelection(false);
             } else {
                 // 拖拽太小，视为点击——吸附到检测的窗口
                 if (m_state->detectedWindow.right > m_state->detectedWindow.left &&
@@ -2593,7 +2622,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     } else if (m_state->mode == OverlayMode::RecordRegion) {
                         m_state->recordSetup.scopeMode = RecordScopeMode::Region;
                     }
-                    finishNewSelection();
+                    finishNewSelection(true);
                 } else {
                     if (m_cancelCb) m_cancelCb();
                 }

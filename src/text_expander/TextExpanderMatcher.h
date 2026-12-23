@@ -26,6 +26,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -45,7 +46,7 @@ struct LocalDateTime {
     int64_t unixSeconds = 0; // 若 == 0 则按年月日时分秒自动推导 UTC 等效秒数
 };
 
-/// 丰富的动态宏展开上下文（支持 8 语种星期、系统用户名、UUID 生成器注入）
+/// 丰富的动态宏展开上下文（支持 8 语种星期、系统用户名、UUID 生成器及通配/正则捕获组注入）
 struct TemplateExpansionContext {
     LocalDateTime now{};
     std::wstring_view clipboardText{};
@@ -53,6 +54,8 @@ struct TemplateExpansionContext {
     std::string_view localeCode{"en"};
     std::function<std::wstring()> uuidGenerator{};
     size_t maxClipboardChars = 4096;
+    std::wstring_view matchedText{};
+    std::vector<std::wstring> captures{};
 };
 
 /// 模板动态展开结果
@@ -64,9 +67,12 @@ struct ExpandedOutput {
 /// 规则触发命中结果
 struct MatchResult {
     TextExpanderRule rule;
-    size_t eraseCount = 0;          // 需发送的 VK_BACK 次数（Immediate=trigger长度; Delimiter=trigger长度+1）
-    wchar_t delimiterChar = L'\0';  // Delimiter 模式下触发的边界字符
+    size_t eraseCount = 0;            // 需发送的 VK_BACK 次数（Immediate=命中步数; Delimiter=命中步数+1）
+    wchar_t delimiterChar = L'\0';    // Delimiter 模式下触发的边界字符
     bool triggeredByDelimiter = false;
+    std::wstring matchedText;         // 实际命中的完整触发串（如 L"date-7"）
+    size_t matchedCharCount = 0;      // 精确 UTF-16 字符数（如 date-7 为 6，date-30 为 7）
+    std::vector<std::wstring> captures; // 通配符 */? 或正则括号捕获组（如 captures[0] = L"7"）
 };
 
 namespace detail {
@@ -616,14 +622,16 @@ inline std::wstring formatLocalizedWeekday(const LocalDateTime& dt, std::string_
     return kEn[static_cast<size_t>(w)];
 }
 
-/// 解析 {{date+Nd}} 或 {{date-Nd}} 相对日期偏移语法（限制 -36500..+36500 天防溢出）
+/// 解析 {{date+Nd}} / {{date-Nd}} 及简写 {{date+N}} / {{date-N}} 相对日期偏移语法（限制 -36500..+36500 天防溢出）
 inline bool tryParseDateOffsetToken(std::wstring_view token, int& outDeltaDays) noexcept {
     outDeltaDays = 0;
-    if (token.size() < 7u || token.substr(0, 4) != L"date") return false;
+    if (token.size() < 6u || token.substr(0, 4) != L"date") return false;
     const wchar_t sign = token[4];
     if (sign != L'+' && sign != L'-') return false;
-    if (token.back() != L'd' && token.back() != L'D') return false;
-    const std::wstring_view digits = token.substr(5, token.size() - 6);
+    std::wstring_view digits = token.substr(5);
+    if (!digits.empty() && (digits.back() == L'd' || digits.back() == L'D')) {
+        digits.remove_suffix(1);
+    }
     if (digits.empty() || digits.size() > 5u) return false;
     int val = 0;
     for (wchar_t c : digits) {
@@ -633,6 +641,213 @@ inline bool tryParseDateOffsetToken(std::wstring_view token, int& outDeltaDays) 
     }
     outDeltaDays = (sign == L'-') ? -val : val;
     return true;
+}
+
+/// 解析捕获组索引词法：支持 arg1..arg16 与 $1..$16（返回 0-based 索引）
+inline bool tryParseCaptureIndexToken(std::wstring_view token, size_t& outZeroBasedIndex) noexcept {
+    outZeroBasedIndex = 0;
+    std::wstring_view digits;
+    if (token.size() >= 4u && token.substr(0, 3) == L"arg") {
+        digits = token.substr(3);
+    } else if (token.size() >= 2u && token.front() == L'$') {
+        digits = token.substr(1);
+    } else {
+        return false;
+    }
+    if (digits.empty() || digits.size() > 2u) return false;
+    size_t idx = 0;
+    for (wchar_t ch : digits) {
+        if (ch < L'0' || ch > L'9') return false;
+        idx = idx * 10u + static_cast<size_t>(ch - L'0');
+    }
+    if (idx == 0 || idx > 16u) return false;
+    outZeroBasedIndex = idx - 1u;
+    return true;
+}
+
+/// 解析基于捕获参数的动态日期偏移：如 {{date-arg1}}、{{date+arg1}}、{{date-$1:YYYY/MM/DD}}
+inline bool tryParseCaptureDateOffsetToken(
+    std::wstring_view token,
+    const std::vector<std::wstring>& captures,
+    int& outDeltaDays,
+    std::wstring_view& outPattern) noexcept {
+    outDeltaDays = 0;
+    outPattern = {};
+    if (token.size() < 7u || token.size() > 64u || token.substr(0, 4) != L"date") {
+        return false;
+    }
+    const wchar_t sign = token[4];
+    if (sign != L'+' && sign != L'-') return false;
+
+    std::wstring_view head = token.substr(5);
+    const size_t colonPos = head.find(L':');
+    if (colonPos != std::wstring_view::npos) {
+        const std::wstring_view pat = head.substr(colonPos + 1);
+        if (pat.empty()) return false;
+        for (wchar_t ch : pat) {
+            if (ch == L'\r' || ch == L'\n' || ch == L'{' || ch == L'}') return false;
+        }
+        outPattern = pat;
+        head = head.substr(0, colonPos);
+    }
+    if (!head.empty() && (head.back() == L'd' || head.back() == L'D')) {
+        head.remove_suffix(1);
+    }
+
+    size_t capIdx = 0;
+    if (!tryParseCaptureIndexToken(head, capIdx) || capIdx >= captures.size()) {
+        return false;
+    }
+    const std::wstring_view rawVal = trimWhitespaceWide(captures[capIdx]);
+    if (rawVal.empty() || rawVal.size() > 5u) return false;
+    int val = 0;
+    for (wchar_t ch : rawVal) {
+        if (ch < L'0' || ch > L'9') return false;
+        val = val * 10 + static_cast<int>(ch - L'0');
+        if (val > 36500) return false;
+    }
+    outDeltaDays = (sign == L'-') ? -val : val;
+    return true;
+}
+
+/// 判定通配符模板是否至少包含一个非通配字面字符（禁止裸 "*" 或 "?" 误吞全键盘）
+inline bool wildcardHasLiteralChar(std::wstring_view pattern) noexcept {
+    for (wchar_t ch : pattern) {
+        if (ch != L'*' && ch != L'?') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 统计通配符模板中固定字面字符数量（用于匹配优先级降序排序）
+inline size_t wildcardLiteralLength(std::wstring_view pattern) noexcept {
+    size_t count = 0;
+    for (wchar_t ch : pattern) {
+        if (ch != L'*' && ch != L'?') {
+            ++count;
+        }
+    }
+    return count;
+}
+
+inline bool isRegexMetaCharWide(wchar_t ch) noexcept {
+    switch (ch) {
+        case L'.':
+        case L'^':
+        case L'$':
+        case L'|':
+        case L'(':
+        case L')':
+        case L'[':
+        case L']':
+        case L'{':
+        case L'}':
+        case L'+':
+        case L'*':
+        case L'?':
+        case L'\\':
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// 将通配符模板（如 L"date-*"）编译为尾部锚定 ECMAScript 正则字符串
+///   * -> 非空连续非空白参数捕获组 ([^ \t\r\n\u3000]+)（非尾部时使用惰性匹配 +?）
+///   ? -> 单个非空白字符捕获组 ([^ \t\r\n\u3000])
+inline std::wstring buildWildcardRegexPattern(std::wstring_view wildcardW) {
+    std::wstring out;
+    out.reserve(wildcardW.size() * 2u + 32u);
+    const size_t n = wildcardW.size();
+    for (size_t i = 0; i < n; ++i) {
+        const wchar_t ch = wildcardW[i];
+        if (ch == L'*') {
+            // 连续多个 '*' 折叠为单个参数捕获组，防止无意义回溯
+            while (i + 1 < n && wildcardW[i + 1] == L'*') {
+                ++i;
+            }
+            if (i + 1 == n) {
+                out += L"([^ \\t\\r\\n\\u3000]+)";
+            } else {
+                out += L"([^ \\t\\r\\n\\u3000]+?)";
+            }
+        } else if (ch == L'?') {
+            out += L"([^ \\t\\r\\n\\u3000])";
+        } else {
+            if (isRegexMetaCharWide(ch)) {
+                out.push_back(L'\\');
+            }
+            out.push_back(ch);
+        }
+    }
+    out.push_back(L'$');
+    return out;
+}
+
+/// 为用户正则构造尾部锚定模式（防止匹配缓冲区中段旧文本，且不改变用户的括号捕获组索引）
+inline std::wstring buildTailAnchoredRegexPattern(std::wstring_view rawRegexW) {
+    if (rawRegexW.empty()) return {};
+    bool hasUnescapedTrailingDollar = false;
+    if (rawRegexW.back() == L'$') {
+        size_t backslashes = 0;
+        for (size_t i = rawRegexW.size() - 1; i > 0; --i) {
+            if (rawRegexW[i - 1] == L'\\') {
+                ++backslashes;
+            } else {
+                break;
+            }
+        }
+        hasUnescapedTrailingDollar = (backslashes % 2u == 0u);
+    }
+    const bool hasAlternation = (rawRegexW.find(L'|') != std::wstring_view::npos);
+    if (hasUnescapedTrailingDollar && !hasAlternation) {
+        return std::wstring(rawRegexW);
+    }
+    std::wstring anchored;
+    anchored.reserve(rawRegexW.size() + 6u);
+    anchored += L"(?:";
+    anchored += rawRegexW;
+    anchored += L")$";
+    return anchored;
+}
+
+/// 从脚本输出文本中单遍提取 {cursor} / {{cursor}} 占位符并计算左移步数（绝不触碰其它动态宏）
+inline ExpandedOutput extractScriptCursorPlaceholder(std::wstring_view raw) {
+    ExpandedOutput result;
+    result.text.reserve(raw.size());
+    std::optional<size_t> cursorPos;
+
+    constexpr std::wstring_view kSingleCursor = L"{cursor}";
+    constexpr std::wstring_view kDoubleCursor = L"{{cursor}}";
+
+    size_t i = 0;
+    const size_t n = raw.size();
+    while (i < n) {
+        const std::wstring_view rest = raw.substr(i);
+        if (rest.starts_with(kDoubleCursor)) {
+            if (!cursorPos.has_value()) {
+                cursorPos = result.text.size();
+            }
+            i += kDoubleCursor.size();
+            continue;
+        }
+        if (rest.starts_with(kSingleCursor)) {
+            if (!cursorPos.has_value()) {
+                cursorPos = result.text.size();
+            }
+            i += kSingleCursor.size();
+            continue;
+        }
+        result.text.push_back(raw[i]);
+        ++i;
+    }
+
+    if (cursorPos.has_value() && *cursorPos <= result.text.size()) {
+        const std::wstring_view tail(result.text.data() + *cursorPos, result.text.size() - *cursorPos);
+        result.moveLeftSteps = countEditorSteps(tail);
+    }
+    return result;
 }
 
 /// 解析 {{date:FORMAT}}、{{date+Nd:FORMAT}} 或 {{date-Nd:FORMAT}} 内置日期格式化函数（总长 <= 64 防畸形 DoS）
@@ -694,30 +909,143 @@ inline std::wstring fallbackDeterministicUuidV4(uint64_t seed) {
 class TextExpanderMatcher {
 public:
     static constexpr size_t kMaxBufferLength = 64;
+    static constexpr size_t kMaxRegexPatternLength = 128;
     static constexpr size_t kDefaultMaxClipboardChars = 4096;
 
-    /// 重载规则列表：仅保留启用的有效规则，并按触发词长度降序稳定排序（最长匹配优先）
+    /// 校验正则表达式在尾部锚定模式下是否合法可编译（供保存与沙箱试跑复用）
+    static bool validateRegexPattern(
+        std::string_view utf8Pattern,
+        bool caseSensitive,
+        std::string& outError) {
+        outError.clear();
+        if (utf8Pattern.empty()) {
+            outError = "empty_trigger";
+            return false;
+        }
+        const std::wstring patternW = detail::utf8ToUtf16(utf8Pattern);
+        if (patternW.empty()) {
+            outError = "empty_trigger";
+            return false;
+        }
+        if (patternW.size() > kMaxRegexPatternLength) {
+            outError = "trigger_too_long";
+            return false;
+        }
+        try {
+            const std::wstring anchored = detail::buildTailAnchoredRegexPattern(patternW);
+            auto flags = std::regex_constants::ECMAScript;
+            if (!caseSensitive) {
+                flags |= std::regex_constants::icase;
+            }
+            std::wregex compiled(anchored, flags);
+            (void)compiled;
+            return true;
+        } catch (const std::regex_error&) {
+            outError = "invalid_regex";
+            return false;
+        }
+    }
+
+    /// 重载规则列表：仅保留启用的有效规则，预编译通配符/正则，按 Exact > Wildcard > Regex 与长度降序排序
     void setRules(std::vector<TextExpanderRule> rules) {
         m_rules.clear();
         m_rules.reserve(rules.size());
+        m_hasDynamicRules = false;
+
         for (auto& rule : rules) {
             if (!rule.enabled || rule.trigger.empty()) continue;
             std::wstring trigW = detail::utf8ToUtf16(rule.trigger);
-            if (trigW.empty() || trigW.size() > kMaxBufferLength) continue;
+            if (trigW.empty()) continue;
+
             CompiledRule compiled;
-            compiled.normalizedTriggerW = detail::normalizeRuleString(
-                trigW, rule.caseSensitive, rule.fullwidthSensitive);
-            compiled.triggerSteps = detail::countEditorSteps(trigW);
-            compiled.requiresWordBoundaryBefore =
-                detail::isWordCharWide(trigW.front());
+            if (rule.matchMode == MatchMode::Exact) {
+                if (trigW.size() > kMaxBufferLength) continue;
+                compiled.normalizedTriggerW = detail::normalizeRuleString(
+                    trigW, rule.caseSensitive, rule.fullwidthSensitive);
+                compiled.triggerSteps = detail::countEditorSteps(trigW);
+                compiled.requiresWordBoundaryBefore = detail::isWordCharWide(trigW.front());
+                compiled.literalLen = trigW.size();
+            } else if (rule.matchMode == MatchMode::Wildcard) {
+                if (trigW.size() > kMaxBufferLength || !detail::wildcardHasLiteralChar(trigW)) {
+                    continue;
+                }
+                const std::wstring normWild = detail::normalizeRuleString(
+                    trigW, rule.caseSensitive, rule.fullwidthSensitive);
+                const std::wstring regexStr = detail::buildWildcardRegexPattern(normWild);
+                try {
+                    compiled.compiledRegex.emplace(regexStr, std::regex_constants::ECMAScript);
+                } catch (const std::regex_error&) {
+                    // Fail-closed：非法表达式静默跳过，绝不抛异常影响其它规则
+                    continue;
+                }
+                compiled.requiresWordBoundaryBefore = detail::isWordCharWide(trigW.front());
+                compiled.literalLen = detail::wildcardLiteralLength(trigW);
+                m_hasDynamicRules = true;
+            } else {
+                if (trigW.size() > kMaxRegexPatternLength) continue;
+                const std::wstring anchored = detail::buildTailAnchoredRegexPattern(trigW);
+                try {
+                    auto flags = std::regex_constants::ECMAScript;
+                    if (!rule.caseSensitive) {
+                        flags |= std::regex_constants::icase;
+                    }
+                    compiled.compiledRegex.emplace(anchored, flags);
+                } catch (const std::regex_error&) {
+                    // Fail-closed：正则编译失败安全忽略，绝不崩溃
+                    continue;
+                }
+                compiled.requiresWordBoundaryBefore = detail::isWordCharWide(trigW.front());
+                compiled.literalLen = trigW.size();
+                m_hasDynamicRules = true;
+            }
+
             compiled.triggerW = std::move(trigW);
             compiled.rule = std::move(rule);
             m_rules.push_back(std::move(compiled));
         }
 
         std::stable_sort(m_rules.begin(), m_rules.end(), [](const CompiledRule& a, const CompiledRule& b) {
+            const int rankA = static_cast<int>(a.rule.matchMode);
+            const int rankB = static_cast<int>(b.rule.matchMode);
+            if (rankA != rankB) return rankA < rankB;  // Exact(0) > Wildcard(1) > Regex(2)
+            if (a.literalLen != b.literalLen) return a.literalLen > b.literalLen;
             return a.triggerW.size() > b.triggerW.size();
         });
+    }
+
+    /// 沙箱试跑辅助：用单条规则草稿对示例输入执行匹配（Delimiter 模式且输入未尾随分隔符时自动试探补空格）
+    static std::optional<MatchResult> matchSampleInput(
+        TextExpanderRule rule,
+        std::wstring_view sampleInput) {
+        if (sampleInput.empty() || rule.trigger.empty()) {
+            return std::nullopt;
+        }
+        rule.enabled = true;
+        TextExpanderMatcher matcher;
+        matcher.setRules({rule});
+        if (matcher.activeRuleCount() == 0) {
+            return std::nullopt;
+        }
+
+        std::optional<MatchResult> lastHit;
+        for (wchar_t ch : sampleInput) {
+            if (auto hit = matcher.pushChar(ch)) {
+                lastHit = std::move(hit);
+            }
+        }
+        if (lastHit.has_value()) {
+            return lastHit;
+        }
+        if (rule.mode == TriggerMode::Delimiter && !detail::isDelimiterWide(sampleInput.back())) {
+            if (auto hit = matcher.pushChar(L' ')) {
+                // 自动补探的虚拟空格不算入用户真实退格，仅用于验证规则匹配与捕获组
+                hit->eraseCount = detail::countEditorSteps(hit->matchedText);
+                hit->delimiterChar = L'\0';
+                hit->triggeredByDelimiter = false;
+                return hit;
+            }
+        }
+        return std::nullopt;
     }
 
     /// 推送单个键入字符并尝试匹配触发词
@@ -775,6 +1103,11 @@ public:
     /// 已编译启用规则数量
     size_t activeRuleCount() const noexcept {
         return m_rules.size();
+    }
+
+    /// 当前启用规则集中是否包含通配符或正则动态规则
+    bool hasDynamicRules() const noexcept {
+        return m_hasDynamicRules;
     }
 
     /// 获取当前系统本地日期时间快照
@@ -981,8 +1314,32 @@ public:
                         i = closePos + 2;
                         continue;
                     }
+                    if (token == L"match") {
+                        result.text += ctx.matchedText;
+                        i = closePos + 2;
+                        continue;
+                    }
+                    size_t captureIdx = 0;
+                    if (detail::tryParseCaptureIndexToken(token, captureIdx)) {
+                        if (captureIdx < ctx.captures.size()) {
+                            result.text += ctx.captures[captureIdx];
+                        }
+                        i = closePos + 2;
+                        continue;
+                    }
                     int deltaDays = 0;
                     std::wstring_view customPattern{};
+                    if (detail::tryParseCaptureDateOffsetToken(token, ctx.captures, deltaDays, customPattern)) {
+                        const LocalDateTime targetDt =
+                            (deltaDays == 0) ? ctx.now : detail::shiftDateByDays(ctx.now, deltaDays);
+                        if (customPattern.empty()) {
+                            result.text += detail::formatDate(targetDt);
+                        } else {
+                            result.text += detail::formatDateByPattern(targetDt, customPattern);
+                        }
+                        i = closePos + 2;
+                        continue;
+                    }
                     if (detail::tryParseDateFormatToken(token, deltaDays, customPattern)) {
                         const LocalDateTime targetDt =
                             (deltaDays == 0) ? ctx.now : detail::shiftDateByDays(ctx.now, deltaDays);
@@ -1087,7 +1444,9 @@ private:
         TextExpanderRule rule;
         std::wstring triggerW;
         std::wstring normalizedTriggerW;
+        std::optional<std::wregex> compiledRegex;
         size_t triggerSteps = 0;
+        size_t literalLen = 0;
         bool requiresWordBoundaryBefore = false;
     };
 
@@ -1106,37 +1465,135 @@ private:
         const size_t bufLen = m_buffer.size();
         if (bufLen == 0) return std::nullopt;
 
+        // 仅存在动态规则时按需缓存归一化缓冲（4 种敏感度组合均保持 1:1 UTF-16 索引对齐）
+        std::optional<std::wstring> halfwidthFoldedBuf;
+        auto getHalfwidthBuf = [&]() -> const std::wstring& {
+            if (!halfwidthFoldedBuf.has_value()) {
+                halfwidthFoldedBuf = detail::normalizeRuleString(
+                    m_buffer, /*caseSensitive=*/true, /*fullwidthSensitive=*/false);
+            }
+            return *halfwidthFoldedBuf;
+        };
+
+        std::optional<std::wstring> ciHalfwidthBuf;
+        auto getCiHalfwidthBuf = [&]() -> const std::wstring& {
+            if (!ciHalfwidthBuf.has_value()) {
+                ciHalfwidthBuf = detail::normalizeRuleString(
+                    m_buffer, /*caseSensitive=*/false, /*fullwidthSensitive=*/false);
+            }
+            return *ciHalfwidthBuf;
+        };
+
+        std::optional<std::wstring> ciStrictWidthBuf;
+        auto getCiStrictWidthBuf = [&]() -> const std::wstring& {
+            if (!ciStrictWidthBuf.has_value()) {
+                ciStrictWidthBuf = detail::normalizeRuleString(
+                    m_buffer, /*caseSensitive=*/false, /*fullwidthSensitive=*/true);
+            }
+            return *ciStrictWidthBuf;
+        };
+
         for (const auto& entry : m_rules) {
             if (entry.rule.mode != targetMode) continue;
-            const size_t trigLen = entry.triggerW.size();
-            if (trigLen == 0 || bufLen < trigLen) continue;
 
-            const size_t startPos = bufLen - trigLen;
+            if (entry.rule.matchMode == MatchMode::Exact) {
+                const size_t trigLen = entry.triggerW.size();
+                if (trigLen == 0 || bufLen < trigLen) continue;
 
-            // Delimiter 模式下，如果触发词首字符为多语种单词字符，要求前一位不是单词字符，防止词尾误触发
-            if (checkWordBoundary && entry.requiresWordBoundaryBefore && startPos > 0) {
-                if (detail::isWordCharWide(m_buffer[startPos - 1])) {
+                const size_t startPos = bufLen - trigLen;
+
+                // Delimiter 模式下，如果触发词首字符为多语种单词字符，要求前一位不是单词字符，防止词尾误触发
+                if (checkWordBoundary && entry.requiresWordBoundaryBefore && startPos > 0) {
+                    if (detail::isWordCharWide(m_buffer[startPos - 1])) {
+                        continue;
+                    }
+                }
+
+                bool matched = true;
+                for (size_t i = 0; i < trigLen; ++i) {
+                    const wchar_t normalizedInput = detail::normalizeRuleChar(
+                        m_buffer[startPos + i],
+                        entry.rule.caseSensitive,
+                        entry.rule.fullwidthSensitive);
+                    if (normalizedInput != entry.normalizedTriggerW[i]) {
+                        matched = false;
+                        break;
+                    }
+                }
+
+                if (matched) {
+                    MatchResult res;
+                    res.rule = entry.rule;
+                    res.matchedText = m_buffer.substr(startPos, trigLen);
+                    res.matchedCharCount = res.matchedText.size();
+                    res.eraseCount = entry.triggerSteps;
+                    return res;
+                }
+                continue;
+            }
+
+            // Wildcard / Regex 预编译无锁匹配分支（fail-closed 防正则复杂度异常）
+            if (!entry.compiledRegex.has_value()) continue;
+
+            const std::wstring* subjectPtr = &m_buffer;
+            if (entry.rule.matchMode == MatchMode::Wildcard) {
+                if (!entry.rule.caseSensitive && !entry.rule.fullwidthSensitive) {
+                    subjectPtr = &getCiHalfwidthBuf();
+                } else if (!entry.rule.caseSensitive && entry.rule.fullwidthSensitive) {
+                    subjectPtr = &getCiStrictWidthBuf();
+                } else if (entry.rule.caseSensitive && !entry.rule.fullwidthSensitive) {
+                    subjectPtr = &getHalfwidthBuf();
+                }
+            } else if (!entry.rule.fullwidthSensitive) {
+                // Regex 模式通过 regex_constants::icase 处理大小写，不改动正则元字符；仅按需折叠全角字符
+                subjectPtr = &getHalfwidthBuf();
+            }
+
+            try {
+                std::wsmatch m;
+                if (!std::regex_search(*subjectPtr, m, *entry.compiledRegex)) {
                     continue;
                 }
-            }
+                const auto rawPos = m.position(0);
+                const auto rawLen = m.length(0);
+                if (rawPos < 0 || rawLen <= 0) continue;
 
-            bool matched = true;
-            for (size_t i = 0; i < trigLen; ++i) {
-                const wchar_t normalizedInput = detail::normalizeRuleChar(
-                    m_buffer[startPos + i],
-                    entry.rule.caseSensitive,
-                    entry.rule.fullwidthSensitive);
-                if (normalizedInput != entry.normalizedTriggerW[i]) {
-                    matched = false;
-                    break;
+                const size_t startPos = static_cast<size_t>(rawPos);
+                const size_t matchLen = static_cast<size_t>(rawLen);
+                // 双重校验严格锚定输入缓冲区末尾且不越界
+                if (startPos + matchLen != bufLen) continue;
+
+                if (checkWordBoundary && entry.requiresWordBoundaryBefore && startPos > 0) {
+                    if (detail::isWordCharWide(m_buffer[startPos - 1])) {
+                        continue;
+                    }
                 }
-            }
 
-            if (matched) {
                 MatchResult res;
                 res.rule = entry.rule;
-                res.eraseCount = entry.triggerSteps;
+                // 保持 1:1 UTF-16 索引映射，从原始未折叠缓冲截取原汁原味的命中文本与捕获组
+                res.matchedText = m_buffer.substr(startPos, matchLen);
+                res.matchedCharCount = res.matchedText.size();
+                res.eraseCount = detail::countEditorSteps(res.matchedText);
+                if (m.size() > 1u) {
+                    res.captures.reserve(m.size() - 1u);
+                    for (size_t g = 1; g < m.size(); ++g) {
+                        if (m[g].matched && m.position(g) >= 0 && m.length(g) >= 0) {
+                            const size_t gPos = static_cast<size_t>(m.position(g));
+                            const size_t gLen = static_cast<size_t>(m.length(g));
+                            if (gPos + gLen <= bufLen) {
+                                res.captures.push_back(m_buffer.substr(gPos, gLen));
+                            } else {
+                                res.captures.emplace_back();
+                            }
+                        } else {
+                            res.captures.emplace_back();
+                        }
+                    }
+                }
                 return res;
+            } catch (const std::regex_error&) {
+                continue;
             }
         }
         return std::nullopt;
@@ -1144,6 +1601,7 @@ private:
 
     std::vector<CompiledRule> m_rules;
     std::wstring m_buffer;
+    bool m_hasDynamicRules = false;
 };
 
 }  // namespace tools3000::text_expander

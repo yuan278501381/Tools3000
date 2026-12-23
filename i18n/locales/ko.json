@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "임시 드래그 트리거를 녹화했습니다: {{trigger}}",
     "drag_blacklist_label": "제외 프로세스 (선택)",
     "drag_blacklist_hint": "디자인, 3D 또는 IDE 앱에서는 마우스 조합을 가로채지 않고 그대로 통과시킵니다",
-    "drag_blacklist_placeholder": "쉼표로 구분된 프로세스 이름 (예: photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "쉼표로 구분된 프로세스 이름 (예: photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "상단 바를 드래그하여 이동 · 더블 클릭으로 가운데 정렬",
+    "modal_recenter_tip": "가운데로 복원",
+    "modal_close_tip": "닫기 (Esc)"
   },
   "backupSync": {
     "stateInSync": "클라우드와 동기화됨",

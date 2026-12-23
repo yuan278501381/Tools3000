@@ -1521,8 +1521,12 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     }
                 }
 
-                // 优先执行底层原始按键拦截器（RemoteMaster / PasteQueue / KeyboardRemapper，保守层过滤外部注入避免误改键）— 0 锁原子读
-                if (allowConservativeInputLayer) {
+                // 优先执行底层原始按键拦截器（RemoteMaster / PasteQueue / KeyboardRemapper）：
+                // 保守层过滤普通外部注入防止误改键，但显式放行非自身标签的外部 F13~F24 扩展功能键，
+                // 以便罗技 Logi Options+ / G HUB 等多键鼠标驱动映射的 F13~F24 100% 原生可用。
+                const bool isExternalExtendedFunctionKey =
+                    isExternalInjected && (data->vkCode >= VK_F13 && data->vkCode <= VK_F24);
+                if (allowConservativeInputLayer || isExternalExtendedFunctionKey) {
                     if (auto* lowLevelInterceptor = self.m_lowLevelKeyInterceptorPtr.load(std::memory_order_acquire);
                         lowLevelInterceptor && *lowLevelInterceptor && (*lowLevelInterceptor)(*data, wParam)) {
                         return 1; // 消费并拦截按键

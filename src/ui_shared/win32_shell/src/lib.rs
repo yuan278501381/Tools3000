@@ -1,6 +1,7 @@
 pub mod chrome;
 pub mod hardware_probe;
 pub mod maximize_guard;
+pub mod portable_paths;
 
 pub use chrome::{
     apply_dwm_popup_surface_backdrop, apply_dwm_popup_surface_backdrop_force,
@@ -23,4 +24,8 @@ pub use maximize_guard::{
     is_hwnd_flagged_full_monitor, is_immersive_color_set_setting_name,
     is_rect_covering_full_monitor, is_window_covering_full_monitor, AutoHideTaskbarEdge,
     PhysicalRect, AUTOHIDE_TASKBAR_INSET_PX, FULLSCREEN_DWM_GUARD_INSET_PX,
+};
+pub use portable_paths::{
+    is_portable_mode, migrate_legacy_dir_if_portable, migrate_legacy_file_if_portable,
+    resolve_tools3000_data_dir,
 };

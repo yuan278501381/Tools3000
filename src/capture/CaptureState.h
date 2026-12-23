@@ -765,6 +765,7 @@ public:
     POINT currentCursor{};
     bool dragging = false;
     bool dragSpacePanActive = false;
+    bool altHeldAtDragStart = false;
     RECT detectedWindow{};
     std::vector<RECT> detectedWindowHierarchy;
     std::vector<std::wstring> detectedWindowHierarchyDescriptions;

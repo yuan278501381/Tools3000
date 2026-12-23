@@ -1949,5 +1949,18 @@
   "Draw-to-Select Screenshot": "Tangkapan Layar Sesuai Bingkai Gestur",
   "Draw-to-OCR Silent Copy": "OCR Senyap & Salin Sesuai Bingkai Gestur",
   "Recovered {0} pin(s) from unexpected shutdown": "Memulihkan {0} pin setelah penutupan tak terduga",
-  "Restored unfinished Recording Studio session": "Sesi Studio Rekaman yang belum selesai telah dipulihkan"
+  "Restored unfinished Recording Studio session": "Sesi Studio Rekaman yang belum selesai telah dipulihkan",
+  "原位翻译||Translate": "Terjemahan di Tempat",
+  "译文||Translate": "Terjemahan",
+  "原文||Original": "Asli",
+  "翻译中...||Translating...": "Menerjemahkan...",
+  "Translating current text...": "Menerjemahkan teks saat ini...",
+  "Showing translation — click to view original": "Menampilkan terjemahan — klik untuk melihat teks asli",
+  "Translate text in place": "Terjemahkan teks di tempat",
+  "Translating text...": "Menerjemahkan teks...",
+  "Switched to original": "Beralih ke teks asli",
+  "Showing translation": "Menampilkan terjemahan",
+  "Translation failed": "Terjemahan gagal, silakan coba lagi nanti",
+  "No text to translate": "Tidak ada teks untuk diterjemahkan",
+  "Text translation failed — please retry or test connection in Settings": "Terjemahan teks gagal — coba lagi atau uji koneksi di Pengaturan"
 }

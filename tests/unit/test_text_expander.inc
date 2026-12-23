@@ -424,3 +424,364 @@ TEST(TextExpanderMatcherTest, EffectiveEraseCountAndDelimiterConsumePolicy) {
     EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*immHit, /*delimiterConsumed=*/true), 4u);
     EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*immHit, /*delimiterConsumed=*/false), 4u);
 }
+
+TEST(TextExpanderMatcherTest, WildcardDynamicLengthAntiPrematureAndCaptures) {
+    using namespace tools3000::text_expander;
+
+    TextExpanderRule dateWild;
+    dateWild.id = "wild_date";
+    dateWild.trigger = "date-*";
+    dateWild.replacement = "{{date-arg1}}";
+    dateWild.label = "Dynamic Date Offset";
+    dateWild.enabled = true;
+    dateWild.mode = TriggerMode::Delimiter;
+    dateWild.matchMode = MatchMode::Wildcard;
+    dateWild.contentMode = ContentMode::Text;
+
+    TextExpanderRule multiWild;
+    multiWild.id = "wild_kv";
+    multiWild.trigger = "kv-?-*";
+    multiWild.replacement = "{{arg1}}={{arg2}}";
+    multiWild.enabled = true;
+    multiWild.mode = TriggerMode::Delimiter;
+    multiWild.matchMode = MatchMode::Wildcard;
+
+    TextExpanderRule exactRule;
+    exactRule.id = "exact_date";
+    exactRule.trigger = "date-0";
+    exactRule.replacement = "TODAY";
+    exactRule.enabled = true;
+    exactRule.mode = TriggerMode::Delimiter;
+    exactRule.matchMode = MatchMode::Exact;
+
+    TextExpanderMatcher matcher;
+    matcher.setRules({dateWild, multiWild, exactRule});
+    EXPECT_EQ(matcher.activeRuleCount(), 3u);
+
+    // 1. 分隔符防抢跑：输入 "date-15" 尚未按分隔符时不提前展开 "date-1"
+    EXPECT_FALSE(feedText(matcher, L"date-15").has_value());
+    const auto hit15 = matcher.pushChar(L' ');
+    ASSERT_TRUE(hit15.has_value());
+    EXPECT_EQ(hit15->rule.id, "wild_date");
+    EXPECT_EQ(hit15->matchedText, L"date-15");
+    EXPECT_EQ(hit15->matchedCharCount, 7u);
+    EXPECT_EQ(hit15->eraseCount, 8u);
+    EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*hit15, /*delimiterConsumed=*/true), 7u);
+    ASSERT_EQ(hit15->captures.size(), 1u);
+    EXPECT_EQ(hit15->captures[0], L"15");
+
+    // 2. 动态退格长度：date-1 (6 字符) vs date-30 (7 字符)
+    const auto hit1 = feedText(matcher, L"date-1 ");
+    ASSERT_TRUE(hit1.has_value());
+    EXPECT_EQ(hit1->matchedText, L"date-1");
+    EXPECT_EQ(hit1->matchedCharCount, 6u);
+    EXPECT_EQ(hit1->eraseCount, 7u);
+    ASSERT_EQ(hit1->captures.size(), 1u);
+    EXPECT_EQ(hit1->captures[0], L"1");
+
+    const auto hit30 = feedText(matcher, L"date-30\t");
+    ASSERT_TRUE(hit30.has_value());
+    EXPECT_EQ(hit30->matchedText, L"date-30");
+    EXPECT_EQ(hit30->matchedCharCount, 7u);
+    EXPECT_EQ(hit30->eraseCount, 8u);
+    EXPECT_EQ(TextExpanderMatcher::computeEffectiveEraseCount(*hit30, /*delimiterConsumed=*/true), 7u);
+    ASSERT_EQ(hit30->captures.size(), 1u);
+    EXPECT_EQ(hit30->captures[0], L"30");
+
+    // 3. 词首边界防误触："update-7 " 绝不误命中 "date-*"
+    EXPECT_FALSE(feedText(matcher, L"update-7 ").has_value());
+
+    // 4. 大小写不敏感匹配保留捕获参数原始大小写
+    const auto hitCase = feedText(matcher, L"DATE-Alpha ");
+    ASSERT_TRUE(hitCase.has_value());
+    EXPECT_EQ(hitCase->matchedText, L"DATE-Alpha");
+    ASSERT_EQ(hitCase->captures.size(), 1u);
+    EXPECT_EQ(hitCase->captures[0], L"Alpha");
+
+    // 5. 多通配符 ? 与 * 联合捕获
+    const auto hitKv = feedText(matcher, L"kv-x-hello_world ");
+    ASSERT_TRUE(hitKv.has_value());
+    EXPECT_EQ(hitKv->rule.id, "wild_kv");
+    ASSERT_EQ(hitKv->captures.size(), 2u);
+    EXPECT_EQ(hitKv->captures[0], L"x");
+    EXPECT_EQ(hitKv->captures[1], L"hello_world");
+
+    // 6. 精确规则优先于通配符规则
+    const auto hitExact = feedText(matcher, L"date-0 ");
+    ASSERT_TRUE(hitExact.has_value());
+    EXPECT_EQ(hitExact->rule.id, "exact_date");
+    EXPECT_EQ(hitExact->matchedText, L"date-0");
+    EXPECT_EQ(hitExact->matchedCharCount, 6u);
+}
+
+TEST(TextExpanderMatcherTest, RegexCapturesInvalidRegexFailClosedAndCaptureTemplateMacros) {
+    using namespace tools3000::text_expander;
+
+    std::string regexErr;
+    EXPECT_TRUE(TextExpanderMatcher::validateRegexPattern("date-(\\d+)", false, regexErr));
+    EXPECT_FALSE(TextExpanderMatcher::validateRegexPattern("date-([unclosed", false, regexErr));
+    EXPECT_EQ(regexErr, "invalid_regex");
+
+    TextExpanderRule invalidRegex;
+    invalidRegex.id = "bad_re";
+    invalidRegex.trigger = "date-([unclosed";
+    invalidRegex.replacement = "BROKEN";
+    invalidRegex.enabled = true;
+    invalidRegex.mode = TriggerMode::Delimiter;
+    invalidRegex.matchMode = MatchMode::Regex;
+
+    TextExpanderRule dateRegex;
+    dateRegex.id = "re_date";
+    dateRegex.trigger = "date-(\\d+)";
+    dateRegex.replacement = "{{match}} -> {{arg1}} / {{$1}} / {{date-arg1}} / {{date-arg1:YYYY/MM/DD}}";
+    dateRegex.enabled = true;
+    dateRegex.mode = TriggerMode::Delimiter;
+    dateRegex.matchMode = MatchMode::Regex;
+
+    TextExpanderRule pairRegex;
+    pairRegex.id = "re_pair";
+    pairRegex.trigger = "(\\w+):(\\d+)";
+    pairRegex.replacement = "k={{arg1}},v={{$2}}";
+    pairRegex.enabled = true;
+    pairRegex.mode = TriggerMode::Delimiter;
+    pairRegex.matchMode = MatchMode::Regex;
+
+    TextExpanderRule bareWild;
+    bareWild.id = "bad_wild";
+    bareWild.trigger = "***";
+    bareWild.replacement = "NOPE";
+    bareWild.enabled = true;
+    bareWild.mode = TriggerMode::Delimiter;
+    bareWild.matchMode = MatchMode::Wildcard;
+
+    TextExpanderMatcher matcher;
+    // 非法正则与裸通配符被安全 fail-closed 过滤，不抛异常，合法规则保持生效
+    EXPECT_NO_THROW(matcher.setRules({invalidRegex, bareWild, dateRegex, pairRegex}));
+    EXPECT_EQ(matcher.activeRuleCount(), 2u);
+
+    // 1. 正则命中数字捕获组，非数字不命中，词首边界护栏防 "update-12 " 误触
+    EXPECT_FALSE(feedText(matcher, L"date-abc ").has_value());
+    EXPECT_FALSE(feedText(matcher, L"update-12 ").has_value());
+
+    const auto hit12 = feedText(matcher, L"hello date-12 ");
+    ASSERT_TRUE(hit12.has_value());
+    EXPECT_EQ(hit12->rule.id, "re_date");
+    EXPECT_EQ(hit12->matchedText, L"date-12");
+    EXPECT_EQ(hit12->matchedCharCount, 7u);
+    EXPECT_EQ(hit12->eraseCount, 8u);
+    ASSERT_EQ(hit12->captures.size(), 1u);
+    EXPECT_EQ(hit12->captures[0], L"12");
+
+    // 2. 普通 text 模板支持 {{match}}、{{arg1}}/{{$1}}、{{date-N}}、{{date-arg1}} 与防递归展开
+    TemplateExpansionContext ctx;
+    ctx.now = LocalDateTime{2026, 12, 23, 10, 0, 0, -1, 0};
+    ctx.matchedText = hit12->matchedText;
+    ctx.captures = hit12->captures;
+    const auto expanded = TextExpanderMatcher::expandTemplateWithContext(
+        detail::utf8ToUtf16(dateRegex.replacement), ctx);
+    EXPECT_EQ(expanded.text, L"date-12 -> 12 / 12 / 2026-12-11 / 2026/12/11");
+
+    const auto shortOffset = TextExpanderMatcher::expandTemplateWithContext(
+        L"{{date-7}}|{{date+3}}", ctx);
+    EXPECT_EQ(shortOffset.text, L"2026-12-16|2026-12-26");
+
+    TemplateExpansionContext antiRecCtx = ctx;
+    antiRecCtx.captures = {L"{{date}}"};
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"val={{arg1}}", antiRecCtx).text, L"val={{date}}");
+
+    // 3. 多捕获组提取
+    const auto hitPair = feedText(matcher, L"item:42 ");
+    ASSERT_TRUE(hitPair.has_value());
+    EXPECT_EQ(hitPair->rule.id, "re_pair");
+    ASSERT_EQ(hitPair->captures.size(), 2u);
+    EXPECT_EQ(hitPair->captures[0], L"item");
+    EXPECT_EQ(hitPair->captures[1], L"42");
+}
+
+TEST(TextExpanderMatcherTest, Issue426JsonBackwardCompatibilityAndDefaultDelimiterGuard) {
+    using namespace tools3000::text_expander;
+
+    // 1. 老版本规则 JSON（无 matchMode/contentMode）100% 向下兼容
+    const nlohmann::json legacy = {
+        {"id", "old_1"},
+        {"trigger", ";hi"},
+        {"replacement", "Hello"},
+    };
+    TextExpanderRule parsedLegacy;
+    ASSERT_TRUE(ruleFromJson(legacy, parsedLegacy));
+    EXPECT_EQ(parsedLegacy.matchMode, MatchMode::Exact);
+    EXPECT_EQ(parsedLegacy.contentMode, ContentMode::Text);
+    EXPECT_EQ(parsedLegacy.mode, TriggerMode::Immediate);
+
+    // 2. 通配符/正则规则省略 mode 时自动默认 Delimiter 防抢跑；显式 immediate 时尊重配置
+    const nlohmann::json wildDefault = {
+        {"trigger", "date-*"},
+        {"matchMode", "wildcard"},
+        {"contentMode", "lua"},
+        {"luaScript", "return args[1]"},
+    };
+    TextExpanderRule parsedWild;
+    ASSERT_TRUE(ruleFromJson(wildDefault, parsedWild));
+    EXPECT_EQ(parsedWild.matchMode, MatchMode::Wildcard);
+    EXPECT_EQ(parsedWild.contentMode, ContentMode::Lua);
+    EXPECT_EQ(parsedWild.mode, TriggerMode::Delimiter);
+    EXPECT_EQ(parsedWild.luaScript, "return args[1]");
+
+    const nlohmann::json regexExplicitImm = {
+        {"trigger", "x(\\d)"},
+        {"matchMode", "regex"},
+        {"mode", "immediate"},
+        {"contentMode", "external_script"},
+        {"externalScript", {
+            {"language", "python"},
+            {"code", "print(1)"},
+            {"interpreterPath", "  "},
+            {"timeoutMs", 99999},
+        }},
+    };
+    TextExpanderRule parsedExt;
+    ASSERT_TRUE(ruleFromJson(regexExplicitImm, parsedExt));
+    EXPECT_EQ(parsedExt.mode, TriggerMode::Immediate);
+    EXPECT_EQ(parsedExt.contentMode, ContentMode::ExternalScript);
+    EXPECT_EQ(parsedExt.externalScript.language, "python");
+    EXPECT_EQ(parsedExt.externalScript.timeoutMs, kExternalScriptMaxTimeoutMs);
+
+    const nlohmann::json serialized = ruleToJson(parsedExt);
+    TextExpanderRule roundTripped;
+    ASSERT_TRUE(ruleFromJson(serialized, roundTripped));
+    EXPECT_EQ(roundTripped.matchMode, MatchMode::Regex);
+    EXPECT_EQ(roundTripped.contentMode, ContentMode::ExternalScript);
+    EXPECT_EQ(roundTripped.externalScript.language, "python");
+    EXPECT_EQ(roundTripped.externalScript.code, "print(1)");
+    EXPECT_EQ(roundTripped.externalScript.timeoutMs, kExternalScriptMaxTimeoutMs);
+}
+
+TEST(TextExpanderManagerTest, Issue426LuaScriptExecutionErrorSafetyAndTestRuleRoundTrip) {
+    using namespace tools3000::text_expander;
+
+    auto& mgr = TextExpanderManager::instance();
+
+    // 1. Lua 脚本计算 N 天前日期：date-* 命中 date-7 返回精确 7 天前 YYYY-MM-DD
+    const std::string expected7DaysAgo = detail::utf16ToUtf8(
+        detail::formatDate(detail::shiftDateByDays(TextExpanderMatcher::currentLocalDateTime(), -7)));
+
+    const nlohmann::json luaDateResp = mgr.testRuleJson({
+        {"rule", {
+            {"trigger", "date-*"},
+            {"matchMode", "wildcard"},
+            {"contentMode", "lua"},
+            {"luaScript", "local d = tonumber(args[1]) or 0; return os.date('%Y-%m-%d', os.time() - d * 86400)"},
+        }},
+        {"sampleInput", "date-7"},
+    });
+    EXPECT_TRUE(luaDateResp.value("success", false));
+    EXPECT_TRUE(luaDateResp.value("matched", false));
+    EXPECT_EQ(luaDateResp.value("matchedText", ""), "date-7");
+    EXPECT_EQ(luaDateResp.value("matchedCharCount", 0), 6);
+    ASSERT_TRUE(luaDateResp.contains("captures") && luaDateResp["captures"].is_array() && luaDateResp["captures"].size() == 1u);
+    EXPECT_EQ(luaDateResp["captures"][0], "7");
+    EXPECT_EQ(luaDateResp.value("output", ""), expected7DaysAgo);
+
+    // 2. Lua 脚本读取 trigger / args / clipboard 并支持 {cursor} 光标精准回移 + 沙箱隔离 os.execute
+    const nlohmann::json luaCursorResp = mgr.testRuleJson({
+        {"rule", {
+            {"trigger", "tag-(\\w+)"},
+            {"matchMode", "regex"},
+            {"contentMode", "lua"},
+            {"luaScript", "assert(os.execute == nil); return '<' .. args[1] .. '>{cursor}' .. clipboard .. '</' .. args[1] .. '>'"},
+        }},
+        {"sampleInput", "tag-div"},
+        {"clipboard", "ok"},
+    });
+    EXPECT_TRUE(luaCursorResp.value("success", false));
+    EXPECT_TRUE(luaCursorResp.value("matched", false));
+    EXPECT_EQ(luaCursorResp.value("output", ""), "<div>ok</div>");
+    EXPECT_EQ(luaCursorResp.value("moveLeftSteps", 0), 8);  // "ok</div>" = 8 steps
+
+    // 3. Lua 报错 / 返回空串 / 语法错误：事务前置求值返回 success=false（绝不退格吞掉用户原触发词！）
+    TextExpanderRule errRule;
+    errRule.id = "lua_err";
+    errRule.trigger = "err-*";
+    errRule.matchMode = MatchMode::Wildcard;
+    errRule.contentMode = ContentMode::Lua;
+    errRule.luaScript = "error('boom_for_test')";
+    const auto errEval = TextExpanderManager::evaluateRuleExpansion(errRule, L"err-1", {L"1"}, L"");
+    EXPECT_FALSE(errEval.success);
+    EXPECT_TRUE(errEval.outputW.empty());
+    EXPECT_NE(errEval.error.find("lua_runtime_error"), std::string::npos);
+
+    TextExpanderRule emptyRule = errRule;
+    emptyRule.luaScript = "return ''";
+    const auto emptyEval = TextExpanderManager::evaluateRuleExpansion(emptyRule, L"err-1", {L"1"}, L"");
+    EXPECT_FALSE(emptyEval.success);
+    EXPECT_EQ(emptyEval.error, "lua_empty_output");
+
+    const nlohmann::json syntaxResp = mgr.testRuleJson({
+        {"rule", {
+            {"trigger", "syn-*"},
+            {"matchMode", "wildcard"},
+            {"contentMode", "lua"},
+            {"luaScript", "return ("},
+        }},
+        {"sampleInput", "syn-1"},
+    });
+    EXPECT_FALSE(syntaxResp.value("success", true));
+    EXPECT_TRUE(syntaxResp.value("matched", false));
+    EXPECT_TRUE(syntaxResp.value("output", "nonempty").empty());
+    EXPECT_NE(syntaxResp.value("error", "").find("lua_syntax_error"), std::string::npos);
+
+    // 4. testRuleJson 校验未命中、非法正则、裸通配符、空外部脚本与非法解释器路径
+    const nlohmann::json noMatchResp = mgr.testRuleJson({
+        {"rule", {
+            {"trigger", "date-(\\d+)"},
+            {"matchMode", "regex"},
+            {"contentMode", "text"},
+            {"replacement", "{{arg1}}"},
+        }},
+        {"sampleInput", "date-xyz"},
+    });
+    EXPECT_TRUE(noMatchResp.value("success", false));
+    EXPECT_FALSE(noMatchResp.value("matched", true));
+
+    const nlohmann::json badReResp = mgr.testRuleJson({
+        {"rule", {
+            {"trigger", "date-([broken"},
+            {"matchMode", "regex"},
+            {"contentMode", "text"},
+            {"replacement", "x"},
+        }},
+        {"sampleInput", "date-1"},
+    });
+    EXPECT_FALSE(badReResp.value("success", true));
+    EXPECT_EQ(badReResp.value("error", ""), "invalid_regex");
+
+    const nlohmann::json bareWildResp = mgr.testRuleJson({
+        {"rule", {
+            {"trigger", "*"},
+            {"matchMode", "wildcard"},
+            {"contentMode", "text"},
+            {"replacement", "x"},
+        }},
+        {"sampleInput", "abc"},
+    });
+    EXPECT_FALSE(bareWildResp.value("success", true));
+    EXPECT_EQ(bareWildResp.value("error", ""), "wildcard_needs_literal");
+
+    const nlohmann::json badExtPathResp = mgr.testRuleJson({
+        {"rule", {
+            {"trigger", "ps-*"},
+            {"matchMode", "wildcard"},
+            {"contentMode", "external_script"},
+            {"externalScript", {
+                {"language", "powershell"},
+                {"code", "Write-Output $env:TOOLS3000_ARG1"},
+                {"interpreterPath", "C:\\NonExistent\\fake_interp_426.exe"},
+                {"timeoutMs", 1500},
+            }},
+        }},
+        {"sampleInput", "ps-9"},
+    });
+    EXPECT_FALSE(badExtPathResp.value("success", true));
+    EXPECT_TRUE(badExtPathResp.value("output", "nonempty").empty());
+    EXPECT_NE(badExtPathResp.value("error", "").find("interpreter_not_found"), std::string::npos);
+}

@@ -1373,4 +1373,16 @@ TEST(DirectRegionActionCaptureDefaultsTest, SsotDefaultsClearRawDeliveryAndAutoC
     const CaptureRegion malformed = region_workflow_detail::resolveRegionRectFromParams(nlohmann::json{
         {"x", "bad"}, {"width", nullptr}});
     EXPECT_FALSE(malformed.isValid());
+
+    // 5. 专项直达防误触护栏：热键残留 Alt 不误卡工具栏，仅拖框过程中新按 Alt 才触发精修逃生舱
+    EXPECT_FALSE(shouldTreatAltAsReleaseEscapeHatch(/*altDownNow=*/true, /*altHeldAtDragStart=*/true, /*isDirectRegionAction=*/true));
+    EXPECT_TRUE(shouldTreatAltAsReleaseEscapeHatch(/*altDownNow=*/true, /*altHeldAtDragStart=*/false, /*isDirectRegionAction=*/true));
+    EXPECT_FALSE(shouldTreatAltAsReleaseEscapeHatch(/*altDownNow=*/false, /*altHeldAtDragStart=*/false, /*isDirectRegionAction=*/true));
+    EXPECT_TRUE(shouldTreatAltAsReleaseEscapeHatch(/*altDownNow=*/true, /*altHeldAtDragStart=*/true, /*isDirectRegionAction=*/false));
+
+    // 6. 专项直达极小位移误单击防 4K 整屏误扫：整屏/接近整屏 (>=85%) 留在工具栏防误扫，局部窗口与普通截图不受限
+    EXPECT_FALSE(shouldAutoConfirmDirectClickSnap(3840, 2160, 3840, 2160, /*isDirectRegionAction=*/true));
+    EXPECT_FALSE(shouldAutoConfirmDirectClickSnap(3300, 1900, 3840, 2160, /*isDirectRegionAction=*/true));
+    EXPECT_TRUE(shouldAutoConfirmDirectClickSnap(1200, 800, 3840, 2160, /*isDirectRegionAction=*/true));
+    EXPECT_TRUE(shouldAutoConfirmDirectClickSnap(3840, 2160, 3840, 2160, /*isDirectRegionAction=*/false));
 }

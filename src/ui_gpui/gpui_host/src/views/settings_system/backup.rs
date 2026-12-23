@@ -407,8 +407,8 @@ impl SettingsAppView {
         let last_backup_at = meta_settings
             .and_then(|s| s.get("lastBackupAtIso"))
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+            .map(format_utc_iso_or_http_to_local)
+            .unwrap_or_default();
 
         let status_subtitle = if let Some(st) = &self.backup_last_status {
             st.clone()
@@ -1146,8 +1146,8 @@ impl SettingsAppView {
                                 .get("modifiedAtIso")
                                 .or_else(|| snap.get("createdAt"))
                                 .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
+                                .map(format_utc_iso_or_http_to_local)
+                                .unwrap_or_default();
                             let size_bytes = snap
                                 .get("sizeBytes")
                                 .or_else(|| snap.get("size"))
@@ -1952,9 +1952,10 @@ impl SettingsAppView {
         let exported_at = summary
             .and_then(|s| s.get("exportedAt"))
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(format_utc_iso_or_http_to_local)
+            .unwrap_or_default();
         let machine_name = summary
             .and_then(|s| s.get("machineName"))
             .and_then(Value::as_str)

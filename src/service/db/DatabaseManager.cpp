@@ -57,16 +57,6 @@ wchar_t toUpperDriveChar(char ch) noexcept {
         std::towupper(static_cast<wint_t>(static_cast<unsigned char>(ch))));
 }
 
-std::wstring getDefaultDbPath() {
-    wchar_t appData[MAX_PATH]{};
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appData))) {
-        std::wstring dir = std::wstring(appData) + L"\\Tools3000";
-        CreateDirectoryW(dir.c_str(), NULL);
-        return dir + L"\\Tools3000.db";
-    }
-    return L".\\Tools3000.db";
-}
-
 bool isCurrentProcessLocalSystemDb() noexcept {
     SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
     PSID localSystemSid = nullptr;
@@ -79,6 +69,105 @@ bool isCurrentProcessLocalSystemDb() noexcept {
     const BOOL ok = CheckTokenMembership(nullptr, localSystemSid, &isMember);
     FreeSid(localSystemSid);
     return ok != FALSE && isMember != FALSE;
+}
+
+std::filesystem::path getCurrentModuleExeDirectory() {
+    std::vector<wchar_t> buffer(MAX_PATH, L'\0');
+    while (buffer.size() <= 32768) {
+        SetLastError(ERROR_SUCCESS);
+        const DWORD copied = GetModuleFileNameW(
+            nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (copied == 0) {
+            return {};
+        }
+        if (copied < buffer.size() - 1 && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            return std::filesystem::path(std::wstring(buffer.data(), copied)).parent_path();
+        }
+        if (buffer.size() >= 32768) {
+            return std::filesystem::path(std::wstring(buffer.data(), copied)).parent_path();
+        }
+        buffer.resize(buffer.size() * 2, L'\0');
+    }
+    return {};
+}
+
+std::filesystem::path resolvePortableServiceDataRoot() {
+    std::error_code ec;
+    const bool isLocalSystem = isCurrentProcessLocalSystemDb();
+
+    // 1. 优先环境变量 TOOLS3000_DATA_ROOT（仅接受绝对路径；LocalSystem 下仍拒绝重解析点）
+    const DWORD envLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+    if (envLen > 1) {
+        std::vector<wchar_t> envBuf(envLen, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", envBuf.data(), envLen);
+        if (copied > 0 && copied < envLen) {
+            std::wstring raw(envBuf.data(), copied);
+            while (!raw.empty() && std::iswspace(raw.front())) raw.erase(raw.begin());
+            while (!raw.empty() && std::iswspace(raw.back())) raw.pop_back();
+            const std::filesystem::path envPath(raw);
+            if (!raw.empty() && envPath.is_absolute()) {
+                if (!isLocalSystem || !tools3000::common::pathContainsReparsePoint(envPath.wstring())) {
+                    return envPath;
+                }
+            }
+        }
+    }
+
+    // 2. 其次检测当前可执行文件同级目录便携标记（与 WinUtilsPaths.cpp 100% 对齐）
+    const std::filesystem::path exeDir = getCurrentModuleExeDirectory();
+    if (!exeDir.empty()) {
+        std::filesystem::path portableDir;
+        if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
+            portableDir = exeDir / L".tools3000";
+        } else {
+            ec.clear();
+            if (std::filesystem::is_directory(exeDir / L"data", ec)) {
+                portableDir = exeDir / L"data";
+            } else {
+                ec.clear();
+                if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
+                    portableDir = exeDir / L"portable_data";
+                } else {
+                    ec.clear();
+                    if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+                        !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+                        portableDir = exeDir / L"data";
+                    }
+                }
+            }
+        }
+        if (!portableDir.empty()) {
+            if (!isLocalSystem || !tools3000::common::pathContainsReparsePoint(portableDir.wstring())) {
+                return portableDir;
+            }
+        }
+    }
+    return {};
+}
+
+std::wstring getDefaultDbPath() {
+    const std::filesystem::path portableRoot = resolvePortableServiceDataRoot();
+    if (!portableRoot.empty()) {
+        const std::wstring dirStr = portableRoot.wstring();
+        if (tools3000::common::ensureDirectorySafeNoReparse(dirStr)) {
+            return (portableRoot / L"Tools3000.db").wstring();
+        }
+        if (!isCurrentProcessLocalSystemDb()) {
+            std::error_code ec;
+            std::filesystem::create_directories(portableRoot, ec);
+            if (!ec) {
+                return (portableRoot / L"Tools3000.db").wstring();
+            }
+        }
+    }
+
+    wchar_t appData[MAX_PATH]{};
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appData))) {
+        std::wstring dir = std::wstring(appData) + L"\\Tools3000";
+        CreateDirectoryW(dir.c_str(), NULL);
+        return dir + L"\\Tools3000.db";
+    }
+    return L".\\Tools3000.db";
 }
 
 std::wstring normalizeFinalDosPath(std::wstring rawFinal) {
@@ -356,10 +445,8 @@ void DatabaseManager::init(const std::wstring& customDbPath) {
         std::lock_guard<std::mutex> lock(m_pathMutex);
         if (!customDbPath.empty()) {
             m_dbPath = canonicalizeSnapshotPath(customDbPath);
-        } else if (m_dbPath.empty()) {
-            m_dbPath = canonicalizeSnapshotPath(getDefaultDbPath());
         } else {
-            m_dbPath = canonicalizeSnapshotPath(m_dbPath);
+            m_dbPath = canonicalizeSnapshotPath(getDefaultDbPath());
         }
         resolvedPath = m_dbPath;
     }

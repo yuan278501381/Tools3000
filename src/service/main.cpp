@@ -31,6 +31,7 @@
 #include <unordered_set>
 #include <nlohmann/json.hpp>
 #include "MftParser.h"
+#include "../common/AtomicFile.h"
 #include "FolderIndexPipeHandlers.h"
 #include "SensitivePathGuard.h"
 #include "ServiceLifecyclePolicy.h"
@@ -540,16 +541,59 @@ std::filesystem::path getServiceExeDirectory() {
     return {};
 }
 
+std::filesystem::path detectPortableDataDirBesideServiceExe() {
+    const std::filesystem::path exeDir = getServiceExeDirectory();
+    if (exeDir.empty()) {
+        return {};
+    }
+    std::error_code ec;
+    if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
+        return exeDir / L".tools3000";
+    }
+    ec.clear();
+    if (std::filesystem::is_directory(exeDir / L"data", ec)) {
+        return exeDir / L"data";
+    }
+    ec.clear();
+    if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
+        return exeDir / L"portable_data";
+    }
+    ec.clear();
+    if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+        !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+        return exeDir / L"data";
+    }
+    return {};
+}
+
 std::wstring resolveServiceDbPath() {
-    // CRIT-05: SCM LocalSystem service always keeps its snapshot in its own protected profile directory.
-    if (tools3000::service::pipe_auth::isCurrentProcessLocalSystem()) {
+    const bool isLocalSystem = tools3000::service::pipe_auth::isCurrentProcessLocalSystem();
+
+    // CRIT-05: Standard installed SCM LocalSystem service keeps its snapshot in its own protected
+    // profile directory; however, if the service binary explicitly resides in a portable directory
+    // (`.tools3000` / `data` / `portable_data` / `portable.flag` without `unins000.exe`) and passes
+    // reparse-point safety checks, keep the snapshot beside the portable installation instead of
+    // leaking hundreds of megabytes into `C:\Windows\System32\config\systemprofile`.
+    if (isLocalSystem) {
+        const std::filesystem::path portableDir = detectPortableDataDirBesideServiceExe();
+        if (!portableDir.empty() &&
+            !tools3000::common::pathContainsReparsePoint(portableDir.wstring()) &&
+            tools3000::common::ensureDirectorySafeNoReparse(portableDir.wstring())) {
+            return (portableDir / L"Tools3000.db").wstring();
+        }
         return L"";
     }
 
-    auto makeDbPathInDir = [](const std::filesystem::path& dir) -> std::wstring {
+    auto makeDbPathInDir = [](const std::filesystem::path& dir, bool syncEnvRoot) -> std::wstring {
         if (dir.empty()) return L"";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
+        if (syncEnvRoot && dir.is_absolute()) {
+            const DWORD existingLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+            if (existingLen <= 1) {
+                (void)SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", dir.c_str());
+            }
+        }
         return (dir / L"Tools3000.db").wstring();
     };
 
@@ -557,7 +601,7 @@ std::wstring resolveServiceDbPath() {
     if (!g_CustomDbDir.empty()) {
         const std::filesystem::path argPath(g_CustomDbDir);
         if (argPath.is_absolute()) {
-            return makeDbPathInDir(argPath);
+            return makeDbPathInDir(argPath, /*syncEnvRoot=*/true);
         }
         spdlog::warn("Ignoring non-absolute --db-dir argument");
     }
@@ -570,31 +614,15 @@ std::wstring resolveServiceDbPath() {
         if (copied > 0 && copied < envLen) {
             const std::filesystem::path envPath(std::wstring(envBuf.data(), copied));
             if (envPath.is_absolute()) {
-                return makeDbPathInDir(envPath);
+                return makeDbPathInDir(envPath, /*syncEnvRoot=*/false);
             }
         }
     }
 
     // 3. Standalone portable auto-detection next to Tools3000_Service.exe.
-    const std::filesystem::path exeDir = getServiceExeDirectory();
-    if (!exeDir.empty()) {
-        std::error_code ec;
-        if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
-            return makeDbPathInDir(exeDir / L".tools3000");
-        }
-        ec.clear();
-        if (std::filesystem::is_directory(exeDir / L"data", ec)) {
-            return makeDbPathInDir(exeDir / L"data");
-        }
-        ec.clear();
-        if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
-            return makeDbPathInDir(exeDir / L"portable_data");
-        }
-        ec.clear();
-        if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
-            !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
-            return makeDbPathInDir(exeDir / L"data");
-        }
+    const std::filesystem::path portableDir = detectPortableDataDirBesideServiceExe();
+    if (!portableDir.empty()) {
+        return makeDbPathInDir(portableDir, /*syncEnvRoot=*/true);
     }
 
     return L"";

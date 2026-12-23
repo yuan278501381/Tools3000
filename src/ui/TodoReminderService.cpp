@@ -15,9 +15,11 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <cwctype>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <vector>
 
 #include "core/logger/Logger.h"
 #include "core/i18n/UiI18n.h"
@@ -155,10 +157,23 @@ TodoReminderService::~TodoReminderService() {
 }
 
 std::filesystem::path TodoReminderService::defaultTodoDataDir() {
-    wchar_t localBuf[MAX_PATH * 2]{};
-    const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", localBuf, static_cast<DWORD>(std::size(localBuf)));
-    if (len > 0 && len < std::size(localBuf)) {
-        return std::filesystem::path(localBuf) / L"Tools3000" / L"todo";
+    const DWORD todoEnvLen = GetEnvironmentVariableW(L"TOOLS3000_TODO_DIR", nullptr, 0);
+    if (todoEnvLen > 1) {
+        std::vector<wchar_t> todoBuf(todoEnvLen, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(
+            L"TOOLS3000_TODO_DIR", todoBuf.data(), todoEnvLen);
+        if (copied > 0 && copied < todoEnvLen) {
+            std::wstring raw(todoBuf.data(), copied);
+            while (!raw.empty() && std::iswspace(raw.front())) raw.erase(raw.begin());
+            while (!raw.empty() && std::iswspace(raw.back())) raw.pop_back();
+            if (!raw.empty()) {
+                return std::filesystem::path(raw);
+            }
+        }
+    }
+    const auto appDataDir = tools3000::core::WinUtils::getAppDataDirectory();
+    if (!appDataDir.empty()) {
+        return appDataDir / L"todo";
     }
     return std::filesystem::temp_directory_path() / L"Tools3000" / L"todo";
 }

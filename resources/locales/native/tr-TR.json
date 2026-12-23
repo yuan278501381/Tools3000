@@ -1949,5 +1949,18 @@
   "Draw-to-Select Screenshot": "Hareket Çerçevesiyle Ekran Görüntüsü",
   "Draw-to-OCR Silent Copy": "Hareket Çerçevesiyle Sessiz OCR Kopyala",
   "Recovered {0} pin(s) from unexpected shutdown": "Beklenmeyen kapanmadan {0} sabitlenmiş görsel kurtarıldı",
-  "Restored unfinished Recording Studio session": "Tamamlanmamış Kayıt Stüdyosu oturumu geri yüklendi"
+  "Restored unfinished Recording Studio session": "Tamamlanmamış Kayıt Stüdyosu oturumu geri yüklendi",
+  "原位翻译||Translate": "Yerinde Çeviri",
+  "译文||Translate": "Çeviri",
+  "原文||Original": "Orijinal",
+  "翻译中...||Translating...": "Çevriliyor...",
+  "Translating current text...": "Geçerli metin çevriliyor...",
+  "Showing translation — click to view original": "Çeviri gösteriliyor — orijinale dönmek için tıklayın",
+  "Translate text in place": "Metni yerinde çevir",
+  "Translating text...": "Metin çevriliyor...",
+  "Switched to original": "Orijinale geçildi",
+  "Showing translation": "Çeviriye geçildi",
+  "Translation failed": "Çeviri başarısız oldu, lütfen tekrar deneyin",
+  "No text to translate": "Çevrilecek metin yok",
+  "Text translation failed — please retry or test connection in Settings": "Metin çevirisi başarısız oldu — tekrar deneyin veya Ayarlar'da bağlantıyı test edin"
 }

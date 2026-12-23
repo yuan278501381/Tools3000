@@ -575,9 +575,11 @@ void InPlaceTextReplacer::waitForTriggerModifiersReleased(uint32_t maxWaitMs) no
                          ((GetAsyncKeyState(VK_RMENU) & 0x8000) != 0) ||
                          ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
     if (altHeld) {
+        constexpr ULONG_PTR kInternalKbTag = 0x54334B42u;
         INPUT f24Down{};
         f24Down.type = INPUT_KEYBOARD;
         f24Down.ki.wVk = VK_F24;
+        f24Down.ki.dwExtraInfo = kInternalKbTag;
         INPUT f24Up = f24Down;
         f24Up.ki.dwFlags = KEYEVENTF_KEYUP;
         releases.push_back(f24Down);

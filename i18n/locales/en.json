@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Recorded draft drag trigger: {{trigger}}",
     "drag_blacklist_label": "Excluded Processes (Optional)",
     "drag_blacklist_hint": "Pass mouse drag combinations through untouched in these design, 3D, or IDE apps",
-    "drag_blacklist_placeholder": "Comma-separated process names (e.g. photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Comma-separated process names (e.g. photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Drag header to move · Double-click header to recenter",
+    "modal_recenter_tip": "Recenter dialog",
+    "modal_close_tip": "Close (Esc)"
   },
   "backupSync": {
     "stateInSync": "Synced with cloud",

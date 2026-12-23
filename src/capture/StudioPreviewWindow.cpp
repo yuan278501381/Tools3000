@@ -641,13 +641,13 @@ void StudioPreviewWindow::discoverLocalWallpapers() {
         m_allWallpapers.push_back(std::move(entry));
     }
 
-    // 2. 扫描用户本地扩展壁纸目录 (%LOCALAPPDATA%\Tools3000\wallpapers)，统一归入「自定义」分类
+    // 2. 扫描用户本地扩展壁纸目录 (<appData>\wallpapers)，统一归入「自定义」分类
     std::set<std::wstring> seenNames;
     std::vector<std::filesystem::path> foundFiles;
     std::error_code ec;
-    const std::wstring localAppData = queryKnownFolderPath(FOLDERID_LocalAppData);
-    if (!localAppData.empty()) {
-        const auto userWallDir = std::filesystem::path(localAppData) / L"Tools3000" / L"wallpapers";
+    const auto appDataDir = tools3000::core::WinUtils::getAppDataDirectory();
+    if (!appDataDir.empty()) {
+        const auto userWallDir = appDataDir / L"wallpapers";
         if (std::filesystem::is_directory(userWallDir, ec)) {
             for (const auto& de : std::filesystem::directory_iterator(userWallDir, ec)) {
                 if (!de.is_regular_file(ec)) continue;
@@ -722,7 +722,7 @@ void StudioPreviewWindow::rebuildFilteredWallpapers() {
             }
         }
     } else {
-        // 5=自定义（+选图 导入与 %LOCALAPPDATA%\Tools3000\wallpapers 用户扩展图）
+        // 5=自定义（+选图 导入与 <appData>\wallpapers 用户扩展图）
         for (int i = 0; i < static_cast<int>(m_allWallpapers.size()); ++i) {
             if (!m_allWallpapers[static_cast<size_t>(i)].isBuiltin) {
                 m_filteredWallpaperIndices.push_back(i);

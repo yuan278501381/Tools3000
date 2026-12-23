@@ -8182,6 +8182,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "tools3000_win32_shell",
 ]
 
 [[package]]
@@ -8199,6 +8200,7 @@ dependencies = [
  "raw-window-handle",
  "slint",
  "slint-build",
+ "tools3000_win32_shell",
  "windows 0.58.0",
 ]
 

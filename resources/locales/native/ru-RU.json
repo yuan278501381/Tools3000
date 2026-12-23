@@ -1949,5 +1949,18 @@
   "Draw-to-Select Screenshot": "Скриншот по рамке жеста",
   "Draw-to-OCR Silent Copy": "Тихий OCR и копирование по рамке жеста",
   "Recovered {0} pin(s) from unexpected shutdown": "Восстановлено закреплений после сбоя: {0}",
-  "Restored unfinished Recording Studio session": "Незавершённый сеанс студии записи автоматически восстановлен"
+  "Restored unfinished Recording Studio session": "Незавершённый сеанс студии записи автоматически восстановлен",
+  "原位翻译||Translate": "Перевод на месте",
+  "译文||Translate": "Перевод",
+  "原文||Original": "Оригинал",
+  "翻译中...||Translating...": "Перевод...",
+  "Translating current text...": "Перевод текущего текста...",
+  "Showing translation — click to view original": "Показан перевод — нажмите, чтобы вернуть оригинал",
+  "Translate text in place": "Перевести текущий текст на месте",
+  "Translating text...": "Перевод текста...",
+  "Switched to original": "Переключено на оригинал",
+  "Showing translation": "Показан перевод",
+  "Translation failed": "Ошибка перевода, повторите попытку позже",
+  "No text to translate": "Нет текста для перевода",
+  "Text translation failed — please retry or test connection in Settings": "Ошибка перевода текста — повторите попытку или проверьте подключение в настройках"
 }

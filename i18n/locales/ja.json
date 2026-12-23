@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "下書きのドラッグトリガーを録画しました: {{trigger}}",
     "drag_blacklist_label": "除外プロセス（任意）",
     "drag_blacklist_hint": "デザイン・3D・IDE などの指定アプリではマウス組み合わせをそのまま透過します",
-    "drag_blacklist_placeholder": "カンマ区切りでプロセス名を入力（例: photoshop.exe, blender.exe, code.exe）"
+    "drag_blacklist_placeholder": "カンマ区切りでプロセス名を入力（例: photoshop.exe, blender.exe, code.exe）",
+    "modal_drag_hint": "ヘッダーをドラッグして移動 · ダブルクリックで中央に戻す",
+    "modal_recenter_tip": "中央に戻す",
+    "modal_close_tip": "閉じる (Esc)"
   },
   "backupSync": {
     "stateInSync": "クラウドと同期済み",

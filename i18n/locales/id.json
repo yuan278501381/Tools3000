@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Pemicu seret draf terekam: {{trigger}}",
     "drag_blacklist_label": "Proses Dikecualikan (Opsional)",
     "drag_blacklist_hint": "Teruskan kombinasi seret mouse tanpa dicegat di aplikasi desain, 3D, atau IDE ini",
-    "drag_blacklist_placeholder": "Nama proses dipisah koma (mis. photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Nama proses dipisah koma (mis. photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Seret bilah atas untuk memindahkan · Klik ganda untuk menengahkan",
+    "modal_recenter_tip": "Tengahkan jendela",
+    "modal_close_tip": "Tutup (Esc)"
   },
   "backupSync": {
     "stateInSync": "Tersinkronisasi dengan cloud",

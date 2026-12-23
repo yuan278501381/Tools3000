@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Đã ghi kích hoạt kéo cho bản nháp: {{trigger}}",
     "drag_blacklist_label": "Tiến trình loại trừ (Tùy chọn)",
     "drag_blacklist_hint": "Cho phép tổ hợp chuột đi qua nguyên vẹn trong các ứng dụng thiết kế, 3D hoặc IDE này",
-    "drag_blacklist_placeholder": "Tên tiến trình cách nhau bằng dấu phẩy (vd: photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Tên tiến trình cách nhau bằng dấu phẩy (vd: photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Kéo thanh tiêu đề để di chuyển · Nhấp đúp để căn giữa",
+    "modal_recenter_tip": "Căn giữa cửa sổ",
+    "modal_close_tip": "Đóng (Esc)"
   },
   "backupSync": {
     "stateInSync": "Đã đồng bộ với đám mây",

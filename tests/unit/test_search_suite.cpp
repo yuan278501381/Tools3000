@@ -409,3 +409,108 @@ TEST(EverythingIpcBridgeTest, ExtendedWmUserCapabilityProbesPreserveDemandStart)
     bridge.stop();
     EXPECT_FALSE(bridge.status().active);
 }
+
+TEST(SearchServicePortablePathsTest, PortableDataRootRedirectsDbAndHistoryAwayFromSystemProfile) {
+    struct ScopedEnvRestore {
+        std::wstring name;
+        bool hadPrev = false;
+        std::wstring prevVal;
+
+        explicit ScopedEnvRestore(std::wstring envName) : name(std::move(envName)) {
+            const DWORD len = GetEnvironmentVariableW(name.c_str(), nullptr, 0);
+            if (len > 0) {
+                std::vector<wchar_t> buf(len, L'\0');
+                const DWORD copied = GetEnvironmentVariableW(name.c_str(), buf.data(), len);
+                if (copied < len) {
+                    hadPrev = true;
+                    prevVal.assign(buf.data(), copied);
+                }
+            }
+        }
+        ~ScopedEnvRestore() {
+            if (hadPrev) {
+                SetEnvironmentVariableW(name.c_str(), prevVal.c_str());
+            } else {
+                SetEnvironmentVariableW(name.c_str(), nullptr);
+            }
+        }
+    };
+
+    auto toLowerAsciiPath = [](std::wstring s) {
+        for (wchar_t& ch : s) {
+            if (ch == L'/') ch = L'\\';
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+        return s;
+    };
+
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() /
+        (L"Tools3000_ServicePortablePathTest_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempRoot, ec));
+
+    const auto prevDbPath = tools3000::service::db::DatabaseManager::instance().getDbPath();
+    const auto prevSearchPath = tools3000::service::db::SearchHistoryManager::instance().getFilePath();
+    const auto prevRunPath = tools3000::service::db::RunHistoryManager::instance().getFilePath();
+
+    {
+        ScopedEnvRestore envGuard(L"TOOLS3000_DATA_ROOT");
+        ASSERT_TRUE(SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", tempRoot.c_str()));
+
+        const std::wstring normRoot = toLowerAsciiPath(tempRoot.wstring());
+
+        // 1. DatabaseManager 默认路径必须严格落盘在便携数据目录下，绝不落入 systemprofile
+        tools3000::service::db::DatabaseManager dbMgr;
+        dbMgr.init(L"");
+        const std::wstring resolvedDb = toLowerAsciiPath(dbMgr.getDbPath());
+        EXPECT_NE(resolvedDb.find(normRoot), std::wstring::npos);
+        EXPECT_EQ(resolvedDb.find(L"\\system32\\config\\systemprofile\\"), std::wstring::npos);
+        EXPECT_TRUE(resolvedDb.ends_with(L"\\tools3000.db"));
+
+        // 2. SearchHistoryManager 默认初始化与同用户客户端绑定均落盘到 <portableRoot>\service_user_data
+        auto& searchMgr = tools3000::service::db::SearchHistoryManager::instance();
+        searchMgr.init(L"");
+        const std::wstring resolvedSearchInit = toLowerAsciiPath(searchMgr.getFilePath());
+        EXPECT_NE(resolvedSearchInit.find(normRoot), std::wstring::npos);
+        EXPECT_NE(resolvedSearchInit.find(L"\\service_user_data\\search history.csv"), std::wstring::npos);
+        EXPECT_EQ(resolvedSearchInit.find(L"\\system32\\config\\systemprofile\\"), std::wstring::npos);
+
+        ASSERT_TRUE(searchMgr.bindClientUserContext(nullptr, /*isSameUserProcessSid=*/true, L""));
+        const std::wstring resolvedSearchBound = toLowerAsciiPath(searchMgr.getFilePath());
+        EXPECT_NE(resolvedSearchBound.find(normRoot), std::wstring::npos);
+        EXPECT_NE(resolvedSearchBound.find(L"\\service_user_data\\search history.csv"), std::wstring::npos);
+        searchMgr.recordSearch(L"portable_search_probe");
+        ASSERT_TRUE(searchMgr.save());
+        EXPECT_TRUE(std::filesystem::is_regular_file(tempRoot / L"service_user_data" / L"Search History.csv", ec));
+
+        // 3. RunHistoryManager 默认初始化与同用户客户端绑定均落盘到 <portableRoot>\service_user_data
+        auto& runMgr = tools3000::service::db::RunHistoryManager::instance();
+        runMgr.init(L"");
+        const std::wstring resolvedRunInit = toLowerAsciiPath(runMgr.getFilePath());
+        EXPECT_NE(resolvedRunInit.find(normRoot), std::wstring::npos);
+        EXPECT_NE(resolvedRunInit.find(L"\\service_user_data\\run history.csv"), std::wstring::npos);
+        EXPECT_EQ(resolvedRunInit.find(L"\\system32\\config\\systemprofile\\"), std::wstring::npos);
+
+        ASSERT_TRUE(runMgr.bindClientUserContext(nullptr, /*isSameUserProcessSid=*/true, L""));
+        const std::wstring resolvedRunBound = toLowerAsciiPath(runMgr.getFilePath());
+        EXPECT_NE(resolvedRunBound.find(normRoot), std::wstring::npos);
+        EXPECT_NE(resolvedRunBound.find(L"\\service_user_data\\run history.csv"), std::wstring::npos);
+        runMgr.recordRun(L"D:\\Portable\\demo.exe");
+        ASSERT_TRUE(runMgr.flush());
+        EXPECT_TRUE(std::filesystem::is_regular_file(tempRoot / L"service_user_data" / L"Run History.csv", ec));
+    }
+
+    if (!prevDbPath.empty()) {
+        tools3000::service::db::DatabaseManager::instance().init(prevDbPath);
+    }
+    if (!prevSearchPath.empty()) {
+        tools3000::service::db::SearchHistoryManager::instance().init(prevSearchPath);
+    }
+    if (!prevRunPath.empty()) {
+        tools3000::service::db::RunHistoryManager::instance().init(prevRunPath);
+    }
+    std::filesystem::remove_all(tempRoot, ec);
+}

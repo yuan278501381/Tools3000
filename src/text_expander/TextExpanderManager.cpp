@@ -6,12 +6,14 @@
 
 #include "clipboard/ClipboardManager.h"
 #include "clipboard/ClipboardNativeDrag.h"
+#include "core/commands/ActionScriptRunner.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/lua/LuaEngine.h"
 #include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 
@@ -25,6 +27,7 @@
 #include <fstream>
 #include <iterator>
 #include <sstream>
+#include <unordered_map>
 
 namespace tools3000::text_expander {
 
@@ -36,6 +39,244 @@ constexpr DWORD kRestoreClipboardDelayMs = 160;
 constexpr size_t kMaxPendingJobs = 8;
 constexpr size_t kMaxSingleClipboardBlobBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxTotalClipboardSnapshotBytes = 32u * 1024u * 1024u;
+constexpr int kTextExpanderLuaHookStep = 16384;
+constexpr size_t kMaxExternalScriptEnvArgs = 16u;
+constexpr size_t kMaxExternalScriptClipboardEnvBytes = 4096u;
+constexpr int64_t kScriptForegroundGuardThresholdMs = 150;
+
+struct TeLuaTimeoutState {
+    std::chrono::steady_clock::time_point deadline{};
+};
+thread_local TeLuaTimeoutState g_teLuaTimeout;
+
+void teLuaTimeoutHook(lua_State* L, lua_Debug*) {
+    if (std::chrono::steady_clock::now() > g_teLuaTimeout.deadline) {
+        luaL_error(L, "lua_timeout");
+    }
+}
+
+bool ruleNeedsClipboardInput(const TextExpanderRule& rule, std::wstring_view replacementW) noexcept {
+    if (rule.contentMode == ContentMode::Text) {
+        return TextExpanderMatcher::templateUsesClipboard(replacementW);
+    }
+    if (rule.contentMode == ContentMode::Lua) {
+        return rule.luaScript.find("clipboard") != std::string::npos;
+    }
+    if (rule.contentMode == ContentMode::ExternalScript) {
+        return rule.externalScript.code.find("TOOLS3000_CLIPBOARD") != std::string::npos;
+    }
+    return false;
+}
+
+TextExpanderManager::ScriptExpansionResult runTextExpanderLuaScript(
+    const TextExpanderRule& rule,
+    const std::string& triggerUtf8,
+    const std::vector<std::string>& capturesUtf8,
+    const std::string& clipboardUtf8,
+    int timeoutMs) {
+    TextExpanderManager::ScriptExpansionResult out;
+    const auto startedAt = std::chrono::steady_clock::now();
+    auto finishElapsed = [&]() {
+        out.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startedAt).count();
+    };
+
+    if (trimAscii(rule.luaScript).empty()) {
+        out.error = "empty_lua_script";
+        finishElapsed();
+        return out;
+    }
+
+    try {
+        (void)tools3000::core::LuaEngine::instance().ensureInitialized();
+
+        sol::state lua;
+        // 沙箱白名单：仅开放纯净安全标准库，剥离危险 os 系统命令函数但保留 os.time / os.date / os.difftime
+        lua.open_libraries(
+            sol::lib::base,
+            sol::lib::string,
+            sol::lib::math,
+            sol::lib::table,
+            sol::lib::coroutine,
+            sol::lib::utf8,
+            sol::lib::os);
+        if (sol::optional<sol::table> osTbl = lua["os"]) {
+            for (const char* fn : {"execute", "remove", "rename", "exit", "tmpname", "setlocale"}) {
+                (*osTbl)[fn] = sol::nil;
+            }
+        }
+
+        // 注入全局与上下文表参数：trigger / match / args (1-based) / clipboard / ctx
+        lua["trigger"] = triggerUtf8;
+        lua["match"] = triggerUtf8;
+        lua["clipboard"] = clipboardUtf8;
+
+        sol::table argsTbl = lua.create_table(static_cast<int>(capturesUtf8.size()), 0);
+        for (size_t i = 0; i < capturesUtf8.size(); ++i) {
+            argsTbl[static_cast<int>(i + 1)] = capturesUtf8[i];
+        }
+        lua["args"] = argsTbl;
+
+        sol::table ctxTbl = lua.create_named_table("ctx");
+        ctxTbl["ruleId"] = rule.id;
+        ctxTbl["trigger"] = triggerUtf8;
+        ctxTbl["args"] = argsTbl;
+        ctxTbl["clipboard"] = clipboardUtf8;
+
+        sol::load_result loaded = lua.load(rule.luaScript, "text_expander_lua", sol::load_mode::text);
+        if (!loaded.valid()) {
+            sol::error err = loaded;
+            out.error = std::string("lua_syntax_error: ") + tools3000::core::WinUtils::sanitizeUtf8(err.what());
+            finishElapsed();
+            return out;
+        }
+        sol::protected_function chunk = loaded.get<sol::protected_function>();
+
+        const int safeTimeout = clampExternalScriptTimeoutMs(timeoutMs);
+        lua_State* L = lua.lua_state();
+        g_teLuaTimeout.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(safeTimeout);
+        lua_sethook(L, teLuaTimeoutHook, LUA_MASKCOUNT, kTextExpanderLuaHookStep);
+
+        sol::protected_function_result res = chunk();
+        lua_sethook(L, nullptr, 0, 0);
+
+        if (!res.valid()) {
+            sol::error err = res;
+            const std::string msg = tools3000::core::WinUtils::sanitizeUtf8(err.what());
+            if (msg.find("lua_timeout") != std::string::npos) {
+                out.error = "lua_timeout";
+            } else {
+                out.error = std::string("lua_runtime_error: ") + msg;
+            }
+            finishElapsed();
+            return out;
+        }
+
+        auto objectToUtf8String = [&](const sol::object& obj, std::string& outStr) -> bool {
+            if (!obj.valid() || obj.get_type() == sol::type::nil) {
+                return false;
+            }
+            if (obj.is<std::string>()) {
+                outStr = obj.as<std::string>();
+                return true;
+            }
+            sol::protected_function toStrFn = lua["tostring"];
+            if (toStrFn.valid()) {
+                sol::protected_function_result sr = toStrFn(obj);
+                if (sr.valid() && sr.get_type() == sol::type::string) {
+                    outStr = sr.get<std::string>();
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        std::string rawOutUtf8;
+        bool hasVal = false;
+        if (res.return_count() > 0 && objectToUtf8String(res[0], rawOutUtf8)) {
+            hasVal = true;
+        } else if (objectToUtf8String(lua["output"], rawOutUtf8)) {
+            hasVal = true;
+        }
+
+        rawOutUtf8 = tools3000::core::WinUtils::sanitizeUtf8(rawOutUtf8);
+        if (!hasVal || rawOutUtf8.empty()) {
+            out.error = "lua_empty_output";
+            finishElapsed();
+            return out;
+        }
+
+        const ExpandedOutput parsed = detail::extractScriptCursorPlaceholder(detail::utf8ToUtf16(rawOutUtf8));
+        if (parsed.text.empty()) {
+            out.error = "lua_empty_output";
+            finishElapsed();
+            return out;
+        }
+
+        out.success = true;
+        out.outputW = parsed.text;
+        out.moveLeftSteps = parsed.moveLeftSteps;
+        finishElapsed();
+        return out;
+    } catch (const std::exception& ex) {
+        out.error = std::string("lua_runtime_error: ") + tools3000::core::WinUtils::sanitizeUtf8(ex.what());
+        finishElapsed();
+        return out;
+    }
+}
+
+TextExpanderManager::ScriptExpansionResult runTextExpanderExternalScript(
+    const TextExpanderRule& rule,
+    const std::string& triggerUtf8,
+    const std::vector<std::string>& capturesUtf8,
+    const std::string& clipboardUtf8) {
+    TextExpanderManager::ScriptExpansionResult out;
+    const auto startedAt = std::chrono::steady_clock::now();
+    auto finishElapsed = [&]() {
+        out.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startedAt).count();
+    };
+
+    if (trimAscii(rule.externalScript.code).empty()) {
+        out.error = "empty_external_script";
+        finishElapsed();
+        return out;
+    }
+
+    tools3000::core::ExternalScriptSpec spec;
+    spec.interpreter = normalizeScriptLanguage(rule.externalScript.language);
+    spec.scriptCode = rule.externalScript.code;
+    spec.interpreterPath = trimAscii(rule.externalScript.interpreterPath);
+    spec.externalInterpreterPath = spec.interpreterPath;
+    spec.timeoutMs = clampExternalScriptTimeoutMs(rule.externalScript.timeoutMs);
+
+    std::unordered_map<std::string, std::string> envVars;
+    envVars["TOOLS3000_TRIGGER"] = triggerUtf8;
+    envVars["TOOLS3000_ARG_COUNT"] = std::to_string(capturesUtf8.size());
+    const size_t maxArgs = (std::min)(capturesUtf8.size(), kMaxExternalScriptEnvArgs);
+    for (size_t i = 0; i < maxArgs; ++i) {
+        envVars["TOOLS3000_ARG" + std::to_string(i + 1)] = capturesUtf8[i];
+    }
+    envVars["TOOLS3000_CLIPBOARD"] =
+        tools3000::core::WinUtils::truncateUtf8Head(clipboardUtf8, kMaxExternalScriptClipboardEnvBytes);
+    envVars["PYTHONIOENCODING"] = "utf-8";
+    envVars["PYTHONUTF8"] = "1";
+
+    auto runRes = tools3000::core::runExternalScriptWithPipe(spec, triggerUtf8, envVars);
+    // 若用户选了 pwsh 且未指定自定义路径，但本机未装 PowerShell 7，平滑回退至系统自带 Windows PowerShell 5.1
+    if (!runRes.success && spec.interpreter == "pwsh" && spec.interpreterPath.empty() &&
+        runRes.error == "interpreter_not_found:pwsh") {
+        spec.interpreter = "powershell";
+        runRes = tools3000::core::runExternalScriptWithPipe(spec, triggerUtf8, envVars);
+    }
+
+    out.elapsedMs = runRes.elapsedMs;
+    if (!runRes.success) {
+        out.error = runRes.error.empty() ? "external_script_failed" : runRes.error;
+        finishElapsed();
+        return out;
+    }
+
+    if (runRes.stdoutUtf8.empty()) {
+        out.error = "external_script_empty_output";
+        finishElapsed();
+        return out;
+    }
+
+    const ExpandedOutput parsed = detail::extractScriptCursorPlaceholder(detail::utf8ToUtf16(runRes.stdoutUtf8));
+    if (parsed.text.empty()) {
+        out.error = "external_script_empty_output";
+        finishElapsed();
+        return out;
+    }
+
+    out.success = true;
+    out.outputW = parsed.text;
+    out.moveLeftSteps = parsed.moveLeftSteps;
+    finishElapsed();
+    return out;
+}
 
 /// 注册并缓存三项 Windows 官方剪贴板隐私排除格式与本模块 Nonce 指纹格式
 struct PrivateClipboardFormats {
@@ -265,8 +506,15 @@ bool hasDuplicateTrigger(
     for (const auto& existing : rules) {
         if (!candidate.id.empty() && existing.id == candidate.id) continue;
         if (existing.mode != candidate.mode) continue;
+        if (existing.matchMode != candidate.matchMode) continue;
 
         const std::wstring existW = detail::utf8ToUtf16(existing.trigger);
+        if (candidate.matchMode == MatchMode::Regex) {
+            if (existW == candW) {
+                return true;
+            }
+            continue;
+        }
         const bool strictCase = candidate.caseSensitive && existing.caseSensitive;
         const bool strictFullwidth = candidate.fullwidthSensitive && existing.fullwidthSensitive;
         if (detail::normalizeRuleString(existW, strictCase, strictFullwidth) ==
@@ -287,13 +535,38 @@ bool validateRuleCandidate(const TextExpanderRule& rule, std::string& outError) 
         outError = "empty_trigger";
         return false;
     }
-    if (trigW.size() > TextExpanderMatcher::kMaxBufferLength) {
-        outError = "trigger_too_long";
-        return false;
-    }
     for (wchar_t ch : trigW) {
         if (ch == L'\r' || ch == L'\n') {
             outError = "trigger_invalid_newline";
+            return false;
+        }
+    }
+
+    if (rule.matchMode == MatchMode::Regex) {
+        std::string regexErr;
+        if (!TextExpanderMatcher::validateRegexPattern(rule.trigger, rule.caseSensitive, regexErr)) {
+            outError = regexErr.empty() ? "invalid_regex" : regexErr;
+            return false;
+        }
+    } else {
+        if (trigW.size() > TextExpanderMatcher::kMaxBufferLength) {
+            outError = "trigger_too_long";
+            return false;
+        }
+        if (rule.matchMode == MatchMode::Wildcard && !detail::wildcardHasLiteralChar(trigW)) {
+            outError = "wildcard_needs_literal";
+            return false;
+        }
+    }
+
+    if (rule.contentMode == ContentMode::Lua) {
+        if (trimAscii(rule.luaScript).empty()) {
+            outError = "empty_lua_script";
+            return false;
+        }
+    } else if (rule.contentMode == ContentMode::ExternalScript) {
+        if (trimAscii(rule.externalScript.code).empty()) {
+            outError = "empty_external_script";
             return false;
         }
     }
@@ -698,6 +971,7 @@ nlohmann::json TextExpanderManager::importRules(const nlohmann::json& params) {
         for (auto& existing : nextRules) {
             const bool sameId = existing.id == parsed.id;
             const bool sameTrigger = existing.mode == parsed.mode &&
+                existing.matchMode == parsed.matchMode &&
                 detail::toLowerWide(detail::utf8ToUtf16(existing.trigger)) == parsedLower;
             if (sameId || sameTrigger) {
                 parsed.id = existing.id;
@@ -740,6 +1014,187 @@ nlohmann::json TextExpanderManager::exportRulesJson() const {
         {"version", 1},
         {"exportedAt", buildIsoTimestampUtc()},
         {"rules", std::move(arr)},
+    };
+}
+
+TextExpanderManager::ScriptExpansionResult TextExpanderManager::evaluateRuleExpansion(
+    const TextExpanderRule& rule,
+    const std::wstring& matchedTextW,
+    const std::vector<std::wstring>& capturesW,
+    std::wstring_view clipboardTextW) {
+    const auto startedAt = std::chrono::steady_clock::now();
+
+    if (rule.contentMode == ContentMode::Text) {
+        const std::wstring sysUserW = queryCurrentSystemUserNameWide();
+        const std::string effLocale = resolveEffectiveLocaleCode();
+        TemplateExpansionContext ctx;
+        ctx.now = TextExpanderMatcher::currentLocalDateTime();
+        ctx.clipboardText = clipboardTextW;
+        ctx.userName = sysUserW;
+        ctx.localeCode = effLocale;
+        ctx.uuidGenerator = []() { return generateRandomUuidV4Wide(); };
+        ctx.matchedText = matchedTextW;
+        ctx.captures = capturesW;
+
+        const std::wstring replacementW = detail::utf8ToUtf16(rule.replacement);
+        ExpandedOutput expanded = TextExpanderMatcher::expandTemplateWithContext(replacementW, ctx);
+
+        ScriptExpansionResult res;
+        res.success = true;
+        res.outputW = std::move(expanded.text);
+        res.moveLeftSteps = expanded.moveLeftSteps;
+        res.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startedAt).count();
+        return res;
+    }
+
+    const std::string triggerUtf8 = detail::utf16ToUtf8(matchedTextW);
+    std::vector<std::string> capturesUtf8;
+    capturesUtf8.reserve(capturesW.size());
+    for (const auto& cap : capturesW) {
+        capturesUtf8.push_back(detail::utf16ToUtf8(cap));
+    }
+    const std::string clipboardUtf8 = detail::utf16ToUtf8(clipboardTextW);
+
+    if (rule.contentMode == ContentMode::Lua) {
+        return runTextExpanderLuaScript(
+            rule, triggerUtf8, capturesUtf8, clipboardUtf8, kExternalScriptDefaultTimeoutMs);
+    }
+
+    return runTextExpanderExternalScript(rule, triggerUtf8, capturesUtf8, clipboardUtf8);
+}
+
+nlohmann::json TextExpanderManager::testRuleJson(const nlohmann::json& params) const {
+    const auto startedAt = std::chrono::steady_clock::now();
+    auto elapsedNow = [&]() -> int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startedAt).count();
+    };
+
+    if (!params.is_object()) {
+        return {
+            {"success", false},
+            {"matched", false},
+            {"matchedText", ""},
+            {"matchedCharCount", 0},
+            {"eraseCount", 0},
+            {"captures", nlohmann::json::array()},
+            {"output", ""},
+            {"moveLeftSteps", 0},
+            {"elapsedMs", elapsedNow()},
+            {"error", "invalid_params"},
+        };
+    }
+
+    const nlohmann::json& ruleObj =
+        (params.contains("rule") && params["rule"].is_object()) ? params["rule"] : params;
+
+    TextExpanderRule candidate;
+    if (!ruleFromJson(ruleObj, candidate)) {
+        return {
+            {"success", false},
+            {"matched", false},
+            {"matchedText", ""},
+            {"matchedCharCount", 0},
+            {"eraseCount", 0},
+            {"captures", nlohmann::json::array()},
+            {"output", ""},
+            {"moveLeftSteps", 0},
+            {"elapsedMs", elapsedNow()},
+            {"error", "invalid_rule"},
+        };
+    }
+
+    std::string validationError;
+    if (!validateRuleCandidate(candidate, validationError)) {
+        return {
+            {"success", false},
+            {"matched", false},
+            {"matchedText", ""},
+            {"matchedCharCount", 0},
+            {"eraseCount", 0},
+            {"captures", nlohmann::json::array()},
+            {"output", ""},
+            {"moveLeftSteps", 0},
+            {"elapsedMs", elapsedNow()},
+            {"error", validationError},
+        };
+    }
+
+    const std::string sampleUtf8 =
+        (params.contains("sampleInput") && params["sampleInput"].is_string())
+            ? params["sampleInput"].get<std::string>()
+            : std::string{};
+    const std::wstring sampleW = detail::utf8ToUtf16(sampleUtf8);
+    if (sampleW.empty()) {
+        return {
+            {"success", false},
+            {"matched", false},
+            {"matchedText", ""},
+            {"matchedCharCount", 0},
+            {"eraseCount", 0},
+            {"captures", nlohmann::json::array()},
+            {"output", ""},
+            {"moveLeftSteps", 0},
+            {"elapsedMs", elapsedNow()},
+            {"error", "empty_sample_input"},
+        };
+    }
+
+    const auto match = TextExpanderMatcher::matchSampleInput(candidate, sampleW);
+    if (!match.has_value()) {
+        return {
+            {"success", true},
+            {"matched", false},
+            {"matchedText", ""},
+            {"matchedCharCount", 0},
+            {"eraseCount", 0},
+            {"captures", nlohmann::json::array()},
+            {"output", ""},
+            {"moveLeftSteps", 0},
+            {"elapsedMs", elapsedNow()},
+            {"error", ""},
+        };
+    }
+
+    std::wstring clipboardW;
+    if (params.contains("clipboard") && params["clipboard"].is_string()) {
+        clipboardW = detail::utf8ToUtf16(params["clipboard"].get<std::string>());
+    } else if (ruleNeedsClipboardInput(candidate, detail::utf8ToUtf16(candidate.replacement))) {
+        const ClipboardSnapshot snap = captureClipboardSnapshot();
+        if (snap.captured) {
+            clipboardW = snap.plainText;
+        }
+    }
+
+    const ScriptExpansionResult eval = evaluateRuleExpansion(
+        candidate, match->matchedText, match->captures, clipboardW);
+
+    nlohmann::json capturesJson = nlohmann::json::array();
+    for (const auto& cap : match->captures) {
+        capturesJson.push_back(tools3000::core::WinUtils::sanitizeUtf8(detail::utf16ToUtf8(cap)));
+    }
+
+    std::wstring finalOutputW = eval.outputW;
+    size_t finalMoveLeft = eval.moveLeftSteps;
+    if (eval.success && match->triggeredByDelimiter && candidate.keepDelimiter && match->delimiterChar != L'\0') {
+        finalOutputW.push_back(match->delimiterChar);
+        if (finalMoveLeft > 0) {
+            finalMoveLeft += 1;
+        }
+    }
+
+    return {
+        {"success", eval.success},
+        {"matched", true},
+        {"matchedText", tools3000::core::WinUtils::sanitizeUtf8(detail::utf16ToUtf8(match->matchedText))},
+        {"matchedCharCount", match->matchedCharCount},
+        {"eraseCount", match->eraseCount},
+        {"captures", std::move(capturesJson)},
+        {"output", eval.success ? tools3000::core::WinUtils::sanitizeUtf8(detail::utf16ToUtf8(finalOutputW)) : std::string{}},
+        {"moveLeftSteps", eval.success ? finalMoveLeft : 0u},
+        {"elapsedMs", elapsedNow()},
+        {"error", eval.success ? std::string{} : tools3000::core::WinUtils::sanitizeUtf8(eval.error)},
     };
 }
 
@@ -848,7 +1303,7 @@ bool TextExpanderManager::saveRulesToDiskLocked() const {
         {"version", 1},
         {"rules", std::move(arr)},
     };
-    const std::string serialized = doc.dump(2);
+    const std::string serialized = doc.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
     return tools3000::core::WinUtils::atomicWriteFileWithFlush(m_rulesFilePath.wstring(), serialized);
 }
 
@@ -1112,9 +1567,12 @@ bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
 
     ExpansionJob job;
     job.ruleId = match->rule.id;
+    job.rule = match->rule;
     job.delimiterConsumed = consumeDelimiter;
     job.eraseCount = TextExpanderMatcher::computeEffectiveEraseCount(*match, consumeDelimiter);
     job.replacementW = detail::utf8ToUtf16(match->rule.replacement);
+    job.matchedTextW = match->matchedText;
+    job.capturesW = match->captures;
     job.restoreClipboard = restoreClip;
     job.triggeredByDelimiter = match->triggeredByDelimiter;
     job.keepDelimiter = match->rule.keepDelimiter;
@@ -1151,41 +1609,46 @@ void TextExpanderManager::expansionWorkerLoop() {
 }
 
 void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
-    struct ExpandingGuard {
-        std::atomic<bool>& flag;
-        explicit ExpandingGuard(std::atomic<bool>& f) : flag(f) {
-            flag.store(true, std::memory_order_release);
-        }
-        ~ExpandingGuard() {
-            flag.store(false, std::memory_order_release);
-        }
-    } guard(m_expanding);
-
     // 1. 若触发分隔键已被钩子同步吞掉，仅需极短 4ms 确保触发词尾字符入队；否则让步 12ms 等待尾字符落地，再等待修饰键自然抬起
     Sleep(job.delimiterConsumed ? 4 : 12);
     waitModifiersReleased(120);
 
-    // 2. 若模板需要剪贴板类宏或文本变换函数（{{clipboard}} / {{upper:clipboard}} / {{lower:clipboard}} 等），
-    //    先抓取剪贴板快照（单次读取同时提供宏文本与还原快照）
-    const bool needsClipboardMacro = TextExpanderMatcher::templateUsesClipboard(job.replacementW);
+    // 2. 按需捕获剪贴板快照（仅当模板或脚本显式引用剪贴板时提前抓取，避免无谓剪贴板竞争）
+    const bool needsClipboardInput = ruleNeedsClipboardInput(job.rule, job.replacementW);
     ClipboardSnapshot originalSnapshot{};
-    if (needsClipboardMacro) {
+    if (needsClipboardInput) {
         originalSnapshot = captureClipboardSnapshot();
     }
 
-    // 3. 动态宏单遍展开（注入 8 语种本地化上下文、系统登录用户名与密码学随机 UUID v4）
-    const std::wstring sysUserW = queryCurrentSystemUserNameWide();
-    const std::string effLocale = resolveEffectiveLocaleCode();
-    TemplateExpansionContext ctx;
-    ctx.now = TextExpanderMatcher::currentLocalDateTime();
-    ctx.clipboardText = originalSnapshot.captured
+    // 3. 事务前置求值：先完成动态宏或 Lua/外部脚本求值并确认成功非空，再执行任何退格与粘贴，
+    //    彻底杜绝脚本报错或空返回时吞掉用户刚输入的触发词。
+    const std::wstring_view clipView = originalSnapshot.captured
         ? std::wstring_view(originalSnapshot.plainText)
         : std::wstring_view{};
-    ctx.userName = sysUserW;
-    ctx.localeCode = effLocale;
-    ctx.uuidGenerator = []() { return generateRandomUuidV4Wide(); };
+    const ScriptExpansionResult eval = evaluateRuleExpansion(
+        job.rule, job.matchedTextW, job.capturesW, clipView);
 
-    ExpandedOutput expanded = TextExpanderMatcher::expandTemplateWithContext(job.replacementW, ctx);
+    if (!eval.success) {
+        LOG_WARN("TextExpander expansion aborted without erasing trigger for rule '{}': {}",
+                 job.ruleId, eval.error.empty() ? "empty_output" : eval.error);
+        return;
+    }
+
+    // 若脚本耗时较长期间用户已切换至其它前台窗口，安全放弃退格粘贴，防止污染错误窗口
+    if (job.rule.contentMode != ContentMode::Text &&
+        eval.elapsedMs >= kScriptForegroundGuardThresholdMs &&
+        job.targetFgHwnd && IsWindow(job.targetFgHwnd)) {
+        const HWND currentFg = GetForegroundWindow();
+        if (currentFg && currentFg != job.targetFgHwnd) {
+            LOG_WARN("TextExpander skipped script paste because foreground window changed during execution (rule='{}', elapsedMs={})",
+                     job.ruleId, eval.elapsedMs);
+            return;
+        }
+    }
+
+    ExpandedOutput expanded;
+    expanded.text = eval.outputW;
+    expanded.moveLeftSteps = eval.moveLeftSteps;
     if (job.triggeredByDelimiter && job.keepDelimiter && job.delimiterChar != L'\0') {
         expanded.text.push_back(job.delimiterChar);
         if (expanded.moveLeftSteps > 0) {
@@ -1193,50 +1656,59 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
         }
     }
 
-    // 4. 双路径无痕投递（方案 A：纯 ASCII 短串零剪贴板直注；中文/长文本/多行采用全格式无损快照 + Nonce 指纹还原）
-    if (TextExpanderMatcher::isFastDirectUnicodeCandidate(expanded.text)) {
-        // 极速直注路径：0 剪贴板触碰
-        sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps);
-    } else {
-        if (!originalSnapshot.captured && job.restoreClipboard) {
-            originalSnapshot = captureClipboardSnapshot();
-        }
-
-        // 全程开启进程内剪贴板静默旁路，防止临时短语与快照还原污染历史记录与粘贴队列录制
-        ScopedInternalClipboardBypass internalBypass;
-        const uint64_t expansionNonce = g_textExpanderClipboardNonce.fetch_add(1, std::memory_order_acq_rel) + 1;
-        const bool wroteClip = writeExpansionToClipboardWithNonce(expanded.text, expansionNonce);
-        if (wroteClip) {
-            if (job.eraseCount > 0) {
-                sendBackspaces(job.eraseCount);
-                Sleep(14);
+    // 4. 仅在实际按键/剪贴板投递临界区挂起键盘观察，避免长脚本执行期阻塞无关键盘缓冲
+    {
+        struct ExpandingGuard {
+            std::atomic<bool>& flag;
+            explicit ExpandingGuard(std::atomic<bool>& f) : flag(f) {
+                flag.store(true, std::memory_order_release);
             }
-            sendPasteShortcutForWindow(job.targetFgHwnd);
-            if (expanded.moveLeftSteps > 0) {
-                Sleep(18);
-                sendLeftArrows(expanded.moveLeftSteps);
+            ~ExpandingGuard() {
+                flag.store(false, std::memory_order_release);
+            }
+        } guard(m_expanding);
+
+        // 双路径无痕投递（方案 A：纯 ASCII 短串零剪贴板直注；中文/长文本/多行采用全格式无损快照 + Nonce 指纹还原）
+        if (TextExpanderMatcher::isFastDirectUnicodeCandidate(expanded.text)) {
+            sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps);
+        } else {
+            if (!originalSnapshot.captured && job.restoreClipboard) {
+                originalSnapshot = captureClipboardSnapshot();
             }
 
-            if (job.restoreClipboard && originalSnapshot.captured) {
-                // 可中断等待 160ms 让目标应用（含 Electron/微信）稳妥完成 Ctrl+V 消费，停机时即时唤醒
-                {
-                    std::unique_lock lock(m_jobMutex);
-                    m_jobCv.wait_for(
-                        lock,
-                        std::chrono::milliseconds(kRestoreClipboardDelayMs),
-                        [this]() { return !m_workerRunning.load(std::memory_order_acquire); });
+            ScopedInternalClipboardBypass internalBypass;
+            const uint64_t expansionNonce = g_textExpanderClipboardNonce.fetch_add(1, std::memory_order_acq_rel) + 1;
+            const bool wroteClip = writeExpansionToClipboardWithNonce(expanded.text, expansionNonce);
+            if (wroteClip) {
+                if (job.eraseCount > 0) {
+                    sendBackspaces(job.eraseCount);
+                    Sleep(14);
                 }
-                if (m_workerRunning.load(std::memory_order_acquire)) {
-                    DWORD restoredSeq = 0;
-                    if (restoreClipboardSnapshotIfNonceMatches(originalSnapshot, expansionNonce, restoredSeq)) {
-                        internalBypass.setFinalSequence(restoredSeq);
+                sendPasteShortcutForWindow(job.targetFgHwnd);
+                if (expanded.moveLeftSteps > 0) {
+                    Sleep(18);
+                    sendLeftArrows(expanded.moveLeftSteps);
+                }
+
+                if (job.restoreClipboard && originalSnapshot.captured) {
+                    {
+                        std::unique_lock lock(m_jobMutex);
+                        m_jobCv.wait_for(
+                            lock,
+                            std::chrono::milliseconds(kRestoreClipboardDelayMs),
+                            [this]() { return !m_workerRunning.load(std::memory_order_acquire); });
+                    }
+                    if (m_workerRunning.load(std::memory_order_acquire)) {
+                        DWORD restoredSeq = 0;
+                        if (restoreClipboardSnapshotIfNonceMatches(originalSnapshot, expansionNonce, restoredSeq)) {
+                            internalBypass.setFinalSequence(restoredSeq);
+                        }
                     }
                 }
+            } else {
+                LOG_WARN("TextExpander clipboard locked during paste; falling back to Unicode input");
+                sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps);
             }
-        } else {
-            // 剪贴板极端被占用时的降级保护：退格后逐字 Unicode 注入
-            LOG_WARN("TextExpander clipboard locked during paste; falling back to Unicode input");
-            sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps);
         }
     }
 

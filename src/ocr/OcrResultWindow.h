@@ -42,6 +42,68 @@ struct OcrWorkbenchTranslation {
     }
 };
 
+/// OCR 工作台右侧文本区「译文 / 原文」切换与缓存失效纯状态机（Issue #463，零 Win32 依赖）
+struct OcrTextPaneTranslationState {
+    bool showingTranslated = false;
+    bool inFlight = false;
+    uint64_t requestId = 0;
+    std::string originalSnapshot;
+    std::string translatedText;
+    std::wstring targetLangLabel;
+
+    void reset() noexcept {
+        showingTranslated = false;
+        inFlight = false;
+        ++requestId;
+        originalSnapshot.clear();
+        translatedText.clear();
+        targetLangLabel.clear();
+    }
+
+    bool hasFreshCacheFor(std::string_view currentOriginalUtf8) const noexcept {
+        return !translatedText.empty() &&
+               !originalSnapshot.empty() &&
+               originalSnapshot == currentOriginalUtf8;
+    }
+
+    static bool canReuseWorkbenchTranslation(std::string_view currentOriginalUtf8,
+                                             std::string_view immutableOriginalRawUtf8,
+                                             bool documentModifiedFromOriginal,
+                                             std::string_view workbenchTranslatedText) noexcept {
+        if (workbenchTranslatedText.empty()) return false;
+        if (!documentModifiedFromOriginal) return true;
+        return !immutableOriginalRawUtf8.empty() && currentOriginalUtf8 == immutableOriginalRawUtf8;
+    }
+
+    uint64_t beginRequest(std::string sourceSnapshotUtf8) {
+        inFlight = true;
+        originalSnapshot = std::move(sourceSnapshotUtf8);
+        return ++requestId;
+    }
+
+    bool isCurrentRequest(uint64_t id) const noexcept {
+        return inFlight && id == requestId;
+    }
+
+    bool completeRequest(uint64_t id,
+                         std::string newTranslatedText,
+                         std::wstring newTargetLangLabel) {
+        if (!isCurrentRequest(id)) return false;
+        inFlight = false;
+        if (newTranslatedText.empty()) return false;
+        translatedText = std::move(newTranslatedText);
+        targetLangLabel = std::move(newTargetLangLabel);
+        showingTranslated = true;
+        return true;
+    }
+
+    bool failRequest(uint64_t id) noexcept {
+        if (!isCurrentRequest(id)) return false;
+        inFlight = false;
+        return true;
+    }
+};
+
 /// 独立原位 OCR 工作台完整载荷（DIP 回调由调用方注入，ocr_objects 不依赖 PinWindow/TranslationService）
 struct OcrWorkbenchPayload {
     cv::Mat sourceImage;
@@ -62,6 +124,15 @@ struct OcrWorkbenchPayload {
     /// 窗内一键原位翻译异步请求回调（调用方完成后务必调用 deliver）
     using TranslateDeliverFn = std::function<void(bool ok, OcrWorkbenchTranslation result, std::wstring errorMsg)>;
     std::function<void(uint64_t requestId, const std::string& targetLangCode, TranslateDeliverFn deliver)> onRequestTranslate;
+
+    /// 文本区就地纯文本翻译异步请求回调（不重绘底图，支持手动编辑/合并段落/纯文本模式）
+    using TextTranslateDeliverFn = std::function<void(
+        bool ok, std::string translatedText, std::wstring targetLangLabel, std::wstring errorMsg)>;
+    std::function<void(
+        uint64_t requestId,
+        const std::string& sourceTextUtf8,
+        const std::string& targetLangCode,
+        TextTranslateDeliverFn deliver)> onRequestTranslateText;
 
     /// 高精度离线模型就绪后的原图重新识别回调（调用方在后台线程识别完成后于 UI 线程调用 deliver 交付新载荷）
     using ReRecognizeDeliverFn = std::function<void(OcrWorkbenchPayload refreshed)>;
@@ -218,6 +289,19 @@ public:
     const std::string& translationTargetLangCode() const noexcept { return m_translation.targetLangCode; }
     bool triggerInWindowTranslate(const std::string& targetLangCode = {});
     bool toggleShowTranslated();
+    bool canUseTextPaneTranslate() const noexcept {
+        return static_cast<bool>(m_onRequestTranslateText) ||
+               static_cast<bool>(m_onRequestTranslate) ||
+               !m_translation.translatedText.empty() ||
+               !m_textPaneTrans.translatedText.empty() ||
+               m_textPaneTrans.inFlight;
+    }
+    bool isTextPaneShowingTranslated() const noexcept { return m_textPaneTrans.showingTranslated; }
+    bool isTextPaneTranslating() const noexcept { return m_textPaneTrans.inFlight; }
+    const OcrTextPaneTranslationState& textPaneTranslationState() const noexcept { return m_textPaneTrans; }
+    bool toggleTextPaneTranslation(const std::string& targetLangCode = {});
+    bool exitTextPaneTranslationToOriginal(bool showNotice = true);
+    std::string effectiveCopyTextUtf8() const;
     bool triggerPinToDesktop();
     bool copyTableIfAvailable();
     bool copyTableMarkdownIfAvailable();
@@ -363,6 +447,7 @@ private:
         UndoEdit = 16,
         RedoEdit = 17,
         RestoreOriginal = 18,
+        ToggleTextTranslation = 19,
     };
 
     struct ActionPill {
@@ -406,6 +491,16 @@ private:
     bool handleInlineOrFindKeyDown(WPARAM wParam, bool control);
     bool handleInlineOrFindChar(wchar_t ch, bool control);
     std::string resolveActiveFocusTextUtf8() const;
+    void resetWorkbenchRuntimeState(bool clearCallbacks);
+    void resetTextPaneTranslationState() noexcept;
+    void clearPressedInteractionState() noexcept;
+    void refreshTextPaneAfterSwap();
+    void enterTextPaneTranslatedDocument(bool reuseCachedDoc);
+    void applyTextPaneTranslateResult(uint64_t reqId,
+                                      bool ok,
+                                      std::string translatedText,
+                                      std::wstring targetLangLabel,
+                                      std::wstring errorMsg);
     void setTransientNotice(std::wstring notice, uint64_t durationMs = 2200ULL);
     void rebuildTextLayout();
     void resetResultText(const std::string& text, OcrTextSource source);
@@ -459,6 +554,9 @@ private:
     bool m_peekingOriginal = false;
     bool m_translatingInFlight = false;
     uint64_t m_translateRequestId = 0;
+    OcrTextPaneTranslationState m_textPaneTrans;
+    OcrWorkbenchDocument m_textPaneOriginalDocument;
+    OcrWorkbenchDocument m_textPaneTranslatedDocument;
     std::wstring m_transientNotice;
     uint64_t m_transientNoticeUntil = 0;
     float m_canvasZoom = 1.0f;
@@ -518,6 +616,8 @@ private:
     // DIP 外部注入回调
     std::function<bool(const RECT&, const OcrWorkbenchTranslation*)> m_onPinToDesktop;
     std::function<void(uint64_t, const std::string&, OcrWorkbenchPayload::TranslateDeliverFn)> m_onRequestTranslate;
+    std::function<void(uint64_t, const std::string&, const std::string&, OcrWorkbenchPayload::TextTranslateDeliverFn)>
+        m_onRequestTranslateText;
     std::function<void(OcrWorkbenchPayload::ReRecognizeDeliverFn)> m_onRequestReRecognize;
     std::function<void(const std::string&)> m_onRequestSpeakTts;
     std::function<void(const std::string&)> m_onRequestLookupOrSearch;

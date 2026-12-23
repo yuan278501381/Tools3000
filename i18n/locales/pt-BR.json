@@ -10960,7 +10960,10 @@
     "drag_editor_captured_toast": "Gatilho gravado no rascunho: {{trigger}}",
     "drag_blacklist_label": "Processos excluídos (Opcional)",
     "drag_blacklist_hint": "Ignora a interceptação de arraste nestes aplicativos de design, 3D ou IDE",
-    "drag_blacklist_placeholder": "Processos separados por vírgula (ex.: photoshop.exe, blender.exe, code.exe)"
+    "drag_blacklist_placeholder": "Processos separados por vírgula (ex.: photoshop.exe, blender.exe, code.exe)",
+    "modal_drag_hint": "Arraste o cabeçalho para mover · Clique duplo para centralizar",
+    "modal_recenter_tip": "Centralizar janela",
+    "modal_close_tip": "Fechar (Esc)"
   },
   "backupSync": {
     "stateInSync": "Sincronizado com a nuvem",

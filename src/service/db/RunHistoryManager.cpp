@@ -77,6 +77,65 @@ private:
     bool m_ok = false;
 };
 
+std::filesystem::path getCurrentModuleExeDirectory() {
+    std::vector<wchar_t> buffer(MAX_PATH, L'\0');
+    while (buffer.size() <= 32768) {
+        SetLastError(ERROR_SUCCESS);
+        const DWORD copied = GetModuleFileNameW(
+            nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (copied == 0) {
+            return {};
+        }
+        if (copied < buffer.size() - 1 && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            return std::filesystem::path(std::wstring(buffer.data(), copied)).parent_path();
+        }
+        if (buffer.size() >= 32768) {
+            return std::filesystem::path(std::wstring(buffer.data(), copied)).parent_path();
+        }
+        buffer.resize(buffer.size() * 2, L'\0');
+    }
+    return {};
+}
+
+std::wstring resolvePortableServiceUserDataDir() {
+    const DWORD envLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+    if (envLen > 1) {
+        std::vector<wchar_t> envBuf(envLen, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", envBuf.data(), envLen);
+        if (copied > 0 && copied < envLen) {
+            std::wstring raw(envBuf.data(), copied);
+            while (!raw.empty() && std::iswspace(raw.front())) raw.erase(raw.begin());
+            while (!raw.empty() && std::iswspace(raw.back())) raw.pop_back();
+            const std::filesystem::path envPath(raw);
+            if (!raw.empty() && envPath.is_absolute()) {
+                return (envPath / L"service_user_data").wstring();
+            }
+        }
+    }
+
+    const std::filesystem::path exeDir = getCurrentModuleExeDirectory();
+    if (!exeDir.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
+            return (exeDir / L".tools3000" / L"service_user_data").wstring();
+        }
+        ec.clear();
+        if (std::filesystem::is_directory(exeDir / L"data", ec)) {
+            return (exeDir / L"data" / L"service_user_data").wstring();
+        }
+        ec.clear();
+        if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
+            return (exeDir / L"portable_data" / L"service_user_data").wstring();
+        }
+        ec.clear();
+        if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+            !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+            return (exeDir / L"data" / L"service_user_data").wstring();
+        }
+    }
+    return {};
+}
+
 std::wstring resolveLocalAppDataUserServiceDir(HANDLE tokenOrNull) {
     PWSTR rawFolder = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(
@@ -102,6 +161,11 @@ std::wstring resolveLocalAppDataUserServiceDir(HANDLE tokenOrNull) {
 }
 
 std::wstring getDefaultAppDataFolder() {
+    const std::wstring portableDir = resolvePortableServiceUserDataDir();
+    if (!portableDir.empty()) {
+        tools3000::common::ensureDirectorySafeNoReparse(portableDir);
+        return portableDir;
+    }
     const std::wstring localDir = resolveLocalAppDataUserServiceDir(nullptr);
     if (!localDir.empty()) {
         tools3000::common::ensureDirectorySafeNoReparse(localDir);
@@ -311,7 +375,7 @@ void RunHistoryManager::init(const std::wstring& customCsvPath) {
 
     if (!customCsvPath.empty()) {
         m_csvPath = customCsvPath;
-    } else if (m_csvPath.empty()) {
+    } else {
         m_csvPath = getDefaultAppDataFolder() + L"\\Run History.csv";
     }
     load();
@@ -359,7 +423,10 @@ bool RunHistoryManager::bindClientUserContext(
         }
     }
 
-    const std::wstring targetUserDir = resolveLocalAppDataUserServiceDir(hasKernelToken ? duplicatedToken : nullptr);
+    std::wstring targetUserDir = resolvePortableServiceUserDataDir();
+    if (targetUserDir.empty()) {
+        targetUserDir = resolveLocalAppDataUserServiceDir(hasKernelToken ? duplicatedToken : nullptr);
+    }
     if (targetUserDir.empty()) {
         if (duplicatedToken) CloseHandle(duplicatedToken);
         return false;

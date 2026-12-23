@@ -19,6 +19,7 @@ const STATIC_GATE_SCRIPTS = [
   'check-dpi-scale-ssot.mjs',
   'check-resilience.mjs',
   'check-asset-boundaries.mjs',
+  'check-portable-paths.mjs',
 ];
 
 function runGateScript(scriptName) {
