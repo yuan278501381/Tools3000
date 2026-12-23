@@ -906,7 +906,7 @@ try {
     # =========================================================================
     Write-Host "`n── [3/5] #405 录屏演播室防白屏像素采样 + 内存检查 + Esc 关闭逃生门实机校验 ──" -ForegroundColor Cyan
     # 挂载一张高对比彩色背景窗在 (260,190)-(740,510) 录屏选区内，杜绝宿主机桌面恰好为纯白网页导致的随机像素波动
-    $recStageHwnd = [Batch1E2E]::CreateGreenCanvasWindow(240, 170, 540, 380)
+    $recStageHwnd = [Batch1E2E]::CreateSolidGreenTopWindow(240, 170, 540, 380)
     try {
         if ($recStageHwnd -ne [IntPtr]::Zero) {
             [void][Batch1E2E]::SetForegroundWindow($recStageHwnd)
