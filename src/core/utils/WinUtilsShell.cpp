@@ -133,6 +133,175 @@ HICON extractEmbeddedResourceIcon(const std::wstring& modulePath, int iconIndex)
     return nullptr;
 }
 
+HICON extractStandaloneIconFileZeroShell(const std::wstring& iconPath, bool isCursor) noexcept {
+    if (iconPath.empty()) return nullptr;
+    HANDLE hImg = LoadImageW(
+        nullptr,
+        iconPath.c_str(),
+        isCursor ? IMAGE_CURSOR : IMAGE_ICON,
+        32,
+        32,
+        LR_LOADFROMFILE);
+    if (hImg) {
+        return reinterpret_cast<HICON>(hImg);
+    }
+    return extractEmbeddedResourceIcon(iconPath, 0);
+}
+
+std::wstring expandAndCleanIconModulePath(std::wstring raw) {
+    while (!raw.empty() && std::iswspace(raw.front())) raw.erase(raw.begin());
+    while (!raw.empty() && std::iswspace(raw.back())) raw.pop_back();
+    if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"') {
+        raw = raw.substr(1, raw.size() - 2);
+    }
+    if (raw.empty()) return {};
+    if (raw.find(L'%') != std::wstring::npos) {
+        wchar_t expanded[MAX_PATH * 4]{};
+        const DWORD len = ExpandEnvironmentStringsW(
+            raw.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+        if (len > 0 && len < std::size(expanded)) {
+            raw.assign(expanded);
+        }
+    }
+    if (GetFileAttributesW(raw.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        raw.find(L'\\') == std::wstring::npos &&
+        raw.find(L'/') == std::wstring::npos &&
+        raw.find(L':') == std::wstring::npos) {
+        wchar_t searched[MAX_PATH * 2]{};
+        const DWORD sLen = SearchPathW(
+            nullptr, raw.c_str(), nullptr,
+            static_cast<DWORD>(std::size(searched)), searched, nullptr);
+        if (sLen > 0 && sLen < std::size(searched)) {
+            raw.assign(searched, sLen);
+        }
+    }
+    return raw;
+}
+
+std::wstring extractLowerExtNoDot(const std::wstring& path) {
+    std::wstring ext = WinUtils::toLower(std::filesystem::path(path).extension().wstring());
+    if (ext.rfind(L".", 0) == 0) {
+        ext = ext.substr(1);
+    }
+    return ext;
+}
+
+HICON resolveMscIconZeroShell(const std::wstring& mscPath);
+
+HICON extractDirectFileIconZeroShell(const std::wstring& filePath,
+                                     const std::wstring& normalizedExt,
+                                     bool hasExplicitResourceIndex,
+                                     int explicitResourceIndex,
+                                     int depth = 0) {
+    if (filePath.empty() || depth > 2) return nullptr;
+
+    if (hasExplicitResourceIndex) {
+        return extractEmbeddedResourceIcon(filePath, explicitResourceIndex);
+    }
+    if (normalizedExt == L"ico" || normalizedExt == L"cur") {
+        return extractStandaloneIconFileZeroShell(filePath, normalizedExt == L"cur");
+    }
+    if (normalizedExt == L"exe" || normalizedExt == L"dll" ||
+        normalizedExt == L"cpl" || normalizedExt == L"scr" ||
+        normalizedExt == L"icl" || normalizedExt == L"mun") {
+        return extractEmbeddedResourceIcon(filePath, 0);
+    }
+    if (normalizedExt == L"msc") {
+        return resolveMscIconZeroShell(filePath);
+    }
+    if (normalizedExt == L"lnk") {
+        lnk_detail::LnkIconHint hint{};
+        if (lnk_detail::parseLocalLnkIconHint(filePath, hint)) {
+            if (!hint.iconLocation.empty()) {
+                const std::wstring iconExt = extractLowerExtNoDot(hint.iconLocation);
+                if (iconExt == L"ico" || iconExt == L"cur") {
+                    if (HICON hIcon = extractStandaloneIconFileZeroShell(hint.iconLocation, iconExt == L"cur")) {
+                        return hIcon;
+                    }
+                } else if (HICON hIcon = extractEmbeddedResourceIcon(hint.iconLocation, hint.iconIndex)) {
+                    return hIcon;
+                }
+            }
+            if (!hint.targetPath.empty() && !hint.targetIsDirectory) {
+                const std::wstring targetExt = extractLowerExtNoDot(hint.targetPath);
+                if (targetExt == L"exe" || targetExt == L"dll" || targetExt == L"cpl" ||
+                    targetExt == L"scr" || targetExt == L"ico" || targetExt == L"cur" ||
+                    targetExt == L"msc") {
+                    if (HICON hIcon = extractDirectFileIconZeroShell(
+                            hint.targetPath, targetExt, false, 0, depth + 1)) {
+                        return hIcon;
+                    }
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+HICON resolveRegistryDefaultIconZeroShell(const std::wstring& normalizedExt) {
+    if (normalizedExt.empty()) return nullptr;
+    const std::wstring dotExt = L"." + normalizedExt;
+    wchar_t rawIconLoc[MAX_PATH * 4]{};
+    DWORD cch = static_cast<DWORD>(std::size(rawIconLoc));
+    const HRESULT hr = AssocQueryStringW(
+        ASSOCF_NOTRUNCATE | ASSOCF_INIT_IGNOREUNKNOWN,
+        ASSOCSTR_DEFAULTICON,
+        dotExt.c_str(),
+        nullptr,
+        rawIconLoc,
+        &cch);
+    if (FAILED(hr) || rawIconLoc[0] == L'\0') {
+        return nullptr;
+    }
+
+    std::wstring raw(rawIconLoc);
+    if (raw == L"%1" || raw == L"\"%1\"" || raw == L"%1,0") {
+        return nullptr;
+    }
+
+    std::wstring modulePart;
+    int iconIndex = 0;
+    const bool hasIdx = splitResourceIconLocation(raw, modulePart, iconIndex);
+    std::wstring resolvedPath = expandAndCleanIconModulePath(hasIdx ? modulePart : raw);
+    if (resolvedPath.empty() || resolvedPath == L"%1") {
+        return nullptr;
+    }
+    if (GetFileAttributesW(resolvedPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return nullptr;
+    }
+    const std::wstring modExt = extractLowerExtNoDot(resolvedPath);
+    if (!hasIdx && (modExt == L"ico" || modExt == L"cur")) {
+        return extractStandaloneIconFileZeroShell(resolvedPath, modExt == L"cur");
+    }
+    return extractEmbeddedResourceIcon(resolvedPath, hasIdx ? iconIndex : 0);
+}
+
+HICON extractSystemFallbackIconZeroShell(const std::wstring& normalizedExt, bool isDirectory) {
+    auto tryModule = [](const wchar_t* moduleName, int idx) -> HICON {
+        const std::wstring resolved = expandAndCleanIconModulePath(moduleName);
+        if (resolved.empty()) return nullptr;
+        return extractEmbeddedResourceIcon(resolved, idx);
+    };
+
+    if (isDirectory) {
+        if (HICON h = tryModule(L"%SystemRoot%\\System32\\imageres.dll", -3)) return h;
+        return tryModule(L"%SystemRoot%\\System32\\shell32.dll", 3);
+    }
+    if (normalizedExt == L"exe" || normalizedExt == L"com" ||
+        normalizedExt == L"bat" || normalizedExt == L"cmd" || normalizedExt == L"scr") {
+        if (HICON h = tryModule(L"%SystemRoot%\\System32\\imageres.dll", -15)) return h;
+        return tryModule(L"%SystemRoot%\\System32\\shell32.dll", 2);
+    }
+    if (normalizedExt == L"cpl") {
+        if (HICON h = tryModule(L"%SystemRoot%\\System32\\shell32.dll", -154)) return h;
+    }
+    if (normalizedExt == L"msc") {
+        if (HICON h = tryModule(L"%SystemRoot%\\System32\\mmc.exe", 0)) return h;
+    }
+    if (HICON h = tryModule(L"%SystemRoot%\\System32\\imageres.dll", -2)) return h;
+    return tryModule(L"%SystemRoot%\\System32\\shell32.dll", 0);
+}
+
 bool resolveMscEmbeddedIconLocation(const std::wstring& mscPath,
                                     std::wstring& outDllPath,
                                     int& outIndex) {
@@ -214,6 +383,15 @@ bool resolveMscEmbeddedIconLocation(const std::wstring& mscPath,
     outDllPath = std::move(resolvedPath);
     outIndex = parsedIdx;
     return true;
+}
+
+HICON resolveMscIconZeroShell(const std::wstring& mscPath) {
+    std::wstring iconDll;
+    int iconIdx = 0;
+    if (!resolveMscEmbeddedIconLocation(mscPath, iconDll, iconIdx)) {
+        return nullptr;
+    }
+    return extractEmbeddedResourceIcon(iconDll, iconIdx);
 }
 
 bool startsWithAsciiCaseInsensitiveW(std::wstring_view text, std::wstring_view prefix) noexcept {
@@ -335,6 +513,302 @@ std::string extractShellItemImageBase64(const std::wstring& parsingName) {
     return out;
 }
 
+std::string encodeHiconToPngDataUri(HICON hIcon) {
+    if (!hIcon) return {};
+    std::string base64;
+    ICONINFO iconInfo{};
+    if (GetIconInfo(hIcon, &iconInfo)) {
+        BITMAP bm{};
+        if (GetObjectW(iconInfo.hbmColor ? iconInfo.hbmColor : iconInfo.hbmMask, sizeof(bm), &bm)) {
+            int width = bm.bmWidth;
+            int height = iconInfo.hbmColor ? bm.bmHeight : (bm.bmHeight / 2);
+            if (width <= 0 || height <= 0) {
+                width = GetSystemMetrics(SM_CXSMICON);
+                height = GetSystemMetrics(SM_CYSMICON);
+            }
+
+            HDC hdcScreen = GetDC(nullptr);
+            HDC hdcMem = CreateCompatibleDC(hdcScreen);
+
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth = width;
+            bi.bmiHeader.biHeight = -height; // Top-down
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+
+            void* pBits = nullptr;
+            HBITMAP hDIB = CreateDIBSection(hdcMem, &bi, DIB_RGB_COLORS, &pBits, nullptr, 0);
+            if (hDIB && pBits) {
+                HGDIOBJ hOldBmp = SelectObject(hdcMem, hDIB);
+                memset(pBits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
+
+                // 使用 Windows 底层权威 DrawIconEx 渲染合成
+                DrawIconEx(hdcMem, 0, 0, hIcon, width, height, 0, nullptr, DI_NORMAL);
+
+                uint32_t* pixels = static_cast<uint32_t*>(pBits);
+                const int totalPixels = width * height;
+                bool hasValidAlpha = false;
+
+                for (int i = 0; i < totalPixels; ++i) {
+                    if ((pixels[i] & 0xFF000000u) != 0) {
+                        hasValidAlpha = true;
+                        break;
+                    }
+                }
+
+                // 如果原图标是传统的 1-bit / 24-bit 掩码图标（Alpha 全为 0），
+                // 通过单次 GetDIBits 批量读取掩码缓冲重建真实 Alpha 通道（消灭 256+ 次逐像素 GetPixel 系统调用）
+                if (!hasValidAlpha && iconInfo.hbmMask) {
+                    BITMAP maskBm{};
+                    const int maskHeight =
+                        (GetObjectW(iconInfo.hbmMask, sizeof(maskBm), &maskBm) && maskBm.bmHeight >= height)
+                            ? maskBm.bmHeight
+                            : height;
+                    BITMAPINFO maskBi{};
+                    maskBi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    maskBi.bmiHeader.biWidth = width;
+                    maskBi.bmiHeader.biHeight = -maskHeight;
+                    maskBi.bmiHeader.biPlanes = 1;
+                    maskBi.bmiHeader.biBitCount = 32;
+                    maskBi.bmiHeader.biCompression = BI_RGB;
+
+                    std::vector<uint32_t> maskPixels(
+                        static_cast<size_t>(width) * static_cast<size_t>(maskHeight), 0u);
+                    if (GetDIBits(hdcScreen, iconInfo.hbmMask, 0, static_cast<UINT>(maskHeight),
+                                  maskPixels.data(), &maskBi, DIB_RGB_COLORS) > 0) {
+                        for (int i = 0; i < totalPixels; ++i) {
+                            if ((maskPixels[static_cast<size_t>(i)] & 0x00FFFFFFu) == 0x00FFFFFFu) {
+                                pixels[i] = 0x00000000u;
+                            } else {
+                                pixels[i] |= 0xFF000000u;
+                            }
+                        }
+                    }
+                }
+
+                base64 = encodeBgraBufferToPngDataUri(static_cast<const BYTE*>(pBits), width, height);
+
+                SelectObject(hdcMem, hOldBmp);
+                DeleteObject(hDIB);
+            }
+            DeleteDC(hdcMem);
+            ReleaseDC(nullptr, hdcScreen);
+        }
+        if (iconInfo.hbmColor) DeleteObject(iconInfo.hbmColor);
+        if (iconInfo.hbmMask) DeleteObject(iconInfo.hbmMask);
+    }
+    DestroyIcon(hIcon);
+    return base64;
+}
+
+struct NormalizedIconLookup {
+    std::wstring effectiveFilePath;
+    std::wstring normalizedExt;
+    std::wstring key;
+    int explicitResourceIndex = 0;
+    bool hasExplicitResourceIndex = false;
+    bool isShellUri = false;
+    bool useInstanceIcon = false;
+    bool isDirectory = false;
+};
+
+NormalizedIconLookup normalizeIconLookup(const std::wstring& extension,
+                                         bool isDirectory,
+                                         const std::wstring& filePath) {
+    NormalizedIconLookup info{};
+    info.isDirectory = isDirectory;
+    info.effectiveFilePath = filePath;
+    info.hasExplicitResourceIndex =
+        !isDirectory && splitResourceIconLocation(filePath, info.effectiveFilePath, info.explicitResourceIndex);
+
+    std::wstring rawExt = extension;
+    if (!isDirectory &&
+        (rawExt.find(L'\\') != std::wstring::npos || rawExt.find(L'/') != std::wstring::npos)) {
+        if (info.effectiveFilePath.empty()) {
+            info.effectiveFilePath = rawExt;
+        }
+        rawExt = std::filesystem::path(rawExt).extension().wstring();
+    } else if (!isDirectory && rawExt.size() > 1 && rawExt.front() != L'.') {
+        const size_t lastDot = rawExt.rfind(L'.');
+        if (lastDot != std::wstring::npos && lastDot > 0) {
+            rawExt = rawExt.substr(lastDot);
+        }
+    }
+
+    info.normalizedExt = WinUtils::toLower(rawExt);
+    if (info.normalizedExt.rfind(L".", 0) == 0) {
+        info.normalizedExt = info.normalizedExt.substr(1);
+    }
+    if (info.normalizedExt.empty() && !isDirectory && !info.effectiveFilePath.empty()) {
+        std::wstring extFromPath =
+            WinUtils::toLower(std::filesystem::path(info.effectiveFilePath).extension().wstring());
+        if (extFromPath.rfind(L".", 0) == 0) {
+            extFromPath = extFromPath.substr(1);
+        }
+        info.normalizedExt = std::move(extFromPath);
+    }
+
+    info.isShellUri = startsWithAsciiCaseInsensitiveW(info.effectiveFilePath, L"shell:");
+    const bool hasLocalFilePath =
+        !info.effectiveFilePath.empty() && info.effectiveFilePath.rfind(L"\\\\", 0) != 0;
+    info.useInstanceIcon =
+        !isDirectory && hasLocalFilePath &&
+        (info.isShellUri || info.hasExplicitResourceIndex || isDynamicInstanceIconExtension(info.normalizedExt));
+
+    if (isDirectory) {
+        info.key = L"::dir::";
+    } else if (info.useInstanceIcon) {
+        std::wstring normalizedPath = WinUtils::toLower(info.effectiveFilePath);
+        std::replace(normalizedPath.begin(), normalizedPath.end(), L'/', L'\\');
+        info.key = L"path:" + normalizedPath;
+        if (info.hasExplicitResourceIndex) {
+            info.key += L"," + std::to_wstring(info.explicitResourceIndex);
+        }
+    } else {
+        info.key = L"ext:" + info.normalizedExt;
+    }
+    return info;
+}
+
+class ScopedHddIconIoGate final {
+public:
+    static constexpr int kMaxConcurrentHddProbes = 2;
+
+    explicit ScopedHddIconIoGate(bool onRotationalHdd) {
+        if (!onRotationalHdd) return;
+        std::unique_lock<std::mutex> lock(gateMutex());
+        gateCv().wait(lock, []() { return activeCount() < kMaxConcurrentHddProbes; });
+        ++activeCount();
+        m_acquired = true;
+    }
+
+    ~ScopedHddIconIoGate() {
+        if (!m_acquired) return;
+        {
+            std::lock_guard<std::mutex> lock(gateMutex());
+            if (activeCount() > 0) --activeCount();
+        }
+        gateCv().notify_one();
+    }
+
+    ScopedHddIconIoGate(const ScopedHddIconIoGate&) = delete;
+    ScopedHddIconIoGate& operator=(const ScopedHddIconIoGate&) = delete;
+
+private:
+    static std::mutex& gateMutex() {
+        static std::mutex m;
+        return m;
+    }
+    static std::condition_variable& gateCv() {
+        static std::condition_variable cv;
+        return cv;
+    }
+    static int& activeCount() {
+        static int count = 0;
+        return count;
+    }
+
+    bool m_acquired = false;
+};
+
+// 纯 Win32 零 Shell 图标提取快路径（零 COM、零第三方 Shell 扩展、亚毫秒）
+std::string tryExtractIconZeroShellFastPath(const NormalizedIconLookup& info) {
+    HICON hIcon = nullptr;
+    if (info.useInstanceIcon && !info.isShellUri) {
+        ScopedHddIconIoGate hddIoGate(
+            WinUtils::isPathOnRotationalDisk(std::filesystem::path(info.effectiveFilePath)));
+        const DWORD attrs = GetFileAttributesW(info.effectiveFilePath.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            hIcon = extractDirectFileIconZeroShell(
+                info.effectiveFilePath,
+                info.normalizedExt,
+                info.hasExplicitResourceIndex,
+                info.explicitResourceIndex);
+        }
+    } else if (!info.useInstanceIcon && !info.isDirectory && !info.normalizedExt.empty()) {
+        hIcon = resolveRegistryDefaultIconZeroShell(info.normalizedExt);
+    }
+
+    if (!hIcon) return {};
+    return encodeHiconToPngDataUri(hIcon);
+}
+
+// 仅在短命隔离 Shell Worker 子进程内部允许调用 Windows Shell COM / SHGetFileInfoW(SHGFI_ICON)
+std::string extractIconViaShellApisInsideWorkerOnly(const NormalizedIconLookup& info) {
+    ScopedStaComGuard comGuard;
+    if (info.isShellUri) {
+        std::string shellBase64 = extractShellItemImageBase64(info.effectiveFilePath);
+        if (!shellBase64.empty()) {
+            return shellBase64;
+        }
+    }
+
+    SHFILEINFOW sfi{};
+    DWORD_PTR hr = 0;
+    if (info.useInstanceIcon && !info.isShellUri) {
+        const DWORD attrs = GetFileAttributesW(info.effectiveFilePath.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            hr = SHGetFileInfoW(
+                info.effectiveFilePath.c_str(),
+                0,
+                &sfi,
+                sizeof(sfi),
+                SHGFI_ICON | SHGFI_LARGEICON);
+            if (!hr || !sfi.hIcon) {
+                hr = SHGetFileInfoW(
+                    info.effectiveFilePath.c_str(),
+                    0,
+                    &sfi,
+                    sizeof(sfi),
+                    SHGFI_ICON | SHGFI_SMALLICON);
+            }
+        }
+    }
+
+    if (!hr || !sfi.hIcon) {
+        std::wstring fakePath = info.isDirectory
+            ? L"folder"
+            : (info.normalizedExt.empty() ? L"dummy" : (L"dummy." + info.normalizedExt));
+        const DWORD fakeAttrs = info.isDirectory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        hr = SHGetFileInfoW(
+            fakePath.c_str(),
+            fakeAttrs,
+            &sfi,
+            sizeof(sfi),
+            SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON);
+        if (!hr || !sfi.hIcon) {
+            hr = SHGetFileInfoW(
+                fakePath.c_str(),
+                fakeAttrs,
+                &sfi,
+                sizeof(sfi),
+                SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_SMALLICON);
+        }
+    }
+
+    if (!hr || !sfi.hIcon) {
+        SHGetFileInfoW(
+            L"dummy",
+            FILE_ATTRIBUTE_NORMAL,
+            &sfi,
+            sizeof(sfi),
+            SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON);
+    }
+
+    return sfi.hIcon ? encodeHiconToPngDataUri(sfi.hIcon) : std::string{};
+}
+
+void storeIconCacheEntry(const std::wstring& key, const std::string& base64) {
+    std::lock_guard<std::mutex> lock(fileTypeIconCacheMutex());
+    auto& cache = fileTypeIconCache();
+    if (cache.size() >= 4096) {
+        cache.clear();
+    }
+    cache[key] = base64;
+}
+
 } // namespace
 
 void WinUtils::clearFileTypeIconCacheForTesting() {
@@ -350,295 +824,149 @@ size_t WinUtils::getFileTypeIconCacheSizeForTesting() {
 std::string WinUtils::getFileTypeIconBase64(const std::wstring& extension,
                                             bool isDirectory,
                                             const std::wstring& filePath) {
-    std::wstring effectiveFilePath = filePath;
-    int explicitResourceIndex = 0;
-    const bool hasExplicitResourceIndex =
-        !isDirectory && splitResourceIconLocation(filePath, effectiveFilePath, explicitResourceIndex);
-    std::wstring rawExt = extension;
-    if (!isDirectory &&
-        (rawExt.find(L'\\') != std::wstring::npos || rawExt.find(L'/') != std::wstring::npos)) {
-        if (effectiveFilePath.empty()) {
-            effectiveFilePath = rawExt;
-        }
-        rawExt = std::filesystem::path(rawExt).extension().wstring();
-    } else if (!isDirectory && rawExt.size() > 1 && rawExt.front() != L'.') {
-        const size_t lastDot = rawExt.rfind(L'.');
-        if (lastDot != std::wstring::npos && lastDot > 0) {
-            rawExt = rawExt.substr(lastDot);
-        }
-    }
-
-    std::wstring normalizedExt = toLower(rawExt);
-    if (normalizedExt.rfind(L".", 0) == 0) {
-        normalizedExt = normalizedExt.substr(1);
-    }
-    if (normalizedExt.empty() && !isDirectory && !effectiveFilePath.empty()) {
-        std::wstring extFromPath =
-            toLower(std::filesystem::path(effectiveFilePath).extension().wstring());
-        if (extFromPath.rfind(L".", 0) == 0) {
-            extFromPath = extFromPath.substr(1);
-        }
-        normalizedExt = std::move(extFromPath);
-    }
-
-    const bool isShellUri = startsWithAsciiCaseInsensitiveW(effectiveFilePath, L"shell:");
-    const bool hasLocalFilePath =
-        !effectiveFilePath.empty() && effectiveFilePath.rfind(L"\\\\", 0) != 0;
-    const bool useInstanceIcon =
-        !isDirectory && hasLocalFilePath &&
-        (isShellUri || hasExplicitResourceIndex || isDynamicInstanceIconExtension(normalizedExt));
-
-    std::wstring key;
-    if (isDirectory) {
-        key = L"::dir::";
-    } else if (useInstanceIcon) {
-        std::wstring normalizedPath = toLower(effectiveFilePath);
-        std::replace(normalizedPath.begin(), normalizedPath.end(), L'/', L'\\');
-        key = L"path:" + normalizedPath;
-        if (hasExplicitResourceIndex) {
-            key += L"," + std::to_wstring(explicitResourceIndex);
-        }
-    } else {
-        key = L"ext:" + normalizedExt;
-    }
+    const NormalizedIconLookup info = normalizeIconLookup(extension, isDirectory, filePath);
 
     {
         std::lock_guard<std::mutex> lock(fileTypeIconCacheMutex());
         auto& cache = fileTypeIconCache();
-        auto it = cache.find(key);
+        auto it = cache.find(info.key);
         if (it != cache.end()) return it->second;
     }
 
-    ScopedStaComGuard comGuard;
-    SHFILEINFOW sfi{};
-    DWORD_PTR hr = 0;
+    // 1. 纯 Win32 零 Shell 快路径（.exe/.dll/.cpl/.ico/.scr/.msc、可二进制解析的 .lnk、有明确 DefaultIcon 的静态后缀）
+    std::string base64 = tryExtractIconZeroShellFastPath(info);
 
-    // 0. UWP / MSIX / shell:AppsFolder 应用：通过 IShellItemImageFactory 直接提取 Windows 原生应用高清图标
-    if (isShellUri) {
-        std::string shellBase64 = extractShellItemImageBase64(effectiveFilePath);
-        if (!shellBase64.empty()) {
-            std::lock_guard<std::mutex> lock(fileTypeIconCacheMutex());
-            auto& cache = fileTypeIconCache();
-            if (cache.size() >= 2048) {
-                cache.clear();
-            }
-            cache[key] = shellBase64;
-            return shellBase64;
-        }
-    }
-
-    // 1. 仅对自带实例级自定义图标的动态后缀（.exe/.lnk/.ico/.cur/.ani/.scr/.msc/.cpl/.dll/.appref-ms/.url）
-    //    访问真实本地路径提取内嵌图标；其余所有静态后缀与普通目录 100% 走内存虚拟属性零磁盘 I/O 提取。
-    if (useInstanceIcon && !isShellUri) {
-        // 机械硬盘 (HDD) 并发寻道护栏 (#59)：
-        // 避免多个 IPC 线程同时对同一块机械盘发起随机 SHGetFileInfoW/LNK 目标解析打满磁盘队列。
-        constexpr int kMaxConcurrentHddProbes = 2;
-        struct ScopedHddIconIoGate {
-            bool acquired = false;
-            static std::mutex& gateMutex() {
-                static std::mutex m;
-                return m;
-            }
-            static std::condition_variable& gateCv() {
-                static std::condition_variable cv;
-                return cv;
-            }
-            static int& activeCount() {
-                static int count = 0;
-                return count;
-            }
-            explicit ScopedHddIconIoGate(bool onRotationalHdd, int maxConcurrent) {
-                if (!onRotationalHdd) return;
-                std::unique_lock<std::mutex> lock(gateMutex());
-                gateCv().wait(lock, [maxConcurrent]() { return activeCount() < maxConcurrent; });
-                ++activeCount();
-                acquired = true;
-            }
-            ~ScopedHddIconIoGate() {
-                if (!acquired) return;
-                {
-                    std::lock_guard<std::mutex> lock(gateMutex());
-                    if (activeCount() > 0) --activeCount();
-                }
-                gateCv().notify_one();
-            }
-        } hddIoGate(
-            isPathOnRotationalDisk(std::filesystem::path(effectiveFilePath)),
-            kMaxConcurrentHddProbes);
-
-        const DWORD attrs = GetFileAttributesW(effectiveFilePath.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES) {
-            // 1a. Windows Shell 的 SHGetFileInfoW 对所有 .cpl / .msc 文件统一返回通用扩展名占位图标，
-            //     必须直接通过资源提取 (.cpl / 带索引模块) 或解析 .msc 内嵌 <Icon> 标签提取真正的 Windows 原生图标。
-            if (hasExplicitResourceIndex || normalizedExt == L"cpl" || normalizedExt == L"dll") {
-                sfi.hIcon = extractEmbeddedResourceIcon(effectiveFilePath, explicitResourceIndex);
-                if (sfi.hIcon) {
-                    hr = 1;
-                }
-            } else if (normalizedExt == L"msc") {
-                std::wstring iconDll;
-                int iconIdx = 0;
-                if (resolveMscEmbeddedIconLocation(effectiveFilePath, iconDll, iconIdx)) {
-                    sfi.hIcon = extractEmbeddedResourceIcon(iconDll, iconIdx);
-                    if (sfi.hIcon) {
-                        hr = 1;
-                    }
-                }
-            }
-
-            if (!hr || !sfi.hIcon) {
-                hr = SHGetFileInfoW(
-                    effectiveFilePath.c_str(),
-                    0,
-                    &sfi,
-                    sizeof(sfi),
-                    SHGFI_ICON | SHGFI_LARGEICON
-                );
-                if (!hr || !sfi.hIcon) {
-                    hr = SHGetFileInfoW(
-                        effectiveFilePath.c_str(),
-                        0,
-                        &sfi,
-                        sizeof(sfi),
-                        SHGFI_ICON | SHGFI_SMALLICON
-                    );
+    // 2. Shell 兜底严格进程外隔离：主进程绝不调用 SHGetFileInfoW(SHGFI_ICON) 或 IShellItemImageFactory
+    if (base64.empty()) {
+        if (OutOfProcessShellWorker::isRunningInsideShellWorker()) {
+            base64 = extractIconViaShellApisInsideWorkerOnly(info);
+        } else if (OutOfProcessShellWorker::isWorkerBinaryAvailable()) {
+            std::unordered_map<std::wstring, std::string> workerIcons;
+            ShellIconBatchItem item{};
+            item.key = info.key;
+            item.extension = extension;
+            item.isDirectory = isDirectory;
+            item.filePath = filePath;
+            if (OutOfProcessShellWorker::extractIconsBatchOutOfProcess({std::move(item)}, workerIcons, 3500u)) {
+                auto wit = workerIcons.find(info.key);
+                if (wit != workerIcons.end()) {
+                    base64 = std::move(wit->second);
                 }
             }
         }
     }
 
-    // 2. 按静态扩展名或目录属性零物理磁盘 I/O 提取 Windows 系统关联高清图标
-    if (!hr || !sfi.hIcon) {
-        std::wstring fakePath = isDirectory
-            ? L"folder"
-            : (normalizedExt.empty() ? L"dummy" : (L"dummy." + normalizedExt));
-        const DWORD fakeAttrs = isDirectory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-        hr = SHGetFileInfoW(
-            fakePath.c_str(),
-            fakeAttrs,
-            &sfi,
-            sizeof(sfi),
-            SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON
-        );
-        if (!hr || !sfi.hIcon) {
-            hr = SHGetFileInfoW(
-                fakePath.c_str(),
-                fakeAttrs,
-                &sfi,
-                sizeof(sfi),
-                SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_SMALLICON
-            );
+    // 3. 最终纯 Win32 系统内置图标兜底（测试环境/无 Worker 降级态下依然保证有效 PNG 且主进程 0 Shell 污染）
+    if (base64.empty()) {
+        if (HICON fallbackIcon = extractSystemFallbackIconZeroShell(info.normalizedExt, info.isDirectory)) {
+            base64 = encodeHiconToPngDataUri(fallbackIcon);
         }
     }
 
-    if (!hr || !sfi.hIcon) {
-        SHGetFileInfoW(
-            L"dummy",
-            FILE_ATTRIBUTE_NORMAL,
-            &sfi,
-            sizeof(sfi),
-            SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON
-        );
+    storeIconCacheEntry(info.key, base64);
+    return base64;
+}
+
+std::vector<std::string> WinUtils::batchGetFileTypeIconsBase64(
+    const std::vector<FileTypeIconQuery>& queries) {
+    std::vector<std::string> results(queries.size());
+    if (queries.empty()) return results;
+
+    std::vector<NormalizedIconLookup> infos;
+    infos.reserve(queries.size());
+    for (const auto& q : queries) {
+        infos.push_back(normalizeIconLookup(q.extension, q.isDirectory, q.filePath));
     }
 
-    std::string base64;
-    if (sfi.hIcon) {
-        ICONINFO iconInfo{};
-        if (GetIconInfo(sfi.hIcon, &iconInfo)) {
-            BITMAP bm{};
-            if (GetObjectW(iconInfo.hbmColor ? iconInfo.hbmColor : iconInfo.hbmMask, sizeof(bm), &bm)) {
-                int width = bm.bmWidth;
-                int height = iconInfo.hbmColor ? bm.bmHeight : (bm.bmHeight / 2);
-                if (width <= 0 || height <= 0) {
-                    width = GetSystemMetrics(SM_CXSMICON);
-                    height = GetSystemMetrics(SM_CYSMICON);
-                }
-
-                HDC hdcScreen = GetDC(nullptr);
-                HDC hdcMem = CreateCompatibleDC(hdcScreen);
-
-                BITMAPINFO bi{};
-                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                bi.bmiHeader.biWidth = width;
-                bi.bmiHeader.biHeight = -height; // Top-down
-                bi.bmiHeader.biPlanes = 1;
-                bi.bmiHeader.biBitCount = 32;
-                bi.bmiHeader.biCompression = BI_RGB;
-
-                void* pBits = nullptr;
-                HBITMAP hDIB = CreateDIBSection(hdcMem, &bi, DIB_RGB_COLORS, &pBits, nullptr, 0);
-                if (hDIB && pBits) {
-                    HGDIOBJ hOldBmp = SelectObject(hdcMem, hDIB);
-                    memset(pBits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
-
-                    // 使用 Windows 底层权威 DrawIconEx 渲染合成
-                    DrawIconEx(hdcMem, 0, 0, sfi.hIcon, width, height, 0, nullptr, DI_NORMAL);
-
-                    uint32_t* pixels = static_cast<uint32_t*>(pBits);
-                    const int totalPixels = width * height;
-                    bool hasValidAlpha = false;
-
-                    for (int i = 0; i < totalPixels; ++i) {
-                        if ((pixels[i] & 0xFF000000u) != 0) {
-                            hasValidAlpha = true;
-                            break;
-                        }
-                    }
-
-                    // 如果原图标是传统的 1-bit / 24-bit 掩码图标（Alpha 全为 0），
-                    // 通过单次 GetDIBits 批量读取掩码缓冲重建真实 Alpha 通道（消灭 256+ 次逐像素 GetPixel 系统调用）
-                    if (!hasValidAlpha && iconInfo.hbmMask) {
-                        BITMAP maskBm{};
-                        const int maskHeight =
-                            (GetObjectW(iconInfo.hbmMask, sizeof(maskBm), &maskBm) && maskBm.bmHeight >= height)
-                                ? maskBm.bmHeight
-                                : height;
-                        BITMAPINFO maskBi{};
-                        maskBi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                        maskBi.bmiHeader.biWidth = width;
-                        maskBi.bmiHeader.biHeight = -maskHeight; // Top-down，首部 height 行即 AND 掩码平面
-                        maskBi.bmiHeader.biPlanes = 1;
-                        maskBi.bmiHeader.biBitCount = 32;
-                        maskBi.bmiHeader.biCompression = BI_RGB;
-
-                        std::vector<uint32_t> maskPixels(
-                            static_cast<size_t>(width) * static_cast<size_t>(maskHeight), 0u);
-                        if (GetDIBits(hdcScreen, iconInfo.hbmMask, 0, static_cast<UINT>(maskHeight),
-                                      maskPixels.data(), &maskBi, DIB_RGB_COLORS) > 0) {
-                            for (int i = 0; i < totalPixels; ++i) {
-                                if ((maskPixels[static_cast<size_t>(i)] & 0x00FFFFFFu) == 0x00FFFFFFu) {
-                                    pixels[i] = 0x00000000u; // 掩码白色 = 完全透明
-                                } else {
-                                    pixels[i] |= 0xFF000000u; // 掩码黑色 = 完全不透明
-                                }
-                            }
-                        }
-                    }
-
-                    // 通过进程级单例 GDI+ 导出为 32 位透明 PNG（复用统一无锁编码器）
-                    base64 = encodeBgraBufferToPngDataUri(static_cast<const BYTE*>(pBits), width, height);
-
-                    SelectObject(hdcMem, hOldBmp);
-                    DeleteObject(hDIB);
-                }
-                DeleteDC(hdcMem);
-                ReleaseDC(nullptr, hdcScreen);
-            }
-            if (iconInfo.hbmColor) DeleteObject(iconInfo.hbmColor);
-            if (iconInfo.hbmMask) DeleteObject(iconInfo.hbmMask);
-        }
-        DestroyIcon(sfi.hIcon);
-    }
-
+    // 1. 一次加锁批量查缓存
+    std::vector<size_t> cacheMissIndices;
+    cacheMissIndices.reserve(queries.size());
     {
         std::lock_guard<std::mutex> lock(fileTypeIconCacheMutex());
         auto& cache = fileTypeIconCache();
-        if (cache.size() >= 4096) {
+        for (size_t i = 0; i < infos.size(); ++i) {
+            auto it = cache.find(infos[i].key);
+            if (it != cache.end()) {
+                results[i] = it->second;
+            } else {
+                cacheMissIndices.push_back(i);
+            }
+        }
+    }
+    if (cacheMissIndices.empty()) {
+        return results;
+    }
+
+    // 2. 对缓存未命中项先走纯 Win32 零 Shell 快路径（亚毫秒，0 COM / 0 子进程）
+    std::unordered_map<std::wstring, std::string> freshlyResolved;
+    std::vector<size_t> needWorkerIndices;
+    std::unordered_set<std::wstring> workerKeysAdded;
+    std::vector<ShellIconBatchItem> workerBatch;
+
+    for (size_t idx : cacheMissIndices) {
+        const auto& info = infos[idx];
+        auto resolvedIt = freshlyResolved.find(info.key);
+        if (resolvedIt != freshlyResolved.end()) {
+            results[idx] = resolvedIt->second;
+            continue;
+        }
+        std::string fastIcon = tryExtractIconZeroShellFastPath(info);
+        if (!fastIcon.empty()) {
+            results[idx] = fastIcon;
+            freshlyResolved.emplace(info.key, std::move(fastIcon));
+            continue;
+        }
+        needWorkerIndices.push_back(idx);
+        if (workerKeysAdded.insert(info.key).second) {
+            ShellIconBatchItem item{};
+            item.key = info.key;
+            item.extension = queries[idx].extension;
+            item.isDirectory = queries[idx].isDirectory;
+            item.filePath = queries[idx].filePath;
+            workerBatch.push_back(std::move(item));
+        }
+    }
+
+    // 3. 所有剩余需要 Shell 兜底的项一次性打包交给单次短命隔离 Worker 提取（0 主进程 Shell 污染）
+    if (!workerBatch.empty()) {
+        std::unordered_map<std::wstring, std::string> workerIcons;
+        if (OutOfProcessShellWorker::isRunningInsideShellWorker()) {
+            for (size_t idx : needWorkerIndices) {
+                const auto& info = infos[idx];
+                if (workerIcons.find(info.key) != workerIcons.end()) continue;
+                workerIcons.emplace(info.key, extractIconViaShellApisInsideWorkerOnly(info));
+            }
+        } else if (OutOfProcessShellWorker::isWorkerBinaryAvailable()) {
+            (void)OutOfProcessShellWorker::extractIconsBatchOutOfProcess(workerBatch, workerIcons, 3500u);
+        }
+
+        for (size_t idx : needWorkerIndices) {
+            const auto& info = infos[idx];
+            std::string iconUri;
+            if (auto it = workerIcons.find(info.key); it != workerIcons.end() && !it->second.empty()) {
+                iconUri = it->second;
+            } else if (auto fit = freshlyResolved.find(info.key); fit != freshlyResolved.end()) {
+                iconUri = fit->second;
+            } else if (HICON fb = extractSystemFallbackIconZeroShell(info.normalizedExt, info.isDirectory)) {
+                iconUri = encodeHiconToPngDataUri(fb);
+            }
+            results[idx] = iconUri;
+            freshlyResolved[info.key] = std::move(iconUri);
+        }
+    }
+
+    // 4. 一次加锁批量回填缓存
+    if (!freshlyResolved.empty()) {
+        std::lock_guard<std::mutex> lock(fileTypeIconCacheMutex());
+        auto& cache = fileTypeIconCache();
+        if (cache.size() + freshlyResolved.size() >= 4096) {
             cache.clear();
         }
-        cache[key] = base64;
+        for (auto& [k, v] : freshlyResolved) {
+            cache[k] = std::move(v);
+        }
     }
-    return base64;
+    return results;
 }
 
 bool WinUtils::showInExplorer(const std::wstring& filePath) {
@@ -1705,171 +2033,6 @@ bool WinUtils::setShortcutAppUserModelId(const std::wstring& shortcutPath, const
     }
     psl->Release();
     return SUCCEEDED(hr);
-}
-
-bool WinUtils::syncSingleShortcutMetadata(const std::wstring& shortcutPath, const std::wstring& aumid, bool forceRefresh) {
-    if (shortcutPath.empty() || aumid.empty()) return false;
-    std::error_code ec;
-    if (!std::filesystem::exists(shortcutPath, ec) || ec) return false;
-
-    Microsoft::WRL::ComPtr<IShellLinkW> pslRead;
-    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pslRead))) || !pslRead) {
-        return false;
-    }
-    Microsoft::WRL::ComPtr<IPersistFile> ppfRead;
-    if (FAILED(pslRead.As(&ppfRead)) || !ppfRead) {
-        return false;
-    }
-    if (FAILED(ppfRead->Load(shortcutPath.c_str(), STGM_READ))) {
-        return false;
-    }
-
-    wchar_t targetBuf[MAX_PATH]{};
-    pslRead->GetPath(targetBuf, MAX_PATH, nullptr, 0);
-    const std::wstring targetPath(targetBuf);
-
-    wchar_t iconBuf[MAX_PATH]{};
-    int iconIdx = 0;
-    pslRead->GetIconLocation(iconBuf, MAX_PATH, &iconIdx);
-
-    std::wstring existingAumid;
-    Microsoft::WRL::ComPtr<IPropertyStore> ppsRead;
-    if (SUCCEEDED(pslRead.As(&ppsRead)) && ppsRead) {
-        PROPVARIANT pv;
-        PropVariantInit(&pv);
-        if (SUCCEEDED(ppsRead->GetValue(PKEY_AppUserModel_ID, &pv))) {
-            if ((pv.vt == VT_LPWSTR || pv.vt == VT_BSTR) && pv.pwszVal != nullptr) {
-                existingAumid = pv.pwszVal;
-            }
-        }
-        PropVariantClear(&pv);
-    }
-
-    // 图标定位严格锚定该快捷方式自身的有效 TargetPath，严禁开发构建目录 (deploy_dist) 或临时测试目录跨路径篡改已安装快捷方式；
-    // 统一经 GetLongPathNameW 规范化 8.3 短路径（如 C:\Users\RUNNER~1 -> runneradmin），确保快捷方式比对跨环境严格幂等。
-    auto normalizeShortcutPathForCompare = [](const std::wstring& raw) -> std::wstring {
-        if (raw.empty()) return {};
-        const DWORD needed = GetLongPathNameW(raw.c_str(), nullptr, 0);
-        if (needed > 1 && needed < 32768) {
-            std::wstring longPath(static_cast<size_t>(needed), L'\0');
-            const DWORD written = GetLongPathNameW(raw.c_str(), longPath.data(), needed);
-            if (written > 0 && written < needed) {
-                longPath.resize(static_cast<size_t>(written));
-                return longPath;
-            }
-        }
-        return raw;
-    };
-
-    std::wstring desiredIconPath;
-    if (!targetPath.empty() && std::filesystem::exists(targetPath, ec) && !ec) {
-        desiredIconPath = normalizeShortcutPathForCompare(targetPath);
-    }
-    const std::wstring normalizedExistingIcon = normalizeShortcutPathForCompare(iconBuf);
-
-    const bool needAumid = (existingAumid != aumid);
-    const bool needIcon = !desiredIconPath.empty() &&
-        (forceRefresh || iconIdx != 0 || _wcsicmp(normalizedExistingIcon.c_str(), desiredIconPath.c_str()) != 0);
-
-    if (!needAumid && !needIcon) {
-        return false;
-    }
-
-    // 释放只读句柄后再以读写模式打开并原子落盘
-    ppsRead.Reset();
-    ppfRead.Reset();
-    pslRead.Reset();
-
-    Microsoft::WRL::ComPtr<IShellLinkW> pslWrite;
-    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pslWrite))) || !pslWrite) {
-        return false;
-    }
-    Microsoft::WRL::ComPtr<IPersistFile> ppfWrite;
-    if (FAILED(pslWrite.As(&ppfWrite)) || !ppfWrite) {
-        return false;
-    }
-    if (FAILED(ppfWrite->Load(shortcutPath.c_str(), STGM_READWRITE))) {
-        return false;
-    }
-
-    if (needAumid) {
-        Microsoft::WRL::ComPtr<IPropertyStore> ppsWrite;
-        if (SUCCEEDED(pslWrite.As(&ppsWrite)) && ppsWrite) {
-            PROPVARIANT pv;
-            if (SUCCEEDED(InitPropVariantFromString(aumid.c_str(), &pv))) {
-                if (SUCCEEDED(ppsWrite->SetValue(PKEY_AppUserModel_ID, pv))) {
-                    ppsWrite->Commit();
-                }
-                PropVariantClear(&pv);
-            }
-        }
-    }
-
-    if (needIcon) {
-        pslWrite->SetIconLocation(desiredIconPath.c_str(), 0);
-    }
-
-    if (FAILED(ppfWrite->Save(shortcutPath.c_str(), TRUE))) {
-        return false;
-    }
-
-    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, shortcutPath.c_str(), nullptr);
-    return true;
-}
-
-void WinUtils::syncApplicationShortcuts(bool forceRefresh) {
-    // 便携版严格保持零宿主快捷方式副作用，防止临时解压目录污染任务栏/开始菜单图标定位
-    if (!forceRefresh && isPortableMode()) {
-        return;
-    }
-
-    const std::wstring aumid = L"Yy1.Tools3000";
-    bool anyUpdated = false;
-
-    // 1. 获取用户及公共目录下的开始菜单与桌面路径
-    const int csidls[] = {
-        CSIDL_PROGRAMS,
-        CSIDL_COMMON_PROGRAMS,
-        CSIDL_DESKTOPDIRECTORY,
-        CSIDL_COMMON_DESKTOPDIRECTORY
-    };
-
-    for (int csidl : csidls) {
-        wchar_t folderPath[MAX_PATH]{};
-        if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, SHGFP_TYPE_CURRENT, folderPath))) {
-            const std::filesystem::path baseDir(folderPath);
-
-            std::filesystem::path toolsLnk = (csidl == CSIDL_PROGRAMS || csidl == CSIDL_COMMON_PROGRAMS)
-                ? (baseDir / L"Tools3000" / L"Tools3000.lnk")
-                : (baseDir / L"Tools3000.lnk");
-
-            std::error_code ec;
-            if (std::filesystem::exists(toolsLnk, ec) && !ec) {
-                if (syncSingleShortcutMetadata(toolsLnk.wstring(), aumid, forceRefresh)) {
-                    anyUpdated = true;
-                }
-            }
-        }
-    }
-
-    // 2. 同步刷新用户已固定在任务栏上的 Tools3000.lnk 快捷方式图标
-    wchar_t appDataPath[MAX_PATH]{};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, appDataPath))) {
-        const std::filesystem::path pinnedTaskBarLnk =
-            std::filesystem::path(appDataPath) / L"Microsoft" / L"Internet Explorer" /
-            L"Quick Launch" / L"User Pinned" / L"TaskBar" / L"Tools3000.lnk";
-        std::error_code ec;
-        if (std::filesystem::exists(pinnedTaskBarLnk, ec) && !ec) {
-            if (syncSingleShortcutMetadata(pinnedTaskBarLnk.wstring(), aumid, forceRefresh)) {
-                anyUpdated = true;
-            }
-        }
-    }
-
-    // 仅在实际修复了快捷方式或显式强制刷新 (--update-shortcuts) 时通知 Shell 重刷图标缓存，消除冷启动桌面闪烁
-    if (anyUpdated || forceRefresh) {
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-    }
 }
 
 }  // namespace tools3000::core

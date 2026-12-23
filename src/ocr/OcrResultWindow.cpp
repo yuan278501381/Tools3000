@@ -1,4 +1,5 @@
 #include "OcrResultWindow.h"
+#include "OcrResultWindowHelpers.h"
 #include "core/i18n/UiI18n.h"
 
 #include "OcrEngine.h"
@@ -48,126 +49,13 @@ constexpr float BaseRowGap = 4.0f;
 constexpr float BaseCopyIconAreaWidth = 26.0f;
 constexpr float BaseScrollbarReserveWidth = 12.0f;
 
-struct OcrThemePalette {
-    bool isDark = true;
-    D2D1_COLOR_F bg{};
-    D2D1_COLOR_F innerHighlight{};
-    D2D1_COLOR_F border{};
-    D2D1_COLOR_F text{};
-    D2D1_COLOR_F muted{};
-    D2D1_COLOR_F btn{};
-    D2D1_COLOR_F btnHover{};
-    D2D1_COLOR_F accent{};
-    D2D1_COLOR_F accentSubtle{};
-    D2D1_COLOR_F selection{};
-};
-
-OcrThemePalette resolveOcrThemePalette() {
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    const std::string themePref = cfg.get<std::string>("/general/theme", "system");
-    bool isDark = true;
-    if (themePref == "light") {
-        isDark = false;
-    } else if (themePref == "dark") {
-        isDark = true;
-    } else {
-        isDark = tools3000::core::WinUtils::isSystemDarkMode();
-    }
-
-    const std::string accentStr = cfg.get<std::string>("/general/accentColor", "blue");
-    const tools3000::core::AccentColorRGB rgb =
-        (!accentStr.empty() && accentStr.front() == '#')
-            ? tools3000::core::parseHexColor(accentStr)
-            : tools3000::core::getAccentColorRGB(accentStr == "emerald" ? "mint" : accentStr);
-    const float ar = rgb.r;
-    const float ag = rgb.g;
-    const float ab = rgb.b;
-
-    OcrThemePalette pal{};
-    pal.isDark = isDark;
-    pal.accent = D2D1::ColorF(ar, ag, ab, 1.0f);
-    if (isDark) {
-        pal.bg = D2D1::ColorF(15.0f / 255.0f, 18.0f / 255.0f, 25.0f / 255.0f, 0.96f);
-        pal.innerHighlight = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f);
-        pal.border = D2D1::ColorF(ar, ag, ab, 0.52f);
-        pal.text = D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 1.0f);
-        pal.muted = D2D1::ColorF(148.0f / 255.0f, 163.0f / 255.0f, 184.0f / 255.0f, 0.92f);
-        pal.btn = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f);
-        pal.btnHover = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f);
-        pal.accentSubtle = D2D1::ColorF(ar, ag, ab, 0.22f);
-        pal.selection = D2D1::ColorF(ar, ag, ab, 0.38f);
-    } else {
-        pal.bg = D2D1::ColorF(250.0f / 255.0f, 251.0f / 255.0f, 253.0f / 255.0f, 0.97f);
-        pal.innerHighlight = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f);
-        pal.border = D2D1::ColorF(ar * 0.65f + 0.06f, ag * 0.65f + 0.09f, ab * 0.65f + 0.16f, 0.28f);
-        pal.text = D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 1.0f);
-        pal.muted = D2D1::ColorF(100.0f / 255.0f, 116.0f / 255.0f, 139.0f / 255.0f, 0.95f);
-        pal.btn = D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.055f);
-        pal.btnHover = D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.115f);
-        pal.accentSubtle = D2D1::ColorF(ar, ag, ab, 0.14f);
-        pal.selection = D2D1::ColorF(ar, ag, ab, 0.24f);
-    }
-    return pal;
-}
-
-int classifyWordChar(wchar_t ch) noexcept {
-    if (std::iswspace(ch)) return 0;
-    if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF) ||
-        (ch >= 0x3040 && ch <= 0x30FF) || (ch >= 0xAC00 && ch <= 0xD7AF)) {
-        return 2; // CJK 字符流
-    }
-    if (std::iswalnum(ch) || ch == L'_' || ch == L'-' || ch == L'.' || ch == L'/') {
-        return 1; // 西文标识符/数字/路径词块
-    }
-    return 3; // 符号标点
-}
-
-std::wstring readClipboardWideText(HWND owner) {
-    if (!OpenClipboard(owner)) return {};
-    std::wstring out;
-    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-    if (hData) {
-        if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
-            out.assign(ptr);
-            GlobalUnlock(hData);
-        }
-    }
-    CloseClipboard();
-    // 归一化 CRLF -> LF
-    std::wstring clean;
-    clean.reserve(out.size());
-    for (size_t i = 0; i < out.size(); ++i) {
-        if (out[i] == L'\r') {
-            if (i + 1 < out.size() && out[i + 1] == L'\n') continue;
-            clean.push_back(L'\n');
-        } else {
-            clean.push_back(out[i]);
-        }
-    }
-    return clean;
-}
-
-bool contains(const D2D1_RECT_F& rect, POINT point) noexcept {
-    return point.x >= rect.left && point.x <= rect.right &&
-           point.y >= rect.top && point.y <= rect.bottom;
-}
-
-bool containsExpanded(const D2D1_RECT_F& rect, POINT point, float pad) noexcept {
-    return rect.right > rect.left && rect.bottom > rect.top &&
-           point.x >= rect.left - pad && point.x <= rect.right + pad &&
-           point.y >= rect.top - pad && point.y <= rect.bottom + pad;
-}
-
-const wchar_t* footerHintText(bool chinese, bool compact) noexcept {
-    if (chinese) {
-        return compact
-            ? L"双击选词复制 · 可直接编辑 · Esc"
-            : L"拖选/双击复制词 · 点击可微调 · Esc";
-    }
-    return compact
-        ? L"Dbl-click copy · Click edit · Esc"
-        : L"Drag/Dbl-click copy · Click to edit · Esc";
-}
+using detail::OcrThemePalette;
+using detail::resolveOcrThemePalette;
+using detail::classifyWordChar;
+using detail::readClipboardWideText;
+using detail::contains;
+using detail::containsExpanded;
+using detail::footerHintText;
 
 }  // namespace
 
@@ -203,15 +91,24 @@ bool OcrResultWindow::initialize() {
         return false;
     }
 
+    // 首次展示/获焦前立即卸载窗口级 IME，浏览/复制/关闭全程 0 第三方 IME 注入；进入文本编辑态按需瞬间恢复
+    m_imeGuard.reset();
+    m_imeGuard.sync(m_hwnd, false, true);
+
     // 零隐私防截策略 (Zero WDA_EXCLUDEFROMCAPTURE)：全库所有界面均支持被截图正常抓取
     SetWindowDisplayAffinity(m_hwnd, WDA_NONE);
     DragAcceptFiles(m_hwnd, TRUE);
     if (!createResources()) {
+        m_imeGuard.reset();
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
         return false;
     }
     return true;
+}
+
+void OcrResultWindow::syncImeState(bool force) noexcept {
+    m_imeGuard.sync(m_hwnd, isTextInputActive(), force);
 }
 
 void OcrResultWindow::cleanup() {
@@ -222,6 +119,7 @@ void OcrResultWindow::cleanup() {
         ShowWindow(m_hwnd, SW_HIDE);
         SetFocus(nullptr);
     }
+    m_imeGuard.reset();
     discardDeviceResources();
     if (m_hwnd) {
         const HWND window = m_hwnd;
@@ -851,6 +749,7 @@ void OcrResultWindow::moveCaretVertical(int lineDelta, bool extendSelection) {
     m_selCaret = {targetLine, targetOff};
     if (!extendSelection) m_selAnchor = m_selCaret;
     m_hasCaret = true;
+    syncImeState(false);
     scrollTextLineIntoView(targetLine);
     render();
 }
@@ -862,6 +761,7 @@ void OcrResultWindow::moveCaretLineEdge(bool toEnd, bool extendSelection) {
     m_selCaret = {curLine, edgeOff};
     if (!extendSelection) m_selAnchor = m_selCaret;
     m_hasCaret = true;
+    syncImeState(false);
     scrollTextLineIntoView(curLine);
     render();
 }
@@ -901,6 +801,7 @@ std::string OcrResultWindow::selectAndCopyWordAt(TextPosition pos) {
     m_selCaret = {lineIdx, static_cast<UINT32>(wEnd)};
     m_hasCaret = true;
     m_isSelectingText = false;
+    syncImeState(false);
 
     const std::string wordUtf8 = selectedTextUtf8();
     if (!wordUtf8.empty()) {
@@ -927,6 +828,7 @@ void OcrResultWindow::insertTextAtCaret(const std::wstring& text) {
     m_selAnchor = {outcome.newAnchor.line, outcome.newAnchor.offset};
     m_selCaret = {outcome.newCaret.line, outcome.newCaret.offset};
     m_hasCaret = true;
+    syncImeState(false);
     rebuildTextLayout();
     scrollTextLineIntoView(m_selCaret.line);
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
@@ -941,6 +843,7 @@ void OcrResultWindow::deleteBackwardAtCaret() {
     m_selAnchor = {outcome.newAnchor.line, outcome.newAnchor.offset};
     m_selCaret = {outcome.newCaret.line, outcome.newCaret.offset};
     m_hasCaret = true;
+    syncImeState(false);
     rebuildTextLayout();
     scrollTextLineIntoView(m_selCaret.line);
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
@@ -955,6 +858,7 @@ void OcrResultWindow::deleteForwardAtCaret() {
     m_selAnchor = {outcome.newAnchor.line, outcome.newAnchor.offset};
     m_selCaret = {outcome.newCaret.line, outcome.newCaret.offset};
     m_hasCaret = true;
+    syncImeState(false);
     rebuildTextLayout();
     scrollTextLineIntoView(m_selCaret.line);
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
@@ -1024,6 +928,7 @@ void OcrResultWindow::clearSelection() {
     m_selCaret = {};
     m_hasCaret = false;
     m_isSelectingText = false;
+    syncImeState(false);
 }
 
 std::string OcrResultWindow::effectiveCopyTextUtf8() const {
@@ -1262,6 +1167,7 @@ void OcrResultWindow::showResult(const std::string& text, const RECT* anchorRect
     } else {
         rebuildTextLayout();
     }
+    syncImeState(true);
     if (!alreadyVisible) {
         m_showTime = GetTickCount64();
         m_currentAlpha = 0.0f;
@@ -1352,6 +1258,7 @@ void OcrResultWindow::hide() {
     m_transientNotice.clear();
     m_transientNoticeUntil = 0;
     clearSelection();
+    syncImeState(true);
     m_draggingScrollbar = false;
     tools3000::core::WinUtils::trimWorkingSet();
 }
@@ -2784,6 +2691,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                     contains(self->m_findInputRect, point)) {
                     self->m_findFocusField = 0;
                     self->m_hasCaret = false;
+                    self->syncImeState(false);
                     self->render();
                     return 0;
                 }
@@ -2791,6 +2699,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                     contains(self->m_replaceInputRect, point)) {
                     self->m_findFocusField = 1;
                     self->m_hasCaret = false;
+                    self->syncImeState(false);
                     self->render();
                     return 0;
                 }
@@ -2975,6 +2884,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 }
                 self->m_hasCaret = true;
                 self->m_isSelectingText = true;
+                self->syncImeState(false);
                 SetCapture(hwnd);
                 SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
                 self->render();
@@ -3288,6 +3198,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             if (wasSelectingText) {
                 self->m_selCaret = self->hitTestTextPosition(point);
                 self->m_hasCaret = true;
+                self->syncImeState(false);
                 self->render();
                 return 0;
             }
@@ -3319,6 +3230,29 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             self->render();
             return 0;
         }
+        case WM_ACTIVATE: {
+            if (LOWORD(wParam) != WA_INACTIVE) {
+                self->syncImeState(true);
+            }
+            return DefWindowProcW(hwnd, message, wParam, lParam);
+        }
+        case WM_SETFOCUS: {
+            self->syncImeState(true);
+            return 0;
+        }
+        case WM_IME_SETCONTEXT:
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
+        case WM_IME_ENDCOMPOSITION:
+        case WM_IME_CHAR: {
+            const bool allowText = self->isTextInputActive();
+            LRESULT imeResult = 0;
+            if (tools3000::core::WindowImeGuard::filterNonTextImeMessage(
+                    hwnd, message, wParam, lParam, allowText, imeResult)) {
+                return imeResult;
+            }
+            return DefWindowProcW(hwnd, message, wParam, lParam);
+        }
         case WM_CHAR: {
             const wchar_t ch = static_cast<wchar_t>(wParam);
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -3332,6 +3266,10 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             return 0;
         }
         case WM_KEYDOWN: {
+            const bool allowText = self->isTextInputActive();
+            self->syncImeState(false);
+            wParam = tools3000::core::WindowImeGuard::resolveShortcutVirtualKey(
+                hwnd, wParam, lParam, allowText);
             const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (self->handleInlineOrFindKeyDown(wParam, control)) {
@@ -3437,6 +3375,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 self->m_selCaret = nextPos;
                 if (!shift) self->m_selAnchor = nextPos;
                 self->m_hasCaret = true;
+                self->syncImeState(false);
                 self->scrollTextLineIntoView(nextPos.line);
                 self->render();
             } else {
@@ -3537,6 +3476,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             }
             return 0;
         case WM_DESTROY:
+            self->m_imeGuard.reset();
             KillTimer(hwnd, FadeTimerId);
             KillTimer(hwnd, CopyStateTimerId);
             KillTimer(hwnd, LoadingAnimTimerId);

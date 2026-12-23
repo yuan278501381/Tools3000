@@ -22,10 +22,32 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 namespace tools3000::core {
+
+struct ShellIconBatchItem {
+    std::wstring key;
+    std::wstring extension;
+    bool isDirectory = false;
+    std::wstring filePath;
+};
+
+struct ShellPropertyBatchItem {
+    std::wstring filePath;
+    bool isDirectory = false;
+    bool allowDefaultFallback = true;
+    std::vector<std::string> properties;
+};
+
+struct ShellPropertyValue {
+    std::string display;
+    std::optional<double> sortNumber;
+};
 
 struct ShellExecuteJobSpec {
     std::wstring file;
@@ -45,7 +67,7 @@ struct ShellExecuteJobResult {
 };
 
 struct ShellWorkerJobPayload {
-    std::wstring action;          // L"execute" | L"properties" | L"thumbnail" | L"context-menu"
+    std::wstring action;          // L"execute" | L"properties" | L"thumbnail" | L"context-menu" | L"batch-icons" | L"batch-properties"
     std::wstring file;
     std::wstring args;
     std::wstring workingDir;
@@ -59,6 +81,8 @@ struct ShellWorkerJobPayload {
     uint32_t requestedSizePx = 1600;
     uint32_t timeoutMs = 4500;
     uint64_t ownerHintHwnd = 0;
+    std::vector<ShellIconBatchItem> iconItems;
+    std::vector<ShellPropertyBatchItem> propertyItems;
 };
 
 /// 将 Shell Worker 任务载荷安全序列化为 UTF-8 JSON（强制 error_handler_t::replace 防非法字节崩溃）
@@ -87,6 +111,9 @@ public:
 
     /// 检测同目录 Tools3000.exe 是否可用作隔离 Worker（自动拦截测试模式与子进程递归自派生）
     static bool isWorkerBinaryAvailable() noexcept;
+
+    /// 判断当前是否运行在短命隔离 Shell Worker 子进程内部（仅子进程内允许直接调用 Shell COM/Icon/PropertyStore API）
+    static bool isRunningInsideShellWorker() noexcept;
 
     /// 测试辅助：显式覆写测试环境下是否放行 Worker 探测（仅用于单测校验门控策略）
     static void setAllowWorkerInTestModeForTesting(bool allow) noexcept;
@@ -118,7 +145,19 @@ public:
                                                   uint32_t& outHeight,
                                                   std::string& outPngDataUri);
 
-    /// --worker=shell-action --job=<path> 子进程入口（支持 execute / properties / thumbnail）
+    /// 在短命隔离 --worker=shell-action 子进程中一次性批量提取文件/shell:AppsFolder 图标 PNG Data URI
+    static bool extractIconsBatchOutOfProcess(
+        const std::vector<ShellIconBatchItem>& items,
+        std::unordered_map<std::wstring, std::string>& outIcons,
+        uint32_t timeoutMs = 4500);
+
+    /// 在短命隔离 --worker=shell-action 子进程中一次性批量提取 IPropertyStore 系统属性（主进程 0 Shell 扩展污染）
+    static bool extractPropertiesBatchOutOfProcess(
+        const std::vector<ShellPropertyBatchItem>& items,
+        std::unordered_map<std::wstring, std::unordered_map<std::string, ShellPropertyValue>>& outValues,
+        uint32_t timeoutMs = 4500);
+
+    /// --worker=shell-action --job=<path> 子进程入口（支持 execute / properties / thumbnail / batch-icons / batch-properties）
     static int runShellActionWorkerFromJobFile(const std::filesystem::path& jobFilePath);
 
     /// --worker=shell-menu --job=<path> 子进程入口（执行原生右键菜单后即退）

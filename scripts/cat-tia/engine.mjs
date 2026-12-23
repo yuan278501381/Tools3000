@@ -16,6 +16,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   CACHE_DIR_NAME,
+  RESOURCE_POOL,
   TEST_TIER,
   TIA_GRAPH_SNAPSHOT_NAME,
 } from './constants.mjs';
@@ -547,6 +548,69 @@ function splitArgTokens(template) {
   return tokens;
 }
 
+function capturePreExistingTools3000Pids() {
+  if (process.platform !== 'win32') return [];
+  try {
+    const out = execFileSync(
+      'pwsh.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "(@(Get-Process -Name 'Tools3000*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)) -join ','",
+      ],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+        timeout: 5000,
+      }
+    ).trim();
+    if (!out) return [];
+    return out
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+  } catch {
+    return [];
+  }
+}
+
+function readJsonSafe(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function stopSidecarGracefully(sidecarChild, stopFlagPath, waitMs = 3500) {
+  if (!sidecarChild) return;
+  try {
+    fs.writeFileSync(stopFlagPath, 'stop', 'utf8');
+  } catch {}
+
+  if (sidecarChild.exitCode !== null) return;
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      try {
+        killProcessTree(sidecarChild.pid);
+      } catch {}
+      finish();
+    }, waitMs);
+    sidecarChild.once('close', finish);
+    sidecarChild.once('exit', finish);
+  });
+}
+
 async function executeE2eUnit(unit, { projectRoot, exePath }) {
   const resolvedExe = exePath
     ? path.resolve(projectRoot, exePath)
@@ -567,23 +631,156 @@ async function executeE2eUnit(unit, { projectRoot, exePath }) {
     tok.replace(/\{EXE\}/g, resolvedExe).replace(/\{BIN_DIR\}/g, binDir)
   );
 
-  const res = await spawnCapture(
-    'pwsh.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', unit.scriptAbs, ...rawArgs],
-    {
-      cwd: projectRoot,
-      env: {
-        TOOLS3000_CAT_TIA_MANAGED: '1',
-      },
-    }
-  );
+  const hygieneHelper = path.join(projectRoot, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1');
+  const enableHygiene =
+    process.platform === 'win32' &&
+    fs.existsSync(hygieneHelper) &&
+    process.env.TOOLS3000_DISABLE_E2E_HYGIENE !== '1';
 
+  const preExistingPids = enableHygiene ? capturePreExistingTools3000Pids() : [];
+  const hygieneSessionDir = enableHygiene
+    ? fs.mkdtempSync(path.join(os.tmpdir(), `t3k_hygiene_${unit.e2eId.replace(/[^a-zA-Z0-9_-]/g, '_')}_`))
+    : '';
+  const stopFlagPath = hygieneSessionDir ? path.join(hygieneSessionDir, 'stop.flag') : '';
+  const sidecarReportPath = hygieneSessionDir ? path.join(hygieneSessionDir, 'sidecar.json') : '';
+  const postReportPath = hygieneSessionDir ? path.join(hygieneSessionDir, 'post-exit.json') : '';
+  const customReportPath = hygieneSessionDir ? path.join(hygieneSessionDir, 'e2e-inline.json') : '';
+
+  let sidecarChild = null;
+  if (enableHygiene && unit.resourcePool === RESOURCE_POOL.DESKTOP_EXCLUSIVE) {
+    const sidecarArgs = [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      hygieneHelper,
+      '-Mode',
+      'WatchE2eSidecar',
+      '-Profile',
+      'E2eActive',
+      '-BinDirectory',
+      binDir,
+      '-StopSignalFile',
+      stopFlagPath,
+      '-ReportPath',
+      sidecarReportPath,
+      '-EmitJson',
+    ];
+    if (preExistingPids.length > 0) {
+      sidecarArgs.push('-ExcludePids', preExistingPids.join(','));
+    }
+    try {
+      sidecarChild = spawn('pwsh.exe', sidecarArgs, {
+        cwd: projectRoot,
+        stdio: ['ignore', 'ignore', 'ignore'],
+        windowsHide: true,
+      });
+    } catch {
+      sidecarChild = null;
+    }
+  }
+
+  let res;
+  let extraStdout = '';
+  let extraStderr = '';
+  let hygieneFailed = false;
+
+  try {
+    const childEnv = {
+      TOOLS3000_CAT_TIA_MANAGED: '1',
+    };
+    if (enableHygiene) {
+      childEnv.TOOLS3000_HYGIENE_AUDIT_HELPER = hygieneHelper;
+      childEnv.TOOLS3000_HYGIENE_REPORT_FILE = customReportPath;
+    }
+
+    res = await spawnCapture(
+      'pwsh.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', unit.scriptAbs, ...rawArgs],
+      {
+        cwd: projectRoot,
+        env: childEnv,
+      }
+    );
+
+    if (enableHygiene) {
+      await stopSidecarGracefully(sidecarChild, stopFlagPath, 3500);
+      sidecarChild = null;
+
+      // 汇总伴生 Sidecar 运行期活体内核资源卫生报告
+      const sidecarJson = readJsonSafe(sidecarReportPath);
+      if (sidecarJson) {
+        for (const w of sidecarJson.warnings || []) {
+          extraStdout += `\n${w}`;
+        }
+        if (sidecarJson.passed === false) {
+          hygieneFailed = true;
+          extraStderr += `\n[ERROR] [CAT-TIA/Hygiene] E2E (${unit.id}) 运行期内核资源卫生审计拦截 ${(sidecarJson.violations || []).length} 项违规:`;
+          for (const v of sidecarJson.violations || []) {
+            extraStderr += `\n  - ${v}`;
+          }
+        }
+      }
+
+      // 宽限 500ms 后强制执行退出后孤儿进程清扫断言（遵守 DEMAND_START 服务契约）
+      await new Promise((r) => setTimeout(r, 500));
+      const postArgs = [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        hygieneHelper,
+        '-Mode',
+        'PostExitOrphanCheck',
+        '-Profile',
+        'E2eActive',
+        '-BinDirectory',
+        binDir,
+        '-ReportPath',
+        postReportPath,
+        '-KillOrphans',
+        '-EmitJson',
+      ];
+      if (preExistingPids.length > 0) {
+        postArgs.push('-ExcludePids', preExistingPids.join(','));
+      }
+      const postRes = await spawnCapture('pwsh.exe', postArgs, {
+        cwd: projectRoot,
+        timeoutMs: 25_000,
+      });
+      const postJson = readJsonSafe(postReportPath);
+      if (postJson) {
+        for (const w of postJson.warnings || []) {
+          extraStdout += `\n${w}`;
+        }
+        if (postJson.passed === false) {
+          hygieneFailed = true;
+          extraStderr += `\n[ERROR] [CAT-TIA/Hygiene] E2E (${unit.id}) 退出后孤儿进程门禁拦截 ${(postJson.violations || []).length} 项违规:`;
+          for (const v of postJson.violations || []) {
+            extraStderr += `\n  - ${v}`;
+          }
+        }
+      } else if (postRes.code !== 0) {
+        // 仅记录告警，避免非预期外部权限限制误炸非孤儿测试
+        extraStdout += `\n[WARN] [CAT-TIA/Hygiene] PostExitOrphanCheck 未产出 JSON (code=${postRes.code})`;
+      }
+    }
+  } finally {
+    if (sidecarChild && sidecarChild.exitCode === null) {
+      try { killProcessTree(sidecarChild.pid); } catch {}
+    }
+    if (hygieneSessionDir) {
+      try { fs.rmSync(hygieneSessionDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  const finalPassed = res.code === 0 && !hygieneFailed;
   return {
-    passed: res.code === 0,
+    passed: finalPassed,
     durationMs: res.durationMs,
-    passedCount: res.code === 0 ? 1 : 0,
-    stdout: res.stdout,
-    stderr: res.stderr,
+    passedCount: finalPassed ? 1 : 0,
+    stdout: `${res.stdout}${extraStdout}`,
+    stderr: `${res.stderr}${extraStderr}`,
   };
 }
 

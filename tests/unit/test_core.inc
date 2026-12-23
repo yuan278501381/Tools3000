@@ -9,6 +9,7 @@
 #include "core/update/PrefInsightPolicy.h"
 #include "core/update/UpdateTrustPolicy.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/LnkBinaryParser.h"
 #include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/ReapableThreadSlot.h"
 #include "ui/NativeUiHostClient.h"
@@ -21041,6 +21042,193 @@ TEST(ReapableThreadSlotTest, AutoReapsExitedThreadHandleViaCoreDispatcherZeroZom
         }
     }
     dispatcher.drain();
+}
+
+TEST(LnkBinaryParserIconHintTest, ParsesIconLocationIndexArgumentsEnvBlockAndZeroShellIcons) {
+    using namespace tools3000::core;
+    using namespace tools3000::core::lnk_detail;
+
+    auto appendU16 = [](std::vector<uint8_t>& buf, uint16_t v) {
+        const size_t pos = buf.size();
+        buf.resize(pos + sizeof(uint16_t));
+        std::memcpy(buf.data() + pos, &v, sizeof(uint16_t));
+    };
+    auto appendU32 = [](std::vector<uint8_t>& buf, uint32_t v) {
+        const size_t pos = buf.size();
+        buf.resize(pos + sizeof(uint32_t));
+        std::memcpy(buf.data() + pos, &v, sizeof(uint32_t));
+    };
+    auto appendUnicodeStringData = [&](std::vector<uint8_t>& buf, std::wstring_view str) {
+        appendU16(buf, static_cast<uint16_t>(str.size()));
+        const size_t bytes = str.size() * sizeof(uint16_t);
+        const size_t pos = buf.size();
+        buf.resize(pos + bytes);
+        if (bytes > 0) {
+            std::memcpy(buf.data() + pos, str.data(), bytes);
+        }
+    };
+
+    // 1. 构造含 RelativePath + Arguments + IconLocation + 负 IconIndex 的标准 MS-SHLLINK 字节流
+    std::vector<uint8_t> lnk(kLnkHeaderSize, 0u);
+    std::memcpy(lnk.data(), &kLnkHeaderSize, sizeof(uint32_t));
+    std::memcpy(lnk.data() + 4u, kLnkClsidBytes, sizeof(kLnkClsidBytes));
+    const uint32_t flags = kLinkFlagHasRelativePath | kLinkFlagHasArguments |
+                           kLinkFlagHasIconLocation | kLinkFlagIsUnicode;
+    std::memcpy(lnk.data() + 20u, &flags, sizeof(uint32_t));
+    const int32_t expectedIdx = -102;
+    std::memcpy(lnk.data() + kLnkHeaderIconIndexOffset, &expectedIdx, sizeof(int32_t));
+
+    appendUnicodeStringData(lnk, L"bin\\sample_app.exe");
+    appendUnicodeStringData(lnk, L"--profile-directory=\"Default\"");
+    appendUnicodeStringData(lnk, L"C:\\Windows\\System32\\imageres.dll");
+
+    LnkIconHint hint{};
+    ASSERT_TRUE(parseLocalLnkIconHintFromBytes(lnk, L"C:\\Apps\\Demo", hint, /*checkFilesystem=*/false));
+    EXPECT_EQ(hint.iconIndex, -102);
+    EXPECT_EQ(WinUtils::toLower(hint.iconLocation), L"c:\\windows\\system32\\imageres.dll");
+    EXPECT_EQ(WinUtils::toLower(hint.targetPath), L"c:\\apps\\demo\\bin\\sample_app.exe");
+
+    // 2. 追加 IconEnvironmentDataBlock (0xA0000007) 时应优先覆盖 StringData 中的截短图标路径
+    const size_t envBlockStart = lnk.size();
+    lnk.resize(envBlockStart + kExtraEnvVarBlockMinSize, 0u);
+    std::memcpy(lnk.data() + envBlockStart, &kExtraEnvVarBlockMinSize, sizeof(uint32_t));
+    std::memcpy(lnk.data() + envBlockStart + 4u, &kExtraBlockSignatureIconEnv, sizeof(uint32_t));
+    const std::wstring envIconPath = L"C:\\Windows\\System32\\shell32.dll";
+    std::memcpy(lnk.data() + envBlockStart + kExtraEnvVarUnicodeOffset,
+                envIconPath.data(),
+                envIconPath.size() * sizeof(uint16_t));
+    appendU32(lnk, 0u); // TerminalBlock
+
+    LnkIconHint envHint{};
+    ASSERT_TRUE(parseLocalLnkIconHintFromBytes(lnk, L"C:\\Apps\\Demo", envHint, /*checkFilesystem=*/false));
+    EXPECT_EQ(WinUtils::toLower(envHint.iconLocation), L"c:\\windows\\system32\\shell32.dll");
+    EXPECT_EQ(envHint.iconIndex, -102);
+
+    // 3. 截断/损坏魔数与 UNC 网络路径必须安全拒绝
+    std::vector<uint8_t> badMagic = lnk;
+    badMagic[0] = 0x00;
+    EXPECT_FALSE(parseLocalLnkIconHintFromBytes(badMagic, L"C:\\Apps", hint, /*checkFilesystem=*/false));
+
+    std::vector<uint8_t> uncLnk(kLnkHeaderSize, 0u);
+    std::memcpy(uncLnk.data(), &kLnkHeaderSize, sizeof(uint32_t));
+    std::memcpy(uncLnk.data() + 4u, kLnkClsidBytes, sizeof(kLnkClsidBytes));
+    const uint32_t uncFlags = kLinkFlagHasIconLocation | kLinkFlagIsUnicode;
+    std::memcpy(uncLnk.data() + 20u, &uncFlags, sizeof(uint32_t));
+    appendUnicodeStringData(uncLnk, L"\\\\fileserver\\share\\evil.ico");
+    EXPECT_FALSE(parseLocalLnkIconHintFromBytes(uncLnk, L"C:\\Apps", hint, /*checkFilesystem=*/false));
+
+    // 4. 零 Shell 图标批量提取与静态/实例图标区分验证（不加载第三方 Shell/CLR）
+    WinUtils::clearFileTypeIconCacheForTesting();
+    wchar_t winDir[MAX_PATH]{};
+    ASSERT_GT(GetWindowsDirectoryW(winDir, MAX_PATH), 0u);
+    const std::wstring explorerExe = (std::filesystem::path(winDir) / L"explorer.exe").wstring();
+    const std::vector<WinUtils::FileTypeIconQuery> queries = {
+        {L".exe", false, L""},
+        {L".exe", false, explorerExe},
+        {L"", true, L""},
+    };
+    const auto batchIcons = WinUtils::batchGetFileTypeIconsBase64(queries);
+    ASSERT_EQ(batchIcons.size(), 3u);
+    EXPECT_EQ(batchIcons[0].rfind("data:image/png;base64,", 0), 0u);
+    EXPECT_EQ(batchIcons[1].rfind("data:image/png;base64,", 0), 0u);
+    EXPECT_EQ(batchIcons[2].rfind("data:image/png;base64,", 0), 0u);
+    EXPECT_NE(batchIcons[0], batchIcons[1]);
+}
+
+TEST(OutOfProcessShellWorkerTest, BatchIconsAndBatchPropertiesCodecRoutingAndValidation) {
+    using namespace tools3000::core;
+
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"batch-icons"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"BATCH-ICONS"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"batch-properties"), L"shell-action");
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"batch-icons", L""));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"batch-properties", L""));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"batch-icons", L""));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"batch-properties", L""));
+
+    const std::filesystem::path outJson =
+        WinUtils::getAppDataDirectory() / L"temp" / L"unit_test_batch_out.json";
+
+    ShellWorkerJobPayload iconJob{};
+    iconJob.action = L"batch-icons";
+    iconJob.outputPath = outJson.wstring();
+    iconJob.iconItems.push_back({L"ext:txt", L".txt", false, L""});
+    iconJob.iconItems.push_back({L"path:shell:appsfolder\\demo", L".exe", false, L"shell:AppsFolder\\Demo"});
+    ASSERT_TRUE(validateShellWorkerJobPayload(iconJob));
+
+    ShellWorkerJobPayload decodedIconJob{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(serializeShellWorkerJobJson(iconJob), decodedIconJob));
+    EXPECT_EQ(decodedIconJob.action, L"batch-icons");
+    ASSERT_EQ(decodedIconJob.iconItems.size(), 2u);
+    EXPECT_EQ(decodedIconJob.iconItems[1].filePath, L"shell:AppsFolder\\Demo");
+
+    // 空 items 或空 outputPath 必须拒绝
+    ShellWorkerJobPayload invalidIconJob = iconJob;
+    invalidIconJob.iconItems.clear();
+    EXPECT_FALSE(validateShellWorkerJobPayload(invalidIconJob));
+    invalidIconJob = iconJob;
+    invalidIconJob.outputPath.clear();
+    EXPECT_FALSE(validateShellWorkerJobPayload(invalidIconJob));
+
+    ShellWorkerJobPayload propJob{};
+    propJob.action = L"batch-properties";
+    propJob.outputPath = outJson.wstring();
+    propJob.propertyItems.push_back({L"C:\\Windows\\notepad.exe", false, true, {"duration", "title"}});
+    ASSERT_TRUE(validateShellWorkerJobPayload(propJob));
+
+    ShellWorkerJobPayload decodedPropJob{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(serializeShellWorkerJobJson(propJob), decodedPropJob));
+    EXPECT_EQ(decodedPropJob.action, L"batch-properties");
+    ASSERT_EQ(decodedPropJob.propertyItems.size(), 1u);
+    ASSERT_EQ(decodedPropJob.propertyItems[0].properties.size(), 2u);
+    EXPECT_EQ(decodedPropJob.propertyItems[0].properties[0], "duration");
+
+    ShellWorkerJobPayload badPropJob = propJob;
+    badPropJob.propertyItems[0].properties.clear();
+    EXPECT_FALSE(validateShellWorkerJobPayload(badPropJob));
+}
+
+TEST(OutOfProcessFileDialogTest, MultiSelectAndConvenienceContractInProcess) {
+    using namespace tools3000::core;
+
+    const std::filesystem::path p1 = WinUtils::getAppDataDirectory() / L"dlg_multi_1.onnx";
+    const std::filesystem::path p2 = WinUtils::getAppDataDirectory() / L"dlg_multi_2.onnx";
+    const std::filesystem::path p3 = WinUtils::getAppDataDirectory() / L"dlg_multi_3.zip";
+
+    FileDialogRequest multiReq{};
+    multiReq.mode = FileDialogMode::OpenFile;
+    multiReq.allowMultiSelect = true;
+    multiReq.maxMultiSelectCount = 2;
+    multiReq.autoSelectPathsForTest = {p1, p2, p3};
+
+    // 1. 进程内契约验证多选上限截断与 selectedPath 首项同步
+    const FileDialogResult inProcRes = OutOfProcessFileDialog::executeInProcess(multiReq);
+    EXPECT_TRUE(inProcRes.accepted);
+    EXPECT_FALSE(inProcRes.cancelled);
+    ASSERT_EQ(inProcRes.selectedPaths.size(), 2u);
+    EXPECT_EQ(WinUtils::pathToUtf8(inProcRes.selectedPaths[0]), WinUtils::pathToUtf8(p1));
+    EXPECT_EQ(WinUtils::pathToUtf8(inProcRes.selectedPaths[1]), WinUtils::pathToUtf8(p2));
+    EXPECT_EQ(WinUtils::pathToUtf8(inProcRes.selectedPath), WinUtils::pathToUtf8(p1));
+
+    // 2. 跨进程便捷多选入口 pickOpenFiles 往返校验
+    bool cancelled = true;
+    const auto picked = OutOfProcessFileDialog::pickOpenFiles(multiReq, &cancelled);
+    EXPECT_FALSE(cancelled);
+    ASSERT_EQ(picked.size(), 2u);
+    EXPECT_EQ(WinUtils::pathToUtf8(picked[0]), WinUtils::pathToUtf8(p1));
+    EXPECT_EQ(WinUtils::pathToUtf8(picked[1]), WinUtils::pathToUtf8(p2));
+
+    // 3. 单选便捷入口 pickOpenFile 与 pickSaveFile 契约验证
+    FileDialogRequest singleReq{};
+    singleReq.autoSelectPathForTest = p3;
+    const auto openRes = OutOfProcessFileDialog::pickOpenFile(singleReq);
+    EXPECT_TRUE(openRes.accepted);
+    ASSERT_EQ(openRes.selectedPaths.size(), 1u);
+    EXPECT_EQ(WinUtils::pathToUtf8(openRes.selectedPath), WinUtils::pathToUtf8(p3));
+
+    const auto saveRes = OutOfProcessFileDialog::pickSaveFile(singleReq);
+    EXPECT_TRUE(saveRes.accepted);
+    EXPECT_EQ(WinUtils::pathToUtf8(saveRes.selectedPath), WinUtils::pathToUtf8(p3));
 }
 
 

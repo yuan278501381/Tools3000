@@ -406,7 +406,6 @@ D2D1_SIZE_F CaptureRenderer::measureText(const std::wstring& text, IDWriteTextFo
 
 bool CaptureRenderer::initialize(HWND hwnd, CaptureState& state, bool useLayeredPerPixelAlpha) {
     releaseWindowResources();
-    m_displayPalette.invalidate();
     m_hwnd = hwnd;
     m_useLayeredDcTarget = useLayeredPerPixelAlpha;
     if (createRenderResources(state)) return true;

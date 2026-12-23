@@ -538,6 +538,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindow.cpp
     src/capture/PinFoldPreview.cpp
     src/capture/PinWindowInput.cpp
+    src/capture/PinWindowContextMenuActions.cpp
     src/capture/PinWindowOcr.cpp
     src/capture/PinWindowRender.cpp
     src/capture/PinWindowLayeredAlpha.cpp

@@ -198,10 +198,21 @@ public:
     /// 宽字符串转小写
     static std::wstring toLower(std::wstring str);
 
-    /// 获取文件扩展名或具体文件路径对应的 Windows 原生高清图标（自动重建 32 位 ARGB Alpha 通道彻底消灭黑边，并进行单例字典缓存）
+    /// 批量图标提取请求描述符
+    struct FileTypeIconQuery {
+        std::wstring extension;
+        bool isDirectory = false;
+        std::wstring filePath;
+    };
+
+    /// 获取文件扩展名或具体文件路径对应的 Windows 原生高清图标（纯 Win32 零 Shell 快路径 + 进程外隔离兜底，主进程 0 Shell 扩展污染）
     static std::string getFileTypeIconBase64(const std::wstring& extension,
                                              bool isDirectory,
                                              const std::wstring& filePath = L"");
+
+    /// 批量提取多个文件/扩展名/shell:AppsFolder 图标（缓存未命中且需 Shell 兜底的项一次性打包单次短命 Worker 完成）
+    static std::vector<std::string> batchGetFileTypeIconsBase64(
+        const std::vector<FileTypeIconQuery>& queries);
 
     /// 清空文件类型图标内存缓存（仅供单元测试隔离验证）
     static void clearFileTypeIconCacheForTesting();

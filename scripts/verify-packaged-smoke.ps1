@@ -151,6 +151,8 @@ $cfgJson = @{
 [System.IO.File]::WriteAllText((Join-Path $cfgDir "config.json"), $cfgJson, [System.Text.UTF8Encoding]::new($false))
 
 $preExistingServices = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+$preExistingToolsPids = @(Get-Process -Name "Tools3000*" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+$HygieneAuditScript = Join-Path $PSScriptRoot "gates\Invoke-KernelResourceHygieneAudit.ps1"
 
 $proc = $null
 try {
@@ -265,6 +267,15 @@ try {
         }
     }
 
+    # 校验 4.5：关闭前同步内核资源卫生审计 (SmokeCold：0 自有僵尸线程/进程、0 CLR/WV2/网盘 Shell 污染、0 违规冷加载 DLL)
+    if (Test-Path -LiteralPath $HygieneAuditScript -PathType Leaf) {
+        Write-Host "[SMOKE] 执行关闭前内核资源卫生审计 (Profile=SmokeCold, PID=$($proc.Id))..." -ForegroundColor Cyan
+        & $HygieneAuditScript -Mode LiveTree -RootPid $proc.Id -Profile SmokeCold -BinDirectory $BinDirectory
+        if ($LASTEXITCODE -ne 0) {
+            throw "[SMOKE] 关闭前内核资源卫生审计未通过 (exit=$LASTEXITCODE)！"
+        }
+    }
+
     # 校验 5：优雅退出与无关闭死锁回收
     $closeSw = [System.Diagnostics.Stopwatch]::StartNew()
     $closeSent = $false
@@ -279,8 +290,17 @@ try {
         $proc.WaitForExit(3000) | Out-Null
     }
 
+    # 校验 6：关闭后孤儿残留子进程清扫断言（严格遵守 Tools3000_Service.exe DEMAND_START 契约）
+    if (Test-Path -LiteralPath $HygieneAuditScript -PathType Leaf) {
+        Start-Sleep -Milliseconds 300
+        & $HygieneAuditScript -Mode PostExitOrphanCheck -RootPid $proc.Id -Profile SmokeCold -BinDirectory $BinDirectory -ExcludePids $preExistingToolsPids -KillOrphans
+        if ($LASTEXITCODE -ne 0) {
+            throw "[SMOKE] 退出后检测到残留孤儿进程或资源卫生违规 (exit=$LASTEXITCODE)！"
+        }
+    }
+
     $sw.Stop()
-    Write-Host ("[SMOKE] [OK] 最终打包成品实机冒烟 + 心跳看门狗 100% 通过 (windows={0}, pings={1}, maxStall={2}ms, timeouts=0, closeMs={3}ms, DEMAND_START=OK, 总耗时 {4:N2}s)" -f $maxSeenWindows, $totalPings, $maxPingLatencyMs, $closeSw.ElapsedMilliseconds, $sw.Elapsed.TotalSeconds) -ForegroundColor Green
+    Write-Host ("[SMOKE] [OK] 最终打包成品实机冒烟 + 心跳看门狗 + 内核资源卫生审计 100% 通过 (windows={0}, pings={1}, maxStall={2}ms, timeouts=0, closeMs={3}ms, DEMAND_START=OK, 总耗时 {4:N2}s)" -f $maxSeenWindows, $totalPings, $maxPingLatencyMs, $closeSw.ElapsedMilliseconds, $sw.Elapsed.TotalSeconds) -ForegroundColor Green
 } finally {
     if ($proc -and -not $proc.HasExited) {
         try { $proc.Kill($true) } catch {}

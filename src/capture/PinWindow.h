@@ -559,9 +559,15 @@ public:
 
     /// 当前贴图交互偏好单一事实源读取
     static PinHoverToolbarOptions configuredHoverToolbarOptions() noexcept;
+    static PinToolbarTriggerMode configuredToolbarTriggerMode() noexcept;
     static bool isDragFirstInteractionMode() noexcept;
     static bool isPinBorderEnabled() noexcept;
     static PinBorderStyle pinBorderStyle() noexcept;
+
+    /// Click 触发模式下贴图外置工具栏粘滞展开态查询与显式收起（供主流程与测试验证）
+    bool isClickToolbarPinned() const noexcept { return m_clickToolbarPinned; }
+    void dismissClickToolbar(bool triggerRender = true);
+    static bool shouldCollapseClickToolbarAfterButton(int btnId) noexcept;
 
     /// 当前贴图数量
     static size_t count() { return s_instances.size(); }
@@ -696,6 +702,10 @@ private:
     POINT m_pressStartClientPt{};
     bool m_dragThresholdExceeded = false;
     bool m_pendingCtrlDragOut = false;
+    bool m_hadSelectionOnLeftPress = false;
+    bool m_leftPressMovedBeyondThreshold = false;
+    bool m_leftPressStartedOnCanvas = false;
+    bool m_clickToolbarPinned = false;
     POINT m_lastRightClickClientPt{0, 0};
 
     // 贴图内直接取色微晶色块 Toast 状态 (1.6s 平滑淡出)

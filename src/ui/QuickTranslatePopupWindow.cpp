@@ -21,6 +21,7 @@
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
 
+#include <imm.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
 
@@ -32,6 +33,7 @@
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "shcore.lib")
 
 namespace tools3000::ui {
@@ -877,6 +879,7 @@ void QuickTranslatePopupWindow::ensureWindowCreated() {
         LOG_ERROR("Failed to create QuickTranslatePopupWindow: error={}", GetLastError());
         return;
     }
+    ImmAssociateContextEx(hwnd, nullptr, 0);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     // 严禁调用带 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE 的 applyTaskbarSafeOverlayStyle：
     // 本浮窗是可交互 ID2D1HwndRenderTarget 弹窗，叠加 WS_EX_LAYERED 会导致客户区全透明成空框且鼠标点击穿透。

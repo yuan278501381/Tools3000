@@ -24,9 +24,12 @@
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrModelGuidePolicy.h"
 
+#include <imm.h>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <windowsx.h>
+
+#pragma comment(lib, "imm32.lib")
 
 #include <algorithm>
 #include <chrono>
@@ -460,6 +463,7 @@ bool TransientResultOverlay::initWindow() {
         LOG_ERROR("TransientResultOverlay window creation failed, error={}", GetLastError());
         return false;
     }
+    ImmAssociateContextEx(m_hwnd, nullptr, 0);
     SetWindowDisplayAffinity(m_hwnd, WDA_NONE);
     if (!createResources()) {
         DestroyWindow(m_hwnd);

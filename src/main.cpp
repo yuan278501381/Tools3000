@@ -986,9 +986,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             }
             return previewExitCode;
         }
-        if (*workerMode == L"shell-action" || *workerMode == L"shell-menu") {
+        if (*workerMode == L"shell-action" || *workerMode == L"shell-worker" || *workerMode == L"shell-menu") {
             const auto jobPath = commandLinePathValue(L"--job=");
-            return !jobPath ? 1 : (*workerMode == L"shell-action"
+            return !jobPath ? 1 : ((*workerMode == L"shell-action" || *workerMode == L"shell-worker")
                 ? tools3000::core::OutOfProcessShellWorker::runShellActionWorkerFromJobFile(*jobPath)
                 : tools3000::core::OutOfProcessShellWorker::runShellMenuWorkerFromJobFile(*jobPath));
         }
@@ -2690,84 +2690,65 @@ void initializeSubsystems(HWND hwnd) {
 
         auto& hm = tools3000::core::HotkeyManager::instance();
         if (id == tools3000::ui::QuickTranslateZhConvertHelper::kPresetId) return tools3000::ui::QuickTranslateZhConvertHelper::handlePresetHotkeyUpdate(rawHotkey);
+
+        auto validateWorkflowHotkey = [&](const std::string& raw, const std::string& hkName, const std::string& fallbackHk,
+                                          std::optional<tools3000::core::HotkeyDef>& outParsed,
+                                          tools3000::core::HotkeySafetyLevel& outSafety) -> std::optional<nlohmann::json> {
+            outParsed = tools3000::core::HotkeyDef::fromString(raw);
+            if (!outParsed || outParsed->isEmpty()) return nlohmann::json{{"success", false}, {"error", "invalid hotkey"}, {"hotkey", fallbackHk}};
+            outSafety = tools3000::core::HotkeyManager::classifySafety(*outParsed);
+            if (outSafety == tools3000::core::HotkeySafetyLevel::HardBlocked)
+                return nlohmann::json{{"success", false}, {"error", "system_reserved_hotkey"}, {"safetyLevel", "hard_blocked"}, {"hotkey", fallbackHk}};
+            if (!outParsed->isSafe(/*allowDangerousCommon=*/true)) {
+                const std::string reason = tools3000::core::UiI18n::trUtf8(
+                    "字母、数字与符号键不可单独绑定，请搭配 Ctrl、Alt、Win 或 Shift 使用",
+                    "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift");
+                return nlohmann::json{{"success", false}, {"error", reason}, {"conflictType", "unsafe"}, {"conflictWith", reason}, {"safetyLevel", "hard_blocked"}, {"hotkey", fallbackHk}};
+            }
+            if (outSafety == tools3000::core::HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon)
+                return nlohmann::json{{"success", false}, {"error", "dangerous_common_hotkey"}, {"dangerousCommon", true}, {"safetyLevel", "dangerous_common"}, {"hotkey", fallbackHk}};
+            const auto conflict = hm.checkConflict(*outParsed, hkName, allowDangerousCommon);
+            if (conflict.hasConflict)
+                return nlohmann::json{{"success", false}, {"error", conflict.conflictWith}, {"conflictType", conflict.conflictType}, {"conflictWith", conflict.conflictWith}, {"hotkey", fallbackHk}};
+            return std::nullopt;
+        };
+
         if (isTranslateInPlacePresetId(id)) {
             constexpr const char* kTranslateHotkeyName = "Translate In-Place";
             const auto prevDef = hm.getHotkeyDef(kTranslateHotkeyName);
             const std::string prevStr = prevDef ? prevDef->toString() : "";
+            const bool prevWasDangerous = prevDef && prevDef->safetyLevel() == tools3000::core::HotkeySafetyLevel::DangerousCommon;
             if (rawHotkey.empty()) {
-                if (!hm.clearHotkey(kTranslateHotkeyName)) {
-                    return {{"success", false}, {"error", "could not disable hotkey"}, {"hotkey", prevStr}};
-                }
+                if (!hm.clearHotkey(kTranslateHotkeyName)) return {{"success", false}, {"error", "could not disable hotkey"}, {"hotkey", prevStr}};
                 if (!tools3000::core::ConfigManager::instance().set("/hotkeys/Translate In-Place", "")) {
-                    if (prevDef && !prevDef->isEmpty()) {
-                        (void)hm.rebindHotkey(kTranslateHotkeyName, *prevDef);
-                    }
+                    if (prevDef && !prevDef->isEmpty()) (void)hm.rebindHotkey(kTranslateHotkeyName, *prevDef, prevWasDangerous);
                     return {{"success", false}, {"error", "failed to persist hotkey"}, {"hotkey", prevStr}};
                 }
+                tools3000::core::HotkeyManager::syncConfirmedDangerousHotkeyConfig(kTranslateHotkeyName, {}, false);
                 std::string syncErr;
                 (void)tools3000::core::ActionPipelineEngine::instance().setWorkflowHotkey(id, "", syncErr);
-                tools3000::core::MessageBridge::instance().pushEvent(
-                    "hotkeys:changed", {{"name", kTranslateHotkeyName}, {"shortcut", ""}});
+                tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"name", kTranslateHotkeyName}, {"shortcut", ""}});
                 return {{"success", true}, {"error", ""}, {"hotkey", ""}};
             }
-
-            const auto parsed = tools3000::core::HotkeyDef::fromString(rawHotkey);
-            if (!parsed || parsed->isEmpty()) {
-                return {{"success", false}, {"error", "invalid hotkey"}, {"hotkey", prevStr}};
-            }
-            const auto safety = tools3000::core::HotkeyManager::classifySafety(*parsed);
-            if (safety == tools3000::core::HotkeySafetyLevel::HardBlocked) {
-                return {
-                    {"success", false},
-                    {"error", "system_reserved_hotkey"},
-                    {"safetyLevel", "hard_blocked"},
-                    {"hotkey", prevStr},
-                };
-            }
-            if (safety == tools3000::core::HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon) {
-                return {
-                    {"success", false},
-                    {"error", "dangerous_common_hotkey"},
-                    {"safetyLevel", "dangerous_common"},
-                    {"hotkey", prevStr},
-                };
-            }
-            const auto conflict = hm.checkConflict(*parsed, kTranslateHotkeyName);
-            if (conflict.hasConflict) {
-                return {
-                    {"success", false},
-                    {"error", conflict.conflictWith},
-                    {"conflictType", conflict.conflictType},
-                    {"conflictWith", conflict.conflictWith},
-                    {"hotkey", prevStr},
-                };
-            }
-            if (!hm.rebindHotkey(kTranslateHotkeyName, *parsed)) {
-                const auto postConflict = hm.checkConflict(*parsed, kTranslateHotkeyName);
-                const std::string errMsg = postConflict.hasConflict && !postConflict.conflictWith.empty()
-                    ? postConflict.conflictWith
-                    : "hotkey_conflict";
-                return {
-                    {"success", false},
-                    {"error", errMsg},
-                    {"conflictType", postConflict.conflictType},
-                    {"conflictWith", postConflict.conflictWith},
-                    {"hotkey", prevStr},
-                };
+            std::optional<tools3000::core::HotkeyDef> parsed;
+            tools3000::core::HotkeySafetyLevel safety = tools3000::core::HotkeySafetyLevel::Safe;
+            if (auto errResp = validateWorkflowHotkey(rawHotkey, kTranslateHotkeyName, prevStr, parsed, safety)) return *errResp;
+            if (!hm.rebindHotkey(kTranslateHotkeyName, *parsed, allowDangerousCommon)) {
+                const auto postConflict = hm.checkConflict(*parsed, kTranslateHotkeyName, allowDangerousCommon);
+                const std::string errMsg = postConflict.hasConflict && !postConflict.conflictWith.empty() ? postConflict.conflictWith : "hotkey_conflict";
+                return {{"success", false}, {"error", errMsg}, {"conflictType", postConflict.conflictType}, {"conflictWith", postConflict.conflictWith}, {"hotkey", prevStr}};
             }
             const std::string normalized = parsed->toString();
             if (!tools3000::core::ConfigManager::instance().set("/hotkeys/Translate In-Place", normalized)) {
-                if (prevDef && !prevDef->isEmpty()) {
-                    (void)hm.rebindHotkey(kTranslateHotkeyName, *prevDef);
-                } else {
-                    (void)hm.clearHotkey(kTranslateHotkeyName);
-                }
+                if (prevDef && !prevDef->isEmpty()) (void)hm.rebindHotkey(kTranslateHotkeyName, *prevDef, prevWasDangerous);
+                else (void)hm.clearHotkey(kTranslateHotkeyName);
                 return {{"success", false}, {"error", "failed to persist hotkey"}, {"hotkey", prevStr}};
             }
+            tools3000::core::HotkeyManager::syncConfirmedDangerousHotkeyConfig(
+                kTranslateHotkeyName, *parsed, allowDangerousCommon && safety == tools3000::core::HotkeySafetyLevel::DangerousCommon);
             std::string syncErr;
             (void)tools3000::core::ActionPipelineEngine::instance().setWorkflowHotkey(id, normalized, syncErr);
-            tools3000::core::MessageBridge::instance().pushEvent(
-                "hotkeys:changed", {{"name", kTranslateHotkeyName}, {"shortcut", normalized}});
+            tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"name", kTranslateHotkeyName}, {"shortcut", normalized}});
             return {{"success", true}, {"error", ""}, {"hotkey", normalized}};
         }
 
@@ -2775,51 +2756,26 @@ void initializeSubsystems(HWND hwnd) {
         if (!tools3000::core::ActionPipelineEngine::instance().findWorkflowById(id, wf)) {
             return {{"success", false}, {"error", "workflow_not_found"}, {"hotkey", ""}};
         }
-
+        const std::string wfHkName = std::string(kWorkflowHotkeyPrefix) + wf.id;
         std::string normalized;
+        std::optional<tools3000::core::HotkeyDef> parsedWf;
+        tools3000::core::HotkeySafetyLevel wfSafety = tools3000::core::HotkeySafetyLevel::Safe;
         if (!rawHotkey.empty()) {
-            const auto parsed = tools3000::core::HotkeyDef::fromString(rawHotkey);
-            if (!parsed || parsed->isEmpty()) {
-                return {{"success", false}, {"error", "invalid hotkey"}, {"hotkey", wf.hotkey}};
-            }
-            const auto safety = tools3000::core::HotkeyManager::classifySafety(*parsed);
-            if (safety == tools3000::core::HotkeySafetyLevel::HardBlocked) {
-                return {
-                    {"success", false},
-                    {"error", "system_reserved_hotkey"},
-                    {"safetyLevel", "hard_blocked"},
-                    {"hotkey", wf.hotkey},
-                };
-            }
-            if (safety == tools3000::core::HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon) {
-                return {
-                    {"success", false},
-                    {"error", "dangerous_common_hotkey"},
-                    {"safetyLevel", "dangerous_common"},
-                    {"hotkey", wf.hotkey},
-                };
-            }
-            const std::string hkName = std::string(kWorkflowHotkeyPrefix) + wf.id;
-            const auto conflict = hm.checkConflict(*parsed, hkName);
-            if (conflict.hasConflict) {
-                return {
-                    {"success", false},
-                    {"error", conflict.conflictWith},
-                    {"conflictType", conflict.conflictType},
-                    {"conflictWith", conflict.conflictWith},
-                    {"hotkey", wf.hotkey},
-                };
-            }
-            normalized = parsed->toString();
+            if (auto errResp = validateWorkflowHotkey(rawHotkey, wfHkName, wf.hotkey, parsedWf, wfSafety)) return *errResp;
+            normalized = parsedWf->toString();
         }
-
         std::string err;
         const bool ok = tools3000::core::ActionPipelineEngine::instance().setWorkflowHotkey(wf.id, normalized, err);
         if (ok) {
+            if (parsedWf && !normalized.empty()) {
+                tools3000::core::HotkeyManager::syncConfirmedDangerousHotkeyConfig(
+                    wfHkName, *parsedWf, allowDangerousCommon && wfSafety == tools3000::core::HotkeySafetyLevel::DangerousCommon);
+            } else {
+                tools3000::core::HotkeyManager::syncConfirmedDangerousHotkeyConfig(wfHkName, {}, false);
+            }
             syncWorkflowHotkeys();
             tools3000::core::MessageBridge::instance().pushEvent(
-                "hotkeys:changed",
-                {{"name", std::string(kWorkflowHotkeyPrefix) + wf.id}, {"shortcut", normalized}, {"source", "workflows"}});
+                "hotkeys:changed", {{"name", wfHkName}, {"shortcut", normalized}, {"source", "workflows"}});
         }
         return {{"success", ok}, {"error", err}, {"hotkey", ok ? normalized : wf.hotkey}};
     });
@@ -2947,37 +2903,21 @@ void initializeSubsystems(HWND hwnd) {
     });
     tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.browseImportFile", [](const nlohmann::json&) -> nlohmann::json {
         // 在异步工作线程中以 STA 初始化 COM 并弹出原生打开文件对话框，绝不阻塞主消息泵且不改动进程当前目录
-        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        const bool needCoUninit = SUCCEEDED(comHr);
-
-        static constexpr wchar_t kTodoImportFilter[] =
-            L"Microsoft To Do / Backup (*.json;*.csv;*.md;*.db;*.sqlite)\0"
-            L"*.json;*.csv;*.md;*.db;*.sqlite\0"
-            L"All Files (*.*)\0"
-            L"*.*\0";
-
-        std::vector<wchar_t> fileBuf(32768, L'\0');
-        OPENFILENAMEW ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = nullptr;
-        ofn.lpstrFilter = kTodoImportFilter;
-        ofn.nFilterIndex = 1;
-        ofn.lpstrFile = fileBuf.data();
-        ofn.nMaxFile = static_cast<DWORD>(fileBuf.size());
-        ofn.lpstrTitle = tools3000::core::trWCstr(
+        tools3000::core::FileDialogRequest req{};
+        req.mode = tools3000::core::FileDialogMode::OpenFile;
+        req.title = tools3000::core::trWCstr(
             L"选择待办导入文件",
             L"Select To Do Import File");
-        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-
-        const BOOL accepted = GetOpenFileNameW(&ofn);
-        if (needCoUninit) {
-            CoUninitialize();
-        }
-        if (accepted && fileBuf[0] != L'\0') {
+        req.filters = {
+            {L"Microsoft To Do / Backup (*.json;*.csv;*.md;*.db;*.sqlite)", L"*.json;*.csv;*.md;*.db;*.sqlite"},
+            {L"All Files (*.*)", L"*.*"},
+        };
+        const auto dlgRes = tools3000::core::OutOfProcessFileDialog::pickOpenFile(req);
+        if (dlgRes.accepted && !dlgRes.selectedPath.empty()) {
             return {
                 {"success", true},
                 {"canceled", false},
-                {"path", tools3000::core::WinUtils::wstringToUtf8(fileBuf.data())}
+                {"path", tools3000::core::WinUtils::pathToUtf8(dlgRes.selectedPath)}
             };
         }
         return {{"success", true}, {"canceled", true}, {"path", ""}};

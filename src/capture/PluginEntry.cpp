@@ -879,72 +879,29 @@ std::vector<std::wstring> pickOfflineModelPathsViaDialog(
         return results;
     }
 
-    // Prefer native IFileOpenDialog with multi-select so users can pick multiple .onnx files or a .zip pack in one go
-    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    const bool comInited = SUCCEEDED(hrInit);
-    if (comInited || hrInit == RPC_E_CHANGED_MODE) {
-        IFileOpenDialog* dialog = nullptr;
-        const HRESULT hrCreate = CoCreateInstance(
-            CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
-        if (SUCCEEDED(hrCreate) && dialog) {
-            DWORD opts = 0;
-            if (SUCCEEDED(dialog->GetOptions(&opts))) {
-                opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
-                if (allowMultiSelect) {
-                    opts |= FOS_ALLOWMULTISELECT;
-                }
-                dialog->SetOptions(opts);
-            }
-            if (!title.empty()) {
-                dialog->SetTitle(title.c_str());
-            }
-            const COMDLG_FILTERSPEC filters[] = {
-                {L"ONNX Models & Offline Packs (*.onnx;*.zip)", L"*.onnx;*.zip"},
-                {L"ONNX Model Files (*.onnx)", L"*.onnx"},
-                {L"ZIP Archives (*.zip)", L"*.zip"},
-                {L"All Files (*.*)", L"*.*"},
-            };
-            dialog->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
-            dialog->SetFileTypeIndex(1);
-
-            if (SUCCEEDED(dialog->Show(nullptr))) {
-                IShellItemArray* items = nullptr;
-                if (SUCCEEDED(dialog->GetResults(&items)) && items) {
-                    DWORD count = 0;
-                    if (SUCCEEDED(items->GetCount(&count))) {
-                        for (DWORD i = 0; i < count; ++i) {
-                            IShellItem* item = nullptr;
-                            if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
-                                PWSTR pathStr = nullptr;
-                                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &pathStr)) && pathStr) {
-                                    results.emplace_back(pathStr);
-                                    CoTaskMemFree(pathStr);
-                                }
-                                item->Release();
-                            }
-                        }
-                    }
-                    items->Release();
-                }
-            }
-            dialog->Release();
-            if (comInited) CoUninitialize();
-            return results;
-        }
-        if (comInited) CoUninitialize();
-    }
-
-    // Graceful fallback to OutOfProcessFileDialog (single file)
-    tools3000::core::FileDialogRequest req;
+    tools3000::core::FileDialogRequest req{};
     req.mode = tools3000::core::FileDialogMode::OpenFile;
     req.title = title;
+    req.allowMultiSelect = allowMultiSelect;
     req.filters = {
         {L"ONNX Models & Offline Packs (*.onnx;*.zip)", L"*.onnx;*.zip"},
+        {L"ONNX Model Files (*.onnx)", L"*.onnx"},
+        {L"ZIP Archives (*.zip)", L"*.zip"},
         {L"All Files (*.*)", L"*.*"},
     };
-    const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
-    if (res.accepted && !res.selectedPath.empty()) {
-        results.push_back(res.selectedPath);
+    if (allowMultiSelect) {
+        const auto picked = tools3000::core::OutOfProcessFileDialog::pickOpenFiles(req);
+        results.reserve(picked.size());
+        for (const auto& p : picked) {
+            if (!p.empty()) {
+                results.push_back(p.wstring());
+            }
+        }
+    } else {
+        const auto res = tools3000::core::OutOfProcessFileDialog::pickOpenFile(req);
+        if (res.accepted && !res.selectedPath.empty()) {
+            results.push_back(res.selectedPath.wstring());
+        }
     }
     return results;
 }
@@ -1345,12 +1302,13 @@ public:
 
     bool initialize() override {
         LOG_INFO("CapturePlugin: 初始化截图/录屏引擎");
-        // 首入口即锁定主进程 OpenCV ConcRT 并行线程上限 (2~4 线程)，杜绝 16~32 核主机因零星截图操作
-        // 触发默认进程级 ConcRT 调度器常驻 20+ 条 CONCRT140 线程与数百个匿名 Event 句柄
+        // 主进程桌面常驻模式收敛为单线程 (cv::setNumThreads(1))，使 OpenCV parallel_for_ 在调用线程内联执行，
+        // 从根源彻底阻止 CONCRT140.dll 在主进程初始化不可释放的常驻工作线程池与数十个匿名 Event 句柄。
+        // 实证评估：所有重型批处理（OCR 推理、演播室导出、录屏编码）均已隔离于独立短命 Worker 子进程
+        // (CaptureWorkerEntry.cpp) 并独立保留多线程并发；主进程仅执行小面积标注滤波与长图窄带模板匹配 (<4ms)。
         {
             const unsigned int hwThreads = std::thread::hardware_concurrency();
-            const int cvThreads = tools3000::core::resolveOpenCvThreadLimit(
-                hwThreads, tools3000::core::OpenCvConcurrencyRole::MainHostDesktop);
+            constexpr int cvThreads = 1;
             cv::setNumThreads(cvThreads);
             LOG_INFO("CapturePlugin: configured OpenCV thread limit (role=main_host, hwThreads={}, requested={}, effective={})",
                      hwThreads, cvThreads, cv::getNumThreads());
@@ -1490,6 +1448,7 @@ public:
                 key == "/capture/pinToolbarShowAnnotate" ||
                 key == "/capture/pinToolbarShowOcr" ||
                 key == "/capture/pinToolbarShowTranslate" ||
+                key == "/capture/pinToolbarTriggerMode" ||
                 key == "/capture/pinInteractionMode") {
                 const bool syncShadow = (key == "*" || key == "/capture/pinShowShadow");
                 const bool syncBorder = (key == "*" || key == "/capture/pinShowBorder");
@@ -1897,6 +1856,7 @@ public:
                 {"pinToolbarShowAnnotate", config.get<bool>("/capture/pinToolbarShowAnnotate", true)},
                 {"pinToolbarShowOcr", config.get<bool>("/capture/pinToolbarShowOcr", true)},
                 {"pinToolbarShowTranslate", config.get<bool>("/capture/pinToolbarShowTranslate", true)},
+                {"pinToolbarTriggerMode", pinToolbarTriggerModeToString(PinWindow::configuredToolbarTriggerMode())},
                 {"pinShowBorder", config.get<bool>("/capture/pinShowBorder", true)},
                 {"pinShowShadow", config.get<bool>("/capture/pinShowShadow", true)},
                 {"restorePinsOnStartup", config.get<bool>("/capture/restorePinsOnStartup", true)},
@@ -2065,6 +2025,7 @@ public:
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
+            static const std::unordered_set<std::string> pinToolbarTriggerModes = {"hover", "click", "never"};
             // 上游新增：贴图窗口边框样式与顶部贴图分组栏显示模式枚举
             static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only", "none"};
             static const std::unordered_set<std::string> pinGroupBarModes = {"off", "auto_peek", "always"};
@@ -2173,6 +2134,8 @@ public:
                     return {{"success", false}, {"error", "invalid pinMiddleClickAction"}};
                 if (key == "pinInteractionMode" && (!value.is_string() || !pinInteractionModes.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinInteractionMode"}};
+                if (key == "pinToolbarTriggerMode" && (!value.is_string() || !pinToolbarTriggerModes.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid pinToolbarTriggerMode"}};
                 if (key == "pinBorderStyle" && (!value.is_string() || !pinBorderStyles.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinBorderStyle"}};
                 if (key == "pinGroupBarMode" && (!value.is_string() || !pinGroupBarModes.contains(value.get<std::string>())))
@@ -2199,7 +2162,7 @@ public:
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
-                    key != "pinInteractionMode" && key != "pinBorderStyle" &&
+                    key != "pinInteractionMode" && key != "pinToolbarTriggerMode" && key != "pinBorderStyle" &&
                     key != "pinGroupBarMode" &&
                     key != "afterSelectionAction" && key != "elementDetectGranularity" &&
                     key != "toolbarOrder" && key != "toolbarHidden" &&
@@ -2279,7 +2242,8 @@ public:
                 const bool borderStylePatched = normalizedParams.contains("pinBorderStyle");
                 if (shadowPatched || borderPatched || borderStylePatched || normalizedParams.contains("pinGroupBarMode") ||
                     normalizedParams.contains("pinToolbarShowAnnotate") || normalizedParams.contains("pinToolbarShowOcr") ||
-                    normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinInteractionMode")) {
+                    normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinToolbarTriggerMode") ||
+                    normalizedParams.contains("pinInteractionMode")) {
                     runOnUiThread([shadowPatched, borderPatched, borderStylePatched]() {
                         PinWindow::syncGlobalVisualsFromConfig(shadowPatched, borderPatched, borderStylePatched);
                     });

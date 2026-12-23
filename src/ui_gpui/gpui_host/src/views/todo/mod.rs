@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{Datelike, Local, NaiveDate, Weekday};
+use chrono::{Datelike, Local, NaiveDate};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarPlacement};
@@ -71,17 +71,18 @@ use crate::ui_primitives::{
     R_CONTROL, TYPE_CAPTION, TYPE_SUBHEAD,
 };
 use crate::window_shell::{
-    enter_compact_topmost_window, exit_compact_topmost_window,
+    enter_compact_topmost_window, exit_compact_topmost_window, find_own_window_by_title,
     is_own_window_visible_and_unminimized, SavedWindowRect,
 };
+use tools3000_win32_shell::is_ime_composing;
 
 use self::layout_state::{
-    is_composer_multiline, resolve_canvas_corner_radii_for_dir, should_use_drawer_nav,
-    TodoLayoutWidths, TodoPaneResizeDrag, TodoResizePane, DEFAULT_DETAIL_PANE_WIDTH_DIP,
-    SIDEBAR_DRAWER_WIDTH_DIP, TODO_COMPOSER_MIN_H_DIP, TODO_COMPOSER_PLUS_BADGE_DIP,
-    TODO_COMPOSER_RADIUS_DIP, TODO_SIDEBAR_FOOTER_CTRL_H_DIP, TODO_SIDEBAR_LIST_ROW_H_DIP,
-    TODO_SIDEBAR_SEARCH_H_DIP, TODO_SIDEBAR_SMART_ROW_H_DIP, TODO_TASK_CARD_MIN_H_DIP,
-    TODO_TASK_CARD_RADIUS_DIP,
+    resolve_canvas_corner_radii_for_dir, resolve_composer_ui_snapshot, should_use_drawer_nav,
+    ComposerUiSnapshot, TodoLayoutWidths, TodoPaneResizeDrag, TodoResizePane,
+    DEFAULT_DETAIL_PANE_WIDTH_DIP, SIDEBAR_DRAWER_WIDTH_DIP, TODO_COMPOSER_MIN_H_DIP,
+    TODO_COMPOSER_PLUS_BADGE_DIP, TODO_COMPOSER_RADIUS_DIP, TODO_SIDEBAR_FOOTER_CTRL_H_DIP,
+    TODO_SIDEBAR_LIST_ROW_H_DIP, TODO_SIDEBAR_SEARCH_H_DIP, TODO_SIDEBAR_SMART_ROW_H_DIP,
+    TODO_TASK_CARD_MIN_H_DIP, TODO_TASK_CARD_RADIUS_DIP,
 };
 use self::theme::{render_list_theme_backdrop, ResolvedListTheme};
 
@@ -94,43 +95,10 @@ const TASK_CARD_RADIUS: f32 = TODO_TASK_CARD_RADIUS_DIP;
 const DETAIL_PANE_WIDTH_DIP: f32 = DEFAULT_DETAIL_PANE_WIDTH_DIP;
 const EXTERNAL_SYNC_POLL_INTERVAL_MS: u64 = 1200;
 
-/// 多语言星期简写（周一..周日）
-pub(super) fn localized_weekday_short(w: Weekday) -> SharedString {
-    match w {
-        Weekday::Mon => i18n::tr_zh("周一"),
-        Weekday::Tue => i18n::tr_zh("周二"),
-        Weekday::Wed => i18n::tr_zh("周三"),
-        Weekday::Thu => i18n::tr_zh("周四"),
-        Weekday::Fri => i18n::tr_zh("周五"),
-        Weekday::Sat => i18n::tr_zh("周六"),
-        Weekday::Sun => i18n::tr_zh("周日"),
-    }
-}
-
-/// 多语言单字/极简星期表头（1=一 .. 7=日）
-pub(super) fn localized_weekday_single(day_num: u8) -> SharedString {
-    match day_num {
-        1 => i18n::tr_zh("一"),
-        2 => i18n::tr_zh("二"),
-        3 => i18n::tr_zh("三"),
-        4 => i18n::tr_zh("四"),
-        5 => i18n::tr_zh("五"),
-        6 => i18n::tr_zh("六"),
-        _ => i18n::tr_zh("日"),
-    }
-}
-
-/// 多语言排序依据标签
-pub(super) fn localized_sort_label(sort: TodoSortBy) -> SharedString {
-    match sort {
-        TodoSortBy::Default => i18n::tr_zh("默认顺序"),
-        TodoSortBy::Importance => i18n::tr_zh("重要性"),
-        TodoSortBy::DueDate => i18n::tr_zh("截止日期"),
-        TodoSortBy::MyDay => i18n::tr_zh("已添加到「我的一天」"),
-        TodoSortBy::Alphabetical => i18n::tr_zh("按字母顺序"),
-        TodoSortBy::CreatedAt => i18n::tr_zh("创建日期"),
-    }
-}
+pub(super) use self::layout_state::{
+    format_file_size, format_import_notice, localized_sort_label, localized_weekday_short,
+    localized_weekday_single,
+};
 
 /// 侧栏清单拖放载荷（支持拖入分组或拖回顶层未分组区域）
 #[derive(Debug, Clone)]
@@ -212,49 +180,6 @@ pub(super) enum AsyncTodoOutcome {
     ToastError(String),
 }
 
-pub(super) fn format_file_size(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn format_import_notice(prefix: &str, summary: &ImportSummary) -> String {
-    let lists_cnt = summary.lists_imported.to_string();
-    let tasks_cnt = summary.tasks_imported.to_string();
-    let mut parts = vec![
-        i18n::tr_zh_fmt_str("新增清单 {{count}}", &[("count", &lists_cnt)]),
-        i18n::tr_zh_fmt_str("新增任务 {{count}}", &[("count", &tasks_cnt)]),
-    ];
-    if summary.tasks_updated > 0 {
-        let cnt = summary.tasks_updated.to_string();
-        parts.push(i18n::tr_zh_fmt_str("同步更新 {{count}}", &[("count", &cnt)]));
-    }
-    if summary.steps_imported > 0 {
-        let cnt = summary.steps_imported.to_string();
-        parts.push(i18n::tr_zh_fmt_str("子步骤 {{count}}", &[("count", &cnt)]));
-    }
-    if summary.attachments_imported > 0 {
-        let cnt = summary.attachments_imported.to_string();
-        parts.push(i18n::tr_zh_fmt_str("附件 {{count}}", &[("count", &cnt)]));
-    }
-    if summary.skipped_duplicates > 0 && summary.tasks_updated == 0 {
-        let cnt = summary.skipped_duplicates.to_string();
-        parts.push(i18n::tr_zh_fmt_str("跳过重复 {{count}}", &[("count", &cnt)]));
-    }
-    let summary_joined = parts.join(" · ");
-    i18n::tr_zh_fmt_str(
-        "{{prefix}}：{{summary}}",
-        &[("prefix", prefix), ("summary", &summary_joined)],
-    )
-}
-
 pub struct TodoAppView {
     pub(super) store: TodoStore,
     pub(super) dark: bool,
@@ -329,6 +254,8 @@ pub struct TodoAppView {
     pub(super) rem_time_input: Entity<InputState>,
     pub(super) ai_state: ai_panel::TodoAiState,
     pub(super) ledger_state: ledger_view::TodoLedgerUiState,
+    /// #474 底部任务录入器稳定视觉快照（IME 组字态下冻结，严防每敲拼音字母重绘整窗或顶移输入框坐标）
+    pub(super) composer_snapshot: ComposerUiSnapshot,
     pub(super) detail_sync_dirty: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -414,7 +341,36 @@ impl TodoAppView {
         });
         let ledger_state = ledger_view::TodoLedgerUiState::new(window, cx);
         let mut subs = Vec::new();
-        subs.push(cx.observe(&new_task_input, |_, _, cx| cx.notify()));
+        // #474 根治：严禁对 new_task_input 挂 cx.observe（每敲一个拼音字母/光标闪烁就会全窗重绘 5000 行视图并刷闪 Win11 TSF 候选框）；
+        // 改为订阅 InputEvent::Change / Focus / Blur，仅在非 IME 组字态且视觉快照真正变化时按需局部通知。
+        subs.push(cx.subscribe_in(
+            &new_task_input,
+            window,
+            |this, state, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::Change => {
+                    let st = state.read(cx);
+                    if st.is_composing() {
+                        return;
+                    }
+                    let next = resolve_composer_ui_snapshot(
+                        &this.composer_snapshot,
+                        &st.value(),
+                        st.display_map().wrap_row_count(),
+                        false,
+                    );
+                    if next != this.composer_snapshot {
+                        this.composer_snapshot = next;
+                        cx.notify();
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => {
+                    if !state.read(cx).is_composing() {
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            },
+        ));
         ledger_state.attach_subscriptions(window, cx, &mut subs);
         subs.push(cx.subscribe_in(
             &search_input,
@@ -627,6 +583,8 @@ impl TodoAppView {
         ));
 
         // 窗口级按键拦截：
+        // - 最高优先级 IME 组字态放行守卫（#474）：只要任一输入框处于 IME 组字态或窗口 Win32 IME 组字中，
+        //   直接放行给输入法，绝不抢走 Enter 提交、绝不抢走 Esc 调 release_input_focus（杜绝触发 CPS_COMPLETE 拍入原始拼音！）；
         // - 快速添加栏纯 Enter 提交，Shift+Enter 放行给 Textarea 插入真实换行；
         // - Alt+Up 切换「保持在顶部」画中画模式；
         // - Esc 逐级关闭浮层 / 取消重命名 / 首次仅退出输入焦点 / 再次收起抽屉与详情；
@@ -637,11 +595,15 @@ impl TodoAppView {
             if window.window_handle() != todo_win_handle {
                 return;
             }
-            let key = ev.keystroke.key.as_str();
-            let mods = ev.keystroke.modifiers;
             let Some(ent) = weak_self.upgrade() else {
                 return;
             };
+            // 双保险 IME 组字态放行：GPUI InputState/TextareaState::is_composing() || Win32 窗口级 WM_IME_* 追踪
+            if ent.read(cx).is_any_text_input_composing(cx) {
+                return;
+            }
+            let key = ev.keystroke.key.as_str();
+            let mods = ev.keystroke.modifiers;
             let mut handled = false;
             ent.update(cx, |view, cx| {
                 if key == "enter"
@@ -655,6 +617,7 @@ impl TodoAppView {
                         if view.add_new_task_smart(&raw, cx) {
                             view.new_task_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));
+                            view.composer_snapshot = ComposerUiSnapshot::default();
                         }
                         cx.notify();
                     }
@@ -948,6 +911,7 @@ impl TodoAppView {
             rem_time_input,
             ai_state: ai_panel::TodoAiState::default(),
             ledger_state,
+            composer_snapshot: ComposerUiSnapshot::default(),
             detail_sync_dirty,
             _subscriptions: subs,
         };
@@ -1053,6 +1017,26 @@ impl TodoAppView {
             || self.rem_date_input.focus_handle(cx).is_focused(window)
             || self.rem_time_input.focus_handle(cx).is_focused(window)
             || self.ledger_state.is_focused(window, cx)
+    }
+
+    /// 双保险检测当前待办窗口任一输入框是否处于中文/东亚 IME 组字态（#474）：
+    /// 1. 零开销读取全部 `InputState` / `TextareaState` 的 `is_composing()`（`ime_marked_range.is_some()`）；
+    /// 2. 叠加 Win32 守护子类实时追踪的每窗口 `is_ime_composing(hwnd)`（0 次 `ImmGetContext`）。
+    fn is_any_text_input_composing(&self, cx: &gpui_kit::App) -> bool {
+        self.search_input.read(cx).is_composing()
+            || self.new_task_input.read(cx).is_composing()
+            || self.new_list_input.read(cx).is_composing()
+            || self.new_step_input.read(cx).is_composing()
+            || self.detail_title_input.read(cx).is_composing()
+            || self.detail_note_input.read(cx).is_composing()
+            || self.assignee_input.read(cx).is_composing()
+            || self.rename_list_input.read(cx).is_composing()
+            || self.rename_group_input.read(cx).is_composing()
+            || self.move_list_search_input.read(cx).is_composing()
+            || self.rem_date_input.read(cx).is_composing()
+            || self.rem_time_input.read(cx).is_composing()
+            || self.ledger_state.is_composing(cx)
+            || find_own_window_by_title(TODO_WINDOW_TITLE).is_some_and(is_ime_composing)
     }
 
     pub fn set_appearance(
@@ -3720,12 +3704,22 @@ impl Render for TodoAppView {
         };
         let show_bottom_add_bar = self.active_view != LIST_COMPLETED;
         let add_focused = self.new_task_input.focus_handle(cx).is_focused(window);
-        let add_text = self.new_task_input.read(cx).value();
-        let add_has_text = !add_text.trim().is_empty();
-        let add_is_multiline = is_composer_multiline(
-            &add_text,
-            self.new_task_input.read(cx).display_map().wrap_row_count(),
-        );
+        // #474 抗抖动：在 IME 组字态下冻结多行切换、按钮态与底部 NLP 预览条，
+        // 保持进入组字前的输入框 Y 坐标绝对稳定，杜绝高频调用 ImmSetCandidateWindow 刷闪 Win11 候选框！
+        {
+            let st = self.new_task_input.read(cx);
+            let add_composing = st.is_composing();
+            let live_text = st.value();
+            let wrap_rows = st.display_map().wrap_row_count();
+            self.composer_snapshot = resolve_composer_ui_snapshot(
+                &self.composer_snapshot,
+                &live_text,
+                wrap_rows,
+                add_composing,
+            );
+        }
+        let add_has_text = self.composer_snapshot.has_text;
+        let add_is_multiline = self.composer_snapshot.is_multiline;
 
         let active_theme_id = self
             .preview_theme_override
@@ -4563,6 +4557,7 @@ impl Render for TodoAppView {
                                                     } else {
                                                         if this.add_new_task_smart(&trimmed, cx) {
                                                             this.new_task_input.update(cx, |s, cx| s.set_value("", window, cx));
+                                                            this.composer_snapshot = ComposerUiSnapshot::default();
                                                         }
                                                         cx.notify();
                                                     }

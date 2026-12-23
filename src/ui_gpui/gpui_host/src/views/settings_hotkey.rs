@@ -30,12 +30,30 @@ fn parse_function_key_number(lower: &str) -> Option<u8> {
         .filter(|n| (1..=24).contains(n))
 }
 
-/// 将 GPUI KeyDownEvent 规范化为 C++ HotkeyDef 可解析的标准快捷键串（如 "Ctrl+Shift+A" / "F1" / "F13"）
-/// `allow_single_key = true` 时放行无修饰单键（用于截图内 5 键、触发角单 Win、手势/改键触发键）。
-pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> Option<String> {
+/// 快捷键录制单次按键解析结果（单一事实源，杜绝裸单键静默无反应）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedHotkeyOutcome {
+    /// 成功解析为标准快捷键串（高危组合键交由 `classify_global_hotkey_safety` 触发二次确认弹窗）
+    Combo(String),
+    /// 单独按下修饰键（Ctrl / Alt / Shift / Win / CapsLock）或空键名，静默等待组合或双击修饰键
+    IgnoreModifierOnly,
+    /// 全局模式下按下无修饰裸普通输入键（如 V / 1 / Space / 标点），拦截并返回规范键名供界面明确提示
+    RejectedBareTypingKey(String),
+}
+
+/// 将 GPUI KeyDownEvent 解析为结构化录制结果（#475 方案 B 单一事实源）：
+/// - `allow_single_key = true`：放行无修饰单键（用于截图内 5 键、触发角单 Win、手势/改键触发键）；
+/// - `allow_single_key = false`（全局热键）：
+///   - 放行 Ctrl / Alt / Win 组合键与 F1–F24 等安全独立功能键；
+///   - 放行纯 `Shift + 字母/数字/空格/标点`（如 `Shift+V` / `Shift+Space`），交由高危二次确认弹窗裁决；
+///   - 拦截无任何修饰符的裸普通输入键，并返回 `RejectedBareTypingKey` 供界面展示清晰原因，绝不静默丢弃！
+pub fn parse_recorded_hotkey_ex(
+    ev: &KeyDownEvent,
+    allow_single_key: bool,
+) -> RecordedHotkeyOutcome {
     let raw_key = ev.keystroke.key.trim();
     if raw_key.is_empty() {
-        return None;
+        return RecordedHotkeyOutcome::IgnoreModifierOnly;
     }
     let lower = raw_key.to_ascii_lowercase();
     // 单独按下修饰键不直接结束组合键录制（双击修饰键由上层状态机处理）
@@ -44,9 +62,9 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
         "control" | "ctrl" | "alt" | "shift" | "super" | "meta" | "win" | "platform" | "capslock"
     ) {
         if allow_single_key && matches!(lower.as_str(), "super" | "meta" | "win" | "platform") {
-            return Some("Win".to_string());
+            return RecordedHotkeyOutcome::Combo("Win".to_string());
         }
-        return None;
+        return RecordedHotkeyOutcome::IgnoreModifierOnly;
     }
     let key_token = match lower.as_str() {
         "space" | " " => "Space".to_string(),
@@ -94,16 +112,18 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
             let mut chars = other.chars();
             match chars.next() {
                 Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => return None,
+                None => return RecordedHotkeyOutcome::IgnoreModifierOnly,
             }
         }
     };
 
     let m = ev.keystroke.modifiers;
     let is_safe_solo = pages_media::capture_toolbar::is_safe_solo_global_key_token(&key_token);
-    // 非单键模式（全局热键）：与 C++ HotkeyDef::isSafe() 1:1 对齐，放行 Ctrl/Alt/Win 组合与安全独立功能键
-    if !allow_single_key && !m.control && !m.alt && !m.platform && !is_safe_solo {
-        return None;
+    // 非单键模式（全局热键）：
+    // - 裸普通输入键（无 Ctrl/Alt/Win/Shift 且非 F1-F24 等安全功能键）拒绝绑定并反馈明确原因；
+    // - 纯 Shift + 常规键放行给 classify_global_hotkey_safety 触发高危二次确认弹窗 (#475 方案 B)。
+    if !allow_single_key && !m.control && !m.alt && !m.platform && !m.shift && !is_safe_solo {
+        return RecordedHotkeyOutcome::RejectedBareTypingKey(key_token);
     }
 
     let mut parts: Vec<&str> = Vec::new();
@@ -120,7 +140,18 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
         parts.push("Win");
     }
     parts.push(&key_token);
-    Some(parts.join("+"))
+    RecordedHotkeyOutcome::Combo(parts.join("+"))
+}
+
+/// 将 GPUI KeyDownEvent 规范化为 C++ HotkeyDef 可解析的标准快捷键串（如 "Ctrl+Shift+A" / "Shift+V" / "F1"）
+/// `allow_single_key = true` 时放行无修饰单键（用于截图内 5 键、触发角单 Win、手势/改键触发键）。
+#[allow(dead_code)]
+pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> Option<String> {
+    match parse_recorded_hotkey_ex(ev, allow_single_key) {
+        RecordedHotkeyOutcome::Combo(combo) => Some(combo),
+        RecordedHotkeyOutcome::IgnoreModifierOnly
+        | RecordedHotkeyOutcome::RejectedBareTypingKey(_) => None,
+    }
 }
 
 /// 全局热键安全分级（1:1 对齐 C++ 后端安全策略）
@@ -206,20 +237,61 @@ pub fn classify_global_hotkey_safety(combo: &str) -> HotkeySafetyTier {
         }
     }
 
-    // 3. 无修饰或仅 Shift 修饰的字母/数字/空格（与 C++ classifyHotkeySafety 镜像一致）
+    // 3. 无修饰或仅 Shift 修饰的字母/数字/空格/标点/基础编辑键（与 C++ classifyHotkeySafety 镜像一致）
     if !ctrl && !alt && !win {
-        let is_plain_typing_key = main_key == "SPACE"
-            || (main_key.len() == 1
-                && main_key
-                    .as_bytes()
-                    .first()
-                    .is_some_and(|b| b.is_ascii_alphanumeric()));
+        let is_plain_typing_key = matches!(
+            main_key.as_str(),
+            "SPACE" | "ENTER" | "TAB" | "BACKSPACE"
+        ) || (main_key.len() == 1
+            && main_key
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_graphic()));
         if is_plain_typing_key {
             return HotkeySafetyTier::DangerousCommon;
         }
     }
 
     HotkeySafetyTier::Safe
+}
+
+/// 若快捷键属于「纯 Shift + 常规输入键」（无 Ctrl / Alt / Win），提取标准展示主键名（如 `"V"` / `"Space"` / `"1"`），
+/// 用于高危二次确认弹窗展示精准的大写输入冲突说明与替代建议。
+pub fn extract_shift_only_typing_key(combo: &str) -> Option<String> {
+    if classify_global_hotkey_safety(combo) != HotkeySafetyTier::DangerousCommon {
+        return None;
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut win = false;
+    let mut is_double = false;
+    let mut main_tok: Option<String> = None;
+
+    for raw_tok in combo.trim().split('+') {
+        let tok = raw_tok.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        match tok.to_ascii_lowercase().as_str() {
+            "double" => is_double = true,
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "menu" => alt = true,
+            "shift" => shift = true,
+            "win" | "super" | "meta" | "platform" => win = true,
+            _ => main_tok = Some(tok.to_string()),
+        }
+    }
+
+    if !shift || ctrl || alt || win || is_double {
+        return None;
+    }
+    let key = main_tok?;
+    if key.len() == 1 {
+        Some(key.to_ascii_uppercase())
+    } else {
+        Some(key)
+    }
 }
 
 /// 仅动作发送器（手势/触发角/键盘映射目标输出）与透传白名单录制允许 `allowSystemCombos: true`；
@@ -242,5 +314,82 @@ mod tests {
         assert_eq!(parse_function_key_number("f25"), None);
         assert_eq!(parse_function_key_number("fn99"), None);
         assert_eq!(parse_function_key_number("fx"), None);
+    }
+
+    fn mk_key_ev(key: &str, ctrl: bool, alt: bool, shift: bool, win: bool) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: gpui_kit::Keystroke {
+                modifiers: gpui_kit::Modifiers {
+                    control: ctrl,
+                    alt,
+                    shift,
+                    platform: win,
+                    function: false,
+                },
+                key: key.to_string(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    #[test]
+    fn issue_475_plan_b_allows_shift_combos_as_dangerous_common_and_reports_bare_typing_keys() {
+        // 1. 纯 Shift + 字母/数字/空格/标点：全局模式下正常录制成功并归类为 DangerousCommon
+        for (raw_key, expected_combo, expected_main) in [
+            ("v", "Shift+V", "V"),
+            ("space", "Shift+Space", "Space"),
+            ("1", "Shift+1", "1"),
+            (";", "Shift+;", ";"),
+        ] {
+            let ev = mk_key_ev(raw_key, false, false, true, false);
+            assert_eq!(
+                parse_recorded_hotkey_ex(&ev, false),
+                RecordedHotkeyOutcome::Combo(expected_combo.to_string())
+            );
+            assert_eq!(
+                format_recorded_hotkey_ex(&ev, false).as_deref(),
+                Some(expected_combo)
+            );
+            assert_eq!(
+                classify_global_hotkey_safety(expected_combo),
+                HotkeySafetyTier::DangerousCommon
+            );
+            assert_eq!(
+                extract_shift_only_typing_key(expected_combo).as_deref(),
+                Some(expected_main)
+            );
+        }
+
+        // 2. 裸单字母/数字/空格/标点：全局模式拦截并返回带键名的明确拒绝态（绝不静默）
+        for (raw_key, expected_token) in [
+            ("v", "V"),
+            ("1", "1"),
+            ("space", "Space"),
+            (";", ";"),
+        ] {
+            let ev = mk_key_ev(raw_key, false, false, false, false);
+            assert_eq!(
+                parse_recorded_hotkey_ex(&ev, false),
+                RecordedHotkeyOutcome::RejectedBareTypingKey(expected_token.to_string())
+            );
+            assert_eq!(format_recorded_hotkey_ex(&ev, false), None);
+            // 单键模式（如截图内动作键）照常放行
+            assert_eq!(
+                parse_recorded_hotkey_ex(&ev, true),
+                RecordedHotkeyOutcome::Combo(expected_token.to_string())
+            );
+        }
+
+        // 3. 单独修饰键静默忽略；安全功能键与多修饰键保持 Safe
+        assert_eq!(
+            parse_recorded_hotkey_ex(&mk_key_ev("shift", false, false, true, false), false),
+            RecordedHotkeyOutcome::IgnoreModifierOnly
+        );
+        assert_eq!(classify_global_hotkey_safety("Shift+F1"), HotkeySafetyTier::Safe);
+        assert_eq!(extract_shift_only_typing_key("Shift+F1"), None);
+        assert_eq!(extract_shift_only_typing_key("Ctrl+V"), None);
+        assert_eq!(extract_shift_only_typing_key("Ctrl+Shift+V"), None);
     }
 }

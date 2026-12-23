@@ -199,12 +199,14 @@ void ToastOverlay::hideNow() {
     setHighResTimerBoost(false);
     ShowWindow(hwnd, SW_HIDE);
     tools3000::core::accessibility::hideOverlay(hwnd);
+    tools3000::core::accessibility::disconnectOverlayUiaProvider(hwnd);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_opacity = 0.0f;
         m_animScale = 1.0f;
         m_fadingIn = false;
     }
+    discardResources();
 }
 
 bool ToastOverlay::isEnabled() const {

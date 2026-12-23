@@ -47,10 +47,19 @@ constexpr uint32_t kLinkInfoFlagVolumeIdAndLocalBasePath = 0x00000001u;
 constexpr uint32_t kLinkInfoFlagCommonNetworkRelativeLink = 0x00000002u;
 
 constexpr uint32_t kExtraBlockSignatureEnvVar = 0xA0000001u;
+constexpr uint32_t kExtraBlockSignatureIconEnv = 0xA0000007u;
 constexpr uint32_t kExtraEnvVarBlockMinSize = 788u;
 constexpr size_t kExtraEnvVarUnicodeOffset = 268u;
 constexpr size_t kExtraEnvVarUnicodeChars = 260u;
+constexpr size_t kLnkHeaderIconIndexOffset = 56u;
 constexpr uint32_t kIdListExtSignatureBeef0004 = 0xBEEF0004u;
+
+struct LnkIconHint {
+    std::wstring iconLocation;
+    int iconIndex = 0;
+    std::wstring targetPath;
+    bool targetIsDirectory = false;
+};
 
 inline bool readU16Le(const std::vector<uint8_t>& buf, size_t offset, uint16_t& out) noexcept {
     if (offset > buf.size() || buf.size() - offset < sizeof(uint16_t)) return false;
@@ -128,12 +137,14 @@ inline bool isValidPathSegmentName(std::wstring_view name) noexcept {
     return true;
 }
 
-inline std::wstring tryExtractIdListLocalDirPath(const std::vector<uint8_t>& buf,
-                                                 size_t idListStart,
-                                                 size_t idListEnd) {
+inline std::wstring tryExtractIdListLocalPath(const std::vector<uint8_t>& buf,
+                                              size_t idListStart,
+                                              size_t idListEnd,
+                                              bool allowFileLeaf) {
     if (idListStart >= idListEnd || idListEnd > buf.size()) return {};
     std::wstring accPath;
     size_t pos = idListStart;
+    bool sawFileLeaf = false;
     while (idListEnd - pos >= sizeof(uint16_t)) {
         uint16_t itemSize = 0;
         if (!readU16Le(buf, pos, itemSize) || itemSize == 0) break;
@@ -146,11 +157,16 @@ inline std::wstring tryExtractIdListLocalDirPath(const std::vector<uint8_t>& buf
             const std::wstring driveStr = readNullTerminatedAnsiSlice(buf, pos, itemEnd, 3u);
             if (driveStr.size() >= 2 && std::iswalpha(driveStr[0]) && driveStr[1] == L':') {
                 accPath = driveStr.substr(0, 2) + L"\\";
+                sawFileLeaf = false;
             }
         } else if (typeClass == 0x30u && !accPath.empty()) {
+            if (sawFileLeaf) return {};
             const uint8_t subType = static_cast<uint8_t>(itemType & 0x0Fu);
             // 0x31 / 0x35 为目录项；0x32 / 0x36 为普通文件项
-            if (subType != 0x01u && subType != 0x05u) return {};
+            const bool isDirEntry = (subType == 0x01u || subType == 0x05u);
+            const bool isFileEntry = (subType == 0x02u || subType == 0x06u);
+            if (!isDirEntry && !(allowFileLeaf && isFileEntry)) return {};
+            const bool isUnicodeShortName = (subType == 0x05u || subType == 0x06u);
 
             std::wstring segmentName;
             if (itemSize >= 24u) {
@@ -178,7 +194,7 @@ inline std::wstring tryExtractIdListLocalDirPath(const std::vector<uint8_t>& buf
                 }
             }
             if (segmentName.empty() && itemSize > 14u) {
-                std::wstring shortName = (subType == 0x05u)
+                std::wstring shortName = isUnicodeShortName
                     ? readNullTerminatedUtf16Slice(buf, pos, itemEnd, 14u)
                     : readNullTerminatedAnsiSlice(buf, pos, itemEnd, 14u);
                 if (isValidPathSegmentName(shortName)) segmentName = std::move(shortName);
@@ -186,10 +202,17 @@ inline std::wstring tryExtractIdListLocalDirPath(const std::vector<uint8_t>& buf
             if (segmentName.empty()) return {};
             if (!accPath.empty() && accPath.back() != L'\\') accPath.push_back(L'\\');
             accPath += segmentName;
+            if (isFileEntry) sawFileLeaf = true;
         }
         pos = itemEnd;
     }
     return accPath;
+}
+
+inline std::wstring tryExtractIdListLocalDirPath(const std::vector<uint8_t>& buf,
+                                                 size_t idListStart,
+                                                 size_t idListEnd) {
+    return tryExtractIdListLocalPath(buf, idListStart, idListEnd, /*allowFileLeaf=*/false);
 }
 
 inline bool isSafeLocalDrivePathNoNetwork(const std::wstring& path) noexcept {
@@ -403,6 +426,291 @@ inline bool parseLocalLnkDirectoryTarget(const std::wstring& cleanLnk, std::wstr
     }
     if (tryAcceptCandidate(relativeCandidate)) return true;
     return false;
+}
+
+inline std::wstring expandEnvVarsW(const std::wstring& raw) {
+    if (raw.empty()) return {};
+    if (raw.find(L'%') == std::wstring::npos) return raw;
+    wchar_t expanded[MAX_PATH * 4]{};
+    const DWORD expLen = ExpandEnvironmentStringsW(
+        raw.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+    if (expLen > 0 && expLen < std::size(expanded)) {
+        return std::wstring(expanded);
+    }
+    return raw;
+}
+
+/// 纯内存二进制解析 MS-SHLLINK (.lnk) 的图标路径、图标索引与本地目标路径（支持带参数的快捷方式，零 COM）
+inline bool parseLocalLnkIconHintFromBytes(const std::vector<uint8_t>& buf,
+                                           const std::wstring& lnkParentDir,
+                                           LnkIconHint& outHint,
+                                           bool checkFilesystem = true) {
+    outHint = LnkIconHint{};
+    if (buf.size() < kLnkHeaderSize) return false;
+
+    uint32_t headerSize = 0;
+    if (!readU32Le(buf, 0u, headerSize) || headerSize != kLnkHeaderSize) return false;
+    if (std::memcmp(buf.data() + 4u, kLnkClsidBytes, sizeof(kLnkClsidBytes)) != 0) return false;
+
+    uint32_t linkFlags = 0;
+    if (!readU32Le(buf, 20u, linkFlags)) return false;
+
+    uint32_t iconIndexRaw = 0;
+    if (readU32Le(buf, kLnkHeaderIconIndexOffset, iconIndexRaw)) {
+        outHint.iconIndex = static_cast<int>(static_cast<int32_t>(iconIndexRaw));
+    }
+
+    size_t offset = kLnkHeaderSize;
+    size_t idListStart = 0;
+    size_t idListEnd = 0;
+    std::wstring linkInfoCandidate;
+    std::wstring relativeCandidate;
+    std::wstring iconLocationCandidate;
+    std::wstring envTargetCandidate;
+    std::wstring envIconCandidate;
+    bool networkOnlyLinkInfo = false;
+
+    // 1. LinkTargetIDList
+    if ((linkFlags & kLinkFlagHasLinkTargetIdList) != 0) {
+        uint16_t idListSize = 0;
+        if (!readU16Le(buf, offset, idListSize)) return false;
+        offset += sizeof(uint16_t);
+        if (idListSize > buf.size() - offset) return false;
+        idListStart = offset;
+        idListEnd = offset + idListSize;
+        offset = idListEnd;
+    }
+
+    // 2. LinkInfo
+    if ((linkFlags & kLinkFlagHasLinkInfo) != 0) {
+        uint32_t linkInfoSize = 0;
+        if (!readU32Le(buf, offset, linkInfoSize) ||
+            linkInfoSize < kLinkInfoMinHeaderSize ||
+            linkInfoSize > buf.size() - offset) {
+            return false;
+        }
+        const size_t infoStart = offset;
+        const size_t infoEnd = offset + linkInfoSize;
+
+        uint32_t linkInfoHeaderSize = 0;
+        uint32_t linkInfoFlags = 0;
+        if (readU32Le(buf, infoStart + 4u, linkInfoHeaderSize) &&
+            readU32Le(buf, infoStart + 8u, linkInfoFlags) &&
+            linkInfoHeaderSize >= kLinkInfoMinHeaderSize &&
+            linkInfoHeaderSize <= linkInfoSize) {
+            const bool hasLocalBase = (linkInfoFlags & kLinkInfoFlagVolumeIdAndLocalBasePath) != 0;
+            const bool hasNetworkLink = (linkInfoFlags & kLinkInfoFlagCommonNetworkRelativeLink) != 0;
+            if (!hasLocalBase && hasNetworkLink) networkOnlyLinkInfo = true;
+            if (hasLocalBase && (linkFlags & kLinkFlagForceNoLinkInfo) == 0) {
+                std::wstring localBaseW;
+                std::wstring commonSuffixW;
+                if (linkInfoHeaderSize >= kLinkInfoUnicodeHeaderSize) {
+                    uint32_t localBaseOffU = 0, suffixOffU = 0;
+                    if (readU32Le(buf, infoStart + 28u, localBaseOffU) && localBaseOffU > 0) {
+                        localBaseW = readNullTerminatedUtf16Slice(buf, infoStart, infoEnd, localBaseOffU);
+                    }
+                    if (readU32Le(buf, infoStart + 32u, suffixOffU) && suffixOffU > 0) {
+                        commonSuffixW = readNullTerminatedUtf16Slice(buf, infoStart, infoEnd, suffixOffU);
+                    }
+                }
+                if (localBaseW.empty()) {
+                    uint32_t localBaseOffA = 0, suffixOffA = 0;
+                    if (readU32Le(buf, infoStart + 16u, localBaseOffA) && localBaseOffA > 0) {
+                        localBaseW = readNullTerminatedAnsiSlice(buf, infoStart, infoEnd, localBaseOffA);
+                    }
+                    if (readU32Le(buf, infoStart + 24u, suffixOffA) && suffixOffA > 0) {
+                        commonSuffixW = readNullTerminatedAnsiSlice(buf, infoStart, infoEnd, suffixOffA);
+                    }
+                }
+                linkInfoCandidate = combineLinkInfoPath(localBaseW, commonSuffixW);
+            }
+        }
+        offset = infoEnd;
+    }
+
+    // 3. StringData（严格按 MS-SHLLINK 顺序读取：Name -> RelativePath -> WorkingDir -> Arguments -> IconLocation）
+    const bool isUnicodeStrings = (linkFlags & kLinkFlagIsUnicode) != 0;
+    auto readStringDataEntry = [&](std::wstring& outStr) -> bool {
+        uint16_t charCount = 0;
+        if (!readU16Le(buf, offset, charCount)) return false;
+        offset += sizeof(uint16_t);
+        const size_t byteLen = static_cast<size_t>(charCount) * (isUnicodeStrings ? sizeof(uint16_t) : 1u);
+        if (byteLen > buf.size() - offset) return false;
+        if (charCount > 0) {
+            if (isUnicodeStrings) {
+                outStr.resize(charCount);
+                std::memcpy(outStr.data(), buf.data() + offset, byteLen);
+            } else {
+                outStr = ansiBytesToWstring(reinterpret_cast<const char*>(buf.data() + offset), byteLen);
+            }
+        } else {
+            outStr.clear();
+        }
+        offset += byteLen;
+        return true;
+    };
+
+    bool stringSectionValid = true;
+    std::wstring dummyStr;
+    if (stringSectionValid && (linkFlags & kLinkFlagHasName) != 0) {
+        stringSectionValid = readStringDataEntry(dummyStr);
+    }
+    if (stringSectionValid && (linkFlags & kLinkFlagHasRelativePath) != 0) {
+        std::wstring relPath;
+        if (readStringDataEntry(relPath)) {
+            if (!relPath.empty() && !lnkParentDir.empty()) {
+                relativeCandidate = (std::filesystem::path(lnkParentDir) / relPath).lexically_normal().wstring();
+            }
+        } else {
+            stringSectionValid = false;
+        }
+    }
+    if (stringSectionValid && (linkFlags & kLinkFlagHasWorkingDir) != 0) {
+        stringSectionValid = readStringDataEntry(dummyStr);
+    }
+    if (stringSectionValid && (linkFlags & kLinkFlagHasArguments) != 0) {
+        stringSectionValid = readStringDataEntry(dummyStr);
+    }
+    if (stringSectionValid && (linkFlags & kLinkFlagHasIconLocation) != 0) {
+        stringSectionValid = readStringDataEntry(iconLocationCandidate);
+    }
+
+    // 4. ExtraData（EnvironmentVariableDataBlock & IconEnvironmentDataBlock）
+    if (stringSectionValid) {
+        while (buf.size() - offset >= sizeof(uint32_t)) {
+            uint32_t blockSize = 0;
+            if (!readU32Le(buf, offset, blockSize) || blockSize < 4u || blockSize > buf.size() - offset) break;
+            if (blockSize >= 8u) {
+                uint32_t blockSig = 0;
+                if (readU32Le(buf, offset + 4u, blockSig) && blockSize >= kExtraEnvVarBlockMinSize) {
+                    if (blockSig == kExtraBlockSignatureEnvVar || blockSig == kExtraBlockSignatureIconEnv) {
+                        const size_t uniEnd = offset + kExtraEnvVarUnicodeOffset +
+                                              kExtraEnvVarUnicodeChars * sizeof(uint16_t);
+                        std::wstring rawEnv = readNullTerminatedUtf16Slice(buf, offset, uniEnd, kExtraEnvVarUnicodeOffset);
+                        if (!rawEnv.empty()) {
+                            std::wstring expanded = expandEnvVarsW(rawEnv);
+                            if (blockSig == kExtraBlockSignatureEnvVar) {
+                                envTargetCandidate = std::move(expanded);
+                            } else {
+                                envIconCandidate = std::move(expanded);
+                            }
+                        }
+                    }
+                }
+            }
+            offset += blockSize;
+        }
+    }
+
+    auto resolveCandidatePath = [&](const std::wstring& rawCandidate) -> std::wstring {
+        if (rawCandidate.empty()) return {};
+        std::wstring expanded = expandEnvVarsW(rawCandidate);
+        if (expanded.size() >= 2 && expanded.front() == L'"' && expanded.back() == L'"') {
+            expanded = expanded.substr(1, expanded.size() - 2);
+        }
+        std::wstring normalized = FileManagerLauncher::normalizeTargetPath(expanded);
+        if (normalized.size() >= 2 && normalized[0] == L'\\' && normalized[1] == L'\\') {
+            return {};
+        }
+        if (checkFilesystem) {
+            if (!isSafeLocalDrivePathNoNetwork(normalized)) {
+                // 允许诸如 "shell32.dll" 等系统目录相对图标模块名，通过 SearchPathW 本地快速定位
+                if (normalized.find(L'\\') == std::wstring::npos &&
+                    normalized.find(L'/') == std::wstring::npos &&
+                    normalized.find(L':') == std::wstring::npos) {
+                    wchar_t foundBuf[MAX_PATH * 2]{};
+                    const DWORD foundLen = SearchPathW(
+                        nullptr, normalized.c_str(), nullptr,
+                        static_cast<DWORD>(std::size(foundBuf)), foundBuf, nullptr);
+                    if (foundLen > 0 && foundLen < std::size(foundBuf)) {
+                        normalized.assign(foundBuf, foundLen);
+                    }
+                }
+                if (!isSafeLocalDrivePathNoNetwork(normalized)) return {};
+            }
+        }
+        return normalized;
+    };
+
+    auto tryAcceptIconLocation = [&](const std::wstring& raw) -> bool {
+        const std::wstring resolved = resolveCandidatePath(raw);
+        if (resolved.empty()) return false;
+        if (checkFilesystem) {
+            const DWORD attrs = GetFileAttributesW(resolved.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                return false;
+            }
+        }
+        outHint.iconLocation = resolved;
+        return true;
+    };
+
+    (void)(tryAcceptIconLocation(envIconCandidate) || tryAcceptIconLocation(iconLocationCandidate));
+
+    if (!networkOnlyLinkInfo) {
+        auto tryAcceptTarget = [&](const std::wstring& raw) -> bool {
+            const std::wstring resolved = resolveCandidatePath(raw);
+            if (resolved.empty()) return false;
+            if (checkFilesystem) {
+                const DWORD attrs = GetFileAttributesW(resolved.c_str());
+                if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+                outHint.targetIsDirectory = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            }
+            outHint.targetPath = resolved;
+            return true;
+        };
+
+        if (!tryAcceptTarget(linkInfoCandidate) &&
+            !tryAcceptTarget(envTargetCandidate)) {
+            bool idAccepted = false;
+            if (idListEnd > idListStart) {
+                idAccepted = tryAcceptTarget(
+                    tryExtractIdListLocalPath(buf, idListStart, idListEnd, /*allowFileLeaf=*/true));
+            }
+            if (!idAccepted) {
+                (void)tryAcceptTarget(relativeCandidate);
+            }
+        }
+    }
+
+    return !outHint.iconLocation.empty() || !outHint.targetPath.empty();
+}
+
+/// 纯只读二进制解析磁盘上的 MS-SHLLINK (.lnk) 快捷方式图标位置与本地目标（零 COM / 零第三方 Shell 扩展）
+inline bool parseLocalLnkIconHint(const std::wstring& cleanLnk, LnkIconHint& outHint) {
+    outHint = LnkIconHint{};
+    if (cleanLnk.size() < 5) return false;
+    const std::wstring ext = std::filesystem::path(cleanLnk).extension().wstring();
+    if (_wcsicmp(ext.c_str(), L".lnk") != 0) return false;
+
+    HANDLE hFile = CreateFileW(
+        cleanLnk.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+
+    LARGE_INTEGER fileSize{};
+    const BOOL gotSize = GetFileSizeEx(hFile, &fileSize);
+    if (!gotSize ||
+        fileSize.QuadPart < static_cast<LONGLONG>(kLnkHeaderSize) ||
+        static_cast<uint64_t>(fileSize.QuadPart) > kMaxLnkFileBytes) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    std::vector<uint8_t> buf(static_cast<size_t>(fileSize.QuadPart));
+    DWORD bytesRead = 0;
+    const BOOL readOk = ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr);
+    CloseHandle(hFile);
+    if (!readOk || bytesRead < kLnkHeaderSize) return false;
+    buf.resize(bytesRead);
+
+    const std::wstring parentDir = std::filesystem::path(cleanLnk).parent_path().wstring();
+    return parseLocalLnkIconHintFromBytes(buf, parentDir, outHint, /*checkFilesystem=*/true);
 }
 
 }  // namespace tools3000::core::lnk_detail

@@ -138,403 +138,72 @@ bool HotkeyDef::isDoubleTap() const noexcept {
            (modifiers == ModKey::Ctrl || modifiers == ModKey::Alt || modifiers == ModKey::Shift);
 }
 
-bool HotkeyDef::isEmpty() const noexcept {
-    return virtualKey == 0 && !isDoubleTap();
-}
-
-uint8_t HotkeyDef::normalizedModSideMask() const noexcept {
-    return normalizeModSideMask(static_cast<UINT>(modifiers), modSideMask);
-}
-
-bool HotkeyDef::hasSideConstraint() const noexcept {
-    return normalizedModSideMask() != 0;
-}
-
-bool HotkeyDef::matchesPhysicalModBits(uint8_t effectivePhysBits) const noexcept {
-    if (isEmpty()) {
-        return false;
-    }
-    return matchesPhysicalModSideBits(static_cast<UINT>(modifiers), modSideMask, effectivePhysBits);
-}
-
-bool HotkeyDef::operator==(const HotkeyDef& other) const noexcept {
-    return modifiers == other.modifiers &&
-           virtualKey == other.virtualKey &&
-           doubleTap == other.doubleTap &&
-           normalizedModSideMask() == other.normalizedModSideMask();
-}
-
-bool HotkeyDef::isSafe() const {
-    if (doubleTap) {
-        return isDoubleTap();
-    }
-    if (virtualKey == 0) return true;
-
-    const auto mods = static_cast<UINT>(modifiers);
-    const bool hasCtrl = (mods & MOD_CONTROL) != 0;
-    const bool hasAlt  = (mods & MOD_ALT) != 0;
-    const bool hasWin  = (mods & MOD_WIN) != 0;
-    const bool hasCommandMod = hasCtrl || hasAlt || hasWin;
-
-    // 凡带有 Ctrl、Alt 或 Win 的组合快捷键均绝对安全
-    if (hasCommandMod) {
-        return true;
-    }
-
-    // 无主要修饰键时：放行单键功能键 (F1~F24)
-    if (virtualKey >= VK_F1 && virtualKey <= VK_F24) return true;
-
-    // 放行独立控制键与小键盘独立算符
-    if (virtualKey == VK_SNAPSHOT || virtualKey == VK_PAUSE || virtualKey == VK_SCROLL) return true;
-    if (virtualKey == VK_MULTIPLY || virtualKey == VK_ADD || virtualKey == VK_SUBTRACT ||
-        virtualKey == VK_DIVIDE || virtualKey == VK_DECIMAL) return true;
-
-    // 放行媒体播放与音量按键
-    if (virtualKey == VK_VOLUME_MUTE || virtualKey == VK_VOLUME_DOWN ||
-        virtualKey == VK_VOLUME_UP || virtualKey == VK_MEDIA_NEXT_TRACK ||
-        virtualKey == VK_MEDIA_PREV_TRACK || virtualKey == VK_MEDIA_STOP ||
-        virtualKey == VK_MEDIA_PLAY_PAUSE) return true;
-
-    // 严苛红线：严格禁止单字母 (A~Z)、单数字 (0~9)、单标点符号或单编辑键无修饰键注册为全局热键
-    return false;
-}
-
-HotkeySafetyLevel HotkeyDef::safetyLevel() const noexcept {
-    return classifyHotkeySafety(static_cast<UINT>(modifiers), virtualKey, isDoubleTap());
-}
-
 HotkeySafetyLevel HotkeyManager::classifySafety(const HotkeyDef& def) noexcept {
     return def.safetyLevel();
 }
 
-std::string HotkeyDef::toString() const {
-    const uint8_t sideMask = normalizedModSideMask();
-    auto formatGroupLabel = [sideMask](uint8_t lBit, uint8_t rBit, const char* anyLabel, const char* leftLabel, const char* rightLabel) -> const char* {
-        if ((sideMask & lBit) != 0) return leftLabel;
-        if ((sideMask & rBit) != 0) return rightLabel;
-        return anyLabel;
-    };
-    if (isDoubleTap()) {
-        if (modifiers == ModKey::Ctrl) {
-            return std::string("Double+") + formatGroupLabel(kModSideBitLCtrl, kModSideBitRCtrl, "Ctrl", "LCtrl", "RCtrl");
+void HotkeyManager::syncConfirmedDangerousHotkeyConfig(
+    const std::string& name,
+    const HotkeyDef& def,
+    bool confirmed) {
+    if (name.empty()) {
+        return;
+    }
+    auto& cfg = ConfigManager::instance();
+    auto confirmedMap = cfg.get<nlohmann::json>("/hotkeys/confirmedDangerousCommon", nlohmann::json::object());
+    if (!confirmedMap.is_object()) {
+        confirmedMap = nlohmann::json::object();
+    }
+    const bool shouldStore =
+        confirmed && !def.isEmpty() &&
+        def.safetyLevel() == HotkeySafetyLevel::DangerousCommon &&
+        def.isSafe(/*allowDangerousCommon=*/true);
+    if (shouldStore) {
+        const std::string canonical = def.toString();
+        if (confirmedMap.contains(name) && confirmedMap[name].is_string() &&
+            confirmedMap[name].get<std::string>() == canonical) {
+            return;
         }
-        if (modifiers == ModKey::Alt) {
-            return std::string("Double+") + formatGroupLabel(kModSideBitLAlt, kModSideBitRAlt, "Alt", "LAlt", "RAlt");
-        }
-        if (modifiers == ModKey::Shift) {
-            return std::string("Double+") + formatGroupLabel(kModSideBitLShift, kModSideBitRShift, "Shift", "LShift", "RShift");
-        }
-        return {};
-    }
-    if (virtualKey == 0) return {};
-    std::string result;
-    auto mods = static_cast<UINT>(modifiers);
-    if (mods & MOD_CONTROL) {
-        result += formatGroupLabel(kModSideBitLCtrl, kModSideBitRCtrl, "Ctrl", "LCtrl", "RCtrl");
-        result += '+';
-    }
-    if (mods & MOD_ALT) {
-        result += formatGroupLabel(kModSideBitLAlt, kModSideBitRAlt, "Alt", "LAlt", "RAlt");
-        result += '+';
-    }
-    if (mods & MOD_SHIFT) {
-        result += formatGroupLabel(kModSideBitLShift, kModSideBitRShift, "Shift", "LShift", "RShift");
-        result += '+';
-    }
-    if (mods & MOD_WIN) {
-        result += formatGroupLabel(kModSideBitLWin, kModSideBitRWin, "Win", "LWin", "RWin");
-        result += '+';
-    }
-
-    if (virtualKey >= VK_F1 && virtualKey <= VK_F24) {
-        result += "F" + std::to_string(virtualKey - VK_F1 + 1);
-    } else if ((virtualKey >= 'A' && virtualKey <= 'Z') ||
-               (virtualKey >= '0' && virtualKey <= '9')) {
-        result += static_cast<char>(virtualKey);
-    } else if (virtualKey >= VK_NUMPAD0 && virtualKey <= VK_NUMPAD9) {
-        result += "Num" + std::to_string(virtualKey - VK_NUMPAD0);
-    } else {
-        switch (virtualKey) {
-            case VK_OEM_3:      result += "`"; break;
-            case VK_OEM_MINUS:  result += "-"; break;
-            case VK_OEM_PLUS:   result += "="; break;
-            case VK_OEM_4:      result += "["; break;
-            case VK_OEM_6:      result += "]"; break;
-            case VK_OEM_5:      result += "\\"; break;
-            case VK_OEM_1:      result += ";"; break;
-            case VK_OEM_7:      result += "'"; break;
-            case VK_OEM_COMMA:  result += ","; break;
-            case VK_OEM_PERIOD: result += "."; break;
-            case VK_OEM_2:      result += "/"; break;
-
-            case VK_MULTIPLY:   result += "Num*"; break;
-            case VK_ADD:        result += "Num+"; break;
-            case VK_SUBTRACT:   result += "Num-"; break;
-            case VK_DECIMAL:    result += "Num."; break;
-            case VK_DIVIDE:     result += "Num/"; break;
-
-            case VK_SPACE:      result += "Space"; break;
-            case VK_RETURN:     result += "Enter"; break;
-            case VK_ESCAPE:     result += "Escape"; break;
-            case VK_TAB:        result += "Tab"; break;
-            case VK_DELETE:     result += "Delete"; break;
-            case VK_INSERT:     result += "Insert"; break;
-            case VK_HOME:       result += "Home"; break;
-            case VK_END:        result += "End"; break;
-            case VK_PRIOR:      result += "PageUp"; break;
-            case VK_NEXT:       result += "PageDown"; break;
-            case VK_UP:         result += "Up"; break;
-            case VK_DOWN:       result += "Down"; break;
-            case VK_LEFT:       result += "Left"; break;
-            case VK_RIGHT:      result += "Right"; break;
-            case VK_SNAPSHOT:   result += "PrintScreen"; break;
-            case VK_BACK:       result += "Backspace"; break;
-            case VK_CAPITAL:    result += "CapsLock"; break;
-            case VK_SCROLL:     result += "ScrollLock"; break;
-            case VK_NUMLOCK:    result += "NumLock"; break;
-            case VK_PAUSE:      result += "Pause"; break;
-            case VK_APPS:       result += "Apps"; break;
-
-            case VK_VOLUME_MUTE:       result += "VolumeMute"; break;
-            case VK_VOLUME_DOWN:       result += "VolumeDown"; break;
-            case VK_VOLUME_UP:         result += "VolumeUp"; break;
-            case VK_MEDIA_NEXT_TRACK:  result += "MediaNext"; break;
-            case VK_MEDIA_PREV_TRACK:  result += "MediaPrev"; break;
-            case VK_MEDIA_STOP:        result += "MediaStop"; break;
-            case VK_MEDIA_PLAY_PAUSE:  result += "MediaPlayPause"; break;
-
-            default:
-                result += "0x" + std::format("{:02X}", virtualKey);
-                break;
+        confirmedMap[name] = canonical;
+        (void)cfg.set("/hotkeys/confirmedDangerousCommon", confirmedMap);
+    } else if (confirmedMap.contains(name)) {
+        confirmedMap.erase(name);
+        if (confirmedMap.empty()) {
+            (void)cfg.remove("/hotkeys/confirmedDangerousCommon");
+        } else {
+            (void)cfg.set("/hotkeys/confirmedDangerousCommon", confirmedMap);
         }
     }
-
-    return result;
 }
 
-std::optional<HotkeyDef> HotkeyDef::fromString(const std::string& str) {
-    HotkeyDef def;
-    if (str.empty()) return std::nullopt;
-
-    auto trim = [](std::string& s) {
-        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
-        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-    };
-
-    std::string s = str;
-    trim(s);
-    if (s.empty()) return std::nullopt;
-
-    // 优先识别修饰键双击语法："Double+Ctrl" / "Double+LAlt" / "Double+RShift"
-    // 以及友好别名 "Ctrl+Ctrl" / "LAlt+LAlt" / "RAlt+RAlt"（忽略大小写与空白）
-    {
-        std::string compactLower;
-        compactLower.reserve(s.size());
-        for (unsigned char c : s) {
-            if (!std::isspace(c)) {
-                compactLower.push_back(static_cast<char>(std::tolower(c)));
-            }
-        }
-        auto parseDoubleTapToken = [](std::string_view token) -> std::optional<HotkeyDef> {
-            if (token == "ctrl" || token == "control") {
-                return HotkeyDef{ModKey::Ctrl, 0, true, 0};
-            }
-            if (token == "lctrl" || token == "leftctrl" || token == "lcontrol") {
-                return HotkeyDef{ModKey::Ctrl, 0, true, kModSideBitLCtrl};
-            }
-            if (token == "rctrl" || token == "rightctrl" || token == "rcontrol") {
-                return HotkeyDef{ModKey::Ctrl, 0, true, kModSideBitRCtrl};
-            }
-            if (token == "alt") {
-                return HotkeyDef{ModKey::Alt, 0, true, 0};
-            }
-            if (token == "lalt" || token == "leftalt" || token == "lmenu") {
-                return HotkeyDef{ModKey::Alt, 0, true, kModSideBitLAlt};
-            }
-            if (token == "ralt" || token == "rightalt" || token == "rmenu") {
-                return HotkeyDef{ModKey::Alt, 0, true, kModSideBitRAlt};
-            }
-            if (token == "shift") {
-                return HotkeyDef{ModKey::Shift, 0, true, 0};
-            }
-            if (token == "lshift" || token == "leftshift") {
-                return HotkeyDef{ModKey::Shift, 0, true, kModSideBitLShift};
-            }
-            if (token == "rshift" || token == "rightshift") {
-                return HotkeyDef{ModKey::Shift, 0, true, kModSideBitRShift};
-            }
-            return std::nullopt;
-        };
-        if (compactLower.starts_with("double+")) {
-            return parseDoubleTapToken(std::string_view(compactLower).substr(7));
-        }
-        const size_t plusPos = compactLower.find('+');
-        if (plusPos != std::string::npos && compactLower.find('+', plusPos + 1) == std::string::npos) {
-            const std::string_view lhs(compactLower.data(), plusPos);
-            const std::string_view rhs(compactLower.data() + plusPos + 1, compactLower.size() - plusPos - 1);
-            const auto lDef = parseDoubleTapToken(lhs);
-            const auto rDef = parseDoubleTapToken(rhs);
-            if (lDef && rDef && lDef->modifiers == rDef->modifiers &&
-                lDef->modSideMask == rDef->modSideMask) {
-                return *lDef;
-            }
-        }
-    }
-
-    // 解析前缀修饰键 (支持 Ctrl/Alt/Shift/Win 与 LCtrl/RCtrl/LAlt/RAlt/LShift/RShift/LWin/RWin 等别名)，
-    // 彻底解决 Num+ 与 + 分词碎裂并兼容空白字符；按最长别名优先匹配。
-    auto consumeModifier = [&](const std::string& name, ModKey mod, uint8_t sideBit) -> bool {
-        std::string lower = s;
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (!lower.starts_with(name)) return false;
-        size_t pos = name.size();
-        while (pos < lower.size() && std::isspace(static_cast<unsigned char>(lower[pos]))) {
-            pos++;
-        }
-        if (pos < lower.size() && lower[pos] == '+') {
-            pos++; // 消费 '+'
-            while (pos < lower.size() && std::isspace(static_cast<unsigned char>(lower[pos]))) {
-                pos++;
-            }
-            def.modifiers = def.modifiers | mod;
-            def.modSideMask = static_cast<uint8_t>(def.modSideMask | sideBit);
-            s = s.substr(pos);
-            return true;
-        }
+bool HotkeyManager::isConfirmedDangerousHotkeyLocked(const std::string& name, const HotkeyDef& def) const {
+    if (name.empty() || !isDangerousShiftChord(static_cast<UINT>(def.modifiers), def.virtualKey, def.isDoubleTap())) {
         return false;
-    };
-
-    while (true) {
-        if (consumeModifier("lcontrol",  ModKey::Ctrl,  kModSideBitLCtrl) ||
-            consumeModifier("leftctrl",  ModKey::Ctrl,  kModSideBitLCtrl) ||
-            consumeModifier("lctrl",     ModKey::Ctrl,  kModSideBitLCtrl) ||
-            consumeModifier("rcontrol",  ModKey::Ctrl,  kModSideBitRCtrl) ||
-            consumeModifier("rightctrl", ModKey::Ctrl,  kModSideBitRCtrl) ||
-            consumeModifier("rctrl",     ModKey::Ctrl,  kModSideBitRCtrl) ||
-            consumeModifier("leftalt",   ModKey::Alt,   kModSideBitLAlt) ||
-            consumeModifier("lmenu",     ModKey::Alt,   kModSideBitLAlt) ||
-            consumeModifier("lalt",      ModKey::Alt,   kModSideBitLAlt) ||
-            consumeModifier("rightalt",  ModKey::Alt,   kModSideBitRAlt) ||
-            consumeModifier("rmenu",     ModKey::Alt,   kModSideBitRAlt) ||
-            consumeModifier("ralt",      ModKey::Alt,   kModSideBitRAlt) ||
-            consumeModifier("leftshift", ModKey::Shift, kModSideBitLShift) ||
-            consumeModifier("lshift",    ModKey::Shift, kModSideBitLShift) ||
-            consumeModifier("rightshift",ModKey::Shift, kModSideBitRShift) ||
-            consumeModifier("rshift",    ModKey::Shift, kModSideBitRShift) ||
-            consumeModifier("leftwin",   ModKey::Win,   kModSideBitLWin) ||
-            consumeModifier("lwin",      ModKey::Win,   kModSideBitLWin) ||
-            consumeModifier("rightwin",  ModKey::Win,   kModSideBitRWin) ||
-            consumeModifier("rwin",      ModKey::Win,   kModSideBitRWin) ||
-            consumeModifier("ctrl",      ModKey::Ctrl,  0) ||
-            consumeModifier("control",   ModKey::Ctrl,  0) ||
-            consumeModifier("alt",       ModKey::Alt,   0) ||
-            consumeModifier("shift",     ModKey::Shift, 0) ||
-            consumeModifier("win",       ModKey::Win,   0) ||
-            consumeModifier("meta",      ModKey::Win,   0)) {
-            continue;
-        }
-        break;
     }
-
-    // 归一化侧别掩码（例如同时指定 LCtrl+RCtrl 归一为任意侧 0）
-    def.modSideMask = def.normalizedModSideMask();
-
-    trim(s);
-    if (s.empty()) return std::nullopt;
-
-    // 1. 特殊命名键表
-    static const std::unordered_map<std::string, UINT> s_namedKeys = {
-        {"F1", VK_F1}, {"F2", VK_F2}, {"F3", VK_F3}, {"F4", VK_F4},
-        {"F5", VK_F5}, {"F6", VK_F6}, {"F7", VK_F7}, {"F8", VK_F8},
-        {"F9", VK_F9}, {"F10", VK_F10}, {"F11", VK_F11}, {"F12", VK_F12},
-        {"F13", VK_F13}, {"F14", VK_F14}, {"F15", VK_F15}, {"F16", VK_F16},
-        {"F17", VK_F17}, {"F18", VK_F18}, {"F19", VK_F19}, {"F20", VK_F20},
-        {"F21", VK_F21}, {"F22", VK_F22}, {"F23", VK_F23}, {"F24", VK_F24},
-
-        {"Space", VK_SPACE}, {"Enter", VK_RETURN}, {"Return", VK_RETURN},
-        {"Escape", VK_ESCAPE}, {"Esc", VK_ESCAPE},
-        {"Tab", VK_TAB}, {"Delete", VK_DELETE}, {"Del", VK_DELETE},
-        {"Insert", VK_INSERT}, {"Ins", VK_INSERT},
-        {"Home", VK_HOME}, {"End", VK_END},
-        {"PageUp", VK_PRIOR}, {"PageDown", VK_NEXT},
-        {"PgUp", VK_PRIOR}, {"PgDn", VK_NEXT},
-        {"Up", VK_UP}, {"Down", VK_DOWN}, {"Left", VK_LEFT}, {"Right", VK_RIGHT},
-        {"PrintScreen", VK_SNAPSHOT}, {"PrtScn", VK_SNAPSHOT}, {"Snapshot", VK_SNAPSHOT},
-        {"PrtSc", VK_SNAPSHOT}, {"PrtScr", VK_SNAPSHOT},
-        {"Backspace", VK_BACK}, {"Back", VK_BACK},
-        {"CapsLock", VK_CAPITAL}, {"ScrollLock", VK_SCROLL},
-        {"NumLock", VK_NUMLOCK}, {"Pause", VK_PAUSE},
-        {"Apps", VK_APPS}, {"ContextMenu", VK_APPS},
-
-        // 小键盘
-        {"Num0", VK_NUMPAD0}, {"Num1", VK_NUMPAD1}, {"Num2", VK_NUMPAD2},
-        {"Num3", VK_NUMPAD3}, {"Num4", VK_NUMPAD4}, {"Num5", VK_NUMPAD5},
-        {"Num6", VK_NUMPAD6}, {"Num7", VK_NUMPAD7}, {"Num8", VK_NUMPAD8},
-        {"Num9", VK_NUMPAD9},
-        {"Num+", VK_ADD}, {"Num-", VK_SUBTRACT}, {"Num*", VK_MULTIPLY},
-        {"Num/", VK_DIVIDE}, {"Num.", VK_DECIMAL}, {"NumEnter", VK_RETURN},
-
-        // 多媒体按键
-        {"VolumeMute", VK_VOLUME_MUTE}, {"Mute", VK_VOLUME_MUTE},
-        {"VolumeDown", VK_VOLUME_DOWN}, {"VolumeUp", VK_VOLUME_UP},
-        {"MediaNext", VK_MEDIA_NEXT_TRACK}, {"MediaNextTrack", VK_MEDIA_NEXT_TRACK},
-        {"MediaPrev", VK_MEDIA_PREV_TRACK}, {"MediaPrevTrack", VK_MEDIA_PREV_TRACK}, {"MediaPreviousTrack", VK_MEDIA_PREV_TRACK},
-        {"MediaStop", VK_MEDIA_STOP}, {"MediaPlayPause", VK_MEDIA_PLAY_PAUSE},
-
-        // OEM 符号键
-        {"`", VK_OEM_3}, {"~", VK_OEM_3},
-        {"-", VK_OEM_MINUS}, {"_", VK_OEM_MINUS},
-        {"=", VK_OEM_PLUS}, {"+", VK_OEM_PLUS},
-        {"[", VK_OEM_4}, {"{", VK_OEM_4},
-        {"]", VK_OEM_6}, {"}", VK_OEM_6},
-        {"\\", VK_OEM_5}, {"|", VK_OEM_5},
-        {";", VK_OEM_1}, {":", VK_OEM_1},
-        {"'", VK_OEM_7}, {"\"", VK_OEM_7},
-        {",", VK_OEM_COMMA}, {"<", VK_OEM_COMMA},
-        {".", VK_OEM_PERIOD}, {">", VK_OEM_PERIOD},
-        {"/", VK_OEM_2}, {"?", VK_OEM_2}
-    };
-
-    auto it = s_namedKeys.find(s);
-    if (it != s_namedKeys.end()) {
-        def.virtualKey = it->second;
-        return def;
+    if (const auto memIt = m_confirmedDangerousHotkeys.find(name);
+        memIt != m_confirmedDangerousHotkeys.end() && memIt->second == def) {
+        return true;
     }
-
-    // 2. 忽略大小写的命名匹配 (例如 "pagedown", "f1", "space")
-    std::string sLower = s;
-    std::transform(sLower.begin(), sLower.end(), sLower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    for (const auto& [k, v] : s_namedKeys) {
-        std::string kLower = k;
-        std::transform(kLower.begin(), kLower.end(), kLower.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (sLower == kLower) {
-            def.virtualKey = v;
-            return def;
+    const auto& cfg = ConfigManager::instance();
+    const auto confirmedMap = cfg.get<nlohmann::json>("/hotkeys/confirmedDangerousCommon", nlohmann::json::object());
+    if (confirmedMap.is_object()) {
+        if (const auto it = confirmedMap.find(name); it != confirmedMap.end() && it->is_string()) {
+            const auto parsed = HotkeyDef::fromString(it->get<std::string>());
+            if (parsed.has_value() && *parsed == def) {
+                return true;
+            }
         }
     }
-
-    // 3. 单字母 (A~Z) 与 单数字 (0~9)
-    if (s.size() == 1 && std::isalnum(static_cast<unsigned char>(s[0]))) {
-        def.virtualKey = static_cast<UINT>(std::toupper(static_cast<unsigned char>(s[0])));
-        return def;
-    }
-
-    // 4. 十六进制 0xXX 形式
-    if (s.starts_with("0x") || s.starts_with("0X")) {
-        try {
-            const auto value = std::stoul(s.substr(2), nullptr, 16);
-            if (value == 0 || value > 0xFF) return std::nullopt;
-            def.virtualKey = static_cast<UINT>(value);
-            return def;
-        } catch (...) {
-            return std::nullopt;
+    const auto hotkeysMap = cfg.get<nlohmann::json>("/hotkeys", nlohmann::json::object());
+    if (hotkeysMap.is_object()) {
+        if (const auto it = hotkeysMap.find(name); it != hotkeysMap.end() && it->is_string()) {
+            const auto parsed = HotkeyDef::fromString(it->get<std::string>());
+            if (parsed.has_value() && *parsed == def) {
+                return true;
+            }
         }
     }
-
-    return std::nullopt;
+    return false;
 }
 
 // ── HotkeyManager ────────────────────────────────────────────────────────────
@@ -544,10 +213,14 @@ HotkeyManager& HotkeyManager::instance() {
     return inst;
 }
 
-bool HotkeyManager::canFallbackToHook(const HotkeyDef& def) {
-    if (!def.isSafe()) return false;
+bool HotkeyManager::canFallbackToHook(const HotkeyDef& def, bool allowDangerousCommon) {
+    if (!def.isSafe(allowDangerousCommon)) return false;
     // 0. 修饰键双击 (Double+Ctrl / Double+Alt / Double+Shift) 与左右侧别限定热键必须由底层键盘钩子驱动
     if (def.isDoubleTap() || def.hasSideConstraint()) return true;
+    // 0.5 经二次确认的纯 Shift+单键高危热键统一由底层键盘钩子原子截获，彻底防止大写字母泄漏或输入法误切换
+    if (allowDangerousCommon && isDangerousShiftChord(static_cast<UINT>(def.modifiers), def.virtualKey, false)) {
+        return true;
+    }
     // 1. 单功能键 (F1~F24、PrintScreen、多媒体控制键等) 经常被 Explorer / 系统保留
     if (isSingleFunctionKey(def)) return true;
     // 2. Windows 窗口系统菜单保留键 Alt+Space 与输入法切换保留键 Ctrl+Space (均由底层钩子原子接管)
@@ -579,7 +252,8 @@ bool HotkeyManager::bindEntryOsHotkeyLocked(
     const bool forceHookForSpace = isSystemReservedSpaceHotkey(def);
     const bool forceHookForSide = def.hasSideConstraint();
     const bool forceHookForWin = (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
-    if ((preferHook || forceHookForSpace || forceHookForSide || forceHookForWin) && !def.isDoubleTap()) {
+    const bool forceHookForShiftChord = isDangerousShiftChord(static_cast<UINT>(def.modifiers), def.virtualKey, def.isDoubleTap());
+    if ((preferHook || forceHookForSpace || forceHookForSide || forceHookForWin || forceHookForShiftChord) && !def.isDoubleTap()) {
         KeyboardHook::instance().registerHookHotkey(id, def, name, callback, false, allowDuringFullscreen);
         KeyboardHook::instance().install();
         outUseHook = true;
@@ -590,7 +264,7 @@ bool HotkeyManager::bindEntryOsHotkeyLocked(
         const UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
         ok = (RegisterHotKey(m_hwnd, id, mods, def.virtualKey) != FALSE);
     }
-    if (!ok && canFallbackToHook(def)) {
+    if (!ok && canFallbackToHook(def, forceHookForShiftChord)) {
         KeyboardHook::instance().registerHookHotkey(id, def, name, callback, false, allowDuringFullscreen);
         KeyboardHook::instance().install();
         ok = true;
@@ -601,15 +275,7 @@ bool HotkeyManager::bindEntryOsHotkeyLocked(
 
 bool HotkeyManager::isSingleFunctionKey(const HotkeyDef& def) {
     if (def.modifiers != ModKey::None) return false;
-    const UINT vk = def.virtualKey;
-    if (vk >= VK_F1 && vk <= VK_F24) return true;
-    if (vk == VK_SNAPSHOT || vk == VK_PAUSE || vk == VK_SCROLL) return true;
-    if (vk == VK_MULTIPLY || vk == VK_ADD || vk == VK_SUBTRACT ||
-        vk == VK_DIVIDE || vk == VK_DECIMAL) return true;
-    if (vk == VK_VOLUME_MUTE || vk == VK_VOLUME_DOWN || vk == VK_VOLUME_UP ||
-        vk == VK_MEDIA_NEXT_TRACK || vk == VK_MEDIA_PREV_TRACK ||
-        vk == VK_MEDIA_STOP || vk == VK_MEDIA_PLAY_PAUSE) return true;
-    return false;
+    return isSafeStandaloneVirtualKey(def.virtualKey);
 }
 
 void HotkeyManager::setPaused(bool paused) {
@@ -1602,6 +1268,7 @@ void HotkeyManager::shutdown() {
     }
     m_hotkeys.clear();
     m_idToName.clear();
+    m_confirmedDangerousHotkeys.clear();
     m_disabledFeatureHotkeys.clear();
     m_fullscreenExemptHotkeys.clear();
     m_userFullscreenExemptHotkeys.clear();
@@ -1611,20 +1278,25 @@ void HotkeyManager::shutdown() {
     LOG_INFO("快捷键管理器已关闭, 所有快捷键已注销");
 }
 
-bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def, HotkeyCallback callback, bool preferHook) {
+bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def, HotkeyCallback callback,
+                                   bool preferHook, bool allowDangerousCommon) {
     TraceId::Scope scope;
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
         return dispatchToHotkeyThread<bool>(
             ownerThreadId, "registerHotkey", false,
-            [this, name, def, callback = std::move(callback), preferHook]() mutable {
-                return registerHotkey(name, def, std::move(callback), preferHook);
+            [this, name, def, callback = std::move(callback), preferHook, allowDangerousCommon]() mutable {
+                return registerHotkey(name, def, std::move(callback), preferHook, allowDangerousCommon);
             });
     }
     std::lock_guard lock(m_mutex);
 
-    // 0. 安全矩阵校验：严禁无修饰键的单字母、单数字、单标点符号以及系统硬保留键注册为全局热键
-    if (!def.isSafe()) {
+    const bool effectiveAllowDangerous =
+        allowDangerousCommon || isConfirmedDangerousHotkeyLocked(name, def);
+
+    // 0. 安全矩阵校验：严禁无修饰键的单字母、单数字、单标点符号以及系统硬保留键注册为全局热键；
+    //    纯 Shift+单键仅在用户显式二次确认（或从持久化配置恢复已确认记录）时放行。
+    if (!def.isSafe(effectiveAllowDangerous)) {
         LOG_WARN("拒绝注册不安全的全局快捷键: name={}, def={}", name, def.toString());
         return false;
     }
@@ -1632,6 +1304,12 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         LOG_WARN("[HotkeyGuard] Rejected hard-blocked system shortcut during register: name={}, def={}",
                  name, def.toString());
         return false;
+    }
+
+    if (effectiveAllowDangerous && isDangerousShiftChord(static_cast<UINT>(def.modifiers), def.virtualKey, def.isDoubleTap())) {
+        m_confirmedDangerousHotkeys[name] = def;
+    } else {
+        m_confirmedDangerousHotkeys.erase(name);
     }
 
     // 检查名称冲突
@@ -1707,7 +1385,9 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
 
     if (m_paused.load(std::memory_order_relaxed)) {
         const bool forceHookForWin = (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
-        bool canReg = (preferHook || isSystemReservedSpaceHotkey(def) || def.hasSideConstraint() || forceHookForWin) && !def.isDoubleTap();
+        const bool forceHookForShiftChord = isDangerousShiftChord(static_cast<UINT>(def.modifiers), def.virtualKey, def.isDoubleTap());
+        bool canReg = (preferHook || isSystemReservedSpaceHotkey(def) || def.hasSideConstraint() ||
+                       forceHookForWin || forceHookForShiftChord) && !def.isDoubleTap();
         if (!canReg && !def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, id, mods, def.virtualKey) != FALSE) {
@@ -1715,7 +1395,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
                 canReg = true;
             }
         }
-        if (!canReg && canFallbackToHook(def)) {
+        if (!canReg && canFallbackToHook(def, effectiveAllowDangerous)) {
             canReg = true;
         }
         HotkeyEntry pausedEntry{};
@@ -1791,21 +1471,18 @@ void HotkeyManager::unregisterHotkey(const std::string& name) {
     }
     m_idToName.erase(it->second.id);
     m_hotkeys.erase(it);
+    m_confirmedDangerousHotkeys.erase(name);
     LOG_INFO("已注销快捷键: name={}", name);
 }
 
-bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDef) {
+bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDef, bool allowDangerousCommon) {
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
         return dispatchToHotkeyThread<bool>(
             ownerThreadId, "rebindHotkey", false,
-            [this, name, newDef]() { return rebindHotkey(name, newDef); });
+            [this, name, newDef, allowDangerousCommon]() { return rebindHotkey(name, newDef, allowDangerousCommon); });
     }
     if (newDef.isEmpty()) return clearHotkey(name);
-    if (!newDef.isSafe()) {
-        LOG_WARN("重绑定拒绝不安全的快捷键: name={}, def={}", name, newDef.toString());
-        return false;
-    }
     // 系统级硬保留红线：严禁覆盖 Win+L / Ctrl+Alt+Delete / Alt+Tab / Ctrl+Shift+Esc / Alt+F4
     if (classifySafety(newDef) == HotkeySafetyLevel::HardBlocked) {
         LOG_WARN("[HotkeyGuard] Rejected hard-blocked system shortcut during rebind: name={}, def={}",
@@ -1814,11 +1491,27 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     }
 
     std::lock_guard lock(m_mutex);
+    const bool effectiveAllowDangerous =
+        allowDangerousCommon || isConfirmedDangerousHotkeyLocked(name, newDef);
+    if (!newDef.isSafe(effectiveAllowDangerous)) {
+        LOG_WARN("重绑定拒绝不安全的快捷键: name={}, def={}", name, newDef.toString());
+        return false;
+    }
+
     auto it = m_hotkeys.find(name);
     if (it == m_hotkeys.end()) {
         LOG_WARN("尝试重绑定不存在的快捷键: name={}", name);
         return false;
     }
+
+    auto syncConfirmedMemoryOnSuccess = [&]() {
+        if (effectiveAllowDangerous &&
+            isDangerousShiftChord(static_cast<UINT>(newDef.modifiers), newDef.virtualKey, newDef.isDoubleTap())) {
+            m_confirmedDangerousHotkeys[name] = newDef;
+        } else {
+            m_confirmedDangerousHotkeys.erase(name);
+        }
+    };
 
     // 统一前置拦截内部重复绑定（彻底堵住 m_paused / useHook / armed=false / suspended 路径的静默双绑漏洞）
     if (const auto internalConflict = checkInternalConflictLocked(newDef, name);
@@ -1855,6 +1548,7 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
         it->second.suspendedByPause = false;
         it->second.suspendedByApp = false;
         it->second.suspendedByCaptureModal = false;
+        syncConfirmedMemoryOnSuccess();
         LOG_INFO("Hotkey rebound without OS bind (featureEnabled={}, armed={}): name={}, {} -> {}",
                  featureEnabled, armed, name, oldDef.toString(), newDef.toString());
         return true;
@@ -1873,13 +1567,16 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
         it->second.suspendedByCaptureModal = shouldSuspendForCaptureModalLocked(it->second);
         it->second.suspendedByApp = shouldSuspendForAppLocked(name);
         it->second.suspendedByPause = false;
+        syncConfirmedMemoryOnSuccess();
         LOG_INFO("快捷键重绑定成功: name={}, {} → {}", name, oldDef.toString(), newDef.toString());
         return true;
     }
 
     if (m_paused.load(std::memory_order_relaxed)) {
         const bool forceHookForWin = (static_cast<UINT>(newDef.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
-        bool canReg = (it->second.preferHook || isSystemReservedSpaceHotkey(newDef) || newDef.hasSideConstraint() || forceHookForWin) && !newDef.isDoubleTap();
+        const bool forceHookForShiftChord = isDangerousShiftChord(static_cast<UINT>(newDef.modifiers), newDef.virtualKey, newDef.isDoubleTap());
+        bool canReg = (it->second.preferHook || isSystemReservedSpaceHotkey(newDef) ||
+                       newDef.hasSideConstraint() || forceHookForWin || forceHookForShiftChord) && !newDef.isDoubleTap();
         if (!canReg && !newDef.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(newDef.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, it->second.id, mods, newDef.virtualKey) != FALSE) {
@@ -1887,7 +1584,7 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
                 canReg = true;
             }
         }
-        if (!canReg && canFallbackToHook(newDef)) {
+        if (!canReg && canFallbackToHook(newDef, effectiveAllowDangerous)) {
             canReg = true;
         }
         if (!canReg) {
@@ -1901,6 +1598,7 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
         it->second.useHook = false;
         it->second.suspendedByFullscreen = false;
         it->second.suspendedByPause = true;
+        syncConfirmedMemoryOnSuccess();
         return true;
     }
 
@@ -1947,6 +1645,7 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     it->second.suspendedByPause = false;
     it->second.suspendedByCaptureModal = false;
     m_idToName[it->second.id] = name;
+    syncConfirmedMemoryOnSuccess();
     return true;
 }
 
@@ -1968,6 +1667,7 @@ bool HotkeyManager::clearHotkey(const std::string& name) {
         }
     }
     m_idToName.erase(it->second.id);
+    m_confirmedDangerousHotkeys.erase(name);
     it->second.def = {};
     it->second.registered = false;
     it->second.useHook = false;
@@ -2274,20 +1974,28 @@ HotkeyConflictInfo HotkeyManager::checkInternalConflictLocked(
     return {false, "none", ""};
 }
 
-HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std::string& currentName) const {
+HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std::string& currentName,
+                                                bool allowDangerousCommon) const {
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
         return dispatchToHotkeyThread<HotkeyConflictInfo>(
             ownerThreadId, "checkConflict",
             HotkeyConflictInfo{true, "unavailable", UiI18n::trUtf8("无法在窗口线程检查快捷键冲突", "Unable to check shortcut conflict on the window thread")},
-            [this, def, currentName]() { return checkConflict(def, currentName); });
+            [this, def, currentName, allowDangerousCommon]() {
+                return checkConflict(def, currentName, allowDangerousCommon);
+            });
     }
     if (def.isEmpty()) {
         return {false, "none", ""};
     }
 
-    if (!def.isSafe()) {
-        return {true, "unsafe", UiI18n::trUtf8("字母与符号键请搭配 Ctrl、Alt 或 Win 使用", "Letter and symbol keys must be combined with Ctrl, Alt, or Win")};
+    if (!def.isSafe(allowDangerousCommon)) {
+        if (!def.isSafe(/*allowDangerousCommon=*/true)) {
+            return {true, "unsafe", UiI18n::trUtf8("字母、数字与符号键不可单独绑定，请搭配 Ctrl、Alt、Win 或 Shift 使用",
+                                                   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift")};
+        }
+        return {true, "unsafe", UiI18n::trUtf8("纯 Shift 组合键会干扰正常大小写输入，请搭配 Ctrl、Alt、Win 或二次确认绑定",
+                                               "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override")};
     }
     if (classifySafety(def) == HotkeySafetyLevel::HardBlocked) {
         return {true, "unsafe", describeHardBlockedHotkey(def)};
@@ -2310,8 +2018,8 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
         return {false, "none", ""};
     }
 
-    // 2. 针对系统保留特殊键（单功能键 F1~F24、Alt+Space、Win+* 等），底层键盘钩子合法兜底，不误报外部冲突
-    if (canFallbackToHook(def)) {
+    // 2. 针对系统保留特殊键（单功能键 F1~F24、Alt+Space、Win+* 及已确认纯 Shift+单键），底层键盘钩子合法兜底，不误报外部冲突
+    if (canFallbackToHook(def, allowDangerousCommon)) {
         return {false, "none", ""};
     }
 

@@ -1266,9 +1266,10 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
             self->m_lastOnOwnerOrBarTick = moveTick;
             if (!self->m_pointerInsideBar) {
                 self->m_pointerInsideBar = true;
-                // 双向悬停保活：通知宿主贴图立刻取消任何正在进行的淡出倒计时，杜绝在鼠标正下方凭空消失
+                // 双向悬停保活：仅非粘滞悬停浮条需通知宿主取消淡出倒计时；
+                // Click 粘滞工具栏独立保活，避免在鼠标离开浮条后残留宿主 m_isHovering 高亮态
                 auto onEnter = self->m_onHoverEnter;
-                if (onEnter) {
+                if (!self->m_sticky && onEnter) {
                     onEnter();
                 }
             }

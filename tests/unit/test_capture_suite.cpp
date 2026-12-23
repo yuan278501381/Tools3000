@@ -1386,3 +1386,211 @@ TEST(DirectRegionActionCaptureDefaultsTest, SsotDefaultsClearRawDeliveryAndAutoC
     EXPECT_TRUE(shouldAutoConfirmDirectClickSnap(1200, 800, 3840, 2160, /*isDirectRegionAction=*/true));
     EXPECT_TRUE(shouldAutoConfirmDirectClickSnap(3840, 2160, 3840, 2160, /*isDirectRegionAction=*/false));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #473: 贴图外置工具栏触发模式 3 档开关 (hover / click / never) 回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(PinToolbarTriggerModeTest, PolicyParsingVisibilityClickReleaseAndEscapeHierarchy) {
+    using namespace tools3000::capture;
+
+    // 1. 枚举解析与序列化（含空值与未知值安全回退默认 hover）
+    EXPECT_EQ(parsePinToolbarTriggerMode("hover"), PinToolbarTriggerMode::Hover);
+    EXPECT_EQ(parsePinToolbarTriggerMode("click"), PinToolbarTriggerMode::Click);
+    EXPECT_EQ(parsePinToolbarTriggerMode("never"), PinToolbarTriggerMode::Never);
+    EXPECT_EQ(parsePinToolbarTriggerMode(""), PinToolbarTriggerMode::Hover);
+    EXPECT_EQ(parsePinToolbarTriggerMode("unknown_mode"), PinToolbarTriggerMode::Hover);
+    EXPECT_EQ(parsePinToolbarTriggerMode("CLICK"), PinToolbarTriggerMode::Hover);
+    EXPECT_STREQ(pinToolbarTriggerModeToString(PinToolbarTriggerMode::Hover), "hover");
+    EXPECT_STREQ(pinToolbarTriggerModeToString(PinToolbarTriggerMode::Click), "click");
+    EXPECT_STREQ(pinToolbarTriggerModeToString(PinToolbarTriggerMode::Never), "never");
+
+    // 2. 常规外置工具栏显示与粘滞性决策 (resolvePinToolbarVisibility)
+    {
+        // Hover 模式：移入显示且非粘滞，拖拽/裁剪/选字/改字/折叠自动隐藏
+        PinToolbarVisibilityInput in{};
+        in.triggerMode = PinToolbarTriggerMode::Hover;
+        in.isHovering = true;
+        in.hoverAlpha = 0.8f;
+        const auto vis = resolvePinToolbarVisibility(in);
+        EXPECT_TRUE(vis.shouldShow);
+        EXPECT_FALSE(vis.sticky);
+
+        in.isDragging = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+        in.isDragging = false;
+        in.isCropMode = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+        in.isCropMode = false;
+        in.isFolded = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+    }
+    {
+        // Click 模式：单纯悬停绝不弹出；单击展开后即使移出贴图也保持粘滞显示 (sticky=true)
+        PinToolbarVisibilityInput in{};
+        in.triggerMode = PinToolbarTriggerMode::Click;
+        in.isHovering = true;
+        in.hoverAlpha = 1.0f;
+        in.clickToolbarPinned = false;
+        const auto hoverOnly = resolvePinToolbarVisibility(in);
+        EXPECT_FALSE(hoverOnly.shouldShow);
+        EXPECT_FALSE(hoverOnly.sticky);
+
+        in.isHovering = false;
+        in.hoverAlpha = 0.0f;
+        in.clickToolbarPinned = true;
+        const auto pinned = resolvePinToolbarVisibility(in);
+        EXPECT_TRUE(pinned.shouldShow);
+        EXPECT_TRUE(pinned.sticky);
+
+        in.isResizing = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+        in.isResizing = false;
+        in.isEditingTextReplace = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+    }
+    {
+        // Never 模式：悬停与点击标记均绝不弹出常规外置工具栏
+        PinToolbarVisibilityInput in{};
+        in.triggerMode = PinToolbarTriggerMode::Never;
+        in.isHovering = true;
+        in.hoverAlpha = 1.0f;
+        in.clickToolbarPinned = true;
+        const auto neverVis = resolvePinToolbarVisibility(in);
+        EXPECT_FALSE(neverVis.shouldShow);
+        EXPECT_FALSE(neverVis.sticky);
+    }
+
+    // 3. Click 模式左键纯短单击画布决策 (resolvePinCanvasClickRelease)
+    {
+        PinCanvasClickReleaseInput base{};
+        base.triggerMode = PinToolbarTriggerMode::Click;
+
+        // 纯短单击无选区画布 -> ToggleClickToolbar
+        EXPECT_EQ(resolvePinCanvasClickRelease(base), PinCanvasClickReleaseAction::ToggleClickToolbar);
+
+        // 按下前有 OCR 选区 -> 仅清选区不误弹工具栏
+        auto hadSel = base;
+        hadSel.hadTextSelectionOnPress = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(hadSel), PinCanvasClickReleaseAction::ClearTextSelectionOnly);
+
+        // 拖动超阈值 / 缩放 / 命中内嵌按钮 / 刚划选出文字 / 折叠 / 裁剪 / 改字 -> 均不误触
+        auto dragged = base; dragged.wasDragging = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(dragged), PinCanvasClickReleaseAction::None);
+
+        auto resized = base; resized.wasResizing = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(resized), PinCanvasClickReleaseAction::None);
+
+        auto btnHit = base; btnHit.hitInteractiveButton = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(btnHit), PinCanvasClickReleaseAction::None);
+
+        auto liveSel = base; liveSel.hasTextSelectionNow = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(liveSel), PinCanvasClickReleaseAction::None);
+
+        auto folded = base; folded.isFolded = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(folded), PinCanvasClickReleaseAction::None);
+
+        auto cropping = base; cropping.isCropMode = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(cropping), PinCanvasClickReleaseAction::None);
+
+        auto editingTr = base; editingTr.isEditingTextReplace = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(editingTr), PinCanvasClickReleaseAction::None);
+
+        // Hover / Never 模式均不走 Click Toggle
+        auto hoverMode = base; hoverMode.triggerMode = PinToolbarTriggerMode::Hover;
+        EXPECT_EQ(resolvePinCanvasClickRelease(hoverMode), PinCanvasClickReleaseAction::None);
+
+        auto neverMode = base; neverMode.triggerMode = PinToolbarTriggerMode::Never;
+        EXPECT_EQ(resolvePinCanvasClickRelease(neverMode), PinCanvasClickReleaseAction::None);
+    }
+
+    // 4. Esc 分层收起优先级：选区 > 选字模式 > Click 工具栏 > 关闭贴图
+    EXPECT_EQ(resolvePinEscapeAction(true, true, true), PinEscapeAction::ClearTextSelection);
+    EXPECT_EQ(resolvePinEscapeAction(false, true, true), PinEscapeAction::ExitTextSelectionMode);
+    EXPECT_EQ(resolvePinEscapeAction(false, false, true), PinEscapeAction::DismissClickToolbar);
+    EXPECT_EQ(resolvePinEscapeAction(false, false, false), PinEscapeAction::ClosePin);
+
+    // 5. 外置工具栏按钮点击后自动收起策略：一次性离开动作收起，可连点动作保持展开
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(0));   // Fold
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(3));   // Edit
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(8));   // Close
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(40));  // Crop
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(42));  // Note
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(1));  // Rotate
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(2));  // Invert
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(4));  // OCR Text
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(5));  // Translate
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(6));  // Copy
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(41)); // GifPlayPause
+}
+
+TEST(PinToolbarTriggerModeTest, ConfigDefaultAndFloatingBarStickyContract) {
+    using namespace tools3000::capture;
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool ownsTempCfg = cfg.configFilePath().empty();
+    std::filesystem::path tempCfgDir;
+    if (ownsTempCfg) {
+        tempCfgDir = std::filesystem::temp_directory_path() /
+            (L"tools3000_pin_toolbar_trigger_test_" + std::to_wstring(GetCurrentProcessId()) +
+             L"_" + std::to_wstring(GetTickCount64()));
+        std::error_code ec;
+        std::filesystem::create_directories(tempCfgDir, ec);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    }
+
+    const bool hadPrevMode = cfg.has("/capture/pinToolbarTriggerMode");
+    const std::string prevMode = cfg.get<std::string>("/capture/pinToolbarTriggerMode", "hover");
+
+    struct CfgCleanup {
+        bool hadMode;
+        std::string oldMode;
+        bool ownsCfg;
+        std::filesystem::path cfgDir;
+        ~CfgCleanup() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            if (ownsCfg) {
+                c.shutdown();
+                std::error_code rmEc;
+                std::filesystem::remove_all(cfgDir, rmEc);
+            } else {
+                if (hadMode) c.set("/capture/pinToolbarTriggerMode", oldMode);
+                else c.remove("/capture/pinToolbarTriggerMode");
+            }
+        }
+    } guard{hadPrevMode, prevMode, ownsTempCfg, tempCfgDir};
+
+    // 1. 缺省配置与未知字符串均安全回退为 Hover，保证 100% 向后兼容
+    cfg.remove("/capture/pinToolbarTriggerMode");
+    EXPECT_EQ(parsePinToolbarTriggerMode(cfg.get<std::string>("/capture/pinToolbarTriggerMode", "hover")),
+              PinToolbarTriggerMode::Hover);
+    cfg.set("/capture/pinToolbarTriggerMode", std::string("legacy_unknown"));
+    EXPECT_EQ(parsePinToolbarTriggerMode(cfg.get<std::string>("/capture/pinToolbarTriggerMode", "hover")),
+              PinToolbarTriggerMode::Hover);
+
+    // 2. 三档枚举读写往返与显隐/粘滞矩阵严格一致
+    for (const auto mode : {PinToolbarTriggerMode::Hover, PinToolbarTriggerMode::Click, PinToolbarTriggerMode::Never}) {
+        const std::string token = pinToolbarTriggerModeToString(mode);
+        ASSERT_TRUE(cfg.set("/capture/pinToolbarTriggerMode", token));
+        const auto reloaded = parsePinToolbarTriggerMode(cfg.get<std::string>("/capture/pinToolbarTriggerMode", "hover"));
+        EXPECT_EQ(reloaded, mode);
+
+        PinToolbarVisibilityInput hoverOnly{};
+        hoverOnly.triggerMode = reloaded;
+        hoverOnly.isHovering = true;
+        hoverOnly.hoverAlpha = 1.0f;
+        hoverOnly.clickToolbarPinned = false;
+        const auto hDec = resolvePinToolbarVisibility(hoverOnly);
+        EXPECT_EQ(hDec.shouldShow, mode == PinToolbarTriggerMode::Hover);
+        EXPECT_FALSE(hDec.sticky);
+
+        PinToolbarVisibilityInput clicked{};
+        clicked.triggerMode = reloaded;
+        clicked.isHovering = false;
+        clicked.hoverAlpha = 0.0f;
+        clicked.clickToolbarPinned = true;
+        const auto cDec = resolvePinToolbarVisibility(clicked);
+        EXPECT_EQ(cDec.shouldShow, mode == PinToolbarTriggerMode::Click);
+        EXPECT_EQ(cDec.sticky, mode == PinToolbarTriggerMode::Click);
+    }
+}

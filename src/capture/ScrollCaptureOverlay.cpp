@@ -11,6 +11,7 @@
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include <dwmapi.h>
+#include <imm.h>
 #include <opencv2/imgproc.hpp>
 #include <windowsx.h>
 #include <algorithm>
@@ -19,6 +20,7 @@
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "imm32.lib")
 
 namespace tools3000::capture {
 
@@ -141,6 +143,7 @@ bool ScrollCaptureOverlay::initialize() {
             nullptr, nullptr, hInst, nullptr);
         if (!m_hwnd) return false;
 
+        ImmAssociateContextEx(m_hwnd, nullptr, 0);
         SetPropW(m_hwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
         tools3000::core::WinUtils::allowWindowCapture(m_hwnd);
     }
@@ -163,6 +166,7 @@ bool ScrollCaptureOverlay::initialize() {
             nullptr, nullptr, hInst, nullptr);
         if (!m_controlHwnd) return false;
 
+        ImmAssociateContextEx(m_controlHwnd, nullptr, 0);
         SetPropW(m_controlHwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
         {
             LONG_PTR exStyle = GetWindowLongPtrW(m_controlHwnd, GWL_EXSTYLE);
@@ -197,6 +201,7 @@ bool ScrollCaptureOverlay::initialize() {
             nullptr, nullptr, hInst, nullptr);
         if (!m_dockHwnd) return false;
 
+        ImmAssociateContextEx(m_dockHwnd, nullptr, 0);
         SetPropW(m_dockHwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
         {
             LONG_PTR exStyle = GetWindowLongPtrW(m_dockHwnd, GWL_EXSTYLE);
@@ -1209,6 +1214,7 @@ bool ScrollCaptureOverlay::ensureBannerWindow() {
         nullptr, nullptr, hInst, nullptr);
     if (!m_bannerHwnd) return false;
 
+    ImmAssociateContextEx(m_bannerHwnd, nullptr, 0);
     SetPropW(m_bannerHwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
     const BOOL disableTransitions = TRUE;
     DwmSetWindowAttribute(m_bannerHwnd, DWMWA_TRANSITIONS_FORCEDISABLED,

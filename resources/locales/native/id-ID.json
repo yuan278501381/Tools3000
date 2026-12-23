@@ -1962,5 +1962,7 @@
   "Showing translation": "Menampilkan terjemahan",
   "Translation failed": "Terjemahan gagal, silakan coba lagi nanti",
   "No text to translate": "Tidak ada teks untuk diterjemahkan",
-  "Text translation failed — please retry or test connection in Settings": "Terjemahan teks gagal — coba lagi atau uji koneksi di Pengaturan"
+  "Text translation failed — please retry or test connection in Settings": "Terjemahan teks gagal — coba lagi atau uji koneksi di Pengaturan",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Tombol huruf, angka, dan simbol tidak dapat ditetapkan sendiri; gabungkan dengan Ctrl, Alt, Win, atau Shift",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Pintasan khusus Shift mengganggu pengetikan normal; gabungkan dengan Ctrl, Alt, Win, atau konfirmasi penimpaan"
 }

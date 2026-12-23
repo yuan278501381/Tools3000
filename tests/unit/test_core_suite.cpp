@@ -534,3 +534,219 @@ TEST(WinUtilsShellLnkTest, ResolvesLocalDirectoryShortcutWithoutArgsAndRejectsIn
 
     std::filesystem::remove_all(tempRoot, ec);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #475 方案 B: 允许纯 Shift+单键经 DangerousCommon 二次确认强制绑定、
+// 底层 KeyboardHook 原子截获与重启配置持久化重载闭环回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(HotkeyShiftSingleKeyPolicyTest, Issue475SafetyMatrixRebindPersistenceReloadAndHookDispatch) {
+    using namespace tools3000::core;
+
+    // 1. 分级边界 SSOT 校验
+    // 1a. 安全单键（含 Insert / NumLock / F1~F24 / PrintScreen / Pause / ScrollLock / 媒体键）始终 Safe
+    for (const char* safeSolo : {"F1", "F24", "PrintScreen", "Pause", "ScrollLock", "Insert", "NumLock", "VolumeMute", "MediaPlayPause"}) {
+        const auto def = HotkeyDef::fromString(safeSolo);
+        ASSERT_TRUE(def.has_value()) << safeSolo;
+        EXPECT_EQ(def->safetyLevel(), HotkeySafetyLevel::Safe) << safeSolo;
+        EXPECT_TRUE(def->isSafe(false)) << safeSolo;
+        EXPECT_TRUE(def->isPermittedByPolicy(false)) << safeSolo;
+    }
+
+    // 1b. 纯 Shift + 字母/数字/空格/OEM 标点：归类 DangerousCommon；默认拒绝，二次确认 (allowDangerousCommon=true) 放行
+    for (const char* shiftChord : {"Shift+V", "Shift+Space", "Shift+1", "Shift+;", "Shift+/", "Shift+[", "LShift+V"}) {
+        const auto def = HotkeyDef::fromString(shiftChord);
+        ASSERT_TRUE(def.has_value()) << shiftChord;
+        EXPECT_EQ(def->safetyLevel(), HotkeySafetyLevel::DangerousCommon) << shiftChord;
+        EXPECT_FALSE(def->isSafe()) << shiftChord;
+        EXPECT_FALSE(def->isSafe(false)) << shiftChord;
+        EXPECT_TRUE(def->isSafe(true)) << shiftChord;
+        EXPECT_FALSE(def->isPermittedByPolicy(false)) << shiftChord;
+        EXPECT_TRUE(def->isPermittedByPolicy(true)) << shiftChord;
+        EXPECT_FALSE(HotkeyManager::canFallbackToHook(*def, false)) << shiftChord;
+        EXPECT_TRUE(HotkeyManager::canFallbackToHook(*def, true)) << shiftChord;
+    }
+
+    // 1c. 裸单字母/数字/空格/标点/编辑键：即使 allowDangerousCommon=true 依然绝对禁止（严防锁死键盘）
+    for (const char* bareForbidden : {"V", "A", "0", "9", "Space", ";", "`", "[", "Enter", "Tab", "Backspace"}) {
+        const auto def = HotkeyDef::fromString(bareForbidden);
+        ASSERT_TRUE(def.has_value()) << bareForbidden;
+        EXPECT_FALSE(def->isSafe(false)) << bareForbidden;
+        EXPECT_FALSE(def->isSafe(true)) << bareForbidden;
+        EXPECT_FALSE(def->isPermittedByPolicy(false)) << bareForbidden;
+        EXPECT_FALSE(def->isPermittedByPolicy(true)) << bareForbidden;
+        EXPECT_FALSE(HotkeyManager::canFallbackToHook(*def, true)) << bareForbidden;
+    }
+
+    // 1d. HardBlocked 系统保留键即使 allowDangerousCommon=true 仍绝对禁止
+    for (const char* hardBlocked : {"Win+L", "Ctrl+Alt+Delete", "Alt+Tab", "Ctrl+Shift+Esc", "Alt+F4"}) {
+        const auto def = HotkeyDef::fromString(hardBlocked);
+        ASSERT_TRUE(def.has_value()) << hardBlocked;
+        EXPECT_EQ(def->safetyLevel(), HotkeySafetyLevel::HardBlocked) << hardBlocked;
+        EXPECT_FALSE(def->isPermittedByPolicy(true)) << hardBlocked;
+    }
+
+    // 2. MessageBridge hotkey.rebind + HotkeyManager 重启持久化重载 + KeyboardHook 截获闭环
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_issue475_shift_hotkey_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    HWND msgHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3kIssue475ShiftTestWnd", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+
+    wchar_t prevInjectEnv[32]{};
+    const bool hadPrevInjectEnv =
+        (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", prevInjectEnv,
+                                 static_cast<DWORD>(std::size(prevInjectEnv))) > 0);
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+
+    struct TestGuard {
+        HWND hwnd = nullptr;
+        std::filesystem::path dir;
+        bool hadEnv = false;
+        std::wstring oldEnv;
+        ~TestGuard() {
+            HotkeyManager::instance().shutdown();
+            KeyboardHook::instance().clearCallbacks();
+            KeyboardHook::instance().resetPhysicalModifierStateForTesting();
+            KeyboardHook::instance().uninstall();
+            MainThreadDispatcher::instance().shutdown();
+            MessageBridge::instance().clearHandlers();
+            ConfigManager::instance().shutdown();
+            if (hadEnv) {
+                SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", oldEnv.c_str());
+            } else {
+                SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr);
+            }
+            if (hwnd && IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{msgHwnd, tempCfgDir, hadPrevInjectEnv, prevInjectEnv};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    MainThreadDispatcher::instance().initialize(msgHwnd);
+    auto& hm = HotkeyManager::instance();
+    hm.initialize(msgHwnd);
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+
+    const std::string hkPrimary = "__Issue475ShiftPrimary";
+    const std::string hkSecondary = "__Issue475ShiftSecondary";
+    std::atomic<int> triggerCount{0};
+    ASSERT_TRUE(hm.registerHotkey(hkPrimary, HotkeyDef{}, [&]() {
+        triggerCount.fetch_add(1, std::memory_order_relaxed);
+    }));
+    ASSERT_TRUE(hm.registerHotkey(hkSecondary, HotkeyDef{}, []() {}));
+
+    auto callRebind = [&](const nlohmann::json& params) {
+        return bridge.invokeHandler("hotkey.rebind", params);
+    };
+
+    // 2a. 裸单字母 "V" 无论 allowDangerousCommon 真假均严词拒绝，绝不返回 dangerousCommon=true
+    const auto bareRejectFalse = callRebind({{"name", hkPrimary}, {"hotkey", "V"}, {"allowDangerousCommon", false}});
+    EXPECT_FALSE(bareRejectFalse.value("success", true));
+    EXPECT_EQ(bareRejectFalse.value("conflictType", ""), "unsafe");
+    EXPECT_FALSE(bareRejectFalse.value("dangerousCommon", false));
+
+    const auto bareRejectTrue = callRebind({{"name", hkPrimary}, {"hotkey", "V"}, {"allowDangerousCommon", true}});
+    EXPECT_FALSE(bareRejectTrue.value("success", true));
+    EXPECT_EQ(bareRejectTrue.value("conflictType", ""), "unsafe");
+    EXPECT_FALSE(bareRejectTrue.value("dangerousCommon", false));
+
+    // 2b. "Shift+V" 未二次确认时返回 dangerousCommon=true + dangerous_common_hotkey 触发前端确认弹窗
+    const auto shiftNeedConfirm = callRebind({{"name", hkPrimary}, {"hotkey", "Shift+V"}, {"allowDangerousCommon", false}});
+    EXPECT_FALSE(shiftNeedConfirm.value("success", true));
+    EXPECT_EQ(shiftNeedConfirm.value("error", ""), "dangerous_common_hotkey");
+    EXPECT_EQ(shiftNeedConfirm.value("safetyLevel", ""), "dangerous_common");
+    EXPECT_TRUE(shiftNeedConfirm.value("dangerousCommon", false));
+
+    // 2c. "Shift+V" 二次确认 (allowDangerousCommon=true) 后成功注册并走底层钩子接管 + 持久化落盘
+    const auto shiftConfirmed = callRebind({{"name", hkPrimary}, {"hotkey", "Shift+V"}, {"allowDangerousCommon", true}});
+    ASSERT_TRUE(shiftConfirmed.value("success", false)) << shiftConfirmed.dump();
+    EXPECT_EQ(shiftConfirmed.value("shortcut", ""), "Shift+V");
+    const auto boundDef = hm.getHotkeyDef(hkPrimary);
+    ASSERT_TRUE(boundDef.has_value());
+    EXPECT_EQ(boundDef->toString(), "Shift+V");
+    EXPECT_EQ(ConfigManager::instance().get<std::string>("/hotkeys/" + hkPrimary, ""), "Shift+V");
+    const auto confirmedMap = ConfigManager::instance().get<nlohmann::json>(
+        "/hotkeys/confirmedDangerousCommon", nlohmann::json::object());
+    EXPECT_EQ(confirmedMap.value(hkPrimary, ""), "Shift+V");
+
+    // 2d. 内部冲突校验对已绑定的 Shift+V 同样严密生效
+    const auto shiftDup = callRebind({{"name", hkSecondary}, {"hotkey", "Shift+V"}, {"allowDangerousCommon", true}});
+    EXPECT_FALSE(shiftDup.value("success", true));
+    EXPECT_EQ(shiftDup.value("conflictType", ""), "internal");
+
+    // 3. 模拟重启后从 config.json 重载：标准 3 参 registerHotkey（不传 allowDangerousCommon）必须保留并生效！
+    hm.shutdown();
+    hm.initialize(msgHwnd);
+    const auto shiftVDef = HotkeyDef::fromString("Shift+V");
+    ASSERT_TRUE(shiftVDef.has_value());
+    EXPECT_TRUE(hm.registerHotkey(hkPrimary, *shiftVDef, [&]() {
+        triggerCount.fetch_add(1, std::memory_order_relaxed);
+    }));
+    bool reloadedWithHook = false;
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == hkPrimary) {
+            EXPECT_TRUE(entry.registered);
+            EXPECT_TRUE(entry.useHook);
+            EXPECT_EQ(entry.def.toString(), "Shift+V");
+            reloadedWithHook = true;
+        }
+    }
+    EXPECT_TRUE(reloadedWithHook);
+
+    // 未经确认的陌生名称直接 3 参注册 Shift+V 依然严格拒绝；裸单键 V 即使写入配置也严格拒绝
+    EXPECT_FALSE(hm.registerHotkey("__Issue475UnconfirmedShift", *shiftVDef, []() {}));
+    ConfigManager::instance().set("/hotkeys/__Issue475ForgedBare", "V");
+    EXPECT_FALSE(hm.registerHotkey("__Issue475ForgedBare", *HotkeyDef::fromString("V"), []() {}, false, true));
+
+    // 4. KeyboardHook 底层精准截获验证：
+    //    - Shift+V 触发回调且不卡 Shift；
+    //    - 单独按 V（小写打字）与 Ctrl+Shift+V（纯文本粘贴）绝不误触发！
+    auto& kh = KeyboardHook::instance();
+    kh.resetPhysicalModifierStateForTesting();
+    auto pumpMsgs = []() {
+        MSG m{};
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        MainThreadDispatcher::instance().drain();
+    };
+
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_LSHIFT, 0x2A, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent('V', 0x2F, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent('V', 0x2F, false)); // 长按连击只触发一次
+    ASSERT_TRUE(kh.injectTestKeyEvent('V', 0x2F, true));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_LSHIFT, 0x2A, true));
+    pumpMsgs();
+    EXPECT_EQ(triggerCount.load(), 1);
+    EXPECT_EQ(kh.physicalModifierBitsForTesting(), 0u); // Shift 修饰键绝不卡滞
+
+    // 单按 V 与 Ctrl+Shift+V 均不触发 Shift+V
+    ASSERT_TRUE(kh.injectTestKeyEvent('V', 0x2F, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent('V', 0x2F, true));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_LCONTROL, 0x1D, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_LSHIFT, 0x2A, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent('V', 0x2F, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent('V', 0x2F, true));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_LSHIFT, 0x2A, true));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_LCONTROL, 0x1D, true));
+    pumpMsgs();
+    EXPECT_EQ(triggerCount.load(), 1);
+
+    // 5. 清空热键后自动清理 confirmedDangerousCommon 持久化记录
+    const auto clearedResp = callRebind({{"name", hkPrimary}, {"hotkey", ""}});
+    ASSERT_TRUE(clearedResp.value("success", false));
+    const auto afterClearMap = ConfigManager::instance().get<nlohmann::json>(
+        "/hotkeys/confirmedDangerousCommon", nlohmann::json::object());
+    EXPECT_FALSE(afterClearMap.contains(hkPrimary));
+}

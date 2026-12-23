@@ -1602,7 +1602,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     HotkeyDef captured{mods, static_cast<UINT>(vk), false};
                     const bool acceptable = allowSystemCombos
                         ? !captured.isEmpty()
-                        : (captured.isSafe() && !captured.isEmpty());
+                        : (!captured.isEmpty() && captured.isSafe(/*allowDangerousCommon=*/true));
                     if (acceptable) {
                         {
                             std::lock_guard capLock(self.m_nativeCaptureMutex);
@@ -2176,7 +2176,12 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     if (hasWin && !isUnitTestSynthetic) {
                                         suppressWinStartMenu();
                                     }
-                                    if (hasAlt && (logicalMask & kModMaskAlt) != 0 && !isUnitTestSynthetic) {
+                                    if (((hasAlt && (logicalMask & kModMaskAlt) != 0) ||
+                                         (hasShift && !hasCtrl && !hasAlt && !hasWin && (logicalMask & kModMaskShift) != 0)) &&
+                                        !isUnitTestSynthetic) {
+                                        // 注入无害未分配虚键 0xFC (VK_NONAME) Down+Up 中和脉冲：
+                                        // - 含 Alt 时阻断前景菜单栏激活；
+                                        // - 纯 Shift+单键（如 Shift+V）时阻断中文输入法把孤立 Shift 抬起误判为切换中英文，且绝不卡住 Shift 状态。
                                         suppressAltMenuActivation();
                                     }
                                     // 若开启了按键回显 (Keycast)，在消费钩子热键的同时准确回显完整组合键（如连续 Alt+Q）

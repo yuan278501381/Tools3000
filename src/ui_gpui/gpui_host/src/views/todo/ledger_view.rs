@@ -76,6 +76,10 @@ impl TodoLedgerUiState {
             || self.resolve_input.focus_handle(cx).is_focused(window)
     }
 
+    pub fn is_composing(&self, cx: &gpui_kit::App) -> bool {
+        self.compose_input.read(cx).is_composing() || self.resolve_input.read(cx).is_composing()
+    }
+
     pub fn attach_subscriptions(
         &self,
         window: &mut Window,

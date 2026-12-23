@@ -4,7 +4,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -23,6 +22,7 @@
 
 #include "core/logger/Logger.h"
 #include "core/i18n/UiI18n.h"
+#include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 
 using Microsoft::WRL::ComPtr;
@@ -467,80 +467,47 @@ void TodoReminderService::workerLoop() {
 namespace todo_host {
 
 nlohmann::json browseAttachmentFiles() {
-    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    const bool needCoUninit = SUCCEEDED(comHr);
-
-    static constexpr wchar_t kAllFilter[] =
-        L"All Files (*.*)\0*.*\0"
-        L"Documents & Images (*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.png;*.jpg;*.webp)\0"
-        L"*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.png;*.jpg;*.webp\0";
-
-    std::vector<wchar_t> buf(65536, L'\0');
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFilter = kAllFilter;
-    ofn.nFilterIndex = 1;
-    ofn.lpstrFile = buf.data();
-    ofn.nMaxFile = static_cast<DWORD>(buf.size());
-    ofn.lpstrTitle = tools3000::core::trWCstr(L"选择待办附件文件（可多选）", L"Select Attachment Files");
-    ofn.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-
-    const BOOL accepted = GetOpenFileNameW(&ofn);
-    if (needCoUninit) {
-        CoUninitialize();
-    }
-
-    if (!accepted || buf[0] == L'\0') {
+    tools3000::core::FileDialogRequest req{};
+    req.mode = tools3000::core::FileDialogMode::OpenFile;
+    req.allowMultiSelect = true;
+    req.title = tools3000::core::trWCstr(L"选择待办附件文件（可多选）", L"Select Attachment Files");
+    req.filters = {
+        {L"All Files (*.*)", L"*.*"},
+        {L"Documents & Images (*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.png;*.jpg;*.webp)",
+         L"*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.png;*.jpg;*.webp"},
+    };
+    bool cancelled = false;
+    const auto picked = tools3000::core::OutOfProcessFileDialog::pickOpenFiles(req, &cancelled);
+    if (cancelled || picked.empty()) {
         return {{"success", true}, {"canceled", true}, {"paths", nlohmann::json::array()}};
     }
 
     std::vector<std::string> paths;
-    const wchar_t* p = buf.data();
-    const std::wstring first(p);
-    p += first.size() + 1;
-    if (*p == L'\0') {
-        paths.push_back(tools3000::core::WinUtils::wstringToUtf8(first));
-    } else {
-        const std::filesystem::path dir(first);
-        while (*p != L'\0') {
-            const std::wstring name(p);
-            paths.push_back(tools3000::core::WinUtils::pathToUtf8(dir / name));
-            p += name.size() + 1;
+    paths.reserve(picked.size());
+    for (const auto& p : picked) {
+        if (!p.empty()) {
+            paths.push_back(tools3000::core::WinUtils::pathToUtf8(p));
         }
     }
     return {{"success", true}, {"canceled", false}, {"paths", paths}};
 }
 
 nlohmann::json browseThemeImageFile() {
-    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    const bool needCoUninit = SUCCEEDED(comHr);
-
-    static constexpr wchar_t kImageFilter[] =
-        L"Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0"
-        L"All Files (*.*)\0*.*\0";
-
-    std::vector<wchar_t> buf(32768, L'\0');
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFilter = kImageFilter;
-    ofn.nFilterIndex = 1;
-    ofn.lpstrFile = buf.data();
-    ofn.nMaxFile = static_cast<DWORD>(buf.size());
-    ofn.lpstrTitle = tools3000::core::trWCstr(L"选择清单主题背景图片", L"Select List Theme Wallpaper");
-    ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-
-    const BOOL accepted = GetOpenFileNameW(&ofn);
-    if (needCoUninit) {
-        CoUninitialize();
-    }
-
-    if (!accepted || buf[0] == L'\0') {
+    tools3000::core::FileDialogRequest req{};
+    req.mode = tools3000::core::FileDialogMode::OpenFile;
+    req.title = tools3000::core::trWCstr(L"选择清单主题背景图片", L"Select List Theme Wallpaper");
+    req.filters = {
+        {L"Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", L"*.png;*.jpg;*.jpeg;*.webp;*.bmp"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    const auto res = tools3000::core::OutOfProcessFileDialog::pickOpenFile(req);
+    if (!res.accepted || res.selectedPath.empty()) {
         return {{"success", true}, {"canceled", true}, {"path", ""}};
     }
     return {
         {"success", true},
         {"canceled", false},
-        {"path", tools3000::core::WinUtils::wstringToUtf8(buf.data())},
+        {"path", tools3000::core::WinUtils::pathToUtf8(res.selectedPath)},
     };
 }
 

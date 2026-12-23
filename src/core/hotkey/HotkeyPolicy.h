@@ -99,6 +99,104 @@ inline constexpr const char* hotkeySafetyLevelToString(HotkeySafetyLevel level) 
     }
 }
 
+/// 纯函数：判断虚拟键码是否属于无修饰键即可安全全局绑定的独立功能键/控制键/媒体键。
+inline constexpr bool isSafeStandaloneVirtualKey(UINT virtualKey) noexcept {
+    if (virtualKey >= VK_F1 && virtualKey <= VK_F24) {
+        return true;
+    }
+    if (virtualKey == VK_SNAPSHOT || virtualKey == VK_PAUSE ||
+        virtualKey == VK_SCROLL || virtualKey == VK_INSERT ||
+        virtualKey == VK_NUMLOCK) {
+        return true;
+    }
+    if (virtualKey == VK_MULTIPLY || virtualKey == VK_ADD || virtualKey == VK_SUBTRACT ||
+        virtualKey == VK_DIVIDE || virtualKey == VK_DECIMAL) {
+        return true;
+    }
+    if (virtualKey == VK_VOLUME_MUTE || virtualKey == VK_VOLUME_DOWN ||
+        virtualKey == VK_VOLUME_UP || virtualKey == VK_MEDIA_NEXT_TRACK ||
+        virtualKey == VK_MEDIA_PREV_TRACK || virtualKey == VK_MEDIA_STOP ||
+        virtualKey == VK_MEDIA_PLAY_PAUSE) {
+        return true;
+    }
+    return false;
+}
+
+/// 纯函数：判断虚拟键码是否为键盘 OEM 标点符号键。
+inline constexpr bool isOemPunctuationVirtualKey(UINT virtualKey) noexcept {
+    switch (virtualKey) {
+        case VK_OEM_1:
+        case VK_OEM_PLUS:
+        case VK_OEM_COMMA:
+        case VK_OEM_MINUS:
+        case VK_OEM_PERIOD:
+        case VK_OEM_2:
+        case VK_OEM_3:
+        case VK_OEM_4:
+        case VK_OEM_5:
+        case VK_OEM_6:
+        case VK_OEM_7:
+        case VK_OEM_8:
+        case VK_OEM_102:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// 纯函数：判断是否为「纯 Shift + 字母/数字/小键盘数字/空格/OEM 标点」高危组合（如 Shift+V、Shift+Space、Shift+1）。
+/// 默认拦截防止误抢大小写输入，经用户二次确认 (allowDangerousCommon=true) 后可合法绑定并通过底层钩子完整生效。
+inline constexpr bool isDangerousShiftChord(
+    UINT modifiers,
+    UINT virtualKey,
+    bool isDoubleTap = false) noexcept {
+    if (isDoubleTap || virtualKey == 0) {
+        return false;
+    }
+    const UINT mods = modifiers & ~(static_cast<UINT>(MOD_NOREPEAT));
+    if (mods != MOD_SHIFT) {
+        return false;
+    }
+    const bool isLetter = (virtualKey >= 'A' && virtualKey <= 'Z');
+    const bool isDigit  = (virtualKey >= '0' && virtualKey <= '9');
+    const bool isNumpad = (virtualKey >= VK_NUMPAD0 && virtualKey <= VK_NUMPAD9);
+    const bool isSpace  = (virtualKey == VK_SPACE);
+    return isLetter || isDigit || isNumpad || isSpace || isOemPunctuationVirtualKey(virtualKey);
+}
+
+/// 纯函数：校验热键是否满足“可全局绑定不锁死常规打字”安全基线。
+/// - allowDangerousCommon == false：保持默认严苛基线（拒绝裸单字母/数字/空格/标点以及纯 Shift+字母/数字/空格/标点）；
+/// - allowDangerousCommon == true：放行经二次确认的纯 Shift+字母/数字/小键盘数字/空格/OEM标点，但依然绝对禁止裸单字母/数字/空格/标点。
+inline constexpr bool isSafeHotkeyChord(
+    UINT modifiers,
+    UINT virtualKey,
+    bool isDoubleTap,
+    bool allowDangerousCommon = false) noexcept {
+    if (isDoubleTap) {
+        const UINT mods = modifiers & ~(static_cast<UINT>(MOD_NOREPEAT));
+        return virtualKey == 0 && (mods == MOD_CONTROL || mods == MOD_ALT || mods == MOD_SHIFT);
+    }
+    if (virtualKey == 0) {
+        return true;
+    }
+
+    const UINT mods = modifiers & ~(static_cast<UINT>(MOD_NOREPEAT));
+    const bool hasCommandMod = (mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) != 0;
+    if (hasCommandMod) {
+        return true;
+    }
+
+    if (isSafeStandaloneVirtualKey(virtualKey)) {
+        return true;
+    }
+
+    if (allowDangerousCommon && isDangerousShiftChord(mods, virtualKey, false)) {
+        return true;
+    }
+
+    return false;
+}
+
 /// 纯函数：按统一安全分级矩阵判定热键安全级别。
 inline HotkeySafetyLevel classifyHotkeySafety(
     UINT modifiers,
@@ -130,7 +228,7 @@ inline HotkeySafetyLevel classifyHotkeySafety(
         return HotkeySafetyLevel::HardBlocked;  // Alt+F4 关闭前景窗口
     }
 
-    // 2. DangerousCommon：单 Ctrl + 通用基础编辑键，或无修饰/纯 Shift + 字母/数字/空格
+    // 2. DangerousCommon：单 Ctrl + 通用基础编辑键，纯 Shift + 字母/数字/空格/标点，或裸字母/数字/空格
     if (mods == MOD_CONTROL) {
         switch (virtualKey) {
             case 'A': case 'C': case 'F': case 'N': case 'P':
@@ -143,6 +241,10 @@ inline HotkeySafetyLevel classifyHotkeySafety(
             default:
                 break;
         }
+    }
+
+    if (isDangerousShiftChord(mods, virtualKey, false)) {
+        return HotkeySafetyLevel::DangerousCommon;
     }
 
     if (!hasCtrl && !hasAlt && !hasWin) {

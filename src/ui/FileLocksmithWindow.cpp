@@ -12,8 +12,11 @@
 
 #include <d2d1.h>
 #include <dwrite.h>
+#include <imm.h>
 #include <windowsx.h>
 #include <wrl/client.h>
+
+#pragma comment(lib, "imm32.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -143,6 +146,7 @@ public:
             nullptr, nullptr, hInstance, this);
         if (!m_hwnd) return 1;
 
+        ImmAssociateContextEx(m_hwnd, nullptr, 0);
         tools3000::core::WinUtils::applyImmersiveDarkMode(m_hwnd, m_dark);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);

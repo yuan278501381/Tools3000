@@ -470,8 +470,14 @@ void announceOverlayUia(HWND hwnd, const OverlayUiaSemantics& semantics,
     try {
         const std::wstring announcement(text);
         SetWindowTextW(hwnd, announcement.c_str());
+        if (!UiaClientsAreListening()) {
+            return;
+        }
         provider = new (std::nothrow) OverlayUiaProvider(hwnd, semantics);
         if (!provider) return;
+        // Retain under g_liveProviders so prior announcement providers for the same HWND are
+        // disconnected/released immediately (O(1) handles) and cleaned up on hide/destroy.
+        retainProvider(hwnd, static_cast<IRawElementProviderSimple*>(provider));
         // UIA's live-region event is supported by all target builds; unlike focus
         // events, it announces the status without activating a click-through HWND.
         UiaRaiseAutomationEvent(provider, UIA_LiveRegionChangedEventId);

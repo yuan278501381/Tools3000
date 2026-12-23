@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureInput.h"
 #include "capture/CaptureToolbarConfig.h"
 #include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureRegionHistory.h"
@@ -32751,4 +32752,101 @@ TEST(RegionWorkflowAutoConfirmOnReleaseTest, AutoConfirmEscapeValveAndNonPolluti
     qrWf.steps = {"qr_decode"};
     qrWf.outputAction = "copy_clipboard";
     EXPECT_FALSE(region_workflow_detail::shouldEmitRegionWorkflowProgressToast(qrWf));
+}
+
+TEST(CaptureInputQrDebounceAndSerialWorkerTest, DebouncePolicyLazySingleThreadReuseAndImmediateCancel) {
+    using tools3000::capture::CaptureInput;
+    using tools3000::capture::SelectionAsyncSerialWorker;
+
+    // 1. 200ms 选区稳定防抖策略真值表
+    EXPECT_EQ(CaptureInput::kSelectionQrDebounceMs, 200u);
+    EXPECT_TRUE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, true, false, false, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(false, true, false, false, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, false, false, false, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, true, true, false, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, true, false, true, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, true, false, false, true));
+
+    // 2. 惰性启动：未投递任何任务前绝不创建工作线程
+    SelectionAsyncSerialWorker worker;
+    EXPECT_FALSE(worker.hasStartedWorker());
+
+    // 3. 单一串行复用线程 + 正在执行任务被 cancelQr 立即中止
+    std::mutex idMutex;
+    std::vector<std::thread::id> seenThreadIds;
+    std::atomic<int> activeCount{0};
+    std::atomic<int> maxConcurrent{0};
+    std::atomic<bool> firstStarted{false};
+    std::atomic<bool> firstObservedCancel{false};
+    std::atomic<bool> secondCompleted{false};
+
+    worker.submitQr([&](const SelectionAsyncSerialWorker::CancelPredicate& shouldCancel) {
+        const int cur = activeCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+        int prevMax = maxConcurrent.load(std::memory_order_acquire);
+        while (cur > prevMax && !maxConcurrent.compare_exchange_weak(prevMax, cur)) {}
+        {
+            std::lock_guard<std::mutex> lock(idMutex);
+            seenThreadIds.push_back(std::this_thread::get_id());
+        }
+        firstStarted.store(true, std::memory_order_release);
+        for (int i = 0; i < 400; ++i) {
+            if (shouldCancel()) {
+                firstObservedCancel.store(true, std::memory_order_release);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        activeCount.fetch_sub(1, std::memory_order_acq_rel);
+    });
+
+    const auto startDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!firstStarted.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < startDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(firstStarted.load(std::memory_order_acquire));
+    EXPECT_TRUE(worker.hasStartedWorker());
+
+    // 提交新选区任务应自动递增代号取消前一个在途任务，并在同一串行线程上执行新任务
+    worker.submitQr([&](const SelectionAsyncSerialWorker::CancelPredicate& shouldCancel) {
+        const int cur = activeCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+        int prevMax = maxConcurrent.load(std::memory_order_acquire);
+        while (cur > prevMax && !maxConcurrent.compare_exchange_weak(prevMax, cur)) {}
+        {
+            std::lock_guard<std::mutex> lock(idMutex);
+            seenThreadIds.push_back(std::this_thread::get_id());
+        }
+        if (!shouldCancel()) {
+            secondCompleted.store(true, std::memory_order_release);
+        }
+        activeCount.fetch_sub(1, std::memory_order_acq_rel);
+    });
+
+    const auto doneDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!secondCompleted.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < doneDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    EXPECT_TRUE(firstObservedCancel.load(std::memory_order_acquire));
+    EXPECT_TRUE(secondCompleted.load(std::memory_order_acquire));
+    EXPECT_EQ(maxConcurrent.load(std::memory_order_acquire), 1);
+    {
+        std::lock_guard<std::mutex> lock(idMutex);
+        ASSERT_EQ(seenThreadIds.size(), 2u);
+        EXPECT_EQ(seenThreadIds[0], seenThreadIds[1]);
+    }
+    worker.shutdown();
+    EXPECT_FALSE(worker.hasStartedWorker());
+
+    // 4. OcrEngine::detectQrCodes 协作式取消重载：取消标志置位立即返回空集
+    cv::Mat whiteImg(256, 256, CV_8UC3, cv::Scalar(255, 255, 255));
+    std::atomic<int> cancelChecks{0};
+    const auto cancelledQr = tools3000::ocr::OcrEngine::detectQrCodes(
+        whiteImg,
+        [&cancelChecks]() {
+            cancelChecks.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        });
+    EXPECT_TRUE(cancelledQr.empty());
+    EXPECT_GE(cancelChecks.load(std::memory_order_relaxed), 1);
 }

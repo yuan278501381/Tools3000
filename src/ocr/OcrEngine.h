@@ -132,6 +132,11 @@ public:
     /// 毫秒级顺手检测并解码图像中的全部二维码 (基于 OpenCV 内置 QRCodeDetector / quirc)。
     static std::vector<OcrQrResult> detectQrCodes(const cv::Mat& image);
 
+    /// 支持中途协作式取消的二维码/条码多层级联检测（L1/L2/L3 各阶段入口检查 shouldCancel）
+    static std::vector<OcrQrResult> detectQrCodes(
+        const cv::Mat& image,
+        const std::function<bool()>& shouldCancel);
+
     /// 提取文字并按行拼接为单个字符串。
     std::string recognizeToText(const cv::Mat& image);
 

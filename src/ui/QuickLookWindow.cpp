@@ -2,6 +2,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/stats/StatsManager.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/TextFilePreviewDecoder.h"
@@ -35,6 +36,7 @@
 #include <mutex>
 #include <sstream>
 #include <stop_token>
+#include <unordered_map>
 #include <vector>
 
 using namespace Microsoft::WRL;
@@ -999,60 +1001,91 @@ bool probeWicImageDimensions(const std::wstring& filePath, uint32_t& outW, uint3
 
 json extractShellMediaMeta(const std::wstring& filePath) {
     json out = json::object();
-    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const bool needUninit = SUCCEEDED(hrCo);
+    if (filePath.empty()) return out;
+
+    uint64_t fileSize = 0;
+    uint64_t fileMtime = 0;
+    WIN32_FILE_ATTRIBUTE_DATA statData{};
+    if (GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &statData)) {
+        fileSize = (static_cast<uint64_t>(statData.nFileSizeHigh) << 32) | statData.nFileSizeLow;
+        fileMtime = (static_cast<uint64_t>(statData.ftLastWriteTime.dwHighDateTime) << 32) |
+                    statData.ftLastWriteTime.dwLowDateTime;
+    }
+
+    struct CachedMediaMeta {
+        uint64_t size = 0;
+        uint64_t mtime = 0;
+        json meta;
+    };
+    static std::mutex s_mediaMetaCacheMutex;
+    static std::unordered_map<std::wstring, CachedMediaMeta> s_mediaMetaCache;
+    const std::wstring cacheKey = tools3000::core::WinUtils::toLower(filePath);
     {
-        ComPtr<IPropertyStore> store;
-        if (SUCCEEDED(SHGetPropertyStoreFromParsingName(
-                filePath.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&store))) && store) {
-            auto readStr = [&](const PROPERTYKEY& key) -> std::string {
-                PROPVARIANT pv;
-                PropVariantInit(&pv);
-                std::string res;
-                if (SUCCEEDED(store->GetValue(key, &pv))) {
-                    wchar_t buf[512]{};
-                    if (SUCCEEDED(PropVariantToString(pv, buf, static_cast<UINT>(std::size(buf)))) && buf[0] != L'\0') {
-                        res = tools3000::core::WinUtils::wstringToUtf8(buf);
-                    }
-                    PropVariantClear(&pv);
-                }
-                return res;
-            };
-            auto readU64 = [&](const PROPERTYKEY& key) -> uint64_t {
-                PROPVARIANT pv;
-                PropVariantInit(&pv);
-                uint64_t val = 0;
-                if (SUCCEEDED(store->GetValue(key, &pv))) {
-                    if (pv.vt == VT_UI8) val = pv.uhVal.QuadPart;
-                    else if (pv.vt == VT_UI4) val = pv.ulVal;
-                    else if (pv.vt == VT_I4 && pv.lVal > 0) val = static_cast<uint64_t>(pv.lVal);
-                    PropVariantClear(&pv);
-                }
-                return val;
-            };
-            const uint64_t dur100ns = readU64(PKEY_Media_Duration);
-            if (dur100ns > 0) {
-                out["durationSec"] = static_cast<double>(dur100ns) / 10000000.0;
+        std::lock_guard<std::mutex> lock(s_mediaMetaCacheMutex);
+        auto it = s_mediaMetaCache.find(cacheKey);
+        if (it != s_mediaMetaCache.end() &&
+            it->second.size == fileSize &&
+            it->second.mtime == fileMtime) {
+            return it->second.meta;
+        }
+    }
+
+    // 通过短命隔离 Shell Worker 批量提取音视频系统属性，杜绝主进程直接调用 SHGetPropertyStoreFromParsingName 污染
+    tools3000::core::ShellPropertyBatchItem item{};
+    item.filePath = filePath;
+    item.isDirectory = false;
+    item.allowDefaultFallback = true;
+    item.properties = {
+        "duration",
+        "audioBitRate",
+        "System.Video.FrameWidth",
+        "System.Video.FrameHeight",
+        "title",
+        "artist",
+        "album",
+    };
+
+    std::unordered_map<std::wstring, std::unordered_map<std::string, tools3000::core::ShellPropertyValue>> batchResult;
+    if (tools3000::core::OutOfProcessShellWorker::extractPropertiesBatchOutOfProcess({std::move(item)}, batchResult, 3500u)) {
+        if (auto it = batchResult.find(filePath); it != batchResult.end()) {
+            const auto& props = it->second;
+            if (auto pit = props.find("duration"); pit != props.end() && pit->second.sortNumber && *pit->second.sortNumber > 0.0) {
+                out["durationSec"] = *pit->second.sortNumber;
             }
-            const uint64_t audioBr = readU64(PKEY_Audio_EncodingBitrate);
-            if (audioBr > 0) {
-                out["bitrateKbps"] = static_cast<uint64_t>(audioBr / 1000);
+            if (auto pit = props.find("audioBitRate"); pit != props.end() && pit->second.sortNumber && *pit->second.sortNumber >= 1000.0) {
+                out["bitrateKbps"] = static_cast<uint64_t>(*pit->second.sortNumber / 1000.0);
             }
-            const uint64_t vw = readU64(PKEY_Video_FrameWidth);
-            const uint64_t vh = readU64(PKEY_Video_FrameHeight);
+            uint64_t vw = 0;
+            uint64_t vh = 0;
+            if (auto pit = props.find("System.Video.FrameWidth"); pit != props.end() && pit->second.sortNumber && *pit->second.sortNumber > 0.0) {
+                vw = static_cast<uint64_t>(*pit->second.sortNumber);
+            }
+            if (auto pit = props.find("System.Video.FrameHeight"); pit != props.end() && pit->second.sortNumber && *pit->second.sortNumber > 0.0) {
+                vh = static_cast<uint64_t>(*pit->second.sortNumber);
+            }
             if (vw > 0 && vh > 0) {
                 out["width"] = vw;
                 out["height"] = vh;
             }
-            const std::string title = readStr(PKEY_Title);
-            const std::string artist = readStr(PKEY_Music_Artist);
-            const std::string album = readStr(PKEY_Music_AlbumTitle);
-            if (!title.empty()) out["title"] = title;
-            if (!artist.empty()) out["artist"] = artist;
-            if (!album.empty()) out["album"] = album;
+            if (auto pit = props.find("title"); pit != props.end() && !pit->second.display.empty()) {
+                out["title"] = pit->second.display;
+            }
+            if (auto pit = props.find("artist"); pit != props.end() && !pit->second.display.empty()) {
+                out["artist"] = pit->second.display;
+            }
+            if (auto pit = props.find("album"); pit != props.end() && !pit->second.display.empty()) {
+                out["album"] = pit->second.display;
+            }
         }
     }
-    if (needUninit) CoUninitialize();
+
+    {
+        std::lock_guard<std::mutex> lock(s_mediaMetaCacheMutex);
+        if (s_mediaMetaCache.size() >= 256u) {
+            s_mediaMetaCache.clear();
+        }
+        s_mediaMetaCache[cacheKey] = CachedMediaMeta{fileSize, fileMtime, out};
+    }
     return out;
 }
 

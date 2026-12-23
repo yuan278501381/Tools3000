@@ -2156,6 +2156,9 @@ void GestureTrailOverlay::releaseCompositorLocked() {
         m_dcompDevice->Commit();
     }
     m_d2dContext.Reset();
+    if (m_d2dDevice) {
+        m_d2dDevice->ClearResources(0);
+    }
     m_d2dDevice.Reset();
     m_rootDcompVisual.Reset();
     m_trailDcompVisual.Reset();
@@ -2165,6 +2168,12 @@ void GestureTrailOverlay::releaseCompositorLocked() {
     m_trailDcompTarget.Reset();
     m_dcompDevice.Reset();
     if (m_d3dDevice) {
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediateContext;
+        m_d3dDevice->GetImmediateContext(&immediateContext);
+        if (immediateContext) {
+            immediateContext->ClearState();
+            immediateContext->Flush();
+        }
         Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi3;
         if (SUCCEEDED(m_d3dDevice.As(&dxgi3)) && dxgi3) {
             dxgi3->Trim();

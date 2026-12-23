@@ -20,6 +20,8 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <opencv2/core.hpp>
+#include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace tools3000::capture {
@@ -133,6 +135,134 @@ struct PinHoverToolbarOptions {
     bool showOcr = true;       // 索引 4: 识别文字 / 选字 (OCR)
     bool showTranslate = true; // 索引 5: 原位翻译 (Translate)
 };
+
+/// 贴图外置常规工具栏触发模式（配置路径：/capture/pinToolbarTriggerMode）
+enum class PinToolbarTriggerMode : uint8_t {
+    Hover = 0, // 默认：鼠标移入显示、移出安全梯形走廊 220ms 自动隐藏
+    Click = 1, // 左键纯短单击画布切换粘滞显示，悬停零遮挡
+    Never = 2, // 始终隐藏常规外置工具栏（选字工坊/原位改字/译文条等上下文操作栏照常工作）
+};
+
+inline constexpr PinToolbarTriggerMode parsePinToolbarTriggerMode(std::string_view value) noexcept {
+    if (value == "click") return PinToolbarTriggerMode::Click;
+    if (value == "never") return PinToolbarTriggerMode::Never;
+    return PinToolbarTriggerMode::Hover;
+}
+
+inline constexpr const char* pinToolbarTriggerModeToString(PinToolbarTriggerMode mode) noexcept {
+    switch (mode) {
+        case PinToolbarTriggerMode::Click: return "click";
+        case PinToolbarTriggerMode::Never: return "never";
+        case PinToolbarTriggerMode::Hover:
+        default: return "hover";
+    }
+}
+
+/// 贴图常规外置工具栏显隐与粘滞性决策输入
+struct PinToolbarVisibilityInput {
+    PinToolbarTriggerMode triggerMode = PinToolbarTriggerMode::Hover;
+    bool isHovering = false;
+    float hoverAlpha = 0.0f;
+    bool clickToolbarPinned = false;
+    bool isFolded = false;
+    bool isDragging = false;
+    bool isResizing = false;
+    bool isSelectingText = false;
+    bool isCropMode = false;
+    bool isEditingTextReplace = false;
+};
+
+/// 贴图常规外置工具栏显隐与粘滞性决策结果
+struct PinToolbarVisibilityDecision {
+    bool shouldShow = false;
+    bool sticky = false;
+};
+
+/// 纯函数：根据触发模式与当前交互状态裁决常规外置工具栏是否展示及是否粘滞（SSOT）
+inline constexpr PinToolbarVisibilityDecision resolvePinToolbarVisibility(
+    const PinToolbarVisibilityInput& in) noexcept {
+    if (in.isFolded || in.isDragging || in.isResizing ||
+        in.isSelectingText || in.isCropMode || in.isEditingTextReplace) {
+        return {false, false};
+    }
+    switch (in.triggerMode) {
+        case PinToolbarTriggerMode::Never:
+            return {false, false};
+        case PinToolbarTriggerMode::Click:
+            return {in.clickToolbarPinned, in.clickToolbarPinned};
+        case PinToolbarTriggerMode::Hover:
+        default:
+            return {in.isHovering && in.hoverAlpha > 0.05f, false};
+    }
+}
+
+/// Click 触发模式下左键纯短单击画布松手决策
+enum class PinCanvasClickReleaseAction : uint8_t {
+    None = 0,
+    ClearTextSelectionOnly = 1, // 本次点击前存在 OCR 文字选区：仅清选区，不误弹工具栏
+    ToggleClickToolbar = 2,     // 无选区纯短单击画布：零延迟切换外置工具栏显隐
+};
+
+struct PinCanvasClickReleaseInput {
+    PinToolbarTriggerMode triggerMode = PinToolbarTriggerMode::Hover;
+    bool isFolded = false;
+    bool isCropMode = false;
+    bool isEditingTextReplace = false;
+    bool wasDragging = false;             // 移动距离已达到 kDragStartThresholdDip 阈值
+    bool wasResizing = false;
+    bool hitInteractiveButton = false;    // 点中内嵌按钮/译文条/手柄
+    bool hadTextSelectionOnPress = false; // 左键按下时原本持有 OCR 文字选区
+    bool hasTextSelectionNow = false;     // 松手时仍有选区（如刚完成划选文字）
+};
+
+/// 纯函数：判定 Click 模式下画布左键松手是否切换外置工具栏或仅清空选区（SSOT）
+inline constexpr PinCanvasClickReleaseAction resolvePinCanvasClickRelease(
+    const PinCanvasClickReleaseInput& in) noexcept {
+    if (in.triggerMode != PinToolbarTriggerMode::Click) {
+        return PinCanvasClickReleaseAction::None;
+    }
+    if (in.isFolded || in.isCropMode || in.isEditingTextReplace ||
+        in.wasDragging || in.wasResizing || in.hitInteractiveButton ||
+        in.hasTextSelectionNow) {
+        return PinCanvasClickReleaseAction::None;
+    }
+    if (in.hadTextSelectionOnPress) {
+        return PinCanvasClickReleaseAction::ClearTextSelectionOnly;
+    }
+    return PinCanvasClickReleaseAction::ToggleClickToolbar;
+}
+
+/// 贴图 Esc 分层退出决策（优先清文字选区 -> 退出选字态 -> 收起 Click 外置工具栏 -> 关闭贴图）
+enum class PinEscapeAction : uint8_t {
+    ClearTextSelection = 0,
+    ExitTextSelectionMode = 1,
+    DismissClickToolbar = 2,
+    ClosePin = 3,
+};
+
+inline constexpr PinEscapeAction resolvePinEscapeAction(
+    bool hasSelectedText,
+    bool isTextSelectionMode,
+    bool isClickToolbarPinned) noexcept {
+    if (hasSelectedText) return PinEscapeAction::ClearTextSelection;
+    if (isTextSelectionMode) return PinEscapeAction::ExitTextSelectionMode;
+    if (isClickToolbarPinned) return PinEscapeAction::DismissClickToolbar;
+    return PinEscapeAction::ClosePin;
+}
+
+/// Click 模式下点击外置工具栏按钮后是否自动收起工具栏（一次性离开类动作收起，可连点类动作保持展开）
+inline constexpr bool shouldCollapseClickToolbarAfterPinButton(int btnId) noexcept {
+    switch (btnId) {
+        case 0:  // kPinBtnFold
+        case 3:  // kPinBtnEdit
+        case 8:  // kPinBtnClose
+        case 40: // kPinBtnCrop
+        case 42: // kPinBtnNote
+            return true;
+        default:
+            return false;
+    }
+}
 
 /// 贴图悬浮工具栏自适应布局结果 (支持窄窗口自动多行网格与缩放避让)
 struct PinHoverToolbarLayout {

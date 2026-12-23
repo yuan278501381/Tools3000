@@ -14,17 +14,26 @@
 
 #include <nlohmann/json.hpp>
 #include <ole2.h>
+#include <propkey.h>
+#include <propsys.h>
+#include <propvarutil.h>
 #include <shellapi.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cwchar>
 #include <cwctype>
 #include <fstream>
 #include <mutex>
 #include <sstream>
 #include <system_error>
+
+#pragma comment(lib, "propsys.lib")
 
 namespace tools3000::core {
 
@@ -117,6 +126,7 @@ bool isCommandLineInsideShellWorker() noexcept {
     if (!cmd) return false;
     const std::wstring lower = WinUtils::toLower(std::wstring(cmd));
     return lower.find(L"--worker=shell-action") != std::wstring::npos ||
+           lower.find(L"--worker=shell-worker") != std::wstring::npos ||
            lower.find(L"--worker=shell-menu") != std::wstring::npos;
 }
 
@@ -434,6 +444,330 @@ bool readAllTextFromFile(const std::filesystem::path& filePath, std::string& out
     return !outText.empty();
 }
 
+enum class WorkerPropFormatKind : uint8_t {
+    DisplayString = 0,
+    Duration100Ns,
+    FrameRateMilliFps,
+    BitRateBps,
+    SampleRateHz,
+    IntegerCount,
+    FileTimeDate,
+    FocalLengthMm,
+    IsoSpeed,
+    RatingPercent,
+};
+
+struct WorkerPropSpec {
+    const wchar_t* canonicalName;
+    WorkerPropFormatKind formatKind;
+};
+
+const WorkerPropSpec* findWorkerPropSpec(const std::string& propId) {
+    static const std::unordered_map<std::string, WorkerPropSpec> kSpecs = {
+        {"duration",        {L"System.Media.Duration",           WorkerPropFormatKind::Duration100Ns}},
+        {"frameRate",       {L"System.Video.FrameRate",          WorkerPropFormatKind::FrameRateMilliFps}},
+        {"audioBitRate",    {L"System.Audio.EncodingBitrate",    WorkerPropFormatKind::BitRateBps}},
+        {"audioSampleRate", {L"System.Audio.SampleRate",         WorkerPropFormatKind::SampleRateHz}},
+        {"audioChannels",   {L"System.Audio.ChannelCount",       WorkerPropFormatKind::IntegerCount}},
+        {"artist",          {L"System.Music.Artist",             WorkerPropFormatKind::DisplayString}},
+        {"album",           {L"System.Music.AlbumTitle",         WorkerPropFormatKind::DisplayString}},
+        {"albumArtist",     {L"System.Music.AlbumArtist",        WorkerPropFormatKind::DisplayString}},
+        {"genre",           {L"System.Music.Genre",              WorkerPropFormatKind::DisplayString}},
+        {"title",           {L"System.Title",                    WorkerPropFormatKind::DisplayString}},
+        {"authors",         {L"System.Author",                   WorkerPropFormatKind::DisplayString}},
+        {"subject",         {L"System.Subject",                  WorkerPropFormatKind::DisplayString}},
+        {"pageCount",       {L"System.Document.PageCount",       WorkerPropFormatKind::IntegerCount}},
+        {"wordCount",       {L"System.Document.WordCount",       WorkerPropFormatKind::IntegerCount}},
+        {"comment",         {L"System.Comment",                  WorkerPropFormatKind::DisplayString}},
+        {"dateTaken",       {L"System.Photo.DateTaken",          WorkerPropFormatKind::FileTimeDate}},
+        {"cameraMaker",     {L"System.Photo.CameraManufacturer", WorkerPropFormatKind::DisplayString}},
+        {"cameraModel",     {L"System.Photo.CameraModel",        WorkerPropFormatKind::DisplayString}},
+        {"focalLength",     {L"System.Photo.FocalLength",        WorkerPropFormatKind::FocalLengthMm}},
+        {"isoSpeed",        {L"System.Photo.ISOSpeed",           WorkerPropFormatKind::IsoSpeed}},
+        {"rating",          {L"System.Rating",                   WorkerPropFormatKind::RatingPercent}},
+    };
+    const auto it = kSpecs.find(propId);
+    return it != kSpecs.end() ? &it->second : nullptr;
+}
+
+uint64_t workerFileTimeToU64(const FILETIME& ft) noexcept {
+    ULARGE_INTEGER raw{};
+    raw.LowPart = ft.dwLowDateTime;
+    raw.HighPart = ft.dwHighDateTime;
+    return raw.QuadPart;
+}
+
+std::string workerFormatFileTimeReadable(uint64_t ft64) {
+    if (ft64 == 0) return {};
+    FILETIME ft{};
+    ft.dwLowDateTime = static_cast<DWORD>(ft64 & 0xFFFFFFFFULL);
+    ft.dwHighDateTime = static_cast<DWORD>(ft64 >> 32);
+    FILETIME localFt{};
+    SYSTEMTIME st{};
+    if (!FileTimeToLocalFileTime(&ft, &localFt) || !FileTimeToSystemTime(&localFt, &st)) {
+        return {};
+    }
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+    return std::string(buf);
+}
+
+std::string workerFormatDurationSeconds(double totalSeconds) {
+    if (totalSeconds <= 0.0 || !std::isfinite(totalSeconds)) return {};
+    const uint64_t sec = static_cast<uint64_t>(std::llround(totalSeconds));
+    const uint64_t h = sec / 3600ULL;
+    const uint64_t m = (sec % 3600ULL) / 60ULL;
+    const uint64_t s = sec % 60ULL;
+    char buf[32]{};
+    if (h > 0) {
+        std::snprintf(buf, sizeof(buf), "%llu:%02llu:%02llu",
+                      static_cast<unsigned long long>(h),
+                      static_cast<unsigned long long>(m),
+                      static_cast<unsigned long long>(s));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%02llu:%02llu",
+                      static_cast<unsigned long long>(m),
+                      static_cast<unsigned long long>(s));
+    }
+    return std::string(buf);
+}
+
+std::optional<double> workerPropVariantToNumber(const PROPVARIANT& pv) noexcept {
+    switch (pv.vt) {
+        case VT_UI1: return static_cast<double>(pv.bVal);
+        case VT_I2:  return static_cast<double>(pv.iVal);
+        case VT_UI2: return static_cast<double>(pv.uiVal);
+        case VT_I4:  return static_cast<double>(pv.lVal);
+        case VT_UI4: return static_cast<double>(pv.ulVal);
+        case VT_INT: return static_cast<double>(pv.intVal);
+        case VT_UINT: return static_cast<double>(pv.uintVal);
+        case VT_I8:  return static_cast<double>(pv.hVal.QuadPart);
+        case VT_UI8: return static_cast<double>(pv.uhVal.QuadPart);
+        case VT_R4:  return static_cast<double>(pv.fltVal);
+        case VT_R8:  return pv.dblVal;
+        case VT_FILETIME: return static_cast<double>(workerFileTimeToU64(pv.filetime));
+        default: return std::nullopt;
+    }
+}
+
+std::string workerFormatPropVariantGeneric(const PROPERTYKEY& pkey, const PROPVARIANT& pv) {
+    if (pv.vt == VT_EMPTY || pv.vt == VT_NULL) return {};
+    PWSTR formatted = nullptr;
+    if (SUCCEEDED(PSFormatForDisplayAlloc(pkey, pv, PDFF_DEFAULT, &formatted)) && formatted != nullptr) {
+        std::wstring ws(formatted);
+        CoTaskMemFree(formatted);
+        std::wstring cleaned;
+        cleaned.reserve(ws.size());
+        for (wchar_t ch : ws) {
+            if (ch == 0x200E || ch == 0x200F || ch == 0x202A || ch == 0x202B || ch == 0x202C) {
+                continue;
+            }
+            cleaned.push_back(ch);
+        }
+        return WinUtils::wstringToUtf8(cleaned);
+    }
+    wchar_t buf[512]{};
+    if (SUCCEEDED(PropVariantToString(pv, buf, static_cast<UINT>(std::size(buf)))) && buf[0] != L'\0') {
+        return WinUtils::wstringToUtf8(buf);
+    }
+    return {};
+}
+
+bool workerReadPropKeyFromStore(IPropertyStore* store, const PROPERTYKEY& pkey, PROPVARIANT& outPv) {
+    PropVariantInit(&outPv);
+    if (FAILED(store->GetValue(pkey, &outPv)) || outPv.vt == VT_EMPTY || outPv.vt == VT_NULL) {
+        PropVariantClear(&outPv);
+        return false;
+    }
+    return true;
+}
+
+void workerExtractSingleItemProperties(
+    const ShellPropertyBatchItem& item,
+    std::unordered_map<std::string, ShellPropertyValue>& out) {
+    out.clear();
+    if (item.filePath.empty() || item.properties.empty()) return;
+
+    Microsoft::WRL::ComPtr<IPropertyStore> store;
+    HRESULT hr = SHGetPropertyStoreFromParsingName(
+        item.filePath.c_str(),
+        nullptr,
+        GPS_FASTPROPERTIESONLY,
+        IID_PPV_ARGS(&store));
+    if ((FAILED(hr) || !store) && item.allowDefaultFallback) {
+        hr = SHGetPropertyStoreFromParsingName(
+            item.filePath.c_str(),
+            nullptr,
+            GPS_DEFAULT,
+            IID_PPV_ARGS(&store));
+    }
+    if (FAILED(hr) || !store) return;
+
+    bool extractedAny = false;
+    auto extractFromStore = [&](IPropertyStore* activeStore) {
+        for (const auto& prop : item.properties) {
+            if (out.find(prop) != out.end()) continue;
+
+            if (prop == "videoDimensions") {
+                PROPVARIANT pvW{};
+                PROPVARIANT pvH{};
+                const bool okW = workerReadPropKeyFromStore(activeStore, PKEY_Video_FrameWidth, pvW);
+                const bool okH = workerReadPropKeyFromStore(activeStore, PKEY_Video_FrameHeight, pvH);
+                if (okW && okH) {
+                    const auto wNum = workerPropVariantToNumber(pvW);
+                    const auto hNum = workerPropVariantToNumber(pvH);
+                    if (wNum && hNum && *wNum > 0.0 && *hNum > 0.0) {
+                        const uint64_t w = static_cast<uint64_t>(*wNum);
+                        const uint64_t h = static_cast<uint64_t>(*hNum);
+                        out[prop] = ShellPropertyValue{
+                            std::to_string(w) + " x " + std::to_string(h),
+                            static_cast<double>(w) * static_cast<double>(h)
+                        };
+                        extractedAny = true;
+                    }
+                }
+                PropVariantClear(&pvW);
+                PropVariantClear(&pvH);
+                continue;
+            }
+
+            const WorkerPropSpec* spec = findWorkerPropSpec(prop);
+            std::wstring canonicalName;
+            WorkerPropFormatKind fmtKind = WorkerPropFormatKind::DisplayString;
+            if (spec != nullptr) {
+                canonicalName = spec->canonicalName;
+                fmtKind = spec->formatKind;
+            } else if (prop.rfind("System.", 0) == 0) {
+                canonicalName = WinUtils::utf8ToWstring(prop);
+            } else {
+                continue;
+            }
+
+            PROPERTYKEY pkey{};
+            if (FAILED(PSGetPropertyKeyFromName(canonicalName.c_str(), &pkey))) {
+                continue;
+            }
+            PROPVARIANT pv{};
+            if (!workerReadPropKeyFromStore(activeStore, pkey, pv)) {
+                continue;
+            }
+
+            ShellPropertyValue val{};
+            switch (fmtKind) {
+                case WorkerPropFormatKind::Duration100Ns: {
+                    if (const auto raw = workerPropVariantToNumber(pv); raw && *raw > 0.0) {
+                        const double seconds = *raw / 10000000.0;
+                        val.display = workerFormatDurationSeconds(seconds);
+                        val.sortNumber = seconds;
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::FrameRateMilliFps: {
+                    if (const auto raw = workerPropVariantToNumber(pv); raw && *raw > 0.0) {
+                        const double fps = *raw / 1000.0;
+                        char buf[32]{};
+                        std::snprintf(buf, sizeof(buf), "%.2f fps", fps);
+                        val.display = buf;
+                        val.sortNumber = fps;
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::BitRateBps: {
+                    if (const auto raw = workerPropVariantToNumber(pv); raw && *raw > 0.0) {
+                        const double kbps = *raw / 1000.0;
+                        char buf[32]{};
+                        std::snprintf(buf, sizeof(buf), "%.0f kbps", kbps);
+                        val.display = buf;
+                        val.sortNumber = *raw;
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::SampleRateHz: {
+                    if (const auto raw = workerPropVariantToNumber(pv); raw && *raw > 0.0) {
+                        const double khz = *raw / 1000.0;
+                        char buf[32]{};
+                        std::snprintf(buf, sizeof(buf), "%.1f kHz", khz);
+                        val.display = buf;
+                        val.sortNumber = *raw;
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::IntegerCount: {
+                    if (const auto raw = workerPropVariantToNumber(pv)) {
+                        val.display = std::to_string(static_cast<int64_t>(std::llround(*raw)));
+                        val.sortNumber = *raw;
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::FileTimeDate: {
+                    if (pv.vt == VT_FILETIME) {
+                        const uint64_t ft64 = workerFileTimeToU64(pv.filetime);
+                        val.display = workerFormatFileTimeReadable(ft64);
+                        val.sortNumber = static_cast<double>(ft64);
+                    } else {
+                        val.display = workerFormatPropVariantGeneric(pkey, pv);
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::FocalLengthMm: {
+                    if (const auto raw = workerPropVariantToNumber(pv); raw && *raw > 0.0) {
+                        char buf[32]{};
+                        std::snprintf(buf, sizeof(buf), "%.1f mm", *raw);
+                        val.display = buf;
+                        val.sortNumber = *raw;
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::IsoSpeed: {
+                    if (const auto raw = workerPropVariantToNumber(pv); raw && *raw > 0.0) {
+                        val.display = "ISO " + std::to_string(static_cast<int64_t>(std::llround(*raw)));
+                        val.sortNumber = *raw;
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::RatingPercent: {
+                    if (const auto raw = workerPropVariantToNumber(pv); raw && *raw > 0.0) {
+                        int stars = 0;
+                        if (*raw >= 99.0) stars = 5;
+                        else if (*raw >= 75.0) stars = 4;
+                        else if (*raw >= 50.0) stars = 3;
+                        else if (*raw >= 25.0) stars = 2;
+                        else if (*raw >= 1.0) stars = 1;
+                        if (stars > 0) {
+                            val.display = std::to_string(stars) + " / 5";
+                            val.sortNumber = static_cast<double>(stars);
+                        }
+                    }
+                    break;
+                }
+                case WorkerPropFormatKind::DisplayString:
+                default: {
+                    val.display = workerFormatPropVariantGeneric(pkey, pv);
+                    val.sortNumber = workerPropVariantToNumber(pv);
+                    break;
+                }
+            }
+            PropVariantClear(&pv);
+
+            if (!val.display.empty() || val.sortNumber.has_value()) {
+                out[prop] = std::move(val);
+                extractedAny = true;
+            }
+        }
+    };
+
+    extractFromStore(store.Get());
+    if (!extractedAny && item.allowDefaultFallback) {
+        Microsoft::WRL::ComPtr<IPropertyStore> fallbackStore;
+        if (SUCCEEDED(SHGetPropertyStoreFromParsingName(
+                item.filePath.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&fallbackStore))) &&
+            fallbackStore) {
+            extractFromStore(fallbackStore.Get());
+        }
+    }
+}
+
 }  // namespace
 
 std::string serializeShellWorkerJobJson(const ShellWorkerJobPayload& job) {
@@ -454,6 +788,30 @@ std::string serializeShellWorkerJobJson(const ShellWorkerJobPayload& job) {
         {"timeoutMs", job.timeoutMs},
         {"ownerHintHwnd", job.ownerHintHwnd},
     };
+    if (!job.iconItems.empty()) {
+        nlohmann::json iconArr = nlohmann::json::array();
+        for (const auto& item : job.iconItems) {
+            iconArr.push_back({
+                {"key", WinUtils::wstringToUtf8(item.key)},
+                {"extension", WinUtils::wstringToUtf8(item.extension)},
+                {"isDirectory", item.isDirectory},
+                {"filePath", WinUtils::wstringToUtf8(item.filePath)},
+            });
+        }
+        doc["iconItems"] = std::move(iconArr);
+    }
+    if (!job.propertyItems.empty()) {
+        nlohmann::json propArr = nlohmann::json::array();
+        for (const auto& item : job.propertyItems) {
+            propArr.push_back({
+                {"filePath", WinUtils::wstringToUtf8(item.filePath)},
+                {"isDirectory", item.isDirectory},
+                {"allowDefaultFallback", item.allowDefaultFallback},
+                {"properties", item.properties},
+            });
+        }
+        doc["propertyItems"] = std::move(propArr);
+    }
     return doc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
@@ -464,9 +822,13 @@ bool deserializeShellWorkerJobJson(std::string_view jsonText, ShellWorkerJobPayl
         const nlohmann::json doc = nlohmann::json::parse(jsonText.begin(), jsonText.end());
         if (!doc.is_object()) return false;
         if (!doc.contains("action") || !doc["action"].is_string()) return false;
-        if (!doc.contains("file") || !doc["file"].is_string()) return false;
 
         outJob.action = WinUtils::utf8ToWstring(doc.value("action", std::string{}));
+        const bool isBatchAction =
+            equalsAsciiIgnoreCaseW(outJob.action, L"batch-icons") ||
+            equalsAsciiIgnoreCaseW(outJob.action, L"batch-properties");
+        if (!isBatchAction && (!doc.contains("file") || !doc["file"].is_string())) return false;
+
         outJob.file = WinUtils::utf8ToWstring(doc.value("file", std::string{}));
         outJob.args = WinUtils::utf8ToWstring(doc.value("args", std::string{}));
         outJob.workingDir = WinUtils::utf8ToWstring(doc.value("workingDir", std::string{}));
@@ -480,6 +842,37 @@ bool deserializeShellWorkerJobJson(std::string_view jsonText, ShellWorkerJobPayl
         outJob.requestedSizePx = doc.value("requestedSizePx", 1600u);
         outJob.timeoutMs = doc.value("timeoutMs", kDefaultExecuteTimeoutMs);
         outJob.ownerHintHwnd = doc.value("ownerHintHwnd", uint64_t{0});
+
+        if (doc.contains("iconItems") && doc["iconItems"].is_array()) {
+            outJob.iconItems.reserve(doc["iconItems"].size());
+            for (const auto& entry : doc["iconItems"]) {
+                if (!entry.is_object()) continue;
+                ShellIconBatchItem item{};
+                item.key = WinUtils::utf8ToWstring(entry.value("key", std::string{}));
+                item.extension = WinUtils::utf8ToWstring(entry.value("extension", std::string{}));
+                item.isDirectory = entry.value("isDirectory", false);
+                item.filePath = WinUtils::utf8ToWstring(entry.value("filePath", std::string{}));
+                outJob.iconItems.push_back(std::move(item));
+            }
+        }
+        if (doc.contains("propertyItems") && doc["propertyItems"].is_array()) {
+            outJob.propertyItems.reserve(doc["propertyItems"].size());
+            for (const auto& entry : doc["propertyItems"]) {
+                if (!entry.is_object()) continue;
+                ShellPropertyBatchItem item{};
+                item.filePath = WinUtils::utf8ToWstring(entry.value("filePath", std::string{}));
+                item.isDirectory = entry.value("isDirectory", false);
+                item.allowDefaultFallback = entry.value("allowDefaultFallback", true);
+                if (entry.contains("properties") && entry["properties"].is_array()) {
+                    for (const auto& p : entry["properties"]) {
+                        if (p.is_string() && !p.get_ref<const std::string&>().empty()) {
+                            item.properties.push_back(p.get<std::string>());
+                        }
+                    }
+                }
+                outJob.propertyItems.push_back(std::move(item));
+            }
+        }
         return validateShellWorkerJobPayload(outJob);
     } catch (...) {
         outJob = ShellWorkerJobPayload{};
@@ -499,7 +892,9 @@ bool shouldRunShellWorkerUnelevated(bool parentElevated,
     if (equalsAsciiIgnoreCaseW(action, L"execute") ||
         equalsAsciiIgnoreCaseW(action, L"properties") ||
         equalsAsciiIgnoreCaseW(action, L"thumbnail") ||
-        equalsAsciiIgnoreCaseW(action, L"context-menu")) {
+        equalsAsciiIgnoreCaseW(action, L"context-menu") ||
+        equalsAsciiIgnoreCaseW(action, L"batch-icons") ||
+        equalsAsciiIgnoreCaseW(action, L"batch-properties")) {
         return true;
     }
     return false;
@@ -511,7 +906,9 @@ std::wstring resolveShellWorkerModeFlag(std::wstring_view action) {
     }
     if (equalsAsciiIgnoreCaseW(action, L"execute") ||
         equalsAsciiIgnoreCaseW(action, L"properties") ||
-        equalsAsciiIgnoreCaseW(action, L"thumbnail")) {
+        equalsAsciiIgnoreCaseW(action, L"thumbnail") ||
+        equalsAsciiIgnoreCaseW(action, L"batch-icons") ||
+        equalsAsciiIgnoreCaseW(action, L"batch-properties")) {
         return L"shell-action";
     }
     return {};
@@ -546,14 +943,22 @@ bool isValidShellWorkerJobFilePath(const std::filesystem::path& jobFilePath) noe
 }
 
 bool validateShellWorkerJobPayload(const ShellWorkerJobPayload& job) noexcept {
+    const bool isBatchIcons = equalsAsciiIgnoreCaseW(job.action, L"batch-icons");
+    const bool isBatchProps = equalsAsciiIgnoreCaseW(job.action, L"batch-properties");
     const bool knownAction =
         equalsAsciiIgnoreCaseW(job.action, L"execute") ||
         equalsAsciiIgnoreCaseW(job.action, L"properties") ||
         equalsAsciiIgnoreCaseW(job.action, L"thumbnail") ||
-        equalsAsciiIgnoreCaseW(job.action, L"context-menu");
+        equalsAsciiIgnoreCaseW(job.action, L"context-menu") ||
+        isBatchIcons ||
+        isBatchProps;
     if (!knownAction) return false;
 
-    if (job.file.empty() || job.file.size() > kMaxPathFieldChars || containsControlCharsW(job.file)) {
+    if (!isBatchIcons && !isBatchProps) {
+        if (job.file.empty() || job.file.size() > kMaxPathFieldChars || containsControlCharsW(job.file)) {
+            return false;
+        }
+    } else if (job.file.size() > kMaxPathFieldChars || containsControlCharsW(job.file)) {
         return false;
     }
     if (job.verb.size() > kMaxVerbFieldChars || containsControlCharsW(job.verb)) {
@@ -572,7 +977,31 @@ bool validateShellWorkerJobPayload(const ShellWorkerJobPayload& job) noexcept {
         if (job.outputPath.empty()) return false;
         if (job.requestedSizePx == 0 || job.requestedSizePx > 4096u) return false;
     }
+    if (isBatchIcons) {
+        if (job.outputPath.empty() || job.iconItems.empty() || job.iconItems.size() > 128u) return false;
+        for (const auto& item : job.iconItems) {
+            if (item.key.empty() || item.key.size() > kMaxPathFieldChars || containsControlCharsW(item.key)) {
+                return false;
+            }
+            if (item.extension.size() > 260u || containsControlCharsW(item.extension)) return false;
+            if (item.filePath.size() > kMaxPathFieldChars || containsControlCharsW(item.filePath)) return false;
+        }
+    }
+    if (isBatchProps) {
+        if (job.outputPath.empty() || job.propertyItems.empty() || job.propertyItems.size() > 128u) return false;
+        for (const auto& item : job.propertyItems) {
+            if (item.filePath.empty() || item.filePath.size() > kMaxPathFieldChars ||
+                containsControlCharsW(item.filePath) || item.properties.empty() || item.properties.size() > 64u) {
+                return false;
+            }
+        }
+    }
     return true;
+}
+
+bool OutOfProcessShellWorker::isRunningInsideShellWorker() noexcept {
+    return g_insideShellWorkerProcess.load(std::memory_order_acquire) ||
+           isCommandLineInsideShellWorker();
 }
 
 bool OutOfProcessShellWorker::isWorkerBinaryAvailable() noexcept {
@@ -982,6 +1411,235 @@ bool OutOfProcessShellWorker::extractShellThumbnailOutOfProcess(const std::wstri
     }
 }
 
+bool OutOfProcessShellWorker::extractIconsBatchOutOfProcess(
+    const std::vector<ShellIconBatchItem>& items,
+    std::unordered_map<std::wstring, std::string>& outIcons,
+    uint32_t timeoutMs) {
+    outIcons.clear();
+    if (items.empty() || !isWorkerBinaryAvailable()) {
+        return false;
+    }
+
+    const std::wstring exePath = resolveWorkerExecutablePath();
+    if (exePath.empty()) return false;
+
+    const std::filesystem::path tempDir = ensureWorkerTempDirectory();
+    const std::wstring stem = nextJobStem(L"shw_icons");
+    const std::filesystem::path jobPath = tempDir / (stem + L"_in.json");
+    const std::filesystem::path outPath = tempDir / (stem + L"_out.json");
+
+    struct ScopedTempCleanup {
+        std::filesystem::path a;
+        std::filesystem::path b;
+        ~ScopedTempCleanup() noexcept {
+            std::error_code ignoreEc;
+            std::filesystem::remove(a, ignoreEc);
+            std::filesystem::remove(b, ignoreEc);
+        }
+    } cleanup{jobPath, outPath};
+
+    const uint32_t effectiveTimeoutMs = std::clamp(timeoutMs, 300u, 15000u);
+
+    ShellWorkerJobPayload payload{};
+    payload.action = L"batch-icons";
+    payload.outputPath = outPath.wstring();
+    payload.timeoutMs = effectiveTimeoutMs;
+    payload.iconItems = items;
+    if (payload.iconItems.size() > 128u) {
+        payload.iconItems.resize(128u);
+    }
+
+    if (!validateShellWorkerJobPayload(payload)) {
+        return false;
+    }
+    if (!WinUtils::atomicWriteFileWithFlush(jobPath.wstring(), serializeShellWorkerJobJson(payload))) {
+        return false;
+    }
+
+    const bool wantUnelevated = shouldRunShellWorkerUnelevated(
+        WinUtils::isCurrentProcessElevated(), L"batch-icons", L"");
+
+    PROCESS_INFORMATION pi{};
+    DWORD spawnErr = ERROR_SUCCESS;
+    if (!spawnWorkerProcess(
+            exePath, L"shell-action", jobPath, wantUnelevated, /*createSuspended=*/true, pi, &spawnErr)) {
+        LOG_WARN("OutOfProcessShellWorker: failed to spawn batch-icons worker (err={})", spawnErr);
+        return false;
+    }
+
+    HANDLE hJob = createKillOnCloseJobForChild(pi.hProcess);
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+
+    const bool completed = waitForProcessHandleBounded(pi.hProcess, static_cast<DWORD>(effectiveTimeoutMs));
+    if (!completed) {
+        LOG_WARN("OutOfProcessShellWorker: batch-icons worker timed out after {}ms (pid={}), terminating job",
+                 effectiveTimeoutMs, pi.dwProcessId);
+        if (hJob) {
+            CloseHandle(hJob);
+            hJob = nullptr;
+        } else {
+            TerminateProcess(pi.hProcess, ERROR_TIMEOUT);
+        }
+        WaitForSingleObject(pi.hProcess, kThumbnailTerminateWaitMs);
+        CloseHandle(pi.hProcess);
+        return false;
+    }
+
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    if (hJob) {
+        CloseHandle(hJob);
+    }
+
+    std::error_code ec;
+    if (exitCode != 0 || !std::filesystem::exists(outPath, ec)) {
+        return false;
+    }
+
+    std::string outText;
+    if (!readAllTextFromFile(outPath, outText)) {
+        return false;
+    }
+
+    try {
+        const nlohmann::json outJson = nlohmann::json::parse(outText);
+        if (!outJson.is_object() || !outJson.value("ok", false) ||
+            !outJson.contains("icons") || !outJson["icons"].is_object()) {
+            return false;
+        }
+        for (const auto& [kUtf8, val] : outJson["icons"].items()) {
+            if (val.is_string()) {
+                outIcons.emplace(WinUtils::utf8ToWstring(kUtf8), val.get<std::string>());
+            }
+        }
+        return true;
+    } catch (const std::exception& ex) {
+        LOG_WARN("OutOfProcessShellWorker: failed to parse batch-icons worker result: {}", ex.what());
+        return false;
+    }
+}
+
+bool OutOfProcessShellWorker::extractPropertiesBatchOutOfProcess(
+    const std::vector<ShellPropertyBatchItem>& items,
+    std::unordered_map<std::wstring, std::unordered_map<std::string, ShellPropertyValue>>& outValues,
+    uint32_t timeoutMs) {
+    outValues.clear();
+    if (items.empty() || !isWorkerBinaryAvailable()) {
+        return false;
+    }
+
+    const std::wstring exePath = resolveWorkerExecutablePath();
+    if (exePath.empty()) return false;
+
+    const std::filesystem::path tempDir = ensureWorkerTempDirectory();
+    const std::wstring stem = nextJobStem(L"shw_props");
+    const std::filesystem::path jobPath = tempDir / (stem + L"_in.json");
+    const std::filesystem::path outPath = tempDir / (stem + L"_out.json");
+
+    struct ScopedTempCleanup {
+        std::filesystem::path a;
+        std::filesystem::path b;
+        ~ScopedTempCleanup() noexcept {
+            std::error_code ignoreEc;
+            std::filesystem::remove(a, ignoreEc);
+            std::filesystem::remove(b, ignoreEc);
+        }
+    } cleanup{jobPath, outPath};
+
+    const uint32_t effectiveTimeoutMs = std::clamp(timeoutMs, 300u, 15000u);
+
+    ShellWorkerJobPayload payload{};
+    payload.action = L"batch-properties";
+    payload.outputPath = outPath.wstring();
+    payload.timeoutMs = effectiveTimeoutMs;
+    payload.propertyItems = items;
+    if (payload.propertyItems.size() > 128u) {
+        payload.propertyItems.resize(128u);
+    }
+
+    if (!validateShellWorkerJobPayload(payload)) {
+        return false;
+    }
+    if (!WinUtils::atomicWriteFileWithFlush(jobPath.wstring(), serializeShellWorkerJobJson(payload))) {
+        return false;
+    }
+
+    const bool wantUnelevated = shouldRunShellWorkerUnelevated(
+        WinUtils::isCurrentProcessElevated(), L"batch-properties", L"");
+
+    PROCESS_INFORMATION pi{};
+    DWORD spawnErr = ERROR_SUCCESS;
+    if (!spawnWorkerProcess(
+            exePath, L"shell-action", jobPath, wantUnelevated, /*createSuspended=*/true, pi, &spawnErr)) {
+        LOG_WARN("OutOfProcessShellWorker: failed to spawn batch-properties worker (err={})", spawnErr);
+        return false;
+    }
+
+    HANDLE hJob = createKillOnCloseJobForChild(pi.hProcess);
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+
+    const bool completed = waitForProcessHandleBounded(pi.hProcess, static_cast<DWORD>(effectiveTimeoutMs));
+    if (!completed) {
+        LOG_WARN("OutOfProcessShellWorker: batch-properties worker timed out after {}ms (pid={}), terminating job",
+                 effectiveTimeoutMs, pi.dwProcessId);
+        if (hJob) {
+            CloseHandle(hJob);
+            hJob = nullptr;
+        } else {
+            TerminateProcess(pi.hProcess, ERROR_TIMEOUT);
+        }
+        WaitForSingleObject(pi.hProcess, kThumbnailTerminateWaitMs);
+        CloseHandle(pi.hProcess);
+        return false;
+    }
+
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    if (hJob) {
+        CloseHandle(hJob);
+    }
+
+    std::error_code ec;
+    if (exitCode != 0 || !std::filesystem::exists(outPath, ec)) {
+        return false;
+    }
+
+    std::string outText;
+    if (!readAllTextFromFile(outPath, outText)) {
+        return false;
+    }
+
+    try {
+        const nlohmann::json outJson = nlohmann::json::parse(outText);
+        if (!outJson.is_object() || !outJson.value("ok", false) ||
+            !outJson.contains("values") || !outJson["values"].is_object()) {
+            return false;
+        }
+        for (const auto& [pathUtf8, rowJson] : outJson["values"].items()) {
+            if (!rowJson.is_object()) continue;
+            std::unordered_map<std::string, ShellPropertyValue> row;
+            for (const auto& [propId, entry] : rowJson.items()) {
+                if (!entry.is_object()) continue;
+                ShellPropertyValue val{};
+                val.display = entry.value("d", std::string{});
+                if (entry.contains("n") && entry["n"].is_number()) {
+                    val.sortNumber = entry["n"].get<double>();
+                }
+                row.emplace(propId, std::move(val));
+            }
+            outValues.emplace(WinUtils::utf8ToWstring(pathUtf8), std::move(row));
+        }
+        return true;
+    } catch (const std::exception& ex) {
+        LOG_WARN("OutOfProcessShellWorker: failed to parse batch-properties worker result: {}", ex.what());
+        return false;
+    }
+}
+
 int OutOfProcessShellWorker::runShellActionWorkerFromJobFile(const std::filesystem::path& jobFilePath) {
     ScopedInsideShellWorkerGuard insideGuard;
 
@@ -1075,6 +1733,48 @@ int OutOfProcessShellWorker::runShellActionWorkerFromJobFile(const std::filesyst
             return 7;
         }
         return res.ok ? 0 : 1;
+    }
+
+    if (equalsAsciiIgnoreCaseW(job.action, L"batch-icons")) {
+        ScopedOleGuard oleGuard;
+        nlohmann::json iconsObj = nlohmann::json::object();
+        for (const auto& item : job.iconItems) {
+            const std::string dataUri = WinUtils::getFileTypeIconBase64(
+                item.extension, item.isDirectory, item.filePath);
+            iconsObj[WinUtils::wstringToUtf8(item.key)] = dataUri;
+        }
+        const nlohmann::json outDoc = {
+            {"ok", true},
+            {"icons", std::move(iconsObj)},
+        };
+        const std::string payload =
+            outDoc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        return WinUtils::atomicWriteFileWithFlush(job.outputPath, payload) ? 0 : 7;
+    }
+
+    if (equalsAsciiIgnoreCaseW(job.action, L"batch-properties")) {
+        ScopedOleGuard oleGuard;
+        nlohmann::json valuesObj = nlohmann::json::object();
+        for (const auto& item : job.propertyItems) {
+            std::unordered_map<std::string, ShellPropertyValue> props;
+            workerExtractSingleItemProperties(item, props);
+            nlohmann::json rowJson = nlohmann::json::object();
+            for (const auto& [propId, val] : props) {
+                if (val.sortNumber.has_value()) {
+                    rowJson[propId] = {{"d", val.display}, {"n", *val.sortNumber}};
+                } else {
+                    rowJson[propId] = {{"d", val.display}};
+                }
+            }
+            valuesObj[WinUtils::wstringToUtf8(item.filePath)] = std::move(rowJson);
+        }
+        const nlohmann::json outDoc = {
+            {"ok", true},
+            {"values", std::move(valuesObj)},
+        };
+        const std::string payload =
+            outDoc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        return WinUtils::atomicWriteFileWithFlush(job.outputPath, payload) ? 0 : 7;
     }
 
     return 6;

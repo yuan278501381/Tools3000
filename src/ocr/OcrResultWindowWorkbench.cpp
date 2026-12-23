@@ -893,6 +893,7 @@ void OcrResultWindow::showWorkbenchLoading(const cv::Mat& previewImage,
     } else {
         rebuildTextLayout();
     }
+    syncImeState(true);
     if (!alreadyVisible) {
         m_showTime = GetTickCount64();
         m_currentAlpha = 0.0f;
@@ -1022,6 +1023,7 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
     }
 
     updatePlacement();
+    syncImeState(true);
     if (!alreadyVisible) {
         m_showTime = GetTickCount64();
         m_currentAlpha = 0.0f;
@@ -1532,6 +1534,7 @@ bool OcrResultWindow::applyRegexReplace(const std::string& pattern, const std::s
 void OcrResultWindow::toggleFindReplaceBar(bool visible) {
     if (m_findReplaceVisible == visible) return;
     m_findReplaceVisible = visible;
+    syncImeState(false);
     if (visible) {
         m_findFocusField = 0;
         if (effectiveViewMode() == OcrViewMode::InPlace) {
@@ -1851,6 +1854,7 @@ bool OcrResultWindow::beginEditTranslatedBlock(size_t blockIndex) {
     m_inlineEditText = tools3000::core::WinUtils::utf8ToWstring(m_translation.translatedBlocks[blockIndex].text);
     m_inlineEditCaret = m_inlineEditText.size();
     m_inlineEditSelectAll = true;
+    syncImeState(false);
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
     return true;
 }
@@ -1867,6 +1871,7 @@ bool OcrResultWindow::commitEditTranslatedBlock(const std::string& newTranslated
     m_inlineEditCaret = 0;
     m_inlineEditSelectAll = false;
     m_inlineEditBoxRect = {};
+    syncImeState(false);
 
     if (m_onEditTranslatedBlock && !m_translatedImageRaw.empty() && !m_sourceImageRaw.empty()) {
         cv::Mat updated = m_onEditTranslatedBlock(m_translatedImageRaw, m_sourceImageRaw, idx, newTranslatedText);
@@ -1906,6 +1911,7 @@ void OcrResultWindow::cancelEditTranslatedBlock() {
     m_inlineEditCaret = 0;
     m_inlineEditSelectAll = false;
     m_inlineEditBoxRect = {};
+    syncImeState(false);
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
 }
 

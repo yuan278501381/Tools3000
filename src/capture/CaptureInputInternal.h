@@ -38,6 +38,10 @@
 #define DETECT_HOVER_DEBOUNCE_TIMER_ID 6
 #endif
 
+#ifndef SELECTION_QR_DEBOUNCE_TIMER_ID
+#define SELECTION_QR_DEBOUNCE_TIMER_ID 7
+#endif
+
 namespace tools3000::capture::input_detail {
 
 float getTargetAspectRatio(AspectRatioPreset preset);

@@ -6274,3 +6274,54 @@ TEST(OcrTextPaneTranslationIssue463Test, TextPaneTranslateToggleEditCacheInvalid
     EXPECT_TRUE(win.isTextPaneShowingTranslated());
     EXPECT_EQ(win.effectiveCopyTextUtf8(), "回退链路译文");
 }
+
+TEST(OcrResultWindowImeStateTest, TracksTextInputActiveAcrossBrowseCaretFindReplaceAndInlineBlockEdit) {
+    using namespace tools3000::ocr;
+
+    auto& win = OcrResultWindow::instance();
+    struct CleanupGuard {
+        OcrResultWindow& w;
+        ~CleanupGuard() { w.cleanup(); }
+    } cleanupGuard{win};
+
+    // 1. 纯文本默认浏览态：isTextInputActive() 必须为 false（0 第三方 IME 注入）
+    win.showResult("Alpha line\r\nBeta line");
+    EXPECT_FALSE(win.isTextInputActive());
+
+    // 2. 打开/关闭查找替换条：精准切入/退出文本输入态
+    win.toggleFindReplaceBar(true);
+    EXPECT_TRUE(win.isTextInputActive());
+    win.toggleFindReplaceBar(false);
+    EXPECT_FALSE(win.isTextInputActive());
+
+    // 3. 文本区光标编辑态：输入/删改置位 true，清空选区与光标后立刻恢复 false
+    win.setSelectionRange({0, 5}, {0, 5});
+    win.insertTextAtCaret(L"!");
+    EXPECT_TRUE(win.isTextInputActive());
+    win.clearSelection();
+    EXPECT_FALSE(win.isTextInputActive());
+
+    // 4. 原位译图译文块内联编辑态：双击/进入改译文时 true，提交或取消后恢复 false
+    OcrWorkbenchPayload payload{};
+    payload.sourceImage = cv::Mat(120, 240, CV_8UC3, cv::Scalar(32, 36, 44));
+    payload.fullText = "Hello";
+    payload.autoOpenTranslated = true;
+    payload.initialTranslation.translatedImage = payload.sourceImage.clone();
+    payload.initialTranslation.translatedText = "你好";
+    OcrResult blk{};
+    blk.text = "你好";
+    blk.box = cv::Rect(10, 10, 100, 30);
+    payload.initialTranslation.translatedBlocks.push_back(blk);
+
+    win.showWorkbenchResult(payload);
+    EXPECT_FALSE(win.isTextInputActive());
+    ASSERT_TRUE(win.beginEditTranslatedBlock(0));
+    EXPECT_TRUE(win.isTextInputActive());
+    win.cancelEditTranslatedBlock();
+    EXPECT_FALSE(win.isTextInputActive());
+
+    ASSERT_TRUE(win.beginEditTranslatedBlock(0));
+    EXPECT_TRUE(win.isTextInputActive());
+    ASSERT_TRUE(win.commitEditTranslatedBlock("你好世界"));
+    EXPECT_FALSE(win.isTextInputActive());
+}

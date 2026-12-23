@@ -80,9 +80,10 @@ mod settings_topbar;
 mod settings_sticky;
 #[path = "settings_hotkey.rs"]
 mod settings_hotkey;
+#[allow(unused_imports)]
 pub use self::settings_hotkey::{
-    classify_global_hotkey_safety, detect_solo_modifier, format_recorded_hotkey_ex,
-    HotkeySafetyTier,
+    classify_global_hotkey_safety, detect_solo_modifier, extract_shift_only_typing_key,
+    format_recorded_hotkey_ex, parse_recorded_hotkey_ex, HotkeySafetyTier, RecordedHotkeyOutcome,
 };
 use self::settings_hotkey::inline_hotkey_allows_system_combos;
 #[path = "gesture_studio.rs"]
@@ -4488,6 +4489,48 @@ impl SettingsAppView {
         cx.notify();
     }
 
+    /// 统一构造高危常用全局热键（`DangerousCommon`）的二次确认弹窗标题与正文（#475 方案 B）：
+    /// - 纯 `Shift + 字母`：明确提示将导致无法直接输入对应大写字母，并推荐 `Alt+键` / `Ctrl+Shift+键`；
+    /// - 纯 `Shift + 数字/空格/标点`：明确提示将拦截日常打字中的对应输入，并给出替代建议；
+    /// - 单 `Ctrl + 高频编辑键`：提示将覆盖页内查找、复制粘贴等通用快捷操作。
+    fn build_dangerous_hotkey_confirm_copy(combo: &str, target_name: &str) -> (String, String) {
+        if let Some(key) = extract_shift_only_typing_key(combo) {
+            let title = i18n::t_or_str(
+                "",
+                "确认强制绑定高危 Shift 组合键",
+                "Confirm High-Risk Shift Shortcut",
+            );
+            let is_ascii_letter =
+                key.len() == 1 && key.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+            let message = if is_ascii_letter {
+                fmt_bilingual(
+                    "将 {{combo}} 设为「{{name}}」的全局热键会导致日常无法直接输入大写字母 {{key}}，建议改用 Alt+{{key}} 或 Ctrl+Shift+{{key}}。确定仍要强制绑定吗？",
+                    "Binding {{combo}} globally to \"{{name}}\" will prevent typing uppercase {{key}} in daily use. Consider Alt+{{key}} or Ctrl+Shift+{{key}} instead. Force bind anyway?",
+                    &[("combo", combo), ("name", target_name), ("key", key.as_str())],
+                )
+            } else {
+                fmt_bilingual(
+                    "将 {{combo}} 设为「{{name}}」的全局热键会拦截日常打字中的 {{combo}} 输入，建议改用 Alt+{{key}} 或 Ctrl+Shift+{{key}}。确定仍要强制绑定吗？",
+                    "Binding {{combo}} globally to \"{{name}}\" will intercept {{combo}} during normal typing. Consider Alt+{{key}} or Ctrl+Shift+{{key}} instead. Force bind anyway?",
+                    &[("combo", combo), ("name", target_name), ("key", key.as_str())],
+                )
+            };
+            (title, message)
+        } else {
+            let title = i18n::t_or_str(
+                "",
+                "确认绑定常用通用快捷键",
+                "Confirm Common Shortcut Binding",
+            );
+            let message = fmt_bilingual(
+                "{{combo}} 是系统与所有软件的通用常用快捷键，设为「{{name}}」的全局热键将覆盖页内查找、复制粘贴等基础操作。确定仍要强制绑定吗？",
+                "{{combo}} is a universal shortcut across Windows and apps. Binding it globally to \"{{name}}\" will override basic actions like find, copy, or save. Force bind anyway?",
+                &[("combo", combo), ("name", target_name)],
+            );
+            (title, message)
+        }
+    }
+
     pub(super) fn finish_inline_hotkey_recording(
         &mut self,
         target: &str,
@@ -4531,13 +4574,11 @@ impl SettingsAppView {
             if !combo.is_empty()
                 && classify_global_hotkey_safety(combo) == HotkeySafetyTier::DangerousCommon
             {
+                let (modal_title, modal_msg) =
+                    Self::build_dangerous_hotkey_confirm_copy(combo, wf_label.as_str());
                 self.open_confirm_modal(
-                    i18n::t_or_str("", "确认绑定常用通用快捷键", "Confirm Common Shortcut Binding"),
-                    fmt_bilingual(
-                        "{{combo}} 是系统与所有软件的通用常用快捷键，设为「{{name}}」的全局热键将覆盖页内查找、复制粘贴等基础操作。确定仍要强制绑定吗？",
-                        "{{combo}} is a universal shortcut across Windows and apps. Binding it globally to \"{{name}}\" will override basic actions like find, copy, or save. Force bind anyway?",
-                        &[("combo", combo), ("name", wf_label.as_str())],
-                    ),
+                    modal_title,
+                    modal_msg,
                     i18n::t_or_str("", "仍要强制绑定", "Force Bind Anyway"),
                     true,
                     "workflow.setHotkey",
@@ -4595,6 +4636,61 @@ impl SettingsAppView {
             }
             cx.notify();
             return;
+        }
+        if let Some(hk_field) = target.strip_prefix("wm-hk:") {
+            if !combo.is_empty()
+                && classify_global_hotkey_safety(combo) == HotkeySafetyTier::DangerousCommon
+            {
+                let (target_label, rpc_method, payload) = if hk_field == "openWorkspaceHub" {
+                    (
+                        i18n::t_or_str("", "工作区中枢", "Workspace Hub"),
+                        "hotkey.rebind",
+                        json!({
+                            "name": "WindowKit: Open Workspace Hub",
+                            "hotkey": combo,
+                            "allowDangerousCommon": true
+                        }),
+                    )
+                } else if hk_field == "sameAppHotkey" {
+                    (
+                        i18n::t_or_str("", "同应用窗口速切", "Same-App Quick Switch"),
+                        "windowManager.updateSettings",
+                        json!({ "settings": { "quickSwitch": { "sameAppHotkey": combo } } }),
+                    )
+                } else {
+                    let mut hk_obj = self
+                        .domains
+                        .get("window_manager")
+                        .and_then(|d| d.pointer("/settings/hotkeys"))
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    hk_obj.insert(hk_field.to_string(), json!(combo));
+                    (
+                        i18n::t_or_str("", "窗口管理热键", "WindowKit Shortcut"),
+                        "windowManager.updateSettings",
+                        json!({ "settings": { "hotkeys": hk_obj } }),
+                    )
+                };
+                let (modal_title, modal_msg) =
+                    Self::build_dangerous_hotkey_confirm_copy(combo, target_label.as_str());
+                self.open_confirm_modal(
+                    modal_title,
+                    modal_msg,
+                    i18n::t_or_str("", "仍要强制绑定", "Force Bind Anyway"),
+                    true,
+                    rpc_method,
+                    payload,
+                    fmt_bilingual(
+                        "已将「{{name}}」强制绑定为 {{combo}}",
+                        "Force-bound \"{{name}}\" to {{combo}}",
+                        &[("name", target_label.as_str()), ("combo", combo)],
+                    ),
+                    "window_manager",
+                    cx,
+                );
+                return;
+            }
         }
         if let Some(setting_id) = target.strip_prefix("setting:") {
             if let Some(def) = tools3000_settings_model::find_setting_by_id(setting_id) {
@@ -4668,13 +4764,11 @@ impl SettingsAppView {
                     return;
                 }
                 HotkeySafetyTier::DangerousCommon => {
+                    let (modal_title, modal_msg) =
+                        Self::build_dangerous_hotkey_confirm_copy(combo, disp.as_str());
                     self.open_confirm_modal(
-                        i18n::t_or_str("", "确认绑定常用通用快捷键", "Confirm Common Shortcut Binding"),
-                        fmt_bilingual(
-                            "{{combo}} 是系统与所有软件的通用常用快捷键，设为「{{name}}」的全局热键将覆盖页内查找、复制粘贴等基础操作。确定仍要强制绑定吗？",
-                            "{{combo}} is a universal shortcut across Windows and apps. Binding it globally to \"{{name}}\" will override basic actions like find, copy, or save. Force bind anyway?",
-                            &[("combo", combo), ("name", disp.as_str())],
-                        ),
+                        modal_title,
+                        modal_msg,
                         i18n::t_or_str("", "仍要强制绑定", "Force Bind Anyway"),
                         true,
                         "hotkey.rebind",
@@ -4905,8 +4999,22 @@ impl SettingsAppView {
                 cx.notify();
                 return;
             }
-            if let Some(combo) = format_recorded_hotkey_ex(ev, false) {
-                self.apply_hotkey_binding(&hk_name, &combo, cx);
+            match parse_recorded_hotkey_ex(ev, false) {
+                RecordedHotkeyOutcome::Combo(combo) => {
+                    self.apply_hotkey_binding(&hk_name, &combo, cx);
+                }
+                RecordedHotkeyOutcome::RejectedBareTypingKey(key_token) => {
+                    self.toast_text = Some((
+                        fmt_bilingual(
+                            "不能单独绑定普通输入键 {{key}}，请搭配 Ctrl / Alt / Win（或按 Shift+{{key}} 确认高危绑定）",
+                            "Cannot bind bare typing key {{key}} alone. Combine with Ctrl / Alt / Win (or press Shift+{{key}} to confirm a high-risk binding)",
+                            &[("key", key_token.as_str())],
+                        ),
+                        true,
+                    ));
+                    cx.notify();
+                }
+                RecordedHotkeyOutcome::IgnoreModifierOnly => {}
             }
             return;
         }
@@ -4923,11 +5031,25 @@ impl SettingsAppView {
                 self.finish_inline_hotkey_recording(&target, "", cx);
                 return;
             }
-            if let Some(combo) = format_recorded_hotkey_ex(ev, self.inline_hotkey_allow_single) {
-                if combo == "Win" && !inline_hotkey_allows_system_combos(&target) {
-                    return;
+            match parse_recorded_hotkey_ex(ev, self.inline_hotkey_allow_single) {
+                RecordedHotkeyOutcome::Combo(combo) => {
+                    if combo == "Win" && !inline_hotkey_allows_system_combos(&target) {
+                        return;
+                    }
+                    self.finish_inline_hotkey_recording(&target, &combo, cx);
                 }
-                self.finish_inline_hotkey_recording(&target, &combo, cx);
+                RecordedHotkeyOutcome::RejectedBareTypingKey(key_token) => {
+                    self.toast_text = Some((
+                        fmt_bilingual(
+                            "不能单独绑定普通输入键 {{key}}，请搭配 Ctrl / Alt / Win（或按 Shift+{{key}} 确认高危绑定）",
+                            "Cannot bind bare typing key {{key}} alone. Combine with Ctrl / Alt / Win (or press Shift+{{key}} to confirm a high-risk binding)",
+                            &[("key", key_token.as_str())],
+                        ),
+                        true,
+                    ));
+                    cx.notify();
+                }
+                RecordedHotkeyOutcome::IgnoreModifierOnly => {}
             }
             return;
         }
@@ -7835,18 +7957,20 @@ mod tests {
         ev.keystroke.key = "space".to_string();
         assert_eq!(format_recorded_hotkey(&ev).as_deref(), Some("Ctrl+Space"));
 
-        // 全局模式 (!allow_single_key) 严禁纯 Shift + 字母/数字/空格，但放行 Shift+F1 与 Ctrl+Shift+A
+        // #475 方案 B：全局模式 (!allow_single_key) 放行纯 Shift + 字母/数字/空格（随后由高危二次确认弹窗拦截确认），
+        // 同时继续放行 Shift+F1 与 Ctrl+Shift+A，仅拦截无任何修饰符的裸普通输入键。
         ev.keystroke.modifiers.control = false;
         ev.keystroke.modifiers.alt = false;
         ev.keystroke.modifiers.platform = false;
         ev.keystroke.modifiers.shift = true;
         ev.keystroke.key = "a".to_string();
-        assert_eq!(format_recorded_hotkey_ex(&ev, false), None);
+        assert_eq!(format_recorded_hotkey_ex(&ev, false).as_deref(), Some("Shift+A"));
         assert_eq!(format_recorded_hotkey_ex(&ev, true).as_deref(), Some("Shift+A"));
+        assert_eq!(classify_global_hotkey_safety("Shift+A"), HotkeySafetyTier::DangerousCommon);
         ev.keystroke.key = "1".to_string();
-        assert_eq!(format_recorded_hotkey_ex(&ev, false), None);
+        assert_eq!(format_recorded_hotkey_ex(&ev, false).as_deref(), Some("Shift+1"));
         ev.keystroke.key = "space".to_string();
-        assert_eq!(format_recorded_hotkey_ex(&ev, false), None);
+        assert_eq!(format_recorded_hotkey_ex(&ev, false).as_deref(), Some("Shift+Space"));
         ev.keystroke.key = "f1".to_string();
         assert_eq!(format_recorded_hotkey_ex(&ev, false).as_deref(), Some("Shift+F1"));
         ev.keystroke.modifiers.control = true;

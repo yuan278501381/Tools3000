@@ -2,6 +2,7 @@
 #include "ocr/OcrEngine.h"
 #include "ocr/OcrTableReconstructor.h"
 #include "ocr/OcrWorkbenchDocument.h"
+#include "core/utils/WindowImeGuard.h"
 #include <windows.h>
 #include <opencv2/core.hpp>
 #include <cstdint>
@@ -354,6 +355,10 @@ public:
     bool applyRegexReplace(const std::string& pattern, const std::string& replacement);
     void toggleFindReplaceBar(bool visible);
     bool isFindReplaceBarVisible() const noexcept { return m_findReplaceVisible; }
+    bool isTextInputActive() const noexcept {
+        return m_hasCaret || m_findReplaceVisible || m_editingTranslatedBlockIdx >= 0;
+    }
+    void syncImeState(bool force = false) noexcept;
 
     // 高精度离线 OCR 一键引导（非打断式底栏胶囊 + 原位进度 + 下载完成自动重新识别）
     bool isDeepOcrGuideVisible() const;
@@ -743,6 +748,7 @@ private:
     std::wstring m_statusDetail;
     D2D1_RECT_F m_statusBadgeRect{};
     bool m_hoverStatusBadge = false;
+    tools3000::core::WindowImeGuard m_imeGuard;
 };
 
 } // namespace tools3000::ocr

@@ -1962,5 +1962,7 @@
   "Showing translation": "Показан перевод",
   "Translation failed": "Ошибка перевода, повторите попытку позже",
   "No text to translate": "Нет текста для перевода",
-  "Text translation failed — please retry or test connection in Settings": "Ошибка перевода текста — повторите попытку или проверьте подключение в настройках"
+  "Text translation failed — please retry or test connection in Settings": "Ошибка перевода текста — повторите попытку или проверьте подключение в настройках",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Буквы, цифры и символы нельзя назначать отдельно; используйте их вместе с Ctrl, Alt, Win или Shift",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Сочетания только с Shift мешают обычному вводу; используйте Ctrl, Alt, Win или подтвердите принудительную привязку"
 }
