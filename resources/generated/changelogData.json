@@ -1,13 +1,107 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 107,
+  "totalKnownReleases": 108,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.18",
+      "tag": "v1.7.18",
+      "kind": "patch",
+      "publishedAt": "2026-12-23T14:34:12+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.18**（以已正式发布的 **v1.7.17** 为对比基线）。本次版本聚焦「防崩溃连坐与零数据丢失」及「框选动作流极致顺手体验」，全面上线 **外部短命高危 Shell/COM 隔离进程**、**桌面贴图与录屏演播室崩溃自动恢复**、**全部专项框选松手一步直达**，以及 **卡片级交互式 `Alt + 左键框选` 触发录制与智能冲突仲裁**：",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 1,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "外部短命高危 Shell / COM 进程隔离（杜绝三方插件卡死连坐，闲置 0 MB 占用）",
+            "category": "fix",
+            "items": [
+              "**高危外壳操作全面移出主进程**：系统右键菜单（`IContextMenu`）、文件属性弹窗、Shell 兜底启动与外壳缩略图提取，现按需在独立的短命隔离进程中执行，用完立即退出并由系统 100% 回收内存与三方 DLL，闲置期间 **0 MB 额外常驻内存**。",
+              "**彻底防连坐**：即便遇到异常的第三方右键菜单扩展或损坏的缩略图解码器导致卡顿/崩溃，你在桌面上贴着的多张贴图、正在剪辑的录屏演播室、历史剪贴板与全局热键均不会受到任何波及。"
+            ]
+          },
+          {
+            "title": "桌面贴图与录屏演播室「热检查点」崩溃自动恢复",
+            "category": "improvement",
+            "items": [
+              "**桌面贴图 600ms 崩溃热保护**：即使关闭了「开机恢复上次贴图」，只要屏幕上存在打开的贴图，后台也会以 `600ms` 轻量防抖持续维护独立的崩溃恢复检查点；正常退出时自动清空不留残影，一旦遇到意外闪退或异常断电，下次启动会自动将所有贴图（含位置、备注与标注）原样恢复并给出温和提示。",
+              "**录屏演播室 500ms 无损工程自动存档**：在演播室中进行视频拆分、变速、自动运镜、标注、字幕、水印、背景与导出参数调整时，每 `500ms` 自动原子保存轻量工程描述文件（仅关联原片路径，不复制大视频文件）；主动点「导出 / 保留原片 / 不保存退出」会自动清理存档，意外崩溃后下次启动自动拉回未完成的剪辑现场。"
+            ]
+          },
+          {
+            "title": "全部专项框选动作统一「松手一步直达」（不再卡截图工具栏）",
+            "category": "improvement",
+            "items": [
+              "**全场景行为一致、零停顿交付**：无论是预设动作流「框选一步识字并复制」「框选一步原位译图」、设置页点击「框选体验」，还是独立截图识字 / 截图翻译热键，现与自定义框选动作流统一走单意图直达通道——**鼠标拉框松手（或单击吸附窗口）即直接输出 OCR 文字或双语译文**，不再停留在截图工具栏等待二次确认，也不会用原始截图覆盖剪贴板。",
+              "**统一微调逃生舱**：若某次临时想先微调选区或加标注，**松手时按住 `Alt` 键**即可停留在工具栏精修；普通 `F1` 截图模式保持原样不变。"
+            ]
+          },
+          {
+            "title": "动作流卡片级「设拖框」交互录制，原生支持 `Alt + 左键框选` 与智能冲突化解",
+            "category": "improvement",
+            "items": [
+              "**全面开放正交「修饰键 + 鼠标键」透明直框**：现原生支持 `Alt + 左键`、`Ctrl + 左键`、`Shift + 左键`、`Ctrl + Alt + 左键`、`Alt + 右键`、`鼠标中键`、`侧键 X1 / X2` 等全部安全组合（左/右键硬性要求配合至少 1 个修饰键防止劫持日常点击），拖拽出极简半透明框选线不闪暗幕、松手即出结果；内置 `12px` 轻点死区（`Alt + 左键轻点` 原样透传给 VS Code 多光标或浏览器下载链接）并自动抑制松开 `Alt` 误触发顶部菜单栏。",
+              "**预设与自定义卡片一键实时录制**：在所有「框选屏幕触发」动作流卡片操作区（**包含内置预设，无需先复制改写**），紧邻「设热键」新增同风格「设拖框」录制槽——点击后直接按住 `Alt` 再点一下鼠标左键即可录入 `Alt + 左键框选`，同时支持常用组合快选与排除应用进程名单。",
+              "**联动「窗口管理 · Alt 任意拖拽」智能冲突仲裁**：若录制的组合与已启用的「窗口管理 · Alt 拖移/缩放窗口」冲突，卡片下方会实时给出柔和提醒，并提供一键「拖窗改用 Ctrl+Alt（两者并存）」「停用窗口 Alt 拖拽」或「改用无冲突组合」。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release hardens desktop stability with **Out-of-Process High-Risk Shell & COM Isolation**, introduces **Crash Auto-Recovery for Desktop Pins & Recording Studio Projects**, unifies **One-Shot Release Across All Region Actions**, and launches **Interactive Modifier + Mouse Drag Workflow Triggers** (including `Alt + Left-Drag` with live Window Manager conflict arbitration):",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 2,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "Out-of-Process Shell & COM Isolation (Zero-Idle Crash Containment)",
+            "category": "fix",
+            "items": [
+              "**Short-Lived Isolated Shell Workers**: High-risk Windows Shell & COM operations—including third-party Explorer context menus (`IContextMenu`), file property sheets, shell file/program launch fallbacks, and shell thumbnail extraction—now run inside on-demand, short-lived isolated worker processes (`0 MB` idle memory) instead of inside the main `Tools3000.exe` process.",
+              "**No More Cascade Freezes or Crashes**: If a buggy third-party shell extension or codec handler hangs or crashes, your open pinned screenshots, active Recording Studio session, clipboard history, and global hotkeys stay 100% unaffected."
+            ]
+          },
+          {
+            "title": "Automatic Crash Recovery for Desktop Pins & Recording Studio",
+            "category": "fix",
+            "items": [
+              "**Desktop Pin Hot-Checkpoint Recovery**: Even when *Restore pinned images on startup* is turned off, Tools3000 now continuously maintains a lightweight `600ms`-debounced hot recovery checkpoint while pins are open. A clean exit wipes it automatically; after an unexpected crash or power loss, your open pins (including notes, markups, and positions) are automatically restored on the next launch.",
+              "**Recording Studio Lossless Project Auto-Save**: Recording Studio now automatically saves a lightweight project snapshot (`500ms` debounce, referencing your raw recording with zero video duplication) on every trim, speed change, zoom segment, annotation, subtitle, watermark, backdrop, or export tweak. Closing intentionally via Export, Keep Raw, or Discard cleans up the checkpoint; after an unexpected shutdown, your unfinished Studio edits reopen automatically on next startup."
+            ]
+          },
+          {
+            "title": "Unified One-Shot Release for All Region Actions",
+            "category": "improvement",
+            "items": [
+              "**Zero Toolbar Pause on Direct Region Actions**: Preset region workflows (*Region OCR & Copy*, *Region OCR & Translate*), the **Try Capture** button in Settings, standalone Region OCR, and standalone Region Translate now share the same one-shot release behavior as custom region workflows—releasing your mouse (or clicking a detected window) delivers the OCR text or translation immediately without stopping on the capture toolbar or overwriting your clipboard with a raw screenshot.",
+              "**Instant Fine-Tune Escape Hatch**: Hold `Alt` while releasing the mouse button whenever you want to pause on the toolbar to adjust bounds or annotate first. Regular `F1` screenshot mode remains unchanged."
+            ]
+          },
+          {
+            "title": "Interactive Modifier + Mouse Drag Workflow Triggers (`Alt + Left-Drag`, Middle-Drag & More)",
+            "category": "improvement",
+            "items": [
+              "**Full Orthogonal Trigger Grammar**: Region workflows now support any safe modifier + mouse button combination (`Alt + Left`, `Ctrl + Left`, `Shift + Left`, `Ctrl + Alt + Left`, `Alt + Right`, `Middle`, `Alt + Middle`, `Side X1`, `Side X2`, etc.). Left/right buttons enforce at least one modifier key to protect normal clicking and context menus, while a `12 DIP` tap deadzone transparently passes short clicks (such as VS Code multi-cursor or browser `Alt + Click`) straight through to the underlying app.",
+              "**Card-Level Live Recorder for Both Presets & Custom Workflows**: Every region-capture workflow card (including built-in presets, without needing to duplicate first) now includes a direct **Set Drag** slot next to **Set Key**—simply click it, hold your modifier (e.g. `Alt`), and click the mouse button to bind, plus quick-pick presets and per-workflow app exclusions (`appBlacklist`).",
+              "**Smart Window Manager Conflict Arbitration**: When a drag trigger collides with *Window Manager -> Alt-Drag Move/Resize*, Tools3000 displays an inline conflict notice with one-click resolution options (switch Window Alt-Drag to `Ctrl + Alt`, disable Window Alt-Drag, or switch the workflow to a non-conflicting combo)."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.17",
       "tag": "v1.7.17",
       "kind": "patch",
-      "publishedAt": "2026-12-23T11:55:35+08:00",
+      "publishedAt": "2026-12-23T04:50:31Z",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.17**（以已正式发布的 **v1.7.16** 为对比基线）。本次版本重点推出 **最小权限 Medium-IL 纯原生 UI 架构（彻底恢复管理员模式下全局原生拖拽）**、**框选类动作流松手一步直达**、**OCR 慢 GPU 自动降级与进程常驻控制**、**搜索自定义多级快捷方式目录**、**WPS 自定义文件对话框助手**、**Directory Opus 13 与 360 桌面助手空格预览**、**超级面板内置项单一事实源与 4 语言脚本模板**，并对截图、剪贴板、翻译与设置页控件体系进行了全面精修：",
         "counts": {
@@ -6044,74 +6138,6 @@
               "**Dedicated Keyboard Remapper Icon**: Replaced the generic key icon used for **Keyboard Remapper** across the sidebar, plugins list, tray, and module header with a bespoke dual-keycap remapping icon.",
               "**Adaptive Public Stats & Transparency Center on the About Page**: Fixed opening the Public Statistics Dashboard from Settings always landing in English; links to `tools3000.org` now automatically follow your active app language and light/dark theme without overwriting your browser preference. The **About** page now places **Live Benchmarks & Comparison** and **Public Real-Time Stats** side by side.",
               "**More Accurate Zero-PII Statistics**: Upgraded the anonymous zero-PII daily version migration and monthly module catalog increment accounting (still zero IP addresses, zero device IDs, and zero cookies) and updated the public privacy policy accordingly."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.14",
-      "tag": "v1.6.14",
-      "kind": "patch",
-      "publishedAt": "2026-12-04T03:12:10+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.14**（以已正式发布的 **v1.6.13** 为对比基线）。本版本聚焦于日常高频交互的极致顺滑与自由定制，彻底根治大范围鼠标手势轨迹闪烁与乱跳问题（同时严守高 CPU 负载下的流畅度），并为截图界面内的四大核心操作开放全面可自定义快捷键及分层总览管理：",
-        "counts": {
-          "feature": 0,
-          "improvement": 1,
-          "fix": 1,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "根治大范围鼠标手势轨迹闪烁与乱跳，高 CPU 占用下依然丝滑跟手",
-            "category": "fix",
-            "items": [
-              "**大幅度与跨屏划动零闪烁、零跳动**：重构手势轨迹硬件渲染与动态扩容流程，显著提升初始绘制视口覆盖范围（绝大多数日常及大幅手势全程零扩容），跨越超大范围或跨屏连画时先在离屏完成整帧绘制后再单帧原子切换，彻底消灭轨迹画大一点就闪白、拉伸或左右乱跳的问题；",
-              "**严守高负载流畅度与低显存占用**：完整保留独立高优先级硬件直通渲染管线，同时消除了稳态绘制期的冗余合成提交与淡出期信号量误等造成的微卡顿，经 4 核 CPU 满载 + 1000Hz 高频输入实测依然跟手流畅；巨幅手势结束后下一笔自动缩回轻量画布，闲置后自动回收归零释放显存；",
-              "**异常边界兜底**：修复系统偶发获取光标坐标失败时轨迹尾部误向屏幕左上角 `(0, 0)` 甩出异常飞线的问题。"
-            ]
-          },
-          {
-            "title": "截图界面「贴图 / OCR / 原位翻译 / 长截图」支持自定义快捷键，快捷键总览清晰分层展示",
-            "category": "improvement",
-            "items": [
-              "**四大截图核心操作全面解除写死**：现在可在 `设置 -> 截图与录屏 -> 截图与标注 -> 截图界面快捷操作` 中自由定制以下操作的快捷键（支持单键或组合键，点击清除即可解绑，并支持一键恢复默认）：",
-              "**贴图置顶到屏幕**：默认 `Ctrl+T`（同步作用于长截图过程中的一键贴图快捷键）；",
-              "**提取文字 (OCR)**：默认 `Ctrl+O`；",
-              "**原位翻译**：默认 `Ctrl+Shift+T`；",
-              "**开始长截图**：首次新增默认快捷键 `Ctrl+L`。",
-              "**「快捷键一览」清晰区分「全局快捷键」与「功能内快捷键」**：在 `设置 -> 快捷键一览` 中新增独立的 **「功能内快捷键 · 截图界面」** 分区，集中展示并支持就地修改贴图、OCR、原位翻译、长截图与复用历史选区快捷键，明确标注「仅在截图界面激活时生效，不占用系统全局热键、不与其他软件冲突」，仅在截图上下文域内提示键位重叠；顶部搜索框支持同时检索全局与功能内快捷键，并与截图设置页实时双向同步；",
-              "**界面提示全链路实时联动**：截图工具栏按钮悬停提示、左下角快捷键指引卡片、长截图悬浮控制栏键帽与无障碍提示全部实时跟随当前自定义配置更新，清空解绑后自动隐藏对应键位提示。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.14** (compared against **v1.6.13**). This focused polish and customization release eliminates mouse gesture trail flicker and jumping on large strokes while preserving buttery smoothness under heavy CPU load, and introduces customizable in-capture shortcuts with clear scope separation in the Shortcuts overview:",
-        "counts": {
-          "feature": 0,
-          "improvement": 2,
-          "fix": 0,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "Flicker-Free, Jump-Free Large Mouse Gesture Trails — Zero Regression Under High CPU Load",
-            "category": "improvement",
-            "items": [
-              "**Zero Flicker & Zero Coordinate Jumping on Wide Strokes**: Redesigned the hardware gesture trail surface pipeline so wide or cross-screen mouse gestures expand smoothly off-screen and swap atomically in a single frame. Everyday and wide strokes now draw cleanly from start to finish without flashing transparent, stretching, or jumping sideways — and even rapid back-to-back strokes across monitors stay rock-steady.",
-              "**Smooth Under Heavy CPU Load & Ultra-Low Idle VRAM**: Preserved the dedicated high-priority GPU flip pipeline while eliminating redundant per-frame compositor commits and semaphore wait stalls during fade-out, keeping 1000 Hz input responsive under saturated CPU load while automatically shrinking back and releasing idle video memory.",
-              "**Edge-Case Protection**: Guarded against rare OS cursor-query failures so trails never shoot a stray line toward the top-left corner `(0, 0)`."
-            ]
-          },
-          {
-            "title": "Customizable In-Capture Shortcuts (Pin, OCR, In-Place Translate & Scrolling Capture) with Scoped Overview",
-            "category": "improvement",
-            "items": [
-              "**No More Hardcoded In-Capture Action Keys**: You can now customize, rebind to single keys or combinations, clear (unbind), or reset to defaults the in-capture shortcuts for **Pin to Screen** (default `Ctrl+T`), **Extract Text (OCR)** (default `Ctrl+O`), **Translate In-Place** (default `Ctrl+Shift+T`), and **Scrolling Capture** (newly added default `Ctrl+L`) directly inside `Settings -> Capture & Record -> Screenshot & Markup`.",
-              "**Clear Separation in the Shortcuts Overview (`Settings -> Shortcuts`)**: Added a dedicated **In-Feature Contextual Shortcuts** section (distinct from **Global Shortcuts**) displaying all in-capture shortcuts — including Pin, OCR, Translate, Scrolling Capture, and Region Reuse — clearly labeled as feature-scoped (active only while the capture overlay is open, never occupying system-wide global hotkeys, and checking conflicts only within the capture context). Both pages stay synchronized in real time, and unified search filters global and contextual shortcuts together.",
-              "**Dynamic UI Sync Everywhere**: Toolbar hover tooltips, accessibility hints, the bottom-left shortcut guide overlay, and the live scrolling-capture control bar keycaps & pin shortcut all update dynamically to match your custom bindings (and automatically hide when unbound)."
             ]
           }
         ]
