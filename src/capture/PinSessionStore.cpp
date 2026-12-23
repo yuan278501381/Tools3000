@@ -38,6 +38,7 @@ constexpr const wchar_t* kSessionDirName = L"pins";
 constexpr const wchar_t* kSessionFileName = L"session.json";
 constexpr int kMinVisibleClampPx = 48;
 constexpr int kMinSafeWindowDimPx = 16;
+constexpr size_t kRestoreCountUnset = (std::numeric_limits<size_t>::max)();
 
 std::string sanitizePinId(std::string_view raw) {
     std::string out;
@@ -207,9 +208,17 @@ bool hasSufficientOverlap(const RECT& target, const RECT& work, int minVisW, int
 }
 
 struct CachedMediaRecord {
+    std::filesystem::path dir;
     PinSessionContentKey key;
     std::string mediaFile;
     uint32_t revision = 1;
+};
+
+struct PendingWriteBatch {
+    PinSessionSnapshot snapshot;
+    std::filesystem::path targetDir;
+    bool isCrashCheckpoint = false;
+    uint64_t epoch = 0;
 };
 
 } // namespace
@@ -223,6 +232,15 @@ struct PinSessionStore::Coordinator {
         std::shared_ptr<Coordinator> coord;
         HMODULE pinnedModule = nullptr;
         uint64_t expectedEpoch = 0;
+    };
+
+    struct RestoreTaskPayload {
+        std::shared_ptr<Coordinator> coord;
+        HMODULE pinnedModule = nullptr;
+        uint64_t expectedEpoch = 0;
+        std::filesystem::path sourceDir;
+        bool fromCrashRecovery = false;
+        bool cleanupCrashDirAfterLoad = false;
     };
 
     struct ScopedAsyncCount {
@@ -251,6 +269,37 @@ struct PinSessionStore::Coordinator {
         return hMod;
     }
 
+    static void triggerScheduleSave(const std::shared_ptr<Coordinator>& coord) {
+        if (!coord) return;
+        if (coord->shuttingDown.load(std::memory_order_acquire) ||
+            coord->restoring.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (!coord->isAllowedByTestModeGate()) {
+            return;
+        }
+
+        std::lock_guard<std::mutex> lock(coord->stateMutex);
+        if (coord->shuttingDown.load(std::memory_order_acquire) ||
+            !coord->hooks.captureSnapshot) {
+            return;
+        }
+        if (!coord->debounceTimer) {
+            coord->debounceTimer = CreateThreadpoolTimer(
+                &Coordinator::debounceTimerCallback, coord.get(), nullptr);
+            if (!coord->debounceTimer) {
+                return;
+            }
+        }
+
+        // 相对时间（负数，单位 100ns）：600ms 后触发，期间重复缩放/移动自动顺延合并防密集刷盘
+        const int64_t rel100ns = -static_cast<int64_t>(PinSessionStore::kDebounceDelayMs) * 10000LL;
+        FILETIME dueTime{};
+        dueTime.dwLowDateTime = static_cast<DWORD>(static_cast<uint64_t>(rel100ns) & 0xFFFFFFFFULL);
+        dueTime.dwHighDateTime = static_cast<DWORD>(static_cast<uint64_t>(rel100ns) >> 32);
+        SetThreadpoolTimer(coord->debounceTimer, &dueTime, 0, 50);
+    }
+
     static VOID CALLBACK debounceTimerCallback(PTP_CALLBACK_INSTANCE, PVOID context, PTP_TIMER) {
         auto* coord = static_cast<Coordinator*>(context);
         if (!coord) return;
@@ -258,10 +307,7 @@ struct PinSessionStore::Coordinator {
             coord->restoring.load(std::memory_order_acquire)) {
             return;
         }
-        if (!coord->bypassTestModeGate && PinSessionStore::isAutomatedTestSession()) {
-            return;
-        }
-        if (!coord->bypassTestModeGate && !PinSessionStore::isStartupRestoreEnabled()) {
+        if (!coord->isAllowedByTestModeGate()) {
             return;
         }
 
@@ -290,6 +336,30 @@ struct PinSessionStore::Coordinator {
                 selfRef->epoch.load(std::memory_order_acquire) != expectedEpoch) {
                 return;
             }
+
+            const bool startupRestore = selfRef->isStartupRestoreActive();
+            const auto baseDir = selfRef->resolveDir();
+            const auto targetDir = startupRestore
+                ? baseDir
+                : PinSessionStore::resolveCrashRecoveryDir(baseDir);
+
+            struct CaptureDirGuard {
+                std::shared_ptr<Coordinator> c;
+                CaptureDirGuard(std::shared_ptr<Coordinator> coordRef, const std::filesystem::path& dir)
+                    : c(std::move(coordRef)) {
+                    if (c) {
+                        std::lock_guard<std::mutex> lk(c->stateMutex);
+                        c->activeCaptureTargetDir = dir;
+                    }
+                }
+                ~CaptureDirGuard() noexcept {
+                    if (c) {
+                        std::lock_guard<std::mutex> lk(c->stateMutex);
+                        c->activeCaptureTargetDir.clear();
+                    }
+                }
+            } captureDirGuard(selfRef, targetDir);
+
             PinSessionSnapshot snap;
             try {
                 snap = captureFn();
@@ -300,7 +370,9 @@ struct PinSessionStore::Coordinator {
                 LOG_WARN("PinSessionStore: capture snapshot threw unknown exception");
                 return;
             }
-            enqueueWriteSnapshot(selfRef, std::move(snap), expectedEpoch);
+            enqueueWriteSnapshot(
+                selfRef,
+                PendingWriteBatch{std::move(snap), targetDir, !startupRestore, expectedEpoch});
         };
 
         if (postFn) {
@@ -353,16 +425,27 @@ struct PinSessionStore::Coordinator {
     }
 
     static void syncCachedMediaAfterSave(const std::shared_ptr<Coordinator>& coord,
+                                         const std::filesystem::path& savedDir,
                                          const PinSessionSnapshot& snap) {
         if (!coord) return;
         std::unordered_map<std::string, CachedMediaRecord> nextCache;
+        std::unordered_map<std::string, std::filesystem::path> nextGifFallbacks;
         nextCache.reserve(snap.items.size());
         for (const auto& item : snap.items) {
+            if (!item.id.empty() &&
+                PinSessionStore::isSafeMediaFileName(item.mediaFile) &&
+                item.mediaFile.size() >= 4 &&
+                item.mediaFile.compare(item.mediaFile.size() - 4, 4, ".gif") == 0 &&
+                !savedDir.empty()) {
+                nextGifFallbacks[item.id] =
+                    savedDir / tools3000::core::WinUtils::utf8ToWstring(item.mediaFile);
+            }
             if (!item.hasContentKey || item.id.empty() ||
                 !PinSessionStore::isSafeMediaFileName(item.mediaFile)) {
                 continue;
             }
             nextCache[item.id] = CachedMediaRecord{
+                savedDir,
                 item.contentKey,
                 item.mediaFile,
                 (item.contentRevision == 0) ? 1u : item.contentRevision
@@ -370,14 +453,75 @@ struct PinSessionStore::Coordinator {
         }
         std::lock_guard<std::mutex> lock(coord->stateMutex);
         coord->cachedMedia = std::move(nextCache);
+        coord->fallbackGifPaths = std::move(nextGifFallbacks);
+    }
+
+    static void applyFallbackGifPathsIfNeeded(const std::shared_ptr<Coordinator>& coord,
+                                              PinSessionSnapshot& snap) {
+        if (!coord || snap.items.empty()) return;
+        std::unordered_map<std::string, std::filesystem::path> fallbackSnapshot;
+        {
+            std::lock_guard<std::mutex> lock(coord->stateMutex);
+            if (coord->fallbackGifPaths.empty()) return;
+            fallbackSnapshot = coord->fallbackGifPaths;
+        }
+        for (auto& item : snap.items) {
+            if (item.kind != PinSessionItemKind::Gif || !item.gifBytes.empty() || item.id.empty()) {
+                continue;
+            }
+            const bool curMissing = item.gifSourcePath.empty() ||
+                !isRegularNonSymlinkFile(std::filesystem::path(item.gifSourcePath));
+            if (!curMissing) continue;
+            const auto it = fallbackSnapshot.find(item.id);
+            if (it != fallbackSnapshot.end() && isRegularNonSymlinkFile(it->second)) {
+                item.gifSourcePath = it->second.wstring();
+            }
+        }
+    }
+
+    static void writeBatchWithIoLock(const std::shared_ptr<Coordinator>& coord,
+                                     PendingWriteBatch& batch) {
+        if (!coord) return;
+        std::lock_guard<std::mutex> ioLock(coord->ioMutex);
+        if (coord->shuttingDown.load(std::memory_order_acquire) ||
+            coord->epoch.load(std::memory_order_acquire) != batch.epoch) {
+            return;
+        }
+        const auto baseDir = coord->resolveDir();
+        const auto crashDir = PinSessionStore::resolveCrashRecoveryDir(baseDir);
+
+        if (batch.isCrashCheckpoint) {
+            if (batch.snapshot.items.empty()) {
+                (void)PinSessionStore::clearDirectoryContentsSafe(crashDir);
+                syncCachedMediaAfterSave(coord, batch.targetDir, batch.snapshot);
+                if (coord->clearBaseAfterCrashSave.exchange(false, std::memory_order_acq_rel)) {
+                    (void)PinSessionStore::saveSessionToDirectory(baseDir, PinSessionSnapshot{}, false);
+                }
+                return;
+            }
+            applyFallbackGifPathsIfNeeded(coord, batch.snapshot);
+            if (PinSessionStore::saveSessionToDirectory(batch.targetDir, batch.snapshot, /*allowMediaReuse=*/true)) {
+                syncCachedMediaAfterSave(coord, batch.targetDir, batch.snapshot);
+                if (coord->clearBaseAfterCrashSave.exchange(false, std::memory_order_acq_rel)) {
+                    (void)PinSessionStore::saveSessionToDirectory(baseDir, PinSessionSnapshot{}, false);
+                }
+            }
+            return;
+        }
+
+        applyFallbackGifPathsIfNeeded(coord, batch.snapshot);
+        if (PinSessionStore::saveSessionToDirectory(batch.targetDir, batch.snapshot, /*allowMediaReuse=*/true)) {
+            syncCachedMediaAfterSave(coord, batch.targetDir, batch.snapshot);
+            (void)PinSessionStore::clearDirectoryContentsSafe(crashDir);
+        }
     }
 
     static void enqueueWriteSnapshot(const std::shared_ptr<Coordinator>& coord,
-                                     PinSessionSnapshot&& snap,
-                                     uint64_t expectedEpoch) {
+                                     PendingWriteBatch&& batch) {
         if (!coord || coord->shuttingDown.load(std::memory_order_acquire)) {
             return;
         }
+        const uint64_t expectedEpoch = batch.epoch;
         bool shouldLaunchWriter = false;
         {
             std::lock_guard<std::mutex> lock(coord->queueMutex);
@@ -385,8 +529,7 @@ struct PinSessionStore::Coordinator {
                 coord->epoch.load(std::memory_order_acquire) != expectedEpoch) {
                 return;
             }
-            coord->pendingWrite = std::move(snap);
-            coord->pendingWriteEpoch = expectedEpoch;
+            coord->pendingWrite = std::move(batch);
             if (!coord->writerActive) {
                 coord->writerActive = true;
                 shouldLaunchWriter = true;
@@ -404,22 +547,15 @@ struct PinSessionStore::Coordinator {
             if (hMod) {
                 FreeLibrary(hMod);
             }
-            std::optional<PinSessionSnapshot> fallback;
-            uint64_t fallbackEpoch = 0;
+            std::optional<PendingWriteBatch> fallback;
             {
                 std::lock_guard<std::mutex> lock(coord->queueMutex);
                 fallback = std::move(coord->pendingWrite);
-                fallbackEpoch = coord->pendingWriteEpoch;
                 coord->pendingWrite.reset();
                 coord->writerActive = false;
             }
-            if (fallback.has_value() &&
-                !coord->shuttingDown.load(std::memory_order_acquire) &&
-                coord->epoch.load(std::memory_order_acquire) == fallbackEpoch) {
-                std::lock_guard<std::mutex> ioLock(coord->ioMutex);
-                if (PinSessionStore::saveSessionToDirectory(coord->resolveDir(), *fallback, true)) {
-                    syncCachedMediaAfterSave(coord, *fallback);
-                }
+            if (fallback.has_value()) {
+                writeBatchWithIoLock(coord, *fallback);
             }
             if (coord->activeAsyncCallbacks.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                 std::lock_guard<std::mutex> lk(coord->idleMutex);
@@ -452,35 +588,25 @@ struct PinSessionStore::Coordinator {
 
         tools3000::core::ScopedBackgroundIoPriority bgIo;
         while (true) {
-            std::optional<PinSessionSnapshot> nextSnap;
-            uint64_t batchEpoch = 0;
+            std::optional<PendingWriteBatch> nextBatch;
             {
                 std::lock_guard<std::mutex> lock(coord->queueMutex);
                 if (!coord->pendingWrite.has_value()) {
                     coord->writerActive = false;
                     break;
                 }
-                nextSnap = std::move(coord->pendingWrite);
-                batchEpoch = coord->pendingWriteEpoch;
+                nextBatch = std::move(coord->pendingWrite);
                 coord->pendingWrite.reset();
             }
-            if (!nextSnap.has_value()) {
+            if (!nextBatch.has_value()) {
                 continue;
             }
             if (coord->shuttingDown.load(std::memory_order_acquire) ||
-                coord->epoch.load(std::memory_order_acquire) != batchEpoch) {
+                coord->epoch.load(std::memory_order_acquire) != nextBatch->epoch) {
                 continue;
             }
             try {
-                std::lock_guard<std::mutex> ioLock(coord->ioMutex);
-                if (coord->shuttingDown.load(std::memory_order_acquire) ||
-                    coord->epoch.load(std::memory_order_acquire) != batchEpoch) {
-                    continue;
-                }
-                const auto dir = coord->resolveDir();
-                if (PinSessionStore::saveSessionToDirectory(dir, *nextSnap, true)) {
-                    syncCachedMediaAfterSave(coord, *nextSnap);
-                }
+                writeBatchWithIoLock(coord, *nextBatch);
             } catch (const std::exception& ex) {
                 LOG_WARN("PinSessionStore: async write failed: {}", ex.what());
             } catch (...) {
@@ -490,11 +616,14 @@ struct PinSessionStore::Coordinator {
     }
 
     static VOID CALLBACK restoreThreadPoolCallback(PTP_CALLBACK_INSTANCE instance, PVOID context) {
-        auto* payload = static_cast<ThreadPoolTaskPayload*>(context);
+        auto* payload = static_cast<RestoreTaskPayload*>(context);
         if (!payload) return;
         HMODULE hMod = payload->pinnedModule;
         auto coord = std::move(payload->coord);
         const uint64_t expectedEpoch = payload->expectedEpoch;
+        std::filesystem::path sourceDir = std::move(payload->sourceDir);
+        const bool fromCrashRecovery = payload->fromCrashRecovery;
+        const bool cleanupCrashDirAfterLoad = payload->cleanupCrashDirAfterLoad;
         delete payload;
 
         if (hMod && instance) {
@@ -522,7 +651,14 @@ struct PinSessionStore::Coordinator {
         std::optional<PinSessionSnapshot> loaded;
         try {
             std::lock_guard<std::mutex> ioLock(coord->ioMutex);
-            loaded = PinSessionStore::loadSessionFromDirectory(coord->resolveDir(), /*decodeMedia=*/true);
+            loaded = PinSessionStore::loadSessionFromDirectory(sourceDir, /*decodeMedia=*/true);
+            if (cleanupCrashDirAfterLoad) {
+                const auto crashDir = PinSessionStore::resolveCrashRecoveryDir(coord->resolveDir());
+                (void)PinSessionStore::clearDirectoryContentsSafe(crashDir);
+            }
+            if (fromCrashRecovery && (!loaded.has_value() || loaded->items.empty())) {
+                (void)PinSessionStore::clearDirectoryContentsSafe(sourceDir);
+            }
         } catch (const std::exception& ex) {
             LOG_WARN("PinSessionStore: async restore load failed: {}", ex.what());
         } catch (...) {
@@ -537,10 +673,12 @@ struct PinSessionStore::Coordinator {
         }
 
         std::function<void(PinSessionSnapshot&&)> applyFn;
+        std::function<void(size_t, bool)> onCompletedFn;
         std::function<void(std::function<void()>)> postFn;
         {
             std::lock_guard<std::mutex> lock(coord->stateMutex);
             applyFn = coord->hooks.applyRestoredSession;
+            onCompletedFn = coord->hooks.onRestoreCompleted;
             postFn = coord->hooks.postToUiThread;
         }
         if (!applyFn) {
@@ -549,31 +687,74 @@ struct PinSessionStore::Coordinator {
         }
 
         auto sharedSnap = std::make_shared<PinSessionSnapshot>(std::move(*loaded));
-        auto applyOnUi = [coord, applyFn = std::move(applyFn), sharedSnap, expectedEpoch]() mutable {
+        auto applyOnUi = [coord,
+                          applyFn = std::move(applyFn),
+                          onCompletedFn = std::move(onCompletedFn),
+                          sharedSnap,
+                          sourceDir = std::move(sourceDir),
+                          fromCrashRecovery,
+                          expectedEpoch]() mutable {
             if (coord->shuttingDown.load(std::memory_order_acquire) ||
                 coord->epoch.load(std::memory_order_acquire) != expectedEpoch) {
                 coord->restorePending.store(false, std::memory_order_release);
                 return;
             }
-            struct RestoreGuard {
-                Coordinator* c;
-                explicit RestoreGuard(Coordinator* ptr) noexcept : c(ptr) {
-                    if (c) c->restoring.store(true, std::memory_order_release);
-                }
-                ~RestoreGuard() noexcept {
-                    if (c) {
-                        c->restoring.store(false, std::memory_order_release);
-                        c->restorePending.store(false, std::memory_order_release);
+            const size_t candidateCount = sharedSnap->items.size();
+            coord->lastAppliedRestoreCount.store(kRestoreCountUnset, std::memory_order_release);
+            bool applySucceeded = false;
+            {
+                struct RestoreGuard {
+                    Coordinator* c;
+                    RestoreGuard(Coordinator* ptr, const std::filesystem::path& dir) noexcept : c(ptr) {
+                        if (c) {
+                            {
+                                std::lock_guard<std::mutex> lk(c->stateMutex);
+                                c->activeRestoreSourceDir = dir;
+                            }
+                            c->restoring.store(true, std::memory_order_release);
+                        }
                     }
-                }
-            } rGuard(coord.get());
+                    ~RestoreGuard() noexcept {
+                        if (c) {
+                            c->restoring.store(false, std::memory_order_release);
+                            c->restorePending.store(false, std::memory_order_release);
+                            std::lock_guard<std::mutex> lk(c->stateMutex);
+                            c->activeRestoreSourceDir.clear();
+                        }
+                    }
+                } rGuard(coord.get(), sourceDir);
 
-            try {
-                applyFn(std::move(*sharedSnap));
-            } catch (const std::exception& ex) {
-                LOG_WARN("PinSessionStore: apply restored session threw exception: {}", ex.what());
-            } catch (...) {
-                LOG_WARN("PinSessionStore: apply restored session threw unknown exception");
+                try {
+                    applyFn(std::move(*sharedSnap));
+                    applySucceeded = true;
+                } catch (const std::exception& ex) {
+                    LOG_WARN("PinSessionStore: apply restored session threw exception: {}", ex.what());
+                } catch (...) {
+                    LOG_WARN("PinSessionStore: apply restored session threw unknown exception");
+                }
+            }
+
+            if (!applySucceeded ||
+                coord->shuttingDown.load(std::memory_order_acquire) ||
+                coord->epoch.load(std::memory_order_acquire) != expectedEpoch) {
+                return;
+            }
+
+            const size_t reported = coord->lastAppliedRestoreCount.load(std::memory_order_acquire);
+            const size_t effectiveRecovered = (reported != kRestoreCountUnset) ? reported : candidateCount;
+            if (fromCrashRecovery && effectiveRecovered > 0) {
+                LOG_INFO("PinSessionStore: recovered {} pin(s) from crash-recovery checkpoint; scheduling fresh checkpoint",
+                         effectiveRecovered);
+                triggerScheduleSave(coord);
+            }
+            if (onCompletedFn && effectiveRecovered > 0) {
+                try {
+                    onCompletedFn(effectiveRecovered, fromCrashRecovery);
+                } catch (const std::exception& ex) {
+                    LOG_WARN("PinSessionStore: onRestoreCompleted callback threw exception: {}", ex.what());
+                } catch (...) {
+                    LOG_WARN("PinSessionStore: onRestoreCompleted callback threw unknown exception");
+                }
             }
         };
 
@@ -629,8 +810,26 @@ struct PinSessionStore::Coordinator {
         }
     }
 
+    bool isAllowedByTestModeGate() const noexcept {
+        return bypassTestModeGate || !PinSessionStore::isAutomatedTestSession();
+    }
+
+    bool isStartupRestoreActive() const noexcept {
+        const int ov = startupRestoreOverride.load(std::memory_order_acquire);
+        if (ov == 0) return false;
+        if (ov == 1) return true;
+        return PinSessionStore::isStartupRestoreEnabled();
+    }
+
     std::filesystem::path resolveDir() const {
         return customSessionDir.empty() ? PinSessionStore::resolveDefaultSessionDir() : customSessionDir;
+    }
+
+    std::filesystem::path resolveActiveWriteDir() const {
+        const auto baseDir = resolveDir();
+        return isStartupRestoreActive()
+            ? baseDir
+            : PinSessionStore::resolveCrashRecoveryDir(baseDir);
     }
 
     std::filesystem::path customSessionDir;
@@ -645,11 +844,17 @@ struct PinSessionStore::Coordinator {
 
     PinSessionHooks hooks;
     PTP_TIMER debounceTimer = nullptr;
-    std::optional<PinSessionSnapshot> pendingWrite;
-    uint64_t pendingWriteEpoch = 0;
+    std::optional<PendingWriteBatch> pendingWrite;
     bool writerActive = false;
 
     std::unordered_map<std::string, CachedMediaRecord> cachedMedia;
+    std::unordered_map<std::string, std::filesystem::path> fallbackGifPaths;
+    std::filesystem::path activeCaptureTargetDir;
+    std::filesystem::path activeRestoreSourceDir;
+
+    std::atomic<int> startupRestoreOverride{-1};
+    std::atomic<bool> clearBaseAfterCrashSave{false};
+    std::atomic<size_t> lastAppliedRestoreCount{kRestoreCountUnset};
     std::atomic<bool> shuttingDown{false};
     std::atomic<bool> restoring{false};
     std::atomic<bool> restorePending{false};
@@ -697,6 +902,72 @@ PinSessionStore::~PinSessionStore() {
 
 std::filesystem::path PinSessionStore::resolveDefaultSessionDir() {
     return tools3000::core::WinUtils::getAppDataDirectory() / kSessionDirName;
+}
+
+std::filesystem::path PinSessionStore::resolveCrashRecoveryDir(
+    const std::filesystem::path& baseSessionDir) {
+    if (baseSessionDir.empty()) {
+        return {};
+    }
+    return baseSessionDir / kCrashRecoverySubDirName;
+}
+
+bool PinSessionStore::clearDirectoryContentsSafe(const std::filesystem::path& dir) {
+    if (dir.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    const auto dirStatus = std::filesystem::symlink_status(dir, ec);
+    if (dirStatus.type() == std::filesystem::file_type::not_found) {
+        return true;
+    }
+    if (ec) {
+        return false;
+    }
+    if (dirStatus.type() != std::filesystem::file_type::directory) {
+        return false;
+    }
+    if (tools3000::common::pathContainsReparsePoint(dir.wstring())) {
+        LOG_WARN("PinSessionStore: refusing to clear directory containing reparse point");
+        return false;
+    }
+
+    bool allRemoved = true;
+    bool hasNonManagedEntries = false;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) {
+            allRemoved = false;
+            break;
+        }
+        const auto entryPath = entry.path();
+        const auto st = std::filesystem::symlink_status(entryPath, ec);
+        if (ec || st.type() != std::filesystem::file_type::regular) {
+            ec.clear();
+            hasNonManagedEntries = true;
+            continue;
+        }
+        const std::wstring fname = entryPath.filename().wstring();
+        const std::wstring lowerName = tools3000::core::WinUtils::toLower(fname);
+        const std::string utf8Name = tools3000::core::WinUtils::wstringToUtf8(fname);
+        const bool isManagedFile = (lowerName == kSessionFileName) ||
+                                   isSafeMediaFileName(utf8Name) ||
+                                   isStaleTempArtifactName(lowerName);
+        if (!isManagedFile) {
+            hasNonManagedEntries = true;
+            continue;
+        }
+        std::filesystem::remove(entryPath, ec);
+        if (ec) {
+            allRemoved = false;
+            ec.clear();
+        }
+    }
+
+    if (allRemoved && !hasNonManagedEntries) {
+        std::filesystem::remove(dir, ec);
+        ec.clear();
+    }
+    return allRemoved;
 }
 
 std::string PinSessionStore::generatePinId() {
@@ -1244,11 +1515,16 @@ void PinSessionStore::initialize(PinSessionHooks hooks) {
     m_coord->shuttingDown.store(false, std::memory_order_release);
     m_coord->restoring.store(false, std::memory_order_release);
     m_coord->restorePending.store(false, std::memory_order_release);
+    m_coord->clearBaseAfterCrashSave.store(false, std::memory_order_release);
+    m_coord->lastAppliedRestoreCount.store(kRestoreCountUnset, std::memory_order_release);
     m_coord->epoch.fetch_add(1, std::memory_order_acq_rel);
     {
         std::lock_guard<std::mutex> lock(m_coord->stateMutex);
         m_coord->hooks = std::move(hooks);
         m_coord->cachedMedia.clear();
+        m_coord->fallbackGifPaths.clear();
+        m_coord->activeCaptureTargetDir.clear();
+        m_coord->activeRestoreSourceDir.clear();
     }
     {
         std::lock_guard<std::mutex> qlock(m_coord->queueMutex);
@@ -1260,19 +1536,31 @@ std::optional<std::pair<std::string, uint32_t>> PinSessionStore::lookupCachedPer
     const std::string& pinId,
     const PinSessionContentKey& key) const {
     if (!m_coord || pinId.empty()) return std::nullopt;
-    std::lock_guard<std::mutex> lock(m_coord->stateMutex);
-    const auto it = m_coord->cachedMedia.find(pinId);
-    if (it == m_coord->cachedMedia.end() || it->second.key != key ||
-        !isSafeMediaFileName(it->second.mediaFile)) {
-        return std::nullopt;
+    const auto fallbackWriteDir = m_coord->resolveActiveWriteDir();
+    std::filesystem::path targetDir;
+    std::string mediaFile;
+    uint32_t revision = 1;
+    {
+        std::lock_guard<std::mutex> lock(m_coord->stateMutex);
+        targetDir = !m_coord->activeCaptureTargetDir.empty()
+            ? m_coord->activeCaptureTargetDir
+            : fallbackWriteDir;
+        const auto it = m_coord->cachedMedia.find(pinId);
+        if (it == m_coord->cachedMedia.end() || it->second.key != key ||
+            it->second.dir != targetDir ||
+            !isSafeMediaFileName(it->second.mediaFile)) {
+            return std::nullopt;
+        }
+        mediaFile = it->second.mediaFile;
+        revision = it->second.revision;
     }
-    const auto mediaPath = m_coord->resolveDir() /
-        tools3000::core::WinUtils::utf8ToWstring(it->second.mediaFile);
+    const auto mediaPath = targetDir /
+        tools3000::core::WinUtils::utf8ToWstring(mediaFile);
     uint64_t sz = 0;
     if (!isRegularNonSymlinkFile(mediaPath, &sz) || sz == 0) {
         return std::nullopt;
     }
-    return std::make_pair(it->second.mediaFile, it->second.revision);
+    return std::make_pair(std::move(mediaFile), revision);
 }
 
 void PinSessionStore::recordCachedPersistedMedia(const std::string& pinId,
@@ -1280,61 +1568,119 @@ void PinSessionStore::recordCachedPersistedMedia(const std::string& pinId,
                                                  const std::string& mediaFile,
                                                  uint32_t revision) {
     if (!m_coord || pinId.empty() || !isSafeMediaFileName(mediaFile)) return;
+    const auto fallbackWriteDir = m_coord->resolveActiveWriteDir();
     std::lock_guard<std::mutex> lock(m_coord->stateMutex);
-    m_coord->cachedMedia[pinId] = CachedMediaRecord{key, mediaFile, (revision == 0) ? 1u : revision};
+    const auto dir = !m_coord->activeRestoreSourceDir.empty()
+        ? m_coord->activeRestoreSourceDir
+        : fallbackWriteDir;
+    m_coord->cachedMedia[pinId] = CachedMediaRecord{
+        dir, key, mediaFile, (revision == 0) ? 1u : revision};
+    if (!dir.empty() && mediaFile.size() >= 4 &&
+        mediaFile.compare(mediaFile.size() - 4, 4, ".gif") == 0) {
+        m_coord->fallbackGifPaths[pinId] =
+            dir / tools3000::core::WinUtils::utf8ToWstring(mediaFile);
+    }
 }
 
 void PinSessionStore::scheduleSave() {
-    if (!m_coord) return;
-    if (m_coord->shuttingDown.load(std::memory_order_acquire) ||
-        m_coord->restoring.load(std::memory_order_acquire)) {
-        return;
-    }
-    if (!m_coord->bypassTestModeGate && isAutomatedTestSession()) {
-        return;
-    }
-    if (!m_coord->bypassTestModeGate && !isStartupRestoreEnabled()) {
-        return;
-    }
-
-    std::lock_guard<std::mutex> lock(m_coord->stateMutex);
-    if (m_coord->shuttingDown.load(std::memory_order_acquire) ||
-        !m_coord->hooks.captureSnapshot) {
-        return;
-    }
-    if (!m_coord->debounceTimer) {
-        m_coord->debounceTimer = CreateThreadpoolTimer(
-            &Coordinator::debounceTimerCallback, m_coord.get(), nullptr);
-        if (!m_coord->debounceTimer) {
-            return;
-        }
-    }
-
-    // 相对时间（负数，单位 100ns）：1800ms 后触发，期间重复缩放/移动自动顺延合并防密集刷盘
-    const int64_t rel100ns = -static_cast<int64_t>(kDebounceDelayMs) * 10000LL;
-    FILETIME dueTime{};
-    dueTime.dwLowDateTime = static_cast<DWORD>(static_cast<uint64_t>(rel100ns) & 0xFFFFFFFFULL);
-    dueTime.dwHighDateTime = static_cast<DWORD>(static_cast<uint64_t>(rel100ns) >> 32);
-    SetThreadpoolTimer(m_coord->debounceTimer, &dueTime, 0, 50);
+    Coordinator::triggerScheduleSave(m_coord);
 }
 
-bool PinSessionStore::startAsyncRestoreIfEnabled() {
+void PinSessionStore::onStartupRestoreSettingChanged(bool enabled) {
+    if (!m_coord) return;
+    if (m_coord->shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!m_coord->isAllowedByTestModeGate()) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_coord->stateMutex);
+        for (const auto& [pinId, rec] : m_coord->cachedMedia) {
+            if (!rec.dir.empty() && rec.mediaFile.size() >= 4 &&
+                rec.mediaFile.compare(rec.mediaFile.size() - 4, 4, ".gif") == 0) {
+                m_coord->fallbackGifPaths[pinId] =
+                    rec.dir / tools3000::core::WinUtils::utf8ToWstring(rec.mediaFile);
+            }
+        }
+        m_coord->cachedMedia.clear();
+    }
+
+    if (enabled) {
+        m_coord->clearBaseAfterCrashSave.store(false, std::memory_order_release);
+        LOG_INFO("PinSessionStore: startup restore enabled; scheduling migration save to session directory");
+    } else {
+        m_coord->clearBaseAfterCrashSave.store(true, std::memory_order_release);
+        LOG_INFO("PinSessionStore: startup restore disabled; scheduling hot crash-recovery checkpoint");
+    }
+
+    if (!m_coord->restoring.load(std::memory_order_acquire)) {
+        Coordinator::triggerScheduleSave(m_coord);
+    }
+}
+
+void PinSessionStore::noteAppliedRestoreCount(size_t restoredCount) noexcept {
+    if (m_coord) {
+        m_coord->lastAppliedRestoreCount.store(restoredCount, std::memory_order_release);
+    }
+}
+
+void PinSessionStore::setStartupRestoreEnabledOverrideForTest(std::optional<bool> enabledOverride) noexcept {
+    if (!m_coord) return;
+    const int encoded = enabledOverride.has_value() ? (*enabledOverride ? 1 : 0) : -1;
+    m_coord->startupRestoreOverride.store(encoded, std::memory_order_release);
+}
+
+bool PinSessionStore::startAsyncRestoreIfEnabled(bool previousSessionUnclean) {
     if (!m_coord) return false;
     if (m_coord->shuttingDown.load(std::memory_order_acquire)) {
         return false;
     }
-    if (!m_coord->bypassTestModeGate && isAutomatedTestSession()) {
+    if (!m_coord->isAllowedByTestModeGate()) {
         LOG_INFO("PinSessionStore: skipping startup restore in automated test session");
         return false;
     }
-    if (!m_coord->bypassTestModeGate && !isStartupRestoreEnabled()) {
-        LOG_INFO("PinSessionStore: startup pin restore disabled by user setting");
-        return false;
-    }
 
-    const auto sessionDir = m_coord->resolveDir();
-    // 零 OpenCV 冷启动快检：无会话或空会话直接返回，不启线程、不加载图像解码库
-    if (!hasNonEmptySessionOnDisk(sessionDir)) {
+    const auto baseDir = m_coord->resolveDir();
+    const auto crashDir = resolveCrashRecoveryDir(baseDir);
+    const bool startupRestoreEnabled = m_coord->isStartupRestoreActive();
+
+    std::filesystem::path restoreSourceDir;
+    bool fromCrashRecovery = false;
+    bool cleanupCrashDirAfterLoad = false;
+
+    if (startupRestoreEnabled) {
+        if (hasNonEmptySessionOnDisk(baseDir)) {
+            restoreSourceDir = baseDir;
+            fromCrashRecovery = false;
+            cleanupCrashDirAfterLoad = true;
+        } else if (previousSessionUnclean && hasNonEmptySessionOnDisk(crashDir)) {
+            restoreSourceDir = crashDir;
+            fromCrashRecovery = true;
+            cleanupCrashDirAfterLoad = false;
+        } else {
+            std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
+            (void)clearDirectoryContentsSafe(crashDir);
+            return false;
+        }
+    } else if (previousSessionUnclean) {
+        if (hasNonEmptySessionOnDisk(crashDir)) {
+            restoreSourceDir = crashDir;
+            fromCrashRecovery = true;
+            cleanupCrashDirAfterLoad = false;
+        } else {
+            std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
+            (void)clearDirectoryContentsSafe(crashDir);
+            LOG_INFO("PinSessionStore: unclean previous session detected, no crash-recovery checkpoint found");
+            return false;
+        }
+    } else {
+        {
+            std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
+            (void)clearDirectoryContentsSafe(crashDir);
+        }
+        LOG_INFO("PinSessionStore: startup pin restore disabled on clean startup; cleaned orphan crash-recovery checkpoint");
         return false;
     }
 
@@ -1343,7 +1689,14 @@ bool PinSessionStore::startAsyncRestoreIfEnabled() {
 
     HMODULE hMod = Coordinator::pinCurrentModuleForCallback(
         reinterpret_cast<const void*>(&Coordinator::restoreThreadPoolCallback));
-    auto* payload = new (std::nothrow) Coordinator::ThreadPoolTaskPayload{m_coord, hMod, expectedEpoch};
+    auto* payload = new (std::nothrow) Coordinator::RestoreTaskPayload{
+        m_coord,
+        hMod,
+        expectedEpoch,
+        std::move(restoreSourceDir),
+        fromCrashRecovery,
+        cleanupCrashDirAfterLoad
+    };
     m_coord->activeAsyncCallbacks.fetch_add(1, std::memory_order_acq_rel);
     if (!payload || !TrySubmitThreadpoolCallback(&Coordinator::restoreThreadPoolCallback, payload, nullptr)) {
         delete payload;
@@ -1358,7 +1711,8 @@ bool PinSessionStore::startAsyncRestoreIfEnabled() {
         LOG_WARN("PinSessionStore: failed to submit async restore callback");
         return false;
     }
-    LOG_INFO("PinSessionStore: scheduled async startup pin session restore");
+    LOG_INFO("PinSessionStore: scheduled async pin session restore (fromCrashRecovery={})",
+             fromCrashRecovery ? "true" : "false");
     return true;
 }
 
@@ -1368,6 +1722,7 @@ void PinSessionStore::flushSyncAndBeginShutdown() {
     // 1. 第一时间拉起 shuttingDown 守卫并递增 epoch，立即阻断后续 closeAll()/异步任务反写覆盖
     m_coord->shuttingDown.store(true, std::memory_order_release);
     m_coord->epoch.fetch_add(1, std::memory_order_acq_rel);
+    m_coord->clearBaseAfterCrashSave.store(false, std::memory_order_release);
 
     // 2. 在锁外安全取消并等待在途防抖定时器回调彻底结束，杜绝 ABBA 死锁
     PTP_TIMER timerToClose = nullptr;
@@ -1388,27 +1743,70 @@ void PinSessionStore::flushSyncAndBeginShutdown() {
         CloseThreadpoolTimer(timerToClose);
     }
 
-    // 3. 在关闭任何 PinWindow 之前执行唯一一次同步终极刷盘
-    const bool allowPersist = m_coord->bypassTestModeGate ||
-                              (!isAutomatedTestSession() && isStartupRestoreEnabled());
-    if (allowPersist && captureFn) {
-        try {
-            PinSessionSnapshot finalSnap = captureFn();
-            const bool skipOverwriteBecauseRestoreNotFinished =
-                m_coord->restorePending.load(std::memory_order_acquire) && finalSnap.items.empty();
-            if (!skipOverwriteBecauseRestoreNotFinished) {
-                std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
-                if (saveSessionToDirectory(m_coord->resolveDir(), finalSnap, /*allowMediaReuse=*/true)) {
-                    Coordinator::syncCachedMediaAfterSave(m_coord, finalSnap);
+    // 3. 在关闭任何 PinWindow 之前按当前持久化模式收尾：
+    //    - 开启启动恢复：执行唯一一次同步终极刷盘至主目录，并清扫陈旧 crash_recovery/
+    //    - 关闭启动恢复：安全清空 crash_recovery/ 确保正常优雅退出后下次启动桌面完全干净
+    const bool allowedByEnv = m_coord->isAllowedByTestModeGate();
+    const bool startupRestoreEnabled = m_coord->isStartupRestoreActive();
+    const auto baseDir = m_coord->resolveDir();
+    const auto crashDir = resolveCrashRecoveryDir(baseDir);
+
+    if (allowedByEnv && startupRestoreEnabled) {
+        if (captureFn) {
+            try {
+                PinSessionSnapshot finalSnap;
+                {
+                    struct ShutdownCaptureDirGuard {
+                        std::shared_ptr<Coordinator> c;
+                        ShutdownCaptureDirGuard(std::shared_ptr<Coordinator> coordRef, const std::filesystem::path& dir)
+                            : c(std::move(coordRef)) {
+                            if (c) {
+                                std::lock_guard<std::mutex> lk(c->stateMutex);
+                                c->activeCaptureTargetDir = dir;
+                            }
+                        }
+                        ~ShutdownCaptureDirGuard() noexcept {
+                            if (c) {
+                                std::lock_guard<std::mutex> lk(c->stateMutex);
+                                c->activeCaptureTargetDir.clear();
+                            }
+                        }
+                    } capGuard(m_coord, baseDir);
+                    finalSnap = captureFn();
                 }
-            } else {
-                LOG_INFO("PinSessionStore: preserving persisted session on early shutdown before restore completed");
+
+                const bool skipOverwriteBecauseRestoreNotFinished =
+                    m_coord->restorePending.load(std::memory_order_acquire) && finalSnap.items.empty();
+                if (!skipOverwriteBecauseRestoreNotFinished) {
+                    Coordinator::applyFallbackGifPathsIfNeeded(m_coord, finalSnap);
+                    std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
+                    if (saveSessionToDirectory(baseDir, finalSnap, /*allowMediaReuse=*/true)) {
+                        Coordinator::syncCachedMediaAfterSave(m_coord, baseDir, finalSnap);
+                    }
+                    (void)clearDirectoryContentsSafe(crashDir);
+                } else {
+                    LOG_INFO("PinSessionStore: preserving persisted session on early shutdown before restore completed");
+                }
+            } catch (const std::exception& ex) {
+                LOG_WARN("PinSessionStore: final sync flush failed: {}", ex.what());
+            } catch (...) {
+                LOG_WARN("PinSessionStore: final sync flush caught unknown exception");
             }
-        } catch (const std::exception& ex) {
-            LOG_WARN("PinSessionStore: final sync flush failed: {}", ex.what());
-        } catch (...) {
-            LOG_WARN("PinSessionStore: final sync flush caught unknown exception");
+        } else {
+            std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
+            (void)clearDirectoryContentsSafe(crashDir);
         }
+    } else if (allowedByEnv && !startupRestoreEnabled) {
+        {
+            std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
+            (void)clearDirectoryContentsSafe(crashDir);
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_coord->stateMutex);
+            m_coord->cachedMedia.clear();
+            m_coord->fallbackGifPaths.clear();
+        }
+        LOG_INFO("PinSessionStore: cleared crash-recovery checkpoint on clean shutdown");
     }
 
     // 4. 等待所有已提交的后台线程池任务彻底退出，防止 DLL 卸载 UAF

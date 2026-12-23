@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "已識別 {0} 字，但寫入剪貼簿失敗",
   "Gesture Drawn Region": "手勢畫框選區",
   "Draw-to-Select Screenshot": "畫框即截圖（依手勢軌跡預選）",
-  "Draw-to-OCR Silent Copy": "畫框無感 OCR 並複製（依手勢軌跡）"
+  "Draw-to-OCR Silent Copy": "畫框無感 OCR 並複製（依手勢軌跡）",
+  "Recovered {0} pin(s) from unexpected shutdown": "已從上次異常退出中自動恢復 {0} 張貼圖",
+  "Restored unfinished Recording Studio session": "已自動恢復上次未完成的錄影演播室專案"
 }

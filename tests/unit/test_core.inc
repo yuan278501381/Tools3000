@@ -9,6 +9,7 @@
 #include "core/update/PrefInsightPolicy.h"
 #include "core/update/UpdateTrustPolicy.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/OutOfProcessShellWorker.h"
 #include "ui/NativeUiHostClient.h"
 #include "ui/SelectionTranslateTrigger.h"
 
@@ -20084,6 +20085,338 @@ TEST(NativeUiHostClientSecurityTest, UnelevatedShellTokenFlagsAndEnvironmentBloc
         }
     }
     EXPECT_TRUE(found) << "ScopedEnvironmentStrings must capture caller overrides for Medium-IL GPUI host";
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OutOfProcessShellWorker 隔离短命 Shell/COM Worker 协议、安全校验与策略回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(OutOfProcessShellWorkerTest, JobJsonCodecRoundTripAndUnicodePreservation) {
+    using tools3000::core::ShellWorkerJobPayload;
+    using tools3000::core::deserializeShellWorkerJobJson;
+    using tools3000::core::serializeShellWorkerJobJson;
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+                          (L"Tools3000_ShellWorkerCodec_" + std::to_wstring(GetCurrentProcessId()));
+    const auto outJsonPath = tempRoot / L"result_中文.json";
+
+    // 1. execute 动作全字段无损往返（含中文/日文路径与参数）
+    ShellWorkerJobPayload execJob{};
+    execJob.action = L"execute";
+    execJob.file = L"D:\\工作资料\\プロジェクト\\测试文档 2026.pdf";
+    execJob.args = L"--page=3 \"C:\\路径\\带空格.txt\"";
+    execJob.workingDir = L"D:\\工作资料\\プロジェクト";
+    execJob.verb = L"open";
+    execJob.outputPath = outJsonPath.wstring();
+    execJob.themeMode = "dark";
+    execJob.suppressUiErrors = false;
+    execJob.extendedVerbs = false;
+    execJob.timeoutMs = 3200u;
+
+    const std::string execJson = serializeShellWorkerJobJson(execJob);
+    ShellWorkerJobPayload decodedExec{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(execJson, decodedExec));
+    EXPECT_EQ(decodedExec.action, execJob.action);
+    EXPECT_EQ(decodedExec.file, execJob.file);
+    EXPECT_EQ(decodedExec.args, execJob.args);
+    EXPECT_EQ(decodedExec.workingDir, execJob.workingDir);
+    EXPECT_EQ(decodedExec.verb, execJob.verb);
+    EXPECT_EQ(decodedExec.outputPath, execJob.outputPath);
+    EXPECT_EQ(decodedExec.themeMode, execJob.themeMode);
+    EXPECT_EQ(decodedExec.suppressUiErrors, execJob.suppressUiErrors);
+    EXPECT_EQ(decodedExec.timeoutMs, execJob.timeoutMs);
+
+    // 2. context-menu 动作与坐标/扩展动词往返
+    ShellWorkerJobPayload menuJob{};
+    menuJob.action = L"context-menu";
+    menuJob.file = L"C:\\Windows\\notepad.exe";
+    menuJob.themeMode = "light";
+    menuJob.extendedVerbs = true;
+    menuJob.screenX = 640;
+    menuJob.screenY = 420;
+    menuJob.ownerHintHwnd = 0x12345678ULL;
+
+    ShellWorkerJobPayload decodedMenu{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(serializeShellWorkerJobJson(menuJob), decodedMenu));
+    EXPECT_EQ(decodedMenu.action, L"context-menu");
+    EXPECT_EQ(decodedMenu.file, menuJob.file);
+    EXPECT_EQ(decodedMenu.themeMode, "light");
+    EXPECT_TRUE(decodedMenu.extendedVerbs);
+    EXPECT_EQ(decodedMenu.screenX, 640);
+    EXPECT_EQ(decodedMenu.screenY, 420);
+    EXPECT_EQ(decodedMenu.ownerHintHwnd, 0x12345678ULL);
+
+    // 3. thumbnail 动作全字段往返
+    ShellWorkerJobPayload thumbJob{};
+    thumbJob.action = L"thumbnail";
+    thumbJob.file = L"D:\\CAD\\装配体.dwg";
+    thumbJob.outputPath = outJsonPath.wstring();
+    thumbJob.requestedSizePx = 1024u;
+    thumbJob.timeoutMs = 2500u;
+
+    ShellWorkerJobPayload decodedThumb{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(serializeShellWorkerJobJson(thumbJob), decodedThumb));
+    EXPECT_EQ(decodedThumb.action, L"thumbnail");
+    EXPECT_EQ(decodedThumb.file, thumbJob.file);
+    EXPECT_EQ(decodedThumb.outputPath, outJsonPath.wstring());
+    EXPECT_EQ(decodedThumb.requestedSizePx, 1024u);
+    EXPECT_EQ(decodedThumb.timeoutMs, 2500u);
+
+    // 4. 非法 UTF-8 字段经 error_handler_t::replace 安全降级序列化绝不抛异常
+    ShellWorkerJobPayload badUtf8Job = menuJob;
+    badUtf8Job.themeMode = std::string("dark_") + char(0xFF) + char(0xFE);
+    EXPECT_NO_THROW({
+        const std::string dumped = serializeShellWorkerJobJson(badUtf8Job);
+        EXPECT_FALSE(dumped.empty());
+    });
+
+    // 5. 畸形 JSON、空串、缺少必需字段、非法 action 一律 fail-closed 返回 false
+    ShellWorkerJobPayload invalidOut{};
+    EXPECT_FALSE(deserializeShellWorkerJobJson("", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("{not valid json", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("[]", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("{\"action\":\"execute\"}", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("{\"file\":\"C:\\\\a.txt\"}", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("{\"action\":\"rm-rf\",\"file\":\"C:\\\\a.txt\"}", invalidOut));
+}
+
+TEST(OutOfProcessShellWorkerTest, SecurityAndPathValidationRejectsTraversalJunctionAndControlChars) {
+    using tools3000::core::ShellWorkerJobPayload;
+    using tools3000::core::isValidShellWorkerJobFilePath;
+    using tools3000::core::validateShellWorkerJobPayload;
+
+    std::error_code ec;
+    const auto baseDir = std::filesystem::temp_directory_path(ec) /
+                         (L"Tools3000_ShellWorkerSec_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+                          std::to_wstring(GetTickCount64()));
+    const auto safeDir = baseDir / L"safe";
+    const auto realTargetDir = baseDir / L"real";
+    const auto junctionDir = baseDir / L"junc";
+    std::filesystem::remove_all(baseDir, ec);
+    std::filesystem::create_directories(safeDir, ec);
+    std::filesystem::create_directories(realTargetDir, ec);
+
+    struct SecCleanup {
+        std::filesystem::path junction;
+        std::filesystem::path root;
+        ~SecCleanup() {
+            RemoveDirectoryW(junction.c_str());
+            std::error_code ignoreEc;
+            std::filesystem::remove_all(root, ignoreEc);
+        }
+    } cleanup{junctionDir, baseDir};
+
+    // 1. 合法绝对 .json 路径（大小写不敏感）放行
+    EXPECT_TRUE(isValidShellWorkerJobFilePath(safeDir / L"shw_job.json"));
+    EXPECT_TRUE(isValidShellWorkerJobFilePath(safeDir / L"SHW_JOB.JSON"));
+
+    // 2. 空路径、相对路径、目录遍历、非 .json 后缀、控制字符全部拒绝
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(std::filesystem::path()));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(L"relative_job.json"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(L"subdir\\job.json"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(safeDir / L".." / L"escape.json"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(safeDir / L"job.exe"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(safeDir / L"job.txt"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(std::filesystem::path(safeDir.wstring() + L"\\bad\n.json")));
+
+    // 3. NTFS 目录联接 (Junction) 劫持路径必须被重解析点防线拦截
+    const std::wstring mklinkCmd = L"cmd.exe /d /s /c \"mklink /J \"" + junctionDir.wstring() +
+                                   L"\" \"" + realTargetDir.wstring() + L"\" >nul 2>&1\"";
+    STARTUPINFOW si{sizeof(si)};
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::wstring mutableCmd = mklinkCmd;
+    if (CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
+                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 5000);
+        DWORD exitCode = 1;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        const DWORD attrs = GetFileAttributesW(junctionDir.c_str());
+        if (exitCode == 0 && attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            EXPECT_FALSE(isValidShellWorkerJobFilePath(junctionDir / L"hijack.json"));
+        }
+    }
+
+    // 4. Payload 字段级安全边界校验
+    ShellWorkerJobPayload valid{};
+    valid.action = L"properties";
+    valid.file = L"C:\\Windows\\notepad.exe";
+    EXPECT_TRUE(validateShellWorkerJobPayload(valid));
+
+    ShellWorkerJobPayload emptyFile = valid;
+    emptyFile.file.clear();
+    EXPECT_FALSE(validateShellWorkerJobPayload(emptyFile));
+
+    ShellWorkerJobPayload ctrlInFile = valid;
+    ctrlInFile.file = L"C:\\Windows\\note\r\npad.exe";
+    EXPECT_FALSE(validateShellWorkerJobPayload(ctrlInFile));
+
+    ShellWorkerJobPayload longVerb = valid;
+    longVerb.action = L"execute";
+    longVerb.verb = std::wstring(80, L'a');
+    EXPECT_FALSE(validateShellWorkerJobPayload(longVerb));
+
+    ShellWorkerJobPayload nulInArgs = valid;
+    nulInArgs.action = L"execute";
+    nulInArgs.args = std::wstring(L"ok\0hidden", 9);
+    EXPECT_FALSE(validateShellWorkerJobPayload(nulInArgs));
+
+    ShellWorkerJobPayload thumbNoOut{};
+    thumbNoOut.action = L"thumbnail";
+    thumbNoOut.file = L"C:\\sample.psd";
+    thumbNoOut.requestedSizePx = 1024u;
+    EXPECT_FALSE(validateShellWorkerJobPayload(thumbNoOut));
+
+    ShellWorkerJobPayload thumbBadSize = thumbNoOut;
+    thumbBadSize.outputPath = (safeDir / L"thumb_out.json").wstring();
+    thumbBadSize.requestedSizePx = 0u;
+    EXPECT_FALSE(validateShellWorkerJobPayload(thumbBadSize));
+    thumbBadSize.requestedSizePx = 8192u;
+    EXPECT_FALSE(validateShellWorkerJobPayload(thumbBadSize));
+    thumbBadSize.requestedSizePx = 1600u;
+    EXPECT_TRUE(validateShellWorkerJobPayload(thumbBadSize));
+}
+
+TEST(OutOfProcessShellWorkerTest, WorkerFlagRoutingAndMediumIlDecisionMatrix) {
+    using tools3000::core::resolveShellWorkerModeFlag;
+    using tools3000::core::shouldRunShellWorkerUnelevated;
+
+    // 1. 动作 -> Worker 模式参数路由
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"execute"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"EXECUTE"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"properties"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"thumbnail"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"context-menu"), L"shell-menu");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"Context-Menu"), L"shell-menu");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L""), L"");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"file-dialog"), L"");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"unknown"), L"");
+
+    // 2. 非提权父进程一律保持当前标准权限（不走令牌降权路径）
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"execute", L"open"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"execute", L"runas"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"properties", L"properties"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"thumbnail", L""));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"context-menu", L""));
+
+    // 3. 提权父进程：非 runas 高危操作一律强制降权至 Medium IL；runas 显式保持继承提权语义
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"execute", L""));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"execute", L"open"));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"execute", L"edit"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(true, L"execute", L"runas"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(true, L"execute", L"RUNAS"));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"properties", L"properties"));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"thumbnail", L""));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"context-menu", L""));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(true, L"unknown", L"open"));
+}
+
+TEST(OutOfProcessShellWorkerTest, TestModeGuardAndWorkerEntrypointsFailClosedCleanly) {
+    using tools3000::core::OutOfProcessShellWorker;
+    using tools3000::core::ShellExecuteJobSpec;
+    using tools3000::core::ShellWorkerJobPayload;
+    using tools3000::core::serializeShellWorkerJobJson;
+
+    // 1. 在 TOOLS3000_TEST_MODE=1 下默认绝不误拉起 Tools3000.exe
+    wchar_t prevTestMode[32]{};
+    const DWORD prevLen = GetEnvironmentVariableW(
+        L"TOOLS3000_TEST_MODE", prevTestMode, static_cast<DWORD>(std::size(prevTestMode)));
+    const bool hadPrevTestMode = (prevLen > 0 && prevLen < std::size(prevTestMode));
+    wchar_t prevAllowOverride[32]{};
+    const DWORD prevAllowLen = GetEnvironmentVariableW(
+        L"TOOLS3000_ALLOW_SHELL_WORKER_IN_TEST", prevAllowOverride, static_cast<DWORD>(std::size(prevAllowOverride)));
+    const bool hadPrevAllowOverride = (prevAllowLen > 0 && prevAllowLen < std::size(prevAllowOverride));
+    ASSERT_TRUE(SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", L"1"));
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_SHELL_WORKER_IN_TEST", nullptr);
+    OutOfProcessShellWorker::setAllowWorkerInTestModeForTesting(false);
+
+    struct EnvRestore {
+        bool hadPrev;
+        std::wstring prevVal;
+        bool hadPrevAllow;
+        std::wstring prevAllowVal;
+        ~EnvRestore() {
+            OutOfProcessShellWorker::setAllowWorkerInTestModeForTesting(false);
+            SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", hadPrev ? prevVal.c_str() : nullptr);
+            SetEnvironmentVariableW(
+                L"TOOLS3000_ALLOW_SHELL_WORKER_IN_TEST",
+                hadPrevAllow ? prevAllowVal.c_str() : nullptr);
+        }
+    } envRestore{
+        hadPrevTestMode,
+        hadPrevTestMode ? std::wstring(prevTestMode, prevLen) : std::wstring{},
+        hadPrevAllowOverride,
+        hadPrevAllowOverride ? std::wstring(prevAllowOverride, prevAllowLen) : std::wstring{},
+    };
+
+    EXPECT_FALSE(OutOfProcessShellWorker::isWorkerBinaryAvailable());
+
+    ShellExecuteJobSpec spec{};
+    spec.file = L"C:\\Windows\\notepad.exe";
+    const auto execRes = OutOfProcessShellWorker::executeShellTargetOutOfProcess(spec);
+    EXPECT_FALSE(execRes.workerSpawned);
+    EXPECT_FALSE(execRes.completedInTime);
+    EXPECT_FALSE(execRes.success);
+
+    EXPECT_FALSE(OutOfProcessShellWorker::showFilePropertiesOutOfProcess(L"C:\\Windows\\notepad.exe"));
+    EXPECT_FALSE(OutOfProcessShellWorker::showContextMenuOutOfProcess(L"C:\\Windows\\notepad.exe", 10, 10, false));
+
+    uint32_t thumbW = 99;
+    uint32_t thumbH = 99;
+    std::string thumbUri = "stale";
+    EXPECT_FALSE(OutOfProcessShellWorker::extractShellThumbnailOutOfProcess(
+        L"C:\\Windows\\notepad.exe", 512u, 1000u, thumbW, thumbH, thumbUri));
+    EXPECT_EQ(thumbW, 0u);
+    EXPECT_EQ(thumbH, 0u);
+    EXPECT_TRUE(thumbUri.empty());
+
+    // 2. Worker 入口函数面对缺失路径、畸形 JSON 与错误路由动作一律返回非零退出码并立即清理输入文件
+    EXPECT_NE(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(std::filesystem::path()), 0);
+    EXPECT_NE(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(L"relative.json"), 0);
+    EXPECT_NE(OutOfProcessShellWorker::runShellMenuWorkerFromJobFile(std::filesystem::path()), 0);
+
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path(ec) /
+                         (L"Tools3000_ShellWorkerEntry_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::create_directories(tempDir, ec);
+    struct DirCleanup {
+        std::filesystem::path dir;
+        ~DirCleanup() {
+            std::error_code ignoreEc;
+            std::filesystem::remove_all(dir, ignoreEc);
+        }
+    } dirCleanup{tempDir};
+
+    const auto badJsonFile = tempDir / L"bad_job.json";
+    {
+        std::ofstream ofs(badJsonFile, std::ios::binary | std::ios::trunc);
+        ofs << "{corrupt";
+    }
+    EXPECT_EQ(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(badJsonFile), 4);
+    EXPECT_FALSE(std::filesystem::exists(badJsonFile, ec));
+
+    // context-menu 载荷送入 action worker 必须拒绝 (exit=6)；execute 载荷送入 menu worker 必须拒绝 (exit=5)
+    ShellWorkerJobPayload menuPayload{};
+    menuPayload.action = L"context-menu";
+    menuPayload.file = L"C:\\Windows\\notepad.exe";
+    const auto wrongForAction = tempDir / L"wrong_for_action.json";
+    ASSERT_TRUE(tools3000::core::WinUtils::atomicWriteFileWithFlush(
+        wrongForAction.wstring(), serializeShellWorkerJobJson(menuPayload)));
+    EXPECT_EQ(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(wrongForAction), 6);
+    EXPECT_FALSE(std::filesystem::exists(wrongForAction, ec));
+
+    ShellWorkerJobPayload execPayload{};
+    execPayload.action = L"execute";
+    execPayload.file = L"C:\\Windows\\notepad.exe";
+    const auto wrongForMenu = tempDir / L"wrong_for_menu.json";
+    ASSERT_TRUE(tools3000::core::WinUtils::atomicWriteFileWithFlush(
+        wrongForMenu.wstring(), serializeShellWorkerJobJson(execPayload)));
+    EXPECT_EQ(OutOfProcessShellWorker::runShellMenuWorkerFromJobFile(wrongForMenu), 5);
+    EXPECT_FALSE(std::filesystem::exists(wrongForMenu, ec));
 }
 
 

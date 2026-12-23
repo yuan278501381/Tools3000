@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "Rozpoznano {0} znaków, ale kopiowanie do schowka nie powiodło się",
   "Gesture Drawn Region": "Obszar narysowany gestem",
   "Draw-to-Select Screenshot": "Zrzut ekranu według ramki gestu",
-  "Draw-to-OCR Silent Copy": "Cichy OCR z kopiowaniem według gestu"
+  "Draw-to-OCR Silent Copy": "Cichy OCR z kopiowaniem według gestu",
+  "Recovered {0} pin(s) from unexpected shutdown": "Odzyskano {0} przypięć po nieoczekiwanym zamknięciu",
+  "Restored unfinished Recording Studio session": "Przywrócono niedokończoną sesję studia nagrań"
 }

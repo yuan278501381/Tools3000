@@ -201,6 +201,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/ScreenRecorder.cpp
     src/capture/StudioBackdropCatalog.cpp
     src/capture/StudioExportWorker.cpp
+    src/capture/StudioSessionStore.cpp
     src/capture/StudioTimeline.cpp
     src/capture/StudioAudioPlayer.cpp
     src/capture/StudioVideoCompositor.cpp

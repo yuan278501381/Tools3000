@@ -1038,13 +1038,10 @@ void ClipboardHoverPreviewWindow::openImageBlobWithViewerPreference(uint64_t ite
 
     const auto strategy = ClipboardPopupPolicy::resolveImageOpenStrategy(hasSystemDefaultAssoc, viewerExists);
     if (strategy == ClipboardPopupPolicy::ImageOpenStrategy::SystemDefault) {
-        const HINSTANCE hRes = ShellExecuteW(
-            nullptr, L"open", blobPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        const auto code = reinterpret_cast<intptr_t>(hRes);
-        if (code > 32) {
+        if (tools3000::core::WinUtils::openFile(blobPath.wstring())) {
             return;
         }
-        // 系统打开失败（如无关联 SE_ERR_NOASSOC / 关联损坏）时平滑回退内置 Picasa
+        // 系统打开失败（如无关联或关联损坏）时平滑回退内置 Picasa
         if (viewerExists) {
             const std::wstring arg = L"\"" + blobPath.wstring() + L"\"";
             if (tools3000::core::WinUtils::openProgram(viewerExe.wstring(), arg)) {

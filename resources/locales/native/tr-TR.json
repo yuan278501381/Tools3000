@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "{0} karakter tanındı ancak panoya kopyalama başarısız oldu",
   "Gesture Drawn Region": "Hareketle Çizilen Bölge",
   "Draw-to-Select Screenshot": "Hareket Çerçevesiyle Ekran Görüntüsü",
-  "Draw-to-OCR Silent Copy": "Hareket Çerçevesiyle Sessiz OCR Kopyala"
+  "Draw-to-OCR Silent Copy": "Hareket Çerçevesiyle Sessiz OCR Kopyala",
+  "Recovered {0} pin(s) from unexpected shutdown": "Beklenmeyen kapanmadan {0} sabitlenmiş görsel kurtarıldı",
+  "Restored unfinished Recording Studio session": "Tamamlanmamış Kayıt Stüdyosu oturumu geri yüklendi"
 }

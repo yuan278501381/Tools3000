@@ -701,6 +701,10 @@ public:
 
     /// 按字节上限从尾部安全保留 UTF-8 字符串，严格对齐码点边界（可选对齐至下一完整行首），保证输出为合法 UTF-8
     static std::string truncateUtf8Tail(std::string_view input, size_t maxBytes, bool alignToLineStart = false);
+
+    /// 记录/查询上一次进程会话是否异常崩溃退出（跨 EXE/插件 DLL 共享单一事实源）
+    static void setPreviousSessionEndedUncleanly(bool unclean) noexcept;
+    static bool previousSessionEndedUncleanly() noexcept;
 };
 
 /// 栈上 RAII 后台低 I/O 优先级守卫（支持安全嵌套，不导出非模板符号以遵守 DLL 边界规范）

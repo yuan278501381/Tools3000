@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "Распознано {0} симв., но не удалось скопировать в буфер обмена",
   "Gesture Drawn Region": "Область, нарисованная жестом",
   "Draw-to-Select Screenshot": "Скриншот по рамке жеста",
-  "Draw-to-OCR Silent Copy": "Тихий OCR и копирование по рамке жеста"
+  "Draw-to-OCR Silent Copy": "Тихий OCR и копирование по рамке жеста",
+  "Recovered {0} pin(s) from unexpected shutdown": "Восстановлено закреплений после сбоя: {0}",
+  "Restored unfinished Recording Studio session": "Незавершённый сеанс студии записи автоматически восстановлен"
 }

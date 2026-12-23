@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "{0}자를 인식했지만 클립보드 복사에 실패했습니다",
   "Gesture Drawn Region": "제스처 지정 영역",
   "Draw-to-Select Screenshot": "제스처 영역 지정 스크린샷",
-  "Draw-to-OCR Silent Copy": "제스처 영역 무음 OCR 복사"
+  "Draw-to-OCR Silent Copy": "제스처 영역 무음 OCR 복사",
+  "Recovered {0} pin(s) from unexpected shutdown": "예기치 않은 종료에서 핀 {0}개를 자동 복구했습니다",
+  "Restored unfinished Recording Studio session": "완료되지 않은 녹화 스튜디오 세션을 자동 복구했습니다"
 }

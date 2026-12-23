@@ -778,6 +778,7 @@ void PinWindow::setGlobalShowShadow(bool show) {
         }
     }
     syncPinZOrderPool();
+    if (!s_instances.empty()) PinSessionStore::instance().scheduleSave();
     LOG_INFO("PinWindow: global showShadow set to {}", show ? "true" : "false");
 }
 
@@ -824,6 +825,7 @@ void PinWindow::setGlobalShowBorder(bool show) {
         }
     }
     syncPinZOrderPool();
+    if (!s_instances.empty()) PinSessionStore::instance().scheduleSave();
     LOG_INFO("PinWindow: global showBorder set to {} (effective={})",
              show ? "true" : "false", effectiveShow ? "true" : "false");
 }
@@ -843,6 +845,7 @@ void PinWindow::syncGlobalBorderStyle() {
         }
     }
     syncPinZOrderPool();
+    if (!s_instances.empty()) PinSessionStore::instance().scheduleSave();
     LOG_INFO("PinWindow: synced global borderStyle='{}' (effectiveShowBorder={})",
              pinBorderStyleToString(style), effectiveShow ? "true" : "false");
 }

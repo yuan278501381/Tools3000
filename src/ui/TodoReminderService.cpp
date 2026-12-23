@@ -606,8 +606,7 @@ nlohmann::json printHtmlDocument(const std::string& htmlUtf8) {
         out.write(htmlUtf8.data(), static_cast<std::streamsize>(htmlUtf8.size()));
     }
 
-    const HINSTANCE res = ShellExecuteW(nullptr, L"open", outPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    const bool ok = reinterpret_cast<intptr_t>(res) > 32;
+    const bool ok = tools3000::core::WinUtils::openFile(outPath.wstring());
     return {
         {"success", ok},
         {"path", tools3000::core::WinUtils::pathToUtf8(outPath)},
@@ -627,8 +626,7 @@ nlohmann::json openMailtoList(const std::string& subjectUtf8, const std::string&
     }
 
     const std::wstring wUrl = tools3000::core::WinUtils::utf8ToWstring(url);
-    const HINSTANCE res = ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    const bool ok = reinterpret_cast<intptr_t>(res) > 32;
+    const bool ok = tools3000::core::WinUtils::openProgram(wUrl);
     return {
         {"success", ok},
         {"truncatedCopied", truncatedCopied},

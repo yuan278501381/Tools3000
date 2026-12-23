@@ -418,6 +418,7 @@ void StudioPreviewWindow::pushUndoSnapshot() {
     }
     m_undoStack.push_back({m_videoClips, m_timeline.zoomSegments, m_timeline.annotations, m_playheadSec});
     m_redoStack.clear();
+    scheduleAutoSaveRecovery();
 }
 
 void StudioPreviewWindow::syncCutSegmentsFromVideoClips() {
@@ -491,6 +492,7 @@ void StudioPreviewWindow::performUndo() {
     syncCutSegmentsFromVideoClips();
     resequenceAutoStepBadges();
     rebakeTimelinePreview();
+    scheduleAutoSaveRecovery();
     requestImmediatePreviewRefresh(true);
 }
 
@@ -509,6 +511,7 @@ void StudioPreviewWindow::performRedo() {
     syncCutSegmentsFromVideoClips();
     resequenceAutoStepBadges();
     rebakeTimelinePreview();
+    scheduleAutoSaveRecovery();
     requestImmediatePreviewRefresh(true);
 }
 
@@ -1010,11 +1013,36 @@ bool StudioPreviewWindow::showSession(
     int bitrateMbps,
     CompletionHandler onFinished,
     std::vector<cv::Mat> preloadedDeck) {
+    return showSessionInternal(
+        rawVideoPathUtf8,
+        std::move(timeline),
+        initialConfig,
+        bitrateMbps,
+        std::move(onFinished),
+        std::move(preloadedDeck),
+        nullptr);
+}
+
+bool StudioPreviewWindow::showSessionInternal(
+    const std::string& rawVideoPathUtf8,
+    StudioTimelineData timeline,
+    const StudioRenderConfig& initialConfig,
+    int bitrateMbps,
+    CompletionHandler onFinished,
+    std::vector<cv::Mat> preloadedDeck,
+    const RestoredSessionOverride* restored) {
     if (rawVideoPathUtf8.empty()) {
         dismissPreparingOverlay();
         return false;
     }
 
+    struct AutoSaveSuppressGuard {
+        bool& flag;
+        explicit AutoSaveSuppressGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~AutoSaveSuppressGuard() noexcept { flag = false; }
+    } suppressGuard{m_suppressAutoSave};
+
+    const bool isRecovered = (restored != nullptr);
     const bool wasAlreadyShowingPrepare = (m_preparingSession && m_hwnd && IsWindowVisible(m_hwnd));
     joinExportWorkerIfDone(true);
     joinFileDialogWorkerIfDone(true);
@@ -1023,6 +1051,9 @@ bool StudioPreviewWindow::showSession(
     int origW = timeline.sourceWidth;
     int origH = timeline.sourceHeight;
     double durSec = (timeline.durationMs > 0) ? (timeline.durationMs / 1000.0) : 0.0;
+    if (isRecovered && durSec <= 0.05 && restored->recordedDurationSec > 0.05) {
+        durSec = restored->recordedDurationSec;
+    }
 
     if (deck.empty()) {
         if (!StudioVideoCompositor::extractPreviewDeck(
@@ -1031,7 +1062,9 @@ bool StudioPreviewWindow::showSession(
             LOG_WARN("StudioPreviewWindow: failed to extract preview deck from {}, falling back to direct raw completion",
                      rawVideoPathUtf8);
             dismissPreparingOverlay();
-            if (onFinished) {
+            if (isRecovered) {
+                StudioSessionStore::instance().clearActiveRecovery();
+            } else if (onFinished) {
                 onFinished(rawVideoPathUtf8, timeline.durationMs / 1000.0, false);
             }
             return false;
@@ -1046,7 +1079,7 @@ bool StudioPreviewWindow::showSession(
 
     if (!ensureWindowCreated()) {
         m_preparingSession = false;
-        if (onFinished) {
+        if (!isRecovered && onFinished) {
             onFinished(rawVideoPathUtf8, durSec, false);
         }
         return false;
@@ -1110,12 +1143,14 @@ bool StudioPreviewWindow::showSession(
     m_origWidth = origW;
     m_origHeight = origH;
 
-    if (m_timeline.zoomSegments.empty()) {
-        m_timeline.zoomSegments = StudioTimelineAnalyzer::buildAutoZoomSegments(
-            m_timeline, m_config.defaultZoomFactor, m_config.typingAutoZoom, m_config.autoZoomSensitivity);
+    if (!isRecovered) {
+        if (m_timeline.zoomSegments.empty()) {
+            m_timeline.zoomSegments = StudioTimelineAnalyzer::buildAutoZoomSegments(
+                m_timeline, m_config.defaultZoomFactor, m_config.typingAutoZoom, m_config.autoZoomSensitivity);
+        }
+        StudioTimelineAnalyzer::refineZoomSegmentsWithVisualDiff(
+            m_timeline, m_visualDiffDeckGray, m_durationSec, m_config.autoZoomSensitivity);
     }
-    StudioTimelineAnalyzer::refineZoomSegmentsWithVisualDiff(
-        m_timeline, m_visualDiffDeckGray, m_durationSec, m_config.autoZoomSensitivity);
 
     const int64_t rawTotalMs = (std::max<int64_t>)(100, static_cast<int64_t>(std::llround(m_durationSec * 1000.0)));
     if (m_timeline.audioWaveformPeaks.empty()) {
@@ -1126,7 +1161,24 @@ bool StudioPreviewWindow::showSession(
     m_waveformReferencePeak = m_waveformProfile.referencePeak;
     m_waveformNoiseFloor = m_waveformProfile.noiseFloor;
 
-    m_videoClips = StudioTimelineAnalyzer::buildClipsFromCutSegments(rawTotalMs, m_timeline.cutSegments);
+    if (isRecovered && !restored->videoClips.empty()) {
+        m_videoClips.clear();
+        m_videoClips.reserve(restored->videoClips.size());
+        for (const auto& c : restored->videoClips) {
+            const int64_t clampedStart = std::clamp<int64_t>(c.srcStartMs, 0, rawTotalMs);
+            const int64_t clampedEnd = std::clamp<int64_t>(c.srcEndMs, 0, rawTotalMs);
+            if (clampedEnd > clampedStart) {
+                m_videoClips.push_back({clampedStart, clampedEnd, std::clamp(c.speed, 0.25f, 4.0f)});
+            }
+        }
+        if (m_videoClips.empty()) {
+            m_videoClips = StudioTimelineAnalyzer::buildClipsFromCutSegments(rawTotalMs, m_timeline.cutSegments);
+        } else {
+            m_timeline.cutSegments = StudioTimelineAnalyzer::buildCutSegmentsFromClips(m_videoClips, rawTotalMs);
+        }
+    } else {
+        m_videoClips = StudioTimelineAnalyzer::buildClipsFromCutSegments(rawTotalMs, m_timeline.cutSegments);
+    }
     m_undoStack.clear();
     m_redoStack.clear();
 
@@ -1138,7 +1190,9 @@ bool StudioPreviewWindow::showSession(
     m_hoveredWatermarkOnStage = false;
     m_hoveredWatermarkCorner = false;
     m_lastWatermarkStageRect = {};
-    m_config.watermark = WatermarkRenderer::loadStudioWatermarkConfig();
+    if (!isRecovered) {
+        m_config.watermark = WatermarkRenderer::loadStudioWatermarkConfig();
+    }
     m_recentLogoPaths = WatermarkRenderer::loadStudioRecentLogoPaths();
     m_recentLogoThumbsDirty = true;
     m_stageAnnDrag = StageAnnDragKind::None;
@@ -1164,6 +1218,12 @@ bool StudioPreviewWindow::showSession(
 
     discoverLocalWallpapers();
     initExportModalDefaults();
+    if (isRecovered) {
+        m_exportOpts = restored->exportOpts;
+        m_exportOpts.fps = std::clamp(m_exportOpts.fps, 10, 60);
+        m_exportOpts.baseBitrateMbps = std::clamp(
+            m_exportOpts.baseBitrateMbps > 0 ? m_exportOpts.baseBitrateMbps : m_bitrateMbps, 2, 80);
+    }
 
     m_exporting.store(false, std::memory_order_release);
     m_closeConfirmModalOpen = false;
@@ -1172,7 +1232,9 @@ bool StudioPreviewWindow::showSession(
     m_cancelExport.store(false, std::memory_order_release);
     m_exportProgress.store(0.0, std::memory_order_release);
 
-    m_playheadSec = 0.0;
+    m_playheadSec = isRecovered
+        ? std::clamp(restored->playheadKeptSec, 0.0, computeEffectiveDurationSec())
+        : 0.0;
     m_timelineZoom = 1.0f;
     m_timelineViewStartSec = 0.0;
     m_hoverSkimming = false;
@@ -1297,8 +1359,11 @@ bool StudioPreviewWindow::showSession(
     SetWindowTextW(m_hwnd, isZhReady ? L"Tools3000 录屏演播室" : L"Tools3000 Studio");
     RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
 
-    LOG_INFO("StudioPreviewWindow opened: raw={}, deckFrames={}, proxyJpegKB={}, zoomSegments={}, wallpapers={}",
-             m_rawVideoPath, m_previewDeckJpeg.size(), proxyJpegBytes / 1024,
+    m_suppressAutoSave = false;
+    flushRecoverySessionNow();
+
+    LOG_INFO("StudioPreviewWindow opened: raw={}, recovered={}, deckFrames={}, proxyJpegKB={}, zoomSegments={}, wallpapers={}",
+             m_rawVideoPath, isRecovered, m_previewDeckJpeg.size(), proxyJpegBytes / 1024,
              m_timeline.zoomSegments.size(), m_allWallpapers.size());
     return true;
 }
@@ -1315,6 +1380,9 @@ void StudioPreviewWindow::rebakeTimelinePreview() {
     m_evaluatedFrames = StudioTimelineAnalyzer::bakeEvaluatedFrames(
         m_timeline, m_config, m_previewEvalFps, totalEvalFrames);
     m_composedDirty = true;
+    if (!m_suppressAutoSave) {
+        scheduleAutoSaveRecovery();
+    }
 }
 
 const cv::Mat& StudioPreviewWindow::decodeProxyFrameAt(size_t index) {
@@ -1925,7 +1993,11 @@ void StudioPreviewWindow::handleRenderTargetUnavailable(const char* stage, HRESU
         if (!m_sessionExportedPathsLower.empty()) {
             finishExportedSessionAndClose();
         } else {
-            keepOriginalAndClose();
+            const bool preserveForRecovery = !m_rawVideoPath.empty() && hasStudioEditsToRender();
+            if (preserveForRecovery) {
+                flushRecoverySessionNow();
+            }
+            keepOriginalAndClose(preserveForRecovery);
             notifyRawRecordingPreservedToast(preservedPath);
         }
     });
@@ -2217,6 +2289,10 @@ void StudioPreviewWindow::shutdown() {
     m_cancelExport.store(true, std::memory_order_release);
     joinExportWorkerIfDone(true);
     joinFileDialogWorkerIfDone(true);
+    if (!m_rawVideoPath.empty() && !m_preparingSession && m_sessionExportedPathsLower.empty()) {
+        flushRecoverySessionNow();
+    }
+    StudioSessionStore::instance().shutdown();
     closeSessionAndCleanup();
     if (m_hwnd && IsWindow(m_hwnd)) {
         DestroyWindow(m_hwnd);

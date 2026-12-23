@@ -85,7 +85,7 @@ struct WorkflowDefinition {
     std::string luaScript;
     /// 外部解释器脚本规范（当 steps 包含 "external_script" 时执行）
     ExternalScriptSpec externalScript;
-    /// 轻量透明直框鼠标拖拽触发器: "" | "alt+right" | "ctrl+right" | "shift+right" | "ctrl+alt+left" | "x1" | "x2"
+    /// 轻量透明直框鼠标拖拽触发器: "" 或正交组合 "[ctrl+][alt+][shift+]<left|right|middle|x1|x2>"（left/right 必须至少带 1 个修饰键）
     std::string mouseDragTrigger;
     /// 正则匹配模式（供 regex_replace 步骤使用）
     std::string stepPattern;

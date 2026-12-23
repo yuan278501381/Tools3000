@@ -120,6 +120,7 @@
 #include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/remote/RemoteMasterEngine.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/ActiveFolderDetector.h"
 
 // ── 常量 ─────────────────────────────────────────────────────────────────────
@@ -938,14 +939,13 @@ MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
 // ─────────────────────────────────────────────────────────────────────────────
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                     LPWSTR /*lpCmdLine*/, int /*nCmdShow*/) {
-    // 独立短命重型任务 Worker 子进程模式 (--worker=file-dialog|ocr|studio-export|record-encode|media-probe)
+    // 独立短命重型任务 Worker 子进程模式 (--worker=file-dialog|shell-action|shell-menu|preview-host|ocr|studio-export|record-encode|media-probe)
     // 跳过单实例互斥锁、全局钩子、托盘与主日志锁，由 OS 在退场后 100% 物理+虚拟双归零。
     if (const auto workerMode = commandLineStringValue(L"--worker="); workerMode.has_value() && !workerMode->empty()) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         if (GetPriorityClass(GetCurrentProcess()) == HIGH_PRIORITY_CLASS) {
             SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
         }
-
         if (*workerMode == L"file-dialog") {
             // 系统 IFileOpenDialog / IFileSaveDialog 与第三方外壳扩展必须在 STA 套间执行
             const HRESULT staHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -958,7 +958,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             }
             return dlgExitCode;
         }
-
         if (*workerMode == L"multi-image-dialog") {
             // 反馈多图文件多选短命隔离 STA 子进程，退出即 100% 清理 Shell 外壳扩展与 CLR
             const HRESULT staHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -971,7 +970,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             }
             return dlgExitCode;
         }
-
         if (*workerMode == L"preview-host") {
             // 独立隔离 STA 子进程托管 Windows Shell IPreviewHandler (Office / WPS)，
             // 彻底防 COM 崩溃连坐主进程，进程退场由 OS 100% 回收内存与句柄。
@@ -984,6 +982,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                 OleUninitialize();
             }
             return previewExitCode;
+        }
+        if (*workerMode == L"shell-action" || *workerMode == L"shell-menu") {
+            const auto jobPath = commandLinePathValue(L"--job=");
+            return !jobPath ? 1 : (*workerMode == L"shell-action"
+                ? tools3000::core::OutOfProcessShellWorker::runShellActionWorkerFromJobFile(*jobPath)
+                : tools3000::core::OutOfProcessShellWorker::runShellMenuWorkerFromJobFile(*jobPath));
         }
 
         const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1157,6 +1161,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         tools3000::core::WinUtils::getLogDirectory() / L"tools3000.log",
         GetCurrentProcessId(),
         tools3000::version::string());
+    tools3000::core::WinUtils::setPreviousSessionEndedUncleanly(sessionStartupReport.detectedUncleanShutdown);
 
     // ── 4b. 日志系统初始化 ──────────────────────────────────────────────
     tools3000::core::LoggerConfig logConfig;

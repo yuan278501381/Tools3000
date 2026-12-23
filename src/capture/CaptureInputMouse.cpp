@@ -281,9 +281,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 const std::string safeUrl = extractSafeHttpUrl(row.text);
                                 if (!safeUrl.empty()) {
                                     const std::wstring wUrl = tools3000::core::WinUtils::utf8ToWstring(safeUrl);
-                                    HINSTANCE execRes = ShellExecuteW(
-                                        nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                                    if (reinterpret_cast<INT_PTR>(execRes) > 32) {
+                                    if (tools3000::core::WinUtils::openUrl(wUrl)) {
                                         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                                             tools3000::core::trWCstr(L"已打开二维码链接", L"Opened QR link")});
                                     } else {
@@ -802,8 +800,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             const std::string safeUrl = extractSafeHttpUrl(m_state->detectedQrText);
                             if (!safeUrl.empty()) {
                                 const std::wstring wUrl = tools3000::core::WinUtils::utf8ToWstring(safeUrl);
-                                HINSTANCE execRes = ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                                if (reinterpret_cast<INT_PTR>(execRes) > 32) {
+                                if (tools3000::core::WinUtils::openUrl(wUrl)) {
                                     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                                         tools3000::core::trWCstr(L"已打开二维码链接", L"Opened QR link")});
                                 } else {

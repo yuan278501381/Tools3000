@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "Mengenali {0} karakter, tetapi gagal menyalin ke papan klip",
   "Gesture Drawn Region": "Area Gambar Gestur",
   "Draw-to-Select Screenshot": "Tangkapan Layar Sesuai Bingkai Gestur",
-  "Draw-to-OCR Silent Copy": "OCR Senyap & Salin Sesuai Bingkai Gestur"
+  "Draw-to-OCR Silent Copy": "OCR Senyap & Salin Sesuai Bingkai Gestur",
+  "Recovered {0} pin(s) from unexpected shutdown": "Memulihkan {0} pin setelah penutupan tak terduga",
+  "Restored unfinished Recording Studio session": "Sesi Studio Rekaman yang belum selesai telah dipulihkan"
 }

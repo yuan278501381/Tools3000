@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "تم التعرف على {0} حرفًا، لكن فشل النسخ إلى الحافظة",
   "Gesture Drawn Region": "المنطقة المرسومة بالإيماءة",
   "Draw-to-Select Screenshot": "لقطة شاشة وفق إطار الإيماءة",
-  "Draw-to-OCR Silent Copy": "تعرف ضوئي صامت ونسخ وفق الإيماءة"
+  "Draw-to-OCR Silent Copy": "تعرف ضوئي صامت ونسخ وفق الإيماءة",
+  "Recovered {0} pin(s) from unexpected shutdown": "تمت استعادة {0} ملصق(ات) بعد إغلاق غير متوقع",
+  "Restored unfinished Recording Studio session": "تمت استعادة جلسة استوديو التسجيل غير المكتملة تلقائياً"
 }

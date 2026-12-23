@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-23] v1.7.18 外部短命 Shell/COM 隔离、贴图与演播室崩溃自动恢复、专项框选直达 SSOT 与卡片级 Alt+左键拖框录制 (`feat/shell-worker-and-crash-recovery`)
+- **1. 外部短命高危 Shell/COM Worker (`--worker=shell-action` & `--worker=shell-menu`) 与 `[Rule-R7-NoRawShellExecute]` (`OutOfProcessShellWorker.{h,cpp}`, `WinUtilsShell.cpp`, `ShellContextMenuService.{h,cpp}`, `DesignAndCadPreview.cpp`, `main.cpp`, `scripts/gates/check-resilience.mjs`)**:
+  - 将系统右键菜单（`IContextMenu`/`TrackPopupMenuEx`）、文件属性页、Shell 兜底执行与缩略图提取（`IShellItemImageFactory` 配 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 沙箱）移出主进程至按需短命 Medium-IL STA 子进程（闲置 `0 MB`，退场即 100% 卸载三方外壳扩展 DLL）；全面收敛全仓业务模块裸 `ShellExecute*`/`SHOpenFolderAndSelectItems` 并在 `check-resilience.mjs` 固化 `[Rule-R7-NoRawShellExecute]` 单向棘轮（`27/27`）。
+- **2. 桌面贴图与录屏演播室崩溃热检查点自动恢复 (`PinSessionStore.{h,cpp}`, `PinWindow*.{h,cpp}`, `StudioSessionStore.{h,cpp}`, `StudioExportWorker.{h,cpp}`, `StudioPreviewWindow*.{h,cpp}`, `WinUtils.{h,cpp}`, `PluginEntry.cpp`)**:
+  - **跨 DLL 共享状态暗坑**：`CrashSessionTracker` 为 Header-Only，严禁在头文件以 `static inline` 缓存 `detectedUncleanShutdown`（否则 `Tools3000.exe` 与 `Plugin_Capture.dll` 各持独立副本导致插件侧恒为 `false`），统一通过 `Tools3000Core.dll` 导出的 `WinUtils::setPreviousSessionEndedUncleanly` / `previousSessionEndedUncleanly` 单一事实源透传。
+  - `PinSessionStore` 防抖收紧至 `600ms`，关闭开机恢复时仍维护 `pins/crash_recovery/` 热检查点（优雅退出自动清空，异常退出重启自动恢复并补齐 `PinWindowInput`/`PinWindowOcr`/`PinWindowTextReplace` 遗漏保存点）；`StudioSessionStore` 复用 `StudioExportWorker` JSON SSOT 编解码器，`500ms` 防抖落盘轻量工程描述（0 重复视频拷贝），意外崩溃重启自动恢复未完成剪辑，主动导出/保留原片/丢弃退出自动清空。
+- **3. 单意图专项框选松手即交付 SSOT (`RegionWorkflowBridge.h`, `PluginEntry.cpp`, `CaptureInteractionPolicy.h`)**:
+  - 根因：预设 `preset.capture_ocr_copy` 与独立 OCR/截图翻译走 `PluginEntry.cpp` 的 `triggerOcrCapture`/`triggerTranslateCapture`，遗漏 `autoConfirmOnRelease=true` 且 `configuredCaptureOptions()` 默认 `afterSelectionAction="toolbar"` 导致仍停工具栏；统一收口至 `applyDirectRegionActionCaptureDefaults(opts)`（`afterSelectionAction="copy"` + `autoConfirmOnRelease=true` + `suppressFirstRunGuide=true` + 0 原图剪贴板/历史污染，松手按 `Alt` 仍停工具栏微调）。
+- **4. 正交「修饰键 + 鼠标键」透明直框与卡片级交互录制器 + `windowkit.altDrag` 冲突仲裁 (`ActionPipelineEngine.{h,cpp}`, `QuickRegionMarqueeOverlay.h`, `views/settings_system/workflows_drag.rs`, `workflows.rs`, `workflows_picker.rs`)**:
+  - 放开完整正交规范 `[ctrl+][alt+][shift+]<left|right|middle|x1|x2>`（`left`/`right` 硬性要求至少 1 修饰键，`middle`/`x1`/`x2` 支持 0+ 修饰键），新增 `MouseDragButton::Middle`、12 DIP 轻点透传、`Alt` 菜单栏抑制、跨动作流独占去重、预设 `appBlacklist` 持久化，并修复 GDI `BitBlt` 32-bit `BI_RGB` 抓图 Alpha 字节置 `0xFF`；
+  - 抽离独立模块 `workflows_drag.rs`（严格守住单文件 `<= 2500` 行棘轮），为所有 `region_capture` 卡片（含内置预设）提供同风格「设拖框」5 键实时录制槽、快捷组合、排除应用进程名单，以及针对 `windowkit.altDrag`（兼容 `alt`/`ctrl_alt` 与 `enableMove`/`enableResize`）的实时冲突检测与一键化解；同步 16 语种 GPUI 词典与 14 套原生词典。
+
 ### [2026-12-23] v1.7.17 十五项领域级功能、稳定性与 UI 精修 (`feat/v1.7.17-domain-fixes`)
 - **1. 最小权限 Medium-IL 纯原生 GPUI 宿主拆分与全局原生拖拽恢复 (`WinUtilsShellWorkers.h`, `NativeUiHostClient.{h,cpp}`, `window_shell.rs`, `views/search/pinned_categories.rs`)**:
   - 根因：`Tools3000.exe` 提权至 High IL 后，继承 High IL 启动的 `Tools3000_GpuiHost.exe` 遭 Windows UIPI 拦截来自 Medium-IL Explorer 的 `WM_DROPFILES` / OLE `IDropTarget` 拖放。

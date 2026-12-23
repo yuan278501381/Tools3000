@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "Đã nhận dạng {0} ký tự nhưng sao chép vào bảng nhớ tạm thất bại",
   "Gesture Drawn Region": "Vùng vẽ bằng cử chỉ",
   "Draw-to-Select Screenshot": "Chụp ảnh màn hình theo khung cử chỉ",
-  "Draw-to-OCR Silent Copy": "OCR im lặng và sao chép theo khung cử chỉ"
+  "Draw-to-OCR Silent Copy": "OCR im lặng và sao chép theo khung cử chỉ",
+  "Recovered {0} pin(s) from unexpected shutdown": "Đã khôi phục {0} ghim sau khi thoát bất thường",
+  "Restored unfinished Recording Studio session": "Đã khôi phục phiên phòng thu ghi hình chưa hoàn tất"
 }

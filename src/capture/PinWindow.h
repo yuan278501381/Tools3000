@@ -592,7 +592,9 @@ public:
 
     /// ── 跨重启贴图会话持久化与启动无感恢复（模板化按需实例化，零外部符号泄漏至纯单测 TU） ──
     template <typename StoreT = PinSessionStore>
-    static void initializeSessionPersistence();
+    static void initializeSessionPersistence(
+        bool previousSessionUnclean = false,
+        std::function<void(size_t recoveredCount, bool fromCrashRecovery)> onRestoreCompleted = {});
 
     template <typename StoreT = PinSessionStore>
     static void shutdownSessionPersistence();
@@ -1251,14 +1253,17 @@ inline size_t PinWindow::applyRestoredSessionFromStore(StoreT& store, PinSession
 }
 
 template <typename StoreT>
-inline void PinWindow::initializeSessionPersistence() {
+inline void PinWindow::initializeSessionPersistence(
+    bool previousSessionUnclean,
+    std::function<void(size_t recoveredCount, bool fromCrashRecovery)> onRestoreCompleted) {
     auto& store = StoreT::instance();
     PinSessionHooks hooks{};
     hooks.captureSnapshot = [&store]() -> PinSessionSnapshot {
         return PinWindow::captureSessionSnapshotForStore(store);
     };
     hooks.applyRestoredSession = [&store](PinSessionSnapshot&& session) {
-        (void)PinWindow::applyRestoredSessionFromStore(store, std::move(session));
+        const size_t applied = PinWindow::applyRestoredSessionFromStore(store, std::move(session));
+        store.noteAppliedRestoreCount(applied);
     };
     hooks.postToUiThread = [](std::function<void()> task) {
         auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
@@ -1268,8 +1273,9 @@ inline void PinWindow::initializeSessionPersistence() {
             task();
         }
     };
+    hooks.onRestoreCompleted = std::move(onRestoreCompleted);
     store.initialize(std::move(hooks));
-    (void)store.startAsyncRestoreIfEnabled();
+    (void)store.startAsyncRestoreIfEnabled(previousSessionUnclean);
 }
 
 template <typename StoreT>

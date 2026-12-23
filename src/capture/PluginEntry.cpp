@@ -394,6 +394,21 @@ void configureRecorderStateCallback() {
     });
 }
 
+static void handleStudioPreviewCompleted(const std::string& savedPath, double savedDur, bool studioExported) {
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    if (savedPath.empty()) {
+        RecordingIndicator::instance().hide();
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(zh, L"已不保存退出，未保留本次录屏", L"Closed without saving recording")});
+        return;
+    }
+    RecordingIndicator::instance().showCompleted(savedPath, savedDur);
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+        studioExported
+            ? (tools3000::core::trWCstrFor(zh, L"演播室成片已导出并保存", L"Studio export completed and saved"))
+            : (tools3000::core::trWCstrFor(zh, L"录屏已保存", L"Recording saved"))});
+}
+
 void stopRecordingWithFeedback() {
     auto& recorder = ScreenRecorder::instance();
     if (recorder.isStopping()) {
@@ -472,20 +487,7 @@ void stopRecordingWithFeedback() {
                             std::move(timeline),
                             preparedCfg,
                             preparedBitrate,
-                            [](const std::string& savedPath, double savedDur, bool studioExported) {
-                                const bool zh = tools3000::core::isUiLanguageChinese();
-                                if (savedPath.empty()) {
-                                    RecordingIndicator::instance().hide();
-                                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                                        tools3000::core::trWCstrFor(zh, L"已不保存退出，未保留本次录屏", L"Closed without saving recording")});
-                                    return;
-                                }
-                                RecordingIndicator::instance().showCompleted(savedPath, savedDur);
-                                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                                    studioExported
-                                        ? (tools3000::core::trWCstrFor(zh, L"演播室成片已导出并保存", L"Studio export completed and saved"))
-                                        : (tools3000::core::trWCstrFor(zh, L"录屏已保存", L"Recording saved"))});
-                            },
+                            handleStudioPreviewCompleted,
                             std::move(deck));
                         return;
                     }
@@ -1296,11 +1298,8 @@ static void triggerOcrCapture(std::optional<OcrCapturePresentation> presentation
     LOG_INFO("OCR Capture Triggered");
     // 用户显式呼出 OCR 框选：趁拖框的 500~1500ms 异步预热独立 OCR Worker 管道握手（纯截图零触发）
     tools3000::ocr::OcrWorkerClient::instance().prewarmAsync();
-    // 纯内存直达识别：零截图剪贴板污染、零临时文件落盘、零幽灵历史记录
-    opts.copyToClipboard = false;
-    opts.saveToFile = false;
-    opts.savePath.clear();
-    opts.recordHistory = false;
+    // 专项直达框选 SSOT：松手即识别交付（按住 Alt 停工具栏微调），零剪贴板/文件/历史污染
+    applyDirectRegionActionCaptureDefaults(opts);
     opts.onImageCaptured = [presentationOverride](const cv::Mat& image, const CaptureRegion& reg) {
         startMemoryOcrTask(image, &reg, presentationOverride);
     };
@@ -1326,10 +1325,7 @@ static void triggerTranslateCapture() {
     LOG_INFO("Capture Translate Triggered");
     // 用户显式呼出截图翻译框选：趁拖框异步预热独立 OCR Worker 管道握手（纯截图零触发）
     tools3000::ocr::OcrWorkerClient::instance().prewarmAsync();
-    opts.copyToClipboard = false;
-    opts.saveToFile = false;
-    opts.savePath.clear();
-    opts.recordHistory = false;
+    applyDirectRegionActionCaptureDefaults(opts);
     opts.onImageCaptured = [](const cv::Mat& image, const CaptureRegion& reg) {
         if (image.empty()) return;
         tools3000::core::StatsManager::instance().recordFeatureUsage("use_tr");
@@ -2284,7 +2280,7 @@ public:
                     CaptureHistory::instance().setPersistEnabled(normalizedParams.at("persistHistory").get<bool>());
                     CaptureHistory::instance().loadFromDiskIfNeeded();
                 }
-                if (normalizedParams.value("restorePinsOnStartup", false)) PinSessionStore::instance().scheduleSave();
+                if (normalizedParams.contains("restorePinsOnStartup")) PinSessionStore::instance().onStartupRestoreSettingChanged(normalizedParams.at("restorePinsOnStartup").get<bool>());
                 if (normalizedParams.contains("autoBypassFullscreen")) {
                     runOnUiThread([]() {
                         syncCaptureFullscreenHotkeysExempt();
@@ -4727,7 +4723,14 @@ public:
             mb.markMethodAsync(asyncMethod);
         }
 
-        PinWindow::initializeSessionPersistence();
+        PinWindow::initializeSessionPersistence(
+            tools3000::core::WinUtils::previousSessionEndedUncleanly(),
+            [](size_t count, bool fromCrash) {
+                if (!fromCrash || count == 0) return;
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::trFmtW(L"已从上次异常退出中自动恢复 {0} 张贴图", L"Recovered {0} pin(s) from unexpected shutdown", {std::to_wstring(count)})});
+            });
+        StudioPreviewWindow::instance().tryRecoverPendingSessionOnStartup(handleStudioPreviewCompleted);
         return true;
     }
 

@@ -1404,6 +1404,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                                      rc.left + decision.nudgeDx,
                                      rc.top + decision.nudgeDy,
                                      0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        PinSessionStore::instance().scheduleSave();
                     }
                     return 0;
                 }

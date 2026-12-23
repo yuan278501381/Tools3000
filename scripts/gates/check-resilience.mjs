@@ -1,13 +1,14 @@
 /**
  * check-resilience.mjs — Tools3000 防连坐（Blast-Radius Isolation）与防阻塞（Anti-Blocking）静态门禁
  *
- * 强制守护 6 重稳定性与抗阻塞底线（零外部 npm 依赖，纯 ASCII 状态输出，0 Emoji）：
+ * 强制守护 7 重稳定性与抗阻塞底线（零外部 npm 依赖，纯 ASCII 状态输出，0 Emoji）：
  *   1. [Rule-R1] 底层键鼠钩子热路径零阻塞红线：禁止 SendMessageW / INFINITE 等待 / Sleep / CreateProcess / COM 激活 / trimWorkingSet
  *   2. [Rule-R2] 全仓跨进程无超时 SendMessageW 与 WaitFor* INFINITE 单向棘轮（只降不升，新文件/未登记文件 0 容忍）
  *   3. [Rule-R3] Rust window_kit 浮点动态 .clamp() 防连坐崩溃红线（严禁未护栏动态界 .clamp，统一走 clamp_finite_f32/f64 或显式守卫）
  *   4. [Rule-R4] C++ 锁内外部回调/跨进程消息 ABBA 死锁扫描（std::lock_guard/unique_lock 同块直调 EventBus::publish / MessageBridge::invokeHandler / SendMessage）
  *   5. [Rule-R5] 翻译与 IPC UTF-8 防连坐契约守卫（守护 #425：error_handler_t::replace 与按码点安全脱敏绝不回退）
  *   6. [Rule-R6] 严禁在含 COM/Shell 语义的线程或函数块中调用 .detach()（0 容忍零豁免，根治游离 STA 线程引发 FAST_FAIL_SET_CONTEXT_DENIED 崩溃）
+ *   7. [Rule-R7] 严禁新增裸 ShellExecuteW / ShellExecuteExW / SHOpenFolderAndSelectItems 调用（仅允许隔离子进程 Worker 与既有受控适配层精确棘轮，只降不升）
  */
 
 import fs from 'node:fs';
@@ -68,6 +69,31 @@ const LEGACY_WAIT_INFINITE_CEILINGS = {
   'src/core/ipc/WindowKitController.cpp': 1,
   'src/service/main.cpp': 1,
   'src/ui/NativeUiHostClient.cpp': 1,
+};
+
+// ── Rule-R7: 禁止新增裸 ShellExecuteW / ShellExecuteExW / SHOpenFolderAndSelectItems 单向棘轮 ──
+// 所有新代码必须通过 WinUtils::openUrl/openFile/openProgram/openDirectory/revealItemInFolder/showFileProperties
+// 或 OutOfProcessShellWorker 隔离短命子进程通道执行；此处仅登记隔离 Worker 本体与既有受控适配层的精确上限（只降不升）。
+const RAW_SHELLEXECUTE_CALL_RE = /\b(?:ShellExecute(?:Ex)?[AW]|SHOpenFolderAndSelectItems)\s*\(/g;
+
+const LEGACY_RAW_SHELLEXECUTE_CEILINGS = {
+  // 隔离短命 Shell Worker 本体与核心受控兜底实现
+  'src/core/utils/OutOfProcessShellWorker.cpp': 3,
+  'src/core/utils/WinUtilsShell.cpp': 2,
+  // 既有受控适配层与提权/脚本边界（只降不升）
+  'src/core/ipc/MessageBridgeBackupHandlers.cpp': 1,
+  'src/core/ipc/MessageBridgeConfigHandlers.cpp': 1,
+  'src/core/ipc/MessageBridgeSystemHandlers.cpp': 4,
+  'src/core/lua/LuaEngine.cpp': 1,
+  'src/core/update/UpdateChecker.cpp': 2,
+  'src/core/utils/FileLocksmithEngine.cpp': 2,
+  'src/core/utils/FileManagerLauncher.cpp': 1,
+  'src/core/utils/WindowContextResolver.cpp': 2,
+  'src/keyboard_remapper/KeyboardRemapper.cpp': 1,
+  'src/search/SearchPlugin.cpp': 1,
+  'src/search/SystemCommandCatalog.cpp': 1,
+  'src/ui/QuickLookWindow.cpp': 1,
+  'src/main.cpp': 4,
 };
 
 // ── Rule-R6: 零容忍禁令 — COM / Shell 语义线程块严禁 .detach()（不允许任何棘轮豁免）──
@@ -260,12 +286,14 @@ function main() {
     }
   }
 
-  // ── 2. Rule-R2: C++ 外部风险 SendMessageW 与 WaitFor* INFINITE 单向棘轮 ─────
+  // ── 2. Rule-R2 / Rule-R6 / Rule-R7: C++ 阻塞调用、游离 COM 线程与裸 ShellExecute 单向棘轮 ──
   const cppFiles = walkFiles(SRC_ROOT, ['.cpp', '.h']);
   let scannedCpp = 0;
   let totalSendMsg = 0;
   let totalWaitInf = 0;
   let totalDetachedCom = 0;
+  let totalRawShellExec = 0;
+  const totalRawShellExecCeiling = Object.values(LEGACY_RAW_SHELLEXECUTE_CEILINGS).reduce((a, b) => a + b, 0);
 
   for (const abs of cppFiles) {
     scannedCpp++;
@@ -277,6 +305,19 @@ function main() {
 
     // ── 6. Rule-R6: 零容忍禁止含 COM/Shell 语义的线程/函数块调用 .detach() ──────
     totalDetachedCom += scanDetachedComThreads(rel, clean, violations);
+
+    // ── 7. Rule-R7: 严禁新增裸 ShellExecuteW/ShellExecuteExW/SHOpenFolderAndSelectItems ──
+    if (!rel.startsWith('src/viewer/')) {
+      const rawShellMatches = clean.match(RAW_SHELLEXECUTE_CALL_RE);
+      const rawShellCount = rawShellMatches ? rawShellMatches.length : 0;
+      totalRawShellExec += rawShellCount;
+      const rawShellCeil = LEGACY_RAW_SHELLEXECUTE_CEILINGS[rel] ?? 0;
+      if (rawShellCount > rawShellCeil) {
+        violations.push(
+          `[Rule-R7-NoRawShellExecute] ${rel} 检测到 ${rawShellCount} 处裸 ShellExecuteW/ShellExecuteExW/SHOpenFolderAndSelectItems（棘轮上限 ${rawShellCeil}），请改用 WinUtils::openUrl/openFile/openProgram/openDirectory/revealItemInFolder/showFileProperties 或 OutOfProcessShellWorker 隔离通道`,
+        );
+      }
+    }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -417,7 +458,7 @@ function main() {
   }
 
   console.log(
-    `[OK] 防连坐与防阻塞静态门禁通过 (${elapsed}ms): hooks=${HOOK_HOT_PATH_FILES.length}文件(0阻塞), cpp=${scannedCpp}文件(SendMessage棘轮=${totalSendMsg}/3, WaitInf棘轮=${totalWaitInf}/8, 0锁内回调, detachedCom=${totalDetachedCom}/0), window_kit=${wkRustFiles.length}文件(0不安全动态clamp), utf8_isolation=OK`,
+    `[OK] 防连坐与防阻塞静态门禁通过 (${elapsed}ms): hooks=${HOOK_HOT_PATH_FILES.length}文件(0阻塞), cpp=${scannedCpp}文件(SendMessage棘轮=${totalSendMsg}/3, WaitInf棘轮=${totalWaitInf}/8, 0锁内回调, detachedCom=${totalDetachedCom}/0, rawShellExec棘轮=${totalRawShellExec}/${totalRawShellExecCeiling}), window_kit=${wkRustFiles.length}文件(0不安全动态clamp), utf8_isolation=OK`,
   );
 }
 

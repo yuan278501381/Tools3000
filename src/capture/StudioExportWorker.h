@@ -16,10 +16,13 @@
 #include "capture/StudioTimeline.h"
 #include "capture/StudioVideoCompositor.h"
 
+#include <nlohmann/json.hpp>
+
 #include <atomic>
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace tools3000::capture {
 
@@ -37,6 +40,19 @@ struct StudioExportWorkerOutcome {
     bool succeeded = false;
     std::string errorDetail;          // 失败时由子进程透传的诊断原因（供宿主日志与用户提示）
 };
+
+/// 演播室核心结构 SSOT JSON 编解码器（供 StudioExportWorker 与 StudioSessionStore 共享唯一 Schema，零重复维护）
+nlohmann::json studioRenderConfigToJson(const StudioRenderConfig& config);
+void studioRenderConfigFromJson(const nlohmann::json& j, StudioRenderConfig& outConfig);
+
+nlohmann::json studioTimelineToJson(const StudioTimelineData& timeline);
+void studioTimelineFromJson(const nlohmann::json& j, StudioTimelineData& outTimeline);
+
+nlohmann::json studioClipsToJson(const std::vector<StudioVideoClip>& clips);
+void studioClipsFromJson(const nlohmann::json& j, std::vector<StudioVideoClip>& outClips);
+
+nlohmann::json studioExportOptionsToJson(const StudioExportOptions& opts);
+void studioExportOptionsFromJson(const nlohmann::json& j, StudioExportOptions& outOpts);
 
 /// 完整无损序列化 / 反序列化演播室导出作业（供进程隔离传输与单元测试往返校验）
 std::string serializeStudioExportJobJson(const StudioExportJobPayload& job);

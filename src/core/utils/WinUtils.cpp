@@ -20,6 +20,7 @@
 #include <wrl/client.h>
 #include <UIAutomation.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cwctype>
 #include <chrono>
@@ -1732,6 +1733,18 @@ bool WinUtils::typeUnicodeText(std::string_view utf8Text, bool shiftEnterForNewl
         }
     }
     return allSent;
+}
+
+namespace {
+std::atomic<bool> g_previousSessionEndedUncleanly{false};
+}  // namespace
+
+void WinUtils::setPreviousSessionEndedUncleanly(bool unclean) noexcept {
+    g_previousSessionEndedUncleanly.store(unclean, std::memory_order_release);
+}
+
+bool WinUtils::previousSessionEndedUncleanly() noexcept {
+    return g_previousSessionEndedUncleanly.load(std::memory_order_acquire);
 }
 
 }  // namespace tools3000::core

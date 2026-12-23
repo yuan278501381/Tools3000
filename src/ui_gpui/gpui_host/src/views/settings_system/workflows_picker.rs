@@ -218,15 +218,6 @@ pub(super) struct WorkflowTemplate {
     pub mouse_drag_trigger: &'static str,
 }
 
-/// 修饰键 + 鼠标透明直框触发器配置项（领域九·第二步）
-#[derive(Clone, Copy, Debug)]
-pub(super) struct MouseDragTriggerOption {
-    pub id: &'static str,
-    pub title: BiText,
-    pub badge: BiText,
-    pub recommended: bool,
-}
-
 use StepCategory as SC;
 use WorkflowDataType as DT;
 
@@ -511,52 +502,6 @@ pub(super) const WORKFLOW_TEMPLATES: &[WorkflowTemplate] = &[
     },
 ];
 
-/// 修饰键 + 鼠标透明直框触发选项（领域九·第二步，对应 C++ `mouseDragTrigger`）
-pub(super) const MOUSE_DRAG_TRIGGER_OPTIONS: &[MouseDragTriggerOption] = &[
-    MouseDragTriggerOption {
-        id: "",
-        title: BiText::new("workflows.drag_opt_none", "未启用", "Disabled"),
-        badge: BiText::new("workflows.drag_opt_none", "未启用", "Disabled"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "alt+right",
-        title: BiText::new("workflows.drag_opt_alt_right", "Alt + 右键拖拽（推荐）", "Alt + Right Drag (Recommended)"),
-        badge: BiText::new("workflows.drag_badge_alt_right", "Alt + 右键拖拽", "Alt + Right Drag"),
-        recommended: true,
-    },
-    MouseDragTriggerOption {
-        id: "ctrl+right",
-        title: BiText::new("workflows.drag_opt_ctrl_right", "Ctrl + 右键拖拽", "Ctrl + Right Drag"),
-        badge: BiText::new("workflows.drag_opt_ctrl_right", "Ctrl + 右键拖拽", "Ctrl + Right Drag"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "shift+right",
-        title: BiText::new("workflows.drag_opt_shift_right", "Shift + 右键拖拽", "Shift + Right Drag"),
-        badge: BiText::new("workflows.drag_opt_shift_right", "Shift + 右键拖拽", "Shift + Right Drag"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "ctrl+alt+left",
-        title: BiText::new("workflows.drag_opt_ctrl_alt_left", "Ctrl + Alt + 左键拖拽", "Ctrl + Alt + Left Drag"),
-        badge: BiText::new("workflows.drag_opt_ctrl_alt_left", "Ctrl + Alt + 左键拖拽", "Ctrl + Alt + Left Drag"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "x1",
-        title: BiText::new("workflows.drag_opt_x1", "侧键 X1 拖拽", "Side Button X1 Drag"),
-        badge: BiText::new("workflows.drag_opt_x1", "侧键 X1 拖拽", "Side Button X1 Drag"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "x2",
-        title: BiText::new("workflows.drag_opt_x2", "侧键 X2 拖拽", "Side Button X2 Drag"),
-        badge: BiText::new("workflows.drag_opt_x2", "侧键 X2 拖拽", "Side Button X2 Drag"),
-        recommended: false,
-    },
-];
-
 // ═════════════════════════════════════════════════════════════════════════════
 // 纯函数强类型推导、兼容性校验、推荐排序与搜索匹配引擎
 // ═════════════════════════════════════════════════════════════════════════════
@@ -580,13 +525,6 @@ pub(super) fn find_step_meta(step_id: &str) -> Option<&'static StepCatalogItem> 
 pub(super) fn find_output_meta(output_id: &str) -> Option<&'static OutputCatalogItem> {
     let key = output_id.trim();
     OUTPUT_CATALOG.iter().find(|it| it.id == key)
-}
-
-pub(super) fn find_mouse_drag_option(trigger_id: &str) -> Option<&'static MouseDragTriggerOption> {
-    let key = trigger_id.trim().to_ascii_lowercase();
-    MOUSE_DRAG_TRIGGER_OPTIONS
-        .iter()
-        .find(|opt| !opt.id.is_empty() && opt.id == key)
 }
 
 pub(super) fn input_source_output_type(input_source: &str) -> WorkflowDataType {
@@ -1027,12 +965,6 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let drag_trigger = wf
-            .and_then(|v| v.get("mouseDragTrigger"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
         let pattern = wf.and_then(|v| v.get("stepPattern")).and_then(Value::as_str).unwrap_or("").to_string();
         let replacement = wf.and_then(|v| v.get("stepReplacement")).and_then(Value::as_str).unwrap_or("").to_string();
         let icon = wf
@@ -1042,7 +974,6 @@ impl SettingsAppView {
             .unwrap_or("zap")
             .to_string();
 
-        self.ui_strings.insert("wf_draft_mouse_drag".into(), drag_trigger);
         self.ui_strings.insert("wf_draft_icon".into(), icon);
         self.ui_strings.insert("wf_picker_mode".into(), String::new());
         self.ui_strings.insert("wf_picker_cat".into(), StepCategory::Recommended.id().to_string());
@@ -1066,6 +997,7 @@ impl SettingsAppView {
             cx,
         );
         rep_inp.update(cx, |s, cx| s.set_value(replacement, window, cx));
+        self.load_workflow_drag_draft(wf, window, cx);
     }
 
     pub(super) fn collect_workflow_extended_payload(
@@ -1073,11 +1005,7 @@ impl SettingsAppView {
         input_source: &str,
         cx: &Context<Self>,
     ) -> (String, String, String, String) {
-        let drag_trigger = if input_source.trim() == "region_capture" {
-            self.ui_strings.get("wf_draft_mouse_drag").cloned().unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let drag_trigger = self.collect_workflow_drag_trigger(input_source);
         let step_pattern = self
             .text_inputs
             .get("wf-step-pattern")
@@ -1118,7 +1046,7 @@ impl SettingsAppView {
         self.ui_strings.insert("wf_picker_query".into(), String::new());
         self.ui_flags.insert("wf_picker_show_all".into(), false);
 
-        for key in ["wf-picker-search", "wf-step-pattern", "wf-step-replacement"] {
+        for key in ["wf-picker-search", "wf-step-pattern", "wf-step-replacement", "wf-drag-blacklist"] {
             if let Some(inp) = self.text_inputs.get(key).cloned() {
                 inp.update(cx, |s, cx| s.set_value("", window, cx));
             }
@@ -1580,87 +1508,6 @@ impl SettingsAppView {
         )
     }
 
-    fn render_wf_drag_trigger_box(
-        &self,
-        draft_mouse_drag: &str,
-        pal: GpuiPalette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let heading = i18n::t_or(
-            "workflows.drag_trigger_heading",
-            "4. 修饰键 + 鼠标透明直框触发（无暗罩闪动）",
-            "4. Modifier + Transparent Mouse Drag Trigger (No Dim Overlay)",
-        );
-        let tag = i18n::t_or("workflows.drag_trigger_tag", "免切全屏暗罩 · 松手即执行", "No Dim Flash · Runs on Release");
-        let desc = i18n::t_or(
-            "workflows.drag_trigger_desc",
-            "按住组合键并拖拽鼠标即可在桌面直接拉出透明选框，松开鼠标瞬间执行本动作流",
-            "Hold the selected trigger and drag directly on screen to draw a transparent box; releases straight into this workflow",
-        );
-        v_flex()
-            .w_full()
-            .p(px(11.0))
-            .rounded(px(R_CONTROL))
-            .bg(pal.surface_elevated)
-            .border_1()
-            .border_color(if !draft_mouse_drag.is_empty() { pal.accent_border } else { pal.border_hairline })
-            .gap(px(8.0))
-            .child(
-                h_dir()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .child(
-                        h_dir()
-                            .gap(px(6.0))
-                            .items_center()
-                            .child(lucide_svg("crosshair", 14.0).text_color(pal.accent_text))
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child(heading),
-                            ),
-                    )
-                    .child(micro_tag(tag, !draft_mouse_drag.is_empty(), pal)),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .text_start_dir()
-                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_muted)
-                    .child(desc),
-            )
-            .child(
-                h_dir()
-                    .w_full()
-                    .gap(px(5.5))
-                    .flex_wrap()
-                    .items_center()
-                    .children(MOUSE_DRAG_TRIGGER_OPTIONS.iter().map(|opt| {
-                        let opt_id = opt.id;
-                        let active = draft_mouse_drag == opt_id;
-                        let v_s = opt_id.to_string();
-                        let chip_id = if opt_id.is_empty() {
-                            "wf-drag-none".to_string()
-                        } else {
-                            format!("wf-drag-{}", opt_id.replace('+', "-"))
-                        };
-                        selectable_chip(SharedString::from(chip_id), opt.title.resolve(), active, pal)
-                            .when(opt.recommended && !active, |chip| chip.border_color(pal.accent_border))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ui_strings.insert("wf_draft_mouse_drag".into(), v_s.clone());
-                                cx.notify();
-                            }))
-                    })),
-            )
-    }
-
     /// 渲染动作流可视化编排器主体（模板速建 + 触发源 + 紧凑步骤流水线 + 分组选择器 + 兼容输出 + 透明直框）
     pub(super) fn render_workflow_composer_body(
         &mut self,
@@ -1701,6 +1548,16 @@ impl SettingsAppView {
             window,
             cx,
         );
+        let bl_inp = self.get_or_create_wf_input(
+            "wf-drag-blacklist",
+            BiText::new(
+                "workflows.drag_blacklist_placeholder",
+                "输入进程名，逗号分隔（如 photoshop.exe, blender.exe, code.exe）",
+                "Comma-separated process names (e.g. photoshop.exe, blender.exe, code.exe)",
+            ),
+            window,
+            cx,
+        );
 
         let mut lua_editor_slot = if draft_steps.iter().any(|s| s == "lua_inline") {
             self.render_workflow_script_editors(&["lua_inline".to_string()], pal, is_narrow, window, cx)
@@ -1735,7 +1592,7 @@ impl SettingsAppView {
             cx,
         );
         let drag_box_el = if draft_input == "region_capture" {
-            Some(self.render_wf_drag_trigger_box(&draft_mouse_drag, pal, cx))
+            Some(self.render_wf_drag_trigger_box(&draft_mouse_drag, &bl_inp, pal, cx))
         } else {
             None
         };
@@ -2285,7 +2142,7 @@ mod tests {
             assert!(is_output_compatible(cur_ty, tpl.output_action), "Template {} output {} incompatible with {:?}", tpl.id, tpl.output_action, cur_ty);
             if !tpl.mouse_drag_trigger.is_empty() {
                 assert_eq!(tpl.input_source, "region_capture");
-                assert!(find_mouse_drag_option(tpl.mouse_drag_trigger).is_some());
+                assert!(super::workflows_drag::find_mouse_drag_option(tpl.mouse_drag_trigger).is_some());
             }
         }
     }

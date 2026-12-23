@@ -1113,6 +1113,7 @@ void PinWindow::setOcrScriptModeOverride(const std::string& scriptMode) {
         std::lock_guard<std::mutex> lock(m_ocrMutex);
         m_ocrScriptModeOverride = normalized;
     }
+    PinSessionStore::instance().scheduleSave();
 
     invalidateOcrStateAndRefreshIfSelecting();
     if (wasShowingTranslation) {

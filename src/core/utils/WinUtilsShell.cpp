@@ -6,6 +6,7 @@
 #include "core/utils/WinUtilsInternal.h"
 #include "core/utils/LnkBinaryParser.h"
 #include "core/utils/WinUtilsShellWorkers.h"
+#include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -1429,41 +1430,67 @@ bool launchShellTargetIsolated(const std::wstring& target,
     }
 
     if (!launched) {
-        const bool onUiThread = MainThreadDispatcher::instance().isOwnerThread();
-        const auto waitBudget = std::chrono::milliseconds(
-            onUiThread ? kUiShellWaitBudgetMs : kWorkerShellWaitBudgetMs);
-
-        const auto outcome = BoundedShellWorker::instance().runBounded(
-            [cleanTarget, args, workingDir, verb, suppressUiErrors](DWORD& outErr) -> bool {
-                AllowSetForegroundWindow(ASFW_ANY);
-                SHELLEXECUTEINFOW sei{};
-                sei.cbSize = sizeof(sei);
-                sei.fMask = SEE_MASK_ASYNCOK | (suppressUiErrors ? SEE_MASK_FLAG_NO_UI : 0u);
-                sei.lpVerb = verb.empty() ? nullptr : verb.c_str();
-                sei.lpFile = cleanTarget.c_str();
-                sei.lpParameters = args.empty() ? nullptr : args.c_str();
-                sei.lpDirectory = workingDir.empty() ? nullptr : workingDir.c_str();
-                sei.nShow = SW_SHOWNORMAL;
-                if (ShellExecuteExW(&sei) != FALSE) {
-                    return true;
+        bool handledOutOfProcess = false;
+        if (OutOfProcessShellWorker::isWorkerBinaryAvailable()) {
+            ShellExecuteJobSpec spec{};
+            spec.file = cleanTarget;
+            spec.args = args;
+            spec.workingDir = workingDir;
+            spec.verb = verb;
+            spec.preferUnelevated = preferUnelevated;
+            spec.suppressUiErrors = suppressUiErrors;
+            spec.timeoutMs = 4500u;
+            const auto oopRes = OutOfProcessShellWorker::executeShellTargetOutOfProcess(spec);
+            if (oopRes.workerSpawned) {
+                handledOutOfProcess = true;
+                if (!oopRes.completedInTime) {
+                    LOG_WARN("WinUtils: out-of-process shell worker exceeded wait budget for {}",
+                             WinUtils::wstringToUtf8(cleanTarget));
+                    launched = true;
+                } else {
+                    launched = oopRes.success;
+                    lastErr = oopRes.lastError;
                 }
-                outErr = GetLastError();
-                return false;
-            },
-            waitBudget);
-
-        if (outcome.queueFull) {
-            LOG_WARN("WinUtils: bounded shell worker queue saturated (limit={}), rejecting target={}",
-                     kBoundedShellQueueMaxDepth, WinUtils::wstringToUtf8(cleanTarget));
-            return false;
+            }
         }
-        if (!outcome.completedInTime) {
-            LOG_WARN("WinUtils: bounded shell worker exceeded {}ms wait budget on {} thread for {}",
-                     waitBudget.count(), onUiThread ? "UI" : "worker", WinUtils::wstringToUtf8(cleanTarget));
-            launched = true;
-        } else {
-            launched = outcome.success;
-            lastErr = outcome.lastError;
+
+        if (!handledOutOfProcess) {
+            const bool onUiThread = MainThreadDispatcher::instance().isOwnerThread();
+            const auto waitBudget = std::chrono::milliseconds(
+                onUiThread ? kUiShellWaitBudgetMs : kWorkerShellWaitBudgetMs);
+
+            const auto outcome = BoundedShellWorker::instance().runBounded(
+                [cleanTarget, args, workingDir, verb, suppressUiErrors](DWORD& outErr) -> bool {
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    SHELLEXECUTEINFOW sei{};
+                    sei.cbSize = sizeof(sei);
+                    sei.fMask = SEE_MASK_ASYNCOK | (suppressUiErrors ? SEE_MASK_FLAG_NO_UI : 0u);
+                    sei.lpVerb = verb.empty() ? nullptr : verb.c_str();
+                    sei.lpFile = cleanTarget.c_str();
+                    sei.lpParameters = args.empty() ? nullptr : args.c_str();
+                    sei.lpDirectory = workingDir.empty() ? nullptr : workingDir.c_str();
+                    sei.nShow = SW_SHOWNORMAL;
+                    if (ShellExecuteExW(&sei) != FALSE) {
+                        return true;
+                    }
+                    outErr = GetLastError();
+                    return false;
+                },
+                waitBudget);
+
+            if (outcome.queueFull) {
+                LOG_WARN("WinUtils: bounded shell worker queue saturated (limit={}), rejecting target={}",
+                         kBoundedShellQueueMaxDepth, WinUtils::wstringToUtf8(cleanTarget));
+                return false;
+            }
+            if (!outcome.completedInTime) {
+                LOG_WARN("WinUtils: bounded shell worker exceeded {}ms wait budget on {} thread for {}",
+                         waitBudget.count(), onUiThread ? "UI" : "worker", WinUtils::wstringToUtf8(cleanTarget));
+                launched = true;
+            } else {
+                launched = outcome.success;
+                lastErr = outcome.lastError;
+            }
         }
     }
 
@@ -1626,6 +1653,11 @@ bool WinUtils::openFileAsAdmin(const std::wstring& filePath) {
 bool WinUtils::showFileProperties(const std::wstring& filePath) {
     if (filePath.empty()) return false;
     if (GetFileAttributesW(filePath.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    if (OutOfProcessShellWorker::isWorkerBinaryAvailable()) {
+        if (OutOfProcessShellWorker::showFilePropertiesOutOfProcess(filePath)) {
+            return true;
+        }
+    }
     const HRESULT oleResult = OleInitialize(nullptr);
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);

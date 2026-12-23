@@ -67,6 +67,7 @@ mod hotkeys;
 mod performance;
 mod plugins;
 mod workflows;
+mod workflows_drag;
 mod workflows_picker;
 mod workflows_script;
 mod workflows_superpanel;

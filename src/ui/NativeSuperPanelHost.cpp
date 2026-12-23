@@ -1020,7 +1020,7 @@ void NativeSuperPanelHost::executeActionId(
     if (actionId == "builtin.open_url") {
         const std::wstring url = tools3000::core::WinUtils::utf8ToWstring(ctx.selectedText);
         if (!url.empty()) {
-            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            (void)tools3000::core::WinUtils::openUrl(url);
         }
     } else if (actionId == "builtin.quick_translate") {
         QuickTranslatePopupWindow::instance().translateTextAsync(
@@ -1030,7 +1030,7 @@ void NativeSuperPanelHost::executeActionId(
     } else if (actionId == "builtin.web_search") {
         const std::wstring url = tools3000::core::buildWebSearchUrl(
             tools3000::core::WinUtils::utf8ToWstring(ctx.selectedText.empty() ? ctx.clipboardText : ctx.selectedText));
-        if (!url.empty()) ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (!url.empty()) (void)tools3000::core::WinUtils::openUrl(url);
     } else if (actionId == "builtin.base64_encode") {
         writeUtf8ToClipboardPublic(tools3000::core::ActionPipelineEngine::base64Encode(ctx.selectedText));
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
@@ -1091,9 +1091,8 @@ void NativeSuperPanelHost::executeActionId(
         std::error_code ec;
         if (std::filesystem::is_regular_file(viewerExe, ec) && !ec) {
             const std::wstring arg = L"\"" + fileW + L"\"";
-            const HINSTANCE hInst = ShellExecuteW(
-                nullptr, L"open", viewerExe.c_str(), arg.c_str(), viewerExe.parent_path().c_str(), SW_SHOWNORMAL);
-            if (reinterpret_cast<intptr_t>(hInst) > 32) {
+            if (tools3000::core::WinUtils::openProgram(
+                    viewerExe.wstring(), arg, viewerExe.parent_path().wstring())) {
                 tools3000::core::StatsManager::instance().recordFeatureUsage("use_pv");
             }
         } else {

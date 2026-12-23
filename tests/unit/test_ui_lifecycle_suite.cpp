@@ -473,10 +473,16 @@ TEST(WorkflowV2TypedStepsTest, JsonRoundTripPersistenceAndCapabilitiesCatalog) {
     EXPECT_TRUE(hasOutput("silent"));
 
     const auto triggers = caps["mouseDragTriggers"].get<std::vector<std::string>>();
-    EXPECT_EQ(triggers.size(), 7u);
-    for (const char* t : {"", "alt+right", "ctrl+right", "shift+right", "ctrl+alt+left", "x1", "x2"}) {
+    EXPECT_GE(triggers.size(), 10u);
+    for (const char* t : {"", "alt+left", "alt+right", "ctrl+right", "shift+right", "ctrl+alt+left", "middle", "alt+middle", "x1", "x2"}) {
         EXPECT_NE(std::find(triggers.begin(), triggers.end(), t), triggers.end());
     }
+    ASSERT_TRUE(caps.contains("mouseDragModifiers") && caps["mouseDragModifiers"].is_array());
+    ASSERT_TRUE(caps.contains("mouseDragButtons") && caps["mouseDragButtons"].is_array());
+    EXPECT_EQ(caps["mouseDragModifiers"].get<std::vector<std::string>>(),
+              (std::vector<std::string>{"ctrl", "alt", "shift"}));
+    EXPECT_EQ(caps["mouseDragButtons"].get<std::vector<std::string>>(),
+              (std::vector<std::string>{"left", "right", "middle", "x1", "x2"}));
 }
 
 TEST(WorkflowV2TypedStepsTest, Issue404PreciseFailureToastAndSuperPanelBuiltinsIpcContract) {
@@ -595,16 +601,23 @@ TEST(RegionDragTriggerMachineTest, ParseMouseDragTriggerCoversAllValidAndRejects
     using tools3000::ui::ParsedMouseDragTrigger;
     using tools3000::ui::parseMouseDragTrigger;
 
+    EXPECT_EQ(parseMouseDragTrigger("alt+left"), (ParsedMouseDragTrigger{false, true, false, MouseDragButton::Left}));
+    EXPECT_EQ(parseMouseDragTrigger("ctrl+left"), (ParsedMouseDragTrigger{true, false, false, MouseDragButton::Left}));
+    EXPECT_EQ(parseMouseDragTrigger("shift+left"), (ParsedMouseDragTrigger{false, false, true, MouseDragButton::Left}));
     EXPECT_EQ(parseMouseDragTrigger("alt+right"), (ParsedMouseDragTrigger{false, true, false, MouseDragButton::Right}));
     EXPECT_EQ(parseMouseDragTrigger("  ALT + RIGHT "), (ParsedMouseDragTrigger{false, true, false, MouseDragButton::Right}));
     EXPECT_EQ(parseMouseDragTrigger("ctrl+right"), (ParsedMouseDragTrigger{true, false, false, MouseDragButton::Right}));
     EXPECT_EQ(parseMouseDragTrigger("shift+right"), (ParsedMouseDragTrigger{false, false, true, MouseDragButton::Right}));
     EXPECT_EQ(parseMouseDragTrigger("ctrl+alt+left"), (ParsedMouseDragTrigger{true, true, false, MouseDragButton::Left}));
     EXPECT_EQ(parseMouseDragTrigger("alt+ctrl+left"), (ParsedMouseDragTrigger{true, true, false, MouseDragButton::Left}));
+    EXPECT_EQ(parseMouseDragTrigger("shift+alt+ctrl+lbutton"), (ParsedMouseDragTrigger{true, true, true, MouseDragButton::Left}));
+    EXPECT_EQ(parseMouseDragTrigger("middle"), (ParsedMouseDragTrigger{false, false, false, MouseDragButton::Middle}));
+    EXPECT_EQ(parseMouseDragTrigger("alt+middle"), (ParsedMouseDragTrigger{false, true, false, MouseDragButton::Middle}));
     EXPECT_EQ(parseMouseDragTrigger("x1"), (ParsedMouseDragTrigger{false, false, false, MouseDragButton::X1}));
     EXPECT_EQ(parseMouseDragTrigger("x2"), (ParsedMouseDragTrigger{false, false, false, MouseDragButton::X2}));
+    EXPECT_EQ(parseMouseDragTrigger("alt+x1"), (ParsedMouseDragTrigger{false, true, false, MouseDragButton::X1}));
 
-    for (const char* invalid : {"", "none", "left", "right", "alt+left", "ctrl+left", "win+right", "middle", "foo+bar"}) {
+    for (const char* invalid : {"", "none", "off", "left", "right", "lbutton", "mouse2", "win+right", "alt+left+right", "ctrl+alt", "alt+", "foo+bar"}) {
         EXPECT_FALSE(parseMouseDragTrigger(invalid).isValid()) << "should reject: " << invalid;
     }
 }
@@ -910,4 +923,319 @@ TEST(ClipboardPinOrderBridgeTest, MoveAndReorderPinnedItemsPersistAcrossRestartA
     mgr.shutdown();
     ASSERT_TRUE(mgr.initialize(GetModuleHandleW(nullptr), tempDir, /*deferDiskLoad=*/false));
     EXPECT_EQ(extractPinnedIds(), (std::vector<uint64_t>{id2, id3, id1}));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Domain 2: 正交修饰键 + 鼠标键直框协议、Alt+左键/中键状态机与预设黑名单/独占去重单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(RegionDragTriggerOrthogonalTest, NormalizeMouseDragTriggerFullOrthogonalMatrixAndGuardrails) {
+    using tools3000::core::ActionPipelineEngine;
+
+    // 1. 大小写、空白、别名、修饰键乱序规范化与自动去重
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("Alt + Ctrl + LButton"), "ctrl+alt+left");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("ALT+LEFT"), "alt+left");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("shift + menu + control + mouse1"), "ctrl+alt+shift+left");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("alt+alt+left"), "alt+left");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("Shift + Ctrl + RButton"), "ctrl+shift+right");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("Control + Mouse2"), "ctrl+right");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("Mouse3"), "middle");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("  mbutton "), "middle");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("Alt + Middle"), "alt+middle");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("ctrl+shift+mbutton"), "ctrl+shift+middle");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("XButton1"), "x1");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("alt + mouse4"), "alt+x1");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("XButton2"), "x2");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("shift+mouse5"), "shift+x2");
+
+    // 2. 特殊关闭值返回空串
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger(""), "");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("   "), "");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger("none"), "");
+    EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger(" OFF "), "");
+
+    // 3. 硬性安全护栏：裸左键 / 裸右键绝对拒绝，防劫持系统拖选与右键菜单
+    for (const char* bare : {"left", "LEFT", "lbutton", "mouse1", "right", "RIGHT", "rbutton", "mouse2"}) {
+        EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger(bare), "") << "must reject bare button: " << bare;
+    }
+
+    // 4. 非法 token、缺失或重复鼠标键、空片段一律拒绝
+    for (const char* invalid : {
+             "win+left",
+             "ctrl+alt",
+             "alt+left+right",
+             "alt+left+left",
+             "x1+x2",
+             "alt+",
+             "+left",
+             "alt++left",
+             "alt left",
+             "alt+none",
+             "unknown+middle"}) {
+        EXPECT_EQ(ActionPipelineEngine::normalizeMouseDragTrigger(invalid), "") << "must reject invalid: " << invalid;
+    }
+}
+
+TEST(RegionDragTriggerOrthogonalTest, AltLeftDragTapCancelBlacklistAndMiddleDragLifecycle) {
+    using tools3000::ui::MouseDragButton;
+    using tools3000::ui::RegionDragAction;
+    using tools3000::ui::RegionDragModifierSnapshot;
+    using tools3000::ui::RegionDragRule;
+    using tools3000::ui::RegionDragState;
+    using tools3000::ui::RegionDragTriggerMachine;
+    using tools3000::ui::parseMouseDragTrigger;
+
+    RegionDragTriggerMachine machine;
+
+    RegionDragRule altLeftRule{};
+    altLeftRule.workflowId = "preset.capture_ocr_copy";
+    altLeftRule.displayName = "Region OCR";
+    altLeftRule.triggerSpec = "Alt+Left";
+    altLeftRule.parsed = parseMouseDragTrigger("Alt+Left");
+    altLeftRule.appBlacklist = {"blender.exe", "photoshop.exe"};
+
+    RegionDragRule middleRule{};
+    middleRule.workflowId = "preset.capture_translate";
+    middleRule.displayName = "Region Translate";
+    middleRule.triggerSpec = "Mouse3";
+    middleRule.parsed = parseMouseDragTrigger("Mouse3");
+
+    ASSERT_TRUE(altLeftRule.parsed.isValid());
+    ASSERT_TRUE(middleRule.parsed.isValid());
+    machine.setRules({altLeftRule, middleRule});
+
+    const RegionDragModifierSnapshot altOnly{false, true, false};
+    const RegionDragModifierSnapshot noMods{false, false, false};
+
+    // 1. Alt+Left 命中黑名单应用 (blender.exe / 完整路径 Photoshop.EXE) -> Idle 直接放行不消费事件
+    {
+        const auto blocked1 = machine.onMouseEvent(
+            WM_LBUTTONDOWN, POINT{120, 120}, 0, altOnly, 1.0f, "blender.exe");
+        EXPECT_EQ(blocked1.action, RegionDragAction::None);
+        EXPECT_FALSE(blocked1.consumeEvent);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+
+        const auto blocked2 = machine.onMouseEvent(
+            WM_LBUTTONDOWN, POINT{120, 120}, 0, altOnly, 1.0f, "C:\\Program Files\\Adobe\\Photoshop.EXE");
+        EXPECT_EQ(blocked2.action, RegionDragAction::None);
+        EXPECT_FALSE(blocked2.consumeEvent);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 2. Alt+Left 轻点 (< 12 DIP) -> PassthroughClick 补发 Left 单击（不吞 VS Code Alt+点击多光标）
+    {
+        const auto down = machine.onMouseEvent(
+            WM_LBUTTONDOWN, POINT{300, 300}, 0, altOnly, 1.0f, "Code.exe");
+        EXPECT_EQ(down.action, RegionDragAction::ConsumedSilent);
+        EXPECT_TRUE(down.consumeEvent);
+        EXPECT_TRUE(down.usedAltModifier);
+        EXPECT_EQ(machine.state(), RegionDragState::Armed);
+
+        const auto microMove = machine.onMouseEvent(
+            WM_MOUSEMOVE, POINT{305, 304}, 0, altOnly, 1.0f, "Code.exe");
+        EXPECT_EQ(microMove.action, RegionDragAction::None);
+        EXPECT_EQ(machine.state(), RegionDragState::Armed);
+
+        const auto up = machine.onMouseEvent(
+            WM_LBUTTONUP, POINT{305, 304}, 0, altOnly, 1.0f, "Code.exe");
+        EXPECT_EQ(up.action, RegionDragAction::PassthroughClick);
+        EXPECT_TRUE(up.consumeEvent);
+        EXPECT_EQ(up.passthroughButton, MouseDragButton::Left);
+        EXPECT_TRUE(up.usedAltModifier);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 3. Alt+Left 拖动 >= 12 DIP -> StartVisual -> UpdateVisual -> CommitRegion (usedAltModifier == true)
+    {
+        (void)machine.onMouseEvent(WM_LBUTTONDOWN, POINT{100, 150}, 0, altOnly, 1.0f, "Code.exe");
+        const auto start = machine.onMouseEvent(WM_MOUSEMOVE, POINT{120, 170}, 0, altOnly, 1.0f, "Code.exe");
+        EXPECT_EQ(start.action, RegionDragAction::StartVisual);
+        EXPECT_EQ(start.workflowId, "preset.capture_ocr_copy");
+        EXPECT_TRUE(start.usedAltModifier);
+        EXPECT_EQ(machine.state(), RegionDragState::Dragging);
+
+        const auto upd = machine.onMouseEvent(WM_MOUSEMOVE, POINT{420, 360}, 0, altOnly, 1.0f, "Code.exe");
+        EXPECT_EQ(upd.action, RegionDragAction::UpdateVisual);
+        EXPECT_TRUE(upd.usedAltModifier);
+        EXPECT_EQ(upd.regionRect.left, 100);
+        EXPECT_EQ(upd.regionRect.top, 150);
+        EXPECT_EQ(upd.regionRect.right, 420);
+        EXPECT_EQ(upd.regionRect.bottom, 360);
+
+        const auto commit = machine.onMouseEvent(WM_LBUTTONUP, POINT{420, 360}, 0, altOnly, 1.0f, "Code.exe");
+        EXPECT_EQ(commit.action, RegionDragAction::CommitRegion);
+        EXPECT_TRUE(commit.consumeEvent);
+        EXPECT_TRUE(commit.usedAltModifier);
+        EXPECT_EQ(commit.workflowId, "preset.capture_ocr_copy");
+        EXPECT_EQ(commit.regionRect.left, 100);
+        EXPECT_EQ(commit.regionRect.top, 150);
+        EXPECT_EQ(commit.regionRect.right, 420);
+        EXPECT_EQ(commit.regionRect.bottom, 360);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 4. Alt+Left 拖拽期间按 Esc 或右键均立即 CancelVisual 且保留 usedAltModifier == true 以抑制 Alt 菜单
+    {
+        (void)machine.onMouseEvent(WM_LBUTTONDOWN, POINT{100, 100}, 0, altOnly, 1.0f, "Code.exe");
+        (void)machine.onMouseEvent(WM_MOUSEMOVE, POINT{200, 200}, 0, altOnly, 1.0f, "Code.exe");
+        const auto escCancel = machine.onCancelKey();
+        EXPECT_EQ(escCancel.action, RegionDragAction::CancelVisual);
+        EXPECT_TRUE(escCancel.consumeEvent);
+        EXPECT_TRUE(escCancel.usedAltModifier);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+
+        (void)machine.onMouseEvent(WM_LBUTTONDOWN, POINT{100, 100}, 0, altOnly, 1.0f, "Code.exe");
+        (void)machine.onMouseEvent(WM_MOUSEMOVE, POINT{200, 200}, 0, altOnly, 1.0f, "Code.exe");
+        const auto rightCancel = machine.onMouseEvent(WM_RBUTTONDOWN, POINT{200, 200}, 0, altOnly, 1.0f, "Code.exe");
+        EXPECT_EQ(rightCancel.action, RegionDragAction::CancelVisual);
+        EXPECT_TRUE(rightCancel.consumeEvent);
+        EXPECT_TRUE(rightCancel.usedAltModifier);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+
+        // Armed 态按中键也能干净取消并保留 usedAltModifier == true
+        (void)machine.onMouseEvent(WM_LBUTTONDOWN, POINT{100, 100}, 0, altOnly, 1.0f, "Code.exe");
+        const auto midCancelArmed = machine.onMouseEvent(WM_MBUTTONDOWN, POINT{102, 102}, 0, altOnly, 1.0f, "Code.exe");
+        EXPECT_EQ(midCancelArmed.action, RegionDragAction::CancelVisual);
+        EXPECT_TRUE(midCancelArmed.usedAltModifier);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+
+    // 5. Middle 中键无修饰键拖拽不自取消 -> CommitRegion；轻点透传 Middle；拖框期间按右键正确取消
+    {
+        const auto down = machine.onMouseEvent(WM_MBUTTONDOWN, POINT{50, 60}, 0, noMods, 1.0f, "chrome.exe");
+        EXPECT_EQ(down.action, RegionDragAction::ConsumedSilent);
+        EXPECT_TRUE(down.consumeEvent);
+        EXPECT_EQ(machine.state(), RegionDragState::Armed);
+
+        // 中键重复下发或小幅移动不得自取消
+        const auto start = machine.onMouseEvent(WM_MOUSEMOVE, POINT{90, 100}, 0, noMods, 1.0f, "chrome.exe");
+        EXPECT_EQ(start.action, RegionDragAction::StartVisual);
+        EXPECT_EQ(start.workflowId, "preset.capture_translate");
+        EXPECT_EQ(machine.state(), RegionDragState::Dragging);
+
+        const auto commit = machine.onMouseEvent(WM_MBUTTONUP, POINT{260, 240}, 0, noMods, 1.0f, "chrome.exe");
+        EXPECT_EQ(commit.action, RegionDragAction::CommitRegion);
+        EXPECT_TRUE(commit.consumeEvent);
+        EXPECT_FALSE(commit.usedAltModifier);
+        EXPECT_EQ(commit.workflowId, "preset.capture_translate");
+        EXPECT_EQ(commit.regionRect.left, 50);
+        EXPECT_EQ(commit.regionRect.top, 60);
+        EXPECT_EQ(commit.regionRect.right, 260);
+        EXPECT_EQ(commit.regionRect.bottom, 240);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+
+        // 中键短按 (< 12 DIP) 透传中键点击（保护浏览器中键关标签/新标签打开）
+        (void)machine.onMouseEvent(WM_MBUTTONDOWN, POINT{100, 100}, 0, noMods, 1.0f, "chrome.exe");
+        const auto tapUp = machine.onMouseEvent(WM_MBUTTONUP, POINT{103, 102}, 0, noMods, 1.0f, "chrome.exe");
+        EXPECT_EQ(tapUp.action, RegionDragAction::PassthroughClick);
+        EXPECT_EQ(tapUp.passthroughButton, MouseDragButton::Middle);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+
+        // 中键拖拽期间按右键 -> CancelVisual
+        (void)machine.onMouseEvent(WM_MBUTTONDOWN, POINT{100, 100}, 0, noMods, 1.0f, "chrome.exe");
+        (void)machine.onMouseEvent(WM_MOUSEMOVE, POINT{180, 180}, 0, noMods, 1.0f, "chrome.exe");
+        const auto cancelByRight = machine.onMouseEvent(WM_RBUTTONDOWN, POINT{180, 180}, 0, noMods, 1.0f, "chrome.exe");
+        EXPECT_EQ(cancelByRight.action, RegionDragAction::CancelVisual);
+        EXPECT_TRUE(cancelByRight.consumeEvent);
+        EXPECT_EQ(machine.state(), RegionDragState::Idle);
+    }
+}
+
+TEST(RegionDragTriggerOrthogonalTest, PresetBlacklistPersistenceAndCrossWorkflowTriggerExclusiveDeduplication) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ConfigManager;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& cfg = ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    std::error_code ec;
+    const auto cfgTmpDir = std::filesystem::temp_directory_path(ec) /
+                           (L"t3k_region_drag_persist_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+                            std::to_wstring(GetTickCount64()));
+    std::filesystem::remove_all(cfgTmpDir, ec);
+    std::filesystem::create_directories(cfgTmpDir, ec);
+    ASSERT_TRUE(cfg.initialize(cfgTmpDir));
+
+    struct ScopedConfigRestore {
+        std::filesystem::path prevPath;
+        std::filesystem::path tmpDir;
+        ~ScopedConfigRestore() {
+            if (!prevPath.empty()) {
+                (void)ConfigManager::instance().initialize(prevPath.parent_path(), prevPath.filename().string());
+            } else {
+                ConfigManager::instance().shutdown();
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmpDir, rmEc);
+        }
+    } cfgGuard{prevCfgPath, cfgTmpDir};
+
+    auto& engine = ActionPipelineEngine::instance();
+    std::string err;
+
+    // 1. 预设持久化 mouseDragTrigger ("Alt+Left" -> "alt+left") + appBlacklist（归一化小写、去空、去重、剥离路径）
+    WorkflowDefinition ocrPreset;
+    ASSERT_TRUE(engine.findWorkflowById("preset.capture_ocr_copy", ocrPreset));
+    ocrPreset.mouseDragTrigger = "  Alt + LButton ";
+    ocrPreset.appBlacklist = {"  Photoshop.EXE ", "", "   ", "C:\\Program Files\\Blender\\Blender.exe", "photoshop.exe"};
+    ASSERT_TRUE(engine.saveUserWorkflow(ocrPreset, err)) << err;
+    ASSERT_TRUE(cfg.flush());
+    ASSERT_TRUE(cfg.initialize(cfgTmpDir));
+
+    WorkflowDefinition reloadedOcr;
+    ASSERT_TRUE(engine.findWorkflowById("preset.capture_ocr_copy", reloadedOcr));
+    EXPECT_EQ(reloadedOcr.mouseDragTrigger, "alt+left");
+    EXPECT_EQ(reloadedOcr.appBlacklist, (std::vector<std::string>{"photoshop.exe", "blender.exe"}));
+
+    // 修改预设热键不得误擦除已持久化的 appBlacklist 与 mouseDragTrigger
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.capture_ocr_copy", "Ctrl+Alt+O", err)) << err;
+    ASSERT_TRUE(engine.findWorkflowById("preset.capture_ocr_copy", reloadedOcr));
+    EXPECT_EQ(reloadedOcr.hotkey, "Ctrl+Alt+O");
+    EXPECT_EQ(reloadedOcr.mouseDragTrigger, "alt+left");
+    EXPECT_EQ(reloadedOcr.appBlacklist, (std::vector<std::string>{"photoshop.exe", "blender.exe"}));
+
+    // 2. 跨预设重复触发器自动独占去重：把 "alt+left" 绑定到 preset.capture_translate 后，preset.capture_ocr_copy 自动清空
+    WorkflowDefinition trPreset;
+    ASSERT_TRUE(engine.findWorkflowById("preset.capture_translate", trPreset));
+    trPreset.mouseDragTrigger = "ALT+LEFT";
+    trPreset.appBlacklist = {"figma.exe"};
+    ASSERT_TRUE(engine.saveUserWorkflow(trPreset, err)) << err;
+
+    WorkflowDefinition reloadedTr;
+    ASSERT_TRUE(engine.findWorkflowById("preset.capture_ocr_copy", reloadedOcr));
+    ASSERT_TRUE(engine.findWorkflowById("preset.capture_translate", reloadedTr));
+    EXPECT_TRUE(reloadedOcr.mouseDragTrigger.empty());
+    EXPECT_EQ(reloadedOcr.appBlacklist, (std::vector<std::string>{"photoshop.exe", "blender.exe"}));
+    EXPECT_EQ(reloadedTr.mouseDragTrigger, "alt+left");
+    EXPECT_EQ(reloadedTr.appBlacklist, (std::vector<std::string>{"figma.exe"}));
+
+    // 3. 预设 -> 自定义动作流独占去重：自定义动作流占用 "alt+left" 后，preset.capture_translate 自动清空
+    WorkflowDefinition customFlow;
+    customFlow.id = "workflow.custom_alt_left_flow";
+    customFlow.name = "Custom Alt+Left Flow";
+    customFlow.inputSource = "region_capture";
+    customFlow.steps = {"ocr_extract", "trim_text"};
+    customFlow.outputAction = "copy_clipboard";
+    customFlow.mouseDragTrigger = "alt+left";
+    ASSERT_TRUE(engine.saveUserWorkflow(customFlow, err)) << err;
+
+    WorkflowDefinition reloadedCustom;
+    ASSERT_TRUE(engine.findWorkflowById("preset.capture_translate", reloadedTr));
+    ASSERT_TRUE(engine.findWorkflowById("workflow.custom_alt_left_flow", reloadedCustom));
+    EXPECT_TRUE(reloadedTr.mouseDragTrigger.empty());
+    EXPECT_EQ(reloadedTr.appBlacklist, (std::vector<std::string>{"figma.exe"}));
+    EXPECT_EQ(reloadedCustom.mouseDragTrigger, "alt+left");
+
+    // 4. 自定义 -> 预设独占去重：再把 "alt+left" 切回 preset.capture_ocr_copy，并显式清空其 appBlacklist
+    reloadedOcr.mouseDragTrigger = "alt+left";
+    reloadedOcr.appBlacklist.clear();
+    ASSERT_TRUE(engine.saveUserWorkflow(reloadedOcr, err)) << err;
+    ASSERT_TRUE(cfg.flush());
+    ASSERT_TRUE(cfg.initialize(cfgTmpDir));
+
+    ASSERT_TRUE(engine.findWorkflowById("preset.capture_ocr_copy", reloadedOcr));
+    ASSERT_TRUE(engine.findWorkflowById("workflow.custom_alt_left_flow", reloadedCustom));
+    EXPECT_EQ(reloadedOcr.mouseDragTrigger, "alt+left");
+    EXPECT_TRUE(reloadedOcr.appBlacklist.empty());
+    EXPECT_TRUE(reloadedCustom.mouseDragTrigger.empty());
 }

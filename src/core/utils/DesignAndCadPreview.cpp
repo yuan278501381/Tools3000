@@ -1,4 +1,5 @@
 #include "core/utils/DesignAndCadPreview.h"
+#include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
 
@@ -1121,6 +1122,28 @@ DesignImagePreviewResult DesignAndCadPreview::extractShellThumbnailPng(
     if (filePath.empty()) return empty;
 
     const uint32_t clampedReq = std::clamp(requestedSizePx, 128u, 2560u);
+
+    // 优先经 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 隔离短命子进程提取 Shell 缩略图，
+    // 彻底避免有缺陷的第三方 CAD/PSD/AI 外壳缩略图处理器挂死或崩溃连坐主进程；
+    // 仅当 Worker 二进制不可用（如在 Worker 进程内部自身或单测环境）时走进程内 STA 兜底。
+    if (OutOfProcessShellWorker::isWorkerBinaryAvailable()) {
+        uint32_t oopW = 0;
+        uint32_t oopH = 0;
+        std::string oopUri;
+        if (OutOfProcessShellWorker::extractShellThumbnailOutOfProcess(
+                filePath, clampedReq, timeoutMs, oopW, oopH, oopUri)) {
+            DesignImagePreviewResult oopRes;
+            oopRes.ok = true;
+            oopRes.isSnapshot = true;
+            oopRes.width = oopW;
+            oopRes.height = oopH;
+            oopRes.dataUri = std::move(oopUri);
+            oopRes.pageDataUris = {oopRes.dataUri};
+            return oopRes;
+        }
+        return empty;
+    }
+
     auto sharedRes = std::make_shared<DesignImagePreviewResult>();
 
     std::thread staWorker([sharedRes, filePath, clampedReq]() {

@@ -5,7 +5,7 @@
 use super::*;
 
 /// 动作流专属带参数双语插值辅助（严格使用 `workflows.*` 键并在 RTL 下自动 LRI..PDI 隔离）
-fn wf_tf(key: &str, zh: &str, en: &str, args: &[(&str, &str)]) -> String {
+pub(super) fn wf_tf(key: &str, zh: &str, en: &str, args: &[(&str, &str)]) -> String {
     let tmpl = i18n::t_or_str(key, zh, en);
     tools3000_settings_model::i18n::format_interpolated(&tmpl, args, is_rtl())
 }
@@ -44,7 +44,7 @@ fn wf_safe_icon_name(raw: &str) -> &'static str {
 }
 
 /// 动作流内置预设双语标题与人话描述映射（自定义动作流原样保留用户文案）
-fn wf_localized_preset_meta(id: &str, raw_name: &str, raw_desc: &str) -> (String, String) {
+pub(super) fn wf_localized_preset_meta(id: &str, raw_name: &str, raw_desc: &str) -> (String, String) {
     match id {
         "preset.translate_replace" | "preset.translate_inplace" => (
             i18n::t_or_str(
@@ -330,7 +330,7 @@ fn wf_offline_dry_run_preview(steps: &[String], input: &str) -> Result<String, S
 }
 
 /// 动作流内置 5 条预设兜底（严格对齐 C++ ActionPipelineEngine::getBuiltinPresets()）
-fn fallback_builtin_workflows() -> Vec<Value> {
+pub(super) fn fallback_builtin_workflows() -> Vec<Value> {
     vec![
         json!({
             "id": "preset.translate_replace",
@@ -502,6 +502,8 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.ensure_wm_domain_prefetched_for_workflows(cx);
+
         let items: Vec<Value> = if !self.workflows_catalog.is_empty() {
             self.workflows_catalog.clone()
         } else {
@@ -570,6 +572,12 @@ impl SettingsAppView {
 
         let (super_panel_hk, super_panel_conflict) = read_real_hotkey("Super Panel");
         let super_panel_rec = self.recording_hotkey.as_deref() == Some("Super Panel");
+        let recording_drag_id = self
+            .ui_strings
+            .get("wf_recording_drag_id")
+            .cloned()
+            .unwrap_or_default();
+        let wm_domain_snap = self.domains.get("window_manager").cloned();
 
         let mut draft_preview_chips: Vec<(String, u32)> = vec![(workflow_token_zh(&draft_input), pal.accent_hex)];
         for st in &draft_steps {
@@ -818,6 +826,7 @@ impl SettingsAppView {
                                                         .build(w, cx)
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.ui_strings.remove("wf_recording_drag_id");
                                                         if super_panel_rec {
                                                             this.cancel_hotkey_recording(cx);
                                                         } else {
@@ -1457,6 +1466,11 @@ impl SettingsAppView {
                                         let draft_category = this.collect_workflow_category_draft(cx);
                                         let (mouse_drag_trigger, step_pattern, step_replacement, draft_icon) =
                                             this.collect_workflow_extended_payload(&draft_input_for_save, cx);
+                                        let app_blacklist = this.collect_workflow_app_blacklist(
+                                            &draft_input_for_save,
+                                            existing_wf,
+                                            cx,
+                                        );
                                         let payload = json!({
                                             "id": wf_id,
                                             "name": name,
@@ -1469,6 +1483,7 @@ impl SettingsAppView {
                                             "output": draft_output_for_save,
                                             "icon": draft_icon,
                                             "mouseDragTrigger": mouse_drag_trigger,
+                                            "appBlacklist": app_blacklist,
                                             "stepPattern": step_pattern,
                                             "stepReplacement": step_replacement,
                                             "luaScript": lua_script,
@@ -1598,27 +1613,36 @@ impl SettingsAppView {
                         let mouse_drag_trigger = wf
                             .get("mouseDragTrigger")
                             .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let mouse_drag_badge: Option<String> = if inp_tok == "region_capture" {
-                            super::workflows_picker::find_mouse_drag_option(&mouse_drag_trigger)
-                                .map(|opt| {
-                                    let b = opt.badge.resolve();
-                                    let tmpl = i18n::t_or_str(
-                                        "workflows.card_drag_trigger_badge",
-                                        "透明直框 · {{trigger}}",
-                                        "Transparent Drag · {{trigger}}",
-                                    );
-                                    tools3000_settings_model::i18n::format_interpolated(
-                                        &tmpl,
-                                        &[("trigger", b.as_str())],
-                                        is_rtl(),
-                                    )
-                                })
+                            .map(super::workflows_drag::normalize_mouse_drag_trigger)
+                            .unwrap_or_default();
+                        let drag_label =
+                            super::workflows_drag::format_mouse_drag_trigger_label(&mouse_drag_trigger);
+                        let is_region_capture = inp_tok == "region_capture";
+                        let is_drag_recording = is_region_capture && recording_drag_id == id;
+                        let drag_conflict = if is_region_capture && enabled && !mouse_drag_trigger.is_empty() {
+                            super::workflows_drag::detect_windowkit_alt_drag_conflict(
+                                &mouse_drag_trigger,
+                                wm_domain_snap.as_ref(),
+                            )
                         } else {
                             None
                         };
+                        let has_drag_conflict = drag_conflict.is_some();
+                        let mouse_drag_badge: Option<String> =
+                            if is_region_capture && !drag_label.is_empty() {
+                                let tmpl = i18n::t_or_str(
+                                    "workflows.card_drag_trigger_badge",
+                                    "透明直框 · {{trigger}}",
+                                    "Transparent Drag · {{trigger}}",
+                                );
+                                Some(tools3000_settings_model::i18n::format_interpolated(
+                                    &tmpl,
+                                    &[("trigger", drag_label.as_str())],
+                                    is_rtl(),
+                                ))
+                            } else {
+                                None
+                            };
                         let is_sandbox_active = sandbox_wf_id == id;
 
                         // 行内专属热键状态（内置单源预设对齐全局热键一览，其余走 workflow:<id>）
@@ -1775,18 +1799,49 @@ impl SettingsAppView {
                             )
                         };
 
-                        h_dir()
+                        let drag_slot_el = is_region_capture.then(|| {
+                            self.render_card_drag_trigger_slot(
+                                idx,
+                                &wf,
+                                &id,
+                                &mouse_drag_trigger,
+                                &drag_label,
+                                is_drag_recording,
+                                has_drag_conflict,
+                                pal,
+                                cx,
+                            )
+                        });
+                        let drag_panel_el = is_drag_recording.then(|| {
+                            self.render_card_drag_recorder_panel(
+                                idx,
+                                &wf,
+                                &mouse_drag_trigger,
+                                pal,
+                                cx,
+                            )
+                        });
+                        let drag_conflict_el = drag_conflict.as_ref().map(|info| {
+                            self.render_card_drag_conflict_bar(idx, &wf, info, pal, cx)
+                        });
+
+                        v_flex()
                             .w_full()
                             .min_w_0()
                             .px(px(16.0))
                             .py(px(13.0))
+                            .gap(px(10.0))
                             .when(idx > 0, |r| r.border_t_1().border_color(pal.divider))
-                            .when(is_sandbox_active, |r| r.bg(pal.surface_elevated))
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap_x(px(14.0))
-                            .gap_y(px(10.0))
+                            .when(is_sandbox_active || is_drag_recording, |r| r.bg(pal.surface_elevated))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap_x(px(14.0))
+                                    .gap_y(px(10.0))
                             // 左侧：图标 + 标题 + 轻盈全圆角微晶场景胶囊 + 弱元标记 + 描述 + 自然语言步骤流
                             .child(
                                 v_flex()
@@ -1836,7 +1891,7 @@ impl SettingsAppView {
                                                             .child(scene_label),
                                                     ),
                                             )
-                                            // 修饰键 + 鼠标透明直框触发轻胶囊（与场景胶囊保持同一套静谧圆角语言）
+                                            // 修饰键 + 鼠标透明直框触发轻胶囊（与场景胶囊保持同一套静谧圆角语言，冲突时柔和警示）
                                             .when_some(mouse_drag_badge, |row, drag_lbl| {
                                                 row.child(
                                                     h_dir()
@@ -1848,11 +1903,19 @@ impl SettingsAppView {
                                                         .rounded(px(999.0))
                                                         .bg(pal.surface_elevated)
                                                         .border_1()
-                                                        .border_color(pal.border_hairline)
+                                                        .border_color(if has_drag_conflict {
+                                                            pal.warning
+                                                        } else {
+                                                            pal.border_hairline
+                                                        })
                                                         .child(
                                                             lucide_svg("crosshair", 11.5)
                                                                 .flex_shrink_0()
-                                                                .text_color(pal.accent_text),
+                                                                .text_color(if has_drag_conflict {
+                                                                    pal.warning
+                                                                } else {
+                                                                    pal.accent_text
+                                                                }),
                                                         )
                                                         .child(
                                                             div()
@@ -1861,7 +1924,11 @@ impl SettingsAppView {
                                                                 ))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .whitespace_nowrap()
-                                                                .text_color(pal.text_secondary)
+                                                                .text_color(if has_drag_conflict {
+                                                                    pal.warning
+                                                                } else {
+                                                                    pal.text_secondary
+                                                                })
                                                                 .child(drag_lbl),
                                                         ),
                                                 )
@@ -1943,6 +2010,7 @@ impl SettingsAppView {
                                                         )
                                                         .tooltip(move |w, cx| Tooltip::new(hk_tip.clone()).build(w, cx))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.ui_strings.remove("wf_recording_drag_id");
                                                             if let Some(hk_name) = linked_hk_name {
                                                                 if row_hk_rec {
                                                                     this.cancel_hotkey_recording(cx);
@@ -2043,6 +2111,8 @@ impl SettingsAppView {
                                                 )
                                             }),
                                     )
+                                    // 框选动作流一等公民：交互式「设拖框触发」录制槽（预设与自定义全覆盖）
+                                    .when_some(drag_slot_el, |ops, slot| ops.child(slot))
                                     // 启停开关
                                     .child(
                                         Switch::new(SharedString::from(format!("wf-sw-{idx}")))
@@ -2232,7 +2302,10 @@ impl SettingsAppView {
                                             })),
                                         )
                                     }),
+                            ),
                             )
+                            .when_some(drag_panel_el, |card, panel| card.child(panel))
+                            .when_some(drag_conflict_el, |card, bar| card.child(bar))
                     })),
             )
             .child(self.render_superpanel_builtins_card(pal, is_narrow, cx))

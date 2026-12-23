@@ -1947,5 +1947,7 @@
   "Recognized {0} chars, but clipboard copy failed": "{0} caractères reconnus, mais échec de la copie dans le presse-papiers",
   "Gesture Drawn Region": "Zone tracée par geste",
   "Draw-to-Select Screenshot": "Capture par cadre de geste",
-  "Draw-to-OCR Silent Copy": "OCR silencieux avec copie par cadre de geste"
+  "Draw-to-OCR Silent Copy": "OCR silencieux avec copie par cadre de geste",
+  "Recovered {0} pin(s) from unexpected shutdown": "{0} épingle(s) récupérée(s) après un arrêt inattendu",
+  "Restored unfinished Recording Studio session": "Session inachevée du studio d'enregistrement restaurée"
 }
