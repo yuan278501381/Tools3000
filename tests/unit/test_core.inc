@@ -20057,6 +20057,35 @@ TEST(NativeUiHostClientSecurityTest, ForegroundGrantPolicyCoversRevealCommandsAn
     }
 }
 
+TEST(NativeUiHostClientSecurityTest, UnelevatedShellTokenFlagsAndEnvironmentBlockContract) {
+    using tools3000::core::shell_launch_detail::ScopedEnvironmentStrings;
+    using tools3000::core::shell_launch_detail::resolveUnelevatedCreationFlags;
+
+    const DWORD baseFlags = CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB;
+    EXPECT_EQ(resolveUnelevatedCreationFlags(baseFlags, false), baseFlags);
+    EXPECT_EQ(resolveUnelevatedCreationFlags(baseFlags, true), baseFlags | CREATE_UNICODE_ENVIRONMENT);
+
+    constexpr wchar_t kSentinelName[] = L"TOOLS3000_ENV_INHERIT_TEST_V1717";
+    constexpr wchar_t kSentinelVal[] = L"sandbox_isolated_ok";
+    ASSERT_TRUE(SetEnvironmentVariableW(kSentinelName, kSentinelVal));
+    struct EnvResetGuard {
+        const wchar_t* name;
+        ~EnvResetGuard() { SetEnvironmentVariableW(name, nullptr); }
+    } guard{kSentinelName};
+
+    ScopedEnvironmentStrings env(GetEnvironmentStringsW());
+    ASSERT_NE(env.block, nullptr);
+    const std::wstring expectedEntry = std::wstring(kSentinelName) + L"=" + kSentinelVal;
+    bool found = false;
+    for (const wchar_t* cur = env.block; *cur != L'\0'; cur += wcslen(cur) + 1) {
+        if (expectedEntry == cur) {
+            found = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(found) << "ScopedEnvironmentStrings must capture caller overrides for Medium-IL GPUI host";
+}
+
 
 
 

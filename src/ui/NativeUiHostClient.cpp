@@ -581,7 +581,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
                 hostExe.parent_path().wstring(),
                 CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
                 pi,
-                &unelevatedErr)) {
+                &unelevatedErr,
+                /*inheritCallerEnvironment=*/true)) {
             spawnedFinal = TRUE;
             launchIlLabel = "medium";
         } else {

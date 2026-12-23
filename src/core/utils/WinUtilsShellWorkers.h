@@ -146,20 +146,44 @@ inline bool tryDuplicateShellPrimaryToken(HANDLE& outPrimaryToken,
     return true;
 }
 
+struct ScopedEnvironmentStrings {
+    LPWCH block = nullptr;
+
+    explicit ScopedEnvironmentStrings(LPWCH b = nullptr) noexcept : block(b) {}
+    ~ScopedEnvironmentStrings() noexcept {
+        if (block) {
+            FreeEnvironmentStringsW(block);
+        }
+    }
+
+    ScopedEnvironmentStrings(const ScopedEnvironmentStrings&) = delete;
+    ScopedEnvironmentStrings& operator=(const ScopedEnvironmentStrings&) = delete;
+
+    LPVOID get() const noexcept { return static_cast<LPVOID>(block); }
+};
+
+/// 组合降权进程创建标志：当透传 Unicode 环境变量块时强制附带 CREATE_UNICODE_ENVIRONMENT
+inline constexpr DWORD resolveUnelevatedCreationFlags(DWORD baseFlags, bool hasUnicodeEnv) noexcept {
+    return hasUnicodeEnv ? (baseFlags | CREATE_UNICODE_ENVIRONMENT) : baseFlags;
+}
+
 /// 纯原生无 COM Medium IL 令牌降权进程创建（返回完整 PROCESS_INFORMATION 供调用方挂载 Job Object）。
 /// 架构约束：
 ///   1. 绝不设置 STARTF_USESHOWWINDOW / SW_HIDE（防止 Windows 劫持 GPUI 首窗永久隐身）；
 ///   2. 保持调用方指定的 creationFlags（如 CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB），
 ///      若因嵌套 Job 或 seclogon 约束失败且含 CREATE_BREAKAWAY_FROM_JOB，自动剥离该标志重试（保留 CREATE_NO_WINDOW）；
 ///   3. 依次尝试 CreateProcessWithTokenW -> CreateProcessAsUserW（零 COM、零游离线程）；
-///   4. 若桌面 Shell (explorer.exe) 自身意外处于提权态，直接返回 false 交由调用方走标准回退；
-///   5. 成功时将 pi.hProcess / pi.hThread 完整所有权移交给调用方，并提前授予前景激活权。
+///   4. 当 inheritCallerEnvironment=true 时透传当前进程的 Unicode 环境变量块（附带 CREATE_UNICODE_ENVIRONMENT），
+///      防止 CreateProcessWithTokenW(lpEnvironment=nullptr) 退回默认用户注册表环境而丢失 LOCALAPPDATA / APPDATA / 便携与沙箱配置；
+///   5. 若桌面 Shell (explorer.exe) 自身意外处于提权态，直接返回 false 交由调用方走标准回退；
+///   6. 成功时将 pi.hProcess / pi.hThread 完整所有权移交给调用方，并提前授予前景激活权。
 inline bool tryCreateProcessUnelevatedViaShellToken(const std::wstring& appName,
                                                     const std::wstring& cmdLine,
                                                     const std::wstring& workingDir,
                                                     DWORD creationFlags,
                                                     PROCESS_INFORMATION& outPi,
-                                                    DWORD* outLastError = nullptr) noexcept {
+                                                    DWORD* outLastError = nullptr,
+                                                    bool inheritCallerEnvironment = false) noexcept {
     ZeroMemory(&outPi, sizeof(outPi));
     if (outLastError) *outLastError = ERROR_SUCCESS;
 
@@ -182,15 +206,18 @@ inline bool tryCreateProcessUnelevatedViaShellToken(const std::wstring& appName,
     STARTUPINFOW si{};
     si.cb = sizeof(si);
 
-    const DWORD fallbackFlags = creationFlags & ~static_cast<DWORD>(CREATE_BREAKAWAY_FROM_JOB);
-    const bool hasBreakaway = (creationFlags & CREATE_BREAKAWAY_FROM_JOB) != 0;
+    ScopedEnvironmentStrings callerEnv(inheritCallerEnvironment ? GetEnvironmentStringsW() : nullptr);
+    LPVOID envPtr = callerEnv.get();
+    const DWORD effectiveFlags = resolveUnelevatedCreationFlags(creationFlags, envPtr != nullptr);
+    const DWORD fallbackFlags = effectiveFlags & ~static_cast<DWORD>(CREATE_BREAKAWAY_FROM_JOB);
+    const bool hasBreakaway = (effectiveFlags & CREATE_BREAKAWAY_FROM_JOB) != 0;
 
     auto tryWithToken = [&](DWORD flags, DWORD& errOut) -> bool {
         std::wstring mutableCmd = cmdLine;
         wchar_t* cmdPtr = mutableCmd.empty() ? nullptr : mutableCmd.data();
         PROCESS_INFORMATION pi{};
         if (CreateProcessWithTokenW(
-                hPrimaryToken.get(), LOGON_WITH_PROFILE, appPtr, cmdPtr, flags, nullptr, dirPtr, &si, &pi)) {
+                hPrimaryToken.get(), LOGON_WITH_PROFILE, appPtr, cmdPtr, flags, envPtr, dirPtr, &si, &pi)) {
             AllowSetForegroundWindow(pi.dwProcessId);
             outPi = pi;
             return true;
@@ -200,7 +227,7 @@ inline bool tryCreateProcessUnelevatedViaShellToken(const std::wstring& appName,
     };
 
     DWORD errToken = ERROR_SUCCESS;
-    if (tryWithToken(creationFlags, errToken)) {
+    if (tryWithToken(effectiveFlags, errToken)) {
         return true;
     }
     if (errToken == ERROR_ELEVATION_REQUIRED) {
@@ -221,7 +248,7 @@ inline bool tryCreateProcessUnelevatedViaShellToken(const std::wstring& appName,
         wchar_t* cmdPtr = mutableCmd.empty() ? nullptr : mutableCmd.data();
         PROCESS_INFORMATION pi{};
         if (CreateProcessAsUserW(
-                hPrimaryToken.get(), appPtr, cmdPtr, nullptr, nullptr, FALSE, flags, nullptr, dirPtr, &si, &pi)) {
+                hPrimaryToken.get(), appPtr, cmdPtr, nullptr, nullptr, FALSE, flags, envPtr, dirPtr, &si, &pi)) {
             AllowSetForegroundWindow(pi.dwProcessId);
             outPi = pi;
             return true;
@@ -231,7 +258,7 @@ inline bool tryCreateProcessUnelevatedViaShellToken(const std::wstring& appName,
     };
 
     DWORD errUser = ERROR_SUCCESS;
-    if (tryAsUser(creationFlags, errUser)) {
+    if (tryAsUser(effectiveFlags, errUser)) {
         return true;
     }
     if (hasBreakaway && tryAsUser(fallbackFlags, errUser)) {
