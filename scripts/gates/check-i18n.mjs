@@ -12,7 +12,8 @@
  *   7. Rust GPUI / settings_model 显式字典键引用存在性校验 + GPUI `tr_zh*`（含多行调用）100% 词典收录防回退门禁；
  *   8. 翻译锚点残留（ZXQ）与索引占位符（{0}/{1}）完整性防损坏门禁；
  *   9. C++ 后端数据预设（`GestureProfile.cpp` / `ActionPipelineEngine.cpp`）100% 16 语种词典收录防漏译门禁；
- *  10. Rust GPUI 视图生产代码裸中文泄漏与预设渲染接线回归门禁。
+ *  10. Rust GPUI 视图生产代码裸中文泄漏与预设渲染接线回归门禁；
+ *  11. Rust GPUI 热切语言输入框/文本域 Placeholder 同步架构门禁（固定字段 1:1 校验 + 惰性缓存工厂防早退漏刷）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -748,6 +749,103 @@ function checkRustKeyReferences() {
   }
 }
 
+function checkGpuiHotSwitchPlaceholderSync() {
+  const viewsDir = path.join(REPO_ROOT, 'src', 'ui_gpui', 'gpui_host', 'src', 'views');
+  const allFiles = getRustFiles(viewsDir);
+
+  // 按视图所属模块分组（子目录 views/<dir>/ 为一组，顶层文件 views/<file>.rs 各自为一组）
+  const moduleGroups = new Map();
+  for (const file of allFiles) {
+    const relFromViews = path.relative(viewsDir, file).replace(/\\/g, '/');
+    const groupKey = relFromViews.includes('/') ? relFromViews.split('/')[0] : relFromViews;
+    if (!moduleGroups.has(groupKey)) {
+      moduleGroups.set(groupKey, []);
+    }
+    moduleGroups.get(groupKey).push({
+      file,
+      rel: path.relative(REPO_ROOT, file).replace(/\\/g, '/'),
+      prod: stripRustCfgTestItems(fs.readFileSync(file, 'utf8')),
+    });
+  }
+
+  // 工厂局部临时变量名（由防线 11B 专门校验缓存命中路径刷新）
+  const FACTORY_LOCAL_VARS = new Set(['input', 'area', 'entity', 'st']);
+  // 静态无须翻译的格式示例占位符（如 YYYY-MM-DD / HH:MM / URL 示例）
+  const isNonLocalizedPlaceholderArg = (arg) => {
+    const t = arg.trim();
+    if (/^"[A-Za-z0-9:\/.\-?={}_ ]+"$/.test(t)) return true;
+    return false;
+  };
+
+  for (const [groupKey, entries] of moduleGroups.entries()) {
+    const groupCombined = entries.map((e) => e.prod).join('\n');
+
+    for (const { rel, prod } of entries) {
+      // ── 防线 11A：固定字段视图 1:1 热切语言 Placeholder 刷新校验（严格限制单条 let 语句内，绝不跨分号错绑） ──
+      const initRe = /let\s+(?:mut\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*cx\.new\s*\([^;]{0,280}?(?:InputState|TextareaState)::new\s*\([^;]{0,260}?\.placeholder\s*\(([^;]{1,220}?)\)/g;
+      let m;
+      while ((m = initRe.exec(prod)) !== null) {
+        const varName = m[1];
+        const phArg = m[2];
+        if (FACTORY_LOCAL_VARS.has(varName)) continue;
+        if (isNonLocalizedPlaceholderArg(phArg)) continue;
+        // 核验该视图模块内是否存在 self.<varName>.update(... set_placeholder(...))
+        const updateRe = new RegExp(
+          `\\bself\\.${varName}\\s*\\.update\\s*\\([\\s\\S]{0,420}?\\.set_placeholder\\s*\\(`,
+        );
+        if (!updateRe.test(groupCombined)) {
+          const lineNo = prod.slice(0, m.index).split('\n').length;
+          console.error(
+            `[ERROR] [GPUI Hot-Switch Placeholder Sync Gate] ${rel}:${lineNo} 声明了本地化占位符输入框 \`${varName}\`，但在视图模块 \`${groupKey}\` 中未找到对应的 \`self.${varName}.update(...set_placeholder(...))\` 热切语言刷新接线！`,
+          );
+          hasError = true;
+        }
+      }
+
+      // ── 防线 11B：惰性缓存输入工厂早退防漏刷架构校验 ──
+      const fnHeaderRe = /\bfn\s+((?:get_or_create|ensure)_[a-zA-Z0-9_]*(?:input|textarea)[a-zA-Z0-9_]*)\s*\([\s\S]{0,380}?->\s*(?:gpui_kit::)?Entity<(?:InputState|TextareaState)>\s*\{/g;
+      while ((m = fnHeaderRe.exec(prod)) !== null) {
+        const fnName = m[1];
+        const bodyStart = m.index + m[0].length;
+        // 括号配对提取完整函数体
+        let depth = 1;
+        let idx = bodyStart;
+        while (idx < prod.length && depth > 0) {
+          const ch = prod[idx];
+          if (ch === '{') depth++;
+          else if (ch === '}') depth--;
+          idx++;
+        }
+        const fnBody = prod.slice(bodyStart, idx);
+        const usesDynamicMap = /\bself\.(?:text_inputs|textarea_inputs)\.get\s*\(/.test(fnBody);
+        const usesLazyMap = /\bself\.lazy_inputs\.get\s*\(/.test(fnBody);
+        if (usesDynamicMap) {
+          const hasSync =
+            /\bsync_cached_(?:input|textarea)_placeholder\s*\(/.test(fnBody) ||
+            /\.set_placeholder\s*\(/.test(fnBody);
+          if (!hasSync) {
+            const lineNo = prod.slice(0, m.index).split('\n').length;
+            console.error(
+              `[ERROR] [GPUI Hot-Switch Placeholder Sync Gate] ${rel}:${lineNo} 惰性输入工厂 \`${fnName}\` 在缓存命中分支未同步更新 placeholder（热切语言将残留旧语种），请接入 \`sync_cached_input_placeholder\` / \`sync_cached_textarea_placeholder\`！`,
+            );
+            hasError = true;
+          }
+        } else if (usesLazyMap) {
+          const hasLazyRefresh =
+            /\bself\s*\.lazy_inputs\s*\.iter\s*\([\s\S]{0,520}?\.set_placeholder\s*\(/.test(groupCombined);
+          if (!hasLazyRefresh) {
+            const lineNo = prod.slice(0, m.index).split('\n').length;
+            console.error(
+              `[ERROR] [GPUI Hot-Switch Placeholder Sync Gate] ${rel}:${lineNo} 惰性输入工厂 \`${fnName}\` 依赖 \`lazy_inputs\`，但模块 \`${groupKey}\` 缺失遍历刷新的 \`set_placeholder\` 逻辑！`,
+            );
+            hasError = true;
+          }
+        }
+      }
+    }
+  }
+}
+
 console.log('[INFO] [i18n Gate] 正在执行 Tools3000 16 语种单一事实源矩阵与跨边界多语言门禁审查...');
 
 for (const [file, data] of allLocalesData.entries()) {
@@ -758,6 +856,7 @@ checkBackendContractInternationalization();
 checkRustKeyReferences();
 checkBackendDataPresetsInternationalization();
 checkGpuiViewsNoBareChineseLeak();
+checkGpuiHotSwitchPlaceholderSync();
 
 if (hasError) {
   console.error('\n[ERROR] i18n 与版本单一事实源门禁审查失败！');
@@ -773,4 +872,5 @@ if (hasError) {
   console.log('   7. 全量 16 语种 0 翻译锚点残留、索引占位符 100% 完整对齐');
   console.log('   8. C++ 后端数据预设（GestureProfile / ActionPipelineEngine）100% 收录于 16 语种词典');
   console.log('   9. Rust GPUI 视图生产代码 0 裸中文泄漏，手势预设实时多语言接线 100% 完整');
+  console.log('  10. Rust GPUI 全 7 窗热切语言输入框/文本域 Placeholder 同步架构 100% 完整');
 }

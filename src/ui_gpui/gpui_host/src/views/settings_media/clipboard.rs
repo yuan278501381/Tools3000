@@ -119,16 +119,18 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Entity<InputState> {
         const KEY: &str = "clip-excl-add-input";
-        if let Some(existing) = self.text_inputs.get(KEY) {
-            return existing.clone();
-        }
         let ph = i18n::t_or(
             "",
             "输入进程名（如 KeePass.exe，支持逗号批量添加）",
             "Enter process name (e.g. KeePass.exe, comma-separated)",
         );
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+        if let Some(existing) = self.text_inputs.get(KEY).cloned() {
+            self.sync_cached_input_placeholder(KEY, &existing, ph, window, cx);
+            return existing;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph.clone()));
         self.text_inputs.insert(KEY.to_string(), input.clone());
+        self.text_input_placeholders.insert(KEY.to_string(), ph);
         input
     }
 

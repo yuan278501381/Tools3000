@@ -901,6 +901,8 @@ pub struct SettingsAppView {
     // ── 通用控件惰性输入框 & 快捷键录制态 ──
     pub(super) text_inputs: HashMap<String, Entity<InputState>>,
     pub(super) textarea_inputs: HashMap<String, Entity<TextareaState>>,
+    pub(super) text_input_placeholders: HashMap<String, SharedString>,
+    pub(super) textarea_placeholders: HashMap<String, SharedString>,
     pub(super) text_input_last_backend: HashMap<String, String>,
     pub(super) recording_hotkey: Option<String>,
     pub(super) inline_hotkey_target: Option<String>,
@@ -1403,6 +1405,8 @@ impl SettingsAppView {
             proc_icon_inflight: HashSet::new(),
             text_inputs: HashMap::new(),
             textarea_inputs: HashMap::new(),
+            text_input_placeholders: HashMap::new(),
+            textarea_placeholders: HashMap::new(),
             text_input_last_backend: HashMap::new(),
             recording_hotkey: None,
             inline_hotkey_target: None,
@@ -1682,48 +1686,9 @@ impl SettingsAppView {
             let ph = slot.localized_placeholder();
             ent.update(cx, |st, cx| st.set_placeholder(ph, window, cx));
         }
-        let modal_input_placeholders: &[(&str, &str, &str)] = &[
-            (
-                "wn-search-input",
-                "搜索版本号、功能名称、快捷键或修复关键词...",
-                "Search version, feature, shortcut or fix...",
-            ),
-            (
-                "wp-filter-input",
-                "过滤窗口标题、进程名或常用软件...",
-                "Filter window title, process name, or common apps...",
-            ),
-            (
-                "wp-manual-input",
-                "或直接输入进程名（支持分号批量，如 cs2.exe;Photoshop.exe）",
-                "Or enter process names directly (semicolon-separated, e.g. cs2.exe;Photoshop.exe)",
-            ),
-            (
-                "hk-excl-add-input",
-                "输入进程名（支持逗号/分号批量，如 Photoshop.exe;Code.exe）",
-                "Enter process names (comma/semicolon-separated, e.g. Photoshop.exe;Code.exe)",
-            ),
-        ];
-        for &(key, zh, en) in modal_input_placeholders {
-            if let Some(ent) = self.text_inputs.get(key).cloned() {
-                let ph = i18n::t_or("", zh, en);
-                ent.update(cx, |st, cx| st.set_placeholder(ph, window, cx));
-            }
-        }
-        // 清理尚未填写内容的模态窗文本域，使其下次渲染自动使用新语种占位符
-        let empty_modal_areas: Vec<String> = ["fb-desc-area", "fb-steps-area"]
-            .into_iter()
-            .filter(|k| {
-                self.textarea_inputs
-                    .get(*k)
-                    .map(|ent| ent.read(cx).value().is_empty())
-                    .unwrap_or(false)
-            })
-            .map(String::from)
-            .collect();
-        for k in empty_modal_areas {
-            self.textarea_inputs.remove(&k);
-        }
+        // 注：所有动态 text_inputs / textarea_inputs 均由惰性工厂内的幂等同步原语
+        // (`sync_cached_input_placeholder` / `sync_cached_textarea_placeholder`) 在渲染帧按当前语种自动无损刷新，
+        // 无需人工维护易遗漏的硬编码 key 列表，也不破坏用户正在输入的草稿内容。
     }
 
     /// 判断设置窗口当前是否持有外部交互/后台操作租约（屏幕准星抓窗、屏幕手势录制、按键录制、弹窗或提交中）。
@@ -1953,6 +1918,7 @@ impl SettingsAppView {
         self.proc_icon_queried.clear();
         self.proc_icon_inflight.clear();
         self.text_inputs.clear();
+        self.text_input_placeholders.clear();
         cx.notify();
     }
 
@@ -1973,6 +1939,7 @@ impl SettingsAppView {
                 pages_wm_tabs::clear_ws_app_icon_cache();
             }
             self.text_inputs.clear();
+            self.text_input_placeholders.clear();
             self.page_anim_seq = self.page_anim_seq.wrapping_add(1);
         }
         self.active_page = target.to_string();
@@ -4226,7 +4193,7 @@ impl SettingsAppView {
             }
         }
 
-        // 实时同步语言、RTL 方向与字族栈
+        // 实时同步语言、RTL 方向与字族栈（动态输入框由渲染期幂等占位符同步自动更新，保留用户草稿）
         if def.id == "gen-language" {
             if let Some(lg) = normalized.as_str() {
                 self.lang = lg.to_string();
@@ -4234,7 +4201,6 @@ impl SettingsAppView {
                 let clear_ov = if is_custom { None } else { Some(HashMap::new()) };
                 i18n::set_locale_state(lg, None, None, None, clear_ov);
                 sync_theme_font_for_current_locale(cx);
-                self.text_inputs.clear();
             }
         }
         // 实时同步全局界面缩放倍率并刷新全部窗口
@@ -5100,6 +5066,36 @@ impl SettingsAppView {
         }
     }
 
+    /// 幂等同步已缓存单行输入框的多语言占位符（O(1) 相等短路，常态 0 重绘，热切语言首帧即刻刷新）
+    pub(super) fn sync_cached_input_placeholder(
+        &mut self,
+        key: &str,
+        ent: &Entity<InputState>,
+        next: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.text_input_placeholders.get(key) != Some(&next) {
+            ent.update(cx, |st, cx| st.set_placeholder(next.clone(), window, cx));
+            self.text_input_placeholders.insert(key.to_string(), next);
+        }
+    }
+
+    /// 幂等同步已缓存多行文本域的多语言占位符（O(1) 相等短路，常态 0 重绘，热切语言首帧即刻刷新）
+    pub(super) fn sync_cached_textarea_placeholder(
+        &mut self,
+        key: &str,
+        ent: &Entity<TextareaState>,
+        next: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.textarea_placeholders.get(key) != Some(&next) {
+            ent.update(cx, |st, cx| st.set_placeholder(next.clone(), window, cx));
+            self.textarea_placeholders.insert(key.to_string(), next);
+        }
+    }
+
     /// 按键名惰性获取或创建通用动态文本输入框（统一缓存于 self.text_inputs，供各工具页与异步浏览回填共用）
     pub(super) fn get_or_create_input(
         &mut self,
@@ -5108,11 +5104,12 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        if let Some(existing) = self.text_inputs.get(key) {
-            return existing.clone();
-        }
         let ph = i18n::tr_zh(placeholder);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+        if let Some(existing) = self.text_inputs.get(key).cloned() {
+            self.sync_cached_input_placeholder(key, &existing, ph, window, cx);
+            return existing;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph.clone()));
         if key == "gst-search-query" {
             let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -5123,6 +5120,7 @@ impl SettingsAppView {
             self._subscriptions.push(sub);
         }
         self.text_inputs.insert(key.to_string(), input.clone());
+        self.text_input_placeholders.insert(key.to_string(), ph);
         input
     }
 
@@ -5136,19 +5134,21 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextareaState> {
-        if let Some(existing) = self.textarea_inputs.get(key) {
-            return existing.clone();
-        }
         let ph = i18n::tr_zh(placeholder);
+        if let Some(existing) = self.textarea_inputs.get(key).cloned() {
+            self.sync_cached_textarea_placeholder(key, &existing, ph, window, cx);
+            return existing;
+        }
         let min_r = min_rows.max(2);
         let max_r = max_rows.max(min_r + 2);
         let area = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(ph)
+                .placeholder(ph.clone())
                 .soft_wrap(true)
                 .auto_grow(min_r, max_r)
         });
         self.textarea_inputs.insert(key.to_string(), area.clone());
+        self.textarea_placeholders.insert(key.to_string(), ph);
         area
     }
 
@@ -5163,19 +5163,21 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextareaState> {
-        if let Some(existing) = self.textarea_inputs.get(key) {
-            return existing.clone();
-        }
         let ph = i18n::t_or("", placeholder_zh, placeholder_en);
+        if let Some(existing) = self.textarea_inputs.get(key).cloned() {
+            self.sync_cached_textarea_placeholder(key, &existing, ph, window, cx);
+            return existing;
+        }
         let min_r = min_rows.max(2);
         let max_r = max_rows.max(min_r + 2);
         let area = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(ph)
+                .placeholder(ph.clone())
                 .soft_wrap(true)
                 .auto_grow(min_r, max_r)
         });
         self.textarea_inputs.insert(key.to_string(), area.clone());
+        self.textarea_placeholders.insert(key.to_string(), ph);
         area
     }
 
@@ -5187,7 +5189,13 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
+        let ph = if def.kind == ControlKind::PathPicker {
+            i18n::t_or("", "输入或浏览文件夹路径...", "Enter or browse folder path...")
+        } else {
+            i18n::t_or(def.label_key, def.fallback_zh, def.fallback_en)
+        };
         if let Some(existing) = self.text_inputs.get(def.id).cloned() {
+            self.sync_cached_input_placeholder(def.id, &existing, ph, window, cx);
             let prev_synced = self
                 .text_input_last_backend
                 .get(def.id)
@@ -5212,20 +5220,16 @@ impl SettingsAppView {
             || lower_fp.contains("secret")
             || lower_fp.contains("password");
         let init_text = cur_val.to_string();
-        let ph = if def.kind == ControlKind::PathPicker {
-            i18n::t_or("", "输入或浏览文件夹路径...", "Enter or browse folder path...")
-        } else {
-            i18n::t_or(def.label_key, def.fallback_zh, def.fallback_en)
-        };
         let input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
-                .placeholder(ph)
+                .placeholder(ph.clone())
                 .default_value(init_text.clone());
             if is_secret {
                 st = st.masked(true);
             }
             st
         });
+        self.text_input_placeholders.insert(def.id.to_string(), ph);
         let sub = cx.subscribe_in(&input, window, move |this, state, ev: &InputEvent, _, cx| {
             if def.id == "cap-filename-tmpl" && matches!(ev, InputEvent::Change) {
                 let next = state.read(cx).value().to_string();
