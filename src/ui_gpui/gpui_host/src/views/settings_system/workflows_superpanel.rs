@@ -72,12 +72,14 @@ pub(in crate::views::settings_view) fn parse_superpanel_builtins_state(
 /// 离线预览兜底的超级面板内置项列表（联机时 100% 使用后端 `workflow.getAll -> superPanelBuiltins`）
 fn fallback_superpanel_builtins() -> Vec<Value> {
     vec![
-        json!({ "id": "sp.tool.screenshot", "title": "智能屏幕截图", "group": "tools", "icon": "camera" }),
-        json!({ "id": "sp.tool.search", "title": "全局极速秒搜", "group": "tools", "icon": "search" }),
-        json!({ "id": "sp.tool.clipboard", "title": "历史剪贴板", "group": "tools", "icon": "clipboard-list" }),
-        json!({ "id": "sp.ctx.paste_as_pin", "title": "剪贴板图片贴图", "group": "context", "icon": "pin" }),
-        json!({ "id": "sp.ctx.quicklook", "title": "空格快速预览", "group": "context", "icon": "eye" }),
-        json!({ "id": "sp.ctx.file_locksmith", "title": "查看文件占用", "group": "context", "icon": "lock-open" }),
+        json!({ "id": "sp.tool.screenshot", "title": "智能屏幕截图", "group": "tools", "icon": "camera", "triggerScene": "always", "triggerHintZh": "快捷工具", "triggerHintEn": "Always" }),
+        json!({ "id": "sp.tool.search", "title": "全局极速秒搜", "group": "tools", "icon": "search", "triggerScene": "always", "triggerHintZh": "快捷工具", "triggerHintEn": "Always" }),
+        json!({ "id": "sp.tool.clipboard", "title": "历史剪贴板", "group": "tools", "icon": "clipboard-list", "triggerScene": "always", "triggerHintZh": "快捷工具", "triggerHintEn": "Always" }),
+        json!({ "id": "sp.ctx.quick_translate", "title": "划词翻译浮窗", "group": "context", "icon": "sparkles", "triggerScene": "selected_text", "triggerHintZh": "选中文本", "triggerHintEn": "Selected Text" }),
+        json!({ "id": "sp.ctx.open_url", "title": "打开网页链接", "group": "context", "icon": "external-link", "triggerScene": "url_text", "triggerHintZh": "已识别网址", "triggerHintEn": "Selected URL" }),
+        json!({ "id": "sp.ctx.quicklook", "title": "空格快速预览", "group": "context", "icon": "eye", "triggerScene": "selected_files", "triggerHintZh": "选中文件", "triggerHintEn": "Selected Files" }),
+        json!({ "id": "sp.ctx.pin_image_file", "title": "悬浮贴图置顶", "group": "context", "icon": "pin", "triggerScene": "selected_image", "triggerHintZh": "图片", "triggerHintEn": "Selected Image" }),
+        json!({ "id": "sp.ctx.paste_as_pin", "title": "剪贴板图片贴图", "group": "context", "icon": "pin", "triggerScene": "clipboard_image", "triggerHintZh": "剪贴板图片", "triggerHintEn": "Clipboard Image" }),
     ]
 }
 
@@ -88,6 +90,46 @@ fn builtin_group_label(group: &str) -> String {
         "" => i18n::tr_zh_str("默认"),
         other => i18n::tr_zh_str(other),
     }
+}
+
+/// 解析超级面板内置项的触发场景微标签（返回 `(展示文案, 是否强调高亮)`）
+pub(super) fn builtin_trigger_scene_badge(item: &Value) -> (String, bool) {
+    let scene = item
+        .get("triggerScene")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    match scene {
+        "always" => return (i18n::t_or_str("", "通用工具", "Always"), true),
+        "selected_text" => return (i18n::t_or_str("", "选中文本", "Selected Text"), false),
+        "url_text" => return (i18n::t_or_str("", "选中网址", "Selected URL"), false),
+        "selected_files" => return (i18n::t_or_str("", "选中文件", "Selected Files"), false),
+        "selected_image" => return (i18n::t_or_str("", "选中图片", "Selected Image"), false),
+        "clipboard_image" => return (i18n::t_or_str("", "剪贴板图片", "Clipboard Image"), false),
+        _ => {}
+    }
+
+    let hint_zh = item
+        .get("triggerHintZh")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let hint_en = item
+        .get("triggerHintEn")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let group_raw = item
+        .get("group")
+        .or_else(|| item.get("category"))
+        .and_then(Value::as_str)
+        .unwrap_or("tools");
+    let is_tools = group_raw.eq_ignore_ascii_case("tools");
+    if !hint_zh.is_empty() || !hint_en.is_empty() {
+        let lbl = i18n::t_or_str("", hint_zh, if hint_en.is_empty() { hint_zh } else { hint_en });
+        return (lbl, is_tools);
+    }
+    (builtin_group_label(group_raw), is_tools)
 }
 
 /// 规范化动作流分类名（空串或「默认」归为 ""，避免重复分类标签）
@@ -203,7 +245,7 @@ impl SettingsAppView {
                             })),
                     ),
             )
-            .child(div().w_full().min_w_0().child(Input::new(&cat_inp).cleanable(true)))
+            .child(div().w_full().min_w_0().child(t3k_input(&cat_inp, BTN_H_STANDARD).cleanable(true)))
     }
 
     /// 持久化超级面板内置项隐藏列表到后端 `workflow.setSuperPanelBuiltins`
@@ -280,13 +322,7 @@ impl SettingsAppView {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&id);
                 let name = i18n::tr_zh_str(raw_name);
-                let group_raw = item
-                    .get("group")
-                    .or_else(|| item.get("category"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("tools");
-                let group_lbl = builtin_group_label(group_raw);
-                let is_tools = group_raw.eq_ignore_ascii_case("tools");
+                let (scene_lbl, is_always_scene) = builtin_trigger_scene_badge(item);
                 let visible = !hidden_set.contains(&id);
                 let id_toggle = id.clone();
 
@@ -328,7 +364,11 @@ impl SettingsAppView {
                                     )
                                     .flex_1(),
                                 )
-                                .child(div().flex_shrink_0().child(micro_tag(group_lbl, is_tools, pal))),
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(micro_tag(scene_lbl, is_always_scene, pal)),
+                                ),
                         )
                         .child(
                             Switch::new(SharedString::from(format!("sp-builtin-sw-{row_idx}-{col_idx}")))
@@ -452,5 +492,27 @@ mod tests {
         assert_eq!(normalize_workflow_category("默认"), "");
         assert_eq!(normalize_workflow_category("default"), "");
         assert_eq!(normalize_workflow_category(" 开发类 "), "开发类");
+    }
+
+    #[test]
+    fn builtin_trigger_scene_badge_maps_all_six_scenes() {
+        let cases = [
+            ("always", true),
+            ("selected_text", false),
+            ("url_text", false),
+            ("selected_files", false),
+            ("selected_image", false),
+            ("clipboard_image", false),
+        ];
+        for (scene, expected_accent) in cases {
+            let item = json!({
+                "id": "sp.test",
+                "group": "context",
+                "triggerScene": scene
+            });
+            let (label, accent) = builtin_trigger_scene_badge(&item);
+            assert!(!label.is_empty(), "scene {scene} should resolve a non-empty label");
+            assert_eq!(accent, expected_accent, "scene {scene} accent mismatch");
+        }
     }
 }

@@ -7,7 +7,8 @@ use tools3000_settings_model::region::RegionProfile;
 use super::ocr_translate_catalog::*;
 
 impl SettingsAppView {
-    /// 渲染「已配置翻译服务」管理卡片、页内分组添加面板与多引擎并行对照勾选区
+    /// 渲染统一「翻译服务与通道工作台（单一事实源）」：
+    /// 顶部状态栏 + 分组服务目录 + 免费聚合双源兜底模式 + 已配置独立槽位列表 + 多引擎并行对照
     pub(super) fn render_translate_profiles_card(
         &mut self,
         pal: GpuiPalette,
@@ -25,6 +26,27 @@ impl SettingsAppView {
             .unwrap_or("")
             .trim()
             .to_string();
+        let raw_provider = tr
+            .as_ref()
+            .and_then(|v| v.get("provider"))
+            .and_then(Value::as_str)
+            .unwrap_or("openai")
+            .trim()
+            .to_string();
+        let free_primary = tr
+            .as_ref()
+            .and_then(|v| v.get("freePrimary"))
+            .and_then(Value::as_str)
+            .unwrap_or("edge")
+            .trim()
+            .to_string();
+        let is_free_auto_active = is_free_auto_mode_active(&active_profile_id, &raw_provider);
+        let active_summary = active_channel_summary_label(
+            &active_profile_id,
+            &raw_provider,
+            &free_primary,
+            &profiles,
+        );
         let compare_engines: Vec<String> = tr
             .as_ref()
             .and_then(|v| v.get("compareEngines"))
@@ -85,21 +107,28 @@ impl SettingsAppView {
                             .gap(px(7.0))
                             .items_center()
                             .flex_wrap()
-                            .child(lucide_svg("sliders-horizontal", 15.0).text_color(pal.accent_text))
+                            .child(lucide_svg("globe", 15.0).text_color(pal.accent_text))
                             .child(
                                 div()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child(i18n::t_or("", "已配置翻译服务", "Configured Translation Services")),
+                                    .child(i18n::t_or(
+                                        "",
+                                        "翻译服务与通道",
+                                        "Translation Services & Channels",
+                                    )),
                             )
-                            .child(status_pill(
-                                pal.accent,
+                            .when(!active_summary.is_empty(), |r| {
+                                r.child(status_pill(pal.success, active_summary.clone(), pal))
+                            })
+                            .child(micro_tag(
                                 fmt_bilingual(
                                     "{{count}} 个槽位",
                                     "{{count}} profiles",
                                     &[("count", &profiles.len().to_string())],
                                 ),
+                                false,
                                 pal,
                             )),
                     )
@@ -129,7 +158,18 @@ impl SettingsAppView {
             card = card.child(self.render_translate_add_picker(region, &profiles, &active_profile_id, pal, is_narrow, window, cx));
         }
 
-        // 2. 已配置服务卡片列表
+        // 2. 显式可选主模式：免费聚合双源兜底（Edge / Google 自动故障切换，与下方槽位严格单源互斥）
+        card = card.child(self.render_free_auto_mode_card(
+            is_free_auto_active,
+            &free_primary,
+            &target_lang,
+            &secondary_lang,
+            timeout_sec,
+            pal,
+            cx,
+        ));
+
+        // 3. 已配置独立服务槽位卡片列表
         if profiles.is_empty() {
             card = card.child(
                 v_flex()
@@ -147,8 +187,8 @@ impl SettingsAppView {
                             .text_color(pal.text_secondary)
                             .child(i18n::t_or(
                                 "",
-                                "暂无独立服务槽位，点击右上角「+ 添加翻译服务」创建互不干扰的多账号配置，或直接使用下方快捷通道。",
-                                "No isolated service profiles yet. Click \"+ Add Service\" above to add accounts without credential conflicts, or use the quick channels below.",
+                                "暂无独立服务槽位，点击右上角「+ 添加翻译服务」创建互不干扰的多账号配置，或直接使用上方免费聚合双源模式。",
+                                "No isolated service profiles yet. Click \"+ Add Service\" above to add accounts without credential conflicts, or use Free Dual Auto mode above.",
                             )),
                     ),
             );
@@ -196,6 +236,7 @@ impl SettingsAppView {
                 let pid_test = prof.id.clone();
                 let prof_for_test = prof.clone();
                 let profiles_for_toggle = profiles.clone();
+                let active_for_toggle = active_profile_id.clone();
                 let profiles_for_del = profiles.clone();
                 let active_for_del = active_profile_id.clone();
                 let title_for_toast = title_disp.clone();
@@ -443,14 +484,47 @@ impl SettingsAppView {
                                                     None,
                                                     false,
                                                 );
+                                                let mut payload = serde_json::Map::new();
+                                                payload.insert("profiles".into(), write_arr.clone());
+                                                let next_active_opt = if !*next {
+                                                    resolve_next_active_after_disable(
+                                                        &next_profs,
+                                                        &pid_toggle,
+                                                        &active_for_toggle,
+                                                    )
+                                                } else {
+                                                    None
+                                                };
                                                 let dom = this
                                                     .domains
                                                     .entry("translate".to_string())
                                                     .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "profiles", write_arr.clone());
+                                                write_dotted_value(dom, "profiles", write_arr);
+                                                if let Some(next_active) = next_active_opt {
+                                                    write_dotted_value(
+                                                        dom,
+                                                        "activeProfileId",
+                                                        json!(next_active),
+                                                    );
+                                                    payload.insert(
+                                                        "activeProfileId".into(),
+                                                        json!(next_active),
+                                                    );
+                                                    if next_active.is_empty() {
+                                                        write_dotted_value(
+                                                            dom,
+                                                            "provider",
+                                                            json!("free_auto"),
+                                                        );
+                                                        payload.insert(
+                                                            "provider".into(),
+                                                            json!("free_auto"),
+                                                        );
+                                                    }
+                                                }
                                                 this.call_rpc_media_cb(
                                                     "translate.updateSettings",
-                                                    json!({ "profiles": write_arr }),
+                                                    Value::Object(payload),
                                                     6000,
                                                     window,
                                                     cx,
@@ -567,64 +641,110 @@ impl SettingsAppView {
                             ),
                     );
 
-                // 单槽位测试连接结果就地回显
-                if let Some(res) = test_res {
-                    let ok = res.get("success").and_then(Value::as_bool).unwrap_or(false);
-                    let elapsed = res.get("elapsedMs").and_then(Value::as_i64);
-                    let sample = res
-                        .get("sampleOutput")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let err_msg = res
-                        .get("errorMessage")
-                        .or_else(|| res.get("errorCode"))
-                        .or_else(|| res.get("error"))
-                        .and_then(Value::as_str)
-                        .map(friendly_backend_error)
-                        .unwrap_or_else(|| i18n::tr_zh_str("连接探测失败"));
+                // Index-Translate 免费 AI 槽位直选 3 档免费模型微胶囊（即时更新槽位模型并持久化）
+                if prof.kind.eq_ignore_ascii_case("index_translate") {
+                    let cur_model = if prof.model.trim().is_empty() {
+                        "Index-Translate-9B"
+                    } else {
+                        prof.model.trim()
+                    }
+                    .to_string();
+                    let pid_idx = prof.id.clone();
+                    let profiles_idx = profiles.clone();
                     prof_card = prof_card.child(
                         h_dir()
                             .w_full()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(R_CONTROL))
-                            .bg(pal.surface_bg)
-                            .border_1()
-                            .border_color(if ok { pal.border_subtle } else { pal.danger })
-                            .gap(px(7.0))
                             .items_center()
                             .flex_wrap()
-                            .child(status_pill(
-                                if ok { pal.success } else { pal.danger },
-                                if ok {
-                                    i18n::tr_zh_str("连通正常")
-                                } else {
-                                    i18n::tr_zh_str("探测失败")
-                                },
-                                pal,
-                            ))
-                            .when_some(elapsed.filter(|&e| e >= 0), |r, ms| {
-                                r.child(inline_code_pill(format!("{ms} ms"), pal))
-                            })
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(120.0))
-                                    .whitespace_normal()
-                                    .text_start_dir()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if ok { pal.text_secondary } else { pal.danger })
-                                    .child(if ok && !sample.is_empty() {
-                                        format!("Hello, Tools3000! -> {sample}")
-                                    } else if ok {
-                                        i18n::tr_zh_str("接口握手成功，通道可用。")
-                                    } else {
-                                        err_msg
-                                    }),
-                            ),
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::t_or("", "免费模型档位：", "Free Model Tier:")),
+                            )
+                            .children(INDEX_TRANSLATE_MODELS.iter().map(|&(mid, lbl, _)| {
+                                let selected = cur_model.eq_ignore_ascii_case(mid);
+                                let pid_c = pid_idx.clone();
+                                let profs_c = profiles_idx.clone();
+                                let model_label = i18n::tr_zh_str(lbl);
+                                selectable_chip(
+                                    SharedString::from(format!("tr-prof-tier-{pid_c}-{mid}")),
+                                    model_label.clone(),
+                                    selected,
+                                    pal,
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let write_arr = build_index_translate_model_update_payload(
+                                        &profs_c,
+                                        &pid_c,
+                                        mid,
+                                    );
+                                    let model_inp_key = format!("tr-prof-{pid_c}-model");
+                                    if let Some(ent) = this.text_inputs.get(&model_inp_key).cloned() {
+                                        ent.update(cx, |s, cx| s.set_value(mid, window, cx));
+                                    }
+                                    this.text_input_last_backend
+                                        .insert(model_inp_key, mid.to_string());
+                                    this.ui_values
+                                        .remove(&format!("tr_prof_test_res:{pid_c}"));
+                                    let dom = this
+                                        .domains
+                                        .entry("translate".to_string())
+                                        .or_insert_with(|| json!({}));
+                                    write_dotted_value(dom, "profiles", write_arr.clone());
+                                    if is_active {
+                                        write_dotted_value(dom, "openaiModel", json!(mid));
+                                    }
+                                    let toast_lbl = model_label.clone();
+                                    this.call_rpc_media_cb(
+                                        "translate.updateSettings",
+                                        json!({ "profiles": write_arr }),
+                                        6000,
+                                        window,
+                                        cx,
+                                        move |view, resp, _, _| {
+                                            let ok = resp
+                                                .get("success")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(true);
+                                            if !ok {
+                                                let err = resp
+                                                    .get("error")
+                                                    .and_then(Value::as_str)
+                                                    .map(friendly_backend_error)
+                                                    .unwrap_or_else(|| {
+                                                        i18n::t_or_str(
+                                                            "",
+                                                            "切换免费 AI 模型档位失败",
+                                                            "Failed to switch free AI model tier",
+                                                        )
+                                                    });
+                                                view.toast_text = Some((err, true));
+                                                return;
+                                            }
+                                            if let Some(s) = resp.get("settings") {
+                                                view.domains
+                                                    .insert("translate".into(), s.clone());
+                                            }
+                                            view.toast_text = Some((
+                                                i18n::tr_zh_fmt_str(
+                                                    "已切换免费 AI 模型：{{model}}",
+                                                    &[("model", &toast_lbl)],
+                                                ),
+                                                false,
+                                            ));
+                                        },
+                                    );
+                                }))
+                            })),
                     );
+                }
+
+                // 单槽位测试连接结果就地回显
+                if let Some(res) = test_res {
+                    prof_card = prof_card.child(Self::render_translate_test_result_strip(&res, pal));
                 }
 
                 // 展开单槽位专属参数编辑表单
@@ -819,7 +939,7 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w(px(220.0))
-                            .child(Input::new(&search_inp).cleanable(true)),
+                            .child(t3k_input(&search_inp, BTN_H_COMPACT).cleanable(true)),
                     )
                     .child(
                         std_button(
@@ -949,7 +1069,9 @@ impl SettingsAppView {
                                                 None,
                                                 false,
                                             );
-                                            let next_active = if active_clone.is_empty() {
+                                            let should_auto_activate =
+                                                existing_clone.is_empty() && active_clone.is_empty();
+                                            let next_active = if should_auto_activate {
                                                 new_id.clone()
                                             } else {
                                                 active_clone.clone()
@@ -962,20 +1084,23 @@ impl SettingsAppView {
                                                 .entry("translate".to_string())
                                                 .or_insert_with(|| json!({}));
                                             write_dotted_value(dom, "profiles", write_arr.clone());
-                                            if active_clone.is_empty() {
+                                            let mut req_payload = serde_json::Map::new();
+                                            req_payload.insert("profiles".into(), write_arr);
+                                            if should_auto_activate {
                                                 write_dotted_value(
                                                     dom,
                                                     "activeProfileId",
+                                                    json!(next_active),
+                                                );
+                                                req_payload.insert(
+                                                    "activeProfileId".into(),
                                                     json!(next_active),
                                                 );
                                             }
                                             let added_label = title_toast.clone();
                                             this.call_rpc_media_cb(
                                                 "translate.updateSettings",
-                                                json!({
-                                                    "profiles": write_arr,
-                                                    "activeProfileId": next_active,
-                                                }),
+                                                Value::Object(req_payload),
                                                 6000,
                                                 window,
                                                 cx,
@@ -1193,7 +1318,7 @@ impl SettingsAppView {
                             .text_color(pal.text_secondary)
                             .child(i18n::t_or("", "服务显示名称（可区分多账号）", "Display Name")),
                     )
-                    .child(Input::new(&name_inp).cleanable(true)),
+                    .child(t3k_input(&name_inp, BTN_H_STANDARD).cleanable(true)),
             );
 
         // 免 Key Index-Translate 3 档模型切换
@@ -1266,7 +1391,7 @@ impl SettingsAppView {
                                 .text_color(pal.text_secondary)
                                 .child(i18n::t_or("", "接口地址 (Endpoint / Base URL，可选留空走默认)", "Endpoint / Base URL (blank for default)")),
                         )
-                        .child(Input::new(&url_inp).cleanable(true)),
+                        .child(t3k_input(&url_inp, BTN_H_STANDARD).cleanable(true)),
                 );
             }
             if needs_model {
@@ -1282,7 +1407,7 @@ impl SettingsAppView {
                                 .text_color(pal.text_secondary)
                                 .child(i18n::t_or("", "模型名称", "Model")),
                         )
-                        .child(Input::new(&model_inp).cleanable(true)),
+                        .child(t3k_input(&model_inp, BTN_H_STANDARD).cleanable(true)),
                 );
             }
             if needs_region {
@@ -1303,10 +1428,42 @@ impl SettingsAppView {
                                 .text_color(pal.text_secondary)
                                 .child(reg_lbl),
                         )
-                        .child(Input::new(&region_inp).cleanable(true)),
+                        .child(t3k_input(&region_inp, BTN_H_STANDARD).cleanable(true)),
                 );
             }
             form = form.child(row);
+        }
+
+        // Claude 槽位快捷推荐模型预设芯片
+        if kind == "claude" {
+            let cur_claude_model = model_inp.read(cx).value().trim().to_string();
+            let cm_preset_inp = model_inp.clone();
+            form = form.child(
+                h_dir()
+                    .gap(px(6.0))
+                    .flex_wrap()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(i18n::t_or("", "推荐模型：", "Presets:")),
+                    )
+                    .children(CLAUDE_MODEL_PRESETS.iter().map(|&(mid, lzh, len)| {
+                        let active = cur_claude_model.eq_ignore_ascii_case(mid);
+                        let m_c = cm_preset_inp.clone();
+                        selectable_chip(
+                            SharedString::from(format!("tr-prof-claude-m-{pid}-{mid}")),
+                            i18n::t_or_str("", lzh, len),
+                            active,
+                            pal,
+                        )
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            m_c.update(cx, |s, cx| s.set_value(mid, window, cx));
+                        }))
+                    })),
+            );
         }
 
         // AppID / SecretId / AccessKey 字段
@@ -1355,7 +1512,7 @@ impl SettingsAppView {
                             .w_full()
                             .gap(px(8.0))
                             .items_center()
-                            .child(div().flex_1().min_w_0().child(Input::new(&appid_inp).mask_toggle().cleanable(true)))
+                            .child(div().flex_1().min_w_0().child(t3k_input(&appid_inp, BTN_H_STANDARD).mask_toggle().cleanable(true)))
                             .when(prof.has_app_id, |r| {
                                 r.child(
                                     std_button(
@@ -1436,7 +1593,7 @@ impl SettingsAppView {
                             .w_full()
                             .gap(px(8.0))
                             .items_center()
-                            .child(div().flex_1().min_w_0().child(Input::new(&apikey_inp).mask_toggle().cleanable(true)))
+                            .child(div().flex_1().min_w_0().child(t3k_input(&apikey_inp, BTN_H_STANDARD).mask_toggle().cleanable(true)))
                             .when(prof.has_api_key, |r| {
                                 r.child(
                                     std_button(

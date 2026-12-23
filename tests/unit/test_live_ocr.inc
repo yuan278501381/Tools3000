@@ -5791,3 +5791,264 @@ TEST(OcrResultGeometryPolicyTest, TabSwitchLocksPositionAndMemoryRestoresDipAcro
         workArea, 1.0f, 16, true, pinAnchor, false, 0, 0, SIZE{520, 420}, true);
     EXPECT_GE(docked.left, pinAnchor.right);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #454 防回退单测：OCR 计算后端路由、慢 GPU 自动淘汰与可配置闲置退出/会话常驻
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(OcrIssue454GovernanceTest, WorkerIdleMinutesNormalizationAndEffectiveSeconds) {
+    using namespace tools3000::worker;
+
+    // 1. 规范化：-1 自动、0 会话常驻、1..1440 正整数、越界安全钳位
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(-99), Constants::kOcrWorkerIdleMinutesAuto);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(-1), Constants::kOcrWorkerIdleMinutesAuto);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(0), Constants::kOcrWorkerIdleMinutesSessionResident);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(1), 1);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(5), 5);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(15), 15);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(30), 30);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(60), 60);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(1440), 1440);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(1441), 1440);
+    EXPECT_EQ(normalizeOcrWorkerIdleMinutes(99999), 1440);
+
+    // 2. 自动模式 (-1)：沿用原硬件自适应 + gpuiMemoryPolicy (auto_exit 90s 封顶 / warm_standby 300s)
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(300, "warm_standby", -1), 300);
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(300, "auto_exit", -1), 90);
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(120, "warm_standby", -1), 120);
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(60, "auto_exit", -1), 60);
+
+    // 3. 会话常驻 (0)：无论全局内存策略为何，Stage-2 闲置退出均返回 0
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(300, "warm_standby", 0), 0);
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(300, "auto_exit", 0), 0);
+
+    // 4. 用户显式指定分钟数：严格按分钟换算秒数，且优先级高于 auto_exit 90s 封顶
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(300, "auto_exit", 5), 300);
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(300, "auto_exit", 15), 900);
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(300, "warm_standby", 30), 1800);
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(120, "auto_exit", 60), 3600);
+    EXPECT_EQ(resolveEffectiveOcrWorkerIdleSeconds(300, "warm_standby", 2000), 1440 * 60);
+}
+
+TEST(OcrIssue454GovernanceTest, IdleScheduleSessionResidentPreservesStage1SoftTrimAndDisablesStage2Exit) {
+    using namespace tools3000::worker;
+
+    // 1. 会话常驻 (idleSec == 0)：桌面 >=16GB 保留 90s Stage-1 软修剪，Stage-2 永不自退出
+    const auto residentDesktop = computeOcrWorkerIdleSchedule(0, 90);
+    EXPECT_TRUE(residentDesktop.enableSoftTrim);
+    EXPECT_TRUE(residentDesktop.disableIdleExit);
+    EXPECT_EQ(residentDesktop.stage1Seconds, 90);
+    EXPECT_EQ(residentDesktop.stage2Seconds, 0);
+
+    // 2. 会话常驻 + 低内存/RDP：保留 45s Stage-1 软修剪，Stage-2 永不自退出
+    const auto residentLowRam = computeOcrWorkerIdleSchedule(0, 45);
+    EXPECT_TRUE(residentLowRam.enableSoftTrim);
+    EXPECT_TRUE(residentLowRam.disableIdleExit);
+    EXPECT_EQ(residentLowRam.stage1Seconds, 45);
+    EXPECT_EQ(residentLowRam.stage2Seconds, 0);
+
+    // 3. 会话常驻传入非法 0 软修剪秒数时仍回退默认 90s 软修剪，绝不裸奔涨内存
+    const auto residentFallbackSoft = computeOcrWorkerIdleSchedule(0, 0);
+    EXPECT_TRUE(residentFallbackSoft.enableSoftTrim);
+    EXPECT_TRUE(residentFallbackSoft.disableIdleExit);
+    EXPECT_EQ(residentFallbackSoft.stage1Seconds, Constants::kDefaultOcrWorkerSoftTrimSeconds);
+
+    // 4. 用户自定义 15 分钟 (900s) 与 60 分钟 (3600s)：Stage-1 软修剪 + Stage-2 定时退场双生效
+    const auto sched15m = computeOcrWorkerIdleSchedule(900, 90);
+    EXPECT_TRUE(sched15m.enableSoftTrim);
+    EXPECT_FALSE(sched15m.disableIdleExit);
+    EXPECT_EQ(sched15m.stage1Seconds, 90);
+    EXPECT_EQ(sched15m.stage2Seconds, 810);
+
+    const auto sched60m = computeOcrWorkerIdleSchedule(3600, 90);
+    EXPECT_TRUE(sched60m.enableSoftTrim);
+    EXPECT_FALSE(sched60m.disableIdleExit);
+    EXPECT_EQ(sched60m.stage1Seconds, 90);
+    EXPECT_EQ(sched60m.stage2Seconds, 3510);
+}
+
+TEST(OcrIssue454GovernanceTest, ComputeBackendNormalizationAndEngineOverride) {
+    using namespace tools3000::worker;
+    using namespace tools3000::ocr;
+
+    EXPECT_EQ(normalizeOcrComputeBackend("auto"), "auto");
+    EXPECT_EQ(normalizeOcrComputeBackend("gpu"), "gpu");
+    EXPECT_EQ(normalizeOcrComputeBackend("cpu"), "cpu");
+    EXPECT_EQ(normalizeOcrComputeBackend("  GPU "), "gpu");
+    EXPECT_EQ(normalizeOcrComputeBackend("Cpu"), "cpu");
+    EXPECT_EQ(normalizeOcrComputeBackend(""), "auto");
+    EXPECT_EQ(normalizeOcrComputeBackend("vulkan"), "auto");
+
+    EXPECT_TRUE(isValidOcrComputeBackendInput("auto"));
+    EXPECT_TRUE(isValidOcrComputeBackendInput("gpu"));
+    EXPECT_TRUE(isValidOcrComputeBackendInput("cpu"));
+    EXPECT_TRUE(isValidOcrComputeBackendInput("  AUTO "));
+    EXPECT_FALSE(isValidOcrComputeBackendInput(""));
+    EXPECT_FALSE(isValidOcrComputeBackendInput("cuda"));
+
+    auto& engine = DeepOcrEngine::instance();
+    struct RestoreOverride {
+        DeepOcrEngine& eng;
+        ~RestoreOverride() {
+            eng.setComputeBackendOverrideForWorker("");
+            eng.resetCpuSafeModeForTest();
+        }
+    } guard{engine};
+
+    engine.resetCpuSafeModeForTest();
+    engine.setComputeBackendOverrideForWorker("cpu");
+    EXPECT_EQ(engine.configuredComputeBackend(), "cpu");
+    EXPECT_TRUE(engine.isForceCpuOnlyMode());
+
+    engine.setComputeBackendOverrideForWorker("gpu");
+    EXPECT_EQ(engine.configuredComputeBackend(), "gpu");
+    EXPECT_FALSE(engine.isForceCpuOnlyMode());
+}
+
+TEST(OcrIssue454GovernanceTest, ProbeCachePreferCpuRoundTripBackCompatAndInvalidation) {
+    using namespace tools3000::ocr;
+    namespace fs = std::filesystem;
+
+    const fs::path tempDir =
+        fs::temp_directory_path() /
+        (L"tools3000_ocr_probe_prefer_cpu_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(tempDir, ec);
+    ASSERT_TRUE(fs::create_directories(tempDir, ec) || fs::exists(tempDir));
+    const fs::path cachePath = tempDir / L"ocr_gpu_probe_cache.json";
+
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ignored;
+            fs::remove_all(dir, ignored);
+        }
+    } cleanup{tempDir};
+
+    OcrGpuProbeSignatureInput in{};
+    in.vendorId = 0x8086;
+    in.deviceId = 0x9A49;
+    in.luidLow = 0x0000ABCDu;
+    in.luidHigh = 0;
+    in.driverVersionQuad = 0x001E000000010001ll;
+    in.dedicatedVramBytes = 128ull * 1024ull * 1024ull;
+    in.engineGeneration = "v6";
+    in.modelTier = "mobile";
+    in.detFileBytes = 4700000;
+    in.detMtimeTicks = 111222333;
+    in.recFileBytes = 20300000;
+    in.recMtimeTicks = 444555666;
+    const std::string sigA = OcrProbeCache::buildSignature(in);
+
+    // 1. 向后兼容：旧版 JSON（无 preferCpu/gpuProbeMs/cpuProbeMs/demotionReason）正常读取且 preferCpu=false
+    {
+        std::ofstream ofs(cachePath, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.is_open());
+        ofs << R"({"version":1,"signature":")" << sigA << R"(","supportsBatchEval":true})";
+    }
+    const auto legacyHit = OcrProbeCache::loadIfMatches(sigA, cachePath);
+    ASSERT_TRUE(legacyHit.has_value());
+    EXPECT_TRUE(legacyHit->supportsBatchEval);
+    EXPECT_FALSE(legacyHit->preferCpu);
+    EXPECT_EQ(legacyHit->gpuProbeMs, 0);
+    EXPECT_EQ(legacyHit->cpuProbeMs, 0);
+    EXPECT_TRUE(legacyHit->demotionReason.empty());
+    EXPECT_FALSE(OcrProbeCache::isPreferCpuCached(cachePath));
+
+    // 2. 宿主运行期慢 GPU 兜底原地标记为 preferCpu
+    ASSERT_TRUE(OcrProbeCache::markExistingAsPreferCpu(20600, "slow_gpu_runtime", cachePath));
+    EXPECT_TRUE(OcrProbeCache::isPreferCpuCached(cachePath));
+    const auto markedHit = OcrProbeCache::loadIfMatches(sigA, cachePath);
+    ASSERT_TRUE(markedHit.has_value());
+    EXPECT_TRUE(markedHit->preferCpu);
+    EXPECT_EQ(markedHit->gpuProbeMs, 20600);
+    EXPECT_EQ(markedHit->demotionReason, "slow_gpu_runtime");
+
+    // 3. savePreferCpuDecision 完整持久化探针期对比结果
+    ASSERT_TRUE(OcrProbeCache::savePreferCpuDecision(sigA, 9400, 413, "slow_gpu_probe", cachePath));
+    const auto probeDemoteHit = OcrProbeCache::loadIfMatches(sigA, cachePath);
+    ASSERT_TRUE(probeDemoteHit.has_value());
+    EXPECT_TRUE(probeDemoteHit->preferCpu);
+    EXPECT_FALSE(probeDemoteHit->supportsBatchEval);
+    EXPECT_EQ(probeDemoteHit->gpuProbeMs, 9400);
+    EXPECT_EQ(probeDemoteHit->cpuProbeMs, 413);
+    EXPECT_EQ(probeDemoteHit->demotionReason, "slow_gpu_probe");
+
+    // 4. 驱动升级后签名变化自动失效，重新触发 GPU 评估
+    auto upgradedDrv = in;
+    upgradedDrv.driverVersionQuad += 1;
+    EXPECT_FALSE(OcrProbeCache::loadIfMatches(OcrProbeCache::buildSignature(upgradedDrv), cachePath).has_value());
+
+    // 5. 手动恢复 GPU / 切换 gpu 后端触发 invalidate 后立即清除
+    OcrProbeCache::invalidate(cachePath);
+    EXPECT_FALSE(OcrProbeCache::isPreferCpuCached(cachePath));
+    EXPECT_FALSE(OcrProbeCache::loadIfMatches(sigA, cachePath).has_value());
+}
+
+TEST(OcrIssue454GovernanceTest, SlowGpuDetectionThresholdsAndIssue454Sample) {
+    using namespace tools3000::ocr;
+
+    // 1. 冷启与熔断阈值硬性防回退门禁（收紧至 <= 30s 且首次超时立即锁存安全 CPU）
+    EXPECT_LE(OcrWorkerClient::kColdStartTimeoutMs, 30000u);
+    EXPECT_EQ(OcrWorkerClient::kConsecutiveTimeoutsForSafeMode, 1);
+    EXPECT_EQ(OcrComputePolicyConstants::kOcrColdStartTimeoutMs, 30000u);
+    EXPECT_EQ(OcrComputePolicyConstants::kConsecutiveTimeoutsForSafeMode, 1);
+
+    // 2. 精准命中 Issue #454 真实日志样本（1 行 259x34 耗时 20.6s, rec=19212ms）
+    DeepOcrRunStats issue454Sample{};
+    issue454Sample.stripCount = 1;
+    issue454Sample.recMs = 19212;
+    issue454Sample.totalMs = 20600;
+    issue454Sample.activeBackend = "winml_dml_gpu";
+    EXPECT_TRUE(OcrWorkerClient::isPathologicallySlowGpuInference(issue454Sample));
+    EXPECT_TRUE(isPathologicallySlowGpuInference(issue454Sample));
+
+    // 3. 边界条件：4 行以内 recMs >= 6000 或 totalMs >= 10000 命中
+    DeepOcrRunStats fourLinesSlowRec{};
+    fourLinesSlowRec.stripCount = 4;
+    fourLinesSlowRec.recMs = 6000;
+    fourLinesSlowRec.totalMs = 6400;
+    EXPECT_TRUE(isPathologicallySlowGpuInference(fourLinesSlowRec));
+
+    DeepOcrRunStats twoLinesSlowTotal{};
+    twoLinesSlowTotal.stripCount = 2;
+    twoLinesSlowTotal.recMs = 1200;
+    twoLinesSlowTotal.totalMs = 10000;
+    twoLinesSlowTotal.activeBackend = "winml_dml_gpu";
+    EXPECT_TRUE(isPathologicallySlowGpuInference(twoLinesSlowTotal));
+
+    // 4. 大批量多行长图绝不误判
+    DeepOcrRunStats longDocGpu{};
+    longDocGpu.stripCount = 5;
+    longDocGpu.recMs = 19212;
+    longDocGpu.totalMs = 20600;
+    longDocGpu.activeBackend = "winml_dml_gpu";
+    EXPECT_FALSE(isPathologicallySlowGpuInference(longDocGpu));
+
+    longDocGpu.stripCount = 48;
+    EXPECT_FALSE(isPathologicallySlowGpuInference(longDocGpu));
+
+    // 5. 纯 CPU 后端与健康 GPU 推理绝不误判
+    DeepOcrRunStats cpuRun = issue454Sample;
+    cpuRun.activeBackend = "winml_cpu";
+    EXPECT_FALSE(isPathologicallySlowGpuInference(cpuRun));
+    cpuRun.activeBackend = "opencv_dnn_cpu";
+    EXPECT_FALSE(isPathologicallySlowGpuInference(cpuRun));
+
+    DeepOcrRunStats healthyGpu{};
+    healthyGpu.stripCount = 1;
+    healthyGpu.recMs = 140;
+    healthyGpu.totalMs = 420;
+    healthyGpu.activeBackend = "winml_dml_gpu";
+    EXPECT_FALSE(isPathologicallySlowGpuInference(healthyGpu));
+
+    // 6. 探针期慢 GPU 对比淘汰判定：淘汰真正慢 GPU，绝不误杀冷编稍慢但推理极快的健康独显
+    EXPECT_FALSE(isGpuProbeSlowCandidate(2800, 120));
+    EXPECT_FALSE(shouldDemoteSlowGpuByBenchmark(2800, 120, 420));
+    EXPECT_TRUE(isGpuProbeSlowCandidate(7200, 95));
+    EXPECT_FALSE(shouldDemoteSlowGpuByBenchmark(7200, 95, 380));   // 好独显：推理 95ms 远快于 CPU 380ms
+    EXPECT_TRUE(shouldDemoteSlowGpuByBenchmark(8400, 2900, 420));  // 慢 GPU：编译与推理均显著慢于 CPU
+    EXPECT_TRUE(shouldDemoteSlowGpuByBenchmark(3800, 3100, 410));  // 慢 GPU：单次推理 > 2500ms 且 > 2x CPU
+    EXPECT_TRUE(shouldDemoteSlowGpuByBenchmark(14000, 650, 410));  // 慢 GPU：编译 > 6s 且推理也不如 CPU
+    EXPECT_FALSE(shouldDemoteSlowGpuByBenchmark(8400, 2900, 0));   // CPU 测速无效时不盲目淘汰
+}

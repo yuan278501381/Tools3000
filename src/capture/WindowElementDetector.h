@@ -116,6 +116,10 @@ struct FrozenSurfaceLease {
 /// 此类窗口应跳过深层 UIA 网格遍历并降级为顶层窗口/客户区 + 轻量视觉边缘探测。
 bool isGiantVirtualGridWindow(HWND hwnd, const std::wstring& className = {});
 
+/// 判断指定窗口是否应跳过深层子 HWND / UIA / MSAA 跨进程探测（覆盖巨型虚拟网格电子表格与
+/// CAXA/AutoCAD/SolidWorks/UG/CATIA 等工业 CAD / 3D DCC 进程），降级为纯只读顶层几何 + 冻屏视觉检测。
+bool shouldSkipDeepAccessibilityProbeForWindow(HWND hwnd, const std::wstring& className = {});
+
 /// 会话级窗口与现代控件自动捕捉引擎
 class WindowElementDetector {
 public:

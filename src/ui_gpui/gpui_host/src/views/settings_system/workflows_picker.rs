@@ -803,11 +803,11 @@ fn render_io_type_badge(
     let text_col = if is_compatible { pal.text_muted } else { pal.warning };
     h_dir()
         .flex_shrink_0()
-        .px(px(6.5))
+        .px(px(8.0))
         .py(px(1.5))
         .gap(px(3.5))
         .items_center()
-        .rounded(px(R_CHIP))
+        .rounded(px(999.0))
         .bg(pal.control_track)
         .border_1()
         .border_color(border_col)
@@ -835,11 +835,11 @@ fn render_io_type_badge(
 fn render_single_type_pill(prefix: SharedString, ty: WorkflowDataType, pal: GpuiPalette) -> Div {
     h_dir()
         .flex_shrink_0()
-        .px(px(8.0))
+        .px(px(8.5))
         .py(px(2.0))
         .gap(px(5.0))
         .items_center()
-        .rounded(px(99.0))
+        .rounded(px(999.0))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
@@ -886,7 +886,7 @@ fn render_regex_inline_params(
                 div()
                     .w_full()
                     .font_family(cached_mono_font_family())
-                    .child(Input::new(inp).cleanable(true)),
+                    .child(t3k_input(inp, BTN_H_STANDARD).cleanable(true)),
             )
     };
     div()
@@ -966,8 +966,8 @@ fn render_wrap_inline_params(
                 .when(is_narrow, |d| d.flex_col())
                 .when(!is_narrow, |d| d.flex_row_dir())
                 .gap(px(8.0))
-                .child(div().flex_1().min_w_0().font_family(cached_mono_font_family()).child(Input::new(pat_inp).cleanable(true)))
-                .child(div().flex_1().min_w_0().font_family(cached_mono_font_family()).child(Input::new(rep_inp).cleanable(true))),
+                .child(div().flex_1().min_w_0().font_family(cached_mono_font_family()).child(t3k_input(pat_inp, BTN_H_STANDARD).cleanable(true)))
+                .child(div().flex_1().min_w_0().font_family(cached_mono_font_family()).child(t3k_input(rep_inp, BTN_H_STANDARD).cleanable(true))),
         )
         .into_any_element()
 }
@@ -1366,12 +1366,13 @@ impl SettingsAppView {
                                             .when(!compat, |r| {
                                                 r.child(
                                                     div()
-                                                        .px(px(5.5))
-                                                        .py(px(1.0))
-                                                        .rounded(px(R_CHIP))
+                                                        .px(px(7.5))
+                                                        .py(px(1.5))
+                                                        .rounded(px(999.0))
                                                         .bg(pal.control_track)
                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
+                                                        .whitespace_nowrap()
                                                         .text_color(pal.warning)
                                                         .child(needs_lbl),
                                                 )
@@ -1497,7 +1498,7 @@ impl SettingsAppView {
                         .items_center()
                         .gap(px(8.0))
                         .child(lucide_svg("search", 14.0).text_color(pal.text_muted))
-                        .child(div().flex_1().min_w_0().child(Input::new(search_inp).cleanable(true))),
+                        .child(div().flex_1().min_w_0().child(t3k_input(search_inp, BTN_H_STANDARD).cleanable(true))),
                 )
                 .child(
                     h_dir()
@@ -1825,12 +1826,13 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .px(px(5.0))
+                                            .px(px(6.5))
                                             .py(px(1.0))
-                                            .rounded(px(R_CHIP))
+                                            .rounded(px(999.0))
                                             .bg(pal.surface_elevated)
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
+                                            .whitespace_nowrap()
                                             .text_color(pal.text_muted)
                                             .child(input_source_output_type(val).short_label()),
                                     )
@@ -2016,14 +2018,15 @@ impl SettingsAppView {
                                             .when(!step_compat, |r| {
                                                 r.child(
                                                     div()
-                                                        .px(px(6.5))
+                                                        .px(px(8.0))
                                                         .py(px(1.5))
-                                                        .rounded(px(R_CHIP))
+                                                        .rounded(px(999.0))
                                                         .bg(pal.control_track)
                                                         .border_1()
                                                         .border_color(pal.warning)
                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
+                                                        .whitespace_nowrap()
                                                         .text_color(pal.warning)
                                                         .child(mismatch_tip),
                                                 )

@@ -495,16 +495,20 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .px(px(5.0))
+                                                            .px(px(7.0))
                                                             .py(px(1.0))
-                                                            .rounded(px(4.0))
+                                                            .rounded(px(999.0))
                                                             .bg(if active {
-                                                                pal.accent_soft
+                                                                pal.surface_bg
                                                             } else {
                                                                 pal.control_track
                                                             })
+                                                            .when(active, |el| {
+                                                                el.border_1().border_color(pal.accent_border)
+                                                            })
                                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
+                                                            .whitespace_nowrap()
                                                             .text_color(if active {
                                                                 pal.accent_text
                                                             } else {
@@ -1327,7 +1331,7 @@ impl SettingsAppView {
                                 h_dir()
                                     .gap(px(8.0))
                                     .items_center()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&exe_inp).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(t3k_input(&exe_inp, BTN_H_STANDARD).cleanable(true)))
                                     .child(
                                         std_button("fm-browse-custom-exe", i18n::tr_zh_str("浏览 EXE..."), BTN_H_STANDARD)
                                             .outline()
@@ -1368,7 +1372,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("打开目录启动参数")),
                                     )
-                                    .child(Input::new(&folder_args_inp).cleanable(true)),
+                                    .child(t3k_input(&folder_args_inp, BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 v_flex()
@@ -1382,7 +1386,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("定位选中文件启动参数")),
                                     )
-                                    .child(Input::new(&select_args_inp).cleanable(true)),
+                                    .child(t3k_input(&select_args_inp, BTN_H_STANDARD).cleanable(true)),
                             ),
                     )
                     .child(
@@ -2350,14 +2354,15 @@ impl SettingsAppView {
                         ),
                 )
                 .when(!chips.is_empty(), |c| {
-                    c.child(h_dir().gap(px(4.0)).flex_wrap().children(chips.into_iter().map(|ch| {
+                    c.child(h_dir().gap(px(4.5)).flex_wrap().children(chips.into_iter().map(|ch| {
                         div()
-                            .px(px(6.5))
+                            .px(px(8.0))
                             .py(px(1.5))
-                            .rounded(px(R_CHIP))
+                            .rounded(px(999.0))
                             .bg(pal.control_track)
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
                             .text_color(pal.text_secondary)
                             .child(ch)
                     })))
@@ -2583,15 +2588,15 @@ impl SettingsAppView {
                     .flex_wrap()
                     .children(redlines.into_iter().map(|line| {
                         h_dir()
-                            .px(px(8.0))
-                            .py(px(3.5))
-                            .rounded(px(R_CHIP))
+                            .px(px(9.5))
+                            .py(px(3.0))
+                            .rounded(px(999.0))
                             .bg(pal.surface_elevated)
                             .border_1()
                             .border_color(pal.border_hairline)
                             .gap(px(5.0))
                             .items_center()
-                            .child(lucide_svg("check", 11.5).text_color(pal.success))
+                            .child(lucide_svg("check", 11.5).flex_shrink_0().text_color(pal.success))
                             .child(
                                 div()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
@@ -2705,7 +2710,8 @@ impl SettingsAppView {
             .child(
                 h_dir()
                     .gap(px(8.0))
-                    .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::GlobalExcl)).cleanable(true)))
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::GlobalExcl), BTN_H_STANDARD).cleanable(true)))
                     .child(
                         std_button("add-global-excl", i18n::tr_zh_str("添加排除进程"), BTN_H_STANDARD)
                             .outline()

@@ -77,9 +77,16 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
     const std::wstring idleStr = worker::findCliOptionValue(argc, argv, worker::Constants::kFlagIdleSeconds);
     int idleSec = worker::Constants::kDefaultOcrWorkerIdleSeconds;
     if (!idleStr.empty()) {
-        const int parsed = std::wcstol(idleStr.c_str(), nullptr, 10);
-        if (parsed >= 1 && parsed <= 3600) {
-            idleSec = parsed;
+        wchar_t* endPtr = nullptr;
+        const long parsed = std::wcstol(idleStr.c_str(), &endPtr, 10);
+        if (endPtr != idleStr.c_str()) {
+            if (parsed == 0) {
+                idleSec = 0; // 本次会话常驻（仅 Stage-1 软修剪，永不因闲置退出）
+            } else if (parsed >= 1 && parsed <= worker::Constants::kOcrWorkerMaxIdleSeconds) {
+                idleSec = static_cast<int>(parsed);
+            } else if (parsed > worker::Constants::kOcrWorkerMaxIdleSeconds) {
+                idleSec = worker::Constants::kOcrWorkerMaxIdleSeconds;
+            }
         }
     }
 
@@ -88,8 +95,14 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
         if (abortEvent) SetEvent(abortEvent.get());
     });
 
+    const std::wstring backendStrW = worker::findCliOptionValue(argc, argv, worker::Constants::kFlagComputeBackend);
+    const std::string computeBackend = backendStrW.empty()
+        ? std::string("auto")
+        : worker::normalizeOcrComputeBackend(tools3000::core::WinUtils::wstringToUtf8(backendStrW));
+    DeepOcrEngine::instance().setComputeBackendOverrideForWorker(computeBackend);
+
     const std::wstring safeCpuStr = worker::findCliOptionValue(argc, argv, worker::Constants::kFlagSafeCpuMode);
-    if (safeCpuStr == L"1" || safeCpuStr == L"true" || safeCpuStr == L"TRUE") {
+    if (safeCpuStr == L"1" || safeCpuStr == L"true" || safeCpuStr == L"TRUE" || computeBackend == "cpu") {
         DeepOcrEngine::instance().setForceCpuOnlyModeForWorker(true);
     }
 
@@ -110,8 +123,11 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
     const worker::OcrWorkerIdleSchedule idleSchedule = worker::computeOcrWorkerIdleSchedule(
         idleSec, adaptiveSoftTrimSec);
     const bool enableSoftTrimStage = idleSchedule.enableSoftTrim;
+    const bool disableIdleExit = idleSchedule.disableIdleExit;
     const DWORD stage1TimeoutMs = static_cast<DWORD>(idleSchedule.stage1Seconds) * 1000u;
-    const DWORD stage2TimeoutMs = static_cast<DWORD>(idleSchedule.stage2Seconds) * 1000u;
+    const DWORD stage2TimeoutMs = disableIdleExit
+        ? INFINITE
+        : static_cast<DWORD>(idleSchedule.stage2Seconds) * 1000u;
 
     bool softTrimmedThisIdle = false;
     bool pendingPostCompileTrim = false;
@@ -138,7 +154,11 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
                 softTrimmedThisIdle = true;
                 continue;
             }
-            // 阶段 2（累计闲置达到 idleSec，默认 3~5 分钟 / 低内存或 RDP 为 120s）：仍无新请求则优雅退场，OS 100% 回收物理+虚拟内存
+            if (disableIdleExit) {
+                // 会话常驻模式（idleSec == 0）：永不因闲置退出，仅响应新请求、Shutdown 命令或父进程退出
+                continue;
+            }
+            // 阶段 2（累计闲置达到 idleSec）：仍无新请求则优雅退场，OS 100% 回收物理+虚拟内存
             break;
         }
         if (readSt != worker::PipeReadStatus::Ok) {

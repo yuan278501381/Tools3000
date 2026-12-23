@@ -57,6 +57,8 @@ struct FeedbackBundlePreview {
     std::string redactedServiceLog;
     std::string redactedWindowKitLog;
     std::string redactedLatestCrash;
+    std::string redactedLastUncleanTail;
+    std::string redactedWerCrashEvents;
     std::string markdownReport;
     std::string githubIssueUrl;
     uint32_t totalRedactions = 0;

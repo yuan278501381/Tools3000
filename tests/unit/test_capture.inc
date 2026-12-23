@@ -38,6 +38,7 @@
 #include "capture/NumberBadgeMetrics.h"
 #include "capture/StudioRenderRecoveryPolicy.h"
 #include "capture/ElementHierarchyPolicy.h"
+#include "capture/RegionWorkflowBridge.h"
 
 TEST(CaptureBackendTest, HdrDesktopRestoresFeishuSdrColorsAt240Nits) {
     // Reproduce Feishu's SDR palette on an HDR desktop without a live display.
@@ -31630,4 +31631,669 @@ TEST(CaptureMarkupDpiScalingTest, TextFontSizeSymmetricAtHighDpiAndComfortEmptyB
     }
     EXPECT_TRUE(hasPureWhite);
     EXPECT_TRUE(hasObsidianBlack);
+}
+
+TEST(CaptureIssue445SpatialWorkflowTest, EventBusSpatialEventsAndRegionWorkflowOcrHelpers) {
+    using namespace tools3000::capture;
+    using tools3000::core::ActionTriggerRegionOcrSilentCopyEvent;
+    using tools3000::core::ActionTriggerScreenshotEvent;
+    using tools3000::core::EventBus;
+    using tools3000::core::ScopedSubscription;
+    using tools3000::core::kDefaultGestureSpatialMinEdgeDp;
+    using tools3000::core::kDefaultGestureSpatialOcrPaddingDp;
+    using tools3000::core::kDefaultGestureSpatialScreenshotPaddingDp;
+    using tools3000::core::normalizeSpatialCaptureRect;
+
+    // 1. ActionTriggerScreenshotEvent 默认聚合初始化 100% 兼容，同时支持携带手势预选区域
+    std::optional<RECT> capturedShotRect;
+    std::string capturedShotName;
+    double capturedShotDpi = 0.0;
+    int shotEvents = 0;
+    ScopedSubscription shotSub(EventBus::instance().subscribe<ActionTriggerScreenshotEvent>(
+        [&](const ActionTriggerScreenshotEvent& ev) {
+            ++shotEvents;
+            capturedShotRect = ev.initialRegion;
+            capturedShotName = ev.initialRegionName;
+            capturedShotDpi = ev.dpiScale;
+        }));
+
+    EventBus::instance().publish(ActionTriggerScreenshotEvent{});
+    EXPECT_EQ(shotEvents, 1);
+    EXPECT_FALSE(capturedShotRect.has_value());
+    EXPECT_TRUE(capturedShotName.empty());
+    EXPECT_DOUBLE_EQ(capturedShotDpi, 1.0);
+
+    ActionTriggerScreenshotEvent spatialShotEv{};
+    spatialShotEv.initialRegion = RECT{100, 120, 420, 360};
+    spatialShotEv.initialRegionName = "Gesture Drawn Region";
+    spatialShotEv.dpiScale = 1.5;
+    EventBus::instance().publish(spatialShotEv);
+    EXPECT_EQ(shotEvents, 2);
+    ASSERT_TRUE(capturedShotRect.has_value());
+    EXPECT_EQ(capturedShotRect->left, 100);
+    EXPECT_EQ(capturedShotRect->top, 120);
+    EXPECT_EQ(capturedShotRect->right, 420);
+    EXPECT_EQ(capturedShotRect->bottom, 360);
+    EXPECT_EQ(capturedShotName, "Gesture Drawn Region");
+    EXPECT_DOUBLE_EQ(capturedShotDpi, 1.5);
+
+    // 2. ActionTriggerRegionOcrSilentCopyEvent 独立分发校验
+    std::optional<RECT> capturedOcrRect;
+    double capturedOcrDpi = 0.0;
+    int ocrEvents = 0;
+    ScopedSubscription ocrSub(EventBus::instance().subscribe<ActionTriggerRegionOcrSilentCopyEvent>(
+        [&](const ActionTriggerRegionOcrSilentCopyEvent& ev) {
+            ++ocrEvents;
+            capturedOcrRect = ev.initialRegion;
+            capturedOcrDpi = ev.dpiScale;
+        }));
+    EventBus::instance().publish(ActionTriggerRegionOcrSilentCopyEvent{RECT{-800, 50, -300, 260}, 2.0});
+    EXPECT_EQ(ocrEvents, 1);
+    ASSERT_TRUE(capturedOcrRect.has_value());
+    EXPECT_EQ(capturedOcrRect->left, -800);
+    EXPECT_EQ(capturedOcrRect->right, -300);
+    EXPECT_DOUBLE_EQ(capturedOcrDpi, 2.0);
+
+    // 3. 截图 (6dp) 与无感 OCR (8dp) 外扩差异及多屏负坐标钳位核实
+    const RECT virtualScreen{-1920, 0, 2560, 1440};
+    const RECT raw{400, 300, 700, 500};
+    const auto shotNorm = normalizeSpatialCaptureRect(
+        raw, virtualScreen, 1.0, kDefaultGestureSpatialMinEdgeDp, kDefaultGestureSpatialScreenshotPaddingDp);
+    const auto ocrNorm = normalizeSpatialCaptureRect(
+        raw, virtualScreen, 1.0, kDefaultGestureSpatialMinEdgeDp, kDefaultGestureSpatialOcrPaddingDp);
+    ASSERT_TRUE(shotNorm.has_value());
+    ASSERT_TRUE(ocrNorm.has_value());
+    EXPECT_EQ(shotNorm->left, 394);
+    EXPECT_EQ(ocrNorm->left, 392);
+    EXPECT_GT((ocrNorm->right - ocrNorm->left), (shotNorm->right - shotNorm->left));
+
+    // 4. BuiltinCommandBus 空间命令 ContextHandler 透传与注销零连坐校验
+    auto& cmdBus = tools3000::core::BuiltinCommandBus::instance();
+    std::optional<RECT> busShotRect;
+    double busShotDpi = 0.0;
+    std::optional<RECT> busOcrRect;
+    double busOcrDpi = 0.0;
+
+    cmdBus.registerContextHandler(
+        tools3000::core::BuiltinCommand::TakeScreenshotFromGestureBounds,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            busShotRect = ctx.spatialBounds;
+            busShotDpi = ctx.spatialDpiScale;
+        });
+    cmdBus.registerContextHandler(
+        tools3000::core::BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            busOcrRect = ctx.spatialBounds;
+            busOcrDpi = ctx.spatialDpiScale;
+        });
+    struct UnregSpatialCmds {
+        tools3000::core::BuiltinCommandBus& bus;
+        ~UnregSpatialCmds() {
+            bus.unregisterHandler(tools3000::core::BuiltinCommand::TakeScreenshotFromGestureBounds);
+            bus.unregisterHandler(tools3000::core::BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+        }
+    } unregGuard{cmdBus};
+
+    tools3000::core::CommandExecutionContext shotCtx{};
+    shotCtx.spatialBounds = RECT{-1200, 100, -800, 350};
+    shotCtx.spatialDpiScale = 1.25;
+    cmdBus.execute(tools3000::core::BuiltinCommand::TakeScreenshotFromGestureBounds, shotCtx);
+    ASSERT_TRUE(busShotRect.has_value());
+    EXPECT_EQ(busShotRect->left, -1200);
+    EXPECT_EQ(busShotRect->bottom, 350);
+    EXPECT_DOUBLE_EQ(busShotDpi, 1.25);
+
+    tools3000::core::CommandExecutionContext ocrCtx{};
+    ocrCtx.spatialBounds = RECT{200, 200, 520, 420};
+    ocrCtx.spatialDpiScale = 2.0;
+    cmdBus.execute(tools3000::core::BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds, ocrCtx);
+    ASSERT_TRUE(busOcrRect.has_value());
+    EXPECT_EQ(busOcrRect->left, 200);
+    EXPECT_EQ(busOcrRect->right, 520);
+    EXPECT_DOUBLE_EQ(busOcrDpi, 2.0);
+}
+
+TEST(CaptureDoubleClickCopyPolicyTest, ToolDynamicsMatrixAndToggleGate) {
+    using namespace tools3000::capture;
+
+    // 1. 验证全 16 种标注工具的交互动力学分型单一事实源 (SSOT)
+    const std::array<MarkupTool, 12> dragDrawnTools = {
+        MarkupTool::Rectangle,
+        MarkupTool::Ellipse,
+        MarkupTool::Arrow,
+        MarkupTool::Line,
+        MarkupTool::Pen,
+        MarkupTool::Highlight,
+        MarkupTool::Mosaic,
+        MarkupTool::Blur,
+        MarkupTool::Inpaint,
+        MarkupTool::Spotlight,
+        MarkupTool::Watermark,
+        MarkupTool::Eraser,
+    };
+    for (MarkupTool tool : dragDrawnTools) {
+        EXPECT_TRUE(isDragDrawnMarkupTool(tool)) << "Expected drag-drawn tool=" << static_cast<int>(tool);
+    }
+
+    const std::array<MarkupTool, 4> clickPlacedTools = {
+        MarkupTool::Number,
+        MarkupTool::Text,
+        MarkupTool::Magnifier,
+        MarkupTool::TextReplace,
+    };
+    for (MarkupTool tool : clickPlacedTools) {
+        EXPECT_FALSE(isDragDrawnMarkupTool(tool)) << "Expected click-placed tool=" << static_cast<int>(tool);
+    }
+
+    // 2. 配置开关默认值必须为 true（开箱即用支持拖拽型标注后双击复制）
+    CaptureState state{};
+    EXPECT_TRUE(state.doubleClickCopyWhileMarking);
+    state.mode = OverlayMode::Screenshot;
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.0f;
+    state.dragStart = {100, 100};
+    state.dragEnd = {900, 700};
+    state.isMarkupToolActive = true;
+
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+    const D2D1_RECT_F sel = D2D1::RectF(100.0f, 100.0f, 900.0f, 700.0f);
+    rebuildCaptureToolbar(state, sel, surface);
+    state.sizeHudRect = D2D1::RectF(100.0f, 64.0f, 240.0f, 92.0f);
+
+    const POINT blankPt{450, 380};
+
+    // 3. 开启 doubleClickCopyWhileMarking：拖拽型工具双击空白 -> ConfirmSelectionAndCopy
+    for (MarkupTool tool : dragDrawnTools) {
+        state.currentTool = tool;
+        EXPECT_EQ(resolveDoubleClickIntent(state, blankPt, true, HitArea::Body, false, nullptr),
+                  DoubleClickIntent::ConfirmSelectionAndCopy)
+            << "Drag-drawn tool should allow double-click copy, tool=" << static_cast<int>(tool);
+    }
+
+    // 4. 单击落点型工具（序号/文本/放大镜/改字）激活时双击空白 -> 严格阻断复制，保持 BeginAnnotationAtPoint
+    for (MarkupTool tool : clickPlacedTools) {
+        state.currentTool = tool;
+        EXPECT_EQ(resolveDoubleClickIntent(state, blankPt, true, HitArea::Body, false, nullptr),
+                  DoubleClickIntent::BeginAnnotationAtPoint)
+            << "Click-placed tool must block double-click copy, tool=" << static_cast<int>(tool);
+    }
+
+    // 5. 多点折线创作态与文本编辑态绝对保护，严禁误退
+    state.currentTool = MarkupTool::Line;
+    state.isDrawingMultiPointLine = true;
+    EXPECT_EQ(resolveDoubleClickIntent(state, blankPt, true, HitArea::Body, false, nullptr),
+              DoubleClickIntent::ConsumeNoOp);
+    state.isDrawingMultiPointLine = false;
+
+    cv::Mat canvas(600, 800, CV_8UC3, cv::Scalar(24, 24, 24));
+    state.markup.setBaseImage(canvas);
+    auto* txt = state.markup.addText(cv::Point(120, 120), "Hello", MarkupColor::White(), 22.0f);
+    ASSERT_NE(txt, nullptr);
+    txt->isActive = true;
+    txt->isEditing = true;
+    state.activeElement = txt;
+    state.currentTool = MarkupTool::Rectangle;
+    EXPECT_EQ(resolveDoubleClickIntent(state, blankPt, true, HitArea::Body, false, nullptr),
+              DoubleClickIntent::BeginAnnotationAtPoint);
+    txt->isEditing = false;
+    state.activeElement = nullptr;
+
+    // 6. 关闭 doubleClickCopyWhileMarking 时，所有拖拽型工具均退回原保守行为（不复制退出）
+    state.doubleClickCopyWhileMarking = false;
+    for (MarkupTool tool : dragDrawnTools) {
+        state.currentTool = tool;
+        EXPECT_EQ(resolveDoubleClickIntent(state, blankPt, true, HitArea::Body, false, nullptr),
+                  DoubleClickIntent::BeginAnnotationAtPoint);
+    }
+    state.isMarkupToolActive = false;
+    EXPECT_EQ(resolveDoubleClickIntent(state, blankPt, true, HitArea::Body, false, nullptr),
+              DoubleClickIntent::ConfirmSelectionAndCopy);
+
+    // 7. 选区外遮罩、工具栏、尺寸胶囊、圆角把手、选区缩放手柄双击语义 100% 无回归
+    state.doubleClickCopyWhileMarking = true;
+    state.isMarkupToolActive = true;
+    state.currentTool = MarkupTool::Rectangle;
+    EXPECT_EQ(resolveDoubleClickIntent(state, POINT{30, 30}, false, HitArea::None, false, nullptr),
+              DoubleClickIntent::ConsumeNoOp);
+    EXPECT_EQ(resolveDoubleClickIntent(state, POINT{100, 100}, true, HitArea::LT, false, nullptr),
+              DoubleClickIntent::ConsumeNoOp);
+    EXPECT_EQ(resolveDoubleClickIntent(state, POINT{115, 115}, true, HitArea::CornerRadius, false, nullptr),
+              DoubleClickIntent::ToggleSelectionCornerRadius);
+    EXPECT_EQ(resolveDoubleClickIntent(state, POINT{140, 76}, false, HitArea::None, false, nullptr),
+              DoubleClickIntent::ConsumeNoOp);
+    const POINT toolbarGapPt{
+        static_cast<LONG>(state.primaryToolbarRect.left + 2.0f),
+        static_cast<LONG>(state.primaryToolbarRect.top + 2.0f),
+    };
+    EXPECT_EQ(resolveDoubleClickIntent(state, toolbarGapPt, true, HitArea::Body, false, nullptr),
+              DoubleClickIntent::ConsumeNoOp);
+    ASSERT_FALSE(state.toolbarButtons.empty());
+    const ToolbarButton* nonTerminalBtn = &state.toolbarButtons.front();
+    const POINT toolBtnPt{
+        static_cast<LONG>((nonTerminalBtn->rect.left + nonTerminalBtn->rect.right) * 0.5f),
+        static_cast<LONG>((nonTerminalBtn->rect.top + nonTerminalBtn->rect.bottom) * 0.5f),
+    };
+    EXPECT_EQ(resolveDoubleClickIntent(state, toolBtnPt, true, HitArea::Body, false, nonTerminalBtn),
+              DoubleClickIntent::RepeatToolbarAction);
+}
+
+TEST(CaptureDoubleClickCopyPolicyTest, HollowShapeInteriorPassThroughVsBorderHandlesAndSolidElements) {
+    using namespace tools3000::capture;
+
+    CaptureState state{};
+    state.mode = OverlayMode::Screenshot;
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.0f;
+    state.dragStart = {100, 100};
+    state.dragEnd = {900, 700};
+    state.isMarkupToolActive = true;
+    state.currentTool = MarkupTool::Rectangle;
+    state.doubleClickCopyWhileMarking = true;
+
+    cv::Mat base(600, 800, CV_8UC3, cv::Scalar(32, 32, 36));
+    state.markup.setBaseImage(base);
+
+    // 1. 无填充空心矩形（激活态）：透明内部穿透，边框 / 8 向手柄 / 圆角手柄 / 旋转柄仍精准命中编辑
+    auto* hollowRect = state.markup.drawRectangle(cv::Point(100, 100), cv::Point(420, 340), MarkupColor::Red(), 4.0f);
+    ASSERT_NE(hollowRect, nullptr);
+    hollowRect->fill = false;
+    hollowRect->isActive = true;
+    state.activeElement = hollowRect;
+    EXPECT_TRUE(hollowRect->isHollowShape());
+
+    const cv::Point rectCenter(260, 220);
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*hollowRect, rectCenter, 5, 1.0f), HitArea::None);
+    EXPECT_EQ(state.markup.getElementAtForDoubleClick(rectCenter, 5, 1.0f).element, nullptr);
+    EXPECT_EQ(resolveDoubleClickIntent(state, POINT{360, 320}, true, HitArea::Body, false, nullptr),
+              DoubleClickIntent::ConfirmSelectionAndCopy);
+
+    // 边框线命中 -> EditOrSelectMarkupElement（且标准左键 hitTestEx 亦保持可拖拽命中）
+    const cv::Point rectTopEdge(260, 100);
+    EXPECT_EQ(hollowRect->hitTestEx(rectTopEdge, 5, 1.0f), HitArea::T);
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*hollowRect, rectTopEdge, 5, 1.0f), HitArea::T);
+    const cv::Point rectLeftBorder(100, 170);
+    EXPECT_EQ(hollowRect->hitTestEx(rectLeftBorder, 5, 1.0f), HitArea::Body);
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*hollowRect, rectLeftBorder, 5, 1.0f), HitArea::Body);
+    EXPECT_EQ(resolveDoubleClickIntent(state, POINT{200, 270}, true, HitArea::Body, true, nullptr),
+              DoubleClickIntent::EditOrSelectMarkupElement);
+
+    // 角手柄、圆角手柄、棒棒糖旋转柄命中均保持原编辑语义
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*hollowRect, cv::Point(100, 100), 5, 1.0f), HitArea::LT);
+    const auto rotHandle = transform2d::computeRotateHandleGeometry(hollowRect->getBoundingBox(), 0.0f, 1.0f, 0);
+    const cv::Point rotKnobPt(
+        static_cast<int>(std::lround(rotHandle.knobCenterWorld.x)),
+        static_cast<int>(std::lround(rotHandle.knobCenterWorld.y)));
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*hollowRect, rotKnobPt, 5, 1.0f), HitArea::Rotate);
+    const auto cornerHandles = CornerRadiusHelper::getCornerHandlesForPixelRadius(
+        100.0f, 100.0f, 420.0f, 340.0f, hollowRect->cornerRadius, 1.0f, false);
+    ASSERT_FALSE(cornerHandles.empty());
+    const cv::Point cornerPt(
+        static_cast<int>(std::lround(cornerHandles.front().x)),
+        static_cast<int>(std::lround(cornerHandles.front().y)));
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*hollowRect, cornerPt, 5, 1.0f), HitArea::CornerRadius);
+
+    // 2. 无填充空心椭圆（含旋转 30°）：透明内部穿透，椭圆边沿命中
+    hollowRect->isActive = false;
+    auto* hollowEllipse = state.markup.drawEllipse(cv::Point(460, 120), cv::Point(740, 340), MarkupColor::Blue(), 4.0f);
+    ASSERT_NE(hollowEllipse, nullptr);
+    hollowEllipse->fill = false;
+    hollowEllipse->rotationDeg = 30.0f;
+    hollowEllipse->isActive = true;
+    state.activeElement = hollowEllipse;
+    EXPECT_TRUE(hollowEllipse->isHollowShape());
+
+    const cv::Point ellipseCenter(600, 230);
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*hollowEllipse, ellipseCenter, 5, 1.0f), HitArea::None);
+    EXPECT_EQ(state.markup.getElementAtForDoubleClick(ellipseCenter, 5, 1.0f).element, nullptr);
+
+    // 旋转椭圆长轴右端点 (local (740, 230) 旋转 30° 后落在椭圆边界上)
+    const cv::Point ellipseRimWorld = transform2d::localToWorldInt(
+        cv::Point(740, 230), cv::Point2f(600.0f, 230.0f), 30.0f);
+    EXPECT_NE(MarkupEngine::hitTestElementForDoubleClick(*hollowEllipse, ellipseRimWorld, 5, 1.0f), HitArea::None);
+
+    // 3. fill == true 但 color.a == 0 的全透明填充形状：同样视为无实心背景，透明内部双击穿透，边框仍命中
+    auto* alphaZeroRect = state.markup.drawRectangle(cv::Point(100, 380), cv::Point(320, 520), MarkupColor{244, 63, 94, 0}, 4.0f);
+    ASSERT_NE(alphaZeroRect, nullptr);
+    alphaZeroRect->fill = true;
+    EXPECT_TRUE(alphaZeroRect->isHollowShape());
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*alphaZeroRect, cv::Point(210, 450), 5, 1.0f), HitArea::None);
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*alphaZeroRect, cv::Point(100, 450), 5, 1.0f), HitArea::Body);
+
+    // 4. 实心填充矩形与文本框内部双击：绝不穿透，返回 HitArea::Body -> EditOrSelectMarkupElement
+    auto* solidRect = state.markup.drawRectangle(cv::Point(380, 380), cv::Point(560, 520), MarkupColor::Yellow(), 4.0f);
+    ASSERT_NE(solidRect, nullptr);
+    solidRect->fill = true;
+    EXPECT_FALSE(solidRect->isHollowShape());
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*solidRect, cv::Point(470, 450), 5, 1.0f), HitArea::Body);
+    const HitResult solidHit = state.markup.getElementAtForDoubleClick(cv::Point(470, 450), 5, 1.0f);
+    EXPECT_EQ(solidHit.element, solidRect);
+    EXPECT_EQ(resolveDoubleClickIntent(state, POINT{570, 550}, true, HitArea::Body, solidHit.element != nullptr, nullptr),
+              DoubleClickIntent::EditOrSelectMarkupElement);
+
+    // 5. 顶层大空心红框内嵌套底层文本框：双击文本框命中底层文本，双击框内其余透明区穿透确认复制
+    auto* innerText = state.markup.addText(cv::Point(140, 150), "Nested Text", MarkupColor::White(), 22.0f);
+    ASSERT_NE(innerText, nullptr);
+    (void)state.markup.getCompositeImage(false); // 触发 textRenderSize 测绘
+    auto* outerHollow = state.markup.drawRectangle(cv::Point(80, 80), cv::Point(460, 360), MarkupColor::Red(), 4.0f);
+    ASSERT_NE(outerHollow, nullptr);
+    outerHollow->fill = false;
+    outerHollow->isActive = true;
+    state.activeElement = outerHollow;
+
+    const cv::Rect textBox = innerText->getBoundingBox();
+    const cv::Point onInnerText(textBox.x + textBox.width / 2, textBox.y + textBox.height / 2);
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*outerHollow, onInnerText, 5, 1.0f), HitArea::None);
+    const HitResult nestedHit = state.markup.getElementAtForDoubleClick(onInnerText, 5, 1.0f);
+    EXPECT_EQ(nestedHit.element, innerText);
+    EXPECT_EQ(resolveDoubleClickIntent(state, POINT{260, 260}, true, HitArea::Body, nestedHit.element != nullptr, nullptr),
+              DoubleClickIntent::EditOrSelectMarkupElement);
+
+    // 同一大空心框右下角透明空白处（下方无文本框）：完全穿透
+    const cv::Point inHollowBlank(400, 300);
+    EXPECT_EQ(MarkupEngine::hitTestElementForDoubleClick(*outerHollow, inHollowBlank, 5, 1.0f), HitArea::None);
+    EXPECT_EQ(state.markup.getElementAtForDoubleClick(inHollowBlank, 5, 1.0f).element, nullptr);
+}
+
+TEST(CaptureDoubleClickCopyPolicyTest, FirstClickGhostMicroArtifactCleanupAndMultiPointLineGuard) {
+    using namespace tools3000::capture;
+
+    // 1. 手势最大跨度计算：识别零/微位移，但绝不把绕圈回到起点的真实自由笔迹误判为零位移
+    EXPECT_EQ(computeMarkupGestureMaxSpan(POINT{200, 200}, POINT{202, 201}, {cv::Point(200, 200), cv::Point(202, 201)}), 2);
+    const std::vector<cv::Point> closedLoopStroke = {
+        cv::Point(200, 200), cv::Point(290, 200), cv::Point(290, 280), cv::Point(200, 201)
+    };
+    EXPECT_GE(computeMarkupGestureMaxSpan(POINT{200, 200}, POINT{200, 201}, closedLoopStroke), 80);
+
+    // 2. 第一击时空匹配守卫：窗口内命中、超时拒绝、超距拒绝
+    CaptureState::FirstClickMarkupArtifact art{};
+    art.active = true;
+    art.committedElementId = 42;
+    art.screenPt = POINT{320, 260};
+    art.timestampMs = 10000;
+    EXPECT_TRUE(isMatchingFirstClickMarkupArtifact(art, POINT{323, 262}, 10180, 500, 8, 8));
+    EXPECT_FALSE(isMatchingFirstClickMarkupArtifact(art, POINT{323, 262}, 10600, 500, 8, 8));
+    EXPECT_FALSE(isMatchingFirstClickMarkupArtifact(art, POINT{340, 260}, 10120, 500, 8, 8));
+
+    // 3. 端到端防污染验证：画布已有正常空心红框，随后自由荧光笔第一击误落单点圆斑，
+    //    第二击触发确认复制前必须将幽灵圆斑原子回滚，确保最终合成图零噪点污染！
+    CaptureState state{};
+    state.mode = OverlayMode::Screenshot;
+    state.state = OverlayState::Marking;
+    state.isMarkupToolActive = true;
+    state.currentTool = MarkupTool::Highlight;
+    state.doubleClickCopyWhileMarking = true;
+
+    cv::Mat cleanBase(400, 500, CV_8UC3, cv::Scalar(40, 44, 52));
+    state.markup.setBaseImage(cleanBase);
+    auto* keepRect = state.markup.drawRectangle(cv::Point(40, 40), cv::Point(200, 180), MarkupColor::Red(), 4.0f);
+    ASSERT_NE(keepRect, nullptr);
+    const uint32_t keepRectId = keepRect->id;
+
+    // 模拟第一击落下的单点荧光幽灵圆斑（位于空白点 (350, 260)）
+    auto* ghostHighlight = state.markup.drawFreehandHighlight({cv::Point(350, 260)}, MarkupColor::Yellow(), 18.0f);
+    ASSERT_NE(ghostHighlight, nullptr);
+    const uint32_t ghostId = ghostHighlight->id;
+    ASSERT_EQ(state.markup.elementCount(), 2u);
+
+    // 命中测试传入 ghostId 后必须跳过该幽灵圆斑，不阻断双击复制
+    EXPECT_EQ(state.markup.getElementAtForDoubleClick(cv::Point(350, 260), 5, 1.0f, ghostId).element, nullptr);
+
+    // 确认复制前执行原子清理与回滚
+    state.isMarking = true;
+    state.penPoints = {cv::Point(350, 260)};
+    EXPECT_TRUE(cleanupFirstClickArtifactsBeforeConfirm(state, ghostId));
+    EXPECT_FALSE(state.isMarking);
+    EXPECT_TRUE(state.penPoints.empty());
+    EXPECT_EQ(state.state.load(), OverlayState::Selected);
+    EXPECT_EQ(state.activeElement, nullptr);
+    ASSERT_EQ(state.markup.elementCount(), 1u);
+    EXPECT_EQ(state.markup.elements().front()->id, keepRectId);
+
+    // 校验最终导出的合成图：原幽灵圆斑处像素 100% 保持原底图纯净无污染
+    const cv::Mat finalImg = state.markup.getCompositeImage(false);
+    const cv::Vec3b px = finalImg.at<cv::Vec3b>(260, 350);
+    EXPECT_EQ(px[0], 40);
+    EXPECT_EQ(px[1], 44);
+    EXPECT_EQ(px[2], 52);
+
+    // 4. 直线工具第一击单点多点草稿清理验证
+    MultiPointLinePolicy::startFromFirstClick(state, POINT{300, 240});
+    ASSERT_TRUE(state.isDrawingMultiPointLine);
+    ASSERT_EQ(state.multiPointDocVertices.size(), 1u);
+    EXPECT_TRUE(cleanupFirstClickArtifactsBeforeConfirm(state, 0u));
+    EXPECT_FALSE(state.isDrawingMultiPointLine);
+    EXPECT_TRUE(state.multiPointDocVertices.empty());
+    EXPECT_FALSE(state.isMarking);
+    EXPECT_EQ(state.state.load(), OverlayState::Selected);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #448: 工业 CAD / 3D DCC 进程深层探测安全降级策略防回退单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ElementHierarchyPolicyTest, Issue448CadAnd3dDeepProbeDowngradeCoversCaxaAndAvoidsFalsePositives) {
+    using namespace tools3000::capture;
+
+    // 1. CAXA 全系前缀匹配（涵盖 CAXA 2021 电子图板/实体设计/工艺图表，大小写不敏感且兼容完整路径）
+    const std::string_view caxaProcs[] = {
+        "caxadraft.exe",
+        "CAXADraft.exe",
+        "CAXA3D.EXE",
+        "caxacad.exe",
+        "caxaeb.exe",
+        "caxacapp.exe",
+        "CaxaCapp2021.exe",
+        "C:\\Program Files\\CAXA\\CAXA CAD 2021\\CAXADraft.exe",
+        "D:/CAXA/CAXA3D/caxa3d.exe",
+    };
+    for (const auto proc : caxaProcs) {
+        EXPECT_TRUE(isUnsafeDeepProbeCadOr3dProcessName(proc)) << "Expected CAXA downgrade for: " << proc;
+        EXPECT_TRUE(shouldSkipDeepAccessibilityProbe(proc, L"AfxFrameOrView140u"))
+            << "Expected shouldSkipDeepAccessibilityProbe for: " << proc;
+    }
+
+    // 2. CAXA 历史短名 eb.exe：孤立短名绝不误杀，仅在路径明确包含 CAXA 目录段时命中
+    EXPECT_FALSE(isUnsafeDeepProbeCadOr3dProcessName("eb.exe"));
+    EXPECT_FALSE(isUnsafeDeepProbeCadOr3dProcessName("EB.EXE", "C:\\Tools\\MyApp\\eb.exe"));
+    EXPECT_TRUE(isUnsafeDeepProbeCadOr3dProcessName("C:\\Program Files\\CAXA\\CAXA CAD 2021\\eb.exe"));
+    EXPECT_TRUE(isUnsafeDeepProbeCadOr3dProcessName("eb.exe", "D:\\CAXA2021\\Bin\\eb.exe"));
+    EXPECT_TRUE(shouldSkipDeepAccessibilityProbe("eb.exe", L"AfxMDIFrame", "C:\\CAXA\\eb.exe"));
+    EXPECT_FALSE(shouldSkipDeepAccessibilityProbe("eb.exe", L"AfxMDIFrame", "C:\\OtherVendor\\eb.exe"));
+
+    // 3. 明确工业 CAD / 3D DCC 进程精确全名命中
+    const std::string_view cad3dProcs[] = {
+        "acad.exe", "ACAD.EXE", "acadlt.exe",
+        "sldworks.exe", "SLDWORKS.exe",
+        "ugraf.exe", "cnext.exe", "catstart.exe",
+        "zwcad.exe", "zw3d.exe", "gcad.exe", "gstarcad.exe",
+        "inventor.exe", "revit.exe", "navisworks.exe",
+        "3dsmax.exe", "maya.exe", "blender.exe", "rhino.exe",
+        "xtop.exe", "parametric.exe", "creoparametric.exe",
+        "solidedge.exe", "edge.exe", "Edge.exe",
+        "houdini.exe", "houdinifx.exe", "cinema 4d.exe", "zbrush.exe",
+        "C:\\Program Files\\Autodesk\\AutoCAD 2024\\acad.exe",
+    };
+    for (const auto proc : cad3dProcs) {
+        EXPECT_TRUE(isUnsafeDeepProbeCadOr3dProcessName(proc)) << "Expected CAD/3D downgrade for: " << proc;
+        EXPECT_TRUE(shouldSkipDeepAccessibilityProbe(proc, L"")) << "Expected skip for: " << proc;
+    }
+
+    // 4. 巨型虚拟网格电子表格兼容保留
+    EXPECT_TRUE(shouldSkipDeepAccessibilityProbe("EXCEL.EXE", L""));
+    EXPECT_TRUE(shouldSkipDeepAccessibilityProbe("et.exe", L""));
+    EXPECT_TRUE(shouldSkipDeepAccessibilityProbe("soffice.bin", L""));
+    EXPECT_TRUE(shouldSkipDeepAccessibilityProbe("unknown.exe", L"XLMAIN"));
+    EXPECT_TRUE(shouldSkipDeepAccessibilityProbe("unknown.exe", L"XLDESK"));
+    EXPECT_TRUE(shouldSkipDeepAccessibilityProbe("unknown.exe", L"EXCEL7"));
+
+    // 5. 严禁误伤 Microsoft Edge、常规浏览器、编辑器、记事本与系统工具
+    const std::string_view normalProcs[] = {
+        "msedge.exe",
+        "MSEdge.exe",
+        "msedgewebview2.exe",
+        "MicrosoftEdge.exe",
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "chrome.exe",
+        "firefox.exe",
+        "notepad.exe",
+        "Code.exe",
+        "devenv.exe",
+        "explorer.exe",
+        "WeChat.exe",
+        "Tools3000.exe",
+        "myacadhelper.exe",
+        "superedge.exe",
+        "",
+    };
+    for (const auto proc : normalProcs) {
+        EXPECT_FALSE(isUnsafeDeepProbeCadOr3dProcessName(proc)) << "False positive CAD/3D match for: " << proc;
+        EXPECT_FALSE(shouldSkipDeepAccessibilityProbe(proc, L"Chrome_WidgetWin_1"))
+            << "False positive deep-probe skip for: " << proc;
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 框选多模态动作流：松手即交付（不中途停工具栏）+ Alt 逃生阀微调 + 零原图剪贴板污染回归单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(RegionWorkflowAutoConfirmOnReleaseTest, AutoConfirmEscapeValveAndNonPollutingDelivery) {
+    using namespace tools3000::capture;
+
+    // 1. autoConfirmOnRelease = true + hasCustomImageCallback = true + afterSelectionAction = "copy" -> 松手直达 CopyAndExit
+    EXPECT_EQ(resolveSelectionReleaseAction(
+                  "copy", OverlayMode::Screenshot,
+                  /*hasCustomImageCallback=*/true,
+                  /*isLongImageMode=*/false,
+                  /*isEditingPinned=*/false,
+                  /*altHeld=*/false,
+                  /*ctrlHeld=*/false,
+                  /*allowAutoConfirmCustomCallback=*/true),
+              SelectionReleaseAction::CopyAndExit);
+
+    // 2. 同上但按住 Alt -> 逃生阀生效，停留在截图工具栏允许微调选区或标注
+    EXPECT_EQ(resolveSelectionReleaseAction(
+                  "copy", OverlayMode::Screenshot,
+                  /*hasCustomImageCallback=*/true,
+                  /*isLongImageMode=*/false,
+                  /*isEditingPinned=*/false,
+                  /*altHeld=*/true,
+                  /*ctrlHeld=*/false,
+                  /*allowAutoConfirmCustomCallback=*/true),
+              SelectionReleaseAction::StayOnToolbar);
+
+    // 3. autoConfirmOnRelease = false（含默认缺省）+ hasCustomImageCallback = true -> 保守返回 StayOnToolbar（不回归传统回调）
+    EXPECT_EQ(resolveSelectionReleaseAction(
+                  "copy", OverlayMode::Screenshot,
+                  /*hasCustomImageCallback=*/true,
+                  /*isLongImageMode=*/false,
+                  /*isEditingPinned=*/false,
+                  /*altHeld=*/false,
+                  /*ctrlHeld=*/false,
+                  /*allowAutoConfirmCustomCallback=*/false),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction(
+                  "copy", OverlayMode::Screenshot,
+                  /*hasCustomImageCallback=*/true,
+                  /*isLongImageMode=*/false,
+                  /*isEditingPinned=*/false,
+                  /*altHeld=*/false,
+                  /*ctrlHeld=*/false),
+              SelectionReleaseAction::StayOnToolbar);
+
+    // 4. 长图编辑 / 贴图二次编辑 / 录屏模式即使 autoConfirmOnRelease = true 仍严格豁免，绝不误退
+    EXPECT_EQ(resolveSelectionReleaseAction(
+                  "copy", OverlayMode::Screenshot,
+                  /*hasCustomImageCallback=*/true,
+                  /*isLongImageMode=*/true,
+                  /*isEditingPinned=*/false,
+                  /*altHeld=*/false,
+                  /*ctrlHeld=*/false,
+                  /*allowAutoConfirmCustomCallback=*/true),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction(
+                  "copy", OverlayMode::Screenshot,
+                  /*hasCustomImageCallback=*/true,
+                  /*isLongImageMode=*/false,
+                  /*isEditingPinned=*/true,
+                  /*altHeld=*/false,
+                  /*ctrlHeld=*/false,
+                  /*allowAutoConfirmCustomCallback=*/true),
+              SelectionReleaseAction::StayOnToolbar);
+    EXPECT_EQ(resolveSelectionReleaseAction(
+                  "copy", OverlayMode::RecordRegion,
+                  /*hasCustomImageCallback=*/true,
+                  /*isLongImageMode=*/false,
+                  /*isEditingPinned=*/false,
+                  /*altHeld=*/false,
+                  /*ctrlHeld=*/false,
+                  /*allowAutoConfirmCustomCallback=*/true),
+              SelectionReleaseAction::StayOnToolbar);
+
+    // 5. 验证交互式框选动作流默认选项契约 + 完成动作路由 + 交付决策零剪贴板污染
+    CaptureOptions wfOpts = region_workflow_detail::buildInteractiveRegionWorkflowCaptureOptions();
+    wfOpts.onImageCaptured = [](const cv::Mat&, const CaptureRegion&) {};
+    EXPECT_TRUE(wfOpts.autoConfirmOnRelease);
+    EXPECT_TRUE(wfOpts.suppressFirstRunGuide);
+    EXPECT_EQ(wfOpts.afterSelectionAction, "copy");
+    EXPECT_FALSE(wfOpts.copyToClipboard);
+    EXPECT_FALSE(wfOpts.saveToFile);
+    EXPECT_FALSE(wfOpts.recordHistory);
+    EXPECT_FALSE(shouldShowCaptureFirstRunGuide(
+        /*isScreenshotMode=*/true,
+        /*isEditingPinned=*/false,
+        /*isLongImageMode=*/false,
+        /*historyMode=*/false,
+        /*modelessPinEdit=*/false,
+        wfOpts,
+        /*microGuideShouldShow=*/true));
+
+    // 自定义回调直达模式必须走 CaptureCompletionAction::Default，避免 Copy 强制把原图覆写到剪贴板
+    const CaptureCompletionAction wfCompletionAction = resolveCopyAndExitCompletionAction(
+        static_cast<bool>(wfOpts.onImageCaptured), wfOpts.autoConfirmOnRelease);
+    EXPECT_EQ(wfCompletionAction, CaptureCompletionAction::Default);
+    EXPECT_EQ(resolveCopyAndExitCompletionAction(false, false), CaptureCompletionAction::Copy);
+    EXPECT_EQ(resolveCopyAndExitCompletionAction(false, true), CaptureCompletionAction::Copy);
+
+    const auto wfDelivery = resolveCaptureDeliveryDecision(wfOpts, CaptureCompletion{wfCompletionAction});
+    EXPECT_TRUE(wfDelivery.shouldInvokeMemoryCallback);
+    EXPECT_FALSE(wfDelivery.shouldCopyToClipboard);
+    EXPECT_FALSE(wfDelivery.shouldSaveAutomatically);
+    EXPECT_FALSE(wfDelivery.shouldSaveExplicitly);
+    EXPECT_FALSE(wfDelivery.shouldRecordHistory);
+
+    // 对照断言：若误用 CaptureCompletionAction::Copy，则会错误置位 shouldCopyToClipboard 污染剪贴板
+    const auto pollutedDelivery =
+        resolveCaptureDeliveryDecision(wfOpts, CaptureCompletion{CaptureCompletionAction::Copy});
+    EXPECT_TRUE(pollutedDelivery.shouldCopyToClipboard);
+
+    // 6. 验证轻柔进度提示策略：耗时 OCR/VLM/隐式 OCR 文本流弹提示；静默、原位译图、纯即时图像/扫码不冗余打扰
+    tools3000::core::WorkflowDefinition ocrTranslateWf{};
+    ocrTranslateWf.steps = {"ocr", "clean_pdf_newlines", "translate"};
+    ocrTranslateWf.outputAction = "copy_clipboard";
+    EXPECT_TRUE(region_workflow_detail::shouldEmitRegionWorkflowProgressToast(ocrTranslateWf));
+
+    tools3000::core::WorkflowDefinition implicitOcrTextWf{};
+    implicitOcrTextWf.steps = {"clean_pdf_newlines", "translate"};
+    implicitOcrTextWf.outputAction = "copy_clipboard";
+    EXPECT_TRUE(region_workflow_detail::shouldEmitRegionWorkflowProgressToast(implicitOcrTextWf));
+
+    tools3000::core::WorkflowDefinition silentOcrWf = ocrTranslateWf;
+    silentOcrWf.outputAction = "silent";
+    EXPECT_FALSE(region_workflow_detail::shouldEmitRegionWorkflowProgressToast(silentOcrWf));
+
+    tools3000::core::WorkflowDefinition imgTranslateWf{};
+    imgTranslateWf.id = "preset.capture_translate";
+    imgTranslateWf.steps = {"image_translate"};
+    imgTranslateWf.outputAction = "popup_translate";
+    EXPECT_FALSE(region_workflow_detail::shouldEmitRegionWorkflowProgressToast(imgTranslateWf));
+
+    tools3000::core::WorkflowDefinition pureImageCopyWf{};
+    pureImageCopyWf.steps = {"image_copy"};
+    pureImageCopyWf.outputAction = "copy_clipboard";
+    EXPECT_FALSE(region_workflow_detail::shouldEmitRegionWorkflowProgressToast(pureImageCopyWf));
+
+    tools3000::core::WorkflowDefinition qrWf{};
+    qrWf.steps = {"qr_decode"};
+    qrWf.outputAction = "copy_clipboard";
+    EXPECT_FALSE(region_workflow_detail::shouldEmitRegionWorkflowProgressToast(qrWf));
 }

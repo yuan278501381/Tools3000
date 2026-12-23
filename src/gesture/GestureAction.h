@@ -12,7 +12,9 @@
 #define TOOLS3000_GESTURE_GESTUREACTION_H
 
 #include "core/commands/BuiltinCommandBus.h"
+#include "gesture/GestureRecognizer.h"
 #include <windows.h>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -147,8 +149,9 @@ struct GestureAction {
     /// 校验当前动作配置是否合法
     bool isValid() const noexcept;
 
-    /// 执行动作 (可传入鼠标下方的目标窗口句柄 HWND；ActionType::None 为安全空操作直接返回 true)
-    bool execute(void* targetWindow = nullptr) const;
+    /// 执行动作 (可传入鼠标下方的目标窗口句柄 HWND 与可选手势空间上下文；ActionType::None 为安全空操作直接返回 true)
+    bool execute(void* targetWindow = nullptr,
+                 const std::optional<GestureSpatialContext>& spatialContext = std::nullopt) const;
 
     /// 序列化/反序列化
     nlohmann::json toJson() const;

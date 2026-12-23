@@ -682,13 +682,16 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
-                            .px(px(6.0))
+                            .px(px(8.0))
                             .py(px(1.5))
                             .flex_shrink_0()
-                            .rounded(px(R_CHIP))
-                            .bg(pal.accent_soft)
+                            .rounded(px(999.0))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
                             .text_color(pal.accent_text)
                             .child(ltr_isolate(&cur_fmt.to_ascii_uppercase())),
                     ),
@@ -1059,7 +1062,7 @@ impl SettingsAppView {
                                         .gap(px(8.0))
                                         .child(
                                             div().w_full().child(
-                                                Input::new(&reg_name_inp).cleanable(true),
+                                                t3k_input(&reg_name_inp, BTN_H_STANDARD).cleanable(true),
                                             ),
                                         )
                                         .child(
@@ -1077,7 +1080,7 @@ impl SettingsAppView {
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("左上 X (px)")),
                                                         )
-                                                        .child(Input::new(&reg_x_inp)),
+                                                        .child(t3k_input(&reg_x_inp, BTN_H_STANDARD)),
                                                 )
                                                 .child(
                                                     v_flex()
@@ -1090,7 +1093,7 @@ impl SettingsAppView {
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("左上 Y (px)")),
                                                         )
-                                                        .child(Input::new(&reg_y_inp)),
+                                                        .child(t3k_input(&reg_y_inp, BTN_H_STANDARD)),
                                                 )
                                                 .child(
                                                     v_flex()
@@ -1103,7 +1106,7 @@ impl SettingsAppView {
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("宽度 W (>=4)")),
                                                         )
-                                                        .child(Input::new(&reg_w_inp)),
+                                                        .child(t3k_input(&reg_w_inp, BTN_H_STANDARD)),
                                                 )
                                                 .child(
                                                     v_flex()
@@ -1116,7 +1119,7 @@ impl SettingsAppView {
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("高度 H (>=4)")),
                                                         )
-                                                        .child(Input::new(&reg_h_inp)),
+                                                        .child(t3k_input(&reg_h_inp, BTN_H_STANDARD)),
                                                 ),
                                         ),
                                 )
@@ -1318,23 +1321,25 @@ impl SettingsAppView {
                                                 r.child(
                                                     h_dir()
                                                         .flex_shrink_0()
-                                                        .px(px(6.0))
+                                                        .px(px(8.0))
                                                         .py(px(1.5))
-                                                        .rounded(px(R_CHIP))
-                                                        .bg(pal.accent_soft)
+                                                        .rounded(px(999.0))
+                                                        .bg(pal.surface_elevated)
                                                         .border_1()
-                                                        .border_color(pal.accent_border)
-                                                        .gap(px(3.0))
+                                                        .border_color(pal.border_hairline)
+                                                        .gap(px(4.0))
                                                         .items_center()
                                                         .child(
                                                             lucide_svg("pin", 11.0)
+                                                                .flex_shrink_0()
                                                                 .text_color(pal.accent_text),
                                                         )
                                                         .child(
                                                             div()
                                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.accent_text)
+                                                                .whitespace_nowrap()
+                                                                .text_color(pal.text_secondary)
                                                                 .child(i18n::tr_zh_str("已置顶")),
                                                         ),
                                                 )
@@ -1695,8 +1700,8 @@ impl SettingsAppView {
                                                 .gap(px(6.0))
                                                 .items_center()
                                                 .child(
-                                                    div().flex_1().child(
-                                                        Input::new(self.lazy_input(super::LazyInputSlot::PinGroupName))
+                                                    div().flex_1().min_w_0().child(
+                                                        t3k_input(self.lazy_input(super::LazyInputSlot::PinGroupName), BTN_H_STANDARD)
                                                             .cleanable(true),
                                                     ),
                                                 )
@@ -1753,7 +1758,7 @@ impl SettingsAppView {
                                                 .child(
                                                     div()
                                                         .min_w(px(142.0))
-                                                        .child(Input::new(&pin_hex_inp)),
+                                                        .child(t3k_input(&pin_hex_inp, BTN_H_STANDARD)),
                                                 )
                                                 .child(
                                                     std_button(

@@ -10,6 +10,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/WinUtilsShellWorkers.h"
 
 #include <sddl.h>
 #include <algorithm>
@@ -26,23 +27,72 @@ constexpr DWORD kPipeBufferBytes = 256u * 1024u;
 constexpr uint64_t kCrashWindowMs = 10'000u;
 constexpr size_t kMaxCrashesPerWindow = 5u;
 
+bool isValidWindowsSidString(std::wstring_view sid) noexcept {
+    // 标准 Windows 字符串 SID 规范：S-<Revision>-<IdentifierAuthority>(-<SubAuthority>)*
+    // 严格仅允许前缀 "S-" 与数字/单连字符，100% 杜绝 SDDL 括号/分号注入
+    if (sid.size() < 5u || sid.size() > 184u) {
+        return false;
+    }
+    if (sid[0] != L'S' || sid[1] != L'-') {
+        return false;
+    }
+    size_t dashCount = 0;
+    bool prevWasDash = false;
+    for (size_t i = 1; i < sid.size(); ++i) {
+        const wchar_t ch = sid[i];
+        if (ch == L'-') {
+            if (prevWasDash || i + 1 == sid.size()) {
+                return false;
+            }
+            ++dashCount;
+            prevWasDash = true;
+        } else if (ch >= L'0' && ch <= L'9') {
+            prevWasDash = false;
+        } else {
+            return false;
+        }
+    }
+    return dashCount >= 2u;
+}
+
 struct ScopedSecurityDescriptor {
     PSECURITY_DESCRIPTOR sd = nullptr;
     SECURITY_ATTRIBUTES sa{};
+    bool mediumIlApplied = false;
 
-    bool initCurrentUserOnly() {
-        // 仅允许管道所有者、本机管理员组与 SYSTEM 访问，阻断同机其他低权限用户探测
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;GA;;;OW)(A;;GA;;;BA)(A;;GA;;;SY)",
+    bool initCurrentUserMediumIl() {
+        // 最小权限原则：精准放行同一登录用户 SID、本机管理员组与 SYSTEM，
+        // 并将管道 Mandatory Label 设为 Medium (NO_WRITE_UP)，
+        // 允许同用户 Medium IL GPUI 宿主双向连接，同时 100% 阻断其他用户与 Low IL / AppContainer 探测。
+        const std::wstring userSid = queryCurrentProcessUserSidString();
+        const std::wstring sddl = buildCurrentUserMediumIlPipeSddl(userSid);
+        const bool usedMediumSddl = (sddl != kFallbackPipeSddl);
+
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.c_str(),
                 SDDL_REVISION_1,
                 &sd,
                 nullptr)) {
-            return false;
+            sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = FALSE;
+            mediumIlApplied = usedMediumSddl;
+            return true;
         }
-        sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-        sa.lpSecurityDescriptor = sd;
-        sa.bInheritHandle = FALSE;
-        return true;
+
+        if (usedMediumSddl &&
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                kFallbackPipeSddl,
+                SDDL_REVISION_1,
+                &sd,
+                nullptr)) {
+            sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = FALSE;
+            mediumIlApplied = false;
+            return true;
+        }
+        return false;
     }
 
     ~ScopedSecurityDescriptor() {
@@ -265,6 +315,73 @@ void restoreHotkeysAfterUiHostDisconnect(bool allowSyncPauseReset) noexcept {
 
 }  // namespace
 
+std::wstring buildCurrentUserMediumIlPipeSddl(const std::wstring& userSid) {
+    if (!isValidWindowsSidString(userSid)) {
+        return std::wstring(kFallbackPipeSddl);
+    }
+    std::wstring sddl;
+    sddl.reserve(userSid.size() + 64u);
+    sddl += L"D:P(A;;GA;;;";
+    sddl += userSid;
+    sddl += L")(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;ME)";
+    return sddl;
+}
+
+std::wstring queryCurrentProcessUserSidString() noexcept {
+    HANDLE rawToken = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawToken) || !rawToken) {
+        return {};
+    }
+    struct TokenGuard {
+        HANDLE h = nullptr;
+        ~TokenGuard() {
+            if (h) CloseHandle(h);
+        }
+    } guard{rawToken};
+
+    DWORD requiredBytes = 0;
+    (void)GetTokenInformation(rawToken, TokenUser, nullptr, 0, &requiredBytes);
+    if (requiredBytes < sizeof(TOKEN_USER) || requiredBytes > 64u * 1024u) {
+        return {};
+    }
+    std::vector<uint8_t> buf(requiredBytes, 0);
+    if (!GetTokenInformation(rawToken, TokenUser, buf.data(), requiredBytes, &requiredBytes)) {
+        return {};
+    }
+    const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(buf.data());
+    if (!tokenUser || !tokenUser->User.Sid) {
+        return {};
+    }
+    LPWSTR rawSidStr = nullptr;
+    if (!ConvertSidToStringSidW(tokenUser->User.Sid, &rawSidStr) || !rawSidStr) {
+        return {};
+    }
+    std::wstring result(rawSidStr);
+    LocalFree(rawSidStr);
+    return result;
+}
+
+bool shouldGrantForegroundForHostCommand(std::string_view method) noexcept {
+    return isInteractiveWindowRevealCommand(method) ||
+           method == "open" ||
+           method == "navigate" ||
+           method == "preview" ||
+           method == "quickAdd" ||
+           method == "focus" ||
+           method == "activate" ||
+           method == "restore";
+}
+
+bool shouldGrantForegroundForHostEvent(std::string_view method) noexcept {
+    return method == "show" ||
+           method == "toggle" ||
+           method == "focus" ||
+           method == "focusSearch" ||
+           method == "activate" ||
+           method == "open" ||
+           method == "tools3000:setFolderScope";
+}
+
 NativeUiHostClient& NativeUiHostClient::gpuiInstance() {
     static NativeUiHostClient inst(kGpuiHostExeName, L"Tools3000_GpuiHost", "gpui_ui_host", true);
     return inst;
@@ -398,7 +515,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     const std::wstring pipeH2c = pipePrefix + L"_h2c";
 
     ScopedSecurityDescriptor sec;
-    LPSECURITY_ATTRIBUTES lpSa = sec.initCurrentUserOnly() ? &sec.sa : nullptr;
+    LPSECURITY_ATTRIBUTES lpSa = sec.initCurrentUserMediumIl() ? &sec.sa : nullptr;
 
     // 建双单向 OVERLAPPED 命名管道：握手、写超时与停机取消全走内核事件异步驱动，
     // 彻底杜绝慢消费者或对端挂死时同步 WriteFile/ConnectNamedPipe 锁死主线程或停机死锁。
@@ -448,41 +565,71 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
                            L" --parent-pid " + std::to_wstring(selfPid) +
                            L" --app-dir " + quoteCommandArg(appDir.wstring());
 
-    // GUI 宿主子进程（windows_subsystem = "windows"）绝不设置 STARTF_USESHOWWINDOW + SW_HIDE：
-    // 否则 Windows 会将该进程首个创建窗口的 SetWindowPlacement/ShowWindow(SW_SHOWNORMAL) 强制劫持为 SW_HIDE，
-    // 导致设置中心首窗永久隐身（Vis=False）且后续点击任务栏/托盘完全无响应。
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
+    // Least-Privilege UI / Privileged Core Split：
+    // 管理员态父进程优先通过桌面 Shell 进程令牌以 Medium IL 拉起纯 UI 渲染宿主，
+    // 彻底消除跨 UIPI 拖放拦截（保留 GPUI 原生 OLE 高亮与系统 '+' 光标），同时严禁设置 STARTF_USESHOWWINDOW | SW_HIDE；
+    // 若极端无 explorer.exe 桌面环境或管道未能启用 Medium-IL 标签，自动平滑回退标准 CreateProcessW。
     PROCESS_INFORMATION pi{};
+    BOOL spawnedFinal = FALSE;
+    const char* launchIlLabel = "inherited";
+    const bool parentElevated = tools3000::core::WinUtils::isCurrentProcessElevated();
+    if (parentElevated && sec.mediumIlApplied) {
+        DWORD unelevatedErr = ERROR_SUCCESS;
+        if (tools3000::core::shell_launch_detail::tryCreateProcessUnelevatedViaShellToken(
+                hostExe.wstring(),
+                cmdLine,
+                hostExe.parent_path().wstring(),
+                CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
+                pi,
+                &unelevatedErr)) {
+            spawnedFinal = TRUE;
+            launchIlLabel = "medium";
+        } else {
+            LOG_WARN(
+                "NativeUiHostClient: medium-IL shell token launch unavailable (err={}); falling back to inherited CreateProcessW",
+                unelevatedErr);
+        }
+    }
 
-    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
-    cmdBuf.push_back(L'\0');
-
-    const BOOL spawned = CreateProcessW(
-        hostExe.c_str(),
-        cmdBuf.data(),
-        nullptr,
-        nullptr,
-        FALSE,
-        CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
-        nullptr,
-        hostExe.parent_path().c_str(),
-        &si,
-        &pi);
-    BOOL spawnedFinal = spawned;
     if (!spawnedFinal) {
-        // 某些嵌套 Job 环境禁用 CREATE_BREAKAWAY_FROM_JOB，自动降级为标准 CREATE_NO_WINDOW
+        // GUI 宿主子进程（windows_subsystem = "windows"）绝不设置 STARTF_USESHOWWINDOW + SW_HIDE：
+        // 否则 Windows 会将该进程首个创建窗口的 SetWindowPlacement/ShowWindow(SW_SHOWNORMAL) 强制劫持为 SW_HIDE，
+        // 导致设置中心首窗永久隐身（Vis=False）且后续点击任务栏/托盘完全无响应。
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        ZeroMemory(&pi, sizeof(pi));
+
+        std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+        cmdBuf.push_back(L'\0');
+
         spawnedFinal = CreateProcessW(
             hostExe.c_str(),
             cmdBuf.data(),
             nullptr,
             nullptr,
             FALSE,
-            CREATE_NO_WINDOW,
+            CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
             nullptr,
             hostExe.parent_path().c_str(),
             &si,
             &pi);
+        if (!spawnedFinal) {
+            // 某些嵌套 Job 环境禁用 CREATE_BREAKAWAY_FROM_JOB，自动降级为标准 CREATE_NO_WINDOW
+            cmdBuf.assign(cmdLine.begin(), cmdLine.end());
+            cmdBuf.push_back(L'\0');
+            ZeroMemory(&pi, sizeof(pi));
+            spawnedFinal = CreateProcessW(
+                hostExe.c_str(),
+                cmdBuf.data(),
+                nullptr,
+                nullptr,
+                FALSE,
+                CREATE_NO_WINDOW,
+                nullptr,
+                hostExe.parent_path().c_str(),
+                &si,
+                &pi);
+        }
     }
     if (!spawnedFinal) {
         LOG_ERROR("NativeUiHostClient: CreateProcessW failed for {} (err={})",
@@ -496,6 +643,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
 
     if (hJob) {
         if (!AssignProcessToJobObject(hJob, pi.hProcess)) {
+            LOG_WARN("NativeUiHostClient: AssignProcessToJobObject failed (pid={}, il={}, err={})",
+                     pi.dwProcessId, launchIlLabel, GetLastError());
             CloseHandle(hJob);
             hJob = nullptr;
         }
@@ -585,8 +734,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         m_eventPusherRegistered = true;
     }
 
-    LOG_INFO("NativeUiHostClient: connected to {} (pid={}, session={})",
-             tools3000::core::WinUtils::wstringToUtf8(m_exeName), pi.dwProcessId, sid);
+    LOG_INFO("NativeUiHostClient: connected to {} (pid={}, session={}, il={})",
+             tools3000::core::WinUtils::wstringToUtf8(m_exeName), pi.dwProcessId, sid, launchIlLabel);
 
     // 通知所有已注册模块重推初始状态快照
     std::vector<ReadyCallback> readyCbs;
@@ -796,7 +945,7 @@ bool NativeUiHostClient::sendCommand(const std::string& target, const std::strin
     if (!m_connected.load(std::memory_order_acquire)) {
         if (!ensureConnected()) return false;
     }
-    if (isInteractiveWindowRevealCommand(method)) {
+    if (shouldGrantForegroundForHostCommand(method)) {
         grantForegroundToHost();
     }
     json env = {
@@ -812,6 +961,9 @@ bool NativeUiHostClient::sendCommand(const std::string& target, const std::strin
 bool NativeUiHostClient::sendEvent(const std::string& target, const std::string& method, const json& payload) {
     if (!m_connected.load(std::memory_order_acquire)) {
         return false;
+    }
+    if (shouldGrantForegroundForHostEvent(method)) {
+        grantForegroundToHost();
     }
     json env = {
         {"kind", "event"},

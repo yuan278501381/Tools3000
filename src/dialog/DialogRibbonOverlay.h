@@ -71,7 +71,9 @@ public:
                         const std::string& processName,
                         DialogArchitecture architecture,
                         DialogMode mode,
-                        const std::string& initialFolder);
+                        const std::string& initialFolder,
+                        NonStandardDialogKind nonStandardKind = NonStandardDialogKind::None,
+                        const std::wstring& expectedClassName = {});
     void setCachedDialogFolder(HWND dialogHwnd, const std::string& folderPath);
     void updatePosition();
     void refreshContent(bool clearDismissed = false);
@@ -89,7 +91,9 @@ public:
                                      const std::string& processName,
                                      DialogArchitecture architecture,
                                      DialogMode mode,
-                                     const std::string& cachedFolder);
+                                     const std::string& cachedFolder,
+                                     NonStandardDialogKind nonStandardKind = NonStandardDialogKind::None,
+                                     const std::wstring& expectedClassName = {});
 
     // 直接打字唤起文件对话框内嵌搜索并自动带入首字符
     void openInlineSearchForDialogWithInitialText(HWND dialogHwnd,
@@ -110,6 +114,10 @@ public:
 
     HWND getHwnd() const { std::lock_guard lock(m_mutex); return m_hwnd; }
     HWND getTargetDialog() const { std::lock_guard lock(m_mutex); return m_targetDialog; }
+    NonStandardDialogKind getTargetNonStandardKind() const {
+        std::lock_guard lock(m_mutex);
+        return m_targetNonStandardKind;
+    }
 
 private:
     DialogRibbonOverlay();
@@ -142,7 +150,12 @@ private:
                                    const std::string& processName,
                                    DialogArchitecture architecture,
                                    DialogMode mode,
-                                   const std::string& initialFolder);
+                                   const std::string& initialFolder,
+                                   NonStandardDialogKind nonStandardKind,
+                                   const std::wstring& windowClassName);
+    void dispatchFolderNavigationAsync(HWND targetDialog,
+                                       NonStandardDialogKind nonStdKind,
+                                       const std::string& folderPath);
     bool doUpdatePosition();
     void doAttachToDialog();
     void doHide();
@@ -205,6 +218,8 @@ private:
     DWORD m_targetProcessId{0};
     DialogArchitecture m_targetArchitecture{DialogArchitecture::Unknown};
     DialogMode m_targetDialogMode{DialogMode::Unknown};
+    NonStandardDialogKind m_targetNonStandardKind{NonStandardDialogKind::None};
+    std::wstring m_targetWindowClass;
     bool m_targetIsExplorer{false};
     std::string m_pendingSearchInitialText;
     std::string m_targetProcess;

@@ -85,6 +85,12 @@ pub struct SettingsPayload {
     pub keep_open_after_drag: bool,
     pub single_click_paste: bool,
     pub list_density: String, // "comfortable" | "standard" | "compact"
+    #[serde(default)]
+    pub remember_density_per_category: bool,
+    #[serde(default)]
+    pub density_scope_hint_dismissed: bool,
+    #[serde(default)]
+    pub list_density_by_category: HashMap<String, String>,
     #[serde(default = "default_true")]
     pub show_preview_pane: bool,
     pub minimal_mode: bool,
@@ -111,6 +117,9 @@ impl Default for SettingsPayload {
             keep_open_after_drag: false,
             single_click_paste: false,
             list_density: String::new(),
+            remember_density_per_category: false,
+            density_scope_hint_dismissed: false,
+            list_density_by_category: HashMap::new(),
             show_preview_pane: true,
             minimal_mode: false,
             hover_preview_mode: "single_only".to_string(),
@@ -123,6 +132,209 @@ impl Default for SettingsPayload {
             trash_retention_days: 7,
         }
     }
+}
+
+/// 规范化剪贴板列表显示密度（合法值: "comfortable" | "standard" | "compact"，未知输入兜底 "comfortable"）
+pub(crate) fn normalize_list_density(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "standard" => "standard",
+        "compact" => "compact",
+        _ => "comfortable",
+    }
+}
+
+/// 三档列表密度循环切换：comfortable (116px) -> standard (68px) -> compact (34px) -> comfortable
+pub(crate) fn next_list_density(current: &str) -> &'static str {
+    match normalize_list_density(current) {
+        "comfortable" => "standard",
+        "standard" => "compact",
+        _ => "comfortable",
+    }
+}
+
+/// 按当前列表密度返回键盘 PageUp / PageDown 翻页步长，确保三档密度手感一致顺滑
+pub(crate) fn page_step_for_density(density: &str) -> i32 {
+    match normalize_list_density(density) {
+        "compact" => 14,
+        "standard" => 8,
+        _ => 5,
+    }
+}
+
+/// 规范化按分类独立记忆列表密度的合法分类白名单键（all/pinned/text/image/files/color）
+pub(crate) fn normalize_density_category(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "all" => Some("all"),
+        "pinned" => Some("pinned"),
+        "text" => Some("text"),
+        "image" => Some("image"),
+        "files" => Some("files"),
+        "color" => Some("color"),
+        _ => None,
+    }
+}
+
+/// 清洗并规范化按分类覆盖密度映射：过滤非法分类键并将值统一规范化为三档之一
+pub(crate) fn sanitize_density_by_category(
+    raw: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for (k, v) in raw {
+        if let Some(canon_k) = normalize_density_category(k) {
+            out.insert(canon_k.to_string(), normalize_list_density(v).to_string());
+        }
+    }
+    out
+}
+
+/// 单一事实源纯函数：按当前设置与分类解析生效列表密度（#450 方案 B）
+pub(crate) fn resolve_effective_list_density(
+    settings: &SettingsPayload,
+    filter_kind: &str,
+) -> &'static str {
+    let fallback = normalize_list_density(&settings.list_density);
+    if !settings.remember_density_per_category {
+        return fallback;
+    }
+    let Some(canon_cat) = normalize_density_category(filter_kind) else {
+        return fallback;
+    };
+    if let Some(val) = settings.list_density_by_category.get(canon_cat) {
+        return normalize_list_density(val);
+    }
+    for (k, v) in &settings.list_density_by_category {
+        if normalize_density_category(k) == Some(canon_cat) {
+            return normalize_list_density(v);
+        }
+    }
+    fallback
+}
+
+/// 按当前设置与分类轮转至下一档列表密度，返回 `(下一档密度, 按分类模式时需上报的分类键)`
+pub(crate) fn cycle_list_density_for_state(
+    settings: &mut SettingsPayload,
+    filter_kind: &str,
+) -> (&'static str, Option<&'static str>) {
+    let current = resolve_effective_list_density(settings, filter_kind);
+    let next = next_list_density(current);
+    if settings.remember_density_per_category {
+        if let Some(canon_cat) = normalize_density_category(filter_kind) {
+            settings
+                .list_density_by_category
+                .insert(canon_cat.to_string(), next.to_string());
+            return (next, Some(canon_cat));
+        }
+    }
+    settings.list_density = next.to_string();
+    (next, None)
+}
+
+/// 判定首次切换列表密度时是否应弹出非阻塞「按分类记住密度」微引导条
+pub(crate) fn should_show_density_scope_hint(settings: &SettingsPayload) -> bool {
+    !settings.remember_density_per_category && !settings.density_scope_hint_dismissed
+}
+
+/// 执行微引导决策：返回 `(enable_per_category, 开启分栏记忆时需落盘的 (category, density))`
+pub(crate) fn apply_density_scope_hint_decision(
+    settings: &mut SettingsPayload,
+    filter_kind: &str,
+    enable_per_category: bool,
+) -> (bool, Option<(&'static str, &'static str)>) {
+    settings.density_scope_hint_dismissed = true;
+    if enable_per_category {
+        let current = resolve_effective_list_density(settings, filter_kind);
+        settings.remember_density_per_category = true;
+        if let Some(canon_cat) = normalize_density_category(filter_kind) {
+            settings
+                .list_density_by_category
+                .insert(canon_cat.to_string(), current.to_string());
+            return (true, Some((canon_cat, current)));
+        }
+        return (true, None);
+    }
+    settings.remember_density_per_category = false;
+    (false, None)
+}
+
+/// 将多行摘要文本折叠为紧凑单行（把换行/制表/连续空白压缩为单空格，防止标准/紧凑单行卡片垂直裁切错位）
+pub(crate) fn collapse_preview_single_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(256));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+            if out.len() >= 240 {
+                break;
+            }
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// 分组栏可见性判定（常规模式与简洁模式共用单一事实源）
+pub(crate) fn should_show_group_bar(
+    group_count: usize,
+    creating_group: bool,
+    active_group_id: &str,
+) -> bool {
+    group_count > 0 || creating_group || !active_group_id.trim().is_empty()
+}
+
+/// 计算当前激活分组在逻辑槽位序列 `["", grp_0.id, grp_1.id, ...]` 中的下标（`0` = 全部；非法 ID 安全回退 `0`）。
+pub(crate) fn resolve_group_slot_index(groups: &[GroupDto], active_group_id: &str) -> usize {
+    if active_group_id.is_empty() {
+        return 0;
+    }
+    groups
+        .iter()
+        .position(|g| g.id == active_group_id)
+        .map(|pos| pos + 1)
+        .unwrap_or(0)
+}
+
+/// 纯函数：按逻辑序列 `["", grp_0.id, grp_1.id, ...]` 执行首尾循环（wrap-around）切分组。
+pub(crate) fn resolve_next_group_id(
+    groups: &[GroupDto],
+    current_group_id: &str,
+    step: i32,
+) -> Option<String> {
+    if groups.is_empty() || step == 0 {
+        return None;
+    }
+    let total = groups.len() + 1;
+    let cur_idx = resolve_group_slot_index(groups, current_group_id);
+    let next_idx = (cur_idx as isize + step as isize).rem_euclid(total as isize) as usize;
+    if next_idx == 0 {
+        Some(String::new())
+    } else {
+        Some(groups[next_idx - 1].id.clone())
+    }
+}
+
+/// 纯函数：键盘切分组的焦点隔离与防误触策略
+pub(crate) fn should_trigger_group_switch_key(
+    is_typing_in_editor: bool,
+    has_groups: bool,
+    search_focused: bool,
+    search_query_empty: bool,
+    is_chord_shortcut: bool,
+) -> bool {
+    if is_typing_in_editor || !has_groups {
+        return false;
+    }
+    if is_chord_shortcut {
+        return true;
+    }
+    !search_focused || search_query_empty
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

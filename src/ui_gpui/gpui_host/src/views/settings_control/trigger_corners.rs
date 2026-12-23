@@ -1420,7 +1420,7 @@ impl SettingsAppView {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .child(Input::new(&hc_param_inp).cleanable(true)),
+                                                        .child(t3k_input(&hc_param_inp, BTN_H_STANDARD).cleanable(true)),
                                                 )
                                                 .child(
                                                     std_button("hc-save-cmd-param", i18n::tr_zh_str("保存目标参数"), BTN_H_STANDARD)
@@ -1603,7 +1603,7 @@ impl SettingsAppView {
                                             div()
                                                 .flex_1()
                                                 .min_w(px(200.0))
-                                                .child(Input::new(self.lazy_input(super::LazyInputSlot::HotcornerKeystroke)).cleanable(true)),
+                                                .child(t3k_input(self.lazy_input(super::LazyInputSlot::HotcornerKeystroke), BTN_H_STANDARD).cleanable(true)),
                                         )
                                         .child(
                                             div()
@@ -1717,7 +1717,7 @@ impl SettingsAppView {
                                                         .text_color(pal.text_secondary)
                                                         .child(i18n::t_or_str("", "应用程序路径或命令", "Application Path")),
                                                 )
-                                                .child(Input::new(&hc_run_path_inp).cleanable(true)),
+                                                .child(t3k_input(&hc_run_path_inp, BTN_H_STANDARD).cleanable(true)),
                                         )
                                         .child(
                                             v_flex()
@@ -1731,7 +1731,7 @@ impl SettingsAppView {
                                                         .text_color(pal.text_secondary)
                                                         .child(i18n::t_or_str("", "启动参数（可选）", "Arguments (Optional)")),
                                                 )
-                                                .child(Input::new(&hc_run_args_inp).cleanable(true)),
+                                                .child(t3k_input(&hc_run_args_inp, BTN_H_STANDARD).cleanable(true)),
                                         ),
                                 )
                                 .child(
@@ -1838,7 +1838,7 @@ impl SettingsAppView {
                                             div()
                                                 .flex_1()
                                                 .min_w(px(220.0))
-                                                .child(Input::new(&hc_shell_inp).cleanable(true)),
+                                                .child(t3k_input(&hc_shell_inp, BTN_H_STANDARD).cleanable(true)),
                                         )
                                         .child(
                                             std_button(
@@ -1997,7 +1997,7 @@ impl SettingsAppView {
                                     div()
                                         .w_full()
                                         .font_family(cached_mono_font_family())
-                                        .child(Textarea::new(&hc_lua_area)),
+                                        .child(t3k_textarea(&hc_lua_area)),
                                 )
                                 .child(
                                     h_dir()

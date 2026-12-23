@@ -399,13 +399,13 @@ impl SettingsAppView {
                                                 let upper_lbl =
                                                     format!(".{}", ext.to_ascii_uppercase());
                                                 h_dir()
-                                                    .px(px(7.0))
+                                                    .px(px(8.5))
                                                     .py(px(2.0))
-                                                    .rounded(px(R_CHIP))
-                                                    .gap(px(4.0))
+                                                    .rounded(px(999.0))
+                                                    .gap(px(4.5))
                                                     .items_center()
                                                     .bg(if is_reg {
-                                                        pal.accent_soft
+                                                        pal.surface_elevated
                                                     } else {
                                                         pal.control_track
                                                     })
@@ -418,8 +418,9 @@ impl SettingsAppView {
                                                     .when(is_reg, |c| {
                                                         c.child(
                                                             div()
-                                                                .size(px(5.0))
-                                                                .rounded(px(99.0))
+                                                                .size(px(5.5))
+                                                                .rounded(px(999.0))
+                                                                .flex_shrink_0()
                                                                 .bg(pal.accent),
                                                         )
                                                     })
@@ -431,8 +432,9 @@ impl SettingsAppView {
                                                             } else {
                                                                 FontWeight::MEDIUM
                                                             })
+                                                            .whitespace_nowrap()
                                                             .text_color(if is_reg {
-                                                                pal.accent_text
+                                                                pal.text_primary
                                                             } else {
                                                                 pal.text_muted
                                                             })

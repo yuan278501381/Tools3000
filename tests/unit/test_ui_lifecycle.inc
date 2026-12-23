@@ -4226,3 +4226,732 @@ TEST(ExplorerTypeToSearchBridgeHotReloadTest, DefaultsOffAndHotReloadsImmediatel
     bridge.uninstall();
     std::filesystem::remove_all(tmpDir, ec);
 }
+
+// #453 防回退：fixed 坐标与 remember_last 锚点彻底物理隔离，临时拖移 fixed 窗口绝不覆写 fixedX/fixedY
+TEST(ClipboardWindowPlacementTest, FixedModeDragDoesNotOverwriteAnchorAndRememberLastIsIsolatedIssue453) {
+    using tools3000::clipboard::ClipboardManager;
+    using tools3000::clipboard::ClipboardSettings;
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    const std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> monitors = {
+        {R"(\\.\DISPLAY1)", {0, 0, 2560, 1400}, 96, true},
+        {R"(\\.\DISPLAY2)", {2560, 0, 4480, 1040}, 96, false},
+    };
+
+    ClipboardSettings s{};
+    s.windowPositionMode = "fixed";
+    s.showPreviewPane = true;
+    s.minimalMode = false;
+    s.windowWidthDip = 760;
+    s.splitPaneWidthDip = 760;
+    s.windowHeightDip = 560;
+    s.hasFixedAnchor = true;
+    s.fixedX = 240;
+    s.fixedY = 180;
+    s.fixedRelX = 0.20;
+    s.fixedRelY = 0.25;
+    s.fixedMonitorDevice = R"(\\.\DISPLAY1)";
+    s.lockWindowBounds = false;
+
+    // 1. fixed 模式下未锁定时临时拖动（宽高 DIP 不变）：0 改写、0 写盘，fixedX/fixedY 纹丝不动
+    const auto dragFixedUnlocked = ClipboardPopupPolicy::applyBoundsChangedToSettings(
+        s, 920, 420, 760, 560, true, 0.55, 0.60, R"(\\.\DISPLAY1)");
+    EXPECT_FALSE(dragFixedUnlocked.settingsChanged);
+    EXPECT_FALSE(dragFixedUnlocked.lastAnchorUpdated);
+    EXPECT_FALSE(dragFixedUnlocked.sizeUpdated);
+    EXPECT_EQ(s.fixedX, 240);
+    EXPECT_EQ(s.fixedY, 180);
+    EXPECT_EQ(s.fixedMonitorDevice, R"(\\.\DISPLAY1)");
+    EXPECT_FALSE(s.hasLastAnchor);
+
+    // 下次呼出仍精准回到 (240, 180)
+    const auto fixedPlace1 = ClipboardPopupPolicy::resolveTargetPlacement(
+        ClipboardPopupPolicy::buildScaledPlacementInput(s, 1.0f), monitors, R"(\\.\DISPLAY2)");
+    EXPECT_EQ(fixedPlace1.rect.left, 240);
+    EXPECT_EQ(fixedPlace1.rect.top, 180);
+    EXPECT_EQ(fixedPlace1.targetMonitorDevice, R"(\\.\DISPLAY1)");
+
+    // 2. fixed 模式未锁定时用户缩放尺寸：仅更新宽高 DIP，fixedX/fixedY/fixedMonitorDevice 依然纹丝不动
+    const auto resizeFixedUnlocked = ClipboardPopupPolicy::applyBoundsChangedToSettings(
+        s, 960, 460, 860, 620, true, 0.60, 0.65, R"(\\.\DISPLAY2)");
+    EXPECT_TRUE(resizeFixedUnlocked.settingsChanged);
+    EXPECT_TRUE(resizeFixedUnlocked.sizeUpdated);
+    EXPECT_FALSE(resizeFixedUnlocked.lastAnchorUpdated);
+    EXPECT_EQ(s.windowWidthDip, 860);
+    EXPECT_EQ(s.splitPaneWidthDip, 860);
+    EXPECT_EQ(s.windowHeightDip, 620);
+    EXPECT_EQ(s.fixedX, 240);
+    EXPECT_EQ(s.fixedY, 180);
+    EXPECT_DOUBLE_EQ(s.fixedRelX, 0.20);
+    EXPECT_DOUBLE_EQ(s.fixedRelY, 0.25);
+    EXPECT_EQ(s.fixedMonitorDevice, R"(\\.\DISPLAY1)");
+
+    // 3. fixed 模式开启 lockWindowBounds：无论拖移还是尺寸变更均 0 改写
+    s.lockWindowBounds = true;
+    const auto lockedFixedChange = ClipboardPopupPolicy::applyBoundsChangedToSettings(
+        s, 1100, 500, 920, 680, true, 0.70, 0.70, R"(\\.\DISPLAY2)");
+    EXPECT_FALSE(lockedFixedChange.settingsChanged);
+    EXPECT_EQ(s.windowWidthDip, 860);
+    EXPECT_EQ(s.windowHeightDip, 620);
+    EXPECT_EQ(s.fixedX, 240);
+    EXPECT_EQ(s.fixedY, 180);
+
+    // 4. 切换至 remember_last 模式：拖动仅更新独立 last* 锚点，绝不污染 fixed*
+    s.lockWindowBounds = false;
+    s.windowPositionMode = "remember_last";
+    // 尚未建立 last* 时平滑回退读取 fixed*
+    const auto fallbackPlace = ClipboardPopupPolicy::resolveTargetPlacement(
+        ClipboardPopupPolicy::buildScaledPlacementInput(s, 1.0f), monitors, R"(\\.\DISPLAY2)");
+    EXPECT_EQ(fallbackPlace.rect.left, 240);
+    EXPECT_EQ(fallbackPlace.rect.top, 180);
+
+    const auto dragRememberLast = ClipboardPopupPolicy::applyBoundsChangedToSettings(
+        s, 2720, 140, 860, 620, true, 0.15, 0.30, R"(\\.\DISPLAY2)");
+    EXPECT_TRUE(dragRememberLast.settingsChanged);
+    EXPECT_TRUE(dragRememberLast.lastAnchorUpdated);
+    EXPECT_TRUE(s.hasLastAnchor);
+    EXPECT_EQ(s.lastX, 2720);
+    EXPECT_EQ(s.lastY, 140);
+    EXPECT_EQ(s.lastMonitorDevice, R"(\\.\DISPLAY2)");
+    // fixed* 锚点必须保持完全未被篡改
+    EXPECT_TRUE(s.hasFixedAnchor);
+    EXPECT_EQ(s.fixedX, 240);
+    EXPECT_EQ(s.fixedY, 180);
+    EXPECT_EQ(s.fixedMonitorDevice, R"(\\.\DISPLAY1)");
+
+    // remember_last 命中独立 last*，切回 fixed 立刻回到原 fixed*，切到 follow_mouse 居中活动屏
+    const auto rememberPlace = ClipboardPopupPolicy::resolveTargetPlacement(
+        ClipboardPopupPolicy::buildScaledPlacementInput(s, 1.0f), monitors, R"(\\.\DISPLAY1)");
+    EXPECT_EQ(rememberPlace.rect.left, 2720);
+    EXPECT_EQ(rememberPlace.rect.top, 140);
+    EXPECT_EQ(rememberPlace.targetMonitorDevice, R"(\\.\DISPLAY2)");
+
+    s.windowPositionMode = "fixed";
+    const auto backToFixed = ClipboardPopupPolicy::resolveTargetPlacement(
+        ClipboardPopupPolicy::buildScaledPlacementInput(s, 1.0f), monitors, R"(\\.\DISPLAY2)");
+    EXPECT_EQ(backToFixed.rect.left, 240);
+    EXPECT_EQ(backToFixed.rect.top, 180);
+    EXPECT_EQ(backToFixed.targetMonitorDevice, R"(\\.\DISPLAY1)");
+
+    s.windowPositionMode = "follow_mouse";
+    const auto followPlace = ClipboardPopupPolicy::resolveTargetPlacement(
+        ClipboardPopupPolicy::buildScaledPlacementInput(s, 1.0f), monitors, R"(\\.\DISPLAY2)");
+    EXPECT_EQ(followPlace.targetMonitorDevice, R"(\\.\DISPLAY2)");
+    EXPECT_NE(followPlace.rect.left, 2720);
+
+    // 5. 旧版配置无损迁移：历史 remember_last 仅有 fixed* 且无 hasLastAnchor 时自动继承为 last*
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+                         (L"tools3000_clip_anchor_mig_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    ASSERT_TRUE(cfg.initialize(tempDir));
+
+    auto& mgr = ClipboardManager::instance();
+    const auto orig = mgr.getSettings();
+    struct AnchorCleanupGuard {
+        ClipboardSettings origSettings;
+        std::filesystem::path prevPath;
+        std::filesystem::path tmpDir;
+        ~AnchorCleanupGuard() {
+            (void)ClipboardManager::instance().updateSettings(origSettings);
+            if (!prevPath.empty()) {
+                (void)tools3000::core::ConfigManager::instance().initialize(prevPath.parent_path());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmpDir, rmEc);
+        }
+    } guard{orig, prevCfgPath, tempDir};
+
+    ASSERT_TRUE(cfg.mergePatch({
+        {"clipboard", {
+            {"windowPositionMode", "remember_last"},
+            {"hasFixedAnchor", true},
+            {"fixedX", 310},
+            {"fixedY", 220},
+            {"fixedRelX", 0.35},
+            {"fixedRelY", 0.40},
+            {"fixedMonitorDevice", R"(\\.\DISPLAY1)"}
+        }}
+    }));
+    const ClipboardSettings migrated = mgr.loadSettings();
+    EXPECT_TRUE(migrated.hasLastAnchor);
+    EXPECT_EQ(migrated.lastX, 310);
+    EXPECT_EQ(migrated.lastY, 220);
+    EXPECT_DOUBLE_EQ(migrated.lastRelX, 0.35);
+    EXPECT_DOUBLE_EQ(migrated.lastRelY, 0.40);
+    EXPECT_EQ(migrated.lastMonitorDevice, R"(\\.\DISPLAY1)");
+    EXPECT_TRUE(migrated.hasFixedAnchor);
+    EXPECT_EQ(migrated.fixedX, 310);
+    EXPECT_EQ(migrated.fixedY, 220);
+}
+
+// #450（方案 B）防回退：按分类独立记忆列表密度（开关门控、6 分类独立、非法过滤、持久化与一键清空防 mergePatch 残留）
+TEST(ClipboardManagerListDensityTest, PerCategoryDensityModeSanitizesPersistsAndResetsIssue450) {
+    using tools3000::clipboard::ClipboardManager;
+    using tools3000::clipboard::ClipboardSettings;
+
+    // 1. 分类键白名单规范化
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory("all"), "all");
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory("pinned"), "pinned");
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory("text"), "text");
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory("  IMAGE "), "image");
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory("Files"), "files");
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory("color"), "color");
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory(""), "");
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory("trash"), "");
+    EXPECT_EQ(ClipboardManager::normalizeDensityCategory("audio"), "");
+
+    // 2. 默认关闭 rememberDensityPerCategory 且微引导未毕业，全局统一
+    ClipboardSettings s{};
+    EXPECT_FALSE(s.rememberDensityPerCategory);
+    EXPECT_FALSE(s.densityScopeHintDismissed);
+    EXPECT_TRUE(s.listDensityByCategory.empty());
+    s.listDensity = "standard";
+    s.listDensityByCategory = {
+        {"all", "comfortable"},
+        {"pinned", "compact"},
+        {"text", "compact"},
+        {"image", "comfortable"},
+        {"files", "standard"},
+        {"color", "compact"},
+        {"illegal_key", "compact"},
+    };
+    for (const char* cat : {"all", "pinned", "text", "image", "files", "color", "unknown"}) {
+        EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(s, cat), "standard");
+    }
+
+    // 3. 开启后 6 分类各自独立生效，未覆盖分类与非法分类回退全局 listDensity
+    s.rememberDensityPerCategory = true;
+    s.listDensityByCategory.erase("files");
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(s, "all"), "comfortable");
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(s, "pinned"), "compact");
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(s, "text"), "compact");
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(s, "image"), "comfortable");
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(s, "files"), "standard");
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(s, "color"), "compact");
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(s, "unknown"), "standard");
+
+    // 4. 持久化往返 + 非法键值清洗 + 一键清空（验证彻底清除 ConfigManager 中的旧键，不被 RFC 7396 mergePatch 保留）
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+                         (L"tools3000_clip_cat_density_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    ASSERT_TRUE(cfg.initialize(tempDir));
+
+    auto& mgr = ClipboardManager::instance();
+    const auto orig = mgr.getSettings();
+    struct DensityCleanupGuard {
+        ClipboardSettings origSettings;
+        std::filesystem::path prevPath;
+        std::filesystem::path tmpDir;
+        ~DensityCleanupGuard() {
+            (void)ClipboardManager::instance().updateSettings(origSettings);
+            if (!prevPath.empty()) {
+                (void)tools3000::core::ConfigManager::instance().initialize(prevPath.parent_path());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmpDir, rmEc);
+        }
+    } guard{orig, prevCfgPath, tempDir};
+
+    ClipboardSettings next = orig;
+    ASSERT_TRUE(ClipboardManager::applyDensitySettingsPatch(next, {
+        {"listDensity", "standard"},
+        {"rememberDensityPerCategory", true},
+        {"listDensityByCategory", {
+            {"text", "COMPACT"},
+            {" Image ", "comfortable"},
+            {"color", "bogus_density"},
+            {"bad_cat", "compact"}
+        }}
+    }));
+    ASSERT_TRUE(mgr.updateSettings(next));
+
+    const ClipboardSettings reloaded = mgr.loadSettings();
+    EXPECT_TRUE(reloaded.rememberDensityPerCategory);
+    // 手动开启按分类记忆时自动视为微引导已毕业，绝不再重复打扰
+    EXPECT_TRUE(reloaded.densityScopeHintDismissed);
+    EXPECT_EQ(reloaded.listDensity, "standard");
+    EXPECT_EQ(reloaded.listDensityByCategory.size(), 3u);
+    EXPECT_EQ(reloaded.listDensityByCategory.at("text"), "compact");
+    EXPECT_EQ(reloaded.listDensityByCategory.at("image"), "comfortable");
+    EXPECT_EQ(reloaded.listDensityByCategory.at("color"), "comfortable");
+    EXPECT_EQ(reloaded.listDensityByCategory.count("bad_cat"), 0u);
+
+    const auto exportedJson = mgr.getSettingsJson();
+    EXPECT_TRUE(exportedJson.value("rememberDensityPerCategory", false));
+    EXPECT_TRUE(exportedJson.value("densityScopeHintDismissed", false));
+    ASSERT_TRUE(exportedJson.contains("listDensityByCategory"));
+    EXPECT_EQ(exportedJson["listDensityByCategory"]["text"], "compact");
+    EXPECT_EQ(exportedJson["listDensityByCategory"]["image"], "comfortable");
+    EXPECT_EQ(exportedJson["listDensityByCategory"]["color"], "comfortable");
+
+    // 路径：保持统一模式但标记微引导已毕业，重新加载仍保持已毕业且不启用分栏记忆
+    ClipboardSettings dismissedUnified = reloaded;
+    ASSERT_TRUE(ClipboardManager::applyDensitySettingsPatch(dismissedUnified, {
+        {"rememberDensityPerCategory", false},
+        {"densityScopeHintDismissed", true}
+    }));
+    ASSERT_TRUE(mgr.updateSettings(dismissedUnified));
+    const ClipboardSettings reloadedDismissed = mgr.loadSettings();
+    EXPECT_FALSE(reloadedDismissed.rememberDensityPerCategory);
+    EXPECT_TRUE(reloadedDismissed.densityScopeHintDismissed);
+
+    // 一键清空各分类自定义覆盖
+    ClipboardSettings resetNext = reloaded;
+    ASSERT_TRUE(ClipboardManager::applyDensitySettingsPatch(resetNext, {
+        {"resetListDensityByCategory", true}
+    }));
+    EXPECT_TRUE(resetNext.listDensityByCategory.empty());
+    ASSERT_TRUE(mgr.updateSettings(resetNext));
+
+    const auto rawMapInConfig = cfg.get<nlohmann::json>("/clipboard/listDensityByCategory", nlohmann::json::object());
+    ASSERT_TRUE(rawMapInConfig.is_object());
+    EXPECT_TRUE(rawMapInConfig.empty());
+    const ClipboardSettings afterReset = mgr.loadSettings();
+    EXPECT_TRUE(afterReset.rememberDensityPerCategory);
+    EXPECT_TRUE(afterReset.listDensityByCategory.empty());
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(afterReset, "text"), "standard");
+    EXPECT_EQ(ClipboardManager::resolveEffectiveListDensity(afterReset, "image"), "standard");
+}
+
+#include <commctrl.h>
+#include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/QuickLookSelectionProvider.h"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// #333 防回退：空格快速预览适配 Directory Opus 13 与 360 桌面助手
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(QuickLookIssue333DirectoryOpusTest, BuildsListSelArgsAndParsesMultiFormatXmlAccurately) {
+    using namespace tools3000::core;
+
+    // 1. buildDirectoryOpusListSelArgs：无空格路径零多余引号；含空格/逗号路径按官方规则加引号
+    EXPECT_EQ(
+        buildDirectoryOpusListSelArgs(L"C:\\Temp\\t3k_dopus_sel_1.xml"),
+        L"/info C:\\Temp\\t3k_dopus_sel_1.xml,listsel");
+    EXPECT_EQ(
+        buildDirectoryOpusListSelArgs(L"C:\\Users\\Alice Smith\\Temp\\t3k,sel.xml"),
+        L"/info \"C:\\Users\\Alice Smith\\Temp\\t3k,sel.xml\",listsel");
+
+    // 2. UTF-8 BOM + DOpus 13 官方标准 <results><items lister="..." path="..."><item .../></items></results>
+    //    涵盖 XML 注释、实体转义、sel="0" 排除、虚拟路径排除、同目录 name 拼接及去重
+    const std::string utf8BomXml =
+        "\xEF\xBB\xBF"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<results command=\"listsel\" result=\"1\">\n"
+        "  <!-- <items lister=\"0x19076c\"><item path=\"C:\\Comment\\Ignored.txt\" /></items> -->\n"
+        "  <items display_path=\"D:\\Work\\Docs\" lister=\"0x19076c\" path=\"D:\\Work\\Docs\" tab=\"0x350864\">\n"
+        "    <item id=\"1\" name=\"R&amp;D &apos;Plan&apos;.pdf\" path=\"D:\\Work\\Docs\\R&amp;D &apos;Plan&apos;.pdf\" sel=\"1\" type=\"0\" />\n"
+        "    <item id=\"2\" name=\"unselected.txt\" path=\"D:\\Work\\Docs\\unselected.txt\" sel=\"0\" type=\"0\" />\n"
+        "    <item id=\"3\" name=\"relative_only.md\" sel=\"1\" type=\"0\" />\n"
+        "    <item id=\"4\" name=\"virtual\" path=\"coll://Find Results/fake.txt\" sel=\"1\" type=\"0\" />\n"
+        "    <item id=\"5\" name=\"dup.pdf\" path=\"d:\\work\\docs\\r&amp;d &apos;plan&apos;.pdf\" sel=\"1\" type=\"0\" />\n"
+        "  </items>\n"
+        "</results>\n";
+
+    const HWND listerA = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x0019076Cu));
+    const auto parsedUtf8 = parseDirectoryOpusListSelXml(utf8BomXml, listerA);
+    ASSERT_EQ(parsedUtf8.size(), 2u);
+    EXPECT_EQ(parsedUtf8[0], L"D:\\Work\\Docs\\R&D 'Plan'.pdf");
+    EXPECT_EQ(parsedUtf8[1], L"D:\\Work\\Docs\\relative_only.md");
+
+    // 3. UTF-16LE BOM（含中文路径、嵌套 <lister>/<tab>/<selected> 与多 Lister HWND 精准匹配）
+    const std::wstring utf16XmlW =
+        L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n"
+        L"<dopusinfo>\n"
+        L"  <lister handle=\"0x00010010\" active=\"0\">\n"
+        L"    <tab active=\"1\" path=\"E:\\BgDir\">\n"
+        L"      <selected>E:\\BgDir\\background.zip</selected>\n"
+        L"    </tab>\n"
+        L"  </lister>\n"
+        L"  <lister handle=\"0x00020020\" active=\"1\">\n"
+        L"    <tab active=\"0\" path=\"D:\\InactiveTab\">\n"
+        L"      <selected><item name=\"inactive.txt\" /></selected>\n"
+        L"    </tab>\n"
+        L"    <tab active=\"2\" tab_state=\"1\" path=\"D:\\\u9879\u76EE\u6587\u6863\">\n"
+        L"      <selected><item>D:\\\u9879\u76EE\u6587\u6863\\\u8BBE\u8BA1\u7A3F &amp; v2.png</item></selected>\n"
+        L"    </tab>\n"
+        L"  </lister>\n"
+        L"</dopusinfo>\n";
+    std::string utf16LeBytes;
+    utf16LeBytes.push_back(static_cast<char>(0xFF));
+    utf16LeBytes.push_back(static_cast<char>(0xFE));
+    utf16LeBytes.append(reinterpret_cast<const char*>(utf16XmlW.data()),
+                        utf16XmlW.size() * sizeof(wchar_t));
+
+    // 匹配目标 Lister 0x20020：严格隔离背景 Lister，且激活 tab 排在首位
+    const HWND listerTarget = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00020020u));
+    const auto parsedTarget = parseDirectoryOpusListSelXml(utf16LeBytes, listerTarget);
+    ASSERT_EQ(parsedTarget.size(), 2u);
+    EXPECT_EQ(parsedTarget[0], L"D:\\\u9879\u76EE\u6587\u6863\\\u8BBE\u8BA1\u7A3F & v2.png");
+    EXPECT_EQ(parsedTarget[1], L"D:\\InactiveTab\\inactive.txt");
+
+    // 匹配背景 Lister 0x10010：仅返回 0x10010 选区
+    const HWND listerBg = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00010010u));
+    const auto parsedBg = parseDirectoryOpusListSelXml(utf16LeBytes, listerBg);
+    ASSERT_EQ(parsedBg.size(), 1u);
+    EXPECT_EQ(parsedBg[0], L"E:\\BgDir\\background.zip");
+
+    // 未指定目标 HWND（nullptr）或未知 HWND：回退按 active lister + active tab 排序返回首个有效路径
+    const auto parsedFallback = parseDirectoryOpusListSelXml(utf16LeBytes, nullptr);
+    ASSERT_FALSE(parsedFallback.empty());
+    EXPECT_EQ(parsedFallback[0], L"D:\\\u9879\u76EE\u6587\u6863\\\u8BBE\u8BA1\u7A3F & v2.png");
+
+    const HWND listerUnknown = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00099999u));
+    const auto parsedUnknownFallback = parseDirectoryOpusListSelXml(utf16LeBytes, listerUnknown);
+    ASSERT_FALSE(parsedUnknownFallback.empty());
+    EXPECT_EQ(parsedUnknownFallback[0], L"D:\\\u9879\u76EE\u6587\u6863\\\u8BBE\u8BA1\u7A3F & v2.png");
+
+    // 4. 目标 Lister 显式存在但选区为空（防止跨窗串台误预览后台 Lister）
+    const std::string emptyTargetXml =
+        "<dopusinfo>\n"
+        "  <lister handle=\"0x00030030\" active=\"1\">\n"
+        "    <items lister=\"0x00030030\" path=\"C:\\EmptyDir\"></items>\n"
+        "  </lister>\n"
+        "  <lister handle=\"0x00030040\" active=\"0\">\n"
+        "    <items lister=\"0x00030040\" path=\"C:\\OtherDir\">\n"
+        "      <item path=\"C:\\OtherDir\\stale.txt\" sel=\"1\" />\n"
+        "    </items>\n"
+        "  </lister>\n"
+        "</dopusinfo>\n";
+    const auto emptyTargetRes = parseDirectoryOpusListSelXml(
+        emptyTargetXml, reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00030030u)));
+    EXPECT_TRUE(emptyTargetRes.empty());
+
+    // 5. 空串与破损 XML 零崩溃安全返回空
+    EXPECT_TRUE(parseDirectoryOpusListSelXml("", nullptr).empty());
+    EXPECT_TRUE(parseDirectoryOpusListSelXml("<results><items><item path=\"C:\\broken", nullptr).empty());
+    EXPECT_TRUE(queryDirectoryOpusSelectedFiles(nullptr, 50).empty());
+}
+
+TEST(QuickLookIssue333DirectoryOpusTest, FastPathGuardsTextInputsAndRespectsAdapterBitmask) {
+    using tools3000::core::QuickLookAdapterMask;
+    using tools3000::core::QuickLookAdapterSettings;
+    using tools3000::core::QuickLookSelectionRegistry;
+
+    // 1. 窗口识别：仅放行 dopus.lister + dopus.exe（或空进程回退），拒绝弹窗与其他进程
+    EXPECT_TRUE(QuickLookSelectionRegistry::isDirectoryOpusWindow(L"dopus.lister", L"dopus.exe"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isDirectoryOpusWindow(L"DOPUS.LISTER", L"DOPUS.EXE"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isDirectoryOpusWindow(L"dopus.lister", L""));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isDirectoryOpusWindow(L"#32770", L"dopus.exe"));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isDirectoryOpusWindow(L"dopus.viewpicframe", L"dopus.exe"));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isDirectoryOpusWindow(L"dopus.lister", L"notepad.exe"));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isDirectoryOpusWindow(L"CabinetWClass", L"explorer.exe"));
+
+    // 2. 热路径文件列表放行与地址栏/搜索/重命名/Caret/菜单严拦截
+    for (const wchar_t* allowedCls : {
+             L"dopus.filedisplay",
+             L"dopus.filedisplaycontainer",
+             L"dopus.viewpane",
+             L"dopus.lister",
+         }) {
+        EXPECT_TRUE(QuickLookSelectionRegistry::isDirectoryOpusFileListClass(allowedCls));
+        EXPECT_TRUE(QuickLookSelectionRegistry::evaluateDirectoryOpusFastPath(
+            L"dopus.lister", L"dopus.exe", allowedCls, /*hasCaret=*/false, /*inMenuMode=*/false));
+        EXPECT_FALSE(QuickLookSelectionRegistry::evaluateDirectoryOpusFastPath(
+            L"dopus.lister", L"dopus.exe", allowedCls, /*hasCaret=*/true, /*inMenuMode=*/false));
+        EXPECT_FALSE(QuickLookSelectionRegistry::evaluateDirectoryOpusFastPath(
+            L"dopus.lister", L"dopus.exe", allowedCls, /*hasCaret=*/false, /*inMenuMode=*/true));
+    }
+
+    for (const wchar_t* blockedCls : {
+             L"",
+             L"Edit",
+             L"RichEditD2DPT",
+             L"ComboBox",
+             L"SearchBox",
+             L"dopus.pathfield",
+             L"dopus.lister.pathfield",
+             L"dopus.breadcrumb",
+             L"dopus.lister.breadcrumb",
+             L"dopus.findfield",
+             L"dopus.searchfield",
+             L"dopus.fayt",
+             L"dopus.inlinerename",
+             L"dopus.inlinerenameedit",
+             L"dopus.commandfield",
+             L"dopus.tree",
+             L"dopus.metapane",
+             L"dopus.utilitypanel",
+         }) {
+        EXPECT_FALSE(QuickLookSelectionRegistry::isDirectoryOpusFileListClass(blockedCls));
+        EXPECT_FALSE(QuickLookSelectionRegistry::evaluateDirectoryOpusFastPath(
+            L"dopus.lister", L"dopus.exe", blockedCls, false, false));
+    }
+
+    // 3. 适配器位掩码开关验证（kDirectoryOpus / kDesktop360 / kDefaultAll）与默认全开契约
+    EXPECT_EQ(QuickLookAdapterMask::kDirectoryOpus, 1u << 4);
+    EXPECT_EQ(QuickLookAdapterMask::kDesktop360, 1u << 5);
+    EXPECT_NE(QuickLookAdapterMask::kDefaultAll & QuickLookAdapterMask::kDirectoryOpus, 0u);
+    EXPECT_NE(QuickLookAdapterMask::kDefaultAll & QuickLookAdapterMask::kDesktop360, 0u);
+
+    QuickLookAdapterSettings defaultSettings{};
+    EXPECT_TRUE(defaultSettings.directoryOpus);
+    EXPECT_TRUE(defaultSettings.desktop360);
+
+    auto& reg = QuickLookSelectionRegistry::instance();
+    const auto prev = reg.getAdapterSettings();
+    struct MaskGuard {
+        QuickLookSelectionRegistry& r;
+        QuickLookAdapterSettings orig;
+        ~MaskGuard() { r.setAdapterSettings(orig); }
+    } guard{reg, prev};
+
+    reg.setAdapterSettings(QuickLookAdapterSettings{false, false, false, false, true, false});
+    EXPECT_EQ(reg.adapterMask(), QuickLookAdapterMask::kDirectoryOpus);
+    EXPECT_TRUE(reg.getAdapterSettings().directoryOpus);
+    EXPECT_FALSE(reg.getAdapterSettings().desktop360);
+
+    reg.setAdapterSettings(QuickLookAdapterSettings{false, false, false, false, false, true});
+    EXPECT_EQ(reg.adapterMask(), QuickLookAdapterMask::kDesktop360);
+    EXPECT_FALSE(reg.getAdapterSettings().directoryOpus);
+    EXPECT_TRUE(reg.getAdapterSettings().desktop360);
+
+    reg.setAdapterSettings(QuickLookAdapterSettings{true, true, true, true, true, true});
+    EXPECT_EQ(reg.adapterMask(), QuickLookAdapterMask::kDefaultAll);
+}
+
+TEST(QuickLookIssue333Desktop360Test, WhitelistFastPathListViewReaderAndCandidateResolution) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::MessageBridge;
+    using tools3000::core::QuickLookAdapterMask;
+    using tools3000::core::QuickLookAdapterSettings;
+    using tools3000::core::QuickLookSelectionRegistry;
+
+    // 1. 进程与窗口类名白名单覆盖常见 360 桌面助手变体，严格零误伤浏览器/编辑器/原生 Explorer
+    for (const wchar_t* proc : {
+             L"360desktop.exe",
+             L"360desktoplite.exe",
+             L"360desktophelper.exe",
+             L"360desktoplauncher.exe",
+             L"360desk.exe",
+             L"360deskbox.exe",
+             L"desktopmgr.exe",
+             L"desktopmgr64.exe",
+             L"360safebox.exe",
+         }) {
+        EXPECT_TRUE(QuickLookSelectionRegistry::isDesktop360Window(L"CustomHostWnd", proc));
+    }
+    for (const wchar_t* cls : {
+             L"360DesktopBoxWnd",
+             L"360DesktopMainWnd",
+             L"DeskBoxWnd",
+             L"360DeskHost",
+             L"DesktopMgrWnd",
+             L"Q360DeskBox",
+         }) {
+        EXPECT_TRUE(QuickLookSelectionRegistry::isDesktop360Window(cls, L""));
+    }
+
+    // 零误伤检查（含 360 安全/极速浏览器、Chrome、Edge、VS Code、记事本、资源管理器、DOpus）
+    for (const auto& pair : std::vector<std::pair<const wchar_t*, const wchar_t*>>{
+             {L"Chrome_WidgetWin_1", L"chrome.exe"},
+             {L"Chrome_WidgetWin_1", L"msedge.exe"},
+             {L"Chrome_WidgetWin_1", L"code.exe"},
+             {L"Chrome_WidgetWin_1", L"360se.exe"},
+             {L"Chrome_WidgetWin_1", L"360chrome.exe"},
+             {L"360DesktopFakeTab", L"360se.exe"},
+             {L"Notepad", L"notepad.exe"},
+             {L"CabinetWClass", L"explorer.exe"},
+             {L"Progman", L"explorer.exe"},
+             {L"WorkerW", L"explorer.exe"},
+             {L"dopus.lister", L"dopus.exe"},
+             {L"TTOTAL_CMD", L"totalcmd64.exe"},
+         }) {
+        EXPECT_FALSE(QuickLookSelectionRegistry::isDesktop360Window(pair.first, pair.second));
+    }
+
+    // 2. 热路径矩阵：独立 360 分区盒与 Progman/WorkerW 托管 360 焦点层放行；输入控件/Caret/菜单/原生桌面均严拦
+    EXPECT_TRUE(QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+        L"360DesktopBoxWnd", L"360desktop.exe", L"SysListView32", L"360desktop.exe", false, false));
+    EXPECT_TRUE(QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+        L"Progman", L"explorer.exe", L"DeskBoxWnd", L"360desktop.exe", false, false));
+    EXPECT_TRUE(QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+        L"WorkerW", L"explorer.exe", L"SysListView32", L"360desktophelper.exe", false, false));
+
+    EXPECT_FALSE(QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+        L"360DesktopBoxWnd", L"360desktop.exe", L"Edit", L"360desktop.exe", false, false));
+    EXPECT_FALSE(QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+        L"360DesktopBoxWnd", L"360desktop.exe", L"SysListView32", L"360desktop.exe", true, false));
+    EXPECT_FALSE(QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+        L"360DesktopBoxWnd", L"360desktop.exe", L"SysListView32", L"360desktop.exe", false, true));
+    // 标准未接管原生桌面不归 360 处理（继续走 ExplorerDesktopQuickLookProvider）
+    EXPECT_FALSE(QuickLookSelectionRegistry::evaluateDesktop360FastPath(
+        L"Progman", L"explorer.exe", L"SysListView32", L"explorer.exe", false, false));
+
+    // 3. 候选目录 3 级解析（映射盒优先 -> 桌面兜底，支持精确文件、.lnk/.url 与隐藏扩展名 stem）
+    namespace fs = std::filesystem;
+    const fs::path baseTmp = fs::temp_directory_path() /
+                             (L"t3k_ql_360_test_" + std::to_wstring(GetCurrentProcessId()));
+    const fs::path boxDir = baseTmp / L"MappedBox";
+    const fs::path desktopDir = baseTmp / L"UserDesktop";
+    std::error_code ec;
+    fs::remove_all(baseTmp, ec);
+    fs::create_directories(boxDir, ec);
+    fs::create_directories(desktopDir, ec);
+    struct TmpDirGuard {
+        fs::path root;
+        ~TmpDirGuard() {
+            std::error_code rmEc;
+            fs::remove_all(root, rmEc);
+        }
+    } tmpGuard{baseTmp};
+
+    {
+        std::ofstream(boxDir / L"SharedName.txt") << "from_box";
+        std::ofstream(desktopDir / L"SharedName.txt") << "from_desktop";
+        std::ofstream(desktopDir / L"DesktopShortcut.lnk") << "lnk";
+        std::ofstream(desktopDir / L"WebEntry.url") << "url";
+        std::ofstream(desktopDir / L"HiddenReport.docx") << "docx";
+    }
+    const std::vector<std::wstring> candidateDirs{boxDir.wstring(), desktopDir.wstring()};
+
+    // 映射盒目录优先于桌面目录
+    const auto hitBox = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(L"SharedName.txt", candidateDirs);
+    ASSERT_TRUE(hitBox.has_value());
+    EXPECT_EQ(fs::path(*hitBox), boxDir / L"SharedName.txt");
+
+    // 快捷方式 .lnk / .url 隐含扩展名命中
+    const auto hitLnk = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(L"DesktopShortcut", candidateDirs);
+    ASSERT_TRUE(hitLnk.has_value());
+    EXPECT_EQ(fs::path(*hitLnk), desktopDir / L"DesktopShortcut.lnk");
+
+    const auto hitUrl = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(L"WebEntry", candidateDirs);
+    ASSERT_TRUE(hitUrl.has_value());
+    EXPECT_EQ(fs::path(*hitUrl), desktopDir / L"WebEntry.url");
+
+    // 隐藏扩展名 stem 匹配
+    const auto hitStem = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(L"HiddenReport", candidateDirs);
+    ASSERT_TRUE(hitStem.has_value());
+    EXPECT_EQ(fs::path(*hitStem), desktopDir / L"HiddenReport.docx");
+
+    // 4. L2 真实 SysListView32 有界读取验证（同进程快路径与非 ListView 安全拒绝）
+    if (HMODULE comctl = LoadLibraryW(L"comctl32.dll")) {
+        using InitFn = BOOL(WINAPI*)(const void*);
+        struct LocalIcc {
+            DWORD dwSize;
+            DWORD dwICC;
+        };
+        if (auto initFn = reinterpret_cast<InitFn>(GetProcAddress(comctl, "InitCommonControlsEx"))) {
+            LocalIcc icc{sizeof(LocalIcc), 0x00000001u};
+            initFn(&icc);
+        }
+    }
+    HWND hostWnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        L"STATIC",
+        L"360BoxHostStub",
+        WS_POPUP,
+        -32000, -32000, 240, 160,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(hostWnd, nullptr);
+    HWND lvWnd = CreateWindowExW(
+        0,
+        WC_LISTVIEWW,
+        L"",
+        WS_CHILD | LVS_REPORT | LVS_SINGLESEL,
+        0, 0, 220, 140,
+        hostWnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(lvWnd, nullptr);
+
+    // 非 SysListView32 控件与空选区安全返回空
+    EXPECT_TRUE(QuickLookSelectionRegistry::readListViewFocusedTextBounded(nullptr).empty());
+    EXPECT_TRUE(QuickLookSelectionRegistry::readListViewFocusedTextBounded(hostWnd).empty());
+    EXPECT_TRUE(QuickLookSelectionRegistry::readListViewFocusedTextBounded(lvWnd).empty());
+
+    std::wstring item0 = L"FirstItem";
+    std::wstring item1 = L"DesktopShortcut";
+    LVITEMW ins0{};
+    ins0.mask = LVIF_TEXT;
+    ins0.iItem = 0;
+    ins0.pszText = item0.data();
+    ASSERT_NE(ListView_InsertItem(lvWnd, &ins0), -1);
+
+    LVITEMW ins1{};
+    ins1.mask = LVIF_TEXT;
+    ins1.iItem = 1;
+    ins1.pszText = item1.data();
+    ASSERT_NE(ListView_InsertItem(lvWnd, &ins1), -1);
+
+    ListView_SetItemState(lvWnd, 1, LVIS_FOCUSED | LVIS_SELECTED, LVIS_FOCUSED | LVIS_SELECTED);
+    const std::wstring lvText = QuickLookSelectionRegistry::readListViewFocusedTextBounded(lvWnd);
+    EXPECT_EQ(lvText, L"DesktopShortcut");
+    const auto lvResolved = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(lvText, candidateDirs);
+    ASSERT_TRUE(lvResolved.has_value());
+    EXPECT_EQ(fs::path(*lvResolved), desktopDir / L"DesktopShortcut.lnk");
+
+    DestroyWindow(lvWnd);
+    DestroyWindow(hostWnd);
+
+    // 5. 配置 reloadFromConfig 与 quicklook.getSettings / quicklook.updateSettings IPC 开关端到端往返
+    auto& cfg = ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    const auto prevSettings = QuickLookSelectionRegistry::instance().getAdapterSettings();
+    const fs::path cfgDir = baseTmp / L"CfgIsolation";
+    fs::create_directories(cfgDir, ec);
+    ASSERT_TRUE(cfg.initialize(cfgDir));
+    struct ConfigRestoreGuard {
+        fs::path prevPath;
+        QuickLookAdapterSettings prevAdapters;
+        ~ConfigRestoreGuard() {
+            QuickLookSelectionRegistry::instance().setAdapterSettings(prevAdapters);
+            if (!prevPath.empty()) {
+                (void)ConfigManager::instance().initialize(prevPath.parent_path());
+            } else {
+                ConfigManager::instance().shutdown();
+            }
+        }
+    } cfgGuard{prevCfgPath, prevSettings};
+
+    // 默认未配置时 reloadFromConfig 必须开启 directoryOpus 与 desktop360
+    QuickLookSelectionRegistry::instance().reloadFromConfig();
+    EXPECT_TRUE(QuickLookSelectionRegistry::instance().getAdapterSettings().directoryOpus);
+    EXPECT_TRUE(QuickLookSelectionRegistry::instance().getAdapterSettings().desktop360);
+
+    cfg.set<bool>("/quickLook/adapters/directoryOpus", false);
+    cfg.set<bool>("/quickLook/adapters/desktop360", false);
+    QuickLookSelectionRegistry::instance().reloadFromConfig();
+    EXPECT_FALSE(QuickLookSelectionRegistry::instance().getAdapterSettings().directoryOpus);
+    EXPECT_FALSE(QuickLookSelectionRegistry::instance().getAdapterSettings().desktop360);
+    EXPECT_EQ(QuickLookSelectionRegistry::instance().adapterMask() &
+                  (QuickLookAdapterMask::kDirectoryOpus | QuickLookAdapterMask::kDesktop360),
+              0u);
+
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+    ASSERT_TRUE(bridge.hasHandler("quicklook.getSettings"));
+    ASSERT_TRUE(bridge.hasHandler("quicklook.updateSettings"));
+
+    const auto badDopusResp = bridge.invokeHandler(
+        "quicklook.updateSettings",
+        nlohmann::json{{"adapters", {{"directoryOpus", "not_bool"}}}});
+    EXPECT_FALSE(badDopusResp.value("success", true));
+
+    const auto bad360Resp = bridge.invokeHandler(
+        "quicklook.updateSettings",
+        nlohmann::json{{"adapters", {{"desktop360", 123}}}});
+    EXPECT_FALSE(bad360Resp.value("success", true));
+
+    const auto updResp = bridge.invokeHandler(
+        "quicklook.updateSettings",
+        nlohmann::json{{"adapters", {{"directoryOpus", true}, {"desktop360", false}}}});
+    ASSERT_TRUE(updResp.value("success", false));
+    ASSERT_TRUE(updResp.contains("adapters"));
+    EXPECT_TRUE(updResp["adapters"].value("directoryOpus", false));
+    EXPECT_FALSE(updResp["adapters"].value("desktop360", true));
+    EXPECT_TRUE(QuickLookSelectionRegistry::instance().getAdapterSettings().directoryOpus);
+    EXPECT_FALSE(QuickLookSelectionRegistry::instance().getAdapterSettings().desktop360);
+
+    const auto getResp = bridge.invokeHandler("quicklook.getSettings", nlohmann::json::object());
+    ASSERT_TRUE(getResp.value("success", false));
+    ASSERT_TRUE(getResp.contains("adapters"));
+    EXPECT_TRUE(getResp["adapters"].value("directoryOpus", false));
+    EXPECT_FALSE(getResp["adapters"].value("desktop360", true));
+}

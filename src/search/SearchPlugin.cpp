@@ -1242,6 +1242,43 @@ static nlohmann::json buildLocalFusedResultsShared(
     const bool allowCommandsType = enableAppsAndCommands && (disabledSet.find("command") == disabledSet.end());
     const bool allowShortcutsType = (disabledSet.find("shortcut") == disabledSet.end());
 
+    const auto scParsed = tools3000::search::InstalledAppIndex::parseShortcutQuery(query);
+    if (scParsed.isExplicitShortcutQuery) {
+        nlohmann::json localShortcuts = tools3000::search::InstalledAppIndex::instance().searchLocalShortcuts(
+            scParsed.cleanQuery,
+            static_cast<size_t>((std::min<uint64_t>)(requestedLimit == 0 ? 100u : requestedLimit, 200u)),
+            /*allowEmptyQuery=*/true);
+        nlohmann::json filesCopy = baseFilesJson.is_array() ? baseFilesJson : nlohmann::json::array();
+        if (localShortcuts.empty() && filesCopy.empty()) {
+            return nlohmann::json::array();
+        }
+        auto& frecencyStore = tools3000::search::LauncherFrecencyStore::instance();
+        frecencyStore.applyToResults(filesCopy);
+        frecencyStore.applyToResults(localShortcuts);
+        tools3000::search::FusionOptions scOpts;
+        scOpts.profile = tools3000::search::RankingProfile::LauncherFirst;
+        scOpts.resultTypeOrder = tools3000::search::defaultResultTypeOrderForProfile(
+            tools3000::search::RankingProfile::LauncherFirst);
+        scOpts.maxTotalResults = static_cast<size_t>((std::max<uint64_t>)(
+            requestedLimit == 0 ? 100u : requestedLimit,
+            static_cast<uint64_t>(filesCopy.size()) + static_cast<uint64_t>(localShortcuts.size())));
+        auto fusedSc = tools3000::search::fuseSearchResults(
+            filesCopy, nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(),
+            scOpts, localShortcuts);
+        if (!pinnedOnly) {
+            return fusedSc;
+        }
+        nlohmann::json pinnedSc = nlohmann::json::array();
+        if (fusedSc.is_array()) {
+            for (auto& item : fusedSc) {
+                if (item.is_object() && item.value("topHitPinned", false)) {
+                    pinnedSc.push_back(std::move(item));
+                }
+            }
+        }
+        return pinnedSc;
+    }
+
     nlohmann::json mixedBookmarks = nlohmann::json::array();
     if (allowBookmarksType &&
         tools3000::search::BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(query)) {
@@ -1628,6 +1665,8 @@ public:
         g_searchWindowExplicitlyShown.store(false);
         tools3000::search::InstalledAppIndex::instance().setPortableAppDirs(
             tools3000::search::readPortableAppDirsFromConfig());
+        tools3000::search::InstalledAppIndex::instance().setCustomShortcutDirs(
+            tools3000::search::readCustomShortcutDirsFromConfig());
         {
             auto& cfg = tools3000::core::ConfigManager::instance();
             const std::string rawPreview = cfg.get<std::string>(
@@ -1744,6 +1783,26 @@ public:
                 opts.maxTotalResults = safeOfflineLimit;
                 auto sorted = tools3000::search::fuseSearchResults(
                     nlohmann::json::array(), appResults, cmdResults, nlohmann::json::array(), opts);
+                return makeOfflineResponse(std::move(sorted), t0);
+            }
+
+            // ── 4. 本地快捷方式离线直搜 (`lnk:` / `shortcut:` / `shortcuts:` / `快捷方式:`)：服务离线时 0 唤醒直接返回桌面 + 自定义目录多级快捷方式 ──
+            const bool reqHasFolderScope = params.contains("folderScope") &&
+                params["folderScope"].is_string() &&
+                !params["folderScope"].get_ref<const std::string&>().empty();
+            const auto scParsed = tools3000::search::InstalledAppIndex::parseShortcutQuery(query);
+            if (scParsed.isExplicitShortcutQuery && !reqHasFolderScope &&
+                (g_searchPipe.empty() || !isAnySearchPipeReady(1))) {
+                const auto t0 = std::chrono::steady_clock::now();
+                auto scResults = tools3000::search::InstalledAppIndex::instance().searchLocalShortcuts(
+                    scParsed.cleanQuery, safeOfflineLimit, /*allowEmptyQuery=*/true);
+                tools3000::search::LauncherFrecencyStore::instance().applyToResults(scResults);
+                tools3000::search::FusionOptions opts;
+                opts.profile = tools3000::search::RankingProfile::LauncherFirst;
+                opts.maxTotalResults = safeOfflineLimit;
+                auto sorted = tools3000::search::fuseSearchResults(
+                    nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(),
+                    nlohmann::json::array(), opts, scResults);
                 return makeOfflineResponse(std::move(sorted), t0);
             }
 
@@ -2093,6 +2152,25 @@ public:
                     opts.maxTotalResults = 200u;
                     auto sorted = tools3000::search::fuseSearchResults(
                         nlohmann::json::array(), appResults, cmdResults, nlohmann::json::array(), opts);
+                    return makeOfflineViewportResp(std::move(sorted), t0);
+                }
+
+                const bool vpHasFolderScope = params.contains("folderScope") &&
+                    params["folderScope"].is_string() &&
+                    !params["folderScope"].get_ref<const std::string&>().empty();
+                const auto scParsed = tools3000::search::InstalledAppIndex::parseShortcutQuery(query);
+                if (scParsed.isExplicitShortcutQuery && !vpHasFolderScope &&
+                    (g_searchPipe.empty() || !isAnySearchPipeReady(1))) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    auto scResults = tools3000::search::InstalledAppIndex::instance().searchLocalShortcuts(
+                        scParsed.cleanQuery, 200u, /*allowEmptyQuery=*/true);
+                    tools3000::search::LauncherFrecencyStore::instance().applyToResults(scResults);
+                    tools3000::search::FusionOptions opts;
+                    opts.profile = tools3000::search::RankingProfile::LauncherFirst;
+                    opts.maxTotalResults = 200u;
+                    auto sorted = tools3000::search::fuseSearchResults(
+                        nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(),
+                        nlohmann::json::array(), opts, scResults);
                     return makeOfflineViewportResp(std::move(sorted), t0);
                 }
 
@@ -2635,6 +2713,9 @@ public:
             auto webSearchCfg = readWebSearchConfigFromConfig();
             const auto memPolicy = readMemoryPolicyFromConfig();
             const auto portableAppDirs = tools3000::search::readPortableAppDirsFromConfig();
+            const auto customShortcutDirs = tools3000::search::readCustomShortcutDirsFromConfig();
+            const size_t customShortcutIndexedCount =
+                tools3000::search::InstalledAppIndex::instance().customShortcutCount();
             bool externalApiEnabled = cfg.get<bool>("/search/externalApiEnabled", false);
             bool everythingIpcCompat = cfg.get<bool>("/search/everythingIpcCompat", false);
             std::string externalApiExcludePaths = cfg.get<std::string>("/search/externalApiExcludePaths", "");
@@ -2750,6 +2831,8 @@ public:
                 {"disabledResultTypes", disabledResultTypes},
                 {"webSearch", std::move(webSearchCfg)},
                 {"portableAppDirs", portableAppDirs},
+                {"customShortcutDirs", customShortcutDirs},
+                {"customShortcutIndexedCount", customShortcutIndexedCount},
                 {"hotkey", hotkey},
                 {"folderHotkey", folderHotkey},
                 {"takeoverWinS", takeoverWinS},
@@ -2814,8 +2897,10 @@ public:
             bool hasIndexedFoldersUpdate = false;
             bool hasMemoryPolicyUpdate = false;
             bool hasPortableDirsUpdate = false;
+            bool hasCustomShortcutDirsUpdate = false;
             std::string updatedEnabledDrives;
             std::vector<std::string> updatedPortableDirs;
+            std::vector<std::string> updatedCustomShortcutDirs;
             std::vector<tools3000::search::IndexedFolderConfig> updatedIndexedFolders;
 
             // 1-2. 原子校验与重绑搜索域热键、Takeover Win+S 独立接管开关与预览快捷键（失败全量回滚）
@@ -3072,6 +3157,17 @@ public:
                 }
                 hasPortableDirsUpdate = true;
             }
+            if (params.contains("customShortcutDirs")) {
+                const auto rawCustomDirs = tools3000::search::normalizeCustomShortcutDirs(params["customShortcutDirs"]);
+                searchPatch["customShortcutDirs"] = rawCustomDirs;
+                nlohmann::json expandedJson = nlohmann::json::array();
+                for (const auto& d : rawCustomDirs) {
+                    expandedJson.push_back(expandClientUserEnvUtf8(
+                        d, tools3000::service::search_limits::MaxPathUtf8Bytes));
+                }
+                updatedCustomShortcutDirs = tools3000::search::normalizeCustomShortcutDirs(expandedJson);
+                hasCustomShortcutDirsUpdate = true;
+            }
             bool hasEverythingIpcUpdate = false;
             if (params.contains("externalApiEnabled") && params["externalApiEnabled"].is_boolean()) {
                 const bool extEnabled = params["externalApiEnabled"].get<bool>();
@@ -3212,6 +3308,9 @@ public:
 
             if (hasPortableDirsUpdate) {
                 tools3000::search::InstalledAppIndex::instance().setPortableAppDirs(std::move(updatedPortableDirs));
+            }
+            if (hasCustomShortcutDirsUpdate) {
+                tools3000::search::InstalledAppIndex::instance().setCustomShortcutDirs(updatedCustomShortcutDirs);
             }
             if (hasMemoryPolicyUpdate) {
                 // autoStart=false: 仅热推送到当前已在线的服务，严禁唤醒未运行服务

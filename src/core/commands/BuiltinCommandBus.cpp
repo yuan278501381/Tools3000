@@ -954,6 +954,8 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
             case BuiltinCommand::OpenTodo:
             case BuiltinCommand::ToggleScreenAnnotator:
             case BuiltinCommand::ConvertChineseScript:
+            case BuiltinCommand::TakeScreenshotFromGestureBounds:
+            case BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds:
                 dispatchRegisteredHandler(cmd, ctx);
                 break;
         }

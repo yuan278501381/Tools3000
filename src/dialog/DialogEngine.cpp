@@ -36,12 +36,115 @@ constexpr UINT WM_DIALOG_SYNC_HOTKEYS       = WM_APP + 0x22;
 constexpr int kDialogQuickJumpHotkeyId      = 0x5441;
 constexpr int kDialogInlineSearchHotkeyId   = 0x5442;
 constexpr auto kEnterLatchWindow = 600ms;
+constexpr auto kRejectedNonStandardTtl = 5000ms;
 constexpr unsigned kMaxPendingControlWaitAttempts = 5;
+constexpr unsigned kMaxNonStandardUiaVerifyAttempts = 2;
+
+std::wstring getWindowTitleFastWithTimeout(HWND hwnd, size_t maxChars = 256) {
+    if (!hwnd || !IsWindow(hwnd) || maxChars < 2) return {};
+    std::wstring title(maxChars, L'\0');
+    DWORD_PTR copied = 0;
+    if (!SendMessageTimeoutW(hwnd, WM_GETTEXT, static_cast<WPARAM>(maxChars),
+                             reinterpret_cast<LPARAM>(title.data()),
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 80, &copied) ||
+        copied == 0) {
+        return {};
+    }
+    title.resize((std::min)(static_cast<size_t>(copied), maxChars - 1));
+    return title;
+}
+
+bool isStandardDialogClass(HWND hwnd) {
+    wchar_t className[64]{};
+    return hwnd && IsWindow(hwnd) &&
+           GetClassNameW(hwnd, className, static_cast<int>(std::size(className))) > 0 &&
+           wcscmp(className, L"#32770") == 0;
+}
+
+/// 统一文件对话框宿主快筛探测（#32770 零跨进程直通；非标窗按类名快滤 -> 尺寸 -> 进程 -> 标题语义分层拦截）
+DialogHostDescriptor probeDialogHostCandidate(
+    HWND hwnd,
+    std::string* outProcessName = nullptr,
+    std::wstring* outClassName = nullptr,
+    std::wstring* outTitle = nullptr,
+    float* outDpiScale = nullptr) {
+    DialogHostDescriptor desc{};
+    if (!hwnd || !IsWindow(hwnd)) return desc;
+
+    wchar_t classBuf[128]{};
+    const int clsLen = GetClassNameW(hwnd, classBuf, static_cast<int>(std::size(classBuf)));
+    if (clsLen <= 0) return desc;
+    const std::wstring_view clsView(classBuf, static_cast<size_t>(clsLen));
+
+    if (clsView == L"#32770") {
+        desc.hostKind = DialogHostKind::StandardWin32;
+        desc.supportsRibbonOverlay = true;
+        desc.supportsInlineSearch = true;
+        if (outClassName) outClassName->assign(clsView);
+        return desc;
+    }
+
+    // 纳秒级类名初筛：挡掉 99.9% 的普通桌面窗口，零 OpenProcess / 零跨进程 WM_GETTEXT
+    if (!isPotentialNonStandardDialogClassFast(clsView)) {
+        return desc;
+    }
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return desc;
+    }
+
+    RECT rect{};
+    if (!GetWindowRect(hwnd, &rect)) return desc;
+    const int widthPx = static_cast<int>(rect.right - rect.left);
+    const int heightPx = static_cast<int>(rect.bottom - rect.top);
+    const float winScale = tools3000::core::dpi::scaleForWindow(hwnd); // dpi-ssot: host-dialog-dpi
+    const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
+        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+    const float dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
+
+    // DPI 归一化尺寸快速提前拦截小弹窗，免除后续进程与标题查询
+    if (static_cast<float>(widthPx) / dpiScale < kNonStandardDialogMinLogicalWidthDp ||
+        static_cast<float>(heightPx) / dpiScale < kNonStandardDialogMinLogicalHeightDp) {
+        return desc;
+    }
+
+    const std::string procUtf8 = tools3000::core::WinUtils::getProcessNameFromWindow(hwnd);
+    if (procUtf8.empty()) return desc;
+    const std::wstring procW = tools3000::core::WinUtils::utf8ToWstring(procUtf8);
+    const std::wstring titleW = getWindowTitleFastWithTimeout(hwnd, 256);
+    if (titleW.empty()) return desc;
+
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    DialogHostCandidateSignals signals{};
+    signals.className = clsView;
+    signals.processName = procW;
+    signals.windowTitle = titleW;
+    signals.isVisible = true;
+    signals.isMinimized = false;
+    signals.hasOwnerOrPopupStyle = (GetWindow(hwnd, GW_OWNER) != nullptr) || ((style & WS_POPUP) != 0);
+    signals.widthPx = widthPx;
+    signals.heightPx = heightPx;
+    signals.dpiScale = dpiScale;
+
+    desc = classifyDialogHostCandidate(signals);
+    if (desc.hostKind != DialogHostKind::None) {
+        if (outProcessName) *outProcessName = procUtf8;
+        if (outClassName) outClassName->assign(clsView);
+        if (outTitle) *outTitle = titleW;
+        if (outDpiScale) *outDpiScale = dpiScale;
+    }
+    return desc;
+}
 
 NonStandardDialogKind detectForegroundNonStandardDialog(HWND root) {
     if (!root || !IsWindow(root) || !IsWindowVisible(root) || IsIconic(root)) {
         return NonStandardDialogKind::None;
     }
+    const DialogHostDescriptor desc = probeDialogHostCandidate(root);
+    if (desc.hostKind == DialogHostKind::NonStandardOverlay &&
+        desc.nonStandardKind != NonStandardDialogKind::None) {
+        return desc.nonStandardKind;
+    }
+
     wchar_t className[96]{};
     const int clsLen = GetClassNameW(root, className, static_cast<int>(std::size(className)));
     if (clsLen <= 0) return NonStandardDialogKind::None;
@@ -61,13 +164,6 @@ bool equalsIgnoreCase(const std::string& left, const std::string& right) {
     return std::equal(left.begin(), left.end(), right.begin(), [](unsigned char a, unsigned char b) {
         return std::tolower(a) == std::tolower(b);
     });
-}
-
-bool isDialogHostClass(HWND hwnd) {
-    wchar_t className[64]{};
-    return hwnd && IsWindow(hwnd) &&
-           GetClassNameW(hwnd, className, static_cast<int>(std::size(className))) > 0 &&
-           wcscmp(className, L"#32770") == 0;
 }
 
 bool isExplorerWindowClass(HWND hwnd) {
@@ -310,13 +406,14 @@ bool DialogEngine::handleDirectTypeKey(const KBDLLHOOKSTRUCT& data, WPARAM wPara
     DialogArchitecture dlgArch = DialogArchitecture::Unknown;
     DialogMode dlgMode = DialogMode::Unknown;
 
-    if (isDialogHostClass(fgRoot)) {
+    if (isStandardDialogClass(fgRoot)) {
         if (!mgr.isInlineSearchEnabled() || !mgr.isDirectTypeInDialogEnabled()) return false;
         {
             std::lock_guard lock(m_mutex);
             auto it = m_sessions.find(fgRoot);
             if (it == m_sessions.end() || !it->second.initialized || it->second.closeRequested ||
                 it->second.isInstaller ||
+                it->second.hostKind != DialogHostKind::StandardWin32 ||
                 it->second.architecture == DialogArchitecture::BrowseForFolder ||
                 it->second.architecture == DialogArchitecture::CustomExtractPathDialog) {
                 return false;
@@ -393,6 +490,7 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
     std::string currentFolder;
     std::string processName;
     DialogArchitecture targetArch = DialogArchitecture::Unknown;
+    NonStandardDialogKind targetNonStdKind = NonStandardDialogKind::None;
     bool eligible = false;
     {
         std::lock_guard lock(m_mutex);
@@ -405,12 +503,13 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
             currentFolder = it->second.currentFolder;
             processName = it->second.processName;
             targetArch = it->second.architecture;
+            targetNonStdKind = it->second.nonStandardKind;
         }
     }
     if (!eligible) return;
 
     DialogNavigator::instance().postAsyncTask(
-        [this, targetDialog, sourceFileManager, currentFolder, processName, targetArch]() {
+        [this, targetDialog, sourceFileManager, currentFolder, processName, targetArch, targetNonStdKind]() {
             if (!m_running.load(std::memory_order_acquire) || !IsWindow(targetDialog)) return;
             const HWND fgRoot = rootWindow(GetForegroundWindow());
             if (fgRoot != targetDialog && !DialogRibbonOverlay::instance().isOwnOverlayWindow(fgRoot)) {
@@ -444,8 +543,9 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
             }
 
             std::string effectiveCurrentFolder = currentFolder;
-            if (targetArch == DialogArchitecture::BrowseForFolder ||
-                targetArch == DialogArchitecture::CustomExtractPathDialog) {
+            if (targetNonStdKind == NonStandardDialogKind::None &&
+                (targetArch == DialogArchitecture::BrowseForFolder ||
+                 targetArch == DialogArchitecture::CustomExtractPathDialog)) {
                 const std::string liveFolder = DialogNavigator::getCurrentDialogFolder(targetDialog);
                 if (!liveFolder.empty()) {
                     effectiveCurrentFolder = liveFolder;
@@ -455,16 +555,11 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
                 return;
             }
 
-            const bool ok = DialogNavigator::instance().navigateToFolder(targetDialog, targetDir);
+            const bool ok = (targetNonStdKind != NonStandardDialogKind::None)
+                ? DialogNavigator::instance().navigateNonStandardDialog(targetDialog, targetNonStdKind, targetDir)
+                : DialogNavigator::instance().navigateToFolder(targetDialog, targetDir);
             if (ok) {
-                {
-                    std::lock_guard lock(m_mutex);
-                    auto it = m_sessions.find(targetDialog);
-                    if (it != m_sessions.end()) {
-                        it->second.currentFolder = targetDir;
-                        it->second.enterObserved = false;
-                    }
-                }
+                notifyDialogNavigatedFolder(targetDialog, targetDir);
                 DialogRibbonOverlay::instance().setCachedDialogFolder(targetDialog, targetDir);
                 if (PathMemoryManager::instance().isRibbonEnabled()) {
                     DialogRibbonOverlay::instance().refreshContent(false);
@@ -473,6 +568,17 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
             LOG_INFO("DialogEngine: auto-switch synced dialog folder: hwnd=0x{:X}, exe={}, target={}, ok={}",
                      reinterpret_cast<uintptr_t>(targetDialog), processName, targetDir, ok);
         });
+}
+
+void DialogEngine::notifyDialogNavigatedFolder(HWND dialogHwnd, const std::string& folderPath) {
+    if (!dialogHwnd || folderPath.empty()) return;
+    std::lock_guard lock(m_mutex);
+    auto it = m_sessions.find(dialogHwnd);
+    if (it != m_sessions.end()) {
+        it->second.currentFolder = folderPath;
+        it->second.enterObserved = false;
+        it->second.navigatedByAssistant = true;
+    }
 }
 
 void DialogEngine::syncScopedHotkeys() {
@@ -508,31 +614,40 @@ void DialogEngine::applyScopedHotkeysOnHookThread() {
 
     const HWND fg = GetForegroundWindow();
     const HWND fgRoot = rootWindow(fg);
-    bool isStandardDialogForeground = false;
-    bool isNonStandardDialogForeground = false;
+    bool isTrackedDialogForeground = false;
+    bool isUntrackedNonStandardForeground = false;
     if (fgRoot && IsWindow(fgRoot) && IsWindowVisible(fgRoot) && !IsIconic(fgRoot)) {
         if (DialogRibbonOverlay::instance().isOwnOverlayWindow(fg) ||
             DialogRibbonOverlay::instance().isOwnOverlayWindow(fgRoot)) {
             const HWND overlayTarget = DialogRibbonOverlay::instance().getTargetDialog();
             if (overlayTarget && IsWindow(overlayTarget)) {
-                isStandardDialogForeground = true;
+                isTrackedDialogForeground = true;
             }
-        } else if (isDialogHostClass(fgRoot)) {
-            std::lock_guard lock(m_mutex);
-            auto it = m_sessions.find(fgRoot);
-            if (it != m_sessions.end() && !it->second.closeRequested) {
-                isStandardDialogForeground = true;
+        } else {
+            bool matchedSession = false;
+            {
+                std::lock_guard lock(m_mutex);
+                auto it = m_sessions.find(fgRoot);
+                if (it != m_sessions.end() && !it->second.closeRequested) {
+                    if (it->second.hostKind == DialogHostKind::StandardWin32 || it->second.initialized) {
+                        matchedSession = true;
+                    }
+                }
             }
-        } else if (detectForegroundNonStandardDialog(fgRoot) != NonStandardDialogKind::None) {
-            isNonStandardDialogForeground = true;
+            if (matchedSession) {
+                isTrackedDialogForeground = true;
+            } else if (!isStandardDialogClass(fgRoot) &&
+                       detectForegroundNonStandardDialog(fgRoot) != NonStandardDialogKind::None) {
+                isUntrackedNonStandardForeground = true;
+            }
         }
     }
 
-    const bool wantAnyDialogScope = isStandardDialogForeground || isNonStandardDialogForeground;
+    const bool wantAnyDialogScope = isTrackedDialogForeground || isUntrackedNonStandardForeground;
     const std::string desiredQuickJump =
         (wantAnyDialogScope && mgr.isQuickSwitchEnabled()) ? mgr.getQuickJumpHotkey() : std::string{};
     std::string desiredInlineSearch =
-        (isStandardDialogForeground && mgr.isInlineSearchEnabled()) ? mgr.getInlineSearchHotkey() : std::string{};
+        (isTrackedDialogForeground && mgr.isInlineSearchEnabled()) ? mgr.getInlineSearchHotkey() : std::string{};
 
     // 若两项热键被设为相同组合键，一键直跳优先，避免重复注册冲突
     if (!desiredQuickJump.empty() && !desiredInlineSearch.empty() &&
@@ -593,19 +708,24 @@ void DialogEngine::triggerQuickJumpForActiveDialog() {
         DialogRibbonOverlay::instance().isOwnOverlayWindow(fgRoot)) {
         targetDialog = DialogRibbonOverlay::instance().getTargetDialog();
         if (targetDialog && IsWindow(targetDialog)) {
-            isStandard = true;
-        }
-    } else if (isDialogHostClass(fgRoot)) {
-        std::lock_guard lock(m_mutex);
-        auto it = m_sessions.find(fgRoot);
-        if (it != m_sessions.end() && it->second.initialized && !it->second.closeRequested) {
-            isStandard = true;
-        } else if (it != m_sessions.end() && !it->second.closeRequested) {
-            // 对话框刚打开尚未满 40ms 初始化期，也允许快速兜底直跳
-            isStandard = true;
+            nonStdKind = DialogRibbonOverlay::instance().getTargetNonStandardKind();
+            isStandard = (nonStdKind == NonStandardDialogKind::None);
         }
     } else {
-        nonStdKind = detectForegroundNonStandardDialog(fgRoot);
+        {
+            std::lock_guard lock(m_mutex);
+            auto it = m_sessions.find(fgRoot);
+            if (it != m_sessions.end() && !it->second.closeRequested) {
+                if (it->second.hostKind == DialogHostKind::StandardWin32) {
+                    isStandard = true;
+                } else if (it->second.nonStandardKind != NonStandardDialogKind::None) {
+                    nonStdKind = it->second.nonStandardKind;
+                }
+            }
+        }
+        if (!isStandard && nonStdKind == NonStandardDialogKind::None) {
+            nonStdKind = detectForegroundNonStandardDialog(fgRoot);
+        }
     }
 
     if (!isStandard && nonStdKind == NonStandardDialogKind::None) {
@@ -648,19 +768,12 @@ void DialogEngine::triggerQuickJumpForActiveDialog() {
         bool ok = false;
         if (isStandard) {
             ok = DialogNavigator::instance().navigateToFolder(targetDialog, targetDir);
-            if (ok) {
-                {
-                    std::lock_guard lock(m_mutex);
-                    auto it = m_sessions.find(targetDialog);
-                    if (it != m_sessions.end()) {
-                        it->second.currentFolder = targetDir;
-                        it->second.enterObserved = false;
-                    }
-                }
-                DialogRibbonOverlay::instance().setCachedDialogFolder(targetDialog, targetDir);
-            }
         } else {
             ok = DialogNavigator::instance().navigateNonStandardDialog(targetDialog, nonStdKind, targetDir);
+        }
+        if (ok) {
+            notifyDialogNavigatedFolder(targetDialog, targetDir);
+            DialogRibbonOverlay::instance().setCachedDialogFolder(targetDialog, targetDir);
         }
         LOG_INFO("DialogEngine: quick jump hotkey executed: hwnd=0x{:X}, standard={}, target={}, ok={}",
                  reinterpret_cast<uintptr_t>(targetDialog), isStandard, targetDir, ok);
@@ -683,15 +796,12 @@ void DialogEngine::triggerInlineSearchForActiveDialog() {
         return;
     }
 
-    if (!isDialogHostClass(fgRoot)) {
-        applyScopedHotkeysOnHookThread();
-        return;
-    }
-
     std::string processName;
     std::string cachedFolder;
+    std::wstring windowClass;
     DialogArchitecture arch = DialogArchitecture::Unknown;
     DialogMode mode = DialogMode::Unknown;
+    NonStandardDialogKind nonStdKind = NonStandardDialogKind::None;
     bool found = false;
     {
         std::lock_guard lock(m_mutex);
@@ -700,13 +810,17 @@ void DialogEngine::triggerInlineSearchForActiveDialog() {
             found = true;
             processName = it->second.processName;
             cachedFolder = it->second.currentFolder;
+            windowClass = it->second.windowClassName;
             arch = it->second.architecture;
             mode = it->second.mode;
+            nonStdKind = it->second.nonStandardKind;
         }
     }
     if (found) {
         DialogRibbonOverlay::instance().toggleInlineSearchForDialog(
-            fgRoot, processName, arch, mode, cachedFolder);
+            fgRoot, processName, arch, mode, cachedFolder, nonStdKind, windowClass);
+    } else {
+        applyScopedHotkeysOnHookThread();
     }
 }
 
@@ -872,6 +986,7 @@ void DialogEngine::stop() {
     {
         std::lock_guard lock(m_mutex);
         m_sessions.clear();
+        m_rejectedNonStandard.clear();
         m_autoSwitch.reset();
     }
     DialogRibbonOverlay::instance().cleanup();
@@ -925,7 +1040,7 @@ void DialogEngine::refreshActiveDialogOverlay(bool clearDismissed) {
     if (!candidate || !IsWindow(candidate)) {
         const HWND fg = GetForegroundWindow();
         const HWND fgRoot = rootWindow(fg);
-        if (fgRoot && isDialogHostClass(fgRoot)) {
+        if (fgRoot && probeDialogHostCandidate(fgRoot).hostKind != DialogHostKind::None) {
             candidate = fgRoot;
         }
     }
@@ -938,8 +1053,10 @@ void DialogEngine::refreshActiveDialogOverlay(bool clearDismissed) {
 
     std::string processName;
     std::string cachedFolder;
+    std::wstring windowClass;
     DialogArchitecture arch = DialogArchitecture::Unknown;
     DialogMode mode = DialogMode::Unknown;
+    NonStandardDialogKind nonStdKind = NonStandardDialogKind::None;
     bool sessionFound = false;
     {
         std::lock_guard lock(m_mutex);
@@ -948,8 +1065,10 @@ void DialogEngine::refreshActiveDialogOverlay(bool clearDismissed) {
             sessionFound = true;
             processName = it->second.processName;
             cachedFolder = it->second.currentFolder;
+            windowClass = it->second.windowClassName;
             arch = it->second.architecture;
             mode = it->second.mode;
+            nonStdKind = it->second.nonStandardKind;
         }
     }
 
@@ -961,46 +1080,207 @@ void DialogEngine::refreshActiveDialogOverlay(bool clearDismissed) {
             DialogRibbonOverlay::instance().refreshContent(false);
         } else {
             DialogRibbonOverlay::instance().refreshContent(clearDismissed);
-            DialogRibbonOverlay::instance().attachToDialog(candidate, processName, arch, mode, cachedFolder);
+            DialogRibbonOverlay::instance().attachToDialog(
+                candidate, processName, arch, mode, cachedFolder, nonStdKind, windowClass);
         }
-    } else if (isDialogHostClass(candidate)) {
+    } else if (probeDialogHostCandidate(candidate).hostKind != DialogHostKind::None) {
         handleDialogShown(candidate);
     }
 }
 
 void DialogEngine::handleDialogShown(HWND hwnd) {
-    if (!isDialogHostClass(hwnd)) return;
+    if (!hwnd || !IsWindow(hwnd)) return;
+    if (DialogRibbonOverlay::instance().isOwnOverlayWindow(hwnd)) return;
+
+    std::string probedProcessName;
+    std::wstring probedClassName;
+    std::wstring probedTitle;
+    float probedDpiScale = 1.0f;
+    const DialogHostDescriptor desc = probeDialogHostCandidate(
+        hwnd, &probedProcessName, &probedClassName, &probedTitle, &probedDpiScale);
+    if (desc.hostKind == DialogHostKind::None) return;
 
     DWORD processId = 0;
     GetWindowThreadProcessId(hwnd, &processId);
-    // 允许捕获 Tools3000 自身进程及 WebView2 子进程弹出的标准 #32770 文件对话框；
-    // 非文件对话框由后续 DialogNavigator::inspectDialog 精准剔除。
+    // 允许捕获标准 #32770 文件对话框与经快筛的非标准文件对话框（如 WPS 另存为）
     if (processId == 0) return;
+
+    if (desc.hostKind == DialogHostKind::NonStandardOverlay &&
+        !probedProcessName.empty() &&
+        PathMemoryManager::instance().isProcessBlacklisted(probedProcessName)) {
+        return;
+    }
 
     bool added = false;
     {
         std::lock_guard lock(m_mutex);
         if (m_sessions.contains(hwnd)) return;
 
+        const auto now = std::chrono::steady_clock::now();
+        if (desc.hostKind == DialogHostKind::NonStandardOverlay) {
+            auto rejIt = m_rejectedNonStandard.find(hwnd);
+            if (rejIt != m_rejectedNonStandard.end()) {
+                if ((now - rejIt->second.rejectedAt) <= kRejectedNonStandardTtl &&
+                    rejIt->second.title == probedTitle) {
+                    return;
+                }
+                m_rejectedNonStandard.erase(rejIt);
+            }
+        }
+
         DialogSession session;
         session.hwnd = hwnd;
         session.processId = processId;
-        const float winScale = tools3000::core::dpi::scaleForWindow(hwnd); // dpi-ssot: host-dialog-dpi
-        const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
-            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
-        session.dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
-        session.discoveredAt = std::chrono::steady_clock::now();
-        session.lastPoll = session.discoveredAt;
+        session.hostKind = desc.hostKind;
+        session.nonStandardKind = desc.nonStandardKind;
+        session.isWpsOffice = desc.isWpsOffice;
+        session.mode = desc.inferredMode;
+        session.processName = std::move(probedProcessName);
+        session.windowClassName = std::move(probedClassName);
+        session.windowTitle = std::move(probedTitle);
+        if (desc.hostKind == DialogHostKind::NonStandardOverlay) {
+            session.dpiScale = probedDpiScale;
+        } else {
+            const float winScale = tools3000::core::dpi::scaleForWindow(hwnd); // dpi-ssot: host-dialog-dpi
+            const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
+                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+            session.dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
+        }
+        session.discoveredAt = now;
+        session.lastPoll = now;
         m_sessions.emplace(hwnd, std::move(session));
         added = true;
     }
     if (added) {
         syncDynamicHooksAndTracker(true);
         syncScopedHotkeys();
-        LOG_DEBUG("DialogEngine: received candidate dialog SHOW, hwnd=0x{:X}, pid={}",
-                  reinterpret_cast<uintptr_t>(hwnd), processId);
+        LOG_DEBUG("DialogEngine: received candidate dialog SHOW, hwnd=0x{:X}, pid={}, hostKind={}, nonStd={}",
+                  reinterpret_cast<uintptr_t>(hwnd), processId,
+                  static_cast<int>(desc.hostKind), static_cast<int>(desc.nonStandardKind));
         m_monitorCv.notify_one();
     }
+}
+
+void DialogEngine::scheduleNonStandardUiaVerification(
+    HWND hwnd,
+    DWORD processId,
+    NonStandardDialogKind nonStdKind,
+    bool isWpsOffice,
+    const std::string& processName,
+    const std::wstring& windowClassName,
+    const std::wstring& windowTitle,
+    DialogMode titleMode) {
+    DialogNavigator::instance().postAsyncTask(
+        [this, hwnd, processId, nonStdKind, isWpsOffice, processName, windowClassName, windowTitle, titleMode]() {
+            if (!m_running.load(std::memory_order_acquire) || !IsWindow(hwnd)) {
+                bool sessionsEmptyAfter = false;
+                {
+                    std::lock_guard lock(m_mutex);
+                    m_sessions.erase(hwnd);
+                    sessionsEmptyAfter = m_sessions.empty();
+                }
+                if (sessionsEmptyAfter) syncDynamicHooksAndTracker(false);
+                syncScopedHotkeys();
+                return;
+            }
+
+            DWORD curPid = 0;
+            GetWindowThreadProcessId(hwnd, &curPid);
+            if (curPid != processId || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+                bool sessionsEmptyAfter = false;
+                {
+                    std::lock_guard lock(m_mutex);
+                    m_sessions.erase(hwnd);
+                    sessionsEmptyAfter = m_sessions.empty();
+                }
+                if (sessionsEmptyAfter) syncDynamicHooksAndTracker(false);
+                syncScopedHotkeys();
+                return;
+            }
+
+            const NonStandardDialogInspection insp =
+                DialogNavigator::inspectNonStandardDialog(hwnd, nonStdKind, isWpsOffice);
+
+            if (insp.verified) {
+                DialogMode finalMode = (titleMode != DialogMode::Unknown) ? titleMode : insp.detectedMode;
+                bool committed = false;
+                {
+                    std::lock_guard lock(m_mutex);
+                    auto it = m_sessions.find(hwnd);
+                    if (it != m_sessions.end() && !it->second.closeRequested) {
+                        it->second.uiaVerifyInFlight = false;
+                        it->second.uiaVerified = true;
+                        it->second.initialized = true;
+                        it->second.restoreAttempted = true;
+                        it->second.mode = finalMode;
+                        if (!insp.currentFolder.empty()) {
+                            it->second.initialFolder = insp.currentFolder;
+                            if (it->second.currentFolder.empty()) {
+                                it->second.currentFolder = insp.currentFolder;
+                            }
+                        }
+                        const float winScale = tools3000::core::dpi::scaleForWindow(hwnd); // dpi-ssot: host-dialog-dpi
+                        const float monScale = tools3000::core::dpi::scaleForMonitor( // dpi-ssot: host-dialog-dpi
+                            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+                        it->second.dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
+                        GetWindowRect(hwnd, &it->second.dialogRect);
+                        it->second.lastPoll = std::chrono::steady_clock::now();
+                        committed = true;
+                    }
+                }
+                if (committed) {
+                    LOG_INFO("DialogEngine: non-standard dialog session verified via bounded UIA, hwnd=0x{:X}, pid={}, exe={}, kind={}, mode={}, visited={}, folder={}",
+                             reinterpret_cast<uintptr_t>(hwnd), processId, processName,
+                             static_cast<int>(nonStdKind), static_cast<int>(finalMode),
+                             insp.visitedNodes, insp.currentFolder);
+                    if (PathMemoryManager::instance().isRibbonEnabled()) {
+                        DialogRibbonOverlay::instance().attachToDialog(
+                            hwnd, processName, DialogArchitecture::Unknown, finalMode,
+                            insp.currentFolder, nonStdKind, windowClassName);
+                    }
+                    syncScopedHotkeys();
+                }
+                return;
+            }
+
+            bool removed = false;
+            bool sessionsEmptyAfter = false;
+            {
+                std::lock_guard lock(m_mutex);
+                auto it = m_sessions.find(hwnd);
+                if (it != m_sessions.end()) {
+                    it->second.uiaVerifyInFlight = false;
+                    const bool exhausted =
+                        it->second.uiaVerifyAttempts >= kMaxNonStandardUiaVerifyAttempts ||
+                        !IsWindow(hwnd) || !IsWindowVisible(hwnd) || insp.looksCloudOnly;
+                    if (exhausted) {
+                        m_sessions.erase(it);
+                        removed = true;
+                        sessionsEmptyAfter = m_sessions.empty();
+                        const auto now = std::chrono::steady_clock::now();
+                        if (m_rejectedNonStandard.size() >= 64) {
+                            for (auto rejIt = m_rejectedNonStandard.begin(); rejIt != m_rejectedNonStandard.end(); ) {
+                                if ((now - rejIt->second.rejectedAt) > kRejectedNonStandardTtl) {
+                                    rejIt = m_rejectedNonStandard.erase(rejIt);
+                                } else {
+                                    ++rejIt;
+                                }
+                            }
+                            if (m_rejectedNonStandard.size() >= 64) {
+                                m_rejectedNonStandard.clear();
+                            }
+                        }
+                        m_rejectedNonStandard[hwnd] = RejectedNonStandardEntry{windowTitle, now};
+                    }
+                }
+            }
+            if (removed) {
+                if (sessionsEmptyAfter) syncDynamicHooksAndTracker(false);
+                syncScopedHotkeys();
+                LOG_DEBUG("DialogEngine: non-standard candidate rejected after bounded UIA verification, hwnd=0x{:X}, exe={}, visited={}, cloudOnly={}",
+                          reinterpret_cast<uintptr_t>(hwnd), processName, insp.visitedNodes, insp.looksCloudOnly);
+            }
+        });
 }
 
 void DialogEngine::handleDialogInvoked(HWND hwnd, LONG, LONG idChild) {
@@ -1121,6 +1401,7 @@ void DialogEngine::handleDialogHiding(HWND hwnd) {
 void DialogEngine::handleDialogDestroyed(HWND hwnd) {
     {
         std::lock_guard lock(m_mutex);
+        m_rejectedNonStandard.erase(hwnd);
         auto it = m_sessions.find(hwnd);
         if (it == m_sessions.end()) return;
         auto& session = it->second;
@@ -1184,7 +1465,7 @@ void DialogEngine::handleForegroundChange(HWND hwnd) {
         ExplorerTracker::instance().requestRefresh();
     }
 
-    if (hwnd && isDialogHostClass(hwnd)) {
+    if (hwnd && probeDialogHostCandidate(hwnd).hostKind != DialogHostKind::None) {
         ExplorerTracker::instance().requestRefresh();
         handleDialogShown(hwnd);
     }
@@ -1200,20 +1481,26 @@ void DialogEngine::handleForegroundChange(HWND hwnd) {
     bool isTrackedDialog = false;
     std::string processName;
     std::string cachedFolder;
+    std::wstring windowClass;
     DialogArchitecture arch = DialogArchitecture::Unknown;
     DialogMode mode = DialogMode::Unknown;
+    NonStandardDialogKind nonStdKind = NonStandardDialogKind::None;
     AutoSwitchDecision autoSwitchDecision{};
     {
         std::lock_guard lock(m_mutex);
         auto it = m_sessions.find(hwnd);
         if (it != m_sessions.end() && !it->second.closeRequested) {
-            isTrackedDialog = true;
+            if (it->second.hostKind == DialogHostKind::StandardWin32 || it->second.initialized) {
+                isTrackedDialog = true;
+            }
             if (it->second.initialized) {
                 attach = true;
                 processName = it->second.processName;
                 cachedFolder = it->second.currentFolder;
+                windowClass = it->second.windowClassName;
                 arch = it->second.architecture;
                 mode = it->second.mode;
+                nonStdKind = it->second.nonStandardKind;
             }
         }
 
@@ -1245,7 +1532,8 @@ void DialogEngine::handleForegroundChange(HWND hwnd) {
     }
 
     if (attach && PathMemoryManager::instance().isRibbonEnabled()) {
-        DialogRibbonOverlay::instance().attachToDialog(hwnd, processName, arch, mode, cachedFolder);
+        DialogRibbonOverlay::instance().attachToDialog(
+            hwnd, processName, arch, mode, cachedFolder, nonStdKind, windowClass);
     } else if (DialogRibbonOverlay::instance().getTargetDialog() != nullptr) {
         DialogRibbonOverlay::instance().updatePosition();
     }
@@ -1344,6 +1632,43 @@ void DialogEngine::monitorThreadMain() {
                 };
 
                 if (!snapshot.initialized) {
+                    if (snapshot.hostKind == DialogHostKind::NonStandardOverlay) {
+                        if (now - snapshot.discoveredAt < 45ms) continue;
+                        if (snapshot.uiaVerifyInFlight) continue;
+                        if (snapshot.uiaVerifyAttempts > 0 && now - snapshot.lastUiaVerifyAt < 140ms) {
+                            continue;
+                        }
+                        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+                            bool sessionsEmptyAfter = false;
+                            {
+                                std::lock_guard lock(m_mutex);
+                                m_sessions.erase(hwnd);
+                                sessionsEmptyAfter = m_sessions.empty();
+                            }
+                            if (sessionsEmptyAfter) syncDynamicHooksAndTracker(false);
+                            syncScopedHotkeys();
+                            continue;
+                        }
+                        bool launchVerify = false;
+                        {
+                            std::lock_guard lock(m_mutex);
+                            auto it = m_sessions.find(hwnd);
+                            if (it != m_sessions.end() && !it->second.initialized && !it->second.uiaVerifyInFlight) {
+                                it->second.uiaVerifyInFlight = true;
+                                ++it->second.uiaVerifyAttempts;
+                                it->second.lastUiaVerifyAt = now;
+                                launchVerify = true;
+                            }
+                        }
+                        if (launchVerify) {
+                            stage = "schedule-nonstandard-uia-verify";
+                            scheduleNonStandardUiaVerification(
+                                hwnd, snapshot.processId, snapshot.nonStandardKind, snapshot.isWpsOffice,
+                                snapshot.processName, snapshot.windowClassName, snapshot.windowTitle, snapshot.mode);
+                        }
+                        continue;
+                    }
+
                     if (now - snapshot.discoveredAt < 40ms) continue;
 
                     // 单次 EnumChildWindows 完整快照采集：零重复扫描 + 明确非文件框 1 次淘汰（含本进程 #32770 文件对话框）
@@ -1494,6 +1819,23 @@ void DialogEngine::monitorThreadMain() {
 
                 if (now - snapshot.lastPoll < 220ms) continue;
 
+                if (snapshot.hostKind == DialogHostKind::NonStandardOverlay) {
+                    stage = "poll-nonstandard-geometry";
+                    if (!IsWindowVisible(hwnd)) {
+                        finalizeDialog(hwnd, false);
+                        continue;
+                    }
+                    {
+                        std::lock_guard lock(m_mutex);
+                        auto it = m_sessions.find(hwnd);
+                        if (it != m_sessions.end()) {
+                            it->second.lastPoll = now;
+                            refreshCachedRects(hwnd, it->second);
+                        }
+                    }
+                    continue;
+                }
+
                 // P1 性能治理：220ms 轻量化轮询仅读缓存的 ToolbarWindow32 单次 WM_GETTEXT，
                 // 绝不跑全树 UIA FindAll / uiaGetSelectedShellChild！
                 stage = "poll-current-folder-fast";
@@ -1597,23 +1939,34 @@ void DialogEngine::finalizeDialog(HWND hwnd, bool windowStillReadable) {
     std::string selectedPath;
     std::string currentFolder = session.currentFolder;
     if (m_running.load(std::memory_order_acquire) && windowStillReadable && IsWindow(hwnd)) {
-        // 选中项仅在关闭时按需读一次
-        selectedPath = DialogNavigator::getSelectedPath(hwnd);
-        HWND tb = session.addressToolbarHwnd;
-        std::string latestFolder = DialogNavigator::getCurrentDialogFolderFast(hwnd, tb);
-        if (latestFolder.empty()) {
-            latestFolder = DialogNavigator::getCurrentDialogFolder(hwnd);
+        if (session.hostKind == DialogHostKind::NonStandardOverlay) {
+            if (currentFolder.empty() && session.nonStandardKind != NonStandardDialogKind::None) {
+                const std::string latestNonStd =
+                    DialogNavigator::getNonStandardDialogFolder(hwnd, session.nonStandardKind);
+                if (!latestNonStd.empty()) currentFolder = latestNonStd;
+            }
+        } else {
+            // 选中项仅在关闭时按需读一次
+            selectedPath = DialogNavigator::getSelectedPath(hwnd);
+            HWND tb = session.addressToolbarHwnd;
+            std::string latestFolder = DialogNavigator::getCurrentDialogFolderFast(hwnd, tb);
+            if (latestFolder.empty()) {
+                latestFolder = DialogNavigator::getCurrentDialogFolder(hwnd);
+            }
+            if (!latestFolder.empty()) currentFolder = latestFolder;
         }
-        if (!latestFolder.empty()) currentFolder = latestFolder;
     }
 
     if (selectedPath.empty() && session.selectionChanged) {
         selectedPath = session.lastSelection;
     }
 
+    const bool effectiveConfirmed =
+        session.confirmed ||
+        (session.hostKind == DialogHostKind::NonStandardOverlay && session.navigatedByAssistant);
     const bool shouldRecord = !session.cancelled &&
                               !session.escapeObserved &&
-                              session.confirmed &&
+                              effectiveConfirmed &&
                               (!selectedPath.empty() || !currentFolder.empty());
 
     if (shouldRecord) {

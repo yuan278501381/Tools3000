@@ -293,7 +293,7 @@ impl SettingsAppView {
                                 .when(is_narrow, |d| d.flex_col())
                                 .when(!is_narrow, |d| d.flex_row_dir().items_center())
                                 .gap(px(8.0))
-                                .child(div().flex_1().min_w_0().child(Input::new(&rm_pt_inp).cleanable(true)))
+                                .child(div().flex_1().min_w_0().child(t3k_input(&rm_pt_inp, BTN_H_STANDARD).cleanable(true)))
                                 .child(
                                     h_dir()
                                         .flex_shrink_0()
@@ -577,7 +577,7 @@ impl SettingsAppView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(Input::new(self.lazy_input(super::LazyInputSlot::RmExcl)).cleanable(true)),
+                                        .child(t3k_input(self.lazy_input(super::LazyInputSlot::RmExcl), BTN_H_STANDARD).cleanable(true)),
                                 )
                                 .child(
                                     std_button("rm-add-excl", i18n::tr_zh_str("添加排除"), BTN_H_STANDARD)
@@ -1247,8 +1247,8 @@ impl SettingsAppView {
                                         .when(is_narrow, |d| d.flex_col())
                                         .when(!is_narrow, |d| d.flex_row_dir().items_center())
                                         .gap(px(8.0))
-                                        .child(div().flex_1().min_w_0().child(Input::new(&rm_prof_name_inp).cleanable(true)))
-                                        .child(div().flex_1().min_w_0().child(Input::new(&rm_prof_proc_inp).cleanable(true)))
+                                        .child(div().flex_1().min_w_0().child(t3k_input(&rm_prof_name_inp, BTN_H_STANDARD).cleanable(true)))
+                                        .child(div().flex_1().min_w_0().child(t3k_input(&rm_prof_proc_inp, BTN_H_STANDARD).cleanable(true)))
                                         .child(
                                             std_button("rm-prof-save-new", i18n::tr_zh_str("创建配置"), BTN_H_STANDARD)
                                                 .flex_shrink_0()
@@ -1642,7 +1642,7 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .gap(px(8.0))
                                                 .items_center()
-                                                .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::RmFromKey)).cleanable(true)))
+                                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::RmFromKey), BTN_H_STANDARD).cleanable(true)))
                                                 .child(
                                                     div()
                                                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1749,7 +1749,7 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .gap(px(8.0))
                                                 .items_center()
-                                                .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::RmToVal)).cleanable(true)))
+                                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::RmToVal), BTN_H_STANDARD).cleanable(true)))
                                                 .child(
                                                     div()
                                                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1802,7 +1802,7 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .gap(px(8.0))
                                                 .items_center()
-                                                .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::RmToVal)).cleanable(true)))
+                                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::RmToVal), BTN_H_STANDARD).cleanable(true)))
                                                 .child(
                                                     div()
                                                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1857,8 +1857,8 @@ impl SettingsAppView {
                                                 .when(is_narrow, |d| d.flex_col())
                                                 .when(!is_narrow, |d| d.flex_row_dir())
                                                 .gap(px(8.0))
-                                                .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::RmToVal)).cleanable(true)))
-                                                .child(div().flex_1().min_w_0().child(Input::new(&rm_cmd_param_inp).cleanable(true))),
+                                                .child(div().flex_1().min_w_0().child(t3k_input(self.lazy_input(super::LazyInputSlot::RmToVal), BTN_H_STANDARD).cleanable(true)))
+                                                .child(div().flex_1().min_w_0().child(t3k_input(&rm_cmd_param_inp, BTN_H_STANDARD).cleanable(true))),
                                         )
                                         .when_some(rm_builtin_picker_el, |c, el| c.child(el))
                                         .into_any_element(),
@@ -1881,7 +1881,7 @@ impl SettingsAppView {
                                                     .min_w_0()
                                                     .gap(px(6.0))
                                                     .items_center()
-                                                    .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_path_inp).cleanable(true)))
+                                                    .child(div().flex_1().min_w_0().child(t3k_input(&rm_prog_path_inp, BTN_H_STANDARD).cleanable(true)))
                                                     .child(
                                                         std_button("rm-prog-browse", i18n::tr_zh_str("浏览..."), BTN_H_STANDARD)
                                                             .flex_shrink_0()
@@ -1947,8 +1947,8 @@ impl SettingsAppView {
                                                     .when(is_narrow, |d| d.flex_col())
                                                     .when(!is_narrow, |d| d.flex_row_dir())
                                                     .gap(px(8.0))
-                                                    .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_args_inp).cleanable(true)))
-                                                    .child(div().flex_1().min_w_0().child(Input::new(&rm_prog_dir_inp).cleanable(true))),
+                                                    .child(div().flex_1().min_w_0().child(t3k_input(&rm_prog_args_inp, BTN_H_STANDARD).cleanable(true)))
+                                                    .child(div().flex_1().min_w_0().child(t3k_input(&rm_prog_dir_inp, BTN_H_STANDARD).cleanable(true))),
                                             )
                                             .child(
                                                 h_dir()
@@ -2048,7 +2048,7 @@ impl SettingsAppView {
                                         .min_w_0()
                                         .gap(px(8.0))
                                         .items_center()
-                                        .child(div().flex_1().min_w_0().child(Input::new(&rm_label_inp).cleanable(true)))
+                                        .child(div().flex_1().min_w_0().child(t3k_input(&rm_label_inp, BTN_H_STANDARD).cleanable(true)))
                                         .child(
                                             std_button(
                                                 "rm-save-new",

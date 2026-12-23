@@ -1939,5 +1939,13 @@
   "+ Click to insert auto zoom": "+ クリックで自動ズームを挿入",
   "+ Add zoom": "+ ズームを追加",
   "Add or drag marks from panel": "左パネルから注釈をクリックまたはドラッグして追加",
-  "Scrolling capture in progress; finish or press Esc first": "スクロールキャプチャ実行中です。完了するか Esc で終了してください"
+  "Scrolling capture in progress; finish or press Esc first": "スクロールキャプチャ実行中です。完了するか Esc で終了してください",
+  "No text recognized in the drawn region": "描画した領域内でテキストを認識できませんでした",
+  "Silent OCR recognition failed": "サイレント OCR 認識に失敗しました",
+  "Recognized and copied {0} chars": "{0} 文字を認識してコピーしました",
+  "Recognized {0} chars (clipboard changed; skipped overwrite)": "{0} 文字を認識しました（クリップボードが変更されたため上書きをスキップしました）",
+  "Recognized {0} chars, but clipboard copy failed": "{0} 文字を認識しましたが、クリップボードへのコピーに失敗しました",
+  "Gesture Drawn Region": "ジェスチャー描画領域",
+  "Draw-to-Select Screenshot": "ジェスチャー囲み範囲スクリーンショット",
+  "Draw-to-OCR Silent Copy": "ジェスチャー囲み無音 OCR コピー"
 }

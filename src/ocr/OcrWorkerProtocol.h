@@ -199,11 +199,19 @@ inline bool readOcrResults(
     };
 
     ResponseHeader hdr{};
-    bool receivedAnyStage = false;
+    bool inColdStartPhase = (coldStartTimeoutMs > 0 && timeoutMs != INFINITE);
+    const uint64_t coldStartDeadline = inColdStartPhase
+        ? (GetTickCount64() + static_cast<uint64_t>(coldStartTimeoutMs))
+        : 0ULL;
     while (true) {
         DWORD waitMs = timeoutMs;
-        if (!receivedAnyStage && coldStartTimeoutMs > 0 && timeoutMs != INFINITE) {
-            waitMs = (std::max)(timeoutMs, coldStartTimeoutMs);
+        if (inColdStartPhase) {
+            const uint64_t now = GetTickCount64();
+            if (now >= coldStartDeadline) {
+                return setFailStatus(worker::PipeReadStatus::Timeout);
+            }
+            const uint64_t remaining = coldStartDeadline - now;
+            waitMs = static_cast<DWORD>((std::min<uint64_t>)(remaining, static_cast<uint64_t>(coldStartTimeoutMs)));
         }
         const worker::PipeReadStatus hdrSt = worker::readPodWithStatus(
             pipe, hdr, overlappedHandle, waitMs, abortEvent);
@@ -214,16 +222,20 @@ inline bool readOcrResults(
             return setFailStatus(worker::PipeReadStatus::ErrorOrEof);
         }
         if (hdr.status == kStatusStageEvent) {
-            receivedAnyStage = true;
             WireStageEvent ev{};
             std::string detail;
             const worker::PipeReadStatus evSt = worker::readPodWithStatus(
-                pipe, ev, overlappedHandle, timeoutMs, abortEvent);
+                pipe, ev, overlappedHandle, waitMs, abortEvent);
             if (evSt != worker::PipeReadStatus::Ok) {
                 return setFailStatus(evSt);
             }
-            if (!worker::readString(pipe, detail, overlappedHandle, timeoutMs, abortEvent)) {
+            if (!worker::readString(pipe, detail, overlappedHandle, waitMs, abortEvent)) {
                 return setFailStatus(worker::PipeReadStatus::ErrorOrEof);
+            }
+            // 一旦离开冷启初始化/模型加载心跳阶段并进入正式多行/精修/扩展语种推理，放宽为单阶段常规超时
+            if (ev.stage != kStageHeartbeat &&
+                ev.stage != static_cast<uint32_t>(OcrRecognitionStage::DeepModelLoading)) {
+                inColdStartPhase = false;
             }
             if (onStage && ev.stage != kStageHeartbeat) {
                 onStage(static_cast<OcrRecognitionStage>(ev.stage), ev.count, detail);

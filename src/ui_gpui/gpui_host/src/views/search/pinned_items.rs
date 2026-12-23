@@ -1959,8 +1959,8 @@ impl SearchAppView {
         let modern_field_box = |p: GpuiPalette| {
             h_dir()
                 .w_full()
-                .h(px(34.0))
-                .px(px(10.0))
+                .h(spx(34.0))
+                .px(spx(10.0))
                 .rounded(px(8.0))
                 .bg(p.surface_elevated)
                 .border_1()
@@ -2121,13 +2121,13 @@ impl SearchAppView {
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
-                                                            .child(Input::new(&self.pitem_target_input).appearance(false)),
+                                                            .child(t3k_input_bare(&self.pitem_target_input)),
                                                     ),
                                             )
                                             .child(
                                                 h_dir()
                                                     .id("pitem-editor-browse")
-                                                    .h(px(34.0))
+                                                    .h(spx(34.0))
                                                     .px(px(12.0))
                                                     .gap(px(5.0))
                                                     .flex_shrink_0()
@@ -2165,7 +2165,7 @@ impl SearchAppView {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .child(Input::new(&self.pitem_title_input).appearance(false)),
+                                                .child(t3k_input_bare(&self.pitem_title_input)),
                                         ),
                                     ),
                             )
@@ -2191,7 +2191,7 @@ impl SearchAppView {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .child(Input::new(&self.pitem_keywords_input).appearance(false)),
+                                                        .child(t3k_input_bare(&self.pitem_keywords_input)),
                                                 ),
                                             ),
                                     )
@@ -2212,7 +2212,7 @@ impl SearchAppView {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .child(Input::new(&self.pitem_args_input).appearance(false)),
+                                                        .child(t3k_input_bare(&self.pitem_args_input)),
                                                 ),
                                             ),
                                     ),

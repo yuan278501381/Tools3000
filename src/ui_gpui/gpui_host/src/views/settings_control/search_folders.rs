@@ -264,6 +264,266 @@ impl SettingsAppView {
         }
     }
 
+    /// 渲染 Issue #452 自定义快捷方式目录管理卡片（离线递归多级子目录，不唤醒 MFT 服务）
+    pub(super) fn render_custom_shortcut_dirs_card(
+        &mut self,
+        pal: GpuiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const MAX_CUSTOM_SHORTCUT_DIRS: usize = 32;
+        let inp = self.get_or_create_input(
+            "srch-custom-shortcut-dir-input",
+            &i18n::t_or_str(
+                "",
+                "输入或粘贴快捷方式目录路径（如 D:\\MyApps\\Shortcuts，支持分号批量）...",
+                "Enter or paste shortcut directory path (e.g. D:\\MyApps\\Shortcuts)...",
+            ),
+            window,
+            cx,
+        );
+        let search_dom = self.domains.get("search");
+        let dirs: Vec<String> = search_dom
+            .and_then(|v| v.get("customShortcutDirs"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let indexed_count = search_dom
+            .and_then(|v| v.get("customShortcutIndexedCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dirs_len = dirs.len();
+        let dirs_for_add = dirs.clone();
+        let inp_for_add = inp.clone();
+        let idx_str = indexed_count.to_string();
+
+        elevated_card(pal)
+            .p(px(15.0))
+            .gap(px(10.0))
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.5))
+                            .child(
+                                h_dir()
+                                    .gap(px(7.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(
+                                        lucide_svg("folder-input", 14.5)
+                                            .flex_shrink_0()
+                                            .text_color(pal.accent_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "自定义快捷方式目录（启动器优先 · 多级子目录）",
+                                                "Custom Shortcut Directories (Launcher First · Multi-Level)",
+                                            )),
+                                    )
+                                    .child(micro_tag(
+                                        format!("{dirs_len} / {MAX_CUSTOM_SHORTCUT_DIRS}"),
+                                        dirs_len > 0,
+                                        pal,
+                                    ))
+                                    .when(indexed_count > 0, |row| {
+                                        row.child(micro_tag(
+                                            fmt_bilingual(
+                                                "已收录 {{count}} 项",
+                                                "{{count}} indexed",
+                                                &[("count", &idx_str)],
+                                            ),
+                                            true,
+                                            pal,
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::t_or(
+                                        "",
+                                        "离线递归扫描指定目录及多级子目录中的 .lnk / .url 快捷方式（最多 6 级，零唤醒 MFT 服务），在「启动器优先」模式与「快捷方式」分类下与桌面快捷方式同等置顶",
+                                        "Recursively indexes .lnk / .url shortcuts across up to 6 subfolder levels offline (without waking the MFT service) with full Launcher-First priority",
+                                    )),
+                            ),
+                    ),
+            )
+            .when(!dirs.is_empty(), |card| {
+                card.child(
+                    h_dir()
+                        .w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .children(dirs.iter().enumerate().map(|(idx, dir_path)| {
+                            let rm_path = dir_path.clone();
+                            let rm_list = dirs.clone();
+                            let rm_tip = i18n::t_or("", "移出自定义快捷方式目录", "Remove shortcut directory");
+                            removable_entity_chip(
+                                "folder-open",
+                                dir_path.clone(),
+                                true,
+                                360.0,
+                                pal,
+                                entity_chip_remove_btn(
+                                    SharedString::from(format!("srch-cshortcut-rm-{idx}")),
+                                    pal,
+                                )
+                                .tooltip(move |w, cx| Tooltip::new(rm_tip.clone()).build(w, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let next: Vec<String> = rm_list
+                                        .iter()
+                                        .filter(|p| !p.eq_ignore_ascii_case(&rm_path))
+                                        .cloned()
+                                        .collect();
+                                    let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
+                                    write_dotted_value(dom, "customShortcutDirs", json!(next));
+                                    this.invoke_host_action_and_refresh(
+                                        "search.saveSettings",
+                                        json!({ "customShortcutDirs": next }),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已移出自定义快捷方式目录",
+                                            "Removed custom shortcut directory",
+                                        ),
+                                        "search",
+                                        cx,
+                                    );
+                                })),
+                            )
+                        })),
+                )
+            })
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().flex_1().min_w_0().child(t3k_input(&inp, BTN_H_STANDARD).cleanable(true)))
+                    .child(
+                        std_button(
+                            "srch-cshortcut-browse",
+                            i18n::t_or_str("", "浏览目录...", "Browse..."),
+                            BTN_H_STANDARD,
+                        )
+                        .flex_shrink_0()
+                        .outline()
+                        .icon(t3k_btn_icon("folder-open"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !is_ipc_connected() {
+                                this.toast_text = Some((
+                                    i18n::t_or_str(
+                                        "",
+                                        "请从主程序启动以浏览选择自定义快捷方式目录",
+                                        "Launch from Tools3000 main app to browse folders",
+                                    ),
+                                    true,
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                            let dirty = this.async_dirty.clone();
+                            call_rpc("settings", "search.browseExcludeDirectory", json!({}), move |v| {
+                                push_control_async("srch_browse_custom_shortcut_dir", v, &dirty);
+                            });
+                            this.notify_async_dirty();
+                        })),
+                    )
+                    .child(
+                        std_button(
+                            "srch-cshortcut-add",
+                            i18n::t_or_str("", "添加目录", "Add"),
+                            BTN_H_STANDARD,
+                        )
+                        .flex_shrink_0()
+                        .outline()
+                        .icon(t3k_btn_icon("plus"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let raw = inp_for_add.read(cx).value().to_string();
+                            let parsed = parse_multi_windows_paths(&raw);
+                            if parsed.is_empty() {
+                                this.toast_text = Some((
+                                    i18n::t_or_str(
+                                        "",
+                                        "请输入或选择有效的快捷方式目录路径",
+                                        "Enter or select a valid shortcut directory path",
+                                    ),
+                                    true,
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                            let (next, added, dup, capped) = merge_excluded_paths(
+                                &dirs_for_add,
+                                &parsed,
+                                MAX_CUSTOM_SHORTCUT_DIRS,
+                            );
+                            inp_for_add.update(cx, |s, cx| s.set_value("", window, cx));
+                            if added > 0 {
+                                let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
+                                write_dotted_value(dom, "customShortcutDirs", json!(next));
+                                let added_str = added.to_string();
+                                this.invoke_host_action_and_refresh(
+                                    "search.saveSettings",
+                                    json!({ "customShortcutDirs": next }),
+                                    fmt_bilingual(
+                                        "已添加 {{count}} 个自定义快捷方式目录并后台扫描",
+                                        "Added {{count}} custom shortcut directories",
+                                        &[("count", &added_str)],
+                                    ),
+                                    "search",
+                                    cx,
+                                );
+                            } else if capped {
+                                this.toast_text = Some((
+                                    i18n::t_or_str(
+                                        "",
+                                        "自定义快捷方式目录已达 32 个上限",
+                                        "Reached maximum of 32 custom shortcut directories",
+                                    ),
+                                    true,
+                                ));
+                                cx.notify();
+                            } else if dup > 0 {
+                                this.toast_text = Some((
+                                    i18n::t_or_str(
+                                        "",
+                                        "所输入目录已在自定义快捷方式列表中",
+                                        "Directory is already in custom shortcut directories",
+                                    ),
+                                    false,
+                                ));
+                                cx.notify();
+                            }
+                        })),
+                    ),
+            )
+    }
+
     /// 渲染 3.5 网络路径 (UNC / NAS) 与自定义目录索引卡片 (Issue #363)
     pub(super) fn render_search_indexed_folders_card(
         &self,
@@ -371,7 +631,7 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(srch_indexed_folder_inp).cleanable(true)),
+                            .child(t3k_input(srch_indexed_folder_inp, BTN_H_STANDARD).cleanable(true)),
                     )
                     .child(
                         std_button(

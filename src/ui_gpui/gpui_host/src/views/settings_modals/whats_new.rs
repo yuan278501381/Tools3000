@@ -153,19 +153,20 @@ impl SettingsAppView {
             link_row = link_row.child(
                 h_dir()
                     .id(link_id)
-                    .px(px(7.0))
+                    .px(px(8.5))
                     .py(px(1.5))
-                    .rounded(px(R_CHIP))
-                    .bg(pal.accent_soft)
+                    .rounded(px(999.0))
+                    .bg(pal.surface_elevated)
                     .border_1()
-                    .border_color(pal.accent_border)
-                    .gap(px(3.5))
+                    .border_color(pal.border_hairline)
+                    .gap(px(4.0))
                     .items_center()
                     .cursor_pointer()
                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
                     .text_color(pal.accent_text)
-                    .hover(move |s| s.opacity(0.84))
+                    .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
                     .tooltip(move |w, cx| Tooltip::new(url.clone()).build(w, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.invoke_host_action(
@@ -552,9 +553,9 @@ impl SettingsAppView {
                                             .child(
                                                 h_dir()
                                                     .mt(px(1.5))
-                                                    .px(px(7.0))
+                                                    .px(px(8.5))
                                                     .py(px(1.5))
-                                                    .rounded(px(R_CHIP))
+                                                    .rounded(px(999.0))
                                                     .bg(cat_bg)
                                                     .gap(px(4.0))
                                                     .items_center()
@@ -625,10 +626,10 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     div()
-                                        .px(px(8.0))
+                                        .px(px(9.0))
                                         .py(px(1.5))
-                                        .rounded(px(R_CHIP))
-                                        .bg(if is_latest { pal.accent_soft } else { pal.control_track })
+                                        .rounded(px(999.0))
+                                        .bg(if is_latest { pal.surface_bg } else { pal.control_track })
                                         .border_1()
                                         .border_color(if is_latest {
                                             pal.accent_border
@@ -637,6 +638,7 @@ impl SettingsAppView {
                                         })
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
+                                        .whitespace_nowrap()
                                         .text_color(if is_latest {
                                             pal.accent_text
                                         } else {
@@ -647,12 +649,13 @@ impl SettingsAppView {
                                 .when(is_latest, |r| {
                                     r.child(
                                         div()
-                                            .px(px(6.5))
+                                            .px(px(8.0))
                                             .py(px(1.5))
-                                            .rounded(px(99.0))
+                                            .rounded(px(999.0))
                                             .bg(pal.accent)
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
+                                            .whitespace_nowrap()
                                             .text_color(pal.on_accent)
                                             .child(i18n::t_or("", "最新", "Latest")),
                                     )
@@ -660,12 +663,13 @@ impl SettingsAppView {
                                 .when_some(kind_badge, |r, (klbl, kfg, kbg)| {
                                     r.child(
                                         div()
-                                            .px(px(6.5))
+                                            .px(px(8.0))
                                             .py(px(1.5))
-                                            .rounded(px(R_CHIP))
+                                            .rounded(px(999.0))
                                             .bg(kbg)
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
+                                            .whitespace_nowrap()
                                             .text_color(kfg)
                                             .child(klbl),
                                     )
@@ -921,14 +925,15 @@ impl SettingsAppView {
                                             .when(!latest_tag_disp.is_empty(), |r| {
                                                 r.child(
                                                     div()
-                                                        .px(px(7.0))
-                                                        .py(px(1.0))
-                                                        .rounded(px(R_CHIP))
+                                                        .px(px(8.5))
+                                                        .py(px(1.5))
+                                                        .rounded(px(999.0))
                                                         .bg(pal.control_track)
                                                         .border_1()
                                                         .border_color(pal.border_hairline)
                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
+                                                        .whitespace_nowrap()
                                                         .text_color(pal.text_primary)
                                                         .child(ltr_isolate(&latest_tag_disp)),
                                                 )
@@ -1050,7 +1055,7 @@ impl SettingsAppView {
                                 div()
                                     .flex_1()
                                     .min_w(px(220.0))
-                                    .child(Input::new(&search_inp).cleanable(true)),
+                                    .child(t3k_input(&search_inp, BTN_H_COMPACT).cleanable(true)),
                             )
                             .child(
                                 segmented_track(pal)

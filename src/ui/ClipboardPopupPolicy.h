@@ -389,7 +389,7 @@ struct ClipboardPopupPolicy {
         return (std::max)(1, static_cast<int>(std::lround(baseDip * mult)));
     }
 
-    /// 根据当前剪贴板配置与目标显示器 UI 缩放倍率构造定位求解输入
+    /// 根据当前剪贴板配置与目标显示器 UI 缩放倍率构造定位求解输入（#453 fixed 与 remember_last 锚点彻底隔离）
     static inline PlacementInput buildScaledPlacementInput(
         const tools3000::clipboard::ClipboardSettings& cfg,
         float uiScale) {
@@ -400,12 +400,35 @@ struct ClipboardPopupPolicy {
                 cfg.showPreviewPane, cfg.minimalMode, cfg.singlePaneWidthDip, cfg.splitPaneWidthDip),
             uiScale);
         pin.heightDip = scaleDipByUiMultiplier(cfg.windowHeightDip, uiScale);
-        pin.hasAnchor = cfg.hasFixedAnchor;
-        pin.anchorX = cfg.fixedX;
-        pin.anchorY = cfg.fixedY;
-        pin.anchorRelX = cfg.fixedRelX;
-        pin.anchorRelY = cfg.fixedRelY;
-        pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
+        if (cfg.windowPositionMode == "fixed") {
+            pin.hasAnchor = cfg.hasFixedAnchor;
+            pin.anchorX = cfg.fixedX;
+            pin.anchorY = cfg.fixedY;
+            pin.anchorRelX = cfg.fixedRelX;
+            pin.anchorRelY = cfg.fixedRelY;
+            pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
+        } else if (cfg.windowPositionMode == "remember_last") {
+            if (cfg.hasLastAnchor) {
+                pin.hasAnchor = true;
+                pin.anchorX = cfg.lastX;
+                pin.anchorY = cfg.lastY;
+                pin.anchorRelX = cfg.lastRelX;
+                pin.anchorRelY = cfg.lastRelY;
+                pin.anchorMonitorDevice = cfg.lastMonitorDevice;
+            } else if (cfg.hasFixedAnchor) {
+                // 兼容尚未建立独立 last* 锚点的旧配置，平滑回退读取 fixed*
+                pin.hasAnchor = true;
+                pin.anchorX = cfg.fixedX;
+                pin.anchorY = cfg.fixedY;
+                pin.anchorRelX = cfg.fixedRelX;
+                pin.anchorRelY = cfg.fixedRelY;
+                pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
+            } else {
+                pin.hasAnchor = false;
+            }
+        } else {
+            pin.hasAnchor = false;
+        }
         return pin;
     }
 
@@ -419,6 +442,84 @@ struct ClipboardPopupPolicy {
         } else {
             s.splitPaneWidthDip = std::clamp(dipW, MIN_SPLIT_PANE_WIDTH_DIP, 2400);
         }
+    }
+
+    struct BoundsChangedOutcome {
+        bool settingsChanged = false;
+        bool lastAnchorUpdated = false;
+        bool sizeUpdated = false;
+    };
+
+    /// 窗口边界变更正交持久化策略 (#453)：
+    /// - remember_last: 仅更新独立记忆锚点 last* 与窗口 DIP 宽高，绝不触碰 fixed*；
+    /// - fixed: 无论 lockWindowBounds 开关与否，用户临时拖移绝不覆写 fixed*；仅在 !lockWindowBounds 且 DIP 宽高变化时更新尺寸；
+    /// - follow_mouse: 仅在 DIP 宽高变化时更新尺寸，纯拖移 0 改写、0 写盘。
+    static inline BoundsChangedOutcome applyBoundsChangedToSettings(
+        tools3000::clipboard::ClipboardSettings& s,
+        int left,
+        int top,
+        int dipW,
+        int dipH,
+        bool hasMonitorAnchorInfo,
+        double relX,
+        double relY,
+        const std::string& monitorDevice) {
+        BoundsChangedOutcome out{};
+        const bool isSingle = isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
+        const int curModeW = isSingle ? s.singlePaneWidthDip : s.splitPaneWidthDip;
+        const bool sizeChanged =
+            (s.windowWidthDip != dipW || curModeW != dipW || s.windowHeightDip != dipH);
+
+        if (s.windowPositionMode == "remember_last") {
+            if (!hasMonitorAnchorInfo) {
+                if (sizeChanged) {
+                    persistModeWidthDip(s, dipW);
+                    s.windowHeightDip = dipH;
+                    out.settingsChanged = true;
+                    out.sizeUpdated = true;
+                }
+                return out;
+            }
+            const double clampedRelX = std::clamp(relX, 0.0, 1.0);
+            const double clampedRelY = std::clamp(relY, 0.0, 1.0);
+            const bool anchorChanged =
+                !s.hasLastAnchor || s.lastX != left || s.lastY != top || s.lastMonitorDevice != monitorDevice;
+            if (sizeChanged || anchorChanged) {
+                persistModeWidthDip(s, dipW);
+                s.windowHeightDip = dipH;
+                s.hasLastAnchor = true;
+                s.lastX = left;
+                s.lastY = top;
+                s.lastRelX = clampedRelX;
+                s.lastRelY = clampedRelY;
+                s.lastMonitorDevice = monitorDevice;
+                out.settingsChanged = true;
+                out.lastAnchorUpdated = anchorChanged;
+                out.sizeUpdated = sizeChanged;
+            }
+            return out;
+        }
+
+        if (s.windowPositionMode == "fixed") {
+            if (s.lockWindowBounds) {
+                return out;
+            }
+            if (sizeChanged) {
+                persistModeWidthDip(s, dipW);
+                s.windowHeightDip = dipH;
+                out.settingsChanged = true;
+                out.sizeUpdated = true;
+            }
+            return out;
+        }
+
+        if (s.windowPositionMode == "follow_mouse" && sizeChanged) {
+            persistModeWidthDip(s, dipW);
+            s.windowHeightDip = dipH;
+            out.settingsChanged = true;
+            out.sizeUpdated = true;
+        }
+        return out;
     }
 
     /// 零分配快速提取查询快照 JSON 中的无符号整数字段（用于首屏快路径判断是否需阶段 2 全量补齐）

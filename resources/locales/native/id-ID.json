@@ -1939,5 +1939,13 @@
   "+ Click to insert auto zoom": "+ Klik untuk menyisipkan zoom otomatis",
   "+ Add zoom": "+ Tambah zoom",
   "Add or drag marks from panel": "Klik atau seret anotasi dari panel kiri",
-  "Scrolling capture in progress; finish or press Esc first": "Tangkapan gulir sedang berlangsung; selesaikan atau tekan Esc terlebih dahulu"
+  "Scrolling capture in progress; finish or press Esc first": "Tangkapan gulir sedang berlangsung; selesaikan atau tekan Esc terlebih dahulu",
+  "No text recognized in the drawn region": "Tidak ada teks yang dikenali di area yang digambar",
+  "Silent OCR recognition failed": "Pengenalan OCR senyap gagal",
+  "Recognized and copied {0} chars": "Mengenali dan menyalin {0} karakter",
+  "Recognized {0} chars (clipboard changed; skipped overwrite)": "Mengenali {0} karakter (papan klip berubah; penimpaan dilewati)",
+  "Recognized {0} chars, but clipboard copy failed": "Mengenali {0} karakter, tetapi gagal menyalin ke papan klip",
+  "Gesture Drawn Region": "Area Gambar Gestur",
+  "Draw-to-Select Screenshot": "Tangkapan Layar Sesuai Bingkai Gestur",
+  "Draw-to-OCR Silent Copy": "OCR Senyap & Salin Sesuai Bingkai Gestur"
 }

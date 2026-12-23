@@ -35,7 +35,10 @@ struct QuickLookAdapterMask {
     static constexpr uint32_t kCoodesker      = 1u << 1;
     static constexpr uint32_t kOneCommander   = 1u << 2;
     static constexpr uint32_t kArke           = 1u << 3;
-    static constexpr uint32_t kDefaultAll     = kTotalCommander | kCoodesker | kOneCommander | kArke;
+    static constexpr uint32_t kDirectoryOpus  = 1u << 4;
+    static constexpr uint32_t kDesktop360     = 1u << 5;
+    static constexpr uint32_t kDefaultAll     =
+        kTotalCommander | kCoodesker | kOneCommander | kArke | kDirectoryOpus | kDesktop360;
 };
 
 struct QuickLookAdapterSettings {
@@ -43,6 +46,23 @@ struct QuickLookAdapterSettings {
     bool coodesker = true;
     bool oneCommander = true;
     bool arke = true;
+    bool directoryOpus = true;
+    bool desktop360 = true;
+
+    constexpr QuickLookAdapterSettings() noexcept = default;
+    constexpr QuickLookAdapterSettings(
+        bool tc,
+        bool cd,
+        bool oc,
+        bool ak,
+        bool dopus = false,
+        bool d360 = false) noexcept
+        : totalCommander(tc),
+          coodesker(cd),
+          oneCommander(oc),
+          arke(ak),
+          directoryOpus(dopus),
+          desktop360(d360) {}
 };
 
 enum class QuickLookResolveStatus : uint8_t {
@@ -130,6 +150,35 @@ public:
 
     /// 判断窗口类名与进程名是否属于 Arke 文件管理器主窗口（排除弹窗）
     static bool isArkeWindow(std::wstring_view rootClass, std::wstring_view processNameLower) noexcept;
+
+    /// 判断窗口类名与进程名是否属于 Directory Opus 12/13 Lister 主窗口
+    static bool isDirectoryOpusWindow(std::wstring_view rootClass, std::wstring_view processNameLower) noexcept;
+
+    /// 判断焦点控件类名是否属于 Directory Opus 文件列表区（排除地址栏/搜索框/内联重命名/目录树）
+    static bool isDirectoryOpusFileListClass(std::wstring_view focusClass) noexcept;
+
+    /// 纯静态判定：Directory Opus 1000Hz 热路径是否应放行空格快速预览（100% 离线可测）
+    static bool evaluateDirectoryOpusFastPath(
+        std::wstring_view rootClass,
+        std::wstring_view processNameLower,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) noexcept;
+
+    /// 判断窗口类名与进程名是否属于 360 桌面助手（独立分区盒或托管桌面层，零误伤浏览器/编辑器）
+    static bool isDesktop360Window(std::wstring_view rootClass, std::wstring_view processNameLower) noexcept;
+
+    /// 纯静态判定：360 桌面助手 1000Hz 热路径是否应放行空格快速预览（支持独立盒子与 Progman/WorkerW 托管层）
+    static bool evaluateDesktop360FastPath(
+        std::wstring_view rootClass,
+        std::wstring_view processNameLower,
+        std::wstring_view focusClass,
+        std::wstring_view focusProcessNameLower,
+        bool hasCaret,
+        bool inMenuMode) noexcept;
+
+    /// 安全有界读取标准 SysListView32 当前焦点/选中项文本（同进程直读 + 跨进程 RAII VirtualAllocEx 兼容 32/64 位）
+    static std::wstring readListViewFocusedTextBounded(HWND listViewHwnd);
 
     /// 清洗 Total Commander 列表项显示文本（剥离多列 Tab、目录方括号，拒绝 ".." / "."）
     static std::wstring parseTotalCommanderItemName(std::wstring_view rawItemText);

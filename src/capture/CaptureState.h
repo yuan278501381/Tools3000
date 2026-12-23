@@ -907,6 +907,27 @@ public:
     POINT markupStart{};
     POINT markupEnd{};
     std::vector<cv::Point> penPoints;
+
+    /// 双击第一击防幽灵微点守卫状态（识别并原子清零被 WM_LBUTTONDBLCLK 接管的零/微位移落笔副作用）
+    struct FirstClickMarkupArtifact {
+        bool active = false;
+        bool createdMultiPointDraft = false; // 第一击触发了直线工具单点多点草稿（1 个顶点）
+        bool erasedContent = false;          // 第一击橡皮擦确实擦除了图元（连点擦除不误退）
+        uint32_t committedElementId = 0;     // 第一击在零/微位移下意外提交的幽灵微图元 ID
+        POINT screenPt{0, 0};                // 第一击释放点屏幕坐标
+        DWORD timestampMs = 0;               // 第一击释放时间戳 (GetTickCount)
+        MarkupTool tool = MarkupTool::Rectangle;
+
+        void reset() noexcept {
+            active = false;
+            createdMultiPointDraft = false;
+            erasedContent = false;
+            committedElementId = 0;
+            screenPt = {0, 0};
+            timestampMs = 0;
+        }
+    };
+    FirstClickMarkupArtifact firstClickMarkupArtifact{};
     size_t toolbarOverflowCount = 0;
     uint64_t toolbarConfigVersion = 0;
     std::vector<ToolbarButton> toolbarButtons;
@@ -1038,6 +1059,7 @@ public:
     SizeUnit sizeUnit = SizeUnit::Pixel;
     bool showPositionInHud = true;
     bool showUnitInHud = true;
+    bool doubleClickCopyWhileMarking = true; // 标注拖拽型工具激活态下双击空白区直接复制截图（默认开启）
     bool isSizeHudHovered = false;
     bool isSizeMenuOpen = false;
     D2D1_RECT_F sizeHudRect{};

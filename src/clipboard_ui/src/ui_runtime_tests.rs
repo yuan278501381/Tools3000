@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::{next_list_density, normalize_density_category};
 
 #[test]
 fn shutdown_flag_resets_cleanly_when_runtime_stopped() {
@@ -25,6 +26,165 @@ fn list_density_normalization_cycling_and_page_steps() {
     assert_eq!(page_step_for_density("standard"), 8);
     assert_eq!(page_step_for_density("compact"), 14);
     assert_eq!(page_step_for_density("unknown"), 5);
+}
+
+#[test]
+fn resolve_effective_list_density_respects_global_and_per_category_modes_issue_450() {
+    // 1. 合法分类白名单与非法键拦截
+    for cat in ["all", "pinned", "text", "image", "files", "color"] {
+        assert_eq!(normalize_density_category(cat), Some(cat));
+    }
+    assert_eq!(normalize_density_category("  IMAGE "), Some("image"));
+    assert_eq!(normalize_density_category("Text"), Some("text"));
+    assert_eq!(normalize_density_category(""), None);
+    assert_eq!(normalize_density_category("trash"), None);
+    assert_eq!(normalize_density_category("audio"), None);
+
+    // 2. 清洗分类覆盖表：剔除非法键并规范化非法密度值
+    let mut dirty_map = HashMap::new();
+    dirty_map.insert(" Image ".to_string(), "COMFORTABLE".to_string());
+    dirty_map.insert("text".to_string(), "Compact".to_string());
+    dirty_map.insert("files".to_string(), "bogus_density".to_string());
+    dirty_map.insert("invalid_tab".to_string(), "compact".to_string());
+    let sanitized = sanitize_density_by_category(&dirty_map);
+    assert_eq!(sanitized.len(), 3);
+    assert_eq!(sanitized.get("image").map(String::as_str), Some("comfortable"));
+    assert_eq!(sanitized.get("text").map(String::as_str), Some("compact"));
+    assert_eq!(sanitized.get("files").map(String::as_str), Some("comfortable"));
+    assert!(!sanitized.contains_key("invalid_tab"));
+
+    // 3. 关闭 remember_density_per_category：即使覆盖表有数据也统一走全局 list_density
+    let mut settings = SettingsPayload {
+        list_density: "standard".to_string(),
+        remember_density_per_category: false,
+        list_density_by_category: HashMap::from([
+            ("text".to_string(), "compact".to_string()),
+            ("image".to_string(), "comfortable".to_string()),
+        ]),
+        ..Default::default()
+    };
+    for cat in ["all", "pinned", "text", "image", "files", "color", "unknown"] {
+        assert_eq!(resolve_effective_list_density(&settings, cat), "standard");
+    }
+
+    // 4. 开启 remember_density_per_category：已配置分类独立生效，未配置与非法分类回退全局 list_density
+    settings.remember_density_per_category = true;
+    assert_eq!(resolve_effective_list_density(&settings, "text"), "compact");
+    assert_eq!(resolve_effective_list_density(&settings, "image"), "comfortable");
+    assert_eq!(resolve_effective_list_density(&settings, "all"), "standard");
+    assert_eq!(resolve_effective_list_density(&settings, "pinned"), "standard");
+    assert_eq!(resolve_effective_list_density(&settings, "files"), "standard");
+    assert_eq!(resolve_effective_list_density(&settings, "color"), "standard");
+    assert_eq!(resolve_effective_list_density(&settings, "unknown"), "standard");
+}
+
+#[test]
+fn cycle_list_density_and_filter_switching_stay_isolated_and_drive_page_step_issue_450() {
+    // 1. 全局模式：轮转只写全局 list_density 且不上报 category
+    let mut settings = SettingsPayload {
+        list_density: "comfortable".to_string(),
+        remember_density_per_category: false,
+        ..Default::default()
+    };
+    let (next, cat) = cycle_list_density_for_state(&mut settings, "image");
+    assert_eq!(next, "standard");
+    assert_eq!(cat, None);
+    assert_eq!(settings.list_density, "standard");
+    assert!(settings.list_density_by_category.is_empty());
+
+    // 2. 按分类模式：在 text / image 分别轮转，互不干扰且 page_step 同步联动
+    settings.remember_density_per_category = true;
+    // text 从全局回退 standard 轮转 -> compact
+    let (next_text, cat_text) = cycle_list_density_for_state(&mut settings, "text");
+    assert_eq!(next_text, "compact");
+    assert_eq!(cat_text, Some("text"));
+    assert_eq!(settings.list_density, "standard"); // 全局基线未被污染
+    assert_eq!(resolve_effective_list_density(&settings, "text"), "compact");
+    assert_eq!(page_step_for_density(resolve_effective_list_density(&settings, "text")), 14);
+
+    // 切到 image：仍回退 standard -> 轮转两次变成 comfortable
+    assert_eq!(resolve_effective_list_density(&settings, "image"), "standard");
+    let (img1, _) = cycle_list_density_for_state(&mut settings, "image");
+    assert_eq!(img1, "compact");
+    let (img2, cat_img) = cycle_list_density_for_state(&mut settings, "image");
+    assert_eq!(img2, "comfortable");
+    assert_eq!(cat_img, Some("image"));
+    assert_eq!(page_step_for_density(resolve_effective_list_density(&settings, "image")), 5);
+
+    // 切回 text 仍是 compact；files 未覆盖仍回退 standard
+    assert_eq!(resolve_effective_list_density(&settings, "text"), "compact");
+    assert_eq!(resolve_effective_list_density(&settings, "files"), "standard");
+
+    // 3. 协议向后兼容反序列化（缺省默认 false + 空表；带字段正常解析）
+    let legacy: SettingsPayload = serde_json::from_str(r#"{"listDensity":"standard"}"#)
+        .expect("legacy settings payload");
+    assert!(!legacy.remember_density_per_category);
+    assert!(legacy.list_density_by_category.is_empty());
+
+    let modern: SettingsPayload = serde_json::from_str(
+        r#"{"listDensity":"standard","rememberDensityPerCategory":true,"densityScopeHintDismissed":true,"listDensityByCategory":{"text":"compact","image":"comfortable"}}"#,
+    )
+    .expect("modern settings payload");
+    assert!(modern.remember_density_per_category);
+    assert!(modern.density_scope_hint_dismissed);
+    assert_eq!(resolve_effective_list_density(&modern, "text"), "compact");
+    assert_eq!(resolve_effective_list_density(&modern, "image"), "comfortable");
+    assert_eq!(resolve_effective_list_density(&modern, "all"), "standard");
+}
+
+#[test]
+fn density_scope_micro_hint_lifecycle_graduates_cleanly_on_enable_or_keep_issue_450() {
+    // 路径 A：首次切密度触发微引导 -> 点击「开启分栏记忆」落当前分类并永久毕业
+    let mut s_enable = SettingsPayload {
+        list_density: "comfortable".to_string(),
+        remember_density_per_category: false,
+        density_scope_hint_dismissed: false,
+        ..Default::default()
+    };
+    assert!(should_show_density_scope_hint(&s_enable));
+    let (cycled, cat_opt) = cycle_list_density_for_state(&mut s_enable, "image");
+    assert_eq!(cycled, "standard");
+    assert_eq!(cat_opt, None);
+
+    let (enabled, persisted_cat) = apply_density_scope_hint_decision(&mut s_enable, "image", true);
+    assert!(enabled);
+    assert_eq!(persisted_cat, Some(("image", "standard")));
+    assert!(s_enable.remember_density_per_category);
+    assert!(s_enable.density_scope_hint_dismissed);
+    assert_eq!(
+        s_enable.list_density_by_category.get("image").map(String::as_str),
+        Some("standard")
+    );
+    // 毕业后永不再弹出
+    assert!(!should_show_density_scope_hint(&s_enable));
+
+    // 路径 B：首次切密度触发微引导 -> 点击「保持统一」（或关闭）保持全局并永久毕业
+    let mut s_keep = SettingsPayload {
+        list_density: "comfortable".to_string(),
+        remember_density_per_category: false,
+        density_scope_hint_dismissed: false,
+        ..Default::default()
+    };
+    assert!(should_show_density_scope_hint(&s_keep));
+    let (cycled2, _) = cycle_list_density_for_state(&mut s_keep, "text");
+    assert_eq!(cycled2, "standard");
+    let (enabled2, persisted_cat2) = apply_density_scope_hint_decision(&mut s_keep, "text", false);
+    assert!(!enabled2);
+    assert_eq!(persisted_cat2, None);
+    assert!(!s_keep.remember_density_per_category);
+    assert!(s_keep.density_scope_hint_dismissed);
+    assert!(s_keep.list_density_by_category.is_empty());
+    // 再次点击切密度绝不重复弹出
+    assert!(!should_show_density_scope_hint(&s_keep));
+
+    // 路径 C：用户在设置页已手动开启 remember_density_per_category -> 直接不弹
+    let s_manual = SettingsPayload {
+        list_density: "comfortable".to_string(),
+        remember_density_per_category: true,
+        density_scope_hint_dismissed: false,
+        ..Default::default()
+    };
+    assert!(!should_show_density_scope_hint(&s_manual));
 }
 
 #[test]

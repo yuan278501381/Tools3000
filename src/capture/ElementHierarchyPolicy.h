@@ -679,6 +679,180 @@ struct DirectProbeSummary {
     return (fallbackStructuralIdx >= 0) ? fallbackStructuralIdx : 0;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// #448 工业 CAD / 3D DCC 与巨型虚拟网格电子表格深层探测安全降级策略 (SSOT)
+//
+// 背景: 老旧 MFC + OpenGL 工业 CAD / 3D DCC 进程（如 CAXA 2021 电子图板/实体设计、
+//       AutoCAD、SolidWorks、UG/NX、CATIA、中望/浩辰 CAD、ProE/Creo 等）在外部进程
+//       发送 WM_GETOBJECT / AccessibleObjectFromWindow / IUIAutomation / EnumChildWindows
+//       深度遍历时，极易引发目标 CAD 闪退或跨进程 COM/驱动异常。
+// 策略: 命中安全降级策略时跳过子 HWND 深度遍历与 UIA/MSAA 跨进程探测，
+//       100% 保留纯只读 Win32 顶层窗口外框 + 客户区几何吸附 + 冻屏像素视觉卡片检测。
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace detail {
+
+[[nodiscard]] inline constexpr char toAsciiLowerChar(char ch) noexcept {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+}
+
+[[nodiscard]] inline constexpr wchar_t toAsciiLowerWchar(wchar_t ch) noexcept {
+    return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+}
+
+[[nodiscard]] inline std::string_view trimAsciiView(std::string_view s) noexcept {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+[[nodiscard]] inline std::string_view extractExecutableLeafAscii(std::string_view processOrPath) noexcept {
+    processOrPath = trimAsciiView(processOrPath);
+    const std::size_t slash = processOrPath.find_last_of("\\/");
+    if (slash != std::string_view::npos) {
+        processOrPath.remove_prefix(slash + 1);
+    }
+    return trimAsciiView(processOrPath);
+}
+
+[[nodiscard]] inline bool equalsAsciiIgnoreCase(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (toAsciiLowerChar(a[i]) != toAsciiLowerChar(b[i])) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool equalsAsciiIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (toAsciiLowerWchar(a[i]) != toAsciiLowerWchar(b[i])) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool startsWithAsciiIgnoreCase(std::string_view s, std::string_view prefix) noexcept {
+    if (s.size() < prefix.size()) return false;
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        if (toAsciiLowerChar(s[i]) != toAsciiLowerChar(prefix[i])) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool hasCaxaDirectorySegmentAscii(std::string_view fullPath) noexcept {
+    // 严格检查目录段中是否包含 "caxa"（例如 C:\Program Files\CAXA\CAXA CAD 2021\eb.exe），
+    // 仅用于在进程名为历史短名 eb.exe 时二次确认其确属 CAXA 套件，杜绝误伤无关短名进程。
+    std::size_t pos = 0;
+    while (pos < fullPath.size()) {
+        std::size_t sep = fullPath.find_first_of("\\/", pos);
+        if (sep == std::string_view::npos) {
+            break; // 跳过末段文件名，仅检测目录段
+        }
+        const std::string_view seg = fullPath.substr(pos, sep - pos);
+        if (seg.size() >= 4) {
+            for (std::size_t i = 0; i + 4 <= seg.size(); ++i) {
+                if (startsWithAsciiIgnoreCase(seg.substr(i), "caxa")) {
+                    return true;
+                }
+            }
+        }
+        pos = sep + 1;
+    }
+    return false;
+}
+
+} // namespace detail
+
+/// 判断窗口类名是否属于巨型虚拟网格电子表格（Excel 网格窗口类）
+[[nodiscard]] inline bool isGiantVirtualGridClassName(std::wstring_view className) noexcept {
+    if (className.empty()) return false;
+    return detail::equalsAsciiIgnoreCase(className, L"XLMAIN") ||
+           detail::equalsAsciiIgnoreCase(className, L"XLDESK") ||
+           detail::equalsAsciiIgnoreCase(className, L"EXCEL7");
+}
+
+/// 判断进程名是否属于巨型虚拟网格电子表格（Excel / WPS 表格 / LibreOffice Calc）
+[[nodiscard]] inline bool isGiantVirtualGridProcessName(std::string_view processName) noexcept {
+    const std::string_view leaf = detail::extractExecutableLeafAscii(processName);
+    if (leaf.empty()) return false;
+    return detail::equalsAsciiIgnoreCase(leaf, "excel.exe") ||
+           detail::equalsAsciiIgnoreCase(leaf, "et.exe") ||
+           detail::equalsAsciiIgnoreCase(leaf, "soffice.bin");
+}
+
+/// #448 判断进程名（及可选完整路径）是否属于不耐受跨进程 UIA/MSAA/子窗深扫的工业 CAD / 3D DCC 软件：
+///   - CAXA 全系前缀匹配（caxa*，涵盖 CAXADraft / CAXA3D / CAXACAD / CAXAEb / CAXACAPP 等全版本）；
+///   - CAXA 历史短名 eb.exe 仅在路径确认含 CAXA 目录段时命中，杜绝误伤通用短名；
+///   - 明确工业 CAD / 3D DCC 进程精确全名匹配（edge.exe 为 Solid Edge，绝不误伤 msedge.exe）。
+[[nodiscard]] inline bool isUnsafeDeepProbeCadOr3dProcessName(
+    std::string_view processName,
+    std::string_view optionalFullPath = {}) noexcept {
+    const std::string_view leaf = detail::extractExecutableLeafAscii(processName);
+    if (leaf.empty()) return false;
+
+    // 1. CAXA 全系前缀匹配（caxadraft.exe, caxa3d.exe, caxacad.exe, caxaeb.exe, caxacapp.exe 等）
+    if (detail::startsWithAsciiIgnoreCase(leaf, "caxa")) {
+        return true;
+    }
+
+    // 2. CAXA 历史电子图板短名 eb.exe：仅当完整路径明确包含 CAXA 目录时命中，避免误杀无关短名进程
+    if (detail::equalsAsciiIgnoreCase(leaf, "eb.exe")) {
+        return detail::hasCaxaDirectorySegmentAscii(processName) ||
+               detail::hasCaxaDirectorySegmentAscii(optionalFullPath);
+    }
+
+    // 3. 明确工业 CAD / 3D DCC 进程精确全名表（严格全名比较，确保 msedge.exe 等普通应用 0 误伤）
+    static constexpr std::string_view kUnsafeCadOr3dProcesses[] = {
+        "acad.exe",
+        "acadlt.exe",
+        "sldworks.exe",
+        "ugraf.exe",
+        "cnext.exe",
+        "catstart.exe",
+        "zwcad.exe",
+        "zw3d.exe",
+        "gcad.exe",
+        "gstarcad.exe",
+        "inventor.exe",
+        "revit.exe",
+        "navisworks.exe",
+        "3dsmax.exe",
+        "maya.exe",
+        "blender.exe",
+        "rhino.exe",
+        "xtop.exe",
+        "parametric.exe",
+        "creoparametric.exe",
+        "solidedge.exe",
+        "edge.exe",        // Siemens Solid Edge (strict exact match; never matches msedge.exe)
+        "houdini.exe",
+        "houdinifx.exe",
+        "cinema 4d.exe",
+        "zbrush.exe",
+    };
+
+    for (const std::string_view known : kUnsafeCadOr3dProcesses) {
+        if (detail::equalsAsciiIgnoreCase(leaf, known)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 统一深层无障碍/子窗探测降级判定单一事实源（供 WindowElementDetector 与离线单测共用）
+[[nodiscard]] inline bool shouldSkipDeepAccessibilityProbe(
+    std::string_view processName,
+    std::wstring_view className,
+    std::string_view optionalFullPath = {}) noexcept {
+    return isGiantVirtualGridClassName(className) ||
+           isGiantVirtualGridProcessName(processName) ||
+           isUnsafeDeepProbeCadOr3dProcessName(processName, optionalFullPath);
+}
+
 } // namespace tools3000::capture
 
 #endif // TOOLS3000_CAPTURE_ELEMENTHIERARCHYPOLICY_H

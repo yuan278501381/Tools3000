@@ -517,13 +517,14 @@ TranslationSettings TranslationService::loadSettings() const {
 
     // 多服务独立槽位：若尚未存在 /translate/profiles，自动从旧配置无损迁移（不写盘，待用户保存时固化）
     s.activeProfileId = internal::trimAscii(cfg.get<std::string>("/translate/activeProfileId", ""));
+    const bool hasPersistedActiveProfileId = cfg.has("/translate/activeProfileId");
     const json rawProfiles = cfg.get<json>("/translate/profiles", json::array());
     if (rawProfiles.is_array() && !rawProfiles.empty()) {
         s.profiles = loadProfilesFromJsonNode(rawProfiles);
     }
     if (s.profiles.empty()) {
         s.profiles = migrateLegacyToProfiles(s);
-        if (s.activeProfileId.empty()) {
+        if (s.activeProfileId.empty() && !hasPersistedActiveProfileId) {
             if (s.provider == TranslationConstants::kProviderOpenAiCompatible) {
                 s.activeProfileId = isKeylessPublicOpenAiUrl(s.openaiBaseUrl)
                     ? TranslationConstants::kProfileIdIndexTranslate
@@ -717,9 +718,10 @@ bool TranslationService::saveSettings(const TranslationSettings& settings) {
         {"vlmOcrModel", internal::trimAscii(sanitizeUtf8Clean(settings.vlmOcrModel))},
         {"timeoutMs", timeoutMs}
     };
+    // 始终显式落盘 activeProfileId（即便为空串），防止清空回退免费聚合自动兜底后被旧磁盘值或首次迁移逻辑覆盖
+    patchTranslate["activeProfileId"] = activeProfileId;
     if (!sanitizedProfiles.empty()) {
         patchTranslate["profiles"] = serializeProfilesForStorageJson(sanitizedProfiles);
-        patchTranslate["activeProfileId"] = activeProfileId;
     }
 
     return cfg.mergePatch({{"translate", std::move(patchTranslate)}}, "/translate");

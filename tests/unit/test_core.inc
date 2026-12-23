@@ -9,6 +9,7 @@
 #include "core/update/PrefInsightPolicy.h"
 #include "core/update/UpdateTrustPolicy.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "ui/NativeUiHostClient.h"
 #include "ui/SelectionTranslateTrigger.h"
 
 TEST(WinUtilsTest, SpecialAndSystemWindows) {
@@ -11940,11 +11941,13 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("57"), BuiltinCommand::ToggleScreenAnnotator);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("58"), BuiltinCommand::ConvertChineseScript);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("59"), BuiltinCommand::CaptureRegionOcrSilentCopy);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("60"), BuiltinCommand::TakeScreenshotFromGestureBounds);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("61"), BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("convert_chinese_script"), BuiltinCommand::ConvertChineseScript);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("60").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("62").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）
@@ -17760,6 +17763,337 @@ TEST(TranslationProfileStoreTest, Issue382SingleEnabledProfileNeverRevivesDisabl
     EXPECT_EQ(loaded.compareEngines[0], "builtin_index_translate");
 }
 
+TEST(TranslationProfileStoreTest, Issue447ActiveProfileRoundTripAndEmptyFreeAutoPersistence) {
+    using namespace tools3000::core;
+    using namespace tools3000::core::translate;
+
+    const auto prevCfgPath = ConfigManager::instance().configFilePath();
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_issue447_store_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempGuard {
+        std::filesystem::path prevCfg;
+        std::filesystem::path dir;
+        ~TempGuard() {
+            ConfigManager::instance().shutdown();
+            if (!prevCfg.empty()) {
+                ConfigManager::instance().initialize(
+                    prevCfg.parent_path(), prevCfg.filename().string());
+            }
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{prevCfgPath, tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& svc = TranslationService::instance();
+
+    // 1. 初始默认加载自带 3 个免 Key 内置槽位，且默认选中 builtin_index_translate
+    TranslationSettings st = svc.loadSettings();
+    EXPECT_EQ(st.activeProfileId, TranslationConstants::kProfileIdIndexTranslate);
+
+    TranslationProfile pOpenAi{};
+    pOpenAi.id = "custom_deepseek";
+    pOpenAi.kind = TranslationConstants::kProviderOpenAiCompatible;
+    pOpenAi.displayName = "DeepSeek";
+    pOpenAi.baseUrl = "https://api.deepseek.com/v1";
+    pOpenAi.model = "deepseek-chat";
+    pOpenAi.apiKey = "sk-deepseek-secret-447";
+    pOpenAi.enabled = true;
+    pOpenAi.priority = 10;
+
+    TranslationProfile pDeepL{};
+    pDeepL.id = "custom_deepl";
+    pDeepL.kind = TranslationConstants::kProviderDeepL;
+    pDeepL.displayName = "DeepL";
+    pDeepL.apiKey = "deepl-secret-447:fx";
+    pDeepL.enabled = true;
+    pDeepL.priority = 11;
+
+    TranslationProfile pClaude{};
+    pClaude.id = "custom_claude";
+    pClaude.kind = TranslationConstants::kProviderClaude;
+    pClaude.displayName = "Claude";
+    pClaude.baseUrl = TranslationConstants::kDefaultClaudeBaseUrl;
+    pClaude.model = "claude-sonnet-4-20250514";
+    pClaude.apiKey = "sk-ant-secret-447";
+    pClaude.enabled = true;
+    pClaude.priority = 12;
+
+    st.profiles.push_back(pOpenAi);
+    st.profiles.push_back(pDeepL);
+    st.profiles.push_back(pClaude);
+    ASSERT_TRUE(svc.saveSettings(st));
+
+    // 2. 从 builtin_index_translate 切到免费聚合自动兜底（activeProfileId="" + auto_free + google）
+    //    即便 profiles 非空，saveSettings + loadSettings 后必须严格保持空 activeProfileId，绝不弹回 builtin_index_translate
+    st = svc.loadSettings();
+    st.activeProfileId.clear();
+    st.provider = TranslationConstants::kProviderAutoFree;
+    st.freePrimary = TranslationConstants::kFreePrimaryGoogle;
+    ASSERT_TRUE(svc.saveSettings(st));
+    ASSERT_TRUE(ConfigManager::instance().flush());
+
+    auto loaded = svc.loadSettings();
+    EXPECT_TRUE(loaded.activeProfileId.empty());
+    EXPECT_EQ(loaded.provider, TranslationConstants::kProviderAutoFree);
+    EXPECT_EQ(loaded.freePrimary, TranslationConstants::kFreePrimaryGoogle);
+    ASSERT_GE(loaded.profiles.size(), 6u);
+
+    // 3. 在全部槽位与 auto_free 之间任意往返切换，每次持久化 100% 生效且凭据隔离不丢
+    const std::vector<std::pair<std::string, std::string>> routeSequence = {
+        {TranslationConstants::kProfileIdEdgeFree, TranslationConstants::kProviderAutoFree},
+        {TranslationConstants::kProfileIdGoogleFree, TranslationConstants::kProviderAutoFree},
+        {"custom_deepseek", TranslationConstants::kProviderOpenAiCompatible},
+        {"custom_deepl", TranslationConstants::kProviderDeepL},
+        {"custom_claude", TranslationConstants::kProviderClaude},
+        {TranslationConstants::kProfileIdIndexTranslate, TranslationConstants::kProviderOpenAiCompatible},
+        {"", TranslationConstants::kProviderAutoFree},
+    };
+    for (const auto& [targetProfileId, expectedProvider] : routeSequence) {
+        TranslationSettings cur = svc.loadSettings();
+        cur.activeProfileId = targetProfileId;
+        if (targetProfileId.empty()) {
+            cur.provider = TranslationConstants::kProviderAutoFree;
+            cur.freePrimary = TranslationConstants::kFreePrimaryEdge;
+        }
+        ASSERT_TRUE(svc.saveSettings(cur)) << "save failed for " << targetProfileId;
+        const TranslationSettings after = svc.loadSettings();
+        EXPECT_EQ(after.activeProfileId, targetProfileId);
+        EXPECT_EQ(after.provider, expectedProvider);
+    }
+
+    // 4. 切换免费 AI 模型档位后，loadSettings 正确保留新模型名（槽位内与顶层一致）
+    {
+        TranslationSettings cur = svc.loadSettings();
+        cur.activeProfileId = TranslationConstants::kProfileIdIndexTranslate;
+        for (auto& p : cur.profiles) {
+            if (p.id == TranslationConstants::kProfileIdIndexTranslate) {
+                p.model = "Index-Translate-35B-A3B";
+            }
+        }
+        ASSERT_TRUE(svc.saveSettings(cur));
+        const TranslationSettings after = svc.loadSettings();
+        EXPECT_EQ(after.activeProfileId, TranslationConstants::kProfileIdIndexTranslate);
+        EXPECT_EQ(after.openaiModel, "Index-Translate-35B-A3B");
+        const auto* idxProf = TranslationService::findProfileById(
+            after, TranslationConstants::kProfileIdIndexTranslate);
+        ASSERT_NE(idxProf, nullptr);
+        EXPECT_EQ(idxProf->model, "Index-Translate-35B-A3B");
+
+        // 所有自定义槽位密钥完好保留，免 Key 槽位不带任何私有密钥
+        EXPECT_TRUE(after.openaiApiKey.empty());
+        ASSERT_NE(TranslationService::findProfileById(after, "custom_deepseek"), nullptr);
+        EXPECT_EQ(TranslationService::findProfileById(after, "custom_deepseek")->apiKey, pOpenAi.apiKey);
+        ASSERT_NE(TranslationService::findProfileById(after, "custom_deepl"), nullptr);
+        EXPECT_EQ(TranslationService::findProfileById(after, "custom_deepl")->apiKey, pDeepL.apiKey);
+        ASSERT_NE(TranslationService::findProfileById(after, "custom_claude"), nullptr);
+        EXPECT_EQ(TranslationService::findProfileById(after, "custom_claude")->apiKey, pClaude.apiKey);
+    }
+}
+
+TEST(TranslationProfileStoreTest, Issue447BridgeLegacyProviderSwitchAlignsActiveProfileAndNeverBouncesBack) {
+    using namespace tools3000::core::translate;
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    if (!std::filesystem::exists(pluginDllPath)) {
+        GTEST_SKIP() << "Plugin_Capture.dll not built beside Tools3000Tests_Core";
+    }
+
+    const auto prevCfgPath = tools3000::core::ConfigManager::instance().configFilePath();
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000_Issue447_TranslateBridge_" + std::to_wstring(GetCurrentProcessId()));
+    const auto tempCfgDir = tempRoot / L"cfg";
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    struct EnvRestoreGuard {
+        std::filesystem::path prevCfg;
+        std::filesystem::path rootDir;
+        ~EnvRestoreGuard() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            if (!prevCfg.empty()) {
+                tools3000::core::ConfigManager::instance().initialize(
+                    prevCfg.parent_path(), prevCfg.filename().string());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(rootDir, rmEc);
+        }
+    } envGuard{prevCfgPath, tempRoot};
+
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tempCfgDir));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    struct PluginCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        ~PluginCleanupGuard() {
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } pluginGuard{hMod, capturePlugin};
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    auto invokeRpc = [&](int id, const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {{"id", id}, {"method", method}, {"params", params}};
+        const std::string raw = bridge.handleMessage(req.dump());
+        const auto parsed = nlohmann::json::parse(raw, nullptr, false);
+        return parsed.is_object() && parsed.contains("result") ? parsed["result"] : parsed;
+    };
+
+    // 0. 初始默认应激活 builtin_index_translate
+    const auto initSnap = invokeRpc(44700, "translate.getSettings", nlohmann::json::object());
+    EXPECT_EQ(initSnap.value("activeProfileId", ""), TranslationConstants::kProfileIdIndexTranslate);
+
+    // 1. 致命回归：已存在 activeProfileId="builtin_index_translate" 时，发 legacy free_auto + google
+    //    必须清空 activeProfileId 并持久化 provider="free_auto" / freePrimary="google"，绝不弹回 index_translate
+    const auto switchFree = invokeRpc(44701, "translate.updateSettings", {
+        {"provider", "free_auto"},
+        {"freePrimary", "google"}
+    });
+    ASSERT_TRUE(switchFree.value("success", false));
+    const auto afterFree = invokeRpc(44702, "translate.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterFree.value("provider", ""), "free_auto");
+    EXPECT_EQ(afterFree.value("freePrimary", ""), "google");
+    EXPECT_EQ(afterFree.value("activeProfileId", "non_empty"), "");
+
+    // 2. 发 legacy openai + Index-Translate URL + 35B 模型：对齐 builtin_index_translate 且同步槽位模型
+    const auto switchIdx35 = invokeRpc(44703, "translate.updateSettings", {
+        {"provider", "openai"},
+        {"openaiBaseUrl", TranslationConstants::kIndexTranslateBaseUrl},
+        {"openaiModel", "Index-Translate-35B-A3B"}
+    });
+    ASSERT_TRUE(switchIdx35.value("success", false));
+    const auto afterIdx35 = invokeRpc(44704, "translate.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterIdx35.value("activeProfileId", ""), TranslationConstants::kProfileIdIndexTranslate);
+    EXPECT_EQ(afterIdx35.value("openaiModel", ""), "Index-Translate-35B-A3B");
+    bool idxProfileHas35B = false;
+    for (const auto& p : afterIdx35["profiles"]) {
+        if (p.value("id", "") == TranslationConstants::kProfileIdIndexTranslate &&
+            p.value("model", "") == "Index-Translate-35B-A3B") {
+            idxProfileHas35B = true;
+        }
+    }
+    EXPECT_TRUE(idxProfileHas35B);
+
+    // 3. 切换到内置 edge_free / google_free 槽位（不带 activeProfileId）
+    ASSERT_TRUE(invokeRpc(44705, "translate.updateSettings", {{"provider", "edge_free"}}).value("success", false));
+    EXPECT_EQ(invokeRpc(44706, "translate.getSettings", nlohmann::json::object()).value("activeProfileId", ""),
+              TranslationConstants::kProfileIdEdgeFree);
+
+    ASSERT_TRUE(invokeRpc(44707, "translate.updateSettings", {{"provider", "google_free"}}).value("success", false));
+    EXPECT_EQ(invokeRpc(44708, "translate.getSettings", nlohmann::json::object()).value("activeProfileId", ""),
+              TranslationConstants::kProfileIdGoogleFree);
+
+    // 4. 尚未配置自定义槽位时，发 legacy 自定义 openai / deepl / claude 必须清空旧 activeProfileId 并权威生效
+    ASSERT_TRUE(invokeRpc(44709, "translate.updateSettings", {
+        {"provider", "openai"},
+        {"openaiBaseUrl", "https://api.deepseek.com/v1"},
+        {"openaiModel", "deepseek-chat"},
+        {"openaiApiKey", "sk-ds-legacy-447-test"}
+    }).value("success", false));
+    const auto afterLegacyOai = invokeRpc(44710, "translate.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterLegacyOai.value("provider", ""), "openai");
+    EXPECT_EQ(afterLegacyOai.value("openaiBaseUrl", ""), "https://api.deepseek.com/v1");
+    EXPECT_EQ(afterLegacyOai.value("openaiModel", ""), "deepseek-chat");
+    EXPECT_TRUE(afterLegacyOai.value("hasOpenaiApiKey", false));
+    EXPECT_EQ(afterLegacyOai.value("activeProfileId", "non_empty"), "");
+
+    ASSERT_TRUE(invokeRpc(44711, "translate.updateSettings", {
+        {"provider", "deepl"},
+        {"deeplApiKey", "deepl-legacy-447:fx"}
+    }).value("success", false));
+    const auto afterLegacyDeepL = invokeRpc(44712, "translate.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterLegacyDeepL.value("provider", ""), "deepl");
+    EXPECT_TRUE(afterLegacyDeepL.value("hasDeeplApiKey", false));
+    EXPECT_EQ(afterLegacyDeepL.value("activeProfileId", "non_empty"), "");
+
+    ASSERT_TRUE(invokeRpc(44713, "translate.updateSettings", {
+        {"provider", "claude"},
+        {"claudeModel", "claude-sonnet-4-20250514"},
+        {"claudeApiKey", "sk-ant-legacy-447-test"}
+    }).value("success", false));
+    const auto afterLegacyClaude = invokeRpc(44714, "translate.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterLegacyClaude.value("provider", ""), "claude");
+    EXPECT_EQ(afterLegacyClaude.value("claudeModel", ""), "claude-sonnet-4-20250514");
+    EXPECT_TRUE(afterLegacyClaude.value("hasClaudeApiKey", false));
+    EXPECT_EQ(afterLegacyClaude.value("activeProfileId", "non_empty"), "");
+
+    // 5. 多槽位往返切换 + 通过 profiles 切换免费 AI 模型至 2B，且确保跨槽位密钥零丢失
+    nlohmann::json nextProfiles = afterLegacyClaude["profiles"];
+    nextProfiles.push_back({
+        {"id", "deepseek_work"},
+        {"kind", "openai_compatible"},
+        {"displayName", "DeepSeek Work"},
+        {"baseUrl", "https://api.deepseek.com/v1"},
+        {"model", "deepseek-chat"},
+        {"apiKey", "sk-work-deepseek-9999"},
+        {"enabled", true},
+        {"priority", 10}
+    });
+    ASSERT_TRUE(invokeRpc(44715, "translate.updateSettings", {
+        {"profiles", nextProfiles},
+        {"activeProfileId", "deepseek_work"}
+    }).value("success", false));
+    EXPECT_EQ(invokeRpc(44716, "translate.getSettings", nlohmann::json::object()).value("activeProfileId", ""),
+              "deepseek_work");
+
+    // 显式切到免费聚合双源（模拟新 UI 的「设为当前」与优先引擎切换）
+    ASSERT_TRUE(invokeRpc(44717, "translate.updateSettings", {
+        {"activeProfileId", ""},
+        {"provider", "free_auto"},
+        {"freePrimary", "edge"}
+    }).value("success", false));
+    const auto afterExplicitFree = invokeRpc(44718, "translate.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterExplicitFree.value("activeProfileId", "non_empty"), "");
+    EXPECT_EQ(afterExplicitFree.value("provider", ""), "free_auto");
+    EXPECT_EQ(afterExplicitFree.value("freePrimary", ""), "edge");
+
+    // 再切回 Index-Translate 并把模型档位改成 Index-Translate-2B
+    nlohmann::json modProfiles = afterExplicitFree["profiles"];
+    for (auto& p : modProfiles) {
+        if (p.value("id", "") == TranslationConstants::kProfileIdIndexTranslate) {
+            p["model"] = "Index-Translate-2B";
+        }
+    }
+    ASSERT_TRUE(invokeRpc(44719, "translate.updateSettings", {
+        {"profiles", modProfiles},
+        {"activeProfileId", TranslationConstants::kProfileIdIndexTranslate}
+    }).value("success", false));
+    const auto afterIdx2B = invokeRpc(44720, "translate.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterIdx2B.value("activeProfileId", ""), TranslationConstants::kProfileIdIndexTranslate);
+    EXPECT_EQ(afterIdx2B.value("openaiModel", ""), "Index-Translate-2B");
+    bool deepseekKeyStillIntact = false;
+    for (const auto& p : afterIdx2B["profiles"]) {
+        if (p.value("id", "") == "deepseek_work") {
+            deepseekKeyStillIntact = p.value("hasApiKey", false);
+        }
+    }
+    EXPECT_TRUE(deepseekKeyStillIntact);
+}
+
 TEST(KeyboardHookTextExpanderConsumeTest, SyncConsumesTabEnterAndPairedKeyUpWithoutEatingSpace) {
     using namespace tools3000::core;
 
@@ -18708,6 +19042,134 @@ TEST(ActionPipelineScriptingTest, Issue404CustomInterpreterPathDraftDryRunCatego
     EXPECT_EQ(ActionPipelineEngine::resolveSuperPanelBuiltinActionId("sp.ctx.clean_copy"), "preset.clean_copy");
 }
 
+TEST(ActionPipelineScriptingTest, Issue404SuperPanelSsotAuthoritativeEmptyAndEncodingTriggers) {
+    using tools3000::core::ActionContextKind;
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ConfigManager;
+    using tools3000::core::DetectedContextSnapshot;
+    using tools3000::core::WorkflowDefinition;
+
+    const std::filesystem::path tempCfgDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_issue404_ssot_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempCfgDir, ec) || std::filesystem::is_directory(tempCfgDir, ec));
+    struct TempCfgCleanup {
+        std::filesystem::path dir;
+        ~TempCfgCleanup() {
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. 超级面板内置目录精确为 16 项纯 builtin.*（0 个 preset.* 重复），每项携带场景提示字段
+    const auto builtins = engine.listSuperPanelBuiltins(true);
+    ASSERT_EQ(builtins.size(), 16u);
+    const auto builtinsJson = engine.buildSuperPanelBuiltinsJson(true);
+    ASSERT_EQ(builtinsJson.size(), 16u);
+    std::vector<std::string> allBuiltinIds;
+    allBuiltinIds.reserve(16);
+    for (const auto& item : builtinsJson) {
+        const std::string bid = item.value("id", "");
+        const std::string aid = item.value("actionId", "");
+        ASSERT_FALSE(bid.empty());
+        EXPECT_EQ(aid.rfind("builtin.", 0), 0u) << "unexpected non-builtin actionId: " << aid;
+        EXPECT_NE(aid.rfind("preset.", 0), 0u) << "duplicate preset leaked into builtins: " << aid;
+        EXPECT_FALSE(item.value("triggerScene", "").empty()) << bid;
+        EXPECT_FALSE(item.value("triggerHintZh", "").empty()) << bid;
+        EXPECT_FALSE(item.value("triggerHintEn", "").empty()) << bid;
+        allBuiltinIds.push_back(bid);
+    }
+
+    // 2. 废弃的 6 个历史 sp.* 与 preset.* 隐藏项写入 hiddenBuiltinIds 时自动忽略，不污染新表
+    ASSERT_TRUE(engine.setSuperPanelHiddenBuiltinIds({
+        "sp.tool.capture_ocr",
+        "sp.tool.capture_translate",
+        "sp.ctx.translate_replace",
+        "sp.ctx.zh_convert",
+        "sp.ctx.clean_copy",
+        "sp.ctx.to_todo",
+        "preset.translate_replace",
+        "preset.clean_copy",
+        "sp.tool.screenshot",
+    }));
+    const auto cleanedHidden = engine.getSuperPanelHiddenBuiltinIds();
+    ASSERT_EQ(cleanedHidden.size(), 1u);
+    EXPECT_EQ(cleanedHidden[0], "sp.tool.screenshot");
+
+    // 3. 普通 SelectedText 下（非 Code/JSON）即可触发 Base64 与 URL 编码
+    ASSERT_TRUE(engine.setSuperPanelHiddenBuiltinIds({}));
+    DetectedContextSnapshot plainTextCtx;
+    plainTextCtx.selectedText = "hello world";
+    ASSERT_EQ(ActionPipelineEngine::classifyContext(plainTextCtx), ActionContextKind::SelectedText);
+    const auto plainTextPayload = engine.buildSuperPanelPayload(plainTextCtx, true);
+    EXPECT_TRUE(plainTextPayload.value("actionsAuthoritative", false));
+    auto hasAction = [](const nlohmann::json& payload, const std::string& actionId) -> bool {
+        if (!payload.contains("actions") || !payload["actions"].is_array()) return false;
+        for (const auto& act : payload["actions"]) {
+            if (act.value("id", "") == actionId) return true;
+        }
+        return false;
+    };
+    EXPECT_TRUE(hasAction(plainTextPayload, "builtin.base64_encode"));
+    EXPECT_TRUE(hasAction(plainTextPayload, "builtin.url_encode"));
+    EXPECT_TRUE(hasAction(plainTextPayload, "preset.translate_replace"));
+
+    // 4. 全部动作流关闭 + 全部 16 项内置项隐藏 -> 所有场景均返回 actions: [] 且 actionsAuthoritative: true
+    std::string err;
+    for (auto wf : engine.listAllWorkflows()) {
+        wf.enabled = false;
+        ASSERT_TRUE(engine.saveUserWorkflow(wf, err)) << wf.id << ": " << err;
+    }
+    ASSERT_TRUE(engine.setSuperPanelHiddenBuiltinIds(allBuiltinIds));
+
+    DetectedContextSnapshot generalCtx;
+    DetectedContextSnapshot fileCtx;
+    fileCtx.selectedFiles = {"C:\\temp\\sample.png"};
+    DetectedContextSnapshot clipImgCtx;
+    clipImgCtx.hasClipboardImage = true;
+
+    for (const auto& ctx : {generalCtx, plainTextCtx, fileCtx, clipImgCtx}) {
+        const auto emptyPayload = engine.buildSuperPanelPayload(ctx, true);
+        EXPECT_TRUE(emptyPayload.value("actionsAuthoritative", false));
+        ASSERT_TRUE(emptyPayload.contains("actions") && emptyPayload["actions"].is_array());
+        EXPECT_TRUE(emptyPayload["actions"].empty()) << emptyPayload.dump();
+    }
+
+    // 5. 单独开启 preset.translate_replace -> 在 SelectedText 出现且名称与动作流 100% 统一；关闭后立刻消失
+    WorkflowDefinition trWf;
+    ASSERT_TRUE(engine.findWorkflowById("preset.translate_replace", trWf));
+    trWf.enabled = true;
+    ASSERT_TRUE(engine.saveUserWorkflow(trWf, err)) << err;
+
+    const auto singleEnabledPayload = engine.buildSuperPanelPayload(plainTextCtx, true);
+    ASSERT_EQ(singleEnabledPayload["actions"].size(), 1u);
+    EXPECT_EQ(singleEnabledPayload["actions"][0].value("id", ""), "preset.translate_replace");
+    EXPECT_EQ(singleEnabledPayload["actions"][0].value("label", ""), trWf.name);
+    // 非文本上下文（General）不应出现 preset.translate_replace
+    EXPECT_TRUE(engine.buildSuperPanelPayload(generalCtx, true)["actions"].empty());
+
+    trWf.enabled = false;
+    ASSERT_TRUE(engine.saveUserWorkflow(trWf, err)) << err;
+    EXPECT_TRUE(engine.buildSuperPanelPayload(plainTextCtx, true)["actions"].empty());
+
+    // 6. 单独开启 preset.zh_convert_replace -> 仅含汉字文本出现，纯英文文本不出现
+    WorkflowDefinition zhWf;
+    ASSERT_TRUE(engine.findWorkflowById("preset.zh_convert_replace", zhWf));
+    zhWf.enabled = true;
+    ASSERT_TRUE(engine.saveUserWorkflow(zhWf, err)) << err;
+    EXPECT_FALSE(hasAction(engine.buildSuperPanelPayload(plainTextCtx, true), "preset.zh_convert_replace"));
+
+    DetectedContextSnapshot hanCtx;
+    hanCtx.selectedText = "简体中文测试";
+    EXPECT_TRUE(hasAction(engine.buildSuperPanelPayload(hanCtx, true), "preset.zh_convert_replace"));
+}
+
 TEST(KeyboardRemapperMacroAndWorkflowTest, MacroParsingLimitsTemplateExpansionAndWorkflowRoundTrip) {
     using tools3000::core::ConfigManager;
     using tools3000::keyboard_remapper::KeyboardRemapper;
@@ -19163,6 +19625,436 @@ TEST(ResilienceHungWindowAntiBlockingTest, CoreFolderAndProcessProbesNeverBlockO
     EXPECT_LT(elapsedMs, 600)
         << "Core probes must remain strictly non-blocking against a real hung Win32 window (elapsed="
         << elapsedMs << "ms)";
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #448: 上一会话异常退出哨兵、临终日志回捞与 WER EventLog 解析脱敏单测
+// ─────────────────────────────────────────────────────────────────────────────
+#include "core/crash/CrashSessionTracker.h"
+
+TEST(CrashSessionTrackerTest, Issue448DetectsUncleanRestartCapturesTailAndPreservesPidOwnership) {
+    using tools3000::core::CrashSessionTracker;
+    using tools3000::core::WinUtils;
+
+    const auto tmpRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000_CrashSessionTrackerTest_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    const auto crashesDir = tmpRoot / L"crashes";
+    const auto logsDir = tmpRoot / L"logs";
+    const auto logPath = logsDir / L"tools3000.log";
+
+    std::error_code ec;
+    std::filesystem::remove_all(tmpRoot, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(logsDir, ec));
+
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{tmpRoot};
+
+    // 1. 首次冷启动：无残留 running.lock -> 不误判异常退出，正常写入当前 PID 哨兵
+    const auto first = CrashSessionTracker::onProcessStartup(
+        crashesDir, logPath, 10001u, "1.7.16", /*armProcessShutdownGuard=*/false);
+    EXPECT_FALSE(first.detectedUncleanShutdown);
+    EXPECT_FALSE(first.snapshotWritten);
+    EXPECT_TRUE(std::filesystem::is_regular_file(crashesDir / CrashSessionTracker::kRunningLockFileName, ec));
+
+    // 2. 二次唤起/非本 PID 保护：其他 PID 调用 markCleanShutdown 绝不误删存活主实例的 running.lock
+    EXPECT_FALSE(CrashSessionTracker::markCleanShutdown(crashesDir, 99999u));
+    EXPECT_TRUE(std::filesystem::is_regular_file(crashesDir / CrashSessionTracker::kRunningLockFileName, ec));
+
+    // 3. 优雅退出：归属 PID 匹配后安全删除 running.lock，再次启动判定为干净启动
+    EXPECT_TRUE(CrashSessionTracker::markCleanShutdown(crashesDir, 10001u));
+    EXPECT_FALSE(std::filesystem::exists(crashesDir / CrashSessionTracker::kRunningLockFileName, ec));
+
+    const auto cleanRestart = CrashSessionTracker::onProcessStartup(
+        crashesDir, logPath, 10002u, "1.7.16", /*armProcessShutdownGuard=*/false);
+    EXPECT_FALSE(cleanRestart.detectedUncleanShutdown);
+    EXPECT_FALSE(cleanRestart.snapshotWritten);
+
+    // 4. 模拟 __fastfail / 驱动闪退（不删 running.lock），向 tools3000.log 写入 > 64KB 多字节中文日志
+    {
+        std::ofstream ofs(logPath, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        for (int i = 0; i < 420; ++i) {
+            ofs << "[2026-12-23 02:00:" << (i % 60 < 10 ? "0" : "") << (i % 60)
+                << ".123] [info] [tid:42] [trace-" << i
+                << "] 截图准备与窗口探测步骤 seq=" << i
+                << " payload_padding_abcdefghijklmnopqrstuvwxyz_0123456789_中文测试文本\n";
+        }
+        ofs << "[2026-12-23 02:04:59.999] [warn] [tid:42] [final] CRITICAL_LAST_LINE_BEFORE_CRASH_CAXA2021\n";
+    }
+
+    // 5. 闪退后立即重启（在 Logger::initialize 写新日志前触发）-> 必须捕获上一会话临终日志快照
+    const auto crashRestart = CrashSessionTracker::onProcessStartup(
+        crashesDir, logPath, 10003u, "1.7.17", /*armProcessShutdownGuard=*/false);
+    EXPECT_TRUE(crashRestart.detectedUncleanShutdown);
+    EXPECT_TRUE(crashRestart.snapshotWritten);
+    EXPECT_EQ(crashRestart.previousPid, 10002u);
+    EXPECT_EQ(crashRestart.previousVersion, "1.7.16");
+    EXPECT_GT(crashRestart.snapshotLines, 10u);
+    EXPECT_LE(crashRestart.snapshotLines, CrashSessionTracker::kDefaultSnapshotMaxLines);
+
+    const auto tailPath = crashesDir / CrashSessionTracker::kLastUncleanTailFileName;
+    ASSERT_TRUE(std::filesystem::is_regular_file(tailPath, ec));
+
+    // 校验反馈回捞读取（16 KB 上限，保留元数据头 + 最新临终日志行，且 100% 合法 UTF-8）
+    const std::string feedbackTail = CrashSessionTracker::readRecentUncleanSessionTailUtf8(
+        crashesDir, CrashSessionTracker::kDefaultFeedbackTailMaxBytes);
+    EXPECT_FALSE(feedbackTail.empty());
+    EXPECT_LE(feedbackTail.size(), CrashSessionTracker::kDefaultFeedbackTailMaxBytes);
+    EXPECT_NE(feedbackTail.find("PreviousPid: 10002"), std::string::npos);
+    EXPECT_NE(feedbackTail.find("PreviousVersion: 1.7.16"), std::string::npos);
+    EXPECT_NE(feedbackTail.find("CRITICAL_LAST_LINE_BEFORE_CRASH_CAXA2021"), std::string::npos);
+    EXPECT_EQ(feedbackTail.find("seq=0 "), std::string::npos); // 早期旧行应被截掉，只保尾部
+    EXPECT_NO_THROW((void)nlohmann::json({{"tail", feedbackTail}}).dump());
+
+    // 6. 随后正常退出再启动（即使经历自动提权二次启动）绝不覆盖已捕获的 last_unclean_tail.log
+    EXPECT_TRUE(CrashSessionTracker::markCleanShutdown(crashesDir, 10003u));
+    const auto afterClean = CrashSessionTracker::onProcessStartup(
+        crashesDir, logPath, 10004u, "1.7.17", /*armProcessShutdownGuard=*/false);
+    EXPECT_FALSE(afterClean.detectedUncleanShutdown);
+    EXPECT_FALSE(CrashSessionTracker::readRecentUncleanSessionTailUtf8(crashesDir).empty());
+
+    // 7. 超过 7 天有效期的临终日志自动忽略
+    const auto expiredTime = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 8);
+    std::filesystem::last_write_time(tailPath, expiredTime, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_TRUE(CrashSessionTracker::readRecentUncleanSessionTailUtf8(crashesDir).empty());
+
+    // 8. UTF-16LE（无 BOM 与带 BOM，匹配 CrashHandler.h 输出）与 UTF-8 崩溃报告统一无损解码
+    const std::wstring utf16Report = L"Tools3000 崩溃报告\r\n异常代码: 0xC0000409\r\n故障模块: Plugin_Capture.dll\r\n";
+    std::string rawNoBom(reinterpret_cast<const char*>(utf16Report.data()), utf16Report.size() * sizeof(wchar_t));
+    const std::string decodedNoBom = CrashSessionTracker::decodeCrashReportBytesToUtf8(rawNoBom);
+    EXPECT_NE(decodedNoBom.find("0xC0000409"), std::string::npos);
+    EXPECT_NE(decodedNoBom.find("Plugin_Capture.dll"), std::string::npos);
+    EXPECT_EQ(decodedNoBom.find('\0'), std::string::npos);
+
+    std::string rawWithBom("\xFF\xFE", 2);
+    rawWithBom.append(rawNoBom);
+    const std::string decodedWithBom = CrashSessionTracker::decodeCrashReportBytesToUtf8(rawWithBom);
+    EXPECT_EQ(decodedWithBom, decodedNoBom);
+
+    const std::string rawUtf8Bom = std::string("\xEF\xBB\xBF") + "UTF8 Crash Summary 0xC0000005";
+    EXPECT_EQ(CrashSessionTracker::decodeCrashReportBytesToUtf8(rawUtf8Bom), "UTF8 Crash Summary 0xC0000005");
+}
+
+TEST(CrashSessionTrackerTest, Issue448WerEventLogParsingRedactionAndLiveReadOnlySmoke) {
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::WerCrashEventSummary;
+    using tools3000::core::WerEventLogCollector;
+
+    // 1. EventID 1000 (Application Error)：Tools3000 套件进程命中，剥离目录路径、忽略 [10]/[11] 全路径
+    const std::vector<std::string> appError1000 = {
+        "C:\\Users\\AliceSecret\\AppData\\Local\\Tools3000\\Tools3000.exe",
+        "1.7.16.0",
+        "6768a1b2",
+        "C:\\Users\\AliceSecret\\AppData\\Local\\Tools3000\\plugins\\Plugin_Capture.dll",
+        "1.7.16.0",
+        "6768a1b2",
+        "c0000409",
+        "00000000000a1234",
+        "0x2f1c",
+        "0x01db54ab12345678",
+        "C:\\Users\\AliceSecret\\AppData\\Local\\Tools3000\\Tools3000.exe",
+        "C:\\Users\\AliceSecret\\AppData\\Local\\Tools3000\\plugins\\Plugin_Capture.dll",
+        "12345678-aaaa-bbbb-cccc-1234567890ab"
+    };
+    const auto parsed1000 = WerEventLogCollector::parseApplicationErrorEvent1000(1798000000ull, appError1000);
+    ASSERT_TRUE(parsed1000.has_value());
+    EXPECT_EQ(parsed1000->eventId, 1000u);
+    EXPECT_EQ(parsed1000->processName, "Tools3000.exe");
+    EXPECT_EQ(parsed1000->processVersion, "1.7.16.0");
+    EXPECT_EQ(parsed1000->faultModule, "Plugin_Capture.dll");
+    EXPECT_EQ(parsed1000->exceptionCode, "0xc0000409");
+    EXPECT_EQ(parsed1000->faultOffset, "0x00000000000a1234");
+
+    // 2. EventID 1000 严格放行其他 Tools3000 子进程，严格拒绝无关软件
+    auto gpui1000 = appError1000;
+    gpui1000[0] = "Tools3000_GpuiHost.exe";
+    gpui1000[3] = "igxelpicd64.dll";
+    const auto parsedGpui = WerEventLogCollector::parseApplicationErrorEvent1000(1798000010ull, gpui1000);
+    ASSERT_TRUE(parsedGpui.has_value());
+    EXPECT_EQ(parsedGpui->processName, "Tools3000_GpuiHost.exe");
+    EXPECT_EQ(parsedGpui->faultModule, "igxelpicd64.dll");
+
+    for (const char* foreign : {"chrome.exe", "CAXADraft.exe", "notepad.exe", "nottools3000.exe", "tools3000_helper.dll"}) {
+        auto other = appError1000;
+        other[0] = foreign;
+        EXPECT_FALSE(WerEventLogCollector::parseApplicationErrorEvent1000(1798000020ull, other).has_value())
+            << "Foreign process must never match WER collector: " << foreign;
+    }
+
+    // 3. EventID 1001 (Windows Error Reporting)：精准提取白名单字段，彻底丢弃 [13+] Attached files 隐私路径
+    const std::vector<std::string> wer1001 = {
+        "1987654321098765432",
+        "5",
+        "BEX64",
+        "Not available",
+        "0",
+        "Tools3000_Service.exe",
+        "1.7.16.0",
+        "6768a1b2",
+        "ucrtbase.dll",
+        "10.0.22621.3593",
+        "10c46e71",
+        "c0000409",
+        "000000000007f61e",
+        "extra_unused_13",
+        "\\\\?\\C:\\Users\\张三\\AppData\\Local\\Temp\\WER_Secret_Dump.dmp",
+        "Contact: alice.secret@corp.example.com"
+    };
+    const auto parsed1001 = WerEventLogCollector::parseWerReportEvent1001(1798000030ull, wer1001);
+    ASSERT_TRUE(parsed1001.has_value());
+    EXPECT_EQ(parsed1001->eventId, 1001u);
+    EXPECT_EQ(parsed1001->eventName, "BEX64");
+    EXPECT_EQ(parsed1001->processName, "Tools3000_Service.exe");
+    EXPECT_EQ(parsed1001->faultModule, "ucrtbase.dll");
+    EXPECT_EQ(parsed1001->exceptionCode, "0xc0000409");
+    EXPECT_EQ(parsed1001->faultOffset, "0x000000000007f61e");
+
+    auto foreignWer = wer1001;
+    foreignWer[5] = "CAXADraft.exe";
+    EXPECT_FALSE(WerEventLogCollector::parseWerReportEvent1001(1798000030ull, foreignWer).has_value());
+
+    // 4. 格式化输出与 10 维脱敏管线联合校验：绝对 0 用户名/路径/邮箱泄露
+    const std::vector<WerCrashEventSummary> events = {*parsed1000, *parsedGpui, *parsed1001};
+    const std::string formatted = WerEventLogCollector::formatCrashSummaries(events);
+    const auto redacted = FeedbackDiagnosticService::redactSensitiveText(formatted);
+    EXPECT_NE(redacted.redactedText.find("Plugin_Capture.dll"), std::string::npos);
+    EXPECT_NE(redacted.redactedText.find("0xc0000409"), std::string::npos);
+    EXPECT_NE(redacted.redactedText.find("BEX64"), std::string::npos);
+    EXPECT_EQ(redacted.redactedText.find("AliceSecret"), std::string::npos);
+    EXPECT_EQ(redacted.redactedText.find("张三"), std::string::npos);
+    EXPECT_EQ(redacted.redactedText.find("alice.secret@corp.example.com"), std::string::npos);
+    EXPECT_EQ(redacted.redactedText.find("C:\\Users"), std::string::npos);
+
+    // 5. 真实本机只读 Application Event Log 冒烟查询：无权限报错、严守时间预算且仅返回 Tools3000 条目
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto liveEvents = WerEventLogCollector::queryRecentTools3000Events();
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    EXPECT_LE(liveEvents.size(), WerEventLogCollector::kDefaultMaxMatches);
+    EXPECT_LT(elapsedMs, 1000);
+    for (const auto& ev : liveEvents) {
+        EXPECT_TRUE(WerEventLogCollector::isTools3000EventProcessName(ev.processName));
+        EXPECT_EQ(ev.processName.find('\\'), std::string::npos);
+        EXPECT_EQ(ev.faultModule.find('\\'), std::string::npos);
+    }
+}
+
+TEST(FeedbackDiagnosticRegressionTest, Issue448BundlesRedactedLastUncleanSessionTailAndUtf16CrashReport) {
+    using tools3000::core::CrashSessionTracker;
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::FeedbackSubmissionInput;
+    using tools3000::core::WinUtils;
+
+    const auto appData = WinUtils::getAppDataDirectory();
+    const auto crashesDir = appData / L"crashes";
+    const auto crashDumpsDir = appData / L"crashdumps";
+    std::error_code ec;
+    std::filesystem::create_directories(crashesDir, ec);
+    std::filesystem::create_directories(crashDumpsDir, ec);
+
+    const auto tailPath = crashesDir / CrashSessionTracker::kLastUncleanTailFileName;
+    const auto utf16CrashPath = crashDumpsDir /
+        (L"Tools3000_crash_test_448_" + std::to_wstring(GetCurrentProcessId()) + L".txt");
+
+    const bool hadOldTail = std::filesystem::exists(tailPath, ec);
+    std::string oldTailBackup;
+    if (hadOldTail) {
+        std::ifstream ifs(tailPath, std::ios::binary);
+        oldTailBackup.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    }
+
+    struct RestoreGuard {
+        std::filesystem::path tailFile;
+        bool hadTail;
+        std::string backup;
+        std::filesystem::path crashTxt;
+        ~RestoreGuard() {
+            std::error_code rmEc;
+            std::filesystem::remove(crashTxt, rmEc);
+            if (hadTail) {
+                std::ofstream ofs(tailFile, std::ios::binary | std::ios::trunc);
+                ofs.write(backup.data(), static_cast<std::streamsize>(backup.size()));
+            } else {
+                std::filesystem::remove(tailFile, rmEc);
+            }
+        }
+    } guard{tailPath, hadOldTail, oldTailBackup, utf16CrashPath};
+
+    // 1. 写入含隐私路径/邮箱/IP 的上一会话临终日志，以及 CrashHandler.h 真实 UTF-16LE 崩溃报告
+    {
+        std::ofstream ofs(tailPath, std::ios::binary | std::ios::trunc);
+        ofs << CrashSessionTracker::kBreadcrumbHeaderLine << "\n"
+            << "PreviousPid: 7788\n"
+            << "PreviousVersion: 1.7.16\n"
+            << CrashSessionTracker::kBreadcrumbLogMarker << "\n"
+            << "[2026-12-23 02:04:58.001] [info] Opening C:\\Users\\CadEngineerBob\\drawings\\part.exb email=bob@cad.org ip=198.51.100.88\n"
+            << "[2026-12-23 02:04:59.500] [info] LAST_BREADCRUMB_BEFORE_CAXA_CRASH\n";
+    }
+    {
+        const std::wstring wCrash =
+            L"Tools3000 崩溃报告\r\n"
+            L"异常代码     : 0xC0000409  STACK_BUFFER_OVERRUN / __fastfail\r\n"
+            L"故障模块     : C:\\Users\\CadEngineerBob\\AppData\\Local\\Tools3000\\plugins\\Plugin_Capture.dll\r\n";
+        std::ofstream ofs(utf16CrashPath, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(wCrash.data()),
+                  static_cast<std::streamsize>(wCrash.size() * sizeof(wchar_t)));
+    }
+
+    FeedbackSubmissionInput input{};
+    input.feedbackType = "bug";
+    input.title = "Issue 448 CAXA crash diagnostic";
+    input.description = "Verify previous session tail and UTF-16LE crash report redaction.";
+    input.includeLogs = true;
+
+    const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(input, 200);
+    EXPECT_FALSE(preview.redactedLastUncleanTail.empty());
+    EXPECT_NE(preview.redactedLastUncleanTail.find("LAST_BREADCRUMB_BEFORE_CAXA_CRASH"), std::string::npos);
+    EXPECT_EQ(preview.redactedLastUncleanTail.find("CadEngineerBob"), std::string::npos);
+    EXPECT_EQ(preview.redactedLastUncleanTail.find("bob@cad.org"), std::string::npos);
+    EXPECT_EQ(preview.redactedLastUncleanTail.find("198.51.100.88"), std::string::npos);
+
+    EXPECT_FALSE(preview.redactedLatestCrash.empty());
+    EXPECT_NE(preview.redactedLatestCrash.find("0xC0000409"), std::string::npos);
+    EXPECT_NE(preview.redactedLatestCrash.find("Plugin_Capture.dll"), std::string::npos);
+    EXPECT_EQ(preview.redactedLatestCrash.find("CadEngineerBob"), std::string::npos);
+
+    EXPECT_NE(preview.markdownReport.find("Previous Unclean Session Tail"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("LAST_BREADCRUMB_BEFORE_CAXA_CRASH"), std::string::npos);
+
+    const auto zipPath = std::filesystem::temp_directory_path() /
+        (L"Tools3000_Issue448Diag_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()) + L".zip");
+    std::string zipErr;
+    ASSERT_TRUE(FeedbackDiagnosticService::exportDiagnosticZipBundle(input, zipPath, zipErr)) << zipErr;
+
+    std::ifstream zfs(zipPath, std::ios::binary);
+    const std::string zipBytes((std::istreambuf_iterator<char>(zfs)), std::istreambuf_iterator<char>());
+    zfs.close();
+    std::filesystem::remove(zipPath, ec);
+
+    EXPECT_NE(zipBytes.find("last_unclean_session_tail.log"), std::string::npos);
+    EXPECT_NE(zipBytes.find("latest_crash_redacted.txt"), std::string::npos);
+    EXPECT_NE(zipBytes.find("LAST_BREADCRUMB_BEFORE_CAXA_CRASH"), std::string::npos);
+    EXPECT_EQ(zipBytes.find("CadEngineerBob"), std::string::npos);
+    EXPECT_EQ(zipBytes.find("bob@cad.org"), std::string::npos);
+}
+
+TEST(NativeUiHostClientSecurityTest, BuildCurrentUserMediumIlPipeSddlFormatsValidSidAndRejectsInjection) {
+    using tools3000::ui::buildCurrentUserMediumIlPipeSddl;
+    using tools3000::ui::kFallbackPipeSddl;
+
+    // 1. 标准当前登录用户 SID -> 构造精确最小权限 DACL + Medium IL Mandatory Label
+    const std::wstring sampleUserSid = L"S-1-5-21-3623811015-3361044348-30300820-1001";
+    const std::wstring sddl = buildCurrentUserMediumIlPipeSddl(sampleUserSid);
+    EXPECT_EQ(
+        sddl,
+        L"D:P(A;;GA;;;S-1-5-21-3623811015-3361044348-30300820-1001)(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;ME)");
+    // 绝不放行 Everyone (WD)、Authenticated Users (AU)、AppContainer (AC) 或 Low IL (LW)
+    EXPECT_EQ(sddl.find(L";;;WD)"), std::wstring::npos);
+    EXPECT_EQ(sddl.find(L";;;AU)"), std::wstring::npos);
+    EXPECT_EQ(sddl.find(L";;;AC)"), std::wstring::npos);
+    EXPECT_EQ(sddl.find(L";;;LW)"), std::wstring::npos);
+
+    // 短合法 SID（如 S-1-5-18）同样合法
+    EXPECT_EQ(
+        buildCurrentUserMediumIlPipeSddl(L"S-1-5-18"),
+        L"D:P(A;;GA;;;S-1-5-18)(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;ME)");
+
+    // 2. 空串、畸形 SID 或 SDDL 注入企图 -> 100% 安全回退旧 SDDL
+    EXPECT_EQ(buildCurrentUserMediumIlPipeSddl(L""), kFallbackPipeSddl);
+    EXPECT_EQ(buildCurrentUserMediumIlPipeSddl(L"WD"), kFallbackPipeSddl);
+    EXPECT_EQ(buildCurrentUserMediumIlPipeSddl(L"S-1-5-"), kFallbackPipeSddl);
+    EXPECT_EQ(buildCurrentUserMediumIlPipeSddl(L"S-1--5"), kFallbackPipeSddl);
+    EXPECT_EQ(buildCurrentUserMediumIlPipeSddl(L"S-1"), kFallbackPipeSddl);
+    EXPECT_EQ(buildCurrentUserMediumIlPipeSddl(L"S-1-5-18)(A;;GA;;;WD"), kFallbackPipeSddl);
+    EXPECT_EQ(buildCurrentUserMediumIlPipeSddl(L"S-1-5-21-1001 "), kFallbackPipeSddl);
+}
+
+TEST(NativeUiHostClientSecurityTest, CurrentProcessUserSidBuildsValidKernelSecurityDescriptorAndNamedPipe) {
+    using tools3000::ui::buildCurrentUserMediumIlPipeSddl;
+    using tools3000::ui::kFallbackPipeSddl;
+    using tools3000::ui::queryCurrentProcessUserSidString;
+
+    const std::wstring sid = queryCurrentProcessUserSidString();
+    ASSERT_FALSE(sid.empty());
+    ASSERT_EQ(sid.rfind(L"S-1-", 0), 0u);
+
+    const std::wstring sddl = buildCurrentUserMediumIlPipeSddl(sid);
+    ASSERT_NE(sddl, kFallbackPipeSddl);
+    EXPECT_NE(sddl.find(L"S:(ML;;NW;;;ME)"), std::wstring::npos);
+
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    ASSERT_TRUE(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl.c_str(), SDDL_REVISION_1, &sd, nullptr))
+        << "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: err=" << GetLastError();
+    ASSERT_NE(sd, nullptr);
+
+    BOOL daclPresent = FALSE;
+    PACL pDacl = nullptr;
+    BOOL daclDefaulted = FALSE;
+    EXPECT_TRUE(GetSecurityDescriptorDacl(sd, &daclPresent, &pDacl, &daclDefaulted));
+    EXPECT_TRUE(daclPresent);
+    EXPECT_NE(pDacl, nullptr);
+
+    BOOL saclPresent = FALSE;
+    PACL pSacl = nullptr;
+    BOOL saclDefaulted = FALSE;
+    EXPECT_TRUE(GetSecurityDescriptorSacl(sd, &saclPresent, &pSacl, &saclDefaulted));
+    EXPECT_TRUE(saclPresent);
+    EXPECT_NE(pSacl, nullptr);
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+
+    const std::wstring testPipe =
+        L"\\\\.\\pipe\\Tools3000_MediumIlSddlTest_" +
+        std::to_wstring(GetCurrentProcessId()) + L"_" +
+        std::to_wstring(GetTickCount64());
+    HANDLE hPipe = CreateNamedPipeW(
+        testPipe.c_str(),
+        PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1,
+        4096,
+        0,
+        1000,
+        &sa);
+    EXPECT_NE(hPipe, INVALID_HANDLE_VALUE) << "CreateNamedPipeW failed: err=" << GetLastError();
+    if (hPipe != INVALID_HANDLE_VALUE) {
+        CloseHandle(hPipe);
+    }
+    LocalFree(sd);
+}
+
+TEST(NativeUiHostClientSecurityTest, ForegroundGrantPolicyCoversRevealCommandsAndSkipsBackgroundNoise) {
+    using tools3000::ui::shouldGrantForegroundForHostCommand;
+    using tools3000::ui::shouldGrantForegroundForHostEvent;
+
+    for (const char* revealCmd : {
+             "show", "toggle", "focusSearch", "open", "navigate",
+             "preview", "quickAdd", "focus", "activate", "restore"}) {
+        EXPECT_TRUE(shouldGrantForegroundForHostCommand(revealCmd)) << revealCmd;
+    }
+    for (const char* silentCmd : {
+             "hide", "destroy", "close", "trimMemory", "setMemoryPolicy", "reload", "reminderDue"}) {
+        EXPECT_FALSE(shouldGrantForegroundForHostCommand(silentCmd)) << silentCmd;
+    }
+
+    for (const char* revealEv : {"show", "toggle", "focus", "focusSearch", "activate", "open", "tools3000:setFolderScope"}) {
+        EXPECT_TRUE(shouldGrantForegroundForHostEvent(revealEv)) << revealEv;
+    }
+    for (const char* bgEv : {"clipboard:changed", "plugins:changed", "update.state", "pin:groupsChanged"}) {
+        EXPECT_FALSE(shouldGrantForegroundForHostEvent(bgEv)) << bgEv;
+    }
 }
 
 

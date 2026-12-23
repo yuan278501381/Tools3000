@@ -675,7 +675,7 @@ impl SettingsAppView {
                                     .text_color(pal.text_secondary)
                                     .child(i18n::tr_zh_str("WebDAV 服务器地址 (URL)")),
                             )
-                            .child(Input::new(self.lazy_input(super::LazyInputSlot::BackupWebdavUrl)).cleanable(true)),
+                            .child(t3k_input(self.lazy_input(super::LazyInputSlot::BackupWebdavUrl), BTN_H_STANDARD).cleanable(true)),
                     )
                     .child(
                         div()
@@ -695,7 +695,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("用户名")),
                                     )
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::BackupWebdavUser)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::BackupWebdavUser), BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 v_flex()
@@ -717,7 +717,7 @@ impl SettingsAppView {
                                             .child(saved_secret_badge(has_webdav_pass)),
                                     )
                                     .child(
-                                        Input::new(self.lazy_input(super::LazyInputSlot::BackupWebdavPass))
+                                        t3k_input(self.lazy_input(super::LazyInputSlot::BackupWebdavPass), BTN_H_STANDARD)
                                             .cleanable(true)
                                             .mask_toggle(),
                                     ),
@@ -744,7 +744,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("Endpoint 端点地址")),
                                     )
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::BackupS3Endpoint)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::BackupS3Endpoint), BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 v_flex()
@@ -757,7 +757,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("Region 区域")),
                                     )
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::BackupS3Region)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::BackupS3Region), BTN_H_STANDARD).cleanable(true)),
                             ),
                     )
                     .child(
@@ -778,7 +778,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("Bucket 存储桶")),
                                     )
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::BackupS3Bucket)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::BackupS3Bucket), BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 v_flex()
@@ -792,7 +792,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("Prefix 对象前缀")),
                                     )
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::BackupS3Prefix)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::BackupS3Prefix), BTN_H_STANDARD).cleanable(true)),
                             ),
                     )
                     .child(
@@ -813,7 +813,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child("Access Key ID"),
                                     )
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::BackupS3Ak)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::BackupS3Ak), BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 v_flex()
@@ -835,7 +835,7 @@ impl SettingsAppView {
                                             .child(saved_secret_badge(has_s3_secret)),
                                     )
                                     .child(
-                                        Input::new(self.lazy_input(super::LazyInputSlot::BackupS3Sk))
+                                        t3k_input(self.lazy_input(super::LazyInputSlot::BackupS3Sk), BTN_H_STANDARD)
                                             .cleanable(true)
                                             .mask_toggle(),
                                     ),
@@ -1044,7 +1044,7 @@ impl SettingsAppView {
                                         )
                                     })
                                     .child(
-                                        Input::new(self.lazy_input(super::LazyInputSlot::BackupPassphrase))
+                                        t3k_input(self.lazy_input(super::LazyInputSlot::BackupPassphrase), BTN_H_STANDARD)
                                             .cleanable(true)
                                             .mask_toggle(),
                                     ),
@@ -2136,7 +2136,7 @@ impl SettingsAppView {
                                 .flex_wrap()
                                 .child(
                                     div().flex_1().min_w(px(180.0)).child(
-                                        Input::new(self.lazy_input(LazyInputSlot::BackupRestorePass))
+                                        t3k_input(self.lazy_input(LazyInputSlot::BackupRestorePass), BTN_H_STANDARD)
                                             .cleanable(true)
                                             .mask_toggle(),
                                     ),

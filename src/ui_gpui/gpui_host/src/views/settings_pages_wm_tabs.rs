@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
@@ -50,7 +50,8 @@ use crate::ui_primitives::{
     aluminum_monitor_mockup, compute_monitor_mockup_size, elevated_card, flat_divider,
     format_monitor_aspect_badge, hotkey_recorder_slot, kbd_cap, kbd_combo, kbd_combo_compact,
     micro_tag, pill_shadows, section_heading, segmented_item, segmented_track, t3k_btn_icon,
-    truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    t3k_input, truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
+    R_CONTROL,
 };
 
 /// 窗口管理 14 项全局快捷键元数据（严格 1:1 对齐 WebView2 `HOTKEY_FIELDS` 顺序与归属功能键，2 列排布恰好 7 行均衡）
@@ -644,7 +645,7 @@ impl SettingsAppView {
                                 div()
                                     .flex_1()
                                     .min_w(px(180.0))
-                                    .child(Input::new(wm_ws_search_inp).cleanable(true)),
+                                    .child(t3k_input(wm_ws_search_inp, BTN_H_COMPACT).cleanable(true)),
                             )
                             .child(
                                 h_dir()
@@ -761,7 +762,7 @@ impl SettingsAppView {
                         div()
                             .flex_1()
                             .min_w(px(180.0))
-                            .child(Input::new(self.lazy_input(super::LazyInputSlot::WorkspaceName)).cleanable(true)),
+                            .child(t3k_input(self.lazy_input(super::LazyInputSlot::WorkspaceName), BTN_H_STANDARD).cleanable(true)),
                     )
                     .child(
                         std_button("ws-capture-btn", i18n::tr_zh("立即快照捕获"), BTN_H_STANDARD)
@@ -1961,7 +1962,7 @@ impl SettingsAppView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(wm_ws_edit_name_inp).cleanable(true)),
+                                    .child(t3k_input(wm_ws_edit_name_inp, BTN_H_STANDARD).cleanable(true)),
                             ),
                     )
                     .child(
@@ -2846,9 +2847,11 @@ impl SettingsAppView {
                             std_button(
                                 SharedString::from(format!("ws-ed-c-{ai}-{coord_key}-dec")),
                                 "-",
-                                22.0,
+                                24.0,
                             )
                             .flex_shrink_0()
+                            .w(crate::typography::spx(24.0))
+                            .px(px(0.0))
                             .outline()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let nv = (cur_v - step).clamp(min_v, max_v);
@@ -2896,9 +2899,11 @@ impl SettingsAppView {
                             std_button(
                                 SharedString::from(format!("ws-ed-c-{ai}-{coord_key}-inc")),
                                 "+",
-                                22.0,
+                                24.0,
                             )
                             .flex_shrink_0()
+                            .w(crate::typography::spx(24.0))
+                            .px(px(0.0))
                             .outline()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let nv = (cur_v + step).clamp(min_v, max_v);
@@ -3345,7 +3350,7 @@ impl SettingsAppView {
                                         div()
                                             .flex_1()
                                             .min_w(px(160.0))
-                                            .child(Input::new(&inp).cleanable(true)),
+                                            .child(t3k_input(&inp, BTN_H_COMPACT).cleanable(true)),
                                     )
                                     .child(
                                         std_button(
@@ -3646,9 +3651,9 @@ impl SettingsAppView {
                             .when(!qs_enabled, |r| {
                                 r.child(
                                     div()
-                                        .px(px(6.5))
-                                        .py(px(1.0))
-                                        .rounded(px(R_CHIP))
+                                        .px(px(8.0))
+                                        .py(px(1.5))
+                                        .rounded(px(999.0))
                                         .bg(pal.control_track)
                                         .border_1()
                                         .border_color(pal.border_hairline)
@@ -4144,13 +4149,14 @@ impl SettingsAppView {
                             h_dir()
                                 .w_full()
                                 .min_w_0()
+                                .items_center()
                                 .flex_wrap()
                                 .gap(px(8.0))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w(px(180.0))
-                                        .child(Input::new(wm_altdrag_excl_inp).cleanable(true)),
+                                        .child(t3k_input(wm_altdrag_excl_inp, BTN_H_STANDARD).cleanable(true)),
                                 )
                                 .child(
                                     std_button("wm-altdrag-excl-add", i18n::tr_zh("添加排除"), BTN_H_STANDARD)

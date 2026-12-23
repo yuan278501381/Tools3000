@@ -661,6 +661,11 @@ inline NonStandardDialogKind classifyNonStandardDialogCandidate(
 
 /// 判断进程名是否属于 WPS Office 套件（其定制 Qt 另存为窗顶部常驻右上角搜索框与可折叠面包屑地址栏）
 inline bool isWpsOfficeProcessName(std::wstring_view processName) noexcept {
+    if (processName.empty()) return false;
+    const size_t slash = processName.find_last_of(L"\\/");
+    if (slash != std::wstring_view::npos) {
+        processName = processName.substr(slash + 1);
+    }
     auto ieq = [](std::wstring_view a, std::wstring_view b) noexcept -> bool {
         if (a.size() != b.size()) return false;
         for (size_t i = 0; i < a.size(); ++i) {
@@ -673,6 +678,347 @@ inline bool isWpsOfficeProcessName(std::wstring_view processName) noexcept {
            ieq(processName, L"wpp.exe") ||
            ieq(processName, L"wpspdf.exe") ||
            ieq(processName, L"ksolaunch.exe");
+}
+
+/// 文件对话框宿主分类策略抽象（彻底解耦全链路 #32770 硬编码，支持标准窗与可挂助手非标窗统一编排）
+enum class DialogHostKind : uint8_t {
+    None = 0,
+    StandardWin32 = 1,       // 标准 Win32 #32770 文件对话框
+    NonStandardOverlay = 2,  // 支持挂载可视化胶囊条与内嵌搜索的非标准文件对话框（WPS 定制 Qt / Qt5/Qt6 / JetBrains）
+};
+
+/// 宿主候选快筛输入信号（纯值对象，零 Win32/UIA 依赖，100% 离线可单测）
+struct DialogHostCandidateSignals {
+    std::wstring_view className;
+    std::wstring_view processName;
+    std::wstring_view windowTitle;
+    bool isVisible{false};
+    bool isMinimized{false};
+    bool hasOwnerOrPopupStyle{false};
+    int widthPx{0};
+    int heightPx{0};
+    float dpiScale{1.0f};
+};
+
+/// 统一文件对话框宿主策略描述符（SSOT）
+struct DialogHostDescriptor {
+    DialogHostKind hostKind{DialogHostKind::None};
+    NonStandardDialogKind nonStandardKind{NonStandardDialogKind::None};
+    DialogMode inferredMode{DialogMode::Unknown};
+    bool isWpsOffice{false};
+    bool supportsRibbonOverlay{false};
+    bool supportsInlineSearch{false};
+    bool requiresAsyncUiaVerification{false};
+};
+
+inline constexpr float kNonStandardDialogMinLogicalWidthDp  = 460.0f;
+inline constexpr float kNonStandardDialogMinLogicalHeightDp = 300.0f;
+
+/// 大小写不敏感子串检查（零堆分配，专供快筛层使用）
+inline bool containsAsciiIgnoreCaseW(std::wstring_view haystack, std::wstring_view needle) noexcept {
+    if (needle.empty() || haystack.size() < needle.size()) return false;
+    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            if (foldUnicodeLowerInvariant(haystack[i + j]) != foldUnicodeLowerInvariant(needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+/// 判断类名是否命中 WPS Office 定制 Qt / 自绘文件对话框类名（显式排除主文档框架与系统浮层噪音）
+inline bool isWpsCustomFileDialogClass(std::wstring_view className) noexcept {
+    if (className.empty() || className == L"#32770") return false;
+
+    auto ieq = [](std::wstring_view a, std::wstring_view b) noexcept -> bool {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (foldUnicodeLowerInvariant(a[i]) != foldUnicodeLowerInvariant(b[i])) return false;
+        }
+        return true;
+    };
+
+    // 显式排除已知的 WPS 主编辑框架、阴影、右键菜单与提示浮层类名
+    static constexpr std::wstring_view kExcludedClasses[] = {
+        L"OpusApp", L"XLMAIN", L"PP12FrameClass", L"ksolaunch",
+        L"Tooltips_class32", L"SysShadow", L"#32768", L"ComboLBox",
+        L"IME", L"MSCTFIME UI", L"GHOST_WindowClass"
+    };
+    for (const auto ex : kExcludedClasses) {
+        if (ieq(className, ex)) return false;
+    }
+
+    if (className.rfind(L"Qt5QWindow", 0) == 0 ||
+        className.rfind(L"Qt6QWindow", 0) == 0 ||
+        ieq(className, L"QWidget") ||
+        containsAsciiIgnoreCaseW(className, L"QWindow")) {
+        return true;
+    }
+
+    static constexpr std::wstring_view kWpsDialogClassTokens[] = {
+        L"FileDialog", L"SaveAs", L"OpenDialog", L"KFile", L"KxFile",
+        L"KWpsFile", L"WPSFile", L"KSave", L"KOpen"
+    };
+    for (const auto tok : kWpsDialogClassTokens) {
+        if (containsAsciiIgnoreCaseW(className, tok)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// WinEvent 热路径 0ms 类名快滤：无跨进程调用，直接挡掉 99.9% 的普通桌面应用窗口
+inline bool isPotentialNonStandardDialogClassFast(std::wstring_view className) noexcept {
+    if (className.empty() || className == L"#32770") return false;
+    return className == L"SunAwtDialog" || isWpsCustomFileDialogClass(className);
+}
+
+/// 纯函数校验非标准文件对话框窗口标题语义（支持简/繁/英正向匹配 + 严格噪音与主文档窗排除）
+inline DialogMode classifyNonStandardDialogTitleMode(std::wstring_view windowTitle) {
+    const std::wstring norm = normalizeDialogUiLabel(windowTitle);
+    if (norm.empty() || norm.size() > 64) {
+        return DialogMode::Unknown;
+    }
+    // 问句/提示句标点（如“是否保存对文档的更改？”）绝非文件选择/另存为对话框
+    if (norm.find_first_of(L"?\xFF1F!\xFF01\x3002") != std::wstring::npos) {
+        return DialogMode::Unknown;
+    }
+
+    // 1. 强排除应用主窗后缀、文档扩展名与常见干扰弹窗标题（字体/设置/打印/查找/关于/模板/广告/提示）
+    static constexpr std::wstring_view kNoiseKeywords[] = {
+        // 应用主窗口后缀
+        L"wps office", L"wps 文字", L"wps 表格", L"wps 演示", L"wps pdf",
+        L"金山文档", L"金山办公", L"- wps", L"\u2014 wps",
+        L"microsoft word", L"microsoft excel", L"powerpoint",
+        // 文档文件名扩展名（防主编辑窗标题含“打开/保存”字样误命中）
+        L".docx", L".doc", L".xlsx", L".xls", L".pptx", L".ppt",
+        L".wps", L".et", L".dps", L".pdf", L".txt", L".rtf", L".csv",
+        // 设置 / 选项 / 偏好
+        L"设置", L"設定", L"选项", L"選項", L"偏好", L"首选项",
+        L"settings", L"preferences", L"options", L"config",
+        // 字体 / 排版 / 页面 / 打印
+        L"字体", L"字型", L"字體", L"font",
+        L"打印", L"列印", L"print",
+        L"页面", L"頁面", L"page setup",
+        L"段落", L"样式", L"樣式", L"页眉", L"页脚", L"水印", L"边框", L"超链接", L"批注", L"书签",
+        L"paragraph", L"hyperlink", L"watermark", L"bookmark",
+        L"预览", L"預覽", L"preview",
+        // 查找 / 替换
+        L"查找", L"替换", L"替換", L"取代", L"find", L"replace", L"search",
+        // 关于 / 帮助 / 登录 / 会员 / 模板 / 广告 / 更新
+        L"关于", L"關於", L"about", L"帮助", L"幫助", L"help",
+        L"模板", L"範本", L"template",
+        L"会员", L"會員", L"vip", L"广告", L"登录", L"登入", L"注册",
+        L"login", L"sign in", L"account", L"upgrade", L"更新", L"升级",
+        // 提示 / 确认 / 属性 / 向导 / 进度 / 安全
+        L"提示", L"警告", L"错误", L"錯誤", L"确认", L"確認", L"通知", L"消息",
+        L"notice", L"warning", L"error", L"alert", L"confirm", L"prompt", L"message",
+        L"属性", L"屬性", L"properties",
+        L"向导", L"精靈", L"wizard", L"安装", L"安裝", L"install", L"uninstall", L"setup",
+        L"进度", L"進度", L"正在", L"progress", L"copying", L"moving", L"deleting",
+        L"密码", L"密碼", L"password", L"加密", L"解密", L"encrypt",
+        L"历史版本", L"版本历史", L"回收站", L"备份", L"共享", L"分享", L"协作",
+        // WPS 非文件类插入弹窗
+        L"插入表格", L"插入函数", L"插入图表", L"插入页码", L"插入公式", L"插入符号",
+        L"insert table", L"insert function", L"insert chart", L"insert symbol"
+    };
+    auto isAsciiAlphaNum = [](wchar_t ch) noexcept -> bool {
+        return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9');
+    };
+    auto isAsciiPhrase = [](std::wstring_view kw) noexcept -> bool {
+        for (wchar_t ch : kw) {
+            if (ch > 0x7F) return false;
+        }
+        return !kw.empty();
+    };
+    auto matchToken = [&](std::wstring_view kw) noexcept -> bool {
+        if (kw.empty()) return false;
+        const bool asciiWord = isAsciiPhrase(kw) && isAsciiAlphaNum(kw.front()) && isAsciiAlphaNum(kw.back());
+        size_t pos = norm.find(kw);
+        while (pos != std::wstring::npos) {
+            if (!asciiWord) return true;
+            const bool leftOk = (pos == 0) || !isAsciiAlphaNum(norm[pos - 1]);
+            const size_t endPos = pos + kw.size();
+            const bool rightOk = (endPos >= norm.size()) || !isAsciiAlphaNum(norm[endPos]);
+            if (leftOk && rightOk) return true;
+            pos = norm.find(kw, pos + 1);
+        }
+        return false;
+    };
+
+    for (const auto kw : kNoiseKeywords) {
+        if (matchToken(kw)) {
+            return DialogMode::Unknown;
+        }
+    }
+
+    // 2. 正向文件对话框语义词表（PickFolder -> SaveFile -> OpenFile）
+    static constexpr std::wstring_view kPickFolderTitles[] = {
+        L"选择文件夹", L"选择目录", L"选择路径", L"選擇資料夾", L"選擇目錄",
+        L"select folder", L"choose folder", L"pick folder",
+        L"select directory", L"choose directory", L"browse for folder"
+    };
+    for (const auto kw : kPickFolderTitles) {
+        if (matchToken(kw)) return DialogMode::PickFolder;
+    }
+
+    static constexpr std::wstring_view kSaveTitles[] = {
+        L"另存为", L"另存新檔", L"另存新档", L"保存为", L"保存副本", L"保存文件", L"保存",
+        L"儲存為", L"儲存檔案", L"儲存",
+        L"导出为", L"导出", L"匯出為", L"匯出", L"輸出",
+        L"save as", L"save copy", L"save file", L"save to", L"save",
+        L"export as", L"export to", L"export"
+    };
+    for (const auto kw : kSaveTitles) {
+        if (matchToken(kw)) return DialogMode::SaveFile;
+    }
+
+    static constexpr std::wstring_view kOpenTitles[] = {
+        L"打开文件", L"打开本地文件", L"打开", L"開啟檔案", L"開啟", L"打開",
+        L"插入图片", L"插入文件", L"插入对象", L"插入附件", L"插入视频", L"插入音频", L"插入",
+        L"导入文件", L"导入数据", L"导入", L"匯入檔案", L"匯入",
+        L"选择文件", L"选取文件", L"選擇檔案", L"選取檔案",
+        L"浏览文件", L"浏览", L"瀏覽檔案", L"瀏覽",
+        L"open file", L"open local", L"open",
+        L"insert picture", L"insert image", L"insert file", L"insert",
+        L"import file", L"import",
+        L"select file", L"choose file", L"browse"
+    };
+    for (const auto kw : kOpenTitles) {
+        if (matchToken(kw)) return DialogMode::OpenFile;
+    }
+
+    return DialogMode::Unknown;
+}
+
+/// 统一宿主候选快筛分类器（标准 #32770 零阻塞直通；非标对话框执行进程+类名+可见+DPI 尺寸+标题语义快筛）
+inline DialogHostDescriptor classifyDialogHostCandidate(const DialogHostCandidateSignals& s) {
+    DialogHostDescriptor desc{};
+    if (s.className.empty()) return desc;
+
+    const bool isWps = isWpsOfficeProcessName(s.processName);
+    if (s.className == L"#32770") {
+        desc.hostKind = DialogHostKind::StandardWin32;
+        desc.nonStandardKind = NonStandardDialogKind::None;
+        desc.isWpsOffice = isWps;
+        desc.supportsRibbonOverlay = true;
+        desc.supportsInlineSearch = true;
+        desc.requiresAsyncUiaVerification = false;
+        return desc;
+    }
+
+    // 非标窗口快筛防误挂门禁 1：必须可见且未最小化
+    if (!s.isVisible || s.isMinimized) {
+        return desc;
+    }
+
+    // 非标窗口快筛防误挂门禁 2：DPI 归一化尺寸必须达到文件对话框合理阈值（>= 460dp x 300dp）
+    const float safeDpi = std::clamp(s.dpiScale > 0.1f ? s.dpiScale : 1.0f, 0.75f, 4.0f);
+    const float logicalW = static_cast<float>(s.widthPx) / safeDpi;
+    const float logicalH = static_cast<float>(s.heightPx) / safeDpi;
+    if (logicalW < kNonStandardDialogMinLogicalWidthDp ||
+        logicalH < kNonStandardDialogMinLogicalHeightDp) {
+        return desc;
+    }
+
+    // 非标窗口快筛防误挂门禁 3：窗口标题必须命中明确文件对话框语义且不含干扰词
+    const DialogMode titleMode = classifyNonStandardDialogTitleMode(s.windowTitle);
+    if (titleMode == DialogMode::Unknown) {
+        return desc;
+    }
+
+    // 通道 A：WPS Office 定制文件对话框（兼容无 GW_OWNER / 非 WS_POPUP 的独立顶级另存为/打开窗）
+    if (isWps && isWpsCustomFileDialogClass(s.className)) {
+        desc.hostKind = DialogHostKind::NonStandardOverlay;
+        desc.nonStandardKind = NonStandardDialogKind::QtFileDialog;
+        desc.inferredMode = titleMode;
+        desc.isWpsOffice = true;
+        desc.supportsRibbonOverlay = true;
+        desc.supportsInlineSearch = true;
+        desc.requiresAsyncUiaVerification = true;
+        return desc;
+    }
+
+    // 通道 B：通用 Qt5/Qt6 与 JetBrains SunAwtDialog 文件对话框
+    const NonStandardDialogKind nsKind =
+        classifyNonStandardDialogCandidate(s.className, s.processName, s.hasOwnerOrPopupStyle);
+    if (nsKind != NonStandardDialogKind::None) {
+        desc.hostKind = DialogHostKind::NonStandardOverlay;
+        desc.nonStandardKind = nsKind;
+        desc.inferredMode = titleMode;
+        desc.isWpsOffice = false;
+        desc.supportsRibbonOverlay = true;
+        desc.supportsInlineSearch = true;
+        desc.requiresAsyncUiaVerification = true;
+        return desc;
+    }
+
+    return desc;
+}
+
+/// 异步 UIA 二次确认输入信号（纯值对象，供离线单测与 DialogNavigator 共享）
+struct NonStandardUiaVerificationSignals {
+    NonStandardDialogKind kind{NonStandardDialogKind::None};
+    bool isWpsOffice{false};
+    bool hasButton{false};
+    bool hasFileListOrTree{false};
+    bool hasBreadcrumbAddressContainer{false};
+    bool hasLocalPathIndicator{false};
+    bool hasCloudOnlyIndicator{false};
+    NonStandardEditSelection bestEdit{};
+};
+
+/// 纯函数验证异步 UIA 采集的非标窗口特征是否确认为本地可导航文件对话框（排除纯云端/设置/表单误挂）
+inline bool verifyNonStandardDialogUiaSignals(const NonStandardUiaVerificationSignals& s) noexcept {
+    if (s.kind == NonStandardDialogKind::None || !s.hasButton || !s.hasFileListOrTree) {
+        return false;
+    }
+
+    const bool hasQualifiedEdit =
+        (s.bestEdit.index >= 0 && s.bestEdit.role != NonStandardEditRole::None);
+    if (s.kind == NonStandardDialogKind::JetBrainsFileDialog) {
+        return hasQualifiedEdit && s.bestEdit.role == NonStandardEditRole::AddressBar;
+    }
+
+    // Qt / WPS 文件对话框：至少具备有效可写地址栏/文件名框，或 WPS 顶部折叠面包屑地址容器
+    if (!hasQualifiedEdit && !(s.isWpsOffice && s.hasBreadcrumbAddressContainer)) {
+        return false;
+    }
+
+    // 明确排除纯云端无任何本地路径/地址栏/面包屑特征的弹窗
+    if (s.hasCloudOnlyIndicator &&
+        s.bestEdit.role != NonStandardEditRole::AddressBar &&
+        !s.hasLocalPathIndicator &&
+        !s.hasBreadcrumbAddressContainer) {
+        return false;
+    }
+
+    // WPS 进程若未见顶部地址栏、未见折叠面包屑、也未见本地路径线索，则底部文件名框必须达到高置信度门槛（>= 85）
+    if (s.isWpsOffice &&
+        s.bestEdit.role != NonStandardEditRole::AddressBar &&
+        !s.hasBreadcrumbAddressContainer &&
+        !s.hasLocalPathIndicator &&
+        s.bestEdit.score < 85) {
+        return false;
+    }
+
+    return true;
+}
+
+/// 校验浮层目标窗口句柄的类别一致性（标准窗严格校验 #32770；非标窗校验类名一致性）
+inline bool validateOverlayTargetWindowClass(
+    NonStandardDialogKind targetNonStandardKind,
+    std::wstring_view actualClassName,
+    std::wstring_view expectedClassName) noexcept {
+    if (actualClassName.empty()) return false;
+    if (targetNonStandardKind == NonStandardDialogKind::None) {
+        return actualClassName == L"#32770";
+    }
+    return expectedClassName.empty() || actualClassName == expectedClassName;
 }
 
 /// 判断字符串是否形如本地盘符路径（如 C:\... / D:/...）或 UNC 共享路径（\\server\share）

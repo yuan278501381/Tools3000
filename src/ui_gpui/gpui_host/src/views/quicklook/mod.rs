@@ -36,7 +36,7 @@ use gpui_kit::{
     ParentElement as _, Render, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, TitleBar};
@@ -54,8 +54,8 @@ use crate::theme_bridge::{
     cached_mono_font_family, find_accent_spec, hex_alpha, GpuiPalette,
 };
 use crate::ui_primitives::{
-    desktop_status_bar, flat_divider, segmented_item, segmented_track, titlebar_clickable,
-    truncated_text_with_tooltip, R_CHIP, R_CONTROL,
+    desktop_status_bar, flat_divider, segmented_item, segmented_track, t3k_input,
+    titlebar_clickable, truncated_text_with_tooltip, BTN_H_COMPACT, R_CHIP, R_CONTROL,
 };
 use crate::views::quicklook::audio_player::NativeAudioPlayer;
 use crate::views::quicklook::helpers::{
@@ -3352,7 +3352,7 @@ impl Render for QuickLookAppView {
                         .border_color(pal.border_hairline)
                         .items_center()
                         .child(lucide_svg("search", 13.5).flex_shrink_0().text_color(pal.accent_text))
-                        .child(div().flex_1().min_w_0().max_w(px(340.0)).child(Input::new(&self.find_input)))
+                        .child(div().flex_1().min_w_0().max_w(px(340.0)).child(t3k_input(&self.find_input, BTN_H_COMPACT).cleanable(true)))
                         .when(matches!(ft, "code" | "markdown" | "html"), |r| {
                             r.child(
                                 div()

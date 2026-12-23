@@ -16,11 +16,13 @@
 
 #include "capture/CaptureWorkerCommon.h"
 #include "ocr/DeepOcrEngine.h"
+#include "ocr/OcrComputePolicy.h"
 
 #include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -34,7 +36,16 @@ enum class OcrWorkerExtractStatus {
 
 class OcrWorkerClient {
 public:
+    static constexpr DWORD kStageTimeoutMs = OcrComputePolicyConstants::kOcrStageTimeoutMs;
+    static constexpr DWORD kColdStartTimeoutMs = OcrComputePolicyConstants::kOcrColdStartTimeoutMs;
+    static constexpr int kConsecutiveTimeoutsForSafeMode = OcrComputePolicyConstants::kConsecutiveTimeoutsForSafeMode;
+
     static OcrWorkerClient& instance();
+
+    /// 运行期病态慢 GPU 推理判定（转发至 OcrComputePolicy SSOT 纯函数）
+    [[nodiscard]] static bool isPathologicallySlowGpuInference(const DeepOcrRunStats& stats) noexcept {
+        return tools3000::ocr::isPathologicallySlowGpuInference(stats);
+    }
 
     /// 当前运行环境是否启用进程外 OCR Worker
     bool isOutOfProcessAvailable() const;
@@ -78,8 +89,17 @@ public:
     /// 查询纯 CPU 安全降级模式的剩余冷却秒数（0 表示未处于安全降级态）
     int safeCpuCooldownRemainingSeconds() const noexcept;
 
-    /// 主动重置纯 CPU 安全降级状态并清除连续超时计数（供设置页手动恢复 GPU 与测试复用）
+    /// 主动重置纯 CPU 安全降级状态并清除连续超时计数与慢 GPU 探针缓存（供设置页手动恢复 GPU 与测试复用）
     void resetSafeCpuMode() noexcept;
+
+    /// 查询本地探针缓存是否因慢 GPU 自动淘汰标记了 preferCpu
+    bool isGpuDemotedByProbeCache() const noexcept;
+
+    /// 响应 ocr.updateSettings 中 computeBackend / workerIdleMinutes 变更（清缓存、解冷却并优雅重启空闲 Worker）
+    void applyComputeOrIdleSettingsChange(
+        bool computeBackendChanged,
+        std::string_view newComputeBackend,
+        bool workerIdleMinutesChanged);
 
     /// 测试专用：复位纯 CPU 安全模式闩锁（转发至 resetSafeCpuMode）
     void resetSafeCpuModeForTest() noexcept;
@@ -101,7 +121,9 @@ private:
         const std::string& modelTier,
         const std::filesystem::path& modelDir,
         bool safeCpuMode,
+        const std::string& computeBackend,
         bool* outReusedExisting = nullptr);
+    int resolveEffectiveIdleSecondsLocked() const;
     void closeWorkerLocked(bool sendShutdownCmd);
     bool isChildAliveLocked() const noexcept;
     bool runSingleRequestLocked(
@@ -122,6 +144,8 @@ private:
     std::atomic<DWORD> m_childPid{0};
     std::string m_workerTier;
     std::filesystem::path m_workerModelDir;
+    std::string m_workerComputeBackend;
+    int m_workerIdleSec = -1;
     bool m_workerSafeCpuMode = false;
     std::atomic<int64_t> m_safeCpuUntilUnixSec{0};
     std::atomic<int> m_consecutiveTimeouts{0};

@@ -981,7 +981,7 @@ impl SettingsAppView {
                                                 div()
                                                     .w_full()
                                                     .min_w_0()
-                                                    .child(Input::new(&url_inp).cleanable(true)),
+                                                    .child(t3k_input(&url_inp, BTN_H_STANDARD).cleanable(true)),
                                             ),
                                     )
                                     .child(
@@ -1040,7 +1040,7 @@ impl SettingsAppView {
                                                     .items_center()
                                                     .child(
                                                         div().flex_1().min_w_0().child(
-                                                            Input::new(&key_inp)
+                                                            t3k_input(&key_inp, BTN_H_STANDARD)
                                                                 .mask_toggle()
                                                                 .cleanable(true),
                                                         ),
@@ -1112,7 +1112,7 @@ impl SettingsAppView {
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .child(Input::new(&model_inp).cleanable(true)),
+                                    .child(t3k_input(&model_inp, BTN_H_STANDARD).cleanable(true)),
                             )
                             .child(
                                 div()

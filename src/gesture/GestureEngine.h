@@ -88,6 +88,18 @@ struct ScreenRecordOptions {
 using ScreenRecordCallback = std::function<void(const ScreenRecordResult& result)>;
 using ScreenRecordCancelCallback = std::function<void(const std::string& reason)>;
 
+/// 判断内置命令是否属于屏幕捕获/录屏/区域 OCR 类动作：
+/// 命中时松手必须跳过轨迹淡出动画并执行同步清屏 + DwmFlush 屏障，确保零轨迹残影污染底图与 OCR。
+inline constexpr bool isScreenCaptureBuiltinCommand(BuiltinCommand cmd) noexcept {
+    return cmd == BuiltinCommand::TakeScreenshot ||
+           cmd == BuiltinCommand::TakeScreenshotFromGestureBounds ||
+           cmd == BuiltinCommand::StartRecording ||
+           cmd == BuiltinCommand::CaptureRegionOcr ||
+           cmd == BuiltinCommand::CaptureRegionOcrSilentCopy ||
+           cmd == BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds ||
+           cmd == BuiltinCommand::CaptureRegionTranslate;
+}
+
 class GestureDispatchWorker;
 
 class GestureEngine {
@@ -442,7 +454,8 @@ private:
         HWND previousForeground,
         POINT startPt,
         POINT endPt,
-        bool isEdgeTriggered = false);
+        bool isEdgeTriggered = false,
+        std::optional<GestureSpatialContext> spatialContext = std::nullopt);
 
     /// 把被吞掉的触发键点击补发出去 (无有效手势时还原右键/中键的正常点击)
     void reinjectTriggerClick(MouseEventType triggerOverride = MouseEventType::Move,
@@ -462,7 +475,10 @@ private:
     bool checkMissedPhysicalReleaseLocked(std::chrono::steady_clock::time_point now,
                                           bool isFromMoveEvent);
 
-    void enqueueAction(GestureAction action, std::string traceId, HWND targetWindow = nullptr);
+    void enqueueAction(GestureAction action,
+                       std::string traceId,
+                       HWND targetWindow = nullptr,
+                       std::optional<GestureSpatialContext> spatialContext = std::nullopt);
     void enqueueCustomAction(std::string traceId, std::function<void()> task);
     void actionWorkerLoop(std::stop_token stopToken);
 
@@ -625,6 +641,7 @@ private:
         GestureAction action;
         std::string traceId;
         HWND targetWindow = nullptr;
+        std::optional<GestureSpatialContext> spatialContext;
         std::function<void()> customTask;
     };
     std::mutex m_actionMutex;

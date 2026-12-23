@@ -8,7 +8,6 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,7 +20,8 @@ use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, GpuiPalette};
 use crate::ui_primitives::{
-    flat_divider, floating_shadows, truncated_text_with_tooltip, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
+    flat_divider, floating_shadows, spx, t3k_input, truncated_text_with_tooltip, BTN_H_STANDARD,
+    R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
 };
 
 use super::search_properties::{
@@ -672,7 +672,7 @@ impl SearchAppView {
                                     .flex_1()
                                     .min_w_0()
                                     .text_start_dir()
-                                    .child(Input::new(&self.prop_search_input).cleanable(true)),
+                                    .child(t3k_input(&self.prop_search_input, BTN_H_STANDARD).cleanable(true)),
                             )
                             .when(can_add_custom_sys, |row| {
                                 let prop_name = custom_prop_trimmed.clone();
@@ -680,7 +680,7 @@ impl SearchAppView {
                                     h_dir()
                                         .id("prop-picker-add-custom")
                                         .flex_shrink_0()
-                                        .h(px(30.0))
+                                        .h(spx(BTN_H_STANDARD))
                                         .px(px(10.0))
                                         .gap(px(5.0))
                                         .rounded(px(R_CONTROL))

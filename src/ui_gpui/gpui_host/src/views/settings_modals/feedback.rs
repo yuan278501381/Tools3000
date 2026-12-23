@@ -2364,8 +2364,9 @@ impl SettingsAppView {
                                             ),
                                     )
                                     .child(
-                                        Input::new(
+                                        t3k_input(
                                             self.lazy_input(super::LazyInputSlot::FeedbackTitle),
+                                            BTN_H_STANDARD,
                                         )
                                         .cleanable(true),
                                     ),
@@ -2383,7 +2384,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::t_or("", "详细说明", "Description")),
                                     )
-                                    .child(Textarea::new(&desc_area)),
+                                    .child(t3k_textarea(&desc_area)),
                             )
                             // 独立复现步骤（Textarea 多行文本域）
                             .child(
@@ -2398,7 +2399,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .child(i18n::t_or("", "复现步骤（选填，建议按步骤编号）", "Steps to Reproduce (optional, numbered recommended)")),
                                     )
-                                    .child(Textarea::new(&steps_area)),
+                                    .child(t3k_textarea(&steps_area)),
                             )
                             // 联系方式（选免登录直提时智能强化引导）
                             .child(
@@ -2425,7 +2426,7 @@ impl SettingsAppView {
                                                 i18n::t_or("", "联系方式（可选）", "Contact (optional)")
                                             }),
                                     )
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::FeedbackContact)).cleanable(true)),
+                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::FeedbackContact), BTN_H_STANDARD).cleanable(true)),
                             )
                             // 多图附件画廊（最多 5 张，每张 <= 6 MB：本地多选 + 剪贴板追加 + Ctrl+V + 多图拖放 + 缩略图网格）
                             .child({

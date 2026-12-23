@@ -484,18 +484,8 @@ private:
     T* m_ptr = nullptr;
 };
 
-bool isGiantVirtualGridClassName(const std::wstring& cls) noexcept {
-    if (cls.empty()) return false;
-    return _wcsicmp(cls.c_str(), L"XLMAIN") == 0 ||
-           _wcsicmp(cls.c_str(), L"XLDESK") == 0 ||
-           _wcsicmp(cls.c_str(), L"EXCEL7") == 0;
-}
-
-bool isGiantVirtualGridProcessName(const std::string& procUtf8) {
-    if (procUtf8.empty()) return false;
-    const std::string lower = tools3000::core::WinUtils::toLower(procUtf8);
-    return lower == "excel.exe" || lower == "et.exe" || lower == "soffice.bin";
-}
+// isGiantVirtualGridClassName / isGiantVirtualGridProcessName / isUnsafeDeepProbeCadOr3dProcessName
+// 统一收敛于 ElementHierarchyPolicy.h 单一事实源 (SSOT)。
 
 inline bool isUiLangZh() {
     return tools3000::core::UiI18n::getEffectiveLanguage() == tools3000::core::UiLanguage::ZhCN;
@@ -736,6 +726,35 @@ bool isGiantVirtualGridWindow(HWND hwnd, const std::wstring& className) {
     }
     const std::string procName = tools3000::core::WinUtils::getProcessNameFromWindow(hwnd);
     return isGiantVirtualGridProcessName(procName);
+}
+
+bool shouldSkipDeepAccessibilityProbeForWindow(HWND hwnd, const std::wstring& className) {
+    if (!className.empty() && isGiantVirtualGridClassName(className)) {
+        return true;
+    }
+    if (!hwnd || !IsWindow(hwnd)) {
+        return false;
+    }
+    std::wstring resolvedClass = className;
+    if (resolvedClass.empty()) {
+        wchar_t clsBuf[96] = {};
+        if (GetClassNameW(hwnd, clsBuf, static_cast<int>(std::size(clsBuf))) > 0) {
+            resolvedClass = clsBuf;
+            if (isGiantVirtualGridClassName(resolvedClass)) {
+                return true;
+            }
+        }
+    }
+    const std::string procName = tools3000::core::WinUtils::getProcessNameFromWindow(hwnd);
+    std::string fullPathUtf8;
+    // 仅当进程名为 CAXA 历史短名 eb.exe 时按需补查完整路径确认 CAXA 目录，其余窗口 0 额外开销
+    if (detail::equalsAsciiIgnoreCase(detail::extractExecutableLeafAscii(procName), "eb.exe")) {
+        const std::wstring fullPathW = tools3000::core::WinUtils::getProcessPathFromWindow(hwnd);
+        if (!fullPathW.empty()) {
+            fullPathUtf8 = tools3000::core::WinUtils::wstringToUtf8(fullPathW);
+        }
+    }
+    return shouldSkipDeepAccessibilityProbe(procName, resolvedClass, fullPathUtf8);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1034,7 +1053,11 @@ void WindowElementDetector::beginSession(
         snap.screenFrameRect = frameScreen;
         snap.className = std::move(cls);
         snap.isTaskbar = (snap.className == L"Shell_TrayWnd" || snap.className == L"Shell_SecondaryTrayWnd");
-        snap.skipDeepUia = isGiantVirtualGridWindow(hwnd, snap.className);
+        snap.skipDeepUia = shouldSkipDeepAccessibilityProbeForWindow(hwnd, snap.className);
+        if (snap.skipDeepUia) {
+            LOG_DEBUG("WindowElementDetector: safe-downgrade deep UIA/MSAA/child-HWND probe for window class='{}'",
+                      tools3000::core::WinUtils::wstringToUtf8(snap.className));
+        }
 
         RECT localFrame{
             frameScreen.left - c->originX,
@@ -1307,7 +1330,7 @@ uint64_t WindowElementDetector::requestAsyncRefine(
         }
     }
     if (!foundSnapshot && topHwnd) {
-        skipDeepUia = isGiantVirtualGridWindow(topHwnd);
+        skipDeepUia = shouldSkipDeepAccessibilityProbeForWindow(topHwnd);
     }
 
     {
@@ -1994,14 +2017,14 @@ void WindowElementDetector::workerLoop() {
             const int screenW = req.screenW;
             const int screenH = req.screenH;
 
-            // 维度 2：四级协同精准探测（跳过巨型虚拟网格电子表格与已熔断目标）
+            // 维度 2：四级协同精准探测（跳过巨型虚拟网格电子表格、工业 CAD/3D DCC 与已熔断目标）
             const bool skipUia =
                 uiaCircuitBroken ||
                 req.skipDeepUia ||
                 !uia || !controlWalker || !childCacheReq ||
                 !req.topHwnd || !IsWindow(req.topHwnd) ||
                 faultedHwnds.count(req.topHwnd) > 0 ||
-                isGiantVirtualGridWindow(req.topHwnd);
+                shouldSkipDeepAccessibilityProbeForWindow(req.topHwnd);
 
             if (!skipUia) {
                 const auto startClock = std::chrono::steady_clock::now();

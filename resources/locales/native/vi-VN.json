@@ -1939,5 +1939,13 @@
   "+ Click to insert auto zoom": "+ Nhấp để chèn thu phóng tự động",
   "+ Add zoom": "+ Thêm thu phóng",
   "Add or drag marks from panel": "Nhấp hoặc kéo chú thích từ bảng bên trái",
-  "Scrolling capture in progress; finish or press Esc first": "Đang chụp cuộn trang; hãy hoàn tất hoặc nhấn Esc trước"
+  "Scrolling capture in progress; finish or press Esc first": "Đang chụp cuộn trang; hãy hoàn tất hoặc nhấn Esc trước",
+  "No text recognized in the drawn region": "Không nhận dạng được văn bản trong vùng đã vẽ",
+  "Silent OCR recognition failed": "Nhận dạng OCR im lặng thất bại",
+  "Recognized and copied {0} chars": "Đã nhận dạng và sao chép {0} ký tự",
+  "Recognized {0} chars (clipboard changed; skipped overwrite)": "Đã nhận dạng {0} ký tự (bảng nhớ tạm đã thay đổi; bỏ qua ghi đè)",
+  "Recognized {0} chars, but clipboard copy failed": "Đã nhận dạng {0} ký tự nhưng sao chép vào bảng nhớ tạm thất bại",
+  "Gesture Drawn Region": "Vùng vẽ bằng cử chỉ",
+  "Draw-to-Select Screenshot": "Chụp ảnh màn hình theo khung cử chỉ",
+  "Draw-to-OCR Silent Copy": "OCR im lặng và sao chép theo khung cử chỉ"
 }

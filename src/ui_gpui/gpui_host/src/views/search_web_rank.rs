@@ -15,8 +15,7 @@
 //      - 配置统一持久化至 `/search/resultTypeOrder`、`/search/disabledResultTypes`、`/search/webSearch`。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,9 +30,9 @@ use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    flat_divider, floating_shadows, kbd_cap_compact, kbd_combo_compact, pill_shadows,
-    segmented_item, segmented_track, truncated_text_with_tooltip, BTN_H_COMPACT, R_CARD, R_CHIP,
-    R_CONTROL,
+    flat_divider, floating_shadows, fpx, kbd_cap_compact, kbd_combo_compact, pill_shadows,
+    segmented_item, segmented_track, spx, t3k_button, t3k_input, truncated_text_with_tooltip,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TYPE_CAPTION,
 };
 
 use super::SearchAppView;
@@ -2090,38 +2089,43 @@ impl SearchAppView {
                             .gap(px(6.0))
                             .items_center()
                             .child(
-                                Button::new("prefs-ws-add-btn")
-                                    .primary()
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(crate::typography::spx(10.0))
-                                    .label(if editor_open && !editor_is_edit {
+                                t3k_button(
+                                    "prefs-ws-add-btn",
+                                    if editor_open && !editor_is_edit {
                                         i18n::tr_zh("收起表单")
                                     } else {
                                         i18n::tr_zh("新增搜索引擎")
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if editor_open && !editor_is_edit {
-                                            this.web_engine_editor = None;
-                                            cx.notify();
-                                        } else {
-                                            this.open_web_engine_editor(None, window, cx);
-                                        }
-                                    })),
+                                    },
+                                    BTN_H_COMPACT,
+                                )
+                                .primary()
+                                .px(spx(10.0))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if editor_open && !editor_is_edit {
+                                        this.web_engine_editor = None;
+                                        cx.notify();
+                                    } else {
+                                        this.open_web_engine_editor(None, window, cx);
+                                    }
+                                })),
                             )
                             .child(
-                                Button::new("prefs-ws-reset-btn")
-                                    .outline()
-                                    .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .px(crate::typography::spx(9.0))
-                                    .label(i18n::tr_zh("恢复内置"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.settings.web_search = WebSearchConfig::default();
-                                        this.web_engine_editor = None;
-                                        this.action_notice = Some(i18n::tr_zh_str(
-                                            "已恢复 13 款内置搜索引擎（默认 Bing）",
-                                        ));
-                                        this.persist_web_search_config(cx);
-                                    })),
+                                t3k_button(
+                                    "prefs-ws-reset-btn",
+                                    i18n::tr_zh("恢复内置"),
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .text_size(fpx(TYPE_CAPTION))
+                                .px(spx(9.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.web_search = WebSearchConfig::default();
+                                    this.web_engine_editor = None;
+                                    this.action_notice = Some(i18n::tr_zh_str(
+                                        "已恢复 13 款内置搜索引擎（默认 Bing）",
+                                    ));
+                                    this.persist_web_search_config(cx);
+                                })),
                             ),
                     ),
             )
@@ -2167,7 +2171,7 @@ impl SearchAppView {
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::t("common.name")),
                                         )
-                                        .child(Input::new(&self.web_eng_name_input).cleanable(true)),
+                                        .child(t3k_input(&self.web_eng_name_input, BTN_H_STANDARD).cleanable(true)),
                                 )
                                 .child(
                                     v_flex()
@@ -2182,7 +2186,7 @@ impl SearchAppView {
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::tr_zh("触发关键词（可选）")),
                                         )
-                                        .child(Input::new(&self.web_eng_kw_input).cleanable(true)),
+                                        .child(t3k_input(&self.web_eng_kw_input, BTN_H_STANDARD).cleanable(true)),
                                 ),
                         )
                         .child(
@@ -2199,7 +2203,7 @@ impl SearchAppView {
                                             "URL 模板（使用 {query} 或 %s 代表搜索关键词）",
                                         )),
                                 )
-                                .child(Input::new(&self.web_eng_url_input).cleanable(true)),
+                                .child(t3k_input(&self.web_eng_url_input, BTN_H_STANDARD).cleanable(true)),
                         )
                         .child(
                             h_dir()
@@ -2208,25 +2212,31 @@ impl SearchAppView {
                                 .justify_end()
                                 .gap(px(6.0))
                                 .child(
-                                    Button::new("prefs-ws-ed-cancel")
-                                        .outline()
-                                        .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .px(crate::typography::spx(10.0))
-                                        .label(i18n::t("common.cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.web_engine_editor = None;
-                                            cx.notify();
-                                        })),
+                                    t3k_button(
+                                        "prefs-ws-ed-cancel",
+                                        i18n::t("common.cancel"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .px(spx(10.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.web_engine_editor = None;
+                                        cx.notify();
+                                    })),
                                 )
                                 .child(
-                                    Button::new("prefs-ws-ed-save")
-                                        .primary()
-                                        .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .px(crate::typography::spx(12.0))
-                                        .label(i18n::tr_zh("保存引擎"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save_web_engine_from_editor(window, cx);
-                                        })),
+                                    t3k_button(
+                                        "prefs-ws-ed-save",
+                                        i18n::tr_zh("保存引擎"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .primary()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .px(spx(12.0))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_web_engine_from_editor(window, cx);
+                                    })),
                                 ),
                         ),
                 )

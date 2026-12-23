@@ -210,24 +210,26 @@ impl SearchAppView {
                             .gap(spx(6.0))
                             .items_center()
                             .child(
-                                Button::new("calc-copy-main")
-                                    .when(is_primary && !is_copied, |b| b.primary())
-                                    .when(!is_primary || is_copied, |b| b.outline())
-                                    .h(spx(BTN_H_COMPACT))
-                                    .px(spx(12.0))
-                                    .icon(t3k_btn_icon(if is_copied { "check" } else { "copy" }))
-                                    .label(if is_copied {
+                                t3k_button(
+                                    "calc-copy-main",
+                                    if is_copied {
                                         copied_btn_label
                                     } else if is_primary {
                                         i18n::tr_zh_str("回车复制")
                                     } else {
                                         i18n::tr_zh_str("复制结果")
-                                    })
-                                    .on_click(cx.listener(
-                                        move |this, ev: &gpui_kit::ClickEvent, _, cx| {
-                                            this.copy_calc_result(ev.modifiers().shift, cx);
-                                        },
-                                    )),
+                                    },
+                                    BTN_H_COMPACT,
+                                )
+                                .when(is_primary && !is_copied, |b| b.primary())
+                                .when(!is_primary || is_copied, |b| b.outline())
+                                .px(spx(12.0))
+                                .icon(t3k_btn_icon(if is_copied { "check" } else { "copy" }))
+                                .on_click(cx.listener(
+                                    move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                                        this.copy_calc_result(ev.modifiers().shift, cx);
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -466,10 +468,10 @@ impl SearchAppView {
                                     ),
                             )
                             .child(
-                                Button::new("close-syntax-help")
+                                t3k_button("close-syntax-help", "", BTN_H_COMPACT)
                                     .ghost()
-                                    .h(spx(BTN_H_COMPACT))
-                                    .px(spx(7.0))
+                                    .w(spx(BTN_H_COMPACT))
+                                    .px(px(0.0))
                                     .icon(t3k_btn_icon("x"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.syntax_help_open = false;
@@ -643,22 +645,25 @@ impl SearchAppView {
                                     .items_center()
                                     .when(!self.search_history.is_empty(), |row| {
                                         row.child(
-                                            Button::new("hist-drop-clear")
-                                                .ghost()
-                                                .h(spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .px(spx(8.0))
-                                                .icon(t3k_btn_icon("trash-2"))
-                                                .label(i18n::t("common.clear"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.clear_all_history(cx);
-                                                })),
+                                            t3k_button(
+                                                "hist-drop-clear",
+                                                i18n::t("common.clear"),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .ghost()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .px(spx(8.0))
+                                            .icon(t3k_btn_icon("trash-2"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.clear_all_history(cx);
+                                            })),
                                         )
                                     })
                                     .child(
-                                        Button::new("hist-drop-close")
+                                        t3k_button("hist-drop-close", "", BTN_H_COMPACT)
                                             .ghost()
-                                            .h(spx(BTN_H_COMPACT))
-                                            .px(spx(7.0))
+                                            .w(spx(BTN_H_COMPACT))
+                                            .px(px(0.0))
                                             .icon(t3k_btn_icon("x"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.history_dropdown_open = false;
@@ -2290,28 +2295,24 @@ impl SearchAppView {
                                     h_dir()
                                         .gap(spx(5.5))
                                         .child(
-                                            Button::new("insp-open")
+                                            t3k_button("insp-open", i18n::tr_zh("立即打开"), BTN_H_STANDARD)
                                                 .primary()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .h(spx(BTN_H_STANDARD))
                                                 .px(spx(10.0))
                                                 .icon(t3k_btn_icon("external-link"))
-                                                .label(i18n::tr_zh("立即打开"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.open_selected(false, window, cx);
                                                 })),
                                         )
                                         .when(is_disk_item, |row| {
                                             row.child(
-                                                Button::new("insp-quicklook")
+                                                t3k_button("insp-quicklook", i18n::tr_zh("快速预览"), BTN_H_STANDARD)
                                                     .outline()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .h(spx(BTN_H_STANDARD))
                                                     .px(spx(10.0))
                                                     .icon(t3k_btn_icon("eye"))
-                                                    .label(i18n::tr_zh("快速预览"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.quick_look_selected(true, cx);
                                                     })),
@@ -2323,28 +2324,24 @@ impl SearchAppView {
                                         .gap(spx(5.5))
                                         .when(is_disk_item, |row| {
                                             row.child(
-                                                Button::new("insp-reveal")
+                                                t3k_button("insp-reveal", i18n::tr_zh("定位目录"), BTN_H_COMPACT)
                                                     .outline()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .h(spx(BTN_H_COMPACT))
                                                     .px(spx(9.0))
                                                     .icon(t3k_btn_icon("folder-open"))
-                                                    .label(i18n::tr_zh("定位目录"))
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.open_selected(true, window, cx);
                                                     })),
                                             )
                                         })
                                         .child(
-                                            Button::new("insp-copy-path")
+                                            t3k_button("insp-copy-path", i18n::tr_zh("复制路径"), BTN_H_COMPACT)
                                                 .outline()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .h(spx(BTN_H_COMPACT))
                                                 .px(spx(9.0))
                                                 .icon(t3k_btn_icon("copy"))
-                                                .label(i18n::tr_zh("复制路径"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.copy_selected_path(cx);
                                                 })),
@@ -2355,27 +2352,23 @@ impl SearchAppView {
                                         h_dir()
                                             .gap(spx(5.5))
                                             .child(
-                                                Button::new("insp-copy-file")
+                                                t3k_button("insp-copy-file", i18n::tr_zh("复制文件"), BTN_H_COMPACT)
                                                     .outline()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .h(spx(BTN_H_COMPACT))
                                                     .px(spx(9.0))
                                                     .icon(t3k_btn_icon("file"))
-                                                    .label(i18n::tr_zh("复制文件"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.copy_selected_file_entity(cx);
                                                     })),
                                             )
                                             .child(
-                                                Button::new("insp-rename")
+                                                t3k_button("insp-rename", i18n::tr_zh("重命名"), BTN_H_COMPACT)
                                                     .outline()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .h(spx(BTN_H_COMPACT))
                                                     .px(spx(9.0))
                                                     .icon(t3k_btn_icon("pencil"))
-                                                    .label(i18n::tr_zh("重命名"))
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.start_rename_selected(window, cx);
                                                     })),
@@ -2386,14 +2379,12 @@ impl SearchAppView {
                                             .gap(spx(5.5))
                                             .when(!hit.is_dir, |row| {
                                                 row.child(
-                                                    Button::new("insp-notepad")
+                                                    t3k_button("insp-notepad", i18n::tr_zh("记事本编辑"), BTN_H_COMPACT)
                                                         .outline()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .h(spx(BTN_H_COMPACT))
                                                         .px(spx(9.0))
                                                         .icon(t3k_btn_icon("file-text"))
-                                                        .label(i18n::tr_zh("记事本编辑"))
                                                         .on_click(cx.listener(
                                                             |this, _, window, cx| {
                                                                 this.open_selected_with_notepad(
@@ -2404,14 +2395,12 @@ impl SearchAppView {
                                                 )
                                             })
                                             .child(
-                                                Button::new("insp-props")
+                                                t3k_button("insp-props", i18n::tr_zh("属性"), BTN_H_COMPACT)
                                                     .outline()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .h(spx(BTN_H_COMPACT))
                                                     .px(spx(9.0))
                                                     .icon(t3k_btn_icon("info"))
-                                                    .label(i18n::tr_zh("属性"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.show_selected_properties(cx);
                                                     })),
@@ -2420,13 +2409,12 @@ impl SearchAppView {
                                 })
                                 .when(is_image_file, |col| {
                                     col.child(
-                                        Button::new("insp-pin-image")
+                                        t3k_button("insp-pin-image", i18n::tr_zh("一键贴图到桌面"), BTN_H_COMPACT)
                                             .outline()
                                             .w_full()
-                                            .h(spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .text_size(fpx(TYPE_CAPTION))
                                             .px(spx(10.0))
                                             .icon(t3k_btn_icon("pin"))
-                                            .label(i18n::tr_zh("一键贴图到桌面"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.pin_selected_image(cx);
                                             })),

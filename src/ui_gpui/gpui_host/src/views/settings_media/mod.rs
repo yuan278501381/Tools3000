@@ -25,7 +25,7 @@ pub(in self) use std::sync::{Arc, Mutex, OnceLock};
 pub(in self) use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::input::{Input, InputState, Textarea};
+pub(in self) use gpui_kit::component::input::InputState;
 pub(in self) use gpui_kit::component::switch::Switch;
 pub(in self) use gpui_kit::component::tooltip::Tooltip;
 pub(in self) use gpui_kit::component::{v_flex, Disableable};
@@ -64,8 +64,9 @@ pub(in self) use crate::ui_primitives::{
     get_cached_process_icon, gradient_hero_card, kbd_cap, kbd_combo,
     kbd_combo_compact, micro_tag, notice_banner, offline_model_manifest_panel, pill_shadows,
     pulsing_status_pill, removable_entity_chip_custom_icon, removable_entity_chip_with_icon,
-    section_heading, segmented_item, segmented_track, status_pill, t3k_btn_icon,
-    truncated_text_with_tooltip, OfflineModelPackSpec, OfflineModelPanelActions, BTN_H_COMPACT,
+    section_heading, segmented_item, segmented_track, status_pill, t3k_btn_icon, t3k_input,
+    t3k_textarea, truncated_text_with_tooltip, OfflineModelPackSpec, OfflineModelPanelActions,
+    BTN_H_COMPACT,
     BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 

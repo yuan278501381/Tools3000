@@ -443,7 +443,7 @@ impl SettingsAppView {
                                 })),
                             ),
                     )
-                    .child(div().flex_1().min_w(px(180.0)).child(Input::new(&filter_inp).cleanable(true))),
+                    .child(div().flex_1().min_w(px(180.0)).child(t3k_input(&filter_inp, BTN_H_STANDARD).cleanable(true))),
             )
             // 主列表区（定高外壳 + 内部独立滚动轴，杜绝 Taffy 压缩截断）
             .child(
@@ -695,7 +695,7 @@ impl SettingsAppView {
                     .border_color(pal.divider)
                     .gap(px(8.0))
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&manual_inp).cleanable(true)))
+                    .child(div().flex_1().min_w_0().child(t3k_input(&manual_inp, BTN_H_STANDARD).cleanable(true)))
                     .child(
                         std_button("wp-manual-add", i18n::t_or("", "确定使用", "Confirm"), BTN_H_STANDARD)
                             .primary()

@@ -18,7 +18,6 @@ pub(in self) use std::sync::atomic::Ordering;
 pub(in self) use std::sync::{Arc, Mutex, OnceLock};
 
 pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::input::{Input, Textarea};
 pub(in self) use gpui_kit::component::scroll::ScrollableElement;
 pub(in self) use gpui_kit::component::switch::Switch;
 pub(in self) use gpui_kit::component::tooltip::Tooltip;
@@ -61,7 +60,8 @@ pub(in self) use crate::ui_primitives::{
     app_icon_badge, cache_process_icon_uri, card_shadows, decode_or_get_cached_app_icon,
     elevated_card, floating_shadows, get_cached_process_icon, physical_keycap,
     physical_syntax_keycap, pill_shadows, removable_entity_chip_with_icon, segmented_item,
-    segmented_track, status_pill, t3k_btn_icon, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
+    segmented_track, status_pill, t3k_btn_icon, t3k_input, t3k_textarea, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CHIP,
     R_CONTROL, R_OVERLAY,
 };
 

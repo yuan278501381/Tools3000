@@ -1939,5 +1939,13 @@
   "+ Click to insert auto zoom": "+ انقر لإدراج تقريب تلقائي",
   "+ Add zoom": "+ إضافة تقريب",
   "Add or drag marks from panel": "انقر أو اسحب التعليقات من اللوحة اليسرى",
-  "Scrolling capture in progress; finish or press Esc first": "التقاط التمرير قيد التقدم؛ أنهِه أو اضغط Esc أولاً"
+  "Scrolling capture in progress; finish or press Esc first": "التقاط التمرير قيد التقدم؛ أنهِه أو اضغط Esc أولاً",
+  "No text recognized in the drawn region": "لم يتم التعرف على أي نص في المنطقة المرسومة",
+  "Silent OCR recognition failed": "فشل التعرف الضوئي الصامت على النص",
+  "Recognized and copied {0} chars": "تم التعرف على {0} حرفًا ونسخها",
+  "Recognized {0} chars (clipboard changed; skipped overwrite)": "تم التعرف على {0} حرفًا (تغيّرت الحافظة؛ تم تخطي الاستبدال)",
+  "Recognized {0} chars, but clipboard copy failed": "تم التعرف على {0} حرفًا، لكن فشل النسخ إلى الحافظة",
+  "Gesture Drawn Region": "المنطقة المرسومة بالإيماءة",
+  "Draw-to-Select Screenshot": "لقطة شاشة وفق إطار الإيماءة",
+  "Draw-to-OCR Silent Copy": "تعرف ضوئي صامت ونسخ وفق الإيماءة"
 }

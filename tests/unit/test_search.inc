@@ -10300,6 +10300,450 @@ TEST(MountPointVolumeIndexingTest, Issue401PolicyDiscoveryPathMaskSnapshotAndExc
     }
 }
 
+TEST(CustomShortcutDirectoriesTest, RecursiveScanDepthGuardFiltersAndAliasMatching) {
+    using namespace tools3000::search;
+    namespace fs = std::filesystem;
+
+    const auto root = fs::temp_directory_path() /
+        (L"Tools3000_CustomShortcuts_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    struct DirCleanup {
+        fs::path dir;
+        ~DirCleanup() {
+            std::error_code cleanupEc;
+            fs::remove_all(dir, cleanupEc);
+        }
+    } cleanup{root};
+
+    const auto writeTextFile = [](const fs::path& p, const std::string& body) {
+        std::error_code fec;
+        fs::create_directories(p.parent_path(), fec);
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs << body;
+    };
+
+    const auto createRealLnk = [](const fs::path& lnkPath, const std::wstring& targetPath, const std::wstring& desc) {
+        std::error_code fec;
+        fs::create_directories(lnkPath.parent_path(), fec);
+        HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool needUninit = SUCCEEDED(hrInit);
+        IShellLinkW* psl = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_IShellLinkW, reinterpret_cast<void**>(&psl))) && psl) {
+            psl->SetPath(targetPath.c_str());
+            if (!desc.empty()) {
+                psl->SetDescription(desc.c_str());
+            }
+            IPersistFile* ppf = nullptr;
+            if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&ppf))) && ppf) {
+                ppf->Save(lnkPath.c_str(), TRUE);
+                ppf->Release();
+            }
+            psl->Release();
+        }
+        if (needUninit) CoUninitialize();
+    };
+
+    // 多级正常目录：depth 0, 1, 2, 3, 6 均应被收录
+    createRealLnk(root / L"TopLaunch.lnk", L"C:\\Tools\\AlphaSuite\\alpha_runner.exe", L"Alpha Runner");
+    createRealLnk(root / L"Work" / L"Finance" / L"App.lnk", L"C:\\Tools\\LedgerPro\\ledger.exe", L"Quarterly Ledger");
+    createRealLnk(root / L"\x5DE5\x4F5C" / L"\x8D22\x52A1" / L"\x8D22\x52A1\x62A5\x8868.lnk",
+                  L"C:\\Tools\\FinApp\\finreport.exe", L"Finance Report");
+    writeTextFile(root / L"Dev" / L"Docs.url", "[InternetShortcut]\r\nURL=https://example.com/docs\r\n");
+    writeTextFile(root / L"A" / L"B" / L"C" / L"DeepClickOnce.appref-ms", "dummy-appref");
+    writeTextFile(root / L"A" / L"B" / L"C" / L"D" / L"E" / L"F" / L"Level6Link.desklink", "dummy-desklink");
+
+    // 边界应被过滤：超深度 depth 7、非快捷方式文件、系统垃圾目录、隐藏子目录
+    writeTextFile(root / L"A" / L"B" / L"C" / L"D" / L"E" / L"F" / L"G" / L"TooDeep7.lnk", "too-deep");
+    writeTextFile(root / L"Work" / L"Finance" / L"Notes.txt", "not a shortcut");
+    writeTextFile(root / L"Dev" / L"deploy.ps1", "Write-Host hi");
+    writeTextFile(root / L".git" / L"GitHook.lnk", "git-ignored");
+    writeTextFile(root / L"node_modules" / L"PkgTool.lnk", "nm-ignored");
+    const auto hiddenDir = root / L"HiddenPrivate";
+    writeTextFile(hiddenDir / L"HiddenApp.lnk", "hidden-ignored");
+    SetFileAttributesW(hiddenDir.c_str(), FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN);
+
+    const std::string rootUtf8 = tools3000::core::WinUtils::pathToUtf8(root);
+    // 故意重复传同一个目录（含斜杠与大小写差异）及不存在/网络路径验证安全跳过与去重
+    std::string rootAlt = rootUtf8 + "/";
+    for (char& ch : rootAlt) {
+        if (ch == '\\') ch = '/';
+    }
+    const std::vector<std::string> scanDirs = {
+        rootUtf8,
+        rootAlt,
+        "\\\\nonexistent-smb-host-issue452\\share",
+        rootUtf8 + "\\DoesNotExist"
+    };
+
+    std::vector<InstalledAppEntry> entries;
+    std::unordered_map<std::string, size_t> seenPaths;
+    InstalledAppIndex::scanCustomShortcutDirectories(scanDirs, entries, seenPaths);
+
+    ASSERT_EQ(entries.size(), 6u);
+    std::unordered_set<std::string> foundNames;
+    for (const auto& e : entries) {
+        EXPECT_EQ(e.source, "custom_shortcut");
+        foundNames.insert(e.name);
+    }
+    EXPECT_TRUE(foundNames.contains("TopLaunch.lnk"));
+    EXPECT_TRUE(foundNames.contains("App.lnk"));
+    EXPECT_TRUE(foundNames.contains("\xE8\xB4\xA2\xE5\x8A\xA1\xE6\x8A\xA5\xE8\xA1\xA8.lnk"));
+    EXPECT_TRUE(foundNames.contains("Docs.url"));
+    EXPECT_TRUE(foundNames.contains("DeepClickOnce.appref-ms"));
+    EXPECT_TRUE(foundNames.contains("Level6Link.desklink"));
+    EXPECT_FALSE(foundNames.contains("TooDeep7.lnk"));
+    EXPECT_FALSE(foundNames.contains("Notes.txt"));
+    EXPECT_FALSE(foundNames.contains("GitHook.lnk"));
+    EXPECT_FALSE(foundNames.contains("PkgTool.lnk"));
+    EXPECT_FALSE(foundNames.contains("HiddenApp.lnk"));
+
+    // 验证支持目标 exe 名、中文拼音、文件名离线模糊匹配且带 appSource == "custom_shortcut"
+    const auto byTargetExe = InstalledAppIndex::searchEntriesToJson(entries, "ledger", 10, false);
+    ASSERT_FALSE(byTargetExe.empty());
+    EXPECT_EQ(byTargetExe[0].value("name", ""), "App.lnk");
+    EXPECT_EQ(byTargetExe[0].value("appSource", ""), "custom_shortcut");
+
+    const auto byPinyin = InstalledAppIndex::searchEntriesToJson(entries, "cwbb", 10, false);
+    ASSERT_FALSE(byPinyin.empty());
+    EXPECT_EQ(byPinyin[0].value("name", ""), "\xE8\xB4\xA2\xE5\x8A\xA1\xE6\x8A\xA5\xE8\xA1\xA8.lnk");
+    EXPECT_EQ(byPinyin[0].value("appSource", ""), "custom_shortcut");
+
+    const auto byUrlName = InstalledAppIndex::searchEntriesToJson(entries, "Docs", 10, false);
+    ASSERT_FALSE(byUrlName.empty());
+    EXPECT_EQ(byUrlName[0].value("name", ""), "Docs.url");
+    EXPECT_EQ(byUrlName[0].value("appSource", ""), "custom_shortcut");
+}
+
+TEST(CustomShortcutDirectoriesTest, FusionRankingAcrossAllThreeProfilesAndDedup) {
+    using namespace tools3000::search;
+
+    EXPECT_TRUE(isLocalShortcutAppSource("desktop_shortcut"));
+    EXPECT_TRUE(isLocalShortcutAppSource("custom_shortcut"));
+    EXPECT_FALSE(isLocalShortcutAppSource("start_menu"));
+    EXPECT_FALSE(isLocalShortcutAppSource(""));
+
+    const nlohmann::json filesJson = nlohmann::json::array({
+        {
+            {"name", "ledger_report.xlsx"},
+            {"path", "D:\\Docs\\ledger_report.xlsx"},
+            {"isDirectory", false},
+            {"resultType", "file"},
+            {"matchRank", 50}
+        },
+        {
+            {"name", "ledger_archive"},
+            {"path", "D:\\Docs\\ledger_archive"},
+            {"isDirectory", true},
+            {"resultType", "file"},
+            {"matchRank", 50}
+        },
+        // 与 custom_shortcut 同路径的 MFT 副本，必须去重保留本地快捷方式
+        {
+            {"name", "LedgerApp.lnk"},
+            {"path", "d:\\myapps\\work\\finance\\ledgerapp.lnk"},
+            {"isDirectory", false},
+            {"resultType", "file"},
+            {"matchRank", 10}
+        }
+    });
+
+    const nlohmann::json shortcutsJson = nlohmann::json::array({
+        {
+            {"name", "LedgerApp.lnk"},
+            {"path", "D:\\MyApps\\Work\\Finance\\LedgerApp.lnk"},
+            {"isDirectory", false},
+            {"resultType", "shortcut"},
+            {"appSource", "custom_shortcut"},
+            {"exactAliasMatch", false},
+            {"launcherScore", 860},
+            {"frecencyScore", 0.0}
+        },
+        {
+            {"name", "LedgerWeak.lnk"},
+            {"path", "D:\\MyApps\\Misc\\LedgerWeak.lnk"},
+            {"isDirectory", false},
+            {"resultType", "shortcut"},
+            {"appSource", "custom_shortcut"},
+            {"exactAliasMatch", false},
+            {"launcherScore", 620},
+            {"frecencyScore", 0.0}
+        },
+        {
+            {"name", "LedgerExact.lnk"},
+            {"path", "D:\\MyApps\\Exact\\LedgerExact.lnk"},
+            {"isDirectory", false},
+            {"resultType", "shortcut"},
+            {"appSource", "custom_shortcut"},
+            {"exactAliasMatch", true},
+            {"launcherScore", 980},
+            {"frecencyScore", 0.0}
+        }
+    });
+
+    // 1. LauncherFirst（带标准 7 类顺序）：custom_shortcut 全部置顶 (topHitPinned=true) 且位于普通 file / folder 之前，同路径 MFT 副本不双条
+    {
+        FusionOptions opts{};
+        opts.profile = RankingProfile::LauncherFirst;
+        opts.resultTypeOrder = defaultResultTypeOrderForProfile(RankingProfile::LauncherFirst);
+        const auto fused = fuseSearchResults(
+            filesJson, nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(), opts, shortcutsJson);
+        ASSERT_EQ(fused.size(), 5u);  // 3 unique custom shortcuts + 1 file + 1 folder
+        for (size_t i = 0; i < 3; ++i) {
+            EXPECT_EQ(fused[i].value("resultType", ""), "shortcut");
+            EXPECT_EQ(fused[i].value("appSource", ""), "custom_shortcut");
+            EXPECT_TRUE(fused[i].value("topHitPinned", false));
+        }
+        EXPECT_EQ(fused[0].value("name", ""), "LedgerExact.lnk");
+        EXPECT_EQ(fused[1].value("name", ""), "LedgerApp.lnk");
+        EXPECT_EQ(fused[3].value("resultType", ""), "file");
+        EXPECT_EQ(fused[4].value("name", ""), "ledger_archive");
+    }
+
+    // 1b. LauncherFirst（未传 resultTypeOrder 静态路径）：同样置顶排在普通 file / folder 之前
+    {
+        FusionOptions opts{};
+        opts.profile = RankingProfile::LauncherFirst;
+        const auto fused = fuseSearchResults(
+            filesJson, nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(), opts, shortcutsJson);
+        ASSERT_EQ(fused.size(), 5u);
+        EXPECT_EQ(fused[0].value("name", ""), "LedgerExact.lnk");
+        EXPECT_TRUE(fused[0].value("topHitPinned", false));
+        EXPECT_EQ(fused[1].value("name", ""), "LedgerApp.lnk");
+        EXPECT_TRUE(fused[1].value("topHitPinned", false));
+        EXPECT_EQ(fused[2].value("name", ""), "LedgerWeak.lnk");
+        EXPECT_TRUE(fused[2].value("topHitPinned", false));
+        EXPECT_EQ(fused[3].value("name", ""), "ledger_report.xlsx");
+    }
+
+    // 2. BalancedFrecency：高分/精确 custom_shortcut 置顶，低于阈值 (620 < 700) 的弱匹配不抢文件前排
+    {
+        FusionOptions opts{};
+        opts.profile = RankingProfile::BalancedFrecency;
+        opts.resultTypeOrder = defaultResultTypeOrderForProfile(RankingProfile::BalancedFrecency);
+        const auto fused = fuseSearchResults(
+            filesJson, nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(), opts, shortcutsJson);
+        ASSERT_EQ(fused.size(), 5u);
+        EXPECT_EQ(fused[0].value("name", ""), "LedgerExact.lnk");
+        EXPECT_TRUE(fused[0].value("topHitPinned", false));
+        EXPECT_EQ(fused[1].value("name", ""), "LedgerApp.lnk");
+        EXPECT_TRUE(fused[1].value("topHitPinned", false));
+        EXPECT_EQ(fused[2].value("name", ""), "ledger_archive");
+        EXPECT_EQ(fused[3].value("name", ""), "ledger_report.xlsx");
+        EXPECT_EQ(fused[4].value("name", ""), "LedgerWeak.lnk");
+        EXPECT_FALSE(fused[4].value("topHitPinned", false));
+    }
+
+    // 3. FilesFirst（标准顺序）：folder / file 稳居顶部，custom_shortcut 紧随其后不抢置顶
+    {
+        FusionOptions opts{};
+        opts.profile = RankingProfile::FilesFirst;
+        opts.resultTypeOrder = defaultResultTypeOrderForProfile(RankingProfile::FilesFirst);
+        const auto fused = fuseSearchResults(
+            filesJson, nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(), opts, shortcutsJson);
+        ASSERT_EQ(fused.size(), 5u);
+        EXPECT_EQ(fused[0].value("name", ""), "ledger_archive");
+        EXPECT_EQ(fused[1].value("name", ""), "ledger_report.xlsx");
+        EXPECT_EQ(fused[2].value("resultType", ""), "shortcut");
+        EXPECT_FALSE(fused[2].value("topHitPinned", false));
+    }
+
+    // 3b. FilesFirst（静态无 order 路径）：仅 exactAliasMatch == true 的 custom_shortcut 置顶
+    {
+        FusionOptions opts{};
+        opts.profile = RankingProfile::FilesFirst;
+        const auto fused = fuseSearchResults(
+            filesJson, nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(), opts, shortcutsJson);
+        ASSERT_EQ(fused.size(), 5u);
+        EXPECT_EQ(fused[0].value("name", ""), "LedgerExact.lnk");
+        EXPECT_TRUE(fused[0].value("topHitPinned", false));
+        EXPECT_EQ(fused[1].value("name", ""), "ledger_report.xlsx");
+        EXPECT_EQ(fused[2].value("name", ""), "ledger_archive");
+        EXPECT_EQ(fused[3].value("name", ""), "LedgerApp.lnk");
+        EXPECT_FALSE(fused[3].value("topHitPinned", false));
+    }
+}
+
+TEST(CustomShortcutDirectoriesTest, ConfigNormalizationHotReloadAndOfflinePluginIpc) {
+    using namespace tools3000::core;
+    using namespace tools3000::search;
+    namespace fs = std::filesystem;
+
+    // 1. 纯函数规范化与快捷方式前缀解析校验
+    {
+        const auto fromArr = normalizeCustomShortcutDirs(nlohmann::json::array({
+            "  \"D:/MyApps/Work/\"  ",
+            "d:\\myapps\\work",
+            "C:\\",
+            "",
+            "   ",
+            "E:\\Links\\\\"
+        }));
+        ASSERT_EQ(fromArr.size(), 3u);
+        EXPECT_EQ(fromArr[0], "D:\\MyApps\\Work");
+        EXPECT_EQ(fromArr[1], "C:\\");
+        EXPECT_EQ(fromArr[2], "E:\\Links");
+
+        const auto fromStr = normalizeCustomShortcutDirs(
+            nlohmann::json("D:/A/B; d:\\a\\b\\ \r\n E:\\Shortcuts\\ "));
+        ASSERT_EQ(fromStr.size(), 2u);
+        EXPECT_EQ(fromStr[0], "D:\\A\\B");
+        EXPECT_EQ(fromStr[1], "E:\\Shortcuts");
+
+        const auto p1 = InstalledAppIndex::parseShortcutQuery("LNK: finance");
+        EXPECT_TRUE(p1.isExplicitShortcutQuery);
+        EXPECT_EQ(p1.cleanQuery, "finance");
+        const auto p2 = InstalledAppIndex::parseShortcutQuery("shortcut:");
+        EXPECT_TRUE(p2.isExplicitShortcutQuery);
+        EXPECT_EQ(p2.cleanQuery, "");
+        const auto p3 = InstalledAppIndex::parseShortcutQuery("\xE5\xBF\xAB\xE6\x8D\xB7\xE6\x96\xB9\xE5\xBC\x8F\xEF\xBC\x9A \xE8\xB4\xA2\xE5\x8A\xA1");
+        EXPECT_TRUE(p3.isExplicitShortcutQuery);
+        EXPECT_EQ(p3.cleanQuery, "\xE8\xB4\xA2\xE5\x8A\xA1");
+        EXPECT_FALSE(InstalledAppIndex::parseShortcutQuery("finance.lnk").isExplicitShortcutQuery);
+    }
+
+    // 2. 端到端加载 Plugin_Search.dll 验证 /search/customShortcutDirs 配置保存、读取、热更新与离线检索（0 唤醒 MFT 服务）
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = fs::path(executablePath.data()).parent_path();
+    fs::path pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Search.dll";
+    if (!fs::exists(pluginDllPath)) {
+        pluginDllPath = executableDir / L"plugins" / L"Plugin_Search.dll";
+    }
+    ASSERT_TRUE(fs::exists(pluginDllPath));
+
+    const auto tempRoot = fs::temp_directory_path() /
+        (L"Tools3000_CustomShortcutIpc_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    const auto tempCfgDir = tempRoot / L"cfg";
+    const auto shortcutRoot = tempRoot / L"CustomShortcuts";
+    std::error_code ec;
+    fs::create_directories(tempCfgDir, ec);
+    fs::create_directories(shortcutRoot / L"Work" / L"Finance", ec);
+    fs::create_directories(shortcutRoot / L"Dev", ec);
+    {
+        std::ofstream(shortcutRoot / L"Work" / L"Finance" / L"Issue452FinancePortal.url", std::ios::binary)
+            << "[InternetShortcut]\r\nURL=https://finance.local/\r\n";
+        std::ofstream(shortcutRoot / L"Dev" / L"Issue452DevConsole.lnk", std::ios::binary)
+            << "stub";
+    }
+
+    HWND msgHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3kCustomShortcutIpcWnd", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+
+    auto& cfg = ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "custom_shortcut_ipc_test.json"));
+    auto& hm = HotkeyManager::instance();
+    hm.initialize(msgHwnd);
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+    using CreatePluginFunc = IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    IPlugin* searchPlugin = createPlugin();
+    ASSERT_NE(searchPlugin, nullptr);
+
+    struct IpcCleanupGuard {
+        HMODULE mod = nullptr;
+        IPlugin* plugin = nullptr;
+        HWND hwnd = nullptr;
+        fs::path tempDir;
+        ~IpcCleanupGuard() {
+            if (plugin) plugin->shutdown();
+            ConfigManager::instance().clearCallbacks();
+            HotkeyManager::instance().shutdown();
+            if (mod) FreeLibrary(mod);
+            ConfigManager::instance().reset();
+            ConfigManager::instance().shutdown();
+            if (hwnd && IsWindow(hwnd)) DestroyWindow(hwnd);
+            std::error_code cleanupEc;
+            fs::remove_all(tempDir, cleanupEc);
+        }
+    } guard{hMod, searchPlugin, msgHwnd, tempRoot};
+
+    ASSERT_TRUE(searchPlugin->initialize());
+
+    auto& bridge = MessageBridge::instance();
+    const auto callSync = [&](const char* method, const nlohmann::json& params) -> nlohmann::json {
+        const nlohmann::json req = {{"id", 452}, {"method", method}, {"params", params}};
+        const auto parsed = nlohmann::json::parse(bridge.handleMessage(req.dump()));
+        return parsed.value("result", nlohmann::json::object());
+    };
+
+    const auto initialSettings = callSync("search.getSettings", nlohmann::json::object());
+    ASSERT_TRUE(initialSettings.contains("customShortcutDirs"));
+    EXPECT_TRUE(initialSettings["customShortcutDirs"].empty());
+    EXPECT_EQ(initialSettings.value("customShortcutIndexedCount", size_t{99}), 0u);
+
+    // 通过 search.saveSettings 传入分号分隔重复目录，验证规范化持久化与热更新
+    const std::string shortcutRootUtf8 = WinUtils::pathToUtf8(shortcutRoot);
+    const auto saveRes = callSync("search.saveSettings", {
+        {"customShortcutDirs", shortcutRootUtf8 + "\\; " + shortcutRootUtf8},
+        {"rankingProfile", "launcher_first"}
+    });
+    ASSERT_TRUE(saveRes.value("success", false));
+
+    const auto cfgDirs = readCustomShortcutDirsFromConfig();
+    ASSERT_EQ(cfgDirs.size(), 1u);
+    EXPECT_EQ(cfgDirs[0], shortcutRootUtf8);
+
+    // 验证「快捷方式」分类前缀查询 (lnk:) 离线直接命中多级子目录，且不依赖/不唤醒 MFT 搜索服务
+    const auto vpRes = callSync("search.openViewport", {
+        {"query", "lnk: Issue452FinancePortal"},
+        {"rankingProfile", "launcher_first"}
+    });
+    EXPECT_TRUE(vpRes.value("available", false));
+    bool foundCustomShortcut = false;
+    const auto checkList = [&](const nlohmann::json& arr) {
+        if (!arr.is_array()) return;
+        for (const auto& item : arr) {
+            if (item.value("name", "") == "Issue452FinancePortal.url" &&
+                item.value("appSource", "") == "custom_shortcut" &&
+                item.value("resultType", "") == "shortcut") {
+                foundCustomShortcut = true;
+            }
+        }
+    };
+    checkList(vpRes.value("results", nlohmann::json::array()));
+    checkList(vpRes.value("pinnedResults", nlohmann::json::array()));
+    EXPECT_TRUE(foundCustomShortcut);
+
+    // 验证 settings 统计已反映新增的 2 条多级子目录自定义快捷方式
+    const auto afterSettings = callSync("search.getSettings", nlohmann::json::object());
+    ASSERT_EQ(afterSettings["customShortcutDirs"].size(), 1u);
+    EXPECT_EQ(afterSettings["customShortcutDirs"][0].get<std::string>(), shortcutRootUtf8);
+    EXPECT_EQ(afterSettings.value("customShortcutIndexedCount", size_t{0}), 2u);
+
+    // 热清空 customShortcutDirs -> 重新触发异步刷新并立即生效归零
+    ASSERT_TRUE(callSync("search.saveSettings", {{"customShortcutDirs", nlohmann::json::array()}}).value("success", false));
+    const auto afterClearVp = callSync("search.openViewport", {
+        {"query", "lnk: Issue452FinancePortal"},
+        {"rankingProfile", "launcher_first"}
+    });
+    bool stillPresent = false;
+    for (const auto& item : afterClearVp.value("results", nlohmann::json::array())) {
+        if (item.value("name", "") == "Issue452FinancePortal.url") stillPresent = true;
+    }
+    EXPECT_FALSE(stillPresent);
+    const auto clearedSettings = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_TRUE(clearedSettings["customShortcutDirs"].empty());
+    EXPECT_EQ(clearedSettings.value("customShortcutIndexedCount", size_t{99}), 0u);
+}
+
+
 
 
 

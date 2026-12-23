@@ -364,10 +364,28 @@ void registerConfigHandlers(MessageBridge& bridge) {
         constexpr uint64_t kMiB = 1024ULL * 1024ULL;
         const double maxMp = static_cast<double>(b.pinAutoWarmupMaxPixels / 100'000ULL) / 10.0;
         const bool isWin11 = hw.osBuildNumber >= resource_profile_detail::kWin11FirstBuild;
-        const std::string activeGpuiPolicy = ConfigManager::instance().get<std::string>(
+        auto& cfg = ConfigManager::instance();
+        const std::string activeGpuiPolicy = cfg.get<std::string>(
             "/general/gpuiMemoryPolicy", defaultGpuiMemoryPolicyId(snap.budgets.memoryTier));
+        constexpr int kOcrIdleMinAuto = -1;
+        constexpr int kOcrIdleMinResident = 0;
+        constexpr int kOcrIdleMinMax = 1440;
+        const int rawOcrIdleMinutes = cfg.get<int>("/ocr/workerIdleMinutes", kOcrIdleMinAuto);
+        const int normalizedOcrIdleMinutes = (rawOcrIdleMinutes < 0)
+            ? kOcrIdleMinAuto
+            : ((rawOcrIdleMinutes > kOcrIdleMinMax) ? kOcrIdleMinMax : rawOcrIdleMinutes);
         const int effectiveOcrIdleExitSec =
-            resolvePolicyAdjustedOcrWorkerIdleSeconds(b.ocrWorkerIdleSeconds, activeGpuiPolicy);
+            (normalizedOcrIdleMinutes == kOcrIdleMinResident)
+                ? 0
+                : ((normalizedOcrIdleMinutes > 0)
+                       ? (normalizedOcrIdleMinutes * 60)
+                       : resolvePolicyAdjustedOcrWorkerIdleSeconds(b.ocrWorkerIdleSeconds, activeGpuiPolicy));
+        std::string rawOcrBackend = cfg.get<std::string>("/ocr/computeBackend", "auto");
+        for (char& ch : rawOcrBackend) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        const std::string effectiveOcrComputeBackend =
+            (rawOcrBackend == "gpu" || rawOcrBackend == "cpu") ? rawOcrBackend : std::string("auto");
 
         return {
             {"hardware", {
@@ -394,6 +412,8 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"inpaintIdleUnloadSec", b.inpaintPlan.idleUnloadTimeoutMs / 1000ULL},
                 {"ocrWorkerSoftTrimSec", C::kOcrWorkerSoftTrimSec},
                 {"ocrWorkerIdleExitSec", effectiveOcrIdleExitSec},
+                {"ocrWorkerIdleMinutes", normalizedOcrIdleMinutes},
+                {"ocrComputeBackend", effectiveOcrComputeBackend},
                 {"deepOcrIdleUnloadSec", C::kDeepOcrIdleUnloadSec},
                 {"settingsIdleDestroyMin", snap.settingsIdleDestroyMin},
                 {"settingsIdleDestroySsdMin", C::kSettingsIdleDestroySsdMin},
@@ -1299,6 +1319,8 @@ void registerConfigHandlers(MessageBridge& bridge) {
         const bool coodesker = cfg.get<bool>("/quickLook/adapters/coodesker", true);
         const bool oneCommander = cfg.get<bool>("/quickLook/adapters/oneCommander", true);
         const bool arke = cfg.get<bool>("/quickLook/adapters/arke", true);
+        const bool directoryOpus = cfg.get<bool>("/quickLook/adapters/directoryOpus", true);
+        const bool desktop360 = cfg.get<bool>("/quickLook/adapters/desktop360", true);
         return {
             {"success", true},
             {"adapters", {
@@ -1306,6 +1328,8 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"coodesker", coodesker},
                 {"oneCommander", oneCommander},
                 {"arke", arke},
+                {"directoryOpus", directoryOpus},
+                {"desktop360", desktop360},
             }}
         };
     });
@@ -1346,6 +1370,20 @@ void registerConfigHandlers(MessageBridge& bridge) {
             next.arke = src["arke"].get<bool>();
             cfg.set<bool>("/quickLook/adapters/arke", next.arke);
         }
+        if (src.contains("directoryOpus")) {
+            if (!src["directoryOpus"].is_boolean()) {
+                return {{"success", false}, {"error", "directoryOpus must be boolean"}};
+            }
+            next.directoryOpus = src["directoryOpus"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/directoryOpus", next.directoryOpus);
+        }
+        if (src.contains("desktop360")) {
+            if (!src["desktop360"].is_boolean()) {
+                return {{"success", false}, {"error", "desktop360 must be boolean"}};
+            }
+            next.desktop360 = src["desktop360"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/desktop360", next.desktop360);
+        }
         QuickLookSelectionRegistry::instance().setAdapterSettings(next);
         return {
             {"success", true},
@@ -1354,6 +1392,8 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"coodesker", next.coodesker},
                 {"oneCommander", next.oneCommander},
                 {"arke", next.arke},
+                {"directoryOpus", next.directoryOpus},
+                {"desktop360", next.desktop360},
             }}
         };
     });

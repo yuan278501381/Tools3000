@@ -205,7 +205,7 @@ pub fn default_capture_hotkey(raw_name: &str) -> Option<&'static str> {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 2. 全量 58 项内置命令目录 (严格 1:1 对齐 BuiltinCommandBus.h 索引 0..57)
+// 2. 全量 62 项内置命令目录 (严格 1:1 对齐 BuiltinCommandBus.h 索引 0..61)
 // ═════════════════════════════════════════════════════════════════════════════
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +313,8 @@ pub const BUILTIN_COMMANDS: &[BuiltinCmdSpec] = &[
     BuiltinCmdSpec { index: 57, group: BuiltinCmdGroup::Tools, label_zh: "屏幕实时画图与标注", label_en: "Screen Drawing & Live Annotation", keywords: "screen draw annotator whiteboard huatu biaozhu huaban", deprecated: false },
     BuiltinCmdSpec { index: 58, group: BuiltinCmdGroup::Tools, label_zh: "离线简繁互转", label_en: "Convert Chinese Script", keywords: "chinese simplified traditional opencc jianfan fantizi jiantizi", deprecated: false },
     BuiltinCmdSpec { index: 59, group: BuiltinCmdGroup::Tools, label_zh: "一步框选 OCR 并复制", label_en: "One-Step Region OCR & Copy", keywords: "ocr copy clipboard silent capture region shizi fuzhi yibukuangxuan jianqieban", deprecated: false },
+    BuiltinCmdSpec { index: 60, group: BuiltinCmdGroup::Tools, label_zh: "画框即截图（按手势轨迹预选）", label_en: "Draw-to-Select Screenshot", keywords: "screenshot capture draw box bounds gesture spatial huakuang jietu", deprecated: false },
+    BuiltinCmdSpec { index: 61, group: BuiltinCmdGroup::Tools, label_zh: "画框无感 OCR 并复制（按手势轨迹）", label_en: "Draw-to-OCR Silent Copy", keywords: "ocr copy clipboard silent draw box bounds gesture spatial huakuang shizi wugan fuzhi", deprecated: false },
 ];
 
 pub const TR_ZH_CONVERT_PROFILE_CHOICES: &[crate::schema::ChoiceOption] = &[
@@ -1120,8 +1122,8 @@ mod tests {
     }
 
     #[test]
-    fn builtin_commands_cover_all_60_indices_in_order() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 60);
+    fn builtin_commands_cover_all_62_indices_in_order() {
+        assert_eq!(BUILTIN_COMMANDS.len(), 62);
         for (i, c) in BUILTIN_COMMANDS.iter().enumerate() {
             assert_eq!(c.index, i);
         }
@@ -1134,6 +1136,8 @@ mod tests {
         assert!(filter_builtin_commands("daiban", None).iter().any(|c| c.index == 56));
         assert!(filter_builtin_commands("huatu", None).iter().any(|c| c.index == 57));
         assert!(filter_builtin_commands("jianfan", None).iter().any(|c| c.index == 58));
+        assert!(filter_builtin_commands("huakuang", None).iter().any(|c| c.index == 60));
+        assert!(filter_builtin_commands("wugan", None).iter().any(|c| c.index == 61));
         assert_eq!(resolve_hotkey_display_name("Convert Chinese Script", true), "划词简繁互转（离线原位替换）");
         assert_eq!(resolve_hotkey_display_name("Convert Chinese Script", false), "Offline Chinese Script Convert");
         assert_eq!(classify_hotkey_domain_and_rank("Convert Chinese Script").0, HotkeyDomainId::PinOcr);

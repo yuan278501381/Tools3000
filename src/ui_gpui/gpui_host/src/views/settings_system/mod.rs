@@ -17,7 +17,6 @@ pub(in self) use std::sync::atomic::Ordering;
 pub(in self) use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::input::Input;
 pub(in self) use gpui_kit::component::switch::Switch;
 pub(in self) use gpui_kit::component::tooltip::Tooltip;
 pub(in self) use gpui_kit::component::{h_flex, v_flex, Disableable, Sizable};
@@ -51,7 +50,8 @@ pub(in self) use crate::ui_primitives::{
     gradient_hero_card, hotkey_empty_prompt, hotkey_exclusion_trigger, hotkey_recorder_slot,
     hotkey_recording_prompt, inset_nav_row, kbd_cap,
     kbd_combo, material_preview_swatch, notice_banner, section_heading, segmented_item,
-    segmented_track, status_pill, t3k_btn_icon, tools3000_brand_logo_framed,
+    segmented_track, status_pill, t3k_btn_icon, t3k_input, t3k_textarea,
+    tools3000_brand_logo_framed,
     truncated_text_with_tooltip, TypographyExt, BTN_H_COMPACT, BTN_H_STANDARD,
     HOTKEY_EXCLUSION_RAIL_WIDTH_PX, R_CARD, R_CHIP, R_CONTROL,
 };
@@ -127,24 +127,29 @@ fn sys_hotkey_empty_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> D
         .child(text.into())
 }
 
-/// 支持多语言与 RTL 镜像箭头的动作流节点流水线
+/// 支持多语言与 RTL 镜像箭头的动作流节点流水线（柔和 6px 微圆角节点 + 均匀折行间距，清晰区分键盘键帽与语义胶囊）
 fn sys_pipeline_flow_chips(steps: &[(String, u32)], pal: GpuiPalette) -> Div {
-    let mut row = h_dir().gap(px(5.0)).items_center().flex_wrap();
+    let mut row = h_dir().gap_x(px(5.0)).gap_y(px(5.0)).items_center().flex_wrap();
     for (idx, (label, _tint)) in steps.iter().enumerate() {
         if idx > 0 {
-            row = row.child(lucide_svg(icon_chevron_forward(), 12.0).text_color(pal.text_muted));
+            row = row.child(
+                lucide_svg(icon_chevron_forward(), 11.5)
+                    .flex_shrink_0()
+                    .text_color(pal.text_muted),
+            );
         }
         let is_last = idx + 1 == steps.len();
         row = row.child(
             div()
-                .px(px(8.0))
+                .px(px(8.5))
                 .py(px(2.5))
-                .rounded(px(R_CHIP))
+                .rounded(px(6.0))
                 .bg(if is_last { pal.wash_strong } else { pal.control_track })
                 .border_1()
                 .border_color(if is_last { pal.border_subtle } else { pal.border_hairline })
                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                 .font_weight(if is_last { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .whitespace_nowrap()
                 .text_color(if is_last { pal.text_primary } else { pal.text_secondary })
                 .child(label.clone()),
         );

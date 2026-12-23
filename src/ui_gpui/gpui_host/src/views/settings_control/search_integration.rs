@@ -546,7 +546,7 @@ impl SettingsAppView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(Input::new(&allowed_roots_inp).cleanable(true)),
+                                            .child(t3k_input(&allowed_roots_inp, BTN_H_STANDARD).cleanable(true)),
                                     )
                                     .child(
                                         h_dir()
@@ -779,7 +779,7 @@ impl SettingsAppView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(Input::new(&excl_paths_inp).cleanable(true)),
+                                            .child(t3k_input(&excl_paths_inp, BTN_H_STANDARD).cleanable(true)),
                                     )
                                     .child(
                                         h_dir()

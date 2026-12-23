@@ -31,6 +31,7 @@ public:
 
     void onWinEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild);
     void refreshActiveDialogOverlay(bool clearDismissed = false);
+    void notifyDialogNavigatedFolder(HWND dialogHwnd, const std::string& folderPath);
     void syncScopedHotkeys();
     void syncDirectTypeInterceptor();
     static bool shouldProcessWinEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild) noexcept;
@@ -64,6 +65,14 @@ private:
     void triggerQuickJumpForActiveDialog();
     void triggerInlineSearchForActiveDialog();
     void triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFileManager);
+    void scheduleNonStandardUiaVerification(HWND hwnd,
+                                            DWORD processId,
+                                            NonStandardDialogKind nonStdKind,
+                                            bool isWpsOffice,
+                                            const std::string& processName,
+                                            const std::wstring& windowClassName,
+                                            const std::wstring& windowTitle,
+                                            DialogMode titleMode);
     bool handleDirectTypeKey(const KBDLLHOOKSTRUCT& data, WPARAM wParam);
     static HWND rootWindow(HWND hwnd);
 
@@ -100,9 +109,14 @@ private:
         RECT shellViewRect{};
         float dpiScale{1.0f};
         DWORD processId{0};
+        DialogHostKind hostKind{DialogHostKind::StandardWin32};
+        NonStandardDialogKind nonStandardKind{NonStandardDialogKind::None};
+        bool isWpsOffice{false};
         DialogArchitecture architecture{DialogArchitecture::Unknown};
         DialogMode mode{DialogMode::Unknown};
         std::string processName;
+        std::wstring windowClassName;
+        std::wstring windowTitle;
         std::string restorePath;
         std::string initialFolder;
         std::string currentFolder;
@@ -112,10 +126,15 @@ private:
         std::chrono::steady_clock::time_point discoveredAt{};
         std::chrono::steady_clock::time_point lastPoll{};
         std::chrono::steady_clock::time_point enterObservedAt{};
+        std::chrono::steady_clock::time_point lastUiaVerifyAt{};
         unsigned detectionAttempts{0};
+        unsigned uiaVerifyAttempts{0};
         bool initialized{false};
+        bool uiaVerifyInFlight{false};
+        bool uiaVerified{false};
         bool isInstaller{false};
         bool restoreAttempted{false};
+        bool navigatedByAssistant{false};
         bool selectionChanged{false};
         bool escapeObserved{false};
         bool enterObserved{false};
@@ -125,9 +144,15 @@ private:
         bool readableAtClose{false};
     };
 
+    struct RejectedNonStandardEntry {
+        std::wstring title;
+        std::chrono::steady_clock::time_point rejectedAt{};
+    };
+
     std::thread m_monitorThread;
     std::condition_variable m_monitorCv;
     std::unordered_map<HWND, DialogSession> m_sessions;
+    std::unordered_map<HWND, RejectedNonStandardEntry> m_rejectedNonStandard;
     AutoSwitchStateMachine m_autoSwitch;
     std::atomic<bool> m_directTypeHookActive{false};
     std::atomic<DWORD> m_suppressedDirectTypeVk{0};

@@ -307,6 +307,33 @@ std::string firstNonEmptyLine(std::string_view text) {
     return {};
 }
 
+/// 有界等待外部目标窗口恢复为系统前景焦点，消除超级面板收起与原位替换之间的竞态
+bool waitForForegroundWindowReady(HWND target, DWORD maxWaitMs = 220, DWORD stepMs = 15) noexcept {
+    if (!target || !IsWindow(target)) {
+        return false;
+    }
+    if (GetForegroundWindow() == target) {
+        return true;
+    }
+    SetForegroundWindow(target);
+    const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(maxWaitMs);
+    while (true) {
+        if (!IsWindow(target)) {
+            return false;
+        }
+        if (GetForegroundWindow() == target) {
+            return true;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            break;
+        }
+        const DWORD remaining = static_cast<DWORD>(deadline - now);
+        Sleep(remaining < stepMs ? remaining : stepMs);
+    }
+    return IsWindow(target) && GetForegroundWindow() == target;
+}
+
 nlohmann::json buildRegionWorkflowPayload(
     const tools3000::core::WorkflowDefinition& wf,
     const RECT* rect = nullptr,
@@ -763,8 +790,7 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
         }
         std::thread([wf, pt, savedExternalHwnd]() {
             if (savedExternalHwnd && IsWindow(savedExternalHwnd) && GetForegroundWindow() != savedExternalHwnd) {
-                SetForegroundWindow(savedExternalHwnd);
-                Sleep(50);
+                (void)waitForForegroundWindowReady(savedExternalHwnd);
             }
             if (QuickTranslateZhConvertHelper::dispatchPresetIfMatched(wf.id, pt, savedExternalHwnd)) {
                 return;

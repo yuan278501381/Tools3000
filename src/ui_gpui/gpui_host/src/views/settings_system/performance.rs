@@ -443,8 +443,20 @@ impl SettingsAppView {
                 layer: "ai_ocr",
                 mech: "on_demand",
                 title: i18n::tr_zh_str("离线 PP-OCR 独立推理进程按需启停"),
-                desc: i18n::tr_zh_fmt_str("首次识字时才加载 ONNX 推理子进程；连续 {{ocr_idle_sec}} 秒无识字请求自动优雅退出，释放数百 MB 模型内存", &[("ocr_idle_sec", &format!("{}", ocr_idle_sec))]),
-                param_badge: i18n::tr_zh_fmt_str("{{ocr_idle_sec}} 秒自动退出", &[("ocr_idle_sec", &format!("{}", ocr_idle_sec))]),
+                desc: if ocr_idle_sec == 0 {
+                    i18n::t_or_str(
+                        "",
+                        "首次识字时加载 ONNX 推理子进程；当前设为本次会话常驻（闲置仅软修剪物理工作集，后续 0ms 热复用）",
+                        "Loads the isolated ONNX worker on first OCR; currently set to session-resident (soft-trims working set while idle for 0ms warm reuse)",
+                    )
+                } else {
+                    i18n::tr_zh_fmt_str("首次识字时才加载 ONNX 推理子进程；连续 {{ocr_idle_sec}} 秒无识字请求自动优雅退出，释放数百 MB 模型内存", &[("ocr_idle_sec", &format!("{}", ocr_idle_sec))])
+                },
+                param_badge: if ocr_idle_sec == 0 {
+                    i18n::t_or_str("", "会话常驻 · 软修剪", "Session Warm · Trim")
+                } else {
+                    i18n::tr_zh_fmt_str("{{ocr_idle_sec}} 秒自动退出", &[("ocr_idle_sec", &format!("{}", ocr_idle_sec))])
+                },
                 nav_target: Some(("ocr", "recognize", i18n::tr_zh_str("OCR 设置"))),
             },
             PerfPolicyItem {
@@ -1063,14 +1075,15 @@ impl SettingsAppView {
                                                             .when(recommend_warm_standby, |r| {
                                                                 r.child(
                                                                     div()
-                                                                        .px(px(6.0))
+                                                                        .px(px(8.0))
                                                                         .py(px(1.5))
-                                                                        .rounded(px(R_CHIP))
+                                                                        .rounded(px(999.0))
                                                                         .bg(pal.surface_bg)
                                                                         .border_1()
                                                                         .border_color(pal.accent_border)
                                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                         .font_weight(FontWeight::MEDIUM)
+                                                                        .whitespace_nowrap()
                                                                         .text_color(pal.accent_text)
                                                                         .child(i18n::t_or("", "推荐", "Recommended")),
                                                                 )
@@ -1160,14 +1173,15 @@ impl SettingsAppView {
                                                             .when(!recommend_warm_standby, |r| {
                                                                 r.child(
                                                                     div()
-                                                                        .px(px(6.0))
+                                                                        .px(px(8.0))
                                                                         .py(px(1.5))
-                                                                        .rounded(px(R_CHIP))
+                                                                        .rounded(px(999.0))
                                                                         .bg(pal.surface_bg)
                                                                         .border_1()
                                                                         .border_color(pal.accent_border)
                                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                         .font_weight(FontWeight::MEDIUM)
+                                                                        .whitespace_nowrap()
                                                                         .text_color(pal.accent_text)
                                                                         .child(i18n::t_or("", "推荐", "Recommended")),
                                                                 )
@@ -1324,9 +1338,9 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .px(px(7.0))
+                                                        .px(px(8.5))
                                                         .py(px(1.5))
-                                                        .rounded(px(R_CHIP))
+                                                        .rounded(px(999.0))
                                                         .bg(pal.control_track)
                                                         .border_1()
                                                         .border_color(pal.border_hairline)

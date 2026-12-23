@@ -287,6 +287,15 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("follow_mouse");
         let is_fixed_pos_mode = pos_mode == "fixed";
+        let remember_density_per_cat = clip_dom
+            .and_then(|v| v.get("rememberDensityPerCategory"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let density_override_count = clip_dom
+            .and_then(|v| v.get("listDensityByCategory"))
+            .and_then(Value::as_object)
+            .map(|m| m.len())
+            .unwrap_or(0);
 
         let hk_dom = self.domains.get("hotkeys");
         let read_queue_hk = |hk_name: &str, clip_field: &str, fallback: &str| -> String {
@@ -673,6 +682,67 @@ impl SettingsAppView {
                         )
                     }),
             )
+            // 当开启「按分类独立记忆列表密度」且存在分类覆写时，提供精炼的一键重置入口
+            .when(remember_density_per_cat && density_override_count > 0, |col| {
+                let cnt_str = density_override_count.to_string();
+                col.child(
+                    elevated_card(pal)
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .child(
+                            h_dir()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    h_dir()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(7.0))
+                                        .child(lucide_svg("list", 14.0).text_color(pal.accent_text))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(fmt_bilingual(
+                                                    "当前已有 {{count}} 个剪贴板分类使用独立列表密度记忆",
+                                                    "{{count}} clipboard categories currently use custom list density",
+                                                    &[("count", &cnt_str)],
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    std_button(
+                                        "clip-rst-cat-density",
+                                        i18n::t_or_str("", "重置各分类密度", "Reset Category Densities"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("rotate-ccw"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.invoke_host_action_and_refresh(
+                                            "clipboard.updateSettings",
+                                            json!({ "resetListDensityByCategory": true }),
+                                            i18n::t_or_str(
+                                                "",
+                                                "已重置所有分类的独立列表密度，恢复继承默认密度",
+                                                "Reset all per-category list densities to default",
+                                            ),
+                                            "clipboard",
+                                            cx,
+                                        );
+                                    })),
+                                ),
+                        ),
+                )
+            })
             // 仅当「窗口弹出位置」选为 fixed 时展示固定坐标锚点卡片
             .when(is_fixed_pos_mode, |col| {
                 col.child(

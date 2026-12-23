@@ -13,17 +13,6 @@ pub(super) const INDEX_TRANSLATE_MODELS: &[(&str, &str, &str)] = &[
     ("Index-Translate-35B-A3B", "旗舰 35B-A3B", "长句语境与技术术语更精准"),
 ];
 
-/// BYOK 6 大一键预设（含原生 Anthropic Claude）
-#[derive(Clone, Copy)]
-pub(super) struct TranslateByokPreset {
-    pub(super) id: &'static str,
-    pub(super) label_zh: &'static str,
-    pub(super) label_en: &'static str,
-    pub(super) kind: &'static str, // "openai" | "deepl" | "claude"
-    pub(super) base_url: &'static str,
-    pub(super) model: &'static str,
-}
-
 pub(super) const DEFAULT_CLAUDE_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub(super) const DEFAULT_CLAUDE_MODEL: &str = "claude-3-5-haiku-latest";
 
@@ -920,57 +909,102 @@ pub(super) const TRANSLATE_PROMPT_PRESETS: &[(&str, &str, &str)] = &[
     ("custom", "自定义", "Custom"),
 ];
 
-pub(super) const TRANSLATE_BYOK_PRESETS: &[TranslateByokPreset] = &[
-    TranslateByokPreset {
-        id: "openai",
-        label_zh: "OpenAI",
-        label_en: "OpenAI",
-        kind: "openai",
-        base_url: "https://api.openai.com/v1",
-        model: "gpt-4o-mini",
-    },
-    TranslateByokPreset {
-        id: "claude",
-        label_zh: "Claude",
-        label_en: "Claude",
-        kind: "claude",
-        base_url: DEFAULT_CLAUDE_BASE_URL,
-        model: DEFAULT_CLAUDE_MODEL,
-    },
-    TranslateByokPreset {
-        id: "deepseek",
-        label_zh: "DeepSeek",
-        label_en: "DeepSeek",
-        kind: "openai",
-        base_url: "https://api.deepseek.com/v1",
-        model: "deepseek-chat",
-    },
-    TranslateByokPreset {
-        id: "gemini",
-        label_zh: "Gemini",
-        label_en: "Gemini",
-        kind: "openai",
-        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
-        model: "gemini-2.5-flash",
-    },
-    TranslateByokPreset {
-        id: "deepl",
-        label_zh: "DeepL",
-        label_en: "DeepL",
-        kind: "deepl",
-        base_url: "",
-        model: "",
-    },
-    TranslateByokPreset {
-        id: "ollama",
-        label_zh: "Ollama 本地",
-        label_en: "Ollama Local",
-        kind: "openai",
-        base_url: "http://127.0.0.1:11434/v1",
-        model: "qwen2.5:7b",
-    },
-];
+/// 单源互斥判定：仅当 `activeProfileId` 为空且 `provider` 指向免费聚合双源时，免费聚合双源模式为当前激活主通道
+pub(super) fn is_free_auto_mode_active(active_profile_id: &str, raw_provider: &str) -> bool {
+    if !active_profile_id.trim().is_empty() {
+        return false;
+    }
+    let norm = raw_provider.trim().to_ascii_lowercase();
+    matches!(norm.as_str(), "" | "free_auto" | "auto_free" | "free")
+}
 
+/// 构造切换至「免费聚合双源兜底模式」的标准 SSOT 写回载荷（显式清空 `activeProfileId` 防止旧槽位反杀）
+pub(super) fn build_switch_free_auto_payload(free_primary: &str) -> Value {
+    let normalized_primary = if free_primary.trim().eq_ignore_ascii_case("google") {
+        "google"
+    } else {
+        "edge"
+    };
+    json!({
+        "activeProfileId": "",
+        "provider": "free_auto",
+        "freePrimary": normalized_primary,
+    })
+}
+
+/// 构造更新 Index-Translate 免费 AI 槽位模型档位的标准写回载荷（完整保留其他槽位元数据）
+pub(super) fn build_index_translate_model_update_payload(
+    profiles: &[TranslateProfileItem],
+    profile_id: &str,
+    new_model: &str,
+) -> Value {
+    let mut next_profs = profiles.to_vec();
+    let trimmed_model = new_model.trim();
+    for p in &mut next_profs {
+        if p.id == profile_id && !trimmed_model.is_empty() {
+            p.model = trimmed_model.to_string();
+        }
+    }
+    build_profiles_write_payload(&next_profs, "", None, false, None, false)
+}
+
+/// 当用户关闭某个槽位的启用开关时，若该槽位正处于当前主通道，返回应自动切换的新 `activeProfileId`（空串表示回退免费聚合双源）
+pub(super) fn resolve_next_active_after_disable(
+    profiles: &[TranslateProfileItem],
+    disabled_id: &str,
+    current_active: &str,
+) -> Option<String> {
+    if current_active.trim().is_empty() || current_active.trim() != disabled_id.trim() {
+        return None;
+    }
+    let fallback = profiles
+        .iter()
+        .find(|p| p.id != disabled_id && p.enabled)
+        .map(|p| p.id.clone())
+        .unwrap_or_default();
+    Some(fallback)
+}
+
+/// 生成工作台顶栏「当前生效主通道」状态胶囊文本（与单源互斥高亮 100% 同源）
+pub(super) fn active_channel_summary_label(
+    active_profile_id: &str,
+    raw_provider: &str,
+    free_primary: &str,
+    profiles: &[TranslateProfileItem],
+) -> String {
+    let trimmed_active = active_profile_id.trim();
+    if is_free_auto_mode_active(trimmed_active, raw_provider) {
+        return if free_primary.trim().eq_ignore_ascii_case("google") {
+            i18n::t_or_str(
+                "",
+                "当前：免费聚合双源（Google 优先）",
+                "Active: Free Dual Auto (Google First)",
+            )
+        } else {
+            i18n::t_or_str(
+                "",
+                "当前：免费聚合双源（Edge 优先）",
+                "Active: Free Dual Auto (Edge First)",
+            )
+        };
+    }
+    if !trimmed_active.is_empty() {
+        if let Some(prof) = profiles.iter().find(|p| p.id == trimmed_active) {
+            let name = if prof.display_name.trim().is_empty() {
+                profile_kind_label(&prof.kind)
+            } else {
+                prof.display_name.trim().to_string()
+            };
+            let display = if prof.kind.eq_ignore_ascii_case("index_translate") && !prof.model.trim().is_empty() {
+                format!("{name} · {}", prof.model.trim())
+            } else {
+                name
+            };
+            return fmt_bilingual("当前：{{name}}", "Active: {{name}}", &[("name", &display)]);
+        }
+    }
+    friendly_translate_provider_label(raw_provider)
+}
 
 pub(super) fn is_bilibili_index_url(url: &str) -> bool {
     let u = url.trim().to_ascii_lowercase();
@@ -1088,5 +1122,92 @@ mod tests {
         assert!(!friendly_translate_provider_label("openrouter").is_empty());
         assert!(!friendly_translate_provider_label("groq").is_empty());
         assert!(!friendly_translate_provider_label("lm_studio").is_empty());
+    }
+
+    #[test]
+    fn issue447_ssot_free_auto_and_profile_exclusivity_and_payloads() {
+        // 1. 单源互斥：有 activeProfileId 时免费双源模式严格不高亮；清空 activeProfileId 且 provider=free_auto 时才高亮
+        assert!(is_free_auto_mode_active("", "free_auto"));
+        assert!(is_free_auto_mode_active("", "auto_free"));
+        assert!(!is_free_auto_mode_active("builtin_index_translate", "free_auto"));
+        assert!(!is_free_auto_mode_active("builtin_edge_free", "free_auto"));
+        assert!(!is_free_auto_mode_active("", "openai"));
+        assert!(!is_free_auto_mode_active("", "deepl"));
+
+        // 2. 切换免费双源载荷必须显式带 activeProfileId="" 防止后端旧槽位反杀
+        let p_google = build_switch_free_auto_payload("google");
+        assert_eq!(p_google["activeProfileId"], json!(""));
+        assert_eq!(p_google["provider"], json!("free_auto"));
+        assert_eq!(p_google["freePrimary"], json!("google"));
+
+        let p_edge = build_switch_free_auto_payload("edge");
+        assert_eq!(p_edge["activeProfileId"], json!(""));
+        assert_eq!(p_edge["provider"], json!("free_auto"));
+        assert_eq!(p_edge["freePrimary"], json!("edge"));
+
+        // 3. Index-Translate 免费 AI 槽位模型档位更新载荷保持其余槽位完好
+        let profiles = vec![
+            TranslateProfileItem {
+                id: "builtin_index_translate".into(),
+                kind: "index_translate".into(),
+                display_name: "Index-Translate".into(),
+                base_url: INDEX_TRANSLATE_BASE_URL.into(),
+                model: "Index-Translate-9B".into(),
+                region: String::new(),
+                enabled: true,
+                priority: 0,
+                has_api_key: false,
+                api_key_masked: String::new(),
+                has_app_id: false,
+                app_id_masked: String::new(),
+            },
+            TranslateProfileItem {
+                id: "builtin_edge_free".into(),
+                kind: "edge_free".into(),
+                display_name: "Edge Translate".into(),
+                base_url: String::new(),
+                model: String::new(),
+                region: String::new(),
+                enabled: true,
+                priority: 1,
+                has_api_key: false,
+                api_key_masked: String::new(),
+                has_app_id: false,
+                app_id_masked: String::new(),
+            },
+        ];
+
+        let updated_arr = build_index_translate_model_update_payload(
+            &profiles,
+            "builtin_index_translate",
+            "Index-Translate-35B-A3B",
+        );
+        let arr = updated_arr.as_array().expect("profiles payload must be array");
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["id"], json!("builtin_index_translate"));
+        assert_eq!(arr[0]["model"], json!("Index-Translate-35B-A3B"));
+        assert_eq!(arr[1]["id"], json!("builtin_edge_free"));
+
+        // 4. 禁用当前激活槽位时自动切到下一个启用槽位；无其他启用槽位时回退空串（免费聚合双源）
+        assert_eq!(
+            resolve_next_active_after_disable(&profiles, "builtin_edge_free", "builtin_index_translate"),
+            None
+        );
+        assert_eq!(
+            resolve_next_active_after_disable(&profiles, "builtin_index_translate", "builtin_index_translate"),
+            Some("builtin_edge_free".to_string())
+        );
+        let only_one = vec![profiles[0].clone()];
+        assert_eq!(
+            resolve_next_active_after_disable(&only_one, "builtin_index_translate", "builtin_index_translate"),
+            Some(String::new())
+        );
+
+        // 5. 顶栏生效主通道摘要与单源状态一致
+        let sum_free = active_channel_summary_label("", "free_auto", "google", &profiles);
+        assert!(sum_free.contains("Google"));
+        let sum_idx = active_channel_summary_label("builtin_index_translate", "openai", "edge", &profiles);
+        assert!(sum_idx.contains("Index-Translate"));
+        assert!(sum_idx.contains("Index-Translate-9B"));
     }
 }

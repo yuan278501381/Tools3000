@@ -497,80 +497,104 @@ struct SuperPanelBuiltinCatalogEntry {
     const char* enTitle;
     const char* zhDesc;
     const char* enDesc;
+    const char* triggerScene;
+    const char* triggerHintZh;
+    const char* triggerHintEn;
 };
 
-constexpr std::array<SuperPanelBuiltinCatalogEntry, 22> kSuperPanelBuiltinCatalog = {{
+// 单一事实源：仅保留 16 项纯粹的 builtin.* 原子超级面板内置项；
+// 原先重复的 6 项 preset.* 动作统一交由动作流清单 enabled 开关唯一控制。
+constexpr std::array<SuperPanelBuiltinCatalogEntry, 16> kSuperPanelBuiltinCatalog = {{
     {"sp.tool.screenshot", "builtin.screenshot", "tools", "camera",
      "智能屏幕截图", "Smart Screenshot",
-     "标注、贴图、锤子长截图与录屏", "Capture, annotate, scroll or pin"},
-    {"sp.tool.capture_ocr", "preset.capture_ocr_copy", "tools", "scan-text",
-     "一步框选 OCR 识字", "One-Step Region OCR",
-     "框选即识别并自动复制", "Select region and copy text"},
-    {"sp.tool.capture_translate", "preset.capture_translate", "tools", "languages",
-     "一步框选原位译图", "One-Step Region Translate",
-     "框选即识别并翻译覆写", "Select region and translate"},
+     "标注、贴图、锤子长截图与录屏", "Capture, annotate, scroll or pin",
+     "always", "快捷工具", "Always"},
     {"sp.tool.search", "builtin.toggle_search", "tools", "search",
      "全局极速秒搜", "Instant Global Search",
-     "全盘文件、应用与快捷计算", "Files, apps, calculator & folders"},
+     "全盘文件、应用与快捷计算", "Files, apps, calculator & folders",
+     "always", "快捷工具", "Always"},
     {"sp.tool.clipboard", "builtin.clipboard_history", "tools", "clipboard-list",
      "历史剪贴板", "Clipboard History",
-     "极速检索最近 5000 条记录", "Search recent 5000 clips"},
+     "极速检索最近 5000 条记录", "Search recent 5000 clips",
+     "always", "快捷工具", "Always"},
     {"sp.tool.todo", "builtin.open_todo", "tools", "check-square",
      "待办清单 To Do", "Open To Do",
-     "纯 Rust 极速独立任务中心", "Manage My Day & planned tasks"},
+     "纯 Rust 极速独立任务中心", "Manage My Day & planned tasks",
+     "always", "快捷工具", "Always"},
     {"sp.tool.window_switch", "builtin.window_quick_switch", "tools", "layers",
      "窗口极速切换器", "Window Quick Switch",
-     "跨桌面直达任意活跃窗口", "Jump across open windows"},
+     "跨桌面直达任意活跃窗口", "Jump across open windows",
+     "always", "快捷工具", "Always"},
     {"sp.ctx.open_url", "builtin.open_url", "context", "external-link",
      "打开网页链接", "Open URL",
-     "浏览器直达当前网址", "Launch link in browser"},
-    {"sp.ctx.translate_replace", "preset.translate_replace", "context", "languages",
-     "无弹窗原位翻译替换", "Translate & Replace In-Place",
-     "选中文本智能翻译并静默原位替换", "Translate selected text silently in-place"},
+     "浏览器直达当前网址", "Launch link in browser",
+     "url_text", "已识别网址", "Selected URL"},
     {"sp.ctx.quick_translate", "builtin.quick_translate", "context", "sparkles",
      "划词翻译浮窗", "Quick Translate Popup",
-     "光标旁即时译文、朗读查词与展开多引擎对照", "Instant popup with TTS, dictionary & multi-engine view"},
-    {"sp.ctx.zh_convert", "preset.zh_convert_replace", "context", "languages",
-     "离线简繁互转替换", "Convert Simplified / Traditional",
-     "OpenCC 离线词库静默原位简繁转换", "Offline OpenCC in-place script conversion"},
-    {"sp.ctx.clean_copy", "preset.clean_copy", "context", "clipboard-list",
-     "去除换行净化复制", "Clean Newlines & Copy",
-     "合并 PDF/网页折行后复制", "Join hard wraps and copy"},
+     "光标旁即时译文、朗读查词与展开多引擎对照", "Instant popup with TTS, dictionary & multi-engine view",
+     "selected_text", "选中文本", "Selected Text"},
     {"sp.ctx.web_search", "builtin.web_search", "context", "search",
      "网页搜索选中词", "Web Search Selection",
-     "使用默认搜索引擎直达", "Search selected text on web"},
-    {"sp.ctx.to_todo", "preset.send_to_todo", "context", "check-square",
-     "选中内容转待办", "Send Selection to To Do",
-     "立即加入今日待办清单", "Add to My Day tasks"},
+     "使用默认搜索引擎直达", "Search selected text on web",
+     "selected_text", "选中文本", "Selected Text"},
     {"sp.ctx.base64_encode", "builtin.base64_encode", "context", "code",
      "Base64 编码复制", "Base64 Encode",
-     "编码选中文本并写入剪贴板", "Encode selection to Base64"},
+     "编码选中文本并写入剪贴板", "Encode selection to Base64",
+     "selected_text", "选中文本", "Selected Text"},
     {"sp.ctx.url_encode", "builtin.url_encode", "context", "link",
      "URL 百分号编码", "URL Encode",
-     "RFC 3986 安全编码复制", "Percent-encode selection"},
+     "RFC 3986 安全编码复制", "Percent-encode selection",
+     "selected_text", "选中文本", "Selected Text"},
     {"sp.ctx.quicklook", "builtin.quicklook", "context", "eye",
      "空格快速预览", "QuickLook Preview",
-     "独立零连坐原生预览窗口", "Open in isolated QuickLook sandbox"},
+     "独立零连坐原生预览窗口", "Open in isolated QuickLook sandbox",
+     "selected_files", "选中文件", "Selected Files"},
     {"sp.ctx.pin_image_file", "builtin.pin_image_file", "context", "pin",
      "悬浮贴图置顶", "Pin Image On Top",
-     "把选中图片直接贴在桌面", "Pin selected image on screen"},
+     "把选中图片直接贴在桌面", "Pin selected image on screen",
+     "selected_image", "图片", "Selected Image"},
     {"sp.ctx.picasa_viewer", "builtin.picasa_viewer", "context", "image",
      "极速看图打开", "Open in Picasa Viewer",
-     "纯 Rust GPU 极速看图", "View with native GPU image viewer"},
+     "纯 Rust GPU 极速看图", "View with native GPU image viewer",
+     "selected_image", "图片", "Selected Image"},
     {"sp.ctx.file_locksmith", "builtin.file_locksmith", "context", "lock-open",
      "查看文件占用", "File Locksmith",
-     "探测锁定进程并安全解除", "Inspect processes locking this file"},
+     "探测锁定进程并安全解除", "Inspect processes locking this file",
+     "selected_files", "选中文件", "Selected Files"},
     {"sp.ctx.copy_file_paths", "builtin.copy_file_paths", "context", "copy",
      "复制完整路径", "Copy Full Path",
-     "写入纯文本路径到剪贴板", "Copy absolute paths to clipboard"},
+     "写入纯文本路径到剪贴板", "Copy absolute paths to clipboard",
+     "selected_files", "选中文件", "Selected Files"},
     {"sp.ctx.paste_as_pin", "builtin.paste_as_pin", "context", "pin",
      "剪贴板图片贴图", "Pin Clipboard Image",
-     "将截图悬浮置顶于屏幕", "Pin clipboard image on screen"},
+     "将截图悬浮置顶于屏幕", "Pin clipboard image on screen",
+     "clipboard_image", "剪贴板图片", "Clipboard Image"},
+}};
+
+struct LegacySuperPanelPresetAlias {
+    const char* deprecatedSpId;
+    const char* presetActionId;
+};
+
+// 仅用于向后兼容历史上已持久化的执行动作 ID 映射，严禁纳入内置目录或 hiddenBuiltinIds
+constexpr std::array<LegacySuperPanelPresetAlias, 6> kLegacySuperPanelPresetAliases = {{
+    {"sp.tool.capture_ocr", "preset.capture_ocr_copy"},
+    {"sp.tool.capture_translate", "preset.capture_translate"},
+    {"sp.ctx.translate_replace", "preset.translate_replace"},
+    {"sp.ctx.zh_convert", "preset.zh_convert_replace"},
+    {"sp.ctx.clean_copy", "preset.clean_copy"},
+    {"sp.ctx.to_todo", "preset.send_to_todo"},
 }};
 
 std::string canonicalizeSuperPanelBuiltinId(std::string_view rawId) {
     const std::string trimmed = trimWhitespace(rawId);
     if (trimmed.empty()) return {};
+    // 自动忽略历史已退役的 6 个 preset 重复 sp.* ID，防止旧配置污染新表
+    for (const auto& legacy : kLegacySuperPanelPresetAliases) {
+        if (trimmed == legacy.deprecatedSpId || trimmed == legacy.presetActionId) {
+            return {};
+        }
+    }
     for (const auto& entry : kSuperPanelBuiltinCatalog) {
         if (trimmed == entry.id || trimmed == entry.actionId) {
             return entry.id;
@@ -1743,6 +1767,9 @@ std::vector<SuperPanelBuiltinItem> ActionPipelineEngine::listSuperPanelBuiltins(
             !hiddenSet.contains(entry.id),
             entry.actionId,
             entry.icon,
+            entry.triggerScene,
+            entry.triggerHintZh,
+            entry.triggerHintEn,
         });
     }
     return out;
@@ -1759,6 +1786,9 @@ nlohmann::json ActionPipelineEngine::buildSuperPanelBuiltinsJson(bool isChineseU
             {"visible", item.visible},
             {"actionId", item.actionId},
             {"icon", item.icon},
+            {"triggerScene", item.triggerScene},
+            {"triggerHintZh", item.triggerHintZh},
+            {"triggerHintEn", item.triggerHintEn},
         });
     }
     return arr;
@@ -1769,6 +1799,11 @@ std::string ActionPipelineEngine::resolveSuperPanelBuiltinActionId(std::string_v
     for (const auto& entry : kSuperPanelBuiltinCatalog) {
         if (trimmed == entry.id) {
             return entry.actionId;
+        }
+    }
+    for (const auto& legacy : kLegacySuperPanelPresetAliases) {
+        if (trimmed == legacy.deprecatedSpId) {
+            return legacy.presetActionId;
         }
     }
     return trimmed;
@@ -1862,28 +1897,15 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
             if (kind == ActionContextKind::UrlText) {
                 add("sp.ctx.open_url", "builtin.open_url", "打开网页链接", "Open URL", "浏览器直达当前网址", "Launch link in browser", "external-link", "context", 120);
             }
-            add("sp.ctx.translate_replace", "preset.translate_replace", "无弹窗原位翻译替换", "Translate & Replace In-Place",
-                ctx.isEditableFocus ? "5 护栏静默替换当前选字" : "只读区域自动降级轻量浮窗",
-                ctx.isEditableFocus ? "Silent 5-guard in-place replacement" : "Auto-fallback to popup on read-only",
-                "languages", "context", 110);
             // 划词即译：在光标附近弹出译文卡片（支持语种互译、朗读查词、生词本与展开多引擎对照独立窗口）
             add("sp.ctx.quick_translate", "builtin.quick_translate", "划词翻译浮窗", "Quick Translate Popup",
                 "光标旁即时译文、朗读查词与展开多引擎对照",
                 "Instant popup with TTS, dictionary & multi-engine view",
                 "sparkles", "context", 105);
-            if (text::ChineseScriptConverter::containsHanCharacters(WinUtils::utf8ToWstring(ctx.selectedText))) {
-                add("sp.ctx.zh_convert", "preset.zh_convert_replace", "离线简繁互转替换", "Convert Simplified / Traditional",
-                    ctx.isEditableFocus ? "OpenCC 离线词库静默原位简繁转换" : "OpenCC 离线词库预览简繁转换结果",
-                    ctx.isEditableFocus ? "Offline OpenCC in-place script conversion" : "Offline OpenCC script conversion preview",
-                    "languages", "context", 103);
-            }
-            add("sp.ctx.clean_copy", "preset.clean_copy", "去除换行净化复制", "Clean Newlines & Copy", "合并 PDF/网页折行后复制", "Join hard wraps and copy", "clipboard-list", "context", 98);
             add("sp.ctx.web_search", "builtin.web_search", "网页搜索选中词", "Web Search Selection", "使用默认搜索引擎直达", "Search selected text on web", "search", "context", 94);
-            add("sp.ctx.to_todo", "preset.send_to_todo", "选中文本转待办", "Send Selection to To Do", "立即加入今日待办清单", "Add to My Day tasks", "check-square", "context", 90);
-            if (kind == ActionContextKind::CodeOrJsonText) {
-                add("sp.ctx.base64_encode", "builtin.base64_encode", "Base64 编码复制", "Base64 Encode", "编码选中文本并写入剪贴板", "Encode selection to Base64", "code", "context", 86);
-                add("sp.ctx.url_encode", "builtin.url_encode", "URL 百分号编码", "URL Encode", "RFC 3986 安全编码复制", "Percent-encode selection", "link", "context", 84);
-            }
+            // 任意选中文本场景均可一键 Base64 / URL 编码（不再局限于代码/JSON 片段）
+            add("sp.ctx.base64_encode", "builtin.base64_encode", "Base64 编码复制", "Base64 Encode", "编码选中文本并写入剪贴板", "Encode selection to Base64", "code", "context", 86);
+            add("sp.ctx.url_encode", "builtin.url_encode", "URL 百分号编码", "URL Encode", "RFC 3986 安全编码复制", "Percent-encode selection", "link", "context", 84);
             break;
         }
         case ActionContextKind::SelectedFiles: {
@@ -1895,20 +1917,15 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
             }
             add("sp.ctx.file_locksmith", "builtin.file_locksmith", "查看文件占用", "File Locksmith", "探测锁定进程并安全解除", "Inspect processes locking this file", "lock-open", "context", 102);
             add("sp.ctx.copy_file_paths", "builtin.copy_file_paths", "复制完整路径", "Copy Full Path", "写入纯文本路径到剪贴板", "Copy absolute paths to clipboard", "copy", "context", 96);
-            add("sp.ctx.to_todo", "preset.send_to_todo", "关联文件建待办", "Create Task with File", "带路径附件加入今日待办", "Add task linked to selected file", "check-square", "context", 92);
             break;
         }
         case ActionContextKind::ClipboardImage: {
             add("sp.ctx.paste_as_pin", "builtin.paste_as_pin", "剪贴板图片贴图", "Pin Clipboard Image", "将截图悬浮置顶于屏幕", "Pin clipboard image on screen", "pin", "context", 120);
-            add("sp.tool.capture_ocr", "preset.capture_ocr_copy", "框选离线 OCR 识字", "Region OCR", "高精度提取屏幕文字", "Extract text from screen", "scan-text", "context", 102);
-            add("sp.tool.capture_translate", "preset.capture_translate", "框选原位译图", "Region Translate", "截屏并自动覆盖双语译文", "Capture and translate in-place", "languages", "context", 98);
             break;
         }
         case ActionContextKind::General:
         default: {
             add("sp.tool.screenshot", "builtin.screenshot", "智能屏幕截图", "Smart Screenshot", "标注、贴图、锤子长截图与录屏", "Capture, annotate, scroll or pin", "camera", "tools", 110);
-            add("sp.tool.capture_ocr", "preset.capture_ocr_copy", "一步框选 OCR 识字", "One-Step Region OCR", "框选即识别并自动复制", "Select region and copy text", "scan-text", "tools", 105);
-            add("sp.tool.capture_translate", "preset.capture_translate", "一步框选原位译图", "One-Step Region Translate", "框选即识别并翻译覆写", "Select region and translate", "languages", "tools", 100);
             add("sp.tool.search", "builtin.toggle_search", "全局极速秒搜", "Instant Global Search", "全盘文件、应用与快捷计算", "Files, apps, calculator & folders", "search", "tools", 96);
             add("sp.tool.clipboard", "builtin.clipboard_history", "历史剪贴板", "Clipboard History", "极速检索最近 5000 条记录", "Search recent 5000 clips", "clipboard-list", "tools", 92);
             add("sp.tool.todo", "builtin.open_todo", "待办清单 To Do", "Open To Do", "纯 Rust 极速独立任务中心", "Manage My Day & planned tasks", "check-square", "tools", 88);
@@ -1917,11 +1934,85 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
         }
     }
 
-    // 追加用户自定义启用且通过应用白黑名单的工作流（透传用户自定义分组标签 category）
+    // 单一事实源：同时纳入已启用且符合当前场景的内置预设动作流与用户自定义动作流；
+    // 内置预设的显隐与可执行权 100% 由 wf.enabled 唯一裁决，彻底消灭双开关死锁与重复项。
+    const bool isTextContext =
+        (kind == ActionContextKind::SelectedText ||
+         kind == ActionContextKind::UrlText ||
+         kind == ActionContextKind::CodeOrJsonText);
+    const bool hasHanChars = isTextContext &&
+        text::ChineseScriptConverter::containsHanCharacters(WinUtils::utf8ToWstring(ctx.selectedText));
+
     for (const auto& wf : listAllWorkflows()) {
-        if (!wf.enabled || wf.builtinPreset) continue;
+        if (!wf.enabled) continue;
         if (!isAppAllowedForWorkflow(wf, ctx.foregroundProcess)) continue;
         const std::string wfCat = normalizeCategory(wf.category);
+
+        if (wf.builtinPreset) {
+            bool match = false;
+            std::string label = wf.name;
+            std::string subtitle = wf.description;
+            std::string defaultCat = "context";
+            int prio = 90;
+
+            if (wf.id == "preset.translate_replace") {
+                match = isTextContext;
+                if (!isChineseUi) label = "Translate & Replace In-Place";
+                subtitle = isChineseUi
+                    ? (ctx.isEditableFocus ? "5 护栏静默替换当前选字" : "只读区域自动降级轻量浮窗")
+                    : (ctx.isEditableFocus ? "Silent 5-guard in-place replacement" : "Auto-fallback to popup on read-only");
+                prio = 110;
+            } else if (wf.id == "preset.zh_convert_replace") {
+                match = hasHanChars;
+                if (!isChineseUi) label = "Offline Simp/Trad Replace";
+                subtitle = isChineseUi
+                    ? (ctx.isEditableFocus ? "OpenCC 离线词库静默原位简繁转换" : "OpenCC 离线词库预览简繁转换结果")
+                    : (ctx.isEditableFocus ? "Offline OpenCC in-place script conversion" : "Offline OpenCC script conversion preview");
+                prio = 103;
+            } else if (wf.id == "preset.clean_copy") {
+                match = isTextContext;
+                if (!isChineseUi) label = "Clean Newlines & Copy";
+                subtitle = isChineseUi ? "合并 PDF/网页折行后复制" : "Join hard wraps and copy";
+                prio = 98;
+            } else if (wf.id == "preset.send_to_todo") {
+                match = isTextContext || (kind == ActionContextKind::SelectedFiles);
+                if (!isChineseUi) label = "Send Selection to To Do";
+                subtitle = (kind == ActionContextKind::SelectedFiles)
+                    ? (isChineseUi ? "带路径附件加入今日待办" : "Add task linked to selected file")
+                    : (isChineseUi ? "立即加入今日待办清单" : "Add to My Day tasks");
+                prio = (kind == ActionContextKind::SelectedFiles) ? 92 : 90;
+            } else if (wf.id == "preset.capture_ocr_copy") {
+                match = (kind == ActionContextKind::General || kind == ActionContextKind::ClipboardImage);
+                if (!isChineseUi) label = "One-Step Region OCR";
+                subtitle = (kind == ActionContextKind::ClipboardImage)
+                    ? (isChineseUi ? "高精度提取屏幕文字" : "Extract text from screen")
+                    : (isChineseUi ? "框选即识别并自动复制" : "Select region and copy text");
+                defaultCat = (kind == ActionContextKind::General) ? "tools" : "context";
+                prio = (kind == ActionContextKind::ClipboardImage) ? 102 : 105;
+            } else if (wf.id == "preset.capture_translate") {
+                match = (kind == ActionContextKind::General || kind == ActionContextKind::ClipboardImage);
+                if (!isChineseUi) label = "One-Step Region Translate";
+                subtitle = (kind == ActionContextKind::ClipboardImage)
+                    ? (isChineseUi ? "截屏并自动覆盖双语译文" : "Capture and translate in-place")
+                    : (isChineseUi ? "框选即识别并翻译覆写" : "Select region and translate");
+                defaultCat = (kind == ActionContextKind::General) ? "tools" : "context";
+                prio = (kind == ActionContextKind::ClipboardImage) ? 98 : 100;
+            }
+
+            if (!match) continue;
+            actions.push_back(RecommendedActionChip{
+                wf.id,
+                std::move(label),
+                std::move(subtitle),
+                wf.icon.empty() ? "zap" : wf.icon,
+                wfCat.empty() ? std::move(defaultCat) : wfCat,
+                prio,
+                {},
+                wfCat,
+            });
+            continue;
+        }
+
         actions.push_back(RecommendedActionChip{
             wf.id,
             wf.name,
@@ -2045,6 +2136,7 @@ nlohmann::json ActionPipelineEngine::buildSuperPanelPayload(
         {"isEditable", ctx.isEditableFocus},
         {"cursorX", ctx.cursorX},
         {"cursorY", ctx.cursorY},
+        {"actionsAuthoritative", true},
         {"actions", std::move(actionsJson)},
     };
 }

@@ -1452,31 +1452,16 @@ public:
             return future.get();
         };
 
-        // 订阅 EventBus 上的托盘/快捷键触发事件
-        m_screenshotSubscription = bus.subscribe<tools3000::core::ActionTriggerScreenshotEvent>([runOnUiThread](const tools3000::core::ActionTriggerScreenshotEvent&) {
-            runOnUiThread([]() {
-                g_ocrPending.store(false);
-                tools3000::capture::ScreenCapture::instance().startCapture(configuredCaptureOptions());
-            });
+        // 订阅 EventBus 上的托盘/快捷键/手势空间动作触发事件
+        m_screenshotSubscription = bus.subscribe<tools3000::core::ActionTriggerScreenshotEvent>([runOnUiThread](const tools3000::core::ActionTriggerScreenshotEvent& ev) {
+            runOnUiThread([ev]() { g_ocrPending.store(false); auto opts = configuredCaptureOptions(); (void)applyGestureSpatialBoundsToCaptureOptions(opts, ev); tools3000::capture::ScreenCapture::instance().startCapture(opts); });
         });
-
-        m_recordingSubscription = bus.subscribe<tools3000::core::ActionToggleRecordingEvent>([runOnUiThread](const tools3000::core::ActionToggleRecordingEvent&) {
-            runOnUiThread([]() {
-                toggleRecording();
-            });
+        m_regionOcrSilentCopySubscription = registerGestureSpatialCaptureHandlers(bus, runOnUiThread, [](std::optional<RECT> bounds, double dpi) {
+            dispatchSilentGestureBoundsOcrCopy(bounds, dpi, configuredCaptureOptions().autoBypassFullscreen, g_ocrTaskGeneration, g_ocrRunning, g_ocrWorker, []() { triggerOcrCapture(OcrCapturePresentation::SilentCopy); }, []() { releaseOcrTransientMemory(); });
         });
-
-        m_ocrSubscription = bus.subscribe<tools3000::core::ActionTriggerOcrEvent>([runOnUiThread](const tools3000::core::ActionTriggerOcrEvent&) {
-            runOnUiThread([]() {
-                triggerOcrCapture();
-            });
-        });
-
-        m_translateCaptureSubscription = bus.subscribe<tools3000::core::ActionTriggerCaptureTranslateEvent>([runOnUiThread](const tools3000::core::ActionTriggerCaptureTranslateEvent&) {
-            runOnUiThread([]() {
-                triggerTranslateCapture();
-            });
-        });
+        m_recordingSubscription = bus.subscribe<tools3000::core::ActionToggleRecordingEvent>([runOnUiThread](const tools3000::core::ActionToggleRecordingEvent&) { runOnUiThread([]() { toggleRecording(); }); });
+        m_ocrSubscription = bus.subscribe<tools3000::core::ActionTriggerOcrEvent>([runOnUiThread](const tools3000::core::ActionTriggerOcrEvent&) { runOnUiThread([]() { triggerOcrCapture(); }); });
+        m_translateCaptureSubscription = bus.subscribe<tools3000::core::ActionTriggerCaptureTranslateEvent>([runOnUiThread](const tools3000::core::ActionTriggerCaptureTranslateEvent&) { runOnUiThread([]() { triggerTranslateCapture(); }); });
 
         auto refreshCaptureAndOcrThemesOnUi = []() {
             tools3000::capture::CaptureOverlay::instance().reloadThemeColors();
@@ -1840,6 +1825,7 @@ public:
                 {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
                 {"saveAsFilenameTemplate", config.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}")},
                 {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
+                {"doubleClickCopyWhileMarking", config.get<bool>("/capture/doubleClickCopyWhileMarking", true)},
                 {"elementDetectGranularity", config.get<std::string>("/capture/elementDetectGranularity", "standard")},
                 {"copyColorAutoExit", config.get<bool>("/capture/copyColorAutoExit", true)},
                 {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", false)},
@@ -2084,7 +2070,7 @@ public:
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
                     "saveToFile", "copyToClipboard", "copyAsDropFile", "includeCursor", "showCrosshair", "autoDetectWindow",
-                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "beautyShellMinimalShadow", "beautyShellMinimalBorder", "copyColorAutoExit",
+                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "beautyShellMinimalShadow", "beautyShellMinimalBorder", "copyColorAutoExit", "doubleClickCopyWhileMarking",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit", "scrollAutoStart",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
                     "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
@@ -2697,6 +2683,8 @@ public:
             const auto vlmEffective = tools3000::ocr::OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/true);
             return {
                 {"engine", config.get<std::string>("/ocr/engine", "auto")},
+                {"computeBackend", tools3000::worker::normalizeOcrComputeBackend(config.get<std::string>("/ocr/computeBackend", "auto"))},
+                {"workerIdleMinutes", tools3000::worker::normalizeOcrWorkerIdleMinutes(config.get<int>("/ocr/workerIdleMinutes", tools3000::worker::Constants::kOcrWorkerIdleMinutesAuto))},
                 {"modelTier", config.get<std::string>("/ocr/modelTier", "mobile")},
                 {"scriptMode", config.get<std::string>("/ocr/scriptMode", "auto")},
                 {"language", config.get<std::string>("/ocr/language", "auto")},
@@ -2829,26 +2817,26 @@ public:
                         return {{"success", false}, {"error", "invalid OCR language"}};
                     normalized["language"] = value;
                 } else if (key == "engine") {
-                    if (!value.is_string())
-                        return {{"success", false}, {"error", "invalid OCR engine"}};
+                    if (!value.is_string()) return {{"success", false}, {"error", "invalid OCR engine"}};
                     const std::string eng = value.get<std::string>();
-                    if (eng != "auto" && eng != "ppocr_v4" && eng != "windows")
-                        return {{"success", false}, {"error", "unsupported OCR engine: " + eng}};
+                    if (eng != "auto" && eng != "ppocr_v4" && eng != "windows") return {{"success", false}, {"error", "unsupported OCR engine: " + eng}};
                     normalized["engine"] = eng;
+                } else if (key == "computeBackend") {
+                    if (!value.is_string() || !tools3000::worker::isValidOcrComputeBackendInput(value.get<std::string>()))
+                        return {{"success", false}, {"error", "unsupported OCR computeBackend"}};
+                    normalized["computeBackend"] = tools3000::worker::normalizeOcrComputeBackend(value.get<std::string>());
+                } else if (key == "workerIdleMinutes") {
+                    if (!value.is_number_integer()) return {{"success", false}, {"error", "invalid OCR workerIdleMinutes"}};
+                    normalized["workerIdleMinutes"] = tools3000::worker::normalizeOcrWorkerIdleMinutes(value.get<int>());
                 } else if (key == "modelTier") {
-                    if (!value.is_string())
-                        return {{"success", false}, {"error", "invalid OCR modelTier"}};
+                    if (!value.is_string()) return {{"success", false}, {"error", "invalid OCR modelTier"}};
                     const std::string tier = value.get<std::string>();
-                    if (tier != "mobile" && tier != "server")
-                        return {{"success", false}, {"error", "unsupported OCR modelTier: " + tier}};
+                    if (tier != "mobile" && tier != "server") return {{"success", false}, {"error", "unsupported OCR modelTier: " + tier}};
                     normalized["modelTier"] = tier;
                 } else if (key == "scriptMode") {
-                    if (!value.is_string())
-                        return {{"success", false}, {"error", "invalid OCR scriptMode"}};
+                    if (!value.is_string()) return {{"success", false}, {"error", "invalid OCR scriptMode"}};
                     const std::string sm = value.get<std::string>();
-                    if (sm != "auto" && sm != "cjk" && sm != "japan" &&
-                        sm != "korean" && sm != "cyrillic" && sm != "latin" &&
-                        sm != "arabic" && sm != "thai")
+                    if (sm != "auto" && sm != "cjk" && sm != "japan" && sm != "korean" && sm != "cyrillic" && sm != "latin" && sm != "arabic" && sm != "thai")
                         return {{"success", false}, {"error", "unsupported OCR scriptMode: " + sm}};
                     normalized["scriptMode"] = sm;
                 } else {
@@ -2858,16 +2846,20 @@ public:
             // 向后兼容旧客户端仅更新 pinLiveTextOnCapture / showResultWindow 的场景
             if (!params.contains("capturePresentation")) {
                 if (params.contains("pinLiveTextOnCapture")) {
-                    normalized["capturePresentation"] = params["pinLiveTextOnCapture"].get<bool>()
-                        ? "pin" : "workbench";
+                    normalized["capturePresentation"] = params["pinLiveTextOnCapture"].get<bool>() ? "pin" : "workbench";
                 } else if (params.contains("showResultWindow") && !params["showResultWindow"].get<bool>()) {
                     normalized["capturePresentation"] = "silent_copy";
                 }
             }
-            const bool saved = tools3000::core::ConfigManager::instance().mergePatch(
-                {{"ocr", normalized}}, "/ocr");
+            const bool saved = tools3000::core::ConfigManager::instance().mergePatch({{"ocr", normalized}}, "/ocr");
             if (saved && params.contains("modelTier")) {
                 tools3000::ocr::DeepOcrEngine::instance().releaseLoadedModels();
+            }
+            if (saved && (params.contains("computeBackend") || params.contains("workerIdleMinutes"))) {
+                tools3000::ocr::OcrWorkerClient::instance().applyComputeOrIdleSettingsChange(
+                    params.contains("computeBackend"),
+                    normalized.value("computeBackend", std::string{}),
+                    params.contains("workerIdleMinutes"));
             }
             if (saved && (touchedCustomVlm || params.contains("engine") || params.contains("language"))) {
                 tools3000::ocr::OcrEngine::instance().clearCache();
@@ -3227,6 +3219,10 @@ public:
                 {"error", st.error},
                 {"safeCpuMode", tools3000::ocr::OcrWorkerClient::instance().isSafeCpuModeLatched()},
                 {"safeCpuCooldownRemainingSec", tools3000::ocr::OcrWorkerClient::instance().safeCpuCooldownRemainingSeconds()},
+                {"computeBackend", tools3000::ocr::DeepOcrEngine::instance().configuredComputeBackend()},
+                {"workerIdleMinutes", tools3000::worker::normalizeOcrWorkerIdleMinutes(tools3000::core::ConfigManager::instance().get<int>("/ocr/workerIdleMinutes", tools3000::worker::Constants::kOcrWorkerIdleMinutesAuto))},
+                {"activeBackend", tools3000::ocr::DeepOcrEngine::instance().lastActiveBackendName()},
+                {"gpuDemotedByProbe", tools3000::ocr::OcrWorkerClient::instance().isGpuDemotedByProbeCache()},
                 {"downloadManifest", tools3000::ocr::DeepOcrEngine::instance().buildOfflineDownloadManifestJson()}
             };
         };
@@ -4756,6 +4752,7 @@ public:
             hotkeys.unregisterHotkey(name);
         }
         auto& bus = tools3000::core::EventBus::instance();
+        unregisterGestureSpatialCaptureHandlers(bus, m_regionOcrSilentCopySubscription);
         bus.unsubscribeAndWait(m_screenshotSubscription);
         bus.unsubscribeAndWait(m_recordingSubscription);
         bus.unsubscribeAndWait(m_ocrSubscription);
@@ -4820,6 +4817,7 @@ public:
 
 private:
     tools3000::core::SubscriptionId m_screenshotSubscription = 0;
+    tools3000::core::SubscriptionId m_regionOcrSilentCopySubscription = 0;
     tools3000::core::SubscriptionId m_recordingSubscription = 0;
     tools3000::core::SubscriptionId m_ocrSubscription = 0;
     tools3000::core::SubscriptionId m_translateCaptureSubscription = 0;
