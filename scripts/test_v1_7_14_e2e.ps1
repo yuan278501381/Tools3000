@@ -824,15 +824,18 @@ try {
     $xBiasRatio = [Math]::Abs($winCenterX - $scrCenterX) / [Math]::Max(1.0, [double]$scr.WorkingArea.Width)
     Write-Host "[INFO] 独立翻译窗首显居中水平偏移比=$([Math]::Round($xBiasRatio*100,2))%" -ForegroundColor Gray
     [void][V1714E2E]::PostMessageW($trHwnd, [V1714E2E]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
-    $trPlacementPath = Join-Path $HarnessLocal "Tools3000\translator_window_placement.json"
+    # #456 真便携模式 SSOT：设置了 TOOLS3000_DATA_ROOT 时窗口几何必须落盘至数据根目录，严禁泄漏到 LOCALAPPDATA\Tools3000
+    $trPlacementPath = Join-Path $HarnessData "translator_window_placement.json"
+    $legacyLeakedPath = Join-Path $HarnessLocal "Tools3000\translator_window_placement.json"
     $swTp = [System.Diagnostics.Stopwatch]::StartNew()
     while ($swTp.ElapsedMilliseconds -lt 6000) {
         if ((Test-Path -LiteralPath $trPlacementPath) -and (-not [V1714E2E]::IsWindowVisible($trHwnd))) { break }
         Start-Sleep -Milliseconds 100
     }
     if ($xBiasRatio -gt 0.12) { throw "[3/5] 独立翻译窗首次弹出水平偏离工作区中心超过 12% ($xBiasRatio)！" }
-    if (-not (Test-Path -LiteralPath $trPlacementPath)) { throw "[3/5] 关闭独立翻译窗后未落盘 translator_window_placement.json！" }
-    Write-Host "[OK] [3/5] 独立翻译窗居中首发与位置记忆实机闭环通过！" -ForegroundColor Green
+    if (-not (Test-Path -LiteralPath $trPlacementPath)) { throw "[3/5] 关闭独立翻译窗后未落盘 $trPlacementPath！" }
+    if (Test-Path -LiteralPath $legacyLeakedPath) { throw "[3/5] 违反 #456 真便携契约：translator_window_placement.json 泄漏至 $legacyLeakedPath！" }
+    Write-Host "[OK] [3/5] 独立翻译窗居中首发、位置记忆与 #456 便携零泄漏实机闭环通过！" -ForegroundColor Green
 
     # =========================================================================
     # [4/5] 动作流 2.0 新积木 (dedupe_lines -> sort_lines) + #417 无边框贴图 & B 键速切
