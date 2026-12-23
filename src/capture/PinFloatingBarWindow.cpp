@@ -688,10 +688,14 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     m_visible = true;
     if (!wasVisible) {
         m_outsideSinceTick = 0;
-        m_lastInsideSafeZoneTick = nowTick;
-        m_lastOnOwnerOrBarTick = nowTick;
     }
     rebuildLayoutAndRender();
+    // 桥接保护窗起点必须锚定在首帧/切宿主实际呈现在屏幕之后，避免冷启初始化 Direct2D/DWrite 耗时吃掉 180ms 保护窗
+    if (!wasVisible || ownerOrKindChanged) {
+        const uint64_t presentedTick = GetTickCount64();
+        m_lastInsideSafeZoneTick = presentedTick;
+        m_lastOnOwnerOrBarTick = presentedTick;
+    }
 
     if (!m_sticky && m_hwnd && IsWindow(m_hwnd)) {
         SetTimer(m_hwnd, kTimerIdHoverBridge, kHoverPollIntervalMs, nullptr);
