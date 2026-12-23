@@ -7,22 +7,22 @@
       "version": "1.7.18",
       "tag": "v1.7.18",
       "kind": "patch",
-      "publishedAt": "2026-12-23T21:20:24+08:00",
+      "publishedAt": "2026-12-24T01:20:40+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.18**（以已正式发布的 **v1.7.17** 为对比基线）。本次版本全面强化底层稳健性与极客定制能力，上线 **外部短命 Shell/COM 隔离**、**贴图与演播室崩溃自动恢复**、**零泄漏真绿色便携模式**、**鼠标按键映射 + `F13–F24` 扩展键 + 应用专属超级面板**、**文本扩展器动态通配/正则与脚本执行**、**OCR 文本区一键译文切换**、**可拖拽居中动作流编辑弹窗**、**全场景框选一步直达与 `Alt + 左键框选` 录制**，并重塑了 **Studio Display 触发角可视化舞台**：",
         "counts": {
           "feature": 2,
-          "improvement": 5,
-          "fix": 1,
-          "total": 8
+          "improvement": 7,
+          "fix": 0,
+          "total": 9
         },
         "sections": [
           {
-            "title": "外部短命高危 Shell / COM 进程隔离（杜绝三方插件卡死连坐，闲置 0 MB 占用）",
-            "category": "fix",
+            "title": "外部短命高危 Shell / COM 进程隔离（杜绝三方插件连坐与 .NET CLR 污染，闲置 0 MB 占用）",
+            "category": "improvement",
             "items": [
-              "**高危外壳操作全面移出主进程**：系统右键菜单（`IContextMenu`）、文件属性弹窗、Shell 兜底启动与外壳缩略图提取，现按需在独立的短命隔离进程中执行，用完立即退出并由系统 100% 回收内存与三方 DLL，闲置期间 **0 MB 额外常驻内存**。",
-              "**彻底防连坐**：即便遇到异常的第三方右键菜单扩展或损坏的缩略图解码器导致卡顿/崩溃，桌面上贴着的多张贴图、正在剪辑的录屏演播室、历史剪贴板与全局热键均不会受到任何波及。"
+              "**高危外壳操作全面移出主进程**：系统右键菜单（`IContextMenu`）、文件属性弹窗、Shell 兜底启动、外壳缩略图提取、全部原生打开/保存文件对话框，以及需要外壳扩展参与的图标与属性读取，现按需在独立的短命隔离进程中执行，用完立即退出并由系统 100% 回收内存与三方 DLL，闲置期间 **0 MB 额外常驻内存**。",
+              "**主进程纯原生纯净与彻底防连坐**：本地 `.exe`/`.dll`/`.ico`/`.lnk` 图标优先走零 COM 纯 Win32 快路径，杜绝第三方网盘外壳扩展与 `.NET CLR` 运行库被拉入 `Tools3000.exe` 主进程；即便遇到异常的第三方右键菜单扩展或损坏的缩略图解码器导致卡顿/崩溃，桌面上贴着的多张贴图、正在剪辑的录屏演播室、历史剪贴板与全局热键均不会受到任何波及。"
             ]
           },
           {
@@ -101,7 +101,20 @@
               "**搜索服务合作式冷修剪与 Live Watch 单飞合并刷新**：彻底根治后台闲置内存修剪 Watchdog 与活跃搜索之间的 TOCTOU 竞态（不再在用户搜索途中撞锁卡顿 4 秒或半路抽干热页），自动冷修剪在每个重阶段边界均向新到来的用户查询合作式让权；同步修复 GPUI 搜索窗 Live Watch 静默刷新在途叠发问题，根除高变动磁盘下的 30 秒查询车队超时。",
               "**文档正文全文检索三层快慢车道与毒丸慢文件熔断**：未显式限定重格式时，正文检索优先扫纯文本/代码/轻文档实现冷启动秒出首屏，对重型 PDF/旧版 Office COM IFilter 施加舱壁并发上限防止单份毒丸文件卡死整个并发分片，单文件慢于 `1000ms` 自动记入本会话 `mtime` 感知有界负缓存并输出脱敏诊断日志；后台日常增量 USN 刷新不再误杀客户端正在翻页的渐进候选计划。",
               "**远控切出零误报键钩自愈、延迟归因拆分与剪贴板撞锁自愈**：离开远控窗口（`RemoteMaster`）改为结构健康与轻量消息泵探针核验，彻底消除每次切出远控超 3 秒即误判死钩并反复重装的日志刷屏；键钩延迟监控彻底拆分为「本程序自身耗时」与「下游三方软件钩子链耗时」；`SpotlightOverlay` 补齐键盘钩子无锁快路径；剪贴板读写全链路加固瞬态锁竞争重试（写 20 次 / 读 16 次），防止动作流与多工具并发操作剪贴板时静默丢写。",
-              "**宿主线程与内核句柄瘦身（零僵尸线程句柄）**：统一收敛主进程 OpenCV `CONCRT140` 并行线程上限（桌面常驻主进程限 `2~4` 线程，独立短命 `--worker=ocr` 进程保持高吞吐独立策略），消除多核机器上常驻 20+ 条线程与数百匿名 `Event` 句柄的膨胀；全仓 26 处一次性后台线程槽位统一收口至自动回收原语 `ReapableThreadSlot`，任务完成立即关闭 OS 线程句柄，实现长驻零僵尸线程句柄。"
+              "**宿主线程、内核句柄瘦身与按需 IME 隔离（零僵尸线程句柄）**：桌面常驻主进程 OpenCV 收敛为单线程同步执行（独立短命 `--worker=ocr` 与视频导出进程保持完整多线程吞吐），截图选区二维码检测改为单一惰性复用串行线程 + `200ms` 选区防抖与即时取消，根除 `CONCRT140` 线程池与逐次截图 `Event` 句柄累积；全仓 26 处一次性后台线程槽位统一收口至自动回收原语 `ReapableThreadSlot`，实现长驻零僵尸线程句柄；为 `OcrResultWindow` 与只读浮层补齐 `WindowImeGuard`，常规识字浏览/复制全程 0 第三方输入法 DLL 注入主进程，同时 100% 保留点击改字与 `Ctrl+F` 查改时的中文输入。"
+            ]
+          },
+          {
+            "title": "贴图工具栏显示时机 3 档开关（`#473`）、待办中文输入法稳定性加固（`#474`）与 `Shift+单键` 二次确认绑定",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 475,
+              "label": "#475"
+            },
+            "items": [
+              "**贴图工具栏显示时机 3 档开关（`#473`）**：在「设置 -> 截图与贴图 -> 贴图选字与交互」新增 3 档分段开关——**悬停显示**（默认，保持原体验）、**单击显隐**（鼠标划过贴图完全无遮挡且保留滚轮/快捷键，左键纯短单击画布零延迟展开/收起粘滞工具栏，与拖拽移动、双击及实况选字零冲突，失焦或按 `Esc` 自然收起）以及**始终隐藏**（纯图浏览，右键菜单、快捷键与划字操作条照常可用）。",
+              "**待办（To Do）中文输入法组字稳定加固（`#474`）**：全面加固待办主窗与快速添加窗的中文 IME 组字路径——组字期间窗口级 `Enter`/`Esc` 拦截自动放行不抢键、冻结动态自然语言预览条高度避免输入框坐标跳动导致 Win11 TSF / 第三方输入法候选框闪烁或原始拼音上屏、自动收起看门狗补全主流输入法候选窗白名单，并在「设置 -> 常规 -> 以管理员权限运行」补充提权与 Hook 型第三方输入法的权限交互说明。",
+              "**支持 `Shift+单键` 经高危二次确认强制绑定（`#475`）**：修复录制 `Shift+V` 等纯 `Shift` 组合键时静默无反应的问题——现按下 `Shift+V` 会弹出高危风险确认框明确提醒「全局绑定将拦截大写 `V` 输入，建议改用 `Alt+V` / `Ctrl+Shift+V`」，确认「仍要强制绑定」后即由底层钩子原子接管、重启持久化生效且防误触中英文切换；裸普通输入键保持禁止并给出明确原因提示。"
             ]
           }
         ]
@@ -110,17 +123,17 @@
         "summary": "Welcome to **Tools3000 v1.7.18** (compared against **v1.7.17**). This release strengthens desktop reliability with **Out-of-Process Shell/COM Isolation**, **Desktop Pin & Recording Studio Crash Recovery**, and **True Zero-Leak Portable Mode**, while introducing **Mouse Button Remapping, `F13–F24` Extended Keys & Per-App Context Super Panel**, **Text Expander Dynamic Wildcard/Regex & Script Triggers**, **OCR Text-Pane In-Place Translation**, **Draggable Floating Workflow Editor**, **Unified One-Shot Region Actions & `Alt + Left-Drag` Triggers**, and a redesigned **Studio Display Trigger Corners** canvas:",
         "counts": {
           "feature": 1,
-          "improvement": 4,
+          "improvement": 5,
           "fix": 3,
-          "total": 8
+          "total": 9
         },
         "sections": [
           {
-            "title": "Out-of-Process Shell & COM Isolation (Zero-Idle Crash Containment)",
+            "title": "Out-of-Process Shell & COM Isolation (Zero-Idle Crash Containment & Zero CLR Pollution)",
             "category": "fix",
             "items": [
-              "**Short-Lived Isolated Shell Workers**: High-risk Windows Shell & COM operations—including third-party Explorer context menus (`IContextMenu`), file property sheets, shell file/program launch fallbacks, and shell thumbnail extraction—now run inside on-demand, short-lived isolated worker processes (`0 MB` idle memory) instead of inside the main `Tools3000.exe` process.",
-              "**No More Cascade Freezes or Crashes**: If a buggy third-party shell extension or codec handler hangs or crashes, your open pinned screenshots, active Recording Studio session, clipboard history, and global hotkeys stay 100% unaffected."
+              "**Short-Lived Isolated Shell Workers**: High-risk Windows Shell & COM operations—including third-party Explorer context menus (`IContextMenu`), file property sheets, shell file/program launch fallbacks, shell thumbnail extraction, non-Win32 file icons/properties, and all native file Open/Save dialogs—now run inside on-demand, short-lived isolated worker processes (`0 MB` idle memory) instead of inside the main `Tools3000.exe` process.",
+              "**No More Cascade Freezes, Crashes, or Third-Party .NET CLR Pollution**: Local `.exe`/`.dll`/`.ico`/`.lnk` icons use a zero-COM Win32 fast path while shell-only icons and properties batch through the short-lived worker, keeping third-party cloud-drive shell extensions and `.NET CLR` runtimes completely out of `Tools3000.exe`. If a buggy third-party shell extension or codec handler hangs or crashes, your open pinned screenshots, active Recording Studio session, clipboard history, and global hotkeys stay 100% unaffected."
             ]
           },
           {
@@ -199,7 +212,20 @@
               "**Cooperative Non-Preemptive Idle Memory Trimming & Single-Flight Live Watch**: Fixed a TOCTOU race where background search-service idle trimming could collide with an active `openViewport` search (causing multi-second stalls and evicting warm working-set pages mid-query). Automatic trimming now cooperatively yields at every heavy checkpoint whenever a user query arrives, and GPUI Live Watch coalesces overlapping background refreshes into a single flight to eliminate 30-second query pile-ups.",
               "**Fast/Slow Dual-Lane Content Search & Poison-File Circuit Breaker**: Unfiltered `content:` searches now prioritize fast plain-text/code/lightweight files ahead of heavy COM IFilter/PDF formats, cap heavy-format worker concurrency via a bulkhead so slow legacy `.doc`/PDF files never stall an entire progressive slice, record slow files (`>= 1000ms`) into a bounded mtime-aware session negative cache, and keep active progressive scan plans intact across routine background USN flushes.",
               "**Zero-False-Positive Hook Health, Latency Attribution & Clipboard Contention Retry**: Leaving a remote desktop window (`RemoteMaster`) now verifies structural hook/thread health instead of falsely reinstalling `WH_KEYBOARD_LL` after 3 seconds of idle; hook latency diagnostics now separate Tools3000's own callback time from downstream third-party hook chains; `SpotlightOverlay` adds a lock-free keyboard fast path; clipboard read/write helpers retry transient OS clipboard lock contention (`20×10ms` / `16×10ms`) to prevent silent paste drops in workflows.",
-              "**Lower Background Threads & Zero Zombie Thread Handles**: Capped main-host OpenCV ConcRT parallel threads (`2–4` threads on desktop hosts while preserving full throughput for short-lived `--worker=ocr` processes) to eliminate 20+ resident `CONCRT140` threads and hundreds of anonymous `Event` handles, and migrated 26 one-shot background thread slots across Core, Capture, Search, OCR, and UI to an auto-reaping thread primitive (`ReapableThreadSlot`) that closes finished OS thread handles immediately."
+              "**Lower Background Threads, Zero Zombie Thread Handles & IME Isolation**: Main-host OpenCV runs single-threaded synchronously (`--worker=ocr` and video workers keep full multi-threaded throughput) and screenshot selection QR detection now uses a single lazy serial worker with `200ms` debounce and instant cancellation—eliminating `CONCRT140` thread pools and per-capture `Event` handle buildup. Migrated 26 one-shot background thread slots to an auto-reaping primitive (`ReapableThreadSlot`) for zero zombie thread handles, and wired `OcrResultWindow` plus read-only overlays to `WindowImeGuard` so browsing/copying OCR results never pulls third-party IME DLLs into `Tools3000.exe` while keeping inline editing and `Ctrl+F` Chinese input fully intact."
+            ]
+          },
+          {
+            "title": "Pin Toolbar Trigger Modes (`#473`), To Do Chinese IME Stability (`#474`) & `Shift+Key` Shortcut Override",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 475,
+              "label": "#475"
+            },
+            "items": [
+              "**Pin Toolbar Trigger Mode (`#473`)**: Added a 3-way segmented switch in *Settings -> Screen Capture -> Pin Live Text & Behavior*: **On Hover** (default, unchanged), **Click to Toggle** (zero clutter when hovering; left-click canvas to toggle a sticky toolbar without interfering with drag, double-click, or Live Text selection; click outside or press `Esc` to dismiss), and **Always Hidden** (pure image view with full right-click menu, shortcuts, and contextual text-selection bars).",
+              "**To Do Chinese IME Composition Guard (`#474`)**: Hardened both the To Do main composer and Quick Add popup against Windows 11 TSF / third-party Chinese IME candidate flickering and raw pinyin commits—window-level `Enter`/`Esc` interceptors now yield during active IME composition, dynamic NLP preview layout shifts freeze while composing, popup auto-dismiss whitelists mainstream IME candidate windows, and *Settings -> General -> Run as Administrator* now notes how privilege isolation interacts with hook-based third-party IMEs.",
+              "**Allow `Shift+Key` Global Hotkeys via Confirmation (`#475`)**: Single `Shift` shortcuts (such as `Shift+V` for Clipboard History) are no longer silently dropped by the hotkey recorder. Pressing `Shift+V` now opens the high-risk confirmation prompt warning that uppercase typing of that key will be intercepted globally, and—once confirmed—persists cleanly across restarts via low-level hook capture without accidentally toggling Chinese/English IME input; bare unmodified typing keys remain blocked with a clear explanation instead of failing silently."
             ]
           }
         ]
