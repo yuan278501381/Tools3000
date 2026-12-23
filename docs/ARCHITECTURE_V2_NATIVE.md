@@ -1,7 +1,7 @@
-# Tools3000 v1.7.0 纯原生架构定型与演进实录 (Pure-Native Zero-WebView2 Architecture)
+# Tools3000 纯原生架构定型与演进实录 (v1.7.0 -> v1.7.18 Pure-Native Zero-WebView2 Architecture)
 
 > **版权声明**：Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors | GNU GPL-3.0 License  
-> **状态**：**已于 `v1.7.0` 正式定型并全量交付（100% 物理清除全部 WebView2 与旧版 React `ui/` 前端工程）**
+> **状态**：**自 `v1.7.0` 正式定型纯原生零 WebView2 架构，并在 `v1.7.11 ~ v1.7.18` 持续演进至最小权限 Medium-IL UI 宿主、进程外高危 Shell/COM 隔离、WAL 崩溃自愈、SMB/NAS 离线快照、合作式冷修剪与全仓零僵尸线程治理**
 
 ---
 
@@ -18,26 +18,27 @@
 
 ---
 
-## 2. v1.7.0 实装多进程零连坐拓扑
+## 2. v1.7.18 实装多进程零连坐拓扑
 
 ```text
-[Tools3000 v1.7.0 纯原生零 WebView2 进程与模块拓扑]
+[Tools3000 v1.7.18 纯原生零 WebView2 多进程隔离拓扑]
   │
   ├── 1. Tools3000.exe + Tools3000Core.dll + plugins/Plugin_*.dll（C++20 核心守护微内核）
-  │      职责：全局热键、1000Hz 鼠标钩子与三键摇杆手势、键盘映射桥接、Direct2D/DComp 高帧率浮层
-  │            （F1 截图/标注/全景滚动长截屏/120Hz 贴图/GIF 播放/录屏演播室/Keycast/演示放大）、
-  │            文件对话框助手、文件占用解锁、.t3kpack 加密备份、会话隔离与看门狗。
-  │      隔离保证：核心热路径仅通过异步 IPC 通知 UI，任何 UI 进程或重型 Worker 异常均绝不中断宿主。
+  │      职责：全局热键与强证据/结构双轨自愈键钩、1000Hz 鼠标钩子与三键摇杆/包围盒手势、8 热区多屏触发角、
+  │            鼠标与键盘多应用分组映射（含 F13–F24）、Direct2D/DComp 双主题真毛玻璃浮层
+  │            （F1 截图/标注/滚动长截图 2.0/原生拼图/120Hz 无边框与分组贴图/GIF 播放/无缝演播室/Keycast/演示放大）、
+  │            文件对话框助手（含 WPS）、文件占用解锁、.t3kpack 加密备份、WAL 崩溃自愈快照与 ReapableThreadSlot 零僵尸线程回收。
+  │      隔离保证：核心热路径零阻塞，主进程 OpenCV 并发上限收敛，外部高危 Shell/COM 彻底迁出，任何子进程异常均绝不中断宿主。
   │
-  ├── 2. Tools3000_GpuiHost.exe（Rust GPUI 0.3 原生 UI 宿主，panic = "unwind"）
+  ├── 2. Tools3000_GpuiHost.exe（最小权限 Medium-IL Rust GPUI 0.3 原生 UI 宿主，panic = "unwind"）
   │      模块共享：src/ui_shared/{design_tokens, ipc_client, settings_model, todo_engine, win32_shell}
-  │      职责：设置中心与新手向导、全局融合秒搜、QuickLook 空格文件预览、托盘 Bento 菜单、
-  │            上下文超级面板、原生待办清单 To Do (Alt+Shift+D) 与独立多引擎翻译窗 (Alt+Shift+T)。
-  │      内存策略：支持 4 级按需挂起、冷路径退场回收与自动归零（设置 -> 洞察与关于 -> 内存策略）。
+  │      职责：设置中心与新手向导、全局融合秒搜（含快捷启动台）、QuickLook 空格预览（资源管理器 / DOpus 13 / 360 桌面）、
+  │            托盘 Bento 菜单、应用专属上下文超级面板与动作流 2.0、原生待办清单 To Do (Alt+Shift+D) 与独立多引擎翻译窗 (Alt+Shift+T)。
+  │      权限与内存策略：降权以 Medium-IL 运行，既兼顾核心高权限操作又 100% 恢复全局原生拖放；支持 4 级按需挂起与自动归零。
   │
   ├── 3. Tools3000_ClipboardUi.dll + rust_clipboard（Rust + Slint 原生剪贴板子系统）
-  │      职责：Alt+V / Win+V 持久化剪贴板历史（5,000 条原子落盘）、去重、简洁分组栏、
-  │            重命名零失焦原位直填与跨应用智能拖贴。
+  │      职责：Alt+V / Win+V 持久化剪贴板历史（5,000 条原子落盘）、双层去重、回收站软删后悔药、
+  │            分分类密度记忆、简洁分组栏、重命名零失焦原位直填与跨应用智能拖贴。
   │
   ├── 4. Tools3000_WindowKit.exe（Rust + Slint 独立窗口管理进程 · 默认关闭 0 进程）
   │      职责：磁吸分屏 SnapZones（支持拖拽滚轮切布局）、工作区快照 Workspaces（+350ms/+850ms 稳态校验）、
@@ -45,14 +46,16 @@
   │      隔离保证：独立进程运行，未启用时零进程零显存，异常退出可自动还原托管窗口。
   │
   ├── 5. Tools3000_Service.exe + rust_content（Windows 服务 Tools3000_SearchService · DEMAND_START）
-  │      职责：NTFS MFT / USN 百万级索引、Live Watch 增量监控、3 档内存策略（含 0 MB 闲置休眠）
-  │            与 Rust SIMD 文档正文检索。
+  │      职责：NTFS MFT / USN + 无盘符挂载卷 + SMB/NAS/UNC 共享与自定义目录离线快照监控、
+  │            Directory Opus 13 Everything 1.4 IPC 桥接、Live Watch Single-Flight 合并刷新、
+  │            合作式让权冷修剪（不抢占活跃查询）与三层快慢车道 Rust SIMD 文档正文检索（含舱壁限流与慢文件熔断）。
   │      契约保证：开机绝不自启，仅在用户首次主动呼出搜索时按需启动。
   │
-  └── 6. 独立零依赖副产物 & 短命隔离 Worker
+  └── 6. 独立零依赖副产物 & 短命隔离 Worker（闲置 0 MB 占用）
          ├── tools3000-cli.exe（~350 KB 纯 Rust 命令行与只读本地 AI MCP Server）
-         ├── Tools3000_Picasa_Viewer.exe（<2 MB 零依赖 Rust + Direct2D 独立看图器）
-         └── OCR / 录屏编码 / 演播室导出短命 Worker（任务完成或冷却期满后自动销毁，归还全部 RAM/VRAM）
+         ├── Tools3000_Picasa_Viewer.exe（<2 MB 零依赖 Rust + Direct2D 独立看图器，支持原生打印）
+         ├── 进程外高危 Shell / COM Worker（隔离三方右键菜单、属性页与 Shell 扩展，纯二进制解析本地 .lnk，防卡死连坐）
+         └── OCR（支持慢 GPU 自动降级与驻留时间控制）/ 录屏编码 / 演播室导出短命 Worker（跑完销毁归还全部 RAM/VRAM）
 ```
 
 ### 防阻塞四铁律（全链路落地）
@@ -77,7 +80,12 @@
 
 ## 4. 关键专项架构定型亮点
 
-- **全景滚动长截屏胶片舱**：复用 `ScrollCapture` 分片引擎与无损裁切算法，实现 420px HiDPI 实时预览卷轴、外凸全宽剪刀裁切线与 60fps 边缘自滚、拖动即现 **1:1 原始清晰度裁切放大带**、慢/标/快三档自滚、撤回末帧（`Ctrl+Z`），确定/复制/贴图/保存零切屏直接交付，仅按需进入深度标注。
+- **滚动长截图 2.0 与原生拼图工作台**：支持纵向 / 横向 / 全向「滑过头回头补帧」、四边静态导航栏自动剥离与侧边迷你视口雷达框；保留 420px HiDPI 卷轴、1:1 原始清晰度裁切放大带与零切屏直接交付，并内置原生多图拼图工作台。
+- **最小权限 Medium-IL UI 宿主 + 进程外高危 Shell/COM 隔离 + WAL 崩溃自愈**：`Tools3000_GpuiHost.exe` 以 Medium-IL 降权运行彻底恢复管理员场景下的全局原生拖放；本地 `.lnk` 走纯二进制 MS-SHLLINK 毫秒直达，所有第三方 Shell/COM 扩展统一隔离至短命独立 Worker（闲置 0 MB）杜绝连坐；桌面贴图与录屏演播室持久化 WAL 状态快照，异常重启可自动恢复未保存内容。
+- **动作流 2.0、应用专属超级面板与键鼠全能映射**：4 段式强类型编排器搭配「全部框选松手一步直达」与卡片级 `Alt + 左键` 透明直框触发；文本扩展升级通配符/正则与外部脚本 stdout 执行；鼠标按键映射、`F13–F24` 与键盘多应用分组映射统一接入动作总线。
+- **搜索服务全盘/NAS 融合索引与防抢占可靠度**：在本地 NTFS MFT/USN 之外，扩展支持无盘符 NTFS 挂载卷、SMB/NAS 网络盘 / UNC 共享与自定义目录的 `ReadDirectoryChangesW` 实时监控和离线快照缓存（断网/休眠保留离线可搜，查询热路径零网络阻塞），并完整兼容 Directory Opus 13 Everything 1.4 IPC；自动冷修剪升级为跨阶段合作式让权绝不抢占活跃查询，GPUI Live Watch 采用 Single-Flight 合并刷新杜绝叠发超时，全文正文检索采用三层快慢车道 + 重型 COM IFilter 舱壁闸门 + 毒丸慢文件负缓存熔断，日常 USN 刷新不误杀进行中翻页计划。
+- **安装器 SSOT 全量载荷校验与宿主资源瘦身**：安装器通过编译期 ISPP 清单在启动前校验全部核心 EXE、运行库 DLL（含 `libwebp.dll`、`opencv_*.dll`、`av*.dll` 等）与插件完整性并显式告知杀软拦截；主进程收敛 OpenCV `CONCRT140` 线程上限并通过 `ReapableThreadSlot` 清零 26 处一次性后台线程槽位的僵尸线程句柄。
+- **零泄漏真绿色便携模式与 Ed25519 验签更新**：全模块存储路径收敛至单一事实源（便携态 100% 落盘 `<app>\data\`、零写入 `%APPDATA%` / `HKLM`），应用内更新采用官方 Ed25519 发布清单签名校验。
 - **原生待办清单（To Do）**：后端引擎沉淀于 `src/ui_shared/todo_engine/`（本地优先持久化 + 后台准点提醒 + Microsoft To Do 无损导入与同步），由 `Tools3000_GpuiHost.exe` 提供独立原生窗口（`Alt+Shift+D`），默认未打开零额外窗口开销。
 - **独立多引擎翻译与多模态 OCR 管线**：独立 GPUI 翻译工作台（`Alt+Shift+T`）支持 1~4 引擎并行对照、Claude/BYOK/本地 Ollama、术语表与 Anki 导出；OCR 在本地 50 语种 PP-OCRv6（含 10 分钟 GPU 冷却恢复）基础上，新增默认关闭、透明提醒的自定义 OpenAI 兼容多模态识图通道，异常自动回退离线 OCR。
 - **统一可配置备份（`.t3kpack` v2）**：支持按模块勾选与剪贴板按类型（文本/颜色/图片/文件）过滤，覆盖本地单文件导出导入、同步盘、WebDAV 与 S3，配合 Windows DPAPI 凭据保护与可选 AES-256-GCM 端到端加密。
