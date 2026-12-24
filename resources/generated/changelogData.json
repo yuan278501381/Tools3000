@@ -7,18 +7,30 @@
       "version": "1.7.19",
       "tag": "v1.7.19",
       "kind": "patch",
-      "publishedAt": "2026-12-24T14:19:39+08:00",
+      "publishedAt": "2026-12-24T15:37:32+08:00",
       "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.7.19**（以已正式发布的 **v1.7.18** 为对比基线）。本次版本重点打磨截图、贴图、鼠标手势、离线 OCR、快捷键与空格预览等高频核心体验，带来 **贴图折叠智能缩略图与悬停轻预览**、**截图选区比例快速选择弹窗**，并集中修复了 **CPU 离线 OCR 无结果**、**`Win+V` 录制变 `Win+0xE8`**、**浏览器通用手势不生效**、**QuickLook 长文本折行与横滚**、**另存为未继承自定义命名** 及 **视频网站卡片识别闪烁** 等问题：",
+        "summary": "欢迎升级至 **Tools3000 v1.7.19**（以已正式发布的 **v1.7.18** 为对比基线）。本次版本全面重塑了 **多显示器截屏硬件加速流畅度**、**贴图折叠智能缩略图与丝滑拖拽**、**截图选区比例快速选择**、**To Do 侧栏呼吸感与详情一致性**、**Picasa 看图器全天候黑曜石微晶文件名胶囊**，并集中修复了 **CPU 离线 OCR 无结果**、**`Win+V` 录制变 `Win+0xE8`**、**浏览器通用手势不生效**、**QuickLook 长文本折行与横滚**、**另存为自定义命名继承与实时编辑器** 及 **视频网站卡片识别闪烁** 等高频问题：",
         "counts": {
-          "feature": 0,
-          "improvement": 4,
+          "feature": 1,
+          "improvement": 6,
           "fix": 4,
-          "total": 8
+          "total": 11
         },
         "sections": [
           {
-            "title": "贴图折叠内容感知智能缩略图与悬停轻预览",
+            "title": "多显示器截屏流畅度底层重构与每屏独立硬件加速",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 484,
+              "label": "#484"
+            },
+            "items": [
+              "**每显示器独立原生硬件翻转视口**：废除跨屏单张巨型分层窗口，为每块物理显示器分配独立无分层硬件翻转（DirectFlip）交换链，彻底解除双屏、三屏及横竖异构高分屏下截图移动光标、拖拽选区与缩放放大镜时的卡顿瓶颈。",
+              "**零死区物理屏切片抓屏与按屏脏区域重绘**：冻屏抓拍按真实物理显示器切片，跳过多屏异构排布产生的巨型空白死区；暗化遮罩与放大镜网格在 GPU 侧一次性预烘焙，光标所在屏之外的静止副屏 0 重复绘制，帧节拍随当前屏刷新率自适应调度。"
+            ]
+          },
+          {
+            "title": "贴图折叠内容感知智能缩略图、悬停轻预览与折叠态丝滑拖拽",
             "category": "improvement",
             "attribution": {
               "issueNumber": 471,
@@ -26,7 +38,7 @@
             },
             "items": [
               "**智能完整缩略（默认推荐）**：贴图折叠后不再只裁切局部一角导致多张贴图难以分辨，默认升级为自适应比例圆角卡片，常规图完整清晰展示并自动裁去大面积纯色/透明留白，超长图/超宽图自动聚焦主体内容；亦可在「设置 -> 截图与贴图 -> 贴图选字与交互」随时切换为 **完整原图（零裁切）** 或 **局部一角（Snipaste 风格）**。",
-              "**悬停缩略图轻预览（默认开启，可开关）**：鼠标停留在折叠态缩略图上片刻（约 0.35 秒），即在旁侧浮出不抢焦点、可点透的完整原图高清轻预览卡片，在多张折叠贴图间划过瞬间切换，移开即隐。"
+              "**悬停轻预览与全模式折叠拖拽**：鼠标停留在折叠缩略图上片刻（约 0.35 秒）即在旁侧浮出不抢焦点、可点透的高清完整预览卡片；同时彻底打通折叠态在「鼠标滑过 / 单击显示 / 不显示」全部工具栏触发模式下的拖拽移动体验，补充四向移动光标提示、未移动原位零漂移展开与跨屏移动后四边防越界展开。"
             ]
           },
           {
@@ -38,6 +50,33 @@
             },
             "items": [
               "**尺寸胶囊 + 主工具栏双入口一键直选**：点击选区顶部尺寸胶囊右侧的「比例」微晶角标，或点击截图主工具栏新增的「选区比例」按钮（支持在工具栏自定义中自由排序/显隐），即可弹出原生微晶玻璃 **11 档比例预设气泡**（`自由比例`、`1:1`、`4:3`、`3:2`、`16:9`、`16:10`、`21:9`、`1.618:1`、`9:16`、`3:4`、`2:3`）及 **一键横竖互换**，选中后立即以选区中心锚定重算并在屏幕边界内自动防越界。"
+            ]
+          },
+          {
+            "title": "统一「另存为」继承用户自定义命名与实时模板编辑器",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 483,
+              "label": "#483"
+            },
+            "items": [
+              "**快速保存与另存为命名规则一处生效**：将「另存为文件名模板」默认值统一改为空字符串（留空自动沿用快速保存自定义模板，并为历史版本已写入旧默认值 `Tools3000_{datetime}` 的用户执行一次性无损迁移），截屏选区、贴图、长截图、拼图、原位翻译与截图历史另存为全入口一致展开 `{app}`、`{title}`、`{w}`、`{h}` 等全部模板占位符。",
+              "**设置页实时模板编辑卡片**：将「另存为文件名模板」升级为与快速保存一致的实时编辑体验，支持 280ms 防抖自动保存、8 枚一键插入变量标签、实时预览（含「沿用自动保存规则」联动角标）及一键「跟随自动保存」复位。"
+            ]
+          },
+          {
+            "title": "To Do 侧栏呼吸感优化与列表/详情上下文一致性",
+            "category": "improvement",
+            "items": [
+              "**更宽敞舒适的左侧导航栏**：适度加宽 To Do 左侧列表栏默认宽度与内边距留白，让中文长清单名与任务计数清晰舒展不再拥挤，并平滑升级老用户已持久化布局。",
+              "**切换列表同步收起右侧详情栏**：在右侧查看任务详情期间，切换左侧任意清单或智能视图（或当前任务因搜索过滤、删除、移动离开当前列表）时，系统将自动安全保存未提交草稿并即时收起右侧详情面板，杜绝左侧清单与右侧任务详情错位。"
+            ]
+          },
+          {
+            "title": "Picasa 看图器全天候黑曜石微晶文件名胶囊",
+            "category": "feature",
+            "items": [
+              "**亮暗照片全场景清晰可读**：针对浅色/纯白照片底部裸白文件名难以辨认的痛点，将底部文件名、分辨率与序号信息栏（及缩放徽章、提示气泡、拖拽手柄、罗盘 HUD）统一升级为高对比度黑曜石微晶玻璃胶囊，配合保留扩展名的居中智能省略算法，无论纯白高亮图还是深色暗景图均锐利清晰。"
             ]
           },
           {
@@ -88,17 +127,6 @@
             ]
           },
           {
-            "title": "统一「另存为」继承用户自定义命名规则",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 483,
-              "label": "#483"
-            },
-            "items": [
-              "**快速保存与另存为命名规则一处生效**：将「另存为文件名模板」默认值统一改为空字符串（留空自动沿用快速保存自定义模板，并为历史版本已写入旧默认值 `Tools3000_{datetime}` 的用户执行一次性无损迁移），截屏选区、贴图、长截图、拼图、原位翻译与截图历史另存为全入口一致展开 `{app}`、`{title}`、`{w}`、`{h}` 等全部模板占位符。"
-            ]
-          },
-          {
             "title": "修复截图识别爱奇艺 / 优酷 / B站等网页视频卡片时高频闪烁",
             "category": "fix",
             "attribution": {
@@ -112,16 +140,28 @@
         ]
       },
       "en": {
-        "summary": "Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release focuses on everyday screenshot, pin, gesture, OCR, shortcut, and QuickLook polish—introducing **Content-Aware Smart Folded Pin Thumbnails with Hover Quick-Peek**, **One-Click Capture Aspect Ratio Presets**, and targeted fixes for **CPU Offline OCR**, **`Win+V` Shortcut Recording**, **Browser Universal Mouse Gestures**, **QuickLook Long-Line Word Wrap & Horizontal Scroll**, **Save As Filename Template Inheritance**, and **Web Video Card Detection Anti-Flicker**:",
+        "summary": "Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release delivers a ground-up **Multi-Monitor Hardware-Accelerated Capture Overlay**, **Smart Folded Pin Thumbnails with Hover Quick-Peek & Smooth Dragging**, **One-Click Capture Aspect Ratio Presets**, **To Do Sidebar & Master-Detail Context Polish**, **Picasa All-Weather Obsidian Caption Pill**, and targeted fixes for **CPU Offline OCR**, **`Win+V` Shortcut Recording**, **Browser Universal Mouse Gestures**, **QuickLook Long-Line Word Wrap & Horizontal Scroll**, **Save As Live Filename Template Editor**, and **Web Video Card Detection Anti-Flicker**:",
         "counts": {
-          "feature": 0,
-          "improvement": 8,
+          "feature": 1,
+          "improvement": 10,
           "fix": 0,
-          "total": 8
+          "total": 11
         },
         "sections": [
           {
-            "title": "Smart Folded Pin Thumbnails & Hover Quick-Peek",
+            "title": "Multi-Monitor Capture Smoothness & Per-Display Hardware Flip Engine",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 484,
+              "label": "#484"
+            },
+            "items": [
+              "**Per-Monitor Independent DirectFlip Overlays**: Replaced the single giant layered virtual-desktop overlay with independent hardware-accelerated flip-model swapchains per physical display—eliminating compositor bottlenecks on dual/triple or mixed horizontal/vertical high-DPI setups.",
+              "**Zero-Dead-Void Freeze, Pre-Baked GPU Backdrop & Dirty-Monitor Rendering**: Screen freeze now captures only real physical display areas (skipping unused virtual-desktop voids), pre-bakes the dimmed backdrop and loupe grid on GPU once per session, skips untouched secondary displays during cursor movement, and adapts frame pacing to the active monitor's refresh rate."
+            ]
+          },
+          {
+            "title": "Smart Folded Pin Thumbnails, Hover Quick-Peek & Seamless Dragging",
             "category": "improvement",
             "attribution": {
               "issueNumber": 471,
@@ -129,7 +169,7 @@
             },
             "items": [
               "**Content-Aware Adaptive Thumbnail**: Folded desktop pins now default to **Smart Full Thumbnail (Recommended)**—automatically framing full images cleanly with adaptive card proportions, trimming excessive solid/transparent margins, or centering salient regions on ultra-tall/ultra-wide captures without hiding what each pin is. You can switch anytime between **Smart Full Thumbnail**, **Full Image (No Crop)**, and **Corner Crop (Snipaste Style)** under *Settings -> Screen Capture -> Pin Live Text & Behavior*.",
-              "**Click-Through Hover Quick-Peek (On by Default)**: Hovering briefly (~0.35s) over any folded pin thumbnail floats a crisp, click-through full-image preview card beside it without stealing focus—instantly switching as you glide across multiple folded pins, and toggleable in Settings."
+              "**Click-Through Hover Quick-Peek & Reliable Dragging**: Hovering briefly (~0.35s) over any folded pin floats a crisp, click-through full-image preview card beside it without stealing focus; dragging folded pins now works seamlessly across all toolbar trigger modes (`Hover`, `Click`, `Never`) with clear move cursor affordance, zero-drift unfold when untouched, and automatic screen-bound clamping after moving."
             ]
           },
           {
@@ -141,6 +181,33 @@
             },
             "items": [
               "**Dual Quick-Pick Entries**: Both the selection top **Size Pill** (via a clickable ratio badge) and a customizable **Aspect Ratio** button on the capture toolbar now open a shared frosted-glass **Aspect Ratio Preset Popover** with **11 presets** (`Free`, `1:1`, `4:3`, `3:2`, `16:9`, `16:10`, `21:9`, `1.618:1`, `9:16`, `3:4`, `2:3`) plus one-click **Swap Orientation**—immediately reshaping active selections around their center within screen bounds."
+            ]
+          },
+          {
+            "title": "Unified Save As Filename Template Inheritance & Live Editor",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 483,
+              "label": "#483"
+            },
+            "items": [
+              "**Consistent Naming Across Quick Save & Save As**: Leaving the **Save As Filename Template** blank (now the default, with one-time automatic migration of the legacy hardcoded default) automatically inherits your custom **Quick Save Filename Template** across region capture, pinned images, scrolling capture, collage, in-place translation, and capture history—expanding `{app}`, `{title}`, `{w}`, and `{h}` tokens identically.",
+              "**Live Template Editor in Settings**: Upgraded the Save As template setting into an instant-save editor with 8 clickable token chips (`{w}`, `{h}`, `{app}`, `{title}`, etc.), real-time live preview with an *\"Inherits quick-save rule\"* badge, and a one-click *\"Follow quick-save\"* reset button."
+            ]
+          },
+          {
+            "title": "To Do Breathing-Room Sidebar & Master-Detail Consistency",
+            "category": "improvement",
+            "items": [
+              "**Wider, Airier Navigation Sidebar**: Expanded the default To Do sidebar width and item spacing so longer list names and counts read cleanly without visual crowding, while smoothly upgrading saved layouts for existing users.",
+              "**Context-Scoped Task Detail Pane**: Switching lists or smart views—or when the selected task leaves the current view due to filtering, moving, or deletion—now automatically flushes unsaved edits and closes the right-hand detail pane so the detail view always matches the active list."
+            ]
+          },
+          {
+            "title": "Picasa Photo Viewer All-Weather Obsidian Caption Pill",
+            "category": "feature",
+            "items": [
+              "**High-Contrast Readability on Both Light & Dark Photos**: Replaced bare white text over light photos with an all-weather obsidian micro-glass caption pill (plus unified zoom badge, toast, drag handle, and compass HUD) and extension-preserving smart filename truncation—keeping filenames, resolutions, and index numbers crisp on pure white and pure black backgrounds alike."
             ]
           },
           {
@@ -188,17 +255,6 @@
             "items": [
               "**Working Soft Word Wrap & Plain-Text Default**: Fixed an issue where clicking **Word Wrap** on long-line `.txt` files had no effect and truncated lines. Plain text, logs, and Markdown files (`.txt`, `.log`, `.md`) now open with Word Wrap enabled by default, using lossless soft-wrapping with aligned line numbers, preserved syntax/`Ctrl+F` highlighting across wrapped segments, and viewport virtualization up to 200,000 visual rows.",
               "**Smooth Horizontal Scrolling When Unwrapped**: Turning off Word Wrap now unlocks full horizontal scrolling via a persistent horizontal scrollbar, `Shift + Mouse Wheel`, touchpad horizontal gestures, `Left/Right` arrow keys, and click-and-drag panning."
-            ]
-          },
-          {
-            "title": "Unified Save As Custom Filename Template Inheritance",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 483,
-              "label": "#483"
-            },
-            "items": [
-              "**Consistent Naming Across Quick Save & Save As**: Leaving the **Save As Filename Template** blank (now the default, with one-time automatic migration of the legacy hardcoded default) automatically inherits your custom **Quick Save Filename Template** across region capture, pinned images, scrolling capture, collage, in-place translation, and capture history—expanding `{app}`, `{title}`, `{w}`, and `{h}` tokens identically."
             ]
           },
           {
